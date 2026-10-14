@@ -66,6 +66,7 @@ import { aiClient } from "./effect/app-node-platform.js"
 import { Snapshot } from "./snapshot.js"
 import { Session } from "./session/session.js"
 import { SessionDiff, TurnRangeError } from "./session/diff.js"
+import { SessionTitle } from "./session/title.js"
 import { LocationServiceMap } from "./location-service-map.js"
 import { FSUtil } from "@opencode/util/fs-util"
 import type { EventLog } from "@opencode/schema/event-log"
@@ -233,6 +234,14 @@ export interface Interface {
     sessionID: SessionSchema.ID
     permissions: Permission.Ruleset
   }) => Effect.Effect<void, NotFoundError>
+  /** Applies the given properties; an empty `title` asks for a generated one, as `/rename` with no argument does. */
+  readonly update: (input: {
+    sessionID: SessionSchema.ID
+    title?: string | undefined
+    metadata?: SessionSchema.Metadata | undefined
+    permissions?: Permission.Ruleset | undefined
+    archived?: boolean | undefined
+  }) => Effect.Effect<void, NotFoundError | FileSystem.DirectoryNotFoundError>
   /** Experimental: the Session's working directory, if one was set. */
   readonly cwd: (sessionID: SessionSchema.ID) => Effect.Effect<Environment.Place | undefined, NotFoundError>
   /** Experimental: set or clear the Session's working directory; undefined clears it. */
@@ -602,6 +611,17 @@ const layer = Layer.effect(
       unarchive: sessions.operations.unarchive,
       setMetadata: (input) => sessions.operations.setMetadata(input.sessionID, input),
       setPermissions: (input) => sessions.operations.setPermissions(input.sessionID, input),
+      update: Effect.fn("Session.update")(function* (input) {
+        const session = yield* result.get(input.sessionID)
+        if (input.title) yield* result.rename({ sessionID: input.sessionID, title: input.title })
+        if (input.title === "")
+          yield* SessionTitle.Service.use((titles) => titles.generate(input.sessionID)).pipe(instances.provide(session))
+        if (input.metadata !== undefined)
+          yield* result.setMetadata({ sessionID: input.sessionID, metadata: input.metadata })
+        if (input.permissions !== undefined)
+          yield* result.setPermissions({ sessionID: input.sessionID, permissions: input.permissions })
+        if (input.archived !== undefined) yield* (input.archived ? result.archive : result.unarchive)(input.sessionID)
+      }),
       cwd: Effect.fn("Session.cwd")(function* (sessionID) {
         yield* result.get(sessionID)
         return yield* SessionCwd.read(db, sessionID)
