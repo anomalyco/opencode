@@ -21678,6 +21678,9 @@
               "env_secrets": {
                 "type": "boolean"
               },
+              "openai_compatible_discovery": {
+                "type": "boolean"
+              },
               "video_generate": {
                 "anyOf": [
                   {
