@@ -221,8 +221,12 @@ export function TextPart(props: {
     partID: props.partID,
     text: props.part.text.trim(),
   }))
+  const content = createMemo(() => {
+    const text = props.part.text.trim()
+    return ctx.pathLinks?.(props.partID, text) || text
+  })
   return (
-    <Show when={props.part.text.trim()}>
+    <Show when={content()}>
       <box paddingLeft={3} flexShrink={0}>
         {/* Configure custom nodes before parsing; apply content before streaming so completion keeps the final tokens. */}
         <markdown
@@ -233,7 +237,7 @@ export function TextPart(props: {
           }}
           syntaxStyle={syntax()}
           renderBlock={plugins.markdown()}
-          content={props.part.text.trim()}
+          content={content()}
           streaming={props.message.time.completed === undefined}
           tableOptions={{ style: "grid", cellPaddingX: 1, borderColor: theme.border.base }}
           conceal={ctx.markdownMode() === "rendered"}
