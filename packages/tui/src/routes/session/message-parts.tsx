@@ -223,7 +223,7 @@ export function TextPart(props: {
   }))
   const content = createMemo(() => {
     const text = props.part.text.trim()
-    return ctx.pathLinks?.(props.partID, text) || text
+    return ctx.pathLinks?.(props.message.id, props.partID, text) || text
   })
   return (
     <Show when={content()}>
