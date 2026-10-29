@@ -8,6 +8,7 @@ import { Job } from "./job.js"
 import { Location } from "./location.js"
 import { LocationLifecycle } from "./location-lifecycle.js"
 import { LocationServiceMap } from "./location-service-map.js"
+import { Pty } from "./pty.js"
 import { SessionEvent } from "./session/event.js"
 import { SessionExecution } from "./session/execution.js"
 import { SessionStore } from "./session/store.js"
@@ -82,6 +83,22 @@ export function layer(options: { readonly timeToLive?: Duration.Input; readonly 
           Effect.scoped,
         )
 
+      // A terminal whose client detached is not retained but still runs; the Pty finalizer would kill it
+      // with the graph. cachedContexts never boots a Location and skips failed builds, which own none.
+      const terminals = (ref: Location.Ref) =>
+        Effect.gen(function* () {
+          const contexts = yield* locations.cachedContexts(ref)
+          const running = yield* Effect.forEach(contexts, (context) => {
+            const pty = Context.getOption(context, Pty.Service)
+            if (Option.isNone(pty)) return Effect.succeed(false)
+            return Effect.map(pty.value.list(), (infos) => infos.some((info) => info.status === "running"))
+          })
+          return running.some(Boolean)
+        }).pipe(
+          Effect.scoped,
+          Effect.catchCause(() => Effect.succeed(false)),
+        )
+
       const unsubscribe = yield* bus.listen((event) => {
         if (!isSessionEvent(event) || !event.location) return Effect.void
         const location = LocationServiceMap.canonical(event.location)
@@ -122,7 +139,8 @@ export function layer(options: { readonly timeToLive?: Duration.Input; readonly 
           expired,
           (entry) =>
             Effect.gen(function* () {
-              if (occupied.has(key(entry.ref)) || (yield* retained(entry.ref))) return yield* touch(entry.ref)
+              if (occupied.has(key(entry.ref)) || (yield* retained(entry.ref)) || (yield* terminals(entry.ref)))
+                return yield* touch(entry.ref)
               entries.delete(key(entry.ref))
               yield* Effect.logInfo("location services evicted", {
                 directory: entry.ref.directory,
