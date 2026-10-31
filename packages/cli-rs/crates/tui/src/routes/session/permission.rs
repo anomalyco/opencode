@@ -547,6 +547,15 @@ impl Inner {
                     .child(&Text::new(app, current.title.clone()).fg(theme.text.base)),
             );
         }
+        // Why the plugin or policy asks, as `permission.evaluate` set it.
+        if let Some(message) = request.message.as_deref().filter(|message| !message.trim().is_empty()) {
+            header.add(
+                &View::new(app)
+                    .padding_edge(Edge::Left, 2)
+                    .shrink(0.0)
+                    .child(&Text::new(app, message.to_owned()).fg(theme.text.muted).wrap(WrapMode::Word)),
+            );
+        }
         let body = if selected == Choice::Always {
             lines_view(app, &always_lines(&request.action, request.save.as_deref().unwrap_or_default()), |index| {
                 if index == 0 { theme.text.muted } else { theme.text.base }
