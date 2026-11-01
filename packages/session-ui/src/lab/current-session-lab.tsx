@@ -1,4 +1,5 @@
 import type { SessionDocument } from "../document"
+import type { TimelineDetail } from "../timeline/detail"
 import { File } from "../components/file"
 import { DataProvider, type ReadMediaUrlFn, type TurnDiffSource } from "../context/data"
 import type { SessionUserActions } from "../message/current-message"
@@ -99,6 +100,8 @@ export function CurrentSessionTimelineLab(props: {
   turnDiffs?: boolean
   turnDiff?: TurnDiffSource
   readMedia?: ReadMediaUrlFn
+  timelineDetail?: TimelineDetail
+  timeline?: (document: SessionDocument) => JSX.Element
 }) {
   // Inline page documents rebuild their messages on every prop read, and the timeline projection keys text by identity.
   const document = createMemo(() => props.document)
@@ -138,14 +141,22 @@ export function CurrentSessionTimelineLab(props: {
           {(revision) => (
             <div data-lab-revision={revision}>
               <CurrentSessionProviders document={document()} readMedia={props.readMedia} turnDiff={props.turnDiff}>
-                <SessionTimeline
-                  document={document()}
-                  presentation={props.presentation}
-                  actions={actions}
-                  shellToolDefaultOpen={props.shellToolDefaultOpen}
-                  editToolDefaultOpen={props.editToolDefaultOpen}
-                  turnDiffs={props.turnDiffs}
-                />
+                <Show
+                  when={props.timeline}
+                  fallback={
+                    <SessionTimeline
+                      document={document()}
+                      presentation={props.presentation}
+                      actions={actions}
+                      shellToolDefaultOpen={props.shellToolDefaultOpen}
+                      editToolDefaultOpen={props.editToolDefaultOpen}
+                      turnDiffs={props.turnDiffs}
+                      timelineDetail={props.timelineDetail}
+                    />
+                  }
+                >
+                  {(timeline) => timeline()(document())}
+                </Show>
               </CurrentSessionProviders>
             </div>
           )}
