@@ -253,7 +253,14 @@ const withBodyTimeouts = (
 }
 
 /** The executor over `http`. */
-export const make = (http: HttpClient.HttpClient): Interface => {
+export const make = (client: HttpClient.HttpClient): Interface => {
+  // Request middleware can supply an external trace parent. Effect otherwise
+  // overwrites it (and adds B3 from a different trace) just before sending.
+  const http = HttpClient.transform(client, (effect, request) =>
+    Object.hasOwn(request.headers, "traceparent")
+      ? effect.pipe(Effect.provideService(HttpClient.TracerPropagationEnabled, false))
+      : effect,
+  )
   const executeOnce = (
     request: HttpClientRequest.HttpClientRequest,
     middleware: HttpMiddleware | undefined,
