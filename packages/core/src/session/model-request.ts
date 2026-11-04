@@ -151,22 +151,45 @@ const mimeToModality = (mime: string) => {
 
 // xAI rejects any other image type (e.g. GIF) with invalid_image, and the stored image would fail every later turn.
 const XAI_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp"])
+// The catalog can claim video for a model whose protocol cannot send it, and the newest video stays in the history,
+// so a video these protocols reject would fail every later turn. Bedrock lowers only the types in `VIDEO_FORMATS`
+// in packages/ai/src/protocols/utils/bedrock-media.ts.
+const NO_VIDEO_APIS = new Set(["mistral-chat", "cohere-chat"])
+const BEDROCK_VIDEO_MIMES = new Set([
+  "video/x-matroska",
+  "video/quicktime",
+  "video/mp4",
+  "video/webm",
+  "video/x-flv",
+  "video/mpeg",
+  "video/mpg",
+  "video/wmv",
+  "video/x-ms-wmv",
+  "video/3gpp",
+])
+
+/** The model a request goes to, for media its provider or protocol rejects whatever the catalog says. */
+type Target = { readonly provider: string; readonly api: { readonly name: string } }
 
 const unsupportedMedia = (
   input: string,
   name: string | undefined,
   capabilities: Model.Capabilities,
-  provider: string | undefined,
+  target: Target | undefined,
 ) => {
   // Stored media can carry any case or parameters (MCP servers report them as-is), so classify the bare type.
   const mime = Mime.essence(input)
   const modality = mimeToModality(mime)
   if (!modality) return
-  const unsupported = !capabilities.input.some((item) => item.startsWith(modality))
-    ? modality
-    : provider === "xai" && modality === "image" && !XAI_IMAGE_MIMES.has(mime)
-      ? mime
-      : undefined
+  const api = target?.api.name
+  const unsupported =
+    !capabilities.input.some((item) => item.startsWith(modality)) ||
+    (modality === "video" && NO_VIDEO_APIS.has(api ?? ""))
+      ? modality
+      : (modality === "image" && target?.provider === "xai" && !XAI_IMAGE_MIMES.has(mime)) ||
+          (modality === "video" && api === "converse" && !BEDROCK_VIDEO_MIMES.has(mime))
+        ? mime
+        : undefined
   if (!unsupported) return
   return `ERROR: Cannot read ${name ? `"${name}"` : modality} (this model does not support ${unsupported} input). Inform the user.`
 }
@@ -224,11 +247,8 @@ const replaceMedia = (
 const sameParts = (next: ReadonlyArray<ContentPart>, previous: ReadonlyArray<ContentPart>) =>
   next.every((part, index) => part === previous[index])
 
-export const unsupportedParts = (
-  messages: LLMRequest["messages"],
-  capabilities: Model.Capabilities,
-  provider?: string,
-) => replaceMedia(messages, (media) => unsupportedMedia(media.mime, media.name, capabilities, provider))
+export const unsupportedParts = (messages: LLMRequest["messages"], capabilities: Model.Capabilities, target?: Target) =>
+  replaceMedia(messages, (media) => unsupportedMedia(media.mime, media.name, capabilities, target))
 
 const mediaSizes = (messages: LLMRequest["messages"], prefix: string) =>
   messages.flatMap((message) =>
@@ -374,7 +394,7 @@ export const layer = Layer.effect(
                 return metadata === undefined ? message : Message.make(rest)
               }),
               model.capabilities,
-              model.model.provider,
+              model.model,
             ),
           ),
         ),
