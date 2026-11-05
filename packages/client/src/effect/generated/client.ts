@@ -248,6 +248,8 @@ import type {
   ExperimentalPersistentPtyConnectTokenInput,
   ExperimentalPersistentPtyConnectTokenOutput,
   ExperimentalBrowserTunnelOutput,
+  ExperimentalPluginWebInput,
+  ExperimentalPluginWebOutput,
   ExperimentalAutomationCreateInput,
   ExperimentalAutomationCreateOutput,
   ExperimentalAutomationListInput,
@@ -1656,6 +1658,11 @@ const EndpointExperimentalPersistentPtyConnectToken =
 const EndpointExperimentalBrowserTunnel = (raw: RawClient["server.experimental"]) => () =>
   preserveEffect<ExperimentalBrowserTunnelOutput>()(raw["browser.tunnel"]({}).pipe(Effect.mapError(mapClientError)))
 
+const EndpointExperimentalPluginWeb = (raw: RawClient["server.experimental"]) => (input?: ExperimentalPluginWebInput) =>
+  preserveEffect<ExperimentalPluginWebOutput>()(
+    raw["plugin.web"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
+  )
+
 const EndpointExperimentalAutomationCreate =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalAutomationCreateInput) =>
     preserveEffect<ExperimentalAutomationCreateOutput>()(
@@ -1954,6 +1961,7 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
     connectToken: EndpointExperimentalPersistentPtyConnectToken(raw),
   },
   browser: { tunnel: EndpointExperimentalBrowserTunnel(raw) },
+  plugin: { web: EndpointExperimentalPluginWeb(raw) },
   automation: {
     create: EndpointExperimentalAutomationCreate(raw),
     list: EndpointExperimentalAutomationList(raw),

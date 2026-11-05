@@ -202,6 +202,14 @@ const Group = HttpApiGroup.make("mock")
     }),
   )
   .add(HttpApiEndpoint.get("plugin", "/api/plugin", { success: Json }))
+  .add(
+    HttpApiEndpoint.get("pluginGui", "/api/plugin/gui", {
+      query: Schema.Struct({ id: Schema.String }),
+      success: Json,
+      error: MockNotFound.pipe(HttpApiSchema.status(404)),
+    }),
+  )
+  .add(HttpApiEndpoint.get("pluginWeb", "/api/experimental/plugin/web", { success: Json }))
   .add(HttpApiEndpoint.get("mcp", "/api/mcp", { success: Json }))
   .add(
     HttpApiEndpoint.post("mcpConnect", "/api/experimental/mcp/:server/connect", {
