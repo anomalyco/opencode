@@ -2876,6 +2876,7 @@ export type ConfigEntry =
           sqlite_fts?: boolean
           google_ai_plan?: boolean
           browser_stream_tunnel?: boolean
+          rich_media?: boolean
           video_generate?:
             | boolean
             | { model?: ConfigModelShort | { providerID: string; model: string; variant?: string } }
