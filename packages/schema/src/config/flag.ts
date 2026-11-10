@@ -50,6 +50,8 @@ export const registry = {
   no_project: "Start desktop sessions without choosing a project, each in its own persistent working directory.",
   sidebar_multi_select:
     "In the desktop and web app sidebar, select several sessions or tabs with shift-click and cmd/ctrl-click and act on them together: archive, delete, pin, mute, mark read, regenerate titles and close tabs.",
+  local_auth:
+    "Enable local server accounts: register and sign in with a username and password on the server's sign-in screen, with sessions stored in the database.",
 } as const satisfies Record<string, string>
 export type Key = keyof typeof registry
 
