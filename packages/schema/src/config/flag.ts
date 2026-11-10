@@ -37,6 +37,8 @@ export const registry = {
     "Offer Sign in with Google (AI Ultra), which runs Gemini models on the user's Google AI plan instead of an API key.",
   browser_stream_tunnel:
     "Stream remote desktop browser TCP traffic over one prewarmed, ticket-authenticated binary WebSocket per live browser attachment instead of per-chunk RPC.",
+  local_auth:
+    "Enable local server accounts: register and sign in with a username and password on the server's sign-in screen, with sessions stored in the database.",
 } as const satisfies Record<string, string>
 export type Key = keyof typeof registry
 
