@@ -2,8 +2,9 @@ import { expect, test } from "bun:test"
 import { ServerAuth } from "@opencode/server/auth"
 import { Option, Redacted } from "effect"
 
+const config = { password: Option.some("secret"), username: "opencode", local: false }
+
 test("accepts only the fixed opencode username", () => {
-  const config = { password: Option.some("secret"), username: "opencode" }
   expect(ServerAuth.authorized({ username: "opencode", password: Redacted.make("secret") }, config)).toBe(true)
   expect(ServerAuth.authorized({ username: "custom", password: Redacted.make("secret") }, config)).toBe(false)
 })
@@ -73,4 +74,10 @@ test("empty passwords disable auth consistently and non-canonical expiry strings
   expect(ServerAuth.verifySession(`0x${Number(sessionExp).toString(16)}.${sessionMac}`, config)).toBe(false)
   expect(ServerAuth.verifyFileTicket(` ${fileExp}.${fileMac}`, "gpu:~/a.png", config, now)).toBe(false)
   expect(ServerAuth.verifyFileTicket(`+${fileExp}.${fileMac}`, "gpu:~/a.png", config, now)).toBe(false)
+})
+
+test("required is true with local accounts even without a password", () => {
+  expect(ServerAuth.required({ ...config, password: Option.none(), local: true })).toBe(true)
+  expect(ServerAuth.required({ ...config, password: Option.some(""), local: true })).toBe(true)
+  expect(ServerAuth.required({ ...config, password: Option.none(), local: false })).toBe(false)
 })

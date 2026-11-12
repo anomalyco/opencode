@@ -25,11 +25,12 @@ import { Api } from "../api"
 import { ServerAuth } from "../auth"
 import { CorsConfig, isAllowedRequestOrigin } from "../cors"
 import { requestRef } from "../location"
-import { authorizedRequest, singleSearchParam } from "../middleware/authorization"
+import { authorizedRequest, localIdentity, singleSearchParam } from "../middleware/authorization"
 import { makeArtifact } from "./artifact"
 import { makeBlob } from "./blob"
 import { makeBrowserTunnel } from "./experimental/browser-tunnel"
 import { makeAutomation } from "./automation"
+import { makeAuth } from "./auth"
 import { makeJob } from "./job"
 import { makeScratch } from "./location"
 import { makeMachine, makeMachineLink } from "./machine"
@@ -73,6 +74,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
     const machineLink = yield* makeMachineLink
     const browserTunnel = yield* makeBrowserTunnel
     const push = yield* makePush
+    const accounts = yield* makeAuth
 
     return handlers
       .handleRaw("media.get", (ctx) => mediaGet(ctx.params.hash, ctx.request))
@@ -84,6 +86,8 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
       .handle("blob.remove", (ctx) => blob.remove(ctx.params.blobID))
       .handleRaw("browser.tunnel", (ctx) => browserTunnel(ctx.request))
       .handle("job.list", (ctx) => job.list(ctx.query))
+      .handle("auth.register", (ctx) => accounts.register(ctx.payload))
+      .handle("auth.login", (ctx) => accounts.login(ctx.payload))
       .handle("job.cancel", (ctx) => job.cancel(ctx.params.id, ctx.query))
       .handleRaw("machine.link", (ctx) => machineLink(ctx.request))
       .handle("machine.list", () => machine.list())
@@ -233,7 +237,11 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
           const ticket = singleSearchParam(params, PTY_CONNECT_TICKET_QUERY)
           if (ticket !== undefined && !(yield* tickets.consume({ ticket, ptyID: ctx.params.ptyID })))
             return HttpServerResponse.empty({ status: 403 })
-          if (ticket === undefined && ServerAuth.required(auth) && !(yield* authorizedRequest(ctx.request, auth)))
+          if (
+            ticket === undefined &&
+            ServerAuth.required(auth) &&
+            !(yield* authorizedRequest(ctx.request, auth, yield* localIdentity(auth)))
+          )
             return HttpServerResponse.empty({ status: 401 })
 
           const cursor = Number(singleSearchParam(params, "cursor") ?? "0")

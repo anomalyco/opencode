@@ -350,6 +350,10 @@ import type {
   ExperimentalSpaceUnsubscribeOutput,
   ExperimentalSpaceResetOutput,
   ExperimentalLocationScratchOutput,
+  ExperimentalAuthRegisterInput,
+  ExperimentalAuthRegisterOutput,
+  ExperimentalAuthLoginInput,
+  ExperimentalAuthLoginOutput,
   ShellListInput,
   ShellListOutput,
   ShellCreateInput,
@@ -2364,6 +2368,32 @@ export function make(options: ClientOptions) {
               path: `/api/experimental/location/scratch`,
               successStatus: 200,
               declaredStatuses: [400, 401, 403, 404, 503],
+              empty: false,
+            },
+            requestOptions,
+          ),
+      },
+      auth: {
+        register: (input: ExperimentalAuthRegisterInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalAuthRegisterOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/auth/register`,
+              body: { username: input["username"], password: input["password"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 409, 503],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        login: (input: ExperimentalAuthLoginInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalAuthLoginOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/auth/login`,
+              body: { username: input["username"], password: input["password"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 503],
               empty: false,
             },
             requestOptions,

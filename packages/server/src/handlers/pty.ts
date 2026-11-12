@@ -10,7 +10,7 @@ import { Socket } from "effect/socket"
 import { Api } from "../api"
 import { ServerAuth } from "../auth"
 import { CorsConfig, isAllowedRequestOrigin } from "../cors"
-import { authorizedRequest, singleSearchParam } from "../middleware/authorization"
+import { authorizedRequest, localIdentity, singleSearchParam } from "../middleware/authorization"
 import { ForbiddenError, PtyNotFoundError, ServiceUnavailableError } from "@opencode/protocol/errors"
 import {
   PTY_CONNECT_TICKET_QUERY,
@@ -126,7 +126,11 @@ export const PtyHandler = HttpApiBuilder.group(Api, "server.pty", (handlers) =>
             }))
           )
             return HttpServerResponse.empty({ status: 403 })
-          if (ticket === undefined && ServerAuth.required(auth) && !(yield* authorizedRequest(ctx.request, auth)))
+          if (
+            ticket === undefined &&
+            ServerAuth.required(auth) &&
+            !(yield* authorizedRequest(ctx.request, auth, yield* localIdentity(auth)))
+          )
             return HttpServerResponse.empty({ status: 401 })
 
           return yield* Effect.gen(function* () {

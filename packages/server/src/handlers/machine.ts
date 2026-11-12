@@ -42,7 +42,7 @@ import { HttpApiSchema } from "effect/http-api"
 import { Socket } from "effect/socket"
 import { IncomingMessage } from "node:http"
 import { ServerAuth } from "../auth"
-import { authorizedRequest } from "../middleware/authorization"
+import { authorizedRequest, localIdentity } from "../middleware/authorization"
 import { ContentHeaders } from "../content-headers"
 import { serveFile } from "./fs"
 
@@ -563,7 +563,7 @@ export const makeMachine = Effect.gen(function* () {
       if (ServerAuth.required(auth)) {
         if (ticket && !ServerAuth.verifyFileTicket(ticket, text, auth))
           return yield* new UnauthorizedError({ message: "File ticket is invalid, expired or for another path" })
-        if (!ticket && !(yield* authorizedRequest(request, auth)))
+        if (!ticket && !(yield* authorizedRequest(request, auth, yield* localIdentity(auth))))
           return yield* new UnauthorizedError({ message: "Authentication required" })
       }
       const file = yield* locate(text)

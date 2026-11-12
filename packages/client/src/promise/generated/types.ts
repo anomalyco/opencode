@@ -6,7 +6,9 @@ export type ServerInfo = {
   hostname?: string | undefined
   urls: Array<string>
   paths: { tmp: string }
-  capabilities?: { persistentPty?: boolean | undefined } | undefined
+  capabilities?:
+    | { persistentPty?: boolean | undefined; auth?: { methods?: Array<"password" | "local"> | undefined } | undefined }
+    | undefined
 }
 
 export type PairingCode = { code: string; expires_in: number }
@@ -494,6 +496,8 @@ export type PushRegistered = { publicKey: string }
 export type SpaceCursor = string
 
 export type SpaceEpoch = string
+
+export type AuthSession = { token: string }
 
 export type ReferenceGitSource = { type: "git"; repository: string; branch?: string }
 
@@ -3174,6 +3178,7 @@ export type ConfigEntry =
           mcp_apps?: boolean
           no_project?: boolean
           sidebar_multi_select?: boolean
+          local_auth?: boolean
           video_generate?:
             | boolean
             | { model?: ConfigModelShort | { providerID: string; model: string; variant?: string }; duration?: number }
@@ -3660,7 +3665,11 @@ export type InvalidRequestError = {
 export const isInvalidRequestError = (value: unknown): value is InvalidRequestError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "InvalidRequestError"
 
-export type UnauthorizedError = { readonly _tag: "UnauthorizedError"; readonly message: string }
+export type UnauthorizedError = {
+  readonly _tag: "UnauthorizedError"
+  readonly message: string
+  readonly methods?: ReadonlyArray<"password" | "local"> | undefined
+}
 export const isUnauthorizedError = (value: unknown): value is UnauthorizedError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "UnauthorizedError"
 
@@ -5742,6 +5751,14 @@ export type ExperimentalSpaceUnsubscribeOutput = void
 export type ExperimentalSpaceResetOutput = void
 
 export type ExperimentalLocationScratchOutput = LocationPublicRef
+
+export type ExperimentalAuthRegisterInput = { readonly username: string; readonly password: string }
+
+export type ExperimentalAuthRegisterOutput = AuthSession
+
+export type ExperimentalAuthLoginInput = { readonly username: string; readonly password: string }
+
+export type ExperimentalAuthLoginOutput = AuthSession
 
 export type ShellListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 
