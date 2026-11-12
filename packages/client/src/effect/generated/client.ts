@@ -319,6 +319,10 @@ import type {
   ExperimentalSpaceUnsubscribeInput,
   ExperimentalSpaceUnsubscribeOutput,
   ExperimentalSpaceResetOutput,
+  ExperimentalAuthRegisterInput,
+  ExperimentalAuthRegisterOutput,
+  ExperimentalAuthLoginInput,
+  ExperimentalAuthLoginOutput,
   ShellListInput,
   ShellListOutput,
   ShellCreateInput,
@@ -2006,6 +2010,21 @@ const EndpointExperimentalSpaceUnsubscribe =
 const EndpointExperimentalSpaceReset = (raw: RawClient["server.experimental"]) => () =>
   preserveEffect<ExperimentalSpaceResetOutput>()(raw["space.reset"]({}).pipe(Effect.mapError(mapClientError)))
 
+const EndpointExperimentalAuthRegister =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalAuthRegisterInput) =>
+    preserveEffect<ExperimentalAuthRegisterOutput>()(
+      raw["auth.register"]({ payload: { username: input["username"], password: input["password"] } }).pipe(
+        Effect.mapError(mapClientError),
+      ),
+    )
+
+const EndpointExperimentalAuthLogin = (raw: RawClient["server.experimental"]) => (input: ExperimentalAuthLoginInput) =>
+  preserveEffect<ExperimentalAuthLoginOutput>()(
+    raw["auth.login"]({ payload: { username: input["username"], password: input["password"] } }).pipe(
+      Effect.mapError(mapClientError),
+    ),
+  )
+
 const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
   persistentPty: {
     read: EndpointExperimentalPersistentPtyRead(raw),
@@ -2071,6 +2090,7 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
     unsubscribe: EndpointExperimentalSpaceUnsubscribe(raw),
     reset: EndpointExperimentalSpaceReset(raw),
   },
+  auth: { register: EndpointExperimentalAuthRegister(raw), login: EndpointExperimentalAuthLogin(raw) },
 })
 
 const EndpointShellList = (raw: RawClient["server.shell"]) => (input?: ShellListInput) =>

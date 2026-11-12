@@ -18,6 +18,7 @@ import { PersistentPty } from "@opencode/core/persistent-pty"
 import { Project } from "@opencode/core/project"
 import { BlobStore } from "@opencode/core/blob-store"
 import { VideoGeneration } from "@opencode/core/video-generation"
+import { ServerIdentity } from "@opencode/core/server-identity"
 import { Worktree } from "@opencode/core/worktree"
 import { Session } from "@opencode/core/session"
 import { Instance } from "@opencode/core/instance/service"
@@ -98,6 +99,7 @@ const applicationServiceNodes = [
   PtyTicket.node,
   BrowserTunnelGateway.node,
   Credential.node,
+  ServerIdentity.node,
   WellKnown.node,
   ServerPairing.node,
   SpaceStore.node,
@@ -128,7 +130,13 @@ export function createRoutes(
   serviceURLs: () => ReadonlyArray<string> = () => [],
   overrides: LayerNode.Replacements = [],
 ) {
-  return makeRoutes(options.password ? Option.some(options.password) : Option.none(), options, serviceURLs, overrides)
+  return makeRoutes(
+    passwordOption(options),
+    ServerAuth.localRequested(options),
+    options,
+    serviceURLs,
+    overrides,
+  )
 }
 
 type InstanceNode = LayerNode.Provider<Instance.Service, never, typeof Node.tags.values.global>
@@ -145,20 +153,26 @@ export function createEmbeddedRoutes(
 ) {
   return makeRoutes(
     Option.none(),
+    false,
     options,
     () => [],
     instances ? [Instance.node.replace(instances), ...overrides] : overrides,
   )
 }
 
+function passwordOption(options: ServerOptions) {
+  return options.password ? Option.some(options.password) : Option.none()
+}
+
 function makeRoutes(
   password: Option.Option<string>,
+  local: boolean,
   options: EmbeddedRoutesOptions,
   serviceURLs: () => ReadonlyArray<string>,
   // Runtime-profile replacements (e.g. workerd) applied after the standard set, so later entries win.
   overrides: LayerNode.Replacements,
 ) {
-  const auth = ServerAuth.Config.configLayer({ password })
+  const auth = ServerAuth.Config.configLayer({ password, local })
   // Code Mode `opencode://` fetches go straight to this router, set once the router below is built. They carry the
   // server's own credential, added here after the script handed the request over, so the script never sees it.
   const credential = Option.map(password, (value) => `Basic ${Base64.encode(`opencode:${value}`)}`)
