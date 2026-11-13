@@ -37,6 +37,7 @@ export const Plugin = define({
       const watcher = yield* Watcher.Service
       const changes = yield* PubSub.sliding<string>(1)
       const watches = yield* FiberMap.make<string>()
+      const targets = yield* FiberMap.make<string>()
       const lock = Semaphore.makeUnsafe(1)
       const rules = environment.path
       const start = environment.local ? yield* fs.resolve(location.directory) : location.directory
@@ -99,6 +100,14 @@ export const Plugin = define({
           names,
           exclude: discovery.global ? undefined : new Set(globalFiles),
         })
+        // A symlinked AGENTS.md changes at its target, which the candidate watches never see. A target
+        // stays watched after the link moves on, so one that is deleted and recreated is still noticed.
+        for (const file of discovered.files) {
+          const target = yield* fs.resolve(file.path)
+          if (candidates.includes(target) || (yield* FiberMap.has(targets, target))) continue
+          const updates = yield* watcher.subscribe({ path: target, type: "file" })
+          yield* FiberMap.run(targets, target, updates.pipe(Stream.runForEach(publish)), { startImmediately: true })
+        }
         return discovered.unavailable ? Instructions.unavailable : discovered.files
       })
 
