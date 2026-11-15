@@ -124,6 +124,12 @@ jobs:
           echo ""
           echo "=== All evaluations passed ==="
 
+      # Builds the Nix node_modules tree and runs the module identity test inside it,
+      # so a regression in the install filters fails here instead of at TUI startup.
+      - name: Check dependency identity
+        timeout-minutes: 20
+        run: nix build .#checks.x86_64-linux.dependency-identity --print-build-logs
+
   nix-build-desktop:
     needs: nix-eval
     if: ${{ !github.event.pull_request.draft && (needs.nix-eval.outputs.build_desktop == 'true' || github.event_name == 'workflow_dispatch') }}
