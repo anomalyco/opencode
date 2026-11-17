@@ -219,6 +219,56 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # Kept out of `hash` and off `compute`'s needs so a failure on one platform
+  # reports itself without withholding the hash pull request for the others: the
+  # hash still describes the install, while this only reports module identity.
+  # A pull request cannot run this check, because the fixed-output derivation has
+  # to be built with the new hash and only bot/nix-hashes may add it.
+  identity:
+    needs: hash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: x86_64-linux
+            runner: blacksmith-4vcpu-ubuntu-2404
+          - system: aarch64-linux
+            runner: blacksmith-4vcpu-ubuntu-2404-arm
+          - system: aarch64-darwin
+            runner: blacksmith-6vcpu-macos-latest
+    runs-on: ${{ matrix.runner }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Setup Nix
+        uses: nixbuild/nix-quick-install-action@2c9db80fb984ceb1bcaa77cdda3fdf8cfba92035 # v34
+
+      - name: Download hash
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: hash-${{ matrix.system }}
+          path: ${{ runner.temp }}/hash
+
+      - name: Check dependency identity
+        env:
+          SYSTEM: ${{ matrix.system }}
+          HASH_FILE: ${{ runner.temp }}/hash/hash.txt
+        run: |
+          set -euo pipefail
+
+          HASH="$(tr -d '[:space:]' < "$HASH_FILE")"
+
+          # node_modules.nix only reads the entry for the current system.
+          printf '{"nodeModules":{"%s":"%s"}}\n' "$SYSTEM" "$HASH" > nix/hashes.json
+
+          # path: evaluates the working tree so the hash above is used instead of
+          # the one committed in nix/hashes.json.
+          nix build "path:$PWD#checks.${SYSTEM}.dependency-identity" --print-build-logs
+
   # Assembles nix/hashes.json from the per-system and desktop hashes and uploads it as the only input publish accepts.
   compute:
     needs: [hash, hash-desktop]
