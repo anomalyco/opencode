@@ -416,4 +416,34 @@ describe("Claude Agent web search", () => {
       expect(Exit.isSuccess(exit)).toBe(true)
     }),
   )
+
+  it.live("searches in the active account's folder when no configDir is set, and follows a switch", () =>
+    Effect.gen(function* () {
+      const personal = path.resolve("/accounts/personal")
+      const work = path.resolve("/accounts/work")
+      const claude = fakeServe()
+      yield* addPlugin(claude.io)
+      const credentials = yield* Credential.Service
+      const account = (configDir: string) =>
+        credentials.create({
+          integrationID,
+          value: Credential.External.make({
+            type: "external",
+            methodID: Integration.MethodID.make(ClaudeIntegration.METHOD_ID),
+            metadata: { [ClaudeProvider.CONFIG_DIR_KEY]: configDir },
+          }),
+        })
+      const first = yield* account(personal)
+      // The newest account is the active one
+      yield* account(work)
+      yield* eventually(offered, (offered) => offered)
+      yield* query
+      expect(claude.starts.map((start) => start.server.env?.CLAUDE_CONFIG_DIR)).toEqual([work])
+
+      // Searches share one claude, so a switch must start another in the new account's folder
+      yield* credentials.activate(first.id)
+      yield* query
+      expect(claude.starts.map((start) => start.server.env?.CLAUDE_CONFIG_DIR)).toEqual([work, personal])
+    }),
+  )
 })
