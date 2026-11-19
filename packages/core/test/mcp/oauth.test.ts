@@ -30,7 +30,7 @@ interface Options {
   readonly resource?: string
   /** The authorization server's path below the origin. */
   readonly as?: string
-  /** What the authorization server calls itself, relative to the origin; its own URL by default. */
+  /** What the authorization server calls itself, relative to the origin unless absolute; its own URL by default. */
   readonly issuer?: string
   readonly metadata?: Record<string, unknown>
   /** Only a token of `a2` is accepted at /mcp; anything else gets a 401. */
@@ -117,8 +117,9 @@ const authServer = (options: Options = {}) => {
           resource: `${origin}${options.resource ?? "/mcp"}${url.search}`,
           authorization_servers: [origin + as],
         })
+      const issuer = state.issuer ?? as
       const metadata = {
-        issuer: origin + (state.issuer ?? as),
+        issuer: URL.canParse(issuer) ? issuer : origin + issuer,
         authorization_endpoint: `${origin}${as}/authorize`,
         token_endpoint: state.tokenEndpoint ?? `${origin}${as}/token`,
         registration_endpoint: `${origin}${as}/register`,
@@ -391,6 +392,48 @@ const signIns: ReadonlyArray<{
       Effect.gen(function* () {
         expect((yield* signIn(server.url, { client_id: "client" })).sent.pathname).toBe("/authorize")
         server.state.issuer = "/other"
+        expect(String(yield* Effect.flip(signIn(server.url, { client_id: "client" })))).toContain("Issuer mismatch")
+      }),
+  },
+  {
+    // Entra's multi-tenant authorities (common, organizations) name the literal `{tenantid}` issuer template instead of
+    // the authority URL.
+    name: "accepts Entra's {tenantid} issuer template on a multi-tenant authority, and nothing else (#64854)",
+    server: { prm: "header", resource: "/mcp", as: "/organizations/v2.0", issuer: "/{tenantid}/v2.0" },
+    run: (server) =>
+      Effect.gen(function* () {
+        const { authorization, sent, redirect } = yield* signIn(server.url, { client_id: "client" })
+        expect(sent.pathname).toBe("/organizations/v2.0/authorize")
+        yield* Effect.promise(() => fetch(redirect()))
+        const result = yield* authorization.callback
+        expect(result.access).toBe("a2")
+        expect(result.metadata?.issuer).toBe(`${server.origin}/{tenantid}/v2.0`)
+        expect(result.metadata?.discovery).toEqual({
+          authorizationServer: `${server.origin}/organizations/v2.0`,
+          resource: server.url,
+        })
+        for (const issuer of [
+          "/other/v2.0",
+          "/{tenant}/v2.0",
+          "/{tenantid}/v1.0",
+          "/{tenantid}",
+          "/{tenantid}/v2.0/",
+          "/{tenantid}/v2.0?x=1",
+          "/{tenantid}/v2.0#x",
+          "/other/../{tenantid}/v2.0",
+          "https://login.example/{tenantid}/v2.0",
+          `${server.origin.replace("://", "://user@")}/{tenantid}/v2.0`,
+        ]) {
+          server.state.issuer = issuer
+          expect(String(yield* Effect.flip(signIn(server.url, { client_id: "client" })))).toContain("Issuer mismatch")
+        }
+      }),
+  },
+  {
+    name: "rejects Entra's {tenantid} issuer template when the authority has no tenant segment (#64854)",
+    server: { prm: "header", resource: "/mcp", issuer: "/{tenantid}" },
+    run: (server) =>
+      Effect.gen(function* () {
         expect(String(yield* Effect.flip(signIn(server.url, { client_id: "client" })))).toContain("Issuer mismatch")
       }),
   },
@@ -713,6 +756,40 @@ const refreshes: ReadonlyArray<{
         authorizationServer: `${server.origin}/as`,
         resource: `${server.origin}/`,
       })
+    },
+  },
+  {
+    // Entra's multi-tenant authorities name the literal `{tenantid}` issuer template (#64854).
+    name: "rediscovers through Entra's {tenantid} issuer template after a 401 (#64854)",
+    server: { prm: "header", resource: "/", as: "/organizations/v2.0", issuer: "/{tenantid}/v2.0" },
+    saved: (server) => ({
+      expires: Date.now() - 1_000,
+      metadata: { issuer: `${server.origin}/{tenantid}/v2.0` },
+    }),
+    run: async (server, saved) => {
+      await unauthorized(await saved.provider(), server.url, `Bearer resource_metadata="${server.origin}/prm"`)
+      const stored = await saved.stored()
+      expect([stored?.access, stored?.metadata?.issuer]).toEqual(["a2", `${server.origin}/{tenantid}/v2.0`])
+      expect(stored?.metadata?.discovery).toEqual({
+        authorizationServer: `${server.origin}/organizations/v2.0`,
+        resource: `${server.origin}/`,
+      })
+    },
+  },
+  {
+    name: "refreshes through a saved discovery whose issuer is Entra's {tenantid} template (#64854)",
+    server: { as: "/organizations/v2.0", issuer: "/{tenantid}/v2.0" },
+    saved: (server) => ({
+      expires: Date.now() + 10_000,
+      metadata: {
+        issuer: `${server.origin}/{tenantid}/v2.0`,
+        discovery: { authorizationServer: `${server.origin}/organizations/v2.0`, resource: server.url },
+      },
+    }),
+    run: async (server, saved) => {
+      expect(await (await saved.provider()).token()).toBe("a2")
+      expect(server.state.tokens.map((body) => body.get("grant_type"))).toEqual(["refresh_token"])
+      expect(server.state.paths).not.toContain("/mcp")
     },
   },
   {

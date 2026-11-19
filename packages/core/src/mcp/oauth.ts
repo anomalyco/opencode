@@ -144,19 +144,30 @@ const configuredDiscovery = async (input: {
   }
 }
 
+// Entra's multi-tenant authorities (common, organizations) name the literal `{tenantid}` template as the
+// issuer, which the SDK's check rejects. Forgive the tenant segment on the same origin and nothing else.
+const tenantTemplate = (expected: string, received: string) => {
+  const url = URL.parse(expected)
+  if (!url || (url.protocol !== "https:" && url.protocol !== "http:")) return false
+  if (url.username || url.password || url.search || url.hash) return false
+  const segments = url.pathname.split("/")
+  return Boolean(segments[1]) && received === url.origin + ["", "{tenantid}", ...segments.slice(2)].join("/")
+}
+
 // RFC 8414 §3.3 compares the issuer with the URL its metadata was discovered at. The SDK forgives only the trailing slash
-// URL parsing adds to that URL, not one the authorization server adds to its issuer (JumpCloud), so that is forgiven here.
-const slashOnly = (error: unknown): error is IssuerMismatchError =>
+// URL parsing adds to that URL, not one the authorization server adds to its issuer (JumpCloud), nor Entra's template.
+const forgivableIssuer = (error: unknown): error is IssuerMismatchError =>
   error instanceof IssuerMismatchError &&
   error.kind === "metadata" &&
   error.received !== undefined &&
   error.expected !== undefined &&
-  error.expected.replace(/\/$/, "") === error.received.replace(/\/$/, "")
+  (error.expected.replace(/\/$/, "") === error.received.replace(/\/$/, "") ||
+    tenantTemplate(error.expected, error.received))
 
 // Without validation any issuer passes, so the retry holds it to the one the failed check reported.
 const discover = (serverUrl: URL, options: { readonly resourceMetadataUrl?: URL; readonly fetchFn: FetchLike }) =>
   discoverOAuthServerInfo(serverUrl, options).catch(async (error: unknown) => {
-    if (!slashOnly(error)) throw error
+    if (!forgivableIssuer(error)) throw error
     const info = await discoverOAuthServerInfo(serverUrl, { ...options, skipIssuerMetadataValidation: true })
     if (info.authorizationServerMetadata?.issuer !== error.received) throw error
     return info
@@ -165,7 +176,7 @@ const discover = (serverUrl: URL, options: { readonly resourceMetadataUrl?: URL;
 /** Authorization server metadata (RFC 8414 or OpenID Connect discovery) for an issuer URL. */
 export const discoverMetadata = (authorizationServer: string, fetchFn: FetchLike) =>
   discoverAuthorizationServerMetadata(authorizationServer, { fetchFn }).catch(async (error: unknown) => {
-    if (!slashOnly(error)) throw error
+    if (!forgivableIssuer(error)) throw error
     const metadata = await discoverAuthorizationServerMetadata(authorizationServer, {
       fetchFn,
       skipIssuerValidation: true,
