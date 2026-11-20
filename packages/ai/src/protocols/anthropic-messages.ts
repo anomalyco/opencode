@@ -1173,10 +1173,15 @@ const onContentBlockStart = (
     const id = `reasoning-${event.index ?? 0}`
     const metadata =
       block.signature === undefined ? undefined : nativeMetadata(state.metadataKey, { signature: block.signature })
-    const closed = [...state.lifecycle.reasoning].reduce(
-      (lifecycle, openId) => Lifecycle.reasoningEnd(lifecycle, events, openId),
-      state.lifecycle,
-    )
+    const closed = [...state.lifecycle.reasoning].reduce((lifecycle, openId) => {
+      const signature = state.reasoningSignatures[Number(openId.slice("reasoning-".length))]?.signature
+      return Lifecycle.reasoningEnd(
+        lifecycle,
+        events,
+        openId,
+        signature === undefined ? undefined : nativeMetadata(state.metadataKey, { signature }),
+      )
+    }, state.lifecycle)
     const lifecycle = Lifecycle.reasoningStart(closed, events, id, metadata)
     return [
       {
