@@ -797,6 +797,8 @@ export class App {
           poke: coordinator.poke,
           interrupt: (sessionID) => coordinator.interrupt(sessionID),
           awaitIdle: coordinator.awaitIdle,
+          wakeIfIdle: coordinator.wakeIfIdle,
+          serialized: (_sessionID, effect) => effect,
         })
       }),
     ).pipe(Layer.provide(runnerLayer), Layer.orDie)

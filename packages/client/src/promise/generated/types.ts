@@ -3150,6 +3150,7 @@ export type ConfigEntry =
           codemode_vm?: boolean
           session_tools?: boolean
           all_flags?: boolean
+          conditional_wake?: boolean
           todo?: boolean
           media_blob?: boolean
           session_asset?: boolean
@@ -4625,6 +4626,21 @@ export type ExperimentalSessionSkillInput = {
 }
 
 export type ExperimentalSessionSkillOutput = void
+
+export type ExperimentalSessionSyntheticConditionalInput = {
+  readonly sessionID: string
+  readonly id?: string | null | undefined
+  readonly text: string
+  readonly description?: string | null | undefined
+  readonly metadata?: { readonly [x: string]: JsonValue } | undefined
+  readonly delivery?: ("steer" | "queue") | null | undefined
+  readonly experimental: { readonly wakeIfIdle: { readonly agent: string } }
+}
+
+export type ExperimentalSessionSyntheticConditionalOutput = {
+  admitted: SessionInboxSynthetic
+  wake: { started: true } | { started: false; reason: "busy" | "agent_mismatch" | "revert_staged" | "already_admitted" }
+}
 
 export type ExperimentalSessionWaitInput = { readonly sessionID: string }
 

@@ -9,6 +9,7 @@ import { Instance } from "../instance/service.js"
 import { SessionBackground } from "./background.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { SessionDoorbell } from "./doorbell.js"
+import { KeyedMutex } from "../effect/keyed-mutex.js"
 import { SessionEvent } from "./event.js"
 import { SessionInbox } from "./inbox.js"
 import { SubagentReport } from "./execution/subagent-report.js"
@@ -40,6 +41,10 @@ export interface Interface {
   readonly wake: (sessionID: SessionSchema.ID) => Effect.Effect<void>
   /** Starts a drain if the Session's doorbell rings and nothing is draining it. Never rings. */
   readonly poke: (sessionID: SessionSchema.ID) => Effect.Effect<void>
+  /** Starts one execution only if this process currently owns none for the Session. */
+  readonly wakeIfIdle: (sessionID: SessionSchema.ID) => Effect.Effect<boolean>
+  /** Serializes conditional admission with agent selection and staging a revert. */
+  readonly serialized: <A, E, R>(sessionID: SessionSchema.ID, effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
   /**
    * Interrupt active work owned by this process, silencing its doorbell even when idle. Nothing
    * revives afterwards unless `resume` finds control work to continue and rings the doorbell; once
@@ -336,6 +341,7 @@ export const layer = Layer.effect(
     holder.coordinator = coordinator
 
     interruption = coordinator.interruption
+    const serialization = KeyedMutex.makeUnsafe<SessionSchema.ID>()
     return Service.of({
       active: coordinator.active,
       isActive: coordinator.isActive,
@@ -362,6 +368,8 @@ export const layer = Layer.effect(
       resume: coordinator.run,
       wake: coordinator.wake,
       poke: coordinator.poke,
+      wakeIfIdle: coordinator.wakeIfIdle,
+      serialized: (sessionID, effect) => serialization.withLock(sessionID)(effect),
       awaitIdle: coordinator.awaitIdle,
       silenceIdle,
       recheckSubagent: (sessionID, options) =>
@@ -419,6 +427,8 @@ export const noopLayer = Layer.succeed(
     resume: () => Effect.void,
     wake: () => Effect.void,
     poke: () => Effect.void,
+    wakeIfIdle: () => Effect.succeed(false),
+    serialized: (_sessionID, effect) => effect,
     interrupt: () => Effect.succeed(false),
     awaitIdle: () => Effect.void,
     silenceIdle: () => Effect.succeed(false),
