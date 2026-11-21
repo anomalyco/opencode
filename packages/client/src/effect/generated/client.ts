@@ -99,6 +99,8 @@ import type {
   ExperimentalSessionExportOutput,
   ExperimentalSessionSkillInput,
   ExperimentalSessionSkillOutput,
+  ExperimentalSessionSyntheticConditionalInput,
+  ExperimentalSessionSyntheticConditionalOutput,
   ExperimentalSessionWaitInput,
   ExperimentalSessionWaitOutput,
   ExperimentalSessionInstructionsEntryListInput,
@@ -876,6 +878,22 @@ const EndpointExperimentalSessionSkill = (raw: RawClient["server.session"]) => (
     }).pipe(Effect.mapError(mapClientError)),
   )
 
+const EndpointExperimentalSessionSyntheticConditional =
+  (raw: RawClient["server.session"]) => (input: ExperimentalSessionSyntheticConditionalInput) =>
+    preserveEffect<ExperimentalSessionSyntheticConditionalOutput>()(
+      raw["session.syntheticConditional"]({
+        params: { sessionID: input["sessionID"] },
+        payload: {
+          id: input["id"],
+          text: input["text"],
+          description: input["description"],
+          metadata: input["metadata"],
+          delivery: input["delivery"],
+          experimental: input["experimental"],
+        },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
 const EndpointExperimentalSessionWait = (raw: RawClient["server.session"]) => (input: ExperimentalSessionWaitInput) =>
   preserveEffect<ExperimentalSessionWaitOutput>()(
     raw["session.wait"]({ params: { sessionID: input["sessionID"] } }).pipe(Effect.mapError(mapClientError)),
@@ -925,6 +943,7 @@ const adaptGroupExperimentalSession = (raw: RawClient["server.session"]) => ({
   import: EndpointExperimentalSessionImport(raw),
   export: EndpointExperimentalSessionExport(raw),
   skill: EndpointExperimentalSessionSkill(raw),
+  syntheticConditional: EndpointExperimentalSessionSyntheticConditional(raw),
   wait: EndpointExperimentalSessionWait(raw),
   instructions: {
     entry: {

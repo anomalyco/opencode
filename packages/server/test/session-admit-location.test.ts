@@ -3,11 +3,13 @@ import { expect } from "bun:test"
 import { App } from "@opencode/core/app"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
+import { Flag } from "@opencode/core/flag"
 import { Watcher } from "@opencode/core/filesystem/watcher"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { ModelsDev } from "@opencode/core/models-dev"
 import { Session } from "@opencode/core/session"
 import { SessionExecution } from "@opencode/core/session/execution"
+import { Agent } from "@opencode/schema/agent"
 import { Location } from "@opencode/schema/location"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -33,11 +35,17 @@ it.live("admits synthetic messages and compaction requests without booting or re
     const replacements: LayerNode.Replacements = [
       Global.node.replace(tempGlobalLayer),
       Database.node.replace(Database.node),
+      Flag.node.replace(Flag.testLayer([], { overrides: "conditional_wake" })),
       Bus.node.replace(Bus.node),
       App.node.replace(App.node),
       ModelsDev.node.replace(ModelsDev.configured({ fetch: false })),
       Watcher.node.replace(Watcher.configured({ enabled: false })),
-      SessionExecution.node.replace(SessionExecution.noopLayer),
+      SessionExecution.node.replace(
+        Layer.mock(SessionExecution.Service, {
+          wake: () => Effect.void,
+          wakeIfIdle: () => Effect.succeed(true),
+        }),
+      ),
     ]
 
     const context = yield* Layer.build(
@@ -88,5 +96,25 @@ it.live("admits synthetic messages and compaction requests without booting or re
     expect(strandedCompact.status).toBe(200)
 
     expect((yield* sessions.inbox(strandedSession.id)).map((item) => item.type)).toEqual(["synthetic", "compaction"])
+
+    const conditional = yield* post(`/api/experimental/session/${coldSession.id}/synthetic`, {
+      text: "conditional completion",
+      experimental: { wakeIfIdle: { agent: "build" } },
+    })
+    expect(conditional.status).toBe(200)
+    expect(yield* Effect.promise(() => conditional.json())).toMatchObject({
+      admitted: { type: "synthetic" },
+      wake: { started: false, reason: "agent_mismatch" },
+    })
+    yield* sessions.switchAgent({ sessionID: coldSession.id, agent: Agent.ID.make("build") })
+    const matching = yield* post(`/api/experimental/session/${coldSession.id}/synthetic`, {
+      text: "matched conditional completion",
+      experimental: { wakeIfIdle: { agent: "build" } },
+    })
+    expect(matching.status).toBe(200)
+    expect(yield* Effect.promise(() => matching.json())).toMatchObject({
+      admitted: { type: "synthetic" },
+      wake: { started: true },
+    })
   }),
 )

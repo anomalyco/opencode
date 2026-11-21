@@ -20,6 +20,7 @@ import {
   FormAlreadySettledError,
   FormInvalidAnswerError,
   FormNotFoundError,
+  ForbiddenError,
   InvalidCursorError,
   InvalidRequestError,
   MessageNotFoundError,
@@ -486,6 +487,37 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
           summary: "Add synthetic message",
           description:
             "Add a message the model reads as user input but the user didn't type, such as a notification. Starts the agent unless resume is false or the session has a staged revert.",
+        }),
+      ),
+    )
+    .add(
+      HttpApiEndpoint.post("session.syntheticConditional", "/api/experimental/session/:sessionID/synthetic", {
+        params: { sessionID: Session.ID },
+        payload: Schema.Struct({
+          id: SessionMessage.ID.pipe(Schema.optional),
+          text: Schema.String,
+          description: Schema.String.pipe(Schema.optional),
+          metadata: SessionMessage.Synthetic.fields.metadata,
+          delivery: SessionInbox.Delivery.pipe(Schema.optional),
+          experimental: Schema.Struct({ wakeIfIdle: Schema.Struct({ agent: Agent.ID }) }),
+        }),
+        success: Schema.Struct({
+          admitted: SessionInbox.Synthetic,
+          wake: Schema.Union([
+            Schema.Struct({ started: Schema.Literal(true) }),
+            Schema.Struct({
+              started: Schema.Literal(false),
+              reason: Schema.Literals(["busy", "agent_mismatch", "revert_staged", "already_admitted"]),
+            }),
+          ]),
+        }),
+        error: [ConflictError, SessionNotFoundError, ForbiddenError, LocationNotFoundError],
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.session.syntheticConditional",
+          summary: "Admit synthetic message and conditionally wake",
+          description:
+            "Experimental: may change without compatibility guarantees. Enable conditional_wake through OPENCODE_FLAGS or experimental.conditional_wake. Durably admits the input before atomically checking whether this process is idle, the explicitly selected agent matches experimental.wakeIfIdle.agent, and no revert is staged. The wake result is advisory; subsequent execution may still fail.",
         }),
       ),
     )

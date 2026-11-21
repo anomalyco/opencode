@@ -21,6 +21,7 @@ import { SessionRestart } from "@opencode/core/session/execution/restart"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { SessionMessage } from "@opencode/core/session/message"
+import { SessionOperationLock } from "@opencode/core/session/operation-lock"
 import { SessionRunner } from "@opencode/core/session/runner/index"
 import { SessionInboxTable, SessionTable } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
@@ -1931,6 +1932,53 @@ describe("SessionRestart background recovery", () => {
 })
 
 describe("SessionExecution interrupt continuation", () => {
+  it.effect("orders interrupt continue and stopping resume behind the session operation lock", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const sessionID = Session.ID.make("ses_continue_serialized")
+      yield* seedSessions(database, [sessionID])
+      yield* seedInbox(database, sessionID, ["steer"])
+      const running = yield* Deferred.make<void>()
+      const cleanup = yield* Deferred.make<void>()
+      const releaseCleanup = yield* Deferred.make<void>()
+      const locked = yield* Deferred.make<void>()
+      const releaseLock = yield* Deferred.make<void>()
+      const drains: boolean[] = []
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const context = yield* buildExecution(scope, (input) =>
+        Effect.suspend(() => {
+          drains.push(input.at?._tag === "Fresh" ? input.at.forced : false)
+          if (drains.length > 1) return Effect.void
+          return Deferred.succeed(running, undefined).pipe(
+            Effect.andThen(Effect.never),
+            Effect.onInterrupt(() => Deferred.succeed(cleanup, undefined).pipe(Effect.andThen(Deferred.await(releaseCleanup)))),
+          )
+        }),
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* execution.resume(sessionID).pipe(Effect.forkScoped)
+      yield* Deferred.await(running)
+      const held = yield* SessionOperationLock.serialized(
+        sessionID,
+        Deferred.succeed(locked, undefined).pipe(Effect.andThen(Deferred.await(releaseLock))),
+      ).pipe(Effect.forkChild({ startImmediately: true }))
+      yield* Deferred.await(locked)
+      const interruption = yield* execution.interrupt(sessionID, { resume: true }).pipe(Effect.forkChild)
+      expect(yield* execution.isActive(sessionID)).toBe(true)
+      expect(drains).toEqual([true])
+      yield* Deferred.succeed(releaseLock, undefined)
+      yield* Fiber.join(held)
+      expect(yield* Fiber.join(interruption)).toBe(true)
+      yield* Deferred.await(cleanup)
+      const resumed = yield* execution.resume(sessionID).pipe(Effect.forkChild)
+      yield* Deferred.succeed(releaseCleanup, undefined)
+      yield* Fiber.join(resumed)
+      yield* execution.awaitIdle(sessionID)
+      expect(drains).toEqual([true, false])
+    }),
+  )
+
   it.effect("resumes only steering input after an interrupt with continue", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
