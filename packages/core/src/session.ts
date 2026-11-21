@@ -260,7 +260,10 @@ export interface Interface {
   readonly resume: (
     sessionID: SessionSchema.ID,
   ) => Effect.Effect<void, NotFoundError | ClosedError | SessionRunner.RunError>
-  readonly interrupt: (sessionID: SessionSchema.ID, options?: { readonly resume?: boolean }) => Effect.Effect<boolean>
+  readonly interrupt: (
+    sessionID: SessionSchema.ID,
+    options?: { readonly resume?: boolean; readonly reason?: SessionExecution.InterruptReason },
+  ) => Effect.Effect<boolean>
   readonly synthetic: (
     input: Parameters<Session.Handle["synthetic"]>[0] & { sessionID: SessionSchema.ID },
   ) => ReturnType<Session.Handle["synthetic"]>
