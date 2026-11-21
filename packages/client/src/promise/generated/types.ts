@@ -3073,6 +3073,7 @@ export type ConfigEntry =
           portable_shell_scanner?: boolean
           codemode_vm?: boolean
           all_flags?: boolean
+          conditional_wake?: boolean
           todo?: boolean
           media_blob?: boolean
           artifacts?: boolean
@@ -3711,6 +3712,10 @@ export type SkillNotFoundError = {
 }
 export const isSkillNotFoundError = (value: unknown): value is SkillNotFoundError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "SkillNotFoundError"
+
+export type ForbiddenError = { readonly _tag: "ForbiddenError"; readonly message: string }
+export const isForbiddenError = (value: unknown): value is ForbiddenError =>
+  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "ForbiddenError"
 
 export type InstructionEntryValueTooLargeError = {
   readonly _tag: "InstructionEntryValueTooLargeError"
@@ -4527,6 +4532,21 @@ export type ExperimentalSessionSkillInput = {
 }
 
 export type ExperimentalSessionSkillOutput = void
+
+export type ExperimentalSessionSyntheticConditionalInput = {
+  readonly sessionID: string
+  readonly id?: string | null | undefined
+  readonly text: string
+  readonly description?: string | null | undefined
+  readonly metadata?: { readonly [x: string]: JsonValue } | undefined
+  readonly delivery?: ("steer" | "queue") | null | undefined
+  readonly experimental: { readonly wakeIfIdle: { readonly agent: string } }
+}
+
+export type ExperimentalSessionSyntheticConditionalOutput = {
+  admitted: SessionInboxSynthetic
+  wake: { started: true } | { started: false; reason: "busy" | "agent_mismatch" | "revert_staged" | "already_admitted" }
+}
 
 export type ExperimentalSessionWaitInput = { readonly sessionID: string }
 
