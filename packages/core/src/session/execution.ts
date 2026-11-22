@@ -209,16 +209,6 @@ export const layer = Layer.effect(
       isActive: coordinator.isActive,
       interrupt: (sessionID, options) =>
         Effect.gen(function* () {
-          // The type excludes "shutdown", so this only fires for unchecked callers. Die rather
-          // than reinterpret it: a shutdown settlement keeps the claim and skips going idle,
-          // which must never follow from a public interrupt call.
-          if ((options?.reason as "shutdown" | undefined) === "shutdown") {
-            return yield* Effect.die(
-              new Error(
-                'SessionExecution.interrupt does not accept "shutdown": it is only published when the process owner interrupts the execution fiber on teardown.',
-              ),
-            )
-          }
           // The user stops pending doorbells along with the current execution. Serialize
           // their retirement with report acknowledgement; later notices get fresh wakes.
           const interrupted = yield* stop(sessionID, options?.reason ?? "user")
