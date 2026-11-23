@@ -7,6 +7,7 @@ import { Context, Effect, Layer, Option, PlatformError, Schema, Stream } from "e
 import { Environment } from "./environment/index.js"
 import { UnavailableError } from "./filesystem/error.js"
 import { FileSystemSearch } from "./filesystem/search.js"
+import { FileWatch } from "./filesystem/file-watch.js"
 import { Location } from "./location.js"
 import { AbsolutePath, PositiveInt, RelativePath } from "./schema.js"
 export { Entry, Match, Submatch } from "@opencode/schema/filesystem"
@@ -142,11 +143,11 @@ const baseLayer = Layer.effect(
     const fs = yield* FSUtil.Service
     const location = yield* Location.Service
     const search = yield* FileSystemSearch.Service
+    const fileWatch = yield* FileWatch.Service
     const envPath = environment.path
     // A location with no execution plane cannot serve files; every other environment reports real
     // I/O failures through Environment.Failed, which stays a defect instead of a retryable 503.
     const unavailable = !environment.available
-
     // Directories outside the server host do not live on the host filesystem,
     // so a host realpath probe at boot would consult the wrong filesystem and
     // block construction when no matching local directory exists. Host
@@ -196,6 +197,15 @@ const baseLayer = Layer.effect(
         if (unavailable) return yield* new UnavailableError({ message: UNAVAILABLE_MESSAGE })
         // Navigation can leave the cwd without activating another Location.
         const directory = envPath.resolve(location.directory, input.path ?? ".")
+        // Watch only browsed directories, not a recursive workspace tree (which may be the user's home).
+        // Arm before reading so a change during the listing can invalidate that snapshot.
+        yield* fileWatch
+          .watch({
+            location: { directory: location.directory, workspaceID: location.workspaceID },
+            file: directory,
+            type: "children",
+          })
+          .pipe(Effect.catchTag("FileWatch.DisabledError", () => Effect.void))
         const items = yield* mapMissing(environment.files.list(directory), RelativePath.make(input.path ?? "."))
         return items
           .flatMap((item) => {
@@ -226,5 +236,5 @@ const baseLayer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer: baseLayer,
-  deps: [Environment.node, FSUtil.node, Location.node, FileSystemSearch.node],
+  deps: [Environment.node, FSUtil.node, Location.node, FileSystemSearch.node, FileWatch.node],
 })
