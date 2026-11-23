@@ -658,6 +658,7 @@ export const dict = {
   "site.hexPromo.titleDevice": "Parla al tuo dispositivo",
   "site.hexPromo.body": "Hex è un'app di dettatura gratuita e open source per Mac, Windows e Linux.",
   "site.hexPromo.get": "Scarica Hex",
+  "site.hexPromo.appStore": "Scarica su App Store",
   "site.hexPromo.later": "Magari dopo",
   "site.action.learnMoreAbout": "Scopri di più su {{name}}",
   "site.action.forOsBeta": "Scarica per {{os}}, beta Apple TestFlight",

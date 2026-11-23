@@ -638,6 +638,7 @@ export const dict = {
   "site.hexPromo.titleDevice": "對著裝置說，就能輸入",
   "site.hexPromo.body": "Hex 是免費開源的語音聽寫工具，支援 Mac、Windows 和 Linux。",
   "site.hexPromo.get": "取得 Hex",
+  "site.hexPromo.appStore": "在 App Store 下載",
   "site.hexPromo.later": "下次再說",
   "site.action.learnMoreAbout": "了解 {{name}}",
   "site.action.forOsBeta": "下載 {{os}} 版，Apple TestFlight 測試版",

@@ -661,6 +661,7 @@ export const dict = {
   "site.hexPromo.titleDevice": "Habla con tu dispositivo",
   "site.hexPromo.body": "Hex es una app de dictado por voz gratis y de código abierto para Mac, Windows y Linux.",
   "site.hexPromo.get": "Consigue Hex",
+  "site.hexPromo.appStore": "Descargar en el App Store",
   "site.hexPromo.later": "Quizá luego",
   "site.action.learnMoreAbout": "Más información sobre {{name}}",
   "site.action.forOsBeta": "Descargar para {{os}}, beta de Apple TestFlight",

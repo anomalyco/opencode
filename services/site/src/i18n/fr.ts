@@ -665,6 +665,7 @@ export const dict = {
   "site.hexPromo.titleDevice": "Parlez à votre appareil",
   "site.hexPromo.body": "Hex est une application de dictée gratuite et open source pour Mac, Windows et Linux.",
   "site.hexPromo.get": "Obtenir Hex",
+  "site.hexPromo.appStore": "Télécharger dans l'App Store",
   "site.hexPromo.later": "Plus tard",
   "site.action.learnMoreAbout": "En savoir plus sur {{name}}",
   "site.action.forOsBeta": "Télécharger pour {{os}}, bêta Apple TestFlight",

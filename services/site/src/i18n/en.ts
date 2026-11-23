@@ -328,6 +328,7 @@ export const dict = {
   "site.hexPromo.titleDevice": "Like talking to your device?",
   "site.hexPromo.body": "Hex is free, open source dictation for Mac, Windows and Linux.",
   "site.hexPromo.get": "Get Hex",
+  "site.hexPromo.appStore": "Download on the App Store",
   "site.hexPromo.later": "Maybe later",
   "site.code.copy": "Copy code",
   "site.code.failed": "Failed",

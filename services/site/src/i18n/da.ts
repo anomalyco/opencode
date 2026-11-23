@@ -654,6 +654,7 @@ export const dict = {
   "site.hexPromo.titleDevice": "Tal til din enhed",
   "site.hexPromo.body": "Hex er gratis open source-diktering til Mac, Windows og Linux.",
   "site.hexPromo.get": "Hent Hex",
+  "site.hexPromo.appStore": "Hent i App Store",
   "site.hexPromo.later": "Måske senere",
   "site.action.learnMoreAbout": "Læs mere om {{name}}",
   "site.action.forOsBeta": "Download til {{os}}, beta via Apple TestFlight",

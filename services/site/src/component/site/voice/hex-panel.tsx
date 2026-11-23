@@ -1,11 +1,14 @@
 import "./voice-mode.css"
 import { createEffect, createSignal, onCleanup, onMount, Show } from "solid-js"
 import { useI18n } from "~/context/i18n-context"
+import { detectPlatform } from "~/lib/platform"
 import { ExternalArrow, HexMark, NewTab } from "../icons"
 import { watchMenus } from "../menu-watch"
 import { prefersSheet, Sheet, type SheetControl } from "../sheet"
 
 const hexUrl = "https://anoma.ly/hex"
+/** Hex's App Store listing (Anomaly Innovations, bundle anomaly.hex.mobile), for iPhone and iPad. */
+const hexAppStoreUrl = "https://apps.apple.com/app/hex-voice-dictation-keyboard/id6836837368"
 
 /**
  * The Hex promo's pop-up (hex-promo.tsx): voice mode's Hex section (the square icon, title, line and
@@ -20,6 +23,9 @@ export default function HexPanel(props: {
 }) {
   const i18n = useI18n()
   const sheetMode = prefersSheet()
+  // The pop-up only renders in the browser, once the orb is used, so the platform is known before its
+  // first frame. iPhone and iPad (also iPadOS with a Mac user agent) go to the App Store.
+  const ios = detectPlatform() === "ios"
   const [open, setOpen] = createSignal(false)
   const title = () =>
     i18n.t(matchMedia("(pointer: coarse)").matches ? "site.hexPromo.titleDevice" : "site.hexPromo.titleComputer")
@@ -86,8 +92,14 @@ export default function HexPanel(props: {
             <p data-slot="hex-body">{i18n.t("site.hexPromo.body")}</p>
           </div>
           <div data-slot="hex-actions">
-            <a data-slot="hex-get" href={hexUrl} target="_blank" rel="noopener" onClick={() => hide(false)}>
-              {i18n.t("site.hexPromo.get")} <ExternalArrow />
+            <a
+              data-slot="hex-get"
+              href={ios ? hexAppStoreUrl : hexUrl}
+              target="_blank"
+              rel="noopener"
+              onClick={() => hide(false)}
+            >
+              {i18n.t(ios ? "site.hexPromo.appStore" : "site.hexPromo.get")} <ExternalArrow />
               <NewTab />
             </a>
             <button type="button" data-slot="hex-later" onClick={() => hide()}>

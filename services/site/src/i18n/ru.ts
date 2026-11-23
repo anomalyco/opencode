@@ -654,6 +654,7 @@ export const dict = {
   "site.hexPromo.titleDevice": "Говорите вместо того, чтобы печатать",
   "site.hexPromo.body": "Hex — бесплатная диктовка с открытым исходным кодом для Mac, Windows и Linux.",
   "site.hexPromo.get": "Скачать Hex",
+  "site.hexPromo.appStore": "Загрузите в App Store",
   "site.hexPromo.later": "Может, позже",
   "site.action.learnMoreAbout": "Подробнее о {{name}}",
   "home.console.body":

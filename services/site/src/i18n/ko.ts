@@ -647,6 +647,7 @@ export const dict = {
   "site.hexPromo.titleDevice": "기기에 말로 입력하세요",
   "site.hexPromo.body": "Hex는 Mac, Windows, Linux용 무료 오픈 소스 받아쓰기 앱입니다.",
   "site.hexPromo.get": "Hex 받기",
+  "site.hexPromo.appStore": "App Store에서 다운로드",
   "site.hexPromo.later": "나중에",
   "site.action.learnMoreAbout": "{{name}} 자세히 알아보기",
   "site.action.forOsBeta": "{{os}}용 다운로드, Apple TestFlight 베타",

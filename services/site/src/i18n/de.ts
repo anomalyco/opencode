@@ -661,6 +661,7 @@ export const dict = {
   "site.hexPromo.titleDevice": "Sprich mit deinem Gerät",
   "site.hexPromo.body": "Hex ist eine kostenlose Open-Source-Diktierapp für Mac, Windows und Linux.",
   "site.hexPromo.get": "Hex holen",
+  "site.hexPromo.appStore": "Laden im App Store",
   "site.hexPromo.later": "Vielleicht später",
   "site.action.learnMoreAbout": "Mehr über {{name}} erfahren",
   "site.action.forOsBeta": "Download für {{os}}, Beta über Apple TestFlight",

@@ -653,6 +653,7 @@ export const dict = {
   "site.hexPromo.titleDevice": "คุยกับอุปกรณ์แทนการพิมพ์",
   "site.hexPromo.body": "Hex คือแอปพิมพ์ด้วยเสียงแบบโอเพนซอร์สฟรีสำหรับ Mac, Windows และ Linux",
   "site.hexPromo.get": "ดาวน์โหลด Hex",
+  "site.hexPromo.appStore": "ดาวน์โหลดบน App Store",
   "site.hexPromo.later": "ไว้ทีหลัง",
   "site.action.learnMoreAbout": "ดูข้อมูลเพิ่มเติมเกี่ยวกับ {{name}}",
   "site.action.forOsBeta": "ดาวน์โหลดสำหรับ {{os}} เบต้า Apple TestFlight",

@@ -659,6 +659,7 @@ export const dict = {
   "site.hexPromo.titleDevice": "Lubisz mówić do urządzenia?",
   "site.hexPromo.body": "Hex to darmowe narzędzie open source do dyktowania na Mac, Windows i Linux.",
   "site.hexPromo.get": "Pobierz Hex",
+  "site.hexPromo.appStore": "Pobierz z App Store",
   "site.hexPromo.later": "Może później",
   "site.action.learnMoreAbout": "Więcej informacji – {{name}}",
   "site.action.forOsBeta": "Pobierz na {{os}}, beta w Apple TestFlight",
