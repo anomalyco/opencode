@@ -64,7 +64,6 @@ import { CorsConfig } from "./cors"
 import { handlers } from "./handlers"
 import { MachinesFlag } from "./handlers/machine"
 import { authorizationLayer } from "./middleware/authorization"
-import { interruptBodyLayer } from "./middleware/interrupt-body"
 import { schemaErrorLayer } from "./middleware/schema-error"
 import { defectResponseLayer } from "./middleware/defect-response"
 import { ServerPairing } from "./pairing"
@@ -267,7 +266,6 @@ function makeRoutes(
         HttpRouter.provideRequest(requestServices),
         Layer.merge(defectResponseLayer),
         Layer.merge(RemoteAccess.layer.pipe(Layer.provide(auth))),
-        Layer.merge(interruptBodyLayer),
         Layer.provideMerge(services),
         // MCP server names are path parameters, and clients name servers longer than find-my-way's default 100 characters.
         Layer.provideMerge(
