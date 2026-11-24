@@ -58,6 +58,37 @@ const quirks: ReadonlyArray<{
       }),
   },
   {
+    // FastMCP and the Python SDK answer a forgotten Mcp-Session-Id with a 400 body of their own wording, not the SDK's
+    // "Server not initialized", so only that one used to count as expiry and the dead id was kept forever (#66073).
+    name: "a legacy server that forgot the session answers 400 and is reconnected (#66073)",
+    server: { era: "legacy" },
+    config: {},
+    intercept: () => {
+      let forgotten: string | undefined
+      return (request, body) => {
+        const id = request.headers.get("mcp-session-id")
+        if (id === null || body?.method !== "tools/call") return undefined
+        if (forgotten === undefined) {
+          forgotten = id
+          return undefined
+        }
+        if (id !== forgotten) return undefined
+        return Response.json(
+          { jsonrpc: "2.0", id: null, error: { code: -32000, message: "Bad Request: No valid session ID provided" } },
+          { status: 400 },
+        )
+      }
+    },
+    check: (place, server) =>
+      Effect.gen(function* () {
+        yield* place.mcp.callTool({ server: "fixture", name: "echo" })
+        expect(server.seen.initializations).toBe(1)
+        yield* place.mcp.callTool({ server: "fixture", name: "echo" })
+        expect(server.seen.initializations).toBe(2)
+        expect(server.seen.sessions.size).toBe(2)
+      }),
+  },
+  {
     name: "a modern tool call whose mirrored header went stale relists and retries once",
     server: { era: "modern" },
     config: {},
