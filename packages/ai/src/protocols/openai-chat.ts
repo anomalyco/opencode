@@ -287,6 +287,8 @@ export const OpenAIChatEvent = Schema.StructWithRest(
   Schema.Struct({
     choices: optionalNull(Schema.Array(OpenAIChatChoice)),
     usage: optionalNull(OpenAIChatUsage),
+    // The tier the endpoint served the request on, which can differ from the one asked for.
+    service_tier: optionalNull(Schema.String),
     error: optionalNull(OpenAIChatError),
   }),
   [Schema.Record(Schema.String, Schema.Unknown)],
@@ -312,6 +314,7 @@ export interface ParserState {
   readonly toolCallEvents: ReadonlyArray<StreamEvent>
   readonly usage?: Usage
   readonly finish?: FinishDetails
+  readonly serviceTier?: string
   readonly lifecycle: Lifecycle.State
   readonly reasoningField?: string
   /** A scalar reasoning field (`reasoning_content`, ...) has carried text in this stream. */
@@ -1239,6 +1242,7 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
         toolCallEvents: finished?.events ?? state.toolCallEvents,
         usage,
         finish: state.finish ?? finish,
+        serviceTier: event.service_tier ?? state.serviceTier,
         lifecycle,
         reasoningField,
         reasoningTextObserved,
@@ -1303,7 +1307,11 @@ export const finishEvents = Effect.fnUntraced(function* (state: ParserState) {
   const ended = Lifecycle.reasoningEnd(started, events, "reasoning-0", metadata)
   const lifecycle = toolCallEvents.length ? Lifecycle.start(ended) : ended
   events.push(...toolCallEvents)
-  Lifecycle.finish(lifecycle, events, { ...finish, usage: state.usage })
+  Lifecycle.finish(lifecycle, events, {
+    ...finish,
+    usage: state.usage,
+    ...(state.serviceTier ? { native: { [state.metadataKey]: { serviceTier: state.serviceTier } } } : {}),
+  })
   return events
 })
 

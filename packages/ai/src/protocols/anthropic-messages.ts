@@ -472,6 +472,14 @@ const cacheControl = (breakpoints: Cache.Breakpoints, cache: CacheHint | undefin
 
 const nativeMetadata = (key: string, metadata: Record<string, unknown>): NativeMetadata => ({ [key]: metadata })
 
+// The tier Anthropic served the response on arrives inside `usage`; the step finish carries it as `serviceTier`, as
+// the Responses protocol does, so it is not lost with the raw usage.
+const withServiceTier = (metadata: NativeMetadata | undefined, usage: Usage | undefined, key: string) => {
+  const tier = usage?.native?.[key]?.service_tier
+  if (typeof tier !== "string") return metadata
+  return nativeMetadata(key, { ...metadata?.[key], serviceTier: tier })
+}
+
 const signatureFromMetadata = (metadata: NativeMetadata | undefined, key: string): string | undefined => {
   const provider = metadata?.[key]
   if (!provider) return undefined
@@ -1376,6 +1384,7 @@ const onMessageStop = Effect.fnUntraced(function* (state: ParserState) {
   const finished = Lifecycle.finish(closed, events, {
     ...(state.pendingFinish ?? { reason: "unknown" }),
     usage: state.usage,
+    native: withServiceTier(state.pendingFinish?.native, state.usage, state.metadataKey),
   })
   return [{ ...state, lifecycle: finished, tools: result.tools }, events] satisfies StepResult
 })
