@@ -58,19 +58,10 @@ fn styles(theme: &Theme) -> SyntaxTheme {
             &["operator", "keyword.operator", "punctuation.delimiter", "keyword.conditional.ternary"],
             fg(syntax.operator),
         ),
-        (
-            &[
-                "variable",
-                "variable.parameter",
-                "function.method.call",
-                "function.call",
-                "property",
-                "parameter",
-                "field",
-            ],
-            fg(syntax.variable),
-        ),
-        (&["variable.member", "function", "constructor"], fg(syntax.function)),
+        // Calls are function-colored so a bash command reads apart from its arguments (flags and values stay
+        // variable-colored), as calls do in every other grammar; keep this table equal to generateSyntax.
+        (&["variable", "variable.parameter", "property", "parameter", "field"], fg(syntax.variable)),
+        (&["variable.member", "function.call", "function.method.call", "function", "constructor"], fg(syntax.function)),
         (&["type", "module", "class", "namespace"], fg(syntax.r#type)),
         (&["type.definition"], fg(syntax.r#type).bold()),
         (&["punctuation", "punctuation.bracket"], fg(syntax.punctuation)),
