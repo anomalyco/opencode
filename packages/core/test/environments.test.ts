@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import path from "path"
 import { Effect, Layer } from "effect"
 import { Agent } from "@opencode/core/agent"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -11,7 +12,6 @@ import { Flag } from "@opencode/core/flag"
 import { InstructionDiscovery } from "@opencode/core/instruction-discovery"
 import { Location } from "@opencode/core/location"
 import { Machines } from "@opencode/core/machine/machines"
-import { MachinePath } from "@opencode/core/machine/path"
 import { Permission } from "@opencode/core/permission"
 import { Project } from "@opencode/core/project"
 import { ProjectTable } from "@opencode/core/project/sql"
@@ -161,7 +161,7 @@ describe("Environments", () => {
         const environments = yield* Environments.Service
         const local = yield* environments.get(Environment.localID)
         expect(local.id).toBe(Environment.localID)
-        expect(local.hostsServer).toBe(true)
+        expect(local.local).toBe(true)
 
         const removedID = Environment.ID.make("ghost")
         const removed = yield* environments.get(removedID)
@@ -275,11 +275,11 @@ describe("Environments", () => {
           }),
         )
         expect(localTarget.environment.id).toBe(Environment.localID)
-        expect(`${localTarget.absolute}`).toBe(`${tmp.path}/spill.txt`)
+        expect(`${localTarget.absolute}`).toBe(path.join(tmp.path, "spill.txt"))
 
         for (const bad of [`${wrkID}:~/notes`, `${wrkID}:relative`, "local:relative"]) {
           const err = yield* access.locate(bad).pipe(Effect.flip)
-          expect(err.cause).toBeInstanceOf(MachinePath.NotAbsolute)
+          expect(err.cause).toBeInstanceOf(EnvironmentPath.NotAbsolute)
         }
       }).pipe(Effect.provide(layer))
     }),
@@ -351,11 +351,11 @@ describe("Environments", () => {
         const access = yield* FileAccess.Service
         const localPrefixed = yield* access.resolve({ path: "local:/x", kind: "file" })
         expect(localPrefixed.environment.id).toBe(Environment.localID)
-        expect(`${localPrefixed.absolute}`).toBe(`${tmp.path}/local:/x`)
+        expect(`${localPrefixed.absolute}`).toBe(path.join(tmp.path, "local:/x"))
 
         const wrkPrefixed = yield* access.resolve({ path: "wrk_other:/x", kind: "file" })
         expect(wrkPrefixed.environment.id).toBe(Environment.localID)
-        expect(`${wrkPrefixed.absolute}`).toBe(`${tmp.path}/wrk_other:/x`)
+        expect(`${wrkPrefixed.absolute}`).toBe(path.join(tmp.path, "wrk_other:/x"))
         expect(calls).toEqual([])
       }).pipe(Effect.provide(layer))
     }),
