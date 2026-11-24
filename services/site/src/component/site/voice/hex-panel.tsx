@@ -2,7 +2,7 @@ import "./voice-mode.css"
 import { createEffect, createSignal, onCleanup, onMount, Show } from "solid-js"
 import { useI18n } from "~/context/i18n-context"
 import { detectPlatform } from "~/lib/platform"
-import { ExternalArrow, HexMark, NewTab } from "../icons"
+import { ExternalArrow, HexMark, NewTab, PlatformIcon } from "../icons"
 import { watchMenus } from "../menu-watch"
 import { prefersSheet, Sheet, type SheetControl } from "../sheet"
 
@@ -92,16 +92,30 @@ export default function HexPanel(props: {
             <p data-slot="hex-body">{i18n.t("site.hexPromo.body")}</p>
           </div>
           <div data-slot="hex-actions">
-            <a
-              data-slot="hex-get"
-              href={ios ? hexAppStoreUrl : hexUrl}
-              target="_blank"
-              rel="noopener"
-              onClick={() => hide(false)}
+            <Show
+              when={ios}
+              fallback={
+                <a data-slot="hex-get" href={hexUrl} target="_blank" rel="noopener" onClick={() => hide(false)}>
+                  {i18n.t("site.hexPromo.get")} <ExternalArrow />
+                  <NewTab />
+                </a>
+              }
             >
-              {i18n.t(ios ? "site.hexPromo.appStore" : "site.hexPromo.get")} <ExternalArrow />
-              <NewTab />
-            </a>
+              {/* Apple's logo and "App Store", which stays in English as Apple's name for it; the
+                  accessible name says what it does. */}
+              <a
+                data-slot="hex-get"
+                data-store="app-store"
+                href={hexAppStoreUrl}
+                target="_blank"
+                rel="noopener"
+                aria-label={i18n.t("site.newTab", { label: i18n.t("site.hexPromo.appStoreLabel") })}
+                onClick={() => hide(false)}
+              >
+                <PlatformIcon platform="iOS" />
+                App Store <ExternalArrow />
+              </a>
+            </Show>
             <button type="button" data-slot="hex-later" onClick={() => hide()}>
               {i18n.t("site.hexPromo.later")}
             </button>
