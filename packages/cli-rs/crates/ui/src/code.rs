@@ -164,6 +164,22 @@ pub fn view(app: &App, theme: &Theme, syntax: &Arc<SyntaxTheme>, filetype: Optio
         .focusable(false)
 }
 
+/// The shell command line: a muted `$` prompt and the command, highlighted as bash. The colors are parameters so
+/// the mini (whose theme is not the ui `Theme`) passes its own; the `Code` is built exactly as `view` builds it.
+pub fn command(app: &App, syntax: &Arc<SyntaxTheme>, muted: Color, base: Color, command: &str) -> View {
+    crate::grammars::register();
+    let code = Code::new(app)
+        .fg(base)
+        .syntax_theme(syntax.clone())
+        .filetype(Some("bash"))
+        .set_code(command)
+        .finish()
+        .wrap(WrapMode::Word)
+        .focusable(false)
+        .min_width(0);
+    View::new(app).row().gap(1).child(&Text::new(app, "$").fg(muted)).child(&code.grow(1.0).basis(Length::Auto))
+}
+
 /// [`view`], restyled in place by `paints`: the code keeps its highlight.
 pub fn view_painted(app: &App, theme: &Theme, filetype: Option<&str>, content: &str, paints: &Paints) -> Code {
     let code = view(app, theme, &syntax_theme(theme), filetype, content);

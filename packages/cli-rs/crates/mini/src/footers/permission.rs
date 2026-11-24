@@ -151,6 +151,8 @@ pub struct Info {
     pub patch: Option<String>,
     /// The file the diff belongs to, for its highlighting.
     pub file: Option<String>,
+    /// The raw command of a shell request, for the highlighted command line.
+    pub command: Option<String>,
 }
 
 /// `permissionInfo`: the presentation, flattened to ASCII lines in mono.
@@ -171,6 +173,7 @@ pub fn info(request: &Request, format_path: &dyn Fn(&str) -> String, mono: bool)
             diff: info.diff,
             patch: info.patch,
             file: info.file,
+            command: info.command,
         };
     }
     Info {
@@ -185,6 +188,7 @@ pub fn info(request: &Request, format_path: &dyn Fn(&str) -> String, mono: bool)
         diff: None,
         patch: None,
         file: None,
+        command: None,
     }
 }
 
@@ -378,11 +382,20 @@ pub fn paint(app: &App, root: &View, body: &Body<'_>) -> Painted {
         } else if info.lines.is_empty() {
             content.add(&line("No diff provided".to_owned(), theme.muted));
         } else {
-            let lines = View::new(app).column().width(Length::percent(100.0)).shrink(0.0).gap(gap);
-            for text in &info.lines {
-                lines.add(&line(text.clone(), theme.text));
+            // A shell command draws as a highlighted command line; without a syntax theme, as plain lines.
+            match (&info.command, &body.run.syntax) {
+                (Some(command), Some(syntax)) => {
+                    let row = opencode_ui::code::command(app, syntax, theme.muted, theme.text, command);
+                    content.add(&row.width(Length::percent(100.0)).shrink(0.0));
+                }
+                _ => {
+                    let lines = View::new(app).column().width(Length::percent(100.0)).shrink(0.0).gap(gap);
+                    for text in &info.lines {
+                        lines.add(&line(text.clone(), theme.text));
+                    }
+                    content.add(&lines);
+                }
             }
-            content.add(&lines);
         }
     } else {
         let save = body.request.info.save.as_deref().unwrap_or_default();

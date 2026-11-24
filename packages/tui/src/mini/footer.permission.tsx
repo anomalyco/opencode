@@ -33,6 +33,7 @@ import { toolFiletype } from "./tool"
 import { transparent, type RunBlockTheme, type RunFooterTheme } from "./theme"
 import type { MiniPermissionRequest, PermissionReply } from "./types"
 import { PatchDiff } from "../component/patch-diff"
+import { ShellCommand } from "../component/shell-command"
 
 function buttons(
   list: PermissionOption[],
@@ -415,15 +416,29 @@ export function RunPermissionBody(props: {
                       <Show
                         when={info().patch}
                         fallback={
-                          <box width="100%" flexDirection="column" flexShrink={0} gap={compact() ? 0 : 1}>
-                            <For each={info().lines}>
-                              {(line) => (
-                                <text width="100%" fg={props.theme.text} wrapMode="word" flexShrink={0}>
-                                  {line}
-                                </text>
-                              )}
-                            </For>
-                          </box>
+                          <Show
+                            when={!props.mono && info().command && props.block.syntax}
+                            fallback={
+                              <box width="100%" flexDirection="column" flexShrink={0} gap={compact() ? 0 : 1}>
+                                <For each={info().lines}>
+                                  {(line) => (
+                                    <text width="100%" fg={props.theme.text} wrapMode="word" flexShrink={0}>
+                                      {line}
+                                    </text>
+                                  )}
+                                </For>
+                              </box>
+                            }
+                          >
+                            <box width="100%" flexShrink={0}>
+                              <ShellCommand
+                                command={info().command!}
+                                muted={props.theme.muted}
+                                base={props.theme.text}
+                                syntaxStyle={props.block.syntax!}
+                              />
+                            </box>
+                          </Show>
                         }
                       >
                         {(patch) => (

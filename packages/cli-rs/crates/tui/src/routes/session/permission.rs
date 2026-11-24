@@ -696,6 +696,18 @@ fn presentation_body(tui: &Tui, theme: &Theme, request: &PermissionRequest, curr
         }
         return view.child(&Text::new(app, "Patterns").fg(theme.text.muted)).child(&patterns);
     }
+    if request.action == "shell"
+        && let Some(command) = &current.command
+    {
+        let syntax = opencode_ui::code::syntax_theme(theme);
+        return View::new(app).column().padding_edge(Edge::Left, 1).child(&opencode_ui::code::command(
+            app,
+            &syntax,
+            theme.text.muted,
+            theme.text.base,
+            command,
+        ));
+    }
     let color = if matches!(request.action.as_str(), "shell" | "subagent" | "task") {
         theme.text.base
     } else {
