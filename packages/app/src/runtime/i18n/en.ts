@@ -1488,6 +1488,9 @@ export const dict = {
   "settings.general.row.keepServiceRunning.title": "Keep running in the background",
   "settings.general.row.keepServiceRunning.description":
     "Keep sessions, terminals and MCP servers going after you quit. Turn off to stop OpenCode, including for the CLI, when the app quits",
+  "settings.general.row.taskbarProgress.title": "Taskbar progress",
+  "settings.general.row.taskbarProgress.description":
+    "Show session progress on the Windows taskbar button",
 
   "sound.option.none": "None",
   "sound.option.alert01": "Alert 01",
