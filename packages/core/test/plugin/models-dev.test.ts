@@ -1,5 +1,6 @@
 import path from "path"
 import { describe, expect } from "bun:test"
+import { Document, Info } from "@opencode/schema/config"
 import { Money } from "@opencode/schema/money"
 import { Context, Effect, Exit, Layer, Scope } from "effect"
 import { TestClock } from "effect/testing"
@@ -7,9 +8,12 @@ import { Integration } from "@opencode/core/integration"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Bus } from "@opencode/core/bus"
+import { Config } from "@opencode/core/config"
+import { ConfigProviderPlugin } from "@opencode/core/config/plugin/provider"
 import { Flag } from "@opencode/core/flag"
 import { Location } from "@opencode/core/location"
 import { Model } from "@opencode/core/model"
+import { ModelResolver } from "@opencode/core/model-resolver"
 import { ModelsDev } from "@opencode/core/models-dev"
 import { ModelsDevPlugin } from "@opencode/core/plugin/models-dev"
 import { Plugin } from "@opencode/core/plugin"
@@ -125,6 +129,130 @@ const richSnapshot = (name = "Acme") => {
 }
 
 describe("ModelsDevPlugin", () => {
+  isolated.effect("uses recommended Bedrock Runtime APIs but honors an explicit model package", () =>
+    Effect.gen(function* () {
+      const providerID = Provider.ID.amazonBedrock
+      const kimi = Model.ID.make("global.moonshotai.kimi-k3.1")
+      const glm = Model.ID.make("us.zai.glm-5.3")
+      const claude = Model.ID.make("global.anthropic.claude-sonnet-4-6")
+      const nova = Model.ID.make("global.amazon.nova-2-lite-v1:0")
+      const first = Model.ID.make("us.moonshotai.kimi-k3.1")
+      const converse = "@opencode/ai/providers/amazon-bedrock"
+      const explicitConverse = "@opencode/ai/providers/amazon-bedrock/converse"
+      const chat = "@opencode/ai/providers/amazon-bedrock/chat"
+      const responses = "@opencode/ai/providers/amazon-bedrock/responses"
+      const endpoint = "https://bedrock-runtime.${AWS_REGION}.amazonaws.com"
+      const api = {
+        converse: { base_url: endpoint, sdk: { opencodeai: converse } },
+        "chat-completions": { base_url: `${endpoint}/openai/v1`, sdk: { opencodeai: chat } },
+        responses: { base_url: `${endpoint}/openai/v1`, sdk: { opencodeai: responses } },
+      }
+      const entry = (
+        id: Model.ID,
+        recommended_api?: string,
+        routes: Record<string, (typeof api)[keyof typeof api]> = api,
+      ) => ({
+        id,
+        name: id,
+        type: "chat",
+        release_date: "2026-01-01",
+        modalities: { input: ["text"], output: ["text"] },
+        capabilities: { tools: { supported: true }, reasoning: { supported: true, effort: ["low", "max"] } },
+        limit: { context: 128_000, output: 8192 },
+        api: routes,
+        recommended_api,
+      })
+      const data = yield* ModelsDev.decodeSnapshot(
+        JSON.stringify({
+          [providerID]: {
+            id: providerID,
+            name: "Amazon Bedrock",
+            env: [],
+            models: {
+              [kimi]: entry(kimi, "chat-completions"),
+              [glm]: entry(glm, "responses"),
+              [claude]: entry(claude, "messages", {
+                converse: api.converse,
+                messages: {
+                  base_url: `${endpoint}/anthropic`,
+                  sdk: { opencodeai: "@opencode/ai/providers/amazon-bedrock/messages" },
+                },
+              }),
+              [nova]: entry(nova),
+              [first]: entry(first, undefined, {
+                "chat-completions": api["chat-completions"],
+                converse: api.converse,
+                responses: api.responses,
+              }),
+            },
+          },
+        }),
+      )
+      const source = ModelsDev.Service.of({ get: () => Effect.succeed(data), refresh: () => Effect.void })
+      const location = yield* owner
+      const config = Context.get(location.context, Config.Test)
+      const settings = { region: "us-west-2", profile: "work", baseURL: "https://vpce.${AWS_REGION}.test" }
+      yield* config.setEntries([
+        new Document({ type: "document", info: Info.make({ providers: { [providerID]: { settings } } }) }),
+      ])
+      yield* ModelsDevPlugin.effect(location.host).pipe(
+        Effect.provideService(ModelsDev.Service, source),
+        Effect.provideContext(location.context),
+      )
+      yield* ConfigProviderPlugin.Plugin.effect(location.host).pipe(Effect.provideContext(location.context))
+      yield* activate(location.providers)
+
+      const resolve = (id: Model.ID) =>
+        location.models.get(providerID, id).pipe(
+          Effect.map(required),
+          Effect.flatMap((model) => ModelResolver.fromCatalogModel(model)),
+        )
+      const selected = yield* resolve(kimi)
+      expect(selected.api).toMatchObject({
+        name: "chat-completions",
+        baseURL: "https://vpce.us-west-2.test/openai/v1",
+        metadataKey: "bedrock-runtime",
+      })
+      expect(String(selected.id)).toBe(kimi)
+      expect((yield* location.models.get(providerID, kimi))?.variants).toContainEqual({
+        id: Model.VariantID.make("max"),
+        settings: { reasoningEffort: "max" },
+      })
+      expect((yield* resolve(glm)).api).toMatchObject({ name: "responses", metadataKey: "bedrock-runtime" })
+      const selectedClaude = yield* resolve(claude)
+      expect(selectedClaude.api).toMatchObject({
+        name: "messages",
+        baseURL: "https://vpce.us-west-2.test/anthropic/v1",
+        metadataKey: "bedrock-runtime",
+      })
+      expect((yield* location.models.get(providerID, claude))?.variants).toContainEqual({
+        id: Model.VariantID.make("max"),
+        settings: { thinking: { type: "adaptive", display: "summarized" }, effort: "max" },
+      })
+      expect((yield* resolve(nova)).api).toMatchObject({ name: "converse", metadataKey: "bedrock" })
+      expect((yield* resolve(first)).api.name).toBe("chat-completions")
+
+      yield* config.setEntries([
+        new Document({
+          type: "document",
+          info: Info.make({
+            providers: { [providerID]: { settings, models: { [kimi]: { package: explicitConverse } } } },
+          }),
+        }),
+      ])
+      yield* ConfigProviderPlugin.Plugin.effect(location.host).pipe(Effect.provideContext(location.context))
+      expect((yield* resolve(kimi)).api).toMatchObject({
+        name: "converse",
+        baseURL: "https://vpce.us-west-2.test",
+        metadataKey: "bedrock",
+      })
+      expect((yield* location.models.get(providerID, kimi))?.variants).toContainEqual({
+        id: Model.VariantID.make("low"),
+        body: { additionalModelRequestFields: { reasoningConfig: { type: "enabled", maxReasoningEffort: "low" } } },
+      })
+    }),
+  )
+
   isolated.effect("uses the recommended API and its variants", () =>
     Effect.gen(function* () {
       const providerID = Provider.ID.make("acme")

@@ -142,6 +142,8 @@ export interface ResolveAuthInput {
 export interface ResolveAuthOptions {
   readonly service?: string
   readonly name?: string
+  /** Send a Bedrock API key in this header instead of Authorization. */
+  readonly apiKeyHeader?: string
   /** `sigv4` ignores an ambient `AWS_BEARER_TOKEN_BEDROCK`; `bearer` is validated by the caller. */
   readonly mode?: "bearer" | "sigv4"
 }
@@ -155,7 +157,10 @@ export const auth = (input: ResolveAuthInput, options: ResolveAuthOptions = {}) 
   Auth.custom((request) =>
     Effect.gen(function* () {
       const token = yield* bearerToken(input, options.mode)
-      if (token !== undefined) return yield* Auth.toEffect(Auth.bearer(token))(request)
+      if (token !== undefined)
+        return yield* Auth.toEffect(
+          options.apiKeyHeader === undefined ? Auth.bearer(token) : Auth.header(options.apiKeyHeader, token),
+        )(request)
       const scope = region(input)
       const resolved = Effect.isEffect(scope) ? yield* scope : scope
       const source =

@@ -602,6 +602,7 @@ const PROTOCOLS = new Map(
       [
         openResponses,
         [
+          "@opencode/ai/providers/amazon-bedrock/responses",
           "@opencode/ai/providers/openai-compatible/responses",
           "@opencode/ai/providers/openai-compatible-responses",
           "@opencode/ai/providers/google-vertex/responses",
@@ -616,6 +617,7 @@ const PROTOCOLS = new Map(
         [
           "@opencode/ai/providers/openai/chat",
           "@opencode/ai/providers/azure/chat",
+          "@opencode/ai/providers/amazon-bedrock/chat",
           "@opencode/ai/providers/amazon-bedrock/mantle/chat",
           "@opencode/ai/providers/cerebras",
           "@opencode/ai/providers/cohere/chat",
@@ -634,6 +636,7 @@ const PROTOCOLS = new Map(
         [
           "@opencode/ai/providers/anthropic",
           "@opencode/ai/providers/anthropic-compatible",
+          "@opencode/ai/providers/amazon-bedrock/messages",
           "@opencode/ai/providers/amazon-bedrock/mantle/messages",
           "@opencode/ai/providers/azure/messages",
           "@opencode/ai/providers/google-vertex/messages",
@@ -678,7 +681,7 @@ const PROTOCOLS = new Map(
       [alibabaMessages, ["@opencode/ai/providers/alibaba/messages"]],
       [moonshotMessages, ["@opencode/ai/providers/moonshot/messages"]],
       [zaiMessages, ["@opencode/ai/providers/zai-coding-plan/messages"]],
-      [bedrockConverse, ["@opencode/ai/providers/amazon-bedrock"]],
+      [bedrockConverse, ["@opencode/ai/providers/amazon-bedrock", "@opencode/ai/providers/amazon-bedrock/converse"]],
       [cohere, ["@opencode/ai/providers/cohere"]],
       [openrouter, ["@opencode/ai/providers/openrouter"]],
       [cloudflareAIGateway, ["@opencode/ai/providers/cloudflare-ai-gateway"]],
