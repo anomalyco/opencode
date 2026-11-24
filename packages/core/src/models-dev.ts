@@ -199,6 +199,10 @@ type Route = {
 // only happens when no baseURL is set. The catalog's URL for them is a template or SDK default.
 const BUILDS_OWN_URL = new Set([
   "@opencode/ai/providers/amazon-bedrock",
+  "@opencode/ai/providers/amazon-bedrock/chat",
+  "@opencode/ai/providers/amazon-bedrock/converse",
+  "@opencode/ai/providers/amazon-bedrock/messages",
+  "@opencode/ai/providers/amazon-bedrock/responses",
   "@opencode/ai/providers/azure/chat",
   "@opencode/ai/providers/azure/images",
   "@opencode/ai/providers/azure/messages",
