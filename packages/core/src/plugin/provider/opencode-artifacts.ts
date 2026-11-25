@@ -7,6 +7,7 @@ import { Session } from "@opencode/schema/session"
 import { Effect, Schema } from "effect"
 import { type HttpClient, HttpClientResponse } from "effect/http"
 import { ConsoleAccess } from "../../console-access.js"
+import type { Credential } from "../../credential.js"
 import { IntegrationConnection } from "../../integration/connection.js"
 import { OpencodeWatches } from "./opencode-watches.js"
 
@@ -94,16 +95,7 @@ export const make = Effect.fnUntraced(function* (ctx: Context, http: HttpClient.
       prompt:
         "Artifacts are private pages the workspace's members open and comment on inside OpenCode Console. Each needs an index.html or index.md at its root." +
         (wakes ? " Comments wake this session." : ""),
-      // The workspace the sign-in chose; an API key carries none, so the sign-in itself stands for it.
-      destination: () =>
-        ctx.integration.connection
-          .resolve(connection)
-          .pipe(
-            Effect.map(
-              (credential) =>
-                `console:${typeof credential?.metadata?.orgID === "string" ? credential.metadata.orgID : IntegrationConnection.key(connection)}`,
-            ),
-          ),
+      destination: () => ctx.integration.connection.resolve(connection).pipe(Effect.flatMap(workspaceOf)),
       create: (input) =>
         Effect.gen(function* () {
           // A suffix from the ID, so two artifacts with one title never publish over each other.
@@ -164,6 +156,28 @@ export const make = Effect.fnUntraced(function* (ctx: Context, http: HttpClient.
 
   return { sync }
 })
+
+/**
+ * The Console workspace a credential publishes to: the one its sign-in chose, or for an API key, which names none, a
+ * fingerprint of the key. Another Console server is named too.
+ */
+function workspaceOf(credential: Credential.Value | undefined) {
+  if (!credential || credential.type === "external") return Effect.fail(new Error("OpenCode Console is not connected"))
+  const metadata = credential.metadata
+  const workspace =
+    typeof metadata?.orgID === "string"
+      ? metadata.orgID
+      : credential.type === "key"
+        ? `key-${createHash("sha256").update(credential.key).digest("hex").slice(0, 12)}`
+        : typeof metadata?.accountID === "string"
+          ? `account-${metadata.accountID}`
+          : undefined
+  if (workspace === undefined) return Effect.fail(new Error("OpenCode Console's sign-in names no workspace"))
+  const server = ConsoleAccess.server(credential)
+  return Effect.succeed(
+    server === ConsoleAccess.defaultServer ? `console:${workspace}` : `console:${new URL(server).host}:${workspace}`,
+  )
+}
 
 /** Console's slug rules: lowercase letters, digits and single dashes, at most 54 characters. */
 function slugify(name: string) {
