@@ -40,11 +40,14 @@ export async function lookupHomeSession(ctx: ServerCtx, sessionID: string, signa
   return session && !session.time.archived ? session : undefined
 }
 
-/** Quiet projects can be missing entirely from the bounded server-wide index. Search each checkout directly. */
+/**
+ * Quiet projects can be missing entirely from the bounded server-wide index. Search each checkout directly.
+ * An `undefined` entry in `directories` lists every directory on the server.
+ */
 export function projectSessionsQuery(
   conn: ServerConnection.Any | undefined,
   ctx: ServerCtx | undefined,
-  directories: string[] | undefined,
+  directories: (string | undefined)[] | undefined,
   search = "",
 ) {
   return queryOptions({

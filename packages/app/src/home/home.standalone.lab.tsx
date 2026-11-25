@@ -158,6 +158,8 @@ function HomeLab(props: HomeArgs) {
       records,
       groups: createMemo(() => groupSessions(records(), language)),
       searchRecords: records,
+      search() {},
+      searching: () => false,
       loading: () => state.scenario === "loading",
       retry: () => setState("scenario", "populated"),
     },

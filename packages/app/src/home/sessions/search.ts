@@ -4,14 +4,9 @@ import { useServers } from "@/runtime/server/registry"
 import { displayName } from "@opencode/ui/project-avatar"
 import { sessionLabel } from "@/session/title"
 import { makeEventListener } from "@solid-primitives/event-listener"
-import { createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js"
+import { createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js"
 import type { HomeController } from "../model"
-import {
-  groupSessions,
-  homeSessionSearchKey,
-  type HomeSessionRecord,
-  type HomeSessionsController,
-} from "./controller"
+import { groupSessions, homeSessionSearchKey, type HomeSessionRecord, type HomeSessionsController } from "./controller"
 import {
   INITIAL_HOME_SESSION_SEARCH_STATE,
   selectSearchExact,
@@ -46,6 +41,14 @@ export function createHomeSessionSearchController(
   let list: HTMLDivElement | undefined
   const query = createMemo(() => selectSearchQuery(searchState()))
   const highlighted = createMemo(() => selectSearchHighlighted(searchState()))
+
+  createEffect(
+    on(query, (value) => {
+      if (!value) return void sessions.data.search("")
+      const timer = setTimeout(() => sessions.data.search(value), 150)
+      onCleanup(() => clearTimeout(timer))
+    }),
+  )
 
   const dispatch = (event: HomeSessionSearchEvent) =>
     untrack(() => {
@@ -184,7 +187,7 @@ export function createHomeSessionSearchController(
       close,
     },
     result: {
-      loading: () => sessions.data.loading() || selectSearchLookingUp(searchState()),
+      loading: () => sessions.data.loading() || sessions.data.searching() || selectSearchLookingUp(searchState()),
       list: results,
       groups,
       active,
