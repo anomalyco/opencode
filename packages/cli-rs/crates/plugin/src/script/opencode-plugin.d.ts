@@ -1520,6 +1520,7 @@ declare module "opencode:plugin" {
         }
       }
       subagent_depth?: number
+      stream_delta_interval_ms?: number
       location_idle_timeout?: string | false
       machine_relays?: string[] | false
       policies?: Array<{
