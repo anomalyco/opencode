@@ -1,9 +1,9 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "299f6f56-af17-451c-beb0-4ed58576b901",
+  "id": "e91c71cd-718f-4ab8-b3d9-8ff190e66ec0",
   "prevIds": [
-    "f6a01ce9-5643-4a23-aa7c-a8e90b9ad075"
+    "299f6f56-af17-451c-beb0-4ed58576b901"
   ],
   "ddl": [
     {
@@ -393,6 +393,46 @@
       "default": null,
       "generated": null,
       "name": "url",
+      "entityType": "columns",
+      "table": "artifact"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "visibility",
+      "entityType": "columns",
+      "table": "artifact"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "destination",
+      "entityType": "columns",
+      "table": "artifact"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": "'{\"spa\":false,\"bindings\":[],\"crons\":[]}'",
+      "generated": null,
+      "name": "manifest",
+      "entityType": "columns",
+      "table": "artifact"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "receipt",
       "entityType": "columns",
       "table": "artifact"
     },
