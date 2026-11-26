@@ -32,7 +32,8 @@ const baseURL = "https://generativelanguage.googleapis.com/v1beta"
 const modelPackage = "@opencode/ai/providers/google/interactions"
 // Google sends a refresh token only with fresh consent, so a sign-in that got none asks for consent next time.
 const reconsentKey = "google-ai-plan-reconsent"
-// The release models with Google's official names. Other IDs fail on the per-user quota endpoint.
+// The release models with Google's official names, Google's default first. Other IDs fail on the per-user quota
+// endpoint.
 const models: Record<string, string> = {
   "gemini-4-hydrogen": "Gemini 4 Hydrogen",
   "gemini-4-neon": "Gemini 4 Neon",
@@ -111,8 +112,9 @@ export const GoogleAIPlanPlugin = define({
           package: modelPackage,
           settings: { baseURL },
         },
-        models: Array.from(google.models.values())
-          .filter((model) => model.id in models)
+        // In the order of `models`, so Hydrogen, Google's recommended default, is the first choice after sign-in.
+        models: Object.keys(models)
+          .flatMap((id) => Array.from(google.models.values()).filter((model) => model.id === id))
           .map((model) => ({
             ...model,
             providerID,

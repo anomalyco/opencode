@@ -335,3 +335,23 @@ it.live("asks for consent again after Google returns no refresh token", () =>
     expect(new URL(second.url).searchParams.get("prompt")).toBe("consent")
   }),
 )
+
+it.effect("lists the plan models with Hydrogen first, whatever the catalog's order", () =>
+  Effect.gen(function* () {
+    const providers = yield* Provider.Service
+    yield* providers.transform((editor) => {
+      for (const id of ["gemini-4-neon", "gemini-2.5-pro", "gemini-4-hydrogen", "gemini-4-carbon"])
+        editor.models.update(Provider.ID.make("google"), Model.ID.make(id), () => {})
+    })
+    const plugin = yield* Plugin.Service
+    yield* GoogleAIPlanPlugin.effect(yield* PluginHost.make(plugin, "test")).pipe(
+      Effect.provide(Flag.testLayer([], { overrides: "google_ai_plan" })),
+    )
+    const plan = (yield* providers.snapshot()).records.get(Provider.ID.make("google-ai-plan"))
+    expect(Array.from(plan?.models.keys() ?? [], String)).toEqual([
+      "gemini-4-hydrogen",
+      "gemini-4-neon",
+      "gemini-4-carbon",
+    ])
+  }),
+)
