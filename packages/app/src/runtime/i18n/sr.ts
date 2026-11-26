@@ -1003,7 +1003,7 @@ export const dict = {
   "provider.connect.form.minItems": "Изаберите најмање {{count}}",
   "provider.connect.form.maxItems": "Изаберите највише {{count}}",
   "provider.connect.oauth.auto.description":
-    "Отвориће се прегледач да бисте се пријавили на {{provider}}. Вратите се овде када завршите.",
+    "Отвориће се прегледач да бисте се пријавили. Вратите се овде када завршите.",
   "provider.connect.oauth.code.description":
     "Отвориће се прегледач да бисте се пријавили на {{provider}}. Испод налепите ауторизациони код који добијете.",
   "provider.connect.oauth.openBrowser": "Отвори прегледач",
@@ -1376,8 +1376,7 @@ export const dict = {
     "Прикажи подагенте одвојено. Групиши осталу активност са скупљеним детаљима.",
   "settings.timeline.description.quiet": "Прикажи подагенте одвојено и групиши измене. Сакриј осталу активност.",
   "settings.timeline.row.foldUserMessages.title": "Скупи дуге поруке",
-  "settings.timeline.row.foldUserMessages.description":
-    "Скупи ваше поруке дуже од 12 редова иза дугмета Прочитај више",
+  "settings.timeline.row.foldUserMessages.description": "Скупи ваше поруке дуже од 12 редова иза дугмета Прочитај више",
   "settings.timeline.row.turnDiffs.title": "Промењене датотеке",
   "settings.timeline.row.turnDiffs.description": "Наведи датотеке које је сваки корак променио када се заврши",
   "settings.timeline.category.commentary": "Коментари",

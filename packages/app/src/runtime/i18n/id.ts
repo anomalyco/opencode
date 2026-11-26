@@ -1053,7 +1053,7 @@ export const dict = {
   "provider.connect.form.minItems": "Pilih setidaknya {{count}}",
   "provider.connect.form.maxItems": "Pilih paling banyak {{count}}",
   "provider.connect.oauth.auto.description":
-    "Peramban Anda akan terbuka agar Anda dapat masuk ke {{provider}}. Kembali ke sini setelah selesai.",
+    "Peramban Anda akan terbuka agar Anda dapat masuk. Kembali ke sini setelah selesai.",
   "provider.connect.oauth.code.description":
     "Peramban Anda akan terbuka agar Anda dapat masuk ke {{provider}}. Tempel kode otorisasi yang diberikan di bawah.",
   "provider.connect.oauth.openBrowser": "Buka peramban",

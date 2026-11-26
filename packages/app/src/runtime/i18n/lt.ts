@@ -1006,8 +1006,7 @@ export const dict = {
   "provider.connect.form.selectOne": "Pasirinkite bent vieną parinktį",
   "provider.connect.form.minItems": "Pasirinkite bent {{count}}",
   "provider.connect.form.maxItems": "Pasirinkite ne daugiau kaip {{count}}",
-  "provider.connect.oauth.auto.description":
-    "Atsivers naršyklė, kad galėtumėte prisijungti prie {{provider}}. Baigę grįžkite čia.",
+  "provider.connect.oauth.auto.description": "Atsivers naršyklė, kad galėtumėte prisijungti. Baigę grįžkite čia.",
   "provider.connect.oauth.code.description":
     "Atsivers naršyklė, kad galėtumėte prisijungti prie {{provider}}. Žemiau įklijuokite gautą autorizacijos kodą.",
   "provider.connect.oauth.openBrowser": "Atverti naršyklę",

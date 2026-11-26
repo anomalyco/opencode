@@ -1014,7 +1014,7 @@ export const dict = {
   "provider.connect.form.selectOne": "请至少选择一个选项",
   "provider.connect.form.minItems": "请至少选择 {{count}} 项",
   "provider.connect.form.maxItems": "最多选择 {{count}} 项",
-  "provider.connect.oauth.auto.description": "浏览器将打开，以便你登录 {{provider}}。完成后请返回此处。",
+  "provider.connect.oauth.auto.description": "浏览器将打开，以便你登录。完成后请返回此处。",
   "provider.connect.oauth.code.description": "浏览器将打开，以便你登录 {{provider}}。请将获得的授权码粘贴到下方。",
   "provider.connect.oauth.openBrowser": "打开浏览器",
   "provider.connect.oauth.browserFailed": "无法打开你的浏览器。请选择“打开浏览器”重试。",

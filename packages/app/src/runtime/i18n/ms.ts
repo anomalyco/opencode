@@ -988,7 +988,7 @@ export const dict = {
   "provider.connect.form.minItems": "Pilih sekurang-kurangnya {{count}}",
   "provider.connect.form.maxItems": "Pilih paling banyak {{count}}",
   "provider.connect.oauth.auto.description":
-    "Pelayar anda akan dibuka supaya anda boleh log masuk ke {{provider}}. Kembali ke sini apabila selesai.",
+    "Pelayar anda akan dibuka supaya anda boleh log masuk. Kembali ke sini apabila selesai.",
   "provider.connect.oauth.code.description":
     "Pelayar anda akan dibuka supaya anda boleh log masuk ke {{provider}}. Tampal kod kebenaran yang diberikan di bawah.",
   "provider.connect.oauth.openBrowser": "Buka pelayar",

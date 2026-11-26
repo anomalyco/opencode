@@ -1023,7 +1023,7 @@ export const dict = {
   "provider.connect.form.minItems": "މަދުވެގެން ⁨{{count}}⁩ ހޮވާށެވެ",
   "provider.connect.form.maxItems": "ގިނަވެގެން ⁨{{count}}⁩ ހޮވާށެވެ",
   "provider.connect.oauth.auto.description":
-    "⁨{{provider}}⁩ އަށް ސައިން އިން ވުމަށް ތިބާގެ ބްރައުޒަރ ހުޅުވޭނެއެވެ. ނިމުމުން މިތަނަށް އެނބުރި އާދޭށެވެ.",
+    "ސައިން އިން ވުމަށް ތިބާގެ ބްރައުޒަރ ހުޅުވޭނެއެވެ. ނިމުމުން މިތަނަށް އެނބުރި އާދޭށެވެ.",
   "provider.connect.oauth.code.description":
     "⁨{{provider}}⁩ އަށް ސައިން އިން ވުމަށް ތިބާގެ ބްރައުޒަރ ހުޅުވޭނެއެވެ. އެތަނުން ލިބޭ އޮތޯރިޒޭޝަން ކޯޑް ތިރީގައި ޕޭސްޓް ކުރާށެވެ.",
   "provider.connect.oauth.openBrowser": "ބްރައުޒަރ ހުޅުވާ",

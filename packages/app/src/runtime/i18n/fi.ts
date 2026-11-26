@@ -988,7 +988,7 @@ export const dict = {
   "provider.connect.form.minItems": "Valitse vähintään {{count}}",
   "provider.connect.form.maxItems": "Valitse enintään {{count}}",
   "provider.connect.oauth.auto.description":
-    "Selain avautuu, jotta voit kirjautua palveluun {{provider}}. Palaa tänne, kun olet valmis.",
+    "Selain avautuu, jotta voit kirjautua sisään. Palaa tänne, kun olet valmis.",
   "provider.connect.oauth.code.description":
     "Selain avautuu, jotta voit kirjautua palveluun {{provider}}. Liitä saamasi valtuutuskoodi alle.",
   "provider.connect.oauth.openBrowser": "Avaa selain",

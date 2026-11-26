@@ -987,7 +987,7 @@ export const dict = {
   "provider.connect.form.minItems": "Ընտրեք առնվազն {{count}}",
   "provider.connect.form.maxItems": "Ընտրեք առավելագույնը {{count}}",
   "provider.connect.oauth.auto.description":
-    "Ձեր դիտարկիչը կբացվի, որպեսզի կարողանաք մուտք գործել {{provider}}։ Ավարտելուց հետո վերադարձեք այստեղ։",
+    "Ձեր դիտարկիչը կբացվի, որպեսզի կարողանաք մուտք գործել։ Ավարտելուց հետո վերադարձեք այստեղ։",
   "provider.connect.oauth.code.description":
     "Ձեր դիտարկիչը կբացվի, որպեսզի կարողանաք մուտք գործել {{provider}}։ Տեղադրեք ստորև այն լիազորման կոդը, որը կստանաք։",
   "provider.connect.oauth.openBrowser": "Բացել դիտարկիչը",

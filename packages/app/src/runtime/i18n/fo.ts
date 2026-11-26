@@ -985,7 +985,7 @@ export const dict = {
   "provider.connect.form.minItems": "Vel í minsta lagi {{count}}",
   "provider.connect.form.maxItems": "Vel í mesta lagi {{count}}",
   "provider.connect.oauth.auto.description":
-    "Kagin verður latin upp, so tú kanst rita inn á {{provider}}. Kom aftur higar, tá ið tú hevur ritað inn.",
+    "Kagin verður latin upp, so tú kanst rita inn. Kom aftur higar, tá ið tú hevur ritað inn.",
   "provider.connect.oauth.code.description":
     "Kagin verður latin upp, so tú kanst rita inn á {{provider}}. Set heimildarkotuna, sum tú fært, inn niðanfyri.",
   "provider.connect.oauth.openBrowser": "Lat kagan upp",

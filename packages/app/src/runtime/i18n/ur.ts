@@ -1004,7 +1004,7 @@ export const dict = {
   "provider.connect.form.minItems": "کم از کم ⁨{{count}}⁩ منتخب کریں",
   "provider.connect.form.maxItems": "زیادہ سے زیادہ ⁨{{count}}⁩ منتخب کریں",
   "provider.connect.oauth.auto.description":
-    "آپ کا براؤزر کھلے گا تاکہ آپ ⁨{{provider}}⁩ میں سائن ان کر سکیں۔ مکمل ہونے پر یہاں واپس آئیں۔",
+    "آپ کا براؤزر کھلے گا تاکہ آپ سائن ان کر سکیں۔ مکمل ہونے پر یہاں واپس آئیں۔",
   "provider.connect.oauth.code.description":
     "آپ کا براؤزر کھلے گا تاکہ آپ ⁨{{provider}}⁩ میں سائن ان کر سکیں۔ وہاں سے ملنے والا اجازت کا کوڈ نیچے چسپاں کریں۔",
   "provider.connect.oauth.openBrowser": "براؤزر کھولیں",

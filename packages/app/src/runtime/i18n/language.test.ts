@@ -19,10 +19,7 @@ describe("rich translations", () => {
 describe("dictionaries", () => {
   test("are flat string maps in every locale", async () => {
     const modules = await Promise.all(
-      DESKTOP_NATIVE_LOCALES.flatMap((locale) => [
-        import(`./${locale}`),
-        import(`../../../../ui/src/i18n/${locale}`),
-      ]),
+      DESKTOP_NATIVE_LOCALES.flatMap((locale) => [import(`./${locale}`), import(`../../../../ui/src/i18n/${locale}`)]),
     )
 
     const nested = modules.flatMap((module) =>

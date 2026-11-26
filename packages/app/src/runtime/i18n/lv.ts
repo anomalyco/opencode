@@ -1009,7 +1009,7 @@ export const dict = {
   "provider.connect.form.minItems": "Izvēlieties vismaz {{count}}",
   "provider.connect.form.maxItems": "Izvēlieties ne vairāk kā {{count}}",
   "provider.connect.oauth.auto.description":
-    "Tiks atvērta pārlūkprogramma, lai jūs varētu pierakstīties pakalpojumā {{provider}}. Kad esat pabeidzis, atgriezieties šeit.",
+    "Tiks atvērta pārlūkprogramma, lai jūs varētu pierakstīties. Kad esat pabeidzis, atgriezieties šeit.",
   "provider.connect.oauth.code.description":
     "Tiks atvērta pārlūkprogramma, lai jūs varētu pierakstīties pakalpojumā {{provider}}. Ielīmējiet zemāk saņemto autorizācijas kodu.",
   "provider.connect.oauth.openBrowser": "Atvērt pārlūkprogrammu",

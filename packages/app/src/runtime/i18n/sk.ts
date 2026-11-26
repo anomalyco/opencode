@@ -1017,7 +1017,7 @@ export const dict = {
   "provider.connect.form.minItems": "Vyberte aspoň {{count}}",
   "provider.connect.form.maxItems": "Vyberte najviac {{count}}",
   "provider.connect.oauth.auto.description":
-    "Otvorí sa prehliadač, aby ste sa mohli prihlásiť do {{provider}}. Po dokončení sa vráťte sem.",
+    "Otvorí sa prehliadač, aby ste sa mohli prihlásiť. Po dokončení sa vráťte sem.",
   "provider.connect.oauth.code.description":
     "Otvorí sa prehliadač, aby ste sa mohli prihlásiť do {{provider}}. Autorizačný kód, ktorý dostanete, vložte nižšie.",
   "provider.connect.oauth.openBrowser": "Otvoriť prehliadač",

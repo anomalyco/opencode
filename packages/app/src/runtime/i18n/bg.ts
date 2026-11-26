@@ -998,7 +998,7 @@ export const dict = {
   "provider.connect.form.minItems": "Изберете поне {{count}}",
   "provider.connect.form.maxItems": "Изберете най-много {{count}}",
   "provider.connect.oauth.auto.description":
-    "Браузърът ви ще се отвори, за да влезете в {{provider}}. Върнете се тук, когато приключите.",
+    "Браузърът ви ще се отвори, за да влезете. Върнете се тук, когато приключите.",
   "provider.connect.oauth.code.description":
     "Браузърът ви ще се отвори, за да влезете в {{provider}}. Поставете по-долу кода за оторизация, който получите.",
   "provider.connect.oauth.openBrowser": "Отваряне на браузъра",

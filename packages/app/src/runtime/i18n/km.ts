@@ -979,7 +979,7 @@ export const dict = {
   "provider.connect.form.minItems": "ជ្រើសយ៉ាងហោចណាស់ {{count}}",
   "provider.connect.form.maxItems": "ជ្រើសយ៉ាងច្រើនបំផុត {{count}}",
   "provider.connect.oauth.auto.description":
-    "កម្មវិធីរុករករបស់អ្នកនឹងបើក ដើម្បីឱ្យអ្នកអាចចូល {{provider}}។ ត្រឡប់មកទីនេះវិញនៅពេលអ្នករួចរាល់។",
+    "កម្មវិធីរុករករបស់អ្នកនឹងបើក ដើម្បីឱ្យអ្នកអាចចូល។ ត្រឡប់មកទីនេះវិញនៅពេលអ្នករួចរាល់។",
   "provider.connect.oauth.code.description":
     "កម្មវិធីរុករករបស់អ្នកនឹងបើក ដើម្បីឱ្យអ្នកអាចចូល {{provider}}។ បិទភ្ជាប់លេខកូដអនុញ្ញាតដែលវាផ្តល់ឱ្យអ្នកនៅខាងក្រោម។",
   "provider.connect.oauth.openBrowser": "បើកកម្មវិធីរុករក",
@@ -1339,8 +1339,7 @@ export const dict = {
     "បង្ហាញភ្នាក់ងាររងដោយឡែក។ ដាក់សកម្មភាពផ្សេងទៀតជាក្រុមដោយបង្រួមព័ត៌មានលម្អិត។",
   "settings.timeline.description.quiet": "បង្ហាញភ្នាក់ងាររងដោយឡែក និងដាក់ការកែសម្រួលជាក្រុម។ លាក់សកម្មភាពផ្សេងទៀត។",
   "settings.timeline.row.foldUserMessages.title": "បត់សារវែងៗ",
-  "settings.timeline.row.foldUserMessages.description":
-    "បត់សាររបស់អ្នកដែលលើសពី 12 បន្ទាត់នៅពីក្រោយប៊ូតុង អានបន្ថែម",
+  "settings.timeline.row.foldUserMessages.description": "បត់សាររបស់អ្នកដែលលើសពី 12 បន្ទាត់នៅពីក្រោយប៊ូតុង អានបន្ថែម",
   "settings.timeline.row.turnDiffs.title": "ឯកសារដែលបានផ្លាស់ប្តូរ",
   "settings.timeline.row.turnDiffs.description": "រាយបញ្ជីឯកសារដែលវេននីមួយៗបានផ្លាស់ប្តូរនៅពេលវាបញ្ចប់",
   "settings.timeline.category.commentary": "ការអធិប្បាយ",

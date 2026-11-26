@@ -1002,7 +1002,7 @@ export const dict = {
   "provider.connect.form.minItems": "Ақаллан {{count}}-торо интихоб кунед",
   "provider.connect.form.maxItems": "Ҳадди аксар {{count}}-торо интихоб кунед",
   "provider.connect.oauth.auto.description":
-    "Браузери шумо кушода мешавад, то ба {{provider}} ворид шавед. Пас аз анҷом ба ин ҷо баргардед.",
+    "Браузери шумо кушода мешавад, то ворид шавед. Пас аз анҷом ба ин ҷо баргардед.",
   "provider.connect.oauth.code.description":
     "Браузери шумо кушода мешавад, то ба {{provider}} ворид шавед. Рамзи иҷозатеро, ки он медиҳад, дар поён гузоред.",
   "provider.connect.oauth.openBrowser": "Кушодани браузер",

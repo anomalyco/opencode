@@ -994,8 +994,7 @@ export const dict = {
   "provider.connect.form.selectOne": "Chọn ít nhất một tùy chọn",
   "provider.connect.form.minItems": "Chọn ít nhất {{count}}",
   "provider.connect.form.maxItems": "Chọn tối đa {{count}}",
-  "provider.connect.oauth.auto.description":
-    "Trình duyệt sẽ mở để bạn đăng nhập vào {{provider}}. Quay lại đây khi hoàn tất.",
+  "provider.connect.oauth.auto.description": "Trình duyệt sẽ mở để bạn đăng nhập. Quay lại đây khi hoàn tất.",
   "provider.connect.oauth.code.description":
     "Trình duyệt sẽ mở để bạn đăng nhập vào {{provider}}. Dán mã ủy quyền nhận được vào bên dưới.",
   "provider.connect.oauth.openBrowser": "Mở trình duyệt",

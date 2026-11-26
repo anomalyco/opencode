@@ -995,8 +995,7 @@ export const dict = {
   "provider.connect.form.selectOne": "Дор хаяж нэг сонголт хийнэ үү",
   "provider.connect.form.minItems": "Дор хаяж {{count}}-ийг сонгоно уу",
   "provider.connect.form.maxItems": "Ихдээ {{count}}-ийг сонгоно уу",
-  "provider.connect.oauth.auto.description":
-    "{{provider}}-д нэвтрэхийн тулд таны хөтөч нээгдэнэ. Дууссаны дараа энд буцаж ирнэ үү.",
+  "provider.connect.oauth.auto.description": "Нэвтрэхийн тулд таны хөтөч нээгдэнэ. Дууссаны дараа энд буцаж ирнэ үү.",
   "provider.connect.oauth.code.description":
     "{{provider}}-д нэвтрэхийн тулд таны хөтөч нээгдэнэ. Өгсөн зөвшөөрлийн кодыг доор буулгана уу.",
   "provider.connect.oauth.openBrowser": "Хөтөч нээх",

@@ -993,7 +993,7 @@ export const dict = {
   "provider.connect.form.minItems": "कम से कम {{count}} चुनें",
   "provider.connect.form.maxItems": "अधिकतम {{count}} चुनें",
   "provider.connect.oauth.auto.description":
-    "आपका ब्राउज़र खुलेगा ताकि आप {{provider}} में साइन इन कर सकें। पूरा होने पर यहाँ वापस आएँ।",
+    "आपका ब्राउज़र खुलेगा ताकि आप साइन इन कर सकें। पूरा होने पर यहाँ वापस आएँ।",
   "provider.connect.oauth.code.description":
     "आपका ब्राउज़र खुलेगा ताकि आप {{provider}} में साइन इन कर सकें। वहाँ मिला प्राधिकरण कोड नीचे चिपकाएँ।",
   "provider.connect.oauth.openBrowser": "ब्राउज़र खोलें",
