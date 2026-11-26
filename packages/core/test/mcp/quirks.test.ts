@@ -13,7 +13,7 @@ import { testEffect } from "../lib/effect"
 import { serve, type Era, type Fixture } from "./fixture/http"
 import { README, type Spec } from "./fixture/server"
 import { isRecord } from "@opencode/util/record"
-import { first, remote, stdio, world, type Place } from "./harness"
+import { eraLocked, first, releaseEraLocked, remote, stdio, world, type Place } from "./harness"
 
 const it = testEffect(Layer.empty)
 
@@ -308,6 +308,22 @@ describe("MCP protocol quirks", () => {
       const config = stdio({ era: "legacy", silent: true }, { timeout: { startup: 1_000 } })
       const place = yield* (yield* world).open({ servers: { fixture: config } })
       expect(yield* place.settled("fixture")).toEqual({ status: "connected" })
+    }),
+  )
+
+  it.live("a slow stdio server that refuses the initialize sent in place connects on a legacy respawn", () =>
+    Effect.gen(function* () {
+      const directory = (yield* tmpdirScoped()).path
+      const pids = path.join(directory, "pids")
+      const release = path.join(directory, "release")
+      // The probe gives up at the 1.5 s startup timeout; the initialize sent in place gets another 1.5 s.
+      const config = eraLocked({ pids, release, timeout: { startup: 1_500 } })
+      yield* releaseEraLocked(pids, release).pipe(Effect.forkChild({ startImmediately: true }))
+      const place = yield* (yield* world).open({ servers: { fixture: config } })
+      expect(yield* place.settled("fixture")).toEqual({ status: "connected" })
+      expect((yield* place.mcp.tools()).map((tool) => tool.name)).toEqual(["echo"])
+      // The probed process, whose connection the server locked to 2026-07-28, then the legacy respawn.
+      expect((yield* Effect.promise(() => fs.readFile(pids, "utf8"))).trim().split("\n")).toHaveLength(2)
     }),
   )
 

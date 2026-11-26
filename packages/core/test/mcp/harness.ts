@@ -1,3 +1,4 @@
+import fs from "node:fs/promises"
 import path from "node:path"
 import { Document, Event, Info } from "@opencode/schema/config"
 import { ConfigMCP } from "@opencode/schema/config/mcp"
@@ -22,7 +23,7 @@ import { Skill } from "@opencode/core/skill"
 import { State } from "@opencode/core/state"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
-import { absurd, Context, Effect, Exit, Layer, Option, Schema, Scope, Stream } from "effect"
+import { absurd, Context, Effect, Exit, Layer, Option, Schedule, Schema, Scope, Stream } from "effect"
 import { Image } from "@opencode/core/image"
 import { Permission } from "@opencode/core/permission"
 import { Tool } from "@opencode/core/tool"
@@ -91,6 +92,32 @@ export const stdio = (spec: StdioSpec, fields: Partial<ConfigMCP.Local> & { read
       ...(fields.pids ? { MCP_PID_FILE: fields.pids } : {}),
       ...fields.environment,
     },
+  })
+
+/**
+ * The era-locked fixture (fixture/era-locked.ts) as a local server: like Python `mcp` 2.x, its first request decides
+ * the connection's era. It starts once `fields.release` exists, and each process appends its pid to `fields.pids`.
+ */
+export const eraLocked = (fields: Partial<ConfigMCP.Local> & { readonly pids: string; readonly release: string }) =>
+  new ConfigMCP.Local({
+    type: "local",
+    command: [process.execPath, path.join(import.meta.dir, "fixture/era-locked.ts")],
+    ...fields,
+    environment: { MCP_PID_FILE: fields.pids, MCP_RELEASE_FILE: fields.release, ...fields.environment },
+  })
+
+/**
+ * Lets the era-locked fixture start once its first process has outlived the version probe, and before the initialize
+ * sent in place times out: with the 1.5 s startup timeout the tests give it, the probe gives up 1.5 s after that
+ * process starts, and that initialize 1.5 s later.
+ */
+export const releaseEraLocked = (pids: string, release: string) =>
+  Effect.gen(function* () {
+    yield* Effect.tryPromise(() => fs.readFile(pids, "utf8")).pipe(
+      Effect.retry({ times: 500, schedule: Schedule.spaced("10 millis") }),
+    )
+    yield* Effect.sleep("2100 millis")
+    yield* Effect.promise(() => Bun.write(release, ""))
   })
 
 const unused = () => Effect.die("unused integration service")
