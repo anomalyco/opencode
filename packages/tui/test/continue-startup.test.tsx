@@ -25,11 +25,16 @@ function session(id: string, title = "Latest work") {
 async function openContinue(args: TuiInput["args"], fetch?: FetchHandler) {
   takeDraft(undefined)
   const invalid: string[] = []
+  const reports: string[][] = []
   let created = 0
   const setup = await createAppFixture({
     width: 100,
     height: 30,
     args,
+    onProgramResume(resume) {
+      reports.push([...resume.argv])
+      return true
+    },
     config: { animations: false, tabs: { mode: "off" } },
     fetch: async (url, request) => {
       const id = url.pathname.match(/^\/api(?:\/experimental)?\/session\/([^/]+)/)?.[1]
@@ -49,7 +54,7 @@ async function openContinue(args: TuiInput["args"], fetch?: FetchHandler) {
       return fetch?.(url, request)
     },
   })
-  return { setup, invalid, created: () => created }
+  return { setup, invalid, reports, created: () => created }
 }
 
 test.each([false, true])(
@@ -88,12 +93,13 @@ test.each([false, true])(
       return undefined
     })
 
+    await using setup = run.setup
     try {
-      await using setup = run.setup
       await setup.ready
       await listRequested.promise
       await setup.renderOnce()
       expect(setup.captureCharFrame()).not.toContain("Demo Model")
+      expect(run.reports).toEqual([])
       expect(run.invalid).toEqual([])
       expect(run.created()).toBe(0)
 
@@ -102,11 +108,13 @@ test.each([false, true])(
         await forkRequested.promise
         await setup.renderOnce()
         expect(setup.captureCharFrame()).not.toContain("Demo Model")
+        expect(run.reports).toEqual([])
         expect(run.created()).toBe(0)
         releaseFork.resolve()
       }
 
       expect(await submitted.promise).toEqual({ sessionID: target.id, text: "CONTINUE_PROMPT" })
+      expect(run.reports).toEqual([["opencode", "--session", target.id]])
       await setup.renderOnce()
       expect(prompts).toBe(1)
       expect(run.created()).toBe(0)
@@ -127,6 +135,7 @@ test("--continue with empty history keeps the startup prompt on home without cre
   const frame = await setup.waitForFrame((text) => text.includes("Demo Model") && text.includes("EMPTY_PROMPT"))
   expect(frame).not.toContain("Unexpected server error")
   expect(frame).not.toContain("Session not found")
+  expect(run.reports).toEqual([["opencode"]])
   expect(run.invalid).toEqual([])
   expect(run.created()).toBe(0)
 })
@@ -154,6 +163,7 @@ test.each(["list", "fork"] as const)(
       (text) => text.includes("Demo Model") && text.includes("RECOVER_PROMPT") && text.includes("500"),
     )
     expect(frame).toContain("RECOVER_PROMPT")
+    expect(run.reports).toEqual([["opencode"]])
     expect(run.invalid).toEqual([])
     expect(run.created()).toBe(0)
   },
