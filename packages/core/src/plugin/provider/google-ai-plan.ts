@@ -12,6 +12,7 @@ import { OauthRedirect } from "../../oauth/redirect.js"
 import { Provider } from "../../provider.js"
 import { Variant } from "../../variant.js"
 import type { PluginInternal } from "../internal.js"
+import { ProviderRefresh } from "./refresh.js"
 
 // Google AI plan sign-in ("Connect with Gemini" to Google; never shown to users). The IDs are plan-neutral so a new
 // eligible plan only changes the display strings below.
@@ -126,6 +127,8 @@ export const GoogleAIPlanPlugin = define({
           })),
       })
     })
+    // The provider appears once a sign-in connects it, so reload when the active account changes.
+    yield* ProviderRefresh.onSwitch(integrationID, ctx.provider.reload())
     yield* ctx.session.hook(
       "http.request",
       (event) =>
@@ -404,7 +407,7 @@ function describe(status: number, message: string, body: string, retryAfter: num
   }
   // Scope, disabled-API and client errors are configuration problems, not plan eligibility.
   // The reason can sit in error.details, so check the whole body.
-  if (/scope|SERVICE_DISABLED|oauth client is not authorized/i.test(body)) return
+  if (/scope|SERVICE_DISABLED|serviceusage|oauth client is not authorized/i.test(body)) return
   const link = /https:\/\/one\.google\.com\/\S+/.exec(message)?.[0].replace(/[.,)]+$/, "") ?? plansURL
   return `Your Google account doesn't have an eligible ${name}. Upgrade to ${plan} at ${link} or use a Gemini API key.`
 }
