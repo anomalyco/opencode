@@ -53,7 +53,9 @@ const INTEGRATION_PRIORITY: Record<string, number> = {
   anthropic: 3,
   "claude-agent": 4,
   "github-copilot": 5,
-  google: 6,
+  // Google's guidance lists plan sign-in above the Gemini API key.
+  "google-ai-plan": 6,
+  google: 7,
 }
 
 type ConnectMethod = Exclude<IntegrationInfo["methods"][number], { type: "env" }>

@@ -7,6 +7,7 @@ export const popularProviders = [
   "anthropic",
   "claude-agent",
   "github-copilot",
+  "google-ai-plan",
   "google",
   "openrouter",
   "vercel",
