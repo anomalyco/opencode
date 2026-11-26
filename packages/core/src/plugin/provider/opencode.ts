@@ -1,4 +1,16 @@
-import { Duration, Effect, Equal, FiberHandle, Option, Random, Schema, Scope, Semaphore, Stream } from "effect"
+import {
+  Duration,
+  Effect,
+  Equal,
+  FiberHandle,
+  Option,
+  Random,
+  Schedule,
+  Schema,
+  Scope,
+  Semaphore,
+  Stream,
+} from "effect"
 import type { IntegrationOAuthMethodRegistration } from "@opencode/plugin/effect/integration"
 import { define } from "@opencode/plugin/effect/plugin"
 import type { SessionHttpResponse } from "@opencode/plugin/effect/session"
@@ -37,6 +49,7 @@ const clientID = "opencode-cli"
 const methodID = Integration.MethodID.make("device")
 const pollInterval = Duration.minutes(5)
 const pollJitter = Duration.minutes(1)
+const signedOutPollInterval = Duration.hours(1)
 const Device = Schema.Struct({
   device_code: Schema.String,
   user_code: Schema.String,
@@ -294,13 +307,15 @@ export const OpencodePlugin = define<
         Effect.tap(() => status(undefined)),
         Effect.catch((cause) =>
           Effect.gen(function* () {
+            const same = IntegrationConnection.key(connection) === IntegrationConnection.key(snapshot.connection)
+            if (!same) reported = undefined
             // Only well-formed Console errors change the connection status; anything else may be transient.
             const next = connectionStatus(cause)
             if (next) yield* status(next)
             yield* Effect.logWarning("failed to load OpenCode provider config", { cause })
             // A load that fails for the connection already in place keeps its last config: dropping it
             // would lift organization policy while personal credentials keep working.
-            return IntegrationConnection.key(connection) === IntegrationConnection.key(snapshot.connection)
+            return same
               ? { remote: snapshot.remote, connection, organization: snapshot.organization }
               : { remote: undefined, connection, organization: undefined }
           }),
@@ -569,17 +584,20 @@ export const OpencodePlugin = define<
     // periodically and only rebuild the catalog and search providers when the snapshot differs.
     // Only while connected: a signed-out location runs no timer and no credential lookups.
     // Additive jitter stays >= pollInterval so SharedCache never skips a wake-up as still fresh.
+    // Signed out (`needs_auth` without an SSO URL), only a new sign-in helps, so the Console is asked hourly.
     const polling = yield* FiberHandle.make<void, never>()
-    const nextPoll = Effect.gen(function* () {
-      const jitter = yield* Random.nextIntBetween(0, Duration.toMillis(pollJitter))
-      return Duration.millis(Duration.toMillis(pollInterval) + jitter)
-    })
+    // Restarts the timer, so a sign-in after an hourly signed-out wait returns to the usual interval at once.
     const poll = Effect.fnUntraced(function* () {
       if (!snapshot.connection) return yield* FiberHandle.clear(polling)
       yield* FiberHandle.run(
         polling,
-        nextPoll.pipe(Effect.flatMap(Effect.sleep), Effect.andThen(check()), Effect.forever),
-        { onlyIfMissing: true },
+        Effect.schedule(
+          check(),
+          Schedule.forever.pipe(
+            Schedule.addDelay(() => Effect.succeed(reported && !reported.url ? signedOutPollInterval : pollInterval)),
+            Schedule.addDelay(() => Random.nextIntBetween(0, Duration.toMillis(pollJitter))),
+          ),
+        ).pipe(Effect.asVoid),
       )
     })
     yield* ProviderRefresh.onSwitch("opencode", refresh().pipe(Effect.andThen(poll())))
