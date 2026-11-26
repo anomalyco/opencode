@@ -107,6 +107,7 @@ import { COMMAND_PALETTE_COMMAND, Keymap, type KeymapCommand } from "./context/k
 
 import { DialogVariant } from "./component/dialog-variant"
 import { destroyRenderer, setTerminalTitle } from "./util/renderer"
+import { createProgramResume, withProgramResumeToken, type ProgramResumeInput } from "./context/program-resume"
 import { cliErrorMessage, errorFormat } from "./util/error"
 import { AttentionProvider } from "./context/attention"
 import { StorageProvider, useStorage } from "./context/storage"
@@ -203,6 +204,8 @@ export type TuiInput = {
   updater?: UpdateSource
   packages: PackageSource
   environment?: Readonly<Record<string, string>>
+  /** Set when the terminal supports the Program Resume Protocol (OSC 7577). */
+  programResume?: ProgramResumeInput
   terminalHandoff?: () => Promise<
     | {
         readonly renderer: CliRenderer
@@ -286,7 +289,7 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
         }
         return yield* Effect.acquireRelease(
           Effect.tryPromise({
-            try: () => createCliRenderer(options),
+            try: () => withProgramResumeToken(input.programResume?.token, () => createCliRenderer(options)),
             catch: (error) => (error instanceof Error ? error : new Error(String(error))),
           }),
           (renderer) =>
@@ -320,6 +323,15 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
         () => Effect.sync(() => process.off("SIGHUP", onSighup)),
       )
       renderer.once("destroy", () => shutdown.openUnsafe())
+      const programResume =
+        input.programResume &&
+        createProgramResume({
+          command: input.programResume.command,
+          standalone: input.programResume.standalone,
+          cwd: process.cwd(),
+          renderer,
+          onError: (error) => log("warn", "Failed to report the session to resume", { error }),
+        })
       yield* Effect.tryPromise(async () => {
         const mode = handoff?.mode ?? (await renderer.waitForThemeMode(1000)) ?? "dark"
         if (renderer.isDestroyed) return
@@ -330,6 +342,10 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
               <ExitProvider
                 exit={(reason) => {
                   if (renderer.isDestroyed) return
+                  // Every exit() is the user quitting. A terminal ending OpenCode (SIGHUP, SIGTERM) skips this and
+                  // keeps the resume command, because that is when the terminal needs it. It must run before destroy,
+                  // after which OpenTUI no longer clears. Without a token it does nothing.
+                  renderer.clearProgramResume()
                   exit.reason = reason
                   destroyRenderer(renderer)
                 }}
@@ -445,7 +461,7 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
                                                                                   packages={input.packages}
                                                                                   directories={pluginDirectories}
                                                                                 >
-                                                                                  <App />
+                                                                                  <App programResume={programResume} />
                                                                                 </PluginProvider>
                                                                               </MediaProvider>
                                                                             </PanelProvider>
@@ -500,7 +516,7 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
   })
 })
 
-function App() {
+function App(props: { programResume?: ReturnType<typeof createProgramResume> }) {
   const app = useTuiApp()
   const startup = useTuiStartup()
   const config = useConfig()
@@ -564,6 +580,7 @@ function App() {
       .environment({ sessionID: session.id, variables: terminalEnvironment.variables })
       .catch(toast.error)
   })
+  createEffect(() => props.programResume?.(route.data))
   const [layout, updateLayout] = useStorage().store<{ verticalTabsWidth?: number }>("layout", {
     initial: { verticalTabsWidth: SESSION_SIDEBAR_WIDTH },
   })
