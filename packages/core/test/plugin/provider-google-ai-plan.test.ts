@@ -218,7 +218,7 @@ it.effect("sends model calls to the per-user quota endpoint with a bearer token"
   }),
 )
 
-it.effect("rewrites plan errors and daily limits into Google's copy, and leaves per-minute limits alone", () =>
+it.effect("rewrites plan errors and daily limits into Google's copy, and keeps per-minute limits retryable", () =>
   Effect.gen(function* () {
     yield* fixture
     const hooks = yield* PluginHooks.Service
@@ -227,7 +227,11 @@ it.effect("rewrites plan errors and daily limits into Google's copy, and leaves 
         .trigger("session", "http.response", { ...context, request: new Request("https://example.com"), response })
         .pipe(
           Effect.flatMap((event) =>
-            Effect.promise(async () => ({ status: event.response.status, body: await event.response.text() })),
+            Effect.promise(async () => ({
+              status: event.response.status,
+              retryAfter: event.response.headers.get("retry-after"),
+              body: await event.response.text(),
+            })),
           ),
         )
 
@@ -251,8 +255,23 @@ it.effect("rewrites plan errors and daily limits into Google's copy, and leaves 
     expect(daily.body).toContain("It resets in 5h 18m.")
     expect(daily.body).not.toContain("one.google.com")
 
-    const burst = yield* respond(Response.json({ error: { message: "Resource exhausted." } }, { status: 429 }))
-    expect(burst.body).toContain("Resource exhausted.")
+    // "Quota exceeded" would otherwise read as a quota error, which OpenCode never retries.
+    const burst = yield* respond(
+      Response.json(
+        { error: { message: "Quota exceeded for requests per minute." } },
+        { status: 429, headers: { "Retry-After": "15" } },
+      ),
+    )
+    expect(burst).toMatchObject({ status: 429, retryAfter: "15" })
+    expect(burst.body).not.toContain("Quota exceeded")
+
+    const disabled = yield* respond(
+      Response.json(
+        { error: { message: "Permission denied.", details: [{ reason: "SERVICE_DISABLED" }] } },
+        { status: 403 },
+      ),
+    )
+    expect(disabled).toMatchObject({ status: 403 })
   }),
 )
 
@@ -272,5 +291,47 @@ it.effect("retries transient errors twice, 2s then 4s", () =>
     expect(yield* decision(2)).toEqual({ retry: true, delay: 2000 })
     expect(yield* decision(3)).toEqual({ retry: true, delay: 4000 })
     expect(yield* decision(4)).toEqual({ retry: false })
+  }),
+)
+
+it.live("ignores a stray callback and ends a pasted cancellation with a neutral message", () =>
+  Effect.gen(function* () {
+    const test = yield* fixture
+    const attempt = yield* test.integrations.oauth.connect({ integrationID, methodID, label: "Google" })
+    const url = new URL(attempt.url)
+    const stray = new URL(url.searchParams.get("redirect_uri") ?? "")
+    stray.searchParams.set("state", "stale-tab")
+    stray.searchParams.set("code", "x")
+    expect((yield* Effect.promise(() => fetch(stray, { headers: { Connection: "close" } }))).status).toBe(400)
+    expect((yield* test.integrations.oauth.status({ integrationID, attemptID: attempt.attemptID })).status).toBe(
+      "pending",
+    )
+
+    const cancelled = new URL(stray)
+    cancelled.searchParams.set("state", url.searchParams.get("state") ?? "")
+    cancelled.searchParams.delete("code")
+    cancelled.searchParams.set("error", "access_denied")
+    yield* test.integrations.oauth
+      .complete({ integrationID, attemptID: attempt.attemptID, code: cancelled.href })
+      .pipe(Effect.ignore)
+    expect(JSON.stringify(yield* test.status(attempt.attemptID))).toContain("Google sign-in was cancelled.")
+  }),
+)
+
+it.live("asks for consent again after Google returns no refresh token", () =>
+  Effect.gen(function* () {
+    const test = yield* fixture
+    const first = yield* test.integrations.oauth.connect({ integrationID, methodID, label: "Google" })
+    const url = new URL(first.url)
+    expect(url.searchParams.has("prompt")).toBe(false)
+    const callback = new URL(url.searchParams.get("redirect_uri") ?? "")
+    callback.searchParams.set("state", url.searchParams.get("state") ?? "")
+    callback.searchParams.set("code", "auth-code")
+    test.replies.push(Response.json({ access_token: "a", expires_in: 3599, scope: quotaScope, id_token: idToken({}) }))
+    expect((yield* Effect.promise(() => fetch(callback, { headers: { Connection: "close" } }))).status).toBe(400)
+    expect((yield* test.status(first.attemptID)).status).toBe("failed")
+
+    const second = yield* test.integrations.oauth.connect({ integrationID, methodID, label: "Google" })
+    expect(new URL(second.url).searchParams.get("prompt")).toBe("consent")
   }),
 )
