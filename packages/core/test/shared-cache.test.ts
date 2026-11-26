@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { Cause, Deferred, Duration, Effect, Exit, Fiber } from "effect"
+import { Cause, Clock, Deferred, Duration, Effect, Exit, Fiber } from "effect"
 import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { TestClock } from "effect/testing"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -9,10 +9,10 @@ import { testEffect } from "./lib/effect"
 const it = testEffect(AppNodeBuilder.build(SharedCache.node))
 
 const request = HttpClientRequest.get("https://models.example/v1")
-const status = (code: number) =>
+const status = (code: number, headers?: Record<string, string>) =>
   HttpClient.filterStatusOk(
     HttpClient.make((request) =>
-      Effect.succeed(HttpClientResponse.fromWeb(request, new Response(null, { status: code }))),
+      Effect.succeed(HttpClientResponse.fromWeb(request, new Response(null, { status: code, headers }))),
     ),
   )
     .execute(request)
@@ -92,6 +92,178 @@ describe("SharedCache", () => {
       expect(yield* get(true)).toBe("list")
       expect(yield* get()).toBe("list")
       expect(remote.loads).toBe(6)
+    }),
+  )
+
+  it.effect(
+    "backs off across consecutive transient failures up to 30m, resets on success or non-transient error, and measures from completion",
+    () =>
+      Effect.gen(function* () {
+        const cache = yield* SharedCache.Service
+        const auth = yield* status(401)
+        const remote = { outcome: "ok" as "ok" | "slow-timeout" | "auth", loads: 0 }
+        const get = (force?: boolean) =>
+          cache.get({
+            key: "config",
+            interval: "5 minutes",
+            force,
+            load: Effect.gen(function* () {
+              remote.loads++
+              if (remote.outcome === "ok") return `v${remote.loads}`
+              if (remote.outcome === "auth") return yield* Effect.fail(auth)
+              yield* Effect.sleep("5 seconds")
+              return yield* Effect.fail(new Cause.TimeoutError())
+            }),
+          })
+
+        expect(yield* get()).toBe("v1")
+        remote.outcome = "slow-timeout"
+
+        // 1st transient failure on warm refresh: 1 attempt, cooldown 5 minutes from completion.
+        yield* TestClock.adjust("5 minutes")
+        const fail1 = yield* get().pipe(Effect.forkChild({ startImmediately: true }))
+        yield* Effect.yieldNow.pipe(Effect.andThen(TestClock.adjust("5 seconds")))
+        expect(yield* Fiber.join(fail1)).toBe("v1")
+        expect(remote.loads).toBe(2)
+
+        // Still inside 5-minute cooldown measured from completion (not start).
+        yield* TestClock.adjust("298 seconds")
+        expect(yield* get()).toBe("v1")
+        expect(remote.loads).toBe(2)
+
+        // 2nd consecutive transient failure: backs off to 10 minutes.
+        yield* TestClock.adjust("2 seconds")
+        const fail2 = yield* get().pipe(Effect.forkChild({ startImmediately: true }))
+        yield* Effect.yieldNow.pipe(Effect.andThen(TestClock.adjust("5 seconds")))
+        expect(yield* Fiber.join(fail2)).toBe("v1")
+        expect(remote.loads).toBe(3)
+
+        yield* TestClock.adjust("9 minutes")
+        expect(yield* get()).toBe("v1")
+        expect(remote.loads).toBe(3)
+
+        // 3rd consecutive transient failure: backs off to 20 minutes.
+        yield* TestClock.adjust("1 minute")
+        const fail3 = yield* get().pipe(Effect.forkChild({ startImmediately: true }))
+        yield* Effect.yieldNow.pipe(Effect.andThen(TestClock.adjust("5 seconds")))
+        expect(yield* Fiber.join(fail3)).toBe("v1")
+        expect(remote.loads).toBe(4)
+
+        yield* TestClock.adjust("19 minutes")
+        expect(yield* get()).toBe("v1")
+        expect(remote.loads).toBe(4)
+
+        // 4th consecutive transient failure: capped at 30 minutes (not 40).
+        yield* TestClock.adjust("1 minute")
+        const fail4 = yield* get().pipe(Effect.forkChild({ startImmediately: true }))
+        yield* Effect.yieldNow.pipe(Effect.andThen(TestClock.adjust("5 seconds")))
+        expect(yield* Fiber.join(fail4)).toBe("v1")
+        expect(remote.loads).toBe(5)
+
+        yield* TestClock.adjust("29 minutes")
+        expect(yield* get()).toBe("v1")
+        expect(remote.loads).toBe(5)
+
+        // Non-transient failure resets backoff back to the base 5-minute interval.
+        remote.outcome = "auth"
+        yield* TestClock.adjust("1 minute")
+        expect(yield* get()).toBe("v1")
+        expect(remote.loads).toBe(6)
+
+        // Backoff builds again, and `force: true` bypasses it and resets on success.
+        remote.outcome = "slow-timeout"
+        yield* TestClock.adjust("5 minutes")
+        const fail5 = yield* get().pipe(Effect.forkChild({ startImmediately: true }))
+        yield* Effect.yieldNow.pipe(Effect.andThen(TestClock.adjust("5 seconds")))
+        expect(yield* Fiber.join(fail5)).toBe("v1")
+        expect(remote.loads).toBe(7)
+
+        remote.outcome = "ok"
+        expect(yield* get(true)).toBe("v8")
+        expect(remote.loads).toBe(8)
+        yield* TestClock.adjust("5 minutes")
+        expect(yield* get()).toBe("v9")
+        expect(remote.loads).toBe(9)
+      }),
+  )
+
+  it.effect("skips cold in-flight retries after a key has already failed transiently", () =>
+    Effect.gen(function* () {
+      const cache = yield* SharedCache.Service
+      const remote = { loads: 0 }
+      const get = () =>
+        cache.get({
+          key: "cold-outage",
+          interval: "5 minutes",
+          load: Effect.suspend(() => {
+            remote.loads++
+            return Effect.fail(new Cause.TimeoutError())
+          }),
+        })
+
+      // First cold load attempts once plus 2 jittered retries (3 loads).
+      const first = yield* Effect.flip(get()).pipe(Effect.forkChild({ startImmediately: true }))
+      yield* Effect.yieldNow.pipe(Effect.andThen(TestClock.adjust("1200 millis")))
+      yield* Effect.yieldNow.pipe(Effect.andThen(TestClock.adjust("2400 millis")))
+      expect(yield* Fiber.join(first)).toBeInstanceOf(Cause.TimeoutError)
+      expect(remote.loads).toBe(3)
+
+      // Next cold probe after cooldown sends only 1 request (no fast retry burst).
+      yield* TestClock.adjust("5 minutes")
+      expect(yield* Effect.flip(get())).toBeInstanceOf(Cause.TimeoutError)
+      expect(remote.loads).toBe(4)
+    }),
+  )
+
+  it.effect("honors Retry-After delta seconds, HTTP dates, and 15-minute clamp without fast-retrying", () =>
+    Effect.gen(function* () {
+      const cache = yield* SharedCache.Service
+      const limited = yield* status(429, { "retry-after": "60" })
+      const remote = { error: limited as unknown, loads: 0 }
+      const get = (interval: Duration.Input) =>
+        cache.get({
+          key: "rate-limited",
+          interval,
+          load: Effect.suspend(() => {
+            remote.loads++
+            return remote.error ? Effect.fail(remote.error) : Effect.succeed("ok")
+          }),
+        })
+
+      // Cold 429 with Retry-After does not immediately retry 1s later.
+      expect(yield* Effect.flip(get("30 seconds"))).toBe(limited)
+      expect(remote.loads).toBe(1)
+
+      // Even after the caller's 30s interval passes, Retry-After (60s) still holds.
+      yield* TestClock.adjust("45 seconds")
+      expect(yield* Effect.flip(get("30 seconds"))).toBe(limited)
+      expect(remote.loads).toBe(1)
+
+      // HTTP-date Retry-After is parsed relative to completion time.
+      yield* TestClock.adjust("15 seconds")
+      const now = yield* Clock.currentTimeMillis
+      const dated = yield* status(429, { "retry-after": new Date(now + 90_000).toUTCString() })
+      remote.error = dated
+      expect(yield* Effect.flip(get("30 seconds"))).toBe(dated)
+      expect(remote.loads).toBe(2)
+      yield* TestClock.adjust("89 seconds")
+      expect(yield* Effect.flip(get("30 seconds"))).toBe(dated)
+      expect(remote.loads).toBe(2)
+
+      // Excessive Retry-After is clamped to 15 minutes.
+      yield* TestClock.adjust("1 second")
+      const huge = yield* status(429, { "retry-after": "3600" })
+      remote.error = huge
+      expect(yield* Effect.flip(get("30 seconds"))).toBe(huge)
+      expect(remote.loads).toBe(3)
+      yield* TestClock.adjust("14 minutes")
+      expect(yield* Effect.flip(get("30 seconds"))).toBe(huge)
+      expect(remote.loads).toBe(3)
+
+      remote.error = undefined
+      yield* TestClock.adjust("1 minute")
+      expect(yield* get("30 seconds")).toBe("ok")
+      expect(remote.loads).toBe(4)
     }),
   )
 
