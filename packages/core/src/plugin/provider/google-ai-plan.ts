@@ -16,7 +16,8 @@ import type { PluginInternal } from "../internal.js"
 const providerID = Provider.ID.make("google-ai-plan")
 const integrationID = Integration.ID.make("google-ai-plan")
 const methodID = Integration.MethodID.make("google")
-const name = "Google AI Ultra plan"
+const plan = "Google AI Ultra"
+const name = `${plan} plan`
 const label = "Sign in with Google (AI Ultra)"
 const plansURL = "https://one.google.com/ai"
 // Google's allowlisted Desktop app client. Desktop client secrets are not confidential (RFC 8252), but /token needs it.
@@ -41,15 +42,11 @@ const Tokens = Schema.Struct({
   id_token: Schema.optional(Schema.String),
   scope: Schema.optional(Schema.String),
 })
-type Tokens = typeof Tokens.Type
 const decodeTokens = Schema.decodeUnknownOption(Schema.fromJsonString(Tokens))
 const decodeError = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
-      error: Schema.Union([
-        Schema.String,
-        Schema.Struct({ message: Schema.optional(Schema.String), status: Schema.optional(Schema.String) }),
-      ]),
+      error: Schema.Union([Schema.String, Schema.Struct({ message: Schema.optional(Schema.String) })]),
     }),
   ),
 )
@@ -68,7 +65,7 @@ const decodeClaims = Schema.decodeUnknownOption(
 const Metadata = Schema.Struct({
   email: Schema.optional(Schema.String),
   sub: Schema.String,
-  dpopKey: Schema.Record(Schema.String, Schema.Any),
+  dpopKey: OauthDPoP.Key,
   dpopNonce: Schema.optional(Schema.String),
 })
 const decodeMetadata = Schema.decodeUnknownOption(Metadata)
@@ -76,8 +73,7 @@ const decodeMetadata = Schema.decodeUnknownOption(Metadata)
 export const GoogleAIPlanPlugin = define({
   id: "opencode.provider.google-ai-plan",
   effect: Effect.fn(function* (ctx) {
-    const flags = yield* Flag.Service
-    if (!(yield* flags.enabled("google_ai_plan"))) return
+    if (!(yield* Flag.enabled("google_ai_plan"))) return
     const http = yield* HttpClient.HttpClient
     yield* ctx.integration.transform((editor) => {
       editor.update(integrationID, (integration) => {
@@ -132,6 +128,7 @@ export const GoogleAIPlanPlugin = define({
           const request = new Request(url.toString(), event.request)
           request.headers.delete("x-goog-api-key")
           if (token) request.headers.set("authorization", `Bearer ${token}`)
+          // Google attributes traffic by a plain <harness>/<semver> User-Agent, not App.useragent's longer form.
           request.headers.set("user-agent", `opencode/${ctx.app.version}`)
           event.request = request
         }),
@@ -152,13 +149,15 @@ export const GoogleAIPlanPlugin = define({
       }),
       { providerID },
     )
-    // Admitted requests are charged even when they fail, so transient errors get Google's two retries at most.
+    // Admitted requests are charged even when they fail, so transient errors get Google's two retries, 2s then 4s.
+    // `attempt` is the attempt about to run: 2 is the first retry.
     yield* ctx.session.hook(
       "retry",
       (event) =>
         Effect.sync(() => {
-          if ((event.error.status === 503 || event.error.status === 504) && event.attempt > 2)
-            event.decision = { retry: false }
+          if (event.error.status !== 503 && event.error.status !== 504) return
+          event.decision =
+            event.attempt > 3 ? { retry: false } : { retry: true, delay: 2000 * 2 ** (event.attempt - 2) }
         }),
       { providerID },
     )
@@ -234,16 +233,7 @@ const authorize = (http: HttpClient.HttpClient) =>
           Effect.onInterrupt(() => Effect.sync(() => request.response?.destroy())),
         )
       }),
-      submit: (pasted: string) =>
-        OauthRedirect.pasted(pasted, state).pipe(
-          Effect.flatMap((result) => {
-            const error = callbackError(result.params, state)
-            return error
-              ? Deferred.fail(callback, new Error(error))
-              : Deferred.succeed(callback, { code: result.params.get("code") ?? "" })
-          }),
-          Effect.asVoid,
-        ),
+      submit: OauthRedirect.submit({ state, callback, received: (code) => ({ code }) }),
     }
   })
 
@@ -263,7 +253,8 @@ const signIn = (
       },
       { key: input.key, jti: yield* Effect.promise(() => sha256(input.code)) },
     )
-    const tokens = yield* parse(result)
+    const tokens = parse(result)
+    if (!tokens) return yield* Effect.fail(failed(result))
     if (!tokens.refresh_token || !tokens.id_token)
       return yield* Effect.fail(new Error("Google didn't return the expected tokens. Sign in again."))
     if (!tokens.scope?.split(" ").includes(quotaScope))
@@ -299,7 +290,7 @@ const refresh = (http: HttpClient.HttpClient, value: Credential.OAuth) =>
     const metadata = Option.getOrUndefined(decodeMetadata(value.metadata))
     if (!metadata) return yield* Effect.fail(new Error(`Sign in again to keep using your ${name}.`))
     const form = { grant_type: "refresh_token", refresh_token: value.refresh }
-    const key = metadata.dpopKey as OauthDPoP.Key
+    const key = metadata.dpopKey
     const first = yield* post(http, form, { key, jti: random(24), nonce: metadata.dpopNonce })
     // Sign-in and refresh use separate nonces, so the first refresh always asks for one; retry once with it.
     const result =
@@ -308,7 +299,8 @@ const refresh = (http: HttpClient.HttpClient, value: Credential.OAuth) =>
         : first
     if (result.error === "invalid_grant")
       return yield* Effect.fail(new Error(`Your ${name} sign-in expired. Sign in with Google again.`))
-    const tokens = yield* parse(result)
+    const tokens = parse(result)
+    if (!tokens) return yield* Effect.fail(failed(result))
     return Credential.OAuth.make({
       ...value,
       access: tokens.access_token,
@@ -344,11 +336,12 @@ const post = (
     }
   })
 
-const parse = (result: { status: number; text: string; error?: string }) => {
-  const tokens = result.status === 200 ? Option.getOrUndefined(decodeTokens(result.text)) : undefined
-  return tokens
-    ? Effect.succeed<Tokens>(tokens)
-    : Effect.fail(new Error(`Google sign-in failed: ${result.error ?? `HTTP ${result.status}`}`))
+function parse(result: { status: number; text: string }) {
+  return result.status === 200 ? Option.getOrUndefined(decodeTokens(result.text)) : undefined
+}
+
+function failed(result: { status: number; error?: string }) {
+  return new Error(`Google sign-in failed: ${result.error ?? `HTTP ${result.status}`}`)
 }
 
 function callbackError(params: URLSearchParams, state: string) {
@@ -368,13 +361,12 @@ function describe(status: number, message: string, retryAfter: number) {
   // Scope, disabled-API and client errors are configuration problems, not plan eligibility.
   if (/scope|SERVICE_DISABLED|oauth client is not authorized/i.test(message)) return
   const link = /https:\/\/one\.google\.com\/\S+/.exec(message)?.[0].replace(/[.,)]+$/, "") ?? plansURL
-  return `Your Google account doesn't have an eligible Google AI Ultra plan. Upgrade to Google AI Ultra at ${link} or use a Gemini API key.`
+  return `Your Google account doesn't have an eligible ${name}. Upgrade to ${plan} at ${link} or use a Gemini API key.`
 }
 
 function duration(seconds: number) {
-  const hours = Math.floor(seconds / 3600)
-  const minutes = Math.round((seconds % 3600) / 60)
-  return hours ? `${hours}h ${minutes}m` : `${minutes}m`
+  const total = Math.max(1, Math.round(seconds / 60))
+  return total >= 60 ? `${Math.floor(total / 60)}h ${total % 60}m` : `${total}m`
 }
 
 function random(bytes = 32) {

@@ -1,9 +1,14 @@
+import { Agent } from "@opencode/core/agent"
 import { Credential } from "@opencode/core/credential"
 import { Flag } from "@opencode/core/flag"
 import { Integration } from "@opencode/core/integration"
 import { Plugin } from "@opencode/core/plugin"
+import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { PluginHost } from "@opencode/core/plugin/host"
+import { Model } from "@opencode/core/model"
 import { ProviderPlugins } from "@opencode/core/plugin/provider"
+import { Provider } from "@opencode/core/provider"
+import { Session } from "@opencode/core/session"
 import { GoogleAIPlanPlugin } from "@opencode/core/plugin/provider/google-ai-plan"
 import { expect } from "bun:test"
 import { Effect, Schedule } from "effect"
@@ -37,15 +42,13 @@ const fixture = Effect.gen(function* () {
     Effect.provide(Flag.testLayer([], { overrides: "google_ai_plan" })),
   )
   const status = (attemptID: Integration.AttemptID) =>
-    integrations.oauth
-      .status({ integrationID, attemptID })
-      .pipe(
-        Effect.repeat({
-          until: (value) => value.status !== "pending",
-          schedule: Schedule.spaced("1 millis"),
-          times: 200,
-        }),
-      )
+    integrations.oauth.status({ integrationID, attemptID }).pipe(
+      Effect.repeat({
+        until: (value) => value.status !== "pending",
+        schedule: Schedule.spaced("1 millis"),
+        times: 200,
+      }),
+    )
   return { requests, replies, integrations, credentials, status }
 })
 
@@ -185,5 +188,89 @@ it.effect("stays off unless its flag is on", () =>
       Effect.provide(Flag.testLayer([], { overrides: "-google_ai_plan" })),
     )
     expect(yield* integrations.get(integrationID)).toBeUndefined()
+  }),
+)
+
+const context = {
+  sessionID: Session.ID.make("ses_google"),
+  agent: Agent.ID.make("build"),
+  model: Model.Ref.make({ providerID: Provider.ID.make("google-ai-plan"), id: Model.ID.make("gemini-4-hydrogen") }),
+  kind: "primary" as const,
+}
+
+it.effect("sends model calls to the per-user quota endpoint with a bearer token", () =>
+  Effect.gen(function* () {
+    yield* fixture
+    const hooks = yield* PluginHooks.Service
+    const event = yield* hooks.trigger("session", "http.request", {
+      ...context,
+      request: new Request("https://generativelanguage.googleapis.com/v1beta/interactions", {
+        method: "POST",
+        headers: { "x-goog-api-key": "access-token", "content-type": "application/json" },
+        body: "{}",
+      }),
+    })
+    expect(event.request.url).toBe("https://generativelanguage.googleapis.com/v1beta/interactions:createPerUserQuota")
+    expect(event.request.headers.get("authorization")).toBe("Bearer access-token")
+    expect(event.request.headers.has("x-goog-api-key")).toBe(false)
+    expect(event.request.headers.get("user-agent")).toMatch(/^opencode\/\S+$/)
+    expect(yield* Effect.promise(() => event.request.text())).toBe("{}")
+  }),
+)
+
+it.effect("rewrites plan errors and daily limits into Google's copy, and leaves per-minute limits alone", () =>
+  Effect.gen(function* () {
+    yield* fixture
+    const hooks = yield* PluginHooks.Service
+    const respond = (response: Response) =>
+      hooks
+        .trigger("session", "http.response", { ...context, request: new Request("https://example.com"), response })
+        .pipe(
+          Effect.flatMap((event) =>
+            Effect.promise(async () => ({ status: event.response.status, body: await event.response.text() })),
+          ),
+        )
+
+    const plan = yield* respond(
+      Response.json(
+        { error: { message: "Using your Google AI plan requires an active subscription: https://one.google.com/ai" } },
+        { status: 403 },
+      ),
+    )
+    expect(plan.status).toBe(402)
+    expect(plan.body).toContain("Upgrade to Google AI Ultra at https://one.google.com/ai")
+
+    const daily = yield* respond(
+      Response.json(
+        { error: { message: "You've reached today's AI Ultra limit for gemini-4-hydrogen in third-party apps." } },
+        { status: 429, headers: { "Retry-After": "19104" } },
+      ),
+    )
+    expect(daily.status).toBe(429)
+    expect(daily.body).toContain("usage limit")
+    expect(daily.body).toContain("It resets in 5h 18m.")
+    expect(daily.body).not.toContain("one.google.com")
+
+    const burst = yield* respond(Response.json({ error: { message: "Resource exhausted." } }, { status: 429 }))
+    expect(burst.body).toContain("Resource exhausted.")
+  }),
+)
+
+it.effect("retries transient errors twice, 2s then 4s", () =>
+  Effect.gen(function* () {
+    yield* fixture
+    const hooks = yield* PluginHooks.Service
+    const decision = (attempt: number) =>
+      hooks
+        .trigger("session", "retry", {
+          ...context,
+          error: { type: "provider.unavailable", message: "Unavailable", status: 503 },
+          attempt,
+          decision: { retry: true, delay: 1000 },
+        })
+        .pipe(Effect.map((event) => event.decision))
+    expect(yield* decision(2)).toEqual({ retry: true, delay: 2000 })
+    expect(yield* decision(3)).toEqual({ retry: true, delay: 4000 })
+    expect(yield* decision(4)).toEqual({ retry: false })
   }),
 )

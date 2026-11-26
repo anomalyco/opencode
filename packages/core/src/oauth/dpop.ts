@@ -1,3 +1,5 @@
+import { Schema } from "effect"
+
 /**
  * DPoP (RFC 9449) proofs for OAuth token endpoints that bind refresh tokens to a device key. WebCrypto signs ES256 in
  * the raw R || S form JOSE requires, in Bun and Node alike.
@@ -5,14 +7,22 @@
 
 const algorithm = { name: "ECDSA", namedCurve: "P-256" } as const
 
-/** Makes a new P-256 device key, as a private JWK to store with the credential it signs for. */
+/** A private P-256 device key as a JWK, stored with the credential it signs for. */
+export const Key = Schema.Struct({
+  kty: Schema.Literal("EC"),
+  crv: Schema.Literal("P-256"),
+  x: Schema.String,
+  y: Schema.String,
+  d: Schema.String,
+})
+export type Key = typeof Key.Type
+
+/** Makes a new device key. */
 export const key = async () => {
   const pair = await crypto.subtle.generateKey(algorithm, true, ["sign", "verify"])
-  return crypto.subtle.exportKey("jwk", pair.privateKey)
+  // Keeps only the JWK members a proof needs; WebCrypto also exports ext and key_ops.
+  return Schema.decodeUnknownSync(Key)(await crypto.subtle.exportKey("jwk", pair.privateKey))
 }
-
-/** A private device key, as `key` returns it. */
-export type Key = Awaited<ReturnType<typeof key>>
 
 /**
  * Signs a proof for a POST to `url`. `jti` must be unique per request (some servers derive it from the authorization
@@ -21,10 +31,12 @@ export type Key = Awaited<ReturnType<typeof key>>
 export const proof = async (input: { key: Key; url: string; jti: string; iat: number; nonce?: string }) => {
   // Only the public members go in the header; servers reject the extra fields WebCrypto exports (d, ext, key_ops).
   const jwk = { kty: input.key.kty, crv: input.key.crv, x: input.key.x, y: input.key.y }
+  const url = new URL(input.url)
   const claims = {
     jti: input.jti,
     htm: "POST",
-    htu: input.url,
+    // RFC 9449: the target URI without query or fragment.
+    htu: `${url.origin}${url.pathname}`,
     iat: input.iat,
     ...(input.nonce ? { nonce: input.nonce } : {}),
   }
