@@ -1061,7 +1061,8 @@ export const dict = {
   "provider.connect.form.selectOne": "En az bir seçenek seçin",
   "provider.connect.form.minItems": "En az {{count}} seçin",
   "provider.connect.form.maxItems": "En fazla {{count}} seçin",
-  "provider.connect.oauth.auto.description": "Oturum açabilmeniz için tarayıcınız açılır. İşiniz bitince buraya dönün.",
+  "provider.connect.oauth.auto.description":
+    "{{provider}} hesabında oturum açabilmeniz için tarayıcınız açılır. İşiniz bitince buraya dönün.",
   "provider.connect.oauth.code.description":
     "{{provider}} hesabında oturum açabilmeniz için tarayıcınız açılır. Size verilen yetkilendirme kodunu aşağıya yapıştırın.",
   "provider.connect.oauth.openBrowser": "Tarayıcıyı aç",

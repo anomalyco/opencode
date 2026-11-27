@@ -998,7 +998,7 @@ export const dict = {
   "provider.connect.form.minItems": "အနည်းဆုံး {{count}} ခု ရွေးပါ",
   "provider.connect.form.maxItems": "အများဆုံး {{count}} ခု ရွေးပါ",
   "provider.connect.oauth.auto.description":
-    "အကောင့်ဝင်နိုင်ရန် သင့်ဘရောက်ဇာ ပွင့်လာမည်။ ပြီးလျှင် ဤနေရာသို့ ပြန်လာပါ။",
+    "{{provider}} သို့ အကောင့်ဝင်နိုင်ရန် သင့်ဘရောက်ဇာ ပွင့်လာမည်။ ပြီးလျှင် ဤနေရာသို့ ပြန်လာပါ။",
   "provider.connect.oauth.code.description":
     "{{provider}} သို့ အကောင့်ဝင်နိုင်ရန် သင့်ဘရောက်ဇာ ပွင့်လာမည်။ ၎င်းပေးသော ခွင့်ပြုချက်ကုဒ်ကို အောက်တွင် ကူးထည့်ပါ။",
   "provider.connect.oauth.openBrowser": "ဘရောက်ဇာ ဖွင့်ရန်",

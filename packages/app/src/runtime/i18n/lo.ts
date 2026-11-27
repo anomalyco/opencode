@@ -975,7 +975,7 @@ export const dict = {
   "provider.connect.form.minItems": "ເລືອກຢ່າງໜ້ອຍ {{count}}",
   "provider.connect.form.maxItems": "ເລືອກໄດ້ຫຼາຍສຸດ {{count}}",
   "provider.connect.oauth.auto.description":
-    "ເບຣາວເຊີຂອງທ່ານຈະເປີດຂຶ້ນເພື່ອໃຫ້ທ່ານເຂົ້າສູ່ລະບົບ. ກັບມາທີ່ນີ້ເມື່ອທ່ານເຮັດສຳເລັດແລ້ວ.",
+    "ເບຣາວເຊີຂອງທ່ານຈະເປີດຂຶ້ນເພື່ອໃຫ້ທ່ານເຂົ້າສູ່ລະບົບ {{provider}}. ກັບມາທີ່ນີ້ເມື່ອທ່ານເຮັດສຳເລັດແລ້ວ.",
   "provider.connect.oauth.code.description":
     "ເບຣາວເຊີຂອງທ່ານຈະເປີດຂຶ້ນເພື່ອໃຫ້ທ່ານເຂົ້າສູ່ລະບົບ {{provider}}. ວາງລະຫັດການອະນຸຍາດທີ່ໄດ້ຮັບໄວ້ຂ້າງລຸ່ມນີ້.",
   "provider.connect.oauth.openBrowser": "ເປີດເບຣາວເຊີ",
@@ -1332,7 +1332,8 @@ export const dict = {
   "settings.timeline.description.compact": "ສະແດງຕົວແທນຍ່ອຍແຍກຕ່າງຫາກ. ຈັດກຸ່ມການເຄື່ອນໄຫວອື່ນໂດຍຫຍໍ້ລາຍລະອຽດໄວ້.",
   "settings.timeline.description.quiet": "ສະແດງຕົວແທນຍ່ອຍແຍກຕ່າງຫາກ ແລະຈັດກຸ່ມການແກ້ໄຂ. ເຊື່ອງການເຄື່ອນໄຫວອື່ນ.",
   "settings.timeline.row.foldUserMessages.title": "ພັບຂໍ້ຄວາມຍາວ",
-  "settings.timeline.row.foldUserMessages.description": "ພັບຂໍ້ຄວາມຂອງທ່ານທີ່ຍາວເກີນ 12 ແຖວໄວ້ຫຼັງປຸ່ມ ອ່ານເພີ່ມເຕີມ",
+  "settings.timeline.row.foldUserMessages.description":
+    "ພັບຂໍ້ຄວາມຂອງທ່ານທີ່ຍາວເກີນ 12 ແຖວໄວ້ຫຼັງປຸ່ມ ອ່ານເພີ່ມເຕີມ",
   "settings.timeline.row.turnDiffs.title": "ໄຟລ໌ທີ່ປ່ຽນແປງ",
   "settings.timeline.row.turnDiffs.description": "ສະແດງລາຍການໄຟລ໌ທີ່ແຕ່ລະຮອບປ່ຽນແປງເມື່ອສຳເລັດ",
   "settings.timeline.category.commentary": "ຄຳອະທິບາຍ",

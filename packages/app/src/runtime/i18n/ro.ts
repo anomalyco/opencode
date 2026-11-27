@@ -1008,7 +1008,7 @@ export const dict = {
   "provider.connect.form.minItems": "Selectează cel puțin {{count}}",
   "provider.connect.form.maxItems": "Selectează cel mult {{count}}",
   "provider.connect.oauth.auto.description":
-    "Browserul se deschide ca să te autentifici. Revino aici când ai terminat.",
+    "Browserul se deschide ca să te autentifici la {{provider}}. Revino aici când ai terminat.",
   "provider.connect.oauth.code.description":
     "Browserul se deschide ca să te autentifici la {{provider}}. Lipește mai jos codul de autorizare primit.",
   "provider.connect.oauth.openBrowser": "Deschide browserul",

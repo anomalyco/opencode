@@ -1013,7 +1013,7 @@ export const dict = {
   "provider.connect.form.minItems": "Επιλέξτε τουλάχιστον {{count}}",
   "provider.connect.form.maxItems": "Επιλέξτε το πολύ {{count}}",
   "provider.connect.oauth.auto.description":
-    "Το πρόγραμμα περιήγησης ανοίγει για να συνδεθείτε. Επιστρέψτε εδώ όταν τελειώσετε.",
+    "Το πρόγραμμα περιήγησης ανοίγει για να συνδεθείτε στο {{provider}}. Επιστρέψτε εδώ όταν τελειώσετε.",
   "provider.connect.oauth.code.description":
     "Το πρόγραμμα περιήγησης ανοίγει για να συνδεθείτε στο {{provider}}. Επικολλήστε παρακάτω τον κωδικό εξουσιοδότησης που θα λάβετε.",
   "provider.connect.oauth.openBrowser": "Άνοιγμα προγράμματος περιήγησης",

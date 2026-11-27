@@ -1002,7 +1002,7 @@ export const dict = {
   "provider.connect.form.minItems": "Selecteer er ten minste {{count}}",
   "provider.connect.form.maxItems": "Selecteer er maximaal {{count}}",
   "provider.connect.oauth.auto.description":
-    "Je browser wordt geopend zodat je je kunt aanmelden. Kom hier terug wanneer je klaar bent.",
+    "Je browser wordt geopend zodat je je kunt aanmelden bij {{provider}}. Kom hier terug wanneer je klaar bent.",
   "provider.connect.oauth.code.description":
     "Je browser wordt geopend zodat je je kunt aanmelden bij {{provider}}. Plak hieronder de autorisatiecode die je krijgt.",
   "provider.connect.oauth.openBrowser": "Browser openen",
@@ -1367,7 +1367,8 @@ export const dict = {
   "settings.timeline.description.quiet":
     "Subagents afzonderlijk tonen en bewerkingen groeperen. Andere activiteit verbergen.",
   "settings.timeline.row.foldUserMessages.title": "Lange berichten inklappen",
-  "settings.timeline.row.foldUserMessages.description": "Klap je berichten na 12 regels in achter een knop Meer lezen",
+  "settings.timeline.row.foldUserMessages.description":
+    "Klap je berichten na 12 regels in achter een knop Meer lezen",
   "settings.timeline.row.turnDiffs.title": "Gewijzigde bestanden",
   "settings.timeline.row.turnDiffs.description":
     "De bestanden tonen die elke beurt heeft gewijzigd wanneer die klaar is",

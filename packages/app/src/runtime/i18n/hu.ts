@@ -989,7 +989,7 @@ export const dict = {
   "provider.connect.form.minItems": "Válasszon legalább {{count}} elemet",
   "provider.connect.form.maxItems": "Legfeljebb {{count}} elemet válasszon",
   "provider.connect.oauth.auto.description":
-    "Megnyílik a böngésző, hogy bejelentkezhessen. Ha végzett, térjen vissza ide.",
+    "Megnyílik a böngésző, hogy bejelentkezhessen ide: {{provider}}. Ha végzett, térjen vissza ide.",
   "provider.connect.oauth.code.description":
     "Megnyílik a böngésző, hogy bejelentkezhessen ide: {{provider}}. Illessze be alább a kapott engedélyezési kódot.",
   "provider.connect.oauth.openBrowser": "Böngésző megnyitása",
@@ -1357,7 +1357,8 @@ export const dict = {
   "settings.timeline.description.quiet":
     "Az alügynökök külön megjelenítése és a szerkesztések csoportosítása. Az egyéb tevékenységek elrejtése.",
   "settings.timeline.row.foldUserMessages.title": "Hosszú üzenetek összecsukása",
-  "settings.timeline.row.foldUserMessages.description": "A 12 sornál hosszabb üzenetei egy Tovább gomb mögé kerülnek",
+  "settings.timeline.row.foldUserMessages.description":
+    "A 12 sornál hosszabb üzenetei egy Tovább gomb mögé kerülnek",
   "settings.timeline.row.turnDiffs.title": "Módosított fájlok",
   "settings.timeline.row.turnDiffs.description": "Az egyes körök által módosított fájlok listázása a kör végén",
   "settings.timeline.category.commentary": "Kommentár",

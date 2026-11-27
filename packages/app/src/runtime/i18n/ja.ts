@@ -998,7 +998,8 @@ export const dict = {
   "provider.connect.form.selectOne": "少なくとも1つのオプションを選択してください",
   "provider.connect.form.minItems": "{{count}}個以上選択してください",
   "provider.connect.form.maxItems": "{{count}}個まで選択してください",
-  "provider.connect.oauth.auto.description": "ブラウザーが開き、サインインできます。完了したらここに戻ってください。",
+  "provider.connect.oauth.auto.description":
+    "ブラウザーが開き、{{provider}}にサインインできます。完了したらここに戻ってください。",
   "provider.connect.oauth.code.description":
     "ブラウザーが開き、{{provider}}にサインインできます。表示された認証コードを下に貼り付けてください。",
   "provider.connect.oauth.openBrowser": "ブラウザーを開く",
@@ -1361,7 +1362,8 @@ export const dict = {
   "settings.timeline.description.quiet":
     "サブエージェントを個別に表示し、編集をグループ化します。他のアクティビティは非表示にします。",
   "settings.timeline.row.foldUserMessages.title": "長いメッセージを折りたたむ",
-  "settings.timeline.row.foldUserMessages.description": "12行を超えるメッセージを「続きを読む」ボタンで折りたたみます",
+  "settings.timeline.row.foldUserMessages.description":
+    "12行を超えるメッセージを「続きを読む」ボタンで折りたたみます",
   "settings.timeline.row.turnDiffs.title": "変更されたファイル",
   "settings.timeline.row.turnDiffs.description": "各ターンの完了時に、そのターンで変更されたファイルを一覧表示します",
   "settings.timeline.category.commentary": "コメント",

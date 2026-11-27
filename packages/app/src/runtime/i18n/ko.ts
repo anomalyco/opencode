@@ -989,7 +989,8 @@ export const dict = {
   "provider.connect.form.selectOne": "옵션을 하나 이상 선택하세요",
   "provider.connect.form.minItems": "{{count}}개 이상 선택하세요",
   "provider.connect.form.maxItems": "최대 {{count}}개까지 선택하세요",
-  "provider.connect.oauth.auto.description": "로그인할 수 있도록 브라우저가 열립니다. 완료되면 여기로 돌아오세요.",
+  "provider.connect.oauth.auto.description":
+    "{{provider}}에 로그인할 수 있도록 브라우저가 열립니다. 완료되면 여기로 돌아오세요.",
   "provider.connect.oauth.code.description":
     "{{provider}}에 로그인할 수 있도록 브라우저가 열립니다. 받은 인증 코드를 아래에 붙여넣으세요.",
   "provider.connect.oauth.openBrowser": "브라우저 열기",

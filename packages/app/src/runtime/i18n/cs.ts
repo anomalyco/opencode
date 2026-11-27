@@ -1014,7 +1014,7 @@ export const dict = {
   "provider.connect.form.minItems": "Vyberte alespoň {{count}}",
   "provider.connect.form.maxItems": "Vyberte nejvýše {{count}}",
   "provider.connect.oauth.auto.description":
-    "Otevře se prohlížeč, ve kterém se přihlásíte. Až budete hotovi, vraťte se sem.",
+    "Otevře se prohlížeč, ve kterém se přihlásíte k {{provider}}. Až budete hotovi, vraťte se sem.",
   "provider.connect.oauth.code.description":
     "Otevře se prohlížeč, ve kterém se přihlásíte k {{provider}}. Níže vložte autorizační kód, který obdržíte.",
   "provider.connect.oauth.openBrowser": "Otevřít prohlížeč",
@@ -1392,7 +1392,8 @@ export const dict = {
     "Zobrazit podagenty samostatně. Ostatní aktivitu seskupit se sbalenými podrobnostmi.",
   "settings.timeline.description.quiet": "Zobrazit podagenty samostatně a seskupit úpravy. Ostatní aktivitu skrýt.",
   "settings.timeline.row.foldUserMessages.title": "Sbalit dlouhé zprávy",
-  "settings.timeline.row.foldUserMessages.description": "Sbalit vaše zprávy delší než 12 řádků za tlačítko Číst dále",
+  "settings.timeline.row.foldUserMessages.description":
+    "Sbalit vaše zprávy delší než 12 řádků za tlačítko Číst dále",
   "settings.timeline.row.turnDiffs.title": "Změněné soubory",
   "settings.timeline.row.turnDiffs.description": "Po dokončení kroku vypsat soubory, které změnil",
   "settings.timeline.category.commentary": "Komentář",

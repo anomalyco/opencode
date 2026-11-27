@@ -1028,7 +1028,8 @@ export const dict = {
   "provider.connect.form.selectOne": "เลือกอย่างน้อยหนึ่งตัวเลือก",
   "provider.connect.form.minItems": "เลือกอย่างน้อย {{count}} รายการ",
   "provider.connect.form.maxItems": "เลือกได้สูงสุด {{count}} รายการ",
-  "provider.connect.oauth.auto.description": "เบราว์เซอร์จะเปิดขึ้นเพื่อให้คุณลงชื่อเข้าใช้ กลับมาที่นี่เมื่อเสร็จแล้ว",
+  "provider.connect.oauth.auto.description":
+    "เบราว์เซอร์จะเปิดขึ้นเพื่อให้คุณลงชื่อเข้าใช้ {{provider}} กลับมาที่นี่เมื่อเสร็จแล้ว",
   "provider.connect.oauth.code.description":
     "เบราว์เซอร์จะเปิดขึ้นเพื่อให้คุณลงชื่อเข้าใช้ {{provider}} วางรหัสการอนุญาตที่ได้รับไว้ด้านล่าง",
   "provider.connect.oauth.openBrowser": "เปิดเบราว์เซอร์",
@@ -1382,7 +1383,8 @@ export const dict = {
   "settings.timeline.description.compact": "แสดงเอเจนต์ย่อยแยกกัน จัดกลุ่มกิจกรรมอื่นโดยย่อรายละเอียดไว้",
   "settings.timeline.description.quiet": "แสดงเอเจนต์ย่อยแยกกันและจัดกลุ่มการแก้ไข ซ่อนกิจกรรมอื่น",
   "settings.timeline.row.foldUserMessages.title": "พับข้อความยาว",
-  "settings.timeline.row.foldUserMessages.description": "พับข้อความของคุณที่ยาวเกิน 12 บรรทัดไว้หลังปุ่ม อ่านเพิ่มเติม",
+  "settings.timeline.row.foldUserMessages.description":
+    "พับข้อความของคุณที่ยาวเกิน 12 บรรทัดไว้หลังปุ่ม อ่านเพิ่มเติม",
   "settings.timeline.row.turnDiffs.title": "ไฟล์ที่เปลี่ยนแปลง",
   "settings.timeline.row.turnDiffs.description": "แสดงรายการไฟล์ที่แต่ละเทิร์นเปลี่ยนแปลงเมื่อเทิร์นเสร็จสิ้น",
   "settings.timeline.category.commentary": "คำอธิบาย",

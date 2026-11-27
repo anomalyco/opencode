@@ -978,7 +978,7 @@ export const dict = {
   "provider.connect.form.minItems": "Vali vähemalt {{count}}",
   "provider.connect.form.maxItems": "Vali kõige rohkem {{count}}",
   "provider.connect.oauth.auto.description":
-    "Avaneb brauser, et saaksid sisse logida. Kui oled valmis, tule siia tagasi.",
+    "Avaneb brauser, et saaksid teenusesse {{provider}} sisse logida. Kui oled valmis, tule siia tagasi.",
   "provider.connect.oauth.code.description":
     "Avaneb brauser, et saaksid teenusesse {{provider}} sisse logida. Kleebi saadud autoriseerimiskood allpool.",
   "provider.connect.oauth.openBrowser": "Ava brauser",

@@ -984,7 +984,8 @@ export const dict = {
   "provider.connect.form.selectOne": "دست‌کم یک گزینه انتخاب کنید",
   "provider.connect.form.minItems": "دست‌کم ⁨{{count}}⁩ مورد انتخاب کنید",
   "provider.connect.form.maxItems": "حداکثر ⁨{{count}}⁩ مورد انتخاب کنید",
-  "provider.connect.oauth.auto.description": "مرورگر شما باز می‌شود تا وارد شوید. پس از پایان به اینجا برگردید.",
+  "provider.connect.oauth.auto.description":
+    "مرورگر شما باز می‌شود تا وارد ⁨{{provider}}⁩ شوید. پس از پایان به اینجا برگردید.",
   "provider.connect.oauth.code.description":
     "مرورگر شما باز می‌شود تا وارد ⁨{{provider}}⁩ شوید. کد مجوزی را که دریافت می‌کنید در زیر بچسبانید.",
   "provider.connect.oauth.openBrowser": "باز کردن مرورگر",
@@ -1347,7 +1348,8 @@ export const dict = {
   "settings.timeline.description.quiet":
     "عامل‌های فرعی را جداگانه نشان بده و ویرایش‌ها را گروه‌بندی کن. فعالیت‌های دیگر را پنهان کن.",
   "settings.timeline.row.foldUserMessages.title": "جمع کردن پیام‌های طولانی",
-  "settings.timeline.row.foldUserMessages.description": "پیام‌های بیش از ۱۲ خط شما پشت دکمه «ادامه مطلب» جمع می‌شوند",
+  "settings.timeline.row.foldUserMessages.description":
+    "پیام‌های بیش از ۱۲ خط شما پشت دکمه «ادامه مطلب» جمع می‌شوند",
   "settings.timeline.row.turnDiffs.title": "فایل‌های تغییریافته",
   "settings.timeline.row.turnDiffs.description": "فهرست کردن فایل‌هایی که هر نوبت تغییر داده است، پس از پایان آن",
   "settings.timeline.category.commentary": "توضیحات",

@@ -1016,7 +1016,8 @@ export const dict = {
   "provider.connect.form.selectOne": "Izberite vsaj eno možnost",
   "provider.connect.form.minItems": "Izberite vsaj {{count}}",
   "provider.connect.form.maxItems": "Izberite največ {{count}}",
-  "provider.connect.oauth.auto.description": "Odprl se bo brskalnik, da se lahko prijavite. Ko končate, se vrnite sem.",
+  "provider.connect.oauth.auto.description":
+    "Odprl se bo brskalnik, da se lahko prijavite v {{provider}}. Ko končate, se vrnite sem.",
   "provider.connect.oauth.code.description":
     "Odprl se bo brskalnik, da se lahko prijavite v {{provider}}. Spodaj prilepite avtorizacijsko kodo, ki jo prejmete.",
   "provider.connect.oauth.openBrowser": "Odpri brskalnik",

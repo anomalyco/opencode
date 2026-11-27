@@ -975,7 +975,7 @@ export const dict = {
   "provider.connect.form.selectOne": "בחר לפחות אפשרות אחת",
   "provider.connect.form.minItems": "בחר לפחות {{count}}",
   "provider.connect.form.maxItems": "בחר לכל היותר {{count}}",
-  "provider.connect.oauth.auto.description": "הדפדפן ייפתח כדי שתוכל להתחבר. חזור לכאן בסיום.",
+  "provider.connect.oauth.auto.description": "הדפדפן ייפתח כדי שתוכל להתחבר ל-{{provider}}. חזור לכאן בסיום.",
   "provider.connect.oauth.code.description":
     "הדפדפן ייפתח כדי שתוכל להתחבר ל-{{provider}}. הדבק למטה את קוד ההרשאה שתקבל.",
   "provider.connect.oauth.openBrowser": "פתח דפדפן",
@@ -1333,7 +1333,8 @@ export const dict = {
   "settings.timeline.description.compact": "הצג סוכני משנה בנפרד. קבץ פעילות אחרת עם פרטים מכווצים.",
   "settings.timeline.description.quiet": "הצג סוכני משנה בנפרד וקבץ עריכות. הסתר פעילות אחרת.",
   "settings.timeline.row.foldUserMessages.title": "קיפול הודעות ארוכות",
-  "settings.timeline.row.foldUserMessages.description": "קפל את ההודעות שלך שארוכות מ-12 שורות מאחורי כפתור „קרא עוד”",
+  "settings.timeline.row.foldUserMessages.description":
+    "קפל את ההודעות שלך שארוכות מ-12 שורות מאחורי כפתור „קרא עוד”",
   "settings.timeline.row.turnDiffs.title": "קבצים שהשתנו",
   "settings.timeline.row.turnDiffs.description": "בסוף כל תגובה, הצג את הקבצים שהיא שינתה",
   "settings.timeline.category.commentary": "הערות",

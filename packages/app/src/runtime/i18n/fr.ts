@@ -1034,7 +1034,7 @@ export const dict = {
   "provider.connect.form.minItems": "Sélectionnez-en au moins {{count}}",
   "provider.connect.form.maxItems": "Sélectionnez-en au plus {{count}}",
   "provider.connect.oauth.auto.description":
-    "Votre navigateur s’ouvre pour que vous puissiez vous connecter. Revenez ici une fois terminé.",
+    "Votre navigateur s’ouvre pour que vous puissiez vous connecter à {{provider}}. Revenez ici une fois terminé.",
   "provider.connect.oauth.code.description":
     "Votre navigateur s’ouvre pour que vous puissiez vous connecter à {{provider}}. Collez ci-dessous le code d’autorisation fourni.",
   "provider.connect.oauth.openBrowser": "Ouvrir le navigateur",

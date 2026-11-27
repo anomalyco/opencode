@@ -948,7 +948,7 @@ export const dict = {
   "provider.connect.form.selectOne": "ቢያንስ አንድ አማራጭ ይምረጡ",
   "provider.connect.form.minItems": "ቢያንስ {{count}} ይምረጡ",
   "provider.connect.form.maxItems": "ቢበዛ {{count}} ይምረጡ",
-  "provider.connect.oauth.auto.description": "እንዲገቡ አሳሽዎ ይከፈታል። ሲጨርሱ ወደዚህ ይመለሱ።",
+  "provider.connect.oauth.auto.description": "ወደ {{provider}} እንዲገቡ አሳሽዎ ይከፈታል። ሲጨርሱ ወደዚህ ይመለሱ።",
   "provider.connect.oauth.code.description": "ወደ {{provider}} እንዲገቡ አሳሽዎ ይከፈታል። የሚሰጥዎትን የፈቀዳ ኮድ ከታች ይለጥፉ።",
   "provider.connect.oauth.openBrowser": "አሳሽ ክፈት",
   "provider.connect.oauth.browserFailed": "አሳሽዎን መክፈት አልቻልንም። እንደገና ለመሞከር አሳሽ ክፈት የሚለውን ይምረጡ።",

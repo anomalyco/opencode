@@ -991,7 +991,8 @@ export const dict = {
   "provider.connect.form.selectOne": "कम्तीमा एउटा विकल्प चयन गर्नुहोस्",
   "provider.connect.form.minItems": "कम्तीमा {{count}} चयन गर्नुहोस्",
   "provider.connect.form.maxItems": "बढीमा {{count}} चयन गर्नुहोस्",
-  "provider.connect.oauth.auto.description": "साइन इन गर्न तपाईंको ब्राउजर खुल्छ। सकेपछि यहाँ फर्कनुहोस्।",
+  "provider.connect.oauth.auto.description":
+    "{{provider}} मा साइन इन गर्न तपाईंको ब्राउजर खुल्छ। सकेपछि यहाँ फर्कनुहोस्।",
   "provider.connect.oauth.code.description":
     "{{provider}} मा साइन इन गर्न तपाईंको ब्राउजर खुल्छ। त्यसले दिएको प्राधिकरण कोड तल टाँस्नुहोस्।",
   "provider.connect.oauth.openBrowser": "ब्राउजर खोल्नुहोस्",

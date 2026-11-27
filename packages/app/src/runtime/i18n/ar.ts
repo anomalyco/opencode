@@ -1037,7 +1037,7 @@ export const dict = {
   "provider.connect.form.selectOne": "حدد خيارًا واحدًا على الأقل",
   "provider.connect.form.minItems": "حدد {{count}} على الأقل",
   "provider.connect.form.maxItems": "حدد {{count}} على الأكثر",
-  "provider.connect.oauth.auto.description": "سيُفتح المتصفح لتسجيل الدخول. عُد إلى هنا عند الانتهاء.",
+  "provider.connect.oauth.auto.description": "سيُفتح المتصفح لتسجيل الدخول إلى {{provider}}. عُد إلى هنا عند الانتهاء.",
   "provider.connect.oauth.code.description":
     "سيُفتح المتصفح لتسجيل الدخول إلى {{provider}}. الصق رمز التفويض الذي يمنحك إياه أدناه.",
   "provider.connect.oauth.openBrowser": "فتح المتصفح",

@@ -1064,7 +1064,7 @@ export const dict = {
   "provider.connect.form.minItems": "Odaberite najmanje {{count}}",
   "provider.connect.form.maxItems": "Odaberite najviše {{count}}",
   "provider.connect.oauth.auto.description":
-    "Otvorit će se preglednik kako biste se prijavili. Vratite se ovdje kada završite.",
+    "Otvorit će se preglednik kako biste se prijavili na {{provider}}. Vratite se ovdje kada završite.",
   "provider.connect.oauth.code.description":
     "Otvorit će se preglednik kako biste se prijavili na {{provider}}. Zalijepite autorizacijski kod koji dobijete ispod.",
   "provider.connect.oauth.openBrowser": "Otvori preglednik",
@@ -1435,7 +1435,8 @@ export const dict = {
     "Prikaži podagente odvojeno. Grupiši ostale aktivnosti sa sažetim detaljima.",
   "settings.timeline.description.quiet": "Prikaži podagente odvojeno i grupiši uređivanja. Sakrij ostale aktivnosti.",
   "settings.timeline.row.foldUserMessages.title": "Skupi duge poruke",
-  "settings.timeline.row.foldUserMessages.description": "Skupi vaše poruke duže od 12 linija iza dugmeta Pročitaj više",
+  "settings.timeline.row.foldUserMessages.description":
+    "Skupi vaše poruke duže od 12 linija iza dugmeta Pročitaj više",
   "settings.timeline.row.turnDiffs.title": "Izmijenjene datoteke",
   "settings.timeline.row.turnDiffs.description": "Prikaži datoteke koje je svaki potez izmijenio kada završi",
   "settings.timeline.category.commentary": "Komentari",

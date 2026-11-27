@@ -999,7 +999,7 @@ export const dict = {
   "provider.connect.form.minItems": "گھٹ توں گھٹ ⁨{{count}}⁩ چنو",
   "provider.connect.form.maxItems": "ودھ توں ودھ ⁨{{count}}⁩ چنو",
   "provider.connect.oauth.auto.description":
-    "تہاڈا براؤزر کھلے گا تاں جو تسیں سائن ان کر سکو۔ پورا ہون تے ایتھے واپس آؤ۔",
+    "تہاڈا براؤزر کھلے گا تاں جو تسیں ⁨{{provider}}⁩ وچ سائن ان کر سکو۔ پورا ہون تے ایتھے واپس آؤ۔",
   "provider.connect.oauth.code.description":
     "تہاڈا براؤزر کھلے گا تاں جو تسیں ⁨{{provider}}⁩ وچ سائن ان کر سکو۔ جیہڑا اجازتی کوڈ اوہ دیوے، اوہ تھلے چپکاؤ۔",
   "provider.connect.oauth.openBrowser": "براؤزر کھولو",

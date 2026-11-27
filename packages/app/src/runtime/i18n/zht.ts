@@ -1010,7 +1010,7 @@ export const dict = {
   "provider.connect.form.selectOne": "請至少選取一個選項",
   "provider.connect.form.minItems": "請至少選取 {{count}} 個",
   "provider.connect.form.maxItems": "最多選取 {{count}} 個",
-  "provider.connect.oauth.auto.description": "瀏覽器會開啟讓你登入。完成後請回到這裡。",
+  "provider.connect.oauth.auto.description": "瀏覽器會開啟讓你登入 {{provider}}。完成後請回到這裡。",
   "provider.connect.oauth.code.description": "瀏覽器會開啟讓你登入 {{provider}}。請將取得的授權碼貼到下方。",
   "provider.connect.oauth.openBrowser": "開啟瀏覽器",
   "provider.connect.oauth.browserFailed": "無法開啟你的瀏覽器。請選取「開啟瀏覽器」再試一次。",

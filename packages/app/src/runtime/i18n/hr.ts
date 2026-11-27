@@ -994,7 +994,7 @@ export const dict = {
   "provider.connect.form.minItems": "Odaberite najmanje {{count}}",
   "provider.connect.form.maxItems": "Odaberite najviše {{count}}",
   "provider.connect.oauth.auto.description":
-    "Otvorit će se preglednik kako biste se mogli prijaviti. Vratite se ovamo kada završite.",
+    "Otvorit će se preglednik kako biste se mogli prijaviti u {{provider}}. Vratite se ovamo kada završite.",
   "provider.connect.oauth.code.description":
     "Otvorit će se preglednik kako biste se mogli prijaviti u {{provider}}. Zalijepite dobiveni autorizacijski kod ispod.",
   "provider.connect.oauth.openBrowser": "Otvori preglednik",

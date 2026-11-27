@@ -361,7 +361,8 @@ export const dict = {
   "provider.connect.oauth.code.required": "Authorization code is required",
   "provider.connect.oauth.code.invalid": "Invalid authorization code",
   "provider.connect.oauth.auto.confirmationCode": "Confirmation code",
-  "provider.connect.oauth.auto.description": "Your browser opens so you can sign in. Come back here when you are done.",
+  "provider.connect.oauth.auto.description":
+    "Your browser opens so you can sign in to {{provider}}. Come back here when you are done.",
   "provider.connect.oauth.code.description":
     "Your browser opens so you can sign in to {{provider}}. Paste the authorization code it gives you below.",
   "provider.connect.oauth.openBrowser": "Open browser",

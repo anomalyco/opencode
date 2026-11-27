@@ -991,7 +991,8 @@ export const dict = {
   "provider.connect.form.selectOne": "აირჩიეთ ერთი ვარიანტი მაინც",
   "provider.connect.form.minItems": "აირჩიეთ მინიმუმ {{count}}",
   "provider.connect.form.maxItems": "აირჩიეთ მაქსიმუმ {{count}}",
-  "provider.connect.oauth.auto.description": "გაიხსნება ბრაუზერი, რომ შეხვიდეთ. დასრულების შემდეგ დაბრუნდით აქ.",
+  "provider.connect.oauth.auto.description":
+    "გაიხსნება ბრაუზერი, რომ შეხვიდეთ {{provider}}-ში. დასრულების შემდეგ დაბრუნდით აქ.",
   "provider.connect.oauth.code.description":
     "გაიხსნება ბრაუზერი, რომ შეხვიდეთ {{provider}}-ში. ჩასვით მიღებული ავტორიზაციის კოდი ქვემოთ.",
   "provider.connect.oauth.openBrowser": "ბრაუზერის გახსნა",

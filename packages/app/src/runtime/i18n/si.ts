@@ -990,7 +990,8 @@ export const dict = {
   "provider.connect.form.selectOne": "අවම වශයෙන් එක් විකල්පයක් තෝරන්න",
   "provider.connect.form.minItems": "අවම වශයෙන් {{count}} ක් තෝරන්න",
   "provider.connect.form.maxItems": "උපරිම වශයෙන් {{count}} ක් තෝරන්න",
-  "provider.connect.oauth.auto.description": "ඔබට පුරනය වීමට ඔබගේ බ්‍රවුසරය විවෘත වේ. අවසන් වූ පසු මෙතැනට ආපසු එන්න.",
+  "provider.connect.oauth.auto.description":
+    "ඔබට {{provider}} වෙත පුරනය වීමට ඔබගේ බ්‍රවුසරය විවෘත වේ. අවසන් වූ පසු මෙතැනට ආපසු එන්න.",
   "provider.connect.oauth.code.description":
     "ඔබට {{provider}} වෙත පුරනය වීමට ඔබගේ බ්‍රවුසරය විවෘත වේ. එය ලබා දෙන අවසර කේතය පහතින් අලවන්න.",
   "provider.connect.oauth.openBrowser": "බ්‍රවුසරය විවෘත කරන්න",
@@ -1353,7 +1354,8 @@ export const dict = {
   "settings.timeline.description.quiet":
     "උප නියෝජිතයන් වෙන වෙනම පෙන්වා සංස්කරණ සමූහගත කරන්න. අනෙකුත් ක්‍රියාකාරකම් සඟවන්න.",
   "settings.timeline.row.foldUserMessages.title": "දිගු පණිවිඩ නවන්න",
-  "settings.timeline.row.foldUserMessages.description": 'පේළි 12 ඉක්මවන ඔබගේ පණිවිඩ "තව කියවන්න" බොත්තමක් පිටුපස නවන්න',
+  "settings.timeline.row.foldUserMessages.description":
+    'පේළි 12 ඉක්මවන ඔබගේ පණිවිඩ "තව කියවන්න" බොත්තමක් පිටුපස නවන්න',
   "settings.timeline.row.turnDiffs.title": "වෙනස් වූ ගොනු",
   "settings.timeline.row.turnDiffs.description": "සෑම වාරයක්ම අවසන් වූ විට එය වෙනස් කළ ගොනු ලැයිස්තුගත කරන්න",
   "settings.timeline.category.commentary": "විවරණය",

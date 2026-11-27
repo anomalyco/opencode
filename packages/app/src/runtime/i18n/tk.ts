@@ -982,7 +982,7 @@ export const dict = {
   "provider.connect.form.minItems": "Iň az {{count}} saýlaň",
   "provider.connect.form.maxItems": "Iň köp {{count}} saýlaň",
   "provider.connect.oauth.auto.description":
-    "Ulgama girmegiňiz üçin brauzeriňiz açylýar. Tamamlanyňyzdan soň şu ýere gaýdyp geliň.",
+    "{{provider}} ulgamyna girmegiňiz üçin brauzeriňiz açylýar. Tamamlanyňyzdan soň şu ýere gaýdyp geliň.",
   "provider.connect.oauth.code.description":
     "{{provider}} ulgamyna girmegiňiz üçin brauzeriňiz açylýar. Berlen ygtyýarlandyryş koduny aşakda ýelmäň.",
   "provider.connect.oauth.openBrowser": "Brauzeri açyň",

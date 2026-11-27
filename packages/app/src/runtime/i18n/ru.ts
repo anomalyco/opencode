@@ -1082,7 +1082,7 @@ export const dict = {
   "provider.connect.form.minItems": "Выберите не менее {{count}}",
   "provider.connect.form.maxItems": "Выберите не более {{count}}",
   "provider.connect.oauth.auto.description":
-    "Откроется браузер, чтобы вы могли войти. Вернитесь сюда, когда закончите.",
+    "Откроется браузер, чтобы вы могли войти в {{provider}}. Вернитесь сюда, когда закончите.",
   "provider.connect.oauth.code.description":
     "Откроется браузер, чтобы вы могли войти в {{provider}}. Вставьте полученный код авторизации ниже.",
   "provider.connect.oauth.openBrowser": "Открыть браузер",

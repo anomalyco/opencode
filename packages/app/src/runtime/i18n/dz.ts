@@ -1010,7 +1010,7 @@ export const dict = {
   "provider.connect.form.minItems": "ཉུང་མཐའ་ {{count}} སེལ་འཐུ་འབད།",
   "provider.connect.form.maxItems": "མང་མཐའ་ {{count}} སེལ་འཐུ་འབད།",
   "provider.connect.oauth.auto.description":
-    "ནང་བསྐྱོད་འབད་ཚུགསཔ་སྦེ་ ཁྱོད་ཀྱི་བརའུ་ཟར་ཁ་ཕྱེཝ་ཨིན། མཇུག་བསྡུཝ་ད་ ནཱ་ལུ་ལོག་འོང་།",
+    "{{provider}} ལུ་ནང་བསྐྱོད་འབད་ཚུགསཔ་སྦེ་ ཁྱོད་ཀྱི་བརའུ་ཟར་ཁ་ཕྱེཝ་ཨིན། མཇུག་བསྡུཝ་ད་ ནཱ་ལུ་ལོག་འོང་།",
   "provider.connect.oauth.code.description":
     "{{provider}} ལུ་ནང་བསྐྱོད་འབད་ཚུགསཔ་སྦེ་ ཁྱོད་ཀྱི་བརའུ་ཟར་ཁ་ཕྱེཝ་ཨིན། དེ་གིས་བྱིན་མི་ དབང་སྤྲོད་ཨང་རྟགས་འདི་ འོག་ལུ་སྦྱར།",
   "provider.connect.oauth.openBrowser": "བརའུ་ཟར་ཁ་ཕྱེ།",

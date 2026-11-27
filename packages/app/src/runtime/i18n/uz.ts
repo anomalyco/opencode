@@ -998,7 +998,7 @@ export const dict = {
   "provider.connect.form.minItems": "Kamida {{count}} tasini tanlang",
   "provider.connect.form.maxItems": "Ko‘pi bilan {{count}} tasini tanlang",
   "provider.connect.oauth.auto.description":
-    "Tizimga kirishingiz uchun brauzer ochiladi. Tugatgach, shu yerga qayting.",
+    "{{provider}} ga kirishingiz uchun brauzer ochiladi. Tugatgach, shu yerga qayting.",
   "provider.connect.oauth.code.description":
     "{{provider}} ga kirishingiz uchun brauzer ochiladi. U bergan avtorizatsiya kodini quyiga joylashtiring.",
   "provider.connect.oauth.openBrowser": "Brauzerni ochish",

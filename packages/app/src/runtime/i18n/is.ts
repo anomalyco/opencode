@@ -972,7 +972,7 @@ export const dict = {
   "provider.connect.form.minItems": "Veldu að minnsta kosti {{count}}",
   "provider.connect.form.maxItems": "Veldu í mesta lagi {{count}}",
   "provider.connect.oauth.auto.description":
-    "Vafrinn opnast svo þú getir skráð þig inn. Komdu aftur hingað þegar því er lokið.",
+    "Vafrinn opnast svo þú getir skráð þig inn á {{provider}}. Komdu aftur hingað þegar því er lokið.",
   "provider.connect.oauth.code.description":
     "Vafrinn opnast svo þú getir skráð þig inn á {{provider}}. Límdu heimildarkóðann sem þú færð hér fyrir neðan.",
   "provider.connect.oauth.openBrowser": "Opna vafra",
