@@ -966,9 +966,22 @@ describe.concurrent("Worktree", () => {
       expect(project.directory).toBe(linked)
       expect(project.canonical).toBe(input.sourceDirectory)
 
-      for (const mode of ["relative", "absolute", "home"] as const) {
+      // `~\` is a home path only on Windows; elsewhere it is an ordinary relative name.
+      const modes = ["relative", "absolute", "home", "bare-home"] as Array<
+        "relative" | "absolute" | "home" | "bare-home" | "backslash-home"
+      >
+      if (process.platform === "win32") modes.push("backslash-home")
+      for (const mode of modes) {
         const directory =
-          mode === "relative" ? ".lane/trees" : mode === "home" ? "~/copies" : path.join(home, "absolute")
+          mode === "relative"
+            ? ".lane/trees"
+            : mode === "absolute"
+              ? path.join(home, "absolute")
+              : mode === "bare-home"
+                ? "~"
+                : mode === "backslash-home"
+                  ? "~\\copies"
+                  : "~/copies"
         yield* config.setEntries([
           new Document({
             type: "document",
@@ -986,7 +999,11 @@ describe.concurrent("Worktree", () => {
           abs(
             mode === "relative"
               ? path.join(input.sourceDirectory, ".lane/trees", name)
-              : path.join(home, mode === "home" ? "copies" : "absolute", name),
+              : mode === "absolute"
+                ? path.join(home, "absolute", name)
+                : mode === "bare-home"
+                  ? path.join(home, name)
+                  : path.join(home, "copies", name),
           ),
         )
       }

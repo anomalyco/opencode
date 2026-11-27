@@ -3,6 +3,7 @@ export * as ConfigObservers from "./observers.js"
 import { define } from "@opencode/plugin/effect/plugin"
 import type { Context, Plugin } from "@opencode/plugin/effect/plugin"
 import type { Entry } from "@opencode/schema/config"
+import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 import { Effect, type Scope } from "effect"
 import path from "path"
@@ -154,9 +155,7 @@ export const worktree = observer({
           const directory = entry.info.worktree.directory
           editor.configure({
             directory: AbsolutePath.make(
-              directory.startsWith("~/")
-                ? path.join(global.home, directory.slice(2))
-                : path.resolve(location.project.canonical, directory),
+              path.resolve(location.project.canonical, FSUtil.expandHome(directory, global.home)),
             ),
           })
         }
