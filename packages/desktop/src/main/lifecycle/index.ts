@@ -8,6 +8,7 @@ import { jumpList, jumpTask } from "../native/jump-list"
 import { deepLinkArguments, takeLaunchLinks } from "./launch-links"
 import { DesktopLogging, scoped } from "../native/logging"
 import { sendMenuCommand } from "../native/menu"
+import { refreshTrayMenu } from "../native/tray-menu"
 import { configureTray, setTrayActive } from "../native/tray"
 import { onNativeTranslations } from "../native/translations"
 import { DesktopPaths } from "../paths"
@@ -95,10 +96,14 @@ const runtime = Layer.effect(
     const relaunch = () => driver.dispatch({ type: "exit.requested", mode: "relaunch" })
     const quit = () => driver.dispatch({ type: "exit.requested", mode: "quit" })
 
+    // The tray and the close prompt are user-started quits, so they go through `before-quit` and the first-quit
+    // background notice. Only OS signals use `quit` directly.
+    const requestQuit = () => app.quit()
+
     const windows = yield* mainWindows({
       appState: driver.state,
       relaunch,
-      quit,
+      quit: requestQuit,
       sessionEnding: () => driver.dispatch({ type: "session.ending" }),
     })
 
@@ -112,6 +117,7 @@ const runtime = Layer.effect(
       if (win.isMinimized()) win.restore()
       win.show()
       win.focus()
+      refreshTrayMenu()
     }
 
     const deepLinks = DeepLinks.make(focusWindow)
@@ -140,11 +146,13 @@ const runtime = Layer.effect(
 
           if (win?.isVisible() && !win.isMinimized()) {
             win.hide()
+            refreshTrayMenu()
 
             return
           }
 
           showWindow()
+          refreshTrayMenu()
         },
         isHidden: () => {
           const win = getLastFocusedWindow()
@@ -153,7 +161,7 @@ const runtime = Layer.effect(
         },
         newTab: () => sendMenuCommand(showWindow(), "tab.new", false),
         settings: () => sendMenuCommand(showWindow(), "settings.open", false),
-        quit,
+        quit: requestQuit,
       })
 
       // A remembered Ask or Hide brings the tray back on launch; without one the app closes as it always did.
@@ -206,7 +214,11 @@ const runtime = Layer.effect(
     }
 
     const notice = createBackgroundNotice({
-      parent: () => getLastFocusedWindow() ?? undefined,
+      // Quitting from the tray leaves every window hidden; a modal attached to one would not be seen.
+      parent: () => {
+        const win = getLastFocusedWindow()
+        return win?.isVisible() ? win : undefined
+      },
       quit: () => app.quit(),
       openSettings: () => {
         const win = getLastFocusedWindow() ?? restoreWindows()[0] ?? createWindow()
