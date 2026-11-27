@@ -27,6 +27,8 @@ export function settingsSearchIndex(input: {
   mobile: boolean
   /** The New question UI is switched off, so the classic dock's settings apply. */
   classicQuestions: boolean
+  /** Reads a resolved server feature flag; flags not listed there are off. */
+  flag?: (key: string) => boolean
   translate: ReturnType<typeof useLanguage>["t"]
   plugins?: readonly SettingsSearchPlugin[]
 }) {
@@ -104,6 +106,8 @@ export function settingsSearchIndex(input: {
     if (entry.available === "mobile" && !input.mobile) return
 
     if (entry.available === "classic-questions" && !input.classicQuestions) return
+
+    if (entry.flag && !input.flag?.(entry.flag)) return
     add(entry, { type: "root", tab: entry.tab, target: entry.target }, "")
   })
   plugins.forEach((item) => {
