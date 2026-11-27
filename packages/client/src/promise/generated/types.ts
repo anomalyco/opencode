@@ -2877,7 +2877,6 @@ export type ConfigEntry =
           video_generate?:
             | boolean
             | { model?: ConfigModelShort | { providerID: string; model: string; variant?: string } }
-          desktop_close_tray?: boolean
           part_rows?: boolean
           image_generate?:
             | boolean
