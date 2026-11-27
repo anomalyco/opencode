@@ -2,6 +2,7 @@ import { Vcs } from "@opencode/core/vcs"
 import { Project } from "@opencode/core/project"
 import { Worktree } from "@opencode/core/worktree"
 import { Bus } from "@opencode/core/bus"
+import { EnvironmentUnavailable } from "@opencode/core/environment/unavailable"
 import { FileSystem } from "@opencode/core/filesystem"
 import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-services"
@@ -13,6 +14,7 @@ import { FSUtil } from "@opencode/util/fs-util"
 import { AppProcess } from "@opencode/util/process"
 import { Effect, Option } from "effect"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
+import { ChildProcessSpawner } from "effect/process"
 import { Api } from "../api"
 import { locationErrors, requestRef, response } from "../location"
 
@@ -23,6 +25,7 @@ export const VcsHandler = HttpApiBuilder.group(Api, "server.vcs", (handlers) =>
     const locations = yield* LocationServiceMap.Service
     const fs = yield* FSUtil.Service
     const processes = yield* AppProcess.Service
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
     return handlers
       .handle("vcs.init", (ctx) =>
         Effect.gen(function* () {
@@ -68,8 +71,9 @@ export const VcsHandler = HttpApiBuilder.group(Api, "server.vcs", (handlers) =>
           }
 
           // Read native repository metadata without starting the Location's plugins or MCP servers.
-          yield* FileSystem.localRoot(fs, ref.directory)
-          const { directory, vcs } = yield* project.resolve(ref.directory, { persist: false })
+          const local = ref.workspaceID === undefined && spawner !== EnvironmentUnavailable.spawner
+          if (local) yield* FileSystem.localRoot(fs, ref.directory)
+          const { directory, vcs } = yield* project.resolve(ref.directory, { persist: false, local })
           const location = { directory: ref.directory }
           if (!vcs) return { location, data: { branch: {} } }
           const info = yield* vcs.type === "git"
