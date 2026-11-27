@@ -24,6 +24,7 @@ import { AppProcess } from "@opencode/util/process"
 import { ChildProcess } from "effect/process"
 import { EnvironmentHost } from "./environment/host.js"
 import { WorktreeStrategies } from "./worktree/strategies.js"
+import { PersistentPty } from "./persistent-pty.js"
 
 export type { Strategy, Editor } from "./worktree/strategies.js"
 
@@ -115,6 +116,7 @@ const layer = Layer.effect(
     const host = yield* EnvironmentHost.Service
     const local = host.available
     const locations = yield* LocationServiceMap.Service
+    const pty = yield* PersistentPty.Service
     const unavailable = () => new Worktree.OperationError({ message: "Worktrees require a local environment" })
     const project = Effect.fnUntraced(function* (projectID: Project.ID) {
       const row = yield* db.select().from(ProjectTable).where(eq(ProjectTable.id, projectID)).get().pipe(Effect.orDie)
@@ -275,12 +277,24 @@ const layer = Layer.effect(
       if (!stored?.strategy) return yield* new InvalidDirectoryError({ directory: worktreeDirectory })
       // Without the project checkout, or a repository the strategy can still find, git can neither check the worktree
       // for changes nor remove it: like a dirty worktree, only a forced removal deletes the folder and its row.
+      // A terminal started in the worktree keeps it as its working directory, and Windows then fails the delete after
+      // git has already unregistered the worktree. Ending them first is part of removing the worktree.
+      const endTerminals = () =>
+        pty.removeWithin(worktreeDirectory).pipe(
+          Effect.catchTag("PersistentPty.UnavailableError", (error) =>
+            Effect.logWarning("failed to end terminals in a removed worktree", {
+              directory: worktreeDirectory,
+              error,
+            }),
+          ),
+        )
       const discard = Effect.fnUntraced(function* () {
         if (!input.force)
           return yield* new Worktree.OperationError({
             message: `Cannot check ${worktreeDirectory} for changes because its repository is missing`,
             forceRequired: true,
           })
+        yield* endTerminals()
         yield* fs
           .remove(worktreeDirectory, { recursive: true, force: true })
           .pipe(Effect.mapError((error) => new Worktree.OperationError({ message: error.message })))
@@ -289,6 +303,7 @@ const layer = Layer.effect(
       if (!(yield* fs.isDir(row.worktree))) return yield* discard()
       const settings = yield* load(row.worktree, current)
       const strategy = yield* getStrategy(stored.strategy, settings.strategies)
+      yield* endTerminals()
       const removed = yield* strategy
         .remove({
           directory: worktreeDirectory,
@@ -376,11 +391,20 @@ const layer = Layer.effect(
   }),
 )
 
-export const node: LayerNode.Provider<Service, never, typeof Node.tags.values.global> = Node.makeGlobalNode({
-  service: Service,
-  layer,
-  deps: [FSUtil.node, Bus.node, Database.node, AppProcess.node, EnvironmentHost.node, LocationServiceMap.node],
-})
+export const node: LayerNode.Provider<Service, PersistentPty.UnavailableError, typeof Node.tags.values.global> =
+  Node.makeGlobalNode({
+    service: Service,
+    layer,
+    deps: [
+      FSUtil.node,
+      Bus.node,
+      Database.node,
+      AppProcess.node,
+      EnvironmentHost.node,
+      LocationServiceMap.node,
+      PersistentPty.node,
+    ],
+  })
 
 function operationError(strategy: StrategyID, operation: string, error: unknown) {
   if (
