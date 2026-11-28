@@ -449,6 +449,8 @@ story("renders aliased and long custom model notices", async ({ mount, page }) =
   const timeline = await mount("current-session-timeline-rows--conversation", { args: { scenario: "models" } })
   const shortName = "GPT-5.4 nano"
   const longName = "Company Gateway Extra Long Context Model for Narrow Timeline Layouts"
+  const customIcon =
+    "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiI+PGNpcmNsZSBjeD0iOCIgY3k9IjgiIHI9IjciIGZpbGw9IiNmMDAiLz48L3N2Zz4="
 
   const short = timeline
     .locator('[data-slot="session-timeline-notice"]')
@@ -476,6 +478,7 @@ story("renders aliased and long custom model notices", async ({ mount, page }) =
   await expect(variantHigh.locator('[data-slot="session-timeline-notice-variant"]')).toHaveCount(0)
   await expect(long).toBeVisible()
   await expect(long.locator('[data-component="provider-icon"]')).toBeVisible()
+  await expect(long.locator('[data-component="provider-icon"] image')).toHaveAttribute("href", customIcon)
   await expect(long.locator('[data-slot="session-timeline-notice-variant"]')).toHaveCount(0)
   await expect(long.locator("[title]")).toHaveAttribute("title", `Switched to ${longName}`)
   await expect.poll(() => long.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)

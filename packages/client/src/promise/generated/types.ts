@@ -236,6 +236,8 @@ export type VoiceWebSocketTransport = { type: "websocket"; url: string; token: s
 
 export type IntegrationID = string
 
+export type ProviderIcon = string
+
 export type IntegrationMethodID = string
 
 export type IntegrationEnvMethod = { type: "env"; names: Array<string> }
@@ -811,6 +813,8 @@ export type VoiceModel = {
 }
 
 export type VoiceTransport = VoiceWebRTCTransport | VoiceWebSocketTransport
+
+export type ProviderExperimental = { icon?: ProviderIcon }
 
 export type IntegrationCommandMethod = {
   id: IntegrationMethodID
@@ -2500,6 +2504,7 @@ export type ProviderInfo = {
   activation: "auto" | "enabled" | "disabled"
   package: string
   compatibility?: ProviderCompatibility
+  experimental?: ProviderExperimental
   settings?: ProviderSettings
   headers?: { [x: string]: string }
   body?: { [x: string]: any }
@@ -2724,6 +2729,7 @@ export type ConfigEntry =
             env?: Array<string>
             package?: string
             compatibility?: ProviderCompatibility
+            experimental?: ProviderExperimental
             settings?: ConfigProviderSettings
             headers?: { [x: string]: string }
             body?: { [x: string]: JsonValue }
@@ -2774,6 +2780,7 @@ export type ConfigEntry =
           artifacts?: boolean
           console_watches?: boolean
           recommended_api?: boolean
+          custom_provider_icons?: boolean
           full_codemode?: boolean
           codemode_agents?: boolean
           machines?: boolean

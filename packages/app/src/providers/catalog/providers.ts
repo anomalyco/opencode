@@ -40,8 +40,19 @@ export function useProviders(directory: Accessor<string | undefined>) {
     const model = data.location.model.list(ref)
 
     if (!provider || !model) return emptyProviderCatalog
+    const normalized = normalizeProviderList(provider, model)
 
-    return normalizeProviderList(provider, model)
+    if (data.location.flags.list(ref)?.custom_provider_icons === true) return normalized
+
+    return {
+      ...normalized,
+      all: new Map(
+        pipe(
+          normalized.all,
+          Iterable.map(([id, { icon, ...item }]) => [id, item] as const),
+        ),
+      ),
+    }
   })
 
   const ready = () => {

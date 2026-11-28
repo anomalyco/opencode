@@ -870,6 +870,7 @@ export function createSessionTimelineRowRenderer(input: {
       )
         return {
           providerID: value.model.providerID,
+          providerIcon: match?.icon,
           variant: undefined,
           label: info.speed
             ? i18n.t("ui.sessionTimeline.notice.speedSwitched", { speed: info.speed.id })
@@ -878,6 +879,7 @@ export function createSessionTimelineRowRenderer(input: {
 
       return {
         providerID: value.model.providerID,
+        providerIcon: match?.icon,
         variant: variantOnly ? undefined : value.model.variant,
         label: variantOnly
           ? variant === "default"
@@ -1035,7 +1037,12 @@ export function createSessionTimelineRowRenderer(input: {
             >
               {(model) => (
                 <div data-slot="session-timeline-notice" data-type="model-switched" class={`w-full py-2 ${inset()}`}>
-                  <TimelineSeparator label={model().label} providerID={model().providerID} variant={model().variant} />
+                  <TimelineSeparator
+                    label={model().label}
+                    providerID={model().providerID}
+                    providerIcon={model().providerIcon}
+                    variant={model().variant}
+                  />
                 </div>
               )}
             </Show>

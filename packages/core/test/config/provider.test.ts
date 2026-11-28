@@ -35,6 +35,38 @@ function required<T>(value: T | undefined): T {
 const decode = Schema.decodeUnknownSync(Info)
 
 describe("ConfigProviderPlugin.Plugin", () => {
+  it.effect("carries custom provider icons from plugin transforms and config", () =>
+    Effect.gen(function* () {
+      const providers = yield* Provider.Service
+      const providerID = Provider.ID.make("custom")
+      const pluginIcon = "https://example.com/plugin-icon.svg"
+      const configIcon = "data:image/svg+xml;base64,PHN2Zy8+"
+      yield* providers.transform((editor) => {
+        editor.update(providerID, (provider) => {
+          provider.experimental ??= {}
+          provider.experimental.icon = pluginIcon
+        })
+      })
+      expect(required(yield* providers.get(providerID)).experimental?.icon).toBe(pluginIcon)
+
+      yield* addPlugin([
+        new Document({
+          type: "document",
+          info: decode({
+            providers: {
+              custom: {
+                experimental: { icon: configIcon },
+                package: "@opencode/ai/providers/openai/chat",
+                models: { chat: {} },
+              },
+            },
+          }),
+        }),
+      ])
+      expect(required(yield* providers.get(providerID)).experimental?.icon).toBe(configIcon)
+    }),
+  )
+
   it.effect("inherits the provider compaction setting with model overrides and rejects unsupported routes", () =>
     Effect.gen(function* () {
       const models = yield* Model.Service

@@ -3,7 +3,7 @@ import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import { iconNames, type IconName } from "@opencode/ui/icons/provider"
 import { Menu } from "@opencode/ui/menu"
-import { ProviderIcon } from "@opencode/ui/provider-icon"
+import { isCustomProviderIconSource, ProviderIcon } from "@opencode/ui/provider-icon"
 import type { JSX } from "solid-js"
 import { createMemo, For, Match, Show, Switch } from "solid-js"
 import { consoleProviderGroup, consoleProviderName } from "@/providers/catalog/console"
@@ -12,7 +12,7 @@ import { useLanguage } from "@/runtime/i18n/language"
 import customManagedProvider from "@/providers/custom-managed-provider.svg"
 import "@/settings/settings.css"
 
-type ModelProvider = { id: string; canonical?: string; name: string }
+type ModelProvider = { id: string; canonical?: string; icon?: string; name: string }
 
 type ModelItem = { provider: ModelProvider & { integrationID?: string }; cost?: { input: number } }
 
@@ -35,6 +35,9 @@ export function ProviderModelIcon(props: { provider: ModelProvider; class?: stri
 
   return (
     <Switch>
+      <Match when={isCustomProviderIconSource(props.provider.icon) ? props.provider.icon : undefined} keyed>
+        {(src) => <ProviderIcon id={props.provider.id} src={src} width={16} height={16} class={props.class} />}
+      </Match>
       <Match when={props.provider.id === "opencode"}>
         <OpenCodeLogo class={`size-4 ${props.class ?? ""}`} />
       </Match>

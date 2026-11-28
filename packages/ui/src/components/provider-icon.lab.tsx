@@ -9,13 +9,14 @@ Use in model pickers or provider lists.
 
 ### API
 - Required: \`id\` (provider icon name).
+- Optional: \`src\` (HTTPS URL or image data URI supplied by a provider).
 - Accepts standard SVG props.
 
 ### Variants and states
 - Single visual style; size via CSS.
 
 ### Behavior
-- Renders from the provider SVG sprite sheet.
+- Renders \`src\` when it is a safe image source, otherwise the provider SVG sprite sheet.
 
 ### Accessibility
 - Provide accessible text nearby when the icon conveys meaning.
@@ -29,7 +30,7 @@ export default {
   title: "UI/ProviderIcon",
   id: "components-provider-icon",
   component: ProviderIcon,
-  args: { id: "openai" },
+  args: { id: "openai", src: undefined },
   tags: ["autodocs"],
   parameters: {
     docs: {
@@ -42,6 +43,9 @@ export default {
     id: {
       control: "select",
       options: [...iconNames, "unknown-provider"],
+    },
+    src: {
+      control: "text",
     },
   },
 }
@@ -73,3 +77,10 @@ export const AllIcons = {
 }
 
 export const Fallback = { args: { id: "unknown-provider" } }
+
+export const CustomSource = {
+  args: {
+    id: "unknown-provider",
+    src: "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiI+PGNpcmNsZSBjeD0iOCIgY3k9IjgiIHI9IjciIGZpbGw9IiNmMDAiLz48L3N2Zz4=",
+  },
+}

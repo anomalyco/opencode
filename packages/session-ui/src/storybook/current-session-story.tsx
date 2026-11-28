@@ -9,6 +9,9 @@ import { Button } from "@opencode/ui/button"
 import { Show, createMemo, createSignal, type JSX } from "solid-js"
 import { CURRENT_SESSION_ID, STORY_TIME } from "./current-session-fixtures"
 
+const COMPANY_GATEWAY_ICON =
+  "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiI+PGNpcmNsZSBjeD0iOCIgY3k9IjgiIHI9IjciIGZpbGw9IiNmMDAiLz48L3N2Zz4="
+
 export function CurrentSessionProviders(props: {
   document: SessionDocument
   /** The session's directory, which paths in the timeline are shown relative to. */
@@ -32,7 +35,7 @@ export function CurrentSessionProviders(props: {
           { name: "test", color: "green" },
         ],
         provider: {
-          all: new Map<string, { models: Record<string, { name: string }> }>([
+          all: new Map<string, { icon?: string; models: Record<string, { name: string }> }>([
             [
               "anthropic",
               {
@@ -45,6 +48,7 @@ export function CurrentSessionProviders(props: {
             [
               "company-gateway",
               {
+                icon: COMPANY_GATEWAY_ICON,
                 models: {
                   "fast-nano": { name: "GPT-5.4 nano" },
                   "long-context": { name: "Company Gateway Extra Long Context Model for Narrow Timeline Layouts" },

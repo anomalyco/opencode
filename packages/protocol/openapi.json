@@ -19038,6 +19038,9 @@
               "recommended_api": {
                 "type": "boolean"
               },
+              "custom_provider_icons": {
+                "type": "boolean"
+              },
               "full_codemode": {
                 "type": "boolean"
               },
@@ -19632,6 +19635,9 @@
           },
           "compatibility": {
             "$ref": "#/components/schemas/Provider.Compatibility"
+          },
+          "experimental": {
+            "$ref": "#/components/schemas/Provider.Experimental"
           },
           "settings": {
             "$ref": "#/components/schemas/Config.Provider.Settings"
@@ -24748,8 +24754,21 @@
         "type": "string",
         "enum": ["zstd", "gzip", "none"]
       },
+      "Provider.Experimental": {
+        "type": "object",
+        "properties": {
+          "icon": {
+            "$ref": "#/components/schemas/Provider.Icon"
+          }
+        },
+        "additionalProperties": false
+      },
       "Provider.ID": {
         "type": "string"
+      },
+      "Provider.Icon": {
+        "type": "string",
+        "description": "HTTPS URL or data URI for a custom provider icon"
       },
       "Provider.Info": {
         "type": "object",
@@ -24775,6 +24794,9 @@
           },
           "compatibility": {
             "$ref": "#/components/schemas/Provider.Compatibility"
+          },
+          "experimental": {
+            "$ref": "#/components/schemas/Provider.Experimental"
           },
           "settings": {
             "$ref": "#/components/schemas/Provider.Settings"

@@ -172,6 +172,7 @@ function fixture(input: { session?: Commit; agents?: Agent[]; config?: ConfigMod
         },
         provider: { list: () => state.providers },
         model: { list: () => state.models },
+        flags: { list: () => ({}) },
         integration: { list: () => [] },
       },
     },

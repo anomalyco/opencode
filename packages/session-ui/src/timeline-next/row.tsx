@@ -867,6 +867,7 @@ export function createNextTimelineRowRenderer(input: {
         return {
           label: i18n.t("ui.timeline.notice.agentSwitched", { agent: capitalizeAgent(value.agent) }),
           providerID: undefined,
+          providerIcon: undefined,
           variant: undefined,
         }
 
@@ -888,6 +889,7 @@ export function createNextTimelineRowRenderer(input: {
       )
         return {
           providerID: value.model.providerID,
+          providerIcon: match?.icon,
           variant: undefined,
           label: info.speed
             ? i18n.t("ui.sessionTimeline.notice.speedSwitched", { speed: info.speed.id })
@@ -896,6 +898,7 @@ export function createNextTimelineRowRenderer(input: {
 
       return {
         providerID: value.model.providerID,
+        providerIcon: match?.icon,
         variant: variantOnly ? undefined : value.model.variant,
         label: variantOnly
           ? variant === "default"
@@ -1074,7 +1077,12 @@ export function createNextTimelineRowRenderer(input: {
             >
               {(switched) => (
                 <div data-slot="session-timeline-notice" data-type={message()?.type} class={`w-full ${inset()}`}>
-                  <Separator label={switched().label} providerID={switched().providerID} variant={switched().variant} />
+                  <Separator
+                    label={switched().label}
+                    providerID={switched().providerID}
+                    providerIcon={switched().providerIcon}
+                    variant={switched().variant}
+                  />
                 </div>
               )}
             </Show>

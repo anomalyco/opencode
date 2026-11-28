@@ -335,6 +335,21 @@ effect: (ctx) =>
   }),
 ```
 
+Plugins can attach an icon while updating a provider. The source must be an HTTPS URL or an image data URI. Clients show
+it when the `custom_provider_icons` flag is enabled.
+
+```ts
+effect: (ctx) =>
+  Effect.gen(function* () {
+    yield* ctx.provider.transform((editor) => {
+      editor.update("acme", (provider) => {
+        provider.experimental ??= {}
+        provider.experimental.icon = `data:image/svg+xml;base64,${logo}`
+      })
+    })
+  })
+```
+
 Replace a source inventory with `models.set`, then reload after its captured definitions change.
 
 ```ts

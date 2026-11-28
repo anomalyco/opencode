@@ -112,6 +112,8 @@ export type Provider = {
   canonical?: string
   /** Integration that connects this provider; differs from `id` for Console-managed providers. */
   integrationID?: string
+  /** Custom HTTPS URL or image data URI supplied by the provider. */
+  icon?: string
   name: string
   source: "env" | "config" | "custom" | "api"
   env: string[]

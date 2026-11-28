@@ -59,6 +59,7 @@ export function normalizeProviderList(
       id: provider.id,
       canonical: provider.canonical,
       integrationID: provider.integrationID,
+      icon: provider.experimental?.icon,
       name: provider.name,
       source: "custom",
       env: [],
