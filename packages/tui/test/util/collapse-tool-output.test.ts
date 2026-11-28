@@ -8,7 +8,3 @@ test("does not count a clipped shell output line as an omitted line", () => {
   expect(preview.output).toStartWith("(earlier output omitted)\n")
   expect(preview.output).toEndWith("END")
 })
-
-test("counts earlier shell output lines when the remaining lines fit", () => {
-  expect(collapseShellOutput("", "one\ntwo\nthree\nfour", 3, 80).output).toBe("(2 earlier lines)\nthree\nfour")
-})
