@@ -4,13 +4,14 @@ import { settingsOpenCommand } from "@/settings/command"
 import { sidebarToggleCommand } from "@/shell/shell"
 import { previousSessionCommand, nextSessionCommand } from "@/shell/titlebar/tab-strip"
 import { goBackCommand, goForwardCommand, newTabCommand } from "@/shell/titlebar/titlebar"
-import { exportLogsCommand } from "./desktop"
+import { exportLogsCommand, openIosCommand } from "./desktop"
 import { DESKTOP_MENU, nextDesktopZoomLevel } from "./desktop-menu"
 
 test("every desktop menu command is one its owner registers", () => {
   const registered = new Set([
     settingsOpenCommand.id,
     exportLogsCommand.id,
+    openIosCommand.id,
     newTabCommand.id,
     sidebarToggleCommand.id,
     goBackCommand.id,

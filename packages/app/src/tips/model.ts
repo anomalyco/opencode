@@ -1,4 +1,5 @@
 import { createMediaQuery } from "@solid-primitives/media"
+import { useDialog } from "@opencode/ui/context/dialog"
 import { showToast, toaster } from "@opencode/ui/toast"
 import { Schema } from "effect"
 import { createEffect, createMemo, createSignal, onCleanup } from "solid-js"
@@ -8,6 +9,7 @@ import { Persist, persisted } from "@/runtime/persistence/storage"
 import { usePlatform } from "@/runtime/platform/platform"
 import { ServerConnection, useServers } from "@/runtime/server/registry"
 import { useGlobal } from "@/runtime/server/runtime"
+import { openIosAppDialog } from "@/shell/ios-dialog"
 import { FIRST_TIP_DELAY_MS, selectTip, TIP_INTERVAL_MS, type Tip } from "./queue"
 
 const STARTUP_DELAY = 2 * 60 * 1000
@@ -21,6 +23,7 @@ const History = Persistence.struct({
 })
 
 export function createTipToasts() {
+  const dialog = useDialog()
   const global = useGlobal()
   const servers = useServers()
   const language = useLanguage()
@@ -58,6 +61,16 @@ export function createTipToasts() {
 
   const tips: Tip[] = [
     {
+      id: "ios",
+      title: "tips.ios.title",
+      description: "tips.ios.description",
+      when: () => !touch(),
+      action: {
+        label: "tips.ios.install",
+        run: () => openIosAppDialog(dialog),
+      },
+    },
+    {
       id: "browse",
       title: "tips.browse.title",
       description: "tips.browse.description",
@@ -67,7 +80,8 @@ export function createTipToasts() {
           ?.some((item) => item.name === "browse"),
       action: {
         label: "tips.browse.install",
-        run: () => platform.openExternal(
+        run: () =>
+          platform.openExternal(
             "https://chromewebstore.google.com/detail/mfnicocicmmlkpjnaffgihfjhdgjkdjg?utm_source=opencode-desktop&utm_campaign=tip-browse",
           ),
       },
@@ -80,8 +94,7 @@ export function createTipToasts() {
       action: {
         label: "tips.hex.install",
         // anoma.ly/hex 404s with a query string; the trailing slash is required.
-        run: () =>
-          platform.openExternal("https://anoma.ly/hex/?utm_source=opencode-desktop&utm_campaign=tip-hex"),
+        run: () => platform.openExternal("https://anoma.ly/hex/?utm_source=opencode-desktop&utm_campaign=tip-hex"),
       },
     },
   ]
