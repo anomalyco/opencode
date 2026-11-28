@@ -5,6 +5,7 @@ export * as CodeModeAgentsPlugin from "./codemode-agents.js"
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
+import { isRecord } from "@opencode/util/record"
 import { Effect, Result, Schema } from "effect"
 import { Agent } from "../../agent.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
@@ -21,6 +22,7 @@ import { SubagentCompletion } from "../../session/subagent-completion.js"
 import { SubagentDepth } from "../../session/subagent-depth.js"
 import { toSessionError } from "../../session/to-session-error.js"
 import { Skill } from "../../skill.js"
+import { ShellTool } from "./shell.js"
 import { resolveModelRef } from "./subagent.js"
 import skillContent from "./codemode-agents.md" with { type: "text" }
 
@@ -30,16 +32,24 @@ export const OUTPUT_TOOL = CodeModeAgents.OUTPUT_TOOL
 /** The tool an agent() worker calls to wait for its background commands before finishing. Only workers see it. */
 export const WAIT_TOOL = CodeModeAgents.WAIT_TOOL
 
+const DEFAULT_WAIT_TIMEOUT_MS = 120_000
+const MAX_WAIT_TIMEOUT_MS = 600_000
+
 const WaitInput = Schema.Struct({
   ids: Schema.optionalKey(Schema.Array(Schema.String)).annotate({
     description: "Background command IDs to wait for. Omit to wait for all background commands started by this session.",
+  }),
+  timeout: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: MAX_WAIT_TIMEOUT_MS })),
+  ).annotate({
+    description: `Optional timeout in milliseconds (default ${DEFAULT_WAIT_TIMEOUT_MS}, max ${MAX_WAIT_TIMEOUT_MS}). Commands still running at timeout are returned with status "running" without acknowledging them, so you can inspect, stop, or wait on them again.`,
   }),
 })
 
 const WaitResultEntry = Schema.Struct({
   id: Schema.String,
   command: Schema.String,
-  status: Schema.Literals(["completed", "error", "cancelled"]),
+  status: Schema.Literals(["running", "completed", "error", "cancelled"]),
   output: Schema.optionalKey(Schema.String),
   error: Schema.optionalKey(Schema.String),
 })
@@ -66,6 +76,16 @@ export const Plugin = {
     const registry = yield* CodeModeAgents.Service
     const skills = yield* Skill.Service
     const jobs = yield* Job.Service
+    const inFlightWaits = new Map<SessionMessage.ID, InFlightWait>()
+    const stepWaitCaches = new Map<SessionSchema.ID, StepWaitCache>()
+
+    const stepWaitCache = (sessionID: SessionSchema.ID, messageID: SessionMessage.ID) => {
+      const current = stepWaitCaches.get(sessionID)
+      if (current !== undefined && current.messageID === messageID) return current
+      const fresh: StepWaitCache = { messageID, byNotification: new Map(), byID: new Map() }
+      stepWaitCaches.set(sessionID, fresh)
+      return fresh
+    }
 
     const workerMarker = (sessionID: SessionSchema.ID) =>
       sessions.get(sessionID).pipe(
@@ -122,10 +142,25 @@ export const Plugin = {
                 return yield* new ToolFailure({
                   message: `${WAIT_TOOL} only works in an agent started by a Code Mode script.`,
                 })
-              const owned = (yield* jobs.backgroundJobs).flatMap((item) =>
-                item.kind === "shell" && item.sessionID === context.sessionID ? [item] : [],
+              const cache = stepWaitCache(context.sessionID, context.messageID)
+              const pending = (yield* jobs.pendingBackground).flatMap((row): ReadonlyArray<OwnedShellTarget> =>
+                row.recovery.kind === "shell" && row.recovery.sessionID === context.sessionID
+                  ? [
+                      {
+                        kind: "pending",
+                        id: row.id,
+                        command: row.recovery.command,
+                        notificationID: row.notificationID,
+                        row,
+                      },
+                    ]
+                  : [],
               )
-              const targets = yield* selectWaitTargets(owned, input.ids)
+              const pendingIDs = new Set(pending.map((item) => item.id))
+              const collected = [...cache.byID.entries()].flatMap(([id, entry]): ReadonlyArray<OwnedShellTarget> =>
+                pendingIDs.has(id) ? [] : [{ kind: "collected", id, entry }],
+              )
+              const targets = yield* Effect.fromResult(selectWaitTargets([...pending, ...collected], input.ids))
               if (targets.length === 0)
                 return {
                   output: { results: [] },
@@ -134,26 +169,20 @@ export const Plugin = {
                       ? "No background commands are running or pending."
                       : "No background commands specified.",
                 }
+              const timeout = input.timeout ?? DEFAULT_WAIT_TIMEOUT_MS
               const results = yield* Effect.forEach(
                 targets,
                 (target) =>
-                  Effect.gen(function* () {
-                    const info = (yield* jobs.wait({ id: target.id })).info
-                    if (info?.notificationID) yield* jobs.completeBackground(info.notificationID)
-                    const status =
-                      info && info.status !== "running"
-                        ? info.status
-                        : target.status !== "running"
-                          ? target.status
-                          : ("cancelled" as const)
-                    return {
-                      id: target.id,
-                      command: target.command,
-                      status,
-                      ...(info?.output !== undefined ? { output: info.output } : {}),
-                      ...(info?.error !== undefined ? { error: info.error } : {}),
-                    }
-                  }),
+                  target.kind === "collected"
+                    ? Effect.succeed(target.entry)
+                    : waitForOwnedJob({
+                        jobs,
+                        inFlight: inFlightWaits,
+                        cache,
+                        sessionID: context.sessionID,
+                        target,
+                        timeout,
+                      }),
                 { concurrency: "unbounded" },
               )
               return {
@@ -169,9 +198,27 @@ export const Plugin = {
       Effect.gen(function* () {
         const hasWait = event.tools[WAIT_TOOL] !== undefined
         const outputTool = event.tools[OUTPUT_TOOL]
-        if (!hasWait && outputTool === undefined) return
+        const shellTool = event.tools[ShellTool.name]
+        const hasShellCatalogNotice = event.system.some((part) => part.text.includes(ShellTool.SHELL_ID_OUTPUT_NOTICE))
+        if (!hasWait && outputTool === undefined && shellTool === undefined && !hasShellCatalogNotice) return
         const marker = yield* workerMarker(event.sessionID)
         if (hasWait && marker === undefined) delete event.tools[WAIT_TOOL]
+        if (marker !== undefined) {
+          if (shellTool !== undefined) rewriteShellToolForWorker(shellTool)
+          if (hasShellCatalogNotice) {
+            event.system = event.system.map((part) =>
+              part.text.includes(ShellTool.SHELL_ID_OUTPUT_NOTICE)
+                ? {
+                    ...part,
+                    text: part.text.replaceAll(
+                      ShellTool.SHELL_ID_OUTPUT_NOTICE,
+                      `Call the \`${WAIT_TOOL}\` tool when your answer depends on its result.`,
+                    ),
+                  }
+                : part,
+            )
+          }
+        }
         if (outputTool === undefined) return
         if (!marker?.structured || marker.schema === undefined) {
           delete event.tools[OUTPUT_TOOL]
@@ -205,6 +252,7 @@ export const Plugin = {
         yield* jobs.cancelSession(sessionID)
         yield* sessions.interrupt(sessionID)
         yield* jobs.cancelSession(sessionID)
+        stepWaitCaches.delete(sessionID)
         const children = yield* sessions.list({ parentID: sessionID, limit: 1000 }).pipe(Effect.orDie)
         yield* Effect.forEach(children.data, (child) => stop(child.id), { discard: true })
       })
@@ -392,20 +440,165 @@ const title = (prompt: string) => {
   return line.length > 60 ? `${line.slice(0, 59)}…` : line
 }
 
-type ShellJobItem = {
-  readonly id: string
-  readonly command: string
-  readonly status: "running" | "completed" | "error" | "cancelled"
+const rewriteShellToolForWorker = (tool: { description: string; input: unknown }) => {
+  tool.description = tool.description.replaceAll(
+    ShellTool.BACKGROUND_DESCRIPTION,
+    `Background commands return immediately; call the \`${WAIT_TOOL}\` tool when your answer depends on their result.`,
+  )
+  if (!isRecord(tool.input) || !isRecord(tool.input.properties) || !isRecord(tool.input.properties.background)) return
+  const background = tool.input.properties.background
+  if (typeof background.description !== "string") return
+  background.description = background.description.replaceAll(
+    ShellTool.BACKGROUND_PARAM_NOTICE,
+    `Call the \`${WAIT_TOOL}\` tool when your answer depends on its result.`,
+  )
 }
 
-const selectWaitTargets = (owned: ReadonlyArray<ShellJobItem>, ids: ReadonlyArray<string> | undefined) => {
-  if (ids === undefined) return Effect.succeed(owned)
+type WaitEntry = typeof WaitResultEntry.Type
+
+type InFlightWait = {
+  waiters: number
+  ackPending: boolean
+}
+
+type StepWaitCache = {
+  readonly messageID: SessionMessage.ID
+  readonly byNotification: Map<SessionMessage.ID, WaitEntry>
+  readonly byID: Map<string, WaitEntry>
+}
+
+type OwnedShellTarget =
+  | {
+      readonly kind: "pending"
+      readonly id: string
+      readonly command: string
+      readonly notificationID: SessionMessage.ID
+      readonly row: Job.Background
+    }
+  | {
+      readonly kind: "collected"
+      readonly id: string
+      readonly entry: WaitEntry
+    }
+
+const isOwnedLiveJob = (
+  info: Job.Info | undefined,
+  notificationID: SessionMessage.ID,
+  sessionID: SessionSchema.ID,
+): info is Job.Info =>
+  info !== undefined &&
+  info.notificationID === notificationID &&
+  (info.metadata?.sessionID === undefined || info.metadata.sessionID === sessionID)
+
+const acquireWaitSlot = (inFlight: Map<SessionMessage.ID, InFlightWait>, notificationID: SessionMessage.ID) => {
+  const existing = inFlight.get(notificationID)
+  if (existing !== undefined) {
+    existing.waiters += 1
+    return existing
+  }
+  const slot: InFlightWait = { waiters: 1, ackPending: false }
+  inFlight.set(notificationID, slot)
+  return slot
+}
+
+const releaseWaitSlot = (
+  inFlight: Map<SessionMessage.ID, InFlightWait>,
+  jobs: Job.Interface,
+  notificationID: SessionMessage.ID,
+  slot: InFlightWait,
+) =>
+  Effect.suspend(() => {
+    slot.waiters -= 1
+    if (slot.waiters > 0) return Effect.void
+    if (inFlight.get(notificationID) === slot) inFlight.delete(notificationID)
+    return slot.ackPending ? jobs.completeBackground(notificationID) : Effect.void
+  })
+
+const recordCollected = (cache: StepWaitCache, notificationID: SessionMessage.ID, entry: WaitEntry) => {
+  cache.byNotification.set(notificationID, entry)
+  cache.byID.set(entry.id, entry)
+}
+
+const waitForOwnedJob = (input: {
+  readonly jobs: Job.Interface
+  readonly inFlight: Map<SessionMessage.ID, InFlightWait>
+  readonly cache: StepWaitCache
+  readonly sessionID: SessionSchema.ID
+  readonly target: Extract<OwnedShellTarget, { readonly kind: "pending" }>
+  readonly timeout: number
+}): Effect.Effect<WaitEntry> => {
+  const cached = input.cache.byNotification.get(input.target.notificationID)
+  if (cached !== undefined) return Effect.succeed(cached)
+  return Effect.acquireUseRelease(
+    Effect.sync(() => acquireWaitSlot(input.inFlight, input.target.notificationID)),
+    (slot) =>
+      Effect.gen(function* () {
+        const cachedAfterAcquire = input.cache.byNotification.get(input.target.notificationID)
+        if (cachedAfterAcquire !== undefined) return cachedAfterAcquire
+
+        const live = yield* input.jobs.get(input.target.id)
+        if (isOwnedLiveJob(live, input.target.notificationID, input.sessionID)) {
+          const waited = yield* input.jobs.wait({ id: input.target.id, timeout: input.timeout })
+          if (isOwnedLiveJob(waited.info, input.target.notificationID, input.sessionID)) {
+            if (waited.timedOut || waited.info.status === "running") {
+              return {
+                id: input.target.id,
+                command: input.target.command,
+                status: "running" as const,
+              }
+            }
+            const entry: WaitEntry = {
+              id: input.target.id,
+              command: input.target.command,
+              status: waited.info.status,
+              ...(waited.info.output !== undefined ? { output: waited.info.output } : {}),
+              ...(waited.info.error !== undefined ? { error: waited.info.error } : {}),
+            }
+            recordCollected(input.cache, input.target.notificationID, entry)
+            slot.ackPending = true
+            return entry
+          }
+        }
+
+        // A concurrent waiter may have collected this generation while we inspected the live job.
+        const cachedAfterWait = input.cache.byNotification.get(input.target.notificationID)
+        if (cachedAfterWait !== undefined) return cachedAfterWait
+
+        // Stale DB-only job row with no matching live in-memory entry: acknowledge it and return its persisted outcome.
+        const latest = (yield* input.jobs.pendingBackground).find(
+          (row) =>
+            row.notificationID === input.target.notificationID &&
+            row.recovery.kind === "shell" &&
+            row.recovery.sessionID === input.sessionID,
+        )
+        const row = latest ?? input.target.row
+        const status = row.status !== "running" ? row.status : ("cancelled" as const)
+        const entry: WaitEntry = {
+          id: input.target.id,
+          command: input.target.command,
+          status,
+          ...(row.output !== undefined ? { output: row.output } : {}),
+          ...(row.error !== undefined ? { error: row.error } : {}),
+        }
+        recordCollected(input.cache, input.target.notificationID, entry)
+        slot.ackPending = true
+        return entry
+      }),
+    (slot) => releaseWaitSlot(input.inFlight, input.jobs, input.target.notificationID, slot),
+  )
+}
+
+const selectWaitTargets = (
+  owned: ReadonlyArray<OwnedShellTarget>,
+  ids: ReadonlyArray<string> | undefined,
+): Result.Result<ReadonlyArray<OwnedShellTarget>, ToolFailure> => {
+  if (ids === undefined) return Result.succeed(owned)
   const requested = [...new Set(ids)]
-  const byID = new Map(owned.map((item) => [item.id, item]))
+  const byID = Map.groupBy(owned, (item) => item.id)
   const missing = requested.find((id) => !byID.has(id))
   if (missing !== undefined)
-    return Effect.fail(new ToolFailure({ message: `Unknown background command ID: ${missing}` }))
-  return Effect.succeed(requested.map((id) => byID.get(id)!))
+    return Result.fail(new ToolFailure({ message: `Unknown background command ID: ${missing}` }))
+  return Result.succeed(requested.flatMap((id) => byID.get(id)!))
 }
 
 const formatWaitResults = (results: ReadonlyArray<typeof WaitResultEntry.Type>) =>

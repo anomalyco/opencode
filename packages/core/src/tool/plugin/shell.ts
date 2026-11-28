@@ -31,6 +31,11 @@ const CODE_MODE_TIMEOUT_MS = 10 * 60 * 1_000
 // How long a call the user interrupted waits for its stopped command to exit before settling with the output so far.
 const INTERRUPT_WAIT = "500 millis"
 
+export const BACKGROUND_DESCRIPTION =
+  "Background commands return immediately, and you will be notified when they complete."
+export const BACKGROUND_PARAM_NOTICE = "You will be notified when it completes."
+export const SHELL_ID_OUTPUT_NOTICE = "You will be notified when it exits."
+
 const BACKGROUND_INSTRUCTION =
   "You will be notified automatically when the command finishes. The notification will include the command's output. Unless the user explicitly asks otherwise, DO NOT poll for completion, even if you need the final result to continue. Repeatedly sleeping and reading or searching the output file is polling, not useful work. You may read the current output if it lets you do useful work now, but do not repeatedly check it while waiting for the command to finish. Keep working on anything that does not depend on the result. If you have nothing else to do, end your response; you will be resumed automatically when the command finishes."
 const WORKER_BACKGROUND_INSTRUCTION = `Keep working on anything that does not depend on the command. When your answer depends on it, call the \`${CodeModeAgents.WAIT_TOOL}\` tool instead of ending your response or polling — ending your response hands control back to the script that started you without waiting for background commands. Stop any background command that no longer matters before you finish.`
@@ -52,7 +57,7 @@ const description = (shell?: string, codeMode = false) =>
     "Rely on automatic truncation unless filtering the output is more useful.",
     "Commands still running after their timeout move to the background.",
     // Code Mode has no background parameter.
-    ...(codeMode ? [] : ["Background commands return immediately, and you will be notified when they complete."]),
+    ...(codeMode ? [] : [BACKGROUND_DESCRIPTION]),
     "The current session ID is available in the OPENCODE_SESSION_ID environment variable.",
   ].join(" ")
 
@@ -69,8 +74,7 @@ export const Input = Schema.Struct({
   }),
   timeout: timeoutInput(DEFAULT_TIMEOUT_MS),
   background: Schema.optionalKey(Schema.Boolean).annotate({
-    description:
-      "Run the command in the background and return immediately (useful for dev servers and long-running builds). You do not need to use '&' at the end of the command when using this parameter. You will be notified when it completes. DO NOT poll for completion.",
+    description: `Run the command in the background and return immediately (useful for dev servers and long-running builds). You do not need to use '&' at the end of the command when using this parameter. ${BACKGROUND_PARAM_NOTICE} DO NOT poll for completion.`,
   }),
 })
 
@@ -81,8 +85,7 @@ const CodeModeInput = Schema.Struct({
 
 const StructuredOutput = Schema.Struct({
   shellID: Schema.optionalKey(Schema.String).annotate({
-    description:
-      "Present only while the command is still running in the background. You will be notified when it exits. A result without shellID is final.",
+    description: `Present only while the command is still running in the background. ${SHELL_ID_OUTPUT_NOTICE} A result without shellID is final.`,
   }),
   exitCode: Schema.NullOr(Schema.Number).annotate({
     description:
