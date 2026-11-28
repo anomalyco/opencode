@@ -5,7 +5,7 @@ export * as CodeModeAgentsPlugin from "./codemode-agents.js"
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
-import { Effect, Result, type Schema } from "effect"
+import { Effect, Result, Schema } from "effect"
 import { Agent } from "../../agent.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
 import { Config } from "../../config.js"
@@ -27,6 +27,27 @@ import skillContent from "./codemode-agents.md" with { type: "text" }
 /** The tool an agent() child with a schema returns its result through. Only those children see it. */
 export const OUTPUT_TOOL = CodeModeAgents.OUTPUT_TOOL
 
+/** The tool an agent() worker calls to wait for its background commands before finishing. Only workers see it. */
+export const WAIT_TOOL = CodeModeAgents.WAIT_TOOL
+
+const WaitInput = Schema.Struct({
+  ids: Schema.optionalKey(Schema.Array(Schema.String)).annotate({
+    description: "Background command IDs to wait for. Omit to wait for all background commands started by this session.",
+  }),
+})
+
+const WaitResultEntry = Schema.Struct({
+  id: Schema.String,
+  command: Schema.String,
+  status: Schema.Literals(["completed", "error", "cancelled"]),
+  output: Schema.optionalKey(Schema.String),
+  error: Schema.optionalKey(Schema.String),
+})
+
+const WaitOutput = Schema.Struct({
+  results: Schema.Array(WaitResultEntry),
+})
+
 const DEFAULT_AGENT = "general"
 const LLM_ATTEMPTS = 3
 
@@ -46,18 +67,22 @@ export const Plugin = {
     const skills = yield* Skill.Service
     const jobs = yield* Job.Service
 
-    const expectedOutput = (sessionID: SessionSchema.ID) =>
+    const workerMarker = (sessionID: SessionSchema.ID) =>
       sessions.get(sessionID).pipe(
-        Effect.map((session) => {
-          const marker = CodeModeAgents.sessionMarker(session.id, session.metadata)
-          if (!marker?.structured || marker.schema === undefined) return undefined
-          return { schema: marker.schema, wrapped: marker.wrapped === true }
-        }),
+        Effect.map((session) => CodeModeAgents.sessionMarker(session.id, session.metadata)),
         Effect.orElseSucceed(() => undefined),
       )
 
+    const expectedOutput = (sessionID: SessionSchema.ID) =>
+      workerMarker(sessionID).pipe(
+        Effect.map((marker) => {
+          if (!marker?.structured || marker.schema === undefined) return undefined
+          return { schema: marker.schema, wrapped: marker.wrapped === true }
+        }),
+      )
+
     yield* ctx.tool
-      .transform((editor) =>
+      .transform((editor) => {
         editor.add({
           name: OUTPUT_TOOL,
           options: { codemode: false },
@@ -82,20 +107,77 @@ export const Plugin = {
                 })
               return { content: "Result recorded and returned to the script." }
             }),
-        }),
-      )
+        })
+        editor.add({
+          name: WAIT_TOOL,
+          options: { codemode: false },
+          description:
+            "Wait for background commands started by this session to finish and return their results. Holds your turn open until the requested commands (or all of this session's background commands when ids is omitted) complete.",
+          input: WaitInput,
+          output: WaitOutput,
+          execute: (input, context) =>
+            Effect.gen(function* () {
+              const marker = yield* workerMarker(context.sessionID)
+              if (marker === undefined)
+                return yield* new ToolFailure({
+                  message: `${WAIT_TOOL} only works in an agent started by a Code Mode script.`,
+                })
+              const owned = (yield* jobs.backgroundJobs).flatMap((item) =>
+                item.kind === "shell" && item.sessionID === context.sessionID ? [item] : [],
+              )
+              const targets = yield* selectWaitTargets(owned, input.ids)
+              if (targets.length === 0)
+                return {
+                  output: { results: [] },
+                  content:
+                    input.ids === undefined
+                      ? "No background commands are running or pending."
+                      : "No background commands specified.",
+                }
+              const results = yield* Effect.forEach(
+                targets,
+                (target) =>
+                  Effect.gen(function* () {
+                    const info = (yield* jobs.wait({ id: target.id })).info
+                    if (info?.notificationID) yield* jobs.completeBackground(info.notificationID)
+                    const status =
+                      info && info.status !== "running"
+                        ? info.status
+                        : target.status !== "running"
+                          ? target.status
+                          : ("cancelled" as const)
+                    return {
+                      id: target.id,
+                      command: target.command,
+                      status,
+                      ...(info?.output !== undefined ? { output: info.output } : {}),
+                      ...(info?.error !== undefined ? { error: info.error } : {}),
+                    }
+                  }),
+                { concurrency: "unbounded" },
+              )
+              return {
+                output: { results },
+                content: formatWaitResults(results),
+              }
+            }),
+        })
+      })
       .pipe(Effect.orDie)
 
     const shape = (event: SessionHooks["context"]) =>
       Effect.gen(function* () {
-        const tool = event.tools[OUTPUT_TOOL]
-        if (tool === undefined) return
-        const expected = yield* expectedOutput(event.sessionID)
-        if (expected === undefined) {
+        const hasWait = event.tools[WAIT_TOOL] !== undefined
+        const outputTool = event.tools[OUTPUT_TOOL]
+        if (!hasWait && outputTool === undefined) return
+        const marker = yield* workerMarker(event.sessionID)
+        if (hasWait && marker === undefined) delete event.tools[WAIT_TOOL]
+        if (outputTool === undefined) return
+        if (!marker?.structured || marker.schema === undefined) {
           delete event.tools[OUTPUT_TOOL]
           return
         }
-        tool.input = expected.schema
+        outputTool.input = marker.schema
       })
     yield* ctx.session.hook("context", shape)
     yield* ctx.session.hook("compaction", shape)
@@ -178,10 +260,13 @@ export const Plugin = {
         agent: info.id,
         model,
         metadata: { ...(parent.metadata ?? {}), [CodeModeAgents.METADATA_KEY]: marker },
-        // Deny-by-default subagents such as `explore` strip tools outside their allowlist; let them return their answer.
-        ...(output === undefined
-          ? {}
-          : { permissions: [...(parent.permissions ?? []), { action: OUTPUT_TOOL, resource: "*", effect: "allow" }] }),
+        // Deny-by-default subagents such as `explore` strip tools outside their allowlist; let workers wait on their
+        // own background commands and return structured answers.
+        permissions: [
+          ...(parent.permissions ?? []),
+          { action: WAIT_TOOL, resource: "*", effect: "allow" },
+          ...(output === undefined ? [] : [{ action: OUTPUT_TOOL, resource: "*", effect: "allow" as const }]),
+        ],
       })
       return yield* Effect.gen(function* () {
         if (output === undefined) return SubagentCompletion.text(yield* drain(child.id, frame(input.prompt, false)))
@@ -307,11 +392,38 @@ const title = (prompt: string) => {
   return line.length > 60 ? `${line.slice(0, 59)}…` : line
 }
 
+type ShellJobItem = {
+  readonly id: string
+  readonly command: string
+  readonly status: "running" | "completed" | "error" | "cancelled"
+}
+
+const selectWaitTargets = (owned: ReadonlyArray<ShellJobItem>, ids: ReadonlyArray<string> | undefined) => {
+  if (ids === undefined) return Effect.succeed(owned)
+  const requested = [...new Set(ids)]
+  const byID = new Map(owned.map((item) => [item.id, item]))
+  const missing = requested.find((id) => !byID.has(id))
+  if (missing !== undefined)
+    return Effect.fail(new ToolFailure({ message: `Unknown background command ID: ${missing}` }))
+  return Effect.succeed(requested.map((id) => byID.get(id)!))
+}
+
+const formatWaitResults = (results: ReadonlyArray<typeof WaitResultEntry.Type>) =>
+  results
+    .map((entry) =>
+      [
+        `Command ${entry.id} (${entry.command}): ${entry.status}`,
+        ...(entry.output ? [entry.output] : []),
+        ...(entry.error ? [entry.error] : []),
+      ].join("\n"),
+    )
+    .join("\n\n")
+
 const frame = (prompt: string, structured: boolean) =>
   [
     "You are a subagent started by a Code Mode script. The script reads your result as data; no person reads it.",
     "- Do the task below, and only that task.",
-    "- Wait for every command you start: anything still running in the background when you finish is stopped.",
+    `- Collect or stop every command you started before you finish: call the \`${WAIT_TOOL}\` tool to wait for background commands your answer depends on, and stop commands that no longer matter. Anything still running in the background when you finish is stopped.`,
     structured
       ? `- When you are done, call the \`${OUTPUT_TOOL}\` tool once with your result. Its input schema is the shape the script needs; your turn ends as soon as it is accepted. Do not put the result in a text reply.`
       : "- End with the result itself as your final message: no greetings, confirmations or summary of what you did. If asked for JSON, reply with only the JSON, with no code fence.",

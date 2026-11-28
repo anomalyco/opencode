@@ -8,6 +8,7 @@ import type { Tool } from "@opencode/schema/tool"
 import { Clock, Deferred, Effect, Fiber, Option, Schema, Stream, Struct } from "effect"
 import { Agent } from "../../agent.js"
 import { Bus } from "../../bus.js"
+import { CodeModeAgents } from "../../codemode/agents.js"
 import { CodeModeTool } from "../../codemode/tool.js"
 import { Environment } from "../../environment/index.js"
 import { Flag } from "../../flag.js"
@@ -32,6 +33,7 @@ const INTERRUPT_WAIT = "500 millis"
 
 const BACKGROUND_INSTRUCTION =
   "You will be notified automatically when the command finishes. The notification will include the command's output. Unless the user explicitly asks otherwise, DO NOT poll for completion, even if you need the final result to continue. Repeatedly sleeping and reading or searching the output file is polling, not useful work. You may read the current output if it lets you do useful work now, but do not repeatedly check it while waiting for the command to finish. Keep working on anything that does not depend on the result. If you have nothing else to do, end your response; you will be resumed automatically when the command finishes."
+const WORKER_BACKGROUND_INSTRUCTION = `Keep working on anything that does not depend on the command. When your answer depends on it, call the \`${CodeModeAgents.WAIT_TOOL}\` tool instead of ending your response or polling — ending your response hands control back to the script that started you without waiting for background commands. Stop any background command that no longer matters before you finish.`
 const OS =
   process.platform === "darwin"
     ? "macOS"
@@ -110,17 +112,23 @@ type Output = ReturnType<typeof ShellResult.output> & {
   outputPath?: string
   shellID?: string
   pid?: number
+  worker?: boolean
 }
 
 const resultMessages = (output: Output, timeout?: number) => {
-  const notice = output.status === "running" ? BACKGROUND_INSTRUCTION : ShellResult.notice(output, timeout)
+  const notice =
+    output.status === "running"
+      ? output.worker
+        ? WORKER_BACKGROUND_INSTRUCTION
+        : BACKGROUND_INSTRUCTION
+      : ShellResult.notice(output, timeout)
   return [...(output.output ? [output.output] : []), ...(notice ? [notice] : [])]
 }
 
 const toolResult = (output: Output, timeout?: number) => {
   return {
     output: {
-      ...Struct.omit(output, ["exit", "status", "truncated", "timeout"]),
+      ...Struct.omit(output, ["exit", "status", "truncated", "timeout", "worker"]),
       exitCode: output.exit ?? null,
     },
     content: resultMessages(output, timeout).map((text) => ({
@@ -151,12 +159,13 @@ const backgroundText = (info: ShellSchema.Info, timeout?: number) =>
         ]),
   ].join("\n")
 
-const backgroundResult = (info: ShellSchema.Info, now: number, timeout?: number) => ({
+const backgroundResult = (info: ShellSchema.Info, now: number, timeout?: number, worker?: boolean) => ({
   output: backgroundText(info, timeout),
   wallTimeSeconds: wallTimeSeconds(info.time, now),
   shellID: info.id,
   outputPath: info.file,
   ...(info.pid === undefined ? {} : { pid: info.pid }),
+  ...(worker ? { worker: true } : {}),
   truncated: false,
   status: "running" as const,
 })
@@ -369,6 +378,12 @@ export const Plugin = {
       return timeout
     })
 
+    const isCodeModeWorker = (sessionID: SessionSchema.ID) =>
+      sessions.get(sessionID).pipe(
+        Effect.map((session) => CodeModeAgents.sessionMarker(session.id, session.metadata) !== undefined),
+        Effect.orElseSucceed(() => false),
+      )
+
     // Not in this Location's scope: a daemon command outlives a Location that closes while the server runs, and
     // its session must still hear how it ended.
     const notifyWhenDone = (
@@ -522,9 +537,11 @@ export const Plugin = {
                   if (yield* Deferred.isDone(stopped)) return yield* cancelled(info, job.id)
 
                   if (background) {
+                    const worker = yield* isCodeModeWorker(context.sessionID)
                     yield* jobs.background(job.id)
-                    yield* notifyWhenDone(context.sessionID, job.id, info.id, info.command, settled)
-                    return backgroundResult(info, yield* Clock.currentTimeMillis)
+                    // Workers collect their own background commands through `wait` and must not be re-woken by them.
+                    if (!worker) yield* notifyWhenDone(context.sessionID, job.id, info.id, info.command, settled)
+                    return backgroundResult(info, yield* Clock.currentTimeMillis, undefined, worker)
                   }
 
                   const waiting = jobs.block({ id: job.id, sessionID: context.sessionID })
@@ -561,11 +578,12 @@ export const Plugin = {
                   if (outcome.type === "cancelled") return yield* cancelled(info, job.id)
                   const result = outcome.result
                   if (result?.type === "backgrounded") {
+                    const worker = yield* isCodeModeWorker(context.sessionID)
                     yield* shell.timeout(info.id, 0)
                     const elapsed = "timedOut" in result ? finalTimeout : undefined
                     finalTimeout = 0
-                    yield* notifyWhenDone(context.sessionID, job.id, info.id, info.command, settled)
-                    return backgroundResult(info, yield* Clock.currentTimeMillis, elapsed)
+                    if (!worker) yield* notifyWhenDone(context.sessionID, job.id, info.id, info.command, settled)
+                    return backgroundResult(info, yield* Clock.currentTimeMillis, elapsed, worker)
                   }
                   if (result?.info.status === "error")
                     return yield* Effect.fail(new Error(result.info.error ?? "Command failed"))

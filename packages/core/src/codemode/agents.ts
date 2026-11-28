@@ -25,6 +25,9 @@ export const METADATA_KEY = "codemodeAgent"
 /** The tool an `agent()` child with a schema returns its result through. Only those children see it. */
 export const OUTPUT_TOOL = "structured_output"
 
+/** The tool an `agent()` worker uses to wait for its background commands before finishing. Only workers see it. */
+export const WAIT_TOOL = "wait"
+
 export interface SessionMarker {
   readonly childID: string
   readonly structured: boolean
