@@ -1,9 +1,8 @@
 import { For } from "solid-js"
-import customProviderIconSource from "../../../app/src/providers/custom-managed-provider.svg?raw"
 import { iconNames } from "./provider-icons/types"
 import { ProviderIcon } from "./provider-icon"
 
-const customIcon = `data:image/svg+xml,${encodeURIComponent(customProviderIconSource)}`
+const customIcon = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="#3b82f6"/><text x="8" y="11.5" text-anchor="middle" font-size="9" font-family="sans-serif" font-weight="700" fill="white">A</text></svg>')}`
 
 const docs = `### Overview
 Provider icon sprite renderer for model/provider badges.
