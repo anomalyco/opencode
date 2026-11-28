@@ -332,6 +332,7 @@ describe("MCP protocol quirks", () => {
         Environment.Service.of({
           id: Environment.localID,
           local: false,
+          available: false,
           path,
           files: Environment.makeFiles(Environment.makeMemoryDriver()),
           spawner: EnvironmentUnavailable.spawner,

@@ -7,6 +7,7 @@ import { ConfigPluginSource } from "@opencode/core/config/plugin/source"
 import { Database } from "@opencode/core/database/database"
 import { sqliteLayer } from "@opencode/core/database/sqlite.workerd"
 import type { DurableObjectStorage } from "@opencode/core/database/sqlite.workerd"
+import { EnvironmentHost } from "@opencode/core/environment/host"
 import { EnvironmentUnavailable } from "@opencode/core/environment/unavailable"
 import { WorkspaceConnector } from "@opencode/core/environment/workspace-connector"
 import { Image } from "@opencode/core/image"
@@ -182,6 +183,7 @@ export function replacements(options: Options): LayerNode.Replacements {
     ),
     // Kept here so ServerWorkerd.replacements stays self-contained when composed outside routes.ts.
     WorkspaceConnector.node.replace(Workspace.connectorNode),
+    EnvironmentHost.node.replace(EnvironmentHost.unavailableLayer),
     CrossSpawnSpawner.node.replace(EnvironmentUnavailable.layer),
     Pty.node.replace(Pty.unsupportedLayer),
     Npm.node.replace(Npm.unsupportedLayer),

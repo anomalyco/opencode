@@ -8,7 +8,6 @@ import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Database } from "@opencode/core/database/database"
 import { Environments } from "@opencode/core/environment/environments"
 import { Environment, makeMemoryDriver } from "@opencode/core/environment/index"
-import { EnvironmentUnavailable } from "@opencode/core/environment/unavailable"
 import { WorkspaceConnector } from "@opencode/core/environment/workspace-connector"
 import { EnvironmentPath } from "@opencode/core/environment/path"
 import { FileAccess } from "@opencode/core/file-access"
@@ -605,7 +604,7 @@ describe("Environments", () => {
         directory: AbsolutePath.make("/"),
         dataDirectory: tmp.path,
         driver: makeSandboxDriver(calls),
-        environment: Environment.local(EnvironmentUnavailable.spawner),
+        environment: Environment.bare(),
       })
 
       yield* Effect.gen(function* () {
