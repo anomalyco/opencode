@@ -8,9 +8,8 @@ import { FileComponentProvider } from "@opencode/ui/context/file"
 import { Button } from "@opencode/ui/button"
 import { Show, createMemo, createSignal, type JSX } from "solid-js"
 import { CURRENT_SESSION_ID, STORY_TIME } from "./current-session-fixtures"
-import customProviderIconSource from "../../../app/src/providers/custom-provider-icon.svg?raw"
 
-const CUSTOM_GATEWAY_ICON = `data:image/svg+xml,${encodeURIComponent(customProviderIconSource)}`
+const CUSTOM_GATEWAY_ICON = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiI+PGNpcmNsZSBjeD0iOCIgY3k9IjgiIHI9IjciIGZpbGw9IiNmMDAiLz48L3N2Zz4="
 
 export function CurrentSessionProviders(props: {
   document: SessionDocument
