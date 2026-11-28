@@ -1,6 +1,7 @@
 import { existsSync } from "fs"
 import path from "path"
 import { render, useRenderer, useTerminalDimensions } from "@opentui/solid"
+import { watchTerminalSize } from "./terminal-size-watch"
 import "./component/spinner-renderable"
 import { Effect, Latch } from "effect"
 import { Service, type Endpoint } from "@opencode/client/effect/service"
@@ -501,6 +502,7 @@ function App() {
   const route = useRoute()
   const dimensions = useTerminalDimensions()
   const renderer = useRenderer()
+  onCleanup(watchTerminalSize(renderer))
   const dialog = useDialog()
   const local = useLocal()
   const sessionTabs = useSessionTabs()
