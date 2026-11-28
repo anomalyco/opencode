@@ -100,7 +100,7 @@ describe("MCP list changes", () => {
       const server = yield* catalogServer()
       const connection = yield* McpClient.connect({
         server: "catalog",
-        config: { type: "attached", transport: server.transport, protocol: "2026-07-28" },
+        target: { type: "attached", transport: server.transport, protocol: "2026-07-28" },
         directory: import.meta.dir,
       })
       const changes = { tools: 0 }
@@ -142,7 +142,7 @@ describe("MCP list changes", () => {
       server.state.hangUp = true
       const connection = yield* McpClient.connect({
         server: "catalog",
-        config: { type: "attached", transport: server.transport, protocol: "2026-07-28" },
+        target: { type: "attached", transport: server.transport, protocol: "2026-07-28" },
         directory: import.meta.dir,
       })
       yield* connection.tools()
@@ -165,7 +165,7 @@ describe("MCP list changes", () => {
       server.state.refuseFirst = true
       const connection = yield* McpClient.connect({
         server: "catalog",
-        config: { type: "attached", transport: server.transport, protocol: "2026-07-28" },
+        target: { type: "attached", transport: server.transport, protocol: "2026-07-28" },
         directory: import.meta.dir,
       })
       const changes = { tools: 0 }
@@ -189,7 +189,7 @@ describe("MCP list changes", () => {
       const server = yield* catalogServer()
       const connection = yield* McpClient.connect({
         server: "catalog",
-        config: { type: "attached", transport: server.transport, protocol: "2026-07-28" },
+        target: { type: "attached", transport: server.transport, protocol: "2026-07-28" },
         directory: import.meta.dir,
       })
       yield* connection.tools()
@@ -224,7 +224,7 @@ describe("MCP list changes", () => {
       try {
         const connection = yield* McpClient.connect({
           server: "catalog",
-          config: { type: "attached", transport: server.transport, protocol: "legacy" },
+          target: { type: "attached", transport: server.transport, protocol: "legacy" },
           directory: import.meta.dir,
         })
         yield* connection.tools()
