@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="th">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#08c45a" />
+    <title>ตัวอย่างหน้าตาแชต Jobo2</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --chat-bg: #b7cddd;
+        --bubble-bot: #fff;
+        --bubble-user: #b7e6a8;
+        --accent: #08c45a;
+        --ink: #25313a;
+        --muted: #647783;
+        --line: #d3dde3;
+        font-family: Inter, "Segoe UI", Tahoma, sans-serif;
+      }
+      * { box-sizing: border-box; }
+      body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 20px; background: #e8edf0; color: var(--ink); }
+      button, input { font: inherit; }
+      button { cursor: pointer; }
+      .app { width: min(100%, 900px); height: min(900px, calc(100dvh - 40px)); min-height: 600px; display: grid; grid-template-rows: 48px 78px 1fr auto; overflow: hidden; border: 1px solid #c8d1d6; border-radius: 16px; background: white; box-shadow: 0 20px 60px #25313a24; }
+      .tabs { display: flex; align-items: center; gap: 8px; padding: 0 14px; background: #f7f8f9; border-bottom: 1px solid var(--line); }
+      .tab { padding: 8px 13px; border-radius: 9px 9px 0 0; background: #e7e9eb; font-size: 13px; }
+      .tab strong { font-weight: 600; }
+      .topbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 18px; color: white; background: var(--accent); }
+      .identity { display: flex; align-items: center; gap: 12px; min-width: 0; }
+      .avatar-button { width: 52px; height: 52px; flex: 0 0 52px; overflow: hidden; display: grid; place-items: center; border: 0; border-radius: 50%; color: var(--accent); background: white; font-size: 27px; }
+      .avatar-button img { width: 100%; height: 100%; object-fit: cover; }
+      .identity-copy { min-width: 0; }
+      .bot-name { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border: 0; padding: 0; color: inherit; background: transparent; font-weight: 700; text-align: left; }
+      .bot-name:hover { text-decoration: underline; }
+      .subtitle { margin-top: 3px; font-size: 12px; opacity: .88; }
+      .tools { display: flex; align-items: center; gap: 8px; }
+      .tool { width: 38px; height: 38px; display: grid; place-items: center; border: 1px solid #ffffff72; border-radius: 11px; color: white; background: #ffffff19; font-size: 18px; }
+      .tool:hover, .tool[aria-pressed="true"] { background: #ffffff38; }
+      .color-control { position: relative; }
+      .color-control input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+      .progress { padding: 10px 18px; background: #f5fbf7; border-bottom: 1px solid #d6ebdd; }
+      .progress-line { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12px; }
+      .progress-line strong { color: #116a39; }
+      .progress-arrow { color: #5c8d70; }
+      .progress-meta { margin-left: auto; white-space: nowrap; color: #527060; font-variant-numeric: tabular-nums; }
+      .steps { display: flex; align-items: center; gap: 5px; margin-top: 8px; }
+      .step { height: 5px; flex: 1; border-radius: 5px; background: #dbe5df; }
+      .step.done { background: var(--accent); }
+      .step.current { background: linear-gradient(90deg, var(--accent) 45%, #dbe5df 45%); animation: pulse 1.4s ease-in-out infinite; }
+      @keyframes pulse { 50% { opacity: .55; } }
+      .chat { min-height: 0; overflow: auto; padding: 22px clamp(14px, 5vw, 48px); background: var(--chat-bg); }
+      .date { width: max-content; margin: 0 auto 20px; padding: 5px 13px; border-radius: 20px; color: #fff; background: #58758a88; font-size: 12px; }
+      .message-row { display: flex; align-items: flex-end; gap: 8px; margin: 12px 0; }
+      .message-row.user { justify-content: flex-end; }
+      .mini-avatar { width: 30px; height: 30px; flex: 0 0 30px; overflow: hidden; display: grid; place-items: center; border: 2px solid #ffffffb0; border-radius: 50%; background: #fff; font-size: 16px; }
+      .mini-avatar img { width: 100%; height: 100%; object-fit: cover; }
+      .message-wrap { max-width: min(78%, 650px); }
+      .bubble { padding: 12px 16px; border-radius: 18px 18px 18px 5px; background: var(--bubble-bot); color: #202a30; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; box-shadow: 0 1px 2px #1a344410; }
+      .user .bubble { border-radius: 18px 18px 5px 18px; background: var(--bubble-user); }
+      .message-meta { margin: 4px 4px 0; color: #526775; font-size: 11px; }
+      .user .message-meta { text-align: right; }
+      .composer-area { padding: 12px 16px 16px; background: #f8fafb; border-top: 1px solid #d4dfe5; }
+      .composer { display: flex; align-items: flex-end; gap: 10px; padding: 8px; border: 2px solid var(--accent); border-radius: 14px; background: white; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent); }
+      .composer textarea { display: block; min-width: 0; min-height: 46px; max-height: 150px; flex: 1; resize: vertical; border: 0; outline: 0; padding: 11px 8px; color: var(--ink); background: transparent; line-height: 1.45; }
+      .composer textarea::placeholder { color: #89969d; }
+      .send { height: 46px; min-width: 68px; flex: 0 0 auto; border: 0; border-radius: 10px; color: #fff; background: var(--accent); font-weight: 650; }
+      .send:hover { filter: brightness(.94); }
+      .hint { margin: 9px 4px 0; color: #73828a; font-size: 11px; }
+      .notice { position: fixed; inset: auto 16px 16px auto; max-width: min(90vw, 360px); padding: 10px 14px; border-radius: 10px; color: white; background: #26363e; opacity: 0; transform: translateY(8px); pointer-events: none; transition: .2s; }
+      .notice.show { opacity: 1; transform: none; }
+      @media (max-width: 560px) {
+        body { padding: 0; background: white; }
+        .app { width: 100%; height: 100dvh; min-height: 0; border: 0; border-radius: 0; }
+        .progress { padding-inline: 12px; }
+        .progress-line { flex-wrap: wrap; gap: 5px; }
+        .progress-meta { width: 100%; margin-left: 0; }
+        .chat { padding: 16px 12px; }
+        .message-wrap { max-width: 84%; }
+        .composer-area { padding: 10px; }
+        .topbar { padding-inline: 12px; }
+      }
+      @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } }
+    </style>
+  </head>
+  <body>
+    <main class="app" aria-label="ตัวอย่างหน้าตาแชต Jobo2">
+      <div class="tabs"><div class="tab"><strong>LINE Chat</strong>　×</div><span aria-hidden="true">＋</span></div>
+      <header class="topbar">
+        <div class="identity">
+          <button id="avatar" class="avatar-button" type="button" title="คลิกเพื่อสุ่มหรือเลือกรูปตัวแทน" aria-label="เปลี่ยนรูปตัวแทนบอท">🤖</button>
+          <input id="avatar-file" type="file" accept="image/*" hidden />
+          <div class="identity-copy"><button id="bot-name" class="bot-name" type="button" title="คลิกเพื่อเปลี่ยนชื่อ">OPC</button><div class="subtitle">แชท session จริง · ตัวอย่างหน้าตา</div></div>
+        </div>
+        <div class="tools">
+          <label class="color-control"><input id="theme-color" type="color" value="#08c45a" aria-label="เลือกสีธีมแชต" /><button class="tool" id="theme-button" type="button" title="เลือกสีธีม" aria-label="เลือกสีธีม">🎨</button></label>
+          <button class="tool" id="speak-toggle" type="button" title="เปิดหรือปิดเสียงอ่านคำตอบ" aria-label="เปิดหรือปิดเสียงอ่านคำตอบ" aria-pressed="true">🔊</button>
+        </div>
+      </header>
+      <section class="progress" aria-label="สถานะงานตัวอย่าง">
+        <div class="progress-line"><strong id="current-task">พร้อมรับคำสั่ง</strong><span class="progress-arrow">➜</span><span id="next-task">รอเริ่มงาน</span><span class="progress-meta">ขั้น <span id="step-number">0</span>/5 · ใช้ไป <span id="elapsed">00:00</span> · คาดว่าอีก <span id="eta">—</span></span></div>
+        <div class="steps" id="steps" aria-label="ความคืบหน้า 0 จาก 5 ขั้นตอน"><span class="step"></span><span class="step"></span><span class="step"></span><span class="step"></span><span class="step"></span></div>
+      </section>
+      <section id="chat" class="chat" aria-label="ข้อความแชต" aria-live="polite">
+        <div class="date">วันนี้ · ตัวอย่าง</div>
+        <div class="message-row bot"><div class="mini-avatar">🤖</div><div class="message-wrap"><div class="bubble">สวัสดีครับ! ผมคือ OPC ปรับชื่อ รูปตัวแทน และสีธีมได้จากแถบด้านบน ลองส่งข้อความหรือกดไมโครโฟนเพื่อทดลองพูดภาษาไทยได้เลยครับ</div><div class="message-meta">09:48</div></div></div>
+        <div class="message-row user"><div class="message-wrap"><div class="bubble">ช่วยออกแบบหน้าตาแชตให้หน่อย</div><div class="message-meta">09:49 · อ่านแล้ว</div></div></div>
+        <div class="message-row bot"><div class="mini-avatar">🤖</div><div class="message-wrap"><div class="bubble">ได้เลยครับ! ตัวอย่างนี้เป็น mockup สำหรับรีวิวหน้าตา ยังไม่ได้เชื่อมต่อ AI หรือส่งข้อมูลไป API จริง</div><div class="message-meta">09:49</div></div></div>
+      </section>
+      <footer class="composer-area">
+        <form id="form" class="composer">
+          <textarea id="input" aria-label="พิมพ์ข้อความ" placeholder="พิมพ์ข้อความ หรือกดไมค์เพื่อพูดภาษาไทย…" rows="1"></textarea>
+          <button class="tool" id="mic" type="button" title="พูดภาษาไทย" aria-label="เริ่มพูดภาษาไทย">🎙</button>
+          <button class="send" type="submit">ส่ง</button>
+        </form>
+        <p class="hint">Enter เพื่อส่ง · Shift+Enter ขึ้นบรรทัดใหม่ · เสียงใช้ความสามารถของเบราว์เซอร์</p>
+      </footer>
+    </main>
+    <div id="notice" class="notice" role="status"></div>
+    <script>
+      const $ = (id) => document.getElementById(id)
+      const chat = $("chat")
+      const avatar = $("avatar")
+      const avatarFile = $("avatar-file")
+      const names = ["OPC", "Kitsune", "ผู้ช่วย AI"]
+      const emojis = ["🤖", "🦊", "🐱", "🐼", "🐸", "🐰", "🐻", "🐯", "🐧", "🐨"]
+      let avatarEmoji = emojis[Math.floor(Math.random() * emojis.length)]
+      let avatarUrl = ""
+      let soundEnabled = true
+      let startedAt = 0
+      let timer
+      let step = 0
+      const totalSteps = 5
+      const replies = ["รับทราบครับ กำลังดำเนินการตามที่ขอครับ 🙂", "เข้าใจแล้วครับ! אפשרปรับชื่อ รูป และสีธีมได้ทันทีจากแถบด้านบน", "ได้เลยครับ นี่เป็นตัวอย่างการตอบกลับในหน้าพรีวิวเท่านั้น"]
+      const saved = (() => { try { return JSON.parse(localStorage.getItem("jobo2-chat-preview") || "{}") } catch { return {} } })()
+      function persist() { localStorage.setItem("jobo2-chat-preview", JSON.stringify({ name: $("bot-name").textContent, color: $("theme-color").value, avatarEmoji, avatarUrl })) }
+      function tell(message) { const el = $("notice"); el.textContent = message; el.classList.add("show"); clearTimeout(tell.timer); tell.timer = setTimeout(() => el.classList.remove("show"), 2800) }
+      if (saved.name) $("bot-name").textContent = saved.name
+      if (saved.color) { $("theme-color").value = saved.color; setColor(saved.color) }
+      if (saved.avatarEmoji) avatarEmoji = saved.avatarEmoji
+      if (saved.avatarUrl) avatarUrl = saved.avatarUrl
+      function avatarMarkup() { avatar.innerHTML = avatarUrl ? `<img src="${avatarUrl}" alt="รูปตัวแทนบอท">` : avatarEmoji; document.querySelectorAll(".mini-avatar").forEach((el) => { el.innerHTML = avatarUrl ? `<img src="${avatarUrl}" alt="">` : avatarEmoji }) }
+      function setColor(color) { document.documentElement.style.setProperty("--accent", color); document.documentElement.style.setProperty("--bubble-user", `color-mix(in srgb, ${color} 28%, white)`); document.querySelector('meta[name="theme-color"]').content = color }
+      avatarMarkup()
+      avatar.addEventListener("click", () => { if (Math.random() < .5) { avatarEmoji = emojis[Math.floor(Math.random() * emojis.length)]; avatarUrl = ""; avatarMarkup(); persist(); tell("สุ่มรูปตัวแทนใหม่แล้ว — คลิกอีกครั้งเพื่อเลือกรูปจากเครื่อง") } else avatarFile.click() })
+      avatarFile.addEventListener("change", () => { const file = avatarFile.files?.[0]; if (!file) return; if (file.size > 2 * 1024 * 1024) return tell("รูปใหญ่เกิน 2 MB กรุณาเลือกรูปที่เล็กกว่านี้"); const reader = new FileReader(); reader.onload = () => { avatarUrl = String(reader.result); avatarMarkup(); persist(); tell("เปลี่ยนรูปตัวแทนแล้ว") }; reader.readAsDataURL(file) })
+      $("bot-name").addEventListener("click", () => { const next = prompt("ตั้งชื่อบอท", $("bot-name").textContent); if (next?.trim()) { $("bot-name").textContent = next.trim().slice(0, 32); persist(); tell("บันทึกชื่อบอทแล้ว") } })
+      $("theme-button").addEventListener("click", () => $("theme-color").click())
+      $("theme-color").addEventListener("input", (event) => { setColor(event.target.value); persist() })
+      $("speak-toggle").addEventListener("click", (event) => { soundEnabled = !soundEnabled; event.currentTarget.setAttribute("aria-pressed", String(soundEnabled)); event.currentTarget.textContent = soundEnabled ? "🔊" : "🔇"; tell(soundEnabled ? "เปิดเสียงอ่านคำตอบแล้ว" : "ปิดเสียงอ่านคำตอบแล้ว") })
+      function addMessage(text, who) { const row = document.createElement("div"); row.className = `message-row ${who}`; if (who === "bot") { const face = document.createElement("div"); face.className = "mini-avatar"; face.innerHTML = avatarUrl ? `<img src="${avatarUrl}" alt="">` : avatarEmoji; row.append(face) } const wrap = document.createElement("div"); wrap.className = "message-wrap"; const bubble = document.createElement("div"); bubble.className = "bubble"; bubble.textContent = text; const meta = document.createElement("div"); meta.className = "message-meta"; meta.textContent = new Intl.DateTimeFormat("th-TH", { hour: "2-digit", minute: "2-digit" }).format(new Date()) + (who === "user" ? " · อ่านแล้ว" : ""); wrap.append(bubble, meta); row.append(wrap); chat.append(row); chat.scrollTop = chat.scrollHeight; return bubble }
+      function runProgress() { clearInterval(timer); startedAt = Date.now(); step = 1; const labels = ["รับคำสั่งแล้ว", "กำลังวิเคราะห์ข้อความ", "กำลังเตรียมคำตอบ", "กำลังตรวจสอบ", "ใกล้เสร็จแล้ว"]; const next = ["วิเคราะห์คำขอ", "เตรียมคำตอบ", "ตรวจสอบผลลัพธ์", "ส่งคำตอบ", "เสร็จสิ้น"]; $("current-task").textContent = labels[0]; $("next-task").textContent = next[0]; $("eta").textContent = "~5 วิ"; $("step-number").textContent = step; updateSteps(); timer = setInterval(() => { const seconds = Math.floor((Date.now() - startedAt) / 1000); $("elapsed").textContent = `00:${String(seconds).padStart(2, "0")}`; step = Math.min(totalSteps, Math.floor(seconds / 1.1) + 1); $("step-number").textContent = step; $("current-task").textContent = labels[step - 1]; $("next-task").textContent = next[step - 1]; $("eta").textContent = step === totalSteps ? "เสร็จแล้ว" : `~${Math.max(1, totalSteps - step)} วิ`; updateSteps(); if (step === totalSteps) { clearInterval(timer); setTimeout(() => { $("current-task").textContent = "พร้อมรับคำสั่ง"; $("next-task").textContent = "รอเริ่มงาน"; $("eta").textContent = "—"; $("step-number").textContent = "0"; $("elapsed").textContent = "00:00"; step = 0; updateSteps() }, 1400) } }, 500) }
+      function updateSteps() { document.querySelectorAll(".step").forEach((el, index) => { el.className = "step"; if (index + 1 < step) el.classList.add("done"); else if (index + 1 === step) el.classList.add("current") }); $("steps").setAttribute("aria-label", `ความคืบหน้า ${step} จาก ${totalSteps} ขั้นตอน`) }
+      function speak(text) { if (!soundEnabled || !("speechSynthesis" in window)) return; speechSynthesis.cancel(); const utterance = new SpeechSynthesisUtterance(text); utterance.lang = "th-TH"; utterance.rate = 1; speechSynthesis.speak(utterance) }
+      $("form").addEventListener("submit", (event) => { event.preventDefault(); const text = $("input").value.trim(); if (!text) return; addMessage(text, "user"); $("input").value = ""; runProgress(); setTimeout(() => { const reply = replies[Math.floor(Math.random() * replies.length)].replace("OPC", $("bot-name").textContent); addMessage(reply, "bot"); speak(reply) }, 2600) })
+      $("input").addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); $("form").requestSubmit() } })
+      $("mic").addEventListener("click", () => { const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition; if (!Recognition) return tell("เบราว์เซอร์นี้ไม่รองรับรู้จำเสียงพูด ลอง Chrome หรือ Edge และอนุญาตใช้ไมโครโฟน"); const recognition = new Recognition(); recognition.lang = "th-TH"; recognition.interimResults = true; recognition.continuous = false; recognition.onstart = () => { $("mic").setAttribute("aria-pressed", "true"); $("mic").textContent = "⏺"; tell("กำลังฟังภาษาไทย…") }; recognition.onresult = (event) => { let text = ""; for (let i = event.resultIndex; i < event.results.length; i++) text += event.results[i][0].transcript; $("input").value = text }; recognition.onerror = (event) => tell(`ไมโครโฟน: ${event.error}`); recognition.onend = () => { $("mic").removeAttribute("aria-pressed"); $("mic").textContent = "🎙" }; try { recognition.start() } catch { tell("เริ่มไมโครโฟนไม่สำเร็จ กรุณาลองอีกครั้ง") } })
+    </script>
+  </body>
+</html>
