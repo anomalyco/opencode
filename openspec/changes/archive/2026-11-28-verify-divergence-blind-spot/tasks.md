@@ -38,3 +38,19 @@ not what was intended.
 - The 12 stale accepted entries (mostly `packages/ui/src/assets/icons/file-types/*.svg` and `packages/ui/src/components/file-icons/sprite.svg`, which no longer differ from `baseline.upstreamRef`) were not deleted. Deleting an exemption is a classification decision, and one of them (`sprite.svg`) is a generated fork asset whose regeneration could legitimately re-diverge.
 - No CI enforcement: `.github/workflows/test.yml` runs `bun turbo test`, which covers package workspaces; `script/` is not a package, and no workflow runs `bun run fork:verify`. The test and the gate therefore run only through the local `pre-push` hook.
 - `--accept-divergence` can widen the exemption by design (it pins everything currently diverging in scope). That is the documented migration path, but it is a foot-gun and this change does not gate it behind an extra confirmation.
+
+## Archive note (added at archive time, 2026-11-28)
+
+- Shipped as #141 (`c9ea9c60ab7`). Archiving folded its four requirements into
+  `openspec/specs/fork-integrity/spec.md`, which then held 11 requirements in total. Until this archive the
+  canonical spec described only what #142 and #143 landed, so it understated the capability: the pinned
+  content claim, the config's own shape assertion, the visible exemption size, and re-baselining writing
+  claims rather than paths were all live behaviour described nowhere in the main specs.
+- Two statements above are now superseded, and a reader will take them as current otherwise. The 12 stale
+  accepted entries were later pruned, not left in place — see `archive/2026-11-28-verify-head-diff` task 5 —
+  with the files kept on disk; and `--worktree-only` can no longer re-pin, which #143 made a refusal.
+- **Archiver choice, for whoever runs the next batch.** `openspec archive` writes
+  `archive/<date>-<slug>`; specsync's own archiver writes plain `archive/<slug>` and errors only when that
+  exact path already exists, and specsync resolves the plain path first (`change.go:303-319`). Mixing the two
+  in one batch can therefore leave two directories for one slug where the dated copy is never read. Pick one
+  archiver per batch. This batch used `openspec archive`, consistent with #144.
