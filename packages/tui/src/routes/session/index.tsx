@@ -2515,6 +2515,7 @@ const canFold = (message: Extract<SessionMessageInfo, { type: "compaction" }>) =
 
 function CompactionMessage(props: { message: Extract<SessionMessageInfo, { type: "compaction" }> }) {
   const ctx = use()
+  const plugins = usePlugin()
   const theme = useTheme()
   const renderer = useRenderer()
   const folds = useCompactionFoldExperiment()
@@ -2591,7 +2592,7 @@ function CompactionMessage(props: { message: Extract<SessionMessageInfo, { type:
       <Show when={content() && (expanded() || ctx.find.pattern())}>
         <CompactionBody
           messageID={props.message.id}
-          content={content()}
+          content={plugins.preprocessMarkdown(content(), { streaming: status() === "running" })}
           streaming={status() === "running"}
           visible={expanded()}
         />
