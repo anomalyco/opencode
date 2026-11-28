@@ -105,8 +105,9 @@ review by `ses_de3feb839ffeq9iywh17XZt0n6`; each was reproduced here before bein
     Repaired from the main checkout: `git config --file .git/config core.bare false`, then
     `git config --file .git/config --remove-section user`; the damaged file was copied to
     `/tmp/opencode-skein-git-config-before-repair` first. Verified after: `git var GIT_AUTHOR_IDENT` →
-    `AndreasS <tantonet@gmail.com>` (from `~/.gitconfig`, so removing the local section restores the real
-    identity rather than leaving none), `git status` and `git worktree list` normal in the main checkout and
+    the operator's own identity, resolved from `~/.gitconfig` — removing the injected section restores the
+    real identity rather than leaving none, so no `[user]` value needs to be quoted here, `git status` and
+    `git worktree list` normal in the main checkout and
     in both worktrees, and `git log -1 --format="%an <%ae>"` on `62404924a34` still shows the correct author —
     the injection happened after that commit, so no commit was ever authored by the test. The owner's other
     session working in that checkout was told what happened and what was reverted.
