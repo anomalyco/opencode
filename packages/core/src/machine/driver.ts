@@ -79,6 +79,13 @@ export interface Connection {
   readonly send: (message: ToWorker) => void
   /** The messages after `hello`. Ends when the connection is lost. */
   readonly messages: Stream.Stream<Exclude<FromWorker, Hello>>
+  /**
+   * Told once when the connection is served, then on every change while it is current, whether the machine has work in
+   * flight on it: a process, a file call, stdin write or peer request not yet answered, or a peer link up. Work in
+   * flight lives in this home's memory alone, so an endpoint that can lose that memory with the connection still open
+   * (a hibernating Durable Object) must not resume the connection without it.
+   */
+  readonly busy?: (busy: boolean) => void
 }
 
 export interface Interface {
@@ -111,6 +118,7 @@ type PeerReply = Extract<FromWorker, { type: "peer" }>
 
 interface Link {
   readonly describe: Connection["describe"]
+  readonly busy: Connection["busy"]
   readonly hello: Hello
   readonly send: Connection["send"]
   readonly lost: Deferred.Deferred<void>
@@ -120,6 +128,8 @@ interface Link {
   /** Peer requests sent on this connection and not yet answered. */
   readonly peers: Map<number, Deferred.Deferred<PeerReply, Unknown>>
   readonly links: Set<PeerLink>
+  /** What `busy` was last told, so it hears only of changes. */
+  told?: boolean
 }
 
 type OutputQueue = Queue.Queue<Uint8Array, PlatformError.PlatformError | Cause.Done>
@@ -145,8 +155,22 @@ export const make = (id: Environment.ID): Interface => {
   // Each change to this state, with the messages it sends, is one synchronous step: nothing else runs and nothing is
   // interrupted half-way through one, so a command is never reported unsent after it was sent. Hence the plain
   // variables and the `Unsafe` calls.
-  const processes = new Map<ProcessID, Process>()
+  // Every collection `busy` counts reports its changes, so no change is missed wherever it is made.
+  const processes = new Watched<ProcessID, Process>(() => report())
   let link: Link | undefined
+  const report = () => {
+    const current = link
+    if (!current?.busy) return
+    const busy =
+      processes.size > 0 ||
+      current.calls.size > 0 ||
+      current.inputs.size > 0 ||
+      current.peers.size > 0 ||
+      current.links.size > 0
+    if (current.told === busy) return
+    current.told = busy
+    current.busy(busy)
+  }
   let next = Deferred.makeUnsafe<Link>()
   /** The worker behind the newest connection. Every process in `processes` was started on it. */
   let instance: Instance | undefined
@@ -191,13 +215,14 @@ export const make = (id: Environment.ID): Interface => {
       if (link) lose(link)
       const current: Link = {
         describe: connection.describe,
+        busy: connection.busy,
         hello: connection.hello,
         send: connection.send,
         lost: Deferred.makeUnsafe(),
-        calls: new Map(),
-        inputs: new Map(),
-        peers: new Map(),
-        links: new Set(connection.hello.links),
+        calls: new Watched(report),
+        inputs: new Watched(report),
+        peers: new Watched(report),
+        links: new WatchedSet(report, connection.hello.links),
       }
       const restarted = connection.hello.instance !== instance
       instance = connection.hello.instance
@@ -231,6 +256,7 @@ export const make = (id: Environment.ID): Interface => {
         )
       }
       link = current
+      report()
       Deferred.doneUnsafe(next, Effect.succeed(current))
       next = Deferred.makeUnsafe()
       return connection.messages.pipe(
@@ -291,8 +317,8 @@ export const make = (id: Environment.ID): Interface => {
           current.send({ type: "attach", id: message.id, from: process.delivered })
           return
         }
-        processes.delete(message.id)
         current.send({ type: "release", id: message.id })
+        processes.delete(message.id)
         Deferred.doneUnsafe(process.exited, Effect.succeed(message))
         Object.values(process.output).forEach(Queue.endUnsafe)
     }
@@ -394,14 +420,15 @@ export const make = (id: Environment.ID): Interface => {
 
       const write = (data: Uint8Array | null) =>
         Effect.suspend(() => {
-          if (!link) return Effect.fail(new NotSent({ machine: id }))
-          if ([...link.inputs.values()].some((input) => input.id === processID))
+          const current = link
+          if (!current) return Effect.fail(new NotSent({ machine: id }))
+          if ([...current.inputs.values()].some((input) => input.id === processID))
             return Effect.fail(new Error("stdin write already pending"))
           const reply = Deferred.makeUnsafe<void, Error>()
           const request = ++req
-          link.inputs.set(request, { id: processID, reply })
-          link.send({ type: "stdin", id: processID, req: request, data })
-          return Deferred.await(reply)
+          current.inputs.set(request, { id: processID, reply })
+          current.send({ type: "stdin", id: processID, req: request, data })
+          return Deferred.await(reply).pipe(Effect.ensuring(Effect.sync(() => current.inputs.delete(request))))
         }).pipe(
           Effect.mapError((cause) =>
             PlatformError.systemError({
@@ -513,7 +540,6 @@ export const make = (id: Environment.ID): Interface => {
       current.peers.set(peerID, reply)
       current.send({ ...request, req: peerID })
       return Deferred.await(reply).pipe(
-        Effect.ensuring(Effect.sync(() => current.peers.delete(peerID))),
         Effect.flatMap((answer) => {
           if (!answer.ok) return Effect.fail(new PeerFailed({ machine: id, reason: answer.message }))
           if (link !== current) return Effect.void
@@ -521,6 +547,7 @@ export const make = (id: Environment.ID): Interface => {
           if (request.type === "peer-close") current.links.delete(request.link)
           return Effect.void
         }),
+        Effect.ensuring(Effect.sync(() => current.peers.delete(peerID))),
       )
     })
 
@@ -564,6 +591,53 @@ export const make = (id: Environment.ID): Interface => {
         return rules(reported ?? {}).shell
       },
     },
+  }
+}
+
+/** A Map that calls `changed` after each change to what it holds. */
+class Watched<K, V> extends Map<K, V> {
+  constructor(private readonly changed: () => void) {
+    super()
+  }
+  override set(key: K, value: V) {
+    super.set(key, value)
+    this.changed()
+    return this
+  }
+  override delete(key: K) {
+    const deleted = super.delete(key)
+    if (deleted) this.changed()
+    return deleted
+  }
+  override clear() {
+    super.clear()
+    this.changed()
+  }
+}
+
+/** A Set that calls `changed` after each change to what it holds. */
+class WatchedSet<T> extends Set<T> {
+  constructor(
+    private readonly changed: () => void,
+    values: Iterable<T> = [],
+  ) {
+    // Not `super(values)`, which would call `add` before `changed` is set.
+    super()
+    for (const value of values) super.add(value)
+  }
+  override add(value: T) {
+    super.add(value)
+    this.changed()
+    return this
+  }
+  override delete(value: T) {
+    const deleted = super.delete(value)
+    if (deleted) this.changed()
+    return deleted
+  }
+  override clear() {
+    super.clear()
+    this.changed()
   }
 }
 
