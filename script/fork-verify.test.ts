@@ -1,10 +1,12 @@
 import { describe, expect, test } from "bun:test"
 import fs from "fs"
+import os from "os"
 import path from "path"
 import {
   ABSENT,
   acceptedStatus,
   collectDivergence,
+  diffedFiles,
   gitHeadReader,
   parseManifest,
   recordAccepted,
@@ -128,6 +130,46 @@ describe("fork-verify divergence gate", () => {
     expect(real.divergence?.accepted.length).toBeGreaterThan(0)
   })
 
+  test("divergence counts drift committed in HEAD even after the worktree is reverted to the baseline", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fork-verify-diff-"))
+    const git = (args: string[]) =>
+      Bun.spawnSync(["git", ...args], { cwd: dir, stdout: "pipe" }).stdout.toString().trim()
+    try {
+      git(["init", "-q"])
+      git(["config", "user.email", "gate@test"])
+      git(["config", "user.name", "gate@test"])
+      fs.mkdirSync(path.join(dir, "packages/core/src"), { recursive: true })
+      fs.writeFileSync(path.join(dir, "packages/core/src/keep.ts"), "export const keep = 1\n")
+      git(["add", "-A"])
+      git(["commit", "-q", "-m", "baseline"])
+      const base = git(["rev-parse", "HEAD"])
+      fs.writeFileSync(path.join(dir, "packages/core/src/drift.ts"), "export const drift = 1\n")
+      git(["add", "-A"])
+      git(["commit", "-q", "-m", "committed in-scope drift"])
+      fs.rmSync(path.join(dir, "packages/core/src/drift.ts"))
+
+      // The premise, asserted rather than assumed: ref-vs-worktree cannot see this file.
+      expect(git(["diff", "--name-only", base])).not.toContain("packages/core/src/drift.ts")
+      expect(git(["diff", "--name-only", base, "HEAD"])).toContain("packages/core/src/drift.ts")
+      expect(diffedFiles(dir, base)).toContain("packages/core/src/drift.ts")
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }, 60_000)
+
+  test("--worktree-only reads accepted pins from the working tree, not from a reader that always returns undefined", () => {
+    const root = path.resolve(import.meta.dir, "..")
+    const proc = Bun.spawnSync(["bun", "run", "script/fork-verify.ts", "--worktree-only"], {
+      cwd: root,
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    const out = proc.stdout.toString()
+    expect(out).not.toContain("ACCEPTED DIVERGENCE CHANGED")
+    expect(out).toMatch(/0 drifted/)
+    expect(proc.exitCode).toBe(0)
+  }, 60_000)
+
   test("the fork's own manifest reports no accepted entry that drifted from HEAD", () => {
     const root = path.resolve(import.meta.dir, "..")
     const real = parseManifest(fs.readFileSync(path.join(root, "fork", "manifest.json"), "utf8"))
@@ -140,5 +182,13 @@ describe("fork-verify divergence gate", () => {
     const status = acceptedStatus(real, gitHeadReader(root), diffed)
     expect(status.drifted).toEqual([])
     expect(status.fingerprinted + status.absent).toBe(real.divergence?.accepted.length)
-  })
+  }, 60_000)
+
+  test("the fork's own manifest carries no stale accepted entry", () => {
+    const root = path.resolve(import.meta.dir, "..")
+    const real = parseManifest(fs.readFileSync(path.join(root, "fork", "manifest.json"), "utf8"))
+    const diffed = diffedFiles(root, real.baseline.upstreamRef)
+    const status = acceptedStatus(real, gitHeadReader(root), diffed)
+    expect(status.stale).toEqual([])
+  }, 60_000)
 })

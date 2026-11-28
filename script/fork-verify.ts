@@ -136,6 +136,30 @@ export const gitHeadReader = (root: string, ref = "HEAD"): HeadReader => (rel) =
   return proc.exitCode === 0 ? proc.stdout.toString() : undefined
 }
 
+/** The working-tree copy of a file, or undefined when it is not on disk. Drives `--worktree-only`. */
+export const worktreeReader = (root: string): HeadReader => (rel) => {
+  const abs = path.join(root, rel)
+  return fs.existsSync(abs) ? fs.readFileSync(abs, "utf8") : undefined
+}
+
+/**
+ * Files that differ from the upstream baseline, counted over BOTH states that can be wrong.
+ *
+ * One-argument `git diff <ref>` compares the ref against the working tree, so committed drift
+ * disappears from the set the moment the worktree is reverted — which is exactly what a
+ * `git checkout <ref> -- .`, a stash, or an abandoned bisect does. The gate reads HEAD for
+ * `owned` and `patched` precisely because HEAD is what gets pushed, so divergence has to be
+ * enumerated the same way: the union of ref-vs-worktree and ref-vs-HEAD.
+ */
+export const diffedFiles = (root: string, base: string): Set<string> => {
+  const names = (args: string[]) =>
+    Bun.spawnSync(["git", "diff", "--name-only", ...args], { cwd: root })
+      .stdout.toString()
+      .split("\n")
+      .filter(Boolean)
+  return new Set([...names([base]), ...names([base, "HEAD"])])
+}
+
 /** Files inside divergence scope that differ from baseline and are neither registered nor accepted. */
 export function collectDivergence(manifest: Manifest, diffed: Set<string>): string[] {
   const divergence = manifest.divergence
@@ -227,7 +251,11 @@ function main() {
   // the next commit takes it along, leaving a checkout that looks correct while
   // what gets pushed does not. The pre-push hook would otherwise wave that
   // through. Passing --worktree-only skips the HEAD half (useful mid-edit).
-  const readHead: HeadReader = worktreeOnly ? () => undefined : head
+  // --worktree-only skips the HEAD half of those two checks, but an accepted pin still
+  // has to be compared against something. Reading HEAD would report every pin as drifted in a
+  // mid-edit checkout, and reading nothing reports every pin as missing — both make the flag
+  // unusable, so the flag reads the working tree and says so.
+  const acceptedReader: HeadReader = worktreeOnly ? worktreeReader(root) : head
   const missingOwned: string[] = []
   const missingMarker: string[] = []
   const knownRegressed: string[] = []
@@ -274,14 +302,9 @@ function main() {
     line(`\n… rewriting the accepted set from HEAD (--record-divergence / --accept-divergence).`)
   }
 
-  const diffed = new Set(
-    Bun.spawnSync(["git", "diff", "--name-only", manifest.baseline.upstreamRef], { cwd: root })
-      .stdout.toString()
-      .split("\n")
-      .filter(Boolean),
-  )
+  const diffed = diffedFiles(root, manifest.baseline.upstreamRef)
   const unregistered = collectDivergence(manifest, diffed)
-  const accepted = acceptedStatus(manifest, readHead, diffed)
+  const accepted = acceptedStatus(manifest, acceptedReader, diffed)
 
   line(`  owned files:   ${manifest.owned.length - missingOwned.length}/${manifest.owned.length} present`)
   line(`  patched files: ${manifest.patched.length - missingMarker.length - knownRegressed.length}/${manifest.patched.length} intact`)

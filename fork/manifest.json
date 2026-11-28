@@ -916,7 +916,7 @@
     }
   ],
   "divergence": {
-    "note": "Ratchet for the failure this fork keeps hitting: a merge silently deleting a fork feature (see the self-healing compaction entry). Any file under `scope` that differs from baseline.upstreamRef and is neither owned/patched nor listed in `accepted` fails fork:verify. An `accepted` entry is a claim about content, not a path exemption: each one pins the sha256 of the file as committed at HEAD, and fork:verify fails when that content changes (ACCEPTED DIVERGENCE CHANGED) or when an \"absent\" pin reappears; a bare path pins nothing and is refused when the manifest is parsed, because a path-shaped exemption hides exactly the drift this gate exists to catch. 105 accepted entries as of 2026-11-28: 104 content-pinned, plus 1 \"absent\" pin for packages/core/src/effect/dfdf, which upstream committed by accident (its contents are an editor’s \"File to save in:\" prompt) and which this fork deletes on purpose — it stays accepted rather than registered because there is no file left to carry a marker. Pinning is not classification: the 104 are known, in-scope differences from upstream that have not yet been sorted into fork feature versus drift; classify one and move it to owned/patched. The gate lists on every run the accepted entries that no longer differ from baseline (stale) — delete those rather than re-pinning them. Re-pin an accepted entry after an intended change with `bun run fork:verify --record-divergence`; re-baseline the whole accepted set deliberately with `bun run fork:verify --accept-divergence`.",
+    "note": "Ratchet for the failure this fork keeps hitting: a merge silently deleting a fork feature (see the self-healing compaction entry). Any file under `scope` that differs from baseline.upstreamRef and is neither owned/patched nor listed in `accepted` fails fork:verify. An `accepted` entry is a claim about content, not a path exemption: each one pins the sha256 of the file as committed at HEAD, and fork:verify fails when that content changes (ACCEPTED DIVERGENCE CHANGED) or when an \"absent\" pin reappears; a bare path pins nothing and is refused when the manifest is parsed, because a path-shaped exemption hides exactly the drift this gate exists to catch. 93 accepted entries as of 2026-11-28: 92 content-pinned, plus 1 \"absent\" pin for packages/core/src/effect/dfdf, which upstream committed by accident (its contents are an editor’s \"File to save in:\" prompt) and which this fork deletes on purpose — it stays accepted rather than registered because there is no file left to carry a marker. Divergence is counted over both ref-vs-worktree and ref-vs-HEAD, so drift committed in HEAD is not hidden by a reverted checkout. Pinning is not classification: the 92 are known, in-scope differences from upstream that have not yet been sorted into fork feature versus drift; classify one and move it to owned/patched. An accepted entry that stops differing from the baseline is reported as stale and pruned from this list — the exemption has nothing left to exempt, and the file itself stays on disk. Re-pin an accepted entry after an intended change with `bun run fork:verify --record-divergence`; re-baseline the whole accepted set deliberately with `bun run fork:verify --accept-divergence`.",
     "scope": [
       "^packages/[^/]+/(src|test)/"
     ],
@@ -937,22 +937,10 @@
         "file": "packages/core/src/cross-spawn-spawner.ts",
         "hash": "77a6a73ffdb7b4f27cc489a38dd543fe713bae667148e4e3015027f1e5ae1d5f"
       },
-      {
-        "file": "packages/core/src/effect/dfdf",
-        "hash": "absent"
-      },
-      {
-        "file": "packages/core/src/event.ts",
-        "hash": "39df6226cd58808a57bef282f843426958307cc81beb60ab773a58ef6bb6c60f"
-      },
-      {
-        "file": "packages/core/src/fs-util.ts",
-        "hash": "ab609c5a8db808b98a40c23d84fd4d0ab1bd51a6495a4409986a6a16397c8b54"
-      },
-      {
-        "file": "packages/core/src/global.ts",
-        "hash": "bfc1688db2b7713a10670d5905b76501a576e9876acb93d457de82dd3222db35"
-      },
+      {"file":"packages/core/src/effect/dfdf","hash":"absent"},
+      {"file":"packages/core/src/event.ts","hash":"39df6226cd58808a57bef282f843426958307cc81beb60ab773a58ef6bb6c60f"},
+      {"file":"packages/core/src/fs-util.ts","hash":"ab609c5a8db808b98a40c23d84fd4d0ab1bd51a6495a4409986a6a16397c8b54"},
+      {"file":"packages/core/src/global.ts","hash":"bfc1688db2b7713a10670d5905b76501a576e9876acb93d457de82dd3222db35"},
       {
         "file": "packages/core/src/models-dev.ts",
         "hash": "6e11e800a72b0b753cb98f1ab964e16a1292eee62318a6407e018a6ab332a7af"
@@ -961,14 +949,8 @@
         "file": "packages/core/src/permission/saved.ts",
         "hash": "ea3b3a639e607393924649a91d9c153cad781336da12c36f1c9b30a6a014973d"
       },
-      {
-        "file": "packages/core/src/process.ts",
-        "hash": "8d2bdcbc06697b6f40ededb33e2e9ba6a95199729d4895e66028eecb2bf8eacb"
-      },
-      {
-        "file": "packages/core/src/project.ts",
-        "hash": "38cb274ebba2b23ceb37ab6e8be8823fe2e15f1defd7bc23961f9c00602ccf14"
-      },
+      {"file":"packages/core/src/process.ts","hash":"8d2bdcbc06697b6f40ededb33e2e9ba6a95199729d4895e66028eecb2bf8eacb"},
+      {"file":"packages/core/src/project.ts","hash":"38cb274ebba2b23ceb37ab6e8be8823fe2e15f1defd7bc23961f9c00602ccf14"},
       {
         "file": "packages/core/src/project/directories.ts",
         "hash": "d24ac43bc4044bff7cf5f3e3d905820026b10b72c5763c7c2fd7f1f0d1d824e2"
@@ -981,10 +963,7 @@
         "file": "packages/core/src/repository-cache.ts",
         "hash": "08f877f459034390cfa119b75c1274f942b2764aa8dddeca35507a2f0560b1cf"
       },
-      {
-        "file": "packages/core/src/ripgrep.ts",
-        "hash": "909aa234b671ae6d3bad0f186a60813dfe71d94cf01e3b4d491f0a0613e24bb5"
-      },
+      {"file":"packages/core/src/ripgrep.ts","hash":"909aa234b671ae6d3bad0f186a60813dfe71d94cf01e3b4d491f0a0613e24bb5"},
       {
         "file": "packages/core/src/ripgrep/binary.ts",
         "hash": "a29105b7bfe381325cbb65ff0ea96ea6337370b9a2b5f4e02e22b8e0a3c05c3c"
@@ -1076,54 +1055,6 @@
       {
         "file": "packages/tui/src/component/dialog-move-session.tsx",
         "hash": "0f3d194150a77fce8cbe785537bc3dd6874f9786b24be228611cc8361d67d65b"
-      },
-      {
-        "file": "packages/ui/src/assets/icons/file-types/aurelia.svg",
-        "hash": "9b36e28fc5fad1db622216907cf2d9c9141393195fe9029ee4038325d843880d"
-      },
-      {
-        "file": "packages/ui/src/assets/icons/file-types/cds.svg",
-        "hash": "0401c3440130539e3fe52b7f72b6097cd37baef15fab80114f6325b066dd0298"
-      },
-      {
-        "file": "packages/ui/src/assets/icons/file-types/drizzle.svg",
-        "hash": "23f54048e9423579aa4bdcc35bd304735b4507a78fc57b0aea55abac779016ea"
-      },
-      {
-        "file": "packages/ui/src/assets/icons/file-types/graphql.svg",
-        "hash": "731ab2528182fa351d9d9bea512c09392ef3dcb20684ed90a62cd2a13df9eede"
-      },
-      {
-        "file": "packages/ui/src/assets/icons/file-types/kcl.svg",
-        "hash": "2875bbaae7a12bacc13f33d7a4c562b2194ac65cac713ecf3b2a770716f7d309"
-      },
-      {
-        "file": "packages/ui/src/assets/icons/file-types/markojs.svg",
-        "hash": "d41578d9c2facd2cfaf6293d7da4fb0a213c07957684f9f7d291f7b591d79b6e"
-      },
-      {
-        "file": "packages/ui/src/assets/icons/file-types/pm2-ecosystem.svg",
-        "hash": "15670499d7d0c1b31b5e1299a0393a9b116b61b3642f8cfa44ee8af146144c41"
-      },
-      {
-        "file": "packages/ui/src/assets/icons/file-types/solidity.svg",
-        "hash": "4fd0b071a10dc912cebbcd50562973288c9e2ba562e744edf61837d310db07e1"
-      },
-      {
-        "file": "packages/ui/src/assets/icons/file-types/stackblitz.svg",
-        "hash": "ed436c3e7a5a0f51f208b658e302020beff0399ed574118e8e401e8db7b6559b"
-      },
-      {
-        "file": "packages/ui/src/assets/icons/file-types/velite.svg",
-        "hash": "69764ab85b492ce1433d5ca48a2cedfa56b8563ca462590e3ce0efe4e147a020"
-      },
-      {
-        "file": "packages/ui/src/assets/icons/file-types/vue.svg",
-        "hash": "039814fe6b28ff71bbff54a477132b160fdc5c208553c5d154809b834069c0ff"
-      },
-      {
-        "file": "packages/ui/src/components/file-icons/sprite.svg",
-        "hash": "a7c09fdeea203b6dbf1f5607e988c81e0815bdc03e595cff842c9b03f4676517"
       },
       {
         "file": "packages/ui/src/theme/color.ts",
