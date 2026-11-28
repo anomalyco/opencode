@@ -549,6 +549,18 @@ export interface UI {
 /** Inline math's TeX, without delimiters, as one row of text; undefined shows the TeX as typed. */
 export type InlineMathRenderer = (tex: string) => string | undefined
 
+export interface MarkdownPreprocessorInput {
+  readonly streaming: boolean
+  readonly sessionID?: string
+  readonly messageID?: string
+  readonly partID?: string
+}
+
+export type MarkdownPreprocessor = (
+  text: string,
+  input: MarkdownPreprocessorInput,
+) => string | undefined | void
+
 export interface Context {
   readonly options: Readonly<Record<string, any>>
   readonly location: LocationRef | undefined
@@ -566,6 +578,7 @@ export interface Context {
      * code-block renderer. The last plugin to register wins. The returned function unregisters it.
      */
     registerInlineMathRenderer(render: InlineMathRenderer): () => void
+    registerPreprocessor(preprocess: MarkdownPreprocessor): () => void
   }
   readonly keymap: Keymap
   readonly storage: Storage

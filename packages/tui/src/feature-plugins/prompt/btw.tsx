@@ -274,6 +274,7 @@ export default Plugin.define({
                   answer={result.text.trim()}
                   markdown={plugins.markdown}
                   inlineMath={plugins.inlineMath}
+                  preprocess={plugins.preprocessMarkdown}
                 />
               ))
               context.ui.dialog.set({ size: "large", centered: true })
@@ -415,6 +416,7 @@ export function Answer(props: {
   answer: string
   markdown: ReturnType<typeof usePlugin>["markdown"]
   inlineMath: ReturnType<typeof usePlugin>["inlineMath"]
+  preprocess?: ReturnType<typeof usePlugin>["preprocessMarkdown"]
 }) {
   const toast = useToast()
   const clipboard = useClipboard()
@@ -506,7 +508,7 @@ export function Answer(props: {
               }}
               syntaxStyle={syntax()}
               renderBlock={props.markdown()}
-              content={props.answer}
+              content={props.preprocess ? props.preprocess(props.answer, { streaming: false }) : props.answer}
               conceal
               tableOptions={{ style: "grid", cellPaddingX: 1, borderColor: overlay.border.base }}
               fg={overlay.markdown.text}
