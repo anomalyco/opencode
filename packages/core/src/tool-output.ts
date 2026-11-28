@@ -2,7 +2,7 @@ export * as ToolOutput from "./tool-output.js"
 
 import path from "path"
 import type { Tool } from "./tool.js"
-import { Context, Duration, Effect, Layer, Schedule } from "effect"
+import { Context, Duration, Effect, Layer, Queue } from "effect"
 import { makeGlobalNode, makeLocationNode } from "@opencode/util/effect/app-node"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
@@ -37,16 +37,23 @@ export interface Interface extends State.Transformable<Editor> {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/ToolOutput") {}
 
-const cleanup = Effect.fn("ToolOutput.cleanup")(function* (fs: FSUtil.Interface, directory: string) {
-  const entries = yield* fs.readDirectory(directory).pipe(
+class Cleanup extends Context.Service<Cleanup, { readonly wake: () => void }>()("@opencode/ToolOutputCleanup") {}
+
+const listToolOutputs = (fs: FSUtil.Interface, directory: string) =>
+  fs.readDirectory(directory).pipe(
     Effect.map((entries) => entries.filter((entry) => /^tool_[0-9a-f]{12}/.test(entry))),
     Effect.orElseSucceed(() => []),
   )
+
+const cleanup = Effect.fn("ToolOutput.cleanup")(function* (fs: FSUtil.Interface, directory: string) {
+  const entries = yield* listToolOutputs(fs, directory)
+  if (entries.length === 0) return 0
   yield* FileRetention.cleanup(
     fs,
     entries.map((entry) => path.join(directory, entry)),
     RETENTION,
   )
+  return (yield* listToolOutputs(fs, directory)).length
 })
 
 // The system error message ("ENOSPC: no space left on device, write") without the stack or wrapper text.
@@ -60,6 +67,7 @@ const layer = Layer.effect(
   Effect.gen(function* () {
     const fs = yield* FSUtil.Service
     const global = yield* Global.Service
+    const sweeper = yield* Cleanup
     const directory = path.join(global.data, DIRECTORY)
     const state = State.create<Limits, Editor>({
       name: "tool-output",
@@ -97,6 +105,7 @@ const layer = Layer.effect(
       const file = path.join(directory, fileName())
       const failure = yield* fs.ensureDir(directory).pipe(
         Effect.andThen(fs.writeFileString(file, text)),
+        Effect.tap(() => Effect.sync(sweeper.wake)),
         Effect.as(undefined),
         Effect.catch((error) =>
           Effect.logWarning("failed to save full tool output", { file, cause: error }).pipe(Effect.as(describe(error))),
@@ -145,6 +154,7 @@ const layer = Layer.effect(
     const save = Effect.fnUntraced(function* (bytes: Uint8Array, extension: string) {
       const file = path.join(directory, fileName() + extension)
       yield* fs.writeWithDirs(file, bytes).pipe(Effect.orDie)
+      sweeper.wake()
       return file
     })
 
@@ -153,24 +163,35 @@ const layer = Layer.effect(
       reload: state.reload,
       truncate,
       save,
-      cleanup: () => cleanup(fs, directory),
+      cleanup: () => cleanup(fs, directory).pipe(Effect.asVoid),
     })
   }),
 )
 
-const cleanupLayer = Layer.effectDiscard(
+const cleanupLayer = Layer.effect(
+  Cleanup,
   Effect.gen(function* () {
     const fs = yield* FSUtil.Service
     const global = yield* Global.Service
-    yield* cleanup(fs, path.join(global.data, DIRECTORY)).pipe(
-      Effect.repeat(Schedule.spaced(Duration.hours(1))),
+    const directory = path.join(global.data, DIRECTORY)
+    const wake = yield* Queue.sliding<void>(1)
+    const sweep = Effect.gen(function* () {
+      yield* Queue.clear(wake)
+      return yield* cleanup(fs, directory)
+    })
+    // Run one startup sweep, then only keep the hourly timer armed while retained files exist on disk.
+    yield* sweep.pipe(
+      Effect.flatMap((remaining) => (remaining === 0 ? Queue.take(wake) : Effect.void)),
+      Effect.andThen(Effect.sleep(Duration.hours(1))),
+      Effect.forever,
       Effect.forkScoped,
     )
+    return Cleanup.of({ wake: () => Queue.offerUnsafe(wake, undefined) })
   }),
 )
 
 const cleanupNode = makeGlobalNode({
-  name: "tool-output-cleanup",
+  service: Cleanup,
   layer: cleanupLayer,
   deps: [FSUtil.node, Global.node],
 })

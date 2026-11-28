@@ -418,18 +418,31 @@ export function make(
         }
       })
 
+      const polling = yield* FiberHandle.make<void, never>()
+      const syncPolling = Effect.suspend(() =>
+        loaded.connection
+          ? FiberHandle.run(
+              polling,
+              Effect.sleep(SharedCache.interval).pipe(
+                Effect.andThen(FiberHandle.run(discovery, refresh, { onlyIfMissing: true })),
+                Effect.forever,
+              ),
+              { onlyIfMissing: true },
+            )
+          : FiberHandle.clear(polling),
+      )
+
       // A switch interrupts discovery for the previous connection instead of waiting for its Azure calls.
       yield* ProviderRefresh.onSwitch(
         "azure",
-        rebind().pipe(Effect.andThen(FiberHandle.run(discovery, ProviderRefresh.switched(discover, apply)))),
+        rebind().pipe(
+          Effect.andThen(syncPolling),
+          Effect.andThen(FiberHandle.run(discovery, ProviderRefresh.switched(discover, apply))),
+        ),
       )
       // Deployments load in the background so startup never waits on Azure; the catalog serves until they arrive.
       yield* rebind().pipe(Effect.andThen(FiberHandle.run(discovery, refresh)), Effect.forkScoped)
-      yield* Effect.sleep(SharedCache.interval).pipe(
-        Effect.andThen(FiberHandle.run(discovery, refresh, { onlyIfMissing: true })),
-        Effect.forever,
-        Effect.forkScoped,
-      )
+      yield* syncPolling
 
       // Entra bearer tokens are minted per request from the target URL's scope, so they are injected
       // at the transport hooks rather than stored as a credential.
