@@ -60,9 +60,14 @@ native.each([false, true])(
 
     expect((await run(`cat '${readOnly}/file'`)).stdout.toString()).toBe("read-only-canary")
     expect((await run(`printf denied > '${readOnly}/file'`)).exitCode).not.toBe(0)
-    for (const file of [database, database + "-wal"]) {
-      expect((await run(`cat '${file}'`)).exitCode).not.toBe(0)
+    for (const [file, canary] of [
+      [database, "database-canary"],
+      [database + "-wal", "wal-canary"],
+    ]) {
+      // A privileged process may read the empty mask, but never the host data.
+      expect((await run(`cat '${file}'`)).stdout.byteLength).toBe(0)
       expect((await run(`printf denied > '${file}'`)).exitCode).not.toBe(0)
+      expect(await fs.readFile(file, "utf8")).toBe(canary)
     }
     expect((await run('printf scratch > "$TMPDIR/probe"')).exitCode).toBe(0)
 
