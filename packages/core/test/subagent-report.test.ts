@@ -147,6 +147,53 @@ describe("SubagentReport settlement", () => {
     }),
   )
 
+  it.effect("suppresses reports and cleans up background rows while a parent is in agent() teardown", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const jobs = yield* Job.Service
+      const parent = sessionID("ses_stopping_parent")
+      const directChild = sessionID("ses_stopping_direct_child")
+      const jobChild = sessionID("ses_stopping_job_child")
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [directChild, jobChild], { parent_id: parent, agent: "explore" })
+      yield* seedAssistant(database, directChild, 100, "Direct result")
+      yield* seedAssistant(database, jobChild, 100, "Job result")
+
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const context = yield* buildExecution(scope, () => Effect.void)
+      const execution = Context.get(context, SessionExecution.Service)
+
+      yield* CodeModeAgents.whileStopping(
+        parent,
+        Effect.gen(function* () {
+          yield* execution.wake(directChild)
+          yield* execution.awaitIdle(directChild)
+          const job = yield* jobs.start({
+            id: jobChild,
+            type: "subagent",
+            recovery: {
+              kind: "subagent",
+              parentSessionID: parent,
+              childSessionID: jobChild,
+              agent: "explore",
+              description: "Background descendant",
+            },
+            background: true,
+            run: execution.resume(jobChild).pipe(Effect.as("")),
+          })
+          yield* jobs.wait({ id: job.id })
+          yield* execution.awaitIdle(jobChild)
+        }),
+      )
+
+      expect(CodeModeAgents.isStopping(parent)).toBe(false)
+      expect(yield* claims(database)).toEqual({ [parent]: false, [directChild]: false, [jobChild]: false })
+      expect(yield* SessionInbox.list(database.db, parent)).toEqual([])
+      expect(yield* jobs.pendingBackground).toEqual([])
+    }),
+  )
+
   it.effect("reports immediately with still-running background work and skips non-running descendants", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service

@@ -382,9 +382,15 @@ export const Plugin = {
     })
 
     const isCodeModeWorker = (sessionID: SessionSchema.ID) =>
-      sessions.get(sessionID).pipe(
-        Effect.map((session) => CodeModeAgents.sessionMarker(session.id, session.metadata) !== undefined),
-        Effect.orElseSucceed(() => false),
+      flags.enabled("codemode_agents").pipe(
+        Effect.flatMap((enabled) =>
+          enabled
+            ? sessions.get(sessionID).pipe(
+                Effect.map((session) => CodeModeAgents.sessionMarker(session.id, session.metadata) !== undefined),
+                Effect.orElseSucceed(() => false),
+              )
+            : Effect.succeed(false),
+        ),
       )
 
     // Not in this Location's scope: a daemon command outlives a Location that closes while the server runs, and

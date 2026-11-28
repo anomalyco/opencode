@@ -50,6 +50,29 @@ export function sessionMarker(
   }
 }
 
+const stopping = new Map<string, number>()
+
+/** True while `agent()` teardown is stopping `sessionID`, so dying descendants do not report to or wake it. */
+export const isStopping = (sessionID: string) => (stopping.get(sessionID) ?? 0) > 0
+
+/** Marks `sessionID` as stopping for the duration of `effect`. */
+export const whileStopping = <A, E, R>(sessionID: string, effect: Effect.Effect<A, E, R>) =>
+  Effect.acquireUseRelease(
+    Effect.sync(() => {
+      stopping.set(sessionID, (stopping.get(sessionID) ?? 0) + 1)
+    }),
+    () => effect,
+    () =>
+      Effect.sync(() => {
+        const next = (stopping.get(sessionID) ?? 1) - 1
+        if (next > 0) {
+          stopping.set(sessionID, next)
+          return
+        }
+        stopping.delete(sessionID)
+      }),
+  )
+
 /** A schema a script passed, ready to send to a model and to check its answer against. */
 export interface Output {
   /** Sent to the model. Its root is always an object; another root is wrapped as `{ value }`. */

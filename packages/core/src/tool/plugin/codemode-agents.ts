@@ -6,7 +6,7 @@ import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
 import { isRecord } from "@opencode/util/record"
-import { Effect, Result, Schema } from "effect"
+import { Effect, Exit, Result, Schema } from "effect"
 import { Agent } from "../../agent.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
 import { Config } from "../../config.js"
@@ -170,20 +170,51 @@ export const Plugin = {
                       : "No background commands specified.",
                 }
               const timeout = input.timeout ?? DEFAULT_WAIT_TIMEOUT_MS
-              const results = yield* Effect.forEach(
-                targets,
-                (target) =>
-                  target.kind === "collected"
-                    ? Effect.succeed(target.entry)
-                    : waitForOwnedJob({
+              const results = yield* Effect.acquireUseRelease(
+                Effect.sync(() =>
+                  targets.map((target) =>
+                    target.kind === "collected"
+                      ? { target, slot: undefined, collected: undefined as WaitEntry | undefined }
+                      : {
+                          target,
+                          slot: acquireWaitSlot(inFlightWaits, target.notificationID),
+                          collected: undefined as WaitEntry | undefined,
+                        },
+                  ),
+                ),
+                (items) =>
+                  Effect.forEach(
+                    items,
+                    (item) => {
+                      if (item.target.kind === "collected") return Effect.succeed(item.target.entry)
+                      return waitForOwnedJob({
                         jobs,
-                        inFlight: inFlightWaits,
                         cache,
                         sessionID: context.sessionID,
-                        target,
+                        target: item.target,
                         timeout,
-                      }),
-                { concurrency: "unbounded" },
+                      }).pipe(
+                        Effect.map((outcome) => {
+                          if (outcome.collected) item.collected = outcome.entry
+                          return outcome.entry
+                        }),
+                      )
+                    },
+                    { concurrency: "unbounded" },
+                  ),
+                (items, exit) =>
+                  Effect.forEach(
+                    items,
+                    (item) => {
+                      if (item.target.kind === "collected" || item.slot === undefined) return Effect.void
+                      if (Exit.isSuccess(exit) && item.collected !== undefined) {
+                        recordCollected(cache, item.target.notificationID, item.collected)
+                        item.slot.ackPending = true
+                      }
+                      return releaseWaitSlot(inFlightWaits, jobs, item.target.notificationID, item.slot)
+                    },
+                    { discard: true },
+                  ),
               )
               return {
                 output: { results },
@@ -246,16 +277,20 @@ export const Plugin = {
 
     // The script has the child's result, or has stopped waiting for it, so nothing the child left running has anyone
     // to report to: its background commands and its own subagents stop with the call. Jobs are cancelled before the
-    // interrupt so none finishes in between and wakes the child, and after it for any the last step started.
+    // interrupt so none finishes in between and wakes the child, and after awaiting idle for any the dying step started.
     const stop = (sessionID: SessionSchema.ID): Effect.Effect<void> =>
-      Effect.gen(function* () {
-        yield* jobs.cancelSession(sessionID)
-        yield* sessions.interrupt(sessionID)
-        yield* jobs.cancelSession(sessionID)
-        stepWaitCaches.delete(sessionID)
-        const children = yield* sessions.list({ parentID: sessionID, limit: 1000 }).pipe(Effect.orDie)
-        yield* Effect.forEach(children.data, (child) => stop(child.id), { discard: true })
-      })
+      CodeModeAgents.whileStopping(
+        sessionID,
+        Effect.gen(function* () {
+          yield* jobs.cancelSession(sessionID)
+          yield* sessions.interrupt(sessionID)
+          yield* sessions.wait(sessionID).pipe(Effect.catchTag("Session.NotFoundError", () => Effect.void))
+          yield* jobs.cancelSession(sessionID)
+          stepWaitCaches.delete(sessionID)
+          const children = yield* sessions.list({ parentID: sessionID, limit: 1000 }).pipe(Effect.orDie)
+          yield* Effect.forEach(children.data, (child) => stop(child.id), { discard: true })
+        }),
+      )
 
     const recordedOutput = (childID: SessionSchema.ID, output: CodeModeAgents.Output) =>
       sessions.messages({ sessionID: childID, order: "desc", type: "assistant" }).pipe(
@@ -519,74 +554,67 @@ const recordCollected = (cache: StepWaitCache, notificationID: SessionMessage.ID
   cache.byID.set(entry.id, entry)
 }
 
-const waitForOwnedJob = (input: {
+const waitForOwnedJob = Effect.fnUntraced(function* (input: {
   readonly jobs: Job.Interface
-  readonly inFlight: Map<SessionMessage.ID, InFlightWait>
   readonly cache: StepWaitCache
   readonly sessionID: SessionSchema.ID
   readonly target: Extract<OwnedShellTarget, { readonly kind: "pending" }>
   readonly timeout: number
-}): Effect.Effect<WaitEntry> => {
+}): Effect.fn.Return<{ readonly entry: WaitEntry; readonly collected: boolean }> {
   const cached = input.cache.byNotification.get(input.target.notificationID)
-  if (cached !== undefined) return Effect.succeed(cached)
-  return Effect.acquireUseRelease(
-    Effect.sync(() => acquireWaitSlot(input.inFlight, input.target.notificationID)),
-    (slot) =>
-      Effect.gen(function* () {
-        const cachedAfterAcquire = input.cache.byNotification.get(input.target.notificationID)
-        if (cachedAfterAcquire !== undefined) return cachedAfterAcquire
+  if (cached !== undefined) return { entry: cached, collected: false }
 
-        const live = yield* input.jobs.get(input.target.id)
-        if (isOwnedLiveJob(live, input.target.notificationID, input.sessionID)) {
-          const waited = yield* input.jobs.wait({ id: input.target.id, timeout: input.timeout })
-          if (isOwnedLiveJob(waited.info, input.target.notificationID, input.sessionID)) {
-            if (waited.timedOut || waited.info.status === "running") {
-              return {
-                id: input.target.id,
-                command: input.target.command,
-                status: "running" as const,
-              }
-            }
-            const entry: WaitEntry = {
-              id: input.target.id,
-              command: input.target.command,
-              status: waited.info.status,
-              ...(waited.info.output !== undefined ? { output: waited.info.output } : {}),
-              ...(waited.info.error !== undefined ? { error: waited.info.error } : {}),
-            }
-            recordCollected(input.cache, input.target.notificationID, entry)
-            slot.ackPending = true
-            return entry
-          }
+  const live = yield* input.jobs.get(input.target.id)
+  if (isOwnedLiveJob(live, input.target.notificationID, input.sessionID)) {
+    const waited = yield* input.jobs.wait({ id: input.target.id, timeout: input.timeout })
+    if (isOwnedLiveJob(waited.info, input.target.notificationID, input.sessionID)) {
+      if (waited.timedOut || waited.info.status === "running") {
+        return {
+          entry: {
+            id: input.target.id,
+            command: input.target.command,
+            status: "running" as const,
+          },
+          collected: false,
         }
-
-        // A concurrent waiter may have collected this generation while we inspected the live job.
-        const cachedAfterWait = input.cache.byNotification.get(input.target.notificationID)
-        if (cachedAfterWait !== undefined) return cachedAfterWait
-
-        // Stale DB-only job row with no matching live in-memory entry: acknowledge it and return its persisted outcome.
-        const latest = (yield* input.jobs.pendingBackground).find(
-          (row) =>
-            row.notificationID === input.target.notificationID &&
-            row.recovery.kind === "shell" &&
-            row.recovery.sessionID === input.sessionID,
-        )
-        const row = latest ?? input.target.row
-        const status = row.status !== "running" ? row.status : ("cancelled" as const)
-        const entry: WaitEntry = {
+      }
+      return {
+        entry: {
           id: input.target.id,
           command: input.target.command,
-          status,
-          ...(row.output !== undefined ? { output: row.output } : {}),
-          ...(row.error !== undefined ? { error: row.error } : {}),
-        }
-        recordCollected(input.cache, input.target.notificationID, entry)
-        slot.ackPending = true
-        return entry
-      }),
-    (slot) => releaseWaitSlot(input.inFlight, input.jobs, input.target.notificationID, slot),
+          status: waited.info.status,
+          ...(waited.info.output !== undefined ? { output: waited.info.output } : {}),
+          ...(waited.info.error !== undefined ? { error: waited.info.error } : {}),
+        },
+        collected: true,
+      }
+    }
+  }
+
+  // A concurrent waiter may have collected this generation while we inspected the live job.
+  const cachedAfterWait = input.cache.byNotification.get(input.target.notificationID)
+  if (cachedAfterWait !== undefined) return { entry: cachedAfterWait, collected: false }
+
+  // Stale DB-only job row with no matching live in-memory entry: acknowledge it and return its persisted outcome.
+  const latest = (yield* input.jobs.pendingBackground).find(
+    (row) =>
+      row.notificationID === input.target.notificationID &&
+      row.recovery.kind === "shell" &&
+      row.recovery.sessionID === input.sessionID,
   )
-}
+  const row = latest ?? input.target.row
+  const status = row.status !== "running" ? row.status : ("cancelled" as const)
+  return {
+    entry: {
+      id: input.target.id,
+      command: input.target.command,
+      status,
+      ...(row.output !== undefined ? { output: row.output } : {}),
+      ...(row.error !== undefined ? { error: row.error } : {}),
+    },
+    collected: true,
+  }
+})
 
 const selectWaitTargets = (
   owned: ReadonlyArray<OwnedShellTarget>,

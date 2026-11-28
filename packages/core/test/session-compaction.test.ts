@@ -15,6 +15,7 @@ import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { llmClient } from "@opencode/core/effect/app-node-platform"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Bus } from "@opencode/core/bus"
+import { CodeModeAgents } from "@opencode/core/codemode/agents"
 import { EventTable } from "@opencode/core/event/sql"
 import { Instructions } from "@opencode/core/instructions/index"
 import { Flag } from "@opencode/core/flag"
@@ -1807,6 +1808,40 @@ flagged.effect("compaction lists an automation run's child only while the parent
     expect(yield* subagentsOf(parent.id)).toMatchObject([
       { id: "ses_aut_continued_1", status: "running" },
       { id: "ses_sub_real", status: "idle" },
+    ])
+  }),
+)
+
+flagged.effect("compaction lists a Code Mode agent() child only while the parent continues it as a subagent", () =>
+  Effect.gen(function* () {
+    const parent = yield* insertSession(Session.ID.make("ses_subagents_codemode"))
+    yield* child(parent.id, "ses_cm_real", 1)
+    // Newer than the real subagent, so without the filter they would fill every idle slot.
+    yield* Effect.forEach(Array.from({ length: SessionCompactionSubagents.MAX_IDLE }), (_, index) => {
+      const id = `ses_cm_idle_${index}`
+      return child(parent.id, id, 10 + index, {
+        metadata: { [CodeModeAgents.METADATA_KEY]: { childID: id, structured: false } },
+      })
+    })
+    yield* child(parent.id, "ses_cm_shell_1", 100, {
+      metadata: { [CodeModeAgents.METADATA_KEY]: { childID: "ses_cm_shell_1", structured: false } },
+    })
+    yield* runningShell(Session.ID.make("ses_cm_shell_1"), "sh_codemode_worker")
+    yield* child(parent.id, "ses_cm_continued_1", 100, {
+      metadata: { [CodeModeAgents.METADATA_KEY]: { childID: "ses_cm_continued_1", structured: false } },
+    })
+    yield* runningSubagent(parent.id, Session.ID.make("ses_cm_continued_1"))
+    // A child that merely inherited its parent's marker (childID !== child.id) is a normal subagent and stays listed.
+    yield* child(parent.id, "ses_cm_inherited", 50, {
+      metadata: { [CodeModeAgents.METADATA_KEY]: { childID: parent.id, structured: false } },
+    })
+    const messages = [textUser("Question")]
+    yield* storeMessages(parent.id, messages)
+    expect(yield* compactManually(parent, messages)).toEqual({ status: "completed" })
+    expect(yield* subagentsOf(parent.id)).toMatchObject([
+      { id: "ses_cm_continued_1", status: "running" },
+      { id: "ses_cm_inherited", status: "idle" },
+      { id: "ses_cm_real", status: "idle" },
     ])
   }),
 )

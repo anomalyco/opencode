@@ -35,15 +35,19 @@ import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { SessionStore } from "@opencode/core/session/store"
 import { SubagentJob } from "@opencode/core/session/subagent-job"
 import { Shell } from "@opencode/core/shell"
+import { ShellResult } from "@opencode/core/shell/result"
 import { ShellSelect } from "@opencode/core/shell/select"
 import { Skill } from "@opencode/core/skill"
 import { Tool } from "@opencode/core/tool"
 import { CodeModeAgentsPlugin } from "@opencode/core/tool/plugin/codemode-agents"
 import { ShellTool } from "@opencode/core/tool/plugin/shell"
+import { SubagentTool } from "@opencode/core/tool/plugin/subagent"
+import { ID, type Info } from "@opencode/schema/shell"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
-import { Context, Deferred, Effect, Layer, Stream } from "effect"
+import { Clock, Context, Deferred, Effect, Fiber, Layer, Queue, Scope, Stream } from "effect"
+import { TestClock } from "effect/testing"
 import { tempGlobalLayer } from "./fixture/global"
 import { offlineModels } from "./fixture/models"
 import { tmpdirScoped } from "./fixture/tmpdir"
@@ -61,6 +65,7 @@ const pluginSupervisor = makeLocationNode({
         session: { hook: (name, callback, options) => hooks.register("session", name, callback, options) },
       })
       yield* registerToolPlugin(ShellTool.Plugin)
+      yield* registerToolPlugin(SubagentTool.Plugin, {}, (name, callback) => hooks.register("tool", name, callback))
     }),
   ),
   deps: [
@@ -124,15 +129,142 @@ const script = (responses: Record<string, ReadonlyArray<Response>>) => {
     queues.get(request.model.id)?.shift() ?? TestLLM.text("unexpected request", "unexpected")
 }
 
-const harness = Effect.fnUntraced(function* (options?: { readonly fullCodeMode?: boolean }) {
+interface FakeShellEntry {
+  info: Info
+  readonly done: Deferred.Deferred<ShellResult.Result>
+}
+
+interface FakeShellOptions {
+  readonly onStop?: (id: ID, reason: Shell.StopReason) => Effect.Effect<void>
+}
+
+const makeFakeShell = (dir: string, scope: Scope.Scope, options?: FakeShellOptions) =>
+  Effect.gen(function* () {
+    const entries = new Map<ID, FakeShellEntry>()
+    const created = yield* Queue.unbounded<Info>()
+
+    const finish = (id: ID, output: string, exit = 0) =>
+      Effect.gen(function* () {
+        const entry = entries.get(id)
+        if (!entry) throw new Error(`Unknown fake shell: ${id}`)
+        const completed = yield* Clock.currentTimeMillis
+        entry.info = {
+          ...entry.info,
+          status: "exited",
+          exit,
+          time: { ...entry.info.time, completed },
+        }
+        yield* Deferred.succeed(entry.done, {
+          info: entry.info,
+          capture: { output, truncated: false },
+        })
+      })
+
+    const service = Shell.Service.of({
+      create: (input, before) =>
+        Effect.gen(function* () {
+          const invocation = {
+            command: input.command,
+            cwd: input.cwd ?? dir,
+            shell: input.shell ?? "/bin/sh",
+            env: {} as Record<string, string>,
+            timeout: input.timeout ?? 0,
+          }
+          if (before) yield* before(invocation)
+          const id = ID.create()
+          const started = yield* Clock.currentTimeMillis
+          const info: Info = {
+            id,
+            status: "running",
+            command: invocation.command,
+            cwd: invocation.cwd,
+            shell: invocation.shell,
+            file: path.join(dir, `${id}.log`),
+            metadata: input.metadata ?? {},
+            time: { started },
+          }
+          entries.set(id, { info, done: Deferred.makeUnsafe<ShellResult.Result>() })
+          yield* Queue.offer(created, info)
+          return info
+        }),
+      list: () => Effect.sync(() => [...entries.values()].filter((e) => e.info.status === "running").map((e) => e.info)),
+      get: (id) =>
+        Effect.suspend(() => {
+          const entry = entries.get(id)
+          if (!entry) return Effect.fail(new Shell.NotFoundError({ id }))
+          return Effect.succeed(entry.info)
+        }),
+      wait: (id) =>
+        Effect.suspend(() => {
+          const entry = entries.get(id)
+          if (!entry) return Effect.fail(new Shell.NotFoundError({ id }))
+          return Deferred.await(entry.done).pipe(Effect.map((result) => result.info))
+        }),
+      result: (started) =>
+        Effect.suspend(() => {
+          const entry = entries.get(started.id)
+          if (!entry) return Effect.succeed({ info: started, capture: undefined })
+          return Deferred.await(entry.done)
+        }),
+      timeout: (id) =>
+        Effect.suspend(() => {
+          const entry = entries.get(id)
+          if (!entry) return Effect.fail(new Shell.NotFoundError({ id }))
+          return Effect.succeed(entry.info)
+        }),
+      stop: (id, reason) =>
+        Effect.gen(function* () {
+          const entry = entries.get(id)
+          if (!entry) return yield* new Shell.NotFoundError({ id })
+          if (options?.onStop) yield* options.onStop(id, reason)
+          if (entry.info.status === "running") {
+            const completed = yield* Clock.currentTimeMillis
+            entry.info = { ...entry.info, status: reason, time: { ...entry.info.time, completed } }
+            yield* Deferred.succeed(entry.done, {
+              info: entry.info,
+              capture: { output: "", truncated: false },
+            })
+          }
+          return entry.info
+        }),
+      byToolCall: () => Effect.succeed(undefined),
+      output: () => Effect.succeed(ShellResult.unavailable),
+      remove: (id) =>
+        Effect.sync(() => {
+          entries.delete(id)
+        }),
+      watch: (effect) => effect.pipe(Effect.forkIn(scope, { startImmediately: true }), Effect.asVoid),
+      handoffPrepared: () => false,
+    })
+
+    return {
+      layer: Layer.succeed(Shell.Service, service),
+      nextCreated: Queue.take(created),
+      finish,
+    }
+  })
+
+interface HarnessOptions {
+  readonly fullCodeMode?: boolean
+  readonly codemodeAgents?: boolean
+  readonly subagentDepth?: number
+  readonly onShellStop?: FakeShellOptions["onStop"]
+  readonly onJobWait?: (input: { readonly id: string; readonly timeout?: number }) => Effect.Effect<void>
+  readonly onJobWaitSettled?: (input: { readonly id: string; readonly timeout?: number }) => Effect.Effect<void>
+  readonly onJobBlock?: (input: { readonly id: string; readonly sessionID: Session.ID }) => Effect.Effect<void>
+}
+
+const harness = Effect.fnUntraced(function* (options?: HarnessOptions) {
   const dir = yield* tmpdirScoped()
+  const codemodeAgents = options?.codemodeAgents ?? true
   yield* Effect.promise(() =>
     Bun.write(
       path.join(dir.path, "opencode.json"),
       JSON.stringify({
         experimental: {
-          codemode_agents: true,
+          codemode_agents: codemodeAgents,
           ...(options?.fullCodeMode ? { full_codemode: true } : {}),
+          ...(options?.subagentDepth === undefined ? {} : { subagent_depth: options.subagentDepth }),
         },
       }),
     ),
@@ -144,12 +276,37 @@ const harness = Effect.fnUntraced(function* (options?: { readonly fullCodeMode?:
     TestLLM.testLayer({ fallback: TestLLM.text("fallback", "fallback") }),
     scope,
   )
+  const fakeShell = yield* makeFakeShell(dir.path, scope, { onStop: options?.onShellStop })
+  const baseContext = yield* Layer.buildWithScope(
+    AppNodeBuilder.build(LayerNode.group([Database.node, Bus.node, Job.node]), [
+      Database.node.replace(Database.configured({ path: ":memory:" })),
+      Global.node.replace(Layer.succeedContext(global)),
+    ]),
+    scope,
+  )
+  const baseJobs = Context.get(baseContext, Job.Service)
+  const wrappedJobs =
+    options?.onJobWait !== undefined || options?.onJobWaitSettled !== undefined || options?.onJobBlock !== undefined
+      ? Job.Service.of({
+          ...baseJobs,
+          wait: (input) =>
+            (options.onJobWait ? options.onJobWait(input) : Effect.void).pipe(
+              Effect.andThen(baseJobs.wait(input)),
+              Effect.tap(() => (options.onJobWaitSettled ? options.onJobWaitSettled(input) : Effect.void)),
+            ),
+          block: (input) =>
+            (options.onJobBlock ? options.onJobBlock(input) : Effect.void).pipe(Effect.andThen(baseJobs.block(input))),
+        })
+      : baseJobs
   const context = yield* Layer.buildWithScope(
     AppNodeBuilder.build(nodes, [
-      Database.node.replace(Database.configured({ path: ":memory:" })),
+      Database.node.replace(Layer.succeed(Database.Service, Context.get(baseContext, Database.Service))),
+      Bus.node.replace(Layer.succeed(Bus.Service, Context.get(baseContext, Bus.Service))),
+      Job.node.replace(Layer.succeed(Job.Service, wrappedJobs)),
       Global.node.replace(Layer.succeedContext(global)),
       offlineModels,
       PluginSupervisor.node.replace(pluginSupervisor),
+      Shell.node.replace(fakeShell.layer),
       LayerNodePlatform.llmClient.replace(Layer.succeedContext(llmContext as Context.Context<LLMClientService>)),
       SessionRunnerModel.node.replace(modelLayer),
     ]),
@@ -163,6 +320,10 @@ const harness = Effect.fnUntraced(function* (options?: { readonly fullCodeMode?:
         agent.permissions.push({ action: "*", resource: "*", effect: "allow" })
       })
       editor.update(Agent.ID.make("reviewer"), (agent) => {
+        agent.mode = "subagent"
+        agent.permissions.push({ action: "*", resource: "*", effect: "allow" })
+      })
+      editor.update(Agent.ID.make("helper"), (agent) => {
         agent.mode = "subagent"
         agent.permissions.push({ action: "*", resource: "*", effect: "allow" })
       })
@@ -205,7 +366,7 @@ const harness = Effect.fnUntraced(function* (options?: { readonly fullCodeMode?:
   const jobs = Context.get(context, Job.Service)
   const bus = Context.get(context, Bus.Service)
   const db = Context.get(context, Database.Service).db
-  return { sessions, parent, llm, run, store, restart, jobs, bus, db }
+  return { sessions, parent, location, llm, run, store, restart, jobs, bus, db, fakeShell }
 })
 
 const toolNames = (request: LLMRequest) => request.tools.map((tool) => tool.name)
@@ -269,6 +430,36 @@ describe("agent()", () => {
     }),
   )
 
+  e2e.effect("lets a deny-by-default subagent (like explore) see and call wait", () =>
+    Effect.gen(function* () {
+      const h = yield* harness()
+      const startJobAndWait = Stream.unwrap(
+        Effect.gen(function* () {
+          const [child] = (yield* h.sessions.list({ parentID: h.parent.id })).data
+          if (!child) throw new Error("missing worker")
+          const job = yield* h.jobs.start({
+            id: "job_readonly_wait",
+            type: "shell",
+            title: "readonly cmd",
+            recovery: { kind: "shell", sessionID: child.id, shellID: "job_readonly_wait", command: "readonly cmd" },
+            run: Effect.succeed("readonly-bg-ok"),
+          })
+          yield* h.jobs.background(job.id)
+          return Stream.fromIterable(TestLLM.toolCall("call-readonly-wait", "wait", {}))
+        }).pipe(Effect.orDie),
+      )
+      const result = yield* h.run('return await agent("Check bg", { agent: "readonly" })', {
+        readonly: [startJobAndWait, TestLLM.text("readonly waited", "readonly-done")],
+      })
+      expect(result).toBe("readonly waited")
+      const childRequests = (yield* h.llm.requests()).filter((request) => request.model.id === "readonly")
+      expect(childRequests).toHaveLength(2)
+      expect(toolNames(childRequests[0]!)).toContain("wait")
+      expect(text(childRequests[1]!)).toContain("readonly-bg-ok")
+      expect(yield* h.jobs.pendingBackground).toEqual([])
+    }),
+  )
+
   e2e.live("releases an orphaned agent() child on restart instead of reviving it", () =>
     Effect.gen(function* () {
       const h = yield* harness()
@@ -293,9 +484,9 @@ describe("agent()", () => {
     Effect.gen(function* () {
       const h = yield* harness()
       const result = yield* h.run(
-        `return await Promise.all([1, 2].map((n) => agent("Say hi " + n, { agent: "reviewer" })))`,
+        `return await Promise.all([agent("Say hi", { agent: "reviewer" }), agent("Say hi", { agent: "reviewer" })])`,
         {
-          reviewer: [TestLLM.text("hi", "child-1"), TestLLM.text("hi", "child-2")],
+          reviewer: [TestLLM.text("hi", "a"), TestLLM.text("hi", "b")],
         },
       )
       expect(JSON.parse(result)).toEqual(["hi", "hi"])
@@ -304,7 +495,7 @@ describe("agent()", () => {
     }),
   )
 
-  e2e.live("stops a background command its child left running, so nothing wakes the child or the parent later", () =>
+  e2e.effect("stops a background command its child left running, so nothing wakes the child or the parent later", () =>
     Effect.gen(function* () {
       const h = yield* harness()
       const stopped = yield* Deferred.make<void>()
@@ -327,18 +518,195 @@ describe("agent()", () => {
         reviewer: [answerWithCommandRunning],
       })
       expect(result).toBe("hi")
-      yield* Deferred.await(stopped).pipe(Effect.timeout("5 seconds"))
+      yield* Deferred.await(stopped)
       expect(yield* h.jobs.runningBackground).toEqual([])
       expect((yield* h.sessions.context(h.parent.id)).filter((message) => message.type === "synthetic")).toEqual([])
     }),
   )
 
-  e2e.live("gives workers a wait tool (hidden from non-workers) that holds the turn until background commands finish", () =>
+  e2e.effect("stops background commands when a worker fails", () =>
     Effect.gen(function* () {
       const h = yield* harness()
+      const stopped = yield* Deferred.make<void>()
+      const startJobThenFail = Stream.unwrap(
+        Effect.gen(function* () {
+          const [child] = (yield* h.sessions.list({ parentID: h.parent.id })).data
+          if (!child) throw new Error("missing worker")
+          const job = yield* h.jobs.start({
+            id: "job_on_fail",
+            type: "shell",
+            recovery: { kind: "shell", sessionID: child.id, shellID: "job_on_fail", command: "bun dev" },
+            run: Effect.never.pipe(Effect.ensuring(Deferred.succeed(stopped, undefined))),
+          })
+          yield* h.jobs.background(job.id)
+          return TestLLM.failAfter(new AIError({ reason: new InvalidRequestError({ message: "worker boom" }) }))
+        }).pipe(Effect.orDie),
+      )
+      const result = yield* h.run(
+        `try { await agent("Fail", { agent: "reviewer" }); return "unexpected" } catch (e) { return e.message }`,
+        { reviewer: [startJobThenFail] },
+      )
+      expect(result).toContain("worker boom")
+      yield* Deferred.await(stopped)
+      expect(yield* h.jobs.runningBackground).toEqual([])
+      expect(yield* h.jobs.pendingBackground).toEqual([])
+    }),
+  )
+
+  e2e.effect("stop() awaits dying worker teardown on interruption before agent() settles", () =>
+    Effect.gen(function* () {
       const scope = yield* Effect.scope
+      const workerStreaming = yield* Deferred.make<void>()
+      const cleanupEntered = yield* Deferred.make<void>()
+      const releaseCleanup = yield* Deferred.make<void>()
+      const lateJobStopped = yield* Deferred.make<void>()
+      let cleanupFinished = false
+      const h = yield* harness()
+      const dyingStep = Stream.unwrap(
+        Effect.gen(function* () {
+          const [child] = (yield* h.sessions.list({ parentID: h.parent.id })).data
+          if (!child) throw new Error("missing worker")
+          yield* Deferred.succeed(workerStreaming, undefined)
+          return Stream.fromEffect(Effect.never).pipe(
+            Stream.ensuring(
+              Deferred.succeed(cleanupEntered, undefined).pipe(
+                Effect.andThen(Deferred.await(releaseCleanup)),
+                // Simulate a job started while the dying step unwinds; the post-wait cancelSession must still catch it.
+                Effect.andThen(
+                  h.jobs
+                    .start({
+                      id: "job_late_teardown",
+                      type: "shell",
+                      recovery: {
+                        kind: "shell",
+                        sessionID: child.id,
+                        shellID: "job_late_teardown",
+                        command: "late teardown",
+                      },
+                      background: true,
+                      run: Effect.never.pipe(Effect.ensuring(Deferred.succeed(lateJobStopped, undefined))),
+                    })
+                    .pipe(Effect.asVoid),
+                ),
+                Effect.andThen(
+                  Effect.sync(() => {
+                    cleanupFinished = true
+                  }),
+                ),
+              ),
+            ),
+          )
+        }).pipe(Effect.orDie),
+      )
+      yield* h.llm.serve(
+        script({
+          build: [
+            TestLLM.toolCall("call-execute", "execute", {
+              code: 'return await agent("Stream until stopped", { agent: "reviewer" })',
+            }),
+            TestLLM.text("done", "done"),
+          ],
+          reviewer: [dyingStep],
+        }),
+      )
+      yield* h.sessions.prompt({ sessionID: h.parent.id, text: "Run the script" })
+      yield* Deferred.await(workerStreaming)
+      const [child] = (yield* h.sessions.list({ parentID: h.parent.id })).data
+      if (!child) throw new Error("missing worker")
+
+      // Interrupt the parent while the worker is mid-step with an async finalizer.
+      yield* h.sessions.interrupt(h.parent.id)
+      const parentSettled = yield* h.sessions.wait(h.parent.id).pipe(Effect.forkIn(scope, { startImmediately: true }))
+      yield* Deferred.await(cleanupEntered)
+      // Give the parent fiber turns to settle prematurely if stop() did not await the worker going idle.
+      yield* Effect.yieldNow
+      yield* Effect.yieldNow
+      expect(cleanupFinished).toBe(false)
+      expect(parentSettled.pollUnsafe()).toBeUndefined()
+
+      yield* Deferred.succeed(releaseCleanup, undefined)
+      yield* Fiber.join(parentSettled)
+      expect(cleanupFinished).toBe(true)
+      expect(yield* Deferred.isDone(lateJobStopped)).toBe(true)
+      expect((yield* h.sessions.active).has(child.id)).toBe(false)
+      expect(yield* h.jobs.runningBackground).toEqual([])
+      expect(yield* h.jobs.pendingBackground).toEqual([])
+    }),
+  )
+
+  e2e.effect("stopping a worker with a subagent descendant stops it without waking the finished worker", () =>
+    Effect.gen(function* () {
+      const h = yield* harness({ subagentDepth: 2 })
+      const helperStarted = yield* Deferred.make<void>()
+      const helperShellStopped = yield* Deferred.make<void>()
+      const helperStream = Stream.unwrap(
+        Effect.gen(function* () {
+          const [worker] = (yield* h.sessions.list({ parentID: h.parent.id })).data
+          if (!worker) throw new Error("missing worker")
+          const [helper] = (yield* h.sessions.list({ parentID: worker.id })).data
+          if (!helper) throw new Error("missing helper descendant")
+          const job = yield* h.jobs.start({
+            id: "job_helper_bg",
+            type: "shell",
+            recovery: { kind: "shell", sessionID: helper.id, shellID: "job_helper_bg", command: "helper watch" },
+            run: Effect.never.pipe(Effect.ensuring(Deferred.succeed(helperShellStopped, undefined))),
+          })
+          yield* h.jobs.background(job.id)
+          yield* Deferred.succeed(helperStarted, undefined)
+          return Stream.fromEffect(Effect.never)
+        }).pipe(Effect.orDie),
+      )
+      const workerFinish = Stream.unwrap(
+        Deferred.await(helperStarted).pipe(Effect.as(Stream.fromIterable(TestLLM.text("worker done", "worker-final")))),
+      )
+
+      const result = yield* h.run('return await agent("Delegate work", { agent: "reviewer" })', {
+        reviewer: [
+          TestLLM.toolCall("call-subagent", "subagent", {
+            agent: "helper",
+            description: "background helper",
+            prompt: "Do long work",
+          }),
+          workerFinish,
+          TestLLM.text("unexpected second turn", "worker-woken"),
+        ],
+        helper: [helperStream],
+      })
+      expect(result).toBe("worker done")
+
+      const [worker] = (yield* h.sessions.list({ parentID: h.parent.id })).data
+      if (!worker) throw new Error("missing worker")
+      const [helper] = (yield* h.sessions.list({ parentID: worker.id })).data
+      if (!helper) throw new Error("missing helper")
+
+      // Both descendant session and its background job are stopped and idle before agent() returns.
+      yield* Deferred.await(helperShellStopped)
+      const active = yield* h.sessions.active
+      expect(active.has(worker.id)).toBe(false)
+      expect(active.has(helper.id)).toBe(false)
+      // Give any stray wake a chance to run before asserting the worker never woke back up.
+      yield* Effect.yieldNow
+      yield* h.sessions.wait(worker.id)
+
+      const workerRequests = (yield* h.llm.requests()).filter((request) => request.model.id === "reviewer")
+      expect(workerRequests).toHaveLength(2)
+      expect((yield* h.sessions.context(worker.id)).filter((message) => message.type === "synthetic")).toEqual([])
+      expect((yield* h.sessions.context(h.parent.id)).filter((message) => message.type === "synthetic")).toEqual([])
+      expect(yield* h.jobs.runningBackground).toEqual([])
+      expect(yield* h.jobs.pendingBackground).toEqual([])
+    }),
+  )
+
+  e2e.effect("gives workers a wait tool (hidden from non-workers) that holds the turn until background commands finish", () =>
+    Effect.gen(function* () {
       const release = yield* Deferred.make<void>()
+      const waitEntered = yield* Deferred.make<void>()
       let activeDuringWait = false
+      const h = yield* harness({
+        onJobWait: (input) =>
+          input.id === "job_worker_wait" ? Deferred.succeed(waitEntered, undefined).pipe(Effect.asVoid) : Effect.void,
+      })
+      const scope = yield* Effect.scope
       const startCommandAndWait = Stream.unwrap(
         Effect.gen(function* () {
           const [child] = (yield* h.sessions.list({ parentID: h.parent.id })).data
@@ -351,21 +719,16 @@ describe("agent()", () => {
             run: Deferred.await(release).pipe(Effect.as("42 passed")),
           })
           yield* h.jobs.background(job.id)
-          // Release the job only once the wait tool call is running, proving the worker stays active instead of going idle.
-          yield* h.bus
-            .subscribe(SessionEvent.Tool.Called)
-            .pipe(
-              Stream.filter((event) => event.data.sessionID === child.id && event.data.id === "call-wait"),
-              Stream.take(1),
-              Stream.runDrain,
-              Effect.andThen(
-                Effect.gen(function* () {
-                  activeDuringWait = (yield* h.sessions.active).has(child.id)
-                  yield* Deferred.succeed(release, undefined)
-                }),
-              ),
-              Effect.forkIn(scope, { startImmediately: true }),
-            )
+          // Release the job only once waitForOwnedJob actually enters jobs.wait, proving the worker stays active.
+          yield* Deferred.await(waitEntered).pipe(
+            Effect.andThen(
+              Effect.gen(function* () {
+                activeDuringWait = (yield* h.sessions.active).has(child.id)
+                yield* Deferred.succeed(release, undefined)
+              }),
+            ),
+            Effect.forkIn(scope, { startImmediately: true }),
+          )
           return Stream.fromIterable(TestLLM.toolCall("call-wait", "wait", {}))
         }).pipe(Effect.orDie),
       )
@@ -390,7 +753,7 @@ describe("agent()", () => {
     }),
   )
 
-  e2e.live("wait({ ids }) waits only for the requested IDs and rejects IDs owned by another session", () =>
+  e2e.effect("wait({ ids }) waits only for the requested IDs and rejects IDs owned by another session", () =>
     Effect.gen(function* () {
       const h = yield* harness()
       const secondStopped = yield* Deferred.make<void>()
@@ -442,16 +805,28 @@ describe("agent()", () => {
       expect(text(childRequests[1]!)).toContain("Unknown background command ID: job_parent_owned")
       expect(text(childRequests[2]!)).toContain("first done")
       expect(text(childRequests[2]!)).not.toContain("job_second")
-      yield* Deferred.await(secondStopped).pipe(Effect.timeout("5 seconds"))
+      yield* Deferred.await(secondStopped)
       yield* h.jobs.cancel(parentJob.id)
     }),
   )
 
-  e2e.live(
-    "shell background instruction in workers points to wait instead of going idle, and wait collects real shell output",
+  e2e.effect(
+    "shell background instruction in workers points to wait instead of going idle, and wait collects shell output",
     () =>
       Effect.gen(function* () {
-        const h = yield* harness()
+        const waitEntered = yield* Deferred.make<void>()
+        const h = yield* harness({
+          onJobWait: () => Deferred.succeed(waitEntered, undefined).pipe(Effect.asVoid),
+        })
+        const scope = yield* Effect.scope
+        // Complete the fake background shell only once the worker enters wait().
+        yield* h.fakeShell.nextCreated.pipe(
+          Effect.flatMap((info) =>
+            Deferred.await(waitEntered).pipe(Effect.andThen(h.fakeShell.finish(info.id, "worker-bg-output\n"))),
+          ),
+          Effect.forkIn(scope, { startImmediately: true }),
+        )
+
         const result = yield* h.run('return await agent("Run background echo", { agent: "reviewer" })', {
           reviewer: [
             TestLLM.toolCall("call-bg-shell", "shell", { command: "echo worker-bg-output", background: true }),
@@ -480,7 +855,49 @@ describe("agent()", () => {
       }),
   )
 
-  e2e.live("non-worker sessions still get the standard shell tool text and background instruction", () =>
+  e2e.effect("foreground shell timeout in a worker moves to background with wait instruction and no auto-notify", () =>
+    Effect.gen(function* () {
+      const blockEntered = yield* Deferred.make<void>()
+      const waitEntered = yield* Deferred.make<void>()
+      const h = yield* harness({
+        onJobBlock: () => Deferred.succeed(blockEntered, undefined).pipe(Effect.asVoid),
+        onJobWait: () => Deferred.succeed(waitEntered, undefined).pipe(Effect.asVoid),
+      })
+      const scope = yield* Effect.scope
+      yield* h.fakeShell.nextCreated.pipe(
+        Effect.flatMap((info) =>
+          Deferred.await(blockEntered).pipe(
+            Effect.andThen(TestClock.adjust("5 seconds")),
+            Effect.andThen(Deferred.await(waitEntered)),
+            Effect.andThen(h.fakeShell.finish(info.id, "fg-timed-out-output\n")),
+          ),
+        ),
+        Effect.forkIn(scope, { startImmediately: true }),
+      )
+
+      const result = yield* h.run('return await agent("Run slow foreground command", { agent: "reviewer" })', {
+        reviewer: [
+          TestLLM.toolCall("call-fg-timeout", "shell", { command: "slow build", timeout: 5_000 }),
+          TestLLM.toolCall("call-wait-fg", "wait", {}),
+          TestLLM.text("collected after fg timeout", "child-done"),
+        ],
+      })
+      expect(result).toBe("collected after fg timeout")
+      const childRequests = (yield* h.llm.requests()).filter((request) => request.model.id === "reviewer")
+      expect(childRequests).toHaveLength(3)
+      const afterTimeout = text(childRequests[1]!)
+      expect(afterTimeout).toContain("wait")
+      expect(afterTimeout).toContain("Stop any background command that no longer matters")
+      expect(afterTimeout).not.toContain("end your response; you will be resumed automatically")
+      expect(text(childRequests[2]!)).toContain("fg-timed-out-output")
+      const [child] = (yield* h.sessions.list({ parentID: h.parent.id })).data
+      expect((yield* h.sessions.context(child!.id)).filter((message) => message.type === "synthetic")).toEqual([])
+      expect(yield* h.jobs.pendingBackground).toEqual([])
+      expect(yield* h.jobs.runningBackground).toEqual([])
+    }),
+  )
+
+  e2e.effect("non-worker sessions still get the standard shell tool text, background instruction, and notification", () =>
     Effect.gen(function* () {
       const h = yield* harness()
       yield* h.llm.serve(
@@ -493,9 +910,13 @@ describe("agent()", () => {
         }),
       )
       yield* h.sessions.prompt({ sessionID: h.parent.id, text: "Run a background command" })
+      const shellInfo = yield* h.fakeShell.nextCreated
+      // The fake shell stays running until we finish it, so sessions.wait settles cleanly after step 2.
       yield* h.sessions.wait(h.parent.id)
-      const parentRequests = (yield* h.llm.requests()).filter((request) => request.model.id === "build")
-      const parentShellTool = parentRequests[0]?.tools.find((tool) => tool.name === "shell")
+
+      const beforeNotify = (yield* h.llm.requests()).filter((request) => request.model.id === "build")
+      expect(beforeNotify).toHaveLength(2)
+      const parentShellTool = beforeNotify[0]?.tools.find((tool) => tool.name === "shell")
       expect(parentShellTool?.description).toContain(
         "Background commands return immediately, and you will be notified when they complete.",
       )
@@ -506,11 +927,79 @@ describe("agent()", () => {
       expect(parentShellSchema?.properties?.background?.description).toBe(
         "Run the command in the background and return immediately (useful for dev servers and long-running builds). You do not need to use '&' at the end of the command when using this parameter. You will be notified when it completes. DO NOT poll for completion.",
       )
-      expect(text(parentRequests[1]!)).toContain("end your response; you will be resumed automatically")
+      expect(text(beforeNotify[1]!)).toContain("end your response; you will be resumed automatically")
+
+      const [pending] = yield* h.jobs.pendingBackground
+      if (!pending) throw new Error("expected pending parent shell job")
+      const delivered = yield* h.bus
+        .subscribe(SessionEvent.InboxDelivered)
+        .pipe(
+          Stream.filter((event) => event.data.sessionID === h.parent.id && event.data.inboxID === pending.notificationID),
+          Stream.runHead,
+          Effect.forkScoped({ startImmediately: true }),
+        )
+      yield* h.fakeShell.finish(shellInfo.id, "parent-bg-output\n")
+      yield* Fiber.join(delivered)
+      yield* h.sessions.wait(h.parent.id)
+
+      const afterNotify = (yield* h.llm.requests()).filter((request) => request.model.id === "build")
+      expect(afterNotify).toHaveLength(3)
+      expect(text(afterNotify[2]!)).toContain("parent-bg-output")
+      expect(yield* h.jobs.pendingBackground).toEqual([])
     }),
   )
 
-  e2e.live(
+  e2e.effect("with codemode_agents disabled, a marked session gets standard shell notifications and no wait tool", () =>
+    Effect.gen(function* () {
+      const h = yield* harness({ codemodeAgents: false })
+      const markedID = Session.ID.create()
+      const marked = yield* h.sessions.create({
+        id: markedID,
+        location: h.location,
+        agent: Agent.ID.make("build"),
+        model: Model.Ref.make({ id: Model.ID.make("build"), providerID: Provider.ID.make("test") }),
+        metadata: { [CodeModeAgents.METADATA_KEY]: { childID: markedID, structured: false } },
+      })
+      yield* h.llm.serve(
+        script({
+          build: [
+            TestLLM.toolCall("call-marked-bg", "shell", { command: "echo flagged-off", background: true }),
+            TestLLM.text("waiting flagged off", "marked-1"),
+            TestLLM.text("got flagged off notify", "marked-2"),
+          ],
+        }),
+      )
+      yield* h.sessions.prompt({ sessionID: marked.id, text: "Run bg with flag off" })
+      const shellInfo = yield* h.fakeShell.nextCreated
+      yield* h.sessions.wait(marked.id)
+
+      const beforeNotify = (yield* h.llm.requests()).filter((request) => request.model.id === "build")
+      expect(beforeNotify).toHaveLength(2)
+      expect(toolNames(beforeNotify[0]!)).not.toContain("wait")
+      expect(text(beforeNotify[1]!)).toContain("end your response; you will be resumed automatically")
+      expect(text(beforeNotify[1]!)).not.toContain("Stop any background command that no longer matters")
+
+      const [pending] = yield* h.jobs.pendingBackground
+      if (!pending) throw new Error("expected pending shell job")
+      const delivered = yield* h.bus
+        .subscribe(SessionEvent.InboxDelivered)
+        .pipe(
+          Stream.filter((event) => event.data.sessionID === marked.id && event.data.inboxID === pending.notificationID),
+          Stream.runHead,
+          Effect.forkScoped({ startImmediately: true }),
+        )
+      yield* h.fakeShell.finish(shellInfo.id, "flagged-off-output\n")
+      yield* Fiber.join(delivered)
+      yield* h.sessions.wait(marked.id)
+
+      const afterNotify = (yield* h.llm.requests()).filter((request) => request.model.id === "build")
+      expect(afterNotify).toHaveLength(3)
+      expect(text(afterNotify[2]!)).toContain("flagged-off-output")
+      expect(yield* h.jobs.pendingBackground).toEqual([])
+    }),
+  )
+
+  e2e.effect(
     "shellID output description in Code Mode catalog points to wait for workers and matches origin/dev for non-workers",
     () =>
       Effect.gen(function* () {
@@ -532,10 +1021,22 @@ describe("agent()", () => {
       }),
   )
 
-  e2e.live("wait({ timeout }) returns running commands on timeout without acknowledging them and enforces bounds", () =>
+  e2e.effect("wait({ timeout }) returns running commands on timeout without acknowledging them and enforces bounds", () =>
     Effect.gen(function* () {
-      const h = yield* harness()
+      const waitEntered = yield* Deferred.make<void>()
       const release = yield* Deferred.make<void>()
+      const h = yield* harness({
+        onJobWait: (input) =>
+          input.id === "job_timeout_dev" && input.timeout === 5_000
+            ? Deferred.succeed(waitEntered, undefined).pipe(Effect.asVoid)
+            : Effect.void,
+      })
+      const scope = yield* Effect.scope
+      yield* Deferred.await(waitEntered).pipe(
+        Effect.andThen(TestClock.adjust("5 seconds")),
+        Effect.forkIn(scope, { startImmediately: true }),
+      )
+
       let stillRunningAfterTimeout = false
       const startLongAndWaitShort = Stream.unwrap(
         Effect.gen(function* () {
@@ -549,7 +1050,7 @@ describe("agent()", () => {
             run: Deferred.await(release).pipe(Effect.as("timeout-then-done")),
           })
           yield* h.jobs.background(job.id)
-          return Stream.fromIterable(TestLLM.toolCall("call-wait-timeout", "wait", { timeout: 50 }))
+          return Stream.fromIterable(TestLLM.toolCall("call-wait-timeout", "wait", { timeout: 5_000 }))
         }).pipe(Effect.orDie),
       )
       const inspectAndWaitAgain = Stream.unwrap(
@@ -586,7 +1087,114 @@ describe("agent()", () => {
     }),
   )
 
-  e2e.live("wait() acknowledges and returns a stale DB-only shell job row with no live in-memory job", () =>
+  e2e.effect("interrupted multi-target wait() does not acknowledge an already-finished fast command", () =>
+    Effect.gen(function* () {
+      const releaseFast = yield* Deferred.make<void>()
+      const releaseSlow = yield* Deferred.make<void>()
+      const multiFastEntered = yield* Deferred.make<void>()
+      const shortFastEntered = yield* Deferred.make<void>()
+      const slowEntered = yield* Deferred.make<void>()
+      const multiFastSettled = yield* Deferred.make<void>()
+      const h = yield* harness({
+        onJobWait: (input) => {
+          if (input.id === "job_multi_fast" && input.timeout === 5_000)
+            return Deferred.succeed(shortFastEntered, undefined).pipe(Effect.asVoid)
+          if (input.id === "job_multi_fast") return Deferred.succeed(multiFastEntered, undefined).pipe(Effect.asVoid)
+          if (input.id === "job_multi_slow") return Deferred.succeed(slowEntered, undefined).pipe(Effect.asVoid)
+          return Effect.void
+        },
+        onJobWaitSettled: (input) =>
+          input.id === "job_multi_fast" && input.timeout !== 5_000
+            ? Deferred.succeed(multiFastSettled, undefined).pipe(Effect.asVoid)
+            : Effect.void,
+      })
+
+      const workerID = Session.ID.create()
+      const worker = yield* h.sessions.create({
+        id: workerID,
+        location: h.location,
+        agent: Agent.ID.make("reviewer"),
+        model: Model.Ref.make({ id: Model.ID.make("reviewer"), providerID: Provider.ID.make("test") }),
+        metadata: { [CodeModeAgents.METADATA_KEY]: { childID: workerID, structured: false } },
+      })
+
+      const fastJob = yield* h.jobs.start({
+        id: "job_multi_fast",
+        type: "shell",
+        title: "fast cmd",
+        metadata: { sessionID: worker.id },
+        recovery: { kind: "shell", sessionID: worker.id, shellID: "job_multi_fast", command: "fast cmd" },
+        run: Deferred.await(releaseFast).pipe(Effect.as("fast-real-output")),
+      })
+      const slowJob = yield* h.jobs.start({
+        id: "job_multi_slow",
+        type: "shell",
+        title: "slow cmd",
+        metadata: { sessionID: worker.id },
+        recovery: { kind: "shell", sessionID: worker.id, shellID: "job_multi_slow", command: "slow cmd" },
+        run: Deferred.await(releaseSlow).pipe(Effect.as("slow-real-output")),
+      })
+      yield* h.jobs.background(fastJob.id)
+      yield* h.jobs.background(slowJob.id)
+
+      yield* h.llm.serve(
+        script({
+          reviewer: [
+            TestLLM.toolCalls(
+              LLMEvent.toolCall({ id: "call-short-fast", name: "wait", input: { ids: ["job_multi_fast"], timeout: 5_000 } }),
+              LLMEvent.toolCall({ id: "call-multi-wait", name: "wait", input: { ids: ["job_multi_fast", "job_multi_slow"] } }),
+            ),
+            TestLLM.toolCall("call-retry-wait", "wait", { ids: ["job_multi_fast"] }),
+            TestLLM.text("collected fast after interrupt", "done"),
+          ],
+        }),
+      )
+
+      const shortTimedOut = yield* h.bus
+        .subscribe(SessionEvent.Tool.Success)
+        .pipe(
+          Stream.filter((event) => event.data.sessionID === worker.id && event.data.id === "call-short-fast"),
+          Stream.runHead,
+          Effect.forkScoped({ startImmediately: true }),
+        )
+
+      yield* h.sessions.prompt({ sessionID: worker.id, text: "Wait for both" })
+      yield* Deferred.await(shortFastEntered)
+      yield* Deferred.await(multiFastEntered)
+      yield* Deferred.await(slowEntered)
+
+      // Let the concurrent short-timeout wait time out with "running" while the multi-target wait keeps waiting.
+      yield* TestClock.adjust("5 seconds")
+      yield* Fiber.join(shortTimedOut)
+
+      // Finish the fast job and wait for its jobs.wait() call to settle while the slow job still blocks wait().
+      yield* Deferred.succeed(releaseFast, undefined)
+      yield* Deferred.await(multiFastSettled)
+      yield* Effect.yieldNow
+
+      // Interrupt the worker before wait() returns: fast job must remain unacknowledged!
+      yield* h.sessions.interrupt(worker.id)
+      yield* h.sessions.wait(worker.id)
+
+      const pendingAfterInterrupt = yield* h.jobs.pendingBackground
+      expect(pendingAfterInterrupt.some((row) => row.id === "job_multi_fast")).toBe(true)
+      expect((yield* h.jobs.get("job_multi_fast"))?.output).toBe("fast-real-output")
+
+      // A follow-up wait() in the next turn still collects and acknowledges the fast job.
+      yield* h.sessions.prompt({ sessionID: worker.id, text: "Collect fast" })
+      yield* h.sessions.wait(worker.id)
+
+      const requests = (yield* h.llm.requests()).filter((request) => request.model.id === "reviewer")
+      expect(requests).toHaveLength(3)
+      expect(text(requests[2]!)).toContain("fast-real-output")
+      expect((yield* h.jobs.pendingBackground).some((row) => row.id === "job_multi_fast")).toBe(false)
+
+      yield* h.jobs.cancel(slowJob.id)
+      if (slowJob.notificationID) yield* h.jobs.completeBackground(slowJob.notificationID)
+    }),
+  )
+
+  e2e.effect("wait() acknowledges and returns a stale DB-only shell job row with no live in-memory job", () =>
     Effect.gen(function* () {
       const h = yield* harness()
       const seedDbOnlyAndWait = Stream.unwrap(
@@ -626,13 +1234,22 @@ describe("agent()", () => {
     }),
   )
 
-  e2e.live("concurrent wait() calls in one step covering the same command both return its real result", () =>
+  e2e.effect("concurrent wait() calls in one step covering the same command both return its real result", () =>
     Effect.gen(function* () {
-      const h = yield* harness()
-      const scope = yield* Effect.scope
       const releaseOverlapping = yield* Deferred.make<void>()
       const releaseSequential = yield* Deferred.make<void>()
       const firstSequentialDone = yield* Deferred.make<void>()
+      const bothWaiting = yield* Deferred.make<void>()
+      let overlapWaiters = 0
+      const h = yield* harness({
+        onJobWait: (input) =>
+          Effect.gen(function* () {
+            if (input.id !== "job_shared_overlap") return
+            overlapWaiters += 1
+            if (overlapWaiters === 2) yield* Deferred.succeed(bothWaiting, undefined)
+          }),
+      })
+      const scope = yield* Effect.scope
 
       const overlappingCalls = Stream.unwrap(
         Effect.gen(function* () {
@@ -647,20 +1264,11 @@ describe("agent()", () => {
             run: Deferred.await(releaseOverlapping).pipe(Effect.as("overlap-real-output")),
           })
           yield* h.jobs.background(job.id)
-          // Release only once both concurrent wait tool calls have been started in this step.
-          yield* h.bus
-            .subscribe(SessionEvent.Tool.Called)
-            .pipe(
-              Stream.filter(
-                (event) =>
-                  event.data.sessionID === child.id &&
-                  (event.data.id === "call-overlap-id" || event.data.id === "call-overlap-all"),
-              ),
-              Stream.take(2),
-              Stream.runDrain,
-              Effect.andThen(Deferred.succeed(releaseOverlapping, undefined)),
-              Effect.forkIn(scope, { startImmediately: true }),
-            )
+          // Release only once BOTH concurrent wait calls have actually entered jobs.wait (so both hold the wait slot).
+          yield* Deferred.await(bothWaiting).pipe(
+            Effect.andThen(Deferred.succeed(releaseOverlapping, undefined)),
+            Effect.forkIn(scope, { startImmediately: true }),
+          )
           return Stream.fromIterable(
             TestLLM.toolCalls(
               LLMEvent.toolCall({ id: "call-overlap-id", name: "wait", input: { ids: ["job_shared_overlap"] } }),
@@ -725,6 +1333,7 @@ describe("agent()", () => {
         ],
       })
       expect(result).toBe("all waits ok")
+      expect(overlapWaiters).toBe(2)
       const [child] = (yield* h.sessions.list({ parentID: h.parent.id })).data
       const toolParts = (yield* h.sessions.context(child!.id)).flatMap((message) =>
         message.type === "assistant" ? message.content.filter((part) => part.type === "tool") : [],
@@ -751,11 +1360,20 @@ describe("agent()", () => {
     }),
   )
 
-  e2e.live("concurrent wait() calls with different timeouts let the short one time out while the longer one collects", () =>
+  e2e.effect("concurrent wait() calls with different timeouts let the short one time out while the longer one collects", () =>
     Effect.gen(function* () {
-      const h = yield* harness()
-      const scope = yield* Effect.scope
       const release = yield* Deferred.make<void>()
+      const shortEntered = yield* Deferred.make<void>()
+      const longEntered = yield* Deferred.make<void>()
+      const h = yield* harness({
+        onJobWait: (input) => {
+          if (input.id !== "job_mixed_timeout") return Effect.void
+          if (input.timeout === 5_000) return Deferred.succeed(shortEntered, undefined).pipe(Effect.asVoid)
+          if (input.timeout === 60_000) return Deferred.succeed(longEntered, undefined).pipe(Effect.asVoid)
+          return Effect.void
+        },
+      })
+      const scope = yield* Effect.scope
 
       const startAndWaitTwoTimeouts = Stream.unwrap(
         Effect.gen(function* () {
@@ -770,7 +1388,13 @@ describe("agent()", () => {
             run: Deferred.await(release).pipe(Effect.as("mixed-done-output")),
           })
           yield* h.jobs.background(job.id)
-          // Release the job only after the short-timeout wait call has already returned "running".
+          // Advance TestClock past the short timeout only after BOTH waiters have entered jobs.wait, then release
+          // the job only after the short-timeout wait call has already returned "running".
+          yield* Deferred.await(shortEntered).pipe(
+            Effect.andThen(Deferred.await(longEntered)),
+            Effect.andThen(TestClock.adjust("5 seconds")),
+            Effect.forkIn(scope, { startImmediately: true }),
+          )
           yield* h.bus
             .subscribe(SessionEvent.Tool.Success)
             .pipe(
@@ -785,7 +1409,7 @@ describe("agent()", () => {
               LLMEvent.toolCall({
                 id: "call-short-timeout",
                 name: "wait",
-                input: { ids: ["job_mixed_timeout"], timeout: 50 },
+                input: { ids: ["job_mixed_timeout"], timeout: 5_000 },
               }),
               LLMEvent.toolCall({
                 id: "call-long-timeout",
@@ -817,7 +1441,7 @@ describe("agent()", () => {
     }),
   )
 
-  e2e.live("wait() verifies session ownership and generation when another session holds a live job with the same ID", () =>
+  e2e.effect("wait() verifies session ownership and generation when another session holds a live job with the same ID", () =>
     Effect.gen(function* () {
       const h = yield* harness()
       const parentRelease = yield* Deferred.make<void>()
@@ -871,7 +1495,11 @@ describe("agent()", () => {
       // Worker acknowledged only its own row; the parent's live job and pending row remain untouched.
       const remaining = yield* h.jobs.pendingBackground
       expect(remaining.some((row) => row.notificationID === childNotificationID)).toBe(false)
-      expect(remaining.some((row) => row.id === "job_collide" && row.recovery.kind === "shell" && row.recovery.sessionID === h.parent.id)).toBe(true)
+      expect(
+        remaining.some(
+          (row) => row.id === "job_collide" && row.recovery.kind === "shell" && row.recovery.sessionID === h.parent.id,
+        ),
+      ).toBe(true)
       const parentLive = yield* h.jobs.get("job_collide")
       expect(parentLive?.output).toBe("PARENT-SECRET-OUTPUT")
       if (parentLive?.notificationID) yield* h.jobs.completeBackground(parentLive.notificationID)

@@ -75,7 +75,7 @@ export const make = (deps: Deps) => {
 
   const deliverReport = Effect.fnUntraced(function* (report: Job.SubagentOutboxReport) {
     const parentID = report.recovery.parentSessionID
-    if (!(yield* deps.store.get(parentID))) {
+    if (CodeModeAgents.isStopping(parentID) || !(yield* deps.store.get(parentID))) {
       yield* deps.jobs.completeBackground(report.notificationID)
       return
     }
@@ -126,7 +126,7 @@ export const make = (deps: Deps) => {
     )
     if (!delivered) return
     const parent = yield* deps.store.get(parentID)
-    if (parent && !parent.revert) yield* deps.wake(parentID)
+    if (parent && !parent.revert && !CodeModeAgents.isStopping(parentID)) yield* deps.wake(parentID)
   })
 
   const prepare = Effect.fnUntraced(function* (
@@ -137,6 +137,18 @@ export const make = (deps: Deps) => {
     periods.delete(sessionID)
     const jobState = yield* deps.jobs.prepareSubagentReport(sessionID, period?.boundGeneration)
     const initial = yield* deps.store.get(sessionID)
+    // A child whose parent is being stopped by agent() teardown finishes quietly so cancelling descendants cannot
+    // wake the finished worker back up.
+    if (initial?.parentID !== undefined && CodeModeAgents.isStopping(initial.parentID)) {
+      return {
+        commit: () =>
+          Effect.gen(function* () {
+            yield* deps.store.release(sessionID)
+            if (jobState.mode === "background") yield* deps.jobs.deleteBackgroundRow(jobState.notificationID)
+          }),
+        deliver: jobState.mode === "background" ? deps.jobs.completeBackground(jobState.notificationID) : Effect.void,
+      }
+    }
     // An automation run's child finishes quietly, and so does an agent() child, whose script reads its result; only a
     // follow-up the parent sent through a Job reports back.
     if (
@@ -164,7 +176,7 @@ export const make = (deps: Deps) => {
         yield* deps.store.release(sessionID)
         const child = yield* deps.store.get(sessionID)
         const parent = child?.parentID ? yield* deps.store.get(child.parentID) : undefined
-        if (!child?.parentID || !parent) {
+        if (!child?.parentID || !parent || CodeModeAgents.isStopping(child.parentID)) {
           if (jobState.mode === "background") {
             yield* deps.jobs.deleteBackgroundRow(jobState.notificationID)
             box.postCommit = { type: "cleanup", notificationID: jobState.notificationID }
