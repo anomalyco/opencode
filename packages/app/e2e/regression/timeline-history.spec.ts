@@ -19,8 +19,8 @@ import {
   userMessage,
   validateTimelineMessages,
 } from "../utils/timeline"
-import { expectSessionTitle } from "../utils/waits"
-import { openSession } from "../utils/workspace"
+import { APP_READY_TIMEOUT, expectSessionTitle } from "../utils/waits"
+import { mockWorkspace, openSession } from "../utils/workspace"
 
 test.use({ serviceWorkers: "block" })
 
@@ -894,6 +894,116 @@ test.describe("timeline history", () => {
     await page.evaluate(() => (location.hash = "#message-msg_9999_missing"))
     await expect.poll(hash).toBe("")
     expect(older).toEqual(loaded)
+  })
+
+  test("restores the scrolled-up position when switching sessions and returning from home", async ({ page }) => {
+    const messagesA = validateTimelineMessages([
+      ...historyMessages(30),
+      userMessage([textPart("prt_final_user", "Final prompt")], { id: "msg_final_user" }),
+      assistantMessage([textPart("prt_final_assistant", "Final response.")], {
+        id: "msg_final_assistant",
+        parentID: "msg_final_user",
+      }),
+    ])
+    const messagesB = validateTimelineMessages([
+      userMessage([textPart("prt_b_user", "Session B prompt")], { id: "msg_b_user" }),
+      assistantMessage([textPart("prt_b_assistant", "Session B response.")], {
+        id: "msg_b_assistant",
+        parentID: "msg_b_user",
+      }),
+    ])
+    const messagesBySession = new Map<string, SessionMessageInfo[]>([
+      ["ses_scroll_a", messagesA],
+      ["ses_scroll_b", messagesB],
+    ])
+
+    await mockWorkspace(page, {
+      name: "ScrollPersist",
+      directory: "C:/OpenCode/ScrollPersist",
+      sessions: [
+        { id: "ses_scroll_a", title: "Session A" },
+        { id: "ses_scroll_b", title: "Session B" },
+      ],
+      pageMessages: (sessionId) => {
+        const messages = messagesBySession.get(sessionId) ?? []
+
+        return { items: messages }
+      },
+    })
+
+    const scroller = timelineScroller(page)
+    const composer = page.locator('[data-component="composer-editor"]')
+    const sessionATab = page.getByRole("link", { name: "S Session A", exact: true })
+    const sessionBTab = page.getByRole("link", { name: "S Session B", exact: true })
+    const homeButton = page.getByRole("button", { name: "Home" })
+
+    await page.goto(sessionHref("ses_scroll_a"))
+    await expect(composer).toBeEditable({ timeout: APP_READY_TIMEOUT })
+    await expect(scroller.getByText("Final response.", { exact: true })).toBeInViewport()
+
+    const olderResponse = scroller.getByText("Historical response 12.")
+    // Saving the row offset and applying it through native scrolling can each round to a CSS pixel.
+    const positionTolerancePx = 2
+    const responseOffset = () =>
+      olderResponse.evaluate((element) => {
+        const viewport = element.closest(".scroll-view__viewport")!
+
+        return element.getBoundingClientRect().top - viewport.getBoundingClientRect().top
+      })
+
+    await scroller.hover()
+    await page.mouse.wheel(0, -3000)
+    await expect(olderResponse).toBeInViewport()
+    const offset = await responseOffset()
+
+    await sessionBTab.click()
+    await expect(scroller.getByText("Session B response.", { exact: true })).toBeInViewport()
+    await sessionATab.click()
+    await expect(olderResponse).toBeInViewport()
+    await expect.poll(async () => Math.abs((await responseOffset()) - offset)).toBeLessThanOrEqual(positionTolerancePx)
+
+    await homeButton.click()
+    await expect(page.locator('[data-slot="home-panel"]')).toBeVisible()
+    await sessionATab.click()
+    await expect(olderResponse).toBeInViewport()
+    await expect.poll(async () => Math.abs((await responseOffset()) - offset)).toBeLessThanOrEqual(positionTolerancePx)
+  })
+
+  test("returns to the latest reply when the timeline was following before a session switch", async ({ page }) => {
+    const tailPart = "prt_away_reply"
+    const otherID = "ses_scroll_other"
+    const messages = validateTimelineMessages([
+      ...historyMessages(12),
+      userMessage(),
+      assistantMessage([textPart(tailPart, "Starting the reply.")], { completed: false }),
+    ])
+    const otherMessages = validateTimelineMessages([
+      userMessage([textPart("prt_other_prompt", "Another session's prompt")], { id: "msg_other_prompt" }),
+    ])
+    const timeline = await setupTimeline(page, {
+      sessionMessages: messages,
+      sessions: [session(), session({ id: otherID, title: "Other session" })],
+      tabs: [sessionID, otherID],
+      pageMessages: (id) => ({ items: id === sessionID ? messages : otherMessages }),
+    })
+    const scroller = timelineScroller(page)
+    const distanceFromEnd = () =>
+      scroller.evaluate((element) => element.scrollHeight - element.clientHeight - element.scrollTop)
+
+    await expect(scroller.getByText("Starting the reply.", { exact: true })).toBeInViewport()
+    await expect.poll(distanceFromEnd).toBeLessThanOrEqual(1)
+    await page.getByRole("link", { name: /Other session$/ }).click()
+    await expect(scroller.getByText("Another session's prompt", { exact: true })).toBeInViewport()
+
+    // Grow the reply by more than a viewport while its tab is inactive.
+    await timeline.send(
+      partDelta(tailPart, `\n\n${"More of the reply arrived while away.\n\n".repeat(40)}End of the reply.`),
+    )
+    await timeline.send(status("idle"))
+    await page.getByRole("link", { name: /Timeline visual stability$/ }).click()
+
+    await expect(scroller.getByText("End of the reply.", { exact: true })).toBeInViewport()
+    await expect.poll(distanceFromEnd).toBeLessThanOrEqual(1)
   })
 })
 

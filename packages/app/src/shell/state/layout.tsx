@@ -142,6 +142,14 @@ const closedTabSchema = Schema.Struct({
   closed: Schema.Finite,
 })
 
+export const timelineScrollSchema = Schema.Struct({
+  rowKey: Schema.String,
+  offsetPx: Schema.Finite,
+  following: Schema.Boolean,
+})
+
+export type TimelineScroll = typeof timelineScrollSchema.Type
+
 const sessionViewSchema = Persistence.struct({
   scroll: Persistence.record(Schema.Struct({ x: Schema.Finite, y: Schema.Finite })),
   // Side tabs the user closed, newest first, for the new tab view's "Recently closed".
@@ -151,6 +159,8 @@ const sessionViewSchema = Persistence.struct({
   reviewOpen: Schema.optional(Persistence.array(Schema.String)),
   reviewMode: Schema.optional(Schema.Literals(["git", "branch", "turn"])),
   reviewFile: Schema.optional(Schema.String),
+  // Chat timeline scroll position, persisted when the user leaves a session and restored on return.
+  timelineScroll: Schema.optional(timelineScrollSchema),
 })
 
 export const layoutSchema = Persistence.struct({
@@ -593,6 +603,24 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
         },
         toggle() {
           setStore("mobileSidebar", "opened", (x) => !x)
+        },
+      },
+      /** Chat timeline scroll position for any session, keyed by session key. */
+      timelineScroll: {
+        get(sessionKey: string) {
+          return store.sessionView[sessionKey]?.timelineScroll
+        },
+        set(sessionKey: string, value: TimelineScroll) {
+          used.set(sessionKey, Date.now())
+
+          if (!store.sessionView[sessionKey]) {
+            setStore("sessionView", sessionKey, { scroll: {}, timelineScroll: value })
+            prune(selectActiveSessionKey(untrack(scopedState)) ?? sessionKey)
+
+            return
+          }
+
+          setStore("sessionView", sessionKey, "timelineScroll", value)
         },
       },
       /** The side region of a shell tab, and the session panel width beside it. */

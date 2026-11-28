@@ -88,6 +88,7 @@ type MessageTimelineProps = {
   setScrollRef: (el: HTMLDivElement | undefined) => void
   onScheduleScrollState: (el: HTMLDivElement) => void
   follow: TimelineFollow
+  restoreScroll?: Accessor<{ rowKey: string; offsetPx: number } | undefined>
   onUserScroll: (target?: EventTarget | null) => void
   onHistoryScroll: () => void
   centered: boolean
@@ -220,6 +221,7 @@ function MessageTimelineView(
     projection,
     showHeader,
     follow: props.follow,
+    restoreScroll: props.restoreScroll,
     scroll: () => props.scroll,
     onResumeScroll: props.onResumeScroll,
     focusComposer: props.focusComposer,

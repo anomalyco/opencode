@@ -315,6 +315,7 @@ function SessionScreenContent(props: {
             setScrollRef={timeline.view.setScrollRef}
             onScheduleScrollState={timeline.view.scheduleScrollState}
             follow={timeline.follow}
+            restoreScroll={timeline.restoreScroll}
             onUserScroll={timeline.view.markUserScroll}
             onHistoryScroll={timeline.view.onHistoryScroll}
             centered={screen.centered()}

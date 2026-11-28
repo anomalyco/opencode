@@ -1,8 +1,9 @@
 import { createResizeObserver } from "@solid-primitives/resize-observer"
-import { useLocation } from "@solidjs/router"
+import { useBeforeLeave, useLocation } from "@solidjs/router"
 import { createEffect, createMemo, createSignal, on, onCleanup, untrack, type Accessor } from "solid-js"
 import { createStore } from "solid-js/store"
 import { frameLoop } from "@opencode/ui/motion"
+import { useLayout } from "@/shell/state/layout"
 import type { SessionModel } from "../model"
 import { createTimelineCursor } from "./cursor"
 import { cursorMessageID, freshCursorMessageID, hasFreshCursorOrSeek, SCROLL_MOVED_EVENT } from "./cursor-machine"
@@ -23,13 +24,19 @@ import {
   type TimelineHistoryEffect,
   type TimelineHistoryEvent,
 } from "./history-machine"
-import { createRouteRevealState, routeRevealTarget, transitionRouteReveal } from "./machine"
+import { createRouteRevealState, END_EPSILON, routeRevealTarget, transitionRouteReveal } from "./machine"
 import { createTimelineModel } from "./model"
 
 /** `visible`: the conversation is on screen, not behind another narrow-screen view. */
 export function createSessionTimelineInteraction(session: SessionModel, visible: Accessor<boolean>) {
   const location = useLocation<{ reveal?: string }>()
   const timeline = createTimelineModel({ session })
+  const timelineScroll = useLayout().timelineScroll
+  const restoreScroll = () => {
+    const saved = timelineScroll.get(session.identity.sessionKey())
+
+    return saved?.following === false ? saved : undefined
+  }
 
   const [state, setState] = createStore<{
     scroll: { overflow: boolean; jump: boolean }
@@ -154,6 +161,29 @@ export function createSessionTimelineInteraction(session: SessionModel, visible:
     )
   }
 
+  // Save before navigation can change either the session key or the mounted viewport.
+  const saveTimelineScroll = () => {
+    if (!visible() || !scroller?.isConnected) return
+
+    const rootRect = scroller.getBoundingClientRect()
+    for (const row of scroller.querySelectorAll<HTMLElement>("[data-timeline-key]")) {
+      const rect = row.getBoundingClientRect()
+
+      if (rect.bottom <= rootRect.top || rect.top >= rootRect.bottom) continue
+      timelineScroll.set(session.identity.sessionKey(), {
+        rowKey: row.dataset.timelineKey!,
+        offsetPx: Math.round(rect.top - rootRect.top),
+        following: follow.following() || scroller.scrollHeight - scroller.clientHeight <= END_EPSILON,
+      })
+
+      return
+    }
+  }
+
+  useBeforeLeave(saveTimelineScroll)
+  window.addEventListener("beforeunload", saveTimelineScroll)
+  onCleanup(() => window.removeEventListener("beforeunload", saveTimelineScroll))
+
   const cursor = createTimelineCursor({
     sessionKey: session.identity.sessionKey,
     viewReady: createMemo(() => !!session.identity.params.id && timeline.ready() && !!state.refs.scroller && visible()),
@@ -168,6 +198,12 @@ export function createSessionTimelineInteraction(session: SessionModel, visible:
     revealMessage: (id) => revealMessage(id),
     detach,
     toEnd: () => {
+      if (restoreScroll()) {
+        follow.dispatch({ type: "detach" })
+
+        return
+      }
+
       follow.dispatch({ type: "follow" })
       scrollToEnd()
 
@@ -359,17 +395,13 @@ export function createSessionTimelineInteraction(session: SessionModel, visible:
   createEffect(
     on(session.identity.sessionKey, () => setState("scroll", { overflow: false, jump: false }), { defer: true }),
   )
+
   createEffect(
-    on(
-      () => session.identity.params.id,
-      (id, previous) => {
-        // A switch resets the cursor, so only a `#message-<id>` or other hash can hold the new session elsewhere.
-        if (!id || !previous || id === previous || location.hash) return
-        follow.dispatch({ type: "follow" })
-        scrollToEnd()
-      },
-    ),
+    on(session.identity.sessionKey, () => {
+      if (restoreScroll()) follow.dispatch({ type: "detach" })
+    }),
   )
+
   createEffect(() => {
     const id = session.identity.params.id
 
@@ -436,6 +468,7 @@ export function createSessionTimelineInteraction(session: SessionModel, visible:
     /** The part of the timeline not covered by the composer region. */
     visible: () => state.refs.visible,
     follow,
+    restoreScroll,
     view: {
       anchor,
       markUserScroll,
