@@ -118,7 +118,7 @@ export const Request = Schema.Struct({
 
 export const Icon = Schema.String.check(
   Schema.isPattern(
-    /^(?:https:\/\/\S+|data:image\/(?:avif|bmp|gif|jpeg|png|svg\+xml|webp)(?:;charset=utf-8)?;(?:base64,[A-Za-z0-9+/]+={0,2}|%[0-9A-Fa-f]{2}[^\s]*))$/iu,
+    /^(?:https:\/\/\S+|data:image\/(?:avif|bmp|gif|jpeg|png|svg\+xml|webp)(?:;charset=utf-8)?(?:;base64,[A-Za-z0-9+/]+={0,2}|;?,%[0-9A-Fa-f]{2}[^\s]*))$/iu,
   ),
 ).annotate({
   identifier: "Provider.Icon",

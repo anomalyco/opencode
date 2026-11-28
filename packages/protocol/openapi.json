@@ -19088,9 +19088,6 @@
               "recommended_api": {
                 "type": "boolean"
               },
-              "custom_provider_icons": {
-                "type": "boolean"
-              },
               "full_codemode": {
                 "type": "boolean"
               },

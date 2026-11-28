@@ -35,8 +35,8 @@ export function ProviderModelIcon(props: { provider: ModelProvider; class?: stri
 
   return (
     <Switch>
-      <Match when={isCustomProviderIconSource(props.provider.icon) ? props.provider.icon : undefined} keyed>
-        {(src) => <ProviderIcon id={props.provider.id} src={src} width={16} height={16} class={props.class} />}
+      <Match when={isCustomProviderIconSource(props.provider.icon)}>
+        <ProviderIcon id={props.provider.id} src={props.provider.icon} width={16} height={16} class={props.class} />
       </Match>
       <Match when={props.provider.id === "opencode"}>
         <OpenCodeLogo class={`size-4 ${props.class ?? ""}`} />

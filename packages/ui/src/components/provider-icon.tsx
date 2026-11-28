@@ -5,7 +5,7 @@ import { iconNames } from "./provider-icons/types"
 
 // Mirrors Provider.Icon's contract. The component is public, so it validates again before putting a source in the DOM.
 const customSourcePattern =
-  /^(?:https:\/\/\S+|data:image\/(?:avif|bmp|gif|jpeg|png|svg\+xml|webp)(?:;charset=utf-8)?;(?:base64,[A-Za-z0-9+/]+={0,2}|%[0-9A-Fa-f]{2}[^\s]*))$/iu
+  /^(?:https:\/\/\S+|data:image\/(?:avif|bmp|gif|jpeg|png|svg\+xml|webp)(?:;charset=utf-8)?(?:;base64,[A-Za-z0-9+/]+={0,2}|;?,%[0-9A-Fa-f]{2}[^\s]*))$/iu
 
 export type ProviderIconProps = JSX.SVGElementTags["svg"] & {
   id: string

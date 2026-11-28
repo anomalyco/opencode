@@ -8,9 +8,9 @@ import { FileComponentProvider } from "@opencode/ui/context/file"
 import { Button } from "@opencode/ui/button"
 import { Show, createMemo, createSignal, type JSX } from "solid-js"
 import { CURRENT_SESSION_ID, STORY_TIME } from "./current-session-fixtures"
+import customProviderIconSource from "../../../app/src/providers/custom-managed-provider.svg?raw"
 
-const COMPANY_GATEWAY_ICON =
-  "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiI+PGNpcmNsZSBjeD0iOCIgY3k9IjgiIHI9IjciIGZpbGw9IiNmMDAiLz48L3N2Zz4="
+const CUSTOM_GATEWAY_ICON = `data:image/svg+xml,${encodeURIComponent(customProviderIconSource)}`
 
 export function CurrentSessionProviders(props: {
   document: SessionDocument
@@ -46,17 +46,17 @@ export function CurrentSessionProviders(props: {
               },
             ],
             [
-              "company-gateway",
+              "custom-gateway",
               {
-                icon: COMPANY_GATEWAY_ICON,
+                icon: CUSTOM_GATEWAY_ICON,
                 models: {
                   "fast-nano": { name: "GPT-5.4 nano" },
-                  "long-context": { name: "Company Gateway Extra Long Context Model for Narrow Timeline Layouts" },
+                  "long-context": { name: "Custom Gateway Extra Long Context Model for Narrow Timeline Layouts" },
                 },
               },
             ],
           ]),
-          connected: ["anthropic", "company-gateway"],
+          connected: ["anthropic", "custom-gateway"],
           default: { anthropic: "claude-sonnet-4" },
         },
         session: [

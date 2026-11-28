@@ -4,7 +4,7 @@ story("renders a validated custom provider icon and keeps the sprite fallback", 
   const custom = await mount("components-provider-icon--custom-source")
   await expect(custom.locator('[data-component="provider-icon"] image')).toHaveAttribute(
     "href",
-    "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiI+PGNpcmNsZSBjeD0iOCIgY3k9IjgiIHI9IjciIGZpbGw9IiNmMDAiLz48L3N2Zz4=",
+    /^data:image\/svg\+xml,/,
   )
   await expect(custom.locator('[data-component="provider-icon"] use')).toHaveCount(0)
 

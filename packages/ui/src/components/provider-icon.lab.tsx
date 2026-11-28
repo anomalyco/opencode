@@ -1,6 +1,9 @@
 import { For } from "solid-js"
+import customProviderIconSource from "../../../app/src/providers/custom-managed-provider.svg?raw"
 import { iconNames } from "./provider-icons/types"
 import { ProviderIcon } from "./provider-icon"
+
+const customIcon = `data:image/svg+xml,${encodeURIComponent(customProviderIconSource)}`
 
 const docs = `### Overview
 Provider icon sprite renderer for model/provider badges.
@@ -81,6 +84,6 @@ export const Fallback = { args: { id: "unknown-provider" } }
 export const CustomSource = {
   args: {
     id: "unknown-provider",
-    src: "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiI+PGNpcmNsZSBjeD0iOCIgY3k9IjgiIHI9IjciIGZpbGw9IiNmMDAiLz48L3N2Zz4=",
+    src: customIcon,
   },
 }
