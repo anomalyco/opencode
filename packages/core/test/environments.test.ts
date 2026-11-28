@@ -223,7 +223,7 @@ describe("Environments", () => {
 
         const wrkID = yield* workspaces.create({ provider: "fake" })
         const wrkEnvID = Environment.ID.make(wrkID)
-        expect(yield* environments.ready(wrkEnvID)).toBe(false)
+        expect(yield* environments.availability(wrkEnvID)).toEqual({ _tag: "Cold" })
         const sandbox = yield* environments.get(wrkEnvID)
         expect(calls).toEqual([])
 
@@ -250,7 +250,7 @@ describe("Environments", () => {
         yield* target.environment.files.mkdir("/workspace")
         yield* target.environment.files.write("/workspace/hello.txt", bytes("from sandbox"))
         expect(calls).toEqual(["create", "connect"])
-        expect(yield* environments.ready(wrkEnvID)).toBe(true)
+        expect(yield* environments.availability(wrkEnvID)).toEqual({ _tag: "Ready" })
         expect(text((yield* sandbox.files.read("/workspace/hello.txt")).bytes)).toBe("from sandbox")
 
         // Once warm, unknown-kind resolution detects directories cleanly.
@@ -555,7 +555,7 @@ describe("Environments", () => {
           // Once a real operation opens and drops at keepWarm: 0, cached home still resolves `~` with no extra connect.
           yield* sandbox.files.mkdir("/workspace")
           expect(calls).toEqual(["create", "connect"])
-          expect(yield* environments.ready(wrkEnvID)).toBe(false)
+          expect(yield* environments.availability(wrkEnvID)).toEqual({ _tag: "Cold" })
           expect(yield* access.locate(`${wrkID}:~/sub/file.ts`)).toEqual({
             absolute: AbsolutePath.make("/home/worker/sub/file.ts"),
             environment: { id: wrkEnvID },
