@@ -5,7 +5,7 @@
   "upstream_head": "7f608c965ecd6dfc7b16cb0f16322378953e4027",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "205b7b34ed",
+  "rune_desktop_head": "8a56890279",
   "post_1114_commit_count": 875,
   "post_1114_in_ledger": 335,
   "post_1114_skipped": 540,
@@ -8937,7 +8937,7 @@
       "summary": "Maps unsupported filesystem and PTY operations on bare workerd locations to HTTP 503 ServiceUnavailableError in server handlers, protocol schemas, and regenerated TS SDK declaredStatuses.",
       "size": "XS",
       "status": "not applicable",
-      "status_evidence": "Not applicable to Rune desktop: server-side packages/core/src/{filesystem,pty}*, packages/server/src/handlers/{fs,pty}.ts, and regenerated TS SDK declaredStatuses only; crates/opencode-kit/src/wire_error.rs already decodes HTTP 503 ServiceUnavailableError {_tag, message} payloads natively with no status allowlist.",
+      "status_evidence": "Not applicable to Rune desktop: server-side packages/core/src/{filesystem,pty}*, packages/server/src/handlers/{fs,pty}.ts, and regenerated TS SDK declaredStatuses only; crates/opencode-kit/src/wire_error.rs already decodes HTTP 503 ServiceUnavailableError {_tag, message} payloads natively with no status allowlist. [verified-hunks]",
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
