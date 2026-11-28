@@ -61,6 +61,18 @@ const marker = (value: Record<string, unknown>) => ({
 const childMeta = (id: string, parentID: string, depth: number, title: string) => ({
   "opencode/child-session": { id, parentID, depth, title },
 })
+const todoList = [
+  { content: "Plan", status: "completed" },
+  { content: "Build", status: "in_progress" },
+  { content: "Ship", status: "pending" },
+  { content: "Drop", status: "cancelled" },
+]
+const planEntries = [
+  { content: "Plan", status: "completed", priority: "medium" },
+  { content: "Build", status: "in_progress", priority: "medium" },
+  { content: "Ship", status: "pending", priority: "medium" },
+  { content: "Drop", status: "completed", priority: "medium" },
+]
 const compactionMessage = (input: Record<string, unknown>) => ({
   id: "msg_compaction",
   type: "compaction",
@@ -306,6 +318,66 @@ const rows: Row[] = [
     ),
     expected: {
       updates: [{}, { locations: [{ path: "/workspace/c.ts" }] }, { locations: [{ path: "/workspace/c.ts" }] }],
+    },
+  },
+  {
+    name: "sends a completed todowrite call's todos as the plan",
+    events: live(
+      toolStarted(root, "call_todo", "todowrite"),
+      toolCalled(root, "call_todo", { todos: todoList }),
+      toolSucceeded(root, "call_todo", { todos: todoList }, "Todos updated"),
+    ),
+    expected: {
+      updates: [
+        { sessionUpdate: "tool_call", toolCallId: "call_todo" },
+        { sessionUpdate: "tool_call_update", status: "in_progress" },
+        { sessionUpdate: "tool_call_update", status: "completed" },
+        { sessionUpdate: "plan", entries: planEntries },
+      ],
+    },
+  },
+  {
+    name: "keeps a child's todos out of the parent's plan",
+    events: live(
+      childCreated("ses_child", root, "Explore"),
+      toolStarted("ses_child", "call_todo", "todowrite"),
+      toolCalled("ses_child", "call_todo", { todos: todoList }),
+      toolSucceeded("ses_child", "call_todo", { todos: todoList }, "Todos updated"),
+    ),
+    expected: {
+      updates: [
+        { sessionUpdate: "tool_call", toolCallId: "ses_child:call_todo" },
+        { sessionUpdate: "tool_call_update", status: "in_progress" },
+        { sessionUpdate: "tool_call_update", status: "completed" },
+      ],
+    },
+  },
+  {
+    name: "replays a completed todowrite call's todos as the plan",
+    messages: [
+      assistantMessage("msg_a", {
+        content: [
+          {
+            type: "tool",
+            id: "call_todo",
+            name: "todowrite",
+            time: { created: 1, completed: 2 },
+            state: {
+              status: "completed",
+              input: { todos: todoList },
+              metadata: { todos: todoList },
+              content: [{ type: "text", text: "Todos updated" }],
+            },
+          },
+        ],
+      }),
+    ],
+    expected: {
+      updates: [
+        { sessionUpdate: "tool_call", toolCallId: "call_todo" },
+        { sessionUpdate: "tool_call_update", status: "completed" },
+        { sessionUpdate: "plan", entries: planEntries },
+      ],
     },
   },
   {
