@@ -37,7 +37,9 @@ export function watchTerminalSize(renderer: CliRenderer, intervalMs = 1000) {
     if (renderer.isDestroyed || renderer.controlState === RendererControlState.EXPLICIT_SUSPENDED) return
     const size = readSize()
     if (!size) return
-    if (size.cols === renderer.width && size.rows === renderer.height) return
+    // terminalWidth/Height is the terminal; width/height is the drawn surface
+    // (in split-footer mode height is the footer), so compare against the terminal.
+    if (size.cols === renderer.terminalWidth && size.rows === renderer.terminalHeight) return
     renderer.resize(size.cols, size.rows)
   }, intervalMs)
   return () => clearInterval(timer)
