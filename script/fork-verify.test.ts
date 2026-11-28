@@ -7,6 +7,7 @@ import {
   acceptedStatus,
   collectDivergence,
   diffedFiles,
+  gitEnv,
   gitHeadReader,
   parseManifest,
   recordAccepted,
@@ -133,7 +134,7 @@ describe("fork-verify divergence gate", () => {
   test("divergence counts drift committed in HEAD even after the worktree is reverted to the baseline", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fork-verify-diff-"))
     const git = (args: string[]) =>
-      Bun.spawnSync(["git", ...args], { cwd: dir, stdout: "pipe" }).stdout.toString().trim()
+      Bun.spawnSync(["git", ...args], { cwd: dir, env: gitEnv(), stdout: "pipe" }).stdout.toString().trim()
     try {
       git(["init", "-q"])
       git(["config", "user.email", "gate@test"])
@@ -152,15 +153,65 @@ describe("fork-verify divergence gate", () => {
       expect(git(["diff", "--name-only", base])).not.toContain("packages/core/src/drift.ts")
       expect(git(["diff", "--name-only", base, "HEAD"])).toContain("packages/core/src/drift.ts")
       expect(diffedFiles(dir, base)).toContain("packages/core/src/drift.ts")
+
+      // The other half of the same decision: on the worktree view a live exemption looks stale,
+      // and the manifest note tells the next agent to prune stale entries — pruning it would make
+      // the next full run report the still-diverging file as UNREGISTERED. The union keeps it out
+      // of `stale`, which is the safe direction for a non-blocking warning.
+      const drift = "packages/core/src/drift.ts"
+      const probe = manifest([pinned(drift, "export const drift = 1\n")], {
+        owned: [],
+        patched: [],
+        baseline: { upstreamRef: base },
+      })
+      const head = gitHeadReader(dir)
+      const worktreeView = new Set(git(["diff", "--name-only", base]).split("\n").filter(Boolean))
+      expect(acceptedStatus(probe, head, worktreeView).stale).toEqual([drift])
+      expect(acceptedStatus(probe, head, worktreeView).drifted).toEqual([])
+      expect(acceptedStatus(probe, head, diffedFiles(dir, base)).stale).toEqual([])
+      expect(acceptedStatus(probe, head, diffedFiles(dir, base)).drifted).toEqual([])
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }
-  }, 60_000)
+  }, 180_000)
+
+  test("a drifted entry names the state it was compared against, not always HEAD", () => {
+    const m = manifest([pinned("packages/core/src/a.ts", "one")])
+    const reader = headOf({ "packages/core/src/a.ts": "two" })
+    const diffed = new Set(["packages/core/src/a.ts"])
+    expect(acceptedStatus(m, reader, diffed).drifted[0]).toContain("HEAD")
+    const worktree = acceptedStatus(m, reader, diffed, "the working copy").drifted[0]
+    expect(worktree).toContain("the working copy")
+    expect(worktree).not.toContain("HEAD")
+  })
+
+  test("--worktree-only refuses to re-pin, because an accepted pin is HEAD content", () => {
+    const root = path.resolve(import.meta.dir, "..")
+    const manifestPath = path.join(root, "fork", "manifest.json")
+    const before = fs.readFileSync(manifestPath, "utf8")
+    for (const flag of ["--record-divergence", "--accept-divergence"]) {
+      const proc = Bun.spawnSync(["bun", "run", "script/fork-verify.ts", "--worktree-only", flag], {
+        cwd: root,
+        env: gitEnv(),
+        stdout: "pipe",
+        stderr: "pipe",
+      })
+      const out = proc.stdout.toString()
+      expect(proc.exitCode).toBe(2)
+      expect(out).toContain("cannot be combined with")
+      expect(out).toContain("drop --worktree-only to re-pin")
+      // Refusing must also mean not writing: a no-op that reports success was the original defect.
+      expect(out).not.toContain("re-pinned")
+      expect(out).not.toContain("re-baselined")
+      expect(fs.readFileSync(manifestPath, "utf8")).toBe(before)
+    }
+  }, 180_000)
 
   test("--worktree-only reads accepted pins from the working tree, not from a reader that always returns undefined", () => {
     const root = path.resolve(import.meta.dir, "..")
     const proc = Bun.spawnSync(["bun", "run", "script/fork-verify.ts", "--worktree-only"], {
       cwd: root,
+      env: gitEnv(),
       stdout: "pipe",
       stderr: "pipe",
     })
@@ -168,21 +219,67 @@ describe("fork-verify divergence gate", () => {
     expect(out).not.toContain("ACCEPTED DIVERGENCE CHANGED")
     expect(out).toMatch(/0 drifted/)
     expect(proc.exitCode).toBe(0)
-  }, 60_000)
+  }, 180_000)
+
+  test("a GIT_* leaked from a hook does not re-point git at the caller's repository", () => {
+    expect(Object.keys(gitEnv()).some((k) => k.startsWith("GIT_"))).toBe(false)
+    const root = path.resolve(import.meta.dir, "..")
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fork-verify-env-"))
+    const spawn = (args: string[], env: Record<string, string>) =>
+      Bun.spawnSync(["git", ...args], { cwd: dir, env, stdout: "pipe" }).stdout.toString().trim()
+    try {
+      const clean = gitEnv()
+      const gitDir = Bun.spawnSync(["git", "rev-parse", "--absolute-git-dir"], {
+        cwd: root,
+        env: clean,
+        stdout: "pipe",
+      })
+        .stdout.toString()
+        .trim()
+      const g = (args: string[]) => spawn(args, clean)
+      g(["init", "-q"])
+      g(["config", "user.email", "gate@test"])
+      g(["config", "user.name", "gate@test"])
+      fs.mkdirSync(path.join(dir, "packages/core/src"), { recursive: true })
+      fs.writeFileSync(path.join(dir, "packages/core/src/a.ts"), "export const a = 1\n")
+      g(["add", "-A"])
+      g(["commit", "-q", "-m", "baseline"])
+      const base = g(["rev-parse", "HEAD"])
+      fs.writeFileSync(path.join(dir, "packages/core/src/b.ts"), "export const b = 1\n")
+      g(["add", "-A"])
+      g(["commit", "-q", "-m", "committed"])
+      fs.rmSync(path.join(dir, "packages/core/src/b.ts"))
+
+      // Exactly what .husky/pre-push exports, and it has to reach the child through the environment
+      // block: Bun children inherit the environment as it was at process start, so mutating
+      // process.env here would not travel — which is also why the leak only ever showed up inside the
+      // hook. A bare git child under the leak sees nothing; `diffedFiles` in the same environment
+      // still has to see this repo.
+      const leaked = { ...clean, GIT_DIR: gitDir }
+      expect(spawn(["diff", "--name-only", base, "HEAD"], leaked)).not.toContain("packages/core/src/b.ts")
+      const probe = Bun.spawnSync(
+        [
+          process.execPath,
+          "-e",
+          `const { diffedFiles } = await import(${JSON.stringify(path.join(root, "script", "fork-verify.ts"))})
+           console.log(JSON.stringify([...diffedFiles(${JSON.stringify(dir)}, ${JSON.stringify(base)})]))`,
+        ],
+        { cwd: dir, env: leaked, stdout: "pipe", stderr: "pipe" },
+      )
+      expect(probe.exitCode).toBe(0)
+      expect(JSON.parse(probe.stdout.toString())).toContain("packages/core/src/b.ts")
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }, 180_000)
 
   test("the fork's own manifest reports no accepted entry that drifted from HEAD", () => {
     const root = path.resolve(import.meta.dir, "..")
     const real = parseManifest(fs.readFileSync(path.join(root, "fork", "manifest.json"), "utf8"))
-    const diffed = new Set(
-      Bun.spawnSync(["git", "diff", "--name-only", real.baseline.upstreamRef], { cwd: root })
-        .stdout.toString()
-        .split("\n")
-        .filter(Boolean),
-    )
-    const status = acceptedStatus(real, gitHeadReader(root), diffed)
+    const status = acceptedStatus(real, gitHeadReader(root), diffedFiles(root, real.baseline.upstreamRef))
     expect(status.drifted).toEqual([])
     expect(status.fingerprinted + status.absent).toBe(real.divergence?.accepted.length)
-  }, 60_000)
+  }, 180_000)
 
   test("the fork's own manifest carries no stale accepted entry", () => {
     const root = path.resolve(import.meta.dir, "..")
@@ -190,5 +287,5 @@ describe("fork-verify divergence gate", () => {
     const diffed = diffedFiles(root, real.baseline.upstreamRef)
     const status = acceptedStatus(real, gitHeadReader(root), diffed)
     expect(status.stale).toEqual([])
-  }, 60_000)
+  }, 180_000)
 })

@@ -104,7 +104,12 @@ export type AcceptedStatus = {
  * `diffed` is the set of files differing from `baseline.upstreamRef`; an accepted entry
  * outside it is stale (upstream caught up, or the edit was dropped and nobody noticed).
  */
-export function acceptedStatus(manifest: Manifest, readHead: HeadReader, diffed: Set<string>): AcceptedStatus {
+export function acceptedStatus(
+  manifest: Manifest,
+  readHead: HeadReader,
+  diffed: Set<string>,
+  source = "HEAD",
+): AcceptedStatus {
   const status: AcceptedStatus = { drifted: [], stale: [], fingerprinted: 0, absent: 0 }
   for (const entry of manifest.divergence?.accepted ?? []) {
     if (typeof entry === "string") continue
@@ -112,17 +117,17 @@ export function acceptedStatus(manifest: Manifest, readHead: HeadReader, diffed:
     if (entry.hash === ABSENT) {
       status.absent++
       if (content !== undefined) {
-        status.drifted.push(`${entry.file}  (pinned as "${ABSENT}", now present in HEAD)`)
+        status.drifted.push(`${entry.file}  (pinned as "${ABSENT}", now present in ${source})`)
       }
       continue
     }
     status.fingerprinted++
     if (content === undefined) {
-      status.drifted.push(`${entry.file}  (pinned, but missing from HEAD)`)
+      status.drifted.push(`${entry.file}  (pinned, but missing from ${source})`)
       continue
     }
     if (sha256(content) !== entry.hash) {
-      status.drifted.push(`${entry.file}  (HEAD content no longer matches its accepted pin)`)
+      status.drifted.push(`${entry.file}  (pinned content no longer matches ${source})`)
       continue
     }
     if (!diffed.has(entry.file)) status.stale.push(entry.file)
@@ -130,9 +135,21 @@ export function acceptedStatus(manifest: Manifest, readHead: HeadReader, diffed:
   return status
 }
 
+/**
+ * Git state that leaks in from a hook — `GIT_DIR`, `GIT_WORK_TREE`, `GIT_QUARANTINE_PATH`, … —
+ * re-points every git command at the hook's own repository. Inside `.husky/pre-push` that made a
+ * command aimed at a different repository (a throwaway repo in a test, or a worktree path) read the
+ * hook's object store and quietly return nothing. Strip it and let cwd decide.
+ */
+export const gitEnv = (): Record<string, string> => {
+  const env: Record<string, string> = {}
+  for (const [key, value] of Object.entries(process.env)) if (!key.startsWith("GIT_") && value !== undefined) env[key] = value
+  return env
+}
+
 /** A file's committed content at `ref`, or undefined when that ref does not carry it. */
 export const gitHeadReader = (root: string, ref = "HEAD"): HeadReader => (rel) => {
-  const proc = Bun.spawnSync(["git", "show", `${ref}:${rel}`], { cwd: root })
+  const proc = Bun.spawnSync(["git", "show", `${ref}:${rel}`], { cwd: root, env: gitEnv() })
   return proc.exitCode === 0 ? proc.stdout.toString() : undefined
 }
 
@@ -153,7 +170,7 @@ export const worktreeReader = (root: string): HeadReader => (rel) => {
  */
 export const diffedFiles = (root: string, base: string): Set<string> => {
   const names = (args: string[]) =>
-    Bun.spawnSync(["git", "diff", "--name-only", ...args], { cwd: root })
+    Bun.spawnSync(["git", "diff", "--name-only", ...args], { cwd: root, env: gitEnv() })
       .stdout.toString()
       .split("\n")
       .filter(Boolean)
@@ -287,10 +304,22 @@ function main() {
   const line = (s: string) => process.stdout.write(s + "\n")
   line(`fork-verify: ${manifest.fork}`)
 
-  const problems = validateAccepted(manifest)
   // Re-baselining is the migration path out of a bare-path manifest, so it must be able to
   // run while the manifest is still invalid. Everything else refuses to proceed.
   const rewriting = Bun.argv.includes("--accept-divergence") || Bun.argv.includes("--record-divergence")
+  // Recording pins HEAD content, because every other mode compares the accepted set against HEAD.
+  // Under --worktree-only the comparison is the working copy, so recording there re-pinned HEAD
+  // bytes that already matched, reported success, and left the failure the run had just printed
+  // exactly where it was. Refusing beats writing a manifest the full gate then fails on.
+  if (worktreeOnly && rewriting) {
+    line(`\n✗ --worktree-only cannot be combined with --record-divergence / --accept-divergence.`)
+    line("  Recording always pins HEAD content: the accepted set is compared against HEAD in every")
+    line("  other mode, so pinning working-copy bytes would write an exemption the full gate fails on.")
+    line("  → drop --worktree-only to re-pin.")
+    process.exit(2)
+  }
+
+  const problems = validateAccepted(manifest)
   if (problems.length) {
     line(`\n✗ INVALID divergence.accepted (the gate cannot trust an entry that pins nothing):`)
     for (const p of problems.slice(0, 20)) line(`    ${p}`)
@@ -304,7 +333,12 @@ function main() {
 
   const diffed = diffedFiles(root, manifest.baseline.upstreamRef)
   const unregistered = collectDivergence(manifest, diffed)
-  const accepted = acceptedStatus(manifest, acceptedReader, diffed)
+  const accepted = acceptedStatus(
+    manifest,
+    acceptedReader,
+    diffed,
+    worktreeOnly ? "the working copy" : "HEAD",
+  )
 
   line(`  owned files:   ${manifest.owned.length - missingOwned.length}/${manifest.owned.length} present`)
   line(`  patched files: ${manifest.patched.length - missingMarker.length - knownRegressed.length}/${manifest.patched.length} intact`)
@@ -321,10 +355,18 @@ function main() {
     for (const f of missingMarker) line(`    ${f}`)
   }
   if (accepted.drifted.length) {
-    line("\n✗ ACCEPTED DIVERGENCE CHANGED (an accepted exemption no longer describes HEAD):")
+    line(
+      worktreeOnly
+        ? "\n✗ ACCEPTED DIVERGENCE CHANGED (an accepted exemption no longer matches the working copy):"
+        : "\n✗ ACCEPTED DIVERGENCE CHANGED (an accepted exemption no longer describes HEAD):",
+    )
     for (const f of accepted.drifted) line(`    ${f}`)
     line("  → classify it: register as owned/patched, revert as drift, or re-pin with:")
-    line("      bun run fork:verify --record-divergence")
+    line(
+      worktreeOnly
+        ? "      bun run fork:verify --record-divergence   (without --worktree-only: a pin is HEAD content)"
+        : "      bun run fork:verify --record-divergence",
+    )
   }
   if (accepted.stale.length) {
     line(`\n⚠ stale accepted entries (no longer differ from baseline — nothing left to exempt):`)

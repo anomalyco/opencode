@@ -1,5 +1,15 @@
 #!/bin/sh
 set -e
+# git exports GIT_DIR and friends into hooks. Anything that spawns git against a
+# throwaway repository then answers about — and writes to — the repository being
+# pushed: `git config` honours GIT_DIR over the working directory, so a test that
+# sets an author would rewrite this repository's [.user] section, and the first
+# version of the fork gate suite did exactly that. Strip the export here so every
+# suite run below is protected whatever its own hygiene, and keep the per-spawn
+# strip in script/fork-verify.ts for contexts that are not a hook (rebase --exec,
+# formatters, a plain `bun test` from a git-spawned process). Removing this line
+# re-opens a write path into .git/config that is silent and repo-wide.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_QUARANTINE_PATH
 # Check if bun version matches package.json
 # keep in sync with packages/script/src/index.ts semver qualifier
 bun -e '
@@ -25,4 +35,9 @@ bun typecheck
 # could never run, and the MCP exports, which surfaced only as type errors in
 # unrelated files. fork:verify already detects all three classes and exits 1;
 # it just never ran on its own.
+#
+# And the gate's own tests run here too: neither CI nor `bun turbo test` covers
+# script/, so without this the tests that keep fork:verify honest only run when
+# someone remembers to run them.
+bun test ./script/fork-verify.test.ts
 bun run fork:verify
