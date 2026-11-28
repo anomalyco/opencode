@@ -6,7 +6,7 @@ import { ConfigMCP } from "@opencode/schema/config/mcp"
 import { Integration } from "@opencode/core/integration"
 import { McpPool } from "@opencode/core/mcp/pool"
 import { isRecord } from "@opencode/util/record"
-import { Effect, Layer } from "effect"
+import { Effect, Layer, Schema } from "effect"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import { serve } from "./fixture/http"
@@ -17,45 +17,43 @@ const it = testEffect(Layer.empty)
 describe("MCP pool keys", () => {
   // Writing the same server another way: defaults spelled out or left out, keys in another order, and the fields that
   // decide only whether a connection opens. Config files fill `timeout`; `mcp.add` does not.
-  const remotes = FastCheck.record({
-    url: FastCheck.constantFrom("https://mcp.example.com/mcp", "http://127.0.0.1:1/mcp?x=1"),
-    headers: FastCheck.option(FastCheck.dictionary(FastCheck.constantFrom("a", "b"), FastCheck.string()), {
-      nil: undefined,
-    }),
-    oauth: FastCheck.option(
-      FastCheck.oneof(
+  const remotes = FastCheck.record(
+    {
+      url: FastCheck.constantFrom("https://mcp.example.com/mcp", "http://127.0.0.1:1/mcp?x=1"),
+      headers: FastCheck.dictionary(FastCheck.constantFrom("a", "b"), FastCheck.string()),
+      oauth: FastCheck.oneof(
         FastCheck.constant(false as const),
         FastCheck.record({ client_id: FastCheck.string(), scope: FastCheck.string() }, { requiredKeys: [] }),
       ),
-      { nil: undefined },
-    ),
-    timeout: FastCheck.option(
-      FastCheck.record({ startup: FastCheck.nat(), catalog: FastCheck.nat() }, { requiredKeys: [] }),
-      { nil: undefined },
-    ),
-    protocol: FastCheck.constantFrom(undefined, "auto" as const, "legacy" as const, "2026-07-28" as const),
-    codemode: FastCheck.constantFrom(undefined, true, false),
-  })
-  const spelled = (config: Record<string, unknown>, extra: { disabled?: boolean; pool?: boolean; order: boolean }) => {
-    const filled = {
-      type: "remote",
-      ...config,
-      timeout: config.timeout ?? {},
-      protocol: config.protocol ?? "auto",
-      codemode: config.codemode ?? true,
-      headers: config.headers ?? {},
-      oauth: config.oauth ?? {},
-      disabled: extra.disabled,
-      pool: extra.pool,
-    }
-    const entries = Object.entries(filled).map(([key, value]): [string, unknown] => [
-      key,
-      isRecord(value)
-        ? Object.fromEntries(extra.order ? Object.entries(value).toReversed() : Object.entries(value))
-        : value,
-    ])
-    return Object.fromEntries(extra.order ? entries.toReversed() : entries) as unknown as ConfigMCP.Remote
-  }
+      timeout: FastCheck.record(
+        { startup: FastCheck.integer({ min: 1 }), catalog: FastCheck.integer({ min: 1 }) },
+        { requiredKeys: [] },
+      ),
+      protocol: FastCheck.constantFrom("auto" as const, "legacy" as const, "2026-07-28" as const),
+      codemode: FastCheck.boolean(),
+    },
+    { requiredKeys: ["url"] },
+  )
+  const parse = Schema.decodeUnknownSync(ConfigMCP.Remote)
+  const spelled = (config: Record<string, unknown>, extra: { disabled: boolean; pool: boolean; order: boolean }) =>
+    parse(
+      Object.fromEntries(
+        Object.entries({
+          type: "remote",
+          ...config,
+          timeout: config.timeout ?? {},
+          protocol: config.protocol ?? "auto",
+          codemode: config.codemode ?? true,
+          headers: config.headers ?? {},
+          oauth: config.oauth ?? {},
+          disabled: extra.disabled,
+          pool: extra.pool,
+        }).map(([key, value]): [string, unknown] => [
+          key,
+          isRecord(value) && extra.order ? Object.fromEntries(Object.entries(value).toReversed()) : value,
+        ]),
+      ),
+    )
   const key = (config: ConfigMCP.Remote, input: { credential?: string; skills?: boolean } = {}) =>
     McpPool.key({ config, credential: input.credential, skills: input.skills })
 
@@ -65,17 +63,17 @@ describe("MCP pool keys", () => {
         remotes,
         FastCheck.record({ disabled: FastCheck.boolean(), pool: FastCheck.boolean(), order: FastCheck.boolean() }),
         (config, extra) => {
-          const plain = { type: "remote", ...config } as ConfigMCP.Remote
+          const plain = parse({ type: "remote", ...config })
           expect(key(spelled(config, extra))).toBe(key(plain))
           expect(key(plain)).not.toContain("hunter2")
           for (const changed of [
-            { ...plain, url: plain.url + "/other" },
-            { ...plain, headers: { ...plain.headers, a: "hunter2" + String(plain.headers?.a) } },
-            { ...plain, codemode: plain.codemode === false },
-            { ...plain, oauth: plain.oauth === false ? undefined : false },
-            { ...plain, protocol: plain.protocol === "legacy" ? "auto" : "legacy" },
-          ] as ConfigMCP.Remote[])
-            expect(key(changed)).not.toBe(key(plain))
+            { url: plain.url + "/other" },
+            { headers: { ...plain.headers, a: "hunter2" + String(plain.headers?.a) } },
+            { codemode: plain.codemode === false },
+            { oauth: plain.oauth === false ? {} : false },
+            { protocol: plain.protocol === "legacy" ? "auto" : "legacy" },
+          ])
+            expect(key(parse({ ...plain, ...changed }))).not.toBe(key(plain))
           expect(key(plain, { credential: "cred_a" })).not.toBe(key(plain))
           expect(key(plain, { skills: true })).not.toBe(key(plain))
         },
@@ -207,14 +205,17 @@ describe("MCP pool", () => {
           Effect.promise(() => fs.readFile(path.join(tmp, file), "utf8").catch(() => "")).pipe(
             Effect.map((text) => text.trim().split("\n").filter(Boolean).map(Number)),
           )
-        const alive = (pid: number) =>
-          Effect.sync(() => {
-            try {
-              return process.kill(pid, 0)
-            } catch {
-              return false
-            }
-          })
+        // Whether any of the processes still runs.
+        const alive = (list: ReadonlyArray<number>) =>
+          Effect.sync(() =>
+            list.some((pid) => {
+              try {
+                return process.kill(pid, 0)
+              } catch {
+                return false
+              }
+            }),
+          )
         const places = yield* world
         const open = (config: ConfigMCP.Local, directory: string) =>
           places.open({ directory, servers: { fixture: config } }).pipe(Effect.tap((place) => place.settled("fixture")))
@@ -227,23 +228,23 @@ describe("MCP pool", () => {
         const fixed = stdio({ era: "modern" }, { pool: true, pids: path.join(tmp, "fixed"), cwd: DIRECTORIES[0] })
         const a = yield* open(fixed, DIRECTORIES[0])
         const b = yield* open(fixed, DIRECTORIES[1])
-        const [first] = yield* pids("fixed")
-        expect(yield* pids("fixed")).toHaveLength(1)
+        const started = yield* pids("fixed")
+        expect(started).toHaveLength(1)
 
-        process.kill(first!, "SIGKILL")
+        for (const pid of started) process.kill(pid, "SIGKILL")
         for (const place of [a, b])
           yield* until("failed", place.status("fixture"), (status) => status?.status === "failed")
         yield* a.mcp.connect("fixture")
         yield* b.mcp.connect("fixture")
         for (const place of [a, b]) expect(yield* place.status("fixture")).toEqual({ status: "connected" })
-        const [, second] = yield* pids("fixed")
-        expect(yield* pids("fixed")).toHaveLength(2)
+        const restarted = (yield* pids("fixed")).slice(1)
+        expect(restarted).toHaveLength(1)
 
         yield* a.close
-        expect(yield* alive(second!)).toBe(true)
+        expect(yield* alive(restarted)).toBe(true)
         yield* b.mcp.callTool({ server: "fixture", name: "echo" })
         yield* b.close
-        yield* until("the process to stop", alive(second!), (running) => !running)
+        yield* until("the process to stop", alive(restarted), (running) => !running)
       }),
   )
 })

@@ -59,6 +59,38 @@ describe("McpSkillPlugin.parseEntry", () => {
 })
 
 describe("MCP skills", () => {
+  // A skill is `<server>:<name>`; same-named skills of one server get the trailing path segments that tell them apart,
+  // and paths that never differ get a hash of their URI.
+  for (const [name, folders, expected] of [
+    ["keeps unique names", [{ path: "deploy" }, { path: "acme/billing/refunds" }], ["team:deploy", "team:refunds"]],
+    [
+      "tells same names apart by their parent folders",
+      [{ path: "acme/billing/refunds" }, { path: "acme/support/refunds" }],
+      ["team:billing.refunds", "team:support.refunds"],
+    ],
+    [
+      "goes up as many folders as it takes",
+      [{ path: "x/billing/eu/refunds" }, { path: "x/support/eu/refunds" }],
+      ["team:billing.eu.refunds", "team:support.eu.refunds"],
+    ],
+    [
+      "hashes paths that never differ",
+      [{ path: "acme/refunds" }, { path: "acme/refunds", base: "other://" }],
+      [/^team:acme\.refunds\.[0-9a-f]{8}$/, /^team:acme\.refunds\.[0-9a-f]{8}$/],
+    ],
+  ] as const)
+    it.live(`names skills: ${name}`, () =>
+      Effect.gen(function* () {
+        const server = yield* serve({ era: "modern", skills: folders })
+        const place = yield* (yield* world).open({ servers: { team: remote(server.url) } })
+        const ids = yield* until("the skills", place.skills.list(), (list) => list.length === 2).pipe(
+          Effect.map((list) => list.map((skill) => String(skill.id)).toSorted()),
+        )
+        expect(ids).toEqual(expected.map((id) => (typeof id === "string" ? id : expect.stringMatching(id))))
+        expect(new Set(ids).size).toBe(2)
+      }),
+    )
+
   it.live("resolve a skill the server confirms by URI, ask once per version, and refuse files that changed", () =>
     Effect.gen(function* () {
       const server = yield* serve({ era: "modern", skills: true })
@@ -85,7 +117,8 @@ describe("MCP skills", () => {
       expect(reads()).toBe(before)
 
       server.state.tampered = true
-      const script = Skill.parseFilePath("scripts/run.sh")!
+      const script = Skill.parseFilePath("scripts/run.sh")
+      if (!script) return yield* Effect.die(new Error("scripts/run.sh is a safe skill file path"))
       const error = yield* place.skills.read(deploy, script).pipe(Effect.flip)
       expect(error._tag === "Skill.LoadError" && error.reason).toMatchObject({
         _tag: "Mismatch",

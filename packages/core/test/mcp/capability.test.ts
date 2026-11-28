@@ -2,29 +2,38 @@ import { describe, expect } from "bun:test"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { InMemoryTransport } from "@modelcontextprotocol/client"
+import { McpEvent } from "@opencode/schema/mcp-event"
 import { Session } from "@opencode/core/session"
 import { Skill } from "@opencode/core/skill"
-import { Effect, Fiber, Layer } from "effect"
+import { absurd, Effect, Fiber, Layer } from "effect"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import { serve } from "./fixture/http"
-import { ELICITATION_URL, LOGO, README, make } from "./fixture/server"
-import { DIRECTORIES, remote, stdio, until, world, type Place } from "./harness"
+import { ELICITATION_URL, LOGO, README, make, type Era } from "./fixture/server"
+import { DIRECTORIES, first, remote, stdio, until, world, type Place } from "./harness"
 
 const it = testEffect(Layer.empty)
 
 // Every way to reach a configured server, with what it must offer. A path that loses a feature fails here, and one
 // that gains it has to say so in this table.
-const paths = [
-  { transport: "http", era: "modern", pool: false, shared: false, events: true },
-  { transport: "http", era: "modern", pool: true, shared: true, events: true },
-  { transport: "http", era: "legacy", pool: false, shared: false, events: false },
+type Path = {
+  readonly transport: "Http" | "Stdio"
+  readonly era: Era
+  readonly pool: boolean
+  /** One connection serves both Locations. */
+  readonly shared: boolean
+  readonly events: boolean
+}
+const paths: ReadonlyArray<Path> = [
+  { transport: "Http", era: "modern", pool: false, shared: false, events: true },
+  { transport: "Http", era: "modern", pool: true, shared: true, events: true },
+  { transport: "Http", era: "legacy", pool: false, shared: false, events: false },
   // A legacy server is never shared: each Location falls back to its own connection.
-  { transport: "http", era: "legacy", pool: true, shared: false, events: false },
-  { transport: "stdio", era: "modern", pool: false, shared: false, events: false },
-  { transport: "stdio", era: "modern", pool: true, shared: true, events: false },
-  { transport: "stdio", era: "legacy", pool: false, shared: false, events: false },
-] as const
+  { transport: "Http", era: "legacy", pool: true, shared: false, events: false },
+  { transport: "Stdio", era: "modern", pool: false, shared: false, events: false },
+  { transport: "Stdio", era: "modern", pool: true, shared: true, events: false },
+  { transport: "Stdio", era: "legacy", pool: false, shared: false, events: false },
+]
 
 const SESSION = Session.ID.make("ses_contract")
 
@@ -82,7 +91,7 @@ describe("MCP capability contract", () => {
 
         // A list change the server announces reaches every Location it reaches. Separate processes keep separate lists.
         yield* a.mcp.callTool({ server: "fixture", name: "change" })
-        for (const place of row.transport === "stdio" && !row.shared ? [a] : [a, b])
+        for (const place of server.reaches(a, b))
           yield* until("the added tool", place.mcp.tools(), (list) => list.some((tool) => tool.name === "added_1"))
 
         expect((yield* a.mcp.events("fixture")) !== undefined).toBe(row.events)
@@ -90,12 +99,12 @@ describe("MCP capability contract", () => {
           const subscription = yield* a.mcp.subscribe("fixture", { name: "job.finished" })
           yield* server.events.opened
           const eventId = server.events.emit()
-          yield* until(
-            "the event",
-            Effect.sync(() => a.events),
-            (events) => events.some((event) => event.type === "experimental.mcp.event"),
-          )
-          expect(a.events.find((event) => event.type === "experimental.mcp.event")?.data).toMatchObject({
+          expect(
+            (yield* first(
+              "the event",
+              Effect.sync(() => a.published(McpEvent.ExperimentalEvent)),
+            )).data,
+          ).toMatchObject({
             id: subscription.id,
             eventId,
             data: { eventId },
@@ -133,26 +142,36 @@ describe("MCP capability contract", () => {
 })
 
 /** Serves the fixture for one path, with the config to reach it and a count of the connections it accepted. */
-const fixture = (row: (typeof paths)[number]) =>
+const fixture = (row: Path) =>
   Effect.gen(function* () {
     const spec = { era: row.era, skills: true, events: row.events }
-    if (row.transport === "http") {
-      const server = yield* serve(spec)
-      return {
-        config: remote(server.url, { pool: row.pool }),
-        // Each connection lists tools once; the pool's attempt at a legacy server closes before listing.
-        connections: Effect.sync(() => server.seen.lists),
-        events: server,
+    switch (row.transport) {
+      case "Http": {
+        const server = yield* serve(spec)
+        return {
+          config: remote(server.url, { pool: row.pool }),
+          // Each connection lists tools once; the pool's attempt at a legacy server closes before listing.
+          connections: Effect.sync(() => server.seen.lists),
+          events: server,
+          // One server process answers every connection.
+          reaches: (a: Place, b: Place) => [a, b],
+        }
       }
-    }
-    const pids = path.join((yield* tmpdirScoped()).path, "pids")
-    return {
-      // A fixed cwd lets Locations in different directories share a local server.
-      config: stdio(spec, { pids, pool: row.pool, cwd: DIRECTORIES[0] }),
-      connections: Effect.promise(() => fs.readFile(pids, "utf8")).pipe(
-        Effect.map((text) => text.trim().split("\n").length),
-      ),
-      events: undefined,
+      case "Stdio": {
+        const pids = path.join((yield* tmpdirScoped()).path, "pids")
+        return {
+          // A fixed cwd lets Locations in different directories share a local server.
+          config: stdio(spec, { pids, pool: row.pool, cwd: DIRECTORIES[0] }),
+          connections: Effect.promise(() => fs.readFile(pids, "utf8")).pipe(
+            Effect.map((text) => text.trim().split("\n").length),
+          ),
+          events: undefined,
+          // Each process keeps its own tool list.
+          reaches: (a: Place, b: Place) => (row.shared ? [a, b] : [a]),
+        }
+      }
+      default:
+        return absurd<never>(row.transport)
     }
   })
 
@@ -182,16 +201,16 @@ const tools = (a: Place, b: Place) =>
 const elicitations = (a: Place, b: Place) =>
   Effect.gen(function* () {
     const confirm = yield* b.mcp.callTool({ server: "fixture", name: "confirm" }).pipe(Effect.forkScoped)
-    const [url] = yield* until("the URL form", b.forms.list(), (forms) => forms.length === 1)
-    expect(url?.fields).toEqual([{ key: "elicitation", type: "external", url: ELICITATION_URL }])
-    expect(url?.metadata).toMatchObject({ kind: "mcp-elicitation", server: "fixture", message: "Authorize" })
+    const url = yield* first("the URL form", b.forms.list())
+    expect(url.fields).toEqual([{ key: "elicitation", type: "external", url: ELICITATION_URL }])
+    expect(url.metadata).toMatchObject({ kind: "mcp-elicitation", server: "fixture", message: "Authorize" })
     expect(yield* a.forms.list()).toEqual([])
-    yield* b.forms.reply({ id: url!.id, answer: { elicitation: true } })
+    yield* b.forms.reply({ id: url.id, answer: { elicitation: true } })
     expect((yield* Fiber.join(confirm)).structured).toEqual({ action: "accept" })
 
     const ask = yield* a.mcp.callTool({ server: "fixture", name: "ask" }).pipe(Effect.forkScoped)
-    const [form] = yield* until("the form", a.forms.list(), (forms) => forms.length === 1)
-    expect(form?.fields).toEqual([
+    const form = yield* first("the form", a.forms.list())
+    expect(form.fields).toEqual([
       { key: "name", type: "string", title: "Name", required: true, minLength: 1 },
       {
         key: "size",
@@ -217,7 +236,7 @@ const elicitations = (a: Place, b: Place) =>
       },
     ])
     const answer = { name: "x", size: "s", count: 2, urgent: true, tags: ["a"] }
-    yield* a.forms.reply({ id: form!.id, answer })
+    yield* a.forms.reply({ id: form.id, answer })
     expect((yield* Fiber.join(ask)).structured).toEqual({ action: "accept", content: answer })
 
     // A form with no fields is accepted without asking anyone.

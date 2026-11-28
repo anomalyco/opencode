@@ -27,9 +27,7 @@ const names = (place: Place) =>
     .tools()
     .pipe(Effect.map((tools) => tools.filter((tool) => tool.server === "client").map((tool) => tool.name)))
 const changes = (place: Place) =>
-  place.events.filter(
-    (event) => event.type === McpEvent.ToolsChanged.type && (event.data as { server: string }).server === "client",
-  ).length
+  place.published(McpEvent.ToolsChanged).filter((event) => event.data.server === "client").length
 
 describe("MCP attached clients", () => {
   it.live("stack under one name: the newest serves, and the one below takes over when it goes", () =>

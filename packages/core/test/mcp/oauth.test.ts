@@ -9,8 +9,9 @@ import { Integration } from "@opencode/core/integration"
 import { McpClient } from "@opencode/core/mcp/client"
 import { McpOAuth } from "@opencode/core/mcp/oauth"
 import { McpTarget } from "@opencode/core/mcp/target"
-import { Cause, Effect, Exit, ManagedRuntime, Result, type Scope } from "effect"
+import { absurd, Cause, Effect, Exit, ManagedRuntime, Result, type Scope } from "effect"
 import { TestClock } from "effect/testing"
+import { isRecord } from "@opencode/util/record"
 import { hostEnvironmentLayer } from "../fixture/environment"
 import { tmpdir } from "../fixture/tmpdir"
 
@@ -35,21 +36,64 @@ interface Options {
   readonly guarded?: boolean
 }
 
-type TokenMode = "ok" | "unavailable" | "invalid_grant" | "invalid_client" | "hang" | "html"
+/** How the token endpoint answers. */
+type Token =
+  | { readonly _tag: "Issue"; readonly body: Record<string, unknown> }
+  | { readonly _tag: "Unavailable" }
+  | { readonly _tag: "Reject"; readonly error: "invalid_grant" | "invalid_client" }
+  | { readonly _tag: "Hang" }
+  | { readonly _tag: "Html" }
+
+interface State {
+  token: Token
+  issuer: string | undefined
+  tokenEndpoint: string | undefined
+  readonly registrations: unknown[]
+  readonly tokens: URLSearchParams[]
+  readonly paths: string[]
+  aborted: boolean
+}
+
+const issue = (body: Record<string, unknown> = {}): Token => ({
+  _tag: "Issue",
+  body: { access_token: "a2", token_type: "Bearer", refresh_token: "r2", expires_in: 3600, ...body },
+})
+
+// Where the resource publishes its metadata, for each way it can.
+const metadataPaths = {
+  header: "/prm",
+  path: "/.well-known/oauth-protected-resource/mcp",
+  "well-known": "/.well-known/oauth-protected-resource",
+  none: undefined,
+} as const satisfies Record<NonNullable<Options["prm"]>, string | undefined>
+
+const answerToken = (token: Token, request: Request, state: State): Response | Promise<Response> => {
+  switch (token._tag) {
+    case "Issue":
+      return Response.json(token.body)
+    case "Hang":
+      request.signal.addEventListener("abort", () => void (state.aborted = true))
+      return new Promise<Response>(() => {})
+    case "Unavailable":
+      return new Response("upstream unavailable", { status: 503 })
+    case "Html":
+      return new Response("<html>secret echo of the request</html>", { status: 400 })
+    case "Reject":
+      return Response.json({ error: token.error, error_description: "bad_client_secret" }, { status: 400 })
+    default:
+      return absurd<Response>(token)
+  }
+}
 
 const authServer = (options: Options = {}) => {
   const as = options.as ?? ""
-  const state = {
-    token: "ok" as TokenMode,
-    tokenBody: { access_token: "a2", token_type: "Bearer", refresh_token: "r2", expires_in: 3600 } as Record<
-      string,
-      unknown
-    >,
+  const state: State = {
+    token: issue(),
     issuer: options.issuer,
-    tokenEndpoint: undefined as string | undefined,
-    registrations: [] as unknown[],
-    tokens: [] as URLSearchParams[],
-    paths: [] as string[],
+    tokenEndpoint: undefined,
+    registrations: [],
+    tokens: [],
+    paths: [],
     aborted: false,
   }
   const server = Bun.serve({
@@ -58,14 +102,7 @@ const authServer = (options: Options = {}) => {
       const url = new URL(request.url)
       const origin = url.origin
       state.paths.push(url.pathname)
-      const prm =
-        options.prm === "header"
-          ? "/prm"
-          : options.prm === "path"
-            ? "/.well-known/oauth-protected-resource/mcp"
-            : options.prm === "well-known"
-              ? "/.well-known/oauth-protected-resource"
-              : undefined
+      const prm: string | undefined = metadataPaths[options.prm ?? "none"]
       if (url.pathname === "/mcp") {
         if (options.guarded && request.headers.get("authorization") === "Bearer a2") return mcp(request)
         return new Response(null, {
@@ -93,15 +130,7 @@ const authServer = (options: Options = {}) => {
       }
       if (request.method === "POST" && url.pathname === `${as}/token`) {
         state.tokens.push(new URLSearchParams(await request.text()))
-        if (state.token === "hang") {
-          request.signal.addEventListener("abort", () => void (state.aborted = true))
-          return new Promise<Response>(() => {})
-        }
-        if (state.token === "unavailable") return new Response("upstream unavailable", { status: 503 })
-        if (state.token === "html") return new Response("<html>secret echo of the request</html>", { status: 400 })
-        if (state.token !== "ok")
-          return Response.json({ error: state.token, error_description: "bad_client_secret" }, { status: 400 })
-        return Response.json(state.tokenBody)
+        return answerToken(state.token, request, state)
       }
       return new Response(null, { status: 404 })
     },
@@ -112,7 +141,8 @@ const authServer = (options: Options = {}) => {
 // An MCP endpoint that only lets a refreshed token in.
 async function mcp(request: Request) {
   if (request.method !== "POST") return new Response(null, { status: 405 })
-  const body = (await request.json()) as { id: number; method: string; params?: { protocolVersion?: string } }
+  const body: unknown = await request.json()
+  if (!isRecord(body)) return new Response(null, { status: 400 })
   if (body.method === "server/discover")
     return Response.json({ jsonrpc: "2.0", id: body.id, error: { code: -32601, message: "Method not found" } })
   if (body.method !== "initialize") return new Response(null, { status: 202 })
@@ -120,7 +150,7 @@ async function mcp(request: Request) {
     jsonrpc: "2.0",
     id: body.id,
     result: {
-      protocolVersion: body.params?.protocolVersion,
+      protocolVersion: isRecord(body.params) ? body.params.protocolVersion : undefined,
       capabilities: {},
       serverInfo: { name: "test", version: "1" },
     },
@@ -243,7 +273,7 @@ const signIns: ReadonlyArray<{
     name: "shows a rejected token exchange on the callback page",
     run: (server) =>
       Effect.gen(function* () {
-        server.state.token = "invalid_client"
+        server.state.token = { _tag: "Reject", error: "invalid_client" }
         const { authorization, redirect } = yield* signIn(server.url, { client_id: "client" })
         const response = yield* Effect.promise(() => fetch(redirect()))
         expect(response.status).toBe(400)
@@ -319,7 +349,7 @@ const signIns: ReadonlyArray<{
     server: { metadata: { scopes_supported: ["read", "offline_access"] } },
     run: (server) =>
       Effect.gen(function* () {
-        server.state.tokenBody = { access_token: "a2", token_type: "Bearer" }
+        server.state.token = { _tag: "Issue", body: { access_token: "a2", token_type: "Bearer" } }
         const { authorization, sent, redirect } = yield* signIn(server.url, { client_id: "client", scope: "read" })
         expect([sent.searchParams.get("scope"), sent.searchParams.has("prompt")]).toEqual([
           "read offline_access",
@@ -462,7 +492,7 @@ const signIns: ReadonlyArray<{
     name: "stores the token expiry on the effect clock",
     run: (server) =>
       Effect.gen(function* () {
-        server.state.tokenBody = { access_token: "a2", token_type: "Bearer", expires_in: 3600 }
+        server.state.token = { _tag: "Issue", body: { access_token: "a2", token_type: "Bearer", expires_in: 3600 } }
         yield* TestClock.setTime(1_000)
         const { authorization, redirect } = yield* signIn(server.url, { client_id: "client" })
         yield* authorization.submit(redirect().href)
@@ -584,7 +614,7 @@ const refreshes: ReadonlyArray<{
       metadata: { discovery: { authorizationServer: server.origin, resource: server.url } },
     }),
     run: async (server, saved) => {
-      server.state.token = "unavailable"
+      server.state.token = { _tag: "Unavailable" }
       expect(await (await saved.provider()).token()).toBe("a1")
       expect((await saved.stored())?.access).toBe("a1")
     },
@@ -663,7 +693,7 @@ const refreshes: ReadonlyArray<{
     name: "refreshes a refused token and retries with it, failing without signing out while the token endpoint answers 503",
     server: { guarded: true },
     run: async (server, saved) => {
-      server.state.token = "unavailable"
+      server.state.token = { _tag: "Unavailable" }
       const failed = failure(await connect(await saved.provider(), server.url))
       expect(failed).toBeInstanceOf(McpClient.ConnectError)
       expect(failed instanceof McpClient.ConnectError && [failed.answered, failed.message]).toEqual([
@@ -671,7 +701,7 @@ const refreshes: ReadonlyArray<{
         "Could not refresh the OAuth token: HTTP 503 (temporarily_unavailable)",
       ])
       expect((await saved.stored())?.access).toBe("a1")
-      server.state.token = "ok"
+      server.state.token = issue()
       expect(Exit.isSuccess(await connect(await saved.provider(), server.url))).toBe(true)
       expect(server.state.tokens.map((body) => body.get("refresh_token"))).toEqual(["r1", "r1"])
       const value = await saved.stored()
@@ -696,7 +726,7 @@ const refreshes: ReadonlyArray<{
     name: "signs out when the token endpoint answers invalid_grant",
     server: { guarded: true },
     run: async (server, saved) => {
-      server.state.token = "invalid_grant"
+      server.state.token = { _tag: "Reject", error: "invalid_grant" }
       expect(failure(await connect(await saved.provider(), server.url))).toBeInstanceOf(McpClient.NeedsAuthError)
       expect(await saved.stored()).toBeUndefined()
     },
@@ -713,7 +743,7 @@ const refreshes: ReadonlyArray<{
   {
     name: "names only the error code of a token endpoint that answers without an OAuth error",
     run: async (server, saved) => {
-      server.state.token = "html"
+      server.state.token = { _tag: "Html" }
       const error = await unauthorized(await saved.provider(), server.url)
       expect(error instanceof OAuthError && error.message).toBe("Could not refresh the OAuth token: server_error")
       expect((await saved.stored())?.access).toBe("a1")
@@ -739,7 +769,7 @@ const refreshes: ReadonlyArray<{
   {
     name: "keeps the credential when the refresh times out",
     run: async (server, saved) => {
-      server.state.token = "hang"
+      server.state.token = { _tag: "Hang" }
       const error = await saved.first.runPromise(
         Effect.gen(function* () {
           const credentials = yield* Credential.Service

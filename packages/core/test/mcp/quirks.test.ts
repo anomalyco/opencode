@@ -6,13 +6,14 @@ import { ConfigMCP } from "@opencode/schema/config/mcp"
 import { Environment } from "@opencode/core/environment/index"
 import { EnvironmentUnavailable } from "@opencode/core/environment/unavailable"
 import { McpTarget } from "@opencode/core/mcp/target"
-import { Effect, Fiber, Layer, type Scope } from "effect"
+import { Effect, Fiber, Layer, Schema, type Scope } from "effect"
 import { TestClock } from "effect/testing"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import { serve, type Era, type Fixture } from "./fixture/http"
 import { README, type Spec } from "./fixture/server"
-import { remote, stdio, until, world, type Place } from "./harness"
+import { isRecord } from "@opencode/util/record"
+import { first, remote, stdio, world, type Place } from "./harness"
 
 const it = testEffect(Layer.empty)
 
@@ -20,20 +21,21 @@ const hold = () => new Promise<Response>(() => {})
 const rpc = (id: unknown, result: Record<string, unknown>) => Response.json({ jsonrpc: "2.0", id, result })
 const rpcError = (id: unknown, code: number, message: string, status = 200) =>
   Response.json({ jsonrpc: "2.0", id, error: { code, message } }, { status })
-const params = (body: Record<string, unknown> | undefined) => (body?.params ?? {}) as Record<string, unknown>
+const untouched = () => () => undefined
 
 // Servers in the wild that bend the protocol, each against one Location connected over HTTP.
 const quirks: ReadonlyArray<{
   readonly name: string
   readonly server: Spec & { readonly era: Era }
-  readonly config?: Partial<ConfigMCP.Remote>
-  readonly intercept?: (server: Fixture) => Parameters<Fixture["intercept"]>[0]
+  readonly config: Partial<ConfigMCP.Remote>
+  readonly intercept: (server: Fixture) => Parameters<Fixture["intercept"]>[0]
   readonly check: (place: Place, server: Fixture) => Effect.Effect<void, unknown, Scope.Scope>
 }> = [
   {
     // Spring AI answers methods it has no handler for, the version probe included, with a 500.
     name: "a server that answers the version probe with HTTP 500 speaks legacy",
     server: { era: "legacy" },
+    config: {},
     intercept: () => (_, body) =>
       body?.method === "server/discover" ? new Response("Missing handler", { status: 500 }) : undefined,
     check: (place, server) =>
@@ -45,6 +47,7 @@ const quirks: ReadonlyArray<{
   {
     name: "a legacy server that answers a missing method with 404 keeps its session (#60583)",
     server: { era: "legacy" },
+    config: {},
     intercept: () => (_, body) =>
       body?.method === "resources/templates/list" ? rpcError(body.id, -32601, "Method not found", 404) : undefined,
     check: (place, server) =>
@@ -57,6 +60,7 @@ const quirks: ReadonlyArray<{
   {
     name: "a modern tool call whose mirrored header went stale relists and retries once",
     server: { era: "modern" },
+    config: {},
     intercept: (server) => (request, body) => {
       if (body?.method === "tools/list")
         return rpc(body.id, {
@@ -85,6 +89,8 @@ const quirks: ReadonlyArray<{
   {
     name: "a server without resources is never asked for them",
     server: { era: "legacy", resources: false },
+    config: {},
+    intercept: untouched,
     check: (place, server) =>
       Effect.gen(function* () {
         expect(yield* place.mcp.resourceCatalog()).toEqual({ resources: [], templates: [] })
@@ -95,6 +101,7 @@ const quirks: ReadonlyArray<{
   {
     name: "resources still list when template listing is not implemented",
     server: { era: "modern" },
+    config: {},
     intercept: () => (_, body) =>
       body?.method === "resources/templates/list" ? rpcError(body.id, -32601, "Method not found") : undefined,
     check: (place) =>
@@ -107,6 +114,7 @@ const quirks: ReadonlyArray<{
     // One unusable tool must not hide the others. Fields of the wrong type are dropped, not the tool.
     name: "unusable tools are skipped and malformed fields dropped",
     server: { era: "legacy" },
+    config: {},
     intercept: () => (_, body) =>
       body?.method === "tools/list"
         ? rpc(body.id, {
@@ -159,6 +167,7 @@ const quirks: ReadonlyArray<{
     // Zoom's meeting_delete declares an object and returns nothing for the REST API's 204.
     name: "results that miss the tool's output schema still succeed",
     server: { era: "modern" },
+    config: {},
     intercept: () => (_, body) =>
       body?.method === "tools/list"
         ? rpc(body.id, {
@@ -189,7 +198,10 @@ const quirks: ReadonlyArray<{
     server: { era: "modern" },
     config: { oauth: undefined },
     intercept: () => (request, body) =>
-      body?.method === "tools/call" && (params(body).arguments as { n?: number } | undefined)?.n === 2
+      body?.method === "tools/call" &&
+      isRecord(body.params) &&
+      isRecord(body.params.arguments) &&
+      body.params.arguments.n === 2
         ? new Response(null, {
             status: 403,
             headers: {
@@ -207,44 +219,61 @@ const quirks: ReadonlyArray<{
   {
     name: "a legacy URL elicitation settles when the server says it finished",
     server: { era: "legacy" },
+    config: {},
+    intercept: untouched,
     check: (place, server) =>
       Effect.gen(function* () {
         const call = yield* place.mcp.callTool({ server: "fixture", name: "confirm" }).pipe(Effect.forkScoped)
-        const [form] = yield* until("the form", place.forms.list(), (forms) => forms.length === 1)
-        yield* server.complete(String((form!.metadata as { elicitationID: string }).elicitationID))
+        const form = yield* first("the form", place.forms.list())
+        yield* server.complete(String(form.metadata?.elicitationID))
         expect((yield* Fiber.join(call)).structured).toEqual({ action: "accept" })
-        expect(yield* place.forms.state(form!.id)).toEqual({ status: "answered", answer: { elicitation: true } })
+        expect(yield* place.forms.state(form.id)).toEqual({ status: "answered", answer: { elicitation: true } })
       }),
   },
-  ...(["catalog", "tools/call", "prompts/get", "resources/read"] as const).map((method) => ({
+  ...(
+    ["tools/list", "tools/call", "prompts/get", "resources/read"] as const satisfies ReadonlyArray<
+      keyof typeof timedOut
+    >
+  ).map((method) => ({
     name: `a server that never answers ${method} times out`,
     server: { era: "modern" as const },
-    config: { timeout: method === "catalog" ? { catalog: 10 } : { execution: 10 } },
+    config: { timeout: method === "tools/list" ? { catalog: 10 } : { execution: 10 } },
     intercept: () => (_: Request, body: Record<string, unknown> | undefined) =>
-      body?.method === (method === "catalog" ? "tools/list" : method) ? hold() : undefined,
+      body?.method === method ? hold() : undefined,
     check: (place: Place) =>
       Effect.gen(function* () {
-        const outcome =
-          method === "catalog"
-            ? place.status("fixture").pipe(Effect.map((status) => (status?.status === "failed" ? status.error : "")))
-            : Effect.flip<unknown, Error, never>(
-                method === "tools/call"
-                  ? place.mcp.callTool({ server: "fixture", name: "echo" })
-                  : method === "prompts/get"
-                    ? place.mcp.prompt({ server: "fixture", name: "greet", args: { name: "x" } })
-                    : place.mcp.readResource({ server: "fixture", uri: README.uri }),
-              ).pipe(Effect.map((error) => error.message))
-        expect(yield* outcome).toContain("Request timed out")
+        expect(yield* timedOut[method](place)).toContain("Request timed out")
       }),
   })),
 ]
+
+// How each request that never gets an answer shows: listing tools fails the connect, the rest fail the call.
+const timedOut = {
+  "tools/list": (place: Place) =>
+    place.status("fixture").pipe(Effect.map((status) => (status?.status === "failed" ? status.error : ""))),
+  "tools/call": (place: Place) =>
+    place.mcp.callTool({ server: "fixture", name: "echo" }).pipe(
+      Effect.flip,
+      Effect.map((error) => error.message),
+    ),
+  "prompts/get": (place: Place) =>
+    place.mcp.prompt({ server: "fixture", name: "greet", args: { name: "x" } }).pipe(
+      Effect.flip,
+      Effect.map((error) => error.message),
+    ),
+  "resources/read": (place: Place) =>
+    place.mcp.readResource({ server: "fixture", uri: README.uri }).pipe(
+      Effect.flip,
+      Effect.map((error) => error.message),
+    ),
+} satisfies Record<string, (place: Place) => Effect.Effect<string, unknown>>
 
 describe("MCP protocol quirks", () => {
   for (const row of quirks)
     it.live(row.name, () =>
       Effect.gen(function* () {
         const server = yield* serve(row.server)
-        if (row.intercept) server.intercept(row.intercept(server))
+        server.intercept(row.intercept(server))
         const place = yield* (yield* world).open({ servers: { fixture: remote(server.url, row.config) } })
         yield* place.settled("fixture")
         yield* row.check(place, server)
@@ -276,7 +305,7 @@ describe("MCP protocol quirks", () => {
   it.live("a stdio server that ignores the version probe speaks legacy", () =>
     Effect.gen(function* () {
       // The probe waits out the startup timeout before falling back; Windows needs room to start Bun.
-      const config = stdio({ era: "legacy", silent: true } as Spec & { era: "legacy" }, { timeout: { startup: 1_000 } })
+      const config = stdio({ era: "legacy", silent: true }, { timeout: { startup: 1_000 } })
       const place = yield* (yield* world).open({ servers: { fixture: config } })
       expect(yield* place.settled("fixture")).toEqual({ status: "connected" })
     }),
@@ -340,36 +369,42 @@ describe("MCP config boundary", () => {
   })
 
   // Odd but schema-valid configs only fail their own server; nothing they hold dials out or runs.
+  // Each optional field is left out or given an odd value.
   const odd = FastCheck.oneof(
-    FastCheck.record({
-      type: FastCheck.constant("remote" as const),
-      url: FastCheck.constantFrom("", "not a url", "http://[::1", "http://127.0.0.1:1/mcp"),
-      oauth: FastCheck.constantFrom(
-        undefined,
-        false as const,
-        {},
-        { redirect_uri: "" },
-        { redirect_uri: "not a url" },
-        { auth_server_metadata_url: "::" },
-      ),
-      headers: FastCheck.constantFrom(undefined, {}, { "": "" }, { "x-a": "\n" }),
-      protocol: FastCheck.constantFrom(undefined, "legacy" as const, "2026-07-28" as const),
-      timeout: FastCheck.constantFrom(undefined, {}, { startup: 1 }),
-      pool: FastCheck.boolean(),
-      disabled: FastCheck.constantFrom(undefined, false, true),
-    }),
-    FastCheck.record({
-      type: FastCheck.constant("local" as const),
-      command: FastCheck.constantFrom(
-        [],
-        [""],
-        ["opencode-missing-mcp-server"],
-        ["opencode-missing-mcp-server", "--x"],
-      ),
-      cwd: FastCheck.constantFrom(undefined, "", "~", "../..", "missing"),
-      environment: FastCheck.constantFrom(undefined, {}, { "": "" }),
-      pool: FastCheck.boolean(),
-    }),
+    FastCheck.record(
+      {
+        type: FastCheck.constant("remote" as const),
+        url: FastCheck.constantFrom("", "not a url", "http://[::1", "http://127.0.0.1:1/mcp"),
+        oauth: FastCheck.constantFrom(
+          false as const,
+          {},
+          { redirect_uri: "" },
+          { redirect_uri: "not a url" },
+          { auth_server_metadata_url: "::" },
+        ),
+        headers: FastCheck.constantFrom({}, { "": "" }, { "x-a": "\n" }),
+        protocol: FastCheck.constantFrom("legacy" as const, "2026-07-28" as const),
+        timeout: FastCheck.constantFrom({}, { startup: 1 }),
+        pool: FastCheck.boolean(),
+        disabled: FastCheck.boolean(),
+      },
+      { requiredKeys: ["type", "url", "pool"] },
+    ),
+    FastCheck.record(
+      {
+        type: FastCheck.constant("local" as const),
+        command: FastCheck.constantFrom(
+          [],
+          [""],
+          ["opencode-missing-mcp-server"],
+          ["opencode-missing-mcp-server", "--x"],
+        ),
+        cwd: FastCheck.constantFrom("", "~", "../..", "missing"),
+        environment: FastCheck.constantFrom({}, { "": "" }),
+        pool: FastCheck.boolean(),
+      },
+      { requiredKeys: ["type", "command", "pool"] },
+    ),
   )
 
   it.live("settles every odd server without touching the others", () =>
@@ -379,7 +414,7 @@ describe("MCP config boundary", () => {
       yield* place.settled("fixture")
       const configs = FastCheck.sample(odd, { numRuns: 40, seed: 66931 })
       for (const [index, config] of configs.entries())
-        yield* place.mcp.add(`odd${index}`, config as typeof ConfigMCP.Server.Type)
+        yield* place.mcp.add(`odd${index}`, Schema.decodeUnknownSync(ConfigMCP.Server)(config))
       for (const index of configs.keys()) {
         const status = yield* place.settled(`odd${index}`)
         expect(["failed", "needs_auth", "disabled"]).toContain(status?.status ?? "missing")

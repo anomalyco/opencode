@@ -23,7 +23,7 @@ const SESSION = Session.ID.make("ses_mcp_tool")
 const setup = Effect.gen(function* () {
   const server = yield* serve({ era: "modern", events: true })
   const asked: Permission.AssertInput[] = []
-  const decision = { current: Effect.void as Effect.Effect<void, Permission.Error> }
+  const decision: { current: Effect.Effect<void, Permission.Error> } = { current: Effect.void }
   const places = yield* world
   const permission = permissionLayer({
     assert: (input) => Effect.suspend(() => (asked.push(input), decision.current)),
@@ -109,9 +109,9 @@ describe("MCP tools", () => {
       // Names match V1's sanitization.
       expect(McpTool.name("context 7", "resolve.library/id")).toBe("context_7_resolve_library_id")
       const snapshot = yield* tools.snapshot()
-      expect(codeModeListings(snapshot.codeModeCatalog!).find((tool) => tool.path === "fixture.typed")?.line).toContain(
-        "ok: boolean",
-      )
+      const catalog = snapshot.codeModeCatalog
+      if (!catalog) return yield* Effect.die(new Error("expected a Code Mode catalog"))
+      expect(codeModeListings(catalog).find((tool) => tool.path === "fixture.typed")?.line).toContain("ok: boolean")
       expect(snapshot.definitions.find((tool) => tool.name === "direct_echo")?.inputSchema).not.toHaveProperty(
         "properties.sessionID",
       )

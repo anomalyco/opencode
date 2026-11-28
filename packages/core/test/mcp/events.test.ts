@@ -15,13 +15,14 @@ const eventServer = Effect.fnUntraced(function* (
   input: { offers?: boolean; declares?: boolean; protocol?: "legacy" } = {},
 ) {
   const [client, server] = InMemoryTransport.createLinkedPair()
-  const state = {
-    capabilities: undefined as unknown,
-    lists: [] as unknown[],
-    streams: [] as Array<{ id: string | number; params: unknown }>,
-    listens: [] as Array<{ id: string | number; params: unknown }>,
-    cancelled: [] as unknown[],
-  }
+  type Request = { readonly id: string | number; readonly params: unknown }
+  const state: {
+    capabilities: unknown
+    lists: unknown[]
+    streams: Request[]
+    listens: Request[]
+    cancelled: unknown[]
+  } = { capabilities: undefined, lists: [], streams: [], listens: [], cancelled: [] }
   const reply = (id: string | number, result: Record<string, unknown>) =>
     server.send({ jsonrpc: "2.0", id, result: { resultType: "complete", ...result } })
   const capabilities =
@@ -232,7 +233,7 @@ describe("MCP events client", () => {
     }),
   )
 
-  it.live("routes concurrent streams by subscription id", () =>
+  it.live("routes concurrent streams by subscription id, and cancels each once its consumer stops reading", () =>
     Effect.gen(function* () {
       const server = yield* eventServer()
       const events = required(server.events)
@@ -248,20 +249,7 @@ describe("MCP events client", () => {
       yield* server.event(streamA.id, "for-a")
       expect(yield* Fiber.join(a)).toMatchObject({ value: { eventId: "for-a" } })
       expect(yield* Fiber.join(b)).toMatchObject({ value: { eventId: "for-b" } })
-    }),
-  )
-
-  it.live("cancels the request when the consumer stops reading", () =>
-    Effect.gen(function* () {
-      const server = yield* eventServer()
-      const head = yield* Stream.runHead(required(server.events).stream({ name: "job.finished" })).pipe(
-        Effect.forkChild({ startImmediately: true }),
-      )
-      yield* reached(() => server.state.streams.length === 1)
-      const id = server.state.streams[0].id
-      yield* server.notify("active", id, { cursor: null, truncated: false, heartbeatMs: 30_000 })
-      expect(yield* Fiber.join(head)).toMatchObject({ value: { type: "active", cursor: null } })
-      yield* reached(() => server.state.cancelled.includes(id))
+      yield* reached(() => [streamA.id, streamB.id].every((id) => server.state.cancelled.includes(id)))
     }),
   )
 

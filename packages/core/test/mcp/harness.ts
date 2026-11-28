@@ -22,7 +22,7 @@ import { Skill } from "@opencode/core/skill"
 import { State } from "@opencode/core/state"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
-import { Context, Effect, Exit, Layer, Scope, Stream } from "effect"
+import { absurd, Context, Effect, Exit, Layer, Option, Schema, Scope, Stream } from "effect"
 import { Image } from "@opencode/core/image"
 import { Permission } from "@opencode/core/permission"
 import { Tool } from "@opencode/core/tool"
@@ -37,7 +37,7 @@ import { registerIntegrationPolicy } from "../fixture/policy"
 import { TestDatabase } from "../lib/database"
 import { eventually } from "../lib/eventually"
 import { host } from "../plugin/host"
-import type { Spec } from "./fixture/server"
+import type { StdioSpec } from "./fixture/server"
 
 /** Waits up to 10 seconds of real time for `predicate`, failing with `label` and the last value. */
 export const until = <A, E, R>(label: string, effect: Effect.Effect<A, E, R>, predicate: (value: A) => boolean) =>
@@ -51,6 +51,27 @@ export const until = <A, E, R>(label: string, effect: Effect.Effect<A, E, R>, pr
     ),
   )
 
+/** Waits for `effect` to give a first item, and returns it. */
+export const first = <A, E, R>(label: string, effect: Effect.Effect<ReadonlyArray<A>, E, R>) =>
+  until(label, effect, (list) => list.length > 0).pipe(
+    Effect.flatMap((list) => (list[0] === undefined ? Effect.die(new Error(`No ${label}`)) : Effect.succeed(list[0]))),
+  )
+
+/** A status a server settled on, or undefined while it is still starting. */
+export const settledOf = (status: Mcp.Status) => {
+  switch (status.status) {
+    case "pending":
+      return undefined
+    case "connected":
+    case "disabled":
+    case "failed":
+    case "needs_auth":
+      return status
+    default:
+      return absurd<undefined>(status)
+  }
+}
+
 /** Two directories that exist, for Locations that must differ. */
 export const DIRECTORIES = [import.meta.dir, path.join(import.meta.dir, "fixture")].map((item) =>
   AbsolutePath.make(item),
@@ -60,10 +81,7 @@ export const remote = (url: string, fields: Partial<ConfigMCP.Remote> = {}) =>
   new ConfigMCP.Remote({ type: "remote", url, oauth: false, ...fields })
 
 /** The fixture as a local server. `pids` names a file each process appends its pid to. */
-export const stdio = (
-  spec: Spec & { readonly era: "modern" | "legacy" },
-  fields: Partial<ConfigMCP.Local> & { readonly pids?: string } = {},
-) =>
+export const stdio = (spec: StdioSpec, fields: Partial<ConfigMCP.Local> & { readonly pids?: string } = {}) =>
   new ConfigMCP.Local({
     type: "local",
     command: [process.execPath, path.join(import.meta.dir, "fixture/stdio.ts")],
@@ -223,14 +241,26 @@ export const world = Effect.gen(function* () {
       tools: Context.get(context, Tool.Service),
       mcpTool: Context.get(context, McpTool.Service),
       events,
+      /** The events of one kind this Location saw, decoded, with where they fall among all its events. */
+      published: <A>(definition: {
+        readonly type: string
+        readonly data: Schema.Codec<A, unknown>
+      }): Array<{ readonly position: number; readonly data: A }> =>
+        events.flatMap((event, position) =>
+          event.type === definition.type
+            ? Option.toArray(Schema.decodeUnknownOption(definition.data)(event.data)).map((data) => ({
+                position,
+                data,
+              }))
+            : [],
+        ),
       run,
       status,
       /** Waits until the server is no longer pending, and returns its status. */
       settled: (name: string) =>
-        until(`${name} to settle`, status(name), (value) => value !== undefined && value.status !== "pending").pipe(
-          Effect.flatMap((value) =>
-            value ? Effect.succeed(value) : Effect.die(new Error(`${name} is not configured`)),
-          ),
+        first(
+          `${name} to settle`,
+          status(name).pipe(Effect.map((value) => Option.toArray(Option.fromNullishOr(value && settledOf(value))))),
         ),
       /** Replaces the config and announces it, as editing a config file does. */
       configure: (configuration: Configuration) =>

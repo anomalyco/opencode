@@ -127,37 +127,13 @@ testEffect(Layer.empty).effect("closes a process that finishes spawning after cl
     const release = yield* Deferred.make<void>()
     const exited = yield* Deferred.make<ExitCode>()
     const signals: Array<string> = []
-    const environment = Layer.succeed(
-      Environment.Service,
-      Environment.Service.of({
-        id: Environment.localID,
-        local: true,
-        path,
-        files: Environment.makeFiles(Environment.makeMemoryDriver()),
-        spawner: ChildProcessSpawner.make(() =>
-          Effect.gen(function* () {
-            yield* Deferred.succeed(spawning, undefined)
-            yield* Deferred.await(release)
-            return makeHandle({
-              pid: ProcessId(1),
-              exitCode: Deferred.await(exited),
-              isRunning: Deferred.isDone(exited).pipe(Effect.map((done) => !done)),
-              kill: (options) =>
-                Effect.sync(() => signals.push(options?.killSignal ?? "SIGTERM")).pipe(
-                  Effect.andThen(Deferred.succeed(exited, ExitCode(143))),
-                ),
-              stdin: Sink.drain,
-              stdout: Stream.never,
-              stderr: Stream.empty,
-              all: Stream.never,
-              getInputFd: () => Sink.drain,
-              getOutputFd: () => Stream.empty,
-              unref: Effect.succeed(Effect.void),
-            })
-          }),
-        ),
-      }),
-    )
+    const environment = spawnerLayer({
+      stdout: Stream.never,
+      spawned: Deferred.succeed(spawning, undefined).pipe(Effect.andThen(Deferred.await(release))),
+      exitCode: Deferred.await(exited),
+      kill: (signal) =>
+        Effect.sync(() => signals.push(signal)).pipe(Effect.andThen(Deferred.succeed(exited, ExitCode(143)))),
+    })
     const transport = yield* McpStdio.make({
       server: "spawning",
       command: "unused",
@@ -230,7 +206,10 @@ function chunks(bytes: Uint8Array, size: number) {
 function spawnerLayer(input: {
   stdout: Stream.Stream<Uint8Array>
   stderr?: Stream.Stream<Uint8Array>
-  kill?: () => Effect.Effect<unknown>
+  kill?: (signal: string) => Effect.Effect<unknown>
+  exitCode?: Effect.Effect<ExitCode>
+  /** Runs before the spawn returns. */
+  spawned?: Effect.Effect<void>
 }) {
   const driver = Environment.makeMemoryDriver()
   return Layer.succeed(
@@ -241,20 +220,23 @@ function spawnerLayer(input: {
       path,
       files: Environment.makeFiles(driver),
       spawner: ChildProcessSpawner.make(() =>
-        Effect.succeed(
-          makeHandle({
-            pid: ProcessId(1),
-            exitCode: Effect.succeed(ExitCode(0)),
-            isRunning: Effect.succeed(false),
-            kill: () => (input.kill ? Effect.asVoid(input.kill()) : Effect.void),
-            stdin: Sink.drain,
-            stdout: input.stdout,
-            stderr: input.stderr ?? Stream.empty,
-            all: Stream.empty,
-            getInputFd: () => Sink.drain,
-            getOutputFd: () => Stream.empty,
-            unref: Effect.succeed(Effect.void),
-          }),
+        (input.spawned ?? Effect.void).pipe(
+          Effect.as(
+            makeHandle({
+              pid: ProcessId(1),
+              exitCode: input.exitCode ?? Effect.succeed(ExitCode(0)),
+              isRunning: Effect.succeed(false),
+              kill: (options) =>
+                input.kill ? Effect.asVoid(input.kill(options?.killSignal ?? "SIGTERM")) : Effect.void,
+              stdin: Sink.drain,
+              stdout: input.stdout,
+              stderr: input.stderr ?? Stream.empty,
+              all: Stream.empty,
+              getInputFd: () => Sink.drain,
+              getOutputFd: () => Stream.empty,
+              unref: Effect.succeed(Effect.void),
+            }),
+          ),
         ),
       ),
     }),

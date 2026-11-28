@@ -2,125 +2,149 @@ import { describe, expect, test } from "bun:test"
 import { Client } from "@modelcontextprotocol/client"
 import { fromJsonSchema, McpServer } from "@modelcontextprotocol/server"
 import { McpSocketClient } from "@opencode/core/mcp/socket-client"
+import { absurd } from "effect"
 import FastCheck from "fast-check"
 
 // What a socket transport does with any interleaving of frames, starts, sends, closes and socket ends, against a model:
 // frames are delivered once each, in arrival order, from start until the transport closes; onclose fires once; the
 // socket is closed with 1000 only by close(); and sends and starts fail unless the transport is in a state to take them.
+// What a delivered frame makes its handler do: nothing, deliver another frame, or end the socket.
+type Then = "Nothing" | "Frame" | "End"
 type Op =
-  | { readonly _tag: "frame"; readonly valid: boolean; readonly then?: "frame" | "end" }
-  | { readonly _tag: "start" | "send" | "close" | "end" }
+  | { readonly _tag: "Frame"; readonly valid: boolean; readonly then: Then }
+  | { readonly _tag: "Start" | "Send" | "Close" | "End" }
+type Phase = { readonly _tag: "Ready" } | { readonly _tag: "Open" } | { readonly _tag: "Closed" }
 
 const op: FastCheck.Arbitrary<Op> = FastCheck.oneof(
-  FastCheck.record(
-    {
-      _tag: FastCheck.constant("frame" as const),
-      valid: FastCheck.boolean(),
-      then: FastCheck.constantFrom(undefined, "frame" as const, "end" as const),
-    },
-    { requiredKeys: ["_tag", "valid"] },
-  ),
   FastCheck.record({
-    _tag: FastCheck.constantFrom("start" as const, "send" as const, "close" as const, "end" as const),
+    _tag: FastCheck.constant("Frame" as const),
+    valid: FastCheck.boolean(),
+    then: FastCheck.constantFrom<Then>("Nothing", "Frame", "End"),
+  }),
+  FastCheck.record({
+    _tag: FastCheck.constantFrom("Start" as const, "Send" as const, "Close" as const, "End" as const),
   }),
 )
+
+const react = (then: Then, actions: { readonly frame: () => void; readonly end: () => void }) => {
+  switch (then) {
+    case "Nothing":
+      return
+    case "Frame":
+      return actions.frame()
+    case "End":
+      return actions.end()
+    default:
+      return absurd<void>(then)
+  }
+}
 
 describe("McpSocketClient", () => {
   test("delivers, sends and closes as the model says for any sequence", () =>
     FastCheck.assert(
       FastCheck.asyncProperty(FastCheck.array(op, { maxLength: 20 }), async (ops) => {
-        const socket = { sent: [] as string[], closed: [] as Array<number | undefined> }
+        const socket: { sent: string[]; closed: Array<number | undefined> } = { sent: [], closed: [] }
         const transport = McpSocketClient.make({
           send: (text) => void socket.sent.push(text),
           close: (code) => void socket.closed.push(code),
         })
-        const seen = { messages: [] as number[], errors: 0, closes: 0 }
+        const seen: { messages: number[]; errors: number; closes: number } = { messages: [], errors: 0, closes: 0 }
         // What each frame asks the transport to do once it is delivered, by id.
-        const after = new Map<number, "frame" | "end">()
+        const after = new Map<number, Then>()
         let next = 0
-        const frame = (valid: boolean, then?: "frame" | "end") => {
+        const frame = (valid: boolean, then: Then) => {
           const id = next++
-          if (then) after.set(id, then)
+          after.set(id, then)
           transport.deliver(valid ? JSON.stringify({ jsonrpc: "2.0", id, method: "ping" }) : "not json")
         }
         transport.onmessage = (message) => {
-          const id = Number((message as { id: number }).id)
+          const id = "id" in message ? Number(message.id) : -1
           seen.messages.push(id)
-          const then = after.get(id)
-          if (then === "frame") frame(true)
-          if (then === "end") transport.ended()
+          react(after.get(id) ?? "Nothing", { frame: () => frame(true, "Nothing"), end: () => transport.ended() })
         }
         transport.onerror = () => void seen.errors++
         transport.onclose = () => void seen.closes++
 
-        type Item = { readonly id: number; readonly valid: boolean; readonly then?: "frame" | "end" }
-        const model = {
-          phase: "ready" as "ready" | "open" | "closed",
+        type Item = { readonly id: number; readonly valid: boolean; readonly then: Then }
+        const model: {
+          phase: Phase
+          next: number
+          queue: Item[]
+          flushing: boolean
+          delivered: number[]
+          errors: number
+          closes: number
+          closed: number[]
+          sent: number
+        } = {
+          phase: { _tag: "Ready" },
           next: 0,
-          queue: [] as Item[],
+          queue: [],
           flushing: false,
-          delivered: [] as number[],
+          delivered: [],
           errors: 0,
           closes: 0,
-          closed: [] as number[],
+          closed: [],
           sent: 0,
         }
-        const arrive = (valid: boolean, then?: "frame" | "end") => {
+        const arrive = (valid: boolean, then: Then) => {
           const item = { id: model.next++, valid, then }
-          if (model.phase === "closed") return
+          if (model.phase._tag === "Closed") return
           model.queue.push(item)
-          if (model.phase === "open") flush()
+          if (model.phase._tag === "Open") flush()
         }
         const flush = () => {
           if (model.flushing) return
           model.flushing = true
-          while (model.phase === "open" && model.queue.length > 0) {
-            const item = model.queue.shift()!
+          for (
+            let item = model.queue.shift();
+            item;
+            item = model.phase._tag === "Open" ? model.queue.shift() : undefined
+          ) {
             if (!item.valid) {
               model.errors++
               continue
             }
             model.delivered.push(item.id)
-            if (item.then === "frame") arrive(true)
-            if (item.then === "end") end()
+            react(item.then, { frame: () => arrive(true, "Nothing"), end })
           }
           model.flushing = false
         }
         const end = () => {
-          if (model.phase === "closed") return
-          model.phase = "closed"
+          if (model.phase._tag === "Closed") return
+          model.phase = { _tag: "Closed" }
           model.queue = []
           model.closes++
         }
 
         for (const step of ops) {
           switch (step._tag) {
-            case "frame":
+            case "Frame":
               arrive(step.valid, step.then)
               frame(step.valid, step.then)
               break
-            case "end":
+            case "End":
               end()
               transport.ended()
               break
-            case "send": {
+            case "Send": {
               const sent = await transport.send({ jsonrpc: "2.0", id: "out", method: "ping" }).then(
                 () => true,
                 () => false,
               )
-              expect(sent).toBe(model.phase === "open")
+              expect(sent).toBe(model.phase._tag === "Open")
               if (sent) model.sent++
               break
             }
-            case "close":
-              if (model.phase !== "closed") model.closed.push(1000)
+            case "Close":
+              if (model.phase._tag !== "Closed") model.closed.push(1000)
               end()
               await transport.close()
               break
-            case "start": {
-              const ready = model.phase === "ready"
+            case "Start": {
+              const ready = model.phase._tag === "Ready"
               if (ready) {
-                model.phase = "open"
+                model.phase = { _tag: "Open" }
                 flush()
               }
               const started = await transport.start().then(
@@ -128,7 +152,10 @@ describe("McpSocketClient", () => {
                 () => false,
               )
               expect(started).toBe(ready)
+              break
             }
+            default:
+              absurd(step)
           }
         }
         expect(seen.messages).toEqual(model.delivered)

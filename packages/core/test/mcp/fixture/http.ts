@@ -4,10 +4,10 @@ import {
   type McpServer,
 } from "@modelcontextprotocol/server"
 import { isRecord } from "@opencode/util/record"
-import { Deferred, Effect, Exit, Queue } from "effect"
-import { make, type Spec, type State } from "./server"
+import { absurd, Deferred, Effect, Exit, Queue } from "effect"
+import { make, type Era, type Spec, type State } from "./server"
 
-export type Era = "modern" | "legacy"
+export type { Era }
 
 type Interceptor = (
   request: Request,
@@ -23,14 +23,14 @@ export const serve = (spec: Spec & { readonly era: Era }) =>
   Effect.acquireRelease(
     Effect.gen(function* () {
       const state: State = { added: [] }
-      const seen = {
-        initializations: 0,
-        discovers: 0,
-        lists: 0,
-        calls: [] as string[],
-        sessions: new Set<string>(),
-        methods: [] as string[],
-      }
+      const seen: {
+        initializations: number
+        discovers: number
+        lists: number
+        readonly calls: string[]
+        readonly sessions: Set<string>
+        readonly methods: string[]
+      } = { initializations: 0, discovers: 0, lists: 0, calls: [], sessions: new Set(), methods: [] }
       const streams = new Set<EventStream>()
       // Requests the server is still answering; an open event stream counts only until its response starts.
       const inflight = { count: 0 }
@@ -38,10 +38,7 @@ export const serve = (spec: Spec & { readonly era: Era }) =>
       const interceptors: Interceptor[] = []
       const sessions = new Map<string, { server: McpServer; transport: WebStandardStreamableHTTPServerTransport }>()
       const strays: McpServer[] = []
-      const modern =
-        spec.era === "modern"
-          ? createMcpHandler(() => make(spec, state, () => modern?.notify.toolsChanged()), { legacy: "reject" })
-          : undefined
+      const modern = modernHandler(spec, state)
       const changed = () => {
         for (const session of sessions.values()) void session.server.sendToolListChanged()
       }
@@ -232,4 +229,20 @@ function events(
     }),
     { headers: { "content-type": "text/event-stream" } },
   )
+}
+
+// A 2026-07-28 server is one handler for every request; a legacy one keeps a transport per session.
+function modernHandler(spec: Spec & { readonly era: Era }, state: State) {
+  switch (spec.era) {
+    case "modern": {
+      const handler = createMcpHandler(() => make(spec, state, () => handler.notify.toolsChanged()), {
+        legacy: "reject",
+      })
+      return handler
+    }
+    case "legacy":
+      return undefined
+    default:
+      return absurd<undefined>(spec.era)
+  }
 }

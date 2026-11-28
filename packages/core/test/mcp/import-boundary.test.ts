@@ -54,11 +54,10 @@ type Metafile = {
 function sdkChain(metadata: Metafile, entry: string) {
   const parents = new Map<string, string | undefined>([[entry, undefined]])
   const pending = [entry]
-  while (pending.length > 0) {
-    const current = pending.pop()!
+  for (let current = pending.pop(); current !== undefined; current = pending.pop()) {
     if (current.includes("@modelcontextprotocol")) {
       const chain = [current]
-      while (parents.get(chain[0]!)) chain.unshift(parents.get(chain[0]!)!)
+      for (let parent = parents.get(current); parent !== undefined; parent = parents.get(parent)) chain.unshift(parent)
       return chain
     }
     for (const item of metadata.inputs[current]?.imports ?? []) {

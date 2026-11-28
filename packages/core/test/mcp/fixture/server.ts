@@ -1,4 +1,10 @@
-import { inputRequired, inputResponse, McpServer, ResourceTemplate } from "@modelcontextprotocol/server"
+import {
+  inputRequired,
+  inputResponse,
+  McpServer,
+  ResourceTemplate,
+  type CallToolResult,
+} from "@modelcontextprotocol/server"
 import { skillEntry, SkillsExtension } from "@modelcontextprotocol/server/ext/skills"
 
 // The one MCP server every MCP test talks to. It is served in process over Streamable HTTP (both eras), over stdio by
@@ -6,13 +12,18 @@ import { skillEntry, SkillsExtension } from "@modelcontextprotocol/server/ext/sk
 // MCP server SDK, so the stdio child starts quickly.
 
 export interface Spec {
-  /** Offers MCP Skills: one `deploy` skill. */
-  readonly skills?: boolean
+  /** Offers MCP Skills: one `deploy` skill, or a skill at each folder given, below `skill://` or another base. */
+  readonly skills?: boolean | ReadonlyArray<{ readonly path: string; readonly base?: string }>
   /** Advertises MCP Events; the HTTP harness answers the events requests. */
   readonly events?: boolean
   /** Offers no resources. */
   readonly resources?: false
 }
+
+export type Era = "modern" | "legacy"
+
+/** The fixture over stdio. `silent` is a legacy server that never answers requests it doesn't know. */
+export type StdioSpec = Spec & { readonly era: Era; readonly silent?: boolean }
 
 /** What the server keeps across the instances it creates: modern HTTP builds one per request. */
 export interface State {
@@ -147,7 +158,9 @@ export function make(spec: Spec, state: State, changed: () => void) {
         return Promise.resolve({ content: [], structuredContent: inputResponse(responses, "roots") })
       }
       case "result":
-        return Promise.resolve(args.result as { content: [] })
+        return isResult(args.result)
+          ? Promise.resolve(args.result)
+          : Promise.reject(new Error("result takes a tool result"))
       case "typed":
         return Promise.resolve({ content: [], structuredContent: { ok: true } })
       case "change":
@@ -178,12 +191,23 @@ export function make(spec: Spec, state: State, changed: () => void) {
       Promise.resolve({ contents: [{ uri: uri.href, text: uri.href }] }),
     )
   }
+  const listed = Array.isArray(spec.skills)
+    ? Promise.all(
+        spec.skills.map((folder) =>
+          skillEntry(
+            folder.path,
+            { "SKILL.md": `---\nname: ${folder.path.split("/").at(-1)}\ndescription: ${folder.path}\n---\n` },
+            { baseUri: folder.base },
+          ),
+        ),
+      )
+    : entries
   if (spec.skills)
     new SkillsExtension({
       source: {
-        list: () => entries.then((skills) => ({ skills })),
+        list: () => listed.then((skills) => ({ skills })),
         get: (uri) =>
-          Promise.all([entries, unlisted]).then(([skills, hidden]) =>
+          Promise.all([listed, unlisted]).then(([skills, hidden]) =>
             [...skills, hidden].find((skill) => skill.uri === uri),
           ),
         read: (uri) => {
@@ -191,7 +215,7 @@ export function make(spec: Spec, state: State, changed: () => void) {
             uri === "skill://billing/disputes/SKILL.md"
               ? DISPUTES
               : uri.startsWith("skill://deploy/")
-                ? SKILL_FILES[uri.slice("skill://deploy/".length) as keyof typeof SKILL_FILES]
+                ? new Map(Object.entries(SKILL_FILES)).get(uri.slice("skill://deploy/".length))
                 : undefined
           return Promise.resolve(
             text === undefined ? undefined : { text: state.tampered ? `${text.slice(0, -1)}!` : text },
@@ -201,3 +225,6 @@ export function make(spec: Spec, state: State, changed: () => void) {
     }).attach(server)
   return server
 }
+
+const isResult = (value: unknown): value is CallToolResult =>
+  typeof value === "object" && value !== null && "content" in value && Array.isArray(value.content)
