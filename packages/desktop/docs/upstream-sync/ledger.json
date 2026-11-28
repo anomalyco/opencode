@@ -2,12 +2,12 @@
   "generated_at": "2026-11-29",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "cedabc4eda67cafd162fc8f5f7ca0eba69c19c00",
+  "upstream_head": "44026ef1b459496151596cd4e7be08af491b380a",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "04d3f8282b",
-  "post_1114_commit_count": 873,
-  "post_1114_in_ledger": 334,
+  "rune_desktop_head": "36ed928da4",
+  "post_1114_commit_count": 874,
+  "post_1114_in_ledger": 335,
   "post_1114_skipped": 539,
   "post_1114_skipped_breakdown": {
     "test-only": 38,
@@ -18,10 +18,10 @@
     "server-core-ai-codemode-internal": 318
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 355,
+  "total_ledger_rows": 356,
   "status_counts": {
     "have it": 266,
-    "not applicable": 87,
+    "not applicable": 88,
     "differs on purpose": 1,
     "partly": 1,
     "missing": 0
@@ -8912,6 +8912,32 @@
       "size": "XS",
       "status": "not applicable",
       "status_evidence": "Not applicable to Rune desktop: server-side packages/core/src/machine/*, packages/server/src/handlers/session.ts, and regenerated TS SDK declaredStatuses only; crates/opencode-kit/src/wire_error.rs already decodes HTTP 503 ServiceUnavailableError {_tag, message} payloads natively. [verified-hunks]",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-335",
+      "window": "post-1120",
+      "pr": 67020,
+      "sha": "44026ef1b4",
+      "title": "fix(core): return typed 503 for filesystem and pty on bare workerd locations",
+      "merged": "2026-11-28",
+      "packages": [
+        "core",
+        "server",
+        "protocol",
+        "client"
+      ],
+      "main_files": [
+        "packages/protocol/src/groups/fs.ts",
+        "packages/protocol/src/groups/pty.ts",
+        "packages/client/src/promise/generated/client.ts"
+      ],
+      "summary": "Maps unsupported filesystem and PTY operations on bare workerd locations to HTTP 503 ServiceUnavailableError in server handlers, protocol schemas, and regenerated TS SDK declaredStatuses.",
+      "size": "XS",
+      "status": "not applicable",
+      "status_evidence": "Not applicable to Rune desktop: server-side packages/core/src/{filesystem,pty}*, packages/server/src/handlers/{fs,pty}.ts, and regenerated TS SDK declaredStatuses only; crates/opencode-kit/src/wire_error.rs already decodes HTTP 503 ServiceUnavailableError {_tag, message} payloads natively with no status allowlist.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
