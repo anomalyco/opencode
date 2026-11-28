@@ -3,8 +3,6 @@ import { makeMemoryDriver } from "@opencode/core/environment/index"
 import { WorkspaceDriver } from "@opencode/core/workspace/driver"
 import { Effect } from "effect"
 import { makeDurableObjectStorage } from "../../core/test/fixture/durable-object-storage"
-import { tmpdir } from "../../core/test/fixture/tmpdir"
-import { OpenCode } from "../src"
 import { OpenCodeWorkerd } from "../src/workerd"
 import { OpenCodeWorkerd as OpenCodeWorkerdEffect } from "../src/effect/workerd"
 
@@ -55,14 +53,12 @@ function recordingDriver() {
 }
 
 test("OpenCodeWorkerd serves the API behind its password and site checks, and machine-link upgrades", async () => {
-  const { driver, calls } = recordingDriver()
   await using opencode = await OpenCodeWorkerd.create({
     storage: makeDurableObjectStorage(),
     password: "secret",
     app: { version: "sdk-workerd" },
     config: { experimental: { machines: true } },
     models: { fetch: false },
-    workspaceProviders: { sandbox: driver },
   })
 
   expect((await opencode.fetch(info())).status).toBe(401)
@@ -79,19 +75,11 @@ test("OpenCodeWorkerd serves the API behind its password and site checks, and ma
   expect(upgraded.accepted).toEqual(["accept"])
   expect("WebSocketPair" in globalThis).toBe(false)
 
-  const created = await opencode.workspace.create({ provider: "sandbox" })
-  expect((await opencode.workspace.provision({ workspaceID: created })).id).toBe(created)
-  const attached = await opencode.workspace.attach({ provider: "sandbox", binding: { url: "wss://sandbox.example" } })
-  expect(await opencode.workspace.suspendIdle()).toEqual([])
   await opencode.alarm()
-  expect(await opencode.workspace.destroy({ workspaceID: attached })).toMatchObject({ destroyed: true })
-  expect(calls).toEqual([`create ${created}`, `destroy ${attached}`])
-  await expect(opencode.workspace.create({ provider: "missing" })).rejects.toMatchObject({
-    _tag: "WorkspaceDriver.ProviderNotFound",
-  })
 })
 
-test("Effect OpenCodeWorkerd serves fetch behind its password and allowed CORS origins", async () => {
+test("Effect OpenCodeWorkerd serves fetch behind its password, CORS origins, and workspaceProviders", async () => {
+  const { driver, calls } = recordingDriver()
   await Effect.runPromise(
     Effect.gen(function* () {
       const opencode = yield* OpenCodeWorkerdEffect.create({
@@ -100,6 +88,7 @@ test("Effect OpenCodeWorkerd serves fetch behind its password and allowed CORS o
         cors: ["https://app.example"],
         config: { experimental: { machines: true } },
         models: { fetch: false },
+        workspaceProviders: { sandbox: driver },
       })
       const fetch = (request: Request) => Effect.promise(() => opencode.fetch(request))
       expect((yield* fetch(info())).status).toBe(401)
@@ -120,22 +109,17 @@ test("Effect OpenCodeWorkerd serves fetch behind its password and allowed CORS o
       expect(upgrades.result).toEqual([101, 403])
       expect(upgrades.accepted).toEqual(["accept"])
       expect((yield* opencode.server.info()).version).toBeString()
+
+      const created = yield* opencode.workspace.create({ provider: "sandbox" })
+      expect((yield* opencode.workspace.provision({ workspaceID: created })).id).toBe(created)
+      const attached = yield* opencode.workspace.attach({
+        provider: "sandbox",
+        binding: { url: "wss://sandbox.example" },
+      })
+      expect(yield* opencode.workspace.suspendIdle()).toEqual([])
       yield* opencode.alarm
+      expect(yield* opencode.workspace.destroy({ workspaceID: attached })).toMatchObject({ destroyed: true })
+      expect(calls).toEqual([`create ${created}`, `destroy ${attached}`])
     }).pipe(Effect.scoped),
   )
-})
-
-test("Promise OpenCode.create runs workspaceProviders through sdk.workspace", async () => {
-  await using directory = await tmpdir("opencode-promise-workspace-")
-  const { driver, calls } = recordingDriver()
-  await using opencode = await OpenCode.create({
-    config: { directory: directory.path, project: false, content: "{}" },
-    models: { fetch: false },
-    workspaceProviders: { sandbox: driver },
-  })
-  const workspaceID = await opencode.workspace.create({ provider: "sandbox" })
-  expect((await opencode.workspace.provision({ workspaceID })).id).toBe(workspaceID)
-  expect(await opencode.workspace.suspendIdle()).toEqual([])
-  expect(await opencode.workspace.destroy({ workspaceID })).toMatchObject({ destroyed: true })
-  expect(calls).toEqual([`create ${workspaceID}`, `destroy ${workspaceID}`])
 })

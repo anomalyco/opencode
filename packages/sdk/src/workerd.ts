@@ -10,7 +10,6 @@ export type Configuration = WorkerdProfile.Configuration
 export interface CreateOptions extends WorkerdProfile.Options {
   readonly log?: LogOptions
   readonly plugins?: OpenCode.CreateOptions["plugins"]
-  readonly workspaceProviders?: OpenCode.CreateOptions["workspaceProviders"]
   readonly instances?: OpenCode.CreateOptions["instances"]
 }
 
@@ -50,7 +49,6 @@ export const create = async (options: CreateOptions): Promise<Interface> => {
     {
       log: options.log,
       plugins: options.plugins,
-      workspaceProviders: options.workspaceProviders,
       instances: options.instances,
     },
     { profile: WorkerdProfile.make(options) },
@@ -59,7 +57,7 @@ export const create = async (options: CreateOptions): Promise<Interface> => {
     ...created.sdk,
     fetch: created.host.handler,
     alarm: async () => {
-      await created.sdk.workspace.suspendIdle()
+      await created.host.runtime.runPromise(created.host.workspace.suspendIdle())
     },
   }
 }
