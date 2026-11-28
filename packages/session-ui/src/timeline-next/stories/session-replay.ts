@@ -979,7 +979,7 @@ export function replayScript(script: Beat[], limit: number, start: number) {
       messages.push({
         id: id("msg_model"),
         type: "model-switched",
-        model: { id: beat.id, providerID: "custom-gateway" },
+        model: { id: beat.id, providerID: "company-gateway" },
         previous: STORY_MODEL,
         time: { created: at() },
       })

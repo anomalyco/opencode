@@ -46,17 +46,17 @@ export function CurrentSessionProviders(props: {
               },
             ],
             [
-              "custom-gateway",
+              "company-gateway",
               {
                 icon: CUSTOM_GATEWAY_ICON,
                 models: {
                   "fast-nano": { name: "GPT-5.4 nano" },
-                  "long-context": { name: "Custom Gateway Extra Long Context Model for Narrow Timeline Layouts" },
+                  "long-context": { name: "Company Gateway Extra Long Context Model for Narrow Timeline Layouts" },
                 },
               },
             ],
           ]),
-          connected: ["anthropic", "custom-gateway"],
+          connected: ["anthropic", "company-gateway"],
           default: { anthropic: "claude-sonnet-4" },
         },
         session: [

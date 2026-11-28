@@ -448,7 +448,7 @@ story("renders aliased and long custom model notices", async ({ mount, page }) =
   await page.setViewportSize({ width: 420, height: 700 })
   const timeline = await mount("current-session-timeline-rows--conversation", { args: { scenario: "models" } })
   const shortName = "GPT-5.4 nano"
-  const longName = "Custom Gateway Extra Long Context Model for Narrow Timeline Layouts"
+  const longName = "Company Gateway Extra Long Context Model for Narrow Timeline Layouts"
 
   const short = timeline
     .locator('[data-slot="session-timeline-notice"]')
