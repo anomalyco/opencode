@@ -233,18 +233,20 @@ const open = Effect.fnUntraced(function* (
   const ciphers: Frames.Ciphers = persist
     ? {
         send: {
-          encrypt: (plaintext) =>
-            Result.tap(link.ciphers.send.encrypt(plaintext), () => {
-              half.sending = Frames.continues(plaintext)
-              save()
-            }),
+          encrypt: (plaintext) => {
+            const result = link.ciphers.send.encrypt(plaintext)
+            half.sending = Result.isSuccess(result) && Frames.continues(plaintext)
+            save()
+            return result
+          },
         },
         receive: {
-          decrypt: (ciphertext) =>
-            Result.tap(link.ciphers.receive.decrypt(ciphertext), (plaintext) => {
-              half.receiving = Frames.continues(plaintext)
-              save()
-            }),
+          decrypt: (ciphertext) => {
+            const result = link.ciphers.receive.decrypt(ciphertext)
+            half.receiving = Result.isSuccess(result) && Frames.continues(result.success)
+            save()
+            return result
+          },
         },
       }
     : link.ciphers

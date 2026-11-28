@@ -3,7 +3,6 @@ export * as OpenCodeWorkerd from "./workerd"
 import { Effect, Layer } from "effect"
 import type { Config, Scope } from "effect"
 import { EffectSdk } from "../internal/effect"
-import type { WorkerdMachineLink } from "@opencode/server/workerd-machine-link"
 import { WorkerdProfile } from "../internal/workerd"
 import { OpenCode } from "./opencode"
 
@@ -27,7 +26,7 @@ export interface CreateOptions<R = never> extends WorkerdProfile.Options {
  * With `state`, create at most one live instance per `ctx`, for example once inside `ctx.blockConcurrencyWhile` in the
  * Durable Object's constructor: a second leaves the machine links the first holds alone.
  */
-export type Hibernation = WorkerdMachineLink.Hibernation
+export type Hibernation = WorkerdProfile.Hibernation
 
 export type Interface = OpenCode.Interface &
   Hibernation & {

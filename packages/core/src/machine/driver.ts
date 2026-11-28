@@ -128,6 +128,8 @@ interface Link {
   /** Peer requests sent on this connection and not yet answered. */
   readonly peers: Map<number, Deferred.Deferred<PeerReply, Unknown>>
   readonly links: Set<PeerLink>
+  /** What `busy` was last told, so it hears only of changes. */
+  told?: boolean
 }
 
 type OutputQueue = Queue.Queue<Uint8Array, PlatformError.PlatformError | Cause.Done>
@@ -156,7 +158,6 @@ export const make = (id: Environment.ID): Interface => {
   // Every collection `busy` counts reports its changes, so no change is missed wherever it is made.
   const processes = new Watched<ProcessID, Process>(() => report())
   let link: Link | undefined
-  let told: { readonly link: Link; readonly busy: boolean } | undefined
   const report = () => {
     const current = link
     if (!current?.busy) return
@@ -166,8 +167,8 @@ export const make = (id: Environment.ID): Interface => {
       current.inputs.size > 0 ||
       current.peers.size > 0 ||
       current.links.size > 0
-    if (told?.link === current && told.busy === busy) return
-    told = { link: current, busy }
+    if (current.told === busy) return
+    current.told = busy
     current.busy(busy)
   }
   let next = Deferred.makeUnsafe<Link>()
@@ -427,13 +428,7 @@ export const make = (id: Environment.ID): Interface => {
           const request = ++req
           current.inputs.set(request, { id: processID, reply })
           current.send({ type: "stdin", id: processID, req: request, data })
-          return Deferred.await(reply).pipe(
-            Effect.ensuring(
-              Effect.sync(() => {
-                if (current.inputs.get(request)?.reply === reply) current.inputs.delete(request)
-              }),
-            ),
-          )
+          return Deferred.await(reply).pipe(Effect.ensuring(Effect.sync(() => current.inputs.delete(request))))
         }).pipe(
           Effect.mapError((cause) =>
             PlatformError.systemError({

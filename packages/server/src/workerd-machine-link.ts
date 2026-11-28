@@ -20,8 +20,9 @@ const MAX_WAITING = 8 * 1024 * 1024
 const TOO_BIG = 1009
 const OPEN = 1
 const CLOSING = 2
-/** Close codes a peer may report but no endpoint may send: none given, abnormal, and a failed TLS handshake. */
-const UNSENDABLE = new Set([1005, 1006, 1015])
+/** Whether an endpoint may send `code`: one RFC 6455 defines, but not reserved or report-only, or a private one. */
+const sendable = (code: number) =>
+  (code >= 1000 && code <= 1014 && code !== 1004 && code !== 1005 && code !== 1006) || (code >= 3000 && code <= 4999)
 /** How often the timer that holds a busy Durable Object awake fires. It does nothing: being pending is the point. */
 const KEEPALIVE = 25_000
 
@@ -182,10 +183,15 @@ export const make = (options: Options = {}, fixed: Link.Fixed = {}) =>
       yield* Effect.gen(function* () {
         const held = yield* hibernating(socket)
         const saved = decodeAttachment(socket.deserializeAttachment())
-        if (Option.isNone(saved) || !(yield* enabled)) return
+        if (Option.isNone(saved)) return
+        // Online before anything else this wake runs, as nothing is sent to resume it. Only a link upgraded with
+        // machines on was ever saved; should they be off now, the socket is closed once that is known.
         const link = yield* Link.resume(held.carrier, saved.value, fixed, { persist: held.keeper.persist })
         const machines = yield* Machines.Service
-        yield* machines.connect(link.machine, { ...link.connection, busy: held.keeper.busy })
+        yield* Effect.raceFirst(
+          machines.connect(link.machine, { ...link.connection, busy: held.keeper.busy }),
+          Effect.flatMap(enabled, (on) => (on ? Effect.never : Effect.void)),
+        )
       }).pipe(Effect.ignore, Effect.scoped, Effect.provide(services), Effect.forkIn(scope, { startImmediately: true }))
     }
     const accept = (pair: { readonly 1: PairSocket }, release: Effect.Effect<unknown>) => {
@@ -239,7 +245,8 @@ export const make = (options: Options = {}, fixed: Link.Fixed = {}) =>
     })
     const holding = (socket: HibernatableSocket) => {
       const found = inboxes.get(socket)
-      if (!found && socket.readyState === OPEN) socket.close(CLOSE)
+      // A socket another `make` over the same state holds is that one's to close.
+      if (!found && !claims.has(socket) && socket.readyState === OPEN) socket.close(CLOSE)
       return found
     }
     const hibernation: Hibernation = {
@@ -247,7 +254,7 @@ export const make = (options: Options = {}, fixed: Link.Fixed = {}) =>
       webSocketClose: (socket, code) => {
         inboxes.get(socket)?.end(CLOSE)
         // workerd leaves a hibernatable socket's closing handshake to the object: without an answer the peer sees 1006.
-        if (socket.readyState === CLOSING) socket.close(UNSENDABLE.has(code) ? 1000 : code)
+        if (socket.readyState === CLOSING) socket.close(sendable(code) ? code : 1000)
       },
       webSocketError: (socket) => holding(socket)?.end(CLOSE),
     }

@@ -11,6 +11,7 @@ export type ImageLimits = ServerWorkerd.ImageLimits
 export type ImageResizerInput = ServerWorkerd.ImageResizerInput
 export type ImageResizerOutput = ServerWorkerd.ImageResizerOutput
 export type ImageResizer = ServerWorkerd.ImageResizer
+export type Hibernation = WorkerdMachineLink.Hibernation
 
 export interface Options extends Omit<ServerWorkerd.Options, "config"> {
   readonly config?: Configuration
@@ -20,9 +21,7 @@ export interface Options extends Omit<ServerWorkerd.Options, "config"> {
  * The host profile serving `ServerWorkerd`'s routes and handler, so the SDK and the server boot workerd one way, and
  * the Durable Object's WebSocket methods, which reach the handler once the host has served it.
  */
-export function make(
-  options: Options,
-): EmbeddedHost.Profile & { readonly hibernation: WorkerdMachineLink.Hibernation } {
+export function make(options: Options): EmbeddedHost.Profile & { readonly hibernation: Hibernation } {
   const server: ServerWorkerd.Options = {
     ...options,
     // Named like every other embedded host unless the embedder names it.

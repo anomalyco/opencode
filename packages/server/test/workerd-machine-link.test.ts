@@ -40,20 +40,23 @@ import { WorkerdMachineLink } from "../src/workerd-machine-link"
 // script/workerd-machine-link.ts. The worker is core's fake one, dialling with `Link.connect`, and the home has the real
 // Machines, Identity and database layers.
 
+const global = (directory: string) =>
+  Global.node.replace(
+    Global.layerWith({
+      data: directory,
+      cache: directory,
+      config: directory,
+      state: directory,
+      tmp: directory,
+      bin: directory,
+      log: directory,
+      repos: directory,
+    }),
+  )
+
 const layers = (directory: string) =>
   AppNodeBuilder.build(LayerNode.group([Database.node, Machines.node, Identity.node]), [
-    Global.node.replace(
-      Global.layerWith({
-        data: directory,
-        cache: directory,
-        config: directory,
-        state: directory,
-        tmp: directory,
-        bin: directory,
-        log: directory,
-        repos: directory,
-      }),
-    ),
+    global(directory),
     Database.node.replace(Database.configured({ path: path.join(directory, "opencode.db") })),
   ])
 
@@ -326,27 +329,38 @@ it.live("make returns 404 when machines are off and 503 after its scope closes",
 )
 
 /**
- * One wake of a Durable Object over `storage`: the workerd profile's routes built afresh, as a cold boot builds them,
- * their HTTP handler, and the machine link over `state`, which takes back every socket `state` lists.
+ * A scope of its own, closed with the test's: what a wake leaves running stays up until the test ends, as a hibernated
+ * instance is never closed, and nothing outlives the test.
  */
-const boot = (
-  storage: ReturnType<typeof makeDurableObjectStorage>,
-  state: WorkerdMachineLink.State,
-  scope: Scope.Scope,
-) =>
+const detached = Effect.acquireRelease(Scope.make(), (scope) => Scope.close(scope, Exit.void))
+
+/**
+ * One wake of a Durable Object over `storage`: the workerd profile's routes built afresh, as a cold boot builds them,
+ * the machine link over `state`, which takes back every socket `state` lists, and then the HTTP handler, in
+ * `ServerWorkerd.serve`'s order.
+ */
+const boot = (storage: ReturnType<typeof makeDurableObjectStorage>, state: WorkerdMachineLink.State, machines = true) =>
   Effect.gen(function* () {
-    const context = yield* ServerFetch.build(
-      ServerWorkerd.routes({
-        storage,
-        app: { version: "test" },
-        config: { content: JSON.stringify({ experimental: { machines: true } }) },
-        models: { fetch: false },
-      }),
-    )
-    const http = yield* ServerFetch.serve(context, ServerFetch.middleware({}))
-    const link = yield* WorkerdMachineLink.make({ state }, { rekeyInterval: 3 }).pipe(Effect.provide(context))
-    return { http, link, machines: Context.get(context, Machines.Service) }
-  }).pipe(Scope.provide(scope))
+    const scope = yield* detached
+    // Its own global directories, so no config but the one given here is read.
+    const directory = (yield* tmpdirScoped()).path
+    return yield* Effect.gen(function* () {
+      const context = yield* ServerFetch.build(
+        ServerWorkerd.routes(
+          {
+            storage,
+            app: { version: "test" },
+            config: { content: JSON.stringify({ experimental: { machines } }) },
+            models: { fetch: false },
+          },
+          [global(directory)],
+        ),
+      )
+      const link = yield* WorkerdMachineLink.make({ state }, { rekeyInterval: 3 }).pipe(Effect.provide(context))
+      const http = yield* ServerFetch.serve(context, ServerFetch.middleware({}))
+      return { http, link, machines: Context.get(context, Machines.Service) }
+    }).pipe(Scope.provide(scope))
+  })
 
 /**
  * A Durable Object as hibernation sees it: the sockets it accepted, which outlive every wake, and `ctx`, a new one for
@@ -424,7 +438,7 @@ const joined = Effect.gen(function* () {
   const object = durableObject()
   const route: { current?: WorkerdMachineLink.Hibernation } = {}
   const ctx = object.ctx()
-  const first = yield* boot(storage, ctx, yield* Scope.make())
+  const first = yield* boot(storage, ctx)
   route.current = first.link
   const id = yield* first.machines.add("gpu")
   const join = Option.getOrThrow(Join.decode(yield* first.machines.invite(id, { reach: [] })))
@@ -460,7 +474,7 @@ const joined = Effect.gen(function* () {
   /** The next wake: a fresh home over the same storage and sockets. The last is dropped, never closed, as hibernation does. */
   const wake = Effect.gen(function* () {
     route.current = undefined
-    const next = yield* boot(storage, object.ctx(), yield* Scope.make())
+    const next = yield* boot(storage, object.ctx())
     route.current = next.link
     return next
   })
@@ -492,23 +506,24 @@ it.live(
       for (const wake of [1, 2]) {
         const sent = home.pair.socket.sent
         const next = yield* home.wake
+        expect(home.pair.socket.sent).toBe(sent)
+        // Online as the wake returns, before any request: a Session resumed on boot reaches it without `NotSent`.
+        const files = (yield* next.machines.get(home.id)).files
+        expect((yield* files.read("/before")).bytes).toEqual(new Uint8Array([1, 2, 3]))
         expect(yield* listed(next.http)).toEqual([
           expect.objectContaining({ id: "gpu", online: true, paired: true, os: "linux" }),
         ])
-        expect(home.pair.socket.sent).toBe(sent)
 
         // Many frames both ways with a rekey every third message: one nonce or key out of step fails the link.
         const large = new Uint8Array(randomBytes(200_000))
-        const files = (yield* next.machines.get(home.id)).files
         yield* files.write(`/big-${wake}`, large)
         expect((yield* Environment.makeFiles(home.worker.files).read(`/big-${wake}`)).bytes).toEqual(large)
         expect((yield* files.read(`/big-${wake}`)).bytes).toEqual(large)
-        expect((yield* files.read("/before")).bytes).toEqual(new Uint8Array([1, 2, 3]))
         expect(home.pair.socket.sent).toBeGreaterThan(sent + 4)
       }
       expect(home.dials.count).toBe(1)
       expect(home.pair.socket.readyState).toBe(1)
-    }),
+    }).pipe(Effect.scoped),
 )
 
 it.live("keeps the object awake while a machine has work in flight, and never resumes a link mid-work", () =>
@@ -518,8 +533,7 @@ it.live("keeps the object awake while a machine has work in flight, and never re
     expect(home.pair.socket.deserializeAttachment()).not.toBeNull()
 
     // A process running: a timer holds the object awake and nothing is resumable.
-    const work = yield* Scope.make()
-    const handle = yield* sleep(home.first.machines, home.id).pipe(Scope.provide(work))
+    const handle = yield* sleep(home.first.machines, home.id).pipe(Scope.provide(yield* detached))
     expect(home.first.link.keepingAwake()).toBe(true)
     expect(home.pair.socket.deserializeAttachment()).toBeNull()
 
@@ -528,6 +542,8 @@ it.live("keeps the object awake while a machine has work in flight, and never re
     expect(Number(yield* handle.exitCode)).toBe(0)
     yield* until(Effect.sync(() => !home.first.link.keepingAwake()))
     expect(home.pair.socket.deserializeAttachment()).toMatchObject({ v: 1, machine: "gpu" })
+    // Made before the wake that runs its process, so it closes once that wake is gone, as the process is then.
+    const work = yield* detached
     const second = yield* home.wake
     expect(yield* listed(second.http)).toEqual([expect.objectContaining({ id: "gpu", online: true })])
     const files = (yield* second.machines.get(home.id)).files
@@ -537,28 +553,31 @@ it.live("keeps the object awake while a machine has work in flight, and never re
 
     // Should the object wake with a process still running, the socket is closed for the worker to reconnect with a
     // hello that lists it, never resumed without it.
-    yield* sleep(second.machines, home.id).pipe(Scope.provide(yield* Scope.make()))
+    yield* sleep(second.machines, home.id).pipe(Scope.provide(work))
     expect(second.link.keepingAwake()).toBe(true)
     const third = yield* home.wake
     expect(yield* home.pair.closed).toBe(1008)
     expect(yield* listed(third.http)).toEqual([expect.objectContaining({ id: "gpu", online: false })])
     expect(third.link.keepingAwake()).toBe(false)
-  }),
+  }).pipe(Effect.scoped),
 )
 
 it.live("a second make over the same ctx leaves the links the first holds alone", () =>
   Effect.gen(function* () {
     const home = yield* joined
     const sent = home.pair.socket.sent
-    const twin = yield* boot(home.storage, home.ctx, yield* Scope.make())
+    const twin = yield* boot(home.storage, home.ctx)
     expect(yield* listed(twin.http)).toEqual([expect.objectContaining({ id: "gpu", online: false })])
+    // Nor does it close one when workerd hands it the socket's events.
+    twin.link.webSocketMessage(home.pair.socket, new ArrayBuffer(32))
+    twin.link.webSocketError(home.pair.socket, new Error("dropped"))
     expect(home.pair.socket.sent).toBe(sent)
     expect(home.pair.socket.readyState).toBe(1)
     // The first still carries it, its ciphers the only copy.
     const files = (yield* home.first.machines.get(home.id)).files
     yield* files.write("/still", new Uint8Array([7]))
     expect((yield* files.read("/still")).bytes).toEqual(new Uint8Array([7]))
-  }),
+  }).pipe(Effect.scoped),
 )
 
 it.live("closes with 1008 on wake every socket it cannot resume, and any socket no link holds", () =>
@@ -604,12 +623,38 @@ it.live("closes with 1008 on wake every socket it cannot resume, and any socket 
       acceptWebSocket: ctx.acceptWebSocket,
       getWebSockets: (tag) => [...ctx.getWebSockets(tag), closing.socket],
     }
-    const awake = yield* boot(makeDurableObjectStorage(), listing, yield* Scope.make())
+    const awake = yield* boot(makeDurableObjectStorage(), listing)
     expect(yield* Effect.all([handshaking.closed, foreign.closed, removed.closed])).toEqual([1008, 1008, 1008])
     expect(removed.socket.sent).toBe(0)
     expect(closing.socket.deserializeAttachment()).toBeNull()
     expect(closing.socket.sent).toBe(0)
     awake.link.webSocketMessage(stranger.socket, new ArrayBuffer(32))
     expect(yield* stranger.closed).toBe(1008)
-  }),
+  }).pipe(Effect.scoped),
+)
+
+it.live("closes a link it resumed with 1008 once machines are off", () =>
+  Effect.gen(function* () {
+    const home = yield* joined
+    const sent = home.pair.socket.sent
+    yield* boot(home.storage, home.object.ctx(), false)
+    expect(yield* home.pair.closed).toBe(1008)
+    expect(home.pair.socket.sent).toBe(sent)
+  }).pipe(Effect.scoped),
+)
+
+it.live("answers a peer's close with its code, or 1000 for one no endpoint may send", () =>
+  Effect.gen(function* () {
+    const awake = yield* boot(makeDurableObjectStorage(), durableObject().ctx())
+    const codes = [1000, 1001, 1004, 1005, 1006, 1011, 1014, 1015, 2000, 3000, 4999, 5000]
+    const answered = yield* Effect.forEach(codes, (code) =>
+      Effect.gen(function* () {
+        const pair = yield* hibernatable({})
+        pair.socket.readyState = 2
+        awake.link.webSocketClose(pair.socket, code, "", true)
+        return yield* pair.closed
+      }),
+    )
+    expect(answered).toEqual([1000, 1001, 1000, 1000, 1000, 1011, 1014, 1000, 1000, 3000, 4999, 1000])
+  }).pipe(Effect.scoped),
 )

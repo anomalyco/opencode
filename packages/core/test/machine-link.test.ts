@@ -547,7 +547,7 @@ it.live(
 
       const inbound = yield* Queue.unbounded<Uint8Array, Cause.Done>()
       const outbound = yield* Queue.unbounded<Uint8Array, Cause.Done>()
-      const saved: Array<Link.Resumable | undefined> = []
+      const saved = yield* Queue.unbounded<Link.Resumable | undefined>()
       const resumed = yield* Link.resume(
         {
           send: (message) => Queue.offer(outbound, message).pipe(Effect.asVoid),
@@ -567,17 +567,9 @@ it.live(
           transport: ok(homeTransport.snapshot()),
         },
         { rekeyInterval: 2 },
-        { persist: (state) => void saved.push(state) },
+        { persist: (state) => void Queue.offerUnsafe(saved, state) },
       )
-      expect(saved.map((state) => state?.transport.send.nonce)).toEqual([3n])
-      const settled = (condition: () => boolean) =>
-        Effect.gen(function* () {
-          for (const _ of Array.from({ length: 10_000 })) {
-            if (condition()) return
-            yield* Effect.yieldNow
-          }
-          return yield* Effect.die(new Error("never settled"))
-        })
+      expect((yield* Queue.take(saved))?.transport.send.nonce).toBe(3n)
 
       // A message of two frames from the worker: nothing is resumable between them.
       const id = Machine.ProcessID.make("p")
@@ -597,11 +589,10 @@ it.live(
       expect(frames).toHaveLength(2)
       const first = yield* Effect.forkChild(Stream.runHead(resumed.connection.messages), { startImmediately: true })
       yield* Queue.offer(inbound, frames[0])
-      yield* settled(() => saved.length === 2)
-      expect(saved[1]).toBeUndefined()
+      expect(yield* Queue.take(saved)).toBeUndefined()
       yield* Queue.offer(inbound, frames[1])
       expect(yield* Fiber.join(first)).toEqual(Option.some(expect.objectContaining({ type: "output", id })))
-      expect(saved.at(-1)?.transport.receive.nonce).toBe(2n)
+      expect((yield* Queue.take(saved))?.transport.receive.nonce).toBe(2n)
 
       // Home to worker after the resume, a rekey after every second message: the worker decrypts every one.
       for (const _ of [0, 1, 2]) resumed.connection.send({ type: "release", id })
@@ -613,6 +604,13 @@ it.live(
         }),
       )
       expect(received).toEqual([0, 1, 2].map(() => ({ type: "release", id })))
-      expect(saved.at(-1)?.transport.send.nonce).toBe(6n)
+      const sends = yield* Effect.forEach([0, 1, 2], () => Queue.take(saved))
+      expect(sends.map((state) => state?.transport.send.nonce)).toEqual([4n, 5n, 6n])
+
+      // A frame that fails to decrypt ends the link, and leaves nothing to resume.
+      const rest = yield* Effect.forkChild(Stream.runDrain(resumed.connection.messages), { startImmediately: true })
+      yield* Queue.offer(inbound, new Uint8Array(32))
+      expect(yield* Queue.take(saved)).toBeUndefined()
+      yield* Fiber.join(rest)
     }).pipe(Effect.scoped),
 )

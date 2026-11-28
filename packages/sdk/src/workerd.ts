@@ -2,7 +2,6 @@ export * as OpenCodeWorkerd from "./workerd"
 
 import { PromiseSdk } from "./internal/promise"
 import { WorkerdProfile } from "./internal/workerd"
-import type { WorkerdMachineLink } from "@opencode/server/workerd-machine-link"
 import type { LogOptions } from "./logging"
 import { OpenCode } from "./opencode"
 
@@ -25,7 +24,7 @@ export interface CreateOptions extends WorkerdProfile.Options {
  * With `state`, create at most one live instance per `ctx`, for example once inside `ctx.blockConcurrencyWhile` in the
  * Durable Object's constructor: a second leaves the machine links the first holds alone.
  */
-export type Hibernation = WorkerdMachineLink.Hibernation
+export type Hibernation = WorkerdProfile.Hibernation
 
 export type Interface = OpenCode.Interface &
   Hibernation & {

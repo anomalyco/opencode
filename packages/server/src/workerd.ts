@@ -124,18 +124,19 @@ export function routes(options: Options, overrides: LayerNode.Replacements = [])
 }
 
 /**
- * Serves a context built from `routes`: resumes suspended Sessions and, with `state`, the machine links the Durable
- * Object hibernated with, then answers machine-link upgrades through a `WebSocketPair` and every other request through
- * the routes behind the `RequestSite` and CORS middleware.
+ * Serves a context built from `routes`: with `state`, carries on the machine links the Durable Object hibernated with,
+ * then resumes suspended Sessions, which may reach those machines, and answers machine-link upgrades through a
+ * `WebSocketPair` and every other request through the routes behind the `RequestSite` and CORS middleware.
  */
 export const serve = Effect.fn("ServerWorkerd.serve")(function* (
   context: Context.Context<Layer.Success<ReturnType<typeof routes>>>,
   options: Pick<Options, "cors" | "state">,
 ) {
+  // The links first: a Session that resumes below may reach a machine, which must be online already.
+  const link = yield* WorkerdMachineLink.make(options).pipe(Effect.provide(context))
   const handler = yield* ServerFetch.serve(context, ServerFetch.middleware(options))
   const run = Effect.runPromiseWith(yield* withoutParentSpan(Effect.context()))
   const workspace = Context.get(context, Workspace.Service)
-  const link = yield* WorkerdMachineLink.make(options).pipe(Effect.provide(context))
   const served: Handler = Object.assign(
     (request: Request) => {
       const upgrade = link(request)
