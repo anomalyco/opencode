@@ -64,6 +64,7 @@ const layer = Layer.effect(
     const title = yield* SessionTitle.Service
     const steps = yield* SessionStep.make
     const cwd = yield* SessionCwd.make
+    const config = yield* Config.Service
     const pty = yield* PersistentPty.Service
     // Title generation starts once input is visible and must not delay model execution.
     const titles = yield* FiberMap.make<SessionSchema.ID, void, never>()
@@ -468,6 +469,7 @@ export const node = makeLocationNode({
   layer,
   deps: [
     Bus.node,
+    Config.node,
     Environment.node,
     Flag.node,
     LocationLifecycle.node,
