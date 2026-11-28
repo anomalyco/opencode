@@ -1,6 +1,6 @@
 export * as SandboxBackend from "./backend.js"
 
-import type { SandboxHostPolicy } from "./host-policy.js"
+import { SandboxHostPolicy } from "./host-policy.js"
 import type { SandboxPolicy } from "./policy.js"
 
 export type Launcher = (
@@ -47,4 +47,11 @@ export function posixProbe(launch: Launcher, trustedPath: string): Interface["pr
       { PATH: trustedPath, HOME: policy.scratch, TMPDIR: policy.scratch },
       policy.directory,
     )
+}
+export function protectGitMetadata(launch: Launcher): Launcher {
+  return async (policy, command, args, env, cwd) => {
+    const gitDirectories = await SandboxHostPolicy.gitDirectories(policy)
+    const protectedPaths = [...new Set([...policy.protectedPaths, ...gitDirectories])]
+    return launch({ ...policy, protectedPaths }, command, args, env, cwd)
+  }
 }

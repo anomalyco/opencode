@@ -24,7 +24,7 @@ Settings are read when the server starts. Restart the background service with `o
 | --- | --- | --- |
 | `enabled` | `false` | Enable the shell sandbox on a local macOS or Linux host. |
 | `full_disk_read` | `false` | Allow broad reads, subject to protected-path exclusions. |
-| `allow_git_writes` | `false` | Allow writes to `.git` metadata inside the workspace, including nested repositories and submodules. |
+| `allow_root_git_writes` | `false` | Allow writes to otherwise protected Git metadata at writable roots within the workspace. |
 | `linux.binary` | Unset | Absolute path to a custom Bubblewrap executable on Linux. Overrides system discovery. |
 | `readable_roots` | `[]` | Additional existing absolute paths shell commands may read. |
 | `writable_roots` | `[]` | Additional existing absolute paths shell commands may write. |
@@ -35,11 +35,13 @@ Sandboxed shell commands and their descendants can write to the workspace, a ded
 
 Shell commands skip the default approval prompt when no rule matches. Explicit shell and external-directory rules still apply, including rules that ask for approval or deny a command. The sandbox does not currently support requesting an unsandboxed shell command. Commands that need access outside the sandbox must be run separately by the user, or the server must be restarted with the sandbox disabled.
 
-By default, the sandbox protects `.git` metadata at every level of the workspace. On Linux this covers paths present before the command starts, including linked Git directories, and cannot protect a new nested `.git` created during that command. Set `allow_git_writes` to `true` to allow commands such as `git add`, `git commit`, and branch checkouts to update that metadata.
+By default, the sandbox protects `.git` directly beneath the workspace and each other writable root, including the backing directory of a Git pointer file. It does not scan for nested repositories or submodules. To protect a nested repository’s Git metadata, list that repository as a writable root. Set `allow_root_git_writes` to `true` to lift Git metadata protection for the workspace root and configured writable roots inside it. The option adds no writable roots.
+
+The session scratch directory (`$TMPDIR`) allows Git writes by default for throwaway repositories. Git commands there still run under the same filesystem and network restrictions.
 
 ```jsonc
 {
-  "experimental": { "sandbox": { "enabled": true, "allow_git_writes": true } },
+  "experimental": { "sandbox": { "enabled": true, "allow_root_git_writes": true } },
 }
 ```
 

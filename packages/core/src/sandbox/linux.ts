@@ -47,58 +47,12 @@ type Entry = {
 const entry = (path: string, access: Entry["access"]): Entry => ({ path, access })
 const unique = (paths: readonly string[]) => [...new Set(paths)].sort()
 
-async function gitMetadata(workspace: string, excluded: readonly string[]) {
-  const pending = [workspace]
-  const protectedPaths = new Set<string>()
-  while (pending.length) {
-    const directory = pending.pop()!
-    if (excluded.some((root) => SandboxHostPolicy.contains(root, directory))) continue
-    let children
-    try {
-      children = await fs.readdir(directory, { withFileTypes: true })
-    } catch (error) {
-      // Unreadable directories are already unavailable to processes running as this user.
-      if (["ENOENT", "ENOTDIR", "EACCES"].includes((error as NodeJS.ErrnoException).code ?? "")) continue
-      throw error
-    }
-    for (const child of children) {
-      const target = path.join(directory, child.name)
-      if (child.name !== ".git") {
-        if (child.isDirectory()) pending.push(target)
-        continue
-      }
-      protectedPaths.add(target)
-      if (!child.isFile()) continue
-      // Linked worktrees and submodules store the real Git directory in this pointer file.
-      const handle = await fs.open(target, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK)
-      try {
-        if (!(await handle.stat()).isFile()) throw new Error("Git metadata changed during sandbox setup")
-        const bytes = Buffer.alloc(4096)
-        const { bytesRead } = await handle.read(bytes)
-        const pointer = /^gitdir: (.+)\r?$/m.exec(bytes.toString("utf8", 0, bytesRead))
-        if (!pointer) continue
-        if (bytesRead === bytes.length && !bytes.includes(10)) throw new Error("Git directory pointer is too long")
-        const destination = path.resolve(directory, pointer[1].trimEnd())
-        protectedPaths.add(destination)
-        protectedPaths.add(await SandboxHostPolicy.canonicalPath(destination))
-      } finally {
-        await handle.close()
-      }
-    }
-  }
-  return [...protectedPaths]
-}
-
-export async function profile(policy: SandboxPolicy.Policy, executable: string) {
+export function profile(policy: SandboxPolicy.Policy, executable: string) {
   const denied = unique(policy.unreadablePaths)
   const masks = denied.filter(
     (value) => !denied.some((root) => root !== value && SandboxHostPolicy.contains(root, value)),
   )
-  const protectedPaths = unique([
-    ...policy.protectedPaths,
-    executable,
-    ...(policy.allowGitWrites ? [] : await gitMetadata(policy.directory, denied)),
-  ])
+  const protectedPaths = unique([...policy.protectedPaths, executable])
   const hidden = (value: string) => denied.some((root) => SandboxHostPolicy.contains(root, value))
   const writable = (value: string) =>
     !hidden(value) && !protectedPaths.some((root) => SandboxHostPolicy.contains(root, value))
@@ -327,7 +281,7 @@ async function denyFile(scratch: string) {
 
 async function mounts(policy: SandboxPolicy.Policy, executable: string) {
   const fileMask = await denyFile(policy.scratch)
-  const entries = await profile(policy, executable)
+  const entries = profile(policy, executable)
   const args = policy.fullDiskRead ? [] : ["--tmpfs", "/"]
   const depth = (value: string) => value.split("/").length
   const effective = new Map(entries.map((item) => [item.path, item.access]))
@@ -382,7 +336,7 @@ export async function backend(
   const roots = await SandboxHostPolicy.roots(writableRoots)
   const filter = seccomp()
   const { executable, candidate } = await selectBubblewrap(filter, fallback, roots, override)
-  const launch: SandboxBackend.Launcher = async (policy, command, args, env, cwd) => {
+  const launch = SandboxBackend.protectGitMetadata(async (policy, command, args, env, cwd) => {
     if (!override) protectBinary(policy.writableRoots, executable, candidate)
     return {
       command: "/bin/sh",
@@ -404,7 +358,7 @@ export async function backend(
       ],
       env,
     }
-  }
+  })
   return {
     name: "Linux Bubblewrap",
     executable,

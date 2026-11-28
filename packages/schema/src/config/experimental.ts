@@ -13,8 +13,8 @@ export const Sandbox = Schema.Struct({
   full_disk_read: Schema.Boolean.pipe(optional).annotate({
     description: "Allow broad reads with protected-path exclusions.",
   }),
-  allow_git_writes: Schema.Boolean.pipe(optional).annotate({
-    description: "Allow writes to .git metadata within the workspace. Defaults to false.",
+  allow_root_git_writes: Schema.Boolean.pipe(optional).annotate({
+    description: "Allow writes to .git directly under the workspace and writable roots inside it. Defaults to false.",
   }),
   linux: Schema.Struct({
     binary: Schema.String.pipe(optional).annotate({

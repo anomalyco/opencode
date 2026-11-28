@@ -115,7 +115,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
           sandbox: {
             enabled: configuredSandbox.enabled,
             fullDiskRead: configuredSandbox.full_disk_read,
-            allowGitWrites: configuredSandbox.allow_git_writes,
+            allowRootGitWrites: configuredSandbox.allow_root_git_writes,
             linux: configuredSandbox.linux,
             readableRoots: configuredSandbox.readable_roots,
             writableRoots: configuredSandbox.writable_roots,

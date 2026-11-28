@@ -2769,7 +2769,7 @@ export type ConfigEntry =
           sandbox?: {
             enabled?: boolean
             full_disk_read?: boolean
-            allow_git_writes?: boolean
+            allow_root_git_writes?: boolean
             linux?: { binary?: string }
             readable_roots?: Array<string>
             writable_roots?: Array<string>

@@ -7,7 +7,7 @@ export interface Options {
   readonly enabled?: boolean
   readonly fullDiskRead?: boolean
   readonly linux?: { readonly binary?: string }
-  readonly allowGitWrites?: boolean
+  readonly allowRootGitWrites?: boolean
   readonly readableRoots?: readonly string[]
   readonly writableRoots?: readonly string[]
 }
@@ -15,7 +15,7 @@ export interface Options {
 export interface Policy {
   readonly directory: string
   readonly fullDiskRead: boolean
-  readonly allowGitWrites?: boolean
+  readonly allowRootGitWrites?: boolean
   readonly readableRoots: readonly string[]
   readonly writableRoots: readonly string[]
   readonly protectedPaths: readonly string[]

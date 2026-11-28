@@ -17,7 +17,7 @@ import { SandboxPolicy } from "./sandbox/policy.js"
 export const Options = Schema.Struct({
   enabled: Schema.optional(Schema.Boolean),
   fullDiskRead: Schema.optional(Schema.Boolean),
-  allowGitWrites: Schema.optional(Schema.Boolean),
+  allowRootGitWrites: Schema.optional(Schema.Boolean),
   linux: Schema.optional(Schema.Struct({ binary: Schema.optional(Schema.String) })),
   readableRoots: Schema.optional(Schema.Array(Schema.String)),
   writableRoots: Schema.optional(Schema.Array(Schema.String)),

@@ -54,7 +54,9 @@ export async function policy(
   const protectedPaths = [
     path.join(scratch, ".runtime"),
     ...writableRoots.flatMap((root) => [
-      ...(options.allowGitWrites && contains(directory, root) ? [] : [path.join(root, ".git")]),
+      ...(protectGitRoot(root, { directory, scratch, allowRootGitWrites: options.allowRootGitWrites })
+        ? [path.join(root, ".git")]
+        : []),
       ...[".opencode", ".agents", ".codex", ".aws", ".ssh"].map((name) => path.join(root, name)),
       ...["opencode.json", "opencode.jsonc"].map((name) => path.join(root, name)),
     ]),
@@ -74,13 +76,52 @@ export async function policy(
   return {
     directory,
     fullDiskRead: options.fullDiskRead ?? false,
-    ...(options.allowGitWrites ? { allowGitWrites: true } : {}),
+    ...(options.allowRootGitWrites ? { allowRootGitWrites: true } : {}),
     readableRoots,
     writableRoots,
     protectedPaths: [...new Set([...protectedPaths, ...aliases])],
     unreadablePaths: [...new Set([...unreadablePaths, ...unreadableAliases])],
     scratch,
   }
+}
+
+function protectGitRoot(
+  root: string,
+  policy: Pick<SandboxPolicy.Policy, "directory" | "scratch" | "allowRootGitWrites">,
+) {
+  return root !== policy.scratch && !(policy.allowRootGitWrites && contains(policy.directory, root))
+}
+
+// Only inspect .git directly under protected writable roots. A worktree or submodule can
+// use a pointer file whose backing directory also needs write protection.
+export async function gitDirectories(policy: SandboxPolicy.Policy) {
+  const targets = await Promise.all(
+    policy.writableRoots.map(async (root) => {
+      if (!protectGitRoot(root, policy)) return []
+      const marker = path.join(root, ".git")
+      const metadata = await fs.lstat(marker).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT" || error.code === "ENOTDIR") return undefined
+        throw error
+      })
+      if (!metadata) return []
+      if (metadata.isSymbolicLink()) return [await canonicalPath(marker)]
+      if (!metadata.isFile()) return []
+      const handle = await fs.open(marker, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK)
+      try {
+        if (!(await handle.stat()).isFile()) throw new Error("Git metadata changed during sandbox setup")
+        const bytes = Buffer.alloc(4096)
+        const { bytesRead } = await handle.read(bytes)
+        const pointer = /^gitdir: (.+)\r?$/.exec(bytes.toString("utf8", 0, bytesRead).split("\n", 1)[0])
+        if (!pointer) return []
+        if (bytesRead === bytes.length && !bytes.includes(10)) throw new Error("Git directory pointer is too long")
+        const destination = path.resolve(root, pointer[1].trimEnd())
+        return [destination, await canonicalPath(destination)]
+      } finally {
+        await handle.close()
+      }
+    }),
+  )
+  return targets.flat()
 }
 
 export function contains(root: string, target: string) {

@@ -251,7 +251,11 @@ kernel.each([false, true])(
       await fs.writeFile(path.join(outside, "secret"), "outside-secret")
       const readOnly = path.join(workspace, "read-only")
       await fs.mkdir(readOnly)
-      const confined = await MacSandbox.policy(host, { fullDiskRead, readableRoots: [readOnly] })
+      const confined = await MacSandbox.policy(host, {
+        fullDiskRead,
+        readableRoots: [readOnly],
+        writableRoots: [nested, submodule],
+      })
       const run = (command: string, policy = confined) => {
         const launch = MacSandbox.launch(
           policy,
@@ -278,7 +282,7 @@ kernel.each([false, true])(
       expect(run("printf ignore > nested/.gitignore").exitCode).toBe(0)
       const gitWrites = await MacSandbox.policy(host, {
         fullDiskRead,
-        allowGitWrites: true,
+        allowRootGitWrites: true,
         writableRoots: [nested, extra],
       })
       expect(run("printf index > .git/index", gitWrites).exitCode).toBe(0)

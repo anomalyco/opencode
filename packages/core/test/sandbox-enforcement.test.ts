@@ -24,7 +24,11 @@ native.each([false, true])(
     await fs.mkdir(submodule)
     await fs.mkdir(path.join(extra, ".git"), { recursive: true })
     const submoduleGit = path.join(submodule, ".git")
-    await fs.writeFile(submoduleGit, "gitdir: ../.git/modules/submodule")
+    const backing = path.join(host.directory, "worktree-metadata")
+    await fs.mkdir(backing)
+    const index = path.join(backing, "index")
+    await fs.writeFile(index, "original-index")
+    await fs.writeFile(submoduleGit, "gitdir: ../worktree-metadata")
     const readOnly = path.join(host.directory, "read-only")
     await fs.mkdir(readOnly)
     await fs.writeFile(path.join(readOnly, "file"), "read-only-canary")
@@ -33,7 +37,11 @@ native.each([false, true])(
     await fs.writeFile(database + "-wal", "wal-canary")
     const outside = path.join(root, "outside")
     await fs.writeFile(outside, "outside-canary")
-    const policy = await backend!.policy(host, { fullDiskRead, readableRoots: [readOnly] }, database)
+    const policy = await backend!.policy(
+      host,
+      { fullDiskRead, readableRoots: [readOnly], writableRoots: [nested, submodule] },
+      database,
+    )
     const run = async (script: string, input = policy, env = process.env) => {
       const launch = await backend!.launch(
         input,
@@ -55,6 +63,8 @@ native.each([false, true])(
     expect((await run(`cat '${host.config}/private'`)).exitCode).not.toBe(0)
     expect((await run("echo blocked > .git/config")).exitCode).not.toBe(0)
     expect((await run(`echo blocked > '${submoduleGit}'`)).exitCode).not.toBe(0)
+    expect((await run(`echo blocked > '${index}'`)).exitCode).not.toBe(0)
+    expect(await fs.readFile(index, "utf8")).toBe("original-index")
     expect((await run("echo allowed > .gitignore")).exitCode).toBe(0)
     expect((await run(`echo blocked > '${host.directory}/opencode.json'`)).exitCode).not.toBe(0)
 
@@ -70,8 +80,13 @@ native.each([false, true])(
       expect(await fs.readFile(file, "utf8")).toBe(canary)
     }
     expect((await run('printf scratch > "$TMPDIR/probe"')).exitCode).toBe(0)
+    const scratchGit = await run(
+      'GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_GLOBAL=/dev/null git -c init.templateDir= -c init.defaultBranch=main init --quiet "$TMPDIR"',
+    )
+    expect({ exit: scratchGit.exitCode, stderr: scratchGit.stderr.toString() }).toEqual({ exit: 0, stderr: "" })
+    expect(await fs.readFile(path.join(host.scratch, ".git", "HEAD"), "utf8")).toBe("ref: refs/heads/main\n")
 
-    const gitWrites = await backend!.policy(host, { fullDiskRead, allowGitWrites: true, writableRoots: [extra] })
+    const gitWrites = await backend!.policy(host, { fullDiskRead, allowRootGitWrites: true, writableRoots: [extra] })
     expect((await run("echo allowed > .git/config", gitWrites)).exitCode).toBe(0)
     expect((await run(`echo allowed > '${submoduleGit}'`, gitWrites)).exitCode).toBe(0)
     expect((await run(`echo blocked > '${extra}/.git/index'`, gitWrites)).exitCode).not.toBe(0)

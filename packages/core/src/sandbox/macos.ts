@@ -113,10 +113,7 @@ export function launch(
       }),
     ),
   ]
-  // Match whole path components under the canonical workspace, including .git files used by submodules.
-  const workspace = policy.directory.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
   const parameters = [
-    ...(policy.allowGitWrites ? [] : [`-DWORKSPACE_GIT=^${workspace}/([^/]+/)*[.]git(/|$)`]),
     ...readable.map((value, index) => `-DREAD_${index}=${value}`),
     ...policy.writableRoots.map((value, index) => `-DWRITE_${index}=${value}`),
     ...policy.protectedPaths.map((value, index) => `-DPROTECTED_${index}=${value}`),
@@ -143,7 +140,6 @@ export function launch(
       : readable.map((_, index) => `(allow file-read* file-map-executable (subpath (param \"READ_${index}\")))`)),
     ...policy.writableRoots.map((_, index) => `(allow file-write* (subpath (param \"WRITE_${index}\")))`),
     ...policy.writableRoots.map((_, index) => `(deny file-write-unlink (literal (param \"WRITE_${index}\")))`),
-    ...(policy.allowGitWrites ? [] : ['(deny file-write* (regex (param "WORKSPACE_GIT")))']),
     ...policy.protectedPaths.map((_, index) => `(deny file-write* (subpath (param \"PROTECTED_${index}\")))`),
     ...policy.unreadablePaths.map(
       (_, index) => `(deny file-read* file-write* file-map-executable (subpath (param \"UNREADABLE_${index}\")))`,
@@ -172,5 +168,12 @@ export function launch(
 }
 
 export function backend(): SandboxBackend.Interface {
-  return { name: "macOS Seatbelt", executable, policy, launch, probe: SandboxBackend.posixProbe(launch, trustedPath) }
+  const launchWithGitProtection = SandboxBackend.protectGitMetadata(launch)
+  return {
+    name: "macOS Seatbelt",
+    executable,
+    policy,
+    launch: launchWithGitProtection,
+    probe: SandboxBackend.posixProbe(launchWithGitProtection, trustedPath),
+  }
 }
