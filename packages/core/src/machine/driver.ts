@@ -21,9 +21,42 @@ const START_GRACE = "15 seconds"
 /** The worker refuses a stdin write larger than 64 KiB. */
 const MAX_STDIN_CHUNK_SIZE = 64 * 1024
 
-export class NotSent extends Schema.TaggedError<NotSent>()("Machine.NotSent", { machine: Environment.ID }) {
+/** Why the home refused a worker that proved its key: it cannot serve the hello. */
+export const Refusal = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("protocol-mismatch"), worker: Schema.Int, server: Schema.Int }),
+  /** The first message could not be read as a hello. */
+  Schema.Struct({ type: Schema.Literal("protocol-error") }),
+])
+export type Refusal = typeof Refusal.Type
+
+export const describeRefusal = (refusal: Refusal) => {
+  switch (refusal.type) {
+    case "protocol-mismatch":
+      return `worker speaks protocol ${refusal.worker}, this server needs ${refusal.server}; ${
+        refusal.worker < refusal.server ? "update opencode-worker on that machine" : "update OpenCode on this server"
+      }`
+    case "protocol-error":
+      return "worker sent a first message this server can't read; update opencode-worker on that machine"
+  }
+}
+
+/** Why a machine has no connection to send on. */
+export const Offline = Schema.Union([
+  Schema.TaggedStruct("Disconnected", {}),
+  /** The worker's last connection was refused, and it has not connected since. */
+  Schema.TaggedStruct("Refused", { reason: Refusal }),
+])
+export type Offline = typeof Offline.Type
+
+const disconnected: Offline = { _tag: "Disconnected" }
+
+export class NotSent extends Schema.TaggedError<NotSent>()("Machine.NotSent", {
+  machine: Environment.ID,
+  offline: Offline,
+}) {
   override get message() {
-    return `${this.machine} is offline, command not sent`
+    const message = `${this.machine} is offline, command not sent`
+    return this.offline._tag === "Refused" ? `${message}: ${describeRefusal(this.offline.reason)}` : message
   }
 }
 
@@ -71,6 +104,11 @@ export const ConnectionInfo = Schema.Struct({
   rtt: Schema.optionalKey(Schema.Number),
 })
 
+/** A machine's connection now: connected with its hello, or offline and why. */
+export type Status =
+  | Offline
+  | { readonly _tag: "Connected"; readonly hello: Hello; readonly connection?: typeof ConnectionInfo.Type }
+
 /** One connection from the worker, as the endpoint that accepted it hands it over. */
 export interface Connection {
   readonly describe?: () => typeof ConnectionInfo.Type
@@ -104,9 +142,13 @@ export interface Interface {
    * waits on an instance that will not be used again.
    */
   readonly close: (error: Error) => void
+  /** Records why a connection was refused, for `NotSent` to say until the next connection is served. */
+  readonly refuse: (reason: Refusal) => void
+  /** The hello of the connection being served, or `NotSent` saying why there is none. */
+  readonly connected: Effect.Effect<Hello, NotSent>
   /** The hello of the connection being served, if there is one. */
   readonly hello: () => Hello | undefined
-  readonly describe: () => typeof ConnectionInfo.Type | undefined
+  readonly status: () => Status
   /** Sends one peer request on the current connection and waits for its answer. */
   readonly peer: (request: PeerRequest) => Effect.Effect<void, PeerFailed | NotSent | Unknown>
   /** The peer links that are up, as the current connection's hello and messages since report them. */
@@ -157,9 +199,10 @@ export const make = (id: Environment.ID): Interface => {
   // variables and the `Unsafe` calls.
   // Every collection `busy` counts reports its changes, so no change is missed wherever it is made.
   const processes = new Watched<ProcessID, Process>(() => report())
-  let link: Link | undefined
+  let state: Offline | { readonly _tag: "Connected"; readonly link: Link } = disconnected
+  const link = () => (state._tag === "Connected" ? state.link : undefined)
   const report = () => {
-    const current = link
+    const current = link()
     if (!current?.busy) return
     const busy =
       processes.size > 0 ||
@@ -177,7 +220,15 @@ export const make = (id: Environment.ID): Interface => {
   /** The newest hello, which says what kind of machine this is, kept while it is offline. */
   let reported: Hello | undefined
   let req = 0
-  const online = Effect.suspend(() => (link ? Effect.succeed(link) : Deferred.await(next)))
+  const notSent = () => new NotSent({ machine: id, offline: state._tag === "Connected" ? disconnected : state })
+  const online = Effect.suspend(() => {
+    const current = link()
+    return current ? Effect.succeed(current) : Deferred.await(next)
+  })
+  const connected = Effect.suspend(() => {
+    const current = link()
+    return current ? Effect.succeed(current.hello) : Effect.fail(notSent())
+  })
   const platform = (method: string) => (cause: Error) =>
     PlatformError.systemError({ _tag: "Unknown", module: "Machine", method, description: cause.message, cause })
   const unsupported = (what: string) =>
@@ -185,7 +236,7 @@ export const make = (id: Environment.ID): Interface => {
 
   // Idempotent, so a replaced connection ending later changes nothing.
   const lose = (current: Link) => {
-    if (link === current) link = undefined
+    if (link() === current) state = disconnected
     Deferred.doneUnsafe(current.lost, Effect.void)
     current.calls.forEach((call) => Deferred.doneUnsafe(call, Effect.fail(new Unknown({ machine: id }))))
     current.inputs.forEach((input) => Deferred.doneUnsafe(input.reply, Effect.fail(new Unknown({ machine: id }))))
@@ -206,13 +257,15 @@ export const make = (id: Environment.ID): Interface => {
 
   // Ends the machine for good: once its instance is dropped, nothing else can settle what it still tracks.
   const close = (error: Error) => {
-    if (link) lose(link)
+    const current = link()
+    if (current) lose(current)
     for (const [processID, process] of processes) gone(processID, process, error)
   }
 
   const connect = (connection: Connection) =>
     Effect.suspend(() => {
-      if (link) lose(link)
+      const previous = link()
+      if (previous) lose(previous)
       const current: Link = {
         describe: connection.describe,
         busy: connection.busy,
@@ -252,10 +305,10 @@ export const make = (id: Environment.ID): Interface => {
             ? new ProcessLost({ machine: id, restarted })
             : restarted
               ? new Unknown({ machine: id })
-              : new NotSent({ machine: id }),
+              : new NotSent({ machine: id, offline: disconnected }),
         )
       }
-      link = current
+      state = { _tag: "Connected", link: current }
       report()
       Deferred.doneUnsafe(next, Effect.succeed(current))
       next = Deferred.makeUnsafe()
@@ -267,7 +320,7 @@ export const make = (id: Environment.ID): Interface => {
     })
 
   const receive = (current: Link, message: Exclude<FromWorker, Hello>) => {
-    if (link !== current) return
+    if (link() !== current) return
     if (message.type === "stdin") {
       const input = current.inputs.get(message.req)
       if (input?.id !== message.id) return
@@ -395,14 +448,20 @@ export const make = (id: Environment.ID): Interface => {
       // is away: a process still there is forgotten, and stopped when the machine's next hello lists it.
       const live = yield* Effect.acquireRelease(
         Effect.suspend(() => {
-          if (!link) return Effect.fail(platform("spawn")(new NotSent({ machine: id })))
+          const current = link()
+          if (!current) return Effect.fail(platform("spawn")(notSent()))
           processes.set(processID, process)
-          link.send(start)
-          return Effect.succeed(link)
+          current.send(start)
+          return Effect.succeed(current)
         }),
         () =>
           stop({ forceKillAfter: options.forceKillAfter ?? CrossSpawnSpawner.RELEASE_FORCE_KILL_AFTER }).pipe(
-            Effect.raceFirst(Effect.suspend(() => (link ? Deferred.await(link.lost) : Effect.void))),
+            Effect.raceFirst(
+              Effect.suspend(() => {
+                const current = link()
+                return current ? Deferred.await(current.lost) : Effect.void
+              }),
+            ),
             Effect.ignore,
             Effect.ensuring(Effect.sync(() => processes.delete(processID))),
           ),
@@ -420,8 +479,8 @@ export const make = (id: Environment.ID): Interface => {
 
       const write = (data: Uint8Array | null) =>
         Effect.suspend(() => {
-          const current = link
-          if (!current) return Effect.fail(new NotSent({ machine: id }))
+          const current = link()
+          if (!current) return Effect.fail(notSent())
           if ([...current.inputs.values()].some((input) => input.id === processID))
             return Effect.fail(new Error("stdin write already pending"))
           const reply = Deferred.makeUnsafe<void, Error>()
@@ -511,8 +570,8 @@ export const make = (id: Environment.ID): Interface => {
   // The worker keeps the `Files` contract: each call is answered with its own result and only the refusals it allows.
   const call = <A, E extends NotFound | WrongKind = never>(path: string, request: Call) =>
     Effect.suspend(() => {
-      const current = link
-      if (!current) return Effect.fail(new Failed({ path, cause: new NotSent({ machine: id }) }))
+      const current = link()
+      if (!current) return Effect.fail(new Failed({ path, cause: notSent() }))
       const callID = ++req
       const reply = Deferred.makeUnsafe<Reply, Unknown>()
       current.calls.set(callID, reply)
@@ -525,7 +584,7 @@ export const make = (id: Environment.ID): Interface => {
       Effect.flatMap((reply): Effect.Effect<A, E | Failed> => {
         if (reply.ok) return Effect.succeed(reply.result as A)
         if (reply.error.kind === "not_found") return Effect.fail(new NotFound({ path }) as E)
-        if (reply.error.kind === "wrong_kind" && reply.error.actual)
+        if (reply.error.kind === "wrong_kind")
           return Effect.fail(new WrongKind({ path, actual: reply.error.actual }) as E)
         return Effect.fail(new Failed({ path, cause: new Error(reply.error.message) }))
       }),
@@ -533,8 +592,8 @@ export const make = (id: Environment.ID): Interface => {
 
   const peer = (request: PeerRequest) =>
     Effect.suspend((): Effect.Effect<void, PeerFailed | NotSent | Unknown> => {
-      const current = link
-      if (!current) return Effect.fail(new NotSent({ machine: id }))
+      const current = link()
+      if (!current) return Effect.fail(notSent())
       const peerID = ++req
       const reply = Deferred.makeUnsafe<PeerReply, Unknown>()
       current.peers.set(peerID, reply)
@@ -542,7 +601,7 @@ export const make = (id: Environment.ID): Interface => {
       return Deferred.await(reply).pipe(
         Effect.flatMap((answer) => {
           if (!answer.ok) return Effect.fail(new PeerFailed({ machine: id, reason: answer.message }))
-          if (link !== current) return Effect.void
+          if (link() !== current) return Effect.void
           if (request.type === "peer-accept" || request.type === "peer-connect") current.links.add(request.link)
           if (request.type === "peer-close") current.links.delete(request.link)
           return Effect.void
@@ -555,9 +614,17 @@ export const make = (id: Environment.ID): Interface => {
     connect,
     close,
     peer,
-    links: () => link?.links ?? new Set(),
-    hello: () => link?.hello,
-    describe: () => link?.describe?.(),
+    refuse: (reason) => {
+      if (state._tag !== "Connected") state = { _tag: "Refused", reason }
+    },
+    connected,
+    links: () => link()?.links ?? new Set(),
+    hello: () => link()?.hello,
+    status: () => {
+      if (state._tag !== "Connected") return state
+      const connection = state.link.describe?.()
+      return { _tag: "Connected", hello: state.link.hello, ...(connection ? { connection } : {}) }
+    },
     // Its driver runs only argv, cwd and env, under the shell the worker names: `sh -c` when it names none, which is
     // the contract every worker can meet. The path rules and shell are read on each use, so a handle taken before the
     // worker first connected follows the machine it turns out to be.
@@ -579,9 +646,7 @@ export const make = (id: Environment.ID): Interface => {
           },
         },
         {
-          home: Effect.suspend(() =>
-            link ? Effect.succeed(link.hello.home) : Effect.fail(new NotSent({ machine: id })),
-          ),
+          home: Effect.map(connected, (hello) => hello.home),
         },
       ),
       get path() {

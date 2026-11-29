@@ -216,11 +216,14 @@ async function joins(fetch: Fetch, link: URL) {
         ]),
       )
       const online = yield* Effect.promise(() => machine(fetch))
-      expect("the machine list shows it online", online?.online, true)
-      expect("over a WebSocket", online?.connection?.kind, "websocket")
+      expect("the machine list shows it online", online?.status.type, "online")
+      expect("over a WebSocket", online?.status.type === "online" && online.status.connection?.kind, "websocket")
     }).pipe(Effect.scoped),
   )
-  await until("closing the socket takes the machine offline", async () => (await machine(fetch))?.online === false)
+  await until(
+    "closing the socket takes the machine offline",
+    async () => (await machine(fetch))?.status.type === "offline",
+  )
 }
 
 /**
@@ -245,7 +248,7 @@ async function hibernates(fetch: Fetch, link: URL) {
     if (response.status !== 200) throw new Error(`the roundtrip returned ${response.status}`)
     return Schema.decodeUnknownSync(Schema.Struct({ read: Schema.Boolean }))(await response.json()).read
   }
-  const online = async () => (await machine(fetch, "hibernating"))?.online
+  const online = async () => (await machine(fetch, "hibernating"))?.status.type === "online"
   const dials = { count: 0 }
   await Effect.runPromise(
     Effect.gen(function* () {
@@ -269,8 +272,12 @@ async function hibernates(fetch: Fetch, link: URL) {
       for (const index of [1, 2]) {
         expect(`wake ${index}: a fresh server boots over the same storage and sockets`, (yield* wake).status, 204)
         const listed = yield* Effect.promise(() => machine(fetch, "hibernating"))
-        expect(`wake ${index}: the machine is online at once`, listed?.online, true)
-        expect(`wake ${index}: over its WebSocket`, listed?.connection?.kind, "websocket")
+        expect(`wake ${index}: the machine is online at once`, listed?.status.type, "online")
+        expect(
+          `wake ${index}: over its WebSocket`,
+          listed?.status.type === "online" && listed.status.connection?.kind,
+          "websocket",
+        )
         expect(`wake ${index}: a file crosses the resumed link both ways`, yield* Effect.promise(roundtrip), true)
         const written = yield* Environment.makeFiles(worker.files).read("/roundtrip")
         expect(`wake ${index}: the worker holds what the home wrote`, written.bytes.length, 200_000)

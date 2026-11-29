@@ -7,7 +7,11 @@ import { ExitCode, makeHandle, ProcessId } from "effect/process/ChildProcessSpaw
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { AppNodeBuilder } from "../src/effect/app-node-builder"
+import { EnvironmentHost } from "../src/environment/host"
 import { EnvironmentUnavailable } from "../src/environment/unavailable"
+import { Location } from "../src/location"
+import { AbsolutePath } from "../src/schema"
+import { location } from "./fixture/location"
 import { Ripgrep } from "../src/ripgrep"
 import { RipgrepBinary } from "../src/ripgrep/binary"
 import { Workspace } from "../src/workspace"
@@ -53,13 +57,35 @@ describe("no execution plane", () => {
     }),
   )
 
-  it.effect("omits local and search capabilities when local has no execution plane", () =>
+  it.effect("omits local and search capabilities on a bare host environment", () =>
     Effect.sync(() => {
-      const unavailable = Environment.local(EnvironmentUnavailable.spawner)
-      expect(unavailable.local).toBe(false)
-      expect(unavailable.path).toBe(path.posix)
-      expect(unavailable.rg).toBeUndefined()
-      expect(unavailable.home).toBeUndefined()
+      const bare = Environment.bare()
+      expect(bare.local).toBe(false)
+      expect(bare.available).toBe(false)
+      expect(bare.path).toBe(path.posix)
+      expect(bare.rg).toBeUndefined()
+      expect(bare.home).toBeUndefined()
+    }),
+  )
+
+  it.effect("keeps bare host capability false even when ChildProcessSpawner is wrapped", () =>
+    Effect.gen(function* () {
+      const wrapped = ChildProcessSpawner.make((command) => EnvironmentUnavailable.spawner.spawn(command))
+      const layer = AppNodeBuilder.build(Environment.node, [
+        EnvironmentHost.node.replace(EnvironmentHost.unavailableLayer),
+        CrossSpawnSpawner.node.replace(Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, wrapped)),
+        Location.node.replace(
+          Layer.succeed(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make("/") }))),
+        ),
+      ])
+      const env = yield* Environment.Service.pipe(Effect.provide(layer))
+      expect(env.id).toBe(Environment.localID)
+      expect(env.local).toBe(false)
+      expect(env.available).toBe(false)
+      expect(env.spawner).toBe(wrapped)
+      expect(env.path).toBe(path.posix)
+      expect(env.rg).toBeUndefined()
+      expect(env.home).toBeUndefined()
     }),
   )
 
@@ -88,6 +114,7 @@ describe("no execution plane", () => {
       expect(wrkHostShell.shell).toBeUndefined()
 
       const gone = Environment.unavailable(Environment.ID.make("gone"), new Error("gone"))
+      expect(gone.available).toBe(false)
       expect(gone.path).toBe(path.posix)
       expect(gone.rg).toBeUndefined()
       expect(gone.home).toBeUndefined()

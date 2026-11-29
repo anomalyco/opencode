@@ -803,13 +803,13 @@ on.effect("counts a machine ready only while its worker is connected", () =>
       const machines = yield* Machines.Service
       const environments = yield* Environments.Service
       const id = yield* machines.add("gpu")
-      expect(yield* environments.ready(id)).toBe(false)
+      expect((yield* environments.availability(id))._tag).toBe("Unavailable")
       const worker = yield* makeWorker({ connect: (connection) => machines.connect(id, connection) })
       yield* worker.restore
-      expect(yield* environments.ready(id)).toBe(true)
+      expect((yield* environments.availability(id))._tag).toBe("Ready")
       yield* worker.cut
-      expect(yield* environments.ready(id)).toBe(false)
-      expect(yield* environments.ready(Environment.ID.make("ghost"))).toBe(false)
+      expect((yield* environments.availability(id))._tag).toBe("Unavailable")
+      expect((yield* environments.availability(Environment.ID.make("ghost")))._tag).toBe("Unavailable")
     }).pipe(Effect.provide(graph(fixture(tmp.path)))),
   ),
 )

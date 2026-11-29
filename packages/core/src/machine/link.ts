@@ -1,10 +1,10 @@
 export * as Link from "./link.js"
 
-import { Cause, Effect, Result, Schema } from "effect"
+import { Cause, Effect, Option, Result, Schema } from "effect"
 import { Environment } from "../environment/index.js"
 import { Frames } from "./frames.js"
 import { Identity } from "./identity.js"
-import type { Machine } from "./index.js"
+import { Machine } from "./index.js"
 import { Machines } from "./machines.js"
 import { Noise } from "./noise.js"
 import { FromWorker, Hello, ToWorker } from "./wire.js"
@@ -181,30 +181,45 @@ export const accept = Effect.fn("Link.accept")(
   Effect.catchCause(refuse("Link.accept")),
 )
 
-export const decodeHello = Effect.fnUntraced(function* (machine: Environment.ID, bytes: Uint8Array) {
-  const message = yield* helloMessage.decode(bytes)
-  const version = yield* Schema.decodeUnknownEffect(helloProtocol)(message)
-  if (version.protocol !== PROTOCOL) {
-    yield* Effect.logWarning(
-      `Machine ${machine} uses protocol ${version.protocol}; this home requires protocol ${PROTOCOL}. The worker and the home must be the same version.`,
-    )
-    return yield* new Refused()
-  }
-  return yield* Schema.decodeUnknownEffect(Hello)(message)
-})
+export type ParsedHello =
+  | { readonly _tag: "Accepted"; readonly hello: Hello }
+  | { readonly _tag: "Rejected"; readonly reason: Machine.Refusal }
+
+/** A worker's first message: its hello, or why the home cannot serve it. */
+export const parseHello = (bytes: Uint8Array): ParsedHello => {
+  const unreadable: ParsedHello = { _tag: "Rejected", reason: { type: "protocol-error" } }
+  const message = Option.flatMap(decodeUtf8(bytes), decodeJson)
+  const version = Option.flatMap(message, decodeHelloProtocol)
+  if (Option.isNone(message) || Option.isNone(version)) return unreadable
+  if (version.value.protocol !== PROTOCOL)
+    return { _tag: "Rejected", reason: { type: "protocol-mismatch", worker: version.value.protocol, server: PROTOCOL } }
+  const hello = decodeHello(message.value)
+  if (Option.isNone(hello)) return unreadable
+  return { _tag: "Accepted", hello: hello.value }
+}
+
+/** Logs why a worker that proved its key was refused its hello. */
+export const logRefusal = (machine: Environment.ID, reason: Machine.Refusal) =>
+  Effect.logWarning(`Refused machine ${machine}: ${Machine.describeRefusal(reason)}`)
 
 const serveWith = Effect.fnUntraced(function* (
   carrier: Carrier,
   authenticate: Authenticate,
+  refused: (machine: Environment.ID, reason: Machine.Refusal) => Effect.Effect<void>,
   fixed: Fixed,
   options: ServeOptions,
 ) {
-  const link = yield* Effect.gen(function* () {
+  const accepted = yield* Effect.gen(function* () {
     const accepted = yield* handshake(carrier, authenticate, fixed)
-    const hello = yield* decodeHello(accepted.machine, yield* Frames.read(carrier, accepted.ciphers.receive))
-    return { ...accepted, hello }
+    return { ...accepted, first: yield* Frames.read(carrier, accepted.ciphers.receive) }
   }).pipe(Effect.timeout(DEADLINE), Effect.catchCause(refuse("Link.serve")))
-  return yield* open(carrier, link, options)
+  const parsed = parseHello(accepted.first)
+  if (parsed._tag === "Rejected") {
+    yield* logRefusal(accepted.machine, parsed.reason)
+    yield* refused(accepted.machine, parsed.reason)
+    return yield* new Refused()
+  }
+  return yield* open(carrier, { ...accepted, hello: parsed.hello }, options)
 })
 
 /** A link past its hello: its frames, and `options.persist` told of every change to its ciphers from now on. */
@@ -271,7 +286,7 @@ export const serve = Effect.fn("Link.serve")(function* (
   options: ServeOptions = {},
 ) {
   const machines = yield* Machines.Service
-  return yield* serveWith(carrier, authenticateMachine(machines), fixed, options)
+  return yield* serveWith(carrier, authenticateMachine(machines), machines.refuse, fixed, options)
 })
 
 /**
@@ -313,6 +328,7 @@ export const serveDirect = Effect.fn("Link.serveDirect")(function* (
     carrier,
     (peer) =>
       !peer.hasSecret && same(peer.key, expected) ? Effect.succeed(options.machine) : Effect.fail(new Refused()),
+    () => Effect.void,
     fixed,
     {},
   )
@@ -412,8 +428,12 @@ const json = <T>(schema: Schema.Codec<T, string>): Frames.Codec<T, T> => ({
     ),
   encode: (message) => Effect.map(Schema.encodeEffect(schema)(message), text),
 })
-const helloMessage = json(Schema.fromJsonString(Schema.Unknown))
-const helloProtocol = Schema.Struct({ type: Schema.Literal("hello"), protocol: Schema.Number })
+const decodeHelloProtocol = Schema.decodeUnknownOption(
+  Schema.Struct({ type: Schema.Literal("hello"), protocol: Schema.Number }),
+)
+const decodeHello = Schema.decodeUnknownOption(Hello)
+const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
+const decodeUtf8 = Option.liftThrowable((bytes: Uint8Array) => utf8.decode(bytes))
 const fromWorker = json(Schema.fromJsonString(FromWorker))
 const toWorker = json(Schema.fromJsonString(ToWorker))
 

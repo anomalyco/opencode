@@ -10,7 +10,6 @@ import { FSUtil } from "@opencode/util/fs-util"
 import { Git } from "@opencode/core/git"
 import { Bus } from "@opencode/core/bus"
 import { Environment, makeFiles, makeMemoryDriver } from "@opencode/core/environment/index"
-import { EnvironmentUnavailable } from "@opencode/core/environment/unavailable"
 import { Location } from "@opencode/core/location"
 import { Workspace } from "@opencode/schema/workspace"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -1434,9 +1433,7 @@ describe("Vcs", () => {
                 ),
               ),
             ),
-            Environment.node.replace(
-              Layer.succeed(Environment.Service, Environment.local(EnvironmentUnavailable.spawner)),
-            ),
+            Environment.node.replace(Layer.succeed(Environment.Service, Environment.bare())),
           ],
         }),
       ),

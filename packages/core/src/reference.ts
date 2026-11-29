@@ -1,7 +1,7 @@
 export * as Reference from "./reference.js"
 
 import { makeLocationNode } from "@opencode/util/effect/app-node"
-import { Context, Effect, Layer, Scope } from "effect"
+import { Context, Effect, FiberHandle, Layer, Scope, Semaphore } from "effect"
 import { Reference } from "@opencode/schema/reference"
 import { Global } from "@opencode/util/global"
 import { Bus } from "./bus.js"
@@ -92,6 +92,20 @@ const layer = Layer.effect(
         { concurrency: 4, discard: true },
       )
     })
+    // Check independently of session activity while Git references exist; the shared cache throttles Git work daily.
+    // Serialized so a concurrent add during FiberHandle.clear re-checks list() after interruption finishes.
+    const polling = yield* FiberHandle.make<void, never>()
+    const pollingLock = Semaphore.makeUnsafe(1)
+    const syncPolling = pollingLock.withPermit(
+      Effect.suspend(() =>
+        list().some((reference) => reference.source.type === "git")
+          ? FiberHandle.run(polling, Effect.sleep("1 hour").pipe(Effect.andThen(refresh()), Effect.forever), {
+              onlyIfMissing: true,
+            })
+          : FiberHandle.clear(polling),
+      ),
+    )
+
     const state = State.create<Data, Editor>({
       name: "reference",
       initial: () => ({ sources: new Map() }),
@@ -103,14 +117,12 @@ const layer = Layer.effect(
       }),
       notify: State.changes(list, () =>
         Effect.gen(function* () {
+          yield* syncPolling
           yield* refresh().pipe(Effect.forkIn(scope))
           yield* bus.publish(Reference.Event.Updated, {})
         }),
       ),
     })
-
-    // Check independently of session activity; the shared cache throttles Git work daily.
-    yield* Effect.sleep("1 hour").pipe(Effect.andThen(refresh()), Effect.forever, Effect.forkScoped)
 
     return Service.of({
       transform: state.transform,

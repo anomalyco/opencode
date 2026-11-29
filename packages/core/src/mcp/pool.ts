@@ -9,6 +9,7 @@ import { Cause, Context, Deferred, Effect, Exit, Fiber, FiberSet, Layer, Schema,
 import { FetchHttpClient } from "effect/http"
 import { ChildProcessSpawner } from "effect/process/ChildProcessSpawner"
 import { KeyedMutex } from "../effect/keyed-mutex.js"
+import { EnvironmentHost } from "../environment/host.js"
 import { Environment } from "../environment/index.js"
 import { SharedCache } from "../shared-cache.js"
 import { canonicalJson } from "../util/canonical-json.js"
@@ -161,7 +162,9 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const scope = yield* Effect.scope
     const run = yield* FiberSet.makeRuntime<never, void, never>()
-    const host = Environment.local(yield* ChildProcessSpawner)
+    const hostCapability = yield* EnvironmentHost.Service
+    const spawner = yield* ChildProcessSpawner
+    const host = hostCapability.available ? Environment.local(spawner) : Environment.bare(spawner)
     const fetch = yield* FetchHttpClient.Fetch
     const slots = new Map<string, Slot>()
     const endpointLoads = KeyedMutex.makeUnsafe<string>()
@@ -423,4 +426,8 @@ export const layer = Layer.effect(
   }),
 )
 
-export const node = makeGlobalNode({ service: Service, layer, deps: [CrossSpawnSpawner.node, httpFetch] })
+export const node = makeGlobalNode({
+  service: Service,
+  layer,
+  deps: [EnvironmentHost.node, CrossSpawnSpawner.node, httpFetch],
+})
