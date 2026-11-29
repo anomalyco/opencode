@@ -129,6 +129,68 @@ fn scroll() {
     probe.finish("scroll", steps);
 }
 
+/// A reader going through a whole long session: Home, Page Down until the view stops moving, then Page Up back to the
+/// head. Memory should stay bounded by the rows near the view, not grow with every page passed. Most of what a mounted
+/// row holds is OpenTUI's native memory, which the counting allocator does not see, so the line also carries the
+/// process's malloc peak and what malloc still holds at the end, over the start (`malloc_peak`, `malloc_kept`).
+#[test]
+#[ignore = "performance scenario; run with `bun run perf`"]
+fn scroll_all() {
+    let h = mount(Server::new().long(), support::session_route(LONG), 120, 40);
+    wait_tail(&h, LONG, TURNS);
+    settle(&h.app);
+    let malloc = Malloc::start();
+    let probe = Probe::start();
+    first(&h);
+    malloc.sample();
+    let mut steps = 0;
+    for command in ["session.page.down", "session.page.up"] {
+        let mut screen = h.app.text();
+        let mut still = 0;
+        while still < 2 {
+            assert!(steps < 20_000, "{command} never reached an end:\n{screen}");
+            h.dispatch(command);
+            settle(&h.app);
+            malloc.sample();
+            steps += 1;
+            let now = h.app.text();
+            still = if now == screen { still + 1 } else { 0 };
+            screen = now;
+        }
+    }
+    settle(&h.app);
+    let malloc = malloc.finish();
+    probe.finish_with("scroll_all", steps, malloc);
+    let screen = h.app.text();
+    assert!(screen.contains("Question 1 "), "the head never showed again:\n{screen}");
+}
+
+/// The jumps of a reader in a long session: Home (which loads every older page), End, Home and End again, then ten
+/// steps back by user message from the bottom. A step that finds no target among the mounted rows mounts the next
+/// chunk; it used to mount every row.
+#[test]
+#[ignore = "performance scenario; run with `bun run perf`"]
+fn jump_home_end() {
+    let h = mount(Server::new().long(), support::session_route(LONG), 120, 40);
+    wait_tail(&h, LONG, TURNS);
+    settle(&h.app);
+    let probe = Probe::start();
+    first(&h);
+    for command in ["session.last", "session.first", "session.last"] {
+        h.dispatch(command);
+        settle(&h.app);
+    }
+    for _ in 0..10 {
+        h.dispatch("session.message.user.previous");
+        settle(&h.app);
+    }
+    probe.finish("jump_home_end", 14);
+    let screen = h.app.text();
+    // The first step from the bottom lands on the last question, so ten end nine before it.
+    let question = format!("Question {} ", TURNS - 9);
+    assert!(screen.contains(&question), "the walk did not land on {question}:\n{screen}");
+}
+
 #[test]
 #[ignore = "performance scenario; run with `bun run perf`"]
 fn resize() {
@@ -148,6 +210,127 @@ fn resize() {
     }
     settle(&h.app);
     probe.finish("resize", 5 * sizes.len() as u64);
+}
+
+/// Find-in-session over a long session with unmounted rows: opens Find, types a query character by
+/// character, steps 20 matches forwards and 5 backwards across the bounded window, and closes Find.
+#[test]
+#[ignore = "performance scenario; run with `bun run perf`"]
+fn find_long() {
+    let info = opencode_local::cli_config::Info {
+        experimental: Some([("session-find".to_owned(), true)].into_iter().collect()),
+        ..support::still()
+    };
+    let deps = Deps {
+        config: support::config(info),
+        route: support::session_route(LONG),
+        ..support::deps(Arc::new(Server::new().long()))
+    };
+    let h = support::mount(120, 40, deps);
+    h.app.set_verify(false);
+    wait_tail(&h, LONG, TURNS);
+    first(&h);
+    h.dispatch("session.last");
+    settle(&h.app);
+    let probe = Probe::start();
+    h.dispatch("session.find");
+    frame(&h.app);
+    let query = "Answer";
+    for ch in query.chars() {
+        h.app.type_text(&ch.to_string());
+        frame(&h.app);
+    }
+    settle(&h.app);
+    for _ in 0..20 {
+        h.app.press("enter");
+        frame(&h.app);
+    }
+    for _ in 0..5 {
+        h.app.press("up");
+        frame(&h.app);
+    }
+    h.app.press("escape");
+    settle(&h.app);
+    let units = 1 + query.len() as u64 + 25 + 1;
+    probe.finish("find_long", units);
+    assert!(!h.app.text().contains("Find in session..."));
+}
+
+/// Worst-case Find-in-session over a long session with `TURNS` (200) third-party plugin-claimed fences
+/// and a one-letter query (`"a"`) that matches every fence, mounting all off-window parts for real
+/// while the query is active and releasing them with `fence-gone` when Find closes.
+#[test]
+#[ignore = "performance scenario; run with `bun run perf`"]
+fn find_plugin_fences() {
+    use std::collections::HashSet;
+    use std::sync::Mutex;
+
+    use opencode_plugin_abi::{Fenced, Plugin, Setup, Span as AbiSpan};
+
+    static LIVE: std::sync::OnceLock<Mutex<HashSet<u64>>> = std::sync::OnceLock::new();
+    let live = LIVE.get_or_init(|| Mutex::new(HashSet::new()));
+    live.lock().unwrap().clear();
+
+    fn setup(setup: &mut Setup) -> Result<(), String> {
+        let live = LIVE.get().unwrap();
+        setup.on_fence_gone(move |key| {
+            live.lock().unwrap().remove(&key);
+        });
+        setup.code_block("customfence", move |_, fence| {
+            live.lock().unwrap().insert(fence.key);
+            Fenced::Lines {
+                lines: vec![
+                    vec![AbiSpan::new("╭──────────────╮")],
+                    vec![AbiSpan::new("│ custom block │")],
+                    vec![AbiSpan::new("╰──────────────╯")],
+                ],
+                fg: None,
+                drag: false,
+            }
+        });
+        Ok(())
+    }
+
+    let info = opencode_local::cli_config::Info {
+        experimental: Some([("session-find".to_owned(), true)].into_iter().collect()),
+        ..support::still()
+    };
+    let deps = Deps {
+        config: support::config(info),
+        route: support::session_route(LONG),
+        builtins: vec![
+            opencode_mermaid::plugin().into(),
+            opencode_latex::plugin().into(),
+            Plugin { id: "perf.customfence", setup }.into(),
+        ],
+        ..support::deps(Arc::new(Server::new().plugin_fences()))
+    };
+    let h = support::mount(120, 40, deps);
+    h.app.set_verify(false);
+    wait_tail(&h, LONG, TURNS);
+    first(&h);
+    h.dispatch("session.last");
+    settle(&h.app);
+    let live_before = live.lock().unwrap().len();
+    assert!(live_before < TURNS, "expected most plugin fences off-window before Find (live={live_before})");
+
+    let malloc = Malloc::start();
+    let probe = Probe::start();
+    h.dispatch("session.find");
+    frame(&h.app);
+    h.app.type_text("a");
+    frame(&h.app);
+    settle(&h.app);
+    malloc.sample();
+    let live_peak = live.lock().unwrap().len();
+    assert_eq!(live_peak, TURNS, "expected all {TURNS} matching plugin fences mounted while query is active");
+    h.app.press("escape");
+    settle(&h.app);
+    let live_after = live.lock().unwrap().len();
+    assert_eq!(live_after, live_before, "expected all extra plugin fences released on close");
+    let malloc = malloc.finish();
+    probe.finish_with("find_plugin_fences", 3, malloc);
+    assert!(!h.app.text().contains("Find ·"));
 }
 
 #[test]
@@ -301,8 +484,13 @@ fn decode_responses() {
     assert_eq!(decoded, 2 * TURNS + SESSIONS + PROVIDERS * MODELS_PER_PROVIDER);
 }
 
+/// The config carries an `experimental` key, as users' configs do, so a per-frame copy of the config shows in the counts.
 fn mount(server: Server, route: Route, width: u16, height: u16) -> support::Harness {
-    let deps = Deps { config: support::config(support::still()), route, ..support::deps(Arc::new(server)) };
+    let info = opencode_local::cli_config::Info {
+        experimental: Some([("perf-probe".to_owned(), true)].into_iter().collect()),
+        ..support::still()
+    };
+    let deps = Deps { config: support::config(info), route, ..support::deps(Arc::new(server)) };
     let harness = support::mount(width, height, deps);
     harness.app.set_verify(false);
     harness
@@ -347,6 +535,49 @@ fn first(h: &support::Harness) {
     });
     assert!(loaded, "the history never loaded:\n{}", h.app.text());
     settle(&h.app);
+}
+
+/// The bytes malloc has handed out and not taken back, for every thread and for OpenTUI's native side as well as
+/// Rust, sampled where a scenario asks: its peak and its change over the start.
+struct Malloc {
+    start: Option<u64>,
+    peak: std::cell::Cell<u64>,
+}
+
+impl Malloc {
+    fn start() -> Self {
+        let start = malloc_in_use();
+        Self { start, peak: std::cell::Cell::new(start.unwrap_or(0)) }
+    }
+
+    fn sample(&self) {
+        if let Some(now) = malloc_in_use() {
+            self.peak.set(self.peak.get().max(now));
+        }
+    }
+
+    /// The fields for the `PERF` line; null where the allocator cannot tell.
+    fn finish(self) -> Value {
+        self.sample();
+        let end = malloc_in_use();
+        json!({
+            "malloc_peak": self.start.map(|start| self.peak.get() - start),
+            "malloc_kept": self.start.zip(end).map(|(start, end)| end as i64 - start as i64),
+        })
+    }
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[allow(unsafe_code)]
+fn malloc_in_use() -> Option<u64> {
+    // SAFETY: `mallinfo2` only reads the allocator's counters.
+    let info = unsafe { libc::mallinfo2() };
+    Some((info.uordblks + info.hblkhd) as u64)
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn malloc_in_use() -> Option<u64> {
+    None
 }
 
 /// A fake server whose answers are serialized up front, so serving one costs a copy.
@@ -442,6 +673,38 @@ impl Server {
     fn short(mut self) -> Self {
         let messages = long_messages(20, 4).iter().map(Value::to_string).collect();
         self.messages.insert(SHORT.into(), messages);
+        self
+    }
+
+    fn plugin_fences(mut self) -> Self {
+        let mut messages = Vec::with_capacity(2 * TURNS);
+        for turn in 1..=TURNS {
+            let created = turn as u64 * 100_000;
+            messages.push(
+                json!({
+                    "id": format!("msg_{turn:04}a"),
+                    "type": "user",
+                    "text": format!("Question {turn} prompt"),
+                    "time": { "created": created },
+                })
+                .to_string(),
+            );
+            let body = format!("Reply {turn}\n\n```customfence\nblock {turn} alpha payload\n```");
+            messages.push(
+                json!({
+                    "id": format!("msg_{turn:04}b"),
+                    "type": "assistant",
+                    "agent": "build",
+                    "model": { "providerID": "provider-0", "id": "model-0-0" },
+                    "time": { "created": created + 1000, "completed": created + 3000 },
+                    "finish": "stop",
+                    "tokens": { "input": 10, "output": 10, "reasoning": 0, "cache": { "read": 0, "write": 0 } },
+                    "content": [{ "type": "text", "text": body }],
+                })
+                .to_string(),
+            );
+        }
+        self.messages.insert(LONG.into(), messages);
         self
     }
 

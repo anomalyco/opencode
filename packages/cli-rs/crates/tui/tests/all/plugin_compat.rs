@@ -758,17 +758,37 @@ fn a_page_whose_commands_have_no_id_draws_and_settles() {
 fn a_page_that_names_its_commands_anew_each_mount_settles() {
     let Some(config) = config() else { return };
     let (pipe, _log) = probe(config);
-    pipe.harness.tui.keymap.dispatch("v2probe.churn", None);
+    let (app, tui) = (&pipe.harness.app, &pipe.harness.tui);
+    tui.keymap.dispatch("v2probe.churn", None);
     pipe.retired();
+    // Each registration reload mounts the page again, and its next mount names its next command anew. Keep the host and
+    // the app's frames in step until neither a tree nor that name changes and nothing waits: a loaded machine reaches
+    // that in more frames, not in more seconds (flakes-q: one more mount crossed past a 400 ms sleep).
+    let churn = || {
+        tui.keymap
+            .commands()
+            .iter()
+            .filter_map(|command| command.id.strip_prefix("v2probe.churn-")?.parse::<u32>().ok())
+            .max()
+    };
+    let mut settled = (opencode_plugin::pipe::crossed().trees, churn());
+    for _ in 0..200 {
+        app.advance(Duration::from_millis(16));
+        pipe.settle();
+        let now = opencode_plugin::pipe::crossed();
+        if (now.trees, churn()) == settled && pipe.scripts().idle() {
+            break;
+        }
+        settled = (now.trees, churn());
+    }
     let quiet = opencode_plugin::pipe::crossed();
-    std::thread::sleep(Duration::from_millis(400));
     for _ in 0..5 {
-        pipe.harness.app.advance(Duration::from_millis(16));
+        app.advance(Duration::from_millis(16));
     }
     let after = opencode_plugin::pipe::crossed();
     assert_eq!((after.received, after.trees), (quiet.received, quiet.trees), "the page did not settle");
     assert_eq!(pipe.status(PROBE), Some(Status::Active));
-    assert!(pipe.harness.app.text().contains("churn page"), "{}", pipe.harness.app.text());
+    assert!(app.text().contains("churn page"), "{}", app.text());
 }
 
 #[test]
@@ -936,6 +956,27 @@ fn a_stalled_js_host_holds_keys_no_longer_than_the_limit() {
     assert_eq!(logged(&pipe, &log, 3).len(), 3);
     pipe.settle();
     assert_eq!(harness.text(), "%ab%c%x");
+}
+
+// Expected (the key hold's bound): the JS host's entry for the command that stalls it is not its answer, even when it
+// comes after the limit; the keys typed while that handler still runs are not held again. Held, the messages a CI run
+// can apply between the limit and the next key are applied there, in the order they came.
+#[test]
+fn a_stalled_js_hosts_entry_holds_the_keys_after_it_no_more() {
+    let Some(config) = config() else { return };
+    let (pipe, _log) = probe(config);
+    let harness = &pipe.harness;
+    harness.tui.keymap.dispatch("v2probe.arm", Some("stall"));
+    pipe.settle();
+    pipe.scripts().hold_answers(true);
+    harness.app.type_text("%ab");
+    pipe.until("the JS host entered the command", || pipe.scripts().held_types().iter().any(|kind| kind == "entered"));
+    harness.app.advance(Duration::from_millis(51));
+    assert_eq!(harness.text(), "%ab");
+    pipe.scripts().hold_answers(false);
+    harness.app.type_text("%c");
+    harness.app.advance(Duration::from_millis(1));
+    assert_eq!(harness.text(), "%ab%c", "the entry of a stalled command held the keys after it");
 }
 
 #[test]

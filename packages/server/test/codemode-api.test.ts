@@ -15,6 +15,7 @@ import { Context, Effect, Layer, Schema } from "effect"
 import { HttpEffect, HttpRouter, HttpServer } from "effect/http"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
+import { noToolCalls } from "../../core/test/lib/tool"
 import { createRoutes } from "../src/routes"
 
 it.live("sends Code Mode opencode:// requests to the server's own router with the server's credential", () =>
@@ -40,7 +41,11 @@ it.live("sends Code Mode opencode:// requests to the server's own router with th
         new Request("http://opencode.local/api/session", {
           method: "POST",
           headers: { "content-type": "application/json", authorization: `Basic ${btoa("opencode:secret")}` },
-          body: JSON.stringify({ location: { directory } }),
+          // opencode:// asks as the opencode api command, so the session allows it without a prompt.
+          body: JSON.stringify({
+            location: { directory },
+            permissions: [{ action: "*", resource: "*", effect: "allow" }],
+          }),
         }),
       ).then((response) => response.json()),
     )
@@ -74,6 +79,7 @@ it.live("sends Code Mode opencode:// requests to the server's own router with th
           messageID: SessionMessage.ID.create(),
           id: Tool.CallID.make("call_opencode_api"),
           progress: () => Effect.void,
+          tool: noToolCalls,
         },
       )
     }).pipe(Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(directory) }))))

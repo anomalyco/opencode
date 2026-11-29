@@ -61,9 +61,9 @@ fn resolve_name(name: &str, env: impl Fn(&str) -> Option<String>) -> Result<Mani
     if name == "1" {
         return Ok(Manifest::defaults());
     }
-    let directory = env("DRIVE_REGISTRY_DIR").map(PathBuf::from).unwrap_or_else(|| {
-        let state = env("XDG_STATE_HOME")
-            .map(PathBuf::from)
+    let set = |key: &str| env(key).filter(|value| !value.is_empty()).map(PathBuf::from);
+    let directory = set("DRIVE_REGISTRY_DIR").unwrap_or_else(|| {
+        let state = set("XDG_STATE_HOME")
             .unwrap_or_else(|| Path::new(&env("HOME").unwrap_or_default()).join(".local").join("state"));
         state.join("opencode-drive").join("instances")
     });
@@ -141,7 +141,8 @@ fn decode(contents: &str) -> Result<Manifest, String> {
 /// Accepts only a loopback WebSocket endpoint.
 fn endpoint(value: &str) -> Option<SocketAddr> {
     let url = opencode_api_types::js::parse_url(value).ok()?;
-    let port = url.port().filter(|port| *port >= 1)?;
+    // An explicit 0 asks the endpoint for a port of its own; a URL with no port has none to ask about.
+    let port = url.port()?;
     (url.scheme() == "ws" && url.host_str() == Some("127.0.0.1")).then(|| SocketAddr::from(([127, 0, 0, 1], port)))
 }
 
@@ -179,6 +180,7 @@ mod tests {
         );
         write("remote", r#"{"endpoints":{"ui":"ws://10.0.0.1:4100","backend":"ws://127.0.0.1:4101"}}"#);
         write("portless", r#"{"endpoints":{"ui":"ws://127.0.0.1","backend":"ws://127.0.0.1:4101"}}"#);
+        write("chosen", r#"{"endpoints":{"ui":"ws://127.0.0.1:0","backend":"ws://127.0.0.1:4101"}}"#);
         write(
             "zero",
             r#"{"endpoints":{"ui":"ws://127.0.0.1:1","backend":"ws://127.0.0.1:2"},"viewport":{"cols":0,"rows":2}}"#,
@@ -192,9 +194,37 @@ mod tests {
         for name in ["remote", "portless", "zero"] {
             assert!(get(name).unwrap_err().0.starts_with("Invalid Drive manifest: "), "{name}");
         }
+        // An explicit 0 is a port the endpoint chooses itself.
+        assert_eq!(get("chosen").unwrap().ui_addr(), SocketAddr::from(([127, 0, 0, 1], 0)));
         assert!(get("missing").unwrap_err().0.starts_with("Drive manifest not found: "));
 
         let registry = resolve(env(&[("OPENCODE_DRIVE", "good"), ("DRIVE_REGISTRY_DIR", instances.to_str().unwrap())]));
         assert_eq!(registry.unwrap().unwrap(), good);
+
+        let home = opencode_util::temp::tempdir().unwrap();
+        let home_instances = home.path().join(".local").join("state").join("opencode-drive").join("instances");
+        std::fs::create_dir_all(&home_instances).unwrap();
+        std::fs::write(
+            home_instances.join("good.json"),
+            r#"{"endpoints":{"ui":"ws://127.0.0.1:4100","backend":"ws://127.0.0.1:4101"},"viewport":{"cols":80,"rows":24},"recording":{"timeline":"/tmp/t.json"}}"#,
+        )
+        .unwrap();
+        let home_dir = home.path().to_str().unwrap();
+        assert_eq!(resolve(env(&[("OPENCODE_DRIVE", "good"), ("HOME", home_dir)])).unwrap().unwrap(), good);
+        assert_eq!(
+            resolve(env(&[("OPENCODE_DRIVE", "good"), ("HOME", home_dir), ("XDG_STATE_HOME", "")])).unwrap().unwrap(),
+            good
+        );
+        assert_eq!(
+            resolve(env(&[
+                ("OPENCODE_DRIVE", "good"),
+                ("HOME", home_dir),
+                ("XDG_STATE_HOME", ""),
+                ("DRIVE_REGISTRY_DIR", ""),
+            ]))
+            .unwrap()
+            .unwrap(),
+            good
+        );
     }
 }

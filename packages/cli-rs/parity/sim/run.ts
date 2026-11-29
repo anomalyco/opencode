@@ -12,7 +12,6 @@ import { Schema } from "effect"
 import { Frontend, Handshake } from "@opencode/protocol/simulation"
 import { applyMasks } from "../lib/app"
 import { writeFixture, type Fixture } from "../lib/cells"
-import { freePort } from "../lib/port"
 import { buildRust, command, parseSides, parityRoot, sandbox, type Sandbox, type Side } from "../cli/client"
 import { startBackend, type Invocation, type Reply } from "./backend"
 import { allows, compareFixtures, compareRequests, text, toFixture } from "./compare"
@@ -26,6 +25,14 @@ const RUN_DEADLINE = Number(process.env.PARITY_SIM_DEADLINE ?? 240_000)
 const WAIT = 30_000
 const password = "sim-parity"
 const CLOCK = path.join(import.meta.dir, "clock.ts")
+// The instant at which a side's simulated clock starts, shared by its server and client through the side's real
+// start (`OPENCODE_DRIVE_SINCE`), so their message IDs sort on one timeline. A scenario's date must not depend on when
+// the run happens: the server derives its `core/date` instruction from it, and a run that crosses midnight would
+// change that instruction between the two sides' servers, which start seconds apart, so only one screen would show
+// the "Instructions updated" row (H.2/session-open, 20261127-234831). 06:00 UTC is at least six hours from local
+// midnight in every time zone, and a run ends long before it. `scenario.now` overrides it for a screen that shows a
+// date.
+const DEFAULT_NOW = Date.UTC(2026, 5, 17, 6)
 // Both sides of a run share the sandbox path, so it never differs between them; masking its random name keeps the
 // committed captures the same from run to run.
 // Read only: each side gets a copy.
@@ -183,28 +190,33 @@ async function runSide(box: Sandbox, side: Side, label: string, scenario: SimSce
   const configDir = path.join(box.root, "opencode-config")
   await Bun.write(path.join(configDir, "opencode.jsonc"), JSON.stringify(serverConfig(scenario), null, 2))
   const registry = path.join(box.root, "drive")
-  // A scenario's fixed clock: Rust reads the variable itself, and each TS process gets the preload that reads it.
-  const clock: Record<string, string> = scenario.now === undefined ? {} : { OPENCODE_DRIVE_NOW: String(scenario.now) }
+  // The fixed clock every side's processes share: Rust reads the variables itself, and each TS process gets the
+  // preload that reads them.
+  const clock: Record<string, string> = {
+    OPENCODE_DRIVE_NOW: String(scenario.now ?? DEFAULT_NOW),
+    OPENCODE_DRIVE_SINCE: String(Date.now()),
+  }
   const start = (side: Side, args: string[]) => {
     const cmd = command(side, args)
-    return side === "ts" && scenario.now !== undefined ? [cmd[0]!, `--preload=${CLOCK}`, ...cmd.slice(1)] : cmd
+    return side === "ts" ? [cmd[0]!, `--preload=${CLOCK}`, ...cmd.slice(1)] : cmd
   }
-  const [serverPort, backendPort, serverUiPort, uiPort] = Array.from({ length: 4 }, freePort)
-  const backendUrl = `ws://127.0.0.1:${backendPort}`
   const viewport = { cols: scenario.width ?? 100, rows: scenario.height ?? 30 }
+  // Every endpoint asks the kernel for its port at bind time: a port checked and then bound seconds later can be taken
+  // in between by another parity run (flakes-n). Each process prints the endpoint it bound, and the runner reads it
+  // there. The server's own UI endpoint is unused, but the manifest schema requires it.
   await Bun.write(
     path.join(registry, "server.json"),
-    JSON.stringify({ endpoints: { ui: `ws://127.0.0.1:${serverUiPort}`, backend: backendUrl } }),
+    JSON.stringify({ endpoints: { ui: "ws://127.0.0.1:0", backend: "ws://127.0.0.1:0" } }),
   )
   await Bun.write(
     path.join(registry, `${side}.json`),
-    JSON.stringify({ endpoints: { ui: `ws://127.0.0.1:${uiPort}`, backend: backendUrl }, viewport }),
+    JSON.stringify({ endpoints: { ui: "ws://127.0.0.1:0", backend: "ws://127.0.0.1:0" }, viewport }),
   )
   const log = (file: string) => path.join(box.root, `${label}.${file}`)
   const stopped: (() => void)[] = []
   const debug: { screen?: () => Promise<Fixture>; model?: unknown; requests?: Logged[] } = {}
   try {
-    const server = spawn(start("ts", ["serve", "--port", String(serverPort)]), box, log("server.stderr"), {
+    const server = spawn(start("ts", ["serve", "--port", "0"]), box, log("server.stderr"), log("server.stdout"), {
       ...clock,
       OPENCODE_SIMULATE: "1",
       OPENCODE_DRIVE: "server",
@@ -213,9 +225,16 @@ async function runSide(box: Sandbox, side: Side, label: string, scenario: SimSce
       OPENCODE_CONFIG_DIR: configDir,
     })
     stopped.push(() => server.kill(9))
-    const serverUrl = `http://127.0.0.1:${serverPort}`
-    await waitFor(
+    const serverUrl = await waitFor(
       `${label} server`,
+      async () => {
+        const match = /server listening on (http:\/\/\S+)/.exec(await readText(log("server.stdout")))
+        return match?.[1] ?? false
+      },
+      60_000,
+    )
+    await waitFor(
+      `${label} server health`,
       () =>
         fetch(`${serverUrl}/api/health`).then(
           () => true,
@@ -223,9 +242,12 @@ async function runSide(box: Sandbox, side: Side, label: string, scenario: SimSce
         ),
       60_000,
     )
-    await waitFor(
+    const backendUrl = await waitFor(
       `${label} backend endpoint`,
-      async () => (await readText(log("server.stderr"))).includes("opencode drive backend websocket:"),
+      async () => {
+        const match = /opencode drive backend websocket: (ws:\/\/\S+)/.exec(await readText(log("server.stderr")))
+        return match?.[1] ?? false
+      },
       60_000,
     )
     const model: { url: string; kind: string; reply: number | null; tools?: string[] }[] = []
@@ -248,20 +270,30 @@ async function runSide(box: Sandbox, side: Side, label: string, scenario: SimSce
     const args = (scenario.args ?? []).map((arg) =>
       arg.startsWith("$session:") ? sessions[Number(arg.slice("$session:".length))] : arg,
     )
-    const client = spawn(start(side, [...args, "--server", proxy.url]), box, log("client.stderr"), {
-      ...clock,
-      OPENCODE_DRIVE: side,
-      DRIVE_REGISTRY_DIR: registry,
-      OPENCODE_DRIVE_RENDERER: "headless",
-      TERM: "xterm-256color",
-    })
+    const client = spawn(
+      start(side, [...args, "--server", proxy.url]),
+      box,
+      log("client.stderr"),
+      log("client.stdout"),
+      {
+        ...clock,
+        OPENCODE_DRIVE: side,
+        DRIVE_REGISTRY_DIR: registry,
+        OPENCODE_DRIVE_RENDERER: "headless",
+        TERM: "xterm-256color",
+      },
+    )
     stopped.push(() => client.kill(9))
-    await waitFor(
+    // Both clients print the endpoint they bound, which is the kernel's port now that the manifest asks for 0.
+    const driveUrl = await waitFor(
       `${label} drive endpoint`,
-      async () => (await readText(log("client.stderr"))).includes("opencode drive ui websocket:"),
+      async () => {
+        const match = /opencode drive ui websocket: (ws:\/\/\S+)/.exec(await readText(log("client.stderr")))
+        return match?.[1] ?? false
+      },
       60_000,
     )
-    const drive = await connectDrive(`ws://127.0.0.1:${uiPort}`, label)
+    const drive = await connectDrive(driveUrl, label)
     stopped.push(drive.close)
     const result = async (method: string, params?: unknown) => {
       const response = await drive.call(method, params)
@@ -278,18 +310,20 @@ async function runSide(box: Sandbox, side: Side, label: string, scenario: SimSce
         optionalCapabilities: [],
       }),
     )
-    const until = (needle: string) =>
-      waitFor(
+    const until = async (needle: string) => {
+      await waitFor(
         `${label} screen to show ${JSON.stringify(needle)}`,
         async () => (await result("ui.matches", { text: needle })) === true,
         WAIT,
       )
-    const gone = (needle: string) =>
-      waitFor(
+    }
+    const gone = async (needle: string) => {
+      await waitFor(
         `${label} screen to stop showing ${JSON.stringify(needle)}`,
         async () => (await result("ui.matches", { text: needle })) === false,
         WAIT,
       )
+    }
     const capture = async () => toFixture(Schema.decodeUnknownSync(Frontend.CapturedFrame)(await result("ui.capture")))
     const captures: Record<string, Fixture> = {}
     debug.screen = capture
@@ -445,12 +479,12 @@ function toolNames(invocation: Invocation) {
   return (body?.tools ?? []).flatMap((tool) => (tool.function?.name ? [tool.function.name] : []))
 }
 
-function spawn(cmd: string[], box: Sandbox, stderr: string, env: Record<string, string>) {
+function spawn(cmd: string[], box: Sandbox, stderr: string, stdout: string, env: Record<string, string>) {
   const child = Bun.spawn(cmd, {
     cwd: box.cwd,
     env: { ...box.env, ...env },
     stdin: "ignore",
-    stdout: "ignore",
+    stdout: Bun.file(stdout),
     stderr: Bun.file(stderr),
   })
   children.add(child)
@@ -458,10 +492,11 @@ function spawn(cmd: string[], box: Sandbox, stderr: string, env: Record<string, 
   return child
 }
 
-async function waitFor(what: string, check: () => Promise<boolean>, ms: number) {
+async function waitFor<T>(what: string, check: () => Promise<T | false | undefined>, ms: number): Promise<T> {
   const deadline = Date.now() + ms
   while (Date.now() < deadline) {
-    if (await check()) return
+    const value = await check()
+    if (value) return value
     await Bun.sleep(100)
   }
   throw new Error(`timed out waiting for ${what}`)

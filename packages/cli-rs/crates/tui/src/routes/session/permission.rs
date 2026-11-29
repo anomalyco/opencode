@@ -176,8 +176,14 @@ impl Permission {
             inner.auto_approve(tui, &requests);
             return;
         }
-        let head = requests.into_iter().next();
+        // The shown request stays until it is answered, so a newer one can't take its place under the cursor.
         let current = inner.prompt.borrow().request().map(|request| request.id.clone());
+        let mut requests = requests;
+        let head = current
+            .as_ref()
+            .and_then(|id| requests.iter().position(|request| &request.id == id))
+            .map(|index| requests.remove(index))
+            .or_else(|| requests.into_iter().next());
         if head.as_ref().map(|request| &request.id) != current.as_ref() {
             inner.ask(tui, head);
             return;
@@ -711,7 +717,12 @@ fn presentation_body(tui: &Tui, theme: &Theme, request: &PermissionRequest, curr
 fn edit_body(tui: &Tui, theme: &Theme, current: &Presentation) -> View {
     let app = &tui.app;
     let syntax = opencode_ui::code::syntax_theme(theme);
-    let scroll = || ScrollBox::new(app).height(Length::percent(100.0));
+    let config = crate::dialogs::scroll_config(&tui.settings.info());
+    let scroll = || {
+        let scroll = ScrollBox::new(app).height(Length::percent(100.0));
+        opencode_ui::scroll::apply(&scroll, config);
+        scroll
+    };
     let column = View::new(app).column().gap(1).grow(1.0).basis(Length::Auto).min_height(0);
     if let Some(diff) = &current.diff {
         let view = match tui.config().info.diffs.as_ref().and_then(|diffs| diffs.view) {
