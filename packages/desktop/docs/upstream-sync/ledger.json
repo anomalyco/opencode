@@ -5,7 +5,7 @@
   "upstream_head": "f825fe34a8250475e7ce64b974f517add3387c0d",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "62f0d2f1ed",
+  "rune_desktop_head": "fb046d73dc",
   "post_1114_commit_count": 897,
   "post_1114_in_ledger": 338,
   "post_1114_skipped": 559,
@@ -20,10 +20,10 @@
   "pre_1114_carryover_rows": 15,
   "total_ledger_rows": 359,
   "status_counts": {
-    "have it": 266,
+    "have it": 267,
     "not applicable": 90,
     "differs on purpose": 1,
-    "partly": 2,
+    "partly": 1,
     "missing": 0
   },
   "rows": [
@@ -8989,7 +8989,7 @@
       ],
       "summary": "Prevents the 'global' fallback project from matching unborn repositories or unrelated subdirectories across Home/layout project lookup, sessionProject, isProjectDirectory, and SessionLocation header/menu.",
       "size": "S",
-      "status": "partly",
+      "status": "have it",
       "rune_files": [
         "features/projects/src/lib.rs",
         "apps/desktop/src/workspace/projects.rs",
@@ -8998,11 +8998,10 @@
         "apps/desktop/src/shell/narrow.rs",
         "apps/desktop/src/session/composer/location_missing/mod.rs"
       ],
-      "status_evidence": "Partial: home/layout by-ID exclusion of 'global' already held in features/projects/src/lib.rs:339 and home_search.rs:95; excluding 'global' from project_containing and switching header/location_card/narrow/location_missing to project_for_session_in is ported in open PR #1695 (head bd27cef240).",
+      "status_evidence": "Merged in #1695 (dev fb046d73dc, head 4986034276, CI run 46281973999 green across guardrails + macOS/Win x64/Win arm64/Linux x64; Linux arm64 skipped): excludes 'global' from project_containing in features/projects/src/lib.rs, adds project_for_session_in, switches header/location_card/narrow/location_missing to project_for_session_in/project_for_session, and skips list_worktrees('global'). Verified headless on Windows x64 PR build (run 46279750697, 6/6 exit 0, peak <= 0.47 GiB): unborn subdir shows 'M my-unborn-repo' with disabled project/settings items in location card (before: bound to 'Global Root'), while exact 'global' root still resolves 'G Global Root' and normal git repo resolves 'L lumen'. Not run: real window, macOS, Linux.",
       "depends_on": "none",
       "risks": "none",
-      "workstream": "UPSTREAM",
-      "open_pr": "#1695"
+      "workstream": "UPSTREAM"
     },
     {
       "id": "UP-338",
