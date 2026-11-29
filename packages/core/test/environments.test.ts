@@ -619,4 +619,37 @@ describe("Environments", () => {
       }).pipe(Effect.provide(layer))
     }),
   )
+
+  it.live(
+    "reports has=false and Unavailable for non-existent and destroyed workspace IDs without waking cold ones",
+    () =>
+      Effect.gen(function* () {
+        const tmp = yield* tmpdirScoped()
+        const calls: string[] = []
+        const layer = buildLayer({ directory: AbsolutePath.make(tmp.path), driver: makeSandboxDriver(calls) })
+
+        yield* Effect.gen(function* () {
+          const environments = yield* Environments.Service
+          const workspaces = yield* Workspace.Service
+
+          const ghost = Environment.ID.make("wrk_ghost")
+          expect(yield* environments.has(ghost)).toBe(false)
+          const ghostAvail = yield* environments.availability(ghost)
+          expect(ghostAvail._tag).toBe("Unavailable")
+          if (ghostAvail._tag === "Unavailable") expect(ghostAvail.error).toBeInstanceOf(Workspace.NotFound)
+
+          const wrkID = yield* workspaces.create({ provider: "fake" })
+          const wrkEnvID = Environment.ID.make(wrkID)
+          expect(yield* environments.has(wrkEnvID)).toBe(true)
+          expect(yield* environments.availability(wrkEnvID)).toEqual({ _tag: "Cold" })
+          expect(calls).toEqual([])
+
+          yield* workspaces.destroy(wrkID)
+          expect(yield* environments.has(wrkEnvID)).toBe(false)
+          const destroyedAvail = yield* environments.availability(wrkEnvID)
+          expect(destroyedAvail._tag).toBe("Unavailable")
+          if (destroyedAvail._tag === "Unavailable") expect(destroyedAvail.error).toBeInstanceOf(Workspace.NotFound)
+        }).pipe(Effect.provide(layer))
+      }),
+  )
 })
