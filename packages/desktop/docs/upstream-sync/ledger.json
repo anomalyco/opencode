@@ -1,13 +1,13 @@
 {
-  "generated_at": "2026-11-29",
+  "generated_at": "2026-11-30",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "7e1e0293f95a07cf2451f7e0587ba7577e4a72b3",
+  "upstream_head": "65f66e493e6407983d5462e9041f190eaafd4045",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "ccb0edcae7",
-  "post_1114_commit_count": 893,
-  "post_1114_in_ledger": 336,
+  "rune_desktop_head": "b1d4711636",
+  "post_1114_commit_count": 894,
+  "post_1114_in_ledger": 337,
   "post_1114_skipped": 557,
   "post_1114_skipped_breakdown": {
     "test-only": 39,
@@ -18,12 +18,12 @@
     "server-core-ai-codemode-internal": 333
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 357,
+  "total_ledger_rows": 358,
   "status_counts": {
     "have it": 266,
     "not applicable": 89,
     "differs on purpose": 1,
-    "partly": 1,
+    "partly": 2,
     "missing": 0
   },
   "rows": [
@@ -8968,6 +8968,41 @@
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-337",
+      "window": "post-1120",
+      "pr": 67144,
+      "sha": "65f66e493e",
+      "title": "fix(core): use directory project id for unborn repositories",
+      "merged": "2026-11-29",
+      "packages": [
+        "core",
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/home/sessions/records.ts",
+        "packages/app/src/session/model.ts",
+        "packages/app/src/session/session-identity-header.tsx",
+        "packages/app/src/shell/layout/helpers.ts",
+        "packages/app/src/workspaces/paths.ts"
+      ],
+      "summary": "Prevents the 'global' fallback project from matching unborn repositories or unrelated subdirectories across Home/layout project lookup, sessionProject, isProjectDirectory, and SessionLocation header/menu.",
+      "size": "S",
+      "status": "partly",
+      "rune_files": [
+        "features/projects/src/lib.rs",
+        "apps/desktop/src/workspace/projects.rs",
+        "apps/desktop/src/shell/view/header.rs",
+        "apps/desktop/src/shell/view/location_card.rs",
+        "apps/desktop/src/shell/narrow.rs",
+        "apps/desktop/src/session/composer/location_missing/mod.rs"
+      ],
+      "status_evidence": "Partial: home/layout by-ID exclusion of 'global' already held in features/projects/src/lib.rs:339 and home_search.rs:95; excluding 'global' from project_containing and switching header/location_card/narrow/location_missing to project_for_session_in is ported in open PR #1695 (head bd27cef240).",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM",
+      "open_pr": "#1695"
     }
   ],
   "browser_security_review": {

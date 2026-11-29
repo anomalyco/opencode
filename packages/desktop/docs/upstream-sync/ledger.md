@@ -1,9 +1,9 @@
 # Upstream Sync Ledger: `anomalyco/opencode` -> `anomalyco/opencode-rune`
 
-- **Updated:** 2026-11-29
-- **Upstream `origin/dev` audited:** `f6e0c2d083` -> `7e1e0293f9` (**893** post-14 Nov commits: **336** in ledger + **557** skipped) plus **15** pre-14 Nov carry-over rows (`3751be8138..f6e0c2d083`) and 6 owner-split sub-rows of `UP-095`.
-- **`opencode-rune` `origin/dev` checked:** `ccb0edcae7`.
-- **Total ledger rows:** **357** - **266** have it, **89** not applicable, **1** differs on purpose, **1** partly, **0** missing.
+- **Updated:** 2026-11-30
+- **Upstream `origin/dev` audited:** `f6e0c2d083` -> `65f66e493e` (**894** post-14 Nov commits: **337** in ledger + **557** skipped) plus **15** pre-14 Nov carry-over rows (`3751be8138..f6e0c2d083`) and 6 owner-split sub-rows of `UP-095`.
+- **`opencode-rune` `origin/dev` checked:** `b1d4711636`.
+- **Total ledger rows:** **358** - **266** have it, **89** not applicable, **1** differs on purpose, **2** partly, **0** missing.
 - **Machine-readable twin:** `docs/upstream-sync/ledger.json` (generated together; identical rows).
 - **Status vs. Reviewed:** a row is **have it** only when its code is merged on `dev`; security-review tracking for browser rows lives in the separate **Reviewed** column.
 - **Open PR note column:** informational only (lists unmerged open PRs on `anomalyco/opencode-rune` that touch the same upstream PR; does not change row status).
@@ -27,8 +27,8 @@
 | **SCREENS-A** | 0 | 0 | 0 | _done_ |
 | **SCREENS-B** | 0 | 0 | 0 | _done_ |
 | **UPDATER** | 0 | 0 | 0 | _done_ |
-| **UPSTREAM** | 0 | 0 | 0 | |
-| **Total** | **0** | **1** | **1** | |
+| **UPSTREAM** | 0 | 1 | 1 | `UP-337` |
+| **Total** | **0** | **2** | **2** | |
 
 ## Browser Security Review Status (Tracked Separately in `Reviewed` Column)
 
@@ -403,3 +403,4 @@
 | UP-334 | #66950 (`ff756e0316`)<br>fix(core): make Noise XX work in workerd, log Link defects, and map shell start failure to 503 | 2026-11-28 | **core, server, protocol, client**<br>`packages/protocol/src/groups/session.ts`, `packages/client/src/promise/generated/client.ts` | Server-side Noise XX/workerd X25519 support, Link defect logging, and mapping Session.ShellStartError to HTTP 503 ServiceUnavailableError in session.shell with regenerated OpenAPI/TS SDK types. | XS | **not applicable** |  | Not applicable to Rune desktop: server-side machine/session handler and regenerated TS SDK declaredStatuses only; crates/opencode-kit/src/wire_error.rs already decodes HTTP 503 ServiceUnavailableError {_tag, message} payloads natively. [verified-hunks] | none | none | UPSTREAM |  |
 | UP-335 | #67020 (`44026ef1b4`)<br>fix(core): return typed 503 for filesystem and pty on bare workerd locations | 2026-11-28 | **core, server, protocol, client**<br>`packages/protocol/src/groups/{fs,pty}.ts`, `packages/client/src/promise/generated/client.ts` | Maps unsupported filesystem and PTY operations on bare workerd locations to HTTP 503 ServiceUnavailableError in server handlers, protocol schemas, and regenerated TS SDK declaredStatuses. | XS | **not applicable** |  | Not applicable to Rune desktop: server-side fs/pty workerd handlers and regenerated TS SDK declaredStatuses only; crates/opencode-kit/src/wire_error.rs already decodes HTTP 503 ServiceUnavailableError {_tag, message} payloads natively. [verified-hunks] | none | none | UPSTREAM |  |
 | UP-336 | #67058 (`39b07123c7`)<br>feat(core): report each machine's status as one union | 2026-11-28 | **core, cli, cli-rs, protocol, client**<br>`packages/protocol/src/groups/machine.ts`, `packages/client/src/effect/api/api.ts`, `packages/client/src/promise/generated/types.ts` | Unifies server/CLI machine status into one discriminated union in packages/core, packages/cli*, packages/protocol/src/groups/machine.ts, and regenerated TS SDK clients. | XS | **not applicable** |  | Not applicable to Rune desktop: server/CLI machine status schema and regenerated TS/CLI SDK types only; Rune desktop has no /api/experimental/machine UI consumer. | none | none | UPSTREAM |  |
+| UP-337 | #67144 (`65f66e493e`)<br>fix(core): use directory project id for unborn repositories | 2026-11-29 | **core, app**<br>`packages/app/src/home/sessions/records.ts`, `packages/app/src/session/{model.ts,session-identity-header.tsx}`, `packages/app/src/shell/layout/helpers.ts`, `packages/app/src/workspaces/paths.ts` | Prevents the 'global' fallback project from matching unborn repositories or unrelated subdirectories across Home/layout project lookup, sessionProject, isProjectDirectory, and SessionLocation header/menu. | S | **partly** | `features/projects/src/lib.rs`, `apps/desktop/src/shell/view/{header,location_card}.rs`, `apps/desktop/src/shell/narrow.rs` | Partial: home/layout by-ID exclusion already held; project_containing and header/location_card/narrow/location_missing fixes in open PR #1695 (bd27cef240). | none | none | UPSTREAM | #1695 |
