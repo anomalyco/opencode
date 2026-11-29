@@ -9,7 +9,14 @@ name = "opencode_native"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+bstr = "1"
+globset = "0.4"
+grep-matcher = "0.1"
+grep-regex = "0.1"
+grep-searcher = "0.1"
+ignore = "0.4"
 libc = "0.2"
+regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

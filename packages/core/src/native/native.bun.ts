@@ -2,7 +2,15 @@ import { dlopen, FFIType, ptr, type Pointer } from "bun:ffi"
 import { existsSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { NativeError, STATUS_OK, type NativeBackend, type NativeProcessMemoryInfo } from "./index.js"
+import {
+  NativeError,
+  STATUS_OK,
+  type NativeBackend,
+  type NativeProcessMemoryInfo,
+  type NativeFindInput,
+  type NativeGrepInput,
+  type NativeGrepMatch,
+} from "./index.js"
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
@@ -33,6 +41,9 @@ function loadSymbols() {
       opencode_process_memory_info: { args: [FFIType.ptr], returns: FFIType.u32 },
       opencode_diff_count_patch: { args: [FFIType.ptr, FFIType.u64, FFIType.ptr], returns: FFIType.u32 },
       opencode_diff_align_lines: { args: [FFIType.ptr, FFIType.u64, FFIType.ptr], returns: FFIType.u32 },
+      opencode_scan_find: { args: [FFIType.ptr, FFIType.u64, FFIType.ptr], returns: FFIType.u32 },
+      opencode_scan_grep: { args: [FFIType.ptr, FFIType.u64, FFIType.ptr], returns: FFIType.u32 },
+      opencode_skill_scan: { args: [FFIType.ptr, FFIType.u64, FFIType.ptr], returns: FFIType.u32 },
     }).symbols
   } catch {
     return undefined
@@ -93,6 +104,23 @@ function requireSymbols(): Symbols {
 export const native: NativeBackend = {
   available: () => process.env.OPENCODE_DISABLE_NATIVE !== "1" && getSymbols() !== undefined,
   abiVersion: () => requireSymbols().opencode_native_abi_version(),
+  scanFind: (input: NativeFindInput) => {
+    const s = requireSymbols()
+    const arg = encodeArg(JSON.stringify(input))
+    return callOutJson<string[]>(s, (out) => s.opencode_scan_find(arg.address, arg.len, out))
+  },
+
+  scanGrep: (input: NativeGrepInput) => {
+    const s = requireSymbols()
+    const arg = encodeArg(JSON.stringify(input))
+    return callOutJson<NativeGrepMatch[]>(s, (out) => s.opencode_scan_grep(arg.address, arg.len, out))
+  },
+
+  skillScan: (root: string) => {
+    const s = requireSymbols()
+    const arg = encodeArg(root)
+    return callOutJson<string[]>(s, (out) => s.opencode_skill_scan(arg.address, arg.len, out))
+  },
   countPatch: (patch) => {
     const s = requireSymbols()
     const p = encodeArg(patch)

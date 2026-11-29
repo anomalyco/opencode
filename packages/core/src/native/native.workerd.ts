@@ -7,6 +7,9 @@ const fail = (): never => {
 export const native: NativeBackend = {
   available: () => false,
   abiVersion: fail,
+  scanFind: fail,
+  scanGrep: fail,
+  skillScan: fail,
   countPatch: fail,
   alignLines: fail,
   memoryTrim: () => false,
