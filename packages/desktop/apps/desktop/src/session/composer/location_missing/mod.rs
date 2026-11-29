@@ -428,7 +428,7 @@ fn scene(s: &mut App, state: card::State) {
     crate::scenes::open_scene(s);
     let Route::Session { id, server } = (*s.route).clone() else { return };
     let Some(info) = s.session(&id).cloned() else { return };
-    let (root, name) = s.project(&info.project).map(|p| (p.directory.clone(), p.name.clone())).unwrap_or_default();
+    let (root, name) = s.project_for_session(&info).map(|p| (p.directory.clone(), p.name.clone())).unwrap_or_default();
     let directory = format!("{}/.worktrees/removed-worktree", root.trim_end_matches('/'));
     if let Some(x) = s.sessions.iter_mut().find(|x| x.id == id) {
         x.directory = directory.clone();

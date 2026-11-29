@@ -70,7 +70,7 @@ pub(super) fn header(s: &App, p: &Pal, info: Option<&SessionInfo>, t: Option<&Tr
 pub(crate) fn header_in(s: &App, p: &Pal, info: Option<&SessionInfo>, _t: Option<&Transcript>, scope: &str) -> El {
     let reserve_side = !s.side_open() && s.fixture_run.stage.is_none();
     let dir = info.map(|i| s.queue.starts.directory(&i.id).unwrap_or(&i.directory));
-    let project = info.and_then(|i| s.project(&i.project).or_else(|| dir.and_then(|d| s.project_at(d))));
+    let project = info.and_then(|i| s.project_for_session_in(i, dir.unwrap_or(&i.directory)));
     let proj = dir.map(|d| super::project_or_dir(project, d)).unwrap_or_default();
     let trail = info.map(|i| ancestors(s, i)).unwrap_or_default();
     let worktree = info.filter(|i| i.parent.is_none()).and_then(|_| dir).and_then(|d| super::location::worktree_name(project, d));

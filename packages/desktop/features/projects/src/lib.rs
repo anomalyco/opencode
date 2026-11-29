@@ -336,10 +336,18 @@ pub fn project_at<'a>(host: &'a dyn ProjectsHost, dir: &str) -> Option<&'a Proje
 /// project whose root merely contains the directory, so a parent folder like `~/code` that
 /// was once opened never claims every repo under it.
 pub fn project_for_session<'a>(host: &'a dyn ProjectsHost, s: &SessionInfo) -> Option<&'a Project> {
+    project_for_session_in(host, s, &s.directory)
+}
+
+/// Like [`project_for_session`], resolving against an explicit `dir` (such as a starting
+/// session's queued directory). Matches `sessionProject` / `SessionLocation`
+/// (`packages/app/src/session/model.ts:129-135`, `session-identity-header.tsx:131-135`,
+/// `opencode#67144`): a `"global"` project only matches when its root equals `dir`.
+pub fn project_for_session_in<'a>(host: &'a dyn ProjectsHost, s: &SessionInfo, dir: &str) -> Option<&'a Project> {
     let by_id = || (!s.project.is_empty() && s.project != "global").then(|| host.project(&s.project)).flatten();
-    project_exactly_at(host, &s.directory, &s.project)
+    project_exactly_at(host, dir, &s.project)
         .or_else(by_id)
-        .or_else(|| project_containing(host, &s.directory))
+        .or_else(|| project_containing(host, dir))
 }
 
 /// The project rooted at `dir` or with it as a sandbox, preferring `id` when several are.
@@ -355,7 +363,11 @@ fn project_exactly_at<'a>(host: &'a dyn ProjectsHost, dir: &str, id: &str) -> Op
 
 fn project_containing<'a>(host: &'a dyn ProjectsHost, dir: &str) -> Option<&'a Project> {
     let dir = clean_dir(dir);
-    host.projects().iter().filter(|p| path::contains(&p.directory, &dir)).max_by_key(|p| p.directory.len())
+    // `"global"` (often rooted at `/`) never claims subdirectories (`session/model.ts:135`, `workspaces/paths.ts:96`, `opencode#67144`).
+    host.projects()
+        .iter()
+        .filter(|p| p.id != "global" && path::contains(&p.directory, &dir))
+        .max_by_key(|p| p.directory.len())
 }
 
 /// Opens the native folder chooser (`⌘O`, "Open project") and opens the chosen folder.

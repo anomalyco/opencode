@@ -440,6 +440,10 @@ impl App {
         project_for_session(self, s)
     }
 
+    pub fn project_for_session_in(&self, s: &SessionInfo, dir: &str) -> Option<&Project> {
+        opencode_feature_projects::project_for_session_in(self, s, dir)
+    }
+
     pub fn open_project_dialog(&mut self, tx: &mut Tx) {
         open_project_dialog(self, tx);
     }
