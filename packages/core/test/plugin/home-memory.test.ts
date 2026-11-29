@@ -148,6 +148,32 @@ describe("HomeMemoryPlugin", () => {
     }).pipe(Effect.provideService(Flag.Overrides, undefined)),
   )
 
+  it.live("leaves non-legacy folders alone and preserves clashing files during migration", () =>
+    Effect.gen(function* () {
+      const global = yield* Global.Service
+      const root = path.join(global.data, "memory")
+      const legacy = path.join(root, "f808224f276e4226298120c7aa1c62b1991fc779")
+      yield* Effect.promise(async () => {
+        await fs.mkdir(path.join(root, "archive", "docs"), { recursive: true })
+        await fs.writeFile(path.join(root, "archive", "docs", "plan.md"), "keep")
+        await fs.mkdir(path.join(root, "memory"), { recursive: true })
+        await fs.writeFile(path.join(root, "memory", "index.md"), "shared")
+        await fs.mkdir(path.join(legacy, "memory"), { recursive: true })
+        await fs.writeFile(path.join(legacy, "memory", "index.md"), "legacy")
+        await fs.writeFile(path.join(legacy, "memory", "extra.md"), "extra")
+      })
+
+      const project = yield* tmpdirScoped()
+      yield* references(project.path)
+
+      const read = (file: string) => Effect.promise(() => fs.readFile(file, "utf8"))
+      expect(yield* read(path.join(root, "archive", "docs", "plan.md"))).toBe("keep")
+      expect(yield* read(path.join(root, "memory", "index.md"))).toBe("shared")
+      expect(yield* read(path.join(root, "memory", "extra.md"))).toBe("extra")
+      expect(yield* read(path.join(legacy, "memory", "index.md"))).toBe("legacy")
+    }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+  )
+
   it.live("stays off when the flag is off", () =>
     Effect.gen(function* () {
       const project = yield* tmpdirScoped()
