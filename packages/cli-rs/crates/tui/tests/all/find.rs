@@ -392,8 +392,12 @@ fn unmounted_and_mounted_find_counts_match_across_markdown_corpus() {
                 "{mode_name}/{name}: find counter never appeared:\n{}",
                 h.app.text()
             );
-            h.app.render();
-            h.app.render();
+            if let Some(expected) = static_count {
+                assert!(
+                    h.app.wait_until(WAIT, || find_counter(&h.app.text()).is_some_and(|(_, total)| total == expected)),
+                    "{mode_name}/{name} (query={query:?}): expected session total {expected}",
+                );
+            }
             let (_, unmounted_session_total) = find_counter(&h.app.text()).unwrap();
             if let Some(expected) = static_count {
                 assert_eq!(
@@ -416,8 +420,12 @@ fn unmounted_and_mounted_find_counts_match_across_markdown_corpus() {
                 "{mode_name}/{name}: direct find counter never appeared:\n{}",
                 direct.app.text()
             );
-            direct.app.render();
-            direct.app.render();
+            assert!(
+                direct.app.wait_until(WAIT, || {
+                    find_counter(&direct.app.text()).is_some_and(|(_, total)| total == unmounted_session_total)
+                }),
+                "{mode_name}/{name} (query={query:?}): expected mounted total {unmounted_session_total}",
+            );
             let (_, mounted_total) = find_counter(&direct.app.text()).unwrap();
             assert_eq!(
                 unmounted_session_total,
