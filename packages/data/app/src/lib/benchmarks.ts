@@ -11,6 +11,7 @@ export type BenchmarkId =
   | "deepswe-1.1"
   | "humanitys-last-exam"
   | "gpqa-diamond"
+  | "browsecomp"
 
 export type BenchmarkEntry = {
   id: string
@@ -62,6 +63,11 @@ const definitions: readonly {
     id: "gpqa-diamond",
     label: "GPQA Diamond",
     match: (b) => b.name === "GPQA Diamond",
+  },
+  {
+    id: "browsecomp",
+    label: "BrowseComp",
+    match: (b) => b.name === "BrowseComp",
   },
 ]
 

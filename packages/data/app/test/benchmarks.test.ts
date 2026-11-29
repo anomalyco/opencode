@@ -28,6 +28,7 @@ describe("buildBenchmarkSeries", () => {
             { name: "Humanity's Last Exam", score: 59, metric: "accuracy", variant: "no tools" },
             { name: "Humanity's Last Exam", score: 64.5, metric: "accuracy", variant: "with tools" },
             { name: "GPQA Diamond", score: 94.2, metric: "accuracy" },
+            { name: "BrowseComp", score: 85.4, metric: "accuracy" },
           ],
         },
         {
@@ -91,6 +92,7 @@ describe("buildBenchmarkSeries", () => {
       "deepswe-1.1",
       "humanitys-last-exam",
       "gpqa-diamond",
+      "browsecomp",
     ])
 
     const swe = series[0]!
