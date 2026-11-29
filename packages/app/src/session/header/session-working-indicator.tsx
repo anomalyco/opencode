@@ -14,9 +14,8 @@ export function SessionWorkingIndicator(props: { sessionID?: string }) {
     () => {
       const id = props.sessionID
 
-      return id && server.ctx.data.session.get(id)?.parentID && server.ctx.data.session.status(id) === "running"
-        ? true
-        : undefined
+      // Read the live session store so both root and child session headers reflect real execution state.
+      return id && server.ctx.data.session.status(id) === "running" ? true : undefined
     },
     () => elements.indicator ?? null,
     () => props.sessionID,
