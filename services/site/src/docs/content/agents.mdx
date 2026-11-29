@@ -39,7 +39,7 @@ Save Markdown agents globally for all projects or inside a project:
 .opencode/agents/<name>.md
 ```
 
-OpenCode discovers project `.opencode` directories from the current directory to the filesystem root. A nested path becomes part of the agent ID:
+OpenCode discovers project `.opencode` directories from the current directory to the filesystem root. When frontmatter omits `name`, a nested path becomes part of the agent ID:
 
 ```text
 .opencode/agents/team/reviewer.md  →  team/reviewer
@@ -49,7 +49,7 @@ OpenCode discovers project `.opencode` directories from the current directory to
 
 ### Markdown
 
-Frontmatter accepts the same fields as an `agents` configuration entry. The Markdown body becomes the agent's `system` prompt:
+Frontmatter accepts the same fields as an `agents` configuration entry, plus an optional `name` field to set the agent ID instead of deriving it from the file path. The Markdown body becomes the agent's `system` prompt:
 
 ```md title=".opencode/agents/explainer.md"
 ---
