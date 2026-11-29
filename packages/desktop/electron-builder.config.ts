@@ -179,6 +179,8 @@ const getBase = (appId: string): Configuration => {
       )
     },
     mac: {
+      // Separate ZIP entries let the updater reuse unchanged renderer assets across releases.
+      asarUnpack: ["out/renderer/assets/*.{wasm,ttf,woff,woff2}"],
       category: "public.app-category.developer-tools",
       icon: `resources/icons/icon.icns`,
       extendInfo: {
