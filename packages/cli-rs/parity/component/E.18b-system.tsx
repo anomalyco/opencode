@@ -207,8 +207,8 @@ const HIGHLIGHTS = [
 ]
 const MORE = [...HIGHLIGHTS, ...HIGHLIGHTS.map((item) => ({ ...item, title: `${item.title} again` }))]
 const whatsNew = (f: string) => f.includes("What's new")
-await render("E.18b/highlights", () => <DialogHighlights version="2.0.27" items={HIGHLIGHTS} />, whatsNew)
-await render("E.18b/highlights-scroll", () => <DialogHighlights version="2.0.27" items={MORE} />, whatsNew, {
+await render("E.18b/highlights", () => <DialogHighlights releases={[{ version: "2.0.27", items: HIGHLIGHTS }]} />, whatsNew)
+await render("E.18b/highlights-scroll", () => <DialogHighlights releases={[{ version: "2.0.27", items: MORE }]} />, whatsNew, {
   height: 20,
   act: async (setup) => {
     setup.mockInput.pressArrow("down")
