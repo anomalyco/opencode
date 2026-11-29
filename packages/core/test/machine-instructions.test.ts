@@ -14,7 +14,7 @@ import { makeWorker } from "./fixture/machine-worker"
 import { it } from "./lib/effect"
 import { readInitial, readUpdate } from "./lib/instructions"
 
-const machine = (name: string) => new Machines.Info({ id: Environment.ID.make(name), status: { type: "offline" } })
+const machine = (name: string) => Machines.Info.make({ id: Environment.ID.make(name), status: { type: "offline" } })
 const usable = (name: string) => ({ name, availability: "usable" })
 
 const flag = (overrides: string) => Flag.node.replace(Flag.testLayer([], { overrides }))
@@ -125,15 +125,15 @@ describe("MachineInstructions", () => {
       const worker = yield* makeWorker({ connect: (connection) => machines.connect(id, connection) })
       yield* worker.restore
       expect(yield* machines.list()).toEqual([
-        new Machines.Info({ id, status: { type: "online", os: "linux", arch: "x64" } }),
-        new Machines.Info({ id: pro, status: { type: "unpaired" } }),
+        Machines.Info.make({ id, status: { type: "online", os: "linux", arch: "x64" } }),
+        Machines.Info.make({ id: pro, status: { type: "unpaired" } }),
       ])
       expect(yield* readUpdate(yield* load, initialized)).toEqual(unchanged)
 
       yield* worker.cut
       expect(yield* machines.list()).toEqual([
-        new Machines.Info({ id, status: { type: "offline" } }),
-        new Machines.Info({ id: pro, status: { type: "unpaired" } }),
+        Machines.Info.make({ id, status: { type: "offline" } }),
+        Machines.Info.make({ id: pro, status: { type: "unpaired" } }),
       ])
       expect(yield* readUpdate(yield* load, initialized)).toEqual(unchanged)
     }).pipe(

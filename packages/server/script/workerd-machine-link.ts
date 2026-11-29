@@ -19,7 +19,7 @@ import { Machine } from "@opencode/core/machine/index"
 import { Join } from "@opencode/core/machine/join"
 import { Link } from "@opencode/core/machine/link"
 import { WorkerClient } from "@opencode/core/machine/worker-client"
-import { MachineInfo, MachineInvite } from "@opencode/protocol/groups/machine"
+import { Info, Invite } from "@opencode/schema/machine"
 import { Effect, Option, Schema, Stream } from "effect"
 import { Environment } from "@opencode/core/environment/index"
 import { makeWorker } from "../../core/test/fixture/machine-worker"
@@ -31,8 +31,8 @@ const upgrade = { headers: { upgrade: "websocket" } }
 const authorization = `Basic ${btoa("opencode:secret")}`
 /** Noise XX's second message as link.ts lays it out: e, s and its tag, the home's key and signature and their tag. */
 const SECOND = 32 + (32 + 16) + (32 + 64 + 16)
-const decodeInvite = Schema.decodeUnknownSync(Schema.Struct({ data: MachineInvite }))
-const decodeList = Schema.decodeUnknownSync(Schema.Struct({ data: Schema.Array(MachineInfo) }))
+const decodeInvite = Schema.decodeUnknownSync(Schema.Struct({ data: Invite }))
+const decodeList = Schema.decodeUnknownSync(Schema.Struct({ data: Schema.Array(Info) }))
 
 async function run(directory: string) {
   await Bun.write(path.join(directory, "package.json"), JSON.stringify({ private: true, type: "module" }))

@@ -1,3 +1,4 @@
+import { Refusal, type Transport } from "@opencode/schema/machine"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { posix, win32 } from "node:path"
 import { Cause, Deferred, Effect, PlatformError, Queue, Redacted, Schema, Sink, Stream } from "effect"
@@ -21,13 +22,7 @@ const START_GRACE = "15 seconds"
 /** The worker refuses a stdin write larger than 64 KiB. */
 const MAX_STDIN_CHUNK_SIZE = 64 * 1024
 
-/** Why the home refused a worker that proved its key: it cannot serve the hello. */
-export const Refusal = Schema.Union([
-  Schema.Struct({ type: Schema.Literal("protocol-mismatch"), worker: Schema.Int, server: Schema.Int }),
-  /** The first message could not be read as a hello. */
-  Schema.Struct({ type: Schema.Literal("protocol-error") }),
-])
-export type Refusal = typeof Refusal.Type
+export { Refusal }
 
 export const describeRefusal = (refusal: Refusal) => {
   switch (refusal.type) {
@@ -97,21 +92,12 @@ export const rules = (hello: Partial<Pick<Hello, "os" | "shell">>) => ({
 /** A peer request as the home asks for it, before it is given a `req`. */
 export type PeerRequest<M = PeerCall> = M extends unknown ? Omit<M, "req"> : never
 
-export const ConnectionInfo = Schema.Struct({
-  kind: Schema.Literals(["websocket", "iroh"]),
-  path: Schema.optionalKey(Schema.Literals(["direct", "relayed"])),
-  /** Round-trip time in milliseconds. */
-  rtt: Schema.optionalKey(Schema.Number),
-})
-
 /** A machine's connection now: connected with its hello, or offline and why. */
-export type Status =
-  | Offline
-  | { readonly _tag: "Connected"; readonly hello: Hello; readonly connection?: typeof ConnectionInfo.Type }
+export type Status = Offline | { readonly _tag: "Connected"; readonly hello: Hello; readonly connection?: Transport }
 
 /** One connection from the worker, as the endpoint that accepted it hands it over. */
 export interface Connection {
-  readonly describe?: () => typeof ConnectionInfo.Type
+  readonly describe?: () => Transport
   readonly hello: Hello
   /** Queues the message and returns. A message queued on a connection that is lost is dropped. */
   readonly send: (message: ToWorker) => void

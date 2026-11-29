@@ -142,7 +142,7 @@ service.effect("lists an added machine and gives its environment while it is off
     const machines = yield* Machines.Service
     const id = yield* machines.add("gpu")
     expect(id).toBe(machineID("gpu"))
-    expect(yield* machines.list()).toEqual([new Machines.Info({ id, status: { type: "unpaired" } })])
+    expect(yield* machines.list()).toEqual([Machines.Info.make({ id, status: { type: "unpaired" } })])
     expect((yield* machines.get(id)).id).toBe(id)
   }),
 )
@@ -154,7 +154,7 @@ service.effect("makes a known machine online with its hello and serves its files
     const worker = yield* dial(machines, id)
     yield* worker.restore
     expect(yield* machines.list()).toEqual([
-      new Machines.Info({ id, status: { type: "online", os: "linux", arch: "x64" } }),
+      Machines.Info.make({ id, status: { type: "online", os: "linux", arch: "x64" } }),
     ])
     const environment = yield* machines.get(id)
     yield* environment.files.write("/work/note.txt", bytes("hello"))
@@ -170,7 +170,7 @@ service.effect("takes a machine offline when its connection is lost", () =>
     yield* worker.restore
     expect((yield* machines.list())[0]?.status.type).toBe("online")
     yield* worker.cut
-    expect(yield* machines.list()).toEqual([new Machines.Info({ id, status: { type: "unpaired" } })])
+    expect(yield* machines.list()).toEqual([Machines.Info.make({ id, status: { type: "unpaired" } })])
   }),
 )
 
@@ -196,20 +196,20 @@ service.effect("serves the newer of two connections and keeps it when the first 
       startImmediately: true,
     })
     expect(yield* machines.list()).toEqual([
-      new Machines.Info({ id, status: { type: "online", os: "darwin", arch: "arm64" } }),
+      Machines.Info.make({ id, status: { type: "online", os: "darwin", arch: "arm64" } }),
     ])
     const second = yield* Effect.forkChild(machines.connect(id, yield* connection("linux", "x64")), {
       startImmediately: true,
     })
     expect(yield* machines.list()).toEqual([
-      new Machines.Info({ id, status: { type: "online", os: "linux", arch: "x64" } }),
+      Machines.Info.make({ id, status: { type: "online", os: "linux", arch: "x64" } }),
     ])
     yield* Fiber.interrupt(first)
     expect(yield* machines.list()).toEqual([
-      new Machines.Info({ id, status: { type: "online", os: "linux", arch: "x64" } }),
+      Machines.Info.make({ id, status: { type: "online", os: "linux", arch: "x64" } }),
     ])
     yield* Fiber.interrupt(second)
-    expect(yield* machines.list()).toEqual([new Machines.Info({ id, status: { type: "unpaired" } })])
+    expect(yield* machines.list()).toEqual([Machines.Info.make({ id, status: { type: "unpaired" } })])
   }),
 )
 
@@ -236,7 +236,7 @@ service.effect("refuses a connection for a machine it does not know and serves n
     expect(error).toBeInstanceOf(Machines.NotFound)
     expect(error.message).toBe('No machine named "ghost".')
     expect(sent).toEqual([])
-    expect(yield* machines.list()).toEqual([new Machines.Info({ id, status: { type: "unpaired" } })])
+    expect(yield* machines.list()).toEqual([Machines.Info.make({ id, status: { type: "unpaired" } })])
   }),
 )
 
@@ -252,8 +252,8 @@ service.effect("keeps a second machine online and usable when the first goes awa
     const environment = yield* machines.get(box)
     yield* environment.files.write("/work/box.txt", bytes("box"))
     expect(yield* machines.list()).toEqual([
-      new Machines.Info({ id: box, status: { type: "online", os: "linux", arch: "x64" } }),
-      new Machines.Info({ id: gpu, status: { type: "online", os: "linux", arch: "x64" } }),
+      Machines.Info.make({ id: box, status: { type: "online", os: "linux", arch: "x64" } }),
+      Machines.Info.make({ id: gpu, status: { type: "online", os: "linux", arch: "x64" } }),
     ])
     yield* first.cut
     expect((yield* machines.list()).map((machine) => [machine.id, machine.status.type])).toEqual([
@@ -316,8 +316,8 @@ service.effect("refuses a bad name and a name it already knows", () =>
     expect(yield* machines.add("gpu-2").pipe(Effect.flip)).toBeInstanceOf(Machines.AlreadyExists)
     const longest = yield* machines.add("g".repeat(63))
     expect(yield* machines.list()).toEqual([
-      new Machines.Info({ id: longest, status: { type: "unpaired" } }),
-      new Machines.Info({ id, status: { type: "unpaired" } }),
+      Machines.Info.make({ id: longest, status: { type: "unpaired" } }),
+      Machines.Info.make({ id, status: { type: "unpaired" } }),
     ])
   }),
 )
@@ -338,7 +338,7 @@ it.effect("keeps known machines across a service rebuild and keeps live state in
     yield* Effect.gen(function* () {
       const machines = yield* Machines.Service
       const id = machineID("gpu")
-      expect(yield* machines.list()).toEqual([new Machines.Info({ id, status: { type: "unpaired" } })])
+      expect(yield* machines.list()).toEqual([Machines.Info.make({ id, status: { type: "unpaired" } })])
       expect((yield* machines.get(id)).id).toBe(id)
     }).pipe(Effect.provide(layers, { local: true }))
   }),
@@ -354,7 +354,7 @@ it.effect("reports a machine another process added to the same database", () =>
         const second = Context.get(yield* Layer.build(tempLayers(tmp.path)), Machines.Service)
         const id = yield* first.add("gpu")
         expect(yield* second.add("gpu").pipe(Effect.flip)).toBeInstanceOf(Machines.AlreadyExists)
-        expect(yield* second.list()).toEqual([new Machines.Info({ id, status: { type: "unpaired" } })])
+        expect(yield* second.list()).toEqual([Machines.Info.make({ id, status: { type: "unpaired" } })])
         expect((yield* second.get(id)).id).toBe(id)
       }),
     )
@@ -379,12 +379,12 @@ it.effect("pairs a machine from a printed join string and identifies it after a 
         expect(printed.home).toEqual(yield* (yield* Identity.Service).publicKey())
         expect(printed.reach).toEqual([{ type: "url", url: "https://home.example" }])
         expect(yield* machines.join({ secret: printed.secret, key })).toBe(id)
-        expect(yield* machines.list()).toEqual([new Machines.Info({ id, status: { type: "offline" } })])
+        expect(yield* machines.list()).toEqual([Machines.Info.make({ id, status: { type: "offline" } })])
         expect(yield* machines.identify(key)).toBe(id)
         const worker = yield* dial(machines, id)
         yield* worker.restore
         expect(yield* machines.list()).toEqual([
-          new Machines.Info({ id, status: { type: "online", os: "linux", arch: "x64" } }),
+          Machines.Info.make({ id, status: { type: "online", os: "linux", arch: "x64" } }),
         ])
         yield* worker.cut
       }),
