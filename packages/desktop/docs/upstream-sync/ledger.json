@@ -5,7 +5,7 @@
   "upstream_head": "45b0c952cf3b8baf857b250f5a620f247b5ac05c",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "698da84339",
+  "rune_desktop_head": "ad3bec0dd2",
   "post_1114_commit_count": 909,
   "post_1114_in_ledger": 341,
   "post_1114_skipped": 568,
@@ -20,11 +20,11 @@
   "pre_1114_carryover_rows": 15,
   "total_ledger_rows": 362,
   "status_counts": {
-    "have it": 267,
+    "have it": 268,
     "not applicable": 92,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 1
+    "missing": 0
   },
   "rows": [
     {
@@ -9096,16 +9096,15 @@
       ],
       "summary": "Shows a sanitized, 240-char/4-line clamped preview of any pre-filled prompt inside the deep-link folder confirmation dialog.",
       "size": "XS",
-      "status": "missing",
+      "status": "have it",
       "rune_files": [
         "apps/desktop/src/workspace/system/deep_links.rs",
         "crates/opencode-i18n/locales/official/en.json"
       ],
-      "status_evidence": "Ported in open PR #1717 (head 80cec09065): adds prompt_preview (bidi strip + 240-char/4-line clamp), deepLink.open.prompt i18n key, deep-link-prompt UI block in dialog(), and --scene deep-link-confirm-prompt.",
+      "status_evidence": "Merged in #1717 (dev ad3bec0dd2, head a03a3b5b6d, CI run 46296065954 green across guardrails + macOS/Win x64/Win arm64/Linux x64; Linux arm64 skipped): adds prompt_preview (bidi strip + 240-char/4-line clamp), deepLink.open.prompt i18n key, deep-link-prompt UI block in dialog(), and --scene deep-link-confirm-prompt.",
       "depends_on": "UP-252",
       "risks": "none",
-      "workstream": "UPSTREAM",
-      "open_pr": "#1717"
+      "workstream": "UPSTREAM"
     }
   ],
   "browser_security_review": {
