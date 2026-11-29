@@ -585,21 +585,18 @@ const layer = Layer.effect(
       const removed = input.changes.tracked.filter((item) => excluded.has(item))
       if (removed.length) {
         // diff-files includes stat-only changes; diff refreshes those entries and lists only actual changes.
-        const changed = new Set(
-          (yield* Effect.forEach(pathGroups(removed), (paths) =>
-            repositoryOperation(
-              "refresh",
-              input.repository,
-              ["diff", "--name-only", "--no-renames", "-z", "--", ...paths.map(literalPathspec)],
-              { index: input.index },
-            ),
-          )).flatMap((result) => nuls(result.text)),
-        )
-        const changedRemoved = removed.filter((item) => changed.has(item))
+        const changed = (yield* Effect.forEach(pathGroups(removed), (paths) =>
+          repositoryOperation(
+            "refresh",
+            input.repository,
+            ["--literal-pathspecs", "diff", "--name-only", "--no-renames", "-z", "--", ...paths],
+            { index: input.index },
+          ),
+        )).flatMap((result) => nuls(result.text))
         // update-index takes literal paths, so large lists avoid add's quadratic pathspec matching.
-        if (changedRemoved.length)
+        if (changed.length)
           yield* repositoryOperation("refresh", input.repository, ["update-index", "--force-remove", "-z", "--stdin"], {
-            stdin: changedRemoved.join("\0") + "\0",
+            stdin: changed.join("\0") + "\0",
             index: input.index,
           })
       }
