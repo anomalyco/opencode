@@ -2,12 +2,12 @@
   "generated_at": "2026-11-30",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "6d27c5d080396d4ae1709a6aa7630862138cb826",
+  "upstream_head": "f825fe34a8250475e7ce64b974f517add3387c0d",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "00adbe19cb",
-  "post_1114_commit_count": 896,
-  "post_1114_in_ledger": 337,
+  "rune_desktop_head": "62f0d2f1ed",
+  "post_1114_commit_count": 897,
+  "post_1114_in_ledger": 338,
   "post_1114_skipped": 559,
   "post_1114_skipped_breakdown": {
     "test-only": 40,
@@ -18,10 +18,10 @@
     "server-core-ai-codemode-internal": 334
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 358,
+  "total_ledger_rows": 359,
   "status_counts": {
     "have it": 266,
-    "not applicable": 89,
+    "not applicable": 90,
     "differs on purpose": 1,
     "partly": 2,
     "missing": 0
@@ -9003,6 +9003,31 @@
       "risks": "none",
       "workstream": "UPSTREAM",
       "open_pr": "#1695"
+    },
+    {
+      "id": "UP-338",
+      "window": "post-1120",
+      "pr": 67052,
+      "sha": "f825fe34a8",
+      "title": "refactor(schema): share the machine API types from @opencode/schema",
+      "merged": "2026-11-29",
+      "packages": [
+        "schema",
+        "protocol",
+        "core",
+        "server",
+        "cli"
+      ],
+      "main_files": [
+        "packages/protocol/src/groups/machine.ts"
+      ],
+      "summary": "Moves machine API Effect schemas into packages/schema/src/machine.ts and reuses them across packages/{protocol,core,server,cli}.",
+      "size": "XS",
+      "status": "not applicable",
+      "status_evidence": "Not applicable to Rune desktop: internal TypeScript schema extraction for server/CLI machine API only; Rune desktop has no /api/experimental/machine UI consumer.",
+      "depends_on": "UP-336",
+      "risks": "none",
+      "workstream": "UPSTREAM"
     }
   ],
   "browser_security_review": {
