@@ -2,12 +2,12 @@
   "generated_at": "2026-11-30",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "10728d5abdead255ab1c22d76fed898734a01bcd",
+  "upstream_head": "04d430dc4b3c0ea85a31b0c70b1eaab998568c42",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "4ca95df90b",
-  "post_1114_commit_count": 912,
-  "post_1114_in_ledger": 341,
+  "rune_desktop_head": "4ea1d1c6a8",
+  "post_1114_commit_count": 913,
+  "post_1114_in_ledger": 342,
   "post_1114_skipped": 571,
   "post_1114_skipped_breakdown": {
     "test-only": 43,
@@ -18,13 +18,13 @@
     "server-core-ai-codemode-internal": 337
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 362,
+  "total_ledger_rows": 363,
   "status_counts": {
     "have it": 268,
     "not applicable": 92,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 0
+    "missing": 1
   },
   "rows": [
     {
@@ -9105,6 +9105,33 @@
       "depends_on": "UP-252",
       "risks": "none",
       "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-342",
+      "window": "post-1120",
+      "pr": 67187,
+      "sha": "04d430dc4b",
+      "title": "fix(app): remove active count from Automations sidebar item",
+      "merged": "2026-11-29",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/automations/source.ts",
+        "packages/app/src/shell/titlebar/titlebar.tsx"
+      ],
+      "summary": "Removes the trailing active automation count badge from the Automations sidebar item and drops the unused active count memo.",
+      "size": "XS",
+      "status": "missing",
+      "rune_files": [
+        "apps/desktop/src/shell/view/sidebar.rs",
+        "apps/desktop/src/surfaces/automations/mod.rs"
+      ],
+      "status_evidence": "Ported in open PR #1727 (head 91de7d7140): removes automations-count trailing text from sidebar.rs and unused active_count() from surfaces/automations/mod.rs.",
+      "depends_on": "UP-285",
+      "risks": "none",
+      "workstream": "UPSTREAM",
+      "open_pr": "#1727"
     }
   ],
   "browser_security_review": {
