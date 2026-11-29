@@ -507,15 +507,6 @@ export const validateWith =
   (payload: I) =>
     decode(payload).pipe(Effect.mapError((error) => invalidRequest(error.message, error)))
 
-/**
- * Build an HTTP POST with a JSON body. Sets `content-type: application/json`
- * automatically after caller-supplied headers so routes cannot accidentally
- * send JSON with a stale content type. The body is passed pre-encoded so
- * routes can choose between
- * `Schema.encodeSync(payload)` and `ProviderShared.encodeJson(payload)`.
- * A `zstd` or `gzip` encoding compresses the body and sets `content-encoding`;
- * it falls back to plain JSON when the runtime has no zlib.
- */
 export interface JsonPostInput {
   readonly url: string
   readonly body: string
@@ -539,6 +530,15 @@ const buildJsonPost = (
   )
 }
 
+/**
+ * Build an HTTP POST with a JSON body. Sets `content-type: application/json`
+ * automatically after caller-supplied headers so routes cannot accidentally
+ * send JSON with a stale content type. The body is passed pre-encoded so
+ * routes can choose between
+ * `Schema.encodeSync(payload)` and `ProviderShared.encodeJson(payload)`.
+ * A `zstd` or `gzip` encoding compresses the body and sets `content-encoding`;
+ * it falls back to plain JSON when the runtime has no zlib.
+ */
 export const jsonPost = (input: JsonPostInput) => buildJsonPost(input, compressBody(input.body, input.encoding))
 
 /**
@@ -549,6 +549,7 @@ export const jsonPostEffect = (input: JsonPostInput) =>
   Effect.map(compressBodyAsync(input.body, input.encoding), (compressed) => buildJsonPost(input, compressed))
 
 const fastGzipThreshold = 2 * 1024 * 1024
+const gzipOptions = (text: string) => (text.length > fastGzipThreshold ? { level: 1 } : {})
 
 function compressBody(text: string, encoding: RequestEncoding | undefined) {
   if (encoding === undefined || encoding === "none") return undefined
@@ -556,10 +557,7 @@ function compressBody(text: string, encoding: RequestEncoding | undefined) {
   // (browsers, older Node, some workerd setups) sends plain JSON rather than failing to load this module.
   const zlib = globalThis.process?.getBuiltinModule?.("node:zlib")
   try {
-    const body =
-      encoding === "zstd"
-        ? zlib?.zstdCompressSync?.(text)
-        : zlib?.gzipSync(text, text.length > fastGzipThreshold ? { level: 1 } : undefined)
+    const body = encoding === "zstd" ? zlib?.zstdCompressSync?.(text) : zlib?.gzipSync(text, gzipOptions(text))
     return body && { encoding, body }
   } catch {
     // Compression is an optimization, so a failure sends plain JSON instead of failing the request.
@@ -586,7 +584,7 @@ function compressBodyAsync(
         return
       }
       if (typeof zlib.gzip !== "function") return resume(Effect.succeed(undefined))
-      zlib.gzip(text, text.length > fastGzipThreshold ? { level: 1 } : {}, onDone)
+      zlib.gzip(text, gzipOptions(text), onDone)
     } catch {
       resume(Effect.succeed(undefined))
     }

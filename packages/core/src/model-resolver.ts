@@ -266,7 +266,10 @@ const resolveCatalogModel = Effect.fn("ModelResolver.resolveCatalogModel")(funct
           ...runtime.options,
           ...mergeTransport(runtime.options, {
             timeout: { total: timeouts.timeout, headers: timeouts.headerTimeout, chunk: timeouts.chunkTimeout },
-            http: { encoding: Provider.encoding(configured), tls: Provider.tls(configured) },
+            http: {
+              encoding: defaultEncoding(resolved, configured, runtime.route.endpoint.baseURL),
+              tls: Provider.tls(configured),
+            },
           }),
         },
       })
@@ -276,7 +279,12 @@ const resolveCatalogModel = Effect.fn("ModelResolver.resolveCatalogModel")(funct
 })
 
 // Config `compatibility` keys the AI package reads as model capabilities.
-const CAPABILITY_KEYS = ["supportsPromptCacheKey", "streamUsage", "supportsEffortUpdates", "supportsSystemUpdates"] as const
+const CAPABILITY_KEYS = [
+  "supportsPromptCacheKey",
+  "streamUsage",
+  "supportsEffortUpdates",
+  "supportsSystemUpdates",
+] as const
 
 const capabilities = (base: LanguageModel["capabilities"], compatibility: Compatibility) => ({
   ...base,
@@ -287,6 +295,29 @@ const capabilities = (base: LanguageModel["capabilities"], compatibility: Compat
     : {}),
   ...("supportsSystemUpdates" in compatibility ? { systemUpdates: compatibility.supportsSystemUpdates } : {}),
 })
+
+const gzipProviders = new Set<string>([Provider.ID.opencode, "opencode-go"])
+
+const isOpencodeHost = (value: string | undefined) => {
+  if (!value || !URL.canParse(value)) return false
+  const url = new URL(value)
+  if (url.protocol !== "https:") return false
+  const host = url.hostname.toLowerCase()
+  return host === "opencode.ai" || host.endsWith(".opencode.ai")
+}
+
+const defaultEncoding = (
+  resolved: RuntimeInfo,
+  configured: Readonly<Record<string, unknown>>,
+  baseURL: string | undefined,
+) => {
+  const explicit = Provider.encoding(configured)
+  if (explicit !== undefined) return explicit
+  if (["1", "true"].includes(globalThis.process?.env?.OPENCODE_DISABLE_GZIP?.toLowerCase() ?? "")) return undefined
+  return gzipProviders.has(resolved.canonical ?? resolved.providerID) && isOpencodeHost(baseURL)
+    ? ("gzip" as const)
+    : undefined
+}
 
 /** Settings and package loading shared by every model type: credentials, variables, canonical provider, overlays. */
 const loadCatalogPackage = Effect.fn("ModelResolver.loadCatalogPackage")(function* (

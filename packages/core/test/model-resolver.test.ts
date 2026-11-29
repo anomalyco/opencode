@@ -1,9 +1,11 @@
 import { describe, expect } from "bun:test"
+import { gunzipSync } from "node:zlib"
 import { ai, LanguageModel, Message } from "@opencode/ai/effect"
+import { LLMClient, RequestExecutor } from "@opencode/ai/route"
 import { OpenAIChat } from "@opencode/ai/protocols"
 import { compileRequest } from "@opencode/ai/testing"
-import { ConfigProvider, Effect, Layer } from "effect"
-import { Headers } from "effect/http"
+import { ConfigProvider, Effect, Layer, Stream } from "effect"
+import { FetchHttpClient, Headers } from "effect/http"
 import { AISDKNative } from "@opencode/core/aisdk-native"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
@@ -1701,6 +1703,178 @@ describe("ModelResolver", () => {
       expect(video?.transport?.timeout).toEqual(expected)
       expect(decision?.transport?.timeout).toEqual(expected)
     }),
+  )
+
+  it.effect("defaults opencode and opencode-go models on https opencode.ai hosts to gzip and sends gzipped JSON", () =>
+    withEnv({ OPENCODE_DISABLE_GZIP: undefined }, () =>
+      Effect.gen(function* () {
+        const go = Provider.ID.make("opencode-go")
+        const hosted = yield* ModelResolver.fromCatalogModel(
+          model("@opencode/ai/providers/openai-compatible", {
+            providerID: Provider.ID.opencode,
+            modelID: "chat",
+            settings: { baseURL: "https://opencode.ai/inference/openai/v1", apiKey: "secret" },
+          }),
+        )
+        const goHosted = yield* ModelResolver.fromCatalogModel(
+          model("@opencode/ai/providers/openai-compatible", {
+            providerID: go,
+            modelID: "go-chat",
+            settings: { baseURL: "https://dev.opencode.ai/inference/go/openai/v1", apiKey: "secret" },
+          }),
+        )
+        expect(hosted.options?.http?.encoding).toBe("gzip")
+        expect(goHosted.options?.http?.encoding).toBe("gzip")
+
+        const seen: { url: string; encoding: string | null; body: unknown }[] = []
+        const captureFetch: typeof fetch = Object.assign(
+          async (input: string | URL | Request, init?: RequestInit) => {
+            const request = input instanceof Request ? input : new Request(input.toString(), init)
+            const bytes = new Uint8Array(await request.arrayBuffer())
+            const encoding = request.headers.get("content-encoding")
+            const text = encoding === "gzip" ? gunzipSync(bytes).toString("utf8") : new TextDecoder().decode(bytes)
+            seen.push({ url: request.url, encoding, body: JSON.parse(text) })
+            return new Response(
+              'data: {"id":"1","object":"chat.completion.chunk","created":1,"model":"chat","choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+              { status: 200, headers: { "content-type": "text/event-stream" } },
+            )
+          },
+          { preconnect: fetch.preconnect },
+        )
+        yield* Effect.forEach([hosted, goHosted], (runtime) =>
+          LLMClient.stream(ai.request({ model: runtime, prompt: "Hello", fetch: captureFetch })).pipe(
+            Stream.runDrain,
+            Effect.provide(
+              LLMClient.layer.pipe(Layer.provide(RequestExecutor.layer.pipe(Layer.provide(FetchHttpClient.layer)))),
+            ),
+          ),
+        )
+        expect(seen).toEqual([
+          {
+            url: "https://opencode.ai/inference/openai/v1/chat/completions",
+            encoding: "gzip",
+            body: expect.objectContaining({ model: "chat" }),
+          },
+          {
+            url: "https://dev.opencode.ai/inference/go/openai/v1/chat/completions",
+            encoding: "gzip",
+            body: expect.objectContaining({ model: "go-chat" }),
+          },
+        ])
+      }),
+    ),
+  )
+
+  it.effect("skips default gzip for non-opencode hosts, variant proxies, and other providers", () =>
+    withEnv({ OPENCODE_DISABLE_GZIP: undefined }, () =>
+      Effect.gen(function* () {
+        const localModel = yield* ModelResolver.fromCatalogModel(
+          model("@opencode/ai/providers/openai-compatible", {
+            providerID: Provider.ID.opencode,
+            settings: { baseURL: "http://127.0.0.1:8080/v1", apiKey: "secret" },
+          }),
+        )
+        const insecureHost = yield* ModelResolver.fromCatalogModel(
+          model("@opencode/ai/providers/openai-compatible", {
+            providerID: Provider.ID.opencode,
+            settings: { baseURL: "http://opencode.ai/inference/openai/v1", apiKey: "secret" },
+          }),
+        )
+        const variantProxy = yield* ModelResolver.resolveModel(
+          model("@opencode/ai/providers/openai-compatible", {
+            providerID: Provider.ID.opencode,
+            settings: { baseURL: "https://opencode.ai/inference/openai/v1", apiKey: "secret" },
+            variants: [
+              {
+                id: VariantID.make("local"),
+                settings: { baseURL: "http://127.0.0.1:9090/v1" },
+                headers: {},
+                body: {},
+              },
+            ],
+          }),
+          VariantID.make("local"),
+        )
+        const canonicalHosted = yield* ModelResolver.fromCatalogModel(
+          model("@opencode/ai/providers/openai-compatible", {
+            providerID: Provider.ID.make("my-zen"),
+            canonical: Provider.ID.opencode,
+            settings: { baseURL: "https://opencode.ai/inference/openai/v1", apiKey: "secret" },
+          }),
+        )
+        const canonicalProxy = yield* ModelResolver.fromCatalogModel(
+          model("@opencode/ai/providers/openai-compatible", {
+            providerID: Provider.ID.make("my-zen"),
+            canonical: Provider.ID.opencode,
+            settings: { baseURL: "https://proxy.internal/v1", apiKey: "secret" },
+          }),
+        )
+        const otherProvider = yield* ModelResolver.fromCatalogModel(
+          model("@opencode/ai/providers/openai", {
+            providerID: Provider.ID.openai,
+            settings: { baseURL: "https://api.openai.com/v1", apiKey: "secret" },
+          }),
+        )
+
+        expect(localModel.options?.http?.encoding).toBeUndefined()
+        expect(insecureHost.options?.http?.encoding).toBeUndefined()
+        expect(variantProxy.options?.http?.encoding).toBeUndefined()
+        expect(canonicalHosted.options?.http?.encoding).toBe("gzip")
+        expect(canonicalProxy.options?.http?.encoding).toBeUndefined()
+        expect(otherProvider.options?.http?.encoding).toBeUndefined()
+      }),
+    ),
+  )
+
+  it.effect("respects explicit encoding overrides and OPENCODE_DISABLE_GZIP", () =>
+    withEnv({ OPENCODE_DISABLE_GZIP: undefined }, () =>
+      Effect.gen(function* () {
+        const disabled = yield* ModelResolver.fromCatalogModel(
+          model("@opencode/ai/providers/openai-compatible", {
+            providerID: Provider.ID.opencode,
+            settings: { baseURL: "https://opencode.ai/inference/openai/v1", encoding: "none", apiKey: "secret" },
+          }),
+        )
+        const variantDisabled = yield* ModelResolver.resolveModel(
+          model("@opencode/ai/providers/openai-compatible", {
+            providerID: Provider.ID.opencode,
+            settings: { baseURL: "https://opencode.ai/inference/openai/v1", apiKey: "secret" },
+            variants: [
+              {
+                id: VariantID.make("plain"),
+                settings: { encoding: "none" },
+                headers: {},
+                body: {},
+              },
+            ],
+          }),
+          VariantID.make("plain"),
+        )
+        expect(disabled.options?.http?.encoding).toBe("none")
+        expect(variantDisabled.options?.http?.encoding).toBe("none")
+      }),
+    ).pipe(
+      Effect.andThen(
+        withEnv({ OPENCODE_DISABLE_GZIP: "1" }, () =>
+          Effect.gen(function* () {
+            const envDisabled = yield* ModelResolver.fromCatalogModel(
+              model("@opencode/ai/providers/openai-compatible", {
+                providerID: Provider.ID.opencode,
+                settings: { baseURL: "https://opencode.ai/inference/openai/v1", apiKey: "secret" },
+              }),
+            )
+            const explicitGzip = yield* ModelResolver.fromCatalogModel(
+              model("@opencode/ai/providers/openai-compatible", {
+                providerID: Provider.ID.opencode,
+                settings: { baseURL: "https://opencode.ai/inference/openai/v1", encoding: "gzip", apiKey: "secret" },
+              }),
+            )
+            expect(envDisabled.options?.http?.encoding).toBeUndefined()
+            expect(explicitGzip.options?.http?.encoding).toBe("gzip")
+          }),
+        ),
+      ),
+    ),
   )
 
   it.effect("reports whether a catalog model declares a provider package", () =>
