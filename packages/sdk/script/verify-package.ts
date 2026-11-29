@@ -229,8 +229,12 @@ for (const module of modules) {
 
   const transpiler = new Bun.Transpiler({ loader: "js" })
   const bundled = await Bun.file(join(consumer, "dist/worker.js")).text()
-  // Quoted strings are skipped: an error message naming `Bun.write` isn't a reference to the global.
-  const code = bundled.replace(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/g, '""')
+  // Quoted strings are skipped: an error message naming `Bun.write` isn't a reference to the global. One line at a
+  // time, because over the whole ~28 MB bundle the regex stops matching partway and leaves later strings in place.
+  const code = bundled
+    .split("\n")
+    .map((line) => line.replace(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/g, '""'))
+    .join("\n")
   const bunGlobals = Array.from(new Set(code.match(/\bBun\.[A-Za-z_$][\w$]*/g) ?? []))
   if (bunGlobals.length > 0) throw new Error(`Packed workerd bundle references Bun globals: ${bunGlobals.join(", ")}`)
   const leaked = [

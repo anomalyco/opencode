@@ -66,7 +66,9 @@ const layer = (options?: {
       ),
       Global.node.replace(Global.layerWith({ config: temporary, tmp: temporary })),
       // The machines here are in-memory environments that stay connected; an offline one fails its reads instead.
-      Environments.node.replace(Layer.mock(Environments.Service, { ready: () => Effect.succeed(true) })),
+      Environments.node.replace(
+        Layer.mock(Environments.Service, { availability: () => Effect.succeed({ _tag: "Ready" }) }),
+      ),
       InstructionDiscovery.node.replace(
         Layer.mock(InstructionDiscovery.Service, {
           project: options?.project ?? true,

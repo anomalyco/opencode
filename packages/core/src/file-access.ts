@@ -10,13 +10,11 @@ import { Environment } from "./environment/index.js"
 import { EnvironmentPath } from "./environment/path.js"
 import { Flag } from "./flag.js"
 import { Location } from "./location.js"
-import { Machine } from "./machine/index.js"
 import { Permission } from "./permission.js"
 import { Project } from "./project.js"
 import { AbsolutePath } from "./schema.js"
 import type { SessionErrors } from "./session/error.js"
 import type { Tool } from "./tool.js"
-import { Workspace } from "./workspace.js"
 
 export const Kind = Schema.Literals(["file", "directory"])
 export type Kind = typeof Kind.Type
@@ -143,10 +141,10 @@ const layer = Layer.effect(
     // Nothing on an offline machine is resolved or asked for: its files wait on its worker, and its path rules on the
     // worker's next hello. A cold workspace sandbox is not offline, it wakes on its first operation.
     const reachable = Effect.fnUntraced(function* (id: Environment.ID, text: string) {
-      const ready = yield* environments.ready(id)
-      if (!ready && !Workspace.isID(id))
-        return yield* new Environment.Failed({ path: text, cause: new Machine.NotSent({ machine: id }) })
-      return ready
+      const availability = yield* environments.availability(id)
+      if (availability._tag === "Unavailable")
+        return yield* new Environment.Failed({ path: text, cause: availability.error })
+      return availability._tag === "Ready"
     })
 
     // The flag and the working directory are read once per operation by `locate` and `resolve`, which both call this.

@@ -5,7 +5,6 @@ import path from "path"
 import { Deferred, Effect, Fiber, Layer, Logger } from "effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Environment } from "@opencode/core/environment/index"
-import { EnvironmentUnavailable } from "@opencode/core/environment/unavailable"
 import { Git } from "@opencode/core/git"
 import { Global } from "@opencode/util/global"
 import { Location } from "@opencode/core/location"
@@ -471,9 +470,7 @@ describe("Snapshot", () => {
         const layer = AppNodeBuilder.build(Snapshot.node, [
           Location.node.replace(Layer.succeed(Location.Service, location)),
           Global.node.replace(Global.layerWith({ data: tmp.path, config: path.join(tmp.path, "config") })),
-          Environment.node.replace(
-            Layer.succeed(Environment.Service, Environment.local(EnvironmentUnavailable.spawner)),
-          ),
+          Environment.node.replace(Layer.succeed(Environment.Service, Environment.bare())),
         ])
 
         yield* Effect.gen(function* () {

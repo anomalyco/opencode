@@ -4,7 +4,7 @@ import { makeLocationNode } from "@opencode/util/effect/app-node"
 import path from "path"
 import { isDeepStrictEqual } from "node:util"
 import { applyEdits, modify, type ParseError, parse } from "jsonc-parser"
-import { Context, Effect, FiberMap, Layer, Option, PubSub, Ref, Schema, Semaphore, Stream } from "effect"
+import { Context, Effect, FiberHandle, FiberMap, Layer, Option, PubSub, Ref, Schema, Semaphore, Stream } from "effect"
 import { Directory, Document, Info, type Patch, type Entry, Event } from "@opencode/schema/config"
 import { App } from "./app.js"
 import { Credential } from "./credential.js"
@@ -486,31 +486,38 @@ export const layer = (options?: Options) =>
         ),
         Effect.forkScoped({ startImmediately: true }),
       )
+      const wellknownPolling = yield* FiberHandle.make<void, never>()
+      const wellknownLoop = Effect.gen(function* () {
+        while (wellknown.snapshot().length > 0) {
+          yield* Effect.sleep("10 minutes")
+          if (!wellknown.snapshot().length) return
+          yield* Effect.gen(function* () {
+            const changed = yield* wellknown
+              .refresh()
+              .pipe(
+                Effect.catch((error) =>
+                  Effect.logWarning("failed to refresh wellknown manifests", { error }).pipe(Effect.as(false)),
+                ),
+              )
+            if (!changed) yield* reload()
+          }).pipe(Effect.catchCause((cause) => Effect.logWarning("failed to refresh wellknown config", { cause })))
+        }
+      })
+      const syncWellknownPoll = Effect.suspend(() =>
+        wellknown.snapshot().length > 0
+          ? FiberHandle.run(wellknownPolling, wellknownLoop, { onlyIfMissing: true })
+          : FiberHandle.clear(wellknownPolling),
+      )
       yield* bus.subscribe(WellKnown.Event.Updated).pipe(
         Stream.runForEach(() =>
-          reload().pipe(Effect.catchCause((cause) => Effect.logError("failed to reload wellknown sources", { cause }))),
+          reload().pipe(
+            Effect.catchCause((cause) => Effect.logError("failed to reload wellknown sources", { cause })),
+            Effect.andThen(syncWellknownPoll),
+          ),
         ),
         Effect.forkScoped({ startImmediately: true }),
       )
-      yield* Effect.sleep("10 minutes").pipe(
-        Effect.andThen(
-          Effect.suspend(() => {
-            if (!wellknown.snapshot().length) return Effect.void
-            return Effect.gen(function* () {
-              const changed = yield* wellknown
-                .refresh()
-                .pipe(
-                  Effect.catch((error) =>
-                    Effect.logWarning("failed to refresh wellknown manifests", { error }).pipe(Effect.as(false)),
-                  ),
-                )
-              if (!changed) yield* reload()
-            }).pipe(Effect.catchCause((cause) => Effect.logWarning("failed to refresh wellknown config", { cause })))
-          }),
-        ),
-        Effect.forever,
-        Effect.forkScoped({ startImmediately: true }),
-      )
+      yield* syncWellknownPoll
       yield* reloadLock.withPermit(reconcile(sources))
 
       const update = Effect.fn("Config.update")(

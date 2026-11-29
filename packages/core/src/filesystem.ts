@@ -5,7 +5,6 @@ import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Context, Effect, Layer, Option, PlatformError, Schema, Stream } from "effect"
 import { Environment } from "./environment/index.js"
-import { EnvironmentUnavailable } from "./environment/unavailable.js"
 import { UnavailableError } from "./filesystem/error.js"
 import { FileSystemSearch } from "./filesystem/search.js"
 import { Location } from "./location.js"
@@ -68,7 +67,6 @@ export { FindInput, Write }
 
 export const DEFAULT_SEARCH_LIMIT = 100
 export const DEFAULT_SEARCH_TIMEOUT_MS = 30_000
-const REMOTE_CHUNK_BYTES = 4 * 1024 * 1024
 
 export class GlobInput extends Schema.Class<GlobInput>("FileSystem.GlobInput")({
   pattern: Schema.String,
@@ -147,7 +145,7 @@ const baseLayer = Layer.effect(
     const envPath = environment.path
     // A location with no execution plane cannot serve files; every other environment reports real
     // I/O failures through Environment.Failed, which stays a defect instead of a retryable 503.
-    const unavailable = environment.spawner === EnvironmentUnavailable.spawner
+    const unavailable = !environment.available
 
     // Directories outside the server host do not live on the host filesystem,
     // so a host realpath probe at boot would consult the wrong filesystem and
@@ -169,81 +167,30 @@ const baseLayer = Layer.effect(
         )
       : location.directory
 
-    const confine = Effect.fnUntraced(function* (input: RelativePath) {
-      if (input.includes("\u0000")) return yield* new NotFoundError({ path: input })
-      const absolute = envPath.resolve(location.directory, input)
-      if (!FSUtil.contains(location.directory, absolute, envPath)) return yield* new NotFoundError({ path: input })
-      return absolute
-    })
-
-    const readLocal = Effect.fnUntraced(function* (input: RelativePath) {
-      const absolute = yield* confine(input)
-      const real = yield* fs.realPath(absolute).pipe(
-        Effect.catchReason(
-          "PlatformError",
-          "NotFound",
-          () => Effect.fail(new NotFoundError({ path: input })),
-          (_, error) => Effect.die(error),
-        ),
-      )
-      if (!FSUtil.contains(root, real, envPath)) return yield* new NotFoundError({ path: input })
-      const info = yield* fs.stat(real).pipe(
-        Effect.catchReason(
-          "PlatformError",
-          "NotFound",
-          () => Effect.fail(new NotFoundError({ path: input })),
-          (_, error) => Effect.die(error),
-        ),
-      )
-      if (info.type !== "File") return yield* new NotFoundError({ path: input })
-      return {
-        mime: FSUtil.mimeType(real),
-        size: Number(info.size),
-        mtime: info.mtime,
-        stream: (options) => fs.stream(real, options),
-      } satisfies File
-    })
-
-    const readRemote = Effect.fnUntraced(function* (input: RelativePath) {
-      const absolute = yield* confine(input)
-      // Zero-byte ranged read checks existence, file kind, size, and mtime without transferring file bytes
-      // until the caller actually consumes stream().
-      const probe = yield* mapMissing(environment.files.read(absolute, { offset: 0, length: 0 }), input)
-      return {
-        mime: FSUtil.mimeType(absolute),
-        size: probe.info.size,
-        mtime: probe.info.mtimeMs > 0 ? Option.some(new Date(probe.info.mtimeMs)) : Option.none(),
-        // Paginate in fixed chunks so large files (>64 MiB exec cap) stream cleanly without buffering whole files in RAM.
-        stream: (options) => {
-          const start = Math.max(0, options?.offset ?? 0)
-          const end = options?.bytesToRead === undefined ? Infinity : start + Math.max(0, options.bytesToRead)
-          if (end <= start) return Stream.empty
-          return Stream.paginate(start, (offset) => {
-            const length = Math.min(REMOTE_CHUNK_BYTES, end - offset)
-            return environment.files.read(absolute, { offset, length }).pipe(
-              Effect.map((result) => {
-                const next = offset + result.bytes.length
-                const done = result.bytes.length < length || next >= end
-                return [
-                  result.bytes.length > 0 ? [result.bytes] : [],
-                  done ? Option.none() : Option.some(next),
-                ] as const
-              }),
-              Effect.mapError((cause) => toStreamError(absolute, cause)),
-            )
-          })
-        },
-      } satisfies File
-    })
-
-    const readFile = environment.local ? readLocal : readRemote
-
     return Service.of({
       find: (input) =>
         unavailable ? Effect.fail(new UnavailableError({ message: UNAVAILABLE_MESSAGE })) : search.find(input),
       read: Effect.fn("FileSystem.read")(function* (input) {
         if (unavailable) return yield* new UnavailableError({ message: UNAVAILABLE_MESSAGE })
-        return yield* readFile(input.path)
+        if (input.path.includes("\u0000")) return yield* new NotFoundError({ path: input.path })
+        const absolute = envPath.resolve(location.directory, input.path)
+        if (!FSUtil.contains(location.directory, absolute, envPath))
+          return yield* new NotFoundError({ path: input.path })
+        const realpath = environment.local ? environment.files.realpath : undefined
+        const target = realpath ? yield* mapMissing(realpath(absolute), input.path) : absolute
+        if (realpath && !FSUtil.contains(root, target, envPath)) return yield* new NotFoundError({ path: input.path })
+        // Zero-byte ranged read checks existence, file kind, size, and mtime without transferring file bytes
+        // until the caller actually consumes stream().
+        const probe = yield* mapMissing(environment.files.read(target, { offset: 0, length: 0 }), input.path)
+        return {
+          mime: FSUtil.mimeType(target),
+          size: probe.info.size,
+          mtime: probe.info.mtimeMs > 0 ? Option.some(new Date(probe.info.mtimeMs)) : Option.none(),
+          stream: (options) =>
+            Environment.stream(environment.files, target, options).pipe(
+              Stream.mapError((cause) => toStreamError(target, cause)),
+            ),
+        } satisfies File
       }),
       list: Effect.fn("FileSystem.list")(function* (input = {}) {
         if (unavailable) return yield* new UnavailableError({ message: UNAVAILABLE_MESSAGE })

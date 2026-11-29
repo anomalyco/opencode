@@ -34,6 +34,7 @@ const description = (codemode: boolean) =>
         "Read a file or directory: text, images, and PDFs.",
         "An image or PDF is attached to the execute result even if the program doesn't return it.",
         `A call returns one page, at most ${ReadToolFileSystem.MAX_READ_LINES} lines or ${ReadToolFileSystem.MAX_READ_BYTES / 1024} KB, and \`next\` is where the following page starts.`,
+        "Use `Bun.file` to read files without these limits.",
       ].join(" ")
     : [
         "Read the contents of a file or directory. Supports text files, images, and PDFs.",
@@ -188,11 +189,20 @@ export const Plugin = {
               )
               return { output: result.content, path: result.path }
             }).pipe(
-              Effect.map((result) => ({
-                output: toOutput(result.output),
-                content: toModelContent(result.path, input.offset, result.output),
-                metadata: { truncated: result.output.type !== "media" && result.output.next !== undefined },
-              })),
+              Effect.flatMap((result) => {
+                const page = result.output.type === "text" ? result.output : undefined
+                // A script gets exact file text, so a line too large for a page fails its read instead.
+                if (page?.oversized && context.codemode)
+                  return Effect.fail(new ToolFailure({ message: tooLarge(page.oversized, page.next) }))
+                return Effect.succeed({
+                  output: toOutput(result.output),
+                  content: toModelContent(result.path, input.offset, result.output),
+                  metadata: {
+                    truncated:
+                      result.output.type !== "media" && (result.output.next !== undefined || !!page?.oversized),
+                  },
+                })
+              }),
               Effect.mapError((error) => {
                 if (error instanceof ToolFailure) return error
                 const message =
@@ -362,9 +372,18 @@ const toOutput = (
 ): ReadToolFileSystem.Output => {
   if (output.type === "media") return { type: output.type, uri: output.uri, mime: output.mime, name: output.name }
   if (output.type === "directory") return output
-  const { lineCount: _, ...text } = output
+  const { lineCount: _, oversized: __, ...text } = output
   return text
 }
+
+const excerptChars = ReadToolFileSystem.EXCERPT_CHARS.toLocaleString("en-US")
+
+const size = (bytes: number) =>
+  bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.ceil(bytes / 1024)} KB`
+
+const tooLarge = (line: ReadToolFileSystem.OversizedLine, next: number | undefined) =>
+  `Line ${line.line} is ${size(line.bytes)}, more than the ${size(ReadToolFileSystem.MAX_READ_BYTES)} one read returns, so it isn't shown.` +
+  (next === undefined ? "" : ` Continue reading with offset: ${next}.`)
 
 export const toModelContent = (
   path: string,
@@ -395,12 +414,23 @@ export const toModelContent = (
   }
 
   const start = output.offset
+  // A page that starts before the requested offset is the file's tail, returned for an offset past the end.
+  const pastEnd = offset !== undefined && start < offset
+  if (output.oversized) {
+    const { line, bytes, excerpt } = output.oversized
+    const content = [
+      `Read file ${path}, line ${line}` +
+        (pastEnd ? ` (offset ${offset} is past the end; the file has ${line} ${line === 1 ? "line" : "lines"})` : ""),
+      `${line}: [line ${line} is ${size(bytes)}; only its first ${excerptChars} characters are shown below]`,
+      excerpt,
+    ]
+    if (output.next !== undefined) content.push(`[Output truncated. Continue reading with offset: ${output.next}]`)
+    return content.join("\n")
+  }
   // Whole-file content keeps its final newline and a selected trailing blank line is an empty last
   // line, so the line count decides which pieces are lines.
   const lines = output.lineCount === 0 ? [] : output.content.split("\n").slice(0, output.lineCount)
-  // A page that starts before the requested offset is the file's tail, returned for an offset past the end.
   const total = start + lines.length - 1
-  const pastEnd = offset !== undefined && start < offset
   const content = [
     (lines.length === 0 ? `Read file ${path}, 0 lines` : `Read file ${path}, lines ${start}-${total}`) +
       (pastEnd ? ` (offset ${offset} is past the end; the file has ${total} ${total === 1 ? "line" : "lines"})` : ""),

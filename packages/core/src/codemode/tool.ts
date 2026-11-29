@@ -12,6 +12,7 @@ import type {
   Result,
 } from "@opencode/schema/tool"
 import { Identifier } from "@opencode/schema/identifier"
+import { TextBoundary } from "@opencode/util/text-boundary"
 import { CallID } from "@opencode/schema/tool"
 import { Clock, Context, Effect, Ref, Schema, Scope, Semaphore } from "effect"
 import { toSessionError } from "../session/to-session-error.js"
@@ -266,7 +267,7 @@ export const create = (
         const collected = (yield* Ref.get(files))
           .toSorted((left, right) => left.index - right.index)
           .flatMap((item) => item.files)
-        const output = formatResult(result)
+        const output = formatResult(result, toolCalls)
         const value: typeof ExecuteOutput.Type = {
           output,
           toolCalls,
@@ -579,10 +580,14 @@ function capInput(input: Record<string, typeof Schema.Json.Type>, shown: { chars
   return Object.fromEntries(Object.entries(input).map(([key, value]) => [key, cap(value)]))
 }
 
-function formatResult(result: CodeMode.Result) {
+function formatResult(result: CodeMode.Result, calls: ReadonlyArray<ExecuteCall>) {
   const output = result.ok
     ? formatValue(result.value)
-    : [result.error.message, ...(result.error.suggestions ?? []).filter((hint) => !result.error.message.includes(hint))]
+    : [
+        result.error.message,
+        ...(result.error.suggestions ?? []).filter((hint) => !result.error.message.includes(hint)),
+        ...(result.error.kind === "ToolFailure" ? failedCall(calls) : []),
+      ]
         .join("\n")
         .trim()
   const warnings =
@@ -593,6 +598,21 @@ function formatResult(result: CodeMode.Result) {
   // A program that only logs returns undefined (sent as null); a "null" line before its logs says nothing.
   const value = result.ok && result.value === null && (warnings || logs) ? undefined : output
   return [value, warnings, logs].filter((part) => part !== undefined && part !== "").join("\n\n")
+}
+
+// Which call failed and what already ran, since a script's earlier calls aren't undone. Only when one of several calls
+// failed: the row is then the one that stopped the script, and a single call needs no pointing out.
+function failedCall(calls: ReadonlyArray<ExecuteCall>) {
+  const failed = calls.filter((call) => call.status === "error")
+  if (failed.length !== 1 || calls.length < 2) return []
+  const [call] = failed
+  const input = JSON.stringify(call.input ?? {})
+  const completed = calls.filter((call) => call.status === "completed").length
+  return [
+    "",
+    `Failed call: ${call.tool}(${input.length > 300 ? `${TextBoundary.head(input, 300)}…` : input})`,
+    ...(completed > 0 ? [`Other calls completed: ${completed}. A failed script doesn't undo them.`] : []),
+  ]
 }
 
 // Compact JSON: indentation adds tokens on every later step without helping the model. Clients pretty-print it.
