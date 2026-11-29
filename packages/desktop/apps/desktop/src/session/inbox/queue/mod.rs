@@ -188,12 +188,12 @@ impl QueueHost for App {
         crate::windows::peer::touch(self);
     }
 
-    fn offer_undo_removed(&mut self, session: &str, text: String, files: Vec<Attachment>) {
-        crate::undo::offer(
-            self,
-            opencode_i18n::t!("rune.undo.queueRemoved"),
-            crate::undo::Undoable::Unqueued { session: session.to_owned(), text, files },
-        );
+    fn offer_undo_removed(&mut self, session: &str, removed: Removed) {
+        crate::undo::offer(self, opencode_i18n::t!("rune.undo.queueRemoved"), crate::undo::Undoable::Unqueued { session: session.to_owned(), removed });
+    }
+
+    fn queue_can_wait(&self, session: &str) -> bool {
+        self.busy(session)
     }
 
     fn toast_failed_wire(&mut self, title: &str, error: &WireError) {
@@ -206,6 +206,15 @@ impl QueueHost for App {
                 self.later(Box::new(move |app: &mut App, _| {
                     apply_reply(app, QueueReply::DeferredFailed { session, attempt, now });
                 }));
+            }
+            QueueJob::Restore(task) => {
+                let key = crate::servers::runtime::active(self).clone();
+                self.job(move |srv| {
+                    let reply = execute_restore(srv, task);
+                    Box::new(move |app: &mut App, _| {
+                        crate::servers::runtime::with_server(app, &key, |app| apply_reply(app, reply));
+                    })
+                });
             }
             QueueJob::Rewrite(task) => {
                 let key = crate::servers::runtime::active(self).clone();
@@ -272,8 +281,8 @@ impl App {
         withdraw(self, session, id);
     }
 
-    pub(crate) fn unwithdraw(&mut self, session: &str, text: String, files: Vec<Attachment>) {
-        unwithdraw(self, session, text, files);
+    pub(crate) fn unwithdraw(&mut self, session: &str, removed: Removed) {
+        unwithdraw(self, session, removed);
     }
 
     pub fn undo_queued(&mut self, session: &str, id: &str) {

@@ -368,10 +368,16 @@ pub fn markdown_style(p: &Pal, color: Color, width: f32) -> MarkdownStyle {
         .code_block_font(CODE)
         .selection(p.timeline_selection)
         .diagram_max_width(width)
-        // However wide, a diagram draws whole; it opens full size to be read (`diagram`).
-        .diagram_min_scale(0.0)
+        // A wide diagram shrinks only as far as its text stays readable (11 pt labels to about
+        // 8.5 pt); wider than that it scrolls sideways in the column (session-view's
+        // `diagram::frame`), and it still opens full size to be read whole.
+        .diagram_min_scale(DIAGRAM_MIN_SCALE)
         .syntax_theme(p.syntax.syntax(rune_kit::syntax::SyntaxTheme::from_kit(k), p.diff_add, p.diff_del))
 }
+
+/// The least a diagram in a reply shrinks to fit the column: below it labels get too small to
+/// read, so the card scrolls sideways instead.
+pub const DIAGRAM_MIN_SCALE: f32 = 0.78;
 
 // A task item's checkbox is the browser's own, disabled (`<input type="checkbox" disabled>`):
 // Chromium's grey fill and white tick when checked, a pale box in a grey outline when not.

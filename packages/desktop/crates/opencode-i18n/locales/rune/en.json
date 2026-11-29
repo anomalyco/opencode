@@ -256,6 +256,8 @@
   "rune.openIn.powershell7": "PowerShell 7",
   "rune.queue.changeFailed": "Couldn't change the queue",
   "rune.queue.label": "Queued prompts",
+  "rune.queue.restoreFailed": "Couldn't put it back in the queue",
+  "rune.queue.restoredToComposer": "The session finished, so it's back in the composer",
   "rune.review.noGit": "Not a Git repository",
   "rune.review.readFailed": "Couldn't read the changes",
   "rune.review.scope": "Change review scope",

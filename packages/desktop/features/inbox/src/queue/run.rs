@@ -71,6 +71,9 @@ pub enum QueueJob {
     /// intermediate [`QueueReply::Progress`] updates and the final [`QueueReply::Finished`] back
     /// on the UI thread via [`apply_reply`].
     Rewrite(RewriteTask),
+    /// Put a removed prompt back in the queue off the UI thread with
+    /// [`super::execute_restore`], answering [`QueueReply::Restored`].
+    Restore(super::RestoreTask),
     /// Deliver a read-only/disconnected failure on the next UI poll via [`apply_reply`].
     DeferFailed { session: String, attempt: Attempt, now: f64 },
 }
@@ -80,6 +83,7 @@ pub enum QueueReply {
     Progress { session: String, attempt: Attempt, progress: Progress },
     Finished { session: String, attempt: Attempt, ok: bool, hidden: Vec<String>, why: Option<WireError>, listed: Option<Vec<serde_json::Value>> },
     DeferredFailed { session: String, attempt: Attempt, now: f64 },
+    Restored { session: String, id: String, result: Result<(), Option<WireError>>, listed: Option<Vec<serde_json::Value>>, removed: super::Removed },
 }
 
 /// Executes a [`RewriteTask`] off the UI thread against `srv`, emitting intermediate progress
@@ -139,6 +143,7 @@ pub fn apply_reply(host: &mut dyn QueueHost, reply: QueueReply) {
         QueueReply::DeferredFailed { session, attempt, now } => {
             super::step_queue(host, &session, Event::Failed { attempt, hidden: Vec::new(), why: None, now });
         }
+        QueueReply::Restored { session, id, result, listed, removed } => super::restore::apply_restored(host, &session, &id, result, listed, removed),
     }
 }
 

@@ -16,10 +16,12 @@ use opencode_ui::prompt_history::Entry;
 pub mod drag;
 pub mod edit;
 pub mod machine;
+pub mod restore;
 pub mod run;
 pub mod view;
 
 pub use edit::{base_rows, composer_draft, confirm_edit, edit_queued, editing, key, leave_edits, rows};
+pub use restore::{Removed, RestoreTask, execute_restore, unwithdraw};
 pub use run::{QueueJob, QueueReply, RewriteTask, Run, Runs, apply_reply, execute_rewrite};
 pub use view::{alternate_hint, panel, pending_label};
 
@@ -165,9 +167,16 @@ pub trait QueueHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     }
     /// Marks shared server peer data dirty so sibling windows repaint.
     fn on_peer_touch(&mut self) {}
-    /// Offers an undo toast for a removed queued prompt.
-    fn offer_undo_removed(&mut self, session: &str, text: String, files: Vec<Attachment>) {
-        let _ = (session, text, files);
+    /// Offers an undo toast for a removed queued prompt, whose Undo hands `removed` to
+    /// [`unwithdraw`].
+    fn offer_undo_removed(&mut self, session: &str, removed: Removed) {
+        let _ = (session, removed);
+    }
+    /// Whether a prompt queued to `session` now would wait its turn (a turn is running) rather
+    /// than run at once.
+    fn queue_can_wait(&self, session: &str) -> bool {
+        let _ = session;
+        false
     }
     /// Shows a wire-error failure toast.
     fn toast_failed_wire(&mut self, title: &str, error: &WireError);
@@ -303,13 +312,6 @@ pub fn withdraw(host: &mut dyn QueueHost, session: &str, id: &str) {
     queue_op(host, session, if queued { Operation::Remove { id } } else { Operation::Delete { id } });
 }
 
-/// Undo on a removed queued prompt's toast: its words and files come back into `session`'s
-/// composer after anything typed there (its saved draft when another page shows), ready to
-/// queue again. Re-queued by itself it would go with today's agent and model, not its own.
-pub fn unwithdraw(host: &mut dyn QueueHost, session: &str, text: String, files: Vec<Attachment>) {
-    let _ = edit::apply_draft_effect(host, session, Effect::Merge { text, files, paths: Vec::new() });
-}
-
 /// Withdraws a queued prompt into the composer, after anything already typed there, once the
 /// server lets it go; until then its row shows it pending.
 pub fn undo_queued(host: &mut dyn QueueHost, session: &str, id: &str) {
@@ -400,22 +402,26 @@ pub fn queue_settled(host: &mut dyn QueueHost, session: &str, attempt: u32, resu
                     inbox.set_delivery(id, Delivery::Queue);
                 }
                 Operation::Remove { id } | Operation::Undo { id, .. } | Operation::Delete { id } => {
+                    let at = inbox.queued().position(|i| i.id == *id).unwrap_or(0);
                     let item = inbox.items.iter().find(|i| i.id == *id).cloned();
                     inbox.remove(id);
-                    // Removed (not taken back into the composer, which keeps it anyway): offered back.
+                    // Removed (not taken back into the composer, which keeps it anyway): offered
+                    // back as the server held it, to go back where it was.
                     if let (Some(item), false) = (item, matches!(active, Operation::Undo { .. })) {
                         let files = model::user_files(&item.id);
                         let files = if files.is_empty() { item.files } else { files.to_vec() };
-                        removed_for_undo = Some((item.text, files));
+                        let payload = model::inbox_payload(&item.id);
+                        removed_for_undo = Some(Removed { text: item.text, files, delivery: item.delivery, payload, at });
                     }
                 }
                 Operation::Edit(_) | Operation::First { .. } | Operation::Reorder { .. } => {}
             }
         }
-        if let Some((text, files)) = removed_for_undo {
-            host.offer_undo_removed(session, text, files);
+        if let Some(removed) = removed_for_undo {
+            host.offer_undo_removed(session, removed);
         }
-        if let Operation::Undo { id, .. } = &active {
+        // Gone from the queue either way: an offer keeps its own copy of the files.
+        if let Operation::Remove { id } | Operation::Undo { id, .. } | Operation::Delete { id } = &active {
             model::set_user_files(id, Vec::new());
         }
         if let Operation::Steer { id } = &active {

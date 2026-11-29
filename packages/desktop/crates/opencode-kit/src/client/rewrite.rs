@@ -93,6 +93,34 @@ impl Server {
         self.rewrite_suffix(session, &current, &ordered, changed, replace, abort, progress)
     }
 
+    /// Puts a removed prompt back (the "Removed from queue" toast's Undo): `body` admitted under
+    /// `id`, then, if it was queued, moved back to index `at` among the queued prompts by
+    /// re-admitting the suffix behind it, as a reorder does. Once it's in, a failed move leaves
+    /// it last rather than out.
+    pub fn restore_queued(&self, session: &str, id: &str, body: &Value, at: usize) -> Result<(), WireError> {
+        if let Err(e) = self.admit(session, id, body)
+            && !self.holds_prompt(session, id)
+        {
+            return Err(e);
+        }
+        if body["delivery"] != "queue" {
+            return Ok(());
+        }
+        let pending = self.inbox_items(session)?;
+        let queued: Vec<String> =
+            pending.iter().filter(|i| i["type"] == "user" && i["delivery"] == "queue").filter_map(|i| i["id"].as_str().map(str::to_owned)).collect();
+        // Delivered already, or already where it was.
+        let Some(now) = queued.iter().position(|q| q == id) else { return Ok(()) };
+        if at >= now {
+            return Ok(());
+        }
+        let mut order = queued;
+        let restored = order.remove(now);
+        order.insert(at, restored);
+        // In and kept even if the move fails: last in the queue beats lost.
+        self.rewrite_queue(session, Some(&order), None, &AtomicBool::new(false), &mut |_| {}).or(Ok(()))
+    }
+
     /// Moves queued prompt `id` ahead of the session's queued prompts — or immediately after the
     /// last still-queued item in `after` when an offline drain queued multiple queue-first prompts
     /// in order — by re-admitting the changed suffix against the server's live inbox.
@@ -163,7 +191,7 @@ impl Server {
         for (item, (old, id)) in ordered[changed..].iter().zip(&moved) {
             let admission = match replace.filter(|r| r.original == *old) {
                 Some(r) => with_delivery(&r.admission, "queue"),
-                None => copy(session, item),
+                None => copy(session, &item["payload"]),
             };
             // A rewrite stopped by its bound withdraws what it sent, as a failed one does.
             if aborted() {
@@ -240,9 +268,16 @@ fn with_delivery(admission: &Value, delivery: &str) -> Value {
     body
 }
 
+/// The admission that puts back a queued prompt the server held as `payload`, as it was, with
+/// `delivery`.
+pub fn readmission(session: &str, payload: &Value, delivery: &str) -> Value {
+    let mut body = copy(session, payload);
+    body["delivery"] = delivery.into();
+    body
+}
+
 /// A queued prompt re-admitted as it is (`queue.ts:375-393`).
-fn copy(session: &str, item: &Value) -> Value {
-    let payload = &item["payload"];
+fn copy(session: &str, payload: &Value) -> Value {
     let mut body = json!({ "sessionID": session, "text": payload["text"], "delivery": "queue", "resume": false });
     if let Some(files) = payload["files"].as_array() {
         body["files"] = files.iter().map(|f| file_input(f, f.get("mention").cloned())).collect();

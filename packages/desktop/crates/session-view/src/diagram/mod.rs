@@ -2,8 +2,9 @@
 //! double-click on it, or Space while the pointer is over it grows the card out of its place in
 //! the reply to fill the window over a scrim. There a pinch, ⌘+ and ⌘− zoom it, two fingers or
 //! a drag pan it, ⌘0 fits it again, and Esc, Space or a click outside shrinks it back into its
-//! place. The column draws a wide diagram whole (`markdown_style`'s `diagram_min_scale(0.0)`),
-//! however small, so this is where it's read.
+//! place. In the column a wide diagram shrinks only as far as `DIAGRAM_MIN_SCALE` (so its labels
+//! stay readable) and past that scrolls sideways, as a wide table or code block does; this is
+//! where it's read whole.
 
 pub mod lightbox;
 
@@ -28,6 +29,9 @@ static EXPAND_ICON: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M9.5 2.5H13.5V6.5M13.5 2.5L9 7M6.5 13.5H2.5V9.5M2.5 13.5L7 9" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
 };
+
+/// Points a scrolled diagram's cut edges fade over.
+const SCROLL_FADE: f32 = 16.0;
 
 /// A diagram as the reply last laid it out: where its card is (window points) and what draws
 /// it again in the same shape.
@@ -187,6 +191,10 @@ pub fn key<S: TimelineHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
 pub fn frame<S: TimelineHost>(p: &Pal, card: El, d: &DiagramFrame<'_>, style: &Rc<MarkdownStyle>) -> El {
     let id = id_of(d.source);
     let hidden = SHOWN.get() == Some(id);
+    // Too wide at its least scale, the card takes its drawing's width and the column scrolls
+    // over it (`scroll_x` content is `max-content`, never narrower than the column); the expand
+    // button stays pinned to the column's edge, not the card's.
+    let card = el().key("diagram-scroll").w_full().scroll_x().scroll_edge_fade(SCROLL_FADE).child(card);
     let wrap = el().w_full().opacity(if hidden { 0.0 } else { 1.0 }).opacity_motion(INSTANT).child(card);
     if d.open {
         return wrap;

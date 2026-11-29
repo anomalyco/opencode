@@ -31,8 +31,9 @@ pub enum Undoable {
     /// Session `session` on `server` and its subagents (`hidden`), deleted: off the list at once,
     /// the delete sent only when the toast goes (`session_menu::delete`). Undo lists them again.
     Deleted { server: ServerKey, session: String, hidden: Vec<opencode_kit::model::SessionInfo> },
-    /// A queued prompt of `session`, removed: its words and files come back into the composer.
-    Unqueued { session: String, text: String, files: Vec<opencode_kit::model::Attachment> },
+    /// A queued prompt of `session`, removed: it goes back into the queue where it was (into the
+    /// composer once the session's turn has ended).
+    Unqueued { session: String, removed: opencode_feature_inbox::queue::Removed },
     /// A comment box closed with words in it (`what` says which): it opens again with them.
     Comment(crate::line_comments::Discarded),
     /// Sidebar sections as they were before one was removed: they come back, tabs and all.
@@ -178,7 +179,7 @@ fn run(s: &mut App, what: Undoable, tx: &mut Tx) {
         }
         Undoable::Server { server, index } => crate::servers::put_back(server, index),
         Undoable::Deleted { server, hidden, .. } => s.undelete(&server, hidden),
-        Undoable::Unqueued { session, text, files } => s.unwithdraw(&session, text, files),
+        Undoable::Unqueued { session, removed } => s.unwithdraw(&session, removed),
         Undoable::Comment(discarded) => s.restore_discarded_comment(discarded, tx),
         Undoable::Sections(doc) => crate::tabs::sections::put_back(s, *doc),
         Undoable::DeletedMany(all) => {

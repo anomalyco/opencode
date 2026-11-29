@@ -140,7 +140,8 @@ fn toast_bottom<S: ToastHost>(s: &S, narrow: bool, w: f32, reach: f32) -> f32 {
 }
 
 /// The card (`.toast-v2`): 12 in, its icon's, content's and close button's columns 12 apart,
-/// the actions 12 under the content in its column. Behind the front toast of a collapsed stack
+/// the actions 12 under the content in its column; a title with one action is a single 40 pt
+/// line instead, the action beside the words. Behind the front toast of a collapsed stack
 /// its contents hide (`[data-expanded="false"][data-front="false"] > *`).
 fn card<S: ToastHost>(s: &S, p: &Pal, entry: &Entry<S::CustomAction>, content_shows: bool) -> El {
     let id = entry.id;
@@ -167,6 +168,27 @@ fn card<S: ToastHost>(s: &S, p: &Pal, entry: &Entry<S::CustomAction>, content_sh
         .child(icon(&CLOSE, 16.0).color(p.icon).absolute(2.0, 2.0).group_opacity(0.0, 1.0));
 
     let action_btn = entry.action.as_ref().map(|action| action_button(s, p, id, action));
+    let lead = entry.icon.map(|glyph| el().key("toast-icon").w(16.0).h(20.0).center().child(icon(glyph, 16.0).color(p.icon)));
+
+    // A title and one action ("Removed from queue", Undo) is one line: the button beside the
+    // words rather than under them, so the toast is as short as what it says (deliberate
+    // difference: official stacks every action under the content).
+    let one_line = entry.description.is_none() && entry.quote.is_none() && entry.next.is_none() && entry.buttons.is_empty();
+    if one_line && action_btn.is_some() {
+        let title = text(entry.title.clone()).key("toast-title").font(TITLE).color(p.text).truncate().grow(1.0).shrink().min_w(0.0);
+        let body = row()
+            .key("toast-head")
+            .w_full()
+            .center_y()
+            .gap(8.0)
+            .opacity(if content_shows { 1.0 } else { 0.0 })
+            .opacity_motion(CONTENT_FADE)
+            .children(lead.map(|l| l.mr(4.0)))
+            .child(title)
+            .children(action_btn)
+            .child(close);
+        return frame::<S>(p, entry, body).py(8.0).pl(14.0).pr(8.0);
+    }
 
     let mut content = col()
         .key("toast-content")
@@ -193,7 +215,6 @@ fn card<S: ToastHost>(s: &S, p: &Pal, entry: &Entry<S::CustomAction>, content_sh
         let buttons = entry.buttons.iter().enumerate().map(|(i, b)| extra_button::<S>(p, id, i, b));
         content = content.child(row().key("toast-actions").mt(8.0).gap(8.0).wrap().children(buttons));
     }
-    let lead = entry.icon.map(|glyph| el().key("toast-icon").w(16.0).h(20.0).center().child(icon(glyph, 16.0).color(p.icon)));
     let body = row()
         .key("toast-head")
         .w_full()
@@ -203,13 +224,16 @@ fn card<S: ToastHost>(s: &S, p: &Pal, entry: &Entry<S::CustomAction>, content_sh
         .children(lead)
         .child(content)
         .child(close);
+    frame::<S>(p, entry, body).padding(12.0)
+}
 
+/// The card's surface around `body`; each layout sets its own padding.
+fn frame<S: ToastHost>(p: &Pal, entry: &Entry<S::CustomAction>, body: El) -> El {
     // A group named by its title: what it says reaches a reader once, through the announcement
     // `show` makes, not as a live region that also reads its buttons as part of the message.
     col()
         .role("group")
         .label(entry.title.clone())
-        .padding(12.0)
         .radius(8.0)
         .fill(p.layer1)
         .elevate(p.floating)
