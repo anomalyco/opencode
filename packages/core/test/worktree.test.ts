@@ -17,9 +17,8 @@ import { WorktreeStrategies } from "@opencode/core/worktree/strategies"
 import { WorktreeDirectory } from "@opencode/core/worktree/directory"
 import { WorktreeTable } from "@opencode/core/worktree/sql"
 import { WorktreeGit } from "@opencode/core/worktree/git"
-import { EnvironmentUnavailable } from "@opencode/core/environment/unavailable"
+import { EnvironmentHost } from "@opencode/core/environment/host"
 import { Location } from "@opencode/core/location"
-import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { Global } from "@opencode/util/global"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Config } from "@opencode/core/config"
@@ -952,7 +951,7 @@ describe("Worktree", () => {
       const layer = AppNodeBuilder.build(Worktree.node, [
         Database.node.replace(Layer.succeed(Database.Service, database)),
         Bus.node.replace(Layer.succeed(Bus.Service, bus)),
-        CrossSpawnSpawner.node.replace(EnvironmentUnavailable.layer),
+        EnvironmentHost.node.replace(EnvironmentHost.unavailableLayer),
       ])
 
       yield* Effect.gen(function* () {

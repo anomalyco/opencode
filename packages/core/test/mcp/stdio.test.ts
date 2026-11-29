@@ -217,6 +217,7 @@ function spawnerLayer(input: {
     Environment.Service.of({
       id: Environment.localID,
       local: true,
+      available: true,
       path,
       files: Environment.makeFiles(driver),
       spawner: ChildProcessSpawner.make(() =>

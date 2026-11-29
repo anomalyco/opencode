@@ -6,6 +6,7 @@ import { Context, Effect, Layer } from "effect"
 import { ChildProcessSpawner } from "effect/process/ChildProcessSpawner"
 import { Machines } from "../machine/machines.js"
 import { Workspace } from "../workspace.js"
+import { EnvironmentHost } from "./host.js"
 import { Environment } from "./index.js"
 
 export interface Interface {
@@ -41,10 +42,11 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/En
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
+    const host = yield* EnvironmentHost.Service
     const spawner = yield* ChildProcessSpawner
     const machines = yield* Machines.Service
     const workspaces = yield* Workspace.Service
-    const local = Environment.local(spawner)
+    const local = host.available ? Environment.local(spawner) : Environment.bare(spawner)
 
     // Workspace.connect builds a lazy per-operation driver without waking or provisioning here.
     const sandbox = (id: Workspace.ID) =>
@@ -85,5 +87,5 @@ const layer = Layer.effect(
 export const node = makeGlobalNode({
   service: Service,
   layer,
-  deps: [CrossSpawnSpawner.node, Machines.node, Workspace.node],
+  deps: [EnvironmentHost.node, CrossSpawnSpawner.node, Machines.node, Workspace.node],
 })

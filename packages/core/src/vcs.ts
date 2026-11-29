@@ -10,7 +10,6 @@ import { VcsEvent } from "@opencode/schema/vcs-event"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Environment } from "./environment/index.js"
-import { EnvironmentUnavailable } from "./environment/unavailable.js"
 import { Location } from "./location.js"
 import { Project } from "./project.js"
 import { Bus } from "./bus.js"
@@ -179,8 +178,7 @@ const layer = Layer.effect(
       transform: state.transform,
       reload: state.reload,
       initialize: Effect.fn("Vcs.initialize")(function* (providerID: string) {
-        if (environment.spawner === EnvironmentUnavailable.spawner)
-          return yield* new InitializeError({ kind: "unsupported" })
+        if (!environment.available) return yield* new InitializeError({ kind: "unsupported" })
         const type = yield* Environment.typeFollowing(environment.files, location.project.directory).pipe(
           Effect.catchTags({
             "Environment.NotFound": () => Effect.undefined,
