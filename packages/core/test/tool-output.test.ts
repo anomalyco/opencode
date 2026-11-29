@@ -267,7 +267,7 @@ describe("ToolOutput", () => {
 
   it.live("enforces limits despite caller-provided truncation metadata", () =>
     withStore(
-      (output) =>
+      (output, fs) =>
         Effect.gen(function* () {
           for (const truncated of [null, false, true]) {
             const result = yield* output.truncate({
@@ -275,14 +275,36 @@ describe("ToolOutput", () => {
               metadata: { truncated, source: "tool" },
             })
             expect(result.metadata).toMatchObject({ truncated: true, source: "tool" })
+            expect(Object.getOwnPropertySymbols(result.metadata!)).toEqual([])
+            const outputPath = result.metadata?.outputPath
+            expect(typeof outputPath).toBe("string")
+            if (typeof outputPath !== "string") return
+            expect(yield* fs.readFileString(outputPath)).toBe("one\ntwo")
+            expect(result.content).toEqual([
+              { type: "text", text: "one" },
+              { type: "text", text: `[showing lines 1-1 of 2; full output saved to ${outputPath}]` },
+            ])
+          }
+
+          // Cloning or inheriting from marked metadata does not transfer the internal marker.
+          const real = yield* output.truncate({
+            content: [{ type: "text", text: "one\ntwo" }],
+            metadata: { source: "tool" },
+          })
+          for (const forged of [{ ...real.metadata }, Object.create(real.metadata!) as Record<string, unknown>]) {
+            const result = yield* output.truncate({
+              content: [{ type: "text", text: "one\ntwo" }],
+              metadata: forged,
+            })
             expect(result.content[0]).toEqual({ type: "text", text: "one" })
+            expect(result.metadata?.truncated).toBe(true)
           }
         }),
       { maxLines: 1, maxBytes: 1_000 },
     ),
   )
 
-  it.live("skips genuinely pre-truncated results", () =>
+  it.live("skips results marked as already bounded", () =>
     withStore(
       (output) =>
         Effect.gen(function* () {
@@ -292,6 +314,14 @@ describe("ToolOutput", () => {
           })
           expect(yield* output.truncate(result)).toBe(result)
           expect(result.metadata).toMatchObject({ truncated: true, source: "tool" })
+
+          for (const truncated of [true, false]) {
+            const metadata = ToolOutput.markBounded({ truncated, source: "core" })
+            expect(Object.keys(metadata)).toEqual(["truncated", "source"])
+            expect(Object.getOwnPropertySymbols(metadata)).toEqual([])
+            const preBounded = { content: [{ type: "text" as const, text: "one\ntwo" }], metadata }
+            expect(yield* output.truncate(preBounded)).toBe(preBounded)
+          }
         }),
       { maxLines: 1, maxBytes: 1_000 },
     ),

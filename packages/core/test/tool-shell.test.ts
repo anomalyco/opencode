@@ -1489,6 +1489,47 @@ describe("ShellTool", () => {
     { timeout: 15_000 },
   )
 
+  it.live(
+    "keeps the exit status when output hits the line limit without shell truncation",
+    () =>
+      withTempDir((tmp) => {
+        reset()
+        const file = path.join(tmp.path, "exact.txt")
+        return Effect.gen(function* () {
+          yield* Effect.promise(() =>
+            Promise.all([
+              Bun.write(
+                path.join(tmp.path, "opencode.json"),
+                JSON.stringify({ tool_output: { max_lines: 2, max_bytes: 1_000 } }),
+              ),
+              Bun.write(file, "one\ntwo\n"),
+            ]),
+          )
+          return yield* withSession(tmp.path, (registry) =>
+            Effect.gen(function* () {
+              const settled = yield* executeTool(
+                registry,
+                call(
+                  { command: `${catCommand(file)}${isWindows ? "; exit 3" : " && exit 3"}` },
+                  "call-exact-nonzero",
+                ),
+              )
+              const toolOutput = yield* ToolOutput.Service
+              yield* toolOutput.transform((editor) => editor.configure({ maxLines: 2, maxBytes: 1_000 }))
+              const result = { content: settled.content!, metadata: settled.metadata }
+              expect(yield* toolOutput.truncate(result)).toBe(result)
+              expect(settled.metadata).toMatchObject({ exit: 3, truncated: false })
+              expect(settled.content).toEqual([
+                Expected.text(expect.stringContaining("two")),
+                { type: "text", text: "Exit code: 3" },
+              ])
+            }),
+          )
+        })
+      }),
+    { timeout: 15_000 },
+  )
+
   it.live("moves a foreground timeout to the background and delivers its original process result once", () =>
     withTempDir((tmp) => {
       reset()

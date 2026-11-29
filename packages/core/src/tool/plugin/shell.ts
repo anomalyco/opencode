@@ -22,7 +22,7 @@ import { Shell } from "../../shell.js"
 import { ShellPermissions } from "../../shell/permissions.js"
 import { ShellSelect } from "../../shell/select.js"
 import { ShellResult } from "../../shell/result.js"
-import { markTruncated } from "../../tool-output-truncation.js"
+import { ToolOutput } from "../../tool-output.js"
 import { toolFailure } from "../runtime.js"
 
 export const name = "shell"
@@ -128,7 +128,7 @@ const toolResult = (output: Output, timeout?: number) => {
       type: "text" as const,
       text,
     })),
-    metadata: markTruncated({
+    metadata: ToolOutput.markBounded({
       status: output.status,
       ...ShellResult.metadata(output),
       ...(output.shellID !== undefined ? { shellID: output.shellID } : {}),

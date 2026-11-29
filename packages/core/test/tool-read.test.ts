@@ -21,7 +21,9 @@ import { hostEnvironmentLayer } from "./fixture/environment"
 import { location } from "./fixture/location"
 import { withTempDir } from "./fixture/tmpdir"
 import { Tool } from "@opencode/core/tool"
+import { ToolOutput } from "@opencode/core/tool-output"
 import { ReadTool } from "@opencode/core/tool/plugin/read"
+import { ReadToolFileSystem } from "@opencode/core/tool/read-filesystem"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { SessionInstructions } from "@opencode/core/session/instructions"
 import { Environment } from "@opencode/core/environment/index"
@@ -1339,5 +1341,46 @@ describe("ReadTool", () => {
         }),
       )
     }),
+  )
+
+  it.live("keeps bounded read pages unchanged in ToolOutput.truncate", () =>
+    withTempDir((tmp) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* seed(path.join(process.cwd(), "exact.txt"), "x\n".repeat(ReadToolFileSystem.MAX_READ_LINES))
+          yield* seed(path.join(process.cwd(), "paged.txt"), "a\nb\nc\n")
+          const registry = yield* Tool.Service
+          const toolOutput = yield* ToolOutput.Service
+
+          // A full MAX_READ_LINES file has truncated: false, yet formatting adds a header line past MAX_LINES.
+          const exact = yield* executeTool(registry, {
+            sessionID,
+            ...toolIdentity,
+            call: { type: "tool-call", id: "call-read-exact", name: "read", input: { path: "exact.txt" } },
+          })
+          expect(exact.status).toBe("completed")
+          if (exact.status !== "completed") return
+          expect(exact.metadata).toEqual({ truncated: false })
+          const exactResult = { content: exact.content!, metadata: exact.metadata }
+          expect(yield* toolOutput.truncate(exactResult)).toBe(exactResult)
+
+          const paged = yield* executeTool(registry, {
+            sessionID,
+            ...toolIdentity,
+            call: { type: "tool-call", id: "call-read-paged", name: "read", input: { path: "paged.txt", limit: 1 } },
+          })
+          expect(paged.status).toBe("completed")
+          if (paged.status !== "completed") return
+          expect(paged.metadata).toEqual({ truncated: true })
+          yield* toolOutput.transform((editor) => editor.configure({ maxLines: 1, maxBytes: 1_000 }))
+          const pagedResult = { content: paged.content!, metadata: paged.metadata }
+          expect(yield* toolOutput.truncate(pagedResult)).toBe(pagedResult)
+        }),
+      ).pipe(
+        Effect.provide(
+          AppNodeBuilder.build(ToolOutput.node, [Global.node.replace(Global.layerWith({ data: tmp.path }))]),
+        ),
+      ),
+    ),
   )
 })

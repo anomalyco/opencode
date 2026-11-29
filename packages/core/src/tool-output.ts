@@ -9,7 +9,15 @@ import { Global } from "@opencode/util/global"
 import { Identifier } from "@opencode/schema/identifier"
 import { FileRetention } from "./file-retention.js"
 import { State } from "./state.js"
-import { isMarkedTruncated, markTruncated } from "./tool-output-truncation.js"
+
+// Core tools mark metadata after applying their own bounds. Keeping the marker out of band lets their results
+// through without trusting caller-provided metadata fields or changing the public result shape.
+const preBounded = new WeakSet<object>()
+
+export const markBounded = <T extends { readonly truncated: boolean }>(metadata: T) => {
+  preBounded.add(metadata)
+  return metadata
+}
 
 export const MAX_LINES = 2_000
 export const MAX_BYTES = 50 * 1024 // 50 KiB
@@ -82,7 +90,8 @@ const layer = Layer.effect(
     })
 
     const truncate = Effect.fnUntraced(function* (result: Result) {
-      if (isMarkedTruncated(result.metadata)) return result
+      if (typeof result.metadata === "object" && result.metadata !== null && preBounded.has(result.metadata))
+        return result
       const content = result.content
       // A line break joins text parts unless the text before already ends in one.
       const text = content.reduce(
@@ -148,7 +157,7 @@ const layer = Layer.effect(
       return {
         ...result,
         content: bounded,
-        metadata: markTruncated({
+        metadata: markBounded({
           ...result.metadata,
           truncated: true,
           ...(failure === undefined && { outputPath: file }),

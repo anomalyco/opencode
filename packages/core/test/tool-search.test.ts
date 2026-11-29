@@ -15,6 +15,8 @@ import { Permission } from "@opencode/core/permission"
 import { Ripgrep } from "@opencode/core/ripgrep"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
+import { ToolOutput } from "@opencode/core/tool-output"
+import { Global } from "@opencode/util/global"
 import { GlobTool } from "@opencode/core/tool/plugin/glob"
 import { GrepTool } from "@opencode/core/tool/plugin/grep"
 import { Tool } from "@opencode/core/tool"
@@ -166,6 +168,23 @@ describe("search tools", () => {
             expect(grepText).toStartWith(`Found ${FileSystem.DEFAULT_SEARCH_LIMIT} matches\n`)
             expect(grepText).toEndWith(
               `(Results are truncated: showing first ${FileSystem.DEFAULT_SEARCH_LIMIT} results. Consider using a more specific path or pattern.)`,
+            )
+
+            yield* Effect.scoped(
+              Effect.gen(function* () {
+                const toolOutput = yield* ToolOutput.Service
+                yield* toolOutput.transform((editor) => editor.configure({ maxLines: 1, maxBytes: 100 }))
+                const globResult = { content: glob.content!, metadata: glob.metadata }
+                const grepResult = { content: grep.content!, metadata: grep.metadata }
+                expect(yield* toolOutput.truncate(globResult)).toBe(globResult)
+                expect(yield* toolOutput.truncate(grepResult)).toBe(grepResult)
+              }),
+            ).pipe(
+              Effect.provide(
+                AppNodeBuilder.build(ToolOutput.node, [
+                  Global.node.replace(Global.layerWith({ data: path.join(tmp.path, ".tool-output-data") })),
+                ]),
+              ),
             )
           }),
         )
