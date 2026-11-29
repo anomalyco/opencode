@@ -8,6 +8,7 @@ import {
   type KeybindCaptureEffect,
   type KeybindCaptureEvent,
   type KeybindCaptureState,
+  type KeybindConflict,
 } from "./machine"
 
 function replay(events: KeybindCaptureEvent[], state = INITIAL_KEYBIND_CAPTURE_STATE) {
@@ -19,9 +20,9 @@ function replay(events: KeybindCaptureEvent[], state = INITIAL_KEYBIND_CAPTURE_S
 
 const capture = (id: string, pageActive = true): KeybindCaptureEvent => ({ type: "capture.toggled", id, pageActive })
 
-const press = (stroke: string, conflictTitles: string[] = []): KeybindCaptureEvent => ({
+const press = (stroke: string, conflicts: KeybindConflict[] = []): KeybindCaptureEvent => ({
   type: "key.pressed",
-  input: { kind: "stroke", stroke, conflictTitles },
+  input: { kind: "stroke", stroke, conflicts },
 })
 
 const extend = (id: string, chord: string): KeybindCaptureEvent => ({
@@ -89,13 +90,56 @@ describe("keybind capture machine", () => {
     expect(selectExtendableKeybind(replay([{ type: "unbind.clicked", id: "x" }], saved.state).state)).toBeUndefined()
   })
 
-  test("a clashing key keeps recording the same chord", () => {
+  test("a clashing key keeps recording the same chord and can be overridden", () => {
     const extending = replay([extend("session.beta", "mod+k")]).state
-    const clash = transitionKeybindCapture(extending, press("mod+c", ["Alpha"]))
+    const clash = transitionKeybindCapture(
+      extending,
+      press("mod+c", [{ id: "session.alpha", title: "Alpha", nextValue: "none" }]),
+    )
 
-    expect(clash.state).toBe(extending)
+    expect(selectCapturingKeybind(clash.state)).toBe("session.beta")
     expect(selectCapturePrefix(clash.state)).toBe("mod+k")
-    expect(clash.effects).toEqual([{ type: "notify.conflict", keybind: "mod+k mod+c", conflictTitles: ["Alpha"] }])
+    expect(clash.effects).toEqual([
+      { type: "notify.conflict", id: "session.beta", keybind: "mod+k mod+c", conflictTitles: ["Alpha"] },
+    ])
+
+    // A stale override for a different keybind or row is ignored.
+    expect(
+      transitionKeybindCapture(clash.state, { type: "conflict.overridden", id: "session.beta", keybind: "mod+x" })
+        .effects,
+    ).toEqual([])
+
+    const overridden = transitionKeybindCapture(clash.state, {
+      type: "conflict.overridden",
+      id: "session.beta",
+      keybind: "mod+k mod+c",
+    })
+    expect(selectCapturingKeybind(overridden.state)).toBeNull()
+    expect(selectExtendableKeybind(overridden.state)).toBe("session.beta")
+    expect(overridden.effects).toEqual([
+      { type: "notify.conflict.dismiss" },
+      { type: "binding.set", id: "session.alpha", value: "none" },
+      { type: "binding.set", id: "session.beta", value: "mod+k mod+c" },
+      { type: "keybinds.resume" },
+    ])
+  })
+
+  test("saving another key or cancelling after a conflict dismisses the conflict toast", () => {
+    const clash = replay([
+      capture("session.beta"),
+      press("mod+a", [{ id: "session.alpha", title: "Alpha", nextValue: "none" }]),
+    ]).state
+
+    expect(transitionKeybindCapture(clash, press("mod+x")).effects).toEqual([
+      { type: "notify.conflict.dismiss" },
+      { type: "binding.set", id: "session.beta", value: "mod+x" },
+      { type: "keybinds.resume" },
+    ])
+
+    expect(transitionKeybindCapture(clash, { type: "key.pressed", input: { kind: "escape" } }).effects).toEqual([
+      { type: "notify.conflict.dismiss" },
+      { type: "keybinds.resume" },
+    ])
   })
 
   test("Backspace drops the key being added, and with nothing before it removes the shortcut", () => {
