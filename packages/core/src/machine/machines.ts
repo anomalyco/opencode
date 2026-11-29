@@ -217,12 +217,14 @@ const digest = (secret: Uint8Array) => createHash("sha256").update(secret).diges
 const token = () => randomBytes(SECRET_BYTES).toString("base64url")
 const FORWARD_PREFIX = "machine.forward:"
 const forwardKey = (id: string) => `${FORWARD_PREFIX}${id}`
+const pairKey = (from: Environment.ID, to: Environment.ID) => [from, to].toSorted().join(" ")
 const Forward = Schema.Struct({
   from: Environment.ID,
   to: Environment.ID,
   fromKey: Schema.String,
   toKey: Schema.String,
   grant: Schema.String,
+  link: Schema.optionalKey(Machine.PeerLink),
   // Records written before this field existed are still cleanable: an absent flag means creation returned.
   pending: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(false))),
 })
@@ -272,6 +274,22 @@ const layer = Layer.effect(
         })
       return page()
     }
+
+    // A forward belongs to one peer link. Replacing that link ends its grants and listeners, so records for the
+    // old link are no longer recoverable work. Records from a crashed home stay until a replacement link is opened.
+    const dropStaleForwards = (fromID: Environment.ID, toID: Environment.ID, link: Machine.PeerLink) =>
+      scan(FORWARD_PREFIX, (entry) =>
+        Effect.gen(function* () {
+          const forward = decodeForward(entry.value)
+          if (
+            Option.isSome(forward) &&
+            pairKey(forward.value.from, forward.value.to) === pairKey(fromID, toID) &&
+            forward.value.link !== link
+          )
+            yield* kv.remove(entry.key)
+          return Option.none()
+        }),
+      )
 
     // A crash can occur before the caller receives the ID. Report records without exposing their grant tokens.
     yield* scan(FORWARD_PREFIX, (entry) =>
@@ -340,7 +358,7 @@ const layer = Layer.effect(
           })
         const from = yield* paired(fromID)
         const to = yield* paired(toID)
-        const pair = [fromID, toID].toSorted().join(" ")
+        const pair = pairKey(fromID, toID)
         const id = yield* linking.withLock(pair)(
           Effect.gen(function* () {
             const current = links.get(pair)
@@ -367,6 +385,7 @@ const layer = Layer.effect(
               ),
             )
             links.set(pair, next)
+            yield* dropStaleForwards(fromID, toID, next)
             return next
           }),
         )
@@ -404,7 +423,13 @@ const layer = Layer.effect(
       const failure = results.find(Result.isFailure)
       if (failure) return yield* new ForwardUnknown({ machine: failure.failure.machine, forwardID: id })
       if (skipped) return yield* new ForwardUnknown({ machine: skipped.id, forwardID: id })
-      if (forward.pending) return yield* new ForwardUnknown({ machine: forward.from, forwardID: id, pending: true })
+      const link = forward.link
+      const live =
+        link === undefined ||
+        (links.get(pairKey(forward.from, forward.to)) === link &&
+          paired.every((side) => side.machine.links().has(link)))
+      if (forward.pending && live)
+        return yield* new ForwardUnknown({ machine: forward.from, forwardID: id, pending: true })
       yield* kv.remove(key)
       return true
     })
@@ -557,6 +582,7 @@ const layer = Layer.effect(
           fromKey: shared.fromKey,
           toKey: shared.toKey,
           grant,
+          link: shared.id,
         }
         const recover = (error: Machine.PeerFailed | Machine.NotSent | Machine.Unknown) =>
           new ForwardUnknown({ machine: error.machine, forwardID: id })

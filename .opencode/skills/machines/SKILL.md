@@ -22,8 +22,9 @@ and has its own filesystem and processes. The machine feature is experimental.
    returned ID when it is no longer needed. Neither endpoint can be `local`.
    If stopping it reports an unknown outcome, keep the ID. Retry after the
    workers are reachable when creation returned. When creation may still be in
-   progress, a retry cannot confirm cleanup, so check the workers yourself and
-   use `force` to forget the record. `force` stops nothing.
+   progress and the original peer link is alive, a retry cannot confirm cleanup.
+   After that link is gone, successful revokes clear the record. Check the
+   workers yourself before using `force`; `force` stops nothing.
 
 ## Pair and reconnect
 

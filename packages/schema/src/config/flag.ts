@@ -19,7 +19,7 @@ export const registry = {
     "Let Code Mode scripts start subagents with agent() and make single model calls with llm(), each optionally returning a value checked against a schema, so one script can fan work out, verify it and combine the results.",
   machines: "Let a tool path name a machine, as in gpu:/work/train.py, and act on that machine's files and processes.",
   machines_relay:
-    "Let Iroh machine links fall back to public relays. Off by default in every build; opt in with OPENCODE_FLAGS=machines_relay or experimental.machines_relay: true. A link that needs a relay fails without it.",
+    "Let Iroh machine links fall back to public relays. Off by default in every build; opt in with OPENCODE_FLAGS=machines_relay or experimental.machines_relay: true. A link that needs a relay fails without it. Read when the Iroh listener starts, so changing it requires a server restart.",
   home_memory:
     "Give sessions in the home folder a persistent memory/, docs/ and scripts/ workspace the agent can use freely, tidied by a daily maintenance session that reads the day's home-folder conversations.",
   project_overlay:

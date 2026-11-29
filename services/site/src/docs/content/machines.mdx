@@ -45,7 +45,8 @@ Use an address and network access appropriate for your security requirements.
 When Iroh is available, the home also advertises an Iroh route and uses public
 address lookup. Links are direct by default. To allow a fallback to public
 relays, opt in with `experimental.machines_relay`. Without it, a link that
-needs a relay fails instead of using one.
+needs a relay fails instead of using one. The setting is read when the Iroh
+listener starts, so restart the server after changing it.
 
 ```jsonc title="opencode.jsonc"
 {
@@ -136,7 +137,9 @@ on a remote computer, use a separate transfer or tunnelling method.
 An error that reports an unknown outcome includes the ID to retry with
 `machine.unforward`. The home keeps the ID and grant in its database until
 cleanup is confirmed, so it survives a home restart and the home logs the IDs
-that may need cleanup at startup. It does not log grant tokens.
+that may need cleanup at startup. It does not log grant tokens. A record is
+also discarded when its peer link is replaced, because the forward ends with
+that link.
 
 - If a worker is offline, retry when it reconnects.
 - If a machine was removed or its paired key changed, cleanup cannot be
@@ -144,9 +147,10 @@ that may need cleanup at startup. It does not log grant tokens.
   record with `force`.
 - If the home cannot read the stored record, only `force` clears it.
 - If creation did not receive a reply, a worker might still process it after a
-  revoke. `unforward` requests cleanup but keeps reporting an unknown outcome
-  and keeps the ID, even when both revokes return. Check the original workers.
-  The current protocol cannot confirm that creation has ended.
+  revoke. While the original peer link is alive, `unforward` keeps reporting
+  an unknown outcome and keeps the ID, even when both revokes return. Once that
+  link is gone and both revokes succeed, the home clears the record. Check the
+  original workers before using `force`.
 
 ```js
 return await tools.machine.unforward({ id: "<id>", force: true })
