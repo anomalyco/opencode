@@ -170,7 +170,7 @@ describe("app lifecycle machine", () => {
     { quit: { type: "exit.requested", mode: "quit" }, state: { status: "stopping", attempt: 2, exit: "quit" } },
     { quit: { type: "will.quit" }, state: { status: "quitting" } },
     { quit: { type: "before.quit" }, state: { status: "stopping", attempt: 2, exit: "quit" } },
-    // Windows logoff or shutdown: a handoff that fails late must not make the app look running again.
+    // OS logoff or shutdown: a handoff that fails late must not make the app look running again.
     { quit: { type: "session.ending" }, state: { status: "stopping", attempt: 2, exit: "quit" } },
   ] satisfies { quit: Event; state: State }[]
 
@@ -200,7 +200,7 @@ describe("app lifecycle machine", () => {
     },
   )
 
-  test("Windows ending the session stops every plugin once, however many windows report it", () => {
+  test("OS shutdown stops every plugin once, even when reported multiple times", () => {
     const first = transition(initialState(), { type: "session.ending" })
 
     expect(first.state).toEqual({ status: "stopping", attempt: 1, exit: "quit" })
@@ -217,7 +217,7 @@ describe("app lifecycle machine", () => {
     expect(transition(done.state, { type: "session.ending" }).state).toBe(done.state)
   })
 
-  test("Windows ending the session turns a pending relaunch into a quit", () => {
+  test("OS shutdown turns a pending relaunch into a quit", () => {
     const result = replay([{ type: "exit.requested", mode: "relaunch" }, { type: "session.ending" }])
 
     expect(result.state).toEqual({ status: "stopping", attempt: 1, exit: "quit" })
@@ -225,6 +225,23 @@ describe("app lifecycle machine", () => {
     expect(transition(result.state, { type: "plugins.stopped", attempt: 1 }).commands).toEqual([
       { type: "exit", mode: "quit" },
     ])
+  })
+
+  test("OS shutdown enters stopping before before-quit so the quit is already in progress", () => {
+    const shuttingDown = transition(initialState(), { type: "session.ending" })
+    expect(shuttingDown.state).toEqual({ status: "stopping", attempt: 1, exit: "quit" })
+    expect(shuttingDown.commands).toEqual([{ type: "stop-plugins", attempt: 1 }])
+    expect(isQuitting(shuttingDown.state)).toBe(true)
+    expect(preventsQuit(shuttingDown.state)).toBe(true)
+
+    // macOS emits before-quit after powerMonitor "shutdown"; the stop is already running.
+    const beforeQuit = transition(shuttingDown.state, { type: "before.quit" })
+    expect(beforeQuit.state).toBe(shuttingDown.state)
+    expect(beforeQuit.commands).toEqual([])
+
+    const done = transition(beforeQuit.state, { type: "plugins.stopped", attempt: 1 })
+    expect(done).toEqual({ state: { status: "quitting" }, commands: [{ type: "exit", mode: "quit" }] })
+    expect(preventsQuit(done.state)).toBe(false)
   })
 
   test("a repeated quit while stopping keeps the same state", () => {
@@ -312,6 +329,7 @@ describe("app lifecycle machine", () => {
 
   test.each([
     { name: "a quit", events: [{ type: "before.quit" }], ends: true },
+    { name: "an OS shutdown", events: [{ type: "session.ending" }], ends: true },
     { name: "a relaunch", events: [{ type: "exit.requested", mode: "relaunch" }], ends: false },
     {
       name: "a quit that a relaunch joined",

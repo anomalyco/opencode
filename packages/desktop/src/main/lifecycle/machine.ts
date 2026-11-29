@@ -38,7 +38,7 @@ export type Event =
   | { readonly type: "plugins.resumed"; readonly attempt: number }
   /** A relaunch from the app, or a quit signal from the OS. */
   | { readonly type: "exit.requested"; readonly mode: ExitMode }
-  /** Windows logoff or shutdown (`session-end` on each window); Electron emits no `before-quit` for it. */
+  /** OS logoff or shutdown (`session-end` on Windows, `powerMonitor` `shutdown` on macOS/Linux). */
   | { readonly type: "session.ending" }
   | { readonly type: "before.quit" }
   | { readonly type: "will.quit" }
