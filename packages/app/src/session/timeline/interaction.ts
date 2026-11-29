@@ -165,6 +165,9 @@ export function createSessionTimelineInteraction(session: SessionModel, visible:
   const saveTimelineScroll = () => {
     if (!visible() || !scroller?.isConnected) return
 
+    // Performance impact of calling `getBoundingClientRect` within the loop is contained:
+    // 1) This runs only when leaving, not during scrolling.
+    // 2) Number of iterations is small because only nearby virtual rows are mounted.
     const rootRect = scroller.getBoundingClientRect()
     for (const row of scroller.querySelectorAll<HTMLElement>("[data-timeline-key]")) {
       const rect = row.getBoundingClientRect()
@@ -391,6 +394,7 @@ export function createSessionTimelineInteraction(session: SessionModel, visible:
     on(session.identity.sessionKey, () => setState("scroll", { overflow: false, jump: false }), { defer: true }),
   )
 
+  // A new session starts following. Detach for a saved reading position before the virtualizer restores it.
   createEffect(
     on(session.identity.sessionKey, () => {
       if (restoreScroll()) follow.dispatch({ type: "detach" })

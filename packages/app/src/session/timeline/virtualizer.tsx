@@ -99,6 +99,8 @@ type Projection = Pick<
   "activeMessageID" | "messageByID" | "messageLastRowIndex" | "messageRowIndex" | "rowByKey" | "rows"
 >
 
+type ScrollRestore = { rowKey: string; offsetPx: number }
+
 type Input = {
   active?: Accessor<boolean>
   sessionKey: Accessor<string>
@@ -110,7 +112,7 @@ type Input = {
   /** Whether the timeline follows the newest content. Drives every anchoring decision. */
   follow: TimelineFollow
   /** Saved scroll position to restore instead of following the tail. */
-  restoreScroll?: Accessor<{ rowKey: string; offsetPx: number } | undefined>
+  restoreScroll?: Accessor<ScrollRestore | undefined>
   scroll: Accessor<{ overflow: boolean; jump: boolean }>
   onResumeScroll: (behavior?: ScrollBehavior) => void
   focusComposer?: () => void
@@ -166,7 +168,7 @@ export function createTimelineVirtualizer(input: Input) {
   const initialMeasurements = cached?.measurements
 
   const [coldMount, setColdMount] = createSignal(
-    createColdMountState(!initialMeasurements?.length && !input.restoreScroll?.()),
+    createColdMountState(!initialMeasurements?.length && input.restoreScroll?.() === undefined),
   )
 
   // Each flips once per mount, so the many hidden-phase transitions do not reach the rows or the range.
@@ -265,7 +267,6 @@ export function createTimelineVirtualizer(input: Input) {
   let touchAdjustment = 0
   let maxScroll = 0
   let virtualContent: HTMLDivElement | undefined
-  let restoredRowKey: string | undefined
   let rowLayer: HTMLDivElement | undefined
   // While a sidebar's spring moves the timeline's edge, rows keep the width they land at, centred on the timeline, so
   // their text wraps once instead of on every frame. The first column in view (turn gaps span the row) keeps its start
@@ -353,10 +354,7 @@ export function createTimelineVirtualizer(input: Input) {
         if (!active()) return
         virtualContent?.querySelectorAll<HTMLDivElement>("[data-index]").forEach(virtualizer.measureElement)
 
-        const restore = input.restoreScroll?.()
-
-        if (restore && restore.rowKey !== restoredRowKey) restoreScroll(restore)
-        else if (!restore && input.follow.following()) virtualizer.scrollToEnd()
+        if (input.follow.following()) virtualizer.scrollToEnd()
         dispatchCold(CHECK_REQUESTED)
       })
     },
@@ -626,47 +624,17 @@ export function createTimelineVirtualizer(input: Input) {
     virtualizer.scrollToOffset(offset)
   }
 
-  // Restores a previously saved scroll position by row key. Returns false when the row is not in the current projection.
-  function restoreScroll(target: { rowKey: string; offsetPx: number }) {
-    if (!active()) return false
+  function restoreScroll(root: HTMLDivElement, target: ScrollRestore) {
+    const item = virtualizer.measurementsCache[rowKeys().indexOf(target.rowKey)]
 
-    const root = listRoot()
-
-    if (!root || !rowByKey().has(target.rowKey)) return false
-
-    const index = rowKeys().indexOf(target.rowKey)
-
-    if (index < 0) return false
-
-    restoredRowKey = target.rowKey
+    if (!virtualContent || !item) return false
     input.follow.dispatch({ type: "detach" })
     flushTouchAdjustment()
-    // Bring the row to the top edge first; a follow-up frame then applies the saved viewport offset.
-    virtualizer.scrollToIndex(index, { align: "start" })
 
-    const adjust = () => {
-      if (!active()) return
-
-      const row = virtualContent?.querySelector<HTMLElement>(`[data-timeline-key="${CSS.escape(target.rowKey)}"]`)
-
-      if (!row) {
-        requestAnimationFrame(adjust)
-
-        return
-      }
-
-      const rowTop = row.getBoundingClientRect().top - root.getBoundingClientRect().top
-      const delta = rowTop - target.offsetPx
-
-      if (Math.abs(delta) <= 1) return
-
-      virtualizer.scrollToOffset(Math.max(0, root.scrollTop + delta))
-      // Measurements can flush before the native scroll event. Use the corrected offset
-      // for their compensation so they cannot put the row back at its index alignment.
-      reportOffset?.(root.scrollTop, false)
-    }
-
-    requestAnimationFrame(adjust)
+    // Rows are positioned relative to the content below the header. Use that same position even when the row isn't mounted.
+    const contentTop = virtualContent.getBoundingClientRect().top - root.getBoundingClientRect().top
+    const rowTop = contentTop + item.start - topOffset()
+    virtualizer.scrollToOffset(root.scrollTop + rowTop - target.offsetPx)
 
     return true
   }
@@ -727,12 +695,17 @@ export function createTimelineVirtualizer(input: Input) {
       // A route can open this timeline on a tool call, e.g. a shell picked from inside a subagent, instead of its end.
       // It is attempted once per history entry: a call that is not in the list is not looked for again on reattach.
       const reveal = input.reveal?.pending()
+      const revealed = !!reveal && revealPart(reveal.target)
 
-      if (reveal) {
-        revealPart(reveal.target)
-        input.reveal?.consume(reveal.entryKey)
+      if (reveal) input.reveal?.consume(reveal.entryKey)
+      if (!revealed) {
+        const restore = input.restoreScroll?.()
+
+        if (restore && !restoreScroll(root, restore)) input.follow.dispatch({ type: "follow" })
+        if (input.follow.following()) virtualizer.scrollToEnd()
       }
 
+      // Measurements may flush before the native scroll event; compensate from the position we just wrote.
       reportOffset?.(root.scrollTop, false)
       dispatchCold(CHECK_REQUESTED)
     })
@@ -779,30 +752,6 @@ export function createTimelineVirtualizer(input: Input) {
       virtualizer.scrollToOffset(root.scrollTop + direction * (visibleArea()?.clientHeight || root.clientHeight) * 0.8)
     })
   })
-
-  // Restore a saved scroll position when a view activates, or follow the tail when there is none.
-  createEffect(
-    on(
-      [active, listRoot, rowKeys] as const,
-      ([isActive, root]) => {
-        if (!isActive || !root) {
-          if (!isActive) restoredRowKey = undefined
-
-          return
-        }
-
-        const restore = input.restoreScroll?.()
-
-        if (restore && restore.rowKey !== restoredRowKey && rowByKey().has(restore.rowKey)) {
-          restoreScroll(restore)
-
-          return
-        }
-
-        if (!restore && input.follow.following()) virtualizer.scrollToEnd()
-      },
-    ),
-  )
 
   createEffect(
     on(

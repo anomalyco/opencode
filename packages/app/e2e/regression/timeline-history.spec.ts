@@ -936,13 +936,33 @@ test.describe("timeline history", () => {
     const sessionATab = page.getByRole("link", { name: "S Session A", exact: true })
     const sessionBTab = page.getByRole("link", { name: "S Session B", exact: true })
     const homeButton = page.getByRole("button", { name: "Home" })
+    const latestResponse = scroller.getByText("Final response.", { exact: true })
 
     await page.goto(sessionHref("ses_scroll_a"))
     await expect(composer).toBeEditable({ timeout: APP_READY_TIMEOUT })
-    await expect(scroller.getByText("Final response.", { exact: true })).toBeInViewport()
+    await expect(latestResponse).toBeInViewport()
 
-    const olderResponse = scroller.getByText("Historical response 12.")
-    // Saving the row offset and applying it through native scrolling can each round to a CSS pixel.
+    await scroller.hover()
+    await page.mouse.wheel(0, -3000)
+    await expect(latestResponse).not.toBeInViewport()
+
+    const historicalReplies = new Set(
+      messagesA
+        .slice(0, -2)
+        .flatMap((message) => (message.type === "assistant" ? partIDs(message) : [])),
+    )
+    let visibleReply: string | undefined
+    await expect
+      .poll(async () => {
+        const view = await visibleTimeline(page)
+        visibleReply = view.covered ? view.visibleParts.find((id) => historicalReplies.has(id)) : undefined
+
+        return visibleReply
+      })
+      .toBeDefined()
+
+    const olderResponse = scroller.locator(`[data-timeline-part-id="${visibleReply}"]`)
+    // Persisted offsets are rounded to whole CSS pixels; allow for small differences in scroll geometry.
     const positionTolerancePx = 2
     const responseOffset = () =>
       olderResponse.evaluate((element) => {
@@ -951,8 +971,6 @@ test.describe("timeline history", () => {
         return element.getBoundingClientRect().top - viewport.getBoundingClientRect().top
       })
 
-    await scroller.hover()
-    await page.mouse.wheel(0, -3000)
     await expect(olderResponse).toBeInViewport()
     const offset = await responseOffset()
 
