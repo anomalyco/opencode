@@ -9,7 +9,9 @@ import {
 } from "./fixture/service-fixture"
 import { accelerate } from "./fixture/service-timing"
 
+const deadline = 400
 const ensure = accelerate(Service.ensure)
+const ensureWithShortDeadline = accelerate(Service.ensure, { promiseTimeout: deadline })
 const stop = accelerate(Service.stop)
 
 test("discovers a registered service", async () => {
@@ -142,14 +144,16 @@ test("reports overlapping contender failures without recruiting replacements", a
 test("retains a contender failure until the deadline while its survivor stalls", async () => {
   await using fixture = await serviceFixture()
   const started = Date.now()
-  const pending = ensure({ file: fixture.registration, version: "test", command: fixture.command("controlled") }).catch(
-    (error: unknown) => error,
-  )
+  const pending = ensureWithShortDeadline({
+    file: fixture.registration,
+    version: "test",
+    command: fixture.command("controlled"),
+  }).catch((error: unknown) => error)
   const [first, second] = await fixture.waitForStarts(2)
   await fixture.release(first, "fail")
   const error = await pending
 
-  expect(Date.now() - started).toBeGreaterThanOrEqual(3_000)
+  expect(Date.now() - started).toBeGreaterThanOrEqual(deadline)
   expect(error).toBeInstanceOf(Error)
   if (!(error instanceof Error)) throw error
   expect(error.message).toContain("Server process exited with code 23")
@@ -330,8 +334,8 @@ test.skipIf(!catchesSigterm)(
     const existing = fixture.spawn("lingering", "15000")
     await fixture.waitForFile()
     const original = await Bun.file(registration).json()
-    // Default timing keeps the grace period open long enough for the successor to register first.
-    const stopping = Service.stop({ file: registration })
+    // Accelerated timing keeps the grace period open long enough for the successor to register first.
+    const stopping = stop({ file: registration })
 
     try {
       await fixture.waitForFile(registration + ".unregistered")
