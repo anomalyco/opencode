@@ -249,13 +249,15 @@ pub fn build() -> Kernel<App> {
     b.register_escape_layer(EscapeLayer::new(
         "escape.peek",
         crate::overlays::escape_band::CHROME,
-        |s| !*s.sidebar_open && s.layout.peek.shown(),
+        |s| !*s.sidebar_open && s.peek_state().shown(),
         |s, _, tx| {
             s.queue_peek(crate::layout_state::PeekEvent::Escape, tx);
         },
     ));
     crate::commands::register_shell_commands(&mut b);
-    b.register_slot(&crate::app::VIEW_RUNS)
+    b.register_slot(&crate::layout_state::PEEK)
+        .register_slot(&crate::layout_state::PEEK_INPUT)
+        .register_slot(&crate::app::VIEW_RUNS)
         .register_slot(&crate::app::DISPLAY_HZ)
         .register_slot(&crate::app::OUTPUT_ERRORS)
         .register_slot(&crate::app::CODE_WRAP)

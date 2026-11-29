@@ -3,11 +3,29 @@
 //! sidebar's hover peek (`sidebar-peek-machine.ts`). One tab store (`App::tabs`, `App::route`)
 //! backs every layout; these say only how it shows. Both machines run on `App::clock`.
 
+use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
+use opencode_kernel::Slot;
 use rune::Tx;
 
 use crate::App;
+
+/// Tracked sidebar hover-peek state, stored in its own slot so peek transitions never invalidate
+/// regions that only read `App::layout` (`TabLayout` / `Narrow`), such as `timeline-fade`,
+/// `session-header`, `composer-dock`, and `sidebar-contents`.
+pub static PEEK: Slot<SidebarPeekState> = Slot::new();
+
+/// Untracked pointer samples, knob dwell, and queued hover events for the sidebar peek machine so
+/// hovering `peek-edge` / `peek-corridor` never bumps any tracked version.
+#[derive(Default)]
+pub(crate) struct PeekInput {
+    pointer: Cell<PeekPointer>,
+    dwell: Cell<f64>,
+    queued: RefCell<Vec<PeekEvent>>,
+}
+
+pub(crate) static PEEK_INPUT: Slot<PeekInput> = Slot::new();
 
 pub use opencode_feature_settings::TabLayout;
 
@@ -221,17 +239,12 @@ impl SidebarPeekState {
     }
 }
 
-/// The two machines, kept on `App::layout`.
+/// The shell's tab-layout motion and narrow-window state, kept on `App::layout`.
+/// Sidebar hover-peek state lives in its own kernel slot (`PEEK`) so toggling or hovering
+/// the sidebar never invalidates regions that only read `tab_layout` or `narrow`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Shell {
     pub motion: LayoutMotionState,
-    pub peek: SidebarPeekState,
-    /// The pointer's last sample, for transitions and deadlines that ask where it is.
-    pointer: PeekPointer,
-    /// The edge's dwell, read from its knob on each poll.
-    dwell: f64,
-    /// Events heard between polls, applied on the next one at its clock.
-    queued: Vec<PeekEvent>,
     /// The narrow window's layout, views and drawers (`narrow`).
     pub narrow: crate::narrow::Narrow,
 }
@@ -240,20 +253,40 @@ impl Shell {
     pub fn at_rest(layout: TabLayout) -> Shell {
         Shell { motion: LayoutMotionState::AtRest(layout), ..Shell::default() }
     }
-
-    /// The peek hears `event` at `now`; the edge and the corridor update the pointer's sample
-    /// and reach the machine as a `Pointer`.
-    pub fn peek_event(&mut self, event: PeekEvent, now: f64) {
-        let event = self.pointer.heard(event);
-        let cx = PeekCx { dwell: self.dwell, at_edge: self.pointer.at_edge };
-        self.peek.on(event, now, cx);
-    }
 }
 
 impl App {
     /// The layout the shell shows, or is switching to.
     pub fn tab_layout(&self) -> TabLayout {
         self.layout.motion.target()
+    }
+
+    /// The collapsed sidebar's hover-peek state (reads the dedicated `PEEK` slot).
+    pub fn peek_state(&self) -> SidebarPeekState {
+        *self.kernel.slots.get(&PEEK)
+    }
+
+    /// Sets the sidebar hover-peek state directly (used by scenes), touching the slot only on change.
+    pub fn set_peek_state(&mut self, next: SidebarPeekState) {
+        if *self.kernel.slots.untracked(&PEEK) != next {
+            *self.kernel.slots.get_mut(&PEEK) = next;
+        }
+    }
+
+    /// The peek hears `event` at `now`; the edge and the corridor update the untracked pointer
+    /// sample and reach the machine as a `Pointer`, bumping `PEEK` only when its state changes.
+    pub fn peek_event(&mut self, event: PeekEvent, now: f64) {
+        let input = self.kernel.slots.untracked(&PEEK_INPUT);
+        let mut pointer = input.pointer.get();
+        let event = pointer.heard(event);
+        input.pointer.set(pointer);
+        let cx = PeekCx { dwell: input.dwell.get(), at_edge: pointer.at_edge };
+        let prev = *self.kernel.slots.untracked(&PEEK);
+        let mut next = prev;
+        next.on(event, now, cx);
+        if next != prev {
+            *self.kernel.slots.get_mut(&PEEK) = next;
+        }
     }
 
     /// Settings' Interface layout: saves the choice and starts the switch. It ends a tab drag,
@@ -278,7 +311,7 @@ impl App {
         }
         self.gestures.tab_drag.cancel();
         self.finish_rename(true);
-        self.layout.peek_event(PeekEvent::Disabled, *self.clock);
+        self.peek_event(PeekEvent::Disabled, *self.clock);
         // The Inbox shows its cards in the switch's own frame when it can, so the active
         // session's tab has a card to fly into.
         if layout == TabLayout::Inbox {
@@ -311,7 +344,7 @@ impl App {
         if !self.shows_sidebar() {
             return;
         }
-        self.layout.queued.push(event);
+        self.kernel.slots.untracked(&PEEK_INPUT).queued.borrow_mut().push(event);
         tx.wake_after(Duration::ZERO);
     }
 }
@@ -320,23 +353,32 @@ impl App {
 pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     let dwell = f64::from(s.diag.knobs.get(&crate::view::PEEK_DELAY));
     let due = |at: Option<f64>| at.is_some_and(|at| now + 1e-9 >= at);
-    // Every poll comes here: the shell is borrowed to write only when something changes it, so
-    // regions that read it stay reused.
-    let quiet = s.layout.dwell == dwell && s.layout.queued.is_empty() && !due(s.layout.motion.due()) && !due(s.layout.peek.due());
-    let changed = !quiet && {
-        let shell = &mut *s.layout;
-        shell.dwell = dwell;
-        let was = shell.peek;
-        for event in std::mem::take(&mut shell.queued) {
-            shell.peek_event(event, now);
-        }
-        let heard = shell.peek != was;
-        let (ready, keep_open) = (shell.pointer.can_start_edge(), shell.pointer.keep_open());
-        heard | shell.motion.tick(now) | shell.peek.tick(now, ready, keep_open)
-    };
-    let shell = &*s.layout;
-    if let Some(at) = [shell.motion.due(), shell.peek.due()].into_iter().flatten().reduce(f64::min) {
+    // Borrow `s.layout` mutably only when the tab-layout switch itself is due, and `PEEK`
+    // only when the hover-peek state actually transitions, so regions stay reused.
+    let motion_changed = due(s.layout.motion.due()) && s.layout.motion.tick(now);
+
+    let input = s.kernel.slots.untracked(&PEEK_INPUT);
+    input.dwell.set(dwell);
+    let queued = std::mem::take(&mut *input.queued.borrow_mut());
+    let mut pointer = input.pointer.get();
+    let prev_peek = *s.kernel.slots.untracked(&PEEK);
+    let mut next_peek = prev_peek;
+    for event in queued {
+        let event = pointer.heard(event);
+        let cx = PeekCx { dwell, at_edge: pointer.at_edge };
+        next_peek.on(event, now, cx);
+    }
+    input.pointer.set(pointer);
+    if due(next_peek.due()) {
+        let _ = next_peek.tick(now, pointer.can_start_edge(), pointer.keep_open());
+    }
+    let peek_changed = next_peek != prev_peek;
+    if peek_changed {
+        *s.kernel.slots.get_mut(&PEEK) = next_peek;
+    }
+
+    if let Some(at) = [s.layout.motion.due(), next_peek.due()].into_iter().flatten().reduce(f64::min) {
         tx.wake_after(Duration::from_secs_f64((at - now).max(0.0)));
     }
-    changed
+    motion_changed || peek_changed
 }

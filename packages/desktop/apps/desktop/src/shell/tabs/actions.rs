@@ -147,8 +147,10 @@ impl App {
         }
         *self.sidebar_open = !*self.sidebar_open;
         let event = if *self.sidebar_open { crate::layout_state::PeekEvent::DockOpened } else { crate::layout_state::PeekEvent::DockClosed };
-        self.layout.peek_event(event, *self.clock);
-        tx.wake_after(std::time::Duration::from_secs_f64(crate::layout_state::PEEK_HANDOFF_TIMEOUT));
+        self.peek_event(event, *self.clock);
+        if self.peek_state().due().is_some() {
+            tx.wake_after(std::time::Duration::from_secs_f64(crate::layout_state::PEEK_HANDOFF_TIMEOUT));
+        }
         true
     }
 

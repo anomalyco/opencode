@@ -48,7 +48,7 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
         crate::scenes::side_tabs(s);
         s.settings.sidebar_organize = crate::settings::Organize::Customize;
         *s.sidebar_open = false;
-        s.layout.peek = crate::layout_state::SidebarPeekState::Peeking;
+        s.set_peek_state(crate::layout_state::SidebarPeekState::Peeking);
     }),
     ("scroll-commands", |s| {
         crate::open_scene(s);

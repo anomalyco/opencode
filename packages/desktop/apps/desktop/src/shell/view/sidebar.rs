@@ -123,7 +123,8 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
     if !s.shows_sidebar() {
         return aside.w(GAP_ROOM).clip_soft(0.0);
     }
-    let (w, open, peek, k) = (*s.sidebar_w, *s.sidebar_open, s.layout.peek, &s.diag.knobs);
+    let (w, open, peek, k) = (*s.sidebar_w, *s.sidebar_open, s.peek_state(), &s.diag.knobs);
+    let peek_shown = peek.shown();
     let reduced = *s.appearance_state.reduced_motion;
     // Past the window's start: closed, or a peek sliding away. Under Reduce Motion a peek fades
     // where it is instead.
@@ -131,29 +132,49 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
     // Away past the window's start edge: its left, or its right in a right-to-left window (an
     // offset is physical, so it turns with the direction here).
     let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
-    let surface = surface_width(s);
-    let x = if away && !(reduced && peek.shown()) { if rtl { surface } else { -surface } } else { 0.0 };
+    let surface = w + if peek_shown { GAP_ROOM } else { 0.0 };
+    let x = if away && !(reduced && peek_shown) { if rtl { surface } else { -surface } } else { 0.0 };
     let slide = match peek {
         SidebarPeekState::Leaving { .. } => Spring::new(k.get(&PEEK_OUT), 0.0),
-        _ if peek.shown() => Spring::new(k.get(&PEEK_IN), 0.0),
+        _ if peek_shown => Spring::new(k.get(&PEEK_IN), 0.0),
         _ => SIDEBAR_SPRING,
     };
-    // A peek is solid from its first frame: it turns opaque while still out of sight.
-    let (opacity, fade): (f32, rune::Anim) = match () {
-        _ if peek.shown() && reduced => (if away { 0.0 } else { 1.0 }, PEEK_FADE.into()),
-        _ if peek.shown() => (1.0, INSTANT),
-        _ if open => (1.0, SIDEBAR_SPRING.into()),
-        _ => (if reduced { 0.0 } else { FADE_FLOOR }, SIDEBAR_SPRING.into()),
+    // Docked collapse/expand dims the sidebar into `p.bg_deep` with a leaf scrim instead of
+    // animating `sidebar-inner`'s subtree opacity: fractional subtree opacity under `aside`'s
+    // shrinking/growing clip isolates the sidebar into an offscreen `Rgba16Float` layer whose
+    // target reallocates across 64 px buckets mid-flight. Blending `p.bg_deep` over a
+    // `p.bg_deep`-backed surface produces the same pixels in the main pass with zero extra passes.
+    // A peek is solid from its first frame (fading in place over the panel only under Reduce Motion).
+    let (inner_opacity, inner_fade): (f32, rune::Anim) = match () {
+        _ if peek_shown && reduced => (if away { 0.0 } else { 1.0 }, PEEK_FADE.into()),
+        _ if !peek_shown && reduced && !open => (0.0, SIDEBAR_SPRING.into()),
+        _ => (1.0, INSTANT),
+    };
+    let (dim_opacity, dim_fade): (f32, rune::Anim) = match () {
+        _ if peek_shown || reduced => (0.0, INSTANT),
+        _ if open => (0.0, SIDEBAR_SPRING.into()),
+        _ => (1.0 - FADE_FLOOR, SIDEBAR_SPRING.into()),
     };
     let row_h = chrome().row_h;
-    let mut inner = contents(s, p, chrome().top() - row_h)
+    let body = contents_region(s, p, chrome().top() - row_h, surface, peek_shown);
+    let dim = el()
+        .key("sidebar-dim")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .fill(p.bg_deep)
+        .opacity(dim_opacity)
+        .opacity_motion(dim_fade)
+        .a11y_hidden();
+    let mut inner = col()
         .key("sidebar-inner")
+        .w(surface)
         .pin(Some(0.0), Some(row_h), None, Some(0.0))
         .fill(p.bg_deep)
         .offset(x, 0.0)
         .offset_motion(slide)
-        .opacity(opacity)
-        .opacity_motion(fade);
+        .opacity(inner_opacity)
+        .opacity_motion(inner_fade)
+        .child(body)
+        .child(dim);
     // Lifted off the panel along its end edge while it's out; the shadow fades as it slides
     // away or docks, so none lingers along the window's edge.
     let lift = if peek.open() { k.get(&PEEK_SHADOW) } else { 0.0 };
@@ -166,11 +187,11 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
         .box_shadow(Shadow { color: tint(p.floating[2].color), ..p.floating[2] });
     // Out of sight it's out of reach: no Tab stops past the window's edge, nothing a reader
     // reads as on screen (Desktop's `guardClosingFocus` hides the closed panel the same way).
-    if away && !peek.shown() {
+    if away && !peek_shown {
         inner = inner.inert().a11y_hidden();
     }
     let aside = aside.w(if open { w } else { 0.0 } + GAP_ROOM);
-    if peek.shown() {
+    if peek_shown {
         // Over the panel, which comes after it; the aside's clip would hide it.
         aside.child(inner.raise())
     } else {
@@ -184,12 +205,27 @@ const GAP_ROOM: f32 = 8.0;
 /// A floating mount covers the panel gutter as additional end padding
 /// (`shell/shell.tsx`, `sidebar-peek.css`, 9b57cc05cb). Rows stay docked in place.
 fn surface_width(s: &App) -> f32 {
-    *s.sidebar_w + if s.layout.peek.shown() { GAP_ROOM } else { 0.0 }
+    *s.sidebar_w + if s.peek_state().shown() { GAP_ROOM } else { 0.0 }
+}
+
+/// Isolates the sidebar's contents in their own region so toggling `sidebar_open` or changing
+/// hover-peek state reuses the built session list, actions, and controls without rebuilding them.
+fn contents_region(s: &App, p: &Pal, top: f32, surface: f32, peek_shown: bool) -> El {
+    let inputs = (
+        (p.theme, p.generation, p.dark),
+        format!("{:?}", chrome()),
+        opencode_i18n::locale().id(),
+        crate::plugin_host::surfaces_version(s),
+        crate::keymap::overrides::version(),
+        surface.to_bits(),
+        peek_shown,
+    );
+    rune::region_with("sidebar-contents", inputs, || contents(s, p, top, peek_shown))
 }
 
 /// What the sidebar holds, `w` wide from `top` down: the header line where the traffic lights
 /// share it, Home, Search sessions and New session, then the tabs (or the inbox).
-fn contents(s: &App, p: &Pal, top: f32) -> El {
+fn contents(s: &App, p: &Pal, top: f32, peek_shown: bool) -> El {
     let chrome = chrome();
     let home = s.route == Route::Home && !s.settings_open();
     let new = || action_row(p, "new", &ic::EDIT, t!("command.session.new"), crate::keymap::Bind::TabNew.keycaps(), false)
@@ -197,10 +233,12 @@ fn contents(s: &App, p: &Pal, top: f32) -> El {
         .on_press_tx(|s: &mut App, tx: &mut Tx| s.new_session(tx))
         .on_secondary_press(|s: &mut App, press, tx| crate::recently_closed::open(s, press, tx));
     col()
-        .w(surface_width(s))
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
         .pt(top)
         .pl(INSET_START)
-        .pr(if s.layout.peek.shown() { INSET_END + GAP_ROOM } else { INSET_END })
+        .pr(if peek_shown { INSET_END + GAP_ROOM } else { INSET_END })
         .pb(10.0)
         // Shares the session header's 48px centre line with the traffic lights; drags the window.
         // A titlebar row above holds the toggle instead (`titlebar.tsx` on Windows).
@@ -438,14 +476,21 @@ pub(super) fn sidebar_toggle(s: &App, p: &Pal, open: bool, w: f32) -> El {
     let (x, y) = chrome().toggle_at(open, w);
     let toggle = toggle_button(s, p, open).absolute(x, y).motion(SIDEBAR_SPRING);
     // Above a peek, which is raised over the panel.
-    if s.layout.peek.shown() { toggle.raise() } else { toggle }
+    if s.peek_state().shown() { toggle.raise() } else { toggle }
 }
 
 /// Room the session header keeps for the collapsed toggle.
 pub(crate) fn collapsed_slot(s: &App) -> El {
-    // Beta measures from the header's 10px padding; this header pads 14.
-    let open = *s.sidebar_open || !s.shows_sidebar();
-    el().key("toggle-space").w(chrome().toggle_space(open)).h(28.0).motion(SIDEBAR_SPRING)
+    // Only read `sidebar_open` when the header actually reserves space for the toggle
+    // (macOS/Linux without a titlebar row). On Windows the toggle sits in the titlebar row, so
+    // skipping the tracked read keeps `session-header` and `timeline-fade` cached across toggles.
+    let w = if chrome().collapsed_slot() == 0.0 {
+        0.0
+    } else {
+        let open = *s.sidebar_open || !s.shows_sidebar();
+        chrome().toggle_space(open)
+    };
+    el().key("toggle-space").w(w).h(28.0).motion(SIDEBAR_SPRING)
 }
 
 /// Desktop's activity spinner, "Soft Radar": a 5×5 dot matrix whose sweep head steps clockwise

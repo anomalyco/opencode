@@ -426,6 +426,12 @@ pub(crate) fn project_or_dir(project: Option<&model::Project>, dir: &str) -> Str
 /// `Tracked` state it reads, but the palette, the chrome, the language (its direction) and the
 /// plugins' sidebar items, which are its inputs.
 fn sidebar_region(s: &App, p: &Pal) -> El {
-    let inputs = ((p.theme, p.generation, p.dark), format!("{:?}", chrome()), opencode_i18n::locale().id(), crate::plugin_host::surfaces_version(s));
+    let inputs = (
+        (p.theme, p.generation, p.dark),
+        format!("{:?}", chrome()),
+        opencode_i18n::locale().id(),
+        crate::plugin_host::surfaces_version(s),
+        crate::keymap::overrides::version(),
+    );
     rune::region_with("sidebar", inputs, || sidebar(s, p))
 }
