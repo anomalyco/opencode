@@ -19,8 +19,8 @@ export type Migration = {
   up: (tx: Transaction) => Effect.Effect<void, unknown, Global.Service>
 }
 
-// Not serialized here: the Database layer holds a lock scoped to the database
-// it is bootstrapping, since two instances over one file must not race.
+// The writer transactions below serialize independent processes; the Database
+// layer also holds a database-scoped lock for instances in this process.
 export function apply(db: Database, options = { legacyCredentials: true }) {
   return Effect.gen(function* () {
     // OpenCode owns the unprefixed table namespace. Embedders sharing this
@@ -33,8 +33,14 @@ export function apply(db: Database, options = { legacyCredentials: true }) {
     if (tables.length > 0) return yield* Effect.die(new Error("Database is not empty and has no session table"))
     const started = Date.now()
     yield* Effect.logInfo("database schema bootstrap started", { migrations: migrations.length })
-    yield* db.transaction((tx) =>
+    const bootstrapped = yield* db.transaction((tx) =>
       Effect.gen(function* () {
+        const current = yield* tx.all<{ name: string }>(
+          sql`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND substr(name, 1, 1) <> '_'`,
+        )
+        if (current.some((table) => table.name === "session" || table.name === "session_v2")) return false
+        if (current.length > 0)
+          return yield* Effect.die(new Error("Database is not empty and has no session table"))
         yield* schema.up(tx)
         if (options.legacyCredentials) yield* legacyCredentials.up(tx)
         yield* tx.run(
@@ -45,8 +51,10 @@ export function apply(db: Database, options = { legacyCredentials: true }) {
             sql`INSERT INTO ${sql.identifier("migration")} (id, time_completed) VALUES (${migration.id}, ${Date.now()})`,
           ),
         )
+        return true
       }),
     )
+    if (!bootstrapped) return yield* applyOnly(db, migrations)
     yield* Effect.logInfo("database schema bootstrap completed", {
       migrations: migrations.length,
       durationMs: Date.now() - started,
@@ -113,6 +121,7 @@ export function applyOnly(db: Database, input: Migration[]) {
       yield* Effect.logInfo("database migration started", { migration: migration.id })
       const apply = db.transaction((tx) =>
         Effect.gen(function* () {
+          if (yield* tx.get(sql`SELECT id FROM ${sql.identifier("migration")} WHERE id = ${migration.id}`)) return
           yield* migration.up(tx)
           yield* tx.run(
             sql`INSERT INTO ${sql.identifier("migration")} (id, time_completed) VALUES (${migration.id}, ${Date.now()})`,
