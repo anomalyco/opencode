@@ -42,15 +42,15 @@ The worker needs a route to the server. When the printed addresses cannot be
 reached from the remote computer, pass an external HTTP or HTTPS server URL.
 Use an address and network access appropriate for your security requirements.
 
-When Iroh is available, the home also advertises an Iroh route. Its development
-default uses public address lookup and can fall back to public relays. To keep
-links direct, opt in with `experimental.machines_direct`. Address lookup stays
-on, and a link that needs a relay fails instead of using one.
+When Iroh is available, the home also advertises an Iroh route and uses public
+address lookup. Links are direct by default. To allow a fallback to public
+relays, opt in with `experimental.machines_relay`. Without it, a link that
+needs a relay fails instead of using one.
 
 ```jsonc title="opencode.jsonc"
 {
   "experimental": {
-    "machines_direct": true,
+    "machines_relay": true,
   },
 }
 ```
@@ -129,15 +129,7 @@ return await tools.machine.forward({
 
 Use the returned ID with `machine.unforward` to stop the forward. These peer
 operations do not accept the OpenCode server itself as `local`. For a dev server
-on a remote computer, an SSH tunnel is one alternative when SSH access is
-available.
-
-```bash
-ssh -N -L 3000:127.0.0.1:3000 my-remote-host
-```
-
-Keep the tunnel running while you open `http://127.0.0.1:3000` in your local
-browser. The remote service must listen on its loopback port.
+on a remote computer, use a separate transfer or tunnelling method.
 
 ### Clean up an uncertain forward
 
