@@ -43,13 +43,10 @@ native.each([false, true])(
       database,
     )
     const run = async (script: string, input = policy, env = process.env) => {
-      const launch = await backend!.launch(
-        input,
-        "/bin/sh",
-        ["-c", script],
-        SandboxPolicy.environment(env, host.scratch),
-        nested,
+      await using lease = await SandboxPolicy.acquire(
+        await backend!.launch(input, "/bin/sh", ["-c", script], SandboxPolicy.environment(env, host.scratch), nested),
       )
+      const launch = lease.command
       return Bun.spawnSync([launch.command, ...launch.args], { cwd: nested, env: launch.env, timeout: 10_000 })
     }
     const positive = await run("printf local > result; cat result")
@@ -107,12 +104,15 @@ native.each([false, true])(
       const policy = await backend!.policy(host, { fullDiskRead })
       for (const destination of [[`http://127.0.0.1:${tcp.port}`], ["--unix-socket", socket, "http://localhost"]]) {
         const args = ["--fail", "--silent", "--show-error", "--noproxy", "*", "--max-time", "2", ...destination]
-        const spawn = async (command: string, args: readonly string[], env?: SandboxPolicy.Launch["env"]) => {
+        const spawn = async (command: string, args: readonly string[], env?: SandboxPolicy.Command["env"]) => {
           const child = Bun.spawn([command, ...args], { cwd: host.directory, env, stdout: "pipe", stderr: "ignore" })
           return { exit: await child.exited, output: await new Response(child.stdout).text() }
         }
         expect(await spawn(curl, args)).toEqual({ exit: 0, output: "host" })
-        const launch = await backend!.launch(policy, curl, args, SandboxPolicy.environment(process.env, host.scratch))
+        await using lease = await SandboxPolicy.acquire(
+          await backend!.launch(policy, curl, args, SandboxPolicy.environment(process.env, host.scratch)),
+        )
+        const launch = lease.command
         expect((await spawn(launch.command, launch.args, launch.env)).exit).not.toBe(0)
       }
     } finally {

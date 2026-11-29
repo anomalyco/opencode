@@ -1,5 +1,6 @@
 import fs from "node:fs/promises"
 import path from "node:path"
+import { SandboxPolicy } from "../../src/sandbox/policy"
 import { SandboxBackend } from "../../src/sandbox/backend"
 import { tmpdir } from "./tmpdir"
 
@@ -32,7 +33,8 @@ async function detectSandbox() {
     await using temporary = await tmpdir("opencode-sandbox-probe-")
     const host = await sandboxHost(temporary.path)
     const policy = await backend.policy(host, {})
-    const launch = await backend.probe(policy)
+    await using lease = await SandboxPolicy.acquire(await backend.probe(policy))
+    const launch = lease.command
     const result = Bun.spawnSync([launch.command, ...launch.args], {
       cwd: host.directory,
       env: launch.env,

@@ -7,7 +7,7 @@ export type Launcher = (
   policy: SandboxPolicy.Policy,
   command: string,
   args: readonly string[],
-  env: SandboxPolicy.Launch["env"],
+  env: SandboxPolicy.Command["env"],
   cwd?: string,
 ) => SandboxPolicy.Launch | Promise<SandboxPolicy.Launch>
 

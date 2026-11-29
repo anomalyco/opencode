@@ -7,7 +7,8 @@ import path from "node:path"
 import { promisify } from "node:util"
 import { SandboxBackend } from "./backend.js"
 import { SandboxHostPolicy } from "./host-policy.js"
-import type { SandboxPolicy } from "./policy.js"
+import { LinuxMountTargets } from "./linux-mount-targets.js"
+import { SandboxPolicy } from "./policy.js"
 
 const runtime = [
   "/bin",
@@ -279,15 +280,21 @@ async function denyFile(scratch: string) {
   return file
 }
 
-async function mounts(policy: SandboxPolicy.Policy, executable: string) {
+async function mounts(
+  policy: SandboxPolicy.Policy,
+  executable: string,
+  register: (target: string, kind?: "file" | "directory") => Promise<boolean>,
+) {
   const fileMask = await denyFile(policy.scratch)
   const entries = profile(policy, executable)
   const args = policy.fullDiskRead ? [] : ["--tmpfs", "/"]
   const depth = (value: string) => value.split("/").length
   const effective = new Map(entries.map((item) => [item.path, item.access]))
+  const syntheticParents: string[] = []
   for (const [target, access] of [...effective].sort(([a], [b]) => depth(a) - depth(b))) {
     // Always replace the host device and process trees with fresh isolated mounts.
     if (["/dev", "/proc"].some((root) => SandboxHostPolicy.contains(root, target))) continue
+    if (syntheticParents.some((root) => SandboxHostPolicy.contains(root, target))) continue
     const metadata = await fs.lstat(target).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT" || error.code === "ENOTDIR") return undefined
       throw error
@@ -295,6 +302,38 @@ async function mounts(policy: SandboxPolicy.Policy, executable: string) {
     const insideWrite = policy.writableRoots.some((root) => SandboxHostPolicy.contains(root, target))
     if (insideWrite && metadata && (await fs.realpath(target)) !== target)
       throw new Error(`Cannot enforce Linux sandbox mount through a writable symlink: ${target}`)
+    const protectedTarget = access === "deny" || (access === "read" && policy.protectedPaths.includes(target))
+    if (insideWrite && protectedTarget) {
+      let mount = target
+      for (
+        let parent = path.dirname(target);
+        policy.writableRoots.some((root) => SandboxHostPolicy.contains(root, parent));
+        parent = path.dirname(parent)
+      ) {
+        const parentInfo = await fs.lstat(parent).catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error
+        })
+        if (parentInfo?.isDirectory() && !(await register(parent))) break
+        if (parentInfo && !parentInfo.isDirectory()) throw new Error(`Invalid sandbox mount parent: ${parent}`)
+        mount = parent
+      }
+
+      const isConfig = ["opencode.json", "opencode.jsonc"].includes(path.basename(target))
+      const kind =
+        mount !== target || metadata?.isDirectory() || (!metadata && access === "read" && !isConfig)
+          ? "directory"
+          : "file"
+      if (await register(mount, kind)) {
+        if (kind === "directory") {
+          args.push("--perms", access === "deny" ? "000" : "555", "--tmpfs", mount, "--remount-ro", mount)
+          syntheticParents.push(mount)
+        } else {
+          args.push("--ro-bind", access === "deny" ? fileMask : "/dev/null", mount)
+        }
+        continue
+      }
+      if (!metadata) throw new Error(`Protected sandbox mount target changed: ${target}`)
+    }
     if (access === "deny") {
       if (metadata?.isDirectory()) {
         args.push("--perms", "000", "--tmpfs", target, "--remount-ro", target)
@@ -312,13 +351,6 @@ async function mounts(policy: SandboxPolicy.Policy, executable: string) {
     }
     if (metadata) args.push(access === "write" ? "--bind" : "--ro-bind", target, target)
     else if (access === "write") throw new Error(`Missing writable sandbox root: ${target}`)
-    else if (insideWrite && policy.protectedPaths.includes(target)) {
-      if (["opencode.json", "opencode.jsonc"].includes(path.basename(target))) {
-        args.push("--ro-bind", "/dev/null", target)
-      } else {
-        args.push("--perms", "555", "--tmpfs", target, "--remount-ro", target)
-      }
-    }
   }
   args.push("--dev", "/dev", ...procMount)
   if (!policy.fullDiskRead) args.push("--remount-ro", "/")
@@ -338,25 +370,39 @@ export async function backend(
   const { executable, candidate } = await selectBubblewrap(filter, fallback, roots, override)
   const launch = SandboxBackend.protectGitMetadata(async (policy, command, args, env, cwd) => {
     if (!override) protectBinary(policy.writableRoots, executable, candidate)
+    const registry = LinuxMountTargets.directory()
+    if (policy.writableRoots.some((root) => SandboxHostPolicy.contains(root, registry)))
+      throw new Error("Sandbox writable roots cannot contain the mount registry")
+    const directory = cwd ? await fs.realpath(cwd) : policy.directory
     return {
-      command: "/bin/sh",
-      args: [
-        "-c",
-        launchScript,
-        "opencode-sandbox",
-        filter,
-        executable,
-        ...flags,
-        ...(await mounts(policy, executable)),
-        "--seccomp",
-        "4",
-        "--chdir",
-        cwd ? await fs.realpath(cwd) : policy.directory,
-        "--",
-        command,
-        ...args,
-      ],
-      env,
+      acquire: async () => {
+        const mountsLease = await LinuxMountTargets.acquire(registry, (register) =>
+          mounts({ ...policy, unreadablePaths: [...policy.unreadablePaths, registry] }, executable, register),
+        )
+        return SandboxPolicy.lease(
+          {
+            command: "/bin/sh",
+            args: [
+              "-c",
+              launchScript,
+              "opencode-sandbox",
+              filter,
+              executable,
+              ...flags,
+              ...mountsLease.value,
+              "--seccomp",
+              "4",
+              "--chdir",
+              directory,
+              "--",
+              command,
+              ...args,
+            ],
+            env,
+          },
+          mountsLease.release,
+        )
+      },
     }
   })
   return {

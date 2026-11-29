@@ -39,7 +39,7 @@ import { SessionSchema } from "./session/schema.js"
 import { Config } from "./config.js"
 import { ToolOutput } from "./tool-output.js"
 import { ShellResult } from "./shell/result.js"
-import type { SandboxPolicy } from "./sandbox/policy.js"
+import { SandboxPolicy } from "./sandbox/policy.js"
 
 export class NotFoundError extends Schema.TaggedError<NotFoundError>()("Shell.NotFoundError", {
   id: Shell.ID,
@@ -996,7 +996,6 @@ const layer = () =>
           .pipe(Effect.mapError((cause) => new AppProcess.AppProcessError({ command: invocation.command, cause })))
 
         const id = Shell.ID.ascending()
-        const args = launch ? launch.args : ShellSelect.args(invocation.shell, invocation.command)
         const file = path.join(outputDir, `${id}.out`)
 
         const info: Info = {
@@ -1017,7 +1016,7 @@ const layer = () =>
           const created = yield* runs
             .create({
               info,
-              args,
+              args: ShellSelect.args(invocation.shell, invocation.command),
               // The daemon replaces the environment, so variables removed by hooks stay removed, like the spawner.
               env: Object.fromEntries(
                 Object.entries(invocation.env).filter((entry): entry is [string, string] => entry[1] !== undefined),
@@ -1048,16 +1047,34 @@ const layer = () =>
         const manager = runFork(
           Effect.scoped(
             Effect.gen(function* () {
+              const releaseLaunch = (lease: SandboxPolicy.LaunchLease) =>
+                Effect.tryPromise(lease.release).pipe(
+                  Effect.catch((cause) => Effect.logWarning("Could not clean up sandbox mount targets", { cause })),
+                )
+              const lease = launch
+                ? yield* Effect.acquireRelease(
+                    Effect.tryPromise({
+                      try: () => SandboxPolicy.acquire(launch),
+                      catch: (cause) => new AppProcess.AppProcessError({ command: invocation.command, cause }),
+                    }),
+                    releaseLaunch,
+                  )
+                : undefined
+              const commandLaunch = lease?.command
               const handle = yield* target.spawner
                 .spawn(
-                  ChildProcess.make(launch ? launch.command : invocation.shell, args, {
-                    cwd: invocation.cwd,
-                    env: launch ? launch.env : invocation.env,
-                    extendEnv: launch ? false : undefined,
-                    stdin: "ignore",
-                    detached: process.platform !== "win32",
-                    forceKillAfter: STOP_GRACE,
-                  }),
+                  ChildProcess.make(
+                    commandLaunch?.command ?? invocation.shell,
+                    commandLaunch?.args ?? ShellSelect.args(invocation.shell, invocation.command),
+                    {
+                      cwd: invocation.cwd,
+                      env: commandLaunch?.env ?? invocation.env,
+                      extendEnv: launch ? false : undefined,
+                      stdin: "ignore",
+                      detached: process.platform !== "win32",
+                      forceKillAfter: STOP_GRACE,
+                    },
+                  ),
                 )
                 .pipe(
                   Effect.mapError((cause) => new AppProcess.AppProcessError({ command: invocation.command, cause })),
@@ -1161,6 +1178,7 @@ const layer = () =>
                   // Report the terminal status only once captured output is complete, so a reader that
                   // sees it never reads a partial file.
                   yield* outputDone.await
+                  if (lease) yield* releaseLaunch(lease)
                   // A removed command already failed its waiters and published its exit and deletion.
                   if (commands.get(id) !== command) return
                   command.info = produce(command.info, (draft) => {

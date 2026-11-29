@@ -1,0 +1,146 @@
+export * as LinuxMountTargets from "./linux-mount-targets.js"
+
+import fs from "node:fs/promises"
+import path from "node:path"
+import { createHash, randomUUID } from "node:crypto"
+import { Flock } from "@opencode/util/flock"
+
+type Kind = "file" | "directory"
+type Identity = { dev: string; ino: string; birth: string }
+type Marker = { kind: Kind; parent: Identity; target: Identity; owners: string[] }
+
+function identity(stat: { dev: bigint; ino: bigint; birthtimeNs: bigint }): Identity {
+  return { dev: String(stat.dev), ino: String(stat.ino), birth: String(stat.birthtimeNs) }
+}
+
+function matches(a: Identity, b: Identity) {
+  return a.dev === b.dev && a.ino === b.ino && a.birth === b.birth
+}
+
+function missing(error: NodeJS.ErrnoException) {
+  return error.code === "ENOENT" || error.code === "ENOTDIR"
+}
+
+async function stat(target: string) {
+  return fs.lstat(target, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+    if (!missing(error)) throw error
+  })
+}
+
+export const directory = () => path.join("/tmp", `opencode-sandbox-mounts-${process.getuid?.()}`)
+
+export async function acquire<A>(
+  registry: string,
+  build: (register: (target: string, kind?: Kind) => Promise<boolean>) => Promise<A>,
+) {
+  await fs.mkdir(registry, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "EEXIST") throw error
+  })
+  const info = await fs.lstat(registry)
+  if (
+    !info.isDirectory() ||
+    info.uid !== process.getuid?.() ||
+    info.mode & 0o077 ||
+    (await fs.realpath(registry)) !== registry
+  )
+    throw new Error("Unsafe sandbox mount registry")
+
+  const owner = randomUUID()
+  const targets: string[] = []
+  const lock = <T>(fn: () => Promise<T>) => Flock.withLock("mount-targets", fn, { dir: registry, timeoutMs: 5_000 })
+  const markerPath = (target: string) =>
+    path.join(registry, createHash("sha256").update(target).digest("hex") + ".json")
+  const read = async (file: string): Promise<Marker | undefined> => {
+    const text = await fs.readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => {
+      if (!missing(error)) throw error
+    })
+    return text === undefined ? undefined : JSON.parse(text)
+  }
+  const write = async (file: string, value: Marker) => {
+    const temporary = `${file}.${owner}`
+    await fs.writeFile(temporary, JSON.stringify(value), { mode: 0o600 })
+    await fs.rename(temporary, file)
+  }
+
+  const register = async (target: string, kind?: Kind) => {
+    if (targets.includes(target)) return true
+    const existing = await stat(target)
+    if (!existing && !kind) return false
+    const parent = path.dirname(target)
+    if ((await fs.realpath(parent)) !== parent) throw new Error(`Sandbox mount parent is a symlink: ${parent}`)
+    const file = markerPath(target)
+    const parentIdentity = identity(await fs.stat(parent, { bigint: true }))
+    if (existing) {
+      const marker = await read(file)
+      if (!marker || !matches(marker.parent, parentIdentity) || !matches(marker.target, identity(existing)))
+        return false
+      marker.owners.push(owner)
+      await write(file, marker)
+      targets.push(target)
+      return true
+    }
+    if (!kind) return false
+    // Claim the mount target ourselves so we can record its identity before
+    // Bubblewrap runs. Never claim a path that another writer just created.
+    let created: Identity
+    if (kind === "file") {
+      const handle = await fs.open(target, "wx", 0o444)
+      try {
+        created = identity(await handle.stat({ bigint: true }))
+      } finally {
+        await handle.close()
+      }
+    } else {
+      await fs.mkdir(target)
+      created = identity(await fs.lstat(target, { bigint: true }))
+    }
+    const marker = { kind, parent: parentIdentity, target: created, owners: [owner] }
+    try {
+      await write(file, marker)
+    } catch (error) {
+      await remove(target, marker)
+      throw error
+    }
+    targets.push(target)
+    return true
+  }
+
+  const clean = async () => {
+    for (const target of targets.toReversed()) {
+      const file = markerPath(target)
+      const marker = await read(file)
+      if (!marker?.owners.includes(owner)) continue
+      marker.owners = marker.owners.filter((item) => item !== owner)
+      if (marker.owners.length) {
+        await write(file, marker)
+        continue
+      }
+      await remove(target, marker)
+      await fs.unlink(file)
+    }
+  }
+  const value = await lock(async () => {
+    try {
+      return await build(register)
+    } catch (error) {
+      await clean()
+      throw error
+    }
+  })
+  let closing: Promise<void> | undefined
+  return { value, release: () => (closing ??= targets.length ? lock(clean) : Promise.resolve()) }
+}
+
+async function remove(target: string, marker: Marker) {
+  const parent = path.dirname(target)
+  const parentInfo = await stat(parent)
+  if (!parentInfo?.isDirectory() || !matches(marker.parent, identity(parentInfo))) return
+  const current = await stat(target)
+  if (!current || !matches(marker.target, identity(current))) return
+  try {
+    if (marker.kind === "directory" && current.isDirectory()) await fs.rmdir(target)
+    if (marker.kind === "file" && current.isFile() && current.size === 0n) await fs.unlink(target)
+  } catch (error) {
+    if (!missing(error as NodeJS.ErrnoException) && (error as NodeJS.ErrnoException).code !== "ENOTEMPTY") throw error
+  }
+}

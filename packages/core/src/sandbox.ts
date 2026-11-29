@@ -67,7 +67,10 @@ export const settingsConfigured = (input: Options = {}, databasePath?: string) =
             const policy = yield* Effect.tryPromise(() =>
               backend.policy({ ...global, directory, scratch }, options, options.databasePath),
             )
-            const launch = yield* Effect.tryPromise(async () => backend.probe(policy))
+            const { command: launch } = yield* Effect.acquireRelease(
+              Effect.tryPromise(async () => SandboxPolicy.acquire(await backend.probe(policy))),
+              (lease) => Effect.promise(lease.release),
+            )
             yield* subprocess
               .run(
                 ChildProcess.make(launch.command, launch.args, { cwd: directory, env: launch.env, extendEnv: false }),

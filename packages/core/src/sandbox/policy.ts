@@ -23,11 +23,26 @@ export interface Policy {
   readonly scratch: string
 }
 
-/** A final argv launch, constructed after hooks and authorization. */
-export interface Launch {
+/** A command with its final argv and environment. */
+export interface Command {
   readonly command: string
   readonly args: readonly string[]
   readonly env: Record<string, string | undefined>
+}
+
+export type Launch = Command | { readonly acquire: () => Promise<LaunchLease> }
+
+export interface LaunchLease extends AsyncDisposable {
+  readonly command: Command
+  readonly release: () => Promise<void>
+}
+
+export function lease(command: Command, release: () => Promise<void> = async () => {}): LaunchLease {
+  return { command, release, [Symbol.asyncDispose]: release }
+}
+
+export async function acquire(launch: Launch) {
+  return "acquire" in launch ? launch.acquire() : lease(launch)
 }
 
 // Do not forward the harness's credentials or shell startup injections to agent code.

@@ -346,7 +346,7 @@ kernel("the kernel blocks reachable loopback and Unix-socket servers", async () 
       unreadablePaths: [],
       scratch: root,
     }
-    const run = async (launch: SandboxPolicy.Launch) => {
+    const run = async (launch: SandboxPolicy.Command) => {
       const proc = Bun.spawn([launch.command, ...launch.args], {
         cwd: root,
         env: launch.env,

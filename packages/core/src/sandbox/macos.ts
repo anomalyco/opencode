@@ -97,8 +97,8 @@ export function launch(
   policy: SandboxPolicy.Policy,
   command: string,
   args: readonly string[],
-  env: SandboxPolicy.Launch["env"],
-): SandboxPolicy.Launch {
+  env: SandboxPolicy.Command["env"],
+): SandboxPolicy.Command {
   const readable = readableRoots(policy)
   // A protected subtree must not become writable by renaming one of its writable ancestors.
   const ancestors = [
