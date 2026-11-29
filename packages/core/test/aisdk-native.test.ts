@@ -22,6 +22,30 @@ function map(
 }
 
 describe("AISDKNative", () => {
+  test.each([
+    { specifier: "aisdk:constructor" },
+    { specifier: "aisdk:toString" },
+    { specifier: "aisdk:__proto__" },
+    { specifier: "constructor" },
+    { specifier: "aisdk:@ai-sdk/openai", providerID: "toString", expected: "@opencode/ai/providers/openai" },
+    {
+      specifier: "aisdk:ai-gateway-provider",
+      providerID: "cloudflare-ai-gateway",
+      expected: "@opencode/ai/providers/cloudflare-ai-gateway",
+    },
+    {
+      specifier: "@opencode/ai/providers/google-vertex-chat",
+      expected: "@opencode/ai/providers/google-vertex/chat",
+    },
+  ])(
+    "parses $specifier without inherited package lookups",
+    ({ specifier, providerID = "test-provider", expected = specifier }) => {
+      const target: { package?: string; settings: Record<string, unknown> } = { package: specifier, settings: {} }
+      AISDKNative.rewrite(target, { builtins: Provider.builtinPackages, specifier, providerID, modelID: "test-model" })
+      expect(target.package).toBe(expected)
+    },
+  )
+
   test("keeps Cloudflare AI Gateway models on its native gateway package", () => {
     for (const packageName of [
       "ai-gateway-provider",
