@@ -1,5 +1,5 @@
 import { expect } from "bun:test"
-import { Effect, Layer, Sink, Stream } from "effect"
+import { Clock, Effect, Layer, Sink, Stream } from "effect"
 import { ChildProcessSpawner } from "effect/process"
 import { TestClock } from "effect/testing"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -20,9 +20,11 @@ import { Worktree } from "@opencode/core/worktree"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { WorkspaceDriver } from "@opencode/core/workspace/driver"
 import { bytesToBase64 } from "@opencode/util/base64"
+import { PluginUpdate } from "@opencode/core/plugin/update"
 import { Npm } from "@opencode/util/npm"
 import { makeDurableObjectStorage } from "../../core/test/fixture/durable-object-storage"
 import { location } from "../../core/test/fixture/location"
+import { trackSleeps } from "../../core/test/lib/clock"
 import { it } from "../../core/test/lib/effect"
 import { ServerWorkerd } from "../src/workerd"
 
@@ -375,5 +377,53 @@ it.effect("replaces Image.Service when ServerWorkerd options.image is supplied",
     expect(withoutImage.length).toBe(
       ServerWorkerd.replacements({ storage, image: ({ bytes, mime }) => ({ bytes, mime }) }).length - 1,
     )
+  }),
+)
+
+it.effect("leaves zero pending idle timers after booting ServerWorkerd", () =>
+  Effect.gen(function* () {
+    const sleeps = yield* trackSleeps
+    yield* Effect.gen(function* () {
+      const handler = yield* ServerWorkerd.create({
+        storage: makeDurableObjectStorage(),
+        password: "secret",
+        app: { version: "workerd-test" },
+        config: { content: "{}" },
+      })
+      const response = yield* Effect.promise(() =>
+        handler(
+          new Request("http://opencode.local/api/info", {
+            headers: { authorization: `Basic ${btoa("opencode:secret")}` },
+          }),
+        ),
+      )
+      expect(response.status).toBe(200)
+      yield* Effect.yieldNow
+      expect(sleeps.pending()).toBe(0)
+      expect(sleeps.total()).toBe(0)
+
+      yield* TestClock.adjust("24 hours")
+      expect(sleeps.pending()).toBe(0)
+      expect(sleeps.total()).toBe(0)
+    }).pipe(Effect.provideService(Clock.Clock, sleeps.clock))
+  }),
+)
+
+it.effect("skips the 24-hour PluginUpdate interval loop when Npm is unsupported", () =>
+  Effect.gen(function* () {
+    const sleeps = yield* trackSleeps
+    const layer = AppNodeBuilder.build(
+      PluginUpdate.node,
+      ServerWorkerd.replacements({ storage: makeDurableObjectStorage() }),
+    )
+    yield* Effect.gen(function* () {
+      const updates = yield* PluginUpdate.Service
+      expect(yield* updates.check("some-plugin")).toBe(false)
+      yield* Effect.yieldNow
+      expect(sleeps.pending()).toBe(0)
+      yield* TestClock.adjust(PluginUpdate.interval)
+      expect(sleeps.pending()).toBe(0)
+      expect(sleeps.total()).toBe(0)
+    }).pipe(Effect.provide(layer), Effect.provideService(Clock.Clock, sleeps.clock))
   }),
 )

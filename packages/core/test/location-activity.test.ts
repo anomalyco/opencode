@@ -1,6 +1,6 @@
 import type { FileSystem } from "@opencode/core/filesystem"
 import { describe, expect } from "bun:test"
-import { Context, Deferred, Duration, Effect, Fiber, Layer, Schema } from "effect"
+import { Clock, Context, Deferred, Duration, Effect, Fiber, Layer, Schema } from "effect"
 import { TestClock } from "effect/testing"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -25,6 +25,7 @@ import { SessionStore } from "@opencode/core/session/store"
 import { Workspace } from "@opencode/core/workspace"
 import { Document, Info } from "@opencode/schema/config"
 import { ConfigExperimental } from "@opencode/schema/config/experimental"
+import { trackSleeps } from "./lib/clock"
 import { testEffect } from "./lib/effect"
 
 // Per-workspace experimental.location_idle_timeout, read by each location's Config.
@@ -304,6 +305,64 @@ describe("LocationActivity eviction", () => {
 
       yield* TestClock.adjust("30 minutes")
       expect(yield* map.keys).toEqual([])
+    }),
+  )
+
+  testEffect(Layer.empty).effect("does not keep sleeping while no locations are cached", () =>
+    Effect.gen(function* () {
+      const sleeps = yield* trackSleeps
+      const layer = AppNodeBuilder.build(
+        LayerNode.group([
+          Database.node,
+          Bus.node,
+          Job.node,
+          SessionStore.node,
+          LocationServiceMap.node,
+          SessionExecution.node,
+          LocationActivity.node,
+        ]),
+        [
+          LocationServiceMap.node.replace(
+            makeGlobalNode({
+              service: LocationServiceMap.Service,
+              layer: locations,
+              deps: [Bus.node],
+            }),
+          ),
+        ],
+      )
+      yield* Effect.gen(function* () {
+        const map = yield* LocationServiceMap.Service
+        yield* Effect.yieldNow
+        expect(sleeps.pending()).toBe(0)
+        expect(sleeps.total()).toBe(0)
+
+        yield* TestClock.adjust("5 minutes")
+        expect(sleeps.pending()).toBe(0)
+        expect(sleeps.total()).toBe(0)
+
+        const ref = LocationServiceMap.canonical({ directory: AbsolutePath.make("/idle-check") })
+        yield* Location.Service.pipe(Effect.provide(map.get(ref)), Effect.scoped)
+        yield* Effect.yieldNow
+        expect(sleeps.pending()).toBe(1)
+
+        yield* TestClock.adjust("61 minutes")
+        expect(yield* map.keys).toEqual([])
+        expect(sleeps.pending()).toBe(0)
+
+        const before = sleeps.total()
+        yield* TestClock.adjust("5 minutes")
+        expect(sleeps.pending()).toBe(0)
+        expect(sleeps.total()).toBe(before)
+
+        // Booting a new location wakes the sweeper again and evicts it once idle.
+        yield* Location.Service.pipe(Effect.provide(map.get(ref)), Effect.scoped)
+        yield* Effect.yieldNow
+        expect(sleeps.pending()).toBe(1)
+        yield* TestClock.adjust("61 minutes")
+        expect(yield* map.keys).toEqual([])
+        expect(sleeps.pending()).toBe(0)
+      }).pipe(Effect.provide(layer), Effect.provideService(Clock.Clock, sleeps.clock))
     }),
   )
 })
