@@ -38,11 +38,6 @@ type MessageEvent = Exclude<
   typeof SessionEvent.Forked.Type | typeof SessionEvent.Deleted.Type
 >
 
-type DurableDefinition = (typeof SessionEvent.DurableDefinitions)[number]
-type Projectors = {
-  [Type in DurableDefinition["type"]]: Bus.Subscriber<Extract<DurableDefinition, { type: Type }>>
-}
-
 const encodeMessage = Schema.encodeSync(SessionMessage.Info)
 const encodeStoredUser = Schema.encodeSync(SessionStored.User)
 
@@ -882,235 +877,6 @@ const layer = Layer.effectDiscard(
   Effect.gen(function* () {
     const bus = yield* Bus.Service
     const db = (yield* Database.Service).db
-    const projectMessage = (event: MessageEvent) => run(db, event)
-    const projectors = {
-      [SessionEvent.Created.type]: (event) =>
-        Effect.gen(function* () {
-          const stored = yield* db
-            .insert(SessionTable)
-            .values({
-              id: event.data.sessionID,
-              project_id: event.data.projectID,
-              workspace_id: event.data.location.workspaceID ?? null,
-              parent_id: event.data.parentID,
-              slug: event.data.slug,
-              directory: event.data.location.directory,
-              path: event.data.subpath,
-              title: event.data.title,
-              agent: event.data.agent,
-              model: event.data.model,
-              metadata: SessionCwdStore.writeStored(event.data.metadata, undefined),
-              permission: event.data.permissions,
-              version: event.data.version,
-              time_created: event.created,
-              time_updated: event.created,
-            })
-            .onConflictDoNothing()
-            .returning({ sessionID: SessionTable.id })
-            .get()
-            .pipe(Effect.orDie)
-          if (!stored) return yield* Effect.die(new SessionAlreadyProjected())
-        }),
-      [SessionEvent.Moved.type]: (event) =>
-        Effect.gen(function* () {
-          yield* run(db, event)
-          yield* setSession(db, event.data.sessionID, {
-            directory: event.data.location.directory,
-            path: event.data.subpath,
-            ...(event.data.projectID ? { project_id: event.data.projectID } : {}),
-            workspace_id: event.data.location.workspaceID ?? null,
-            time_updated: event.created,
-          })
-        }),
-      [SessionEvent.Deleted.type]: (event) =>
-        Effect.gen(function* () {
-          yield* SessionBlob.releaseSession(db, event.data.sessionID)
-          yield* db.delete(SessionTable).where(eq(SessionTable.id, event.data.sessionID)).run().pipe(Effect.orDie)
-        }),
-      [SessionEvent.AgentSelected.type]: (event) =>
-        Effect.gen(function* () {
-          yield* run(db, event)
-          yield* setSession(db, event.data.sessionID, { agent: event.data.agent, time_updated: event.created })
-        }),
-      [SessionEvent.ModelSelected.type]: (event) =>
-        Effect.gen(function* () {
-          yield* run(db, event)
-          yield* setSession(db, event.data.sessionID, { model: event.data.model, time_updated: event.created })
-        }),
-      [SessionEvent.Renamed.type]: (event) =>
-        setSession(db, event.data.sessionID, { title: event.data.title, time_updated: event.created }),
-      [SessionEvent.MetadataUpdated.type]: (event) =>
-        Effect.gen(function* () {
-          const existing = yield* SessionCwdStore.read(db, event.data.sessionID)
-          yield* setSession(db, event.data.sessionID, {
-            metadata: SessionCwdStore.writeStored(event.data.metadata, existing),
-            time_updated: event.created,
-          })
-        }),
-      [SessionEvent.Permissions.type]: (event) =>
-        setSession(db, event.data.sessionID, { permission: event.data.permissions, time_updated: event.created }),
-      [SessionEvent.Viewed.type]: (event) => {
-        const idle = event.data.idle
-        return setSession(db, event.data.sessionID, {
-          // Monotone watermark: a duplicate or stale view never regresses, and a terminal event
-          // committing after the viewer's observation keeps the newer idle transition unread.
-          time_viewed: sql`max(${idle}, coalesce(${SessionTable.time_viewed}, ${idle}))`,
-          time_updated: sql`${SessionTable.time_updated}`,
-        })
-      },
-      [SessionEvent.Archived.type]: (event) =>
-        setSession(db, event.data.sessionID, { time_archived: event.created, time_updated: event.created }),
-      [SessionEvent.Unarchived.type]: (event) =>
-        setSession(db, event.data.sessionID, { time_archived: null, time_updated: event.created }),
-      [SessionEvent.MessageContentUpdated.type]: projectMessage,
-      [SessionEvent.UsageRecorded.type]: (event) => applyUsage(db, event.data.sessionID, event.data),
-      [SessionEvent.Forked.type]: (event) => projectFork(db, event),
-      [SessionEvent.InboxDelivered.type]: (event) =>
-        Effect.gen(function* () {
-          const input = yield* SessionInbox.projectDelivered(db, {
-            id: event.data.inboxID,
-            sessionID: event.data.sessionID,
-          })
-          const time = { created: DateTime.makeUnsafe(event.created) }
-          if (input.type === "user")
-            yield* insertMessage(db, event, {
-              id: input.id,
-              type: "user",
-              metadata: input.payload.metadata,
-              text: input.payload.text,
-              files: input.payload.files,
-              agents: input.payload.agents,
-              skills: input.payload.skills,
-              time,
-            })
-          if (input.type === "synthetic")
-            yield* insertMessage(db, event, {
-              id: input.id,
-              type: "synthetic",
-              text: input.payload.text,
-              description: input.payload.description,
-              metadata: input.payload.metadata,
-              time,
-            })
-        }),
-      [SessionEvent.InboxEnqueued.type]: (event) =>
-        Effect.gen(function* () {
-          yield* SessionInbox.projectAdmitted(db, {
-            enqueuedSeq: event.durable.seq,
-            id: event.data.inboxID,
-            sessionID: event.data.sessionID,
-            item: event.data.item,
-            timeCreated: event.created,
-          })
-          yield* touch(db, event)
-        }),
-      [SessionEvent.InboxCancelled.type]: (event) =>
-        SessionInbox.projectCancelled(db, {
-          id: event.data.inboxID,
-          sessionID: event.data.sessionID,
-        }),
-      [SessionEvent.InboxDeliveryChanged.type]: (event) =>
-        SessionInbox.projectDeliveryChanged(db, {
-          id: event.data.inboxID,
-          sessionID: event.data.sessionID,
-          delivery: event.data.delivery,
-        }),
-      [SessionEvent.Execution.Started.type]: (event) =>
-        setSession(db, event.data.sessionID, {
-          time_busy: event.created,
-          time_updated: sql`${SessionTable.time_updated}`,
-        }),
-      [SessionEvent.Execution.Succeeded.type]: (event) => projectIdle(db, event),
-      [SessionEvent.Execution.Failed.type]: (event) => projectIdle(db, event),
-      [SessionEvent.Execution.Interrupted.type]: (event) => projectIdle(db, event),
-      [SessionEvent.InstructionsUpdated.type]: (event) =>
-        Effect.gen(function* () {
-          yield* run(db, event)
-          yield* InstructionState.apply(db, event.data.sessionID, event.durable.seq, event.data.delta)
-        }),
-      [SessionEvent.Synthetic.type]: projectMessage,
-      [SessionEvent.Skill.Activated.type]: projectMessage,
-      [SessionEvent.Shell.Started.type]: projectMessage,
-      [SessionEvent.Shell.Ended.type]: projectMessage,
-      [SessionEvent.Step.Started.type]: (event) =>
-        Effect.gen(function* () {
-          yield* run(db, event)
-          yield* touch(db, event)
-        }),
-      [SessionEvent.Step.FirstToken.type]: projectMessage,
-      [SessionEvent.Step.Streamed.type]: projectMessage,
-      [SessionEvent.Step.Ended.type]: (event) =>
-        Effect.gen(function* () {
-          yield* run(db, event)
-          yield* applyUsage(db, event.data.sessionID, event.data, event.created)
-        }),
-      [SessionEvent.Step.Failed.type]: (event) =>
-        Effect.gen(function* () {
-          yield* run(db, event)
-          if (event.data.cost !== undefined && event.data.tokens !== undefined)
-            yield* applyUsage(
-              db,
-              event.data.sessionID,
-              { cost: event.data.cost, tokens: event.data.tokens },
-              event.created,
-            )
-          else yield* touch(db, event)
-        }),
-      [SessionEvent.Text.Started.type]: projectMessage,
-      [SessionEvent.Text.Ended.type]: projectMessage,
-      [SessionEvent.Tool.Input.Started.type]: projectMessage,
-      [SessionEvent.Tool.Input.Ended.type]: projectMessage,
-      [SessionEvent.Tool.Called.type]: projectMessage,
-      [SessionEvent.Tool.Success.type]: projectMessage,
-      [SessionEvent.Tool.Failed.type]: projectMessage,
-      [SessionEvent.Reasoning.Started.type]: projectMessage,
-      [SessionEvent.Reasoning.Ended.type]: projectMessage,
-      [SessionEvent.RetryScheduled.type]: projectMessage,
-      [SessionEvent.Compaction.Started.type]: projectMessage,
-      [SessionEvent.Compaction.Ended.type]: (event) =>
-        Effect.gen(function* () {
-          yield* run(db, event)
-          yield* InstructionState.advanceEpoch(db, event.data.sessionID, event.durable.seq)
-        }),
-      [SessionEvent.Compaction.Failed.type]: projectMessage,
-      [SessionEvent.RevertEvent.Staged.type]: (event) =>
-        setSession(db, event.data.sessionID, { revert: event.data.revert, time_updated: event.created }),
-      [SessionEvent.RevertEvent.Cleared.type]: (event) =>
-        setSession(db, event.data.sessionID, { revert: null, time_updated: event.created }),
-      [SessionEvent.RevertEvent.Committed.type]: (event) =>
-        Effect.gen(function* () {
-          const boundary = yield* db
-            .select({ seq: SessionMessageTable.seq })
-            .from(SessionMessageTable)
-            .where(
-              and(eq(SessionMessageTable.session_id, event.data.sessionID), eq(SessionMessageTable.id, event.data.to)),
-            )
-            .get()
-            .pipe(Effect.orDie)
-          if (!boundary) return yield* Effect.die(new Error(`Revert boundary message not found: ${event.data.to}`))
-          yield* db
-            .delete(SessionMessageTable)
-            .where(
-              and(eq(SessionMessageTable.session_id, event.data.sessionID), gte(SessionMessageTable.seq, boundary.seq)),
-            )
-            .run()
-            .pipe(Effect.orDie)
-          yield* db
-            .delete(SessionInboxTable)
-            .where(
-              and(
-                eq(SessionInboxTable.session_id, event.data.sessionID),
-                gte(SessionInboxTable.enqueued_seq, boundary.seq),
-              ),
-            )
-            .run()
-            .pipe(Effect.orDie)
-          yield* setSession(db, event.data.sessionID, { revert: null, time_updated: event.created })
-          yield* InstructionState.rewind(db, event.data.sessionID, boundary.seq)
-          yield* SessionBlob.releaseFrom(db, event.data.sessionID, boundary.seq)
-        }),
-    } satisfies Projectors
-
     // Sessions whose ownership came from the directory's previous resolution
     // follow its new identity. Location, transcript, instructions, and recency
     // are untouched: the session did not move, its directory got identified.
@@ -1168,7 +934,7 @@ const layer = Layer.effectDiscard(
     )
     yield* Effect.forEach(
       SessionEvent.DurableDefinitions,
-      (definition) => bus.project(definition, (event) => projectors[definition.type](event as never)),
+      (definition) => bus.project(definition, (event) => projectSession(db, event)),
       { discard: true },
     )
     yield* bus.subscribe([SessionEvent.Step.Ended, SessionEvent.Step.Failed, SessionEvent.UsageRecorded]).pipe(
@@ -1184,5 +950,243 @@ const layer = Layer.effectDiscard(
     )
   }),
 )
+
+function projectSession(db: DatabaseService, event: SessionEvent.DurableEvent): Effect.Effect<void> {
+  switch (event.type) {
+    case SessionEvent.Created.type:
+      return Effect.gen(function* () {
+        const stored = yield* db
+          .insert(SessionTable)
+          .values({
+            id: event.data.sessionID,
+            project_id: event.data.projectID,
+            workspace_id: event.data.location.workspaceID ?? null,
+            parent_id: event.data.parentID,
+            slug: event.data.slug,
+            directory: event.data.location.directory,
+            path: event.data.subpath,
+            title: event.data.title,
+            agent: event.data.agent,
+            model: event.data.model,
+            metadata: SessionCwdStore.writeStored(event.data.metadata, undefined),
+            permission: event.data.permissions,
+            version: event.data.version,
+            time_created: event.created,
+            time_updated: event.created,
+          })
+          .onConflictDoNothing()
+          .returning({ sessionID: SessionTable.id })
+          .get()
+          .pipe(Effect.orDie)
+        if (!stored) return yield* Effect.die(new SessionAlreadyProjected())
+      })
+    case SessionEvent.Moved.type:
+      return Effect.gen(function* () {
+        yield* run(db, event)
+        yield* setSession(db, event.data.sessionID, {
+          directory: event.data.location.directory,
+          path: event.data.subpath,
+          ...(event.data.projectID ? { project_id: event.data.projectID } : {}),
+          workspace_id: event.data.location.workspaceID ?? null,
+          time_updated: event.created,
+        })
+      })
+    case SessionEvent.Deleted.type:
+      return Effect.gen(function* () {
+        yield* SessionBlob.releaseSession(db, event.data.sessionID)
+        yield* db.delete(SessionTable).where(eq(SessionTable.id, event.data.sessionID)).run().pipe(Effect.orDie)
+      })
+    case SessionEvent.AgentSelected.type:
+      return Effect.gen(function* () {
+        yield* run(db, event)
+        yield* setSession(db, event.data.sessionID, { agent: event.data.agent, time_updated: event.created })
+      })
+    case SessionEvent.ModelSelected.type:
+      return Effect.gen(function* () {
+        yield* run(db, event)
+        yield* setSession(db, event.data.sessionID, { model: event.data.model, time_updated: event.created })
+      })
+    case SessionEvent.Renamed.type:
+      return setSession(db, event.data.sessionID, { title: event.data.title, time_updated: event.created })
+    case SessionEvent.MetadataUpdated.type:
+      return Effect.gen(function* () {
+        const existing = yield* SessionCwdStore.read(db, event.data.sessionID)
+        yield* setSession(db, event.data.sessionID, {
+          metadata: SessionCwdStore.writeStored(event.data.metadata, existing),
+          time_updated: event.created,
+        })
+      })
+    case SessionEvent.Permissions.type:
+      return setSession(db, event.data.sessionID, { permission: event.data.permissions, time_updated: event.created })
+    case SessionEvent.Viewed.type: {
+      const idle = event.data.idle
+      return setSession(db, event.data.sessionID, {
+        // Monotone watermark: a duplicate or stale view never regresses, and a terminal event
+        // committing after the viewer's observation keeps the newer idle transition unread.
+        time_viewed: sql`max(${idle}, coalesce(${SessionTable.time_viewed}, ${idle}))`,
+        time_updated: sql`${SessionTable.time_updated}`,
+      })
+    }
+    case SessionEvent.Archived.type:
+      return setSession(db, event.data.sessionID, { time_archived: event.created, time_updated: event.created })
+    case SessionEvent.Unarchived.type:
+      return setSession(db, event.data.sessionID, { time_archived: null, time_updated: event.created })
+    case SessionEvent.UsageRecorded.type:
+      return applyUsage(db, event.data.sessionID, event.data)
+    case SessionEvent.Forked.type:
+      return projectFork(db, event)
+    case SessionEvent.InboxDelivered.type:
+      return Effect.gen(function* () {
+        const input = yield* SessionInbox.projectDelivered(db, {
+          id: event.data.inboxID,
+          sessionID: event.data.sessionID,
+        })
+        const time = { created: DateTime.makeUnsafe(event.created) }
+        if (input.type === "user")
+          yield* insertMessage(db, event, {
+            id: input.id,
+            type: "user",
+            metadata: input.payload.metadata,
+            text: input.payload.text,
+            files: input.payload.files,
+            agents: input.payload.agents,
+            skills: input.payload.skills,
+            time,
+          })
+        if (input.type === "synthetic")
+          yield* insertMessage(db, event, {
+            id: input.id,
+            type: "synthetic",
+            text: input.payload.text,
+            description: input.payload.description,
+            metadata: input.payload.metadata,
+            time,
+          })
+      })
+    case SessionEvent.InboxEnqueued.type:
+      return Effect.gen(function* () {
+        yield* SessionInbox.projectAdmitted(db, {
+          enqueuedSeq: event.durable.seq,
+          id: event.data.inboxID,
+          sessionID: event.data.sessionID,
+          item: event.data.item,
+          timeCreated: event.created,
+        })
+        yield* touch(db, event)
+      })
+    case SessionEvent.InboxCancelled.type:
+      return SessionInbox.projectCancelled(db, {
+        id: event.data.inboxID,
+        sessionID: event.data.sessionID,
+      })
+    case SessionEvent.InboxDeliveryChanged.type:
+      return SessionInbox.projectDeliveryChanged(db, {
+        id: event.data.inboxID,
+        sessionID: event.data.sessionID,
+        delivery: event.data.delivery,
+      })
+    case SessionEvent.Execution.Started.type:
+      return setSession(db, event.data.sessionID, {
+        time_busy: event.created,
+        time_updated: sql`${SessionTable.time_updated}`,
+      })
+    case SessionEvent.Execution.Succeeded.type:
+    case SessionEvent.Execution.Failed.type:
+    case SessionEvent.Execution.Interrupted.type:
+      return projectIdle(db, event)
+    case SessionEvent.InstructionsUpdated.type:
+      return Effect.gen(function* () {
+        yield* run(db, event)
+        yield* InstructionState.apply(db, event.data.sessionID, event.durable.seq, event.data.delta)
+      })
+    case SessionEvent.Step.Started.type:
+      return Effect.gen(function* () {
+        yield* run(db, event)
+        yield* touch(db, event)
+      })
+    case SessionEvent.Step.Ended.type:
+      return Effect.gen(function* () {
+        yield* run(db, event)
+        yield* applyUsage(db, event.data.sessionID, event.data, event.created)
+      })
+    case SessionEvent.Step.Failed.type:
+      return Effect.gen(function* () {
+        yield* run(db, event)
+        if (event.data.cost !== undefined && event.data.tokens !== undefined)
+          yield* applyUsage(
+            db,
+            event.data.sessionID,
+            { cost: event.data.cost, tokens: event.data.tokens },
+            event.created,
+          )
+        else yield* touch(db, event)
+      })
+    case SessionEvent.Compaction.Ended.type:
+      return Effect.gen(function* () {
+        yield* run(db, event)
+        yield* InstructionState.advanceEpoch(db, event.data.sessionID, event.durable.seq)
+      })
+    case SessionEvent.RevertEvent.Staged.type:
+      return setSession(db, event.data.sessionID, { revert: event.data.revert, time_updated: event.created })
+    case SessionEvent.RevertEvent.Cleared.type:
+      return setSession(db, event.data.sessionID, { revert: null, time_updated: event.created })
+    case SessionEvent.RevertEvent.Committed.type:
+      return Effect.gen(function* () {
+        const boundary = yield* db
+          .select({ seq: SessionMessageTable.seq })
+          .from(SessionMessageTable)
+          .where(
+            and(eq(SessionMessageTable.session_id, event.data.sessionID), eq(SessionMessageTable.id, event.data.to)),
+          )
+          .get()
+          .pipe(Effect.orDie)
+        if (!boundary) return yield* Effect.die(new Error(`Revert boundary message not found: ${event.data.to}`))
+        yield* db
+          .delete(SessionMessageTable)
+          .where(
+            and(eq(SessionMessageTable.session_id, event.data.sessionID), gte(SessionMessageTable.seq, boundary.seq)),
+          )
+          .run()
+          .pipe(Effect.orDie)
+        yield* db
+          .delete(SessionInboxTable)
+          .where(
+            and(
+              eq(SessionInboxTable.session_id, event.data.sessionID),
+              gte(SessionInboxTable.enqueued_seq, boundary.seq),
+            ),
+          )
+          .run()
+          .pipe(Effect.orDie)
+        yield* setSession(db, event.data.sessionID, { revert: null, time_updated: event.created })
+        yield* InstructionState.rewind(db, event.data.sessionID, boundary.seq)
+        yield* SessionBlob.releaseFrom(db, event.data.sessionID, boundary.seq)
+      })
+    case SessionEvent.MessageContentUpdated.type:
+    case SessionEvent.Synthetic.type:
+    case SessionEvent.Skill.Activated.type:
+    case SessionEvent.Shell.Started.type:
+    case SessionEvent.Shell.Ended.type:
+    case SessionEvent.Step.FirstToken.type:
+    case SessionEvent.Step.Streamed.type:
+    case SessionEvent.Text.Started.type:
+    case SessionEvent.Text.Ended.type:
+    case SessionEvent.Tool.Input.Started.type:
+    case SessionEvent.Tool.Input.Ended.type:
+    case SessionEvent.Tool.Called.type:
+    case SessionEvent.Tool.Success.type:
+    case SessionEvent.Tool.Failed.type:
+    case SessionEvent.Reasoning.Started.type:
+    case SessionEvent.Reasoning.Ended.type:
+    case SessionEvent.RetryScheduled.type:
+    case SessionEvent.Compaction.Started.type:
+    case SessionEvent.Compaction.Failed.type:
+      return run(db, event)
+    default: {
+      const exhaustive: never = event
+      return exhaustive
+    }
+  }
+}
 
 export const node = makeGlobalNode({ name: "session-projector", layer, deps: [Bus.node, Database.node] })
