@@ -43,6 +43,18 @@ test.each([
       { check: home, use: path.join(home, "notes.txt") },
     ],
   },
+  {
+    name: "a save picker suggests a bare file name at home",
+    requested: "session.json",
+    save: true,
+    starts: [{ check: home, use: path.join(home, "session.json") }],
+  },
+  {
+    name: "a save picker keeps only the name of a relative path",
+    requested: path.join("relative", "folder", "notes.txt"),
+    save: true,
+    starts: [{ check: home, use: path.join(home, "notes.txt") }],
+  },
 ])("$name", ({ requested, save, starts }) => {
   expect(pickerStarts(requested, home, save)).toEqual(starts)
 })
