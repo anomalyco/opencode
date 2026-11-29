@@ -2,7 +2,7 @@ import type { AutomationInfo } from "@opencode/client/promise"
 import { Cron, Result } from "effect"
 import type { useLanguage } from "@/runtime/i18n/language"
 
-type Language = ReturnType<typeof useLanguage>
+type Language = Pick<ReturnType<typeof useLanguage>, "t" | "intl">
 
 export function triggerLabel(row: AutomationInfo, language: Language) {
   const trigger = row.trigger
@@ -124,8 +124,28 @@ export function shortDuration(at: number, language: Language) {
   return new Intl.NumberFormat(language.intl(), { style: "unit", unit, unitDisplay: "narrow" }).format(value)
 }
 
+export function rowNote(row: AutomationInfo, language: Language) {
+  if (row.lastOutcome === "failed")
+    return { tone: "danger", icon: "warning", text: language.t("automations.note.failed") } as const
+
+  if (row.status === "done" && row.lastOutcome === "expired")
+    return { tone: "muted", icon: "clock", text: language.t("automations.note.ended") } as const
+
+  if (row.status !== "active") return
+
+  if (row.trigger.type === "event") return { tone: "live", text: language.t("automations.note.live") } as const
+
+  if (row.nextDueAt) return { tone: "muted", text: shortDuration(row.nextDueAt, language) } as const
+}
+
 export function statusLabel(row: AutomationInfo, t: Language["t"]) {
-  if (row.status === "paused" && row.lastOutcome === "failed") return t("automations.status.failed")
+  if (row.lastOutcome === "failed") {
+    if (row.status === "paused") return t("automations.status.failed")
+
+    if (row.status === "active") return t("automations.status.activeFailed")
+
+    return t("automations.status.doneFailed")
+  }
 
   if (row.status === "done" && row.lastOutcome === "expired") return t("automations.status.expired")
 
