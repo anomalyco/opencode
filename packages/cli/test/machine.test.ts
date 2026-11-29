@@ -121,11 +121,11 @@ describe("machine output formatting", () => {
   )
 
   test.each([
-    [{ kind: "websocket" }, "websocket"],
-    [{ kind: "iroh" }, "iroh"],
-    [{ kind: "iroh", path: "direct", rtt: 81.6 }, "iroh direct 82ms"],
-    [{ kind: "iroh", path: "relayed", rtt: 123 }, "iroh relayed 123ms"],
-    [{ kind: "iroh", path: "direct", rtt: 0 }, "iroh direct 0ms"],
+    [{ type: "websocket" }, "websocket"],
+    [{ type: "iroh" }, "iroh"],
+    [{ type: "iroh", route: { path: "direct", rtt: 81.6 } }, "iroh direct 82ms"],
+    [{ type: "iroh", route: { path: "relayed", rtt: 123 } }, "iroh relayed 123ms"],
+    [{ type: "iroh", route: { path: "direct", rtt: 0 } }, "iroh direct 0ms"],
   ] satisfies Array<[Extract<MachineStatus, { type: "online" }>["connection"], string]>)(
     "prints connection %j",
     (connection, label) => {

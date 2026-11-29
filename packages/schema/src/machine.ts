@@ -17,12 +17,19 @@ export const Refusal = Schema.Union([
 export type Refusal = typeof Refusal.Type
 
 /** How an online machine's worker is connected to this server. */
-export const Transport = Schema.Struct({
-  kind: Schema.Literals(["websocket", "iroh"]),
-  path: Schema.optionalKey(Schema.Literals(["direct", "relayed"])),
-  /** Round-trip time in milliseconds. */
-  rtt: Schema.optionalKey(Schema.Number),
-})
+export const Transport = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("websocket") }),
+  Schema.Struct({
+    type: Schema.Literal("iroh"),
+    /** The path Iroh selected, once it has one. */
+    route: Schema.optionalKey(
+      Schema.Struct({
+        path: Schema.Literals(["direct", "relayed"]),
+        rtt: Schema.Number.annotate({ description: "Round-trip time in milliseconds" }),
+      }),
+    ),
+  }),
+]).annotate({ identifier: "Machine.Transport" })
 export type Transport = typeof Transport.Type
 
 export const Status = Schema.Union([
