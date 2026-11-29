@@ -697,6 +697,65 @@ describe("agent()", () => {
     }),
   )
 
+  e2e.effect("stopping a worker does not wake an idle descendant whose shell-tool command it cancels", () =>
+    Effect.gen(function* () {
+      const h = yield* harness({ subagentDepth: 2 })
+      const helperAnswering = yield* Deferred.make<void>()
+      // The helper starts a background command with the real shell tool, then ends its turn and sits idle.
+      const helperEndsTurn = Stream.unwrap(
+        Deferred.succeed(helperAnswering, undefined).pipe(
+          Effect.as(Stream.fromIterable(TestLLM.text("watching", "helper-idle"))),
+        ),
+      )
+      // The worker answers only once the helper is idle, so the helper's command is cancelled by teardown alone.
+      const workerFinish = Stream.unwrap(
+        Effect.gen(function* () {
+          yield* Deferred.await(helperAnswering)
+          const [worker] = (yield* h.sessions.list({ parentID: h.parent.id })).data
+          if (!worker) throw new Error("missing worker")
+          const [helper] = (yield* h.sessions.list({ parentID: worker.id })).data
+          if (!helper) throw new Error("missing helper")
+          yield* h.sessions.wait(helper.id)
+          return Stream.fromIterable(TestLLM.text("worker done", "worker-final"))
+        }).pipe(Effect.orDie),
+      )
+      const result = yield* h.run('return await agent("Delegate work", { agent: "reviewer" })', {
+        reviewer: [
+          TestLLM.toolCall("call-subagent", "subagent", {
+            agent: "helper",
+            description: "background helper",
+            prompt: "Watch the build",
+          }),
+          workerFinish,
+          // The helper's own idle report may reach the worker before it finishes; that turn says the same thing.
+          TestLLM.text("worker done", "worker-final-2"),
+        ],
+        helper: [
+          TestLLM.toolCall("call-helper-bg", "shell", { command: "helper watch", background: true }),
+          helperEndsTurn,
+          TestLLM.text("unexpected turn after cancel", "helper-woken"),
+        ],
+      })
+      expect(result).toBe("worker done")
+
+      const [worker] = (yield* h.sessions.list({ parentID: h.parent.id })).data
+      if (!worker) throw new Error("missing worker")
+      const [helper] = (yield* h.sessions.list({ parentID: worker.id })).data
+      if (!helper) throw new Error("missing helper")
+      yield* h.sessions.wait(helper.id)
+      yield* h.sessions.wait(worker.id)
+
+      // The cancelled command told nobody: the helper got no notice, nothing is queued for it, and it ran no turn.
+      expect((yield* h.llm.requests()).filter((request) => request.model.id === "helper")).toHaveLength(2)
+      expect((yield* h.sessions.context(helper.id)).filter((message) => message.type === "synthetic")).toEqual([])
+      expect(yield* h.sessions.inbox(helper.id)).toEqual([])
+      expect(yield* h.sessions.inbox(worker.id)).toEqual([])
+      expect((yield* h.sessions.context(h.parent.id)).filter((message) => message.type === "synthetic")).toEqual([])
+      expect(yield* h.jobs.runningBackground).toEqual([])
+      expect(yield* h.jobs.pendingBackground).toEqual([])
+    }),
+  )
+
   e2e.effect("gives workers a wait tool (hidden from non-workers) that holds the turn until background commands finish", () =>
     Effect.gen(function* () {
       const release = yield* Deferred.make<void>()

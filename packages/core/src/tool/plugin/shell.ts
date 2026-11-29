@@ -187,6 +187,9 @@ const notify = Effect.fnUntraced(function* (
 ) {
   const info = (yield* jobs.wait({ id: input.id })).info
   if (!info || info.status === "running") return
+  // A job cancelled with its session (`Job.cancelSession`) has nobody waiting to hear about it: the session was removed,
+  // interrupted or torn down on purpose, and a notice would only wake it again. `Job.cancel` still reports.
+  if (info.status === "cancelled" && !(yield* jobs.isCancelled(input.id))) return
   const output = info.status === "completed" ? yield* Deferred.await(input.settled) : undefined
   const text = output ? (info.output ?? "") : info.status === "error" ? (info.error ?? "Command failed") : "Cancelled"
   // A session deleted while its command ran has no one left to tell.

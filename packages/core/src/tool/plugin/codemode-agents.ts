@@ -261,11 +261,12 @@ export const Plugin = {
     yield* ctx.session.hook("compaction", shape)
     yield* ctx.session.hook("generate", shape)
 
-    // Runs the child until it goes idle, stopping it when the script stops waiting.
+    // Runs the child until it goes idle. A script that stops waiting interrupts it in `stop`, not here: an interrupt
+    // before `stop` has marked the child as stopping lets a late report wake it for one more turn.
     const drain = (childID: SessionSchema.ID, text: string): Effect.Effect<SessionMessage.Info | undefined, unknown> =>
       Effect.gen(function* () {
         yield* sessions.prompt({ sessionID: childID, text, resume: false })
-        yield* sessions.resume(childID).pipe(Effect.onInterrupt(() => sessions.interrupt(childID)))
+        yield* sessions.resume(childID)
         const [last] = yield* sessions.messages({ sessionID: childID, limit: 1, order: "desc", type: "assistant" })
         if (last?.type === "assistant" && last.error !== undefined)
           return yield* new CodeModeAgents.CallError({

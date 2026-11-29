@@ -204,6 +204,8 @@ export const Plugin = {
       function* (input: { sessionID: SessionSchema.ID; id: string; notificationID: SessionMessage.ID; file: string }) {
         const info = (yield* jobs.wait({ id: input.id })).info
         if (!info || info.status === "running") return
+        // Cancelled with its session, not by a caller: nobody is waiting, and a notice would wake the session again.
+        if (info.status === "cancelled" && !(yield* jobs.isCancelled(input.id))) return
         yield* sessions.synthetic({
           id: input.notificationID,
           sessionID: input.sessionID,

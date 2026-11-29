@@ -151,6 +151,8 @@ export const track = Effect.fnUntraced(function* (input: {
   yield* Effect.gen(function* () {
     const info = (yield* input.jobs.wait({ id: input.videoID })).info
     if (!info || info.status === "running") return
+    // Cancelled with its session, not by a caller: nobody is waiting, and a notice would wake the session again.
+    if (info.status === "cancelled" && !(yield* input.jobs.isCancelled(input.videoID))) return
     yield* input.sessions.synthetic({
       id: input.notificationID,
       sessionID: input.sessionID,
