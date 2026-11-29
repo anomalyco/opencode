@@ -1,6 +1,6 @@
 export * as Iroh from "./iroh.js"
 
-import type { BiStream, Endpoint, Incoming } from "@number0/iroh"
+import type { BiStream, Endpoint, EndpointBuilder, Incoming } from "@number0/iroh"
 import { Context, Effect, Option, Semaphore } from "effect"
 import { Identity } from "./identity.js"
 import loadBinding from "./iroh-binding.js"
@@ -35,22 +35,34 @@ export const Testing = Context.Reference<{
 }>("@opencode/MachineIroh/Testing", { defaultValue: () => ({ offline: false, load: loadBinding, watch: () => {} }) })
 
 /**
+ * Applies the relay policy to a builder. Direct-only keeps n0's address lookup but never falls back to a relay, so a
+ * link a relay would have carried fails instead. The development default keeps n0's public relays and lookup.
+ */
+export const applyRelayPolicy = (builder: EndpointBuilder, direct: boolean) => {
+  if (direct) builder.applyN0DisableRelay()
+  else builder.applyN0()
+}
+
+/**
  * Binds the home's endpoint with the home key and serves every link that arrives on it, each as the WebSocket route
  * serves one, until the scope closes. `admit` is asked before each connection, as the route reads its flag on each
- * upgrade. Fails when the binding is missing or cannot bind; links then keep coming over WebSockets only.
+ * upgrade, and `direct` keeps every link off relays. Fails when the binding is missing or cannot bind; links then keep
+ * coming over WebSockets only.
  */
-export const listen = Effect.fn("Iroh.listen")(function* (admit: Effect.Effect<boolean>) {
+export const listen = Effect.fn("Iroh.listen")(function* (
+  admit: Effect.Effect<boolean>,
+  direct: Effect.Effect<boolean>,
+) {
   const testing = yield* Testing
   const identity = yield* Identity.Service
   const services = yield* Effect.context<Machines.Service | Identity.Service>()
   const binding = yield* Effect.tryPromise(() => testing.load())
   if (!binding) return yield* Effect.fail(new Error("no Iroh build for this platform"))
   const builder = binding.Endpoint.builder()
-  // The development default: n0's public relays and address lookup.
   if (testing.offline) {
     builder.applyMinimal()
     builder.bindAddr("127.0.0.1:0")
-  } else builder.applyN0()
+  } else applyRelayPolicy(builder, yield* direct)
   builder.secretKey(Array.from(yield* identity.seed()))
   builder.alpns([ALPN])
   const endpoint = yield* Effect.acquireRelease(

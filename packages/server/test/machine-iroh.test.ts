@@ -269,7 +269,7 @@ it.live("reports the path of a worker that dials again while its old Iroh connec
 it.live("refuses an Iroh connection while machines are off", () =>
   Effect.gen(function* () {
     const server = yield* home(true)
-    const endpoint = yield* Iroh.listen(Effect.succeed(false)).pipe(
+    const endpoint = yield* Iroh.listen(Effect.succeed(false), Effect.succeed(false)).pipe(
       Effect.provide(server.context),
       Effect.provideService(Iroh.Testing, { offline: true, load: loadBinding, watch: () => {} }),
     )

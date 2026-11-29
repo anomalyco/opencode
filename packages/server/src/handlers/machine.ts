@@ -7,6 +7,7 @@ import { LocationServiceMap } from "@opencode/core/location-services"
 import { Frames } from "@opencode/core/machine/frames"
 import { Identity } from "@opencode/core/machine/identity"
 import { Iroh } from "@opencode/core/machine/iroh"
+import { ConfigFlag } from "@opencode/schema/config/flag"
 import { Join } from "@opencode/core/machine/join"
 import { Link } from "@opencode/core/machine/link"
 import { Machines } from "@opencode/core/machine/machines"
@@ -53,15 +54,19 @@ export const Watch = Context.Reference<(sockets: WebSocketServer) => void>("@ope
   defaultValue: () => () => {},
 })
 
+/** Whether a flag is on in the server's base configuration, where the video routes read theirs. */
+const flagEnabled = (key: ConfigFlag.Key) =>
+  Effect.gen(function* () {
+    const global = yield* Global.Service
+    const locations = yield* LocationServiceMap.Service
+    return Flag.enabled(key).pipe(
+      Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(global.config) }))),
+      Effect.orElseSucceed(() => false),
+    )
+  })
+
 /** Whether the `machines` flag is on in the server's base configuration, where the video routes read theirs. */
-export const machinesEnabled = Effect.gen(function* () {
-  const global = yield* Global.Service
-  const locations = yield* LocationServiceMap.Service
-  return Flag.enabled("machines").pipe(
-    Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(global.config) }))),
-    Effect.orElseSucceed(() => false),
-  )
-})
+export const machinesEnabled = flagEnabled("machines")
 
 /** Sends the close and drops the connection at once, without the time a machine has to answer it. */
 const drop = (socket: WebSocket) => {
@@ -273,13 +278,14 @@ export const makeMachineLink = Effect.gen(function* () {
  */
 export const makeMachine = Effect.gen(function* () {
   const enabled = yield* machinesEnabled
+  const direct = yield* flagEnabled("machines_direct")
   const machines = yield* Machines.Service
   const requireEnabled = Effect.gen(function* () {
     if (yield* enabled) return
     return yield* new ForbiddenError({ message: "Machines are disabled; enable experimental.machines" })
   })
   const iroh = yield* Effect.cached(
-    Iroh.listen(enabled).pipe(
+    Iroh.listen(enabled, direct).pipe(
       Effect.tapError((error) =>
         Effect.logWarning("Machines connect over WebSockets only: Iroh is unavailable", error),
       ),
