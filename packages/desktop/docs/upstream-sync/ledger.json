@@ -2,17 +2,17 @@
   "generated_at": "2026-11-30",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "feb6964489dc135776ea76ff6511e2ec9b229ec2",
+  "upstream_head": "ddd0febe31ac516ecf5152c44de5a7807a8895ac",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "5e33f472f3",
-  "post_1114_commit_count": 910,
+  "rune_desktop_head": "079d85f210",
+  "post_1114_commit_count": 911,
   "post_1114_in_ledger": 341,
-  "post_1114_skipped": 569,
+  "post_1114_skipped": 570,
   "post_1114_skipped_breakdown": {
     "test-only": 43,
     "ci-bench-deps": 35,
-    "docs-site-data": 98,
+    "docs-site-data": 99,
     "tui-only": 36,
     "cli-acp-only": 20,
     "server-core-ai-codemode-internal": 337
@@ -9101,7 +9101,7 @@
         "apps/desktop/src/workspace/system/deep_links.rs",
         "crates/opencode-i18n/locales/official/en.json"
       ],
-      "status_evidence": "Merged in #1717 (dev ad3bec0dd2, head a03a3b5b6d, CI run 46296065954 green across guardrails + macOS/Win x64/Win arm64/Linux x64; Linux arm64 skipped): adds prompt_preview (bidi strip + 240-char/4-line clamp), deepLink.open.prompt i18n key, deep-link-prompt UI block in dialog(), and --scene deep-link-confirm-prompt.",
+      "status_evidence": "Merged in #1717 (dev ad3bec0dd2, head a03a3b5b6d, CI run 46296065954 green across guardrails + macOS/Win x64/Win arm64/Linux x64; Linux arm64 skipped): adds prompt_preview (bidi strip + 240-char/4-line clamp), deepLink.open.prompt i18n key, deep-link-prompt UI block in dialog(), and --scene deep-link-confirm-prompt. Verified headless on Windows x64 PR build (run 46296065954, 3/3 exit 0, peak <= 0.42 GiB): --scene deep-link-confirm-prompt renders deep-link-prompt between Folder and warning, strips U+202E, clamps 4 lines with ellipsis, and keeps Cancel autofocused; --scene deep-link-confirm omits deep-link-prompt and stays bit-identical to baseline. Not run: real window, macOS, Linux.",
       "depends_on": "UP-252",
       "risks": "none",
       "workstream": "UPSTREAM"
