@@ -687,6 +687,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 set_sidecar(&actual);
             }
         }
+        super::sidecar::poll_notice(s);
     }
     sync(s);
     if s.checkout.synced != version() {

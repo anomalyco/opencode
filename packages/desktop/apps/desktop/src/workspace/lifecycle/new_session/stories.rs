@@ -31,7 +31,7 @@ fn fail(s: &mut App, tx: &mut Tx) {
     let Some(Message::User { id: prompt, text }) = s.transcripts.get(&id).and_then(|t| t.messages.iter().find(|m| matches!(m, Message::User { .. }))).cloned() else { return };
     s.fixture_run.playback.retain(|e| e.2["sessionID"] != id.as_str());
     let directory = s.draft_dir().to_owned();
-    s.queue.starts.starts.insert(id.clone(), super::Start::Creating { directory, draft: None, created: false });
+    s.queue.starts.starts.insert(id.clone(), super::Start::Creating { directory, draft: None, created: false, held: Some(super::Held { id: prompt.clone() }), reconcile: super::Reconcile::Idle, due: f64::INFINITY });
     s.unsent.note(crate::send_failed::Sent::new(&id, &prompt, crate::prompt_history::Entry::of(&rune::TextEdit::new(&text)), vec![], vec![], false));
     s.start_failed(&id, &prompt, &opencode_kit::wire_error::WireError::new("POST", "/api/session", opencode_kit::wire_error::WireKind::Unreachable("Connection refused".into())), tx);
 }
@@ -63,7 +63,7 @@ fn start_scene(s: &mut App, worktree: bool) {
     let start = if worktree {
         super::Start::Worktree { attempt: rune::machine::Attempt(1), draft: None, project_directory: directory, held: super::Held { id: prompt.clone() }, due: f64::INFINITY }
     } else {
-        super::Start::Creating { directory, draft: None, created: false }
+        super::Start::Creating { directory, draft: None, created: false, held: None, reconcile: super::Reconcile::Idle, due: f64::INFINITY }
     };
     s.queue.starts.starts.insert(id, start);
 }

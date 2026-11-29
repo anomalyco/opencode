@@ -495,6 +495,9 @@ impl crate::App {
         // A page this window read goes into the server's copy, for its other windows too.
         crate::windows::peer::touch(self);
         if let Some(o) = &mut *self.opening && o.id == page.key.id && !page.history { o.step(OpenEvent::Received); }
+        if self.queue.starts.has(&page.key.id) {
+            self.promote_start(&page.key.id, None, tx);
+        }
         self.composer_ext.attach.adopt(&page.images);
         let id = &page.key.id;
         let stale = self.page_key(id).updated > page.key.updated;

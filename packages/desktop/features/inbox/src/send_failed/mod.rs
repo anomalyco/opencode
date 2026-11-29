@@ -263,6 +263,25 @@ impl Log {
         self.sent.iter().any(|s| s.journaled && matches!(s.phase, Phase::Sending { .. } | Phase::Waiting { .. } | Phase::Unconfirmed { .. }))
     }
 
+    /// True while the storage thread is still loading this server's persisted outbox rows.
+    pub fn is_reading(&self) -> bool {
+        matches!(self.store, store::Store::Reading { .. })
+    }
+
+    /// Most recent outbox entry ID recorded for `session`, if any.
+    pub fn latest_for_session(&self, session: &str) -> Option<&str> {
+        self.sent.iter().rev().find(|s| s.session == session).map(|s| s.id.as_str())
+    }
+
+    /// True while the outbox holds a live create write (`Start` or `Worktree`) for `session`.
+    pub fn has_pending_start(&self, session: &str) -> bool {
+        self.sent.iter().any(|s| {
+            s.session == session
+                && s.operation.creates()
+                && matches!(s.phase, Phase::Preparing | Phase::Waiting { .. } | Phase::Sending { .. } | Phase::Unconfirmed { .. })
+        })
+    }
+
     pub fn note(&mut self, s: Sent) {
         self.sent.retain(|x| x.id != s.id);
         self.sent.push(s);
@@ -438,6 +457,11 @@ impl Sent {
             Phase::Waiting { why } if !why.is_empty() => Some(SendResult::Queued),
             Phase::Waiting { .. } | Phase::Sending { .. } | Phase::Preparing => None,
         }
+    }
+
+    /// Whether this entry's operation creates a new session (`Start` or `Worktree`).
+    pub fn creates(&self) -> bool {
+        self.operation.creates()
     }
 
     /// The Edit or Delete waiting on the server's answer.

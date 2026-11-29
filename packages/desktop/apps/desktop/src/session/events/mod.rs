@@ -253,6 +253,19 @@ impl App {
 
     pub(crate) fn react_live(&mut self, e: &StreamEvent, tx: &mut Tx) -> bool {
         let ty = e.ty.as_str();
+        // Promote a pending start as soon as the server emits any event for its session ID
+        // (or roll it back quietly if the server deleted it).
+        if ty.starts_with("session.")
+            && let Some(id) = e.data["sessionID"].as_str()
+            && !id.is_empty()
+            && self.queue.starts.has(id)
+        {
+            if ty == "session.deleted" {
+                self.start_deleted(id, tx);
+            } else {
+                self.promote_start(id, None, tx);
+            }
+        }
         if !matches!(self.kernel.slots.untracked(&TAIL_CHANGE), TailChange::Page)
             && let Some(id) = e.data["sessionID"].as_str()
             && self.showing_here(id)

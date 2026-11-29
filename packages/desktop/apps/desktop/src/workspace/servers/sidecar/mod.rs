@@ -35,6 +35,7 @@ struct Inner {
     waiters: HashMap<ReplyId, mpsc::Sender<Result<HttpBase, String>>>,
     published: Option<HttpBase>,
     published_version: u64,
+    retry_notice: Option<String>,
     wakers: Vec<rune::Waker>,
 }
 
@@ -107,6 +108,33 @@ pub fn published_version() -> u64 {
     m.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner).published_version
 }
 
+/// Surfaces any pending sidecar spawn/replace retry notice to the desktop status bar and toast.
+pub fn poll_notice(s: &mut crate::App) {
+    let Some(m) = MANAGER.get() else { return };
+    let notice = m
+        .inner
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .retry_notice
+        .take();
+    if let Some(msg) = notice {
+        *s.diag.status = msg.clone();
+        crate::status_toast::say(s, "Restarting background service", &msg);
+    }
+}
+
+fn report_retry_notice(message: String) {
+    let Some(m) = MANAGER.get() else { return };
+    let wake_list = {
+        let mut inner = m.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        inner.retry_notice = Some(message);
+        inner.wakers.clone()
+    };
+    for w in wake_list {
+        w();
+    }
+}
+
 /// Registers a window waker so background Publish events (e.g. Verify replacing an older
 /// service) wake the window promptly.
 pub fn register_wake(wake: rune::Waker) {
@@ -169,6 +197,7 @@ fn manager() -> &'static Manager {
                 waiters: HashMap::new(),
                 published: None,
                 published_version: 0,
+                retry_notice: None,
                 wakers: Vec::new(),
             }),
             disposed: AtomicBool::new(false),
@@ -220,6 +249,7 @@ fn dispatch(m: &Manager, event: Event) {
                 Effect::Publish(data) => {
                     inner.published = Some(data);
                     inner.published_version = inner.published_version.wrapping_add(1);
+                    inner.retry_notice = None;
                     wake_list = inner.wakers.clone();
                 }
                 Effect::Resolve { replies, data } => {
@@ -281,7 +311,10 @@ fn spawn_verify(attempt: Attempt) {
         let Some(m) = MANAGER.get() else { return };
         match ensure_service(ConnectMode::Initial, &m.disposed) {
             Ok(data) => dispatch(m, Event::VerifySucceeded { attempt, data }),
-            Err(error) => dispatch(m, Event::VerifyFailed { attempt, error }),
+            Err(error) => {
+                eprintln!("opencode-rune: local background service verification failed: {error}");
+                dispatch(m, Event::VerifyFailed { attempt, error });
+            }
         }
     });
 }
@@ -352,6 +385,7 @@ fn ensure_service(mode: ConnectMode, disposed: &AtomicBool) -> Result<HttpBase, 
                 command: &command,
                 env: &env,
                 timing: service::DEFAULT_TIMING,
+                on_retry: &report_retry_notice,
             },
             disposed,
         )

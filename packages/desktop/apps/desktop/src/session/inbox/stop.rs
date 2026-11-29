@@ -138,7 +138,16 @@ impl App {
     /// Stops only the open session, as Desktop does. The server cancels its blocking work;
     /// detached background helpers keep running and can be stopped from their own pages.
     pub fn stop(&mut self) {
+        self.stop_tx(&mut rune::Tx::default());
+    }
+
+    /// Like [`Self::stop`], carrying the frame transaction so cancelling a pending session start
+    /// settles back to the draft tab cleanly.
+    pub fn stop_tx(&mut self, tx: &mut rune::Tx) {
         let Route::Session { id: sid, .. } = (*self.route).clone() else { return };
+        if self.cancel_start(&sid, tx) {
+            return;
+        }
         if !self.busy(&sid) || self.stops.has(&sid) {
             return;
         }
@@ -205,14 +214,22 @@ pub fn escape_stops(s: &App) -> bool {
     if !session_view::composer::is_stop_shortcut(&rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() }) {
         return false;
     }
-    s.composer.focused && (s.busy(id) || s.stopping(id))
+    (s.composer.focused && (s.busy(id) || s.stopping(id))) || s.queue.starts.has(id)
 }
 
-/// Esc or ⌃G in the composer while the open session runs, as Desktop's: stops it. Again while
-/// that stop settles, it does nothing more (Esc doesn't fall through and leave the composer).
+/// Esc or ⌃G in the composer while the open session runs, as Desktop's: stops it. Also cancels a
+/// pending session start back to the draft tab. Again while a running stop settles, it does nothing
+/// more (Esc doesn't fall through and leave the composer).
 pub fn key(s: &mut App, ev: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
     let Route::Session { id, .. } = (*s.route).clone() else { return false };
-    if s.dock_shown() || !session_view::composer::is_stop_shortcut(ev) || !s.composer.focused {
+    if s.dock_shown() || !session_view::composer::is_stop_shortcut(ev) {
+        return false;
+    }
+    if s.queue.starts.has(&id) {
+        press(s, tx);
+        return true;
+    }
+    if !s.composer.focused {
         return false;
     }
     if s.busy(&id) {
@@ -224,8 +241,8 @@ pub fn key(s: &mut App, ev: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
 
 /// A press of Stop: everything it changes starts in this frame. Stop's square shrinks into
 /// Send's arrow, Working goes, and Interrupted rises into its place ([`interrupted`]).
-pub fn press(s: &mut App, _tx: &mut rune::Tx) {
-    s.stop();
+pub fn press(s: &mut App, tx: &mut rune::Tx) {
+    s.stop_tx(tx);
 }
 
 /// The server ended `sid`'s run.

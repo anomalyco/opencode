@@ -84,9 +84,11 @@ impl Forward {
     fn settle(self, saved: bool, to: &str, id: String) {
         match self {
             #[cfg(not(target_arch = "wasm32"))]
-            Forward::Gate { gate, .. } => {
-                if gate.send(saved).is_err() {
-                    // The writer lane dropped while waiting for the row commit.
+            Forward::Gate { gate, handoff } => {
+                if gate.send(saved).is_err() && saved {
+                    // The writer lane dropped while waiting for the row commit: return the prompt
+                    // to Waiting so the next pump sends it on the new writer.
+                    post(to, Mail::NotSent { id, handoff });
                 }
             }
             Forward::After { writer, write, handoff } => {

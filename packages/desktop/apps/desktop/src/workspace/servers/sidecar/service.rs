@@ -100,6 +100,7 @@ pub(super) struct EnsureOptions<'a> {
     pub(super) command: &'a [String],
     pub(super) env: &'a BTreeMap<String, String>,
     pub(super) timing: EnsureTiming,
+    pub(super) on_retry: &'a dyn Fn(String),
 }
 
 /// fallback() (packages/client/src/service-probe.ts:39-41):
@@ -264,9 +265,25 @@ pub(super) fn discover(file: &Path, required_version: Option<&str>) -> Option<En
 
 const STDERR_LIMIT: usize = 8 * 1024;
 
+/// Ensures an exited or released child process is reaped on Unix so detached `opencode-cli`
+/// contenders never accumulate as `<defunct>` zombies of the desktop process.
+fn reap_child(mut child: Child) {
+    if let Ok(Some(_)) = child.try_wait() {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        let _ = std::thread::Builder::new()
+            .name("opencode-svc-reap".into())
+            .spawn(move || {
+                let _ = child.wait();
+            });
+    }
+}
+
 /// A spawned opencode serve --service contender (packages/client/src/service-contender.ts:4-55).
 struct Contender {
-    child: Child,
+    child: Option<Child>,
     pid: u32,
     stderr: Arc<Mutex<Vec<u8>>>,
     released: Arc<AtomicBool>,
@@ -316,16 +333,18 @@ impl Contender {
                 })
                 .ok();
         }
-        Ok(Self { child, pid, stderr, released, exited: None })
+        Ok(Self { child: Some(child), pid, stderr, released, exited: None })
     }
 
     fn poll_exited(&mut self) -> Option<ExitStatus> {
         if let Some(status) = self.exited {
             return Some(status);
         }
-        match self.child.try_wait() {
+        let child = self.child.as_mut()?;
+        match child.try_wait() {
             Ok(Some(status)) => {
                 self.exited = Some(status);
+                self.child = None;
                 Some(status)
             }
             _ => None,
@@ -337,9 +356,20 @@ impl Contender {
         String::from_utf8_lossy(&bytes).trim().to_owned()
     }
 
-    fn release(&self) {
+    fn release(&mut self) {
         self.released.store(true, Ordering::Relaxed);
         self.stderr.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+        if self.exited.is_none()
+            && let Some(child) = self.child.take()
+        {
+            reap_child(child);
+        }
+    }
+}
+
+impl Drop for Contender {
+    fn drop(&mut self) {
+        self.release();
     }
 }
 
@@ -403,12 +433,18 @@ impl ContenderPool {
     fn reap(&mut self) -> Option<String> {
         let mut kept = Vec::with_capacity(self.contenders.len());
         let mut any_clean_exit = false;
+        let mut exited_pids = Vec::new();
         for mut item in self.contenders.drain(..) {
             if let Some(status) = item.poll_exited() {
                 if status.success() {
                     any_clean_exit = true;
-                } else if self.failure.is_none() {
-                    self.failure = Some(contender_failure(status, &item.stderr_text()));
+                    exited_pids.push(item.pid);
+                } else {
+                    let msg = contender_failure(status, &item.stderr_text());
+                    eprintln!("opencode-rune: background service contender (pid {}) failed: {msg}", item.pid);
+                    if self.failure.is_none() {
+                        self.failure = Some(msg);
+                    }
                 }
                 item.release();
             } else {
@@ -417,6 +453,12 @@ impl ContenderPool {
         }
         if any_clean_exit {
             self.spawn_delay = (self.spawn_delay * 2).min(self.timing.max_spawn_delay);
+            for pid in exited_pids {
+                eprintln!(
+                    "opencode-rune: background service contender (pid {pid}) exited before registering; next spawn delay {}s",
+                    self.spawn_delay.as_secs()
+                );
+            }
         }
         self.contenders = kept;
         if self.contenders.is_empty() { self.failure.clone() } else { None }
@@ -448,7 +490,7 @@ impl ContenderPool {
 
 impl Drop for ContenderPool {
     fn drop(&mut self) {
-        for item in &self.contenders {
+        for item in &mut self.contenders {
             item.release();
         }
     }
@@ -475,12 +517,21 @@ fn contender_failure(status: ExitStatus, stderr: &str) -> String {
     if stderr.is_empty() { base } else { format!("{base}\n{stderr}") }
 }
 
+/// Whether a repeated spawn/replace loop inside one `ensure` call has already been surfaced to the UI.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RetryReport {
+    Quiet,
+    Reported,
+}
+
 /// Service.ensure() (packages/client/src/promise/service.ts:24-95).
 pub(super) fn ensure(opts: &EnsureOptions<'_>, disposed: &AtomicBool) -> Result<Endpoint, String> {
     let deadline = Instant::now() + opts.timing.promise_timeout;
     let mut pool = ContenderPool::new(opts.timing);
     let mut timeouts: Option<(Info, u32)> = None;
-    let mut announced = false;
+    let mut spawns: u32 = 0;
+    let mut replaces: u32 = 0;
+    let mut reported = RetryReport::Quiet;
 
     loop {
         if disposed.load(Ordering::Relaxed) {
@@ -503,19 +554,20 @@ pub(super) fn ensure(opts: &EnsureOptions<'_>, disposed: &AtomicBool) -> Result<
             };
             timeouts = Some((info.clone(), count));
             if count >= 3 {
-                if !announced {
-                    announced = true;
-                    eprintln!("opencode-rune: background service is unresponsive; replacing it");
-                }
+                eprintln!("opencode-rune: background service (pid {}) is unresponsive; replacing it", info.pid);
                 pty_handoff::clear(opts.file);
-                terminate(opts.file, info, opts.timing)?;
+                // Evict first so if `info.pid` is a contender of ours, its reaper reaps it immediately
+                // on exit instead of `wait_until_stopped` stalling on a Unix zombie.
                 pool.evict(info.pid);
+                terminate(opts.file, info, opts.timing)?;
                 pool.recruit_now();
                 timeouts = None;
             }
         } else {
             timeouts = None;
         }
+
+        let reaped_error = pool.reap();
 
         if let Some(svc) = reg.service {
             pool.service_answered();
@@ -526,32 +578,43 @@ pub(super) fn ensure(opts: &EnsureOptions<'_>, disposed: &AtomicBool) -> Result<
                     return Ok(svc.endpoint);
                 }
                 Decision::Replace { pty } => {
-                    if !announced {
-                        announced = true;
-                        eprintln!(
-                            "opencode-rune: replacing background service (version {:?} -> {:?})",
-                            svc.version, opts.version
-                        );
+                    replaces = replaces.saturating_add(1);
+                    eprintln!(
+                        "opencode-rune: replacing background service (pid {}, version {:?} -> {:?}, attempt #{replaces})",
+                        svc.info.pid, svc.version, opts.version
+                    );
+                    if replaces >= 2 && reported == RetryReport::Quiet {
+                        reported = RetryReport::Reported;
+                        (opts.on_retry)("Another OpenCode instance may be competing for the local background service.".into());
                     }
-                    let _ = stop(opts.file, pty, opts.timing);
                     pool.evict(svc.info.pid);
+                    let _ = stop(opts.file, pty, opts.timing);
                 }
                 Decision::Wait => {}
             }
         } else {
-            if let Some(failed) = pool.reap() {
+            if let Some(failed) = reaped_error {
                 return Err(failed);
             }
             // Match service-contender.ts:100-108: give a live booting registration one spawn
             // delay before competing, while a stale registration from a dead PID recruits at once.
             let live_reg = reg.info.as_ref().is_some_and(|i| process::is_alive(i.pid));
             if pool.should_recruit(live_reg) {
-                if !announced {
-                    announced = true;
-                    eprintln!("opencode-rune: starting local OpenCode background service");
-                }
+                spawns = spawns.saturating_add(1);
                 let child_env = pty_handoff::environment(opts.file, opts.env);
-                pool.add(Contender::spawn(opts.command, &child_env)?);
+                let contender = Contender::spawn(opts.command, &child_env)?;
+                if spawns == 1 {
+                    eprintln!("opencode-rune: starting local OpenCode background service (pid {})", contender.pid);
+                } else {
+                    eprintln!("opencode-rune: retrying local OpenCode background service start (attempt #{spawns}, pid {})", contender.pid);
+                    if reported == RetryReport::Quiet {
+                        reported = RetryReport::Reported;
+                        (opts.on_retry)(format!(
+                            "Retrying local background service startup (attempt #{spawns}). Another OpenCode instance may be replacing it."
+                        ));
+                    }
+                }
+                pool.add(contender);
             }
         }
 
