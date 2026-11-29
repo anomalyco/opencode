@@ -2,20 +2,20 @@
   "generated_at": "2026-11-30",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "e28bdb39e50d3724db70452ba465f5474d1c1f9b",
+  "upstream_head": "1dc0e28f4439da4101ef4fadb96c3d404d3ed459",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "701b624c58",
-  "post_1114_commit_count": 914,
+  "rune_desktop_head": "089053342b",
+  "post_1114_commit_count": 915,
   "post_1114_in_ledger": 342,
-  "post_1114_skipped": 572,
+  "post_1114_skipped": 573,
   "post_1114_skipped_breakdown": {
     "test-only": 43,
     "ci-bench-deps": 35,
     "docs-site-data": 101,
     "tui-only": 36,
     "cli-acp-only": 20,
-    "server-core-ai-codemode-internal": 337
+    "server-core-ai-codemode-internal": 338
   },
   "pre_1114_carryover_rows": 15,
   "total_ledger_rows": 363,
@@ -9127,7 +9127,7 @@
         "apps/desktop/src/shell/view/sidebar.rs",
         "apps/desktop/src/surfaces/automations/mod.rs"
       ],
-      "status_evidence": "Merged in #1727 (dev 381491fc28, head 91de7d7140, CI run 46305072556 green across guardrails + macOS/Win x64/Win arm64/Linux x64; Linux arm64 skipped): removes trailing automations-count text from sidebar.rs and unused active_count() from surfaces/automations/mod.rs.",
+      "status_evidence": "Merged in #1727 (dev 381491fc28, head 91de7d7140, CI run 46305072556 green across guardrails + macOS/Win x64/Win arm64/Linux x64; Linux arm64 skipped): removes trailing automations-count text from sidebar.rs and unused active_count() from surfaces/automations/mod.rs. Verified headless on Windows x64 PR build (run 46305072556, 3/3 exit 0, peak <= 0.38 GiB): --scene automations renders vertical-tabs-automations with only ['Automations'] and automations-count=null (before: ['Automations','4']), while the Automations list keeps Active 4 and toggling exits Route::Automations cleanly. Not run: real window, macOS, Linux.",
       "depends_on": "UP-285",
       "risks": "none",
       "workstream": "UPSTREAM"
