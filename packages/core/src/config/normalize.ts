@@ -155,10 +155,11 @@ export function normalize(input: unknown): Result {
   const migratedAgents = mergeMaps(legacyAgents, modeAgents, ["agents"], diagnostics)
   const nativeAgents = decodeMap(
     isRecord(input.agents)
-      ? mapValues(input.agents, (agent) =>
-          isRecord(agent) && agent.permissions !== undefined
-            ? { ...agent, permissions: renameTools(agent.permissions) }
-            : agent,
+      ? Object.fromEntries(
+          Object.entries(input.agents).map(([name, agent]) => [
+            name,
+            recoverAgentPermissions(name, agent, diagnostics),
+          ]),
         )
       : input.agents,
     ConfigAgent.Info,
@@ -570,6 +571,22 @@ function migrateTools(value: unknown, diagnostics: Diagnostic[]) {
     if (enabled === undefined) return []
     return [{ action: ConfigMigrateV1.normalizeAction(action), resource: "*", effect: enabled ? "allow" : "deny" }]
   })
+}
+
+// A bad rule must not fail the whole agent. Config validation rejects the file when an agent
+// fails, and the session then falls back to build, which has fewer restrictions.
+function recoverAgentPermissions(name: string, agent: unknown, diagnostics: Diagnostic[]) {
+  if (!isRecord(agent) || agent.permissions === undefined) return agent
+  return {
+    ...agent,
+    permissions: decodeList(
+      renameTools(agent.permissions),
+      Permission.Rule,
+      ["agents", name, "permissions"],
+      diagnostics,
+      decodeEncoded,
+    ),
+  }
 }
 
 // Native rules may still name the media tools by their old experimental names.

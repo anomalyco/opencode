@@ -364,6 +364,33 @@ describe("ConfigNormalize", () => {
     expect(JSON.stringify(result.diagnostics)).not.toContain("TOPSECRET")
   })
 
+  test("keeps an agent when one permission rule is malformed", () => {
+    const input = {
+      default_agent: "explore",
+      agents: {
+        explore: {
+          mode: "all",
+          permissions: [{ action: "subagent", resource: "explore", effect: "allow" }, ""],
+        },
+      },
+    }
+    const result = normalized(input)
+
+    expect(result.diagnostics).toEqual([
+      {
+        kind: "invalid",
+        path: ["agents", "explore", "permissions", "1"],
+        message: "skipped malformed recognized value",
+      },
+    ])
+    const config = decoded(input)
+    expect(config.default_agent).toBe("explore")
+    expect(config.agents?.explore).toEqual({
+      mode: "all",
+      permissions: [{ action: "subagent", resource: "explore", effect: "allow" }],
+    })
+  })
+
   test("recovers list items for skills, instructions, and permissions", () => {
     const result = normalized({
       skills: { paths: ["./skills", 1], urls: [false, "https://example.com/skills"] },
