@@ -6,11 +6,13 @@ const BTW_MAX_TIMER_MS = 2_147_483_647
 export function btwClientTimeout(timeout: number | false | undefined): number | undefined {
   if (timeout === false) return undefined
 
-  if (timeout === undefined) return BTW_GENERATE_TIMEOUT_MS
+  if (timeout === undefined || !Number.isFinite(timeout)) return BTW_GENERATE_TIMEOUT_MS
 
-  if (timeout > 0 && timeout <= BTW_MAX_TIMER_MS) return timeout
+  if (timeout > BTW_MAX_TIMER_MS) return undefined
 
-  return undefined
+  if (timeout > 0) return timeout
+
+  return BTW_GENERATE_TIMEOUT_MS
 }
 
 export type BtwChatModel = {

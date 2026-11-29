@@ -50,8 +50,11 @@ describe("btwClientTimeout", () => {
     [2_147_483_647, 2_147_483_647],
     [undefined, BTW_GENERATE_TIMEOUT_MS],
     [false, undefined],
-    [0, undefined],
-    [-5_000, undefined],
+    [0, BTW_GENERATE_TIMEOUT_MS],
+    [-5_000, BTW_GENERATE_TIMEOUT_MS],
+    [Number.POSITIVE_INFINITY, BTW_GENERATE_TIMEOUT_MS],
+    [Number.NEGATIVE_INFINITY, BTW_GENERATE_TIMEOUT_MS],
+    [Number.NaN, BTW_GENERATE_TIMEOUT_MS],
     [2_147_483_648, undefined],
   ]
 
