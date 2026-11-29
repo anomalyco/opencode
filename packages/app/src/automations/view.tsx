@@ -3,7 +3,7 @@ import { Icon } from "@opencode/ui/icon"
 import { Predicate } from "effect"
 import { createMemo, For, Show, type JSX } from "solid-js"
 import { useLanguage } from "@/runtime/i18n/language"
-import { formatDate, relativeTime, shortDuration, statusLabel } from "./format"
+import { formatDate, relativeTime, rowNote, statusLabel } from "./format"
 import type { AutomationItem } from "./model"
 
 export function AutomationListRow(props: {
@@ -14,22 +14,7 @@ export function AutomationListRow(props: {
 }) {
   const language = useLanguage()
   const row = () => props.entry.row
-
-  const note = () => {
-    if (row().status === "paused" && row().lastOutcome === "failed")
-      return { tone: "danger", icon: "warning", text: language.t("automations.note.failed") } as const
-
-    if (row().status === "done" && row().lastOutcome === "expired")
-      return { tone: "muted", icon: "clock", text: language.t("automations.note.ended") } as const
-
-    if (row().status !== "active") return
-
-    if (row().trigger.type === "event") return { tone: "live", text: language.t("automations.note.live") } as const
-
-    const next = row().nextDueAt
-
-    if (next) return { tone: "muted", text: shortDuration(next, language) } as const
-  }
+  const note = () => rowNote(row(), language)
 
   return (
     <button

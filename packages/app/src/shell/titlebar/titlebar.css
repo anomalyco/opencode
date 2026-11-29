@@ -35,7 +35,7 @@
     var(--v2-background-bg-layer-02);
 }
 
-[data-action="mobile-tabs-home"][data-state="pressed"] {
+:is([data-action="mobile-tabs-home"], [data-action="mobile-tabs-automations"])[data-state="pressed"] {
   background:
     linear-gradient(var(--v2-overlay-simple-overlay-pressed), var(--v2-overlay-simple-overlay-pressed)),
     var(--v2-background-bg-layer-02);

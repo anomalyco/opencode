@@ -419,9 +419,10 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
               language.t(settings.appearance.navigationPrototype() ? "sidebar.sessions" : "home.title")
 
             const automations = useAutomationSource()
+            const onAutomations = () => layout.route().type === "automations"
 
             const toggleAutomations = () =>
-              tabs.toggleAutomations({ automations: layout.route().type === "automations", current: currentTab() })
+              tabs.toggleAutomations({ automations: onAutomations(), current: currentTab() })
 
             const homeButton = (vertical = false) => (
               <Show
@@ -534,10 +535,10 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                       size="large"
                       class="!w-9 shrink-0"
                       icon={<Icon name="clock" />}
-                      state={layout.route().type === "automations" ? "pressed" : undefined}
+                      state={onAutomations() ? "pressed" : undefined}
                       onClick={toggleAutomations}
                       aria-label={language.t("automations.title")}
-                      aria-pressed={layout.route().type === "automations"}
+                      aria-pressed={onAutomations()}
                     />
                   </Tooltip>
                 }
@@ -548,7 +549,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                   label={language.t("automations.title")}
                   keybind={command.keybindParts("automations.open")}
                   count={automations.active()}
-                  pressed={layout.route().type === "automations"}
+                  pressed={onAutomations()}
                   onClick={toggleAutomations}
                 />
               </Show>
@@ -699,7 +700,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
             const currentTitle = () => {
               const tab = currentTab()
 
-              if (!tab) return language.t("home.title")
+              if (!tab) return language.t(onAutomations() ? "automations.title" : "home.title")
 
               if (tab.type === "draft") return language.t("session.tab.session")
               const value = session()
@@ -854,7 +855,15 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                                 class="flex h-7 min-w-0 flex-1 items-center gap-2 rounded-[6px] px-2 text-[13px] leading-4 text-v2-text-text-base focus-visible:-outline-offset-2 [app-region:no-drag]"
                                 aria-label={language.t("titlebar.tabs")}
                               >
-                                <Show when={currentTab()} fallback={<Icon name="sessions-stack" class="shrink-0" />}>
+                                <Show
+                                  when={currentTab()}
+                                  fallback={
+                                    <Icon
+                                      name={onAutomations() ? "clock" : "sessions-stack"}
+                                      class="shrink-0"
+                                    />
+                                  }
+                                >
                                   {(tab) => (
                                     <span
                                       data-slot="project-avatar-slot"
@@ -943,6 +952,24 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                                     >
                                       <Icon name="sessions-stack" />
                                       {language.t("home.title")}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      data-action="mobile-tabs-automations"
+                                      data-state={onAutomations() ? "pressed" : undefined}
+                                      aria-label={language.t("automations.title")}
+                                      aria-current={onAutomations() ? "page" : undefined}
+                                      class="flex h-7 w-full items-center gap-2 rounded-[6px] px-2 text-[13px] leading-4 text-v2-text-text-faint data-[state=pressed]:text-v2-text-text-base focus-visible:-outline-offset-2"
+                                      onClick={() => {
+                                        if (!onAutomations()) toggleAutomations()
+                                        closeMobileTabs()
+                                      }}
+                                    >
+                                      <Icon name="clock" class="shrink-0" />
+                                      <span class="min-w-0 truncate">{language.t("automations.title")}</span>
+                                      <Show when={automations.active()}>
+                                        <span class="ms-auto text-[12px] tabular-nums">{automations.active()}</span>
+                                      </Show>
                                     </button>
                                     <div class="flex items-center gap-1">
                                       <button

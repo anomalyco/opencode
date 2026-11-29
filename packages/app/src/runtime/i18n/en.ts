@@ -10,6 +10,8 @@ export const dict = {
   "automations.status.done": "Completed",
   "automations.status.expired": "Timed out",
   "automations.status.failed": "Paused after a failure",
+  "automations.status.activeFailed": "Active, last run failed",
+  "automations.status.doneFailed": "Failed",
   "automations.note.failed": "Failed",
   "automations.note.live": "Live",
   "automations.note.ended": "Ended",
