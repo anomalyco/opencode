@@ -21,7 +21,7 @@ import type {
 } from "@opencode/schema/generate"
 import { Money } from "@opencode/schema/money"
 import { SessionID } from "@opencode/schema/session-id"
-import { Context, Effect, Layer, Schema, Stream } from "effect"
+import { absurd, Context, Effect, Layer, Schema, Stream } from "effect"
 import { RequestExecutor } from "@opencode/ai/route"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { llmClient, requestExecutor } from "./effect/app-node-platform.js"
@@ -151,15 +151,7 @@ export const layer = Layer.effect(
     const runText = Effect.fn("Generate.text")(function* (input: TextInput) {
       const resolved = yield* resolver
         .resolve(input.model)
-        .pipe(
-          Effect.mapError((error) =>
-            input.model
-              ? resolutionError(input.model, "chat", error)
-              : error._tag === "Integration.Authorization"
-                ? error
-                : new UnavailableError({ message: error.message, service: error.providerID }),
-          ),
-        )
+        .pipe(Effect.mapError((error) => resolutionError(input.model, "chat", error)))
       if (!resolved && input.model) return yield* missing(input.model, "chat")
       if (!resolved)
         return yield* new UnavailableError({ message: "No model specified and no supported model is available" })
@@ -342,19 +334,49 @@ function plainJson(value: Record<string, unknown>): Record<string, unknown> {
   return JSON.parse(JSON.stringify(value))
 }
 
-function resolutionError(ref: Model.Ref, type: string, error: ModelResolver.Error) {
-  if (error._tag === "Integration.Authorization") return error
-  if (error._tag === "SessionRunnerModel.VariantUnavailableError")
-    return new InvalidRequestError({ message: error.message, field: "model.variant" })
-  if (error._tag === "SessionRunnerModel.UnsupportedPackageError")
-    return new UnsupportedModelError({
-      providerID: ref.providerID,
-      modelID: ref.id,
-      capability: type,
-      message: `${ref.providerID}/${ref.id} has no ${type} API opencode can call (package ${error.package})`,
-    })
-  return new InvalidRequestError({ message: error.message, field: "model" })
+function resolutionError(
+  ref: Model.Ref | undefined,
+  type: Model.Type,
+  error: ModelResolver.Error,
+): Error | Integration.AuthorizationError {
+  switch (error._tag) {
+    case "Integration.Authorization":
+      return error
+    case "SessionRunnerModel.VariantUnavailableError":
+      if (!ref) return new UnavailableError({ message: error.message, service: error.providerID })
+      return new InvalidRequestError({ message: error.message, field: "model.variant" })
+    case "SessionRunnerModel.UnsupportedPackageError":
+      if (!ref) return new UnavailableError({ message: error.message, service: error.providerID })
+      return new UnsupportedModelError({
+        providerID: ref.providerID,
+        modelID: ref.id,
+        capability: type,
+        message: `${ref.providerID}/${ref.id} has no ${type} API opencode can call (package ${error.package})`,
+      })
+    case "SessionRunnerModel.ModelConfigurationError":
+    case "SessionRunnerModel.ModelInitializationError":
+    case "SessionRunnerModel.UnresolvedProviderVariablesError":
+    case "SessionRunnerModel.UnsupportedCompactionError":
+      if (!ref) return new UnavailableError({ message: error.message, service: error.providerID })
+      return new InvalidRequestError({ message: error.message, field: "model" })
+    default:
+      return absurd(error)
+  }
 }
+
+const providerFailure = {
+  InvalidRequest: "invalid_request",
+  UnsupportedOperation: "provider",
+  Authentication: "authentication",
+  RateLimit: "rate_limit",
+  QuotaExceeded: "rate_limit",
+  ContentPolicy: "content_filter",
+  ProviderInternal: "provider",
+  Transport: "provider",
+  InvalidProviderOutput: "provider",
+  UnknownProvider: "provider",
+  Timeout: "provider",
+} satisfies Record<AIError["reason"]["_tag"], typeof ProviderFailure.Type>
 
 function providerError(ref: Model.Ref, error: AIError) {
   const reason = error.reason
@@ -373,12 +395,8 @@ function providerError(ref: Model.Ref, error: AIError) {
 }
 
 function failureReason(tag: AIError["reason"]["_tag"], status: number | undefined): typeof ProviderFailure.Type {
-  if (tag === "Authentication") return "authentication"
-  if (tag === "RateLimit" || tag === "QuotaExceeded") return "rate_limit"
-  if (tag === "ContentPolicy") return "content_filter"
-  if (tag === "InvalidRequest") return "invalid_request"
   if (tag === "ProviderInternal" && (status === 503 || status === 529)) return "overloaded"
-  return "provider"
+  return providerFailure[tag]
 }
 
 export const node = makeLocationNode({
