@@ -187,12 +187,12 @@ export type ParsedHello =
 
 /** A worker's first message: its hello, or why the home cannot serve it. */
 export const parseHello = (bytes: Uint8Array): ParsedHello => {
-  const unreadable: ParsedHello = { _tag: "Rejected", reason: { _tag: "ProtocolError" } }
+  const unreadable: ParsedHello = { _tag: "Rejected", reason: { type: "protocol-error" } }
   const message = Option.flatMap(decodeUtf8(bytes), decodeJson)
   const version = Option.flatMap(message, decodeHelloProtocol)
   if (Option.isNone(message) || Option.isNone(version)) return unreadable
   if (version.value.protocol !== PROTOCOL)
-    return { _tag: "Rejected", reason: { _tag: "ProtocolMismatch", worker: version.value.protocol, server: PROTOCOL } }
+    return { _tag: "Rejected", reason: { type: "protocol-mismatch", worker: version.value.protocol, server: PROTOCOL } }
   const hello = decodeHello(message.value)
   if (Option.isNone(hello)) return unreadable
   return { _tag: "Accepted", hello: hello.value }

@@ -373,14 +373,7 @@ export type ArtifactID = string
 
 export type ArtifactTime = { created: number; updated: number }
 
-export type MachineInfo = {
-  id: string
-  online: boolean
-  paired: boolean
-  os?: string
-  arch?: string
-  connection?: { kind: "websocket" | "iroh"; path?: "direct" | "relayed"; rtt?: number }
-}
+export type MachineRefusal = { type: "protocol-mismatch"; worker: number; server: number } | { type: "protocol-error" }
 
 export type MachineReach = { type: "url"; url: string }
 
@@ -1069,6 +1062,17 @@ export type ArtifactInfo = {
   url: string
   time: ArtifactTime
 }
+
+export type MachineStatus =
+  | { type: "unpaired" }
+  | { type: "offline" }
+  | {
+      type: "online"
+      os: string
+      arch: string
+      connection?: { kind: "websocket" | "iroh"; path?: "direct" | "relayed"; rtt?: number }
+    }
+  | { type: "incompatible"; reason: MachineRefusal }
 
 export type MachineInvite = {
   name: string
@@ -2437,6 +2441,8 @@ export type AutomationTrigger =
   | AutomationTriggerEvent
 
 export type ArtifactContent = { info: ArtifactInfo; files: { [x: string]: string } }
+
+export type MachineInfo = { id: string; status: MachineStatus }
 
 export type PushDevice = {
   id: PushDeviceID

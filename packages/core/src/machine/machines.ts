@@ -23,15 +23,25 @@ export const Name = Schema.String.check(
   Schema.makeFilter((name) => name !== Environment.localID, { expected: "a name other than local" }),
 )
 
+export const Status = Schema.Union([
+  /** Added, and no worker has joined it yet. */
+  Schema.Struct({ type: Schema.Literal("unpaired") }),
+  /** Joined, and no worker is connected. */
+  Schema.Struct({ type: Schema.Literal("offline") }),
+  Schema.Struct({
+    type: Schema.Literal("online"),
+    os: Schema.String,
+    arch: Schema.String,
+    connection: Schema.optionalKey(Machine.ConnectionInfo),
+  }),
+  /** The worker's last connection was refused, and none has been served since. */
+  Schema.Struct({ type: Schema.Literal("incompatible"), reason: Machine.Refusal }),
+])
+export type Status = typeof Status.Type
+
 export class Info extends Schema.Class<Info>("Machines.Info")({
   id: Environment.ID,
-  online: Schema.Boolean,
-  /** Whether the machine has joined with its key. Until then it is known by name only. */
-  paired: Schema.Boolean,
-  /** Last reported by the worker's hello, while it is online. */
-  os: Schema.optionalKey(Schema.String),
-  arch: Schema.optionalKey(Schema.String),
-  connection: Schema.optionalKey(Machine.ConnectionInfo),
+  status: Status,
 }) {}
 
 export class NotFound extends Schema.TaggedError<NotFound>()("Machines.NotFound", {
@@ -198,6 +208,15 @@ const layer = Layer.effect(
       { readonly from: Machine.Interface; readonly to: Machine.Interface; readonly token: string }
     >()
 
+    const status = (id: Environment.ID, current: Machine.Status): Status => {
+      if (current._tag === "Connected") {
+        const online = { type: "online", os: current.hello.os, arch: current.hello.arch } as const
+        return current.connection ? { ...online, connection: current.connection } : online
+      }
+      if (current._tag === "Refused") return { type: "incompatible", reason: current.reason }
+      return keys.has(id) ? { type: "offline" } : { type: "unpaired" }
+    }
+
     const revoke = (machine: Machine.Interface, grant: string) =>
       machine.peer({ type: "peer-revoke", token: grant }).pipe(Effect.ignore)
 
@@ -320,20 +339,7 @@ const layer = Layer.effect(
       list: Effect.fn("Machines.list")(function* () {
         return [...instances]
           .sort(([left], [right]) => left.localeCompare(right))
-          .map(([id, machine]) => {
-            const hello = machine.hello()
-            const connection = machine.describe()
-            return hello
-              ? new Info({
-                  id,
-                  online: true,
-                  paired: keys.has(id),
-                  os: hello.os,
-                  arch: hello.arch,
-                  ...(connection ? { connection } : {}),
-                })
-              : new Info({ id, online: false, paired: keys.has(id) })
-          })
+          .map(([id, machine]) => new Info({ id, status: status(id, machine.status()) }))
       }),
       get: Effect.fn("Machines.get")(function* (id) {
         const machine = instances.get(id)

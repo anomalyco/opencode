@@ -23,19 +23,19 @@ const MAX_STDIN_CHUNK_SIZE = 64 * 1024
 
 /** Why the home refused a worker that proved its key: it cannot serve the hello. */
 export const Refusal = Schema.Union([
-  Schema.TaggedStruct("ProtocolMismatch", { worker: Schema.Number, server: Schema.Number }),
+  Schema.Struct({ type: Schema.Literal("protocol-mismatch"), worker: Schema.Int, server: Schema.Int }),
   /** The first message could not be read as a hello. */
-  Schema.TaggedStruct("ProtocolError", {}),
+  Schema.Struct({ type: Schema.Literal("protocol-error") }),
 ])
 export type Refusal = typeof Refusal.Type
 
 export const describeRefusal = (refusal: Refusal) => {
-  switch (refusal._tag) {
-    case "ProtocolMismatch":
+  switch (refusal.type) {
+    case "protocol-mismatch":
       return `worker speaks protocol ${refusal.worker}, this server needs ${refusal.server}; ${
         refusal.worker < refusal.server ? "update opencode-worker on that machine" : "update OpenCode on this server"
       }`
-    case "ProtocolError":
+    case "protocol-error":
       return "worker sent a first message this server can't read; update opencode-worker on that machine"
   }
 }
@@ -104,6 +104,11 @@ export const ConnectionInfo = Schema.Struct({
   rtt: Schema.optionalKey(Schema.Number),
 })
 
+/** A machine's connection now: connected with its hello, or offline and why. */
+export type Status =
+  | Offline
+  | { readonly _tag: "Connected"; readonly hello: Hello; readonly connection?: typeof ConnectionInfo.Type }
+
 /** One connection from the worker, as the endpoint that accepted it hands it over. */
 export interface Connection {
   readonly describe?: () => typeof ConnectionInfo.Type
@@ -143,7 +148,7 @@ export interface Interface {
   readonly connected: Effect.Effect<Hello, NotSent>
   /** The hello of the connection being served, if there is one. */
   readonly hello: () => Hello | undefined
-  readonly describe: () => typeof ConnectionInfo.Type | undefined
+  readonly status: () => Status
   /** Sends one peer request on the current connection and waits for its answer. */
   readonly peer: (request: PeerRequest) => Effect.Effect<void, PeerFailed | NotSent | Unknown>
   /** The peer links that are up, as the current connection's hello and messages since report them. */
@@ -615,7 +620,11 @@ export const make = (id: Environment.ID): Interface => {
     connected,
     links: () => link()?.links ?? new Set(),
     hello: () => link()?.hello,
-    describe: () => link()?.describe?.(),
+    status: () => {
+      if (state._tag !== "Connected") return state
+      const connection = state.link.describe?.()
+      return { _tag: "Connected", hello: state.link.hello, ...(connection ? { connection } : {}) }
+    },
     // Its driver runs only argv, cwd and env, under the shell the worker names: `sh -c` when it names none, which is
     // the contract every worker can meet. The path rules and shell are read on each use, so a handle taken before the
     // worker first connected follows the machine it turns out to be.

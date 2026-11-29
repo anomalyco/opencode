@@ -274,9 +274,7 @@ it.effect("runs a command and reads a file through the link, with only ciphertex
       yield* tunnel.files.mkdir(`/work/${MARKER}`)
       yield* environment.files.write(`/work/${MARKER}/note`, text(`${MARKER}\n`))
       expect((yield* environment.files.read(`/work/${MARKER}/note`)).bytes).toEqual(text(`${MARKER}\n`))
-      expect((yield* machines.list()).map((machine) => [machine.id, machine.online, machine.paired])).toEqual([
-        [id, true, true],
-      ])
+      expect((yield* machines.list()).map((machine) => [machine.id, machine.status.type])).toEqual([[id, "online"]])
 
       const sent = tunnel.carriers.flatMap((carrier) => [...carrier.sent.byHome, ...carrier.sent.byWorker])
       // The handshake and the welcome, then the hello, started, output, exit and two fs replies up, and the start,
@@ -303,9 +301,9 @@ it.effect("serves a worker as the machine it paired as, whatever its hello says"
       expect(link.machine).toBe(box.id)
       expect(link.connection.hello).toEqual(HELLO)
       yield* Effect.forkChild(box.machines.connect(link.machine, link.connection), { startImmediately: true })
-      expect((yield* box.machines.list()).map((machine) => [machine.id, machine.online])).toEqual([
-        [box.id, true],
-        [gpu.id, false],
+      expect((yield* box.machines.list()).map((machine) => [machine.id, machine.status.type])).toEqual([
+        [box.id, "online"],
+        [gpu.id, "offline"],
       ])
     }),
   ),
@@ -763,6 +761,9 @@ for (const protocol of [2, 4]) {
         expect(JSON.stringify(logs)).toContain(
           `Refused machine version-test: worker speaks protocol ${protocol}, this server needs 3; ${update}`,
         )
+        expect((yield* paired.machines.list()).map((machine) => machine.status)).toEqual([
+          { type: "incompatible", reason: { type: "protocol-mismatch", worker: protocol, server: 3 } },
+        ])
         const offline = yield* paired.machines.home(paired.id).pipe(Effect.flip)
         expect(offline.message).toBe(
           `version-test is offline, command not sent: worker speaks protocol ${protocol}, this server needs 3; ${update}`,
