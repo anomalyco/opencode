@@ -334,19 +334,13 @@ function plainJson(value: Record<string, unknown>): Record<string, unknown> {
   return JSON.parse(JSON.stringify(value))
 }
 
-function resolutionError(
-  ref: Model.Ref | undefined,
-  type: Model.Type,
-  error: ModelResolver.Error,
-): Error | Integration.AuthorizationError {
+function resolutionError(ref: Model.Ref | undefined, type: Model.Type, error: ModelResolver.Error) {
+  if (error._tag === "Integration.Authorization") return error
+  if (!ref) return new UnavailableError({ message: error.message, service: error.providerID })
   switch (error._tag) {
-    case "Integration.Authorization":
-      return error
     case "SessionRunnerModel.VariantUnavailableError":
-      if (!ref) return new UnavailableError({ message: error.message, service: error.providerID })
       return new InvalidRequestError({ message: error.message, field: "model.variant" })
     case "SessionRunnerModel.UnsupportedPackageError":
-      if (!ref) return new UnavailableError({ message: error.message, service: error.providerID })
       return new UnsupportedModelError({
         providerID: ref.providerID,
         modelID: ref.id,
@@ -357,16 +351,14 @@ function resolutionError(
     case "SessionRunnerModel.ModelInitializationError":
     case "SessionRunnerModel.UnresolvedProviderVariablesError":
     case "SessionRunnerModel.UnsupportedCompactionError":
-      if (!ref) return new UnavailableError({ message: error.message, service: error.providerID })
       return new InvalidRequestError({ message: error.message, field: "model" })
     default:
-      return absurd(error)
+      return absurd<never>(error)
   }
 }
 
 const providerFailure = {
   InvalidRequest: "invalid_request",
-  UnsupportedOperation: "provider",
   Authentication: "authentication",
   RateLimit: "rate_limit",
   QuotaExceeded: "rate_limit",
@@ -376,7 +368,7 @@ const providerFailure = {
   InvalidProviderOutput: "provider",
   UnknownProvider: "provider",
   Timeout: "provider",
-} satisfies Record<AIError["reason"]["_tag"], typeof ProviderFailure.Type>
+} satisfies Record<Exclude<AIError["reason"]["_tag"], "UnsupportedOperation">, typeof ProviderFailure.Type>
 
 function providerError(ref: Model.Ref, error: AIError) {
   const reason = error.reason
@@ -387,16 +379,14 @@ function providerError(ref: Model.Ref, error: AIError) {
   const retryAfterMs = "retryAfterMs" in reason ? reason.retryAfterMs : undefined
   return new ProviderRequestError({
     providerID: ref.providerID,
-    reason: failureReason(reason._tag, status),
+    reason:
+      reason._tag === "ProviderInternal" && (status === 503 || status === 529)
+        ? "overloaded"
+        : providerFailure[reason._tag],
     message: reason.message,
     ...(status === undefined ? {} : { status }),
     ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
   })
-}
-
-function failureReason(tag: AIError["reason"]["_tag"], status: number | undefined): typeof ProviderFailure.Type {
-  if (tag === "ProviderInternal" && (status === 503 || status === 529)) return "overloaded"
-  return providerFailure[tag]
 }
 
 export const node = makeLocationNode({
