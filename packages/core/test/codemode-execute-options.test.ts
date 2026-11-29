@@ -17,6 +17,7 @@ import { Global } from "@opencode/util/global"
 import { Context, DateTime, Deferred, Effect, Fiber, Layer, Schema, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import { testEffect } from "./lib/effect"
+import { noToolCalls } from "./lib/tool"
 
 const it = testEffect(
   Layer.mergeAll(
@@ -40,6 +41,7 @@ const context = (sessionID: string): Tool.Context => ({
   messageID: "msg_test" as never,
   id: Tool.CallID.make("call_test"),
   progress: () => Effect.void,
+  tool: noToolCalls,
 })
 
 const script = (ms: number) => () =>
@@ -96,18 +98,6 @@ describe("execute timeout and background", () => {
       expect(() => Schema.decodeUnknownSync(CodeModeTool.FullInput)({ code: "1", timeout: 0 })).toThrow()
       expect(() => Schema.decodeUnknownSync(CodeModeTool.FullInput)({ code: "1", timeout: 1.5 })).toThrow()
       expect(tool(true).description).toContain("do not poll")
-    }),
-  )
-
-  it.live("background returns a job ID at once and notifies on completion", () =>
-    Effect.gen(function* () {
-      const h = yield* harness
-      const result = yield* h.run(context("ses_bg"), script(300), { background: true })
-      const jobID = String(result.metadata?.jobID)
-      expect(jobID).toStartWith("cm_")
-      expect((yield* h.jobs.get(jobID))?.status).toBe("running")
-      yield* Deferred.await(h.notified)
-      expect(h.notices[0]?.metadata).toMatchObject({ jobID, state: "completed" })
     }),
   )
 

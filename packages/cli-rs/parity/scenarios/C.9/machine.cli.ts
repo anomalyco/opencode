@@ -1,6 +1,6 @@
 // `machine` against the registered service: `add` prints only the join string off a terminal and sends the server's
 // URLs as link addresses, reachable ones first (or the `--url` given alone); `list` aligns its columns and says how
-// each connected machine connects; `remove` confirms; the bare group prints its help.
+// each online machine connects and why one is incompatible; `remove` confirms; the bare group prints its help.
 import { defineCli } from "../../cli/run"
 import type { Logged } from "../../lib/fake-server"
 import { env, info, register, script } from "../C.8/fixture"
@@ -37,15 +37,23 @@ export default defineCli({
           data: [
             {
               id: "gpu",
-              paired: true,
-              online: true,
-              os: "linux",
-              arch: "x64",
-              connection: { kind: "iroh", path: "direct", rtt: 81.6 },
+              status: {
+                type: "online",
+                os: "linux",
+                arch: "x64",
+                connection: { kind: "iroh", path: "direct", rtt: 81.6 },
+              },
             },
-            { id: "laptop", paired: true, online: false, connection: { kind: "websocket" } },
-            { id: "worker", paired: false, online: false, os: "darwin" },
-            { id: "relay", paired: true, online: true, connection: { kind: "websocket" } },
+            { id: "laptop", status: { type: "offline" } },
+            { id: "worker", status: { type: "unpaired" } },
+            {
+              id: "relay",
+              status: { type: "online", os: "darwin", arch: "arm64", connection: { kind: "websocket" } },
+            },
+            {
+              id: "pro",
+              status: { type: "incompatible", reason: { type: "protocol-mismatch", worker: 2, server: 3 } },
+            },
           ],
         },
       },
