@@ -87,17 +87,16 @@ export const fromConnection = Effect.fn("WorkerClient.fromConnection")(function*
 ) {
   const machine = existing ?? Machine.make(id)
   if (!existing) {
-    yield* Effect.addFinalizer(() => Effect.sync(() => machine.close(new Machine.NotSent({ machine: id }))))
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => machine.close(new Machine.NotSent({ machine: id, offline: { _tag: "Disconnected" } }))),
+    )
   }
   yield* Effect.forkScoped(machine.connect(connection), { startImmediately: true })
   return {
     spawner: machine.environment.spawner,
     overrides: machine.environment.files,
-    options: {
-      path: machine.environment.path,
-      shell: machine.environment.shell,
-      home: machine.environment.home,
-    },
+    // The machine this connection's hello describes. Home follows the machine's newest connection, failing offline.
+    options: { ...Machine.rules(connection.hello), home: machine.environment.home },
   } satisfies Environment.Driver
 })
 
@@ -227,9 +226,11 @@ export const stdio = Effect.fn("WorkerClient.stdio")(function* (
   const environmentID = Environment.ID.make(id)
   const pull = yield* Stream.toPull(decodeStdioFrames(io.stdout))
   const first = yield* pull.pipe(
-    Effect.flatMap((batch) =>
-      Effect.map(Link.decodeHello(environmentID, batch[0]), (hello) => ({ hello, rest: batch.slice(1) })),
-    ),
+    Effect.flatMap((batch) => {
+      const parsed = Link.parseHello(batch[0])
+      if (parsed._tag === "Accepted") return Effect.succeed({ hello: parsed.hello, rest: batch.slice(1) })
+      return Link.logRefusal(environmentID, parsed.reason).pipe(Effect.andThen(Effect.fail(new Link.Refused())))
+    }),
     Effect.timeout(HELLO_DEADLINE),
     Effect.catchCause(() => Effect.fail(new Link.Refused())),
   )

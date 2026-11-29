@@ -115,8 +115,8 @@ describe("MachineTools", () => {
 
       expect(yield* list(registry)).toEqual({
         machines: [
-          { id: "gpu", online: true, paired: true, os: "linux", arch: "x64" },
-          { id: "pro", online: false, paired: false },
+          { id: "gpu", status: { type: "online", os: "linux", arch: "x64" } },
+          { id: "pro", status: { type: "unpaired" } },
         ],
       })
     }),

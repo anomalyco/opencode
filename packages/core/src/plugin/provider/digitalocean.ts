@@ -129,11 +129,11 @@ export const DigitalOceanPlugin = define({
       load: Effect.fn("DigitalOceanPlugin.load")(function* (current, options) {
         const { connection, credential } = yield* activeCredential(ctx, integrationID)
         if (!connection || credential?.type !== "oauth" || credential.methodID !== methodID)
-          return { connection, value: { routers: [] } }
+          return { connection, value: { routers: [] }, poll: false }
         const key = `digitalocean:${IntegrationConnection.key(connection)}`
         // An expired token cannot be refreshed, so it keeps the routers already loaded for the connection.
         if (credential.expires !== 0 && credential.expires <= (yield* Clock.currentTimeMillis))
-          return { connection, value: current.key === key ? current : { key, routers: [] } }
+          return { connection, value: current.key === key ? current : { key, routers: [] }, poll: false }
         const routers = yield* cache
           .get({
             key,

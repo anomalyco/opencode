@@ -8,6 +8,7 @@ import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 import { Clock, DateTime, Effect, Option, Schema } from "effect"
 import path from "path"
+import { Environment } from "../environment/index.js"
 import { Flag } from "../flag.js"
 import { Reference } from "../reference.js"
 
@@ -55,6 +56,8 @@ export const Plugin = define({
   id: "opencode.home-memory",
   effect: Effect.fn("HomeMemoryPlugin")(function* (ctx) {
     if (!(yield* Flag.enabled("home_memory"))) return
+    const environment = yield* Effect.serviceOption(Environment.Service)
+    if (Option.isSome(environment) && !environment.value.local) return
     const global = yield* Global.Service
     if (path.resolve(ctx.location.directory) !== path.resolve(global.home)) return
     const fs = yield* FSUtil.Service

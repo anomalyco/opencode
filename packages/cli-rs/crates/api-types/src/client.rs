@@ -320,7 +320,7 @@ pub fn session_synthetic(input: &SessionSyntheticInput) -> Call<SessionSynthetic
 
 /// `POST /api/session/:sessionID/shell` (`shell`)
 pub fn session_shell(input: &SessionShellInput) -> Call<()> {
-    let mut call = Call::new("POST", String::new(), Reply::Empty, 204, &[400, 401, 404]);
+    let mut call = Call::new("POST", String::new(), Reply::Empty, 204, &[400, 401, 404, 503]);
     call.path = format!("/api/session/{}/shell", call.param(&input.session_id));
     call.object();
     if let Some(value) = &input.id {
@@ -1240,7 +1240,7 @@ pub fn permission_reply(input: &PermissionReplyInput) -> Call<()> {
 
 /// `GET /api/fs/read/*` (`read`)
 pub fn file_read(input: &FileReadInput) -> Call<bytes::Bytes> {
-    let mut call = Call::new("GET", String::new(), Reply::Binary, 200, &[400, 401, 404]);
+    let mut call = Call::new("GET", String::new(), Reply::Binary, 200, &[400, 401, 404, 503]);
     call.path = format!("/api/fs/read/{}", path_wildcard(&input.path));
     if let Some(value) = &input.location {
         call.query("location", value);
@@ -1250,7 +1250,7 @@ pub fn file_read(input: &FileReadInput) -> Call<bytes::Bytes> {
 
 /// `GET /api/fs/list` (`list`)
 pub fn file_list(input: &FileListInput) -> Call<FileListOutput> {
-    let mut call = Call::new("GET", "/api/fs/list".to_owned(), Reply::Json, 200, &[400, 401, 404]);
+    let mut call = Call::new("GET", "/api/fs/list".to_owned(), Reply::Json, 200, &[400, 401, 404, 503]);
     if let Some(value) = &input.location {
         call.query("location", value);
     }
@@ -1262,7 +1262,7 @@ pub fn file_list(input: &FileListInput) -> Call<FileListOutput> {
 
 /// `GET /api/fs/find` (`find`)
 pub fn file_find(input: &FileFindInput) -> Call<FileFindOutput> {
-    let mut call = Call::new("GET", "/api/fs/find".to_owned(), Reply::Json, 200, &[400, 401, 404]);
+    let mut call = Call::new("GET", "/api/fs/find".to_owned(), Reply::Json, 200, &[400, 401, 404, 503]);
     if let Some(value) = &input.location {
         call.query("location", value);
     }
@@ -1278,7 +1278,7 @@ pub fn file_find(input: &FileFindInput) -> Call<FileFindOutput> {
 
 /// `POST /api/experimental/fs/write` (`write`)
 pub fn experimental_file_write(input: &ExperimentalFileWriteInput) -> Call<ExperimentalFileWriteOutput> {
-    let mut call = Call::new("POST", "/api/experimental/fs/write".to_owned(), Reply::Json, 200, &[400, 401, 404]);
+    let mut call = Call::new("POST", "/api/experimental/fs/write".to_owned(), Reply::Json, 200, &[400, 401, 404, 503]);
     if let Some(value) = &input.location {
         call.query("location", value);
     }
@@ -1371,7 +1371,7 @@ pub fn pty_list(input: &PtyListInput) -> Call<PtyListOutput> {
 
 /// `POST /api/pty` (`create`)
 pub fn pty_create(input: &PtyCreateInput) -> Call<PtyCreateOutput> {
-    let mut call = Call::new("POST", "/api/pty".to_owned(), Reply::Json, 200, &[400, 401, 404]);
+    let mut call = Call::new("POST", "/api/pty".to_owned(), Reply::Json, 200, &[400, 401, 404, 503]);
     call.object();
     if let Some(value) = &input.location {
         call.query("location", value);
@@ -1908,22 +1908,19 @@ pub fn experimental_push_settings_set(
     call
 }
 
-/// `POST /api/experimental/space/:space/write` (`space.write`)
+/// `POST /api/experimental/space/write` (`space.write`)
 pub fn experimental_space_write(input: &ExperimentalSpaceWriteInput) -> Call<ExperimentalSpaceWriteOutput> {
-    let mut call = Call::new("POST", String::new(), Reply::Json, 200, &[400, 401]);
-    call.path = format!("/api/experimental/space/{}/write", call.param(&input.space));
+    let mut call = Call::new("POST", "/api/experimental/space/write".to_owned(), Reply::Json, 200, &[400, 401]);
     call.object();
     call.field("changes", &input.changes);
     call
 }
 
-/// `GET /api/experimental/space/:space` (`space.sync`)
+/// `POST /api/experimental/space/sync` (`space.sync`)
 pub fn experimental_space_sync(input: &ExperimentalSpaceSyncInput) -> Call<ExperimentalSpaceSyncOutput> {
-    let mut call = Call::new("GET", String::new(), Reply::Json, 200, &[400, 401]);
-    call.path = format!("/api/experimental/space/{}", call.param(&input.space));
-    if let Some(value) = &input.cursor {
-        call.query("cursor", value);
-    }
+    let mut call = Call::new("POST", "/api/experimental/space/sync".to_owned(), Reply::Json, 200, &[400, 401]);
+    call.object();
+    call.field("spaces", &input.spaces);
     call
 }
 
@@ -3231,18 +3228,10 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
             .cast())
         })()),
         "experimental.space.write" => Some((|| {
-            Ok(experimental_space_write(&ExperimentalSpaceWriteInput {
-                space: field(input, "space")?,
-                changes: field(input, "changes")?,
-            })
-            .cast())
+            Ok(experimental_space_write(&ExperimentalSpaceWriteInput { changes: field(input, "changes")? }).cast())
         })()),
         "experimental.space.sync" => Some((|| {
-            Ok(experimental_space_sync(&ExperimentalSpaceSyncInput {
-                space: field(input, "space")?,
-                cursor: field(input, "cursor")?,
-            })
-            .cast())
+            Ok(experimental_space_sync(&ExperimentalSpaceSyncInput { spaces: field(input, "spaces")? }).cast())
         })()),
         "experimental.space.subscribe" => Some((|| {
             Ok(experimental_space_subscribe(&ExperimentalSpaceSubscribeInput {
