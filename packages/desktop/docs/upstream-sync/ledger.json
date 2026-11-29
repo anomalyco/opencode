@@ -2,12 +2,12 @@
   "generated_at": "2026-11-30",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "1dc0e28f4439da4101ef4fadb96c3d404d3ed459",
+  "upstream_head": "cf3ad942c0026e0125a6f112d0f429a720a0d12b",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "089053342b",
-  "post_1114_commit_count": 915,
-  "post_1114_in_ledger": 342,
+  "rune_desktop_head": "50a51fcf71",
+  "post_1114_commit_count": 916,
+  "post_1114_in_ledger": 343,
   "post_1114_skipped": 573,
   "post_1114_skipped_breakdown": {
     "test-only": 43,
@@ -18,10 +18,10 @@
     "server-core-ai-codemode-internal": 338
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 363,
+  "total_ledger_rows": 364,
   "status_counts": {
     "have it": 269,
-    "not applicable": 92,
+    "not applicable": 93,
     "differs on purpose": 1,
     "partly": 1,
     "missing": 0
@@ -9129,6 +9129,35 @@
       ],
       "status_evidence": "Merged in #1727 (dev 381491fc28, head 91de7d7140, CI run 46305072556 green across guardrails + macOS/Win x64/Win arm64/Linux x64; Linux arm64 skipped): removes trailing automations-count text from sidebar.rs and unused active_count() from surfaces/automations/mod.rs. Verified headless on Windows x64 PR build (run 46305072556, 3/3 exit 0, peak <= 0.38 GiB): --scene automations renders vertical-tabs-automations with only ['Automations'] and automations-count=null (before: ['Automations','4']), while the Automations list keeps Active 4 and toggling exits Route::Automations cleanly. Not run: real window, macOS, Linux.",
       "depends_on": "UP-285",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-343",
+      "window": "post-1120",
+      "pr": 67186,
+      "sha": "cf3ad942c0",
+      "title": "chore(release): v2.4.3",
+      "merged": "2026-11-29",
+      "packages": [
+        "app",
+        "desktop",
+        "ui",
+        "session-ui",
+        "gui-plugins",
+        "client",
+        "plugin"
+      ],
+      "main_files": [
+        "CHANGELOG.md",
+        "packages/app/package.json",
+        "packages/desktop/package.json"
+      ],
+      "summary": "Automated v2.4.3 release version bump across workspace package.json files, bun.lock, and CHANGELOG.md.",
+      "size": "XS",
+      "status": "not applicable",
+      "status_evidence": "Not applicable to Rune desktop: automated npm/workspace version bump and CHANGELOG.md entry for anomalyco/opencode v2.4.3; no runtime code changes.",
+      "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
     }
