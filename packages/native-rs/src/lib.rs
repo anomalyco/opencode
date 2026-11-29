@@ -1,11 +1,24 @@
 pub mod diff_ops;
 pub mod ffi;
+pub mod file_index;
 pub mod scanner;
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use ffi::{FfiBuf, read_str};
 
 use scanner::{FindFilesInput, GrepInput, find_files, grep_files, skill_scan};
+use file_index::FileIndex;
 use scanner::{STATUS_ERROR, STATUS_OK};
+
+static NEXT_INDEX_ID: AtomicU64 = AtomicU64::new(1);
+static INDEX_TABLE: LazyLock<Mutex<HashMap<u64, Arc<FileIndex>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn get_index(id: u64) -> Option<Arc<FileIndex>> {
+    INDEX_TABLE.lock().ok()?.get(&id).cloned()
+}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn opencode_native_abi_version() -> u32 {
@@ -68,6 +81,154 @@ pub unsafe extern "C" fn opencode_skill_scan(
     };
     let files = skill_scan(root);
     unsafe { FfiBuf::write_json(out, &files, STATUS_OK) }
+}
+
+// ============================================================================
+// Compact Arena FileIndex (RAM-optimized Fuzzy File Search)
+// ============================================================================
+
+#[unsafe(no_mangle)]
+pub extern "C" fn opencode_index_create() -> u64 {
+    let id = NEXT_INDEX_ID.fetch_add(1, Ordering::Relaxed);
+    if let Ok(mut table) = INDEX_TABLE.lock() {
+        table.insert(id, Arc::new(FileIndex::new()));
+    }
+    id
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn opencode_index_destroy(id: u64) {
+    if let Ok(mut table) = INDEX_TABLE.lock() {
+        table.remove(&id);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn opencode_index_refresh(
+    id: u64,
+    json_ptr: *const u8,
+    json_len: usize,
+    out: *mut FfiBuf,
+) -> u32 {
+    let Some(index) = get_index(id) else {
+        return unsafe { FfiBuf::write_string(out, "invalid index handle".to_owned(), STATUS_ERROR) };
+    };
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RefreshInput {
+        cwd: String,
+        #[serde(default)]
+        hidden: bool,
+        limit: usize,
+        #[serde(default)]
+        exclude: Vec<String>,
+        #[serde(default = "default_sep")]
+        sep: char,
+    }
+    fn default_sep() -> char {
+        '/'
+    }
+    let raw = match unsafe { read_str(json_ptr, json_len) } {
+        Ok(s) => s,
+        Err(e) => return unsafe { FfiBuf::write_string(out, e, STATUS_ERROR) },
+    };
+    let input: RefreshInput = match serde_json::from_str(raw) {
+        Ok(v) => v,
+        Err(e) => return unsafe { FfiBuf::write_string(out, e.to_string(), STATUS_ERROR) },
+    };
+    match index.refresh(&input.cwd, input.hidden, input.limit, input.exclude, input.sep) {
+        Ok(count) => unsafe { FfiBuf::write_json(out, &count, STATUS_OK) },
+        Err(e) => unsafe { FfiBuf::write_string(out, e, STATUS_ERROR) },
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn opencode_index_populate(
+    id: u64,
+    json_ptr: *const u8,
+    json_len: usize,
+    out: *mut FfiBuf,
+) -> u32 {
+    let Some(index) = get_index(id) else {
+        return unsafe { FfiBuf::write_string(out, "invalid index handle".to_owned(), STATUS_ERROR) };
+    };
+    #[derive(serde::Deserialize)]
+    struct PopulateInput {
+        paths: Vec<String>,
+        sep: Option<char>,
+    }
+    let raw = match unsafe { read_str(json_ptr, json_len) } {
+        Ok(s) => s,
+        Err(e) => return unsafe { FfiBuf::write_string(out, e, STATUS_ERROR) },
+    };
+    let input: PopulateInput = match serde_json::from_str(raw) {
+        Ok(v) => v,
+        Err(e) => return unsafe { FfiBuf::write_string(out, e.to_string(), STATUS_ERROR) },
+    };
+    match index.populate_from_paths(&input.paths, input.sep.unwrap_or('/')) {
+        Ok(count) => unsafe { FfiBuf::write_json(out, &count, STATUS_OK) },
+        Err(e) => unsafe { FfiBuf::write_string(out, e, STATUS_ERROR) },
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn opencode_index_populate_lines(
+    id: u64,
+    lines_ptr: *const u8,
+    lines_len: usize,
+    sep_code: u32,
+    out: *mut FfiBuf,
+) -> u32 {
+    let Some(index) = get_index(id) else {
+        return unsafe { FfiBuf::write_string(out, "invalid index handle".to_owned(), STATUS_ERROR) };
+    };
+    let bytes = if lines_len == 0 {
+        &[][..]
+    } else if lines_ptr.is_null() {
+        return unsafe { FfiBuf::write_string(out, "null pointer".to_owned(), STATUS_ERROR) };
+    } else {
+        // SAFETY: Caller passes valid UTF-8 `(lines_ptr, lines_len)` for the duration of the FFI call.
+        unsafe { std::slice::from_raw_parts(lines_ptr, lines_len) }
+    };
+    let sep = char::from_u32(sep_code).unwrap_or('/');
+    match index.populate_from_delimited_bytes(bytes, sep) {
+        Ok(count) => unsafe { FfiBuf::write_json(out, &count, STATUS_OK) },
+        Err(e) => unsafe { FfiBuf::write_string(out, e, STATUS_ERROR) },
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn opencode_index_search(
+    id: u64,
+    query_ptr: *const u8,
+    query_len: usize,
+    kind: i32,
+    limit: usize,
+    out: *mut FfiBuf,
+) -> u32 {
+    let Some(index) = get_index(id) else {
+        return unsafe { FfiBuf::write_string(out, "invalid index handle".to_owned(), STATUS_ERROR) };
+    };
+    let query = match unsafe { read_str(query_ptr, query_len) } {
+        Ok(s) => s,
+        Err(e) => return unsafe { FfiBuf::write_string(out, e, STATUS_ERROR) },
+    };
+    let filter = match kind {
+        0 => Some(0u8),
+        1 => Some(1u8),
+        _ => None,
+    };
+    let hits = index.search(query, filter, limit);
+    unsafe { FfiBuf::write_json(out, &hits, STATUS_OK) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn opencode_index_stats(id: u64, out: *mut FfiBuf) -> u32 {
+    let Some(index) = get_index(id) else {
+        return unsafe { FfiBuf::write_string(out, "invalid index handle".to_owned(), STATUS_ERROR) };
+    };
+    let stats = index.stats();
+    unsafe { FfiBuf::write_json(out, &stats, STATUS_OK) }
 }
 
 #[unsafe(no_mangle)]

@@ -7,6 +7,9 @@ import {
   STATUS_OK,
   type NativeBackend,
   type NativeProcessMemoryInfo,
+  type NativeFileIndex,
+  type NativeIndexStats,
+  type NativeSearchHit,
   type NativeFindInput,
   type NativeGrepInput,
   type NativeGrepMatch,
@@ -44,6 +47,19 @@ function loadSymbols() {
       opencode_scan_find: { args: [FFIType.ptr, FFIType.u64, FFIType.ptr], returns: FFIType.u32 },
       opencode_scan_grep: { args: [FFIType.ptr, FFIType.u64, FFIType.ptr], returns: FFIType.u32 },
       opencode_skill_scan: { args: [FFIType.ptr, FFIType.u64, FFIType.ptr], returns: FFIType.u32 },
+      opencode_index_create: { args: [], returns: FFIType.u64 },
+      opencode_index_destroy: { args: [FFIType.u64], returns: FFIType.void },
+      opencode_index_refresh: { args: [FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.ptr], returns: FFIType.u32 },
+      opencode_index_populate: { args: [FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.ptr], returns: FFIType.u32 },
+      opencode_index_populate_lines: {
+        args: [FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.u32, FFIType.ptr],
+        returns: FFIType.u32,
+      },
+      opencode_index_search: {
+        args: [FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.i32, FFIType.u64, FFIType.ptr],
+        returns: FFIType.u32,
+      },
+      opencode_index_stats: { args: [FFIType.u64, FFIType.ptr], returns: FFIType.u32 },
     }).symbols
   } catch {
     return undefined
@@ -120,6 +136,47 @@ export const native: NativeBackend = {
     const s = requireSymbols()
     const arg = encodeArg(root)
     return callOutJson<string[]>(s, (out) => s.opencode_skill_scan(arg.address, arg.len, out))
+  },
+  createFileIndex: (): NativeFileIndex => {
+    const s = requireSymbols()
+    let handle: bigint | null = s.opencode_index_create()
+    const check = () => {
+      if (handle === null || handle === 0n) throw new NativeError(1, "FileIndex already destroyed")
+      return handle
+    }
+    return {
+      refresh: (input) => {
+        const h = check()
+        const arg = encodeArg(JSON.stringify(input))
+        return callOutJson<number>(s, (out) => s.opencode_index_refresh(h, arg.address, arg.len, out))
+      },
+      populate: (paths, sep = "/") => {
+        const h = check()
+        const lines = encodeArg(paths.join("\n"))
+        const sepCode = sep.codePointAt(0) ?? 47
+        return callOutJson<number>(s, (out) =>
+          s.opencode_index_populate_lines(h, lines.address, lines.len, sepCode, out),
+        )
+      },
+      search: (query, type, limit) => {
+        const h = check()
+        const q = encodeArg(query)
+        const kind = type === "file" ? 0 : type === "directory" ? 1 : -1
+        return callOutJson<NativeSearchHit[]>(s, (out) =>
+          s.opencode_index_search(h, q.address, q.len, kind, limit, out),
+        )
+      },
+      stats: () => {
+        const h = check()
+        return callOutJson<NativeIndexStats>(s, (out) => s.opencode_index_stats(h, out))
+      },
+      destroy: () => {
+        if (handle !== null && handle !== 0n) {
+          s.opencode_index_destroy(handle)
+          handle = null
+        }
+      },
+    }
   },
   countPatch: (patch) => {
     const s = requireSymbols()

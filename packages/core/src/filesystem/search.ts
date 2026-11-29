@@ -4,11 +4,12 @@ import { makeLocationNode } from "@opencode/util/effect/app-node"
 import path from "path"
 import { Clock, Context, Deferred, Duration, Effect, Layer, Scope } from "effect"
 import { Fff } from "#fff"
+import { native } from "#native"
 import fuzzysort from "fuzzysort"
 import { FileSystem } from "@opencode/schema/filesystem"
 import { Environment } from "../environment/index.js"
 import { Location } from "../location.js"
-import { Ripgrep } from "../ripgrep.js"
+import { NATIVE_RIPGREP, Ripgrep } from "../ripgrep.js"
 import { RelativePath } from "../schema.js"
 import { UnavailableError } from "./error.js"
 import { Protected } from "./protected.js"
@@ -228,18 +229,101 @@ export const makeFffLayer = (create: CreatePicker) =>
 
 export const fffLayer = makeFffLayer(Fff.create)
 
+/** Compact Rust-arena FileIndex layer avoiding JS heap `fuzzysort.Prepared` maps and subprocess spawns. */
+export const nativeRustLayer = Layer.effect(
+  Service,
+  Effect.gen(function* () {
+    const location = yield* Location.Service
+    const environment = yield* Environment.Service
+    const scope = yield* Scope.Scope
+    const clock = yield* Clock.Clock
+    const sep = (environment.path ?? path).sep
+    const home = environment.local && Protected.isHome(location.directory)
+    const index = native.createFileIndex()
+    let initialized = false
+    let closed = false
+    let settledAt = Number.NEGATIVE_INFINITY
+    let refreshing: Deferred.Deferred<void> | undefined
+
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        closed = true
+        index.destroy()
+      }),
+    )
+
+    const scan = Effect.sync(() => {
+      if (closed) return
+      index.refresh({
+        cwd: location.directory,
+        hidden: true,
+        limit: location.vcs && !home ? 1_000_000 : 100_000,
+        exclude: home ? [...Protected.names()].map((name) => `${name}/**`) : undefined,
+        sep,
+      })
+      initialized = true
+    })
+
+    const refresh = Effect.suspend(() => {
+      if (closed) return Effect.void
+      if (refreshing) return initialized ? Effect.void : Deferred.await(refreshing)
+      if (initialized && clock.currentTimeMillisUnsafe() < settledAt + REFRESH_INTERVAL) return Effect.void
+
+      const attempt = Deferred.makeUnsafe<void>()
+      refreshing = attempt
+      return scan.pipe(
+        Effect.onExit((exit) =>
+          Effect.sync(() => {
+            settledAt = clock.currentTimeMillisUnsafe()
+            if (refreshing === attempt) refreshing = undefined
+            Deferred.doneUnsafe(attempt, exit)
+          }),
+        ),
+        Effect.forkIn(scope),
+        Effect.flatMap(() => (initialized ? Effect.void : Deferred.await(attempt))),
+      )
+    })
+
+    return Service.of({
+      find: (input) =>
+        Effect.gen(function* () {
+          if (closed) return []
+          yield* refresh
+          const hits = index.search(input.query, input.type, input.limit ?? 50)
+          return hits.map((hit) =>
+            FileSystem.Entry.make({
+              path: RelativePath.make(hit.path),
+              type: hit.type,
+            }),
+          )
+        }),
+    })
+  }),
+)
+
 const layer = (options?: Options) =>
   Layer.unwrap(
     Effect.gen(function* () {
       const location = yield* Location.Service
       const environment = yield* Environment.Service
+      const ripgrep = yield* Ripgrep.Service
+      const useNative = environment.local && native.available() && NATIVE_RIPGREP in ripgrep
       // fff indexes a directory on the server's own disk in-process, so only the server's own environment can use it.
       // Ripgrep routes through the Location environment spawner.
       if (!environment.local) return ripgrepLayer
-      if (options?.fff === false || (options?.fff === undefined && process.platform === "win32") || !Fff.available())
-        return ripgrepLayer
+      if (
+        options?.fff === false ||
+        process.platform === "android" ||
+        (options?.fff === undefined && process.platform === "win32") ||
+        !Fff.available()
+      )
+        return useNative ? nativeRustLayer : ripgrepLayer
       // Non-VCS locations can contain many repositories, so avoid eagerly content-indexing the entire aggregate tree.
-      return location.vcs && !Protected.isHome(location.directory) ? fffLayer : ripgrepLayer
+      return location.vcs && !Protected.isHome(location.directory)
+        ? fffLayer
+        : useNative
+          ? nativeRustLayer
+          : ripgrepLayer
     }),
   )
 

@@ -10,6 +10,7 @@ export const native: NativeBackend = {
   scanFind: fail,
   scanGrep: fail,
   skillScan: fail,
+  createFileIndex: fail,
   countPatch: fail,
   alignLines: fail,
   memoryTrim: () => false,
