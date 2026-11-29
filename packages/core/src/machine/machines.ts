@@ -142,6 +142,8 @@ const SECRET_BYTES = 32
 const KEY_BYTES = 32
 /** How long a printed join string stays good. */
 const INVITE_TTL = 5 * 60 * 1000
+/** How long removing a machine waits for the machine that stays to close their link: the removal is already done. */
+const PEER_CLOSE_WAIT = "5 seconds"
 /** Where a pending join string waits in KV, one entry per machine: `machine.invite:<id>`. */
 const INVITE_PREFIX = "machine.invite:"
 const inviteKey = (id: Environment.ID) => `${INVITE_PREFIX}${id}`
@@ -329,7 +331,9 @@ const layer = Layer.effect(
           links.delete(pair)
           return ends.flatMap((end) => {
             const other = end === id ? undefined : instances.get(Environment.ID.make(end))
-            return other ? [other.peer({ type: "peer-close", link }).pipe(Effect.ignore)] : []
+            return other
+              ? [other.peer({ type: "peer-close", link }).pipe(Effect.timeout(PEER_CLOSE_WAIT), Effect.ignore)]
+              : []
           })
         })
         yield* Effect.all(closing, { concurrency: "unbounded", discard: true })
