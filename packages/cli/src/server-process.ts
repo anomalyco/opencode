@@ -72,18 +72,21 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
       const config = options.mode === "service" ? yield* ServiceConfig.read() : {}
       const hostname = options.hostname ?? config.hostname ?? "127.0.0.1"
       const configured = options.port ?? config.port
-      // A recorded fallback comes first, then the channel default. Both live inside the ephemeral range on Linux, so
-      // an unrelated program can be holding them: only the port to bind is implicit, never a port the user configured.
-      const implicit =
-        configured === undefined && options.mode === "service"
-          ? (config.fallbackPort ?? ServiceConfig.defaultPort())
-          : undefined
+      const preferred = configured === undefined && options.mode === "service" ? ServiceConfig.defaultPort() : undefined
       const incumbent = (port: number | undefined) =>
         registrationFile !== undefined && port !== undefined
           ? Service.incumbent({ file: registrationFile, url: serviceURL(hostname, port) })
           : undefined
-      const registered = incumbent(configured ?? implicit)
+      const registered = incumbent(configured ?? config.fallbackPort ?? preferred)
       if (registered !== undefined && (yield* registered) !== undefined) return
+      // The channel default and a recorded fallback can both be handed to an unrelated program, so only an implicit
+      // port moves, never one the user configured. A default that is free again wins back from a recorded fallback.
+      const implicit =
+        preferred === undefined
+          ? undefined
+          : config.fallbackPort === undefined || (yield* PortProbe.free(preferred, hostname))
+            ? preferred
+            : config.fallbackPort
       // A port the user configured is theirs to change, so only an implicit one moves off an occupied port.
       const fallback = implicit === undefined ? undefined : yield* bindable(implicit, hostname)
       const port = fallback ?? implicit ?? configured
@@ -167,13 +170,12 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
               onListen: (address, shutdown) =>
                 Effect.gen(function* () {
                   if (!config.password) yield* ServiceConfig.password(password)
-                  // Starters race for the same fallback candidate on purpose, so only the one that bound it records it.
-                  if (
-                    fallback !== undefined &&
-                    NetAddress.isInetAddress(address) &&
-                    address.port !== config.fallbackPort
-                  )
-                    yield* ServiceConfig.fallbackPort(address.port)
+                  // Starters race for the same fallback candidate on purpose, so only the one that bound it records it,
+                  // and the one that bound the default again forgets the fallback.
+                  if (preferred !== undefined && NetAddress.isInetAddress(address)) {
+                    const recorded = address.port === preferred ? undefined : address.port
+                    if (recorded !== config.fallbackPort) yield* ServiceConfig.fallbackPort(recorded)
+                  }
                   return yield* ServiceRegistration.register({
                     address,
                     password,

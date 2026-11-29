@@ -582,13 +582,15 @@ test.skipIf(process.platform === "win32" || !Bun.which("lsof"))(
   "a recorded fallback port taken by an unrelated program moves the service again",
   async () => {
     await using holder = await portHolder()
+    // The default is held too, otherwise the service would go back to it instead of moving again.
+    await using defaultHolder = await portHolder()
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-service-fallback-taken-"))
     const config = path.join(root, "config", "opencode", "service-local.json")
     const registration = path.join(root, "state", "opencode", "service-local.json")
     await fs.mkdir(path.dirname(config), { recursive: true })
     await fs.writeFile(config, JSON.stringify({ fallbackPort: holder.port }))
     const owner = Bun.spawn([process.execPath, path.join(import.meta.dir, "../src/index.ts"), "serve", "--service"], {
-      env: { ...serviceEnv(root), OPENCODE_PRINT_LOGS: "1" },
+      env: { ...serviceEnv(root), OPENCODE_PRINT_LOGS: "1", OPENCODE_TEST_SERVICE_PORT: String(defaultHolder.port) },
       stderr: "pipe",
       stdout: "ignore",
     })
@@ -613,6 +615,49 @@ test.skipIf(process.platform === "win32" || !Bun.which("lsof"))(
   },
   30_000,
 )
+
+test("a free default port wins back from a recorded fallback and forgets it", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-service-default-free-"))
+  const config = path.join(root, "config", "opencode", "service-local.json")
+  const registration = path.join(root, "state", "opencode", "service-local.json")
+  await fs.mkdir(path.dirname(config), { recursive: true })
+  const preferred = await freePort()
+  await fs.writeFile(config, JSON.stringify({ fallbackPort: PortProbe.candidate(preferred) }))
+  const owner = Bun.spawn([process.execPath, path.join(import.meta.dir, "../src/index.ts"), "serve", "--service"], {
+    env: { ...serviceEnv(root), OPENCODE_TEST_SERVICE_PORT: String(preferred) },
+    stderr: "ignore",
+    stdout: "ignore",
+  })
+  try {
+    const info = await waitForInfo(registration)
+    expect(info.url).toBe(`http://127.0.0.1:${preferred}`)
+    expect((await Bun.file(config).json()).fallbackPort).toBeUndefined()
+    await Effect.runPromise(Service.stop({ file: registration }).pipe(Effect.provide(NodeFileSystem.layer)))
+    expect(await waitForExit(owner)).toBe(true)
+  } finally {
+    owner.kill("SIGTERM")
+    await owner.exited
+    await fs.rm(root, { recursive: true, force: true })
+  }
+}, 30_000)
+
+test("setting or unsetting the service port forgets a recorded fallback", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-service-fallback-config-"))
+  const layer = Global.layerWith({ config: path.join(root, "config"), state: path.join(root, "state") })
+  const run = <A, E>(effect: Effect.Effect<A, E, Global.Service | FileSystem.FileSystem>) =>
+    Effect.runPromise(effect.pipe(Effect.provide(layer), Effect.provide(NodeFileSystem.layer)))
+  try {
+    await run(ServiceConfig.fallbackPort(28894))
+    expect(await run(ServiceConfig.read())).toEqual({ fallbackPort: 28894 })
+    await run(ServiceConfig.unset("port"))
+    expect(await run(ServiceConfig.read())).toEqual({})
+    await run(ServiceConfig.fallbackPort(28894))
+    await run(ServiceConfig.set("port", "19474"))
+    expect(await run(ServiceConfig.read())).toEqual({ port: 19474 })
+  } finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
 
 test.each([
   { args: [], origins: ["http://192.0.2.10:3001", "https://configured.example.com"] },
@@ -948,6 +993,13 @@ async function availablePort() {
 }
 
 /** The ports a fallback scan from the default tries, in order. */
+async function freePort() {
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("") })
+  const port = server.port!
+  await server.stop(true)
+  return port
+}
+
 function scanned(defaultPort: number) {
   return Array.from({ length: PortProbe.attempts }, (_, index) => PortProbe.candidate(defaultPort, index))
 }

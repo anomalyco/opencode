@@ -203,8 +203,9 @@ const write = Effect.fn("cli.service-config.write")(function* (value: Info) {
 
 // The service records the port it bound after moving off an occupied default, so later starts look there first.
 // It stays a fallback rather than a configured port, which keeps the hard error for ports the user set.
-export const fallbackPort = Effect.fn("cli.service-config.fallback-port")(function* (value: number) {
-  yield* write({ ...(yield* read()), fallbackPort: value })
+export const fallbackPort = Effect.fn("cli.service-config.fallback-port")(function* (value: number | undefined) {
+  const { fallbackPort: _fallbackPort, ...rest } = yield* read()
+  yield* write(value === undefined ? rest : { ...rest, fallbackPort: value })
 })
 
 export const password = Effect.fn("cli.service-config.password")(function* (value?: string) {
@@ -306,7 +307,9 @@ export const set = Effect.fn("cli.service-config.set")(function* (key: string, v
       const port = Number(value)
       if (!Number.isInteger(port) || port < 1 || port > 65_535) throw new Error("Port must be between 1 and 65535")
       yield* Service.stop(yield* options())
-      yield* write({ ...(yield* read()), port })
+      // A configured port replaces any port the service moved to on its own.
+      const { fallbackPort: _fallbackPort, ...rest } = yield* read()
+      yield* write({ ...rest, port })
       return
     }
     case "password": {
@@ -359,7 +362,8 @@ export const unset = Effect.fn("cli.service-config.unset")(function* (key: strin
     }
     case "port": {
       yield* Service.stop(yield* options())
-      const { port: _port, ...next } = yield* read()
+      // Back to the channel default, including after the service moved off it on its own.
+      const { port: _port, fallbackPort: _fallbackPort, ...next } = yield* read()
       yield* write(next)
       return
     }
