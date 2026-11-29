@@ -584,7 +584,7 @@ export const make = (id: Environment.ID): Interface => {
       Effect.flatMap((reply): Effect.Effect<A, E | Failed> => {
         if (reply.ok) return Effect.succeed(reply.result as A)
         if (reply.error.kind === "not_found") return Effect.fail(new NotFound({ path }) as E)
-        if (reply.error.kind === "wrong_kind" && reply.error.actual)
+        if (reply.error.kind === "wrong_kind")
           return Effect.fail(new WrongKind({ path, actual: reply.error.actual }) as E)
         return Effect.fail(new Failed({ path, cause: new Error(reply.error.message) }))
       }),

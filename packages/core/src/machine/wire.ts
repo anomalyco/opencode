@@ -28,6 +28,9 @@ const fs = { type: Schema.Literal("fs"), req: Schema.Number }
 export const PeerLink = Schema.String.pipe(Schema.brand("Machine.PeerLink"))
 export type PeerLink = typeof PeerLink.Type
 
+/** A process the worker still holds, as its hello lists it. */
+const listed = { id: ProcessID, pid: Schema.Number, bytes: Schema.Number }
+
 /**
  * The first message of every connection, reconnects included. It names no machine: which machine sent it is the link's
  * to prove, never the worker's to say.
@@ -49,14 +52,11 @@ export const Hello = Schema.Struct({
   /** Made once per worker process start: a new value means every process the worker held is gone. */
   instance: Instance,
   processes: Schema.Array(
-    Schema.Struct({
-      id: ProcessID,
-      pid: Schema.Number,
-      state: Schema.Literals(["running", "exited"]),
-      bytes: Schema.Number,
-      code: Schema.optionalKey(Schema.NullOr(Schema.Number)),
-      signal: Schema.optionalKey(Schema.String),
-    }),
+    Schema.Union([
+      Schema.Struct({ ...listed, state: Schema.Literal("running") }),
+      Schema.Struct({ ...listed, state: Schema.Literal("exited"), code: Schema.Number }),
+      Schema.Struct({ ...listed, state: Schema.Literal("exited"), code: Schema.Null, signal: Schema.String }),
+    ]),
   ),
   /** The peer links that are up: they outlive the worker's connection to the home. */
   links: Schema.optionalKey(Schema.Array(PeerLink)),
@@ -109,11 +109,10 @@ export const FromWorker = Schema.Union([
   Schema.Struct({
     ...fs,
     ok: Schema.Literal(false),
-    error: Schema.Struct({
-      kind: Schema.Literals(["not_found", "wrong_kind", "failed"]),
-      message: Schema.String,
-      actual: Schema.optionalKey(FileType),
-    }),
+    error: Schema.Union([
+      Schema.Struct({ kind: Schema.Literals(["not_found", "failed"]), message: Schema.String }),
+      Schema.Struct({ kind: Schema.Literal("wrong_kind"), message: Schema.String, actual: FileType }),
+    ]),
   }),
   /** The one answer to each peer request, with its `req`. */
   Schema.Struct({ type: Schema.Literal("peer"), ...peer, ok: Schema.Literal(true) }),
