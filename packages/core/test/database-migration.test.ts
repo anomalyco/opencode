@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import Sqlite from "bun:sqlite"
 import { $ } from "bun"
 import { fileURLToPath } from "url"
 import path from "path"
@@ -28,6 +29,7 @@ import automationMigration from "@opencode/core/database/migration/2026111604320
 import automationEventPosition from "@opencode/core/database/migration/20261116181958_automation_event_position"
 import automationActiveIndex from "@opencode/core/database/migration/20261116213417_automation_active_index"
 import { Global } from "@opencode/util/global"
+import { runLockWorker } from "./fixture/lock-worker"
 
 const run = <A, E>(
   effect: Effect.Effect<A, E, SqlClient.SqlClient | Global.Service>,
@@ -42,6 +44,25 @@ const run = <A, E>(
   )
 
 const makeDb = EffectDrizzleSqlite.makeWithDefaults()
+const migrationProcess = fileURLToPath(new URL("./fixture/migration-process.ts", import.meta.url))
+
+const race = (filename: string, mode: "fresh" | "migrate") => {
+  const first = path.join(path.dirname(filename), `${mode}-first.ready`)
+  const second = path.join(path.dirname(filename), `${mode}-second.ready`)
+  return Promise.all([
+    runLockWorker(migrationProcess, { mode, filename, ready: first, peer: second }),
+    runLockWorker(migrationProcess, { mode, filename, ready: second, peer: first }),
+  ])
+}
+
+const read = <T>(filename: string, query: string) => {
+  const database = new Sqlite(filename, { readonly: true })
+  try {
+    return database.query<T, []>(query).get()
+  } finally {
+    database.close()
+  }
+}
 
 // A real in-memory SqlClient whose schema inspection signals `arrived` and then
 // waits on `gate`. Bootstrap inspects the schema as its first locked statement,
@@ -144,6 +165,64 @@ describe("DatabaseMigration", () => {
         { concurrency: "unbounded" },
       ).pipe(Effect.provideService(Global.Service, Global.make({ data: tmp.path }))),
     )
+  })
+
+  test("serializes fresh bootstraps across processes", async () => {
+    await using tmp = await tmpdir()
+    const filename = path.join(tmp.path, "fresh.sqlite")
+
+    const results = await race(filename, "fresh")
+
+    expect(
+      results.map((result) => result.code),
+      results.map((result) => result.stderr.toString()).join("\n"),
+    ).toEqual([0, 0])
+    expect(read<{ count: number }>(filename, "SELECT count(*) AS count FROM migration")).toEqual({
+      count: migrations.length,
+    })
+    expect(
+      read<{ count: number }>(
+        filename,
+        "SELECT count(*) AS count FROM sqlite_master WHERE type = 'table' AND name = 'session_v2'",
+      ),
+    ).toEqual({ count: 1 })
+  })
+
+  test("rechecks a pending migration across processes and retries failures", async () => {
+    await using tmp = await tmpdir()
+    const filename = path.join(tmp.path, "pending.sqlite")
+    const database = new Sqlite(filename)
+    try {
+      database.exec(`
+        CREATE TABLE session (id TEXT PRIMARY KEY);
+        CREATE TABLE migration (id TEXT PRIMARY KEY, time_completed INTEGER NOT NULL);
+        INSERT INTO migration VALUES ('first', 1);
+      `)
+    } finally {
+      database.close()
+    }
+
+    const failed = await runLockWorker(migrationProcess, { mode: "fail", filename })
+    expect(failed.code).not.toBe(0)
+    expect(failed.stderr.toString()).toContain("intentional migration failure")
+    expect(
+      read<{ count: number }>(
+        filename,
+        "SELECT count(*) AS count FROM sqlite_master WHERE type = 'table' AND name = 'migration_result'",
+      ),
+    ).toEqual({ count: 0 })
+    expect(read<{ count: number }>(filename, "SELECT count(*) AS count FROM migration WHERE id = 'current'")).toEqual({
+      count: 0,
+    })
+
+    const results = await race(filename, "migrate")
+
+    expect(
+      results.map((result) => result.code),
+      results.map((result) => result.stderr.toString()).join("\n"),
+    ).toEqual([0, 0])
+    expect(read<{ count: number }>(filename, "SELECT count(*) AS count FROM migration_result")).toEqual({ count: 1 })
+    expect(read<{ count: number }>(filename, "SELECT count(*) AS count FROM migration")).toEqual({ count: 2 })
   })
 
   test("bootstraps distinct databases without waiting on each other's lock", async () => {
