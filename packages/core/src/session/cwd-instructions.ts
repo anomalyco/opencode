@@ -4,7 +4,6 @@ import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { FSUtil } from "@opencode/util/fs-util"
 import { eq } from "drizzle-orm"
 import { Context, Effect, Layer, Option, Result, Schema } from "effect"
-import { join } from "path"
 import { Database } from "../database/database.js"
 import { Environments } from "../environment/environments.js"
 import { Environment } from "../environment/index.js"
@@ -89,7 +88,7 @@ const layer = Layer.effect(
 
     const candidate = (cwd: SessionCwd.Resolved, name: string): Effect.Effect<Outcome> =>
       Effect.gen(function* () {
-        const target = (cwd.environment.path?.join ?? join)(cwd.absolute, name)
+        const target = cwd.environment.path.join(cwd.absolute, name)
         // One bounded read follows symlinks and rejects oversized targets before decoding.
         const file = yield* Effect.result(cwd.environment.files.read(target, { offset: 0, length: MAX_BYTES + 1 }))
         if (Result.isFailure(file)) return file.failure._tag === "Environment.Failed" ? unavailable : absent
@@ -128,7 +127,7 @@ const layer = Layer.effect(
       ) {
         if (!cwd || !discovery.project || coveredByDiscovery(cwd)) return source(Effect.succeed(Instructions.removed))
         // Do not wake a cold or lazy sandbox just to probe for AGENTS.md before the model calls a tool.
-        if (!(yield* environments.ready(cwd.environment.id)))
+        if ((yield* environments.availability(cwd.environment.id))._tag !== "Ready")
           return source(
             hasStoredInstructions(sessionID).pipe(
               Effect.map((stored) => (stored ? Instructions.unavailable : Instructions.removed)),

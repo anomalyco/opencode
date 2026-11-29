@@ -17,7 +17,7 @@ use crate::help;
 use crate::output::Exit;
 
 pub fn run(context: &Context, args: &RootArgs) -> error::Result<()> {
-    // Unlike `run` and `mini`, TS changes directory only for an explicit one and ignores `PWD`.
+    // TS changes directory only for an explicit one.
     let directory = match &args.directory {
         // `opencode login` reads as a mistyped command more often than a directory, so answer with help, not ENOENT.
         Some(directory) if !std::path::Path::new(directory).is_dir() => return not_a_directory(directory),

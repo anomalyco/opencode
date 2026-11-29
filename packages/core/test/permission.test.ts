@@ -7,6 +7,7 @@ import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Bus } from "@opencode/core/bus"
 import { Location } from "@opencode/core/location"
 import { Permission } from "@opencode/core/permission"
+import { PermissionPolicy } from "@opencode/core/permission/policy"
 import { PermissionTable } from "@opencode/core/permission/sql"
 import { PermissionSaved } from "@opencode/core/permission/saved"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
@@ -407,6 +408,26 @@ describe("Permission", () => {
     expect(Wildcard.match(".OPENCODE/x", ".opencode/*")).toBe(process.platform === "win32")
   })
 
+  test("matches a Windows machine's file rules without case on any server", () => {
+    const rules: Permission.Ruleset = [
+      { action: "*", resource: "*", effect: "allow" },
+      { action: "read", resource: "win:C:/Windows/*", effect: "deny" },
+      { action: "read", resource: "win://server/share/*", effect: "deny" },
+      { action: "read", resource: "gpu:/work/*", effect: "deny" },
+    ]
+    expect(Permission.evaluate("read", "win:c:/windows/win.ini", rules).effect).toBe("deny")
+    expect(Permission.evaluate("read", "win://SERVER/Share/x", rules).effect).toBe("deny")
+    // A POSIX machine's paths keep their case where this server's files do.
+    expect(Permission.evaluate("read", "gpu:/WORK/a", rules).effect).toBe(
+      process.platform === "darwin" || process.platform === "win32" ? "deny" : "allow",
+    )
+    // A deny that floats above every other layer reads Windows paths the same way.
+    const restricted = PermissionPolicy.restrict(PermissionPolicy.fromRules([rules[0]]), [
+      { action: "edit", resource: "win:C:/Windows/*" },
+    ])
+    expect(PermissionPolicy.evaluate(restricted, "edit", "win:c:/WINDOWS/system.ini").effect).toBe("deny")
+  })
+
   for (const action of ["read", "edit", "external_directory"]) {
     it.effect(`asks for machine-specific ${action} rules`, () =>
       Effect.gen(function* () {
@@ -643,6 +664,22 @@ describe("Permission", () => {
     }),
   )
 
+  it.effect("shows a call nested two deep on the outermost call's row", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const service = yield* Permission.Service
+      const source = { type: "tool" as const, messageID: "msg_test", id: "call_grandchild" }
+      yield* service
+        .nested(Tool.CallID.make("call_child"), Tool.CallID.make("call_parent"))
+        .pipe(
+          Effect.andThen(service.nested(Tool.CallID.make("call_grandchild"), Tool.CallID.make("call_child"))),
+          Effect.andThen(service.ask(assertion({ id: Permission.ID.create("per_deep"), source }))),
+          Effect.scoped,
+        )
+      expect((yield* service.get(Permission.ID.create("per_deep")))?.source).toEqual({ ...source, id: "call_parent" })
+    }),
+  )
+
   it.effect("drops undefined metadata values so pending requests encode as JSON", () =>
     Effect.gen(function* () {
       yield* setup()
@@ -650,9 +687,18 @@ describe("Permission", () => {
       const { service, request } = yield* waitForRequest({
         action: "glob",
         resources: ["/project"],
-        metadata: { root: "/project", path: undefined, hidden: undefined, limit: undefined },
+        metadata: {
+          root: "/project",
+          path: undefined,
+          hidden: undefined,
+          limit: undefined,
+          trigger: { type: "at", at: "2026-11-25T12:00:00.000Z", tz: undefined },
+        },
       })
-      expect(request.metadata).toStrictEqual({ root: "/project" })
+      expect(request.metadata).toStrictEqual({
+        root: "/project",
+        trigger: { type: "at", at: "2026-11-25T12:00:00.000Z" },
+      })
       expect(yield* service.forSession(request.sessionID)).toEqual([request])
       // HttpApi encodes JSON success bodies through Schema.toCodecJson, which rejects undefined values in Unknown.
       const encode = Schema.encodeEffect(Schema.toCodecJson(Schema.Struct({ data: Schema.Array(Permission.Request) })))
@@ -663,7 +709,10 @@ describe("Permission", () => {
             sessionID: request.sessionID,
             action: "glob",
             resources: ["/project"],
-            metadata: { root: "/project" },
+            metadata: {
+              root: "/project",
+              trigger: { type: "at", at: "2026-11-25T12:00:00.000Z" },
+            },
           },
         ],
       })

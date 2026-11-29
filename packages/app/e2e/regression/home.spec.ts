@@ -40,6 +40,8 @@ test("Home projects, utility rows, search and recent sessions show keyboard focu
 
   const projectButton = projects.getByRole("button", { name: /HomeFocus/ })
 
+  const automations = projects.getByRole("button", { name: "Automations", exact: true })
+
   const settings = projects.getByRole("button", { name: "Settings", exact: true })
 
   const help = projects.getByRole("button", { name: "Help", exact: true })
@@ -58,9 +60,12 @@ test("Home projects, utility rows, search and recent sessions show keyboard focu
     )
     .toBe("solid")
 
-  // The two project row actions come before the utility buttons.
+  // The two project row actions come before the utility buttons, which start with Automations.
   await page.keyboard.press("Tab")
   await page.keyboard.press("Tab")
+  await page.keyboard.press("Tab")
+  await expect(automations).toBeFocused()
+  await expect(automations).toHaveCSS("outline-style", "solid")
   await page.keyboard.press("Tab")
   await expect(settings).toBeFocused()
   await expect(settings).toHaveCSS("outline-style", "solid")
@@ -202,7 +207,14 @@ test("the session context menu renames, exports, and deletes a Home session", as
   const box = await target.boundingBox()
   await target.click({ button: "right", position: { x: 48, y: 12 } })
   await expect(page).toHaveURL("/")
-  await expect(page.getByRole("menuitem")).toHaveText(["Open", "Open in background", "Rename", "Export…", "Delete…"])
+  await expect(page.getByRole("menuitem")).toHaveText([
+    "Open",
+    "Open in background",
+    "Rename",
+    "Copy",
+    "Export…",
+    "Delete…",
+  ])
   const menu = await page.locator('[data-component="menu-v2-content"]').boundingBox()
   expect(Math.abs((menu?.x ?? 0) - (box?.x ?? 0) - 48)).toBeLessThan(4)
 

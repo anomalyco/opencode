@@ -21,6 +21,7 @@ import {
 import { Database } from "./database/database.js"
 import { KeyedMutex } from "./effect/keyed-mutex.js"
 import { EnvironmentDriver } from "./environment/driver.js"
+import { WorkspaceConnector } from "./environment/workspace-connector.js"
 import { KV } from "./kv.js"
 import { Identity } from "./machine/identity.js"
 import { WorkspaceDriver } from "./workspace/driver.js"
@@ -79,9 +80,8 @@ export interface Interface {
   readonly provision: (
     workspaceID: ID,
   ) => Effect.Effect<Info, NotFound | WorkspaceDriver.Error | WorkspaceDriver.ProviderNotFound>
-  readonly connect: (
-    workspaceID: ID,
-  ) => Effect.Effect<EnvironmentDriver.Driver, NotFound | WorkspaceDriver.Error | WorkspaceDriver.ProviderNotFound>
+  /** Returns a lazy driver at once; each operation wakes the workspace and fails on its own if that fails. */
+  readonly connect: (workspaceID: ID) => Effect.Effect<EnvironmentDriver.Driver>
   /** Whether a logical workspace row exists; never wakes or provisions the backing resource. */
   readonly exists: (workspaceID: ID) => Effect.Effect<boolean>
   /** Whether the workspace currently holds a live connection in memory; never wakes or provisions it. */
@@ -154,6 +154,8 @@ const layer = (options: Options) =>
       const registry = yield* WorkspaceDriver.RegistryService
       const lifetime = yield* Scope.Scope
       const connections = new Map<ID, Connection>()
+      // Remember the last resolved home per workspace so `wrk_...:~/...` stays stable across idle drops and `keepWarm: 0`.
+      const homes = new Map<ID, string>()
       // Destroy cancels the racing provision body by settling the deferred.
       const attempts = new Map<ID, Deferred.Deferred<Info, ReadinessError>>()
       const locks = KeyedMutex.makeUnsafe<ID>()
@@ -282,9 +284,8 @@ const layer = (options: Options) =>
         if (existing) return existing
 
         const row = yield* load(workspaceID)
-        // Bindings are persisted before provision resolves and never nulled; a raced
-        // destroy deletes the whole row and surfaces as NotFound from load above.
-        if (!row.binding) return yield* Effect.die(`workspace ${workspaceID} has no binding after provision`)
+        // Unbound (fresh create, or destroy+create raced while waiting): caller provisions outside the lock.
+        if (!row.binding) return undefined
         const driver = yield* registry.get(row.provider)
         const scope = yield* Scope.fork(lifetime)
         const environment = yield* driver
@@ -303,6 +304,10 @@ const layer = (options: Options) =>
           scope,
         }
         connections.set(workspaceID, connection)
+        if (!(driver.options && "home" in driver.options) && environment.options?.home) {
+          const resolved = yield* environment.options.home.pipe(Effect.catchCause(() => Effect.undefined))
+          if (resolved !== undefined) homes.set(workspaceID, resolved)
+        }
         yield* touch(workspaceID, now)
         // Arm a durable idle deadline on open so even a hard crash/eviction mid-operation suspends the sandbox later.
         yield* kv.set(idleKey(workspaceID), now + idleThreshold)
@@ -457,6 +462,7 @@ const layer = (options: Options) =>
                   existingProvider: existing.provider,
                 })
               }
+              homes.delete(workspaceID)
               const old = connections.get(workspaceID)
               if (old) {
                 connections.delete(workspaceID)
@@ -477,20 +483,38 @@ const layer = (options: Options) =>
         }),
         provision,
         connect: Effect.fn("Workspace.connect")(function* (workspaceID) {
+          const row = yield* find(workspaceID)
+          const providerOptions = row
+            ? yield* registry.get(row.provider).pipe(
+                Effect.map((driver) => driver.options),
+                Effect.catchTag("WorkspaceDriver.ProviderNotFound", () => Effect.undefined),
+              )
+            : undefined
+          const home =
+            providerOptions !== undefined && "home" in providerOptions
+              ? providerOptions.home
+              : Effect.suspend(() => {
+                  const cached = homes.get(workspaceID)
+                  if (cached !== undefined) return Effect.succeed(cached)
+                  return connections.get(workspaceID)?.environment.options?.home ?? Effect.undefined
+                })
           const acquire = Effect.acquireRelease(
-            // A live connection implies the binding is already persisted, so skip the provision hop.
-            Effect.suspend(() => (connections.has(workspaceID) ? Effect.void : provision(workspaceID))).pipe(
-              Effect.andThen(
-                locks.withLock(workspaceID)(
+            Effect.gen(function* () {
+              while (true) {
+                const connection = yield* locks.withLock(workspaceID)(
                   Effect.gen(function* () {
                     const connection = yield* open(workspaceID)
+                    if (!connection) return undefined
                     yield* Ref.set(connection.lastActivity, yield* Clock.currentTimeMillis)
                     yield* Ref.update(connection.active, (active) => active + 1)
                     return connection
                   }),
-                ),
-              ),
-            ),
+                )
+                if (connection) return connection
+                // Provision takes the same lock. Release it first, then recheck in case destroy/create raced again.
+                yield* provision(workspaceID)
+              }
+            }),
             (connection) =>
               locks.withLock(workspaceID)(
                 Effect.gen(function* () {
@@ -509,7 +533,11 @@ const layer = (options: Options) =>
           )
           return EnvironmentDriver.lazy(
             Effect.map(acquire, (connection) => connection.environment),
-            { module: "Workspace", spawnDescription: `Failed to wake workspace ${workspaceID}` },
+            {
+              module: "Workspace",
+              spawnDescription: `Failed to wake workspace ${workspaceID}`,
+              options: { ...providerOptions, home },
+            },
           )
         }),
         exists: Effect.fn("Workspace.exists")(function* (workspaceID) {
@@ -532,6 +560,7 @@ const layer = (options: Options) =>
             Effect.gen(function* () {
               const row = yield* find(workspaceID)
               if (!row) return { destroyed: false }
+              homes.delete(workspaceID)
               yield* dropConnection(workspaceID)
               // Null binding still reaches the driver: an interrupted or crashed
               // provision may have created a resource that was never persisted. A
@@ -555,6 +584,16 @@ const layer = (options: Options) =>
   )
 
 export const node = configured()
+
+/** Connects workspace placements through the host's workspace registry. */
+export const connectorNode = makeGlobalNode({
+  service: WorkspaceConnector.Service,
+  layer: Layer.effect(
+    WorkspaceConnector.Service,
+    Effect.map(Service, (workspaces) => WorkspaceConnector.Service.of({ connect: workspaces.connect })),
+  ),
+  deps: [node],
+})
 
 // TODO(workspace-plan): add the boot janitor and ~23h safety snapshot rotation in a later PR.
 // TODO(workspace-plan): make cold wake interruptible with a re-pin loop against janitor races.

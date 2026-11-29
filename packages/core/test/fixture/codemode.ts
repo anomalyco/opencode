@@ -41,7 +41,7 @@ export const codeModeServices = (
             Flag.node.replace(
               Layer.mock(Flag.Service, {
                 enabled: () => Effect.succeed(false),
-                resolve: (entries) => Flag.resolve({ entries, channel: "release" }),
+                current: () => Flag.resolve({ entries: [], channel: "release" }),
               }),
             ),
             Machines.node.replace(
@@ -52,7 +52,7 @@ export const codeModeServices = (
             Environments.node.replace(
               Layer.mock(Environments.Service, {
                 lookup: (id) => Effect.fail(new Machines.NotFound({ machine: id })),
-                ready: () => Effect.succeed(true),
+                availability: () => Effect.succeed({ _tag: "Ready" }),
               }),
             ),
             Permission.node.replace(permissionLayer(permission)),

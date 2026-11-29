@@ -18,11 +18,12 @@
     "build": "vite build",
     "build:og": "bun ./script/build-og-worker.ts",
     "start": "vite start",
-    "test": "bun test --only-failures"
+    "test": "bun test --conditions=solid --only-failures"
   },
   "dependencies": {
     "@kobalte/core": "catalog:",
     "@opencode/nav-menus": "workspace:*",
+    "@opencode/locale": "workspace:*",
     "@opencode/data-core": "workspace:*",
     "@opencode/ui": "workspace:*",
     "@resvg/resvg-wasm": "2.6.2",

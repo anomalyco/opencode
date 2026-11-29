@@ -11,7 +11,7 @@ import {
   Exit,
   Fiber,
   Layer,
-  Schedule,
+  Queue,
   Schema,
   Scope,
   Stream,
@@ -551,17 +551,34 @@ const layer = Layer.effect(
       yield* Scope.close(attempt.scope, Exit.void)
     })
 
-    yield* scrub(attempts, (attemptID, attempt) =>
+    // Arm each scrubber timer only while its map has entries so idle Locations keep no timers pending.
+    const startScrubber = Effect.fnUntraced(function* <Pending extends PendingAttempt | PendingCommandAttempt>(
+      ref: AttemptRef<Pending>,
+      expire: (attemptID: AttemptID, attempt: Pending) => Effect.Effect<void>,
+    ) {
+      const wake = yield* Queue.sliding<void>(1)
+      yield* Effect.gen(function* () {
+        while (true) {
+          yield* Queue.clear(wake)
+          if ((yield* SynchronizedRef.get(ref)).size === 0) {
+            yield* Queue.take(wake)
+            continue
+          }
+          yield* Effect.sleep(scrubInterval)
+          yield* scrub(ref, expire)
+        }
+      }).pipe(Effect.forkIn(scope, { startImmediately: true }))
+      return () => Queue.offerUnsafe(wake, undefined)
+    })
+
+    const wakeOAuth = yield* startScrubber(attempts, (attemptID, attempt) =>
       Effect.logInfo("integration oauth attempt closed", {
         integrationID: attempt.integrationID,
         attemptID,
         reason: "expired",
       }).pipe(Effect.andThen(close(attempt.scope))),
-    ).pipe(Effect.repeat(Schedule.spaced(scrubInterval)), Effect.forkIn(scope))
-    yield* scrub(commandAttempts, (_, attempt) => close(attempt.scope)).pipe(
-      Effect.repeat(Schedule.spaced(scrubInterval)),
-      Effect.forkIn(scope),
     )
+    const wakeCommand = yield* startScrubber(commandAttempts, (_, attempt) => close(attempt.scope))
 
     const connectOAuth = Effect.fn("Integration.oauth.connect")(function* (input: {
       readonly integrationID: ID
@@ -597,6 +614,7 @@ const layer = Layer.effect(
           time,
         }),
       )
+      wakeOAuth()
       if (authorization.mode === "auto") {
         yield* authorization.callback.pipe(
           Effect.exit,
@@ -641,6 +659,7 @@ const layer = Layer.effect(
           time,
         }),
       )
+      wakeCommand()
 
       yield* Effect.gen(function* () {
         const handle = yield* processes.spawn(
