@@ -1,6 +1,18 @@
 /** Longest one answer may take before it fails with Retry; a stalled connection never settles on its own. */
 export const BTW_GENERATE_TIMEOUT_MS = 300_000
 
+const BTW_MAX_TIMER_MS = 2_147_483_647
+
+export function btwClientTimeout(timeout: number | false | undefined): number | undefined {
+  if (timeout === false) return undefined
+
+  if (timeout === undefined) return BTW_GENERATE_TIMEOUT_MS
+
+  if (timeout > 0 && timeout <= BTW_MAX_TIMER_MS) return timeout
+
+  return undefined
+}
+
 export type BtwChatModel = {
   readonly providerID: string
   readonly id: string
@@ -64,6 +76,7 @@ export type BtwEvent =
       readonly created: number
       readonly agent?: string
       readonly model?: BtwChatModel
+      readonly timeout?: number | false
     }
   | {
       readonly type: "chat.retried"
@@ -74,6 +87,7 @@ export type BtwEvent =
       readonly saved?: BtwSavedChat
       readonly agent?: string
       readonly model?: BtwChatModel
+      readonly timeout?: number | false
     }
   | {
       readonly type: "generate.succeeded"
@@ -111,7 +125,7 @@ export type BtwEffect =
       readonly id: string
       readonly attempt: number
       readonly question: string
-      readonly timeout: number
+      readonly timeout: number | undefined
     }
   | {
       readonly type: "persist-answer"
@@ -260,7 +274,7 @@ function asked(state: ActiveState, event: Extract<BtwEvent, { type: "chat.asked"
     [
       { type: "persist-question", id: event.id, ...info },
       { type: "open-tab", id: event.id },
-      { type: "generate", id: event.id, attempt, question, timeout: BTW_GENERATE_TIMEOUT_MS },
+      { type: "generate", id: event.id, attempt, question, timeout: btwClientTimeout(event.timeout) },
     ],
   )
 }
@@ -283,7 +297,7 @@ function retried(state: ActiveState, event: Extract<BtwEvent, { type: "chat.retr
       agent: event.agent ?? chat.agent,
       model: event.model ?? chat.model,
     }),
-    [{ type: "generate", id: event.id, attempt, question: chat.question, timeout: BTW_GENERATE_TIMEOUT_MS }],
+    [{ type: "generate", id: event.id, attempt, question: chat.question, timeout: btwClientTimeout(event.timeout) }],
   )
 }
 

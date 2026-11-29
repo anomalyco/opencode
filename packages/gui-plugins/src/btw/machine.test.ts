@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import {
   BTW_GENERATE_TIMEOUT_MS,
   btwChatView,
+  btwClientTimeout,
   btwTabView,
   createBtwState,
   transitionBtw,
@@ -42,6 +43,22 @@ function succeeded(attempt: number, text: string, now = 1_450): BtwEvent {
 function retried(saved?: BtwSavedChat): BtwEvent {
   return { type: "chat.retried", sessionKey: "s1", id: "c1", now: 2_000, saved }
 }
+
+describe("btwClientTimeout", () => {
+  const cases: [number | false | undefined, number | undefined][] = [
+    [600_000, 600_000],
+    [2_147_483_647, 2_147_483_647],
+    [undefined, BTW_GENERATE_TIMEOUT_MS],
+    [false, undefined],
+    [0, undefined],
+    [-5_000, undefined],
+    [2_147_483_648, undefined],
+  ]
+
+  test.each(cases)("provider timeout %j resolves to client deadline %j", (timeout, deadline) => {
+    expect(btwClientTimeout(timeout)).toBe(deadline)
+  })
+})
 
 describe("bug replays", () => {
   test.each(["   \n\t  ", ""])(

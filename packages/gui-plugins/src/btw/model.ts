@@ -4,7 +4,15 @@ import { showToast } from "@opencode/ui/toast"
 import { uuid } from "@opencode/util/uuid"
 import type { MountedSession, SetupContext } from "@opencode/plugin/gui"
 import type Btw from "./index"
-import { btwChatView, btwTabView, createBtwState, transitionBtw, type BtwEffect, type BtwEvent } from "./machine"
+import {
+  btwChatView,
+  btwTabView,
+  createBtwState,
+  transitionBtw,
+  type BtwChatModel,
+  type BtwEffect,
+  type BtwEvent,
+} from "./machine"
 
 const instructions = [
   "The user is asking a quick side question about the conversation so far.",
@@ -16,7 +24,7 @@ const instructions = [
 export function createBtw(ctx: SetupContext<typeof Btw>) {
   const [state, setState] = createSignal(createBtwState())
   // Driver handles only: the machine decides which attempt runs, these end its request and timeout.
-  const inFlight = new Map<number, { controller: AbortController; timer: ReturnType<typeof setTimeout> }>()
+  const inFlight = new Map<number, { controller: AbortController; timer?: ReturnType<typeof setTimeout> }>()
   // Tabs whose answer or failure arrived while they were open but not shown, by `${session key}\n${tab id}`.
   const [unread, setUnread] = createStore<Record<string, boolean | undefined>>({})
 
@@ -103,6 +111,16 @@ export function createBtw(ctx: SetupContext<typeof Btw>) {
     generate(session, effect)
   }
 
+  const providerTimeout = (session: MountedSession, model: BtwChatModel | undefined) => {
+    if (!model || !session.location) return undefined
+
+    const provider = (session.server.data.location.provider.list(session.location) ?? []).find(
+      (item) => item.id === model.providerID,
+    )
+
+    return provider?.settings?.timeout
+  }
+
   // In-flight questions keep running when the user leaves their session and answer into its store; only a reload,
   // closing the question's tab or session, or disposing the plugin abandons one, which leaves it retryable.
   const generate = (session: MountedSession, effect: Extract<BtwEffect, { type: "generate" }>) => {
@@ -121,7 +139,10 @@ export function createBtw(ctx: SetupContext<typeof Btw>) {
 
     inFlight.set(effect.attempt, {
       controller,
-      timer: setTimeout(() => settle({ type: "generate.timed-out", ...result }), effect.timeout),
+      timer:
+        effect.timeout === undefined
+          ? undefined
+          : setTimeout(() => settle({ type: "generate.timed-out", ...result }), effect.timeout),
     })
 
     session.server.client.session
@@ -178,8 +199,18 @@ export function createBtw(ctx: SetupContext<typeof Btw>) {
 
     if (!session?.id) return
 
+    const selected = selection(session)
+
     dispatch(
-      { type: "chat.asked", sessionKey: session.key, id: uuid(), question, created: Date.now(), ...selection(session) },
+      {
+        type: "chat.asked",
+        sessionKey: session.key,
+        id: uuid(),
+        question,
+        created: Date.now(),
+        ...selected,
+        timeout: providerTimeout(session, selected.model),
+      },
       session,
     )
   }
@@ -189,6 +220,8 @@ export function createBtw(ctx: SetupContext<typeof Btw>) {
     tab: (session: MountedSession, id: string) => btwTabView(state(), saved(session), session.key, id),
     view: (session: MountedSession, id: string) => btwChatView(state(), saved(session), session.key, id),
     retry: (session: MountedSession, id: string) => {
+      const selected = selection(session)
+
       dispatch(
         {
           type: "chat.retried",
@@ -196,7 +229,8 @@ export function createBtw(ctx: SetupContext<typeof Btw>) {
           id,
           now: Date.now(),
           saved: saved(session)?.find((item) => item.id === id),
-          ...selection(session),
+          ...selected,
+          timeout: providerTimeout(session, selected.model),
         },
         session,
       )
