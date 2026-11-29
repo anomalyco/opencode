@@ -383,7 +383,8 @@ pub fn bun_json(command: &mut std::process::Command, input: Option<&Value>) -> V
     drop(stdin);
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    serde_json::from_str(String::from_utf8_lossy(&output.stdout).lines().last().unwrap_or_default()).unwrap()
+    serde_json::from_str(String::from_utf8_lossy(&output.stdout).lines().last().unwrap_or_default())
+        .unwrap_or_else(|error| panic!("invalid oracle JSON: {error}\n{}", String::from_utf8_lossy(&output.stderr)))
 }
 
 pub fn component_info(extra: Value) -> Info {
