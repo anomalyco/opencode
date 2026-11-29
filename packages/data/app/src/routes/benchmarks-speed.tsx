@@ -117,11 +117,11 @@ export function BenchmarksSection(props: { series: BenchmarkSeries[]; catalogLab
         <div data-slot="rank-legend" aria-hidden="true">
           <span>
             <i data-tone="open" />
-            Open
+            Open weights
           </span>
           <span>
             <i data-tone="proprietary" />
-            Closed
+            Proprietary
           </span>
         </div>
         <table data-component="rank-chart" role="table" aria-label={`${currentSeries()?.label ?? "Coding Benchmarks"} rankings`}>
@@ -278,11 +278,11 @@ export function ModelSpeedSection(props: { data: HomeSpeedEntry[] }) {
         <div data-slot="rank-legend" aria-hidden="true">
           <span>
             <i data-tone="open" />
-            Open
+            Open weights
           </span>
           <span>
             <i data-tone="proprietary" />
-            Closed
+            Proprietary
           </span>
         </div>
         <table data-component="rank-chart" role="table" aria-label="Model speed rankings">
