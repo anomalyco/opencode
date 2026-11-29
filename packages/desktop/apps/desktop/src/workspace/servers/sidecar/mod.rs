@@ -167,7 +167,8 @@ pub fn shutdown_on_quit(stop_service: bool) {
     if reuse {
         return;
     }
-    let Some(file) = registration_file(false, isolated) else { return };
+    let env = shell_env::cached_service_env(isolated);
+    let Some(file) = registration_file(false, isolated, Some(&env)) else { return };
     if let Err(err) = service::stop(&file, service::PtyMode::Clear, service::DEFAULT_TIMING) {
         eprintln!("opencode-rune: failed to stop local background service on quit: {err}");
     }
@@ -323,7 +324,7 @@ fn spawn_verify(attempt: Attempt) {
 /// background-service.ts:44-50).
 fn probe_initial() -> Option<HttpBase> {
     let (reuse, isolated) = server_flags();
-    let file = registration_file(reuse, isolated)?;
+    let file = registration_file(reuse, isolated, None)?;
     let required = if reuse || isolated { None } else { cli::bundled_probe_version() };
     let endpoint = service::discover(&file, required.as_deref())?;
     let password = endpoint.password.filter(|p| !p.is_empty())?;
@@ -339,15 +340,31 @@ fn server_flags() -> (bool, bool) {
     (reuse, isolated)
 }
 
-fn registration_file(reuse: bool, isolated: bool) -> Option<PathBuf> {
+fn lookup_env(env: Option<&BTreeMap<String, String>>, key: &str) -> Option<std::ffi::OsString> {
+    let Some(map) = env else {
+        return std::env::var_os(key);
+    };
+    map.get(key)
+        .or_else(|| {
+            if cfg!(windows) {
+                map.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v)
+            } else {
+                None
+            }
+        })
+        .map(std::ffi::OsString::from)
+}
+
+fn registration_file(reuse: bool, isolated: bool, env: Option<&BTreeMap<String, String>>) -> Option<PathBuf> {
+    let var = |k: &str| lookup_env(env, k);
     if reuse {
-        if let Some(custom) = std::env::var_os("OPENCODE_DESKTOP_REUSE_SERVICE_FILE").filter(|v| !v.is_empty()) {
+        if let Some(custom) = var("OPENCODE_DESKTOP_REUSE_SERVICE_FILE").filter(|v| !v.is_empty()) {
             return Some(PathBuf::from(custom));
         }
-        return service::fallback_file();
+        return service::state_dir_with(var).map(|d| d.join("opencode").join("service.json"));
     }
-    let state = if isolated { crate::dirs::data()? } else { service::state_dir()? };
-    let local = std::env::var_os("OPENCODE_DESKTOP_SERVER_CHANNEL").is_some_and(|v| v == "local");
+    let state = if isolated { crate::dirs::data()? } else { service::state_dir_with(var)? };
+    let local = var("OPENCODE_DESKTOP_SERVER_CHANNEL").is_some_and(|v| v == "local");
     let name = if local { "service-local.json" } else { "service.json" };
     Some(state.join("opencode").join(name))
 }
@@ -357,7 +374,8 @@ fn ensure_service(mode: ConnectMode, disposed: &AtomicBool) -> Result<HttpBase, 
     let (reuse, isolated) = server_flags();
     let env = shell_env::service_env(isolated);
     let resolved = cli::resolve(&env, isolated)?;
-    let file = registration_file(reuse, isolated).ok_or_else(|| "Could not resolve service registration path".to_owned())?;
+    let file =
+        registration_file(reuse, isolated, Some(&env)).ok_or_else(|| "Could not resolve service registration path".to_owned())?;
 
     let version = if reuse || !resolved.bundled {
         None

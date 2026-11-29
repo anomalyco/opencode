@@ -103,17 +103,13 @@ pub(super) struct EnsureOptions<'a> {
     pub(super) on_retry: &'a dyn Fn(String),
 }
 
-/// fallback() (packages/client/src/service-probe.ts:39-41):
-/// <XDG_STATE_HOME || <home>/.local/state>/opencode/service.json.
-pub(super) fn fallback_file() -> Option<PathBuf> {
-    state_dir().map(|d| d.join("opencode").join("service.json"))
-}
-
-pub(super) fn state_dir() -> Option<PathBuf> {
-    if let Some(xdg) = std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
+/// Resolves `<XDG_STATE_HOME || <home>/.local/state>` from `var`
+/// (`packages/client/src/service-probe.ts:39-41`).
+pub(super) fn state_dir_with(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    if let Some(xdg) = var("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(xdg));
     }
-    let home = rune::dirs::home_from(|k| std::env::var_os(k))?;
+    let home = rune::dirs::home_from(var)?;
     Some(home.join(".local").join("state"))
 }
 
