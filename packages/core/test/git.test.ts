@@ -488,6 +488,45 @@ describe("Git capture", () => {
     }),
   )
 
+  it.live("keeps a force-tracked ignored file when only its stat changes", () =>
+    Effect.gen(function* () {
+      const root = yield* tmpdirScoped()
+      const project = path.join(root.path, "project")
+      const file = path.join(project, "ignored.txt")
+      yield* Effect.promise(async () => {
+        await fs.mkdir(project)
+        await initRepo(project)
+        await Bun.write(path.join(project, ".gitignore"), "ignored.txt\n")
+        await Bun.write(file, "one\n")
+        await $`git add .gitignore && git add -f ignored.txt && git commit -q -m initial`.cwd(project).quiet()
+      })
+      const git = yield* Git.Service
+      const source = yield* git.repo.discover(AbsolutePath.make(project))
+      if (!source) throw new Error("Repository not found")
+      const repository = yield* git.repo.create({
+        worktree: source.worktree,
+        gitDirectory: AbsolutePath.make(path.join(root.path, "storage")),
+        seed: source,
+      })
+      const capture = () => git.tree.capture({ repository, scopes: [RelativePath.make(".")], ignores: source })
+      const before = yield* capture()
+
+      yield* Effect.promise(async () => {
+        const info = await fs.stat(file)
+        await fs.utimes(file, info.atime, new Date(info.mtimeMs + 10_000))
+      })
+      expect(yield* capture()).toBe(before)
+
+      yield* Effect.promise(() => Bun.write(file, "two\n"))
+      const after = yield* capture()
+      expect(
+        (yield* git.tree.diff({ repository, from: before, to: after })).map((item) => [item.file, item.status]),
+      ).toEqual([["ignored.txt", "deleted"]])
+      yield* git.tree.restore({ repository, files: new Map([[RelativePath.make("ignored.txt"), before]]) })
+      expect(yield* read(file)).toBe("one\n")
+    }),
+  )
+
   it.live("queued captures share one capture that still sees changes made before the call", () =>
     Effect.gen(function* () {
       const { root, project, repository, service, capture } = yield* captureSetup
