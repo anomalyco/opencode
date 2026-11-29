@@ -12,6 +12,7 @@ import type {
   Result,
 } from "@opencode/schema/tool"
 import { Identifier } from "@opencode/schema/identifier"
+import { TextBoundary } from "@opencode/util/text-boundary"
 import { CallID } from "@opencode/schema/tool"
 import { Clock, Context, Effect, Ref, Schema, Scope, Semaphore } from "effect"
 import { toSessionError } from "../session/to-session-error.js"
@@ -604,11 +605,12 @@ function formatResult(result: CodeMode.Result, calls: ReadonlyArray<ExecuteCall>
 function failedCall(calls: ReadonlyArray<ExecuteCall>) {
   const failed = calls.filter((call) => call.status === "error")
   if (failed.length !== 1 || calls.length < 2) return []
-  const input = JSON.stringify(failed[0].input ?? {})
+  const [call] = failed
+  const input = JSON.stringify(call.input ?? {})
   const completed = calls.filter((call) => call.status === "completed").length
   return [
     "",
-    `Failed call: ${failed[0].tool}(${input.length > 300 ? `${input.slice(0, 300)}…` : input})`,
+    `Failed call: ${call.tool}(${input.length > 300 ? `${TextBoundary.head(input, 300)}…` : input})`,
     ...(completed > 0 ? [`Other calls completed: ${completed}. A failed script doesn't undo them.`] : []),
   ]
 }
