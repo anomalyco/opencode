@@ -7661,6 +7661,43 @@ body {
   white-space: nowrap;
 }
 
+[data-page="stats"] [data-component="rank-select"] {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+[data-page="stats"] [data-component="rank-select"]::after {
+  content: "";
+  position: absolute;
+  right: 11px;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid var(--stats-muted);
+  border-bottom: 1.5px solid var(--stats-muted);
+  transform: translateY(-65%) rotate(45deg);
+  pointer-events: none;
+}
+
+[data-page="stats"] [data-component="rank-select"] > select {
+  appearance: none;
+  height: 32px;
+  padding: 0 30px 0 12px;
+  border: 1px solid var(--stats-line);
+  background: var(--stats-layer);
+  color: var(--stats-text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+[data-page="stats"] [data-component="rank-select"] > select:hover {
+  border-color: var(--stats-line-strong);
+  background: var(--stats-layer-2);
+}
+
 [data-page="stats"] [data-slot="rank-legend"] {
   display: flex;
   align-items: center;

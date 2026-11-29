@@ -29,8 +29,8 @@ function formatTtfb(ms: number) {
 function WeightToggle(props: { value: WeightFilter; onChange: (value: WeightFilter) => void; label: string }) {
   const options: readonly { id: WeightFilter; label: string }[] = [
     { id: "all", label: "All" },
-    { id: "open", label: "Open Weights" },
-    { id: "proprietary", label: "Proprietary" },
+    { id: "open", label: "Open" },
+    { id: "proprietary", label: "Closed" },
   ]
   return (
     <div data-component="usage-filter" data-variant="range" role="group" aria-label={props.label}>
@@ -79,24 +79,20 @@ export function BenchmarksSection(props: { series: BenchmarkSeries[]; catalogLab
         description="Official coding benchmark scores from models.dev."
         action={
           <div data-slot="rank-controls">
-            <Show when={props.series.length > 1}>
-              <div data-component="usage-filter" data-variant="range" role="group" aria-label="Benchmark">
-                <For each={props.series}>
-                  {(item) => (
-                    <button
-                      type="button"
-                      data-active={currentSeries()?.id === item.id ? "true" : undefined}
-                      aria-pressed={currentSeries()?.id === item.id}
-                      onClick={() => {
-                        setSelectedId(item.id)
-                        setActiveIndex(0)
-                      }}
-                    >
-                      {item.label}
-                    </button>
-                  )}
-                </For>
-              </div>
+            <Show when={props.series.length > 0}>
+              <label data-component="rank-select">
+                <span data-slot="visually-hidden">Benchmark</span>
+                <select
+                  aria-label="Benchmark"
+                  value={currentSeries()?.id ?? ""}
+                  onChange={(event) => {
+                    setSelectedId(event.currentTarget.value as BenchmarkId)
+                    setActiveIndex(0)
+                  }}
+                >
+                  <For each={props.series}>{(item) => <option value={item.id}>{item.label}</option>}</For>
+                </select>
+              </label>
             </Show>
             <WeightToggle
               value={weight()}
@@ -121,11 +117,11 @@ export function BenchmarksSection(props: { series: BenchmarkSeries[]; catalogLab
         <div data-slot="rank-legend" aria-hidden="true">
           <span>
             <i data-tone="open" />
-            Open weights
+            Open
           </span>
           <span>
             <i data-tone="proprietary" />
-            Proprietary
+            Closed
           </span>
         </div>
         <table data-component="rank-chart" role="table" aria-label={`${currentSeries()?.label ?? "Coding Benchmarks"} rankings`}>
@@ -282,11 +278,11 @@ export function ModelSpeedSection(props: { data: HomeSpeedEntry[] }) {
         <div data-slot="rank-legend" aria-hidden="true">
           <span>
             <i data-tone="open" />
-            Open weights
+            Open
           </span>
           <span>
             <i data-tone="proprietary" />
-            Proprietary
+            Closed
           </span>
         </div>
         <table data-component="rank-chart" role="table" aria-label="Model speed rankings">
