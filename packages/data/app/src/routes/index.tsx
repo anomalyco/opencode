@@ -28,6 +28,7 @@ import { methodologyItems } from "../lib/methodology"
 import { loadHomePage, type HomePageData } from "../lib/page-data"
 import { homeSummary } from "../lib/summaries"
 import { formatCatalogLabName, isKnownCatalogLab } from "./model-catalog"
+import { BenchmarksSection, ModelSpeedSection } from "./benchmarks-speed"
 import { NewModelsSection } from "./new-models"
 import { SectionHeading } from "./section-heading"
 import { installShareDesign } from "../share/design"
@@ -196,6 +197,8 @@ export default function StatsHome() {
                 <SessionCostSection data={stats().sessionCost} names={modelNames(stats())} />
                 <TokenCostSection data={stats().tokenCost} names={modelNames(stats())} />
                 <CacheRatioSection data={stats().cacheRatio} names={modelNames(stats())} />
+                <BenchmarksSection series={stats().benchmarks} catalogLabs={stats().catalogLabs} />
+                <ModelSpeedSection data={stats().speed} />
                 <MarketShareSection data={stats().market} labPaths={stats().labPaths} />
                 <GeoBreakdownSection data={stats().country} />
                 <MethodologySection />
