@@ -39,6 +39,7 @@ import { SessionSchema } from "./session/schema.js"
 import { Config } from "./config.js"
 import { ToolOutput } from "./tool-output.js"
 import { ShellResult } from "./shell/result.js"
+import { SandboxPolicy } from "./sandbox/policy.js"
 
 export class NotFoundError extends Schema.TaggedError<NotFoundError>()("Shell.NotFoundError", {
   id: Shell.ID,
@@ -153,7 +154,7 @@ type Ended = {
 export interface Interface {
   readonly create: <E = never, R = never>(
     input: CreateInput,
-    before?: (input: ShellCreateBefore) => Effect.Effect<void, E, R>,
+    before?: (input: ShellCreateBefore) => Effect.Effect<void | SandboxPolicy.Launch, E, R>,
   ) => Effect.Effect<Shell.Info, E | AppProcess.AppProcessError, R>
   // Currently running commands only; exited shells are retained for get/output but excluded here.
   readonly list: () => Effect.Effect<Shell.Info[]>
@@ -961,7 +962,7 @@ const layer = () =>
 
       const create = Effect.fn("Shell.create")(function* <E = never, R = never>(
         input: CreateInput,
-        before?: (input: ShellCreateBefore) => Effect.Effect<void, E, R>,
+        before?: (input: ShellCreateBefore) => Effect.Effect<void | SandboxPolicy.Launch, E, R>,
       ) {
         const sessionID = input.metadata?.sessionID
         const workingDirectory = yield* currentWorkingDirectory
@@ -985,7 +986,7 @@ const layer = () =>
           },
         }
         yield* hooks.trigger("shell", "create.before", invocation)
-        if (before) yield* before(invocation)
+        const launch = before ? yield* before(invocation) : undefined
         // Absolute for the server's own commands, so the command reports the same cwd wherever it runs.
         if (target.local) invocation.cwd = path.resolve(workingDirectory.absolute, invocation.cwd)
 
@@ -995,7 +996,6 @@ const layer = () =>
           .pipe(Effect.mapError((cause) => new AppProcess.AppProcessError({ command: invocation.command, cause })))
 
         const id = Shell.ID.ascending()
-        const args = ShellSelect.args(invocation.shell, invocation.command)
         const file = path.join(outputDir, `${id}.out`)
 
         const info: Info = {
@@ -1010,11 +1010,13 @@ const layer = () =>
         }
         yield* annotate(info)
 
-        if (runs && target.local) {
+        // The daemon outlives the Location and its temporary sandbox directory.
+        // Keep confined processes Location-scoped until the daemon owns their lifetime.
+        if (runs && target.local && !launch) {
           const created = yield* runs
             .create({
               info,
-              args,
+              args: ShellSelect.args(invocation.shell, invocation.command),
               // The daemon replaces the environment, so variables removed by hooks stay removed, like the spawner.
               env: Object.fromEntries(
                 Object.entries(invocation.env).filter((entry): entry is [string, string] => entry[1] !== undefined),
@@ -1045,15 +1047,34 @@ const layer = () =>
         const manager = runFork(
           Effect.scoped(
             Effect.gen(function* () {
+              const releaseLaunch = (lease: SandboxPolicy.LaunchLease) =>
+                Effect.tryPromise(lease.release).pipe(
+                  Effect.catch((cause) => Effect.logWarning("Could not clean up sandbox mount targets", { cause })),
+                )
+              const lease = launch
+                ? yield* Effect.acquireRelease(
+                    Effect.tryPromise({
+                      try: () => SandboxPolicy.acquire(launch),
+                      catch: (cause) => new AppProcess.AppProcessError({ command: invocation.command, cause }),
+                    }),
+                    releaseLaunch,
+                  )
+                : undefined
+              const commandLaunch = lease?.command
               const handle = yield* target.spawner
                 .spawn(
-                  ChildProcess.make(invocation.shell, args, {
-                    cwd: invocation.cwd,
-                    env: invocation.env,
-                    stdin: "ignore",
-                    detached: process.platform !== "win32",
-                    forceKillAfter: STOP_GRACE,
-                  }),
+                  ChildProcess.make(
+                    commandLaunch?.command ?? invocation.shell,
+                    commandLaunch?.args ?? ShellSelect.args(invocation.shell, invocation.command),
+                    {
+                      cwd: invocation.cwd,
+                      env: commandLaunch?.env ?? invocation.env,
+                      extendEnv: launch ? false : undefined,
+                      stdin: "ignore",
+                      detached: process.platform !== "win32",
+                      forceKillAfter: STOP_GRACE,
+                    },
+                  ),
                 )
                 .pipe(
                   Effect.mapError((cause) => new AppProcess.AppProcessError({ command: invocation.command, cause })),
@@ -1157,6 +1178,7 @@ const layer = () =>
                   // Report the terminal status only once captured output is complete, so a reader that
                   // sees it never reads a partial file.
                   yield* outputDone.await
+                  if (lease) yield* releaseLaunch(lease)
                   // A removed command already failed its waiters and published its exit and deletion.
                   if (commands.get(id) !== command) return
                   command.info = produce(command.info, (draft) => {

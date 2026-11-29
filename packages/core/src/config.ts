@@ -184,7 +184,7 @@ export const layer = (options?: Options) =>
 
       const loadFile = Effect.fnUntraced(function* (filepath: string, references: Set<string>) {
         const text = yield* fs.readFileStringSafe(filepath)
-        if (text === undefined) return
+        if (text === undefined || (text === "" && (yield* ConfigDiscovery.isSandboxPlaceholder(filepath)))) return
         references.add(filepath)
         const substituted = yield* ConfigVariable.substitute({ type: "path", path: filepath, text, references })
         const info = yield* parseInfo(substituted, filepath)
@@ -524,9 +524,22 @@ export const layer = (options?: Options) =>
         function* (patch: Patch) {
           const directory = initial.global ?? AbsolutePath.make(globalService.config)
           const candidates = ConfigDiscovery.names.map((name) => path.join(directory, name))
-          const filepath =
-            (yield* Effect.filter(candidates, fs.isFile)).at(-1) ?? path.join(directory, "opencode.jsonc")
-          const text = (yield* fs.readFileStringSafe(filepath)) ?? "{}\n"
+          const files = yield* Effect.filter(
+            candidates,
+            Effect.fnUntraced(function* (file) {
+              return (yield* fs.isFile(file)) && !(yield* ConfigDiscovery.isSandboxPlaceholder(file))
+            }),
+          )
+          const existing = files.at(-1)
+          const filepath = existing ?? path.join(directory, "opencode.jsonc")
+          // Leave the live mount target in place and ask the caller to retry
+          // when the default config path is available.
+          if (!existing && (yield* ConfigDiscovery.isSandboxPlaceholder(filepath)))
+            return yield* new FSUtil.FileSystemError({
+              method: "config.update",
+              cause: new Error("The config path is temporarily reserved by a sandbox command. Retry after it exits."),
+            })
+          const text = existing ? ((yield* fs.readFileStringSafe(existing)) ?? "{}\n") : "{}\n"
           const updated = yield* Effect.try({
             try: () =>
               applyEdits(
