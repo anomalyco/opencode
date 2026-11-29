@@ -54,7 +54,7 @@ async function readMarker(file: string): Promise<Marker | undefined> {
   return text === undefined ? undefined : JSON.parse(text)
 }
 
-/** Treat only the empty regular file recorded in the mount registry as absent. */
+/** Host config loading and writes must ignore only empty files owned by the mount registry. */
 export async function isConfigPlaceholder(
   target: string,
   registry = process.platform === "linux" ? directory() : undefined,
@@ -117,8 +117,8 @@ export async function acquire<A>(
       return true
     }
     if (!kind) return false
-    // Claim the mount target ourselves so we can record its identity before
-    // Bubblewrap runs. Never claim a path that another writer just created.
+    // Bubblewrap would create the missing host entry itself. Create it here so
+    // we can record its identity and distinguish it from a user's empty file.
     let created: Identity
     if (kind === "file") {
       const handle = await fs.open(target, "wx", 0o444)
@@ -142,6 +142,8 @@ export async function acquire<A>(
     return true
   }
 
+  // A target can be shared by overlapping launches. Only the last release
+  // may remove it, provided its recorded identity and empty state still match.
   const clean = async () => {
     for (const target of targets.toReversed()) {
       const file = markerPath(registry, target)

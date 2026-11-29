@@ -304,6 +304,11 @@ async function mounts(
       throw new Error(`Cannot enforce Linux sandbox mount through a writable symlink: ${target}`)
     const protectedTarget = access === "deny" || (access === "read" && policy.protectedPaths.includes(target))
     if (insideWrite && protectedTarget) {
+      // A writable bind exposes the real workspace so edits persist immediately.
+      // Bubblewrap can protect a reserved name only by mounting over an existing
+      // destination. Skipping an absent name would let the command create it,
+      // and a private overlay would redirect ordinary edits away from the workspace.
+      // Reserve the destination for the command's lifetime and clean it up on exit.
       let mount = target
       for (
         let parent = path.dirname(target);

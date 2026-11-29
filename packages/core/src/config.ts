@@ -525,6 +525,8 @@ export const layer = (options?: Options) =>
           )
           const existing = files.at(-1)
           const filepath = existing ?? path.join(directory, "opencode.jsonc")
+          // Leave the live mount target in place and ask the caller to retry
+          // when the default config path is available.
           if (!existing && (yield* ConfigDiscovery.isSandboxPlaceholder(filepath)))
             return yield* new FSUtil.FileSystemError({
               method: "config.update",
