@@ -1,5 +1,5 @@
 import { expect } from "bun:test"
-import { Cause, Effect, Exit, Layer, Sink, Stream } from "effect"
+import { Clock, Effect, Layer, Sink, Stream } from "effect"
 import { ChildProcessSpawner } from "effect/process"
 import { TestClock } from "effect/testing"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -7,6 +7,7 @@ import { Environment, makeFiles, makeMemoryDriver } from "@opencode/core/environ
 import { FileSystem } from "@opencode/core/filesystem"
 import { Database } from "@opencode/core/database/database"
 import { Location } from "@opencode/core/location"
+import { Image } from "@opencode/core/image"
 import { Identity } from "@opencode/core/machine/identity"
 import { Project } from "@opencode/core/project"
 import { Pty } from "@opencode/core/pty"
@@ -18,9 +19,12 @@ import { Workspace } from "@opencode/core/workspace"
 import { Worktree } from "@opencode/core/worktree"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { WorkspaceDriver } from "@opencode/core/workspace/driver"
+import { bytesToBase64 } from "@opencode/util/base64"
+import { PluginUpdate } from "@opencode/core/plugin/update"
 import { Npm } from "@opencode/util/npm"
 import { makeDurableObjectStorage } from "../../core/test/fixture/durable-object-storage"
 import { location } from "../../core/test/fixture/location"
+import { trackSleeps } from "../../core/test/lib/clock"
 import { it } from "../../core/test/lib/effect"
 import { ServerWorkerd } from "../src/workerd"
 
@@ -52,6 +56,49 @@ it.live("boots the workerd profile over durable object storage", () =>
 
     // alarm() runs cleanly as a no-op when no workspaces are pending suspension.
     yield* Effect.promise(() => handler.alarm())
+  }),
+)
+
+it.live("answers 503 for filesystem and pty routes on a bare workerd location", () =>
+  Effect.gen(function* () {
+    const handler = yield* ServerWorkerd.create({
+      storage: makeDurableObjectStorage(),
+      password: "secret",
+      app: { version: "workerd-test" },
+      config: { content: "{}" },
+    })
+    const authorization = `Basic ${btoa("opencode:secret")}`
+    const request = (method: string, path: string, body?: string, contentType = "application/json") =>
+      Effect.promise(() =>
+        handler(
+          new Request(`http://opencode.local${path}`, {
+            method,
+            headers: { authorization, ...(body === undefined ? {} : { "content-type": contentType }) },
+            body,
+          }),
+        ),
+      )
+    const expectUnavailable = (service: string, method: string, path: string, body?: string, contentType?: string) =>
+      Effect.gen(function* () {
+        const response = yield* request(method, path, body, contentType)
+        expect(response.status).toBe(503)
+        expect(yield* Effect.promise(() => response.json())).toMatchObject({
+          _tag: "ServiceUnavailableError",
+          service,
+        })
+      })
+
+    yield* expectUnavailable("filesystem", "GET", "/api/fs/list?location[directory]=/")
+    yield* expectUnavailable("filesystem", "GET", "/api/fs/read/a.txt?location[directory]=/")
+    yield* expectUnavailable("filesystem", "GET", "/api/fs/find?location[directory]=/&query=a")
+    yield* expectUnavailable(
+      "filesystem",
+      "POST",
+      "/api/experimental/fs/write?location[directory]=/&path=/out.txt",
+      "unavailable",
+      "application/octet-stream",
+    )
+    yield* expectUnavailable("pty", "POST", "/api/pty?location[directory]=/", "{}")
   }),
 )
 
@@ -206,39 +253,30 @@ it.effect(
         }),
       ).pipe(Effect.provide(workspaceLayer))
 
-      // Bare workerd location (no workspace) dies cleanly without touching node:fs across read, list, write, and find.
+      // Bare workerd location (no workspace) reports a typed unavailable error without touching node:fs
+      // across read, list, write, and find.
       const bareLayer = AppNodeBuilder.build(FileSystem.node, [
         ...ServerWorkerd.replacements({ storage }),
         Location.node.replace(
           Layer.succeed(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make("/") }))),
         ),
       ])
-      const expectDefectContaining = (effect: Effect.Effect<unknown, unknown, FileSystem.Service>, expected: string) =>
+      const expectUnavailable = (effect: Effect.Effect<unknown, unknown, FileSystem.Service>) =>
         effect.pipe(
           Effect.provide(bareLayer),
-          Effect.exit,
-          Effect.map((exit) => {
-            expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true)
-            if (Exit.isFailure(exit)) expect(Cause.pretty(exit.cause)).toContain(expected)
+          Effect.flip,
+          Effect.map((error) => {
+            expect(error).toMatchObject({
+              _tag: "FileSystem.UnavailableError",
+              message: expect.stringContaining("no execution plane"),
+            })
           }),
         )
 
-      yield* expectDefectContaining(
-        FileSystem.Service.use((fs) => fs.list()),
-        "no execution plane",
-      )
-      yield* expectDefectContaining(
-        FileSystem.Service.use((fs) => fs.read({ path: RelativePath.make("a.txt") })),
-        "no execution plane",
-      )
-      yield* expectDefectContaining(
-        FileSystem.Service.use((fs) => fs.write({ path: "a.txt", data: new Uint8Array([1]) })),
-        "no execution plane",
-      )
-      yield* expectDefectContaining(
-        FileSystem.Service.use((fs) => fs.find({ query: "a" })),
-        "Search is not available",
-      )
+      yield* expectUnavailable(FileSystem.Service.use((fs) => fs.list()))
+      yield* expectUnavailable(FileSystem.Service.use((fs) => fs.read({ path: RelativePath.make("a.txt") })))
+      yield* expectUnavailable(FileSystem.Service.use((fs) => fs.write({ path: "a.txt", data: new Uint8Array([1]) })))
+      yield* expectUnavailable(FileSystem.Service.use((fs) => fs.find({ query: "a" })))
     }),
 )
 
@@ -289,11 +327,103 @@ it.effect("wires Pty.unsupportedLayer in ServerWorkerd.replacements", () =>
     const id = Pty.ID.make("pty_workerd")
     expect(yield* pty.list()).toEqual([])
     expect(yield* pty.get(id).pipe(Effect.flip)).toEqual(new Pty.NotFoundError({ ptyID: id }))
-    const created = yield* pty.create({}).pipe(Effect.exit)
-    expect(Exit.isFailure(created) && Cause.hasDies(created.cause)).toBe(true)
-    if (Exit.isFailure(created))
-      expect(Cause.pretty(created.cause)).toContain("Pty.create is not supported in this runtime")
+    expect(yield* pty.create({}).pipe(Effect.flip)).toMatchObject({
+      _tag: "Pty.UnavailableError",
+      message: "PTY sessions are not available in this runtime",
+    })
   }).pipe(
     Effect.provide(AppNodeBuilder.build(Pty.node, ServerWorkerd.replacements({ storage: makeDurableObjectStorage() }))),
   ),
+)
+
+it.effect("replaces Image.Service when ServerWorkerd options.image is supplied", () =>
+  Effect.gen(function* () {
+    const input = new Uint8Array([1, 2, 3, 4])
+    const resized = new Uint8Array([9, 8])
+    const seen: ServerWorkerd.ImageResizerInput[] = []
+    const storage = makeDurableObjectStorage()
+    const layer = AppNodeBuilder.build(
+      Image.node,
+      ServerWorkerd.replacements({
+        storage,
+        image: async (request) => {
+          seen.push(request)
+          return { bytes: resized, mime: "image/jpeg" }
+        },
+      }),
+    )
+
+    const result = yield* Image.Service.use((image) =>
+      Effect.gen(function* () {
+        yield* image.transform((editor) => editor.configure({ maxWidth: 1_024 }))
+        return yield* image.normalize("photo.png", {
+          uri: "file:///photo.png",
+          content: bytesToBase64(input),
+          encoding: "base64",
+          mime: "image/png",
+        })
+      }),
+    ).pipe(Effect.provide(layer))
+
+    expect(seen).toHaveLength(1)
+    expect(seen[0]?.bytes).toEqual(input)
+    expect(seen[0]?.mime).toBe("image/png")
+    expect(seen[0]?.limits.maxWidth).toBe(1_024)
+    expect(result.mime).toBe("image/jpeg")
+    expect(result.content).toBe(bytesToBase64(resized))
+
+    // Omitting options.image leaves Image.node untouched.
+    const withoutImage = ServerWorkerd.replacements({ storage })
+    expect(withoutImage.length).toBe(
+      ServerWorkerd.replacements({ storage, image: ({ bytes, mime }) => ({ bytes, mime }) }).length - 1,
+    )
+  }),
+)
+
+it.effect("leaves zero pending idle timers after booting ServerWorkerd", () =>
+  Effect.gen(function* () {
+    const sleeps = yield* trackSleeps
+    yield* Effect.gen(function* () {
+      const handler = yield* ServerWorkerd.create({
+        storage: makeDurableObjectStorage(),
+        password: "secret",
+        app: { version: "workerd-test" },
+        config: { content: "{}" },
+      })
+      const response = yield* Effect.promise(() =>
+        handler(
+          new Request("http://opencode.local/api/info", {
+            headers: { authorization: `Basic ${btoa("opencode:secret")}` },
+          }),
+        ),
+      )
+      expect(response.status).toBe(200)
+      yield* Effect.yieldNow
+      expect(sleeps.pending()).toBe(0)
+      expect(sleeps.total()).toBe(0)
+
+      yield* TestClock.adjust("24 hours")
+      expect(sleeps.pending()).toBe(0)
+      expect(sleeps.total()).toBe(0)
+    }).pipe(Effect.provideService(Clock.Clock, sleeps.clock))
+  }),
+)
+
+it.effect("skips the 24-hour PluginUpdate interval loop when Npm is unsupported", () =>
+  Effect.gen(function* () {
+    const sleeps = yield* trackSleeps
+    const layer = AppNodeBuilder.build(
+      PluginUpdate.node,
+      ServerWorkerd.replacements({ storage: makeDurableObjectStorage() }),
+    )
+    yield* Effect.gen(function* () {
+      const updates = yield* PluginUpdate.Service
+      expect(yield* updates.check("some-plugin")).toBe(false)
+      yield* Effect.yieldNow
+      expect(sleeps.pending()).toBe(0)
+      yield* TestClock.adjust(PluginUpdate.interval)
+      expect(sleeps.pending()).toBe(0)
+      expect(sleeps.total()).toBe(0)
+    }).pipe(Effect.provide(layer), Effect.provideService(Clock.Clock, sleeps.clock))
+  }),
 )

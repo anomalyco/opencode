@@ -89,6 +89,7 @@ const environment = Layer.succeed(
   Environment.Service.of({
     id: Environment.localID,
     local: true,
+    available: true,
     path,
     files,
     spawner: Environment.makeMemoryDriver().spawner,
@@ -235,7 +236,7 @@ describe("ReadTool", () => {
         signature: expect.not.stringContaining("lineCount"),
       })
       expect(inCodeMode.codeModeCatalog?.tools[0]?.description).toBe(
-        "Read a file or directory: text, images, and PDFs. An image or PDF is attached to the execute result even if the program doesn't return it. A call returns one page, at most 2000 lines or 50 KB, and `next` is where the following page starts.",
+        "Read a file or directory: text, images, and PDFs. An image or PDF is attached to the execute result even if the program doesn't return it. A call returns one page, at most 2000 lines or 50 KB, and `next` is where the following page starts. Use `Bun.file` to read files without these limits.",
       )
       const demoted = yield* registry.snapshot(undefined, { tools: { direct: new Set(["read"]) } })
       expect(demoted.definitions.map((tool) => tool.name)).toEqual(["read", "execute"])

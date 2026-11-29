@@ -2648,6 +2648,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "ServiceUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceUnavailableErrorEncoded"
+                }
+              }
+            }
           }
         },
         "description": "Execute one shell command in the session's working directory. Emits a shell.started event before execution and a shell.ended event with the merged output after. An archived session is unarchived.",
@@ -9540,6 +9550,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "ServiceUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceUnavailableErrorEncoded"
+                }
+              }
+            }
           }
         },
         "description": "Stream one file relative to the requested location with ETag, Last-Modified, and single-range HTTP Range support (206 Partial Content, 416 Range Not Satisfiable, and 304 Not Modified; multi-range and malformed Range headers fall back to 200).",
@@ -9648,6 +9668,16 @@
                       "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
                     }
                   ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ServiceUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceUnavailableErrorEncoded"
                 }
               }
             }
@@ -9767,6 +9797,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "ServiceUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceUnavailableErrorEncoded"
+                }
+              }
+            }
           }
         },
         "description": "Find recursively ranked filesystem entries relative to the requested location.",
@@ -9861,6 +9901,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ServiceUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceUnavailableErrorEncoded"
                 }
               }
             }
@@ -11009,6 +11059,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ServiceUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceUnavailableErrorEncoded"
                 }
               }
             }
@@ -14208,7 +14268,7 @@
             }
           }
         },
-        "description": "List known machines and whether each is paired and online. Behind the machines flag. Experimental: may change without compatibility guarantees.",
+        "description": "List known machines and the status of each. Behind the machines flag. Experimental: may change without compatibility guarantees.",
         "summary": "List machines"
       },
       "post": {
@@ -22851,46 +22911,11 @@
           "id": {
             "type": "string"
           },
-          "online": {
-            "type": "boolean"
-          },
-          "paired": {
-            "type": "boolean"
-          },
-          "os": {
-            "type": "string"
-          },
-          "arch": {
-            "type": "string"
-          },
-          "connection": {
-            "type": "object",
-            "properties": {
-              "kind": {
-                "type": "string",
-                "enum": ["websocket", "iroh"]
-              },
-              "path": {
-                "type": "string",
-                "enum": ["direct", "relayed"]
-              },
-              "rtt": {
-                "anyOf": [
-                  {
-                    "type": "number"
-                  },
-                  {
-                    "type": "string",
-                    "enum": ["Infinity", "-Infinity", "NaN"]
-                  }
-                ]
-              }
-            },
-            "required": ["kind"],
-            "additionalProperties": false
+          "status": {
+            "$ref": "#/components/schemas/Machine.Status"
           }
         },
-        "required": ["id", "online", "paired"],
+        "required": ["id", "status"],
         "additionalProperties": false
       },
       "Machine.Invite": {
@@ -22945,6 +22970,125 @@
         },
         "required": ["type", "url"],
         "additionalProperties": false
+      },
+      "Machine.Refusal": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": ["protocol-mismatch"]
+              },
+              "worker": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "server": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": ["type", "worker", "server"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": ["protocol-error"]
+              }
+            },
+            "required": ["type"],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "Machine.Status": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": ["unpaired"]
+              }
+            },
+            "required": ["type"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": ["offline"]
+              }
+            },
+            "required": ["type"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": ["online"]
+              },
+              "os": {
+                "type": "string"
+              },
+              "arch": {
+                "type": "string"
+              },
+              "connection": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": ["websocket", "iroh"]
+                  },
+                  "path": {
+                    "type": "string",
+                    "enum": ["direct", "relayed"]
+                  },
+                  "rtt": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "string",
+                        "enum": ["Infinity", "-Infinity", "NaN"]
+                      }
+                    ]
+                  }
+                },
+                "required": ["kind"],
+                "additionalProperties": false
+              }
+            },
+            "required": ["type", "os", "arch"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": ["incompatible"]
+              },
+              "reason": {
+                "$ref": "#/components/schemas/Machine.Refusal"
+              }
+            },
+            "required": ["type", "reason"],
+            "additionalProperties": false
+          }
+        ]
       },
       "MachineNotFoundErrorEncoded": {
         "type": "object",

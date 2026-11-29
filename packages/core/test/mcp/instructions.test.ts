@@ -10,9 +10,9 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { Tool } from "@opencode/core/tool"
 import { McpTool } from "@opencode/core/tool/mcp"
 import { LayerNode } from "@opencode/util/effect/layer-node"
-import { it } from "./lib/effect"
-import { readInitial, readUpdate } from "./lib/instructions"
-import { toolNodeReplacements } from "./lib/tool"
+import { it } from "../lib/effect"
+import { readInitial, readUpdate } from "../lib/instructions"
+import { toolNodeReplacements } from "../lib/tool"
 
 const instructions = (server: string, text: string) =>
   ({ server: Mcp.ServerName.make(server), instructions: text }) satisfies Mcp.ServerInstructions
@@ -91,62 +91,34 @@ describe("McpInstructions", () => {
     ),
   )
 
-  it.effect("lists Code Mode servers as direct tools when the snapshot has no Code Mode catalog", () =>
-    Effect.gen(function* () {
-      const generation = yield* load([{ action: "execute", resource: "*", effect: "deny" }]).pipe(
-        Effect.flatMap(readInitial),
-      )
-
-      expect(generation.text).toBe(
-        [
-          "<mcp_instructions>",
-          '  <server name="alpha">',
-          "    Alpha instructions",
-          "  </server>",
-          "</mcp_instructions>",
-        ].join("\n"),
-      )
-    }).pipe(
-      Effect.provide(
-        layer(
-          () => [instructions("alpha", "Alpha instructions")],
-          () => [tool("alpha")],
+  // With execute denied there is no Code Mode catalog, so a server's tools are direct whether it uses Code Mode or not.
+  for (const [name, codemode] of [
+    ["lists Code Mode servers as direct tools when the snapshot has no Code Mode catalog", undefined],
+    ["keeps MCP instructions when Code Mode is disabled for the server and execute is denied", false],
+  ] as const)
+    it.effect(name, () =>
+      Effect.gen(function* () {
+        const generation = yield* load([{ action: "execute", resource: "*", effect: "deny" }]).pipe(
+          Effect.flatMap(readInitial),
+        )
+        expect(generation.text).toBe(
+          [
+            "<mcp_instructions>",
+            '  <server name="alpha">',
+            "    Alpha instructions",
+            "  </server>",
+            "</mcp_instructions>",
+          ].join("\n"),
+        )
+      }).pipe(
+        Effect.provide(
+          layer(
+            () => [instructions("alpha", "Alpha instructions")],
+            () => [{ ...tool("alpha"), codemode }],
+          ),
         ),
       ),
-    ),
-  )
-
-  it.effect("keeps MCP instructions when Code Mode is disabled for the server and execute is denied", () =>
-    Effect.gen(function* () {
-      const generation = yield* load([{ action: "execute", resource: "*", effect: "deny" }]).pipe(
-        Effect.flatMap(readInitial),
-      )
-
-      expect(generation.text).toBe(
-        [
-          "<mcp_instructions>",
-          '  <server name="alpha">',
-          "    Alpha instructions",
-          "  </server>",
-          "</mcp_instructions>",
-        ].join("\n"),
-      )
-    }).pipe(
-      Effect.provide(
-        layer(
-          () => [instructions("alpha", "Alpha instructions")],
-          () => [
-            {
-              server: Mcp.ServerName.make("alpha"),
-              name: "search",
-              inputSchema: schema,
-              codemode: false,
-            } satisfies Mcp.Tool,
-          ],
-        ),
-      ),
-    ),
-  )
+    )
 
   it.effect("replaces a server entry when Code Mode is disabled for it", () => {
     let tools: Mcp.Tool[] = [tool("alpha")]
