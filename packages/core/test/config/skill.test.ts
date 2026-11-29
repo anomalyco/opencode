@@ -22,7 +22,7 @@ import { SkillDiscovery } from "@opencode/core/skill/discovery"
 import { WellKnown } from "@opencode/core/wellknown"
 import { emptyCredentialNode, emptyWellknownNode } from "../fixture/config-nodes"
 import { advance, drain } from "../lib/clock"
-import { tmpdir } from "../fixture/tmpdir"
+import { tmpdir, withTempDir } from "../fixture/tmpdir"
 import { location } from "../fixture/location"
 import { testEffect } from "../lib/effect"
 import { host } from "../plugin/host"
@@ -312,12 +312,15 @@ describe("ConfigSkillPlugin.Plugin", () => {
             await write(tmp.path, "deploy", "Initial")
           })
           const skill = yield* start([tmp.path], tmp.path)
+          const watcher = yield* Watcher.Test
+          const subscriptions = yield* watcher.subscriptions()
           expect((yield* skill.list()).find((item) => item.id === "deploy")?.description).toBe("Initial")
 
           const deploy = path.join(tmp.path, "deploy", "SKILL.md")
           yield* Effect.promise(() => write(tmp.path, "deploy", "Updated"))
           yield* emitAndWait({ type: "update", path: deploy })
           expect((yield* skill.list()).find((item) => item.id === "deploy")?.description).toBe("Updated")
+          expect(yield* watcher.subscriptions()).toEqual(subscriptions)
 
           yield* Effect.promise(async () => {
             await fs.mkdir(path.join(tmp.path, "review"), { recursive: true })
@@ -398,7 +401,6 @@ describe("ConfigSkillPlugin.Plugin", () => {
             { path: first, type: "directory", ignore: SkillScan.ignore.toSorted() },
             { path: source, type: "file" },
             { path: second, type: "directory", ignore: SkillScan.ignore.toSorted() },
-            { path: source, type: "file" },
           ])
         }),
       ),
@@ -549,6 +551,130 @@ describe("ConfigSkillPlugin.Plugin", () => {
         ),
       ),
     ),
+  )
+
+  for (const source of ["configured", "compatibility"] as const) {
+    it.effect(`replaces ${source} directory watches after same-path recreation`, () =>
+      withTempDir((tmp) =>
+        Effect.gen(function* () {
+          const root =
+            source === "configured" ? path.join(tmp.path, "source") : path.join(tmp.path, ".claude", "skills")
+          yield* Effect.promise(async () => {
+            await fs.mkdir(path.join(root, "probe"), { recursive: true })
+            await write(root, "probe", "Initial")
+          })
+          const service = yield* Skill.Service
+          let reloads = 0
+          const pluginHost = host({
+            skill: {
+              list: () => Effect.die("unused skill.list"),
+              transform: service.transform,
+              reload: () => service.reload().pipe(Effect.tap(() => Effect.sync(() => reloads++))),
+            },
+          })
+          yield* source === "configured"
+            ? ConfigSkillPlugin.Plugin.effect(pluginHost).pipe(
+                Effect.provide(
+                  Config.testLayer([new Document({ type: "document", info: decode({ skills: [root] }) })]),
+                ),
+                Effect.provideService(SkillDiscovery.Service, emptyDiscovery),
+                Effect.provideService(Global.Service, Global.Service.of({ ...Global.make(), home: tmp.path })),
+                Effect.provideService(
+                  Location.Service,
+                  Location.Service.of(location({ directory: AbsolutePath.make(tmp.path) })),
+                ),
+              )
+            : ConfigCompatibilityPlugin.Plugin.effect(pluginHost).pipe(
+                Effect.provide(Config.testLayer([], { claude: [AbsolutePath.make(path.dirname(root))], agents: [] })),
+              )
+          const watcher = yield* Watcher.Test
+          yield* drain
+          expect(reloads).toBe(0)
+          expect(
+            (yield* watcher.subscriptions()).filter((item) => item.type === "directory" && item.path === root),
+          ).toHaveLength(1)
+
+          yield* Effect.promise(async () => {
+            await fs.rm(root, { recursive: true })
+            await fs.mkdir(path.join(root, "probe"), { recursive: true })
+            await write(root, "probe", "Recreated")
+          })
+          yield* watcher.emit({ type: "update", path: root })
+          yield* advance(() => reloads === 1)
+          expect((yield* service.list()).find((item) => item.id === "probe")?.description).toBe("Recreated")
+          expect(
+            (yield* watcher.subscriptions()).filter((item) => item.type === "directory" && item.path === root),
+          ).toHaveLength(2)
+        }),
+      ),
+    )
+  }
+
+  it.effect("watches compatibility skills across late creation and symlink retargets", () =>
+    withTempDir((tmp) => {
+      const claude = path.join(tmp.path, ".claude")
+      const skills = path.join(claude, "skills")
+      const first = path.join(tmp.path, "first")
+      const second = path.join(tmp.path, "second")
+      const linkType = process.platform === "win32" ? "junction" : undefined
+      return Effect.gen(function* () {
+        yield* Effect.promise(async () => {
+          await fs.mkdir(claude, { recursive: true })
+          await fs.mkdir(path.join(first, "probe"), { recursive: true })
+          await fs.mkdir(path.join(second, "probe"), { recursive: true })
+          await write(first, "probe", "First")
+          await write(second, "probe", "Second")
+        })
+        const service = yield* Skill.Service
+        let reloads = 0
+        yield* ConfigCompatibilityPlugin.Plugin.effect(
+          host({
+            skill: {
+              list: () => Effect.die("unused skill.list"),
+              transform: service.transform,
+              reload: () => service.reload().pipe(Effect.tap(() => Effect.sync(() => reloads++))),
+            },
+          }),
+        )
+        const watcher = yield* Watcher.Test
+        yield* drain
+        expect(reloads).toBe(0)
+        expect(yield* watcher.subscriptions()).toEqual([{ path: skills, type: "file" }])
+
+        yield* Effect.promise(async () => {
+          await fs.mkdir(path.join(skills, "late"), { recursive: true })
+          await write(skills, "late", "Late discovery")
+        })
+        yield* watcher.emit({ type: "create", path: skills })
+        yield* advance(() => reloads === 1)
+        expect((yield* service.list()).find((item) => item.id === "late")?.description).toBe("Late discovery")
+        expect(yield* watcher.subscriptions()).toEqual([
+          { path: skills, type: "file" },
+          { path: skills, type: "directory", ignore: SkillScan.ignore.toSorted() },
+        ])
+
+        yield* Effect.promise(async () => {
+          await fs.rm(skills, { recursive: true })
+          await fs.symlink(first, skills, linkType)
+        })
+        yield* watcher.emit({ type: "update", path: skills })
+        yield* advance(() => reloads === 2)
+        expect((yield* service.list()).find((item) => item.id === "probe")?.description).toBe("First")
+        const beforeRetarget = yield* watcher.subscriptions()
+
+        yield* Effect.promise(async () => {
+          await fs.unlink(skills)
+          await fs.symlink(second, skills, linkType)
+        })
+        yield* watcher.emit({ type: "update", path: skills })
+        yield* advance(() => reloads === 3)
+        expect((yield* service.list()).find((item) => item.id === "probe")?.description).toBe("Second")
+        expect(yield* watcher.subscriptions()).toEqual([
+          ...beforeRetarget,
+          { path: second, type: "directory", ignore: SkillScan.ignore.toSorted() },
+        ])
+      }).pipe(Effect.provide(Config.testLayer([], { claude: [AbsolutePath.make(claude)], agents: [] })))
+    }),
   )
 
   it.effect("ignores unrelated config updates and coalesces compatibility bursts into one reload", () =>

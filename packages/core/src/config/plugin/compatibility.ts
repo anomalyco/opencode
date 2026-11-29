@@ -3,9 +3,8 @@ export * as ConfigCompatibilityPlugin from "./compatibility.js"
 import { define } from "@opencode/plugin/effect/plugin"
 import { FSUtil } from "@opencode/util/fs-util"
 import path from "path"
-import { Effect, FiberMap, PubSub, Semaphore, Stream } from "effect"
+import { Effect, PubSub, Semaphore, Stream } from "effect"
 import { Config } from "../../config.js"
-import { Watcher } from "../../filesystem/watcher.js"
 import { Skill } from "../../skill.js"
 import { SkillFile } from "./skill-file.js"
 import { SkillScan } from "./skill-scan.js"
@@ -15,39 +14,22 @@ export const Plugin = define({
   effect: Effect.fn(function* (ctx) {
     const config = yield* Config.Service
     const fs = yield* FSUtil.Service
-    const watcher = yield* Watcher.Service
-    const watches = yield* FiberMap.make<string>()
     const changes = yield* PubSub.sliding<string>(1)
+    const watches = yield* SkillScan.makeWatches((filepath) => PubSub.publish(changes, filepath).pipe(Effect.asVoid))
     const lock = Semaphore.makeUnsafe(1)
     const skills: Skill.Info[] = []
     const compatibility = () =>
       config.compatibility ? config.compatibility() : Effect.succeed({ claude: [], agents: [] })
 
-    const watch = Effect.fn("ConfigCompatibilityPlugin.watch")(function* (
-      target: string,
-      type: "file" | "directory",
-    ) {
-      const updates = yield* watcher.subscribe(
-        type === "directory" ? { path: target, type, ignore: SkillScan.ignore } : { path: target, type },
-      )
-      yield* FiberMap.run(
-        watches,
-        `${type}:${target}`,
-        updates.pipe(Stream.runForEach((update) => PubSub.publish(changes, update.path).pipe(Effect.asVoid))),
-        { onlyIfMissing: true, startImmediately: true },
-      )
-    })
-
     const refresh = Effect.fn("ConfigCompatibilityPlugin.refresh")(
       function* () {
-        yield* FiberMap.clear(watches)
+        const next = new Set<string>()
         const roots = yield* compatibility()
         const directories = [...roots.claude, ...roots.agents].map((root) => path.join(root, "skills"))
         const loaded = new Map<Skill.ID, Skill.Info>()
         for (const directory of directories) {
-          const resolved = yield* fs.realPath(directory).pipe(Effect.orElseSucceed(() => undefined))
+          const { resolved } = yield* watches.directory(next, directory)
           if (!resolved) continue
-          yield* watch(resolved, "directory")
           for (const filepath of yield* SkillScan.scan(resolved)) {
             const content = yield* fs.readFileStringSafe(filepath).pipe(Effect.orElseSucceed(() => undefined))
             if (!content) continue
@@ -55,6 +37,7 @@ export const Plugin = define({
             if (parsed._tag === "Parsed") loaded.set(parsed.skill.id, parsed.skill)
           }
         }
+        yield* watches.prune(next)
         skills.splice(0, skills.length, ...loaded.values())
       },
       (effect) => lock.withPermit(effect),

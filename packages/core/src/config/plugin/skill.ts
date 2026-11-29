@@ -6,9 +6,8 @@ import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 import path from "path"
 import { isDeepStrictEqual } from "node:util"
-import { Effect, FiberMap, PubSub, Semaphore, Stream } from "effect"
+import { Effect, PubSub, Semaphore, Stream } from "effect"
 import { Config } from "../../config.js"
-import { Watcher } from "../../filesystem/watcher.js"
 import { Location } from "../../location.js"
 import { AbsolutePath } from "../../schema.js"
 import { Skill } from "../../skill.js"
@@ -26,58 +25,14 @@ export const Plugin = define({
     const fs = yield* FSUtil.Service
     const global = yield* Global.Service
     const location = yield* Location.Service
-    const watcher = yield* Watcher.Service
     const loaded: { sources: Source[]; skills: Skill.Info[]; complete: boolean } = {
       sources: [],
       skills: [],
       complete: false,
     }
-    const watches = yield* FiberMap.make<string>()
     const changes = yield* PubSub.sliding<string>(1)
+    const watches = yield* SkillScan.makeWatches((filepath) => PubSub.publish(changes, filepath).pipe(Effect.asVoid))
     const lock = Semaphore.makeUnsafe(1)
-
-    const watch = Effect.fn("ConfigSkillPlugin.watch")(function* (directory: string, type: "file" | "directory") {
-      const target = path.resolve(directory)
-      const updates = yield* watcher.subscribe(
-        type === "directory" ? { path: target, type, ignore: SkillScan.ignore } : { path: target, type },
-      )
-      yield* FiberMap.run(
-        watches,
-        `${type}:${target}`,
-        updates.pipe(Stream.runForEach((update) => PubSub.publish(changes, update.path).pipe(Effect.asVoid))),
-        { onlyIfMissing: true, startImmediately: true },
-      )
-    })
-
-    function firstMissing(target: string): Effect.Effect<string | undefined> {
-      const parent = path.dirname(target)
-      if (parent === target) return Effect.undefined
-      return fs.isDir(parent).pipe(Effect.flatMap((exists) => (exists ? Effect.succeed(target) : firstMissing(parent))))
-    }
-
-    const watchDirectory: (directory: string) => Effect.Effect<string[]> = Effect.fn(
-      "ConfigSkillPlugin.watchDirectory",
-    )(function* (directory: string) {
-      const target = path.resolve(directory)
-      const resolved = yield* fs.realPath(directory).pipe(Effect.orElseSucceed(() => undefined))
-      if (resolved) {
-        yield* watch(resolved, "directory")
-        if (resolved !== target) yield* watch(target, "file")
-        return resolved === target ? [target] : [target, resolved]
-      }
-      const missing = yield* firstMissing(target)
-      if (missing) yield* watch(missing, "file")
-      if (
-        yield* fs.realPath(directory).pipe(
-          Effect.as(true),
-          Effect.orElseSucceed(() => false),
-        )
-      ) {
-        if (missing) yield* FiberMap.remove(watches, `file:${path.resolve(missing)}`)
-        return yield* watchDirectory(directory)
-      }
-      return [target]
-    })
 
     function resolve(entries: Entry[]) {
       const result: Source[] = []
@@ -107,7 +62,7 @@ export const Plugin = define({
       return result
     }
 
-    const load = Effect.fn("ConfigSkillPlugin.load")(function* (source: Source) {
+    const load = Effect.fn("ConfigSkillPlugin.load")(function* (source: Source, next: Set<string>) {
       const directories =
         source.type === "directory"
           ? [source.path]
@@ -121,12 +76,14 @@ export const Plugin = define({
             )
       // A failed pull yields no directories, the same as an empty index.
       if (source.type === "url" && directories.length === 0) loaded.complete = false
-      const roots = (yield* Effect.forEach(directories, watchDirectory)).flat()
+      const roots = (yield* Effect.forEach(directories, (directory) => watches.directory(next, directory))).flatMap(
+        (entry) => entry.roots,
+      )
       const skills: Skill.Info[] = []
       for (const directory of directories) {
         for (const filepath of yield* SkillScan.scan(directory)) {
           const resolved = yield* fs.realPath(filepath).pipe(Effect.orElseSucceed(() => filepath))
-          if (!roots.some((root) => FSUtil.contains(root, resolved))) yield* watch(resolved, "file")
+          if (!roots.some((root) => FSUtil.contains(root, resolved))) yield* watches.file(next, resolved)
           const content = yield* fs.readFileStringSafe(filepath).pipe(Effect.orElseSucceed(() => undefined))
           if (!content) continue
           const parsed = SkillFile.parse(directory, filepath, content)
@@ -159,13 +116,14 @@ export const Plugin = define({
           if (loaded.complete && isDeepStrictEqual(loaded.sources, sources)) return false
           loaded.sources = sources
         }
-        yield* FiberMap.clear(watches)
+        const next = new Set<string>()
         loaded.complete = true
         const skills = new Map<Skill.ID, Skill.Info>()
         const current = loaded.sources
         for (const source of current) {
-          for (const skill of yield* load(source)) skills.set(skill.id, skill)
+          for (const skill of yield* load(source, next)) skills.set(skill.id, skill)
         }
+        yield* watches.prune(next)
         loaded.skills = Array.from(skills.values())
         if (file) {
           yield* Effect.logInfo("skills rescanned", {

@@ -34,7 +34,7 @@ import { emptyCredentialNode, emptyWellknownNode } from "../fixture/config-nodes
 import { withEnv } from "../fixture/env"
 import { location } from "../fixture/location"
 import { tmpdir, withTempDir } from "../fixture/tmpdir"
-import { advance, trackSleeps } from "../lib/clock"
+import { advance, drain, trackSleeps } from "../lib/clock"
 import { testEffect } from "../lib/effect"
 
 const it = testEffect(Layer.empty)
@@ -807,7 +807,7 @@ describe("Config", () => {
   )
 
   const countReloads = () => {
-    const counter = { reloads: 0 }
+    const counter = { reloads: 0, completed: 0 }
     let finished = () => {}
     const first = new Promise<void>((resolve) => (finished = resolve))
     const tracer = Tracer.make({
@@ -818,6 +818,7 @@ describe("Config", () => {
         const end = span.end.bind(span)
         span.end = (time, exit) => {
           end(time, exit)
+          counter.completed++
           finished()
         }
         return span
@@ -870,6 +871,81 @@ describe("Config", () => {
       ),
     ),
   )
+
+  for (const name of [".claude", ".agents"] as const) {
+    it.effect(`reloads ${name} only when root identity changes`, () =>
+      withTempDir((tmp) =>
+        Effect.gen(function* () {
+          const global = path.join(tmp.path, "global")
+          const project = path.join(tmp.path, "project")
+          const root = path.join(project, name)
+          const replacement = path.join(tmp.path, "replacement")
+          const first = path.join(tmp.path, "first")
+          const second = path.join(tmp.path, "second")
+          const linkType = process.platform === "win32" ? "junction" : undefined
+          yield* Effect.promise(async () => {
+            await fs.mkdir(root, { recursive: true })
+            await fs.mkdir(global, { recursive: true })
+            await fs.mkdir(replacement)
+            await fs.mkdir(first)
+            await fs.mkdir(second)
+          })
+          const { counter, tracer } = countReloads()
+          yield* Effect.gen(function* () {
+            const config = yield* Config.Service
+            const watcher = yield* Watcher.Test
+            const seen: string[] = []
+            yield* config.changes().pipe(
+              Stream.runForEach((update) => Effect.sync(() => void seen.push(update.path))),
+              Effect.forkScoped({ startImmediately: true }),
+            )
+            yield* advance(() => counter.completed > 0)
+            yield* drain
+            const initial = counter.completed
+
+            // Metadata-only update is ignored without reloading or republishing.
+            const touched = new Date(1_700_000_000_000)
+            yield* Effect.promise(() => fs.utimes(root, touched, touched))
+            yield* watcher.emit({ type: "update", path: root })
+            yield* drain
+            expect(counter.reloads).toBe(initial)
+            expect(seen).toEqual([])
+
+            // Same-path directory replacement reloads.
+            yield* Effect.promise(async () => {
+              await fs.rename(root, path.join(tmp.path, "previous"))
+              await fs.rename(replacement, root)
+            })
+            yield* watcher.emit({ type: "update", path: root })
+            yield* advance(() => counter.completed === initial + 1)
+
+            // Replacing with a symlink and retargeting it both reload; metadata-only updates on the symlink do not.
+            yield* Effect.promise(async () => {
+              await fs.rm(root, { recursive: true })
+              await fs.symlink(first, root, linkType)
+            })
+            yield* watcher.emit({ type: "update", path: root })
+            yield* advance(() => counter.completed === initial + 2)
+
+            yield* Effect.promise(async () => {
+              await fs.unlink(root)
+              await fs.symlink(second, root, linkType)
+            })
+            yield* watcher.emit({ type: "update", path: root })
+            yield* advance(() => counter.completed === initial + 3)
+
+            yield* watcher.emit({ type: "update", path: root })
+            yield* drain
+            expect(counter.reloads).toBe(initial + 3)
+            expect(seen).toEqual([root, root, root])
+          }).pipe(
+            Effect.provide(testLayer(project, global, project, undefined, Watcher.testLayer)),
+            Effect.withTracer(tracer),
+          )
+        }),
+      ),
+    )
+  }
 
   const nextUpdate = Bus.Service.use((bus) =>
     bus.subscribe(Event.Updated).pipe(Stream.take(1), Stream.runDrain, Effect.forkScoped({ startImmediately: true })),
