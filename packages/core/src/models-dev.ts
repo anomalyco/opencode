@@ -16,7 +16,11 @@ import { AISDKNative } from "./aisdk-native.js"
 import { Provider } from "./provider.js"
 import { Variant } from "./variant.js"
 import { KV } from "./kv.js"
-import snapshotText from "./models-dev/snapshot.txt" with { type: "text" }
+import { native } from "#native"
+import { existsSync } from "node:fs"
+import { readFile } from "node:fs/promises"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
 import { isV1, toV2 } from "./models-dev/v1.js"
 
 // Only the fields opencode reads are decoded. Unknown keys are ignored, and a model that
@@ -217,6 +221,153 @@ const BUILDS_OWN_URL = new Set([
   "aisdk:watsonx-ai-provider",
 ])
 
+const RoutePeekModel = Schema.Struct({
+  id: Schema.String,
+  type: Schema.String,
+  api: Schema.Record(Schema.String, Schema.Unknown),
+  recommended_api: Schema.optional(Schema.Unknown),
+})
+type RoutePeekModel = typeof RoutePeekModel.Type
+
+type ProviderDefaults = {
+  readonly packageName: string
+  readonly baseURL?: string
+  readonly ids: ReadonlySet<string>
+}
+
+function resolveProviderDefaults(
+  providerID: Provider.ID,
+  models: readonly RoutePeekModel[],
+  unknown: Set<string>,
+  prefer: boolean,
+): ProviderDefaults | undefined {
+  const routes: { readonly id: string; readonly route: Route }[] = []
+  for (const model of models) {
+    if (!TYPES.includes(model.type)) continue
+    const target = route(providerID, model, unknown, prefer)
+    if (target) routes.push({ id: model.id, route: target })
+  }
+  if (routes.length === 0) return undefined
+  // v2 lists APIs per model, so the provider defaults are what most of its models use. A model that
+  // builds its own URL would inherit a provider baseURL, so then every model carries its own instead.
+  const packaged = routes.filter((entry) => entry.route.package !== undefined)
+  const packageName = mostCommon(packaged.map((entry) => entry.route.package))
+  if (!packageName) return undefined
+  const urls = packaged.map((entry) => entry.route.baseURL)
+  const baseURL = urls.every((url) => url !== undefined) ? mostCommon(urls) : undefined
+  return {
+    packageName,
+    baseURL,
+    ids: new Set(routes.map((entry) => entry.id)),
+  }
+}
+
+function expandModelEntries(
+  providerID: Provider.ID,
+  defaults: ProviderDefaults,
+  source: { readonly model: SourceModel; readonly route: Route },
+): Model.Info[] {
+  const { packageName, baseURL, ids } = defaults
+  const baseCost = cost(source.model.cost)
+  const id = Model.ID.make(source.model.id)
+  const base = modelInfo(providerID, { packageName, baseURL }, id, source, { cost: baseCost })
+  if (source.route.package === undefined) return [base]
+  const variants = Variant.resolve(
+    { ...base, package: source.route.package },
+    Variant.supports(source.model.capabilities.reasoning),
+  )
+  const modes = entries(source.model.experimental?.modes, decodeMode)
+  // Each service tier is a model of its own ("gpt-5.5-fast"), marked as a speed of this one. Only the request
+  // code of an @opencode/ai package knows where a tier goes in the request.
+  const tiers = Provider.isAISDK(source.route.package)
+    ? []
+    : [...(source.model.capabilities.service_tier ?? [])].sort((a, b) => tierRank(a) - tierRank(b))
+  const speed = (name: string, tier: string) => ({
+    name: `${source.model.name} ${name.charAt(0).toUpperCase()}${name.slice(1)}`,
+    variants,
+    speed: { base: id, id: name, faster: !SLOWER.has(tier) },
+  })
+  return [
+    { ...base, variants },
+    ...tiers.flatMap((tier) => {
+      // "priority" is the tier people know as fast.
+      const name = tier === "priority" && !tiers.includes("fast") ? "fast" : tier
+      const speedID = Model.ID.make(`${source.model.id}-${name}`)
+      if (ids.has(speedID)) return []
+      // Until every tier has a multiplier, a mode for the tier may still carry its price.
+      const mode = modes.find(([key, options]) => (options.service_tier ?? key) === tier)?.[1]
+      return [
+        modelInfo(providerID, { packageName, baseURL }, speedID, source, {
+          ...speed(name, tier),
+          cost: modeCost(source.model, baseCost, tier, { cost: mode?.cost }),
+          request: tierRequest(source.route.protocol, tier),
+        }),
+      ]
+    }),
+    // A mode says how to ask for it itself. models.dev keeps the modes of a service tier for versions that
+    // don't read the tiers, so here they only add what the tiers don't cover, such as OpenAI's "pro".
+    ...modes
+      .filter(([mode, options]) => !tiers.includes(options.service_tier ?? mode))
+      .map(([mode, options]) =>
+        modelInfo(providerID, { packageName, baseURL }, Model.ID.make(`${source.model.id}-${mode}`), source, {
+          ...(TIERS.includes(mode)
+            ? speed(mode, mode)
+            : { name: `${source.model.name} ${mode.charAt(0).toUpperCase()}${mode.slice(1)}`, variants }),
+          cost: modeCost(source.model, baseCost, mode, options),
+          request: options,
+        }),
+      ),
+  ]
+}
+
+function normalizeProviderEntry(
+  item: typeof SourceProvider.Type,
+  subscriptions: Record<string, string[]>,
+  recommended: boolean,
+  unknown: Set<string>,
+  failed: { readonly model: string; readonly issue: unknown }[],
+): Snapshot | undefined {
+  const providerID = Provider.ID.make(item.id)
+  // Vertex needs separate handling for location and Express Mode.
+  const prefer = recommended && providerID !== Provider.ID.googleVertex
+  const voices: VoiceModel[] = []
+  const sources = Object.entries(item.models).flatMap(([key, value]) => {
+    const decoded = decodeModel(value)
+    if (Result.isFailure(decoded)) failed.push({ model: `${item.id}/${key}`, issue: decoded.failure })
+    const model = Result.isSuccess(decoded) ? decoded.success : undefined
+    // Translation and streaming models are realtime too, but don't answer in speech or call tools.
+    const api = model?.type === "realtime" ? Object.keys(model.api)[0] : undefined
+    const speaks = model?.modalities.output.some((output) => output.startsWith("audio"))
+    if (model && api && speaks && model.capabilities.tools.supported && model.status !== "deprecated")
+      voices.push({ id: model.id, name: model.name, api, releaseDate: model.release_date })
+    // The fetch already asks for these types, but custom files and v1 catalogs may hold any type.
+    const target = model && TYPES.includes(model.type) && route(providerID, model, unknown, prefer)
+    return model && target ? [{ model, route: target }] : []
+  })
+  const defaults = resolveProviderDefaults(
+    providerID,
+    sources.map((s) => s.model),
+    unknown,
+    prefer,
+  )
+  if (!defaults) return undefined
+  const info = {
+    id: providerID,
+    name: item.name,
+    activation: "auto",
+    package: defaults.packageName,
+    ...(defaults.baseURL ? { settings: { baseURL: defaults.baseURL } } : {}),
+  } satisfies Provider.Info
+  const models = sources.flatMap((source) => expandModelEntries(providerID, defaults, source))
+  return {
+    info,
+    models,
+    ...(voices.length > 0 ? { voices } : {}),
+    environment: [...item.env],
+    ...(providerID === Provider.ID.openai && Object.keys(subscriptions).length > 0 ? { subscriptions } : {}),
+  }
+}
+
 const normalize = Effect.fnUntraced(function* (catalog: Record<string, unknown>, recommended: boolean) {
   const failed: { readonly model: string; readonly issue: unknown }[] = []
   const unknown = new Set<string>()
@@ -235,100 +386,8 @@ const normalize = Effect.fnUntraced(function* (catalog: Record<string, unknown>,
   const snapshots = Object.values(source).flatMap((value) => {
     const item = Option.getOrUndefined(decodeProvider(value))
     if (!item || OPENAI_SUBSCRIPTIONS.includes(item.id)) return []
-    const providerID = Provider.ID.make(item.id)
-    // Vertex needs separate handling for location and Express Mode.
-    const prefer = recommended && providerID !== Provider.ID.googleVertex
-    const voices: VoiceModel[] = []
-    const sources = Object.entries(item.models).flatMap(([key, value]) => {
-      const decoded = decodeModel(value)
-      if (Result.isFailure(decoded)) failed.push({ model: `${item.id}/${key}`, issue: decoded.failure })
-      const model = Result.isSuccess(decoded) ? decoded.success : undefined
-      // Translation and streaming models are realtime too, but don't answer in speech or call tools.
-      const api = model?.type === "realtime" ? Object.keys(model.api)[0] : undefined
-      const speaks = model?.modalities.output.some((output) => output.startsWith("audio"))
-      if (model && api && speaks && model.capabilities.tools.supported && model.status !== "deprecated")
-        voices.push({ id: model.id, name: model.name, api, releaseDate: model.release_date })
-      // The fetch already asks for these types, but custom files and v1 catalogs may hold any type.
-      const target = model && TYPES.includes(model.type) && route(providerID, model, unknown, prefer)
-      return model && target ? [{ model, route: target }] : []
-    })
-    if (sources.length === 0) return []
-    // v2 lists APIs per model, so the provider defaults are what most of its models use. A model that
-    // builds its own URL would inherit a provider baseURL, so then every model carries its own instead.
-    const packaged = sources.filter((source) => source.route.package !== undefined)
-    const packageName = mostCommon(packaged.map((source) => source.route.package))
-    if (!packageName) return []
-    const urls = packaged.map((source) => source.route.baseURL)
-    const baseURL = urls.every((url) => url !== undefined) ? mostCommon(urls) : undefined
-    const info = {
-      id: providerID,
-      name: item.name,
-      activation: "auto",
-      package: packageName,
-      ...(baseURL ? { settings: { baseURL } } : {}),
-    } satisfies Provider.Info
-    const ids = new Set(sources.map((source) => source.model.id))
-    const models = sources.flatMap((source) => {
-      const baseCost = cost(source.model.cost)
-      const id = Model.ID.make(source.model.id)
-      const base = modelInfo(providerID, { packageName, baseURL }, id, source, { cost: baseCost })
-      if (source.route.package === undefined) return [base]
-      const variants = Variant.resolve(
-        { ...base, package: source.route.package },
-        Variant.supports(source.model.capabilities.reasoning),
-      )
-      const modes = entries(source.model.experimental?.modes, decodeMode)
-      // Each service tier is a model of its own ("gpt-5.5-fast"), marked as a speed of this one. Only the request
-      // code of an @opencode/ai package knows where a tier goes in the request.
-      const tiers = Provider.isAISDK(source.route.package)
-        ? []
-        : [...(source.model.capabilities.service_tier ?? [])].sort((a, b) => tierRank(a) - tierRank(b))
-      const speed = (name: string, tier: string) => ({
-        name: `${source.model.name} ${name.charAt(0).toUpperCase()}${name.slice(1)}`,
-        variants,
-        speed: { base: id, id: name, faster: !SLOWER.has(tier) },
-      })
-      return [
-        { ...base, variants },
-        ...tiers.flatMap((tier) => {
-          // "priority" is the tier people know as fast.
-          const name = tier === "priority" && !tiers.includes("fast") ? "fast" : tier
-          const speedID = Model.ID.make(`${source.model.id}-${name}`)
-          if (ids.has(speedID)) return []
-          // Until every tier has a multiplier, a mode for the tier may still carry its price.
-          const mode = modes.find(([key, options]) => (options.service_tier ?? key) === tier)?.[1]
-          return [
-            modelInfo(providerID, { packageName, baseURL }, speedID, source, {
-              ...speed(name, tier),
-              cost: modeCost(source.model, baseCost, tier, { cost: mode?.cost }),
-              request: tierRequest(source.route.protocol, tier),
-            }),
-          ]
-        }),
-        // A mode says how to ask for it itself. models.dev keeps the modes of a service tier for versions that
-        // don't read the tiers, so here they only add what the tiers don't cover, such as OpenAI's "pro".
-        ...modes
-          .filter(([mode, options]) => !tiers.includes(options.service_tier ?? mode))
-          .map(([mode, options]) =>
-            modelInfo(providerID, { packageName, baseURL }, Model.ID.make(`${source.model.id}-${mode}`), source, {
-              ...(TIERS.includes(mode)
-                ? speed(mode, mode)
-                : { name: `${source.model.name} ${mode.charAt(0).toUpperCase()}${mode.slice(1)}`, variants }),
-              cost: modeCost(source.model, baseCost, mode, options),
-              request: options,
-            }),
-          ),
-      ]
-    })
-    return [
-      {
-        info,
-        models,
-        ...(voices.length > 0 ? { voices } : {}),
-        environment: [...item.env],
-        ...(providerID === Provider.ID.openai && Object.keys(subscriptions).length > 0 ? { subscriptions } : {}),
-      },
-    ]
+    const snap = normalizeProviderEntry(item, subscriptions, recommended, unknown, failed)
+    return snap ? [snap] : []
   })
   if (failed.length > 0)
     yield* Effect.logWarning("Skipped models.dev models that failed to parse", {
@@ -367,7 +426,7 @@ function entries<A>(record: Record<string, unknown> | undefined, decode: (input:
 
 function route(
   providerID: Provider.ID,
-  model: SourceModel,
+  model: RoutePeekModel,
   unknown: Set<string>,
   recommended: boolean,
 ): Route | undefined {
@@ -690,7 +749,21 @@ export type Options = typeof Options.Type
 export class Service extends Context.Service<Service, Interface>()("@opencode/ModelsDev") {}
 
 const CatalogJson = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown))
-const decodeCatalog = (text: string) => Schema.decodeUnknownEffect(CatalogJson)(text)
+const decodeCatalog = (text: string) => {
+  if (process.env.OPENCODE_DISABLE_NATIVE === "1") {
+    return Schema.decodeUnknownEffect(CatalogJson)(text)
+  }
+  return Effect.try({
+    try: () => {
+      const parsed: unknown = JSON.parse(text)
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error("Expected models.dev catalog JSON object")
+      }
+      return parsed as Record<string, unknown>
+    },
+    catch: (cause) => cause,
+  }).pipe(Effect.catch(() => Schema.decodeUnknownEffect(CatalogJson)(text)))
+}
 const Cache = Schema.Struct({
   updatedAt: Schema.Number,
   // Digest of the raw body, persisted so refresh() can skip republishing a
@@ -711,22 +784,215 @@ export const catalogPath = `/experimental/v2.0/api.json?type=${TYPES.join(",")}&
 export const decodeSnapshot = (text: string, recommended = false) =>
   decodeCatalog(text).pipe(Effect.flatMap((catalog) => normalize(catalog, recommended)))
 
+export const decodeSnapshotFile = (filePath: string, recommended = false) =>
+  Effect.promise(() => readFile(filePath, "utf8")).pipe(
+    Effect.flatMap((text) => decodeSnapshot(text, recommended)),
+    Effect.tap(() => Effect.sync(() => native.memoryTrim())),
+  )
+
+export interface CatalogProviderSummary {
+  readonly id: string
+  readonly name: string
+  readonly environment: readonly string[]
+  readonly modelCount: number
+}
+
+export interface CatalogStore {
+  readonly stats: () => {
+    readonly providers: number
+    readonly models: number
+    readonly arenaBytes: number
+    readonly metadataBytes: number
+  }
+  readonly listProviders: () => readonly CatalogProviderSummary[]
+  readonly getProvider: (providerId: string, recommended?: boolean) => Snapshot | undefined
+  readonly getProviderModel: (providerId: string, modelId: string, recommended?: boolean) => Model.Info | undefined
+  readonly destroy: () => void
+}
+
+function makeNativeCatalogStore(store: ReturnType<typeof native.openModelsFile>): CatalogStore {
+  const defaultsCache = new Map<string, ProviderDefaults | null>()
+  let subscriptionsCache: Record<string, string[]> | undefined
+
+  const getDefaults = (providerId: string, prefer: boolean): ProviderDefaults | undefined => {
+    const key = `${providerId}:${prefer}`
+    if (defaultsCache.has(key)) return defaultsCache.get(key) ?? undefined
+    const rawRoutes = store.getProviderRoutes(providerId)
+    if (!rawRoutes) {
+      defaultsCache.set(key, null)
+      return undefined
+    }
+    const providerID = Provider.ID.make(rawRoutes.id)
+    const unknown = new Set<string>()
+    const peeked: RoutePeekModel[] = []
+    for (const m of rawRoutes.models) {
+      if (m.id && m.type && m.api) {
+        peeked.push({ id: m.id, type: m.type, api: m.api, recommended_api: m.recommended_api })
+      }
+    }
+    const defaults = resolveProviderDefaults(providerID, peeked, unknown, prefer)
+    defaultsCache.set(key, defaults ?? null)
+    return defaults
+  }
+
+  const getSubscriptions = () => {
+    if (subscriptionsCache) return subscriptionsCache
+    subscriptionsCache = {}
+    for (const id of OPENAI_SUBSCRIPTIONS) {
+      const subProvider = store.getProvider(id)
+      const list = subProvider && Option.getOrUndefined(decodeSubscription({ models: subProvider.models }))
+      if (!list) continue
+      subscriptionsCache[id] = Object.values(list.models).flatMap((model) => [
+        model.id,
+        ...Object.keys(model.experimental?.modes ?? {}).map((mode) => `${model.id}-${mode}`),
+      ])
+    }
+    return subscriptionsCache
+  }
+
+  return {
+    stats: () => {
+      const s = store.stats()
+      return {
+        providers: s.providers,
+        models: s.models,
+        arenaBytes: s.arena_bytes,
+        metadataBytes: s.metadata_bytes,
+      }
+    },
+    listProviders: () =>
+      store
+        .listProviders()
+        .filter((p) => !OPENAI_SUBSCRIPTIONS.includes(p.id))
+        .map((p) => ({
+          id: p.id,
+          name: p.name,
+          environment: p.env,
+          modelCount: p.model_count,
+        })),
+    getProvider: (providerId, recommended = false) => {
+      if (OPENAI_SUBSCRIPTIONS.includes(providerId)) return undefined
+      const raw = store.getProvider(providerId)
+      if (!raw) return undefined
+      const unknown = new Set<string>()
+      const failed: { readonly model: string; readonly issue: unknown }[] = []
+      const subs = raw.id === Provider.ID.openai ? getSubscriptions() : {}
+      return normalizeProviderEntry(raw, subs, recommended, unknown, failed)
+    },
+    getProviderModel: (providerId, modelId, recommended = false) => {
+      if (OPENAI_SUBSCRIPTIONS.includes(providerId)) return undefined
+      const entry = store.getModel(providerId, modelId)
+      if (!entry) return undefined
+      const decoded = decodeModel(entry.model)
+      if (Result.isFailure(decoded)) return undefined
+      const model = decoded.success
+      if (!TYPES.includes(model.type)) return undefined
+      const providerID = Provider.ID.make(entry.provider.id)
+      const prefer = recommended && providerID !== Provider.ID.googleVertex
+      const unknown = new Set<string>()
+      const target = route(providerID, model, unknown, prefer)
+      if (!target) return undefined
+      const defaults = getDefaults(entry.provider.id, prefer)
+      if (!defaults) return undefined
+      const expanded = expandModelEntries(providerID, defaults, { model, route: target })
+      return expanded[0]
+    },
+    destroy: () => store.destroy(),
+  }
+}
+
+function makeFallbackCatalogStore(snapshots: readonly Snapshot[]): CatalogStore {
+  const byId = new Map(snapshots.map((snap) => [snap.info.id as string, snap]))
+  let totalModels = 0
+  for (const s of snapshots) totalModels += s.models.length
+  return {
+    stats: () => ({
+      providers: snapshots.length,
+      models: totalModels,
+      arenaBytes: 0,
+      metadataBytes: 0,
+    }),
+    listProviders: () =>
+      snapshots.map((s) => ({
+        id: s.info.id,
+        name: s.info.name,
+        environment: s.environment,
+        modelCount: s.models.length,
+      })),
+    getProvider: (providerId) => byId.get(providerId),
+    getProviderModel: (providerId, modelId) => byId.get(providerId)?.models.find((m) => m.id === modelId),
+    destroy: () => {},
+  }
+}
+
+/**
+ * Opens a models.dev catalog JSON file backed by Rust's compact byte Arena/HashMap store when native FFI is enabled,
+ * keeping multi-MB catalogs out of JS heap until `getProviderModel` or `getProvider` requests specific entries.
+ */
+export const openCatalogFile = (filePath: string) =>
+  Effect.gen(function* () {
+    if (native.available()) {
+      const store = native.openModelsFile(filePath)
+      if (!store.stats().is_v1) {
+        return makeNativeCatalogStore(store)
+      }
+      store.destroy()
+    }
+    const snapshots = yield* decodeSnapshotFile(filePath)
+    return makeFallbackCatalogStore(snapshots)
+  })
+
+/** Opens an in-memory models.dev catalog JSON string inside the Rust Arena store (with JS fallback). */
+export const openCatalogJson = (json: string) =>
+  Effect.gen(function* () {
+    if (native.available()) {
+      const store = native.openModelsJson(json)
+      if (!store.stats().is_v1) {
+        return makeNativeCatalogStore(store)
+      }
+      store.destroy()
+    }
+    const snapshots = yield* decodeSnapshot(json)
+    return makeFallbackCatalogStore(snapshots)
+  })
+
+/** Resolves a single `Model.Info` on demand from an open `CatalogStore`. */
+export function getProviderModel(
+  store: CatalogStore,
+  providerId: string,
+  modelId: string,
+  recommended = false,
+): Model.Info | undefined {
+  return store.getProviderModel(providerId, modelId, recommended)
+}
+
 // Bundled snapshot of the catalog at `catalogPath`, committed at
 // packages/core/src/models-dev/snapshot.txt and refreshed via
 // `bun run script/update-models-snapshot.ts`. Release builds bundle the live
 // catalog in its place when it can be fetched. Decoded and normalized once per
-// flag value per isolate: the snapshot is a multi-MB module-level constant and one isolate can
-// host many runtimes (Cloudflare colocates Durable Object instances), so
-// per-runtime decoding would multiply the cost.
+// flag value per isolate: reading lazily from disk avoids pinning the multi-MB
+// raw JSON text in JS module memory alongside the normalized snapshots.
+function bundledSnapshotPath() {
+  try {
+    const candidate = path.join(path.dirname(fileURLToPath(import.meta.url)), "models-dev/snapshot.txt")
+    return existsSync(candidate) ? candidate : undefined
+  } catch {
+    return undefined
+  }
+}
+
 const bundledCache = new Map<boolean, readonly Snapshot[]>()
 const bundledSnapshot = (recommended: boolean) =>
   Effect.suspend(() => {
     const cached = bundledCache.get(recommended)
-    return cached
-      ? Effect.succeed(cached)
-      : decodeSnapshot(snapshotText, recommended).pipe(
-          Effect.tap((snapshot) => Effect.sync(() => bundledCache.set(recommended, snapshot))),
-        )
+    if (cached) return Effect.succeed(cached)
+    const fromImport = () =>
+      Effect.promise(() => import("./models-dev/snapshot.txt", { with: { type: "text" } })).pipe(
+        Effect.flatMap((mod) => decodeSnapshot(mod.default, recommended)),
+      )
+    const filePath = bundledSnapshotPath()
+    const load = filePath ? decodeSnapshotFile(filePath, recommended).pipe(Effect.catch(fromImport)) : fromImport()
+    return load.pipe(Effect.tap((snapshot) => Effect.sync(() => bundledCache.set(recommended, snapshot))))
   })
 
 // Versioned so an entry cached for another catalog query is never read: v1 was the v1 API, v2 had no realtime models,

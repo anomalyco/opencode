@@ -1,6 +1,7 @@
 export * as SkillScan from "./skill-scan.js"
 
 import { FSUtil } from "@opencode/util/fs-util"
+import { native } from "#native"
 import path from "path"
 import { Effect } from "effect"
 
@@ -9,6 +10,9 @@ const MAX_DEPTH = 6
 export const ignore = [...FSUtil.ignoreGlobs, "**/.*", "**/.*/**"]
 
 export const scan = Effect.fn("SkillScan.scan")(function* (root: string) {
+  if (native.available()) {
+    return native.skillScan(root)
+  }
   const fs = yield* FSUtil.Service
   const files: string[] = []
   const queue = [{ directory: root, depth: 0 }]

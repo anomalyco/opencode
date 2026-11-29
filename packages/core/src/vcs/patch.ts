@@ -1,5 +1,6 @@
 export * as VcsPatch from "./patch.js"
 
+import { native } from "#native"
 import { formatPatch, structuredPatch } from "diff"
 
 // Effectively "full file" context; adapters use it when no context is requested.
@@ -22,6 +23,9 @@ export const deletePatch = (file: string, content: string) =>
 
 /** Count changed lines in a unified diff, ignoring `+++`/`---` file headers. */
 export const countPatch = (patch: string) => {
+  if (patch.length > 4096 && native.available()) {
+    return native.countPatch(patch)
+  }
   let additions = 0
   let deletions = 0
   for (const line of patch.split("\n")) {

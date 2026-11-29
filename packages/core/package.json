@@ -59,6 +59,12 @@
       "node": "./src/filesystem/fff.node.ts",
       "default": "./src/filesystem/fff.bun.ts"
     },
+    "#native": {
+      "workerd": "./src/native/native.workerd.ts",
+      "bun": "./src/native/native.bun.ts",
+      "node": "./src/native/native.node.ts",
+      "default": "./src/native/native.bun.ts"
+    },
     "#photon-wasm": {
       "workerd": "./src/image/photon-wasm.workerd.ts",
       "bun": "./src/image/photon-wasm.bun.ts",

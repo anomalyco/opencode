@@ -6,6 +6,8 @@ import { Entry, Match } from "@opencode/schema/filesystem"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { collectStream, waitForAbort } from "@opencode/util/process"
 import { TextBoundary } from "@opencode/util/text-boundary"
+import { native } from "#native"
+import { NativeError, STATUS_INVALID_GLOB, STATUS_INVALID_PATTERN } from "./native/index.js"
 import type { Environment } from "./environment/index.js"
 import { NonNegativeInt, PositiveInt, RelativePath } from "./schema.js"
 import { RipgrepBinary } from "./ripgrep/binary.js"
@@ -116,7 +118,10 @@ export interface GrepInput {
   readonly signal?: AbortSignal
 }
 
+export const NATIVE_RIPGREP = Symbol.for("@opencode/Ripgrep/Native")
+
 export interface Interface {
+  readonly [NATIVE_RIPGREP]?: true
   readonly find: (input: FindInput) => Effect.Effect<readonly Entry[], Error>
   readonly glob: (input: GlobInput) => Effect.Effect<readonly Entry[], Error>
   readonly grep: (input: GrepInput) => Effect.Effect<readonly Match[], Error | InvalidPatternError>
@@ -208,119 +213,219 @@ const layer = Layer.effect(
       )
     }
 
+    const mapNativeError = (cause: unknown, pattern?: string): Error | InvalidPatternError => {
+      if (cause instanceof NativeError) {
+        if (cause.code === STATUS_INVALID_GLOB) return new InvalidGlobError({ message: cause.message })
+        if (cause.code === STATUS_INVALID_PATTERN && pattern !== undefined)
+          return new InvalidPatternError({ pattern, message: cause.message })
+        return failure(cause.message, cause)
+      }
+      return failure("native scan failed", cause)
+    }
+
     return Service.of({
+      [NATIVE_RIPGREP]: true,
       glob: (input) =>
-        run<string>({
-          environment: input.environment,
-          cwd: input.cwd,
-          limit: input.limit,
-          signal: input.signal,
-          args: [
-            "--no-config",
-            "--files",
-            ...(input.hidden ? ["--hidden"] : []),
-            ...(input.follow ? ["--follow"] : []),
-            `--glob=${input.pattern}`,
-            // Positive globs override rg's hidden-file filter; exclude before applying the result limit.
-            ...(input.hidden ? [] : ["--glob=!**/.*"]),
-            "--glob=!**/.git/**",
-            ".",
-          ],
-          parse: (line) => Effect.succeed(normalizePath(line)),
-        }).pipe(
-          Effect.map((result) =>
-            result.map((relative) =>
-              Entry.make({
-                path: RelativePath.make(relative),
-                type: "file",
-              }),
+        input.environment.local && native.available()
+          ? Effect.try({
+              try: () => {
+                if (input.signal?.aborted) throw new globalThis.Error("aborted")
+                return native
+                  .scanFind({
+                    cwd: input.cwd,
+                    pattern: input.pattern,
+                    hidden: input.hidden,
+                    follow: input.follow,
+                    limit: input.limit,
+                  })
+                  .map((relative) =>
+                    Entry.make({
+                      path: RelativePath.make(relative),
+                      type: "file",
+                    }),
+                  )
+              },
+              catch: (cause) => {
+                const mapped = mapNativeError(cause)
+                return mapped instanceof Error ? mapped : failure(mapped.message, mapped)
+              },
+            })
+          : run<string>({
+              environment: input.environment,
+              cwd: input.cwd,
+              limit: input.limit,
+              signal: input.signal,
+              args: [
+                "--no-config",
+                "--files",
+                ...(input.hidden ? ["--hidden"] : []),
+                ...(input.follow ? ["--follow"] : []),
+                `--glob=${input.pattern}`,
+                // Positive globs override rg's hidden-file filter; exclude before applying the result limit.
+                ...(input.hidden ? [] : ["--glob=!**/.*"]),
+                "--glob=!**/.git/**",
+                ".",
+              ],
+              parse: (line) => Effect.succeed(normalizePath(line)),
+            }).pipe(
+              Effect.map((result) =>
+                result.map((relative) =>
+                  Entry.make({
+                    path: RelativePath.make(relative),
+                    type: "file",
+                  }),
+                ),
+              ),
+              Effect.catchTag("Ripgrep.InvalidPatternError", (cause) => Effect.fail(failure(cause.message, cause))),
             ),
-          ),
-          Effect.catchTag("Ripgrep.InvalidPatternError", (cause) => Effect.fail(failure(cause.message, cause))),
-        ),
       find: (input) =>
-        run<Entry>({
-          environment: input.environment,
-          cwd: input.cwd,
-          limit: input.limit,
-          signal: input.signal,
-          args: [
-            "--no-config",
-            "--files",
-            ...(input.hidden ? ["--hidden"] : []),
-            ...(input.follow ? ["--follow"] : []),
-            ...(input.pattern === "*" ? [] : [`--glob=${input.pattern}`]),
-            ...(input.exclude ?? []).map((pattern) => `--glob=!${pattern}`),
-            "--glob=!**/.git/**",
-            ".",
-          ],
-          parse: (line) => {
-            const relative = normalizePath(line)
-            return Effect.succeed(
-              Entry.make({
-                path: RelativePath.make(relative),
-                type: "file",
-              }),
-            )
-          },
-          onItem: input.onEntry,
-        }).pipe(Effect.catchTag("Ripgrep.InvalidPatternError", (cause) => Effect.fail(failure(cause.message, cause)))),
-      grep: (input) =>
-        run({
-          ...input,
-          args: [
-            "--no-config",
-            "--json",
-            "--hidden",
-            "--no-messages",
-            ...(input.literal ? ["--fixed-strings"] : []),
-            ...(input.caseSensitive === false ? ["--ignore-case"] : []),
-            ...(input.include ? [`--glob=${input.include}`] : []),
-            "--glob=!**/.git/**",
-            "--",
-            input.pattern,
-            input.file ?? ".",
-          ],
-          parse: (line) =>
-            decodeJsonRecord(line).pipe(
-              Effect.mapError((cause) => failure("Invalid ripgrep JSON output", cause)),
-              Effect.flatMap((json) => {
-                if (!json || typeof json !== "object" || !("type" in json) || json.type !== "match")
-                  return Effect.undefined
-                return Schema.decodeUnknownEffect(RawMatch)(json).pipe(
-                  Effect.map((match) => ({
-                    ...match.data,
-                    lines: { text: preview(match.data.lines, match.data.submatches[0]?.start) },
-                    path: { text: normalizePath(rawText(match.data.path)) },
-                    submatches: match.data.submatches.slice(0, MAX_SUBMATCHES).map((submatch) => ({
-                      ...submatch,
-                      match: { text: rawText(submatch.match) },
-                    })),
-                  })),
-                  Effect.mapError((cause) => failure("Invalid ripgrep match output", cause)),
-                )
-              }),
-            ),
-        }).pipe(
-          Effect.map((result) =>
-            result.map((match) =>
-              Match.make({
-                entry: Entry.make({
-                  path: RelativePath.make(match.path.text),
+        input.environment.local && native.available()
+          ? Effect.gen(function* () {
+              if (input.signal?.aborted) return yield* failure("aborted")
+              const paths = yield* Effect.try({
+                try: () =>
+                  native.scanFind({
+                    cwd: input.cwd,
+                    pattern: input.pattern,
+                    exclude: input.exclude,
+                    hidden: input.hidden,
+                    follow: input.follow,
+                    limit: input.limit,
+                    allowPositiveGlobHidden: true,
+                  }),
+                catch: (cause) => {
+                  const mapped = mapNativeError(cause)
+                  return mapped instanceof Error ? mapped : failure(mapped.message, mapped)
+                },
+              })
+              const entries = paths.map((relative) =>
+                Entry.make({
+                  path: RelativePath.make(relative),
                   type: "file",
                 }),
-                line: match.line_number,
-                offset: match.absolute_offset,
-                text: match.lines.text,
-                submatches: match.submatches.map((submatch) => ({
-                  text: submatch.match.text,
-                  start: submatch.start,
-                  end: submatch.end,
-                })),
-              }),
+              )
+              if (input.onEntry) {
+                for (const entry of entries) yield* input.onEntry(entry)
+              }
+              return entries
+            })
+          : run<Entry>({
+              environment: input.environment,
+              cwd: input.cwd,
+              limit: input.limit,
+              signal: input.signal,
+              args: [
+                "--no-config",
+                "--files",
+                ...(input.hidden ? ["--hidden"] : []),
+                ...(input.follow ? ["--follow"] : []),
+                ...(input.pattern === "*" ? [] : [`--glob=${input.pattern}`]),
+                ...(input.exclude ?? []).map((pattern) => `--glob=!${pattern}`),
+                "--glob=!**/.git/**",
+                ".",
+              ],
+              parse: (line) => {
+                const relative = normalizePath(line)
+                return Effect.succeed(
+                  Entry.make({
+                    path: RelativePath.make(relative),
+                    type: "file",
+                  }),
+                )
+              },
+              onItem: input.onEntry,
+            }).pipe(
+              Effect.catchTag("Ripgrep.InvalidPatternError", (cause) => Effect.fail(failure(cause.message, cause))),
             ),
-          ),
-        ),
+      grep: (input) =>
+        input.environment.local && native.available()
+          ? Effect.try({
+              try: () => {
+                if (input.signal?.aborted) throw new globalThis.Error("aborted")
+                return native
+                  .scanGrep({
+                    cwd: input.cwd,
+                    pattern: input.pattern,
+                    file: input.file,
+                    include: input.include,
+                    literal: input.literal,
+                    caseSensitive: input.caseSensitive,
+                    limit: input.limit,
+                  })
+                  .map((match) =>
+                    Match.make({
+                      entry: Entry.make({
+                        path: RelativePath.make(match.path),
+                        type: "file",
+                      }),
+                      line: match.line,
+                      offset: match.offset,
+                      text: match.text,
+                      submatches: match.submatches.map((s) => ({
+                        text: s.text,
+                        start: s.start,
+                        end: s.end,
+                      })),
+                    }),
+                  )
+              },
+              catch: (cause) => mapNativeError(cause, input.pattern),
+            })
+          : run({
+              ...input,
+              args: [
+                "--no-config",
+                "--json",
+                "--hidden",
+                "--no-messages",
+                ...(input.literal ? ["--fixed-strings"] : []),
+                ...(input.caseSensitive === false ? ["--ignore-case"] : []),
+                ...(input.include ? [`--glob=${input.include}`] : []),
+                "--glob=!**/.git/**",
+                "--",
+                input.pattern,
+                input.file ?? ".",
+              ],
+              parse: (line) =>
+                decodeJsonRecord(line).pipe(
+                  Effect.mapError((cause) => failure("Invalid ripgrep JSON output", cause)),
+                  Effect.flatMap((json) => {
+                    if (!json || typeof json !== "object" || !("type" in json) || json.type !== "match")
+                      return Effect.undefined
+                    return Schema.decodeUnknownEffect(RawMatch)(json).pipe(
+                      Effect.map((match) => ({
+                        ...match.data,
+                        lines: { text: preview(match.data.lines, match.data.submatches[0]?.start) },
+                        path: { text: normalizePath(rawText(match.data.path)) },
+                        submatches: match.data.submatches.slice(0, MAX_SUBMATCHES).map((submatch) => ({
+                          ...submatch,
+                          match: { text: rawText(submatch.match) },
+                        })),
+                      })),
+                      Effect.mapError((cause) => failure("Invalid ripgrep match output", cause)),
+                    )
+                  }),
+                ),
+            }).pipe(
+              Effect.map((result) =>
+                result.map((match) =>
+                  Match.make({
+                    entry: Entry.make({
+                      path: RelativePath.make(match.path.text),
+                      type: "file",
+                    }),
+                    line: match.line_number,
+                    offset: match.absolute_offset,
+                    text: match.lines.text,
+                    submatches: match.submatches.map((submatch) => ({
+                      text: submatch.match.text,
+                      start: submatch.start,
+                      end: submatch.end,
+                    })),
+                  }),
+                ),
+              ),
+            ),
     })
   }),
 )
