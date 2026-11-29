@@ -32,7 +32,7 @@ export function projectForSession<T extends { id?: string; worktree: string; san
   session: SessionInfo,
   projects: T[],
 ) {
-  const matching = projects.filter((project) => project.id === session.projectID)
+  const matching = session.projectID === "global" ? [] : projects.filter((project) => project.id === session.projectID)
 
   if (matching.length === 1) return matching[0]
 

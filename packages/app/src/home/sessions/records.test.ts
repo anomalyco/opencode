@@ -48,6 +48,19 @@ describe("buildHomeSessionRecords", () => {
     expect(records[0]?.projectName).toBe("Project A")
   })
 
+  test("uses the session directory instead of the global root project", () => {
+    const global: LocalProject = { id: "global", worktree: "/" }
+
+    const records = buildHomeSessionRecords({
+      sessions: () => [session("g", "/Users/dev/lol-parser", "global")],
+      projectDirectories: () => undefined,
+      projects: () => [global],
+    })
+
+    expect(records[0]?.project).toMatchObject({ id: "global", worktree: "/Users/dev/lol-parser" })
+    expect(records[0]?.projectName).toBe("lol-parser")
+  })
+
   test("prefers the added project whose directory matches over a sibling entry with the same ID", () => {
     const nested = { id: "project-a", worktree: "/repo/a/packages/app" } as LocalProject
 
