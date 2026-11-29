@@ -4,9 +4,10 @@ import path from "path"
 import { describe, expect } from "bun:test"
 import { Context, Deferred, Effect, Fiber, Layer } from "effect"
 import { Environment } from "@opencode/core/environment/index"
-import { FileAccess } from "@opencode/core/file-access"
-import { FileMutation } from "@opencode/core/file-mutation"
+import { Environments } from "@opencode/core/environment/environments"
+import type { FileAccess } from "@opencode/core/file-access"
 import { FileWrite } from "@opencode/core/file-write"
+import { Flag } from "@opencode/core/flag"
 import { Formatter } from "@opencode/core/formatter"
 import { Location } from "@opencode/core/location"
 import { Permission } from "@opencode/core/permission"
@@ -30,32 +31,14 @@ const invocation: FileAccess.Invocation = {
   id: Tool.CallID.make("call-file-write"),
 }
 
-const writeLayer = (
-  directory: string,
-  assert: Permission.Interface["assert"],
-  transformFiles: EnvironmentFilesTransform = () => ({}),
-) =>
-  LayerNode.compile(LayerNode.group([FileAccess.node, FileMutation.node, FileWrite.node]), {
-    shared: Node.tags.values.global,
-    replacements: [
-      Environment.node.replace(transformEnvironmentFiles(transformFiles)),
-      Location.node.replace(
-        Layer.succeed(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make(directory) }))),
-      ),
-      Permission.node.replace(permissionLayer({ assert })),
-      Formatter.node.replace(Layer.mock(Formatter.Service, { file: () => Effect.succeed(false) })),
-    ],
-  })
-
 // Reach approval synchronously in the unlocked case, rather than depending on filesystem promise timing.
 const synchronousReads: EnvironmentFilesTransform = () => ({
   read: (target, range) =>
     Effect.sync(() => {
       const bytes = fsSync.readFileSync(target)
-      const stat = fsSync.statSync(target)
       const offset = range?.offset ?? 0
       return {
-        info: { type: "file" as const, size: stat.size, mtimeMs: stat.mtimeMs },
+        info: { type: "file" as const, size: bytes.length, mtimeMs: 0 },
         bytes: range ? bytes.subarray(offset, offset + range.length) : bytes,
       }
     }),
@@ -63,41 +46,52 @@ const synchronousReads: EnvironmentFilesTransform = () => ({
 
 describe("FileWrite", () => {
   it.live("serializes approvals across Locations and releases the lock on interruption", () =>
-    withTempDir(({ path: directory }) =>
+    withTempDir((tmp) =>
       Effect.scoped(
         Effect.gen(function* () {
-          const target = path.join(directory, "shared.txt")
+          const target = path.join(tmp.path, "shared.txt")
           yield* Effect.promise(() => fs.writeFile(target, "before"))
           const firstApproval = yield* Deferred.make<void>()
           const secondApproval = yield* Deferred.make<void>()
-          const holdFirst = yield* Deferred.make<void>()
           const assertions: Permission.AssertInput[] = []
           const memoMap = yield* Layer.makeMemoMap
           const scope = yield* Effect.scope
-          const firstContext = yield* Layer.buildWithMemoMap(
-            writeLayer(directory, (input) =>
+          const buildWrite = (assert: Permission.Interface["assert"], transformFiles?: EnvironmentFilesTransform) =>
+            Layer.buildWithMemoMap(
+              LayerNode.compile(FileWrite.node, {
+                shared: Node.tags.values.global,
+                replacements: [
+                  Environment.node.replace(transformEnvironmentFiles(transformFiles)),
+                  Environments.node.mock({}),
+                  Flag.node.replace(Flag.testLayer()),
+                  Location.node.replace(
+                    Layer.succeed(
+                      Location.Service,
+                      Location.Service.of(location({ directory: AbsolutePath.make(tmp.path) })),
+                    ),
+                  ),
+                  Permission.node.replace(permissionLayer({ assert })),
+                  Formatter.node.mock({ file: () => Effect.succeed(false) }),
+                ],
+              }),
+              memoMap,
+              scope,
+            ).pipe(Effect.map((context) => Context.get(context, FileWrite.Service)))
+
+          const firstWrite = yield* buildWrite((input) =>
+            Effect.sync(() => assertions.push(input)).pipe(
+              Effect.andThen(Deferred.succeed(firstApproval, undefined)),
+              Effect.andThen(Effect.never),
+            ),
+          )
+          const secondWrite = yield* buildWrite(
+            (input) =>
               Effect.sync(() => assertions.push(input)).pipe(
-                Effect.andThen(Deferred.succeed(firstApproval, undefined)),
-                Effect.andThen(Deferred.await(holdFirst)),
+                Effect.andThen(Deferred.succeed(secondApproval, undefined)),
               ),
-            ),
-            memoMap,
-            scope,
+            synchronousReads,
           )
-          const secondContext = yield* Layer.buildWithMemoMap(
-            writeLayer(
-              directory,
-              (input) =>
-                Effect.sync(() => assertions.push(input)).pipe(
-                  Effect.andThen(Deferred.succeed(secondApproval, undefined)),
-                ),
-              synchronousReads,
-            ),
-            memoMap,
-            scope,
-          )
-          const firstWrite = Context.get(firstContext, FileWrite.Service)
-          const secondWrite = Context.get(secondContext, FileWrite.Service)
+          expect(firstWrite).not.toBe(secondWrite)
 
           const first = yield* firstWrite.write({ path: "shared.txt", content: "first" }, invocation).pipe(
             Effect.forkScoped,
