@@ -121,6 +121,15 @@ const traces: ReadonlyArray<readonly [string, Row, ReadonlyArray<Op>]> = [
       { _tag: "Open", at: 0 },
     ],
   ],
+  [
+    "disconnecting one Location ends its event subscription while another Location still holds the shared connection",
+    { era: "modern", pool: true },
+    [
+      { _tag: "Subscribe", at: 0 },
+      { _tag: "Disconnect", at: 0 },
+      { _tag: "Emit" },
+    ],
+  ],
 ]
 
 describe("MCP lifecycle traces", () => {
