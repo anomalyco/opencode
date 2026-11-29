@@ -542,7 +542,7 @@ Use native v2 fields.`,
           yield* Effect.promise(async () => {
             await fs.mkdir(path.join(tmp.path, "agents"), { recursive: true })
             await fs.writeFile(
-              path.join(tmp.path, "agents", "named.md"),
+              path.join(tmp.path, "agents", "reviewer.md"),
               `---
 name: named
 description: Named reviewer
@@ -583,83 +583,6 @@ Mixed fields.`,
             permissions: [...defaultPermissions, { action: "edit", resource: "*", effect: "deny" }],
           })
           expect(mixed?.request.body).toEqual({})
-        }),
-      ),
-    ),
-  )
-
-  it.live("uses frontmatter name as agent ID when provided", () =>
-    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
-      Effect.flatMap((tmp) =>
-        Effect.gen(function* () {
-          yield* Effect.promise(async () => {
-            await fs.mkdir(path.join(tmp.path, "agents", "team"), { recursive: true })
-            await fs.writeFile(
-              path.join(tmp.path, "agents", "team", "reviewer.md"),
-              `---
-name: code-reviewer
-description: Custom named V2 agent
-mode: subagent
-permissions:
-  - action: edit
-    resource: "*"
-    effect: deny
----
-Review carefully.`,
-            )
-            await fs.writeFile(
-              path.join(tmp.path, "agents", "team", "legacy.md"),
-              `---
-name: legacy-reviewer
-description: Custom named V1 agent
-temperature: 0.3
----
-Legacy review.`,
-            )
-            await fs.writeFile(
-              path.join(tmp.path, "agents", "blank-name.md"),
-              `---
-name: "   "
-description: Invalid blank name
----
-Should be skipped.`,
-            )
-            await fs.writeFile(
-              path.join(tmp.path, "agents", "numeric-name.md"),
-              `---
-name: 123
-description: Invalid numeric name
----
-Should be skipped.`,
-            )
-          })
-          const agents = yield* Agent.Service
-
-          yield* ConfigAgentPlugin.Plugin.effect(host({ agent: agentHost(agents) })).pipe(
-            Effect.provide(Config.testLayer([directoryEntry(tmp.path)])),
-          )
-
-          expect(yield* agents.get(Agent.ID.make("team/reviewer"))).toBeUndefined()
-          expect(yield* agents.get(Agent.ID.make("code-reviewer"))).toMatchObject({
-            id: "code-reviewer",
-            name: "code-reviewer",
-            description: "Custom named V2 agent",
-            mode: "subagent",
-            system: "Review carefully.",
-            permissions: [...defaultPermissions, { action: "edit", resource: "*", effect: "deny" }],
-          })
-
-          expect(yield* agents.get(Agent.ID.make("team/legacy"))).toBeUndefined()
-          expect(yield* agents.get(Agent.ID.make("legacy-reviewer"))).toMatchObject({
-            id: "legacy-reviewer",
-            name: "legacy-reviewer",
-            description: "Custom named V1 agent",
-            system: "Legacy review.",
-            request: { body: { temperature: 0.3 } },
-          })
-
-          expect(yield* agents.get(Agent.ID.make("blank-name"))).toBeUndefined()
-          expect(yield* agents.get(Agent.ID.make("numeric-name"))).toBeUndefined()
         }),
       ),
     ),

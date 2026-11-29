@@ -153,18 +153,9 @@ const decode = Effect.fnUntraced(function* (
     yield* Effect.logWarning("agent file skipped", { filepath: file.filepath, reason: "markdown" })
     return
   }
-  const frontmatterName = markdown.data.name
-  if (frontmatterName !== undefined && (typeof frontmatterName !== "string" || frontmatterName.trim() === "")) {
-    yield* Effect.logWarning("agent file skipped", {
-      filepath: file.filepath,
-      reason: "frontmatter",
-      issue: "name must be a non-empty string",
-    })
-    return
-  }
   const name =
-    typeof frontmatterName === "string"
-      ? frontmatterName.trim()
+    typeof markdown.data.name === "string"
+      ? markdown.data.name
       : path
           .relative(file.directory, file.filepath)
           .replaceAll("\\", "/")
