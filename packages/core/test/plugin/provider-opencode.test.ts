@@ -2169,6 +2169,69 @@ describe("OpencodePlugin", () => {
     ),
   )
 
+  const resolveFromConsole = (server: string, settings: { baseURL: string; encoding?: "none" }) =>
+    withEnv({ OPENCODE_DISABLE_GZIP: undefined }, () =>
+      Effect.gen(function* () {
+        const catalog = yield* Provider.Service
+        const models = yield* Model.Service
+        const credentials = yield* Credential.Service
+        yield* catalog.transform((editor) => {
+          editor.update(Provider.ID.opencode, (provider) => {
+            provider.activation = "enabled"
+            provider.package = "@opencode/ai/providers/openai-compatible"
+          })
+          editor.models.update(Provider.ID.opencode, Model.ID.make("chat"), (model) => {
+            model.settings = {}
+          })
+        })
+        const remote = {
+          fetch: (request: Request) =>
+            new URL(request.url).pathname === "/api/v2/config"
+              ? Response.json({
+                  $schema: "https://opencode.ai/config.json",
+                  providers: { opencode: { name: "OpenCode", settings } },
+                })
+              : new Response(null, { status: 404 }),
+        }
+        yield* credentials.create({
+          integrationID: Integration.ID.make("opencode"),
+          value: Credential.Key.make({ type: "key", key: "secret", metadata: { server } }),
+        })
+        const host = yield* PluginHost.make(yield* Plugin.Service, "test")
+        yield* OpencodePlugin.effect(host).pipe(inProcess(remote))
+        yield* ConfigProviderPlugin.Plugin.effect(host)
+
+        const provider = required(yield* catalog.get(Provider.ID.opencode))
+        const item = required(yield* models.get(Provider.ID.opencode, Model.ID.make("chat")))
+        const runtime = yield* ModelResolver.fromCatalogModel({
+          ...item,
+          settings: Provider.mergeOverlay(provider.settings, Provider.modelSettings(item.settings)),
+        })
+        return runtime.options?.http?.encoding
+      }),
+    )
+
+  it.effect("defaults to gzip when Console config targets an opencode.ai host", () =>
+    Effect.gen(function* () {
+      expect(
+        yield* resolveFromConsole("https://dev.opencode.ai", {
+          baseURL: "https://dev.opencode.ai/inference/openai/v1",
+        }),
+      ).toBe("gzip")
+    }),
+  )
+
+  it.effect("honors Console remote encoding kill switch", () =>
+    Effect.gen(function* () {
+      expect(
+        yield* resolveFromConsole("https://dev.opencode.ai", {
+          baseURL: "https://dev.opencode.ai/inference/openai/v1",
+          encoding: "none",
+        }),
+      ).toBe("none")
+    }),
+  )
+
   it.effect("uses a public key and disables paid models without credentials", () =>
     withEnv({ OPENCODE_API_KEY: undefined }, () =>
       Effect.gen(function* () {
