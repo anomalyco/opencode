@@ -969,6 +969,47 @@ test.describe("timeline history", () => {
     await expect.poll(async () => Math.abs((await responseOffset()) - offset)).toBeLessThanOrEqual(positionTolerancePx)
   })
 
+  test("browser Back from a message link returns to the latest reply despite a saved scroll position", async ({
+    page,
+  }) => {
+    const prompt = userMessage([textPart("prt_linked_prompt", "The linked prompt")], {
+      id: "msg_00000_linked_prompt",
+      created: 1680000000000,
+    })
+    await setupTimeline(page, {
+      sessionMessages: validateTimelineMessages([
+        prompt,
+        ...historyMessages(18),
+        userMessage(),
+        assistantMessage([textPart("prt_back_latest", "Latest reply.")]),
+      ]),
+      tabs: [sessionID],
+    })
+    const scroller = timelineScroller(page)
+    const latestResponse = scroller.getByText("Latest reply.", { exact: true })
+    const linkedPrompt = scroller.getByText(prompt.text, { exact: true })
+
+    await expect(latestResponse).toBeInViewport()
+    await scroller.hover()
+    await page.mouse.wheel(0, -1200)
+    await expect(latestResponse).not.toBeInViewport()
+
+    await page.getByRole("button", { name: "Home" }).click()
+    await expect(page.locator('[data-slot="home-panel"]')).toBeVisible()
+    await page.getByRole("link", { name: /Timeline visual stability$/ }).click()
+    await expect(page.getByRole("button", { name: "Jump to latest" })).toBeVisible()
+
+    const sessionURL = page.url()
+    await expect(linkedPrompt).not.toBeInViewport()
+    await page.goto(`${sessionURL}#message-${prompt.id}`)
+    await expect(linkedPrompt).toBeInViewport()
+    await expect(latestResponse).not.toBeInViewport()
+
+    await page.goBack()
+    await expect(page).toHaveURL(sessionURL)
+    await expect(latestResponse).toBeInViewport()
+  })
+
   test("returns to the latest reply when the timeline was following before a session switch", async ({ page }) => {
     const tailPart = "prt_away_reply"
     const otherID = "ses_scroll_other"

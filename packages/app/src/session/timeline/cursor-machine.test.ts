@@ -25,11 +25,14 @@ const changed = (hash: string, viewReady = true): TimelineCursorEvent => ({
   viewReady,
 })
 
-const applied = (state: TimelineCursorState, hash: string, reveal = false): TimelineCursorEvent => ({
+type ApplyOptions = { reveal?: boolean; hasSavedPosition?: boolean }
+
+const applied = (state: TimelineCursorState, hash: string, options?: ApplyOptions): TimelineCursorEvent => ({
   type: "hash.applied",
   attempt: state.attempt,
   hash: hash.slice(1),
-  reveal,
+  reveal: options?.reveal ?? false,
+  hasSavedPosition: options?.hasSavedPosition ?? false,
 })
 
 const jump = (messageID: string, hash = "", viewReady = true): TimelineCursorEvent => ({
@@ -77,17 +80,17 @@ function expectIgnored(state: TimelineCursorState, event: TimelineCursorEvent) {
 }
 
 // The session opened on `hash` once its timeline is on screen.
-const open = (hash: string, reveal = false) => {
+const open = (hash: string, options?: ApplyOptions) => {
   const scheduled = replay([VIEW_READY_EVENT])
 
-  return transitionTimelineCursor(scheduled, applied(scheduled, hash, reveal))
+  return transitionTimelineCursor(scheduled, applied(scheduled, hash, options))
 }
 
 // The route hash changed after the session opened.
-const navigate = (state: TimelineCursorState, hash: string) => {
+const navigate = (state: TimelineCursorState, hash: string, options?: ApplyOptions) => {
   const scheduled = replay([changed(hash)], state)
 
-  return transitionTimelineCursor(scheduled, applied(scheduled, hash))
+  return transitionTimelineCursor(scheduled, applied(scheduled, hash, options))
 }
 
 const idle = () => open("").state
@@ -248,7 +251,7 @@ describe("cursor machine", () => {
     const anchored = navigate(idle(), "#section")
     expect(anchored.effects).toEqual([{ type: "anchor.scroll", id: "section" }])
 
-    const back = navigate(anchored.state, "")
+    const back = navigate(anchored.state, "", { hasSavedPosition: true })
     expect(back.state).toMatchObject({ status: "none" })
     expect(back.effects).toEqual([{ type: "follow.end" }])
 
@@ -370,10 +373,11 @@ describe("cursor machine", () => {
     expect(landed(seeking)).toEqual(settled.state)
   })
 
-  test("the first apply of an empty hash goes to the end unless the route reveals a tool", () => {
+  test("the first apply of an empty hash lets a tool reveal or saved position take priority", () => {
     expect(open("").effects).toEqual([{ type: "follow.end" }])
-    expect(open("", true).effects).toEqual([])
-    expect(open("#message-msg_1", true).state).toMatchObject({ status: "pending", endOnMiss: false })
+    expect(open("", { reveal: true }).effects).toEqual([])
+    expect(open("", { hasSavedPosition: true }).effects).toEqual([])
+    expect(open("#message-msg_1", { reveal: true }).state).toMatchObject({ status: "pending", endOnMiss: false })
   })
 
   test("a newer prompt clears the selection but keeps a pending target", () => {

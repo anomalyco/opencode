@@ -198,12 +198,6 @@ export function createSessionTimelineInteraction(session: SessionModel, visible:
     revealMessage: (id) => revealMessage(id),
     detach,
     toEnd: () => {
-      if (restoreScroll()) {
-        follow.dispatch({ type: "detach" })
-
-        return
-      }
-
       follow.dispatch({ type: "follow" })
       scrollToEnd()
 
@@ -212,6 +206,7 @@ export function createSessionTimelineInteraction(session: SessionModel, visible:
     seekHistory: () => dispatchHistory(SEEK_REQUESTED_EVENT),
     // A route reveal, still waiting or holding its tool call in place, keeps the session off its end.
     revealing: () => !!follow.anchor() || !!routeRevealTarget(revealState()),
+    hasSavedPosition: () => restoreScroll() !== undefined,
   })
 
   let resumeFrame: (() => void) | undefined

@@ -57,7 +57,13 @@ export type TimelineCursorEvent =
   /** The route hash changed. `hash` is `location.hash` without its `#`. */
   | { readonly type: "hash.changed"; readonly hash: string; readonly viewReady: boolean }
   /** The frame an apply waited for. `reveal`: the route opens the session on a tool call instead. */
-  | { readonly type: "hash.applied"; readonly attempt: number; readonly hash: string; readonly reveal: boolean }
+  | {
+      readonly type: "hash.applied"
+      readonly attempt: number
+      readonly hash: string
+      readonly reveal: boolean
+      readonly hasSavedPosition: boolean
+    }
   /** What decides whether a pending target can still load: the transcript, the revert boundary and history paging. */
   | {
       readonly type: "target.synced"
@@ -343,7 +349,9 @@ function hashApplied(
 
   if (event.hash) return changed({ status: "none", attempt }, [{ type: "anchor.scroll", id: event.hash }])
 
-  return changed({ status: "none", attempt }, event.reveal ? NO_EFFECTS : [FOLLOW_END])
+  const keepPosition = event.reveal || (state.initial && event.hasSavedPosition)
+
+  return changed({ status: "none", attempt }, keepPosition ? NO_EFFECTS : [FOLLOW_END])
 }
 
 function targetSynced(

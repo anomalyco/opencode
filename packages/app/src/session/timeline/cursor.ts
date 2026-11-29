@@ -36,6 +36,7 @@ export function createTimelineCursor(input: {
   seekHistory: () => void
   /** The route opens the session on a tool call instead of its end. */
   revealing: () => boolean
+  hasSavedPosition: () => boolean
 }) {
   const location = useLocation()
   const navigate = useNavigate()
@@ -88,6 +89,7 @@ export function createTimelineCursor(input: {
           attempt: effect.attempt,
           hash: location.hash.slice(1),
           reveal: input.revealing(),
+          hasSavedPosition: input.hasSavedPosition(),
         })
       })
 
