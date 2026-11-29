@@ -20,6 +20,10 @@ and has its own filesystem and processes. The machine feature is experimental.
    file, not a directory. A forward listens on the `from` machine's loopback
    port and connects to the `to` machine's loopback port. Stop it with the
    returned ID when it is no longer needed. Neither endpoint can be `local`.
+   If stopping it reports an unknown outcome, keep the ID and retry after the
+   workers are reachable. The home keeps the ID and grant until cleanup is
+   confirmed. Use `force` only after checking the workers yourself, because it
+   forgets the record and stops nothing.
 
 ## Pair and reconnect
 

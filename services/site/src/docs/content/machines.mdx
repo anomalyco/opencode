@@ -42,11 +42,22 @@ The worker needs a route to the server. When the printed addresses cannot be
 reached from the remote computer, pass an external HTTP or HTTPS server URL.
 Use an address and network access appropriate for your security requirements.
 
-When Iroh is available, the home also advertises an Iroh route. Its current
-configuration uses public address lookup and can use public relays; it does
-not provide a relay opt-in switch. Iroh encrypts the link, but the lookup and
-relay services are external network services. Do not assume a connection is
-direct unless its reported path says so.
+When Iroh is available, the home also advertises an Iroh route. Its development
+default uses public address lookup and can fall back to public relays. To keep
+links direct, opt in with `experimental.machines_direct`. Address lookup stays
+on, and a link that needs a relay fails instead of using one.
+
+```jsonc title="opencode.jsonc"
+{
+  "experimental": {
+    "machines_direct": true,
+  },
+}
+```
+
+Iroh encrypts the link, but the lookup and relay services are external network
+services. The machine list shows the carrier and, for Iroh, whether the path is
+`direct` or `relayed`.
 
 ```bash
 opencode machine add homelab --url https://opencode.example.com
@@ -93,6 +104,22 @@ The `machine` Code Mode namespace can list machines, copy or move one file
 between two machines, and forward a loopback port between two machines. Both
 ends must be different paired machines whose workers support the peer operation.
 
+Copy one file to another machine.
+
+```js
+return await tools.machine.copy({
+  from: "homelab:~/report.pdf",
+  to: "gpu:/srv/report.pdf",
+})
+```
+
+Use `machine.move` with the same input to remove the source once the copy is
+written. Each path must be one file, not a directory.
+
+Forward a loopback port. In this example `homelab` listens on port 3000 and
+connects to port 8000 on `gpu`. Both ports are on their respective machines'
+loopback interfaces.
+
 ```js
 return await tools.machine.forward({
   from: { machine: "homelab", port: 3000 },
@@ -105,32 +132,39 @@ operations do not accept the OpenCode server itself as `local`. For a dev server
 on a remote computer, an SSH tunnel is one alternative when SSH access is
 available.
 
-If an error reports an unknown forward outcome and includes an ID, use that ID
-with `machine.unforward` to request cleanup. The home keeps the ID and grant
-in its database until cleanup is confirmed. When that database persists across
-a home restart, the ID remains available, and the home logs IDs that may need
-cleanup at startup. It does not log grant tokens. If a worker is offline, retry
-when it reconnects. If a machine was removed or its paired key changed, cleanup
-cannot be confirmed through its replacement; check the original worker.
-
-If creation did not receive a reply, a worker might still process it after a
-revoke. In that case `unforward` requests cleanup but continues to report an
-unknown outcome and keeps the ID, even if both revokes return. Check the
-original workers; the current protocol cannot confirm that creation has ended.
-
-If forward creation is interrupted, the home attempts cleanup and logs the ID
-when it cannot confirm cleanup. Protect the home database and its backups:
-they contain the grants for forwards that have not been cleaned up.
-
-In the example, `homelab` listens on port 3000 and connects to port 8000 on
-`gpu`. Both ports are on their respective machines' loopback interfaces.
-
 ```bash
 ssh -N -L 3000:127.0.0.1:3000 my-remote-host
 ```
 
 Keep the tunnel running while you open `http://127.0.0.1:3000` in your local
 browser. The remote service must listen on its loopback port.
+
+### Clean up an uncertain forward
+
+An error that reports an unknown outcome includes the ID to retry with
+`machine.unforward`. The home keeps the ID and grant in its database until
+cleanup is confirmed, so it survives a home restart and the home logs the IDs
+that may need cleanup at startup. It does not log grant tokens.
+
+- If a worker is offline, retry when it reconnects.
+- If a machine was removed or its paired key changed, cleanup cannot be
+  confirmed through its replacement. Check the original worker, then forget the
+  record with `force`.
+- If creation did not receive a reply, a worker might still process it after a
+  revoke. `unforward` requests cleanup but keeps reporting an unknown outcome
+  and keeps the ID, even when both revokes return. Check the original workers.
+  The current protocol cannot confirm that creation has ended.
+
+```js
+return await tools.machine.unforward({ id: "<id>", force: true })
+```
+
+`force` removes only the home's record and stops nothing. Use it after you check
+the workers yourself; afterward the home can no longer clean up that forward.
+
+If forward creation is interrupted, the home attempts cleanup and logs the ID
+when it cannot confirm it. Protect the home database and its backups. They
+contain the grants for forwards that have not been cleaned up.
 
 ## Troubleshoot
 
