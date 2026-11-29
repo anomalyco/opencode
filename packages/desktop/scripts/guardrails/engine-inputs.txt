@@ -1,5 +1,6 @@
 # Written by scripts/guardrails/engine-revision.mjs --write: the engine's inputs at this ENGINE_REVISION.
 # Inputs: apps/browser-engine, crates/browser-policy, crates/browser-pane/src/device.rs
+# same-revision: browser-policy adds app-side broad-workspace and hidden-path classification helpers only; browser-engine behavior is unchanged
 revision 30
 0a006ceedcb72b86a2aa4d7497ff9a21fddfd428 apps/browser-engine/Cargo.lock
 931b2a947cc75a343a0577a9e903596a6c147ee0 apps/browser-engine/Cargo.toml
@@ -80,12 +81,12 @@ d70dc28e9dda7c5760247976664746bec58ee6e5 apps/browser-engine/src/preview/scheme.
 4cb4cd306aa43a13e2fcd7b7eaa389b50671fff9 crates/browser-policy/src/app_links.rs
 93dfbd8cd79155a4703c98828f2de470a637f9fa crates/browser-policy/src/cdp.rs
 9bad0b96b79d0c10a9bfeaeaf8a0ad6998d7418b crates/browser-policy/src/download.rs
-ed9a384447d525c9d51fa16f3b927233937a90a6 crates/browser-policy/src/lib.rs
+4f8dd0240bf93118c67729dbb409a81c36064bbd crates/browser-policy/src/lib.rs
 b5d2e32df27694341c1c45caffb8adf2b1dad86b crates/browser-policy/src/local_fs/mod.rs
 6185e07e55c858834736c72f0308453015708126 crates/browser-policy/src/local_fs/unix.rs
 9f57c89d038979b14076e71054f5e3af297dc6a3 crates/browser-policy/src/local_fs/windows.rs
 75417878741befdb4603ceeb4f5e97a9a5325664 crates/browser-policy/src/local_path.rs
 08f9a47f1bbc112c5035414eb15c6ba0892aaa65 crates/browser-policy/src/network.rs
 4c61a651fc8347ba785ed76afaa33c12a83e0981 crates/browser-policy/src/osc8_display.rs
-3602ad7a6838e3f6b93a0cc95f996f1b460ab7f5 crates/browser-policy/src/preview.rs
-446af72e1d7925513dcadf8132e7b06296ba2d5e crates/browser-policy/src/workspace_root.rs
+063d67a7e122db8bd72cefefddc622a310b738c8 crates/browser-policy/src/preview.rs
+4d47e96896daa6a62dfcb61e13a7fc6b92ffa4ff crates/browser-policy/src/workspace_root.rs

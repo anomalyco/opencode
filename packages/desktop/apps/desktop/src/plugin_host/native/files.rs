@@ -94,9 +94,17 @@ pub fn build(lua: &Lua, t: &Table) -> mlua::Result<()> {
             }
             // Any tool-scoped call (built-in `file` `open_file` included) is an agent request:
             // hidden/secret HTML entries are refused synchronously and allowed HTML previews are
-            // marked `agent_driven` (`notes/review-rd281.md` PR 2 2nd read #2).
+            // marked `agent_driven` (`notes/review-rd281.md` PR 2 2nd read #2). When the session
+            // folder is too broad for browser previews (e.g. `$HOME`), non-hidden HTML files fall
+            // back to the Files source viewer instead of falsely claiming the file is hidden/secret.
             #[cfg(not(target_arch = "wasm32"))]
             if is_builtin && in_tool && lines.is_none() && app.opens_as_page(&path) {
+                let win_rules = browser_policy::preview::root_is_windows(&dir);
+                if browser_policy::preview::is_hidden_or_secret_path(&path, win_rules) {
+                    return Err(mlua::Error::runtime(
+                        "Hidden or secret files cannot be opened as a browser preview by an agent.",
+                    ));
+                }
                 match app.resolve_workspace_file_target(&sid, &path, true) {
                     crate::browser::preview::PreviewTarget::Preview { display_url, spec } => {
                         app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
@@ -111,6 +119,10 @@ pub fn build(lua: &Lua, t: &Table) -> mlua::Result<()> {
                             );
                         }));
                         return Ok(());
+                    }
+                    crate::browser::preview::PreviewTarget::Refused("browser.address.home")
+                    | crate::browser::preview::PreviewTarget::Refused("browser.address.broad_workspace") => {
+                        // Broad session folder: fall through to the Files source viewer below.
                     }
                     crate::browser::preview::PreviewTarget::Refused(_)
                     | crate::browser::preview::PreviewTarget::NotPreview => {

@@ -286,7 +286,7 @@ const MAX_PINNED_ROOTS: usize = 4096;
 ///   fail closed (`None`).
 /// - **Re-pinning:** if a user intentionally moves or re-points a workspace symlink/junction on
 ///   disk and wants OpenCode to follow the new target, restart the app.
-static PINNED_ROOTS: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
+static PINNED_ROOTS: OnceLock<Mutex<HashMap<String, browser_policy::LocalWorkspaceRoot>>> = OnceLock::new();
 
 fn pin_key(raw: &str) -> String {
     let mut norm = raw.trim().replace('\\', "/");
@@ -301,12 +301,11 @@ fn pin_key(raw: &str) -> String {
 }
 
 /// Resolves and pins a local workspace root once per normalized raw path across the whole process,
-/// returning the verified physical directory (never the raw symlink/junction alias) or `None` if
-/// refused or past [`MAX_PINNED_ROOTS`] (fail-closed).
-pub fn pinned_local_root(raw_dir: &str, home: Option<&str>) -> Option<String> {
+/// preserving whether a refusal was due to `$HOME` or another broad directory.
+pub fn pinned_local_root_status(raw_dir: &str, home: Option<&str>) -> browser_policy::LocalWorkspaceRoot {
     let key = pin_key(raw_dir);
     if key.is_empty() {
-        return None;
+        return browser_policy::LocalWorkspaceRoot::Unsafe;
     }
     let lock = PINNED_ROOTS.get_or_init(|| Mutex::new(HashMap::new()));
     {
@@ -315,25 +314,35 @@ pub fn pinned_local_root(raw_dir: &str, home: Option<&str>) -> Option<String> {
             return cached.clone();
         }
         if map.len() >= MAX_PINNED_ROOTS {
-            return None;
+            return browser_policy::LocalWorkspaceRoot::Unsafe;
         }
     }
-    let resolved = browser_policy::resolve_safe_local_workspace_root(raw_dir, home);
+    let resolved = browser_policy::resolve_local_workspace_root_status(raw_dir, home);
     let mut map = lock.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(cached) = map.get(&key) {
         return cached.clone();
     }
     if map.len() >= MAX_PINNED_ROOTS {
-        return None;
+        return browser_policy::LocalWorkspaceRoot::Unsafe;
     }
-    if let Some(ref physical) = resolved {
+    if let browser_policy::LocalWorkspaceRoot::Safe(ref physical) = resolved {
         let phys_key = pin_key(physical);
         if !phys_key.is_empty() && phys_key != key && map.len() + 1 < MAX_PINNED_ROOTS {
-            map.entry(phys_key).or_insert_with(|| Some(physical.clone()));
+            map.entry(phys_key).or_insert_with(|| browser_policy::LocalWorkspaceRoot::Safe(physical.clone()));
         }
     }
     map.insert(key, resolved.clone());
     resolved
+}
+
+/// Resolves and pins a local workspace root once per normalized raw path across the whole process,
+/// returning the verified physical directory (never the raw symlink/junction alias) or `None` if
+/// refused or past [`MAX_PINNED_ROOTS`] (fail-closed).
+pub fn pinned_local_root(raw_dir: &str, home: Option<&str>) -> Option<String> {
+    match pinned_local_root_status(raw_dir, home) {
+        browser_policy::LocalWorkspaceRoot::Safe(path) => Some(path),
+        _ => None,
+    }
 }
 
 impl Default for OpenIn {

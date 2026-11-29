@@ -315,7 +315,7 @@ impl FilesHost for App {
     }
 
     fn opens_as_page(&self, path: &str) -> bool {
-        App::opens_as_page(self, path)
+        App::opens_as_page_for_session(self, self.active_session_id(), path)
     }
 
     fn open_workspace_preview(&mut self, sid: &str, rel_path: &str, tx: &mut Tx) {

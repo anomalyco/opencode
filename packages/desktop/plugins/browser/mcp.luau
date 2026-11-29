@@ -159,6 +159,12 @@ function mcp.add(ctx: WindowContext, Browser: BrowserService, Layout: LayoutServ
         if code == "browser.address.credentials" then
             return "URLs with a user name or password are not supported. Remove them from the URL."
         end
+        if code == "browser.address.home" then
+            return "Local file previews are disabled when the session folder is your home directory. Open a project folder instead."
+        end
+        if code == "browser.address.broad_workspace" then
+            return "Local file previews are disabled because this session's folder is too broad. Open a project folder instead."
+        end
         if code == "browser.address.workspace" then
             return "Only HTTP, HTTPS, about:blank, and file URLs inside the workspace are supported."
         end

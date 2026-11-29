@@ -101,6 +101,10 @@ end
 function failure.refusalKey(code: string): string
     if code == "browser.address.credentials" then
         return "refused.credentials"
+    elseif code == "browser.address.home" then
+        return "refused.homeWorkspace"
+    elseif code == "browser.address.broad_workspace" then
+        return "refused.broadWorkspace"
     elseif code == "browser.address.workspace" then
         return "refused.workspace"
     elseif code == "browser.preview.restricted" then

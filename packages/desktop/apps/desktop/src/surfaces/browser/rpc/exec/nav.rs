@@ -136,8 +136,18 @@ fn start_tabs_open(
     };
 
     let sid = att.session_id.clone();
-    let open = |app: &mut App| match app.resolve_preview_target(Some(&sid), &target_url, true) {
-        crate::browser::preview::PreviewTarget::Preview { display_url, spec } => Some(app.open_resolved_preview_tab(
+    let preview = match app.resolve_preview_target(Some(&sid), &target_url, true) {
+        crate::browser::preview::PreviewTarget::Preview { display_url, spec } => Some((display_url, spec)),
+        crate::browser::preview::PreviewTarget::Refused(code) => {
+            return StepOutcome::Done(Outcome::fail(
+                failure_code::NAVIGATION_FAILED,
+                preview_refusal_message(code),
+            ));
+        }
+        crate::browser::preview::PreviewTarget::NotPreview => None,
+    };
+    let open = |app: &mut App| match preview {
+        Some((display_url, spec)) => Some(app.open_resolved_preview_tab(
             Some(&sid),
             &display_url,
             spec,
@@ -145,10 +155,7 @@ fn start_tabs_open(
             focus,
             Some(browser_pane::TabDriver::Agent),
         )),
-        crate::browser::preview::PreviewTarget::Refused(_) => None,
-        crate::browser::preview::PreviewTarget::NotPreview => {
-            Some(app.open_new_agent_browser_tab_for_session(Some(&sid), &target_url, None, focus))
-        }
+        None => Some(app.open_new_agent_browser_tab_for_session(Some(&sid), &target_url, None, focus)),
     };
     let opened = if !focus {
         open_in_background(app, &sid, open)
@@ -160,7 +167,7 @@ fn start_tabs_open(
     let Some(host_id) = opened else {
         return StepOutcome::Done(Outcome::fail(
             failure_code::NAVIGATION_FAILED,
-            "The workspace file is outside this session's workspace or cannot be read.",
+            preview_refusal_message("browser.address.workspace"),
         ));
     };
     super::super::hold::acquire_now(att, app, host_id);
@@ -309,10 +316,10 @@ fn start_navigate(
         crate::browser::preview::PreviewTarget::Preview { display_url, spec } => {
             app.reopen_resolved_preview_tab(host_id, Some(&att.session_id), &display_url, spec);
         }
-        crate::browser::preview::PreviewTarget::Refused(_) => {
+        crate::browser::preview::PreviewTarget::Refused(code) => {
             return StepOutcome::Done(Outcome::fail(
                 failure_code::NAVIGATION_FAILED,
-                "The workspace file is outside this session's workspace or cannot be read.",
+                preview_refusal_message(code),
             ));
         }
         crate::browser::preview::PreviewTarget::NotPreview => {
@@ -730,6 +737,15 @@ fn is_html_path(path: &str) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"))
 }
 
+fn preview_refusal_message(code: &str) -> String {
+    match code {
+        "browser.address.home" => browser_pane::policy::Refusal::HomeWorkspace.agent_message(false).to_owned(),
+        "browser.address.broad_workspace" => browser_pane::policy::Refusal::BroadWorkspace.agent_message(false).to_owned(),
+        "browser.address.credentials" => browser_pane::policy::Refusal::Credentials.agent_message(false).to_owned(),
+        _ => "The workspace file is outside this session's workspace or cannot be read.".to_owned(),
+    }
+}
+
 fn resolve_workspace_preview(
     att: &SessionAttachment,
     app: &App,
@@ -738,42 +754,35 @@ fn resolve_workspace_preview(
     if !app.browser_preview_supported() {
         return Err("Previews require an updated browser engine.".into());
     }
+    let sid = att.session_id.as_str();
     let rel = if raw_path.trim().get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:")) {
-        let local = local_file_path(raw_path)
-            .ok_or_else(|| "Invalid workspace file URL.".to_owned())?;
-        let roots = app.browser_file_roots(Some(&att.session_id));
-        roots
-            .iter()
-            .find_map(|r| relative_to_root(&local, r))
-            .ok_or_else(|| {
-                "The workspace file is outside this session's workspace or cannot be read."
-                    .to_owned()
-            })?
+        let local = local_file_path(raw_path).ok_or_else(|| "Invalid workspace file URL.".to_owned())?;
+        let roots = app.browser_file_roots(Some(sid));
+        roots.iter().find_map(|r| relative_to_root(&local, r)).ok_or_else(|| {
+            app.broad_workspace_refusal_for_path(Some(sid), &local)
+                .map_or_else(|| preview_refusal_message("browser.address.workspace"), |r| r.agent_message(false).to_owned())
+        })?
     } else if Path::new(raw_path).is_absolute() {
-        let roots = app.browser_file_roots(Some(&att.session_id));
+        let roots = app.browser_file_roots(Some(sid));
         let norm = raw_path.replace('\\', "/");
-        roots
-            .iter()
-            .find_map(|r| relative_to_root(&norm, r))
-            .ok_or_else(|| {
-                "The workspace file is outside this session's workspace or cannot be read."
-                    .to_owned()
-            })?
+        roots.iter().find_map(|r| relative_to_root(&norm, r)).ok_or_else(|| {
+            app.broad_workspace_refusal_for_path(Some(sid), &norm)
+                .map_or_else(|| preview_refusal_message("browser.address.workspace"), |r| r.agent_message(false).to_owned())
+        })?
     } else {
         raw_path.to_owned()
     };
     // Agent previews strictly refuse hidden/dotfile and secret entry documents (`agent = true`).
-    match app.resolve_workspace_file_target(&att.session_id, &rel, true) {
+    match app.resolve_workspace_file_target(sid, &rel, true) {
         crate::browser::preview::PreviewTarget::Preview { display_url, spec } => {
             if let PreviewSpec::Local { ref root, ref document } = spec
                 && !Path::new(root).join(document).is_file()
             {
-                return Err(
-                    "The workspace file no longer exists or cannot be read by this session.".into(),
-                );
+                return Err("The workspace file no longer exists or cannot be read by this session.".into());
             }
             Ok((display_url, spec))
         }
-        _ => Err("The workspace file is outside this session's workspace or cannot be read.".into()),
+        crate::browser::preview::PreviewTarget::Refused(code) => Err(preview_refusal_message(code)),
+        crate::browser::preview::PreviewTarget::NotPreview => Err(preview_refusal_message("browser.address.workspace")),
     }
 }

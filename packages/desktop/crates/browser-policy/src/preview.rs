@@ -304,6 +304,15 @@ pub fn preview_allowed(root: &str, document: &str, path: &str, entry: bool, home
     !file.iter().any(|part| is_hidden_or_secret_segment(part, win_rules))
 }
 
+/// Whether any segment of workspace-relative `path` is hidden (leading `.`) or matches a
+/// sensitive/secret filename (`id_rsa`, `credentials`, `secrets.*`, `*.pem`, `*.key`, `*.pfx`,
+/// `*.p12`, or Windows DOS device names when `windows_rules` is true).
+pub fn is_hidden_or_secret_path(path: &str, windows_rules: bool) -> bool {
+    let norm = path.replace('\\', "/");
+    let rel = norm.trim_start_matches('/');
+    rel.split('/').any(|part| !part.is_empty() && is_hidden_or_secret_segment(part, windows_rules))
+}
+
 fn is_hidden_or_secret_segment(part: &str, win_rules: bool) -> bool {
     if part.starts_with('.') {
         return true;

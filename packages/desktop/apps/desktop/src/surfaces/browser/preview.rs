@@ -103,12 +103,10 @@ impl App {
         crate::servers::runtime::active(self).is_sidecar()
     }
 
-    /// Whether session `sid` can open its workspace files in the pane, which makes a refused
-    /// address read "web pages and files inside this session's workspace" (`policy.ts:398`:
-    /// `fileRoots.length || remote`): a local root, or a remote session's directory.
+    /// Whether session `sid` can open its workspace files in the pane (`policy.ts:398`).
     pub(crate) fn browser_offers_workspace(&self, sid: Option<&str>) -> bool {
         !self.browser_file_roots(sid).is_empty()
-            || sid.is_some_and(|id| !self.session_server_is_local(Some(id)) && !self.link_directory(id).is_empty())
+            || sid.is_some_and(|id| !self.session_server_is_local(Some(id)) && browser_pane::policy::is_safe_workspace_root(&self.link_directory(id), None))
     }
 
     pub(crate) fn bind_preview_tab(&mut self, tab_id: u64, sid: Option<&str>) {
@@ -176,6 +174,11 @@ impl App {
         if browser_pane::policy::is_file_scheme(trimmed) {
             let roots = self.browser_file_roots(sid);
             if !browser_pane::policy::file_url_within(trimmed, &roots) {
+                if let Some(target) = browser_pane::policy::local_file_path(trimmed)
+                    && let Some(broad) = self.broad_workspace_refusal_for_path(sid, &target)
+                {
+                    return PreviewTarget::Refused(broad.code());
+                }
                 return PreviewTarget::Refused(workspace_refusal);
             }
             let Some(target) = browser_pane::policy::local_file_path(trimmed) else {
@@ -228,7 +231,8 @@ impl App {
         if self.session_server_is_local(Some(sid)) {
             let roots = self.browser_file_roots(Some(sid));
             let Some(root) = roots.first().cloned() else {
-                return PreviewTarget::Refused("browser.address.workspace");
+                let code = self.broad_workspace_refusal(Some(sid)).map_or("browser.address.web", browser_pane::policy::Refusal::code);
+                return PreviewTarget::Refused(code);
             };
             if !preview_path_valid(rel, cfg!(windows))
                 || !preview_allowed(&root, rel, rel, allow_hidden_entry, self.home_dir_opt())
@@ -250,6 +254,9 @@ impl App {
         rel: &str,
         allow_hidden_entry: bool,
     ) -> PreviewTarget {
+        if let Some(broad) = self.broad_workspace_refusal(Some(sid)) {
+            return PreviewTarget::Refused(broad.code());
+        }
         let dir = self.link_directory(sid);
         let is_win = root_is_windows(&dir);
         if dir.is_empty()
@@ -474,6 +481,8 @@ impl App {
                 let has_roots = !self.browser_file_roots(sid).is_empty();
                 let why = match code {
                     "browser.address.credentials" => browser_pane::policy::Refusal::Credentials,
+                    "browser.address.home" => browser_pane::policy::Refusal::HomeWorkspace,
+                    "browser.address.broad_workspace" => browser_pane::policy::Refusal::BroadWorkspace,
                     "browser.address.workspace" => browser_pane::policy::Refusal::Workspace,
                     _ => browser_pane::policy::Refusal::Web,
                 };

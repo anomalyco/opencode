@@ -30,6 +30,8 @@
   "refused.dismiss": "Dismiss notice",
   "refused.failed": "Couldn't do that. Try again.",
   "refused.workspace": "Only web pages and files inside this session's workspace can open here.",
+  "refused.homeWorkspace": "Local file previews are disabled when the session folder is your home directory. Open a project folder instead.",
+  "refused.broadWorkspace": "Local file previews are disabled because this session's folder is too broad. Open a project folder instead.",
   "refused.credentials": "Addresses with a user name or password can't open here.",
   "refused.proxyRequired": "Paused while reconnecting to the server.",
   "refused.proxyInvalid": "Couldn't connect through the server's proxy.",

@@ -84,6 +84,55 @@ fn lex_within(target: &str, root_lex: &str) -> bool {
             && cmp_target.as_bytes()[root_lex.len()] == b'/')
 }
 
+/// Classification of whether a workspace root is narrow enough for browser previews.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkspaceRootSafety {
+    /// Narrow enough to confine isolated `oc-preview://` / `file://` previews.
+    Safe,
+    /// The user's home directory (`$HOME`).
+    Home,
+    /// Too broad (filesystem root, drive root, UNC root, OS system tree, `$HOME` ancestor, or
+    /// broad top-level home folder such as `Desktop`, `Documents`, `Downloads`, `AppData`,
+    /// `Library`).
+    Broad,
+    /// Empty, malformed, relative, device namespace, or traversal path.
+    Invalid,
+}
+
+/// Result of resolving a local workspace root for browser previews, preserving why a broad root
+/// was refused so callers can show an accurate explanation without weakening confinement.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LocalWorkspaceRoot {
+    /// Verified physical directory safe for browser previews.
+    Safe(String),
+    /// Refused because the root (or its resolved physical path) is `$HOME`.
+    Home,
+    /// Refused because the root (or its resolved physical path) is too broad.
+    Broad,
+    /// Refused for another reason (missing, UNC/device path, unreadable, non-local volume).
+    Unsafe,
+}
+
+/// Lexical classification of whether `root` is narrow enough to confine previews and `file://`
+/// URLs (matching `#63002` `disk/preview-scope.ts:25-31`). Touches neither disk nor network.
+pub fn classify_workspace_root(root: &str, home: Option<&str>) -> WorkspaceRootSafety {
+    let Some(lex) = normalize_root_lex(root) else {
+        return WorkspaceRootSafety::Invalid;
+    };
+    if is_broad_root_lex(&lex) {
+        return WorkspaceRootSafety::Broad;
+    }
+    if let Some(home_lex) = home.and_then(normalize_root_lex) {
+        if eq_path_lex(&lex, &home_lex) {
+            return WorkspaceRootSafety::Home;
+        }
+        if is_home_broad_lex(&lex, &home_lex) {
+            return WorkspaceRootSafety::Broad;
+        }
+    }
+    WorkspaceRootSafety::Safe
+}
+
 /// Lexical check of whether `root` is a narrow enough workspace directory to confine previews
 /// and `file://` URLs (matching `#63002` `disk/preview-scope.ts:25-31`).
 ///
@@ -93,15 +142,24 @@ fn lex_within(target: &str, root_lex: &str) -> bool {
 /// and (when `home` is provided) the user's home directory and its top-level system directories
 /// (`Desktop`, `Documents`, `Downloads`, `AppData`, `AppData/Local`, `AppData/Roaming`, `Library`).
 pub fn is_safe_workspace_root(root: &str, home: Option<&str>) -> bool {
-    let Some(lex) = normalize_root_lex(root) else { return false };
-    if is_broad_root_lex(&lex) {
+    classify_workspace_root(root, home) == WorkspaceRootSafety::Safe
+}
+
+/// Purely lexical containment check used ONLY for refusal copy (never for granting file access):
+/// returns whether decoded absolute path `target` lies inside `root` (including `/` and drive roots).
+pub fn path_within_root_lex(target: &str, root: &str) -> bool {
+    let Some(root_lex) = normalize_root_lex(root) else {
         return false;
-    }
-    let home_lex = home.and_then(normalize_root_lex);
-    if home_lex.as_deref().is_some_and(|h| is_home_broad_lex(&lex, h)) {
+    };
+    let Some(target_lex) = normalize_root_lex(target) else {
         return false;
+    };
+    if root_lex == "/" {
+        return target_lex.starts_with('/') && target_lex.len() > 1;
     }
-    true
+    target_lex.len() > root_lex.len()
+        && target_lex.as_bytes()[root_lex.len()] == b'/'
+        && eq_path_lex(&target_lex[..root_lex.len()], &root_lex)
 }
 
 /// Resolves and caches the local machine's `$HOME` directory once per process (per distinct raw
@@ -140,34 +198,53 @@ pub fn resolve_local_home(raw_home: &str) -> Option<String> {
 /// Callers MUST store and pass the returned physical root — NEVER the raw alias — into every
 /// later check (`file_roots`, `safe_roots`, `verify_within_root`, `verify_local_path`), so
 /// re-pointing the alias after pinning cannot move the workspace.
-pub fn resolve_safe_local_workspace_root(root: &str, home: Option<&str>) -> Option<String> {
-    if !is_safe_workspace_root(root, home) {
-        return None;
+fn refusal_from_safety(safety: WorkspaceRootSafety) -> Option<LocalWorkspaceRoot> {
+    match safety {
+        WorkspaceRootSafety::Safe => None,
+        WorkspaceRootSafety::Home => Some(LocalWorkspaceRoot::Home),
+        WorkspaceRootSafety::Broad => Some(LocalWorkspaceRoot::Broad),
+        WorkspaceRootSafety::Invalid => Some(LocalWorkspaceRoot::Unsafe),
+    }
+}
+
+/// Resolves a known-local workspace root directory and preserves whether a refusal was caused by
+/// `$HOME` or another broad directory (filesystem/system/top-level home root).
+pub fn resolve_local_workspace_root_status(root: &str, home: Option<&str>) -> LocalWorkspaceRoot {
+    if let Some(refused) = refusal_from_safety(classify_workspace_root(root, home)) {
+        return refused;
     }
     #[cfg(target_arch = "wasm32")]
     {
-        normalize_root_lex(root)
+        normalize_root_lex(root).map_or(LocalWorkspaceRoot::Unsafe, LocalWorkspaceRoot::Safe)
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
         if is_unc_or_device_path(root) {
-            return None;
+            return LocalWorkspaceRoot::Unsafe;
         }
         match local_fs::resolve_local_root(root) {
             Ok(verified) => {
-                if !is_safe_workspace_root(&verified.path, home) {
-                    return None;
+                if let Some(refused) = refusal_from_safety(classify_workspace_root(&verified.path, home)) {
+                    return refused;
                 }
                 if let Some(h_raw) = home
                     && let Some(canon_home) = resolve_local_home(h_raw)
-                    && !is_safe_workspace_root(&verified.path, Some(&canon_home))
+                    && let Some(refused) =
+                        refusal_from_safety(classify_workspace_root(&verified.path, Some(&canon_home)))
                 {
-                    return None;
+                    return refused;
                 }
-                Some(verified.path)
+                LocalWorkspaceRoot::Safe(verified.path)
             }
-            Err(_) => None,
+            Err(_) => LocalWorkspaceRoot::Unsafe,
         }
+    }
+}
+
+pub fn resolve_safe_local_workspace_root(root: &str, home: Option<&str>) -> Option<String> {
+    match resolve_local_workspace_root_status(root, home) {
+        LocalWorkspaceRoot::Safe(path) => Some(path),
+        _ => None,
     }
 }
 
@@ -254,6 +331,14 @@ fn is_broad_root_lex(lex: &str) -> bool {
         "/root",
     ];
     UNIX_SYSTEM_TREES.iter().any(|sys| lower == *sys || lower.starts_with(&format!("{sys}/")))
+}
+
+fn eq_path_lex(a: &str, b: &str) -> bool {
+    if cfg!(any(windows, target_os = "macos")) {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a == b
+    }
 }
 
 fn is_home_broad_lex(lex: &str, home_lex: &str) -> bool {
