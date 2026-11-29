@@ -4,6 +4,7 @@ import { Database } from "@opencode/core/database/database"
 import { Environment } from "@opencode/core/environment/index"
 import { Identity } from "@opencode/core/machine/identity"
 import { Join } from "@opencode/core/machine/join"
+import { KV } from "@opencode/core/kv"
 import { Machine } from "@opencode/core/machine/index"
 import { Machines } from "@opencode/core/machine/machines"
 import { Global } from "@opencode/util/global"
@@ -41,6 +42,12 @@ const cause = (error: PlatformError.PlatformError) => error.reason.cause
 const dial = (machines: Machines.Interface, id: Environment.ID) =>
   makeWorker({ connect: (connection) => machines.connect(id, connection) })
 
+/** The recovery id of an unconfirmed forward, read from the error's value rather than its message. */
+const forwardID = (error: Machines.PeerError) => {
+  if (!(error instanceof Machines.ForwardUnknown)) throw new Error("expected the forward recovery error")
+  return error.forwardID
+}
+
 const connection = (os: string, arch: string) =>
   Effect.map(Queue.unbounded<Exclude<Machine.FromWorker, Machine.Hello>, Cause.Done>(), (queue) => ({
     hello: {
@@ -71,7 +78,7 @@ const tempGlobal = (directory: string) =>
   )
 
 const buildLayers = (directory: string, replacements: LayerNode.Replacements) =>
-  AppNodeBuilder.build(LayerNode.group([Database.node, Machines.node, Identity.node]), [
+  AppNodeBuilder.build(LayerNode.group([Database.node, KV.node, Machines.node, Identity.node]), [
     tempGlobal(directory),
     ...replacements,
   ])
@@ -915,7 +922,9 @@ it.effect("does not give a forward grant to a replacement worker", () =>
         yield* machines.join({ secret: printed.secret, key: randomBytes(32) })
         expect(yield* machines.unforward(id).pipe(Effect.flip)).toBeInstanceOf(Machine.Unknown)
         expect(pro.worker.received.filter((message) => message.type === "peer-revoke")).toHaveLength(0)
-        expect(peers.allows.size).toBe(1)
+        // The fixture shares a token's grant across its workers, so revoking the live end also clears the entry here.
+        expect(peers.forwards.size).toBe(0)
+        expect(peers.allows.size).toBe(0)
       }),
     ).pipe(Effect.provide(tempLayers(tmp.path), { local: true }))
   }),
@@ -1030,12 +1039,86 @@ it.effect("keeps a cleanup id if a refused forward cannot be revoked", () =>
         const error = yield* machines
           .forward({ machine: gpu.id, port: 3000 }, { machine: pro.id, port: 8000 })
           .pipe(Effect.flip)
-        expect(error).toBeInstanceOf(Machine.Unknown)
-        const id = error.message.match(/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/)?.[0]
-        if (!id) throw new Error("the unconfirmed cleanup must report its id")
+        expect(error).toBeInstanceOf(Machines.ForwardUnknown)
+        const id = forwardID(error)
         expect(peers.allows.size).toBe(1)
         expect(yield* machines.unforward(id)).toBe(true)
         expect(peers.allows.size).toBe(0)
+      }),
+    ).pipe(Effect.provide(tempLayers(tmp.path), { local: true }))
+  }),
+)
+
+it.effect("refuses the server itself as a forward end", () =>
+  Effect.gen(function* () {
+    const tmp = yield* tmpdirScoped()
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const machines = yield* Machines.Service
+        const gpu = yield* pairedPeer(machines, "gpu", makePeers())
+        const error = yield* machines
+          .forward({ machine: Environment.localID, port: 3000 }, { machine: gpu.id, port: 8000 })
+          .pipe(Effect.flip)
+        expect(error).toBeInstanceOf(Machine.PeerFailed)
+        expect(error.message).toContain("not a machine peer")
+      }),
+    ).pipe(Effect.provide(tempLayers(tmp.path), { local: true }))
+  }),
+)
+
+it.effect("revokes both ends when one refuses", () =>
+  Effect.gen(function* () {
+    const tmp = yield* tmpdirScoped()
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const machines = yield* Machines.Service
+        const peers = makePeers()
+        const gpu = yield* pairedPeer(machines, "gpu", peers)
+        const pro = yield* pairedPeer(machines, "pro", peers)
+        const id = yield* machines.forward({ machine: gpu.id, port: 3000 }, { machine: pro.id, port: 8000 })
+        pro.worker.refuse("peer-revoke", "not ready")
+        expect(yield* machines.unforward(id).pipe(Effect.flip)).toBeInstanceOf(Machines.ForwardUnknown)
+        expect(gpu.worker.received.map((message) => message.type)).toContain("peer-revoke")
+        expect(pro.worker.received.map((message) => message.type)).toContain("peer-revoke")
+        expect(peers.forwards.size).toBe(0)
+        expect(yield* machines.unforward(id)).toBe(true)
+        expect(peers.allows.size).toBe(0)
+      }),
+    ).pipe(Effect.provide(tempLayers(tmp.path), { local: true }))
+  }),
+)
+
+it.effect("revokes the remaining end after a machine is removed", () =>
+  Effect.gen(function* () {
+    const tmp = yield* tmpdirScoped()
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const machines = yield* Machines.Service
+        const peers = makePeers()
+        const gpu = yield* pairedPeer(machines, "gpu", peers)
+        const pro = yield* pairedPeer(machines, "pro", peers)
+        const id = yield* machines.forward({ machine: gpu.id, port: 3000 }, { machine: pro.id, port: 8000 })
+        yield* machines.remove(pro.id)
+        expect(yield* machines.unforward(id).pipe(Effect.flip)).toBeInstanceOf(Machines.ForwardUnknown)
+        expect(peers.forwards.size).toBe(0)
+        expect(yield* machines.unforward(id, { force: true })).toBe(true)
+      }),
+    ).pipe(Effect.provide(tempLayers(tmp.path), { local: true }))
+  }),
+)
+
+it.effect("forgets a forward record it can no longer read", () =>
+  Effect.gen(function* () {
+    const tmp = yield* tmpdirScoped()
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const machines = yield* Machines.Service
+        const kv = yield* KV.Service
+        const id = crypto.randomUUID()
+        yield* kv.set(`machine.forward:${id}`, { unreadable: true })
+        expect(yield* machines.unforward(id).pipe(Effect.flip)).toBeInstanceOf(Machines.ForwardUnknown)
+        expect(yield* machines.unforward(id, { force: true })).toBe(true)
+        expect(yield* machines.unforward(id)).toBe(false)
       }),
     ).pipe(Effect.provide(tempLayers(tmp.path), { local: true }))
   }),
@@ -1075,8 +1158,8 @@ it.effect("keeps the cleanup id when a delayed forward runs after a revoke", () 
         )
         yield* TestClock.adjust("60 seconds")
         const error = yield* Fiber.join(pending)
-        const id = error.message.match(/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/)?.[0]
-        if (!id || !delayed) throw new Error("expected the delayed request and cleanup id")
+        const id = forwardID(error)
+        if (!delayed) throw new Error("expected the delayed request")
         expect(yield* machines.unforward(id).pipe(Effect.flip)).toBeInstanceOf(Machine.Unknown)
         delayed()
         expect(peers.forwards.size).toBe(1)
@@ -1114,9 +1197,8 @@ it.effect("keeps a cleanup handle when a forward reply is lost", () =>
           const result = yield* Fiber.join(pending)
           expect(Result.isFailure(result)).toBe(true)
           if (Result.isSuccess(result)) return
-          expect(result.failure).toBeInstanceOf(Machine.Unknown)
-          const id = result.failure.message.match(/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/)?.[0]
-          if (!id) throw new Error("the uncertain forward must provide its cleanup id")
+          expect(result.failure).toBeInstanceOf(Machines.ForwardUnknown)
+          const id = forwardID(result.failure)
           expect(yield* machines.unforward(id).pipe(Effect.flip)).toBeInstanceOf(Machine.Unknown)
           expect(peers.allows.size).toBe(0)
           expect(peers.forwards.size).toBe(0)

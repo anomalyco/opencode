@@ -223,6 +223,11 @@ describe("MachineTools", () => {
       expect(cleanup).toContain(id)
       expect(cleanup).toContain("cannot be confirmed")
       expect(peers.allows.size).toBe(0)
+      expect(
+        JSON.parse(
+          yield* run(registry, `return await tools.machine.unforward({ id: ${JSON.stringify(id)}, force: true })`),
+        ),
+      ).toEqual({ removed: true })
     }).pipe(Effect.provide(graph)),
   )
 
@@ -251,6 +256,21 @@ describe("MachineTools", () => {
       })
       expect(peers.allows.size).toBe(0)
       expect(peers.forwards.size).toBe(0)
+    }).pipe(Effect.provide(graph)),
+  )
+
+  on.effect("refuses a forward through this server", () =>
+    Effect.gen(function* () {
+      const registry = yield* setup("machines")
+      yield* paired(yield* Machines.Service, "gpu", makePeers())
+      assertions.length = 0
+      expect(
+        yield* run(
+          registry,
+          `return await tools.machine.forward({ from: { machine: "local", port: 3000 }, to: { machine: "gpu", port: 8000 } })`,
+        ),
+      ).toContain("other than local")
+      expect(assertions).toEqual([])
     }).pipe(Effect.provide(graph)),
   )
 

@@ -22,7 +22,9 @@ const FileInput = Schema.Struct({
 const FileOutput = Schema.Struct({ from: Schema.String, to: Schema.String })
 
 const Port = Schema.Struct({
-  machine: Environment.ID,
+  machine: Environment.ID.check(
+    Schema.makeFilter((id) => id !== Environment.localID, { expected: "a machine other than local" }),
+  ),
   port: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65_535 })),
 })
 const ForwardInput = Schema.Struct({
@@ -32,6 +34,10 @@ const ForwardInput = Schema.Struct({
 const ForwardOutput = Schema.Struct({ id: Schema.String })
 const UnforwardInput = Schema.Struct({
   id: Schema.String.annotate({ description: "The id `machine.forward` returned" }),
+  force: Schema.optional(Schema.Boolean).annotate({
+    description:
+      "Forget the local record without contacting the workers. Check them first; this stops nothing and cannot clean up afterwards.",
+  }),
 })
 const UnforwardOutput = Schema.Struct({ removed: Schema.Boolean })
 
@@ -136,12 +142,13 @@ export const Plugin = {
         })
         editor.add({
           name: "unforward",
-          description: "End a forward `machine.forward` started.",
+          description:
+            "End a forward `machine.forward` started. When the outcome is unknown, reports the id to retry cleanup with; `force` forgets the record after you check the workers yourself.",
           input: UnforwardInput,
           output: UnforwardOutput,
           options: { namespace: "machine", codemode: true },
           execute: (input) =>
-            machines.unforward(input.id).pipe(
+            machines.unforward(input.id, { force: input.force ?? false }).pipe(
               Effect.map((removed) => ({ output: { removed } })),
               Effect.mapError((error) => new ToolFailure({ message: "Unable to stop the forward", error })),
             ),

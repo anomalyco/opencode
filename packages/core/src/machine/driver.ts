@@ -20,6 +20,21 @@ import {
 const START_GRACE = "15 seconds"
 /** The worker has 30 seconds to accept a peer link; leave time for the reply to reach the home. */
 const PEER_CONTROL_DEADLINE = "45 seconds"
+/**
+ * Which peer requests must settle within {@link PEER_CONTROL_DEADLINE}. A handshake or a control call that changes
+ * state answers promptly or not at all, while a file transfer may still be running when the home stops waiting, so it
+ * keeps no short deadline. Exhaustive, so a new request has to choose.
+ */
+export const CONTROL_REQUESTS = {
+  "peer-accept": true,
+  "peer-connect": true,
+  "peer-allow": true,
+  "peer-forward": true,
+  "peer-close": true,
+  "peer-revoke": true,
+  "peer-receive": false,
+  "peer-send": false,
+} satisfies Record<PeerCall["type"], boolean>
 /** The worker refuses a stdin write larger than 64 KiB. */
 const MAX_STDIN_CHUNK_SIZE = 64 * 1024
 
@@ -548,20 +563,14 @@ export const make = (id: Environment.ID): Interface => {
       current.peers.set(peerID, reply)
       current.send({ ...request, req: peerID })
       const wait = Deferred.await(reply)
-      const answer =
-        request.type === "peer-accept" ||
-        request.type === "peer-connect" ||
-        request.type === "peer-allow" ||
-        request.type === "peer-forward" ||
-        request.type === "peer-close" ||
-        request.type === "peer-revoke"
-          ? wait.pipe(
-              Effect.timeoutOrElse({
-                duration: PEER_CONTROL_DEADLINE,
-                orElse: () => Effect.fail(new PeerTimeout({ machine: id })),
-              }),
-            )
-          : wait
+      const answer = CONTROL_REQUESTS[request.type]
+        ? wait.pipe(
+            Effect.timeoutOrElse({
+              duration: PEER_CONTROL_DEADLINE,
+              orElse: () => Effect.fail(new PeerTimeout({ machine: id })),
+            }),
+          )
+        : wait
       return answer.pipe(
         Effect.flatMap((answer) => {
           if (!answer.ok) return Effect.fail(new PeerFailed({ machine: id, reason: answer.message }))

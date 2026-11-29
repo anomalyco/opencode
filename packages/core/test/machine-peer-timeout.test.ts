@@ -2,6 +2,7 @@ import { expect } from "bun:test"
 import { Effect, Fiber, Queue, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { Environment } from "@opencode/core/environment/index"
+import { CONTROL_REQUESTS } from "@opencode/core/machine/driver"
 import { Machine } from "@opencode/core/machine/index"
 import { it } from "./lib/effect"
 
@@ -25,22 +26,22 @@ it.effect("reports unanswered peer link setup and cleanup instead of waiting for
       { startImmediately: true },
     )
     const link = Machine.PeerLink.make("link")
-    const controls: ReadonlyArray<Machine.PeerRequest> = [
+    const requests = [
       { type: "peer-accept", link, key: "key" },
       { type: "peer-connect", link, key: "key" },
       { type: "peer-allow", link, token: "token", port: 3000 },
       { type: "peer-forward", link, token: "token", port: 3000 },
       { type: "peer-close", link },
       { type: "peer-revoke", token: "token" },
-    ]
-    const peers = yield* Effect.forEach(controls, (request) =>
-      Effect.forkChild(machine.peer(request).pipe(Effect.flip), { startImmediately: true }),
+      { type: "peer-receive", link, token: "token", path: "/file" },
+      { type: "peer-send", link, token: "token", path: "/file" },
+    ] satisfies ReadonlyArray<Machine.PeerRequest>
+    const peers = yield* Effect.forEach(
+      requests.filter((request) => CONTROL_REQUESTS[request.type]),
+      (request) => Effect.forkChild(machine.peer(request).pipe(Effect.flip), { startImmediately: true }),
     )
     const pending = yield* Effect.forEach(
-      [
-        { type: "peer-receive", link, token: "token", path: "/file" },
-        { type: "peer-send", link, token: "token", path: "/file" },
-      ] satisfies ReadonlyArray<Machine.PeerRequest>,
+      requests.filter((request) => !CONTROL_REQUESTS[request.type]),
       (request) => Effect.forkChild(machine.peer(request), { startImmediately: true }),
     )
     yield* TestClock.adjust("60 seconds")
