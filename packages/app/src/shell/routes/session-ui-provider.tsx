@@ -103,8 +103,11 @@ export function SessionUIProvider(
     if (effect.type === "child.navigate") {
       // The tab remembers the child only when the screen goes there, so it never disagrees with the route.
       const tab = effect.origin.sessionID ? tabs.sessionTab(effect.origin.server, effect.origin.sessionID) : undefined
+      const target = data.session.get(effect.targetSessionID)
 
-      if (tab?.type === "session") tabs.rememberSessionRoute(tab, effect.targetSessionID, effect.origin.sessionID)
+      // Only a session in this tab's own tree moves the tab; a peer root opens its own, which the route sync does.
+      if (tab?.type === "session" && target && data.session.root(target.id) === tab.sessionId)
+        tabs.rememberSessionRoute(tab, effect.targetSessionID, target.parentID)
       navigate(sessionHref(effect.origin.server, effect.targetSessionID))
 
       return

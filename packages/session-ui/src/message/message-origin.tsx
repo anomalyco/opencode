@@ -77,17 +77,22 @@ export function MessageOriginHeader(props: { origin: MessageOrigin.Origin; messa
   const data = useData()
   const i18n = useI18n()
 
+  // A host with a title lookup answers for an archived session and for this one, which the store's plain list cannot,
+  // so the store is only the fallback for hosts without one.
   const session = createMemo(() => {
     const origin = props.origin
 
-    return origin.type === "session" ? data.store.session.find((item) => item.id === origin.sessionID) : undefined
+    if (origin.type !== "session" || data.sessionTitle) return undefined
+    const item = data.store.session.find((entry) => entry.id === origin.sessionID)
+
+    return item && !item.time.archived && item.id !== data.sessionID ? item : undefined
   })
 
   const content = () => {
     const origin = props.origin
 
     if (origin.type === "session") {
-      const resolved = realTitle(session()?.title ?? data.sessionTitle?.(origin.sessionID))
+      const resolved = realTitle(data.sessionTitle ? data.sessionTitle(origin.sessionID) : session()?.title)
 
       return (
         <OriginHeaderLabel

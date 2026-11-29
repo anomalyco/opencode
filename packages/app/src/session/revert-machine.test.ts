@@ -353,6 +353,43 @@ describe("transitionSessionRevert", () => {
     ])
   })
 
+  test("undoing the rewind of an incoming prompt leaves the composer as the user left it", () => {
+    const incoming: SessionMessageUser = {
+      ...user("msg_3"),
+      metadata: { origin: { type: "session", sessionID: "ses_parent" } },
+    }
+
+    const list = [user("msg_1"), m2, incoming]
+    const inboxIDs = new Set<string>()
+
+    const steps = replay([
+      { type: "undo.requested", revertMessageID: undefined, messages: list, inboxIDs },
+      // The rewind never touched the composer, so it keeps no draft for its toast to put back.
+      { type: "rewind.succeeded", attempt: 1, draft: draft("user draft"), messages: list, inboxIDs },
+    ])
+
+    expect(steps[1].state).toMatchObject({ status: "restored", boundary: "msg_3", draft: undefined })
+
+    const undo = transitionSessionRevert(steps[1].state, { type: "toast.undo", attempt: 1 })
+
+    // The Undo restages the earlier boundary, but carries no draft of its own to put back.
+    expect(undo.effects.at(-1)).toEqual({
+      type: "operation.run",
+      attempt: 2,
+      operation: { type: "undo-rewind", prior: undefined },
+    })
+
+    // Whatever the user typed since the rewind survives its undo.
+    const done = transitionSessionRevert(undo.state, {
+      type: "undo-rewind.succeeded",
+      attempt: 2,
+      messages: list,
+      inboxIDs,
+    })
+
+    expect(done.effects).toEqual([{ type: "cursor.select", messageID: "msg_3" }])
+  })
+
   test("a failure returns to idle and keeps the known boundary", () => {
     const running = last([undo(), rewound(1, ""), undo()]).state
     const failed = transitionSessionRevert(running, { type: "operation.failed", attempt: 2, error: "busy" })
