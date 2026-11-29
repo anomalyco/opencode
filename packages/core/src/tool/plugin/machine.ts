@@ -38,11 +38,12 @@ const UnforwardOutput = Schema.Struct({ removed: Schema.Boolean })
 export const Plugin = {
   id: "opencode.tool.machine",
   effect: Effect.fn("MachineTools.Plugin")(function* (ctx: Context) {
+    const environment = yield* Environment.Service
     const machines = yield* Machines.Service
     const access = yield* FileAccess.Service
     const fileWrite = yield* FileWrite.Service
     const permission = yield* Permission.Service
-    if (!(yield* Flag.enabled("machines"))) return
+    if (!(yield* Flag.enabled("machines")) || environment.id !== Environment.localID) return
 
     // Copies a file between two machines with the approvals the file tools ask for: read on the source and edit on the
     // target, and for a move edit on the source too, which is removed once the copy is written.

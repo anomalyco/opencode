@@ -5,6 +5,8 @@ import type { Disp, Proc } from "#pty"
 import { Context, Effect, Layer, Schema, Types } from "effect"
 import { Pty } from "@opencode/schema/pty"
 import { Bus } from "./bus.js"
+import { EnvironmentHost } from "./environment/host.js"
+import { Environment } from "./environment/index.js"
 import { Location } from "./location.js"
 import { ShellSelect } from "./shell/select.js"
 import { lazy } from "./util/lazy.js"
@@ -99,6 +101,8 @@ const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const bus = yield* Bus.Service
+    const environment = yield* Environment.Service
+    const host = yield* EnvironmentHost.Service
     const location = yield* Location.Service
     const shell = yield* ShellSelect.Service
     const context = yield* Effect.context()
@@ -169,6 +173,10 @@ const layer = Layer.effect(
     })
 
     const create = Effect.fn("Pty.create")(function* (input: CreateInput) {
+      if (!host.available)
+        return yield* new UnavailableError({ message: "PTY sessions are not available in this runtime" })
+      if (!environment.local)
+        return yield* new UnavailableError({ message: "PTY sessions are not available for this location" })
       const id = ID.ascending()
       const command = input.command || (yield* shell.resolve({ priority: "config" }))
       const args = ShellSelect.login(command) ? [...(input.args ?? []), "-l"] : [...(input.args ?? [])]
@@ -326,5 +334,5 @@ export const unsupportedLayer = Layer.succeed(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Bus.node, Location.node, ShellSelect.node],
+  deps: [Bus.node, Environment.node, EnvironmentHost.node, Location.node, ShellSelect.node],
 })
