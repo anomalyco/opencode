@@ -5,7 +5,7 @@
   "upstream_head": "04d430dc4b3c0ea85a31b0c70b1eaab998568c42",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "4ea1d1c6a8",
+  "rune_desktop_head": "381491fc28",
   "post_1114_commit_count": 913,
   "post_1114_in_ledger": 342,
   "post_1114_skipped": 571,
@@ -20,11 +20,11 @@
   "pre_1114_carryover_rows": 15,
   "total_ledger_rows": 363,
   "status_counts": {
-    "have it": 268,
+    "have it": 269,
     "not applicable": 92,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 1
+    "missing": 0
   },
   "rows": [
     {
@@ -9122,16 +9122,15 @@
       ],
       "summary": "Removes the trailing active automation count badge from the Automations sidebar item and drops the unused active count memo.",
       "size": "XS",
-      "status": "missing",
+      "status": "have it",
       "rune_files": [
         "apps/desktop/src/shell/view/sidebar.rs",
         "apps/desktop/src/surfaces/automations/mod.rs"
       ],
-      "status_evidence": "Ported in open PR #1727 (head 91de7d7140): removes automations-count trailing text from sidebar.rs and unused active_count() from surfaces/automations/mod.rs.",
+      "status_evidence": "Merged in #1727 (dev 381491fc28, head 91de7d7140, CI run 46305072556 green across guardrails + macOS/Win x64/Win arm64/Linux x64; Linux arm64 skipped): removes trailing automations-count text from sidebar.rs and unused active_count() from surfaces/automations/mod.rs.",
       "depends_on": "UP-285",
       "risks": "none",
-      "workstream": "UPSTREAM",
-      "open_pr": "#1727"
+      "workstream": "UPSTREAM"
     }
   ],
   "browser_security_review": {
