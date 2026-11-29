@@ -291,16 +291,11 @@ fn actions(s: &App, p: &Pal, home: bool, new: impl Fn() -> El) -> Vec<El> {
             .on_press_tx(|s: &mut App, tx| s.toggle_settings(tx))
     };
     let automations_open = *s.route == Route::Automations && !s.settings_open();
+    // No active count on the Automations sidebar item (`packages/app/src/shell/titlebar/titlebar.tsx:535`, `opencode#67187`).
     let automations = || {
-        let count = crate::automations::active_count(s);
-        let mut r = action_row(p, "vertical-tabs-automations", &crate::automations::CLOCK, t!("automations.title"), vec![], automations_open)
+        action_row(p, "vertical-tabs-automations", &crate::automations::CLOCK, t!("automations.title"), vec![], automations_open)
             .matched(super::titlebar::NAV_AUTOMATIONS).matched_crop().motion(GLIDE)
-            .on_press_tx(|s: &mut App, tx: &mut Tx| crate::automations::toggle(s, tx));
-        if count > 0 {
-            let ink = if automations_open { p.text } else { p.faint };
-            r = r.child(spacer()).child(text(count.to_string()).key("automations-count").font(TextStyle::new(12.0, 440.0).lh(16.0).features("\"tnum\"")).color(ink).group_color(p.text));
-        }
-        r
+            .on_press_tx(|s: &mut App, tx: &mut Tx| crate::automations::toggle(s, tx))
     };
     let mut out = Vec::with_capacity(4);
     if s.settings.navigation_prototype() {

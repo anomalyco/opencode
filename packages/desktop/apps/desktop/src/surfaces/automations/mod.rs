@@ -83,18 +83,6 @@ impl Default for State {
 
 pub(crate) static AUTOMATIONS: Slot<State> = Slot::new();
 
-/// Active automation count shown on the sidebar Automations action (source.ts:active).
-pub fn active_count(s: &App) -> usize {
-    s.kernel
-        .slots
-        .get(&AUTOMATIONS)
-        .servers
-        .values()
-        .flat_map(|srv| srv.rows.iter())
-        .filter(|r| r.status == opencode_kit::model::AutomationStatus::Active)
-        .count()
-}
-
 /// Navigates to /automations or back to the prior tab / Home when already there
 /// (shell/tabs/tabs.tsx:872-892).
 pub fn toggle(s: &mut App, tx: &mut Tx) {
