@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test"
 import path from "node:path"
+import { pathToFileURL } from "node:url"
 import { Effect } from "effect"
 import { Provider } from "@opencode/core/provider"
+import { tmpdir } from "./fixture/tmpdir"
 
 describe("Provider", () => {
   test("bundles every native provider entrypoint that exports model()", async () => {
@@ -59,6 +61,25 @@ describe("Provider", () => {
       const loaded = await Effect.runPromise(Provider.loadPackage(specifier))
       expect(loaded.model).toBeFunction()
     }
+  })
+
+  test("retries a rejected package import and shares successful loads", async () => {
+    await using directory = await tmpdir()
+    const entrypoint = path.join(directory.path, "provider.mjs")
+    const specifier = pathToFileURL(entrypoint).href
+
+    const error = await Effect.runPromise(Provider.loadPackage(specifier).pipe(Effect.flip))
+    expect(error).toBeInstanceOf(Provider.LoadError)
+    expect(error.cause).toBeInstanceOf(Error)
+
+    await Bun.write(entrypoint, `export function model() { return "ready" }\n`)
+    const [first, second] = await Promise.all([
+      Effect.runPromise(Provider.loadPackage(specifier)),
+      Effect.runPromise(Provider.loadPackage(specifier)),
+    ])
+    expect(first).toBe(second)
+    expect(first.model).toBeFunction()
+    expect(await Effect.runPromise(Provider.loadPackage(specifier))).toBe(first)
   })
 
   test("passes flat settings to native packages without Core settings", () => {

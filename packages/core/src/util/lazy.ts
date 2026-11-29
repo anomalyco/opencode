@@ -4,8 +4,16 @@ export function lazy<T>(fn: () => T) {
 
   return (): T => {
     if (loaded) return value as T
+    const result = fn()
+    value = result
     loaded = true
-    value = fn()
+    if (result instanceof Promise) {
+      value = result.catch((cause) => {
+        loaded = false
+        value = undefined
+        throw cause
+      }) as T
+    }
     return value as T
   }
 }

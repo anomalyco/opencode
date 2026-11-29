@@ -537,7 +537,10 @@ const importPackage = Effect.fn("Provider.importPackage")(function* (
     try: () => {
       const existing = packages.get(entrypoint)
       if (existing) return existing
-      const loaded = load()
+      const loaded = load().catch((cause: unknown) => {
+        packages.delete(entrypoint)
+        throw cause
+      })
       packages.set(entrypoint, loaded)
       return loaded
     },
