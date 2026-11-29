@@ -5,7 +5,7 @@
   "upstream_head": "62f9566e56f4f23b0cfc21cfbbd9cf52890bb3ce",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "c9f98c666a",
+  "rune_desktop_head": "a93e4ae790",
   "post_1114_commit_count": 905,
   "post_1114_in_ledger": 340,
   "post_1114_skipped": 565,
@@ -9074,7 +9074,7 @@
       "summary": "Re-gates server-side model speed resolution behind the model_speeds feature flag in packages/core and packages/schema and regenerates OpenAPI/CLI/TS SDK types.",
       "size": "XS",
       "status": "not applicable",
-      "status_evidence": "Not applicable to Rune desktop: server-side packages/core/src/{models-dev,plugin/models-dev,plugin/provider/openai-subscription-models}.ts, packages/schema/src/config/flag.ts, and regenerated TS/CLI SDK types only; Rune desktop has 0 model_speeds flag checks and renders whatever model metadata the server returns.",
+      "status_evidence": "Not applicable to Rune desktop: server-side packages/core/src/{models-dev,plugin/models-dev,plugin/provider/openai-subscription-models}.ts, packages/schema/src/config/flag.ts, and regenerated TS/CLI SDK types only; Rune desktop has 0 model_speeds flag checks and renders whatever model metadata the server returns. [verified-hunks]",
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
