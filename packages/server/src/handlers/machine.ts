@@ -54,7 +54,7 @@ export const Watch = Context.Reference<(sockets: WebSocketServer) => void>("@ope
   defaultValue: () => () => {},
 })
 
-/** Whether a flag is on in the server's base configuration, where the video routes read theirs. */
+/** Whether a flag is on in the server's base configuration. */
 const flagEnabled = (key: ConfigFlag.Key) =>
   Effect.gen(function* () {
     const global = yield* Global.Service
@@ -285,7 +285,7 @@ export const makeMachine = Effect.gen(function* () {
     return yield* new ForbiddenError({ message: "Machines are disabled; enable experimental.machines" })
   })
   const iroh = yield* Effect.cached(
-    Iroh.listen(enabled, direct).pipe(
+    Iroh.listen({ admit: enabled, direct }).pipe(
       Effect.tapError((error) =>
         Effect.logWarning("Machines connect over WebSockets only: Iroh is unavailable", error),
       ),

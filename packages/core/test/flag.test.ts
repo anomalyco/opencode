@@ -35,9 +35,9 @@ const every = (
   state: Flag.State,
   opencode_api: Flag.State = { enabled: false, source: "default" },
 ): Record<Flag.Key, Flag.State> => ({
-  ...Record.map(ConfigFlag.registry, () => state),
-  todo: { enabled: false, source: "default" },
-  machines_direct: { enabled: false, source: "default" },
+  ...Record.map(ConfigFlag.registry, (_, key) =>
+    ConfigFlag.optInOnly.has(key) ? { enabled: false, source: "default" } : state,
+  ),
   opencode_api,
 })
 
@@ -53,7 +53,7 @@ describe("Flag.resolve", () => {
     )
   })
 
-  test.each(["todo", "machines_direct"] as const)(
+  test.each([...ConfigFlag.optInOnly])(
     "%s is opt-in only: on only when named in OPENCODE_FLAGS or experimental.%s",
     (key) => {
       expect(Flag.resolve({ entries: [], channel: "dev", overrides: "all" })[key]).toEqual({

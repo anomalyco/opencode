@@ -1060,7 +1060,7 @@ it.effect("refuses the server itself as a forward end", () =>
           .forward({ machine: Environment.localID, port: 3000 }, { machine: gpu.id, port: 8000 })
           .pipe(Effect.flip)
         expect(error).toBeInstanceOf(Machine.PeerFailed)
-        expect(error.message).toContain("not a machine peer")
+        expect(error.message).toContain(Machines.LOCAL_PEER_REASON)
       }),
     ).pipe(Effect.provide(tempLayers(tmp.path), { local: true }))
   }),

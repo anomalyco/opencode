@@ -269,7 +269,7 @@ describe("MachineTools", () => {
           registry,
           `return await tools.machine.forward({ from: { machine: "local", port: 3000 }, to: { machine: "gpu", port: 8000 } })`,
         ),
-      ).toContain("other than local")
+      ).toContain(Machines.LOCAL_PEER_REASON)
       expect(assertions).toEqual([])
     }).pipe(Effect.provide(graph)),
   )

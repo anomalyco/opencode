@@ -99,6 +99,12 @@ export interface Port {
 
 export type PeerError = NotFound | Machine.PeerFailed | Machine.NotSent | Machine.Unknown
 
+/** Why the server itself cannot be one end of a peer link. */
+export const LOCAL_PEER_REASON = "the server itself is not a machine peer"
+
+/** How a caller retries cleanup of a forward by id. */
+const cleanupHint = (id: string) => `machine.unforward with id ${id}`
+
 /**
  * A forward the home cannot confirm: an unreadable record, a machine or key that changed, an unconfirmed revoke, or
  * creation that never returned. The id and whether creation is still in flight are values, so a caller can retry
@@ -117,7 +123,7 @@ export class ForwardUnknown extends Machine.Unknown {
   override get message() {
     if (this.pending)
       return `Forward creation may still be in progress. Cleanup was requested but cannot be confirmed; check the original workers. ID: ${this.forwardID}.`
-    return `The forward's outcome is unknown. Use machine.unforward with id ${this.forwardID} to request cleanup, or with force to forget the record.`
+    return `The forward's outcome is unknown. Use ${cleanupHint(this.forwardID)} to request cleanup, or with force to forget the record.`
   }
 }
 
@@ -227,24 +233,24 @@ const layer = Layer.effect(
     const links = new Map<string, Machine.PeerLink>()
     const linking = KeyedMutex.makeUnsafe<string>()
     // Every entry under `prefix`, one page at a time, until `visit` returns a value. Returning `Option.none()` continues.
-    const scan = <A>(prefix: string, visit: (entry: KV.Entry) => Effect.Effect<Option.Option<A>>) =>
-      Effect.gen(function* () {
-        let after: string | undefined
-        for (;;) {
-          const page = yield* kv.scan({ prefix, limit: 1000, after })
-          for (const entry of page.entries) {
+    const scan = <A>(prefix: string, visit: (entry: KV.Entry) => Effect.Effect<Option.Option<A>>) => {
+      const page = (after?: string): Effect.Effect<A | undefined> =>
+        Effect.gen(function* () {
+          const result = yield* kv.scan({ prefix, limit: 1000, after })
+          for (const entry of result.entries) {
             const found = yield* visit(entry)
             if (Option.isSome(found)) return found.value
           }
-          if (page.next === undefined) return undefined
-          after = page.next
-        }
-      })
+          if (result.next === undefined) return undefined
+          return yield* page(result.next)
+        })
+      return page()
+    }
 
     // A crash can occur before the caller receives the ID. Report records without exposing their grant tokens.
     yield* scan(FORWARD_PREFIX, (entry) =>
       Effect.logWarning(
-        `Forward may still be active; use machine.unforward with id ${entry.key.slice(FORWARD_PREFIX.length)} to request cleanup.`,
+        `Forward may still be active; use ${cleanupHint(entry.key.slice(FORWARD_PREFIX.length))} to request cleanup.`,
       ).pipe(Effect.as(Option.none())),
     )
 
@@ -295,7 +301,7 @@ const layer = Layer.effect(
         if (fromID === Environment.localID || toID === Environment.localID)
           return yield* new Machine.PeerFailed({
             machine: fromID === Environment.localID ? fromID : toID,
-            reason: "the server itself is not a machine peer",
+            reason: LOCAL_PEER_REASON,
           })
         const from = yield* paired(fromID)
         const to = yield* paired(toID)
@@ -525,6 +531,8 @@ const layer = Layer.effect(
           toKey: shared.toKey,
           grant,
         }
+        const recover = (error: Machine.PeerFailed | Machine.NotSent | Machine.Unknown) =>
+          new ForwardUnknown({ machine: error.machine, forwardID: id })
         return yield* Effect.uninterruptibleMask((restore) =>
           Effect.gen(function* () {
             yield* kv.set(forwardKey(id), { ...record, pending: true })
@@ -535,17 +543,16 @@ const layer = Layer.effect(
                     if (error instanceof Machine.PeerFailed) {
                       return kv.remove(forwardKey(id)).pipe(Effect.andThen(Effect.fail(error)))
                     }
-                    return Effect.fail(new ForwardUnknown({ machine: error.machine, forwardID: id }))
+                    return Effect.fail(recover(error))
                   }),
                 )
                 yield* shared.from.peer({ type: "peer-forward", link: shared.id, token: grant, port: from.port }).pipe(
                   Effect.catch((error): Effect.Effect<never, Machine.PeerFailed | Machine.Unknown> => {
-                    if (!(error instanceof Machine.PeerFailed))
-                      return Effect.fail(new ForwardUnknown({ machine: error.machine, forwardID: id }))
+                    if (!(error instanceof Machine.PeerFailed)) return Effect.fail(recover(error))
                     return kv.set(forwardKey(id), { ...record, pending: false }).pipe(
                       Effect.andThen(shared.to.peer({ type: "peer-revoke", token: grant })),
                       Effect.tap(() => kv.remove(forwardKey(id))),
-                      Effect.mapError((failure) => new ForwardUnknown({ machine: failure.machine, forwardID: id })),
+                      Effect.mapError(recover),
                       Effect.flatMap(() => Effect.fail(error)),
                     )
                   }),
@@ -554,9 +561,7 @@ const layer = Layer.effect(
             ).pipe(
               Effect.onInterrupt(() =>
                 unforward(id).pipe(
-                  Effect.catch(() =>
-                    Effect.logWarning(`Forward cleanup is unconfirmed; use machine.unforward with id ${id}.`),
-                  ),
+                  Effect.catch(() => Effect.logWarning(`Forward cleanup is unconfirmed; use ${cleanupHint(id)}.`)),
                   Effect.asVoid,
                 ),
               ),

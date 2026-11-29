@@ -25,7 +25,7 @@ const PEER_CONTROL_DEADLINE = "45 seconds"
  * state answers promptly or not at all, while a file transfer may still be running when the home stops waiting, so it
  * keeps no short deadline. Exhaustive, so a new request has to choose.
  */
-export const CONTROL_REQUESTS = {
+export const USES_CONTROL_DEADLINE = {
   "peer-accept": true,
   "peer-connect": true,
   "peer-allow": true,
@@ -563,7 +563,7 @@ export const make = (id: Environment.ID): Interface => {
       current.peers.set(peerID, reply)
       current.send({ ...request, req: peerID })
       const wait = Deferred.await(reply)
-      const answer = CONTROL_REQUESTS[request.type]
+      const settled = USES_CONTROL_DEADLINE[request.type]
         ? wait.pipe(
             Effect.timeoutOrElse({
               duration: PEER_CONTROL_DEADLINE,
@@ -571,7 +571,7 @@ export const make = (id: Environment.ID): Interface => {
             }),
           )
         : wait
-      return answer.pipe(
+      return settled.pipe(
         Effect.flatMap((answer) => {
           if (!answer.ok) return Effect.fail(new PeerFailed({ machine: id, reason: answer.message }))
           if (link !== current) return Effect.void

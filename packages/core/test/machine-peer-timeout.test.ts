@@ -2,7 +2,7 @@ import { expect } from "bun:test"
 import { Effect, Fiber, Queue, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { Environment } from "@opencode/core/environment/index"
-import { CONTROL_REQUESTS } from "@opencode/core/machine/driver"
+import { USES_CONTROL_DEADLINE } from "@opencode/core/machine/driver"
 import { Machine } from "@opencode/core/machine/index"
 import { it } from "./lib/effect"
 
@@ -37,11 +37,11 @@ it.effect("reports unanswered peer link setup and cleanup instead of waiting for
       { type: "peer-send", link, token: "token", path: "/file" },
     ] satisfies ReadonlyArray<Machine.PeerRequest>
     const peers = yield* Effect.forEach(
-      requests.filter((request) => CONTROL_REQUESTS[request.type]),
+      requests.filter((request) => USES_CONTROL_DEADLINE[request.type]),
       (request) => Effect.forkChild(machine.peer(request).pipe(Effect.flip), { startImmediately: true }),
     )
     const pending = yield* Effect.forEach(
-      requests.filter((request) => !CONTROL_REQUESTS[request.type]),
+      requests.filter((request) => !USES_CONTROL_DEADLINE[request.type]),
       (request) => Effect.forkChild(machine.peer(request), { startImmediately: true }),
     )
     yield* TestClock.adjust("60 seconds")

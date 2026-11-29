@@ -39,8 +39,8 @@ export const Testing = Context.Reference<{
  * link a relay would have carried fails instead. The development default keeps n0's public relays and lookup.
  */
 export const applyRelayPolicy = (builder: EndpointBuilder, direct: boolean) => {
-  if (direct) builder.applyN0DisableRelay()
-  else builder.applyN0()
+  if (direct) return builder.applyN0DisableRelay()
+  builder.applyN0()
 }
 
 /**
@@ -49,10 +49,10 @@ export const applyRelayPolicy = (builder: EndpointBuilder, direct: boolean) => {
  * upgrade, and `direct` keeps every link off relays. Fails when the binding is missing or cannot bind; links then keep
  * coming over WebSockets only.
  */
-export const listen = Effect.fn("Iroh.listen")(function* (
-  admit: Effect.Effect<boolean>,
-  direct: Effect.Effect<boolean>,
-) {
+export const listen = Effect.fn("Iroh.listen")(function* (options: {
+  readonly admit: Effect.Effect<boolean>
+  readonly direct: Effect.Effect<boolean>
+}) {
   const testing = yield* Testing
   const identity = yield* Identity.Service
   const services = yield* Effect.context<Machines.Service | Identity.Service>()
@@ -62,7 +62,7 @@ export const listen = Effect.fn("Iroh.listen")(function* (
   if (testing.offline) {
     builder.applyMinimal()
     builder.bindAddr("127.0.0.1:0")
-  } else applyRelayPolicy(builder, yield* direct)
+  } else applyRelayPolicy(builder, yield* options.direct)
   builder.secretKey(Array.from(yield* identity.seed()))
   builder.alpns([ALPN])
   const endpoint = yield* Effect.acquireRelease(
@@ -76,7 +76,7 @@ export const listen = Effect.fn("Iroh.listen")(function* (
       while (true) {
         const incoming = yield* Effect.tryPromise(() => endpoint.acceptNext())
         if (!incoming) return
-        yield* Effect.forkScoped(serve(incoming, handshakes, admit).pipe(Effect.provide(services)))
+        yield* Effect.forkScoped(serve(incoming, handshakes, options.admit).pipe(Effect.provide(services)))
       }
     }).pipe(Effect.ignore),
   )

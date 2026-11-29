@@ -23,7 +23,7 @@ const FileOutput = Schema.Struct({ from: Schema.String, to: Schema.String })
 
 const Port = Schema.Struct({
   machine: Environment.ID.check(
-    Schema.makeFilter((id) => id !== Environment.localID, { expected: "a machine other than local" }),
+    Schema.makeFilter((id) => id !== Environment.localID, { expected: Machines.LOCAL_PEER_REASON }),
   ),
   port: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65_535 })),
 })
