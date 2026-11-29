@@ -274,6 +274,7 @@ describe("SessionExecution lifecycle", () => {
       yield* seedSessions(database, [child], { parent_id: parent })
 
       const running = yield* Deferred.make<void>()
+      let cancels = 0
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
       const context = yield* buildExecution(scope, () =>
@@ -295,6 +296,7 @@ describe("SessionExecution lifecycle", () => {
         },
         background: true,
         run: Effect.never,
+        cancel: Effect.sync(() => void cancels++),
       })
       yield* execution.resume(child).pipe(Effect.forkScoped)
       yield* Deferred.await(running)
@@ -303,8 +305,7 @@ describe("SessionExecution lifecycle", () => {
       yield* execution.awaitIdle(child)
 
       expect((yield* claims(database))[child]).toBe(false)
-      expect(yield* jobs.get(child)).toMatchObject({ status: "cancelled" })
-      expect(yield* jobs.isCancelled(child)).toBe(true)
+      expect(cancels).toBe(1)
     }),
   )
 
