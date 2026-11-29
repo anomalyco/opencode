@@ -147,14 +147,15 @@ export const transport = <Body>(options: Options): Transport<Body, Prepared, str
           yield* Effect.logWarning(`${options.name} does not offer WebSocket for this endpoint; using HTTP`, {
             url: parts.url,
           })
+        const request = yield* ProviderShared.jsonPostEffect({
+          url: parts.url,
+          body: parts.bodyText,
+          headers: parts.headers,
+          encoding: input.request.http?.encoding,
+        })
         return {
           http: {
-            request: ProviderShared.jsonPost({
-              url: parts.url,
-              body: parts.bodyText,
-              headers: parts.headers,
-              encoding: input.request.http?.encoding,
-            }),
+            request,
             framing: Framing.sse,
             middleware: input.middleware,
           },

@@ -2,6 +2,7 @@ import { Duration, Effect, Equal, FiberHandle, Option, Random, Schema, Scope, Se
 import type { IntegrationOAuthMethodRegistration } from "@opencode/plugin/effect/integration"
 import { define } from "@opencode/plugin/effect/plugin"
 import type { SessionHttpResponse } from "@opencode/plugin/effect/session"
+import type { Document, Entry } from "@opencode/schema/config"
 import {
   FetchHttpClient,
   HttpBody,
@@ -15,6 +16,7 @@ import { App } from "../../app.js"
 import { Bus } from "../../bus.js"
 import { Config } from "../../config.js"
 import { ConfigIntegration } from "../../config/integration.js"
+import { ConfigEntryObserver } from "../../config/plugin/entry-observer.js"
 import { ConfigProviderPlugin } from "../../config/plugin/provider.js"
 import { SkillFile } from "../../config/plugin/skill-file.js"
 import { ConsoleAccess } from "../../console-access.js"
@@ -29,11 +31,13 @@ import { SharedCache } from "../../shared-cache.js"
 import { Skill } from "../../skill.js"
 import { SkillDiscovery } from "../../skill/discovery.js"
 import { WebSearch } from "../../websearch.js"
+import { foldSettings } from "./configured.js"
 import { OpencodeArtifacts } from "./opencode-artifacts.js"
 import { OpencodeWatches } from "./opencode-watches.js"
 import { ProviderRefresh } from "./refresh.js"
 
 const clientID = "opencode-cli"
+const gzipProviders = [Provider.ID.opencode, Provider.ID.make("opencode-go")] as const
 const methodID = Integration.MethodID.make("device")
 const pollInterval = Duration.minutes(5)
 const pollJitter = Duration.minutes(1)
@@ -193,6 +197,7 @@ export const OpencodePlugin = define<
   id: "opencode.provider.opencode",
   effect: Effect.fn(function* (ctx) {
     const disableFree = ["1", "true"].includes(process.env.OPENCODE_DISABLE_FREE_MODELS?.toLowerCase() ?? "")
+    const disableGzip = ["1", "true"].includes(process.env.OPENCODE_DISABLE_GZIP?.toLowerCase() ?? "")
     const client = yield* HttpClient.HttpClient
     // Every request here goes to the Console, which reads the User-Agent to tell which OpenCode a member runs
     // and whether it evaluates the policies it is being sent.
@@ -470,6 +475,9 @@ export const OpencodePlugin = define<
       editor.method.update({ integrationID: "opencode", method: { type: "key", label: "API key (service account)" } })
     })
 
+    // Config applies after provider plugins, so observe non-integration config entries for baseURL and encoding edits:
+    // only opencode.ai hosts decode gzip by default, and custom proxies or user overrides must take effect on reload.
+    const configured = yield* ConfigEntryObserver.observe(config, ctx.event, ctx.provider.reload(), gzipConfigSlice)
     snapshot = yield* load()
     yield* publish(snapshot)
     yield* ctx.provider.transform((providers) => {
@@ -487,6 +495,27 @@ export const OpencodePlugin = define<
       })
     })
     yield* ctx.model.transform((models) => {
+      // Only native @opencode/ai LanguageModel HTTP routes honor http.encoding; media and aisdk routes stay plain JSON.
+      if (!disableGzip) {
+        const userEntries = userDocuments(configured.entries)
+        for (const providerID of gzipProviders) {
+          const item = models.provider.get(providerID)
+          if (!item) continue
+          const userProvider = foldSettings(userEntries, providerID, undefined)
+          // Preserve explicit provider-level encoding (user config or Console remote kill switch).
+          if (userProvider?.encoding !== undefined || item.provider.settings?.encoding !== undefined) continue
+          for (const model of models.list(providerID)) {
+            const userModel = foldModelSettings(userEntries, providerID, model.id)
+            if (userModel?.encoding !== undefined || model.settings?.encoding !== undefined) continue
+            const baseURL =
+              userModel?.baseURL ?? userProvider?.baseURL ?? model.settings?.baseURL ?? item.provider.settings?.baseURL
+            if (!isOpencodeHost(baseURL)) continue
+            models.update(providerID, model.id, (draft) => {
+              draft.settings = Provider.mergeOverlay(draft.settings, { encoding: "gzip" })
+            })
+          }
+        }
+      }
       const item = models.provider.get(Provider.ID.opencode)
       if (!item) return
       const hasKey = Boolean(
@@ -884,4 +913,40 @@ function send(http: HttpClient.HttpClient, url: string, body: Record<string, str
     HttpClientRequest.schemaBodyJson(Schema.Record(Schema.String, Schema.Union([Schema.String, Schema.Boolean])))(body),
     Effect.flatMap((request) => http.execute(request)),
   )
+}
+
+function userDocuments(entries: readonly Entry[]) {
+  return entries.filter((entry): entry is Document => entry.type === "document" && !(entry instanceof ConfigIntegration.Document))
+}
+
+function foldModelSettings(entries: readonly Document[], providerID: string, modelID: string) {
+  return entries.reduce<Provider.Settings | undefined>(
+    (settings, entry) => Provider.mergeOverlay(settings, entry.info.providers?.[providerID]?.models?.[modelID]?.settings),
+    undefined,
+  )
+}
+
+function gzipConfigSlice(entries: readonly Entry[]) {
+  const docs = userDocuments(entries)
+  return gzipProviders.map((providerID) => {
+    const provider = foldSettings(docs, providerID, undefined)
+    const modelIDs = new Set(docs.flatMap((entry) => Object.keys(entry.info.providers?.[providerID]?.models ?? {})))
+    const models = Object.fromEntries(
+      Array.from(modelIDs, (id) => {
+        const settings = foldModelSettings(docs, providerID, id)
+        return [id, { baseURL: settings?.baseURL, encoding: settings?.encoding }] as const
+      }),
+    )
+    return { baseURL: provider?.baseURL, encoding: provider?.encoding, models }
+  })
+}
+
+function isOpencodeHost(value: unknown) {
+  if (typeof value !== "string") return false
+  try {
+    const host = new URL(value).hostname.toLowerCase()
+    return host === "opencode.ai" || host.endsWith(".opencode.ai")
+  } catch {
+    return false
+  }
 }
