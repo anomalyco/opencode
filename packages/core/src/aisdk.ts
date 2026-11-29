@@ -267,8 +267,8 @@ export const locationLayer = Layer.effect(
     const outbound = yield* FetchHttpClient.Fetch
     let sdkHooks: ((event: SDKEvent) => Effect.Effect<void> | void)[] = []
     let languageHooks: ((event: LanguageEvent) => Effect.Effect<void> | void)[] = []
-    const languages = new Map<string, LanguageModelV3>()
-    const sdks = new Map<string, SDK>()
+    // Entries are built with the hook set current when the entry is created; any hook change retires the pair.
+    let caches = { languages: new Map<string, LanguageModelV3>(), sdks: new Map<string, SDK>() }
     const functionIDs = new WeakMap<object, number>()
     let nextFunctionID = 0
     const cacheKey = (input: unknown) =>
@@ -289,10 +289,12 @@ export const locationLayer = Layer.effect(
         const scope = yield* Scope.Scope
         let active = true
         update([...hooks(), callback])
+        caches = { languages: new Map(), sdks: new Map() }
         const dispose = Effect.sync(() => {
           if (!active) return
           active = false
           update(hooks().filter((item) => item !== callback))
+          caches = { languages: new Map(), sdks: new Map() }
         })
         yield* Scope.addFinalizer(scope, dispose)
         return { dispose }
@@ -323,6 +325,7 @@ export const locationLayer = Layer.effect(
       runSDK: (event) => run(sdkHooks, event),
       runLanguage: (event) => run(languageHooks, event),
       language: Effect.fn("AISDK.language")(function* (model) {
+        const current = caches
         const key = cacheKey({
           providerID: model.providerID,
           canonical: model.canonical,
@@ -334,7 +337,7 @@ export const locationLayer = Layer.effect(
           body: model.body,
           limit: model.limit,
         })
-        const existing = languages.get(key)
+        const existing = current.languages.get(key)
         if (existing) return existing
         if (!Provider.isAISDK(model.package))
           return yield* new InitError({
@@ -353,19 +356,19 @@ export const locationLayer = Layer.effect(
           body: model.body,
         })
         const sdk =
-          sdks.get(sdkKey) ??
+          current.sdks.get(sdkKey) ??
           (yield* service.runSDK({ model, package: packageName, options }).pipe(initError(model.providerID))).sdk
         if (!sdk)
           return yield* new InitError({
             providerID: model.providerID,
             cause: new Error("No AISDK provider plugin returned an SDK"),
           })
-        sdks.set(sdkKey, sdk)
+        current.sdks.set(sdkKey, sdk)
         const result = yield* service.runLanguage({ model, sdk, options }).pipe(initError(model.providerID))
         const language = yield* Effect.sync(() => result.language ?? sdk.languageModel(model.modelID ?? model.id)).pipe(
           initError(model.providerID),
         )
-        languages.set(key, language)
+        current.languages.set(key, language)
         return language
       }),
       model: Effect.fn("AISDK.model")(function* (model) {
