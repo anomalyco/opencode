@@ -28,6 +28,14 @@ export type LeaderboardEntry = {
 export type TokenCostEntry = { model: string; total: number; input: number; output: number; cached: number }
 export type CacheRatioEntry = { model: string; ratio: number; cached: number; uncached: number; total: number }
 export type SessionCostEntry = { model: string; cost: number; tokens: number }
+export type SpeedEntry = {
+  model: string
+  provider: string
+  author: string
+  tps: number
+  ttfbMs: number
+  requests: number
+}
 export type RetentionEntry = {
   model: string
   provider: string
@@ -164,6 +172,7 @@ export type StatsHomeData = {
   tokenCost: Record<TokenProduct, TokenCostEntry[]>
   cacheRatio: Record<TokenProduct, CacheRatioEntry[]>
   sessionCost: Record<TokenProduct, SessionCostEntry[]>
+  speed: Record<TokenProduct, SpeedEntry[]>
   retention: RetentionEntry[]
   country: CountryEntry[]
   newModels: NewModelCandidate[]
@@ -232,6 +241,11 @@ type ModelAggregate = {
   inputCostMicrocents: number
   outputCostMicrocents: number
   totalCostMicrocents: number
+  requests: number
+  tpsWeightedSum: number
+  tpsWeight: number
+  ttfbWeightedSum: number
+  ttfbWeight: number
 }
 
 type RawRow = Record<string, unknown>
@@ -327,9 +341,9 @@ export function getStatsModelUpdates() {
 async function listModelStats(grain: StatGrain): Promise<ModelStatMetric[]> {
   return (
     await queryRows(
-      `select period_key, updated_at, tier, provider, model, sessions, unique_users, input_tokens,
+      `select period_key, updated_at, tier, provider, model, sessions, requests, unique_users, input_tokens,
     output_tokens, reasoning_tokens, cache_read_tokens, total_tokens, input_cost_microcents, output_cost_microcents,
-    total_cost_microcents from model_stat where grain = ? and dataset = 'zen' and client = 'all'
+    total_cost_microcents, avg_ttfb_ms, avg_output_tps from model_stat where grain = ? and dataset = 'zen' and client = 'all'
     and source = 'all' and tier in (${SITE_TIER_PLACEHOLDERS}) order by period_key`,
       [grain, ...DATA_SITE_TIERS],
     )
@@ -340,6 +354,7 @@ async function listModelStats(grain: StatGrain): Promise<ModelStatMetric[]> {
     provider: stringValue(row.provider),
     model: stringValue(row.model),
     sessions: numberValue(row.sessions),
+    requests: numberValue(row.requests),
     uniqueUsers: numberValue(row.unique_users),
     inputTokens: numberValue(row.input_tokens),
     outputTokens: numberValue(row.output_tokens),
@@ -349,6 +364,8 @@ async function listModelStats(grain: StatGrain): Promise<ModelStatMetric[]> {
     inputCostMicrocents: numberValue(row.input_cost_microcents),
     outputCostMicrocents: numberValue(row.output_cost_microcents),
     totalCostMicrocents: numberValue(row.total_cost_microcents),
+    avgTtfbMs: nullableNumberValue(row.avg_ttfb_ms),
+    avgOutputTps: nullableNumberValue(row.avg_output_tps),
   }))
 }
 
@@ -439,6 +456,12 @@ function stringValue(value: unknown) {
 
 function numberValue(value: unknown) {
   return Number(value ?? 0)
+}
+
+function nullableNumberValue(value: unknown) {
+  if (value == null) return null
+  const num = Number(value)
+  return Number.isFinite(num) ? num : null
 }
 
 function dateValue(value: unknown) {
@@ -562,6 +585,9 @@ export function buildStatsHomeData(
     ),
     sessionCost: createTokenProductRecord((product) =>
       buildSessionCost(normalized, product, getWindow("1W", earliest, latest)),
+    ),
+    speed: createTokenProductRecord((product) =>
+      buildModelSpeed(normalized, product, getWindow("1W", earliest, latest)),
     ),
     retention: buildRetentionEntries(retentionRows)
       .filter((item) => item.rank !== null)
@@ -812,6 +838,7 @@ function emptyStatsHomeData(): StatsHomeData {
     tokenCost: createTokenProductRecord(() => []),
     cacheRatio: createTokenProductRecord(() => []),
     sessionCost: createTokenProductRecord(() => []),
+    speed: createTokenProductRecord(() => []),
     retention: [],
     country: [],
     newModels: [],
@@ -1024,6 +1051,32 @@ function buildSessionCost(rows: StatMetricRow[], product: TokenProduct, window: 
     .toSorted((a, b) => a.cost - b.cost)
 }
 
+const SPEED_MODEL_LIMIT = 20
+
+function buildModelSpeed(rows: StatMetricRow[], product: TokenProduct, window: DateWindow): SpeedEntry[] {
+  return aggregateByModel(rowsForProduct(rows, product, window.start, window.end))
+    .toSorted((a, b) => b.totalTokens - a.totalTokens)
+    .slice(0, SPEED_MODEL_LIMIT * 2)
+    .flatMap((item) => {
+      if (item.tpsWeight <= 0 || item.ttfbWeight <= 0) return []
+      const tps = round(item.tpsWeightedSum / item.tpsWeight, 1)
+      const ttfbMs = Math.round(item.ttfbWeightedSum / item.ttfbWeight)
+      if (tps <= 0 || ttfbMs <= 0) return []
+      return [
+        {
+          model: item.model,
+          provider: item.provider,
+          author: formatProvider(item.provider),
+          tps,
+          ttfbMs,
+          requests: item.requests,
+        },
+      ]
+    })
+    .toSorted((a, b) => b.tps - a.tps || a.ttfbMs - b.ttfbMs)
+    .slice(0, SPEED_MODEL_LIMIT)
+}
+
 function topModelsByUsage(rows: StatMetricRow[], product: TokenProduct, window: DateWindow) {
   return aggregateByModel(rowsForProduct(rows, product, window.start, window.end))
     .toSorted((a, b) => b.totalTokens - a.totalTokens)
@@ -1141,10 +1194,19 @@ function combineRowsForModel(model: string, rows: StatMetricRow[]): ModelAggrega
     inputCostMicrocents: 0,
     outputCostMicrocents: 0,
     totalCostMicrocents: 0,
+    requests: 0,
+    tpsWeightedSum: 0,
+    tpsWeight: 0,
+    ttfbWeightedSum: 0,
+    ttfbWeight: 0,
   }
 }
 
 function combineModelAggregate(current: ModelAggregate | undefined, row: StatMetricRow): ModelAggregate {
+  const rowRequests = row.requests ?? 0
+  const weight = rowRequests > 0 ? rowRequests : Math.max(row.sessions, 1)
+  const hasTps = row.avgOutputTps != null && row.avgOutputTps > 0
+  const hasTtfb = row.avgTtfbMs != null && row.avgTtfbMs > 0
   return {
     model: row.model,
     provider: row.provider,
@@ -1158,6 +1220,11 @@ function combineModelAggregate(current: ModelAggregate | undefined, row: StatMet
     inputCostMicrocents: (current?.inputCostMicrocents ?? 0) + row.inputCostMicrocents,
     outputCostMicrocents: (current?.outputCostMicrocents ?? 0) + row.outputCostMicrocents,
     totalCostMicrocents: (current?.totalCostMicrocents ?? 0) + row.totalCostMicrocents,
+    requests: (current?.requests ?? 0) + rowRequests,
+    tpsWeightedSum: (current?.tpsWeightedSum ?? 0) + (hasTps ? row.avgOutputTps! * weight : 0),
+    tpsWeight: (current?.tpsWeight ?? 0) + (hasTps ? weight : 0),
+    ttfbWeightedSum: (current?.ttfbWeightedSum ?? 0) + (hasTtfb ? row.avgTtfbMs! * weight : 0),
+    ttfbWeight: (current?.ttfbWeight ?? 0) + (hasTtfb ? weight : 0),
   }
 }
 
