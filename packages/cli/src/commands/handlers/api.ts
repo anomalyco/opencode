@@ -1,9 +1,39 @@
 import { EOL } from "node:os"
+import { OpenCode } from "@opencode/client"
 import { Effect, Option } from "effect"
 import { Commands } from "../commands"
 import { Runtime } from "../../framework/runtime"
 import { Service, type Endpoint } from "@opencode/client/effect/service"
+import { waitForPlugins } from "../../services/plugin-startup"
 import { ServerConnection } from "../../services/server-connection"
+
+const pluginBackedPrefixes = [
+  "/api/model",
+  "/api/provider",
+  "/api/integration",
+  "/api/agent",
+  "/api/command",
+  "/api/skill",
+  "/api/mcp",
+]
+
+export function pluginWaitDirectory(path: string, headers: Headers, cwd = process.cwd()): string | undefined {
+  const url = new URL(path, "http://opencode.local")
+  if (!pluginBackedPrefixes.some((prefix) => url.pathname === prefix || url.pathname.startsWith(`${prefix}/`))) {
+    return undefined
+  }
+  const fromQuery = url.searchParams.get("location[directory]")
+  if (fromQuery) return fromQuery
+  const fromHeader = headers.get("x-opencode-directory")
+  if (fromHeader) {
+    try {
+      return decodeURIComponent(fromHeader)
+    } catch {
+      return fromHeader
+    }
+  }
+  return cwd
+}
 
 const methods = new Set(["delete", "get", "head", "options", "patch", "post", "put"])
 
@@ -32,6 +62,15 @@ export default Runtime.handler(
     }
     const body = Option.getOrUndefined(input.data)
     if (body !== undefined && !headers.has("content-type")) headers.set("content-type", "application/json")
+
+    const directory = pluginWaitDirectory(request.path, headers)
+    if (directory !== undefined) {
+      const client = OpenCode.make({
+        baseUrl: endpoint.url,
+        headers: Service.headers(endpoint),
+      })
+      yield* waitForPlugins(client, directory)
+    }
 
     const response = yield* Effect.tryPromise(() =>
       fetch(new URL(request.path, endpoint.url), {
