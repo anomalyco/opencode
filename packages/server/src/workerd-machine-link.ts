@@ -366,7 +366,7 @@ const inbox = Effect.fnUntraced(function* (socket: Sender) {
     if (Queue.offerUnsafe(inbound, new Uint8Array(data))) held.bytes += data.byteLength
   }
   const carrier = {
-    describe: () => ({ kind: "websocket" }),
+    describe: () => ({ type: "websocket" }),
     send: (bytes) =>
       // `send` can throw if the peer dropped the connection before workerd delivered the queued close event.
       Effect.try(() => {

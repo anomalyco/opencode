@@ -179,7 +179,7 @@ export const fromWebSocket = Effect.fn("WorkerClient.fromWebSocket")(function* (
   yield* Deferred.await(opened).pipe(Effect.onError(() => Effect.sync(() => close(NORMAL_CLOSE))))
 
   return {
-    describe: () => ({ kind: "websocket" }),
+    describe: () => ({ type: "websocket" }),
     send: (message) =>
       Effect.sync(() => {
         if (socket.readyState !== 1) return

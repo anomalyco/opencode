@@ -2956,14 +2956,20 @@ export type MachineStatus = ({
     type: "online",
     os: string,
     arch: string,
-    connection: {
-        kind: ("websocket" | "iroh"),
-        path: ("direct" | "relayed")?,
-        rtt: (number | ("Infinity" | "-Infinity" | "NaN"))?,
-    }?,
+    connection: MachineTransport?,
 } | {
     type: "incompatible",
     reason: MachineRefusal,
+})
+
+export type MachineTransport = ({
+    type: "websocket",
+} | {
+    type: "iroh",
+    route: {
+        path: ("direct" | "relayed"),
+        rtt: (number | ("Infinity" | "-Infinity" | "NaN")),
+    }?,
 })
 
 export type McpLocalConfigEncoded = {

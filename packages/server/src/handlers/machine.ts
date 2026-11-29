@@ -132,7 +132,7 @@ export interface Transport {
 export const carrier = (reader: Socket.Reader, transport: Transport): Link.Carrier => {
   const waiting: Array<Uint8Array | string> = []
   return {
-    describe: () => ({ kind: "websocket" }),
+    describe: () => ({ type: "websocket" }),
     send: (message) =>
       Effect.gen(function* () {
         const taken = Latch.makeUnsafe()

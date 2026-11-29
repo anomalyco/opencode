@@ -217,7 +217,7 @@ async function joins(fetch: Fetch, link: URL) {
       )
       const online = yield* Effect.promise(() => machine(fetch))
       expect("the machine list shows it online", online?.status.type, "online")
-      expect("over a WebSocket", online?.status.type === "online" && online.status.connection?.kind, "websocket")
+      expect("over a WebSocket", online?.status.type === "online" && online.status.connection?.type, "websocket")
     }).pipe(Effect.scoped),
   )
   await until(
@@ -275,7 +275,7 @@ async function hibernates(fetch: Fetch, link: URL) {
         expect(`wake ${index}: the machine is online at once`, listed?.status.type, "online")
         expect(
           `wake ${index}: over its WebSocket`,
-          listed?.status.type === "online" && listed.status.connection?.kind,
+          listed?.status.type === "online" && listed.status.connection?.type,
           "websocket",
         )
         expect(`wake ${index}: a file crosses the resumed link both ways`, yield* Effect.promise(roundtrip), true)
