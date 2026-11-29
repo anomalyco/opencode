@@ -2,12 +2,12 @@
   "generated_at": "2026-11-29",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "d63a39e272cd5503486d525a454fc61212486dd6",
+  "upstream_head": "39b07123c762959f41c921b8f52bcb043c707cc5",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "bac7b07922",
-  "post_1114_commit_count": 883,
-  "post_1114_in_ledger": 335,
+  "rune_desktop_head": "b4e92f0c3b",
+  "post_1114_commit_count": 884,
+  "post_1114_in_ledger": 336,
   "post_1114_skipped": 548,
   "post_1114_skipped_breakdown": {
     "test-only": 39,
@@ -18,10 +18,10 @@
     "server-core-ai-codemode-internal": 325
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 356,
+  "total_ledger_rows": 357,
   "status_counts": {
     "have it": 266,
-    "not applicable": 88,
+    "not applicable": 89,
     "differs on purpose": 1,
     "partly": 1,
     "missing": 0
@@ -8938,6 +8938,33 @@
       "size": "XS",
       "status": "not applicable",
       "status_evidence": "Not applicable to Rune desktop: server-side packages/core/src/{filesystem,pty}*, packages/server/src/handlers/{fs,pty}.ts, and regenerated TS SDK declaredStatuses only; crates/opencode-kit/src/wire_error.rs already decodes HTTP 503 ServiceUnavailableError {_tag, message} payloads natively with no status allowlist. [verified-hunks]",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-336",
+      "window": "post-1120",
+      "pr": 67058,
+      "sha": "39b07123c7",
+      "title": "feat(core): report each machine's status as one union",
+      "merged": "2026-11-28",
+      "packages": [
+        "core",
+        "cli",
+        "cli-rs",
+        "protocol",
+        "client"
+      ],
+      "main_files": [
+        "packages/protocol/src/groups/machine.ts",
+        "packages/client/src/effect/api/api.ts",
+        "packages/client/src/promise/generated/types.ts"
+      ],
+      "summary": "Unifies server/CLI machine status into one discriminated union in packages/core, packages/cli*, packages/protocol/src/groups/machine.ts, and regenerated TS SDK clients.",
+      "size": "XS",
+      "status": "not applicable",
+      "status_evidence": "Not applicable to Rune desktop: server/CLI machine status schema and regenerated TS/CLI SDK types only; Rune desktop has no /api/experimental/machine UI consumer (zero desktop/UI/gui-plugins files touched).",
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
