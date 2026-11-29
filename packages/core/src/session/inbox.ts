@@ -1,7 +1,7 @@
 export * as SessionInbox from "./inbox.js"
 
 import { and, asc, eq, or } from "drizzle-orm"
-import { Array, Context, DateTime, Effect, Layer, Schema } from "effect"
+import { absurd, Array, Context, DateTime, Effect, Layer, Schema } from "effect"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import {
   Compaction,
@@ -63,13 +63,12 @@ export type Promotable = "input" | "steer"
  */
 export type Reach = Promotable | "control"
 
-const decodeUser = Schema.decodeUnknownSync(UserPayload)
+const decodeItem = Schema.decodeUnknownSync(Item)
 const decodeMediaUser = Schema.decodeUnknownSync(MediaUserPayload)
 const decodeStoredUser = Schema.decodeUnknownSync(SessionStored.UserPayload)
 const encodeStoredUser = Schema.encodeSync(SessionStored.UserPayload)
 const decodeSynthetic = Schema.decodeUnknownSync(SyntheticPayload)
 const encodeSynthetic = Schema.encodeSync(SyntheticPayload)
-const decodeCompaction = Schema.decodeUnknownSync(CompactionPayload)
 const encodeCompaction = Schema.encodeSync(CompactionPayload)
 const decodeMove = Schema.decodeUnknownSync(MovePayload)
 const encodeMove = Schema.encodeSync(MovePayload)
@@ -86,43 +85,22 @@ function matches<Type extends Item["type"]>(
   return stored.sessionID === request.sessionID && stored.type === request.type
 }
 
-const fromRow = (row: typeof SessionInboxTable.$inferSelect): Info => {
-  const base = {
-    id: row.id,
-    sessionID: row.session_id,
-    time: { created: DateTime.makeUnsafe(row.time_created) },
-  }
-  if (row.type === "compaction")
-    return Compaction.make({
-      ...base,
-      type: "compaction",
-      payload: decodeCompaction(row.payload),
-      delivery: row.delivery,
-    })
-  if (row.type === "move")
-    return Move.make({ ...base, type: "move", payload: decodeMove(row.payload), delivery: row.delivery })
-  if (row.type === "user")
-    return User.make({
-      ...base,
-      type: "user",
-      payload: decodeUser(row.payload),
-      delivery: row.delivery,
-    })
-  if (row.type === "synthetic")
-    return Synthetic.make({
-      ...base,
-      type: "synthetic",
-      payload: decodeSynthetic(row.payload),
-      delivery: row.delivery,
-    })
-  throw new LifecycleConflict({ id: base.id })
-}
+const fromRow = (row: typeof SessionInboxTable.$inferSelect): Info => ({
+  id: row.id,
+  sessionID: row.session_id,
+  time: { created: DateTime.makeUnsafe(row.time_created) },
+  ...decodeItem(row),
+})
+
+const read = Effect.fnUntraced(function* (db: DatabaseService, row: typeof SessionInboxTable.$inferSelect) {
+  const [hydrated = row] = yield* SessionBlob.hydrateInbox(db, [row])
+  return fromRow(hydrated)
+})
 
 export const find = Effect.fn("SessionInbox.find")(function* (db: DatabaseService, id: SessionMessage.ID) {
   const row = yield* db.select().from(SessionInboxTable).where(eq(SessionInboxTable.id, id)).get().pipe(Effect.orDie)
   if (row === undefined) return undefined
-  const [hydrated] = yield* SessionBlob.hydrateInbox(db, [row])
-  return hydrated && fromRow(hydrated)
+  return yield* read(db, row)
 })
 
 const promotedFromMessage = Effect.fn("SessionInbox.promotedFromMessage")(function* (
@@ -252,8 +230,19 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
         }
         if (yield* promotedFromMessage(db, input.sessionID, input.id, input.delivery))
           return yield* new LifecycleConflict({ id: input.id })
-        const pending = (yield* list(db, input.sessionID)).find((item) => item.type === "compaction")
-        if (pending) return pending
+        const pending = yield* db
+          .select()
+          .from(SessionInboxTable)
+          .where(and(eq(SessionInboxTable.session_id, input.sessionID), eq(SessionInboxTable.type, "compaction")))
+          .orderBy(asc(SessionInboxTable.enqueued_seq))
+          .limit(1)
+          .get()
+          .pipe(Effect.orDie)
+        if (pending) {
+          const item = yield* read(db, pending)
+          if (item.type === "compaction") return item
+          return yield* Effect.die(new Error(`Expected pending compaction ${pending.id}`))
+        }
         return yield* admit({
           id: input.id,
           sessionID: input.sessionID,
@@ -544,9 +533,22 @@ export function plan(pending: ReadonlyArray<Promotion>, reach: Reach): Boundary 
   return reach === "steer" ? { _tag: "Parked" } : { _tag: "Control", item: queued }
 }
 
-const isPrompt = (item: Promotion): item is Prompt => item.type === "user" || item.type === "synthetic"
+const kind = (type: Item["type"]): "prompt" | "control" => {
+  switch (type) {
+    case "user":
+    case "synthetic":
+      return "prompt"
+    case "compaction":
+    case "move":
+      return "control"
+    default:
+      return absurd(type)
+  }
+}
 
-const isControl = (item: Promotion): item is Control => item.type === "compaction" || item.type === "move"
+const isPrompt = (item: Promotion): item is Prompt => kind(item.type) === "prompt"
+
+const isControl = (item: Promotion): item is Control => kind(item.type) === "control"
 
 /** Reads the pending inbox and plans its next boundary. */
 export const boundary = Effect.fn("SessionInbox.boundary")(function* (
