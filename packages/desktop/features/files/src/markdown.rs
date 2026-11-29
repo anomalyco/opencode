@@ -4,7 +4,7 @@
 use std::ops::Range;
 
 use opencode_code_view::CodeDocState;
-use rune::{El, Icon, Tx, col, memo};
+use rune::{El, Icon, Tx, col, el, memo};
 use rune_kit::Markdown;
 use rune_kit::markdown::Case;
 use serde_json::Value;
@@ -78,14 +78,26 @@ impl PreviewMode {
     }
 }
 
+/// How much of a long frontmatter shows (`artifact-view.tsx` `ArtifactProperties`' `expanded`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum PropertiesShown {
+    /// The first six entries of a frontmatter of more than eight, with "Show all" under them.
+    #[default]
+    First,
+    /// Every entry, once the reader asked for them.
+    All,
+}
+
 /// A Markdown file's view: rendered or source, and its matches in the rendered text.
 #[derive(Default)]
 pub struct MdView {
     /// Kit's pick, rendered (`Preview`) or source (`Source`); `Auto` is rendered up to [`RENDER_LIMIT`].
     pub mode: PreviewMode,
     applied: String,
+    /// Matches in the rendered body (`frontmatter::split`'s `body`), not the file's text.
     pub matches: Vec<Vec<Range<usize>>>,
     pub active: usize,
+    pub properties: PropertiesShown,
 }
 
 fn ext(path: &str) -> Option<String> {
@@ -194,20 +206,23 @@ fn heading_key(slug: &str) -> String {
     format!("mdh-{slug}")
 }
 
-/// Each top-level ATX heading (`## Usage`): where its line starts, and its slug.
+/// Each top-level ATX heading (`## Usage`): where its line starts, and its slug. A fence
+/// closes only on a run of its own character at least as long as the one that opened it, with
+/// nothing after but spaces (CommonMark 4.5), so a ```` block quoting a ``` one stays shut.
 fn headings(src: &str) -> Vec<(usize, String)> {
     let mut out = Vec::new();
-    let mut fence: Option<&str> = None;
+    let mut fence: Option<(u8, usize)> = None;
     let mut at = 0;
     for line in src.split_inclusive('\n') {
         let t = line.trim_end_matches(['\n', '\r']);
         let lead = t.trim_start();
-        if lead.starts_with("```") || lead.starts_with("~~~") {
-            let mark = &lead[..3];
+        let ch = lead.bytes().next().filter(|b| matches!(b, b'`' | b'~'));
+        let run = ch.map_or(0, |c| lead.bytes().take_while(|&b| b == c).count());
+        if let Some(c) = ch.filter(|_| run >= 3) {
             match fence {
-                Some(m) if m == mark => fence = None,
-                None => fence = Some(mark),
-                _ => {}
+                None => fence = Some((c, run)),
+                Some((open, len)) if open == c && run >= len && lead[run..].trim().is_empty() => fence = None,
+                Some(_) => {}
             }
         } else if fence.is_none() && t.starts_with('#') {
             let n = t.bytes().take_while(|b| *b == b'#').count();
@@ -224,7 +239,8 @@ fn headings(src: &str) -> Vec<(usize, String)> {
 /// resolving against the file's folder. `page` lays it out as Desktop's artifact view does: on
 /// `layer-01`, a raised `document-surface` sheet 20 in (12 in a view 600 wide or narrower) with its 0.5 pt
 /// `border-base` ring and 8 pt corners, the text 64 from its top and 12.5% in, between 24 and
-/// 134 (32 and 24 in a narrow view), at most 768 wide.
+/// 134 (32 and 24 in a narrow view), at most 768 wide. The sheet stays put and its text scrolls
+/// inside it, so the text fades under the sheet's top edge while the edge itself stays sharp.
 pub fn rendered<H: FilesHost + 'static>(
     p: &Pal,
     sid: &str,
@@ -237,6 +253,7 @@ pub fn rendered<H: FilesHost + 'static>(
     let find = view.filter(|_| doc.find_open());
     let active = find.map(|v| v.active);
     let find_ver = find.map(|v| (v.applied.clone(), v.matches.len(), v.active));
+    let shown = view.map_or_else(PropertiesShown::default, |v| v.properties);
     let (sid_link, path_link) = (sid.to_owned(), path.to_owned());
     let base = std::rc::Rc::new(opencode_kit::path::parent(path).to_owned());
     // Inline code naming a file there is a link to it, in `text-code-path` (`markdown.css`).
@@ -247,9 +264,10 @@ pub fn rendered<H: FilesHost + 'static>(
     );
     let body = memo(
         format!("md-body-{sid}-{path}"),
-        (doc.keys_rev, doc.rev, p.theme, p.generation, p.dark, opencode_i18n::locale().id(), find_ver, paths.map(|c| c.rev)),
+        (doc.keys_rev, doc.rev, p.theme, p.generation, p.dark, opencode_i18n::locale().id(), find_ver, paths.map(|c| c.rev), shown),
         || {
-            let src = doc.text();
+            let split = crate::frontmatter::split(doc.text());
+            let src: &str = &split.body;
             let marks: Vec<(&[Range<usize>], rune_kit::Highlight)> = find
                 .map(|v| {
                     v.matches
@@ -259,7 +277,7 @@ pub fn rendered<H: FilesHost + 'static>(
                         .collect()
                 })
                 .unwrap_or_default();
-            Markdown::new(src)
+            let text = Markdown::new(src)
                 // Outside the timeline, so not its selection colour (`quote-highlight.css`).
                 .style(markdown_style(p, p.text, READ_W).selection(p.selection))
                 .highlights(marks)
@@ -278,12 +296,17 @@ pub fn rendered<H: FilesHost + 'static>(
                     let found = found.clone();
                     move |code| found.contains(code).then(|| code.to_owned())
                 })
-                .build(kit(p))
+                .build(kit(p));
+            match &split.properties {
+                Some(list) => col().w_full().child(crate::frontmatter::view::<H>(p, sid, path, list, shown)).child(text),
+                None => text,
+            }
         },
     );
     let key = scroll_key(sid, path);
     if page {
-        let [_, _, w, h] = memo::layout(&key).unwrap_or([0.0, 0.0, 800.0, 0.0]);
+        let pane = format!("{key}-pane");
+        let [_, _, w, _] = memo::layout(&pane).unwrap_or([0.0, 0.0, 800.0, 0.0]);
         let narrow = w <= 600.0;
         let (gutter, pad_y, pad_x) = if narrow {
             (12.0, 32.0, 24.0)
@@ -291,30 +314,36 @@ pub fn rendered<H: FilesHost + 'static>(
             (20.0, 64.0, (w - 40.0) * 0.125)
         };
         let foot = if narrow { 12.0 } else { 20.0 };
+        // `scrollbar-gutter: stable` (`document-surface.css:23-26`): the bar's 8 pt gutter is there
+        // whether or not the document overflows, inside the sheet's right edge.
+        let scroll = opencode_ui::scroller::scroller(key).stable_gutter().build::<H>(
+            p,
+            col().w_full().grow(1.0).min_h(0.0).scroll_fade(top_fade()),
+            col()
+                .w_full()
+                .items_center()
+                .px(pad_x.clamp(24.0, 134.0))
+                .py(pad_y)
+                .child(body.w_full().max_w(768.0)),
+        );
+        // `min-height: 100%`: the sheet runs to the view's foot however short the text.
         let sheet = col()
             .key("artifact-markdown-page")
             .w_full()
-            // `min-height: 100%`: the sheet runs to the view's foot however short the text.
-            .min_h((h - 1.0 - foot).max(0.0))
-            .items_center()
-            .px(pad_x.clamp(24.0, 134.0))
-            .py(pad_y)
+            .grow(1.0)
+            .min_h(0.0)
             .radius(8.0)
             .fill(p.bg_base)
             .elevate(p.raised)
-            .border(0.5, p.border)
-            .child(body.w_full().max_w(768.0));
-        // `[data-document-surface-scrollport]` (`document-surface.css:23-26`): `scrollbar-gutter: stable`
-        // keeps the 8 pt gutter beside the sheet whether or not the document overflows.
-        return opencode_ui::scroller::scroller(key).stable_gutter().build::<H>(
-            p,
-            col().w_full().grow(1.0).min_h(0.0).fill(p.layer1),
-            col().w_full().px(gutter).pt(1.0).pb(foot).child(sheet),
-        );
+            .child(col().w_full().grow(1.0).min_h(0.0).clip_rounded(8.0).child(scroll))
+            // The ring paints above the text and the bar, as `document-surface.css`'s `::after` does.
+            .child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(8.0).border(0.5, p.border));
+        // `[data-document-surface-inset]`: 1 pt above keeps the raised shadow's top edge.
+        return col().key(pane).w_full().grow(1.0).min_h(0.0).px(gutter).pt(1.0).pb(foot).fill(p.layer1).child(sheet);
     }
     opencode_ui::scroller::scroller(key).build::<H>(
         p,
-        col().w_full().grow(1.0).min_h(0.0).fill(p.bg_base),
+        col().w_full().grow(1.0).min_h(0.0).fill(p.bg_base).scroll_fade(top_fade()),
         col()
             .w_full()
             .items_center()
@@ -323,6 +352,14 @@ pub fn rendered<H: FilesHost + 'static>(
             .pb(48.0)
             .child(body.w_full().max_w(READ_W)),
     )
+}
+
+/// The rendered file's top edge: text scrolled up under the toolbar (or a page's sheet edge)
+/// fades out over 20 pt rather than cutting off, at nothing while the file is at its top. The
+/// bottom keeps its hard edge (a zero-width end fade). Desktop's document scrollport clips its
+/// top hard (`document-surface.css`); Rune fades it, as its timeline does under a header.
+fn top_fade() -> rune::ScrollFade {
+    rune::ScrollFade::strength(20.0).with_end(rune::ScrollFade::strength(0.0))
 }
 
 /// Switches `path` between rendered and source.
@@ -417,7 +454,8 @@ pub fn sync_rendered_find(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &
         return false;
     }
     let fold = rune_kit::search::Fold::for_language(opencode_i18n::locale().tag());
-    v.matches = rune_kit::markdown::find(doc.text(), &q, Case::Folded(fold));
+    // The rendered body's offsets, which the highlights in [`rendered`] are given in.
+    v.matches = rune_kit::markdown::find(&crate::frontmatter::split(doc.text()).body, &q, Case::Folded(fold));
     v.applied = q;
     v.active = 0;
     // A new query lands its first match at once, however far down it is
@@ -469,12 +507,15 @@ pub fn scroll_to_heading(host: &mut dyn FilesHost, sid: &str, path: &str, anchor
     let want = slug(anchor);
     let info = host.files().sessions.get(sid).and_then(|ws| {
         let doc = ws.docs.get(path)?;
-        let at = headings(doc.text()).into_iter().find(|(_, s)| *s == want).map(|(at, _)| at)?;
+        // Past the frontmatter, whose `#` comments aren't headings.
+        let rest = crate::frontmatter::split(doc.text()).rest;
+        let at = headings(&doc.text()[rest..]).into_iter().find(|(_, s)| *s == want).map(|(at, _)| at + rest)?;
         Some((shows_rendered(ws, path), at))
     });
     let Some((rendered, at)) = info else { return };
     if rendered {
-        tx.scroll_key_to(heading_key(&want), 12.0);
+        // Below the 20 pt top fade, so the heading lands fully drawn.
+        tx.scroll_key_to(heading_key(&want), 24.0);
     } else if let Some(d) = host
         .files_mut()
         .sessions

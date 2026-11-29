@@ -8,6 +8,7 @@ pub mod code_paths;
 pub mod content;
 pub mod data;
 pub mod delimited;
+mod frontmatter;
 pub mod host;
 pub mod html;
 pub mod image;
