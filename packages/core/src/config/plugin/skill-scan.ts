@@ -36,12 +36,20 @@ export const makeWatches = Effect.fnUntraced(function* (onChange: (filepath: str
     const updates = yield* watcher.subscribe(
       type === "directory" ? { path: target, type, ignore } : { path: target, type },
     )
-    yield* FiberMap.run(fibers, key, updates.pipe(Stream.runForEach((update) => onChange(update.path))), {
-      onlyIfMissing: true,
-      startImmediately: true,
-    })
     identities.delete(key)
     if (identity !== undefined) identities.set(key, identity)
+    yield* FiberMap.run(
+      fibers,
+      key,
+      updates.pipe(
+        Stream.runForEach((update) => {
+          // A root event can mean replacement even when the filesystem reuses its inode.
+          if (type === "directory" && path.resolve(update.path) === target) identities.delete(key)
+          return onChange(update.path)
+        }),
+      ),
+      { onlyIfMissing: true, startImmediately: true },
+    )
   })
 
   function firstMissing(target: string): Effect.Effect<string | undefined> {

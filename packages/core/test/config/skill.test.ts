@@ -559,12 +559,9 @@ describe("ConfigSkillPlugin.Plugin", () => {
         Effect.gen(function* () {
           const root =
             source === "configured" ? path.join(tmp.path, "source") : path.join(tmp.path, ".claude", "skills")
-          const replacement = path.join(tmp.path, "replacement")
           yield* Effect.promise(async () => {
             await fs.mkdir(path.join(root, "probe"), { recursive: true })
-            await fs.mkdir(path.join(replacement, "probe"), { recursive: true })
             await write(root, "probe", "Initial")
-            await write(replacement, "probe", "Recreated")
           })
           const service = yield* Skill.Service
           let reloads = 0
@@ -597,10 +594,10 @@ describe("ConfigSkillPlugin.Plugin", () => {
             (yield* watcher.subscriptions()).filter((item) => item.type === "directory" && item.path === root),
           ).toHaveLength(1)
 
-          // Allocate the replacement first so its inode cannot reuse the old directory's inode.
           yield* Effect.promise(async () => {
-            await fs.rename(root, path.join(tmp.path, "previous"))
-            await fs.rename(replacement, root)
+            await fs.rm(root, { recursive: true })
+            await fs.mkdir(path.join(root, "probe"), { recursive: true })
+            await write(root, "probe", "Recreated")
           })
           yield* watcher.emit({ type: "update", path: root })
           yield* advance(() => reloads === 1)
