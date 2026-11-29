@@ -1,3 +1,4 @@
+import { Machine } from "@opencode/schema/machine"
 import { Schema } from "effect"
 import { HttpApiEndpoint, HttpApiSchema, OpenApi } from "effect/http-api"
 import { ConflictError, ForbiddenError, InvalidRequestError, MachineNotFoundError } from "../errors.js"
@@ -13,65 +14,6 @@ const annotations = (identifier: string, summary: string, description: string) =
     description: `${description} ${EXPERIMENTAL}`,
     transform: (operation) => ({ ...operation, tags: ["experimental"] }),
   })
-
-/** Why the server refused a worker that proved its key: it cannot serve the worker's first message. */
-export const MachineRefusal = Schema.Union([
-  /** The worker speaks a different protocol version than this server. Update whichever is older. */
-  Schema.Struct({ type: Schema.Literal("protocol-mismatch"), worker: Schema.Int, server: Schema.Int }),
-  /** The worker's first message could not be read. */
-  Schema.Struct({ type: Schema.Literal("protocol-error") }),
-]).annotate({ identifier: "Machine.Refusal" })
-export type MachineRefusal = typeof MachineRefusal.Type
-
-export const MachineStatus = Schema.Union([
-  /** Added, and no worker has joined it yet. */
-  Schema.Struct({ type: Schema.Literal("unpaired") }),
-  /** Joined, and no worker is connected. */
-  Schema.Struct({ type: Schema.Literal("offline") }),
-  Schema.Struct({
-    type: Schema.Literal("online"),
-    os: Schema.String,
-    arch: Schema.String,
-    connection: Schema.optionalKey(
-      Schema.Struct({
-        kind: Schema.Literals(["websocket", "iroh"]),
-        path: Schema.optionalKey(Schema.Literals(["direct", "relayed"])),
-        /** Round-trip time in milliseconds. */
-        rtt: Schema.optionalKey(Schema.Number),
-      }),
-    ),
-  }),
-  /** The worker's last connection was refused, and none has been served since. */
-  Schema.Struct({ type: Schema.Literal("incompatible"), reason: MachineRefusal }),
-]).annotate({ identifier: "Machine.Status" })
-export type MachineStatus = typeof MachineStatus.Type
-
-export const MachineInfo = Schema.Struct({
-  id: Schema.String,
-  status: MachineStatus,
-}).annotate({ identifier: "Machine.Info" })
-export type MachineInfo = typeof MachineInfo.Type
-
-export const MachineReach = Schema.Struct({
-  type: Schema.Literal("url"),
-  url: Schema.String,
-}).annotate({ identifier: "Machine.Reach" })
-export type MachineReach = typeof MachineReach.Type
-
-export const MachineAddPayload = Schema.Struct({
-  name: Schema.String,
-  reach: Schema.Array(MachineReach),
-  replace: Schema.optional(Schema.Boolean),
-}).annotate({ identifier: "Machine.AddPayload" })
-export type MachineAddPayload = typeof MachineAddPayload.Type
-
-export const MachineInvite = Schema.Struct({
-  name: Schema.String,
-  join: Schema.String,
-  expires: Schema.Int,
-  reach: Schema.Array(Schema.Union([MachineReach, Schema.Struct({ type: Schema.Literal("iroh") })])),
-}).annotate({ identifier: "Machine.Invite" })
-export type MachineInvite = typeof MachineInvite.Type
 
 /**
  * Whether a request asks to become a WebSocket, the one request the machine link serves and the one the server lets in
@@ -117,12 +59,12 @@ export const MachineLinkEndpoint = HttpApiEndpoint.get("machine.link", MACHINE_L
 export const MachineEndpoints = [
   MachineLinkEndpoint,
   HttpApiEndpoint.get("machine.list", "/api/experimental/machine", {
-    success: Schema.Struct({ data: Schema.Array(MachineInfo) }),
+    success: Schema.Struct({ data: Schema.Array(Machine.Info) }),
     error: [ForbiddenError],
   }).annotateMerge(annotations("list", "List machines", "List known machines and the status of each.")),
   HttpApiEndpoint.post("machine.add", "/api/experimental/machine", {
-    payload: MachineAddPayload,
-    success: Schema.Struct({ data: MachineInvite }),
+    payload: Machine.AddPayload,
+    success: Schema.Struct({ data: Machine.Invite }),
     error: [InvalidRequestError, ForbiddenError, MachineNotFoundError, ConflictError],
   }).annotateMerge(
     annotations(
