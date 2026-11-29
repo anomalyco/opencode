@@ -825,10 +825,11 @@ const lowerToolsUpdate = Effect.fnUntraced(function* (
   }
 })
 
-const appendToUserTurn = (messages: AnthropicMessage[], block: AnthropicUserBlock) => {
+const appendToUserTurn = (messages: AnthropicMessage[], ...blocks: AnthropicUserBlock[]) => {
+  if (blocks.length === 0) return
   const last = messages.at(-1)
-  if (last?.role === "user") messages[messages.length - 1] = { role: "user", content: [...last.content, block] }
-  else messages.push({ role: "user", content: [block] })
+  if (last?.role === "user") messages[messages.length - 1] = { role: "user", content: [...last.content, ...blocks] }
+  else messages.push({ role: "user", content: blocks })
 }
 
 const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoints: Cache.Breakpoints) {
@@ -887,7 +888,7 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoi
           continue
         }
       }
-      if (content.length > 0) messages.push({ role: "user", content })
+      appendToUserTurn(messages, ...content)
       continue
     }
 
