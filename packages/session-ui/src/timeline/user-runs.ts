@@ -70,7 +70,11 @@ export function userMessageRuns(
   )
 }
 
-/** Each user message's boundary segment and the IDs of origin-bearing messages that never join a run. */
+/**
+ * Each user message's boundary segment and the IDs of origin-bearing messages that never join a run.
+ * Incoming cards sit on the opposite side; voice bubbles render a source footer and expandable transcript
+ * below the bubble that would collide with a joined run's tight inter-bubble seam.
+ */
 function scanMessages(messages: readonly SessionMessageInfo[]) {
   const segments = new Map<string, number>()
   const origins = new Set<string>()

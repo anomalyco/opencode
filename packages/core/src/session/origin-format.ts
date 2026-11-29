@@ -1,5 +1,8 @@
 export * as OriginFormat from "./origin-format.js"
 
+/** Prefix initial subagent spawns already carry, so they are not framed a second time. */
+export const SUBAGENT_SPAWN_PREFIX = "You are a subagent spawned by another session."
+
 const MAX_INLINE_CHARS = 200
 
 /**

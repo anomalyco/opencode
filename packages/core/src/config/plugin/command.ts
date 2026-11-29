@@ -12,6 +12,7 @@ import { Agent } from "../../agent.js"
 import { Config } from "../../config.js"
 import { Location } from "../../location.js"
 import { Session } from "../../session.js"
+import { OriginFormat } from "../../session/origin-format.js"
 import { SubagentJob } from "../../session/subagent-job.js"
 import { ShellSelect } from "../../shell/select.js"
 import { FSUtil } from "@opencode/util/fs-util"
@@ -84,7 +85,7 @@ export const Plugin = define({
                   yield* sessions.prompt({
                     ...input.prompt,
                     sessionID: child.id,
-                    text: ["You are a subagent spawned by another session.", text].join("\n"),
+                    text: [OriginFormat.SUBAGENT_SPAWN_PREFIX, text].join("\n"),
                     metadata: {
                       origin: { type: "session", sessionID: parent.id } satisfies MessageOrigin.Session,
                     },

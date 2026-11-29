@@ -228,8 +228,7 @@ const assistant = (message: SessionMessage.Assistant, model: Model.Ref, provider
   return [Message.make({ id: message.id, role: "assistant", content: meaningful }), ...results]
 }
 
-/** Prefix initial subagent spawns already carry, so they are not framed a second time. */
-const SUBAGENT_SPAWN_PREFIX = "You are a subagent spawned by another session."
+
 
 /** One line telling the model where a prompt came from. */
 const originFraming = (origin: MessageOrigin.Origin) => {
@@ -284,7 +283,7 @@ function toLLMMessage(message: SessionMessage.Info, model: Model.Ref, providerMe
       // prompt cache. An initial subagent spawn prefix already says where it came from, so it is never framed twice.
       const origin = MessageOrigin.parse(message.metadata?.[MessageOrigin.Key])
       const framed =
-        origin === undefined || message.text.startsWith(SUBAGENT_SPAWN_PREFIX)
+        origin === undefined || (origin.type === "session" && message.text.startsWith(OriginFormat.SUBAGENT_SPAWN_PREFIX))
           ? message.text
           : `${originFraming(origin)}\n\n${message.text}`
       const content = [
