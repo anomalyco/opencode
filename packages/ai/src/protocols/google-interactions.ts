@@ -147,7 +147,13 @@ const OutputStep = Schema.Struct({
   content: Schema.optional(Schema.Array(Schema.Struct({ type: Schema.String, text: Schema.optional(Schema.String) }))),
 })
 type OutputStep = typeof OutputStep.Type
-const KNOWN_DELTA_TYPES = new Set(["text", "arguments_delta", "thought_signature", "thought_summary"])
+const KNOWN_DELTA_TYPES = new Set([
+  "text",
+  "text_annotation_delta",
+  "arguments_delta",
+  "thought_signature",
+  "thought_summary",
+])
 const UnknownDelta = Schema.Struct({
   type: Schema.String.check(Schema.makeFilter((type) => !KNOWN_DELTA_TYPES.has(type))),
 }).pipe(
@@ -158,6 +164,8 @@ const UnknownDelta = Schema.Struct({
 )
 const Delta = Schema.Union([
   Schema.Struct({ type: Schema.Literal("text"), text: Schema.String }),
+  // Citation/annotation metadata is outside this basic text surface.
+  Schema.Struct({ type: Schema.Literal("text_annotation_delta") }),
   Schema.Struct({ type: Schema.Literal("arguments_delta"), arguments: Schema.String }),
   Schema.Struct({ type: Schema.Literal("thought_signature"), signature: Schema.String }),
   Schema.Struct({ type: Schema.Literal("thought_summary"), content: Text }),
@@ -520,6 +528,8 @@ const onDelta = Effect.fnUntraced(function* (state: ParserState, index: number, 
       { ...state, lifecycle: Lifecycle.textDelta(state.lifecycle, events, blockID(state, index), delta.text) },
       events,
     ] satisfies StepResult
+  if (delta.type === "text_annotation_delta" && step.type === "model_output")
+    return [state, events] satisfies StepResult
   if (delta.type === "thought_summary" && step.type === "thought")
     return [
       {
