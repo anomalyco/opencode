@@ -2,9 +2,13 @@ import fs from "fs/promises"
 import path from "path"
 import { describe, expect, test } from "bun:test"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { Agent } from "@opencode/core/agent"
+import { Bus } from "@opencode/core/bus"
+import { Database } from "@opencode/core/database/database"
 import { AppProcess } from "@opencode/util/process"
 import { Config } from "@opencode/core/config"
 import { Environment } from "@opencode/core/environment/index"
+import { Environments } from "@opencode/core/environment/environments"
 import { FileAccess } from "@opencode/core/file-access"
 import { FileMutation } from "@opencode/core/file-mutation"
 import { FileWrite } from "@opencode/core/file-write"
@@ -15,14 +19,17 @@ import { InstructionDiscovery } from "@opencode/core/instruction-discovery"
 import { Job } from "@opencode/core/job"
 import { Location } from "@opencode/core/location"
 import { Machine } from "@opencode/core/machine/index"
-import { MachinePath } from "@opencode/core/machine/path"
+import { EnvironmentPath } from "@opencode/core/environment/path"
 import { Machines } from "@opencode/core/machine/machines"
 import { Permission } from "@opencode/core/permission"
 import { PersistentPty } from "@opencode/core/persistent-pty"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
+import { Project } from "@opencode/core/project"
+import { ProjectTable } from "@opencode/core/project/sql"
 import { Ripgrep } from "@opencode/core/ripgrep"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
+import { SessionTable } from "@opencode/core/session/sql"
 import { SessionInstructions } from "@opencode/core/session/instructions"
 import { Shell } from "@opencode/core/shell"
 import { ShellSelect } from "@opencode/core/shell/select"
@@ -70,6 +77,7 @@ const toolPlugins = makeLocationNode({
     ),
   ),
   deps: [
+    Agent.node,
     Config.node,
     Environment.node,
     FileAccess.node,
@@ -90,6 +98,7 @@ const toolPlugins = makeLocationNode({
     Shell.node,
     Shell.daemonNode,
     ShellSelect.node,
+    Bus.node,
     Skill.node,
     Tool.node,
   ],
@@ -107,9 +116,14 @@ interface Fixture {
   readonly processes: ChildProcess.Command[]
 }
 
-const graph = (fixture: Fixture) =>
+const graph = (fixture: Fixture, realPermissions = false) =>
   AppNodeBuilder.build(
     LayerNode.group([
+      Agent.node,
+      Bus.node,
+      Database.node,
+      Environments.node,
+      Permission.node,
       Tool.node,
       toolPlugins,
       FileAccess.node,
@@ -120,6 +134,7 @@ const graph = (fixture: Fixture) =>
       Machines.node,
       PluginHooks.node,
       ShellSelect.node,
+      Bus.node,
     ]),
     [
       Location.node.replace(
@@ -143,11 +158,15 @@ const graph = (fixture: Fixture) =>
           }),
         ).pipe(Layer.provide(LayerNode.compile(AppProcess.node))),
       ),
-      Permission.node.replace(
-        permissionLayer({
-          assert: (input) => Effect.sync(() => void fixture.assertions.push(input)),
-        }),
-      ),
+      ...(realPermissions
+        ? []
+        : [
+            Permission.node.replace(
+              permissionLayer({
+                assert: (input) => Effect.sync(() => void fixture.assertions.push(input)),
+              }),
+            ),
+          ]),
       PersistentPty.node.replace(disabledPersistentPtyLayer),
       Session.node.replace(Layer.mock(Session.Service, { revert })),
       Config.node.replace(Config.testLayer()),
@@ -157,10 +176,10 @@ const graph = (fixture: Fixture) =>
 
 const fixture = (directory: string): Fixture => ({ directory, assertions: [], processes: [] })
 
-const connected = (machines: Machines.Interface, name: string) =>
+const connected = (machines: Machines.Interface, name: string, system?: Parameters<typeof makeWorker>[2]) =>
   Effect.gen(function* () {
     const id = yield* machines.add(name)
-    const worker = yield* makeWorker({ connect: (connection) => machines.connect(id, connection) })
+    const worker = yield* makeWorker({ connect: (connection) => machines.connect(id, connection) }, undefined, system)
     yield* worker.restore
     return { id, worker }
   })
@@ -178,35 +197,121 @@ const slash = (value: string) => value.replaceAll("\\", "/")
 const on = testEffect(Layer.succeed(Flag.Overrides, "machines"))
 const off = testEffect(Layer.succeed(Flag.Overrides, "-machines"))
 
-describe("MachinePath", () => {
-  const machinePaths: ReadonlyArray<readonly [string, { machine: string; path: string } | undefined]> = [
-    ["gpu:/work/train.py", { machine: "gpu", path: "/work/train.py" }],
-    ["gpu:/work/../a", { machine: "gpu", path: "/work/../a" }],
-    ["gpu-2:/x", { machine: "gpu-2", path: "/x" }],
-    ["gpu:/a//b", { machine: "gpu", path: "/a//b" }],
-    ["gpu:/", { machine: "gpu", path: "/" }],
-    ["gpu:~/notes", { machine: "gpu", path: "~/notes" }],
-    ["gpu:~", { machine: "gpu", path: "~" }],
+on.live("reads, writes and runs commands on a paired machine without requesting approval under default rules", () =>
+  withTempDir((tmp) =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      yield* database.db
+        .insert(ProjectTable)
+        .values({ id: Project.ID.global, worktree: AbsolutePath.make(tmp.path), sandboxes: [] })
+        .run()
+        .pipe(Effect.orDie)
+      yield* database.db
+        .insert(SessionTable)
+        .values({
+          id: sessionID,
+          project_id: Project.ID.global,
+          directory: tmp.path,
+          slug: "test",
+          version: "test",
+          agent: toolIdentity.agent,
+        })
+        .run()
+        .pipe(Effect.orDie)
+      const agents = yield* Agent.Service
+      yield* agents.transform((editor) => editor.update(toolIdentity.agent, () => {}))
+      const bus = yield* Bus.Service
+      const prompts: string[] = []
+      const unsubscribe = yield* bus.listen((event) =>
+        Effect.sync(() => {
+          if (event.type === Permission.Event.Asked.type) prompts.push(event.type)
+        }),
+      )
+      yield* Effect.addFinalizer(() => unsubscribe)
+      const machines = yield* Machines.Service
+      const { id, worker } = yield* connected(machines, "gpu")
+      const machine = yield* machines.get(id)
+      yield* machine.files.mkdir("/work")
+      yield* machine.files.write("/work/a.txt", bytes("before\n"))
+      const registry = yield* Tool.Service
+      expect(yield* executeTool(registry, call("read", { path: "gpu:/work/a.txt" }))).toMatchObject({
+        status: "completed",
+        output: { type: "text", content: "before\n" },
+      })
+      expect(
+        yield* executeTool(registry, call("write", { path: "gpu:/work/a.txt", content: "after\n" })),
+      ).toMatchObject({ status: "completed" })
+      expect(text((yield* machine.files.read("/work/a.txt")).bytes)).toBe("after\n")
+      const running = yield* Effect.forkChild(
+        executeTool(registry, call("shell", { command: "pwd", workdir: "gpu:/work" })),
+        { startImmediately: true },
+      )
+      while (worker.runs.length === 0) yield* Effect.yieldNow
+      yield* worker.runs[0].print("/work\n")
+      yield* worker.runs[0].exit(0)
+      expect(yield* Fiber.join(running)).toMatchObject({
+        status: "completed",
+        output: { exitCode: 0, output: "/work\n" },
+      })
+      const permission = yield* Permission.Service
+      expect(yield* permission.list()).toEqual([])
+      expect(prompts).toEqual([])
+    }).pipe(Effect.provide(graph(fixture(tmp.path), true))),
+  ),
+)
+
+describe("EnvironmentPath", () => {
+  const environmentPaths: ReadonlyArray<readonly [string, { environment: string; path: string } | undefined]> = [
+    ["gpu:/work/train.py", { environment: "gpu", path: "/work/train.py" }],
+    ["gpu:/work/../a", { environment: "gpu", path: "/work/../a" }],
+    ["gpu-2:/x", { environment: "gpu-2", path: "/x" }],
+    ["gpu:/a//b", { environment: "gpu", path: "/a//b" }],
+    ["gpu:/", { environment: "gpu", path: "/" }],
+    ["gpu:~/notes", { environment: "gpu", path: "~/notes" }],
+    ["gpu:~", { environment: "gpu", path: "~" }],
+    ["local:/x", { environment: "local", path: "/x" }],
     ["C:/Users/x", undefined],
     ["C:\\x", undefined],
     ["skill://thing", undefined],
-    ["file:///x", undefined],
     ["https://host/x", undefined],
-    ["local:/x", undefined],
     ["gpu:relative", undefined],
     ["gpu:", undefined],
     ["/plain/path", undefined],
     ["relative/a:b/c", undefined],
     [":only", undefined],
-    ["A:/x", undefined],
     ["todo:list.txt", undefined],
+    ["win:C:\\Users\\app", { environment: "win", path: "C:\\Users\\app" }],
+    ["win:C:/Users/app", { environment: "win", path: "C:/Users/app" }],
+    ["win:~/app", { environment: "win", path: "~/app" }],
+    ["win:C:relative", undefined],
+    ["win:\\\\server\\share", { environment: "win", path: "\\\\server\\share" }],
+    ["win:\\foo", { environment: "win", path: "\\foo" }],
+    ["wrk_box:C:\\x", undefined],
+    ["C:\\Users\\app", undefined],
   ]
 
-  const plain = (parsed: ReturnType<typeof MachinePath.parse>) =>
-    parsed && { machine: `${parsed.machine}`, path: `${parsed.path}` }
+  const plain = (parsed: ReturnType<typeof EnvironmentPath.parse>) =>
+    parsed && { environment: `${parsed.environment}`, path: `${parsed.path}` }
 
-  for (const [input, expected] of machinePaths)
-    test(`parse ${JSON.stringify(input)}`, () => expect(plain(MachinePath.parse(input))).toEqual(expected))
+  for (const [input, expected] of environmentPaths)
+    test(`parse ${JSON.stringify(input)}`, () => expect(plain(EnvironmentPath.parse(input))).toEqual(expected))
+
+  test("reads a drive path on this server as an environment path only on a Windows host", () =>
+    expect(plain(EnvironmentPath.parse("local:C:\\x"))).toEqual(
+      process.platform === "win32" ? { environment: "local", path: "C:\\x" } : undefined,
+    ))
+
+  test("types a bare Windows drive as a plain path, and a drive-relative machine path as not absolute", async () => {
+    const known = () => Effect.succeed(true)
+    expect(await Effect.runPromise(EnvironmentPath.typed("C:\\Users\\app", known))).toBeUndefined()
+    expect(plain(await Effect.runPromise(EnvironmentPath.typed("win:C:\\Users\\app", known)))).toEqual({
+      environment: "win",
+      path: "C:\\Users\\app",
+    })
+    expect(await Effect.runPromise(EnvironmentPath.typed("win:C:app", known).pipe(Effect.flip))).toBeInstanceOf(
+      EnvironmentPath.NotAbsolute,
+    )
+  })
 })
 
 off.effect("resolves a machine-shaped path exactly as a local path with the flag off", () =>
@@ -222,6 +327,8 @@ off.effect("resolves a machine-shaped path exactly as a local path with the flag
       expect(target.resource).toBe("gpu:/work/a")
       expect(target.externalDirectory).toBeUndefined()
       expect(target.environment.id).toBe(Environment.localID)
+      // "Always" saves what it saves for any local file, never a rule for a machine named gpu.
+      expect(FileAccess.always(target)).toBe("*")
 
       // No machine's home is asked for either: `gpu:~` is a local folder like any other.
       const home = yield* access.resolve({ path: "gpu:~/x" })
@@ -245,7 +352,7 @@ off.effect("refuses a home on a base in another environment with the flag off, a
         expect(
           (yield* access.locate(text, { absolute: AbsolutePath.make("/work"), environment: { id } }).pipe(Effect.flip))
             .cause,
-        ).toBeInstanceOf(MachinePath.NotAbsolute)
+        ).toBeInstanceOf(EnvironmentPath.NotAbsolute)
     }).pipe(Effect.provide(graph(tools)))
   }),
 )
@@ -260,8 +367,8 @@ on.effect("locates a machine path from its text, rejecting another user's home t
       expect(place.environment.id).toBe(Environment.ID.make("gpu"))
 
       for (const refused of ["gpu:~other/notes", "gpu:~+", "gpu:~+/notes", "gpu:~~"])
-        expect((yield* access.locate(refused).pipe(Effect.flip)).cause).toBeInstanceOf(MachinePath.NotAbsolute)
-      // A home is asked of the machine list, which knows no gpu here.
+        expect((yield* access.locate(refused).pipe(Effect.flip)).cause).toBeInstanceOf(EnvironmentPath.NotAbsolute)
+      // A home is asked of the target environment, which knows no gpu here.
       expect((yield* access.locate("gpu:~/notes").pipe(Effect.flip)).cause).toBeInstanceOf(Machines.NotFound)
 
       // Only `name:/` and `name:~` are read as a machine: a relative rest stays this server's own path.
@@ -357,7 +464,7 @@ on.effect("reads a file under the machine's home and asks approval for its resol
       })
       expect(tools.assertions.map((entry) => [entry.action, entry.resources, entry.save])).toEqual([
         ["external_directory", ["gpu:/home/worker/*"], ["gpu:/home/worker/*"]],
-        ["read", ["gpu:/home/worker/notes.txt"], ["*"]],
+        ["read", ["gpu:/home/worker/notes.txt"], ["gpu:*"]],
       ])
       expect(yield* Effect.promise(() => fs.readdir(tmp.path))).toEqual([])
     }).pipe(Effect.provide(graph(tools)))
@@ -388,7 +495,7 @@ on.effect("reads a recovered filename on the machine, not this server's disk", (
   }),
 )
 
-on.effect("uses a rule for the machine's path, never one for the same path without the machine", () =>
+on.effect("matches machine-qualified paths and keeps machine-specific saved rules", () =>
   withTempDir((tmp) => {
     const tools = fixture(tmp.path)
     return Effect.gen(function* () {
@@ -401,9 +508,12 @@ on.effect("uses a rule for the machine's path, never one for the same path witho
 
       const read = tools.assertions.find((entry) => entry.action === "read")
       expect(read?.resources).toEqual(["gpu:/work/a.txt"])
-      expect(read?.save).toEqual(["*"])
+      expect(read?.save).toEqual(["gpu:*"])
 
       const allow = (resource: string) => [{ action: "read" as const, resource, effect: "allow" as const }]
+      expect(Permission.evaluate("read", "gpu:/work/a.txt", allow("gpu:*")).effect).toBe("allow")
+      expect(Permission.evaluate("read", "cpu:/work/a.txt", allow("gpu:*")).effect).toBe("ask")
+      expect(Permission.evaluate("read", "gpu:/work/a.txt", allow("*")).effect).toBe("allow")
       expect(Permission.evaluate("read", "gpu:/work/a.txt", allow("/work/*")).effect).toBe("ask")
       expect(Permission.evaluate("read", "gpu:/work/a.txt", allow("gpu:/work/*")).effect).toBe("allow")
       const external = (resource: string) => [
@@ -432,14 +542,31 @@ on.effect("runs a shell command on the machine in its working directory", () =>
       yield* worker.runs[0].print("NVIDIA-SMI 550.54\n")
       yield* worker.runs[0].exit(0)
 
-      expect(yield* Fiber.join(running)).toMatchObject({
+      const result = yield* Fiber.join(running)
+      expect(result).toMatchObject({
         status: "completed",
         output: { exitCode: 0, output: "NVIDIA-SMI 550.54\n" },
       })
+      // A command the machine finished has nothing to say about its connection.
+      expect(result.output).not.toHaveProperty("killed")
       expect(worker.runs[0].argv).toEqual(["sh", "-c", "nvidia-smi"])
       expect(worker.runs[0].cwd).toBe("/work")
       expect(worker.runs[0].env.OPENCODE_SESSION_ID).toBe(sessionID)
       expect(tools.assertions[0]).toMatchObject({ action: "external_directory", resources: ["gpu:/work/*"] })
+    }).pipe(Effect.provide(graph(tools)))
+  }),
+)
+
+on.effect("leaves a local command's result without a connection notice", () =>
+  withTempDir((tmp) => {
+    const tools = fixture(tmp.path)
+    return Effect.gen(function* () {
+      const result = yield* executeTool(
+        yield* Tool.Service,
+        call("shell", { command: "echo local", workdir: tmp.path }),
+      )
+      expect(result).toMatchObject({ status: "completed", output: { exitCode: 0 } })
+      expect(result.output).not.toHaveProperty("killed")
     }).pipe(Effect.provide(graph(tools)))
   }),
 )
@@ -615,7 +742,9 @@ on.effect("refuses another user's home in a command on a machine", () =>
         call("shell", { command: "cd ~other/src", workdir: "gpu:/work" }),
       )
       expect(result.status).toBe("error")
-      expect(result.error?.message).toBe("A gpu path must be absolute or start with ~/, as in gpu:/work/file.")
+      expect(result.error?.message).toBe(
+        "Machine paths are absolute or start with ~/: write gpu:/… or gpu:~/… (for a local folder with that name, start with ./)",
+      )
       expect(tools.assertions.filter((entry) => entry.action === "external_directory")).toEqual([])
       expect(worker.runs).toEqual([])
     }).pipe(Effect.provide(graph(tools)))
@@ -666,13 +795,187 @@ off.effect("resolves a directory a command names against its working directory",
   }),
 )
 
-on.effect("refuses a machine it does not know with the list's message", () =>
+const windows = { os: "win32", home: "C:\\Users\\worker", shell: "pwsh" } as const
+
+on.effect("counts a machine ready only while its worker is connected", () =>
+  withTempDir((tmp) =>
+    Effect.gen(function* () {
+      const machines = yield* Machines.Service
+      const environments = yield* Environments.Service
+      const id = yield* machines.add("gpu")
+      expect((yield* environments.availability(id))._tag).toBe("Unavailable")
+      const worker = yield* makeWorker({ connect: (connection) => machines.connect(id, connection) })
+      yield* worker.restore
+      expect((yield* environments.availability(id))._tag).toBe("Ready")
+      yield* worker.cut
+      expect((yield* environments.availability(id))._tag).toBe("Unavailable")
+      expect((yield* environments.availability(Environment.ID.make("ghost")))._tag).toBe("Unavailable")
+    }).pipe(Effect.provide(graph(fixture(tmp.path)))),
+  ),
+)
+
+on.effect("resolves a Windows machine's paths by its own rules, with forward-slash resources", () =>
+  withTempDir((tmp) => {
+    const tools = fixture(tmp.path)
+    return Effect.gen(function* () {
+      const machines = yield* Machines.Service
+      yield* connected(machines, "win", windows)
+      const access = yield* FileAccess.Service
+      for (const text of [
+        "win:~/app",
+        "win:~\\app",
+        "win:C:/Users/worker/app",
+        "win:C:\\Users\\worker\\app",
+        "win:C:\\Users\\worker\\sub\\..\\app",
+      ]) {
+        const target = yield* access.resolve({ path: text, kind: "directory" })
+        expect(`${target.absolute}`).toBe("C:\\Users\\worker\\app")
+        expect(target.resource).toBe("win:C:/Users/worker/app")
+        expect(target.externalDirectory).toMatchObject({
+          directory: "C:\\Users\\worker\\app",
+          resource: "win:C:/Users/worker/app/*",
+          save: "win:C:/Users/worker/app/*",
+        })
+      }
+      const file = yield* access.resolve({ path: "win:~/app/a.txt", kind: "file" })
+      expect(`${file.absolute}`).toBe("C:\\Users\\worker\\app\\a.txt")
+      expect(file.externalDirectory?.resource).toBe("win:C:/Users/worker/app/*")
+      // A path derived from a target on the machine follows its rules too.
+      const sibling = yield* access.resolve({ path: "..\\b.txt", base: file, kind: "file" })
+      expect(`${sibling.absolute}`).toBe("C:\\Users\\worker\\app\\b.txt")
+      expect(
+        Permission.evaluate("read", file.resource, [{ action: "read", resource: "win:C:\\Users\\*", effect: "allow" }])
+          .effect,
+      ).toBe("allow")
+    }).pipe(Effect.provide(graph(tools)))
+  }),
+)
+
+on.effect("expands a Windows home written with a backslash", () =>
+  withTempDir((tmp) =>
+    Effect.gen(function* () {
+      const machines = yield* Machines.Service
+      yield* connected(machines, "win", windows)
+      const access = yield* FileAccess.Service
+      expect(`${(yield* access.locate("win:~\\Documents")).absolute}`).toBe("C:\\Users\\worker\\Documents")
+      expect(`${(yield* access.locate("win:~\\Documents\\..\\notes.txt")).absolute}`).toBe(
+        "C:\\Users\\worker\\notes.txt",
+      )
+    }).pipe(Effect.provide(graph(fixture(tmp.path)))),
+  ),
+)
+
+on.effect("refuses a machine path that is not absolute by that machine's rules, sending nothing", () =>
+  withTempDir((tmp) => {
+    const tools = fixture(tmp.path)
+    return Effect.gen(function* () {
+      const machines = yield* Machines.Service
+      const gpu = yield* connected(machines, "gpu")
+      const win = yield* connected(machines, "win", windows)
+      const access = yield* FileAccess.Service
+      // A drive is relative on a POSIX machine, and `~\` is no home there: neither may resolve against this server's
+      // working directory.
+      for (const text of ["gpu:C:/x", "gpu:C:\\x", "gpu:~\\x"]) {
+        const refused = (yield* access.locate(text).pipe(Effect.flip)).cause
+        expect(refused).toBeInstanceOf(EnvironmentPath.NotAbsolute)
+        expect(String(refused)).toContain("write gpu:/… or gpu:~/…")
+      }
+      // A path without a drive on Windows would land on whatever drive the worker is on, and a UNC path needs its share.
+      for (const text of ["win:/foo", "win:\\foo", "win:\\\\server", "win:\\\\", "win:foo", "win:C:app"]) {
+        const refused = (yield* access.resolve({ path: text, kind: "file" }).pipe(Effect.flip)).cause
+        expect(refused).toBeInstanceOf(EnvironmentPath.NotAbsolute)
+        expect(String(refused)).toContain("write win:C:\\… or win:~/…")
+      }
+      expect(yield* access.locate("win:\\\\server\\share\\x")).toMatchObject({ absolute: "\\\\server\\share\\x" })
+      // An unknown machine's drive path is no path at all, rather than one under this server's working directory.
+      expect((yield* access.locate("ghost:C:/x").pipe(Effect.flip)).cause).toBeInstanceOf(EnvironmentPath.NotAbsolute)
+
+      // From a directory on the machine, a bare drive is relative to that drive's own directory, which is unknown here.
+      const base = { absolute: AbsolutePath.make("D:\\work"), environment: { id: win.id } }
+      expect((yield* access.locate("C:sub", base).pipe(Effect.flip)).cause).toBeInstanceOf(EnvironmentPath.NotAbsolute)
+      expect(`${(yield* access.locate("sub", base)).absolute}`).toBe("D:\\work\\sub")
+      expect(`${(yield* access.locate("\\x", base)).absolute}`).toBe("D:\\x")
+
+      const read = yield* executeTool(yield* Tool.Service, call("read", { path: "gpu:C:/x" }))
+      expect(read.status).toBe("error")
+      expect(read.error?.message).toBe(
+        "Machine paths are absolute or start with ~/: write gpu:/… or gpu:~/… (for a local folder with that name, start with ./)",
+      )
+      expect(tools.assertions).toEqual([])
+      expect([...gpu.worker.received, ...win.worker.received].filter((message) => message.type === "fs")).toEqual([])
+    }).pipe(Effect.provide(graph(tools)))
+  }),
+)
+
+on.effect("looks for a missing file on a Windows machine in its own folders", () =>
+  withTempDir((tmp) => {
+    const tools = fixture(tmp.path)
+    return Effect.gen(function* () {
+      const machines = yield* Machines.Service
+      const { id, worker } = yield* connected(machines, "win", windows)
+      const machine = yield* machines.get(id)
+      yield* machine.files.mkdir("C:\\work")
+      const registry = yield* Tool.Service
+      const lists = () =>
+        worker.received.flatMap((message) => (message.type === "fs" && message.call === "list" ? [message.path] : []))
+
+      const file = yield* executeTool(registry, call("read", { path: "win:C:\\work\\note.txt" }))
+      expect(file.error?.message).toBe("File not found: win:C:\\work\\note.txt")
+      expect(lists()).toEqual(["C:\\work", "C:\\work"])
+
+      worker.received.length = 0
+      const folder = yield* executeTool(registry, call("read", { path: "win:C:\\gone\\a.txt" }, "call-folder"))
+      expect(folder.error?.message).toBe("File not found: win:C:\\gone\\a.txt")
+      expect(lists()).toEqual(["C:\\gone", "C:\\gone", "C:\\"])
+    }).pipe(Effect.provide(graph(tools)))
+  }),
+)
+
+on.effect("runs a command on a Windows machine under its PowerShell from a POSIX home", () =>
+  withTempDir((tmp) => {
+    const tools = fixture(tmp.path)
+    return Effect.gen(function* () {
+      const machines = yield* Machines.Service
+      const { id, worker } = yield* connected(machines, "win", windows)
+      const machine = yield* machines.get(id)
+      yield* machine.files.mkdir("C:\\work")
+      const registry = yield* Tool.Service
+      // The directory a PowerShell variable names is unknown here: this server's variables are not the machine's.
+      const command = "Set-Location sub; Set-Location $env:USERPROFILE"
+      const running = yield* Effect.forkChild(
+        executeTool(registry, call("shell", { command, workdir: "win:C:\\work" })),
+        { startImmediately: true },
+      )
+      while (worker.runs.length === 0) yield* Effect.yieldNow
+      yield* worker.runs[0].print("done\r\n")
+      yield* worker.runs[0].exit(0)
+
+      expect(yield* Fiber.join(running)).toMatchObject({ status: "completed", output: { exitCode: 0 } })
+      expect(worker.runs[0].argv).toEqual(["pwsh", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command])
+      expect(worker.runs[0].cwd).toBe("C:\\work")
+      const external = tools.assertions.filter((entry) => entry.action === "external_directory")
+      expect(external.flatMap((entry) => entry.resources)).toEqual(["win:C:/work/*", "win:C:/work/sub/*"])
+      expect(tools.assertions.find((entry) => entry.action === "shell")?.resources).toEqual([
+        "Set-Location $env:USERPROFILE",
+      ])
+    }).pipe(Effect.provide(graph(tools)))
+  }),
+)
+
+on.effect("refuses unknown and removed machines with the list's message", () =>
   withTempDir((tmp) => {
     const tools = fixture(tmp.path)
     return Effect.gen(function* () {
       const result = yield* executeTool(yield* Tool.Service, call("read", { path: "gpu:/work/a.txt" }))
       expect(result.status).toBe("error")
       expect(result.error?.message).toContain('No machine named "gpu".')
+      const machines = yield* Machines.Service
+      const { id } = yield* connected(machines, "gpu")
+      yield* machines.remove(id)
+      const removed = yield* executeTool(yield* Tool.Service, call("read", { path: "gpu:/work/a.txt" }))
+      expect(removed.status).toBe("error")
+      expect(removed.error?.message).toContain('No machine named "gpu".')
+      expect(tools.assertions).toEqual([])
     }).pipe(Effect.provide(graph(tools)))
   }),
 )
@@ -683,12 +986,20 @@ on.effect("fails an offline machine with the driver's message and writes nothing
     return Effect.gen(function* () {
       const machines = yield* Machines.Service
       yield* machines.add("gpu")
+      // Neither located nor asked for: its path rules wait on its worker's next hello.
+      const access = yield* FileAccess.Service
+      expect((yield* access.resolve({ path: "gpu:/work/new.txt" }).pipe(Effect.flip)).cause).toBeInstanceOf(
+        Machine.NotSent,
+      )
       const result = yield* executeTool(
         yield* Tool.Service,
         call("write", { path: "gpu:/work/new.txt", content: "created\n" }),
       )
       expect(result.status).toBe("error")
       expect(result.error?.message).toContain("gpu is offline, command not sent")
+      const read = yield* executeTool(yield* Tool.Service, call("read", { path: "gpu:/work/new.txt" }))
+      expect(read.error?.message).toBe("gpu is offline, command not sent")
+      expect(tools.assertions).toEqual([])
       expect(yield* Effect.promise(() => fs.readdir(tmp.path))).toEqual([])
     }).pipe(Effect.provide(graph(tools)))
   }),
@@ -723,8 +1034,97 @@ on.effect("refuses another user's home on a machine and says what a machine path
       yield* connected(machines, "gpu")
       const result = yield* executeTool(yield* Tool.Service, call("read", { path: "gpu:~other/x" }))
       expect(result.status).toBe("error")
-      expect(result.error?.message).toBe("A gpu path must be absolute or start with ~/, as in gpu:/work/file.")
+      expect(result.error?.message).toBe(
+        "Machine paths are absolute or start with ~/: write gpu:/… or gpu:~/… (for a local folder with that name, start with ./)",
+      )
       expect(tools.assertions).toEqual([])
+    }).pipe(Effect.provide(graph(tools)))
+  }),
+)
+
+on.effect("refuses a relative machine path in a shell working directory, naming the fix", () =>
+  withTempDir((tmp) => {
+    const tools = fixture(tmp.path)
+    return Effect.gen(function* () {
+      const machines = yield* Machines.Service
+      const { worker } = yield* connected(machines, "gpu")
+      const result = yield* executeTool(
+        yield* Tool.Service,
+        call("shell", { command: "pwd", workdir: "gpu:machines-test" }),
+      )
+      expect(result.status).toBe("error")
+      expect(result.error?.message).toBe(
+        "Machine paths are absolute or start with ~/: write gpu:/… or gpu:~/… (for a local folder with that name, start with ./)",
+      )
+      expect(tools.assertions).toEqual([])
+      expect(worker.runs).toEqual([])
+    }).pipe(Effect.provide(graph(tools)))
+  }),
+)
+
+on.effect("refuses a relative machine path in a file tool, naming the fix", () =>
+  withTempDir((tmp) => {
+    const tools = fixture(tmp.path)
+    return Effect.gen(function* () {
+      const machines = yield* Machines.Service
+      yield* connected(machines, "gpu")
+      const result = yield* executeTool(yield* Tool.Service, call("read", { path: "gpu:notes.txt" }))
+      expect(result.status).toBe("error")
+      expect(result.error?.message).toBe(
+        "Machine paths are absolute or start with ~/: write gpu:/… or gpu:~/… (for a local folder with that name, start with ./)",
+      )
+      expect(tools.assertions).toEqual([])
+    }).pipe(Effect.provide(graph(tools)))
+  }),
+)
+
+on.effect("keeps a relative machine-shaped path local when no machine has that name", () =>
+  withTempDir((tmp) => {
+    const tools = fixture(tmp.path)
+    return Effect.gen(function* () {
+      const result = yield* executeTool(
+        yield* Tool.Service,
+        call("shell", { command: "pwd", workdir: "gpu:machines-test" }),
+      )
+      expect(result.status).toBe("error")
+      expect(result.error?.message).toBe(
+        `Working directory does not exist: ${path.join(tmp.path, "gpu:machines-test")}`,
+      )
+    }).pipe(Effect.provide(graph(tools)))
+  }),
+)
+
+off.effect("keeps a relative machine-shaped path local with the flag off, even when that machine exists", () =>
+  withTempDir((tmp) => {
+    const tools = fixture(tmp.path)
+    return Effect.gen(function* () {
+      const machines = yield* Machines.Service
+      yield* connected(machines, "gpu")
+      const result = yield* executeTool(
+        yield* Tool.Service,
+        call("shell", { command: "pwd", workdir: "gpu:machines-test" }),
+      )
+      expect(result.status).toBe("error")
+      expect(result.error?.message).toBe(
+        `Working directory does not exist: ${path.join(tmp.path, "gpu:machines-test")}`,
+      )
+    }).pipe(Effect.provide(graph(tools)))
+  }),
+)
+
+on.effect("names the machine when its working directory does not exist", () =>
+  withTempDir((tmp) => {
+    const tools = fixture(tmp.path)
+    return Effect.gen(function* () {
+      const machines = yield* Machines.Service
+      const { worker } = yield* connected(machines, "gpu")
+      const result = yield* executeTool(
+        yield* Tool.Service,
+        call("shell", { command: "pwd", workdir: "gpu:/no/such/dir" }),
+      )
+      expect(result.status).toBe("error")
+      expect(result.error?.message).toBe("Working directory does not exist on gpu: /no/such/dir")
+      expect(worker.runs).toEqual([])
     }).pipe(Effect.provide(graph(tools)))
   }),
 )
@@ -830,6 +1230,10 @@ on.effect("reports the machine's own sentence when its worker restarts mid-comma
       const content = (result.content ?? []).map((part) => ("text" in part ? part.text : "")).join("\n")
       expect(content).toContain("gpu's worker restarted, the process was lost")
       expect(content).toContain("partial")
+      // Code Mode sees only the structured output, which now carries the same reason.
+      expect(result).toMatchObject({
+        output: { exitCode: null, killed: "gpu's worker restarted, the process was lost" },
+      })
     }).pipe(Effect.provide(graph(tools)))
   }),
 )
@@ -856,6 +1260,10 @@ on.effect("reports a process a machine forgot mid-command as no longer there", (
       expect(result.status).toBe("completed")
       const content = (result.content ?? []).map((part) => ("text" in part ? part.text : "")).join("\n")
       expect(content).toContain("gpu's worker no longer has the process")
+      // Code Mode sees only the structured output, which now carries the same reason.
+      expect(result).toMatchObject({
+        output: { exitCode: null, killed: "gpu's worker no longer has the process" },
+      })
     }).pipe(Effect.provide(graph(tools)))
   }),
 )

@@ -1,6 +1,6 @@
 export * as CodeModeTool from "./tool.js"
 
-import { ToolFailure } from "@opencode/ai/effect"
+import { ToolFailure, type ToolDefinition } from "@opencode/ai/effect"
 import { CodeMode, Namespace, Tool } from "@opencode/codemode"
 import type {
   Content,
@@ -12,6 +12,7 @@ import type {
   Result,
 } from "@opencode/schema/tool"
 import { Identifier } from "@opencode/schema/identifier"
+import { TextBoundary } from "@opencode/util/text-boundary"
 import { CallID } from "@opencode/schema/tool"
 import { Clock, Context, Effect, Ref, Schema, Scope, Semaphore } from "effect"
 import { toSessionError } from "../session/to-session-error.js"
@@ -22,6 +23,8 @@ import { FileWrite } from "../file-write.js"
 import { Location } from "../location.js"
 import { Permission } from "../permission.js"
 import { PositiveInt } from "../schema.js"
+import { CodeModeAgents } from "./agents.js"
+import { CodeModeApi } from "./api.js"
 import { CodeModeBun } from "./bun.js"
 import { CodeModeCatalog } from "./catalog.js"
 import { CodeModeDiffs } from "./diffs.js"
@@ -79,6 +82,11 @@ class Run extends Context.Service<
   }
 >()("@opencode/CodeModeTool/Run") {}
 
+/** The `execute` call a script's tool calls run under. */
+export const Parent = Context.Reference<CallID | undefined>("@opencode/CodeModeTool/Parent", {
+  defaultValue: () => undefined,
+})
+
 /** The session's Location and file services, which a run with the experimental `path` and `Bun` globals acts through. */
 export type Services = Location.Service | CodeModeBun.Services
 
@@ -88,33 +96,54 @@ export const services = Effect.map(
   Context.pick(Location.Service, FileAccess.Service, FileMutation.Service, FileWrite.Service),
 )
 
+/** What `opencode://` fetch acts through: this process's OpenCode API and the session's Location. */
+export type Api = CodeModeApi.Service | Location.Service
+
 export type Inventory = {
   readonly tools: ReadonlyMap<string, Info>
   readonly namespaces?: ReadonlyMap<string, ToolNamespace>
+  /** Each tool's registered direct definition, by registry ID. */
+  readonly definitions?: ReadonlyMap<string, ToolDefinition>
 }
 
-const extensions = [CodeModeFetch.extension, CodeModePath.extension, CodeModeBun.extension] as const
-const fetchOnly = [CodeModeFetch.extension] as const
-const runExtensions = (full: boolean) => (full ? extensions : fetchOnly)
+/** With the `codemode_agents` flag, the session's agent() and llm(): see `CodeModeAgents`. */
+export type Agents = CodeModeAgents.Service
+
+const extensions = [
+  CodeModeFetch.extension,
+  CodeModePath.extension,
+  CodeModeBun.extension,
+  CodeModeAgents.extension,
+] as const
+const runExtensions = (full: boolean, agents: boolean) => [
+  CodeModeFetch.extension,
+  ...(full ? [CodeModePath.extension, CodeModeBun.extension] : []),
+  ...(agents ? [CodeModeAgents.extension] : []),
+]
 
 const executionServices = (
   context: ToolContext,
   permission: Permission.Interface,
   services?: Context.Context<Services>,
+  api?: Context.Context<Api>,
+  agents?: Context.Context<Agents>,
 ) =>
   Effect.map(Effect.abortSignal, (signal) =>
-    (services ?? Context.empty()).pipe(
-      Context.add(CodeModeExecution.Service, { ...context, signal }),
-      Context.add(Permission.Service, permission),
-    ),
+    Context.merge(
+      Context.merge(services ?? Context.empty(), api ?? Context.empty()),
+      agents ?? Context.make(CodeModeAgents.Service, CodeModeAgents.unavailable),
+    ).pipe(Context.add(CodeModeExecution.Service, { ...context, signal }), Context.add(Permission.Service, permission)),
   )
 
 // Invariant model-facing guidance; the changing tool catalog is delivered through Instructions. With `full_codemode`,
 // the runtime also has Bun's file APIs.
 const description = (full: boolean) =>
   [
-    "Run JavaScript in a confined Code Mode runtime to script tool calls and HTTP requests and compose their results.",
+    full
+      ? "Run JavaScript in a confined Code Mode runtime to work with files and data, script tool calls and HTTP requests, and compose their results."
+      : "Run JavaScript in a confined Code Mode runtime to script tool calls and HTTP requests and compose their results.",
     "Write plain JavaScript and send it exactly as written: no code fence, and no JSON or other wrapper around it.",
+    "Each call is a fresh program; nothing carries over from earlier calls.",
     full
       ? "`fetch` is available for HTTP requests, and Bun's file APIs (`Bun.file`, `Bun.write`, `Bun.Glob`) for files, in place of Node's `fs`. Imports and timers are unavailable: there is no `setTimeout` or sleep. All other external access goes through `tools`."
       : "`fetch` is available for HTTP requests. Imports, direct filesystem access, and timers are unavailable: there is no `setTimeout` or sleep. All other external access goes through `tools`.",
@@ -147,12 +176,16 @@ export const create = (
   permission: Permission.Interface,
   /** With `full_codemode`, the session's services, which turn on the experimental `path` and `Bun` globals. */
   services?: Context.Context<Services>,
+  /** What `opencode://` fetch sends requests through. Without it, `opencode://` fails as unavailable. */
+  api?: Context.Context<Api>,
+  /** With `codemode_agents`, what runs agent() and llm(). Without it, programs don't get them. */
+  agents?: Context.Context<Agents>,
 ) => {
   return {
     name: "execute",
     description: description(services !== undefined),
     input: services ? FullInput : CodeMode.Input,
-    freeform: { type: "text" },
+    freeform: { type: "text", field: "code" },
     output: ExecuteOutput,
     execute: ({ code }, context) =>
       Effect.gen(function* () {
@@ -190,7 +223,7 @@ export const create = (
         const diffs = CodeModeDiffs.make(record())
         const result = yield* runtime(inventory)
           .execute(code, undefined, {
-            extensions: runExtensions(services !== undefined),
+            extensions: runExtensions(services !== undefined, agents !== undefined),
           })
           .pipe(
             Effect.provideService(Run, {
@@ -211,6 +244,7 @@ export const create = (
                     // A stop is the execute call's to handle: a nested call never fails it with its own error.
                     cancel: undefined,
                   }).pipe(
+                    Effect.provideService(Parent, context.id),
                     Effect.mapError((error) => new ToolFailure({ message: toSessionError(error).message, error })),
                   )
                   // The name the program called, so a namespaced tool that happens to be named edit or write records nothing.
@@ -228,14 +262,14 @@ export const create = (
               lock.withPermit(Ref.get(trailing).pipe(Effect.flatMap((pending) => (pending ? publish : Effect.void)))),
             ),
             // Readers outlive the fetch call that returned them, up to the end of this program's scope.
-            Effect.provide(yield* executionServices(context, permission, services)),
+            Effect.provide(yield* executionServices(context, permission, services, api, agents)),
             Effect.provideService(CodeModeDiffs.Service, diffs),
           )
         const traceMetadata = trace.metadata()
         const collected = (yield* Ref.get(files))
           .toSorted((left, right) => left.index - right.index)
           .flatMap((item) => item.files)
-        const output = formatResult(result)
+        const output = formatResult(result, trace.failureSummary)
         const value: typeof ExecuteOutput.Type = {
           output,
           ...traceMetadata,
@@ -272,15 +306,26 @@ function toolCallTrace() {
   let finished = 0
   let total = 0
   let earlierError: ExecuteCall | undefined
+  let firstError: ExecuteCall | undefined
+  let errorCount = 0
+  let completed = 0
+  const shown = { chars: 0 }
   return {
     start(call: object, entry: ExecuteCall) {
-      recent.set(call, entry)
+      recent.set(call, entry.input ? { ...entry, input: capInput(entry.input, shown) } : entry)
       total++
     },
     settle(call: object, result: CodeMode.CallResult) {
       const entry = recent.get(call)
       if (entry?.status !== "running") return
-      recent.set(call, { ...entry, status: result.status === "success" ? "completed" : "error" })
+      const row: ExecuteCall = { ...entry, status: result.status === "success" ? "completed" : "error" }
+      recent.set(call, row)
+      if (row.status === "completed") {
+        completed++
+      } else {
+        errorCount++
+        firstError ??= row
+      }
       finished++
       if (finished <= TOOL_CALL_TRACE_LIMIT) return
 
@@ -291,6 +336,10 @@ function toolCallTrace() {
         finished--
         break
       }
+    },
+    failureSummary() {
+      // The error message counts all completed calls, even after the display trace has compacted.
+      return total >= 2 && errorCount === 1 && firstError ? describeFailedCall(firstError, completed) : []
     },
     metadata() {
       const toolCalls = Array.from(recent.values())
@@ -310,8 +359,8 @@ function progressHooks(
   const settle = (call: object, result: CodeMode.CallResult) => record(() => trace.settle(call, result))
   return {
     "tool.before": (call) => {
-      const shown = displayInput(call.input)
-      return start(call, { tool: call.name, status: "running", ...(shown ? { input: shown } : {}) })
+      const input = displayInput(call.input)
+      return start(call, { tool: call.name, status: "running", ...(input ? { input } : {}) })
     },
     "tool.after": settle,
     // Only listed extension functions get a row; anything else stays out of the TUI.
@@ -319,9 +368,16 @@ function progressHooks(
       switch (call.name) {
         case "fetch":
           return start(call, { tool: call.name, status: "running", input: CodeModeFetch.display(call.args) })
+        case "agent":
+        case "llm":
+          return start(call, {
+            tool: call.name,
+            status: "running",
+            input: CodeModeAgents.display(call.name, call.args),
+          })
         default:
           if (call.extension === "bun")
-            return start(call, { tool: "Bun", status: "running", input: CodeModeBun.display(call.name, call.args) })
+            return start(call, { status: "running", ...CodeModeBun.display(call.name, call.args) })
           return Effect.void
       }
     },
@@ -379,7 +435,10 @@ function renderCatalog(root: CatalogNode): ReadonlyArray<CodeModeCatalog.Tool | 
 
 // Inventories are immutable snapshots, so tool definitions, schemas, and the search index are built
 // once per inventory and shared by its catalog and every execution.
-const runtimes = new WeakMap<Inventory, CodeMode.Runtime<Run | CodeModeExecution.Service | Permission.Service>>()
+const runtimes = new WeakMap<
+  Inventory,
+  CodeMode.Runtime<Run | CodeModeExecution.Service | Permission.Service | CodeModeAgents.Service>
+>()
 
 function runtime(inventory: Inventory) {
   const cached = runtimes.get(inventory)
@@ -410,7 +469,7 @@ export const check = (
     hooks: runHooks,
     limits: input.limits,
   })
-    .execute(input.code, input.bindings, { extensions: runExtensions(input.services !== undefined) })
+    .execute(input.code, input.bindings, { extensions: runExtensions(input.services !== undefined, false) })
     .pipe(
       Effect.provideService(Run, {
         executeTool: (name, tool, input) => executeTool(name, tool, input).pipe(Effect.map(resultValue)),
@@ -428,7 +487,11 @@ function inventoryTools(inventory: Inventory) {
   const root: ToolNode = { children: new Map() }
   for (const namespace of inventory.namespaces?.values() ?? []) getNode(root, namespace.name).namespace = namespace
   for (const [name, registration] of inventory.tools) {
-    const child = definition(registration, true)
+    const codemode = registration.options?.codemode
+    // Without Code Mode overrides, the Code Mode definition is the direct one.
+    const child =
+      (typeof codemode === "object" && codemode !== null ? undefined : inventory.definitions?.get(name)) ??
+      definition(registration, true)
     getNode(root, qualifiedName(registration)).tool = Tool.make({
       description: child.description,
       input: child.inputSchema,
@@ -517,6 +580,14 @@ function flattenTools(node: ToolNode, path: ReadonlyArray<string>, tools: Tools)
   for (const [name, child] of node.children) flattenTools(child, [...path, name], tools)
 }
 
+/** An inventory tool and its registry ID, by registry ID or by the path a program calls it at (`opencode.session.search`). */
+export const find = (inventory: Inventory, name: string) => {
+  const registration = inventory.tools.get(name)
+  if (registration) return { id: name, registration }
+  const entry = Array.from(inventory.tools).find(([, item]) => qualifiedName(item) === name)
+  return entry && { id: entry[0], registration: entry[1] }
+}
+
 export function qualifiedName(registration: Info) {
   const normalized = normalizedName(registration)
   if (registration.options?.namespace === undefined) return normalized
@@ -531,10 +602,35 @@ function displayInput(input: unknown): Record<string, typeof Schema.Json.Type> |
   return input as Record<string, typeof Schema.Json.Type>
 }
 
-function formatResult(result: CodeMode.Result) {
+// Rows are display only, since the tools already got the full input: each string keeps a head, and once one script's
+// rows hold the budget, long strings keep a short preview.
+const ROW_STRING_CHARS = 16_000
+const ROW_BUDGET_CHARS = 1_000_000
+const ROW_PREVIEW_CHARS = 200
+
+function capInput(input: Record<string, typeof Schema.Json.Type>, shown: { chars: number }) {
+  const cap = (value: typeof Schema.Json.Type): typeof Schema.Json.Type => {
+    if (typeof value === "string") {
+      const limit = shown.chars < ROW_BUDGET_CHARS ? ROW_STRING_CHARS : ROW_PREVIEW_CHARS
+      shown.chars += Math.min(value.length, limit)
+      return value.length > limit ? `${value.slice(0, limit)}… [${value.length - limit} more chars]` : value
+    }
+    if (Array.isArray(value)) return value.map(cap)
+    if (value !== null && typeof value === "object")
+      return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, cap(item)]))
+    return value
+  }
+  return Object.fromEntries(Object.entries(input).map(([key, value]) => [key, cap(value)]))
+}
+
+function formatResult(result: CodeMode.Result, failureSummary: () => string[]) {
   const output = result.ok
     ? formatValue(result.value)
-    : [result.error.message, ...(result.error.suggestions ?? []).filter((hint) => !result.error.message.includes(hint))]
+    : [
+        result.error.message,
+        ...(result.error.suggestions ?? []).filter((hint) => !result.error.message.includes(hint)),
+        ...(result.error.kind === "ToolFailure" ? failureSummary() : []),
+      ]
         .join("\n")
         .trim()
   const warnings =
@@ -545,6 +641,17 @@ function formatResult(result: CodeMode.Result) {
   // A program that only logs returns undefined (sent as null); a "null" line before its logs says nothing.
   const value = result.ok && result.value === null && (warnings || logs) ? undefined : output
   return [value, warnings, logs].filter((part) => part !== undefined && part !== "").join("\n\n")
+}
+
+// Which call failed and what already ran, since a script's earlier calls aren't undone. Only when one of several calls
+// failed: the row is then the one that stopped the script, and a single call needs no pointing out.
+function describeFailedCall(call: ExecuteCall, completed: number) {
+  const input = JSON.stringify(call.input ?? {})
+  return [
+    "",
+    `Failed call: ${call.tool}(${input.length > 300 ? `${TextBoundary.head(input, 300)}…` : input})`,
+    ...(completed > 0 ? [`Other calls completed: ${completed}. A failed script doesn't undo them.`] : []),
+  ]
 }
 
 // Compact JSON: indentation adds tokens on every later step without helping the model. Clients pretty-print it.

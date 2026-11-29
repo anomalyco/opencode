@@ -14,12 +14,41 @@ const annotations = (identifier: string, summary: string, description: string) =
     transform: (operation) => ({ ...operation, tags: ["experimental"] }),
   })
 
+/** Why the server refused a worker that proved its key: it cannot serve the worker's first message. */
+export const MachineRefusal = Schema.Union([
+  /** The worker speaks a different protocol version than this server. Update whichever is older. */
+  Schema.Struct({ type: Schema.Literal("protocol-mismatch"), worker: Schema.Int, server: Schema.Int }),
+  /** The worker's first message could not be read. */
+  Schema.Struct({ type: Schema.Literal("protocol-error") }),
+]).annotate({ identifier: "Machine.Refusal" })
+export type MachineRefusal = typeof MachineRefusal.Type
+
+export const MachineStatus = Schema.Union([
+  /** Added, and no worker has joined it yet. */
+  Schema.Struct({ type: Schema.Literal("unpaired") }),
+  /** Joined, and no worker is connected. */
+  Schema.Struct({ type: Schema.Literal("offline") }),
+  Schema.Struct({
+    type: Schema.Literal("online"),
+    os: Schema.String,
+    arch: Schema.String,
+    connection: Schema.optionalKey(
+      Schema.Struct({
+        kind: Schema.Literals(["websocket", "iroh"]),
+        path: Schema.optionalKey(Schema.Literals(["direct", "relayed"])),
+        /** Round-trip time in milliseconds. */
+        rtt: Schema.optionalKey(Schema.Number),
+      }),
+    ),
+  }),
+  /** The worker's last connection was refused, and none has been served since. */
+  Schema.Struct({ type: Schema.Literal("incompatible"), reason: MachineRefusal }),
+]).annotate({ identifier: "Machine.Status" })
+export type MachineStatus = typeof MachineStatus.Type
+
 export const MachineInfo = Schema.Struct({
   id: Schema.String,
-  online: Schema.Boolean,
-  paired: Schema.Boolean,
-  os: Schema.optionalKey(Schema.String),
-  arch: Schema.optionalKey(Schema.String),
+  status: MachineStatus,
 }).annotate({ identifier: "Machine.Info" })
 export type MachineInfo = typeof MachineInfo.Type
 
@@ -40,6 +69,7 @@ export const MachineInvite = Schema.Struct({
   name: Schema.String,
   join: Schema.String,
   expires: Schema.Int,
+  reach: Schema.Array(Schema.Union([MachineReach, Schema.Struct({ type: Schema.Literal("iroh") })])),
 }).annotate({ identifier: "Machine.Invite" })
 export type MachineInvite = typeof MachineInvite.Type
 
@@ -89,7 +119,7 @@ export const MachineEndpoints = [
   HttpApiEndpoint.get("machine.list", "/api/experimental/machine", {
     success: Schema.Struct({ data: Schema.Array(MachineInfo) }),
     error: [ForbiddenError],
-  }).annotateMerge(annotations("list", "List machines", "List known machines and whether each is paired and online.")),
+  }).annotateMerge(annotations("list", "List machines", "List known machines and the status of each.")),
   HttpApiEndpoint.post("machine.add", "/api/experimental/machine", {
     payload: MachineAddPayload,
     success: Schema.Struct({ data: MachineInvite }),
@@ -104,7 +134,7 @@ export const MachineEndpoints = [
   HttpApiEndpoint.delete("machine.remove", "/api/experimental/machine/:name", {
     params: { name: Schema.String },
     success: HttpApiSchema.NoContent,
-    error: [ForbiddenError],
+    error: [ForbiddenError, MachineNotFoundError],
   }).annotateMerge(
     annotations("remove", "Remove a machine", "Forget a machine by name, closing any live link and revoking its key."),
   ),
