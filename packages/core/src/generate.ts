@@ -152,21 +152,12 @@ export const layer = Layer.effect(
       const resolved = yield* resolver
         .resolve(input.model)
         .pipe(
-          Effect.catchTag(
-            [
-              "SessionRunnerModel.VariantUnavailableError",
-              "SessionRunnerModel.UnsupportedPackageError",
-              "SessionRunnerModel.ModelConfigurationError",
-              "SessionRunnerModel.ModelInitializationError",
-              "SessionRunnerModel.UnresolvedProviderVariablesError",
-              "SessionRunnerModel.UnsupportedCompactionError",
-            ],
-            (error) =>
-              Effect.fail(
-                input.model
-                  ? resolutionError(input.model, "chat", error)
-                  : new UnavailableError({ message: error.message, service: error.providerID }),
-              ),
+          Effect.mapError((error) =>
+            input.model
+              ? resolutionError(input.model, "chat", error)
+              : error._tag === "Integration.Authorization"
+                ? error
+                : new UnavailableError({ message: error.message, service: error.providerID }),
           ),
         )
       if (!resolved && input.model) return yield* missing(input.model, "chat")

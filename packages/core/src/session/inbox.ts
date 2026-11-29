@@ -421,18 +421,18 @@ export const projectCancelled = Effect.fn("SessionInbox.projectCancelled")(funct
   yield* SessionBlob.releaseMessage(db, input.sessionID, input.id)
 })
 
-const projectDelivery = Effect.fn("SessionInbox.projectDelivery")(function* (
+export const projectDeliveryChanged = Effect.fn("SessionInbox.projectDeliveryChanged")(function* (
   db: DatabaseService,
-  input: PendingRef & { readonly from: Delivery; readonly to: Delivery },
+  input: PendingRef & { readonly delivery: Delivery },
 ) {
   const updated = yield* db
     .update(SessionInboxTable)
-    .set({ delivery: input.to })
+    .set({ delivery: input.delivery })
     .where(
       and(
         eq(SessionInboxTable.id, input.id),
         eq(SessionInboxTable.session_id, input.sessionID),
-        eq(SessionInboxTable.delivery, input.from),
+        eq(SessionInboxTable.delivery, input.delivery === "steer" ? "queue" : "steer"),
       ),
     )
     .returning({ id: SessionInboxTable.id })
@@ -440,15 +440,6 @@ const projectDelivery = Effect.fn("SessionInbox.projectDelivery")(function* (
     .pipe(Effect.orDie)
   if (!updated) return yield* Effect.die(new LifecycleConflict({ id: input.id }))
 })
-
-export const projectDeliveryChanged = Effect.fn("SessionInbox.projectDeliveryChanged")(
-  (db: DatabaseService, input: PendingRef & { readonly delivery: Delivery }) =>
-    projectDelivery(db, {
-      ...input,
-      from: input.delivery === "steer" ? "queue" : "steer",
-      to: input.delivery,
-    }),
-)
 
 const listRows = (db: DatabaseService, sessionID: SessionSchema.ID) =>
   db
@@ -624,12 +615,7 @@ const promoteUnlocked = (db: DatabaseService, bus: Bus.Interface, sessionID: Ses
     return promoted + (joined._tag === "Promote" ? yield* publish(db, bus, sessionID, joined.items) : 0)
   })
 
-/**
- * Promotes pending input into visible messages and returns the promoted count,
- * or undefined when the runner must first handle a pending control.
- * Steered compaction takes priority over pending prompts, without crossing a move.
- * Only the "input" scope may fall through to one queued input.
- */
+/** The service's `promote`, for callers holding the database and bus. */
 export const promote = Effect.fn("SessionInbox.promote")(function* (
   db: DatabaseService,
   bus: Bus.Interface,

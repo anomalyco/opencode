@@ -107,7 +107,6 @@ export const integration = (
       key: unused,
       external: unused,
       activate: unused,
-      update: unused,
       remove: unused,
       status: unused,
     },
