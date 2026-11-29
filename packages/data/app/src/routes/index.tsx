@@ -197,10 +197,10 @@ export default function StatsHome() {
                 <SessionCostSection data={stats().sessionCost} names={modelNames(stats())} />
                 <TokenCostSection data={stats().tokenCost} names={modelNames(stats())} />
                 <CacheRatioSection data={stats().cacheRatio} names={modelNames(stats())} />
-                <BenchmarksSection series={stats().benchmarks} catalogLabs={stats().catalogLabs} />
-                <ModelSpeedSection data={stats().speed} />
                 <MarketShareSection data={stats().market} labPaths={stats().labPaths} />
                 <GeoBreakdownSection data={stats().country} />
+                <BenchmarksSection series={stats().benchmarks} catalogLabs={stats().catalogLabs} />
+                <ModelSpeedSection data={stats().speed} />
                 <MethodologySection />
                 <ComparisonCardsSection
                   share={(locale) => comparisonCard(locale, stats(), stats().catalogLabs)}
@@ -1490,7 +1490,7 @@ function MethodologySection() {
   const i18n = useI18n()
   return (
     <section id="methodology" data-section="methodology">
-      <SectionBridge label={i18n.t("nav.geoBreakdown").toUpperCase()} href="#geo-breakdown" />
+      <SectionBridge label="MODEL SPEED" href="#model-speed" />
       <SectionTitle
         id="methodology"
         title={i18n.t("methodology.title")}
