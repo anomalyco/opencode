@@ -34,6 +34,7 @@ import { ImagePreview } from "@opencode/ui/image-preview"
 import { getFilename } from "@opencode/util/path"
 import { AttachmentCard } from "./attachment-card"
 import { UserMessageQuotes } from "./user-message-quotes"
+import { MessageOriginCard, MessageVoiceOrigin, readOrigin } from "./message-origin"
 import { TimelineSeparator } from "../components/timeline-separator"
 import { Tooltip } from "@opencode/ui/tooltip"
 import { IconButton } from "@opencode/ui/icon-button"
@@ -269,6 +270,22 @@ export function CurrentUserMessageDisplay(props: {
   // Quotes give a message without text a bubble of its own.
   const bubble = createMemo(() => !!props.text || comments().length > 0)
   const copyText = () => (props.voice ? props.text : props.message.text)
+
+  // A prompt another Session, an automation or an outside source sent is not the user's own speech: it reads as
+  // incoming. The user's voice, and a row with no origin at all, stay their ordinary bubble.
+  const origin = createMemo(() => readOrigin(props.message))
+
+  const incoming = createMemo(() => {
+    const value = origin()
+
+    return value !== undefined && value.type !== "voice" ? value : undefined
+  })
+
+  const voiceOrigin = createMemo(() => {
+    const value = origin()
+
+    return value?.type === "voice" ? value : undefined
+  })
 
   // Mobile shows the current agent and model in the composer and switch notices, so repeating them per message is noise.
   const mobile = createMediaQuery("(max-width: 767px)")
@@ -593,60 +610,69 @@ export function CurrentUserMessageDisplay(props: {
         "--user-run-top": `${restingPose.top}`,
         "--user-run-bottom": `${restingPose.bottom}`,
       }}
+      data-origin={origin()?.type}
       data-timeline-part-id={props.text ? `${props.message.id}:text:0` : undefined}
     >
       {renderAttachments()}
-      <Show when={bubble()}>
-        <div data-slot="user-message-body" data-voice={props.voice ? "true" : undefined}>
-          <Show when={props.voice}>
-            <div data-slot="user-message-voice" role="img" aria-label={i18n.t("ui.message.voice")}>
-              <Tooltip appearance="compact" value={i18n.t("ui.message.voice")} placement="top" gutter={4}>
-                <Icon name="outline-wave-audio" size="small" />
-              </Tooltip>
-            </div>
-          </Show>
-          <div
-            data-slot="user-message-text"
-            dir="auto"
-            onCopy={copySessionReferences}
-          >
-            <Show when={props.fold} fallback={renderBody()}>
-              <UserMessageFold
-                id={`${props.message.id}-text`}
-                text={props.text}
-                expanded={expanded()}
-                onExpandedChange={setExpanded}
-              >
-                {renderBody()}
-              </UserMessageFold>
-            </Show>
-            {renderMenu()}
-          </div>
-        </div>
-      </Show>
-      {/* Like the TUI, a pending steer of only attachments still offers its actions. */}
-      <Show when={bubble() || pending()}>
-        <div data-slot="user-message-copy-wrapper">
-          <span data-slot="user-message-meta-wrap">
-            <span data-slot="user-message-meta">
-              <Show when={metaLabels().length > 0}>
-                <span data-slot="user-message-meta-label">
-                  <MetaItems items={metaLabels()} slot="user-message" />
-                </span>
-              </Show>
-              {/* Pending closes the line and stays in view; the agent and model before it show on hover. */}
-              <UserMessageTransition active={waiting()}>
-                <Show when={metaLabels().length > 0}>
-                  <span data-slot="user-message-pending-separator" aria-hidden="true">
-                    {"\u00B7"}
-                  </span>
+      <Show
+        when={incoming()}
+        fallback={
+          <>
+            <Show when={bubble()}>
+              <div data-slot="user-message-body" data-voice={props.voice ? "true" : undefined}>
+                <Show when={props.voice}>
+                  <div data-slot="user-message-voice" role="img" aria-label={i18n.t("ui.message.voice")}>
+                    <Tooltip appearance="compact" value={i18n.t("ui.message.voice")} placement="top" gutter={4}>
+                      <Icon name="outline-wave-audio" size="small" />
+                    </Tooltip>
+                  </div>
                 </Show>
-                <span data-slot="user-message-pending">{i18n.t("ui.message.pending")}</span>
-              </UserMessageTransition>
-            </span>
-          </span>
-          <Show when={!bubble()}>{renderMenu()}</Show>
-        </div>
+                <div data-slot="user-message-text" dir="auto" onCopy={copySessionReferences}>
+                  <Show when={props.fold} fallback={renderBody()}>
+                    <UserMessageFold
+                      id={`${props.message.id}-text`}
+                      text={props.text}
+                      expanded={expanded()}
+                      onExpandedChange={setExpanded}
+                    >
+                      {renderBody()}
+                    </UserMessageFold>
+                  </Show>
+                  {renderMenu()}
+                </div>
+              </div>
+            </Show>
+            <Show when={voiceOrigin()}>
+              {(value) => <MessageVoiceOrigin label={value().label} transcript={value().transcript} />}
+            </Show>
+            {/* Like the TUI, a pending steer of only attachments still offers its actions. */}
+            <Show when={bubble() || pending()}>
+              <div data-slot="user-message-copy-wrapper">
+                <span data-slot="user-message-meta-wrap">
+                  <span data-slot="user-message-meta">
+                    <Show when={metaLabels().length > 0}>
+                      <span data-slot="user-message-meta-label">
+                        <MetaItems items={metaLabels()} slot="user-message" />
+                      </span>
+                    </Show>
+                    {/* Pending closes the line and stays in view; the agent and model before it show on hover. */}
+                    <UserMessageTransition active={waiting()}>
+                      <Show when={metaLabels().length > 0}>
+                        <span data-slot="user-message-pending-separator" aria-hidden="true">
+                          {"\u00B7"}
+                        </span>
+                      </Show>
+                      <span data-slot="user-message-pending">{i18n.t("ui.message.pending")}</span>
+                    </UserMessageTransition>
+                  </span>
+                </span>
+                <Show when={!bubble()}>{renderMenu()}</Show>
+              </div>
+            </Show>
+          </>
+        }
+      >
+        {(value) => <MessageOriginCard origin={value()}>{renderBody()}</MessageOriginCard>}
       </Show>
     </div>
   )

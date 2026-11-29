@@ -380,7 +380,13 @@ describe("Automation", () => {
       expect(yield* SessionInbox.find(db, messageID(automation, 1))).toMatchObject({
         type: "user",
         delivery: "steer",
-        payload: { text: "check the build", metadata: { automation: { id: automation.id, name: "build", run: 1 } } },
+        payload: {
+          text: "check the build",
+          metadata: {
+            automation: { id: automation.id, name: "build", run: 1 },
+            origin: { type: "automation", automationID: automation.id, run: 1 },
+          },
+        },
       })
       expect(yield* automations.get(automation.id)).toMatchObject({
         status: "done",
@@ -1561,7 +1567,13 @@ describe("Automation", () => {
         expect(yield* SessionInbox.find(db, messageID(automation, 3))).toMatchObject({
           type: "user",
           delivery: "steer",
-          payload: { text: "All checks passed", metadata: { automation: { id: automation.id, run: 3 } } },
+          payload: {
+            text: "All checks passed",
+            metadata: {
+              automation: { id: automation.id, run: 3 },
+              origin: { type: "automation", automationID: automation.id, run: 3 },
+            },
+          },
         })
         expect(yield* automations.get(automation.id)).toMatchObject({
           status: "done",

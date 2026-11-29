@@ -69,6 +69,9 @@ export type ToolFileSource = {
   peek: (input: ToolFileInput) => string | undefined
 }
 
+/** The host's automations page: the address a link carries, and the in-app navigation it runs instead. */
+export type AutomationsRoute = { href: string; open: () => void }
+
 export const {
   use: useData,
   provider: DataProvider,
@@ -89,6 +92,8 @@ export const {
     toolFile?: ToolFileSource
     onNavigateToSession?: NavigateToSessionFn
     onSessionHref?: SessionHrefFn
+    /** Set when the host has an automations page, so a triggered message can link to it. */
+    automations?: AutomationsRoute
     /** Resolved feature flags of the session's location, from the server's experimental flag endpoint. */
     flags?: Readonly<Record<string, boolean>>
   }) => {
@@ -114,6 +119,7 @@ export const {
       },
       navigateToSession: props.onNavigateToSession,
       sessionHref: props.onSessionHref,
+      automations: props.automations,
       shellRunning: props.shellRunning,
       shellOutput: props.shellOutput,
       get turnDiff() {

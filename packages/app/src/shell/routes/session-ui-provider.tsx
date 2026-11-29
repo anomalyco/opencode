@@ -272,6 +272,7 @@ export function SessionUIProvider(
         turnDiff={turnDiff()}
         onNavigateToSession={navigateToSession}
         onSessionHref={href}
+        automations={{ href: "/automations", open: () => navigate("/automations") }}
       >
         <MarkdownProvider
           readImage={readImage()}
