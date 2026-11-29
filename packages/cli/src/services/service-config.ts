@@ -22,6 +22,9 @@ export const Info = Schema.Struct({
   remoteAccepted: Schema.optional(Schema.Literal(true)),
   hostname: Schema.optional(Schema.String),
   port: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(65_535))),
+  // The port the service fell back to when another program held its default. Not a configured port: it stays out of
+  // `set` and `unset` so the service keeps moving off an occupied port instead of failing on one the user set.
+  fallbackPort: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(65_535))),
   password: Schema.optional(Schema.String),
   cors: Schema.optional(Schema.Array(Schema.String)),
   env: Schema.optional(Schema.Record(Schema.String, Schema.String)),
@@ -52,7 +55,13 @@ export function filename(channel = OPENCODE_CHANNEL) {
   return `service-${channel.replace(/[^a-zA-Z0-9._-]/g, "-")}.json`
 }
 
-export function defaultPort(channel = OPENCODE_CHANNEL, platform = process.platform) {
+export function defaultPort(
+  channel = OPENCODE_CHANNEL,
+  platform = process.platform,
+  override = process.env.OPENCODE_TEST_SERVICE_PORT,
+) {
+  // Tests start the service on a port of their own, so the fallback path never depends on this machine's defaults.
+  if (override !== undefined) return Number(override)
   const port = channelPort(channel)
   // Windows hands out 0xC000-0xFFFF for outgoing connections, Hyper-V and WinNAT reserve blocks of that range at boot,
   // and WSL mirrored networking reserves a 4096-port block that usually covers 44620-48715. A reserved port fails as in
@@ -192,10 +201,10 @@ const write = Effect.fn("cli.service-config.write")(function* (value: Info) {
   yield* fs.rename(temp, configFile).pipe(Effect.retry({ times: 20, schedule: Schedule.spaced("10 millis") }))
 })
 
-// The service keeps the port it actually bound, so later starts look for it there and a client that cannot
-// configure a port is never left waiting on an address nobody serves.
-export const port = Effect.fn("cli.service-config.port")(function* (value: number) {
-  yield* write({ ...(yield* read()), port: value })
+// The service records the port it bound after moving off an occupied default, so later starts look there first.
+// It stays a fallback rather than a configured port, which keeps the hard error for ports the user set.
+export const fallbackPort = Effect.fn("cli.service-config.fallback-port")(function* (value: number) {
+  yield* write({ ...(yield* read()), fallbackPort: value })
 })
 
 export const password = Effect.fn("cli.service-config.password")(function* (value?: string) {

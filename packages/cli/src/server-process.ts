@@ -72,16 +72,21 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
       const config = options.mode === "service" ? yield* ServiceConfig.read() : {}
       const hostname = options.hostname ?? config.hostname ?? "127.0.0.1"
       const configured = options.port ?? config.port
-      // A channel default lives inside the ephemeral range on Linux, so an unrelated program can be holding it.
-      const implicit = configured === undefined && options.mode === "service" ? ServiceConfig.defaultPort() : undefined
+      // A recorded fallback comes first, then the channel default. Both live inside the ephemeral range on Linux, so
+      // an unrelated program can be holding them: only the port to bind is implicit, never a port the user configured.
+      const implicit =
+        configured === undefined && options.mode === "service"
+          ? (config.fallbackPort ?? ServiceConfig.defaultPort())
+          : undefined
       const incumbent = (port: number | undefined) =>
         registrationFile !== undefined && port !== undefined
           ? Service.incumbent({ file: registrationFile, url: serviceURL(hostname, port) })
           : undefined
       const registered = incumbent(configured ?? implicit)
       if (registered !== undefined && (yield* registered) !== undefined) return
-      // A port the user configured is theirs to change, so only the implicit default moves off an occupied port.
-      const port = implicit === undefined ? configured : yield* bindable(implicit, hostname)
+      // A port the user configured is theirs to change, so only an implicit one moves off an occupied port.
+      const fallback = implicit === undefined ? undefined : yield* bindable(implicit, hostname)
+      const port = fallback ?? implicit ?? configured
       const findIncumbent = incumbent(port)
       // Desktop can launch the service directly without injecting its saved environment.
       Object.assign(process.env, ServiceConfig.processEnv(config.env))
@@ -162,6 +167,13 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
               onListen: (address, shutdown) =>
                 Effect.gen(function* () {
                   if (!config.password) yield* ServiceConfig.password(password)
+                  // Starters race for the same fallback candidate on purpose, so only the one that bound it records it.
+                  if (
+                    fallback !== undefined &&
+                    NetAddress.isInetAddress(address) &&
+                    address.port !== config.fallbackPort
+                  )
+                    yield* ServiceConfig.fallbackPort(address.port)
                   return yield* ServiceRegistration.register({
                     address,
                     password,
@@ -229,20 +241,31 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
   )
 })
 
-// The implicit default port only moves when a program that is not opencode holds it: contenders race for the same
-// port on purpose and the bind retry loop settles that race, while an unrelated holder would fail every start.
+// The implicit port only moves when a program that is not opencode holds it: contenders race for the same port on
+// purpose and the bind retry loop settles that race, while an unrelated holder would fail every start. Returns the
+// port to bind instead, or nothing to keep the one asked for.
 const bindable = Effect.fnUntraced(function* (port: number, hostname: string) {
-  if (yield* PortProbe.free(port, hostname)) return port
+  if (yield* PortProbe.free(port, hostname)) return
   const found = yield* PortOwner.owner(port, hostname)
-  if (found === undefined || opencodeOwner(found)) return port
-  const fallback = yield* PortProbe.find(hostname)
-  if (fallback === undefined) return port
-  // Clients find the service through its registration file, so the port only has to reach later starts.
-  yield* ServiceConfig.port(fallback)
-  yield* Effect.logWarning(
-    `default service port ${port} is in use by ${PortOwner.label(found)}; using port ${fallback}`,
-  )
-  return fallback
+  if (found === undefined || opencodeOwner(found)) return
+  // The scan is deterministic, so every starter of one channel reaches the same candidate and the bind race decides.
+  for (let index = 0; index < PortProbe.attempts; index++) {
+    const candidate = PortProbe.candidate(port, index)
+    if (!(yield* open(candidate, hostname))) continue
+    yield* Effect.logWarning(`service port ${port} is in use by ${PortOwner.label(found)}; using port ${candidate}`)
+    return candidate
+  }
+  return undefined
+})
+
+// Whether a starter of this channel can take the port: it is free, or another starter holds it and the bind race
+// settles which one keeps it. A probe holds a port for microseconds, so a second answer tells a probe from a listener.
+const open = Effect.fnUntraced(function* (port: number, hostname: string) {
+  if (yield* PortProbe.free(port, hostname)) return true
+  yield* Effect.sleep("10 millis")
+  if (yield* PortProbe.free(port, hostname)) return true
+  const found = yield* PortOwner.owner(port, hostname)
+  return found !== undefined && opencodeOwner(found)
 })
 
 // A contender runs this same opencode build, so its command line names opencode: the binary of an install, or the

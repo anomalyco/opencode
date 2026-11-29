@@ -13,6 +13,7 @@ import path from "node:path"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { AppProcess } from "@opencode/util/process"
 import { PortOwner } from "../src/services/port-owner"
+import { PortProbe } from "../src/services/port-probe"
 import { ServiceConfig } from "../src/services/service-config"
 import { ServiceRegistration } from "../src/services/service-registration"
 import { isolatedEnv, transpilerCache } from "./fixture/environment"
@@ -43,6 +44,15 @@ test("managed service ports on Windows stay below the ranges Windows and WSL res
   expect(ports.some((port) => port.linux >= 0x8000)).toBe(true)
   expect(ports.every((port) => port.windows >= 10_000 && port.windows < 0x8000)).toBe(true)
   expect(ports.filter((port) => port.linux < 0x8000 && port.windows !== port.linux)).toEqual([])
+})
+
+test("the service fallback port keeps the low bits of the default and stays below the ephemeral range", () => {
+  expect(PortProbe.candidate(0xc0de)).toBe(0x70de)
+  expect(PortProbe.candidate(0xc0df)).toBe(0x70df)
+  // The scan walks up the block and wraps inside it instead of crossing into port 32768.
+  expect(PortProbe.candidate(0xc0de, 1)).toBe(0x70df)
+  expect(PortProbe.candidate(0x7fff, 1)).toBe(0x7000)
+  expect(scanned(0xffff).every((port) => port >= 0x7000 && port < 0x8000)).toBe(true)
 })
 
 test("service disabled accepts only booleans without changing configuration on invalid input", async () => {
@@ -518,21 +528,18 @@ test("configured managed service port overrides the channel default", async () =
   }
 }, 30_000)
 
-// Naming the holder needs lsof, and Windows cannot answer the question at all, so the default port only moves there.
+// Naming the holder needs lsof, and Windows cannot answer the question at all, so the fallback only moves there.
 test.skipIf(process.platform === "win32" || !Bun.which("lsof"))(
-  "the default service port held by an unrelated program moves the service to a free port it keeps",
+  "an implicit default port held by an unrelated program moves the service below the ephemeral range",
   async () => {
-    const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-service-default-port-"))
+    await using holder = await portHolder()
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-service-default-held-"))
     const config = path.join(root, "config", "opencode", "service-local.json")
     const registration = path.join(root, "state", "opencode", "service-local.json")
     await fs.mkdir(path.dirname(config), { recursive: true })
-    const port = ServiceConfig.defaultPort()
-    // A local service already running on this machine holds the default port as an opencode owner, which is the
-    // case that must wait for the bind race instead, so there is nothing to observe here.
-    using listener = foreignListener(port)
-    if (listener === undefined) return
     const owner = Bun.spawn([process.execPath, path.join(import.meta.dir, "../src/index.ts"), "serve", "--service"], {
-      env: { ...serviceEnv(root), OPENCODE_PRINT_LOGS: "1" },
+      // The default is the port the holder took, so the start always exercises the move on any machine.
+      env: { ...serviceEnv(root), OPENCODE_PRINT_LOGS: "1", OPENCODE_TEST_SERVICE_PORT: String(holder.port) },
       stderr: "pipe",
       stdout: "ignore",
     })
@@ -540,8 +547,15 @@ test.skipIf(process.platform === "win32" || !Bun.which("lsof"))(
     try {
       const info = await waitForInfo(registration)
       const chosen = Number(new URL(info.url).port)
-      expect(chosen).not.toBe(port)
-      expect(await Bun.file(config).json()).toMatchObject({ port: chosen })
+      // The scan is deterministic, so the move lands on the first free candidate the default derives.
+      expect(scanned(holder.port)).toContain(chosen)
+      expect(chosen).toBeGreaterThanOrEqual(0x7000)
+      expect(chosen).toBeLessThan(0x8000)
+      expect(info.url).toBe(`http://127.0.0.1:${chosen}`)
+      // The recorded port is a fallback, not a configured one, so a later start moves again when it is taken.
+      const saved = await Bun.file(config).json()
+      expect(saved).toMatchObject({ fallbackPort: chosen })
+      expect(saved.port).toBeUndefined()
       // Clients discover the service from its registration file, so they follow the moved port.
       const endpoint = await Effect.runPromise(
         Service.discover({ file: registration }).pipe(
@@ -553,7 +567,43 @@ test.skipIf(process.platform === "win32" || !Bun.which("lsof"))(
       expect(endpoint.url).toBe(info.url)
       await Effect.runPromise(Service.stop({ file: registration }).pipe(Effect.provide(NodeFileSystem.layer)))
       expect(await waitForExit(owner)).toBe(true)
-      expect(await stderr).toContain(`default service port ${port} is in use by PID ${process.pid} (`)
+      expect(await stderr).toContain(`service port ${holder.port} is in use by PID ${holder.pid} (`)
+      expect(await stderr).toContain(`; using port ${chosen}`)
+    } finally {
+      owner.kill("SIGTERM")
+      await owner.exited
+      await fs.rm(root, { recursive: true, force: true })
+    }
+  },
+  30_000,
+)
+
+test.skipIf(process.platform === "win32" || !Bun.which("lsof"))(
+  "a recorded fallback port taken by an unrelated program moves the service again",
+  async () => {
+    await using holder = await portHolder()
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-service-fallback-taken-"))
+    const config = path.join(root, "config", "opencode", "service-local.json")
+    const registration = path.join(root, "state", "opencode", "service-local.json")
+    await fs.mkdir(path.dirname(config), { recursive: true })
+    await fs.writeFile(config, JSON.stringify({ fallbackPort: holder.port }))
+    const owner = Bun.spawn([process.execPath, path.join(import.meta.dir, "../src/index.ts"), "serve", "--service"], {
+      env: { ...serviceEnv(root), OPENCODE_PRINT_LOGS: "1" },
+      stderr: "pipe",
+      stdout: "ignore",
+    })
+    const stderr = new Response(owner.stderr).text()
+    try {
+      const info = await waitForInfo(registration)
+      const chosen = Number(new URL(info.url).port)
+      expect(chosen).not.toBe(holder.port)
+      expect(scanned(holder.port)).toContain(chosen)
+      const saved = await Bun.file(config).json()
+      expect(saved).toMatchObject({ fallbackPort: chosen })
+      expect(saved.port).toBeUndefined()
+      await Effect.runPromise(Service.stop({ file: registration }).pipe(Effect.provide(NodeFileSystem.layer)))
+      expect(await waitForExit(owner)).toBe(true)
+      expect(await stderr).toContain(`service port ${holder.port} is in use by PID ${holder.pid} (`)
       expect(await stderr).toContain(`; using port ${chosen}`)
     } finally {
       owner.kill("SIGTERM")
@@ -897,12 +947,41 @@ async function availablePort() {
   return port
 }
 
-/** Holds a port the way an unrelated program would, or reports that something already holds it. */
-function foreignListener(port: number) {
-  try {
-    return Bun.serve({ hostname: "127.0.0.1", port, fetch: () => new Response("unrelated") })
-  } catch {
-    return undefined
+/** The ports a fallback scan from the default tries, in order. */
+function scanned(defaultPort: number) {
+  return Array.from({ length: PortProbe.attempts }, (_, index) => PortProbe.candidate(defaultPort, index))
+}
+
+/**
+ * A program holding a port for as long as the test runs. It runs out of process so `ps` reads its command line
+ * instead of this test's, which names the checkout and would count as another opencode contender.
+ */
+async function portHolder() {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "service-port-holder-"))
+  const script = path.join(root, "hold.ts")
+  await fs.writeFile(
+    script,
+    'const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("unrelated") })\n' +
+      "console.log(server.port)\n",
+  )
+  const holder = Bun.spawn([process.execPath, script], { stdout: "pipe", stderr: "inherit" })
+  const reader = holder.stdout.getReader()
+  const decoder = new TextDecoder()
+  let output = ""
+  while (!output.includes("\n")) {
+    const chunk = await reader.read()
+    if (chunk.done) throw new Error(`Port holder exited before reporting its port: ${output}`)
+    output += decoder.decode(chunk.value)
+  }
+  await reader.cancel()
+  return {
+    port: Number(output.split("\n")[0]),
+    pid: holder.pid,
+    async [Symbol.asyncDispose]() {
+      holder.kill("SIGTERM")
+      await holder.exited
+      await fs.rm(root, { recursive: true, force: true })
+    },
   }
 }
 
