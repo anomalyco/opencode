@@ -6,6 +6,7 @@ import { ServerConnection } from "@/runtime/server/registry"
 const serverKey = ServerConnection.Key.make
 
 const session = (input: Partial<SessionInfo> & Pick<SessionInfo, "id"> & { directory: string }) =>
+  // SAFETY: projectForSession only reads id, projectID, and location.directory.
   ({
     projectID: "project",
     title: "",

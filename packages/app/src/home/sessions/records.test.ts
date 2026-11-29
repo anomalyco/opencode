@@ -4,6 +4,7 @@ import type { LocalProject } from "@/shell/state/layout"
 import { buildHomeSessionRecords, homeSessionLocation } from "./records"
 
 const session = (id: string, directory: string, projectID: string) =>
+  // SAFETY: buildHomeSessionRecords only reads id, projectID, title, location.directory, and time.
   ({
     id,
     projectID,
@@ -13,7 +14,7 @@ const session = (id: string, directory: string, projectID: string) =>
   }) as SessionInfo
 
 describe("buildHomeSessionRecords", () => {
-  const opened = { id: "project-a", worktree: "/repo/a" } as LocalProject
+  const opened: LocalProject = { id: "project-a", worktree: "/repo/a" }
   const sessions = [session("a", "/repo/a", "project-a"), session("b", "/repo/b", "project-b")]
 
   test("includes sessions outside added projects when unfiltered", () => {
@@ -62,7 +63,7 @@ describe("buildHomeSessionRecords", () => {
   })
 
   test("prefers the added project whose directory matches over a sibling entry with the same ID", () => {
-    const nested = { id: "project-a", worktree: "/repo/a/packages/app" } as LocalProject
+    const nested: LocalProject = { id: "project-a", worktree: "/repo/a/packages/app" }
 
     const records = buildHomeSessionRecords({
       sessions: () => [session("n", "/repo/a/packages/app", "project-a")],

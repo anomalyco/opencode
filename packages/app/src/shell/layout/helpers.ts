@@ -1,3 +1,4 @@
+import { Option, Schema } from "effect"
 import type { SessionInfo } from "@opencode/client/promise"
 import { pathKey } from "@/workspaces/path-key"
 import { isProjectDirectory } from "@/workspaces/paths"
@@ -65,12 +66,13 @@ export function projectForSession<T extends { id?: string; worktree: string; san
     .sort((a, b) => b.worktree.length - a.worktree.length)[0]
 }
 
-export const errorMessage = (err: unknown, fallback: string) => {
-  if (err && typeof err === "object" && "data" in err) {
-    const data = (err as { data?: { message?: string } }).data
+const decodeErrorData = Schema.decodeUnknownOption(Schema.Struct({ data: Schema.Struct({ message: Schema.String }) }))
 
-    if (data?.message) return data.message
-  }
+// oxlint-disable-next-line anti-slop/no-unknown-parameters -- formats arbitrary thrown rejection causes
+export const errorMessage = (err: unknown, fallback: string) => {
+  const decoded = decodeErrorData(err)
+
+  if (Option.isSome(decoded) && decoded.value.data.message) return decoded.value.data.message
 
   if (err instanceof Error) return err.message
 
