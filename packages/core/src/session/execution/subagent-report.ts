@@ -2,14 +2,20 @@ export * as SubagentReport from "./subagent-report.js"
 
 import { Automation } from "@opencode/schema/automation"
 import { absurd, Effect, Result } from "effect"
-import { Job } from "../../job.js"
+import type { Job } from "../../job.js"
 import { SessionBackground } from "../background.js"
 import { SessionInbox } from "../inbox.js"
 import { SessionMessage } from "../message.js"
 import type { SessionSchema } from "../schema.js"
 import type { SessionStore } from "../store.js"
 import { SubagentCompletion } from "../subagent-completion.js"
-import { SessionOutcome } from "./outcome.js"
+import type { SessionOutcome } from "./outcome.js"
+
+const reportStatus = {
+  Succeeded: "completed",
+  Failed: "error",
+  Interrupted: "cancelled",
+} as const satisfies Record<SessionOutcome.Reportable["_tag"], Exclude<Job.Status, "running">>
 
 export type Period = {
   readonly startedSeq: number
@@ -55,7 +61,7 @@ export const make = (deps: Deps) => {
     startedSeq: number | undefined,
     mode: "background" | "none",
   ): Effect.fn.Return<{ readonly status: Exclude<Job.Status, "running">; readonly body: string } | undefined> {
-    const status = Job.toJobStatus(outcome)
+    const status = reportStatus[outcome._tag]
     switch (outcome._tag) {
       case "Failed":
         return { status, body: outcome.error.message }
@@ -133,10 +139,7 @@ export const make = (deps: Deps) => {
     if (parent && !parent.revert) yield* deps.wake(parentID)
   })
 
-  const prepare = Effect.fnUntraced(function* (
-    sessionID: SessionSchema.ID,
-    outcome: SessionOutcome.Reportable,
-  ) {
+  const prepare = Effect.fnUntraced(function* (sessionID: SessionSchema.ID, outcome: SessionOutcome.Reportable) {
     const period = periods.get(sessionID)
     periods.delete(sessionID)
     const jobState = yield* deps.jobs.prepareSubagentReport(sessionID, period?.boundGeneration)

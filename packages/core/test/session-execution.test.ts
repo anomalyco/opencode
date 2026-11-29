@@ -17,7 +17,7 @@ import { ProjectTable } from "@opencode/core/project/sql"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionExecution } from "@opencode/core/session/execution"
-import { SessionOutcome } from "@opencode/core/session/execution/outcome"
+import type { SessionOutcome } from "@opencode/core/session/execution/outcome"
 import { SessionRestart } from "@opencode/core/session/execution/restart"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionInbox } from "@opencode/core/session/inbox"
@@ -48,7 +48,7 @@ const it = testEffect(
 )
 
 describe("SessionExecution lifecycle", () => {
-  test("classifies terminal outcomes and maps their job statuses", () => {
+  test("classifies terminal outcomes", () => {
     const failure = Cause.fail(
       new AIError({
         reason: new TransportError({ message: "Disconnected", transport: "http", operation: "request" }),
@@ -59,33 +59,28 @@ describe("SessionExecution lifecycle", () => {
     if (Exit.isSuccess(interrupted)) throw new Error("Expected interruption")
     const error = { type: "provider.transport", message: "Disconnected" } as const
     const cases = [
-      { exit: Exit.succeed(undefined), reason: undefined, outcome: { _tag: "Succeeded" }, status: "completed" },
-      { exit: failed, reason: undefined, outcome: { _tag: "Failed", error }, status: "error" },
-      { exit: interrupted, reason: "user", outcome: { _tag: "Interrupted" }, status: "cancelled" },
-      { exit: interrupted, reason: undefined, outcome: { _tag: "Shutdown" }, status: "cancelled" },
+      { exit: Exit.succeed(undefined), reason: undefined, outcome: { _tag: "Succeeded" } },
+      { exit: failed, reason: undefined, outcome: { _tag: "Failed", error } },
+      { exit: interrupted, reason: "user", outcome: { _tag: "Interrupted" } },
+      { exit: interrupted, reason: undefined, outcome: { _tag: "Shutdown" } },
       {
         exit: Exit.failCause(Cause.combine(failure, interrupted.cause)),
         reason: "user",
         outcome: { _tag: "Interrupted" },
-        status: "cancelled",
       },
       {
         exit: Exit.failCause(Cause.combine(failure, interrupted.cause)),
         reason: "shutdown",
         outcome: { _tag: "Shutdown" },
-        status: "cancelled",
       },
     ] satisfies ReadonlyArray<{
       readonly exit: Exit.Exit<void, SessionRunner.RunError>
       readonly reason: SessionOutcome.InterruptReason | undefined
       readonly outcome: SessionOutcome.Outcome
-      readonly status: Exclude<Job.Status, "running">
     }>
 
     for (const item of cases) {
-      const outcome = SessionExecution.terminal(item.exit, item.reason)
-      expect(outcome).toEqual(item.outcome)
-      expect(Job.toJobStatus(outcome)).toBe(item.status)
+      expect(SessionExecution.terminal(item.exit, item.reason)).toEqual(item.outcome)
     }
   })
 
@@ -260,6 +255,7 @@ describe("SessionExecution lifecycle", () => {
       expect((yield* claims(database))[child]).toBe(true)
       expect(yield* jobs.get(child)).toMatchObject({ status: "running" })
       expect(yield* jobs.isCancelled(child)).toBe(false)
+      expect(yield* SessionInbox.list(database.db, parent)).toEqual([])
       yield* jobs.cancel(child)
     }),
   )
@@ -277,11 +273,13 @@ describe("SessionExecution lifecycle", () => {
       let cancels = 0
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
-      const context = yield* buildExecution(scope, () =>
-        Deferred.succeed(running, undefined).pipe(
-          Effect.andThen(Effect.never),
-          Effect.onInterrupt(() => Effect.die(new Error("user finalizer failed"))),
-        ),
+      const context = yield* buildExecution(scope, ({ sessionID }) =>
+        sessionID === child
+          ? Deferred.succeed(running, undefined).pipe(
+              Effect.andThen(Effect.never),
+              Effect.onInterrupt(() => Effect.die(new Error("user finalizer failed"))),
+            )
+          : Effect.void,
       )
       const execution = Context.get(context, SessionExecution.Service)
       yield* jobs.start({
@@ -306,6 +304,9 @@ describe("SessionExecution lifecycle", () => {
 
       expect((yield* claims(database))[child]).toBe(false)
       expect(cancels).toBe(1)
+      expect(yield* SessionInbox.list(database.db, parent)).toMatchObject([
+        { payload: { metadata: { state: "cancelled" } } },
+      ])
     }),
   )
 

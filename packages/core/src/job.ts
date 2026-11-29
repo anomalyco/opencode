@@ -24,7 +24,6 @@ import { Database } from "./database/database.js"
 import { JobList } from "./job/list.js"
 import { type Recovery, RecoverySchema } from "./job/recovery.js"
 import { JobTable } from "./job/sql.js"
-import { SessionOutcome } from "./session/execution/outcome.js"
 import { SessionMessage } from "./session/message.js"
 import { SessionSchema } from "./session/schema.js"
 
@@ -46,15 +45,6 @@ const Background = Schema.Struct({
 
 export type Background = typeof Background.Type
 export type Status = Background["status"]
-
-const terminalStatus = {
-  Succeeded: "completed",
-  Failed: "error",
-  Interrupted: "cancelled",
-  Shutdown: "cancelled",
-} as const satisfies Record<SessionOutcome.Outcome["_tag"], Exclude<Status, "running">>
-
-export const toJobStatus = (outcome: SessionOutcome.Outcome) => terminalStatus[outcome._tag]
 
 export type SubagentReportState =
   | {
@@ -319,19 +309,13 @@ export const make = Effect.gen(function* () {
 
   const settle = Effect.fnUntraced(function* (id: string, active: Active, exit: Exit.Exit<string, unknown>) {
     const completed_at = yield* Clock.currentTimeMillis
-    // Job settlement keeps failure-first precedence; teardown below handles interrupt-only exits.
-    const outcome = Exit.isSuccess(exit)
-      ? SessionOutcome.Outcome.Succeeded()
+    const status: Exclude<Status, "running"> = Exit.isSuccess(exit)
+      ? "completed"
       : Cause.hasInterruptsOnly(exit.cause)
-        ? SessionOutcome.Outcome.Shutdown()
-        : SessionOutcome.Outcome.Failed({ error: { type: "unknown", message: errorText(exit.cause) } })
-    const status = toJobStatus(outcome)
+        ? "cancelled"
+        : "error"
     const output = Exit.isSuccess(exit) ? exit.value : undefined
-    const error = Exit.isFailure(exit)
-      ? outcome._tag === "Failed"
-        ? outcome.error.message
-        : errorText(exit.cause)
-      : undefined
+    const error = Exit.isFailure(exit) ? errorText(exit.cause) : undefined
     const terminal = (job: Active): Active => ({
       ...job,
       blockingSessions: new Map<SessionSchema.ID, number>(),
