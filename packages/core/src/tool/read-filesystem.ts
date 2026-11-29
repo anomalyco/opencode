@@ -82,7 +82,7 @@ export const TextContent = Schema.Struct({
 export type TextContent = typeof TextContent.Type
 // The line count stays out of the tool output, which reads like a file length; formatting needs it to place a trailing newline.
 export type TextPage = TextContent & { readonly lineCount: number; readonly oversized?: OversizedLine }
-/** A line with more bytes than a page holds. It is never returned whole; a page ends with it. */
+/** A line with more bytes than a page holds. It is never returned whole; a page starting on it carries only it. */
 export type OversizedLine = { readonly line: number; readonly bytes: number; readonly excerpt: string }
 
 export const DirectoryContent = Schema.Struct({
@@ -148,14 +148,12 @@ export const read = Effect.fn("ReadTool.read")(function* (
   const paged = first.info.size > MAX_READ_BYTES || page.offset !== undefined || page.limit !== undefined
   if (!paged) {
     if (first.bytes.includes(0)) return yield* new BinaryFileError({ resource })
-    const lines = new TextDecoder().decode(first.bytes).split("\n")
+    const content = new TextDecoder().decode(first.bytes)
+    const lines = content.split("\n")
     // A final separator ends the last physical line; keep it in whole-file content.
     const count = lines.at(-1) === "" ? lines.length - 1 : lines.length
-    if (count <= MAX_READ_LINES) {
-      const content = lines.join("\n")
-      if (Buffer.byteLength(content) <= MAX_READ_BYTES)
-        return { type: "text" as const, content, offset: 1, lineCount: count }
-    }
+    if (count <= MAX_READ_LINES && Buffer.byteLength(content) <= MAX_READ_BYTES)
+      return { type: "text" as const, content, offset: 1, lineCount: count }
   }
 
   return yield* textPage(files, input, resource, first, page)
@@ -249,7 +247,6 @@ const textPage = Effect.fnUntraced(function* (
         (start === 0 || (!tail && line === from && first.bytes.length < first.info.size))
       )
         text = text.slice(1)
-      if (text.endsWith("\r")) text = text.slice(0, -1)
       if (tooLarge) {
         oversized = { line, bytes, excerpt: TextBoundary.head(text, EXCERPT_CHARS) }
         consumed = end + Number(lf >= 0)
@@ -262,6 +259,7 @@ const textPage = Effect.fnUntraced(function* (
         size = 0
         from = line + 1
       } else {
+        if (text.endsWith("\r")) text = text.slice(0, -1)
         const cost = Buffer.byteLength(text) + (entries.length > 0 ? 1 : 0)
         if (!tail && entries.length > 0 && size + cost > MAX_READ_BYTES) {
           next = line
@@ -306,9 +304,9 @@ const textPage = Effect.fnUntraced(function* (
     )
       next = requested + entries.length
     if (next !== undefined || byte >= first.info.size) break
-    // Grow only while skipping lines; keep page reads (including an unfinished selected line) small.
+    // Grow only while skipping lines or scanning past a line too large for a page; keep page reads small.
     const length =
-      entries.length > 0 || (requested > 0 && total >= requested - 1)
+      entries.length > 0 || (requested > 0 && total >= requested - 1 && byte - start <= MAX_READ_BYTES)
         ? FIRST_CHUNK
         : Math.max(FIRST_CHUNK, Math.min(chunk.length * 4, MAX_SCAN_CHUNK))
     const more = yield* range(byte, Math.min(length, first.info.size - byte))

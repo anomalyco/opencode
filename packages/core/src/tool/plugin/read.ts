@@ -376,8 +376,10 @@ const toOutput = (
   return text
 }
 
+const excerptChars = ReadToolFileSystem.EXCERPT_CHARS.toLocaleString("en-US")
+
 const size = (bytes: number) =>
-  bytes > 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.ceil(bytes / 1024)} KB`
+  bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.ceil(bytes / 1024)} KB`
 
 const tooLarge = (line: ReadToolFileSystem.OversizedLine, next: number | undefined) =>
   `Line ${line.line} is ${size(line.bytes)}, more than the ${size(ReadToolFileSystem.MAX_READ_BYTES)} one read returns, so it isn't shown.` +
@@ -419,7 +421,7 @@ export const toModelContent = (
     const content = [
       `Read file ${path}, line ${line}` +
         (pastEnd ? ` (offset ${offset} is past the end; the file has ${line} ${line === 1 ? "line" : "lines"})` : ""),
-      `${line}: [line ${line} is ${size(bytes)}; only its first ${ReadToolFileSystem.EXCERPT_CHARS.toLocaleString("en-US")} characters are shown below]`,
+      `${line}: [line ${line} is ${size(bytes)}; only its first ${excerptChars} characters are shown below]`,
       excerpt,
     ]
     if (output.next !== undefined) content.push(`[Output truncated. Continue reading with offset: ${output.next}]`)
