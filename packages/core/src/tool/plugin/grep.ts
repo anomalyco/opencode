@@ -40,6 +40,13 @@ export const Input = Schema.Struct({
 export const Output = Schema.Array(FileSystem.Match)
 type EncodedOutput = typeof Output.Encoded
 
+// A line longer than the limit is previewed as a window around its first match, which can hide the others.
+const note = (match: EncodedOutput[number]) => {
+  const count = match.submatches.length
+  if (count < 2 || match.text.length <= Ripgrep.MAX_LINE_CHARS) return ""
+  return ` (${count < Ripgrep.MAX_SUBMATCHES ? count : `${count}+`} matches, showing the first)`
+}
+
 /** Format raw search matches into concise model content. */
 export const toModelContent = (matches: EncodedOutput, truncated = false) => {
   const lines = matches.length === 0 ? ["No matches found"] : [`Found ${matches.length} matches`]
@@ -50,7 +57,7 @@ export const toModelContent = (matches: EncodedOutput, truncated = false) => {
       current = match.entry.path
       lines.push(`${match.entry.path}:`)
     }
-    lines.push(`  Line ${match.line}: ${match.text}`)
+    lines.push(`  Line ${match.line}${note(match)}: ${match.text}`)
   }
   if (truncated)
     lines.push(
