@@ -1,3 +1,4 @@
+import { scriptPath } from "../../script/path.ts"
 // P-ORACLE for U.6: the TUI's pure motion functions over fixed inputs. Writes parity/fixtures/U.6/functions.json;
 // crates/ui/tests/all/motion_oracle.rs evaluates the Rust ports on the same inputs and compares.
 //
@@ -15,7 +16,7 @@ import {
 } from "../../../tui/src/ui/one-cell-motion.ts"
 import { createFrames } from "../../../tui/src/ui/spinner.ts"
 
-const output = new URL("../fixtures/U.6/functions.json", import.meta.url).pathname
+const output = scriptPath(import.meta.url, "../fixtures/U.6/functions.json")
 const instants = [
   ...Array.from({ length: 400 }, (_, index) => index * 13),
   ...Array.from({ length: 140 }, (_, index) => 28_000 + index * 250),

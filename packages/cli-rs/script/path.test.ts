@@ -7,7 +7,7 @@ function tsFiles(directory: string): string[] {
   return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
     const candidate = join(directory, entry.name)
     if (entry.isDirectory()) return tsFiles(candidate)
-    return candidate.endsWith(".ts") ? [candidate] : []
+    return candidate.endsWith(".ts") || candidate.endsWith(".tsx") ? [candidate] : []
   })
 }
 
@@ -31,11 +31,14 @@ describe("scriptPath", () => {
     expect(result.includes("%20")).toBe(false)
   })
 
-  test("no script derives a filesystem path from URL.pathname", () => {
-    const files = tsFiles(scriptPath(import.meta.url, ".")).filter(
-      (file) => !file.endsWith(".test.ts"),
+  test("no script or parity source derives a filesystem path from URL.pathname", () => {
+    const script = scriptPath(import.meta.url, ".")
+    const files = [...tsFiles(script), ...tsFiles(scriptPath(import.meta.url, "../parity"))].filter(
+      (file) => !file.endsWith("path.test.ts"),
     )
-    const offenders = files.filter((file) => /new URL\([^)]*\)\.pathname/.test(readFileSync(file, "utf8")))
+    const offenders = files.filter((file) =>
+      /new URL\((?:[^()]|\([^()]*\))*\)\s*\.pathname/.test(readFileSync(file, "utf8")),
+    )
     expect(offenders).toEqual([])
   })
 })

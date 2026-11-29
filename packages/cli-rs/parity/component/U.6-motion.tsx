@@ -1,3 +1,4 @@
+import { scriptPath } from "../../script/path.ts"
 /** @jsxImportSource @opentui/solid */
 // P-ORACLE on frame sequences for U.6: renders the TUI's motion renderables under OpenTUI's manual clock and
 // captures row 0 at fixed instants. Each fixture in parity/fixtures/U.6/ is a filmstrip: row N is the frame at
@@ -125,7 +126,7 @@ for (const item of cases) {
 await Bun.write(path("instants"), JSON.stringify(instants, null, 2) + "\n")
 
 function path(name: string) {
-  return new URL(`../fixtures/U.6/${name}.json`, import.meta.url).pathname
+  return scriptPath(import.meta.url, `../fixtures/U.6/${name}.json`)
 }
 
 // Row 0 of every frame, as one fixture whose styles are renumbered across frames.

@@ -1,3 +1,4 @@
+import { scriptPath } from "../../script/path.ts"
 // P-ORACLE for U.1: resolves every built-in theme in every mode it supports, the generated `system` theme over a few
 // terminal palettes, the V1 built-ins and the `system` theme again as mini parses them, and a few broken custom themes,
 // through the TypeScript TUI's own functions. Writes parity/fixtures/U.1/tokens.json;
@@ -10,7 +11,7 @@ import { allThemes, parseTheme, type ThemeDocumentSource } from "../../../tui/sr
 import { generateSystem, terminalMode } from "../../../tui/src/theme/system.ts"
 import { records } from "../lib/records"
 
-const output = new URL("../fixtures/U.1/tokens.json", import.meta.url).pathname
+const output = scriptPath(import.meta.url, "../fixtures/U.1/tokens.json")
 const sections = ["text", "background", "border", "scrollbar", "diff", "find", "syntax", "markdown"] as const
 
 type Color = { toInts(): [number, number, number, number] }

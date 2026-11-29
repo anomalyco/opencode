@@ -1,3 +1,4 @@
+import { scriptPath } from "../../script/path.ts"
 // P-ORACLE for crates/ui/src/select.rs `fuzzy`: runs fuzzysort.go exactly as DialogSelect calls it
 // (packages/tui/src/ui/dialog-select.tsx:214-229) over a corpus built from the 244 keybind definitions, for a list of
 // queries and both thresholds the TUI uses. Writes parity/fixtures/U.3/fuzzy.json; crates/ui/tests/all/dialogs.rs
@@ -52,6 +53,6 @@ const cases = [0, 0.7].flatMap((threshold) =>
   })),
 )
 
-const path = new URL("../fixtures/U.3/fuzzy.json", import.meta.url).pathname
+const path = scriptPath(import.meta.url, "../fixtures/U.3/fuzzy.json")
 await Bun.write(path, records({ options, cases }, ["options[]", "cases[]"]))
 console.log(`oracle: U.3/fuzzy ${cases.length} cases`)

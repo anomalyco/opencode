@@ -1,3 +1,4 @@
+import { scriptPath } from "../../script/path.ts"
 // P-ORACLE for the event fold of crates/store: runs every V2Event variant
 // through TypeScript's createData, once on an empty store and once on a loaded one, and records what the store holds
 // afterwards and which reads the event started. Writes parity/fixtures/F.7/folds.json; crates/store/tests/
@@ -450,7 +451,7 @@ for (const item of cases)
   for (const state of ["empty", "loaded"] as const)
     results.push({ name: item.name, state, event: item.event, expected: await run(item.event, state === "loaded") })
 
-const file = new URL("../fixtures/F.7/folds.json", import.meta.url).pathname
+const file = scriptPath(import.meta.url, "../fixtures/F.7/folds.json")
 await Bun.write(
   file,
   records({ variants: variants.map((variant) => variant.type), routes, allow, cases: results }, [
