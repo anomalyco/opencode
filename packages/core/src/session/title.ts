@@ -34,10 +34,14 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Se
 const truncate = (value: string) =>
   value.length <= MAX_LENGTH ? value : `${TextBoundary.head(value, MAX_LENGTH - 3)}...`
 // Framing the input as text to name keeps models from answering or carrying out the request instead.
-const messagePrompt = (text: string) =>
-  `Here is the first message of the conversation:\n\n<message>\n${text}\n</message>\n\nReply with only the title.`
-const conversationPrompt = (text: string) =>
-  `Here is the conversation so far:\n\n<conversation>\n${text}\n</conversation>\n\nReply with only the title.`
+const messagePrompt = (text: string, currentTitle?: string) =>
+  `Here is the first message of the conversation:\n\n<message>\n${text}\n</message>\n\n${
+    currentTitle
+      ? `Current title: ${truncate(currentTitle)}\nReply with only a different title.`
+      : "Reply with only the title."
+  }`
+const conversationPrompt = (text: string, currentTitle: string) =>
+  `Here is the conversation so far:\n\n<conversation>\n${text}\n</conversation>\n\nCurrent title: ${truncate(currentTitle)}\nReply with only a different title.`
 export const isUntitled = (session: SessionSchema.Info) =>
   isExactRootFallback({
     title: session.title,
@@ -119,7 +123,8 @@ export const layer = Layer.effect(
       if (!session) return
       const firstUser = yield* SessionHistory.firstUserMessage(db, session.id)
       if (!firstUser) return
-      const text = !isUntitled(session)
+      const currentTitle = session.title && !isUntitled(session) ? session.title : undefined
+      const text = currentTitle
         ? yield* store.context(session.id).pipe(
             Effect.map((messages) => {
               const original = `Original request:\n${TextBoundary.head(firstUser.text, MAX_FIRST_MESSAGE_LENGTH)}`
@@ -134,12 +139,12 @@ export const layer = Layer.effect(
                   return text ? [`Assistant: ${text}`] : []
                 })
                 .join("\n\n")
-              if (!recent) return conversationPrompt(original)
+              if (!recent) return conversationPrompt(original, currentTitle)
               const prefix = `${original}\n\nRecent conversation:\n`
-              const budget = MAX_CONTEXT_LENGTH - conversationPrompt("").length - prefix.length
-              return conversationPrompt(`${prefix}${TextBoundary.tail(recent, budget)}`)
+              const budget = MAX_CONTEXT_LENGTH - conversationPrompt("", currentTitle).length - prefix.length
+              return conversationPrompt(`${prefix}${TextBoundary.tail(recent, budget)}`, currentTitle)
             }),
-            Effect.orElseSucceed(() => messagePrompt(firstUser.text)),
+            Effect.orElseSucceed(() => messagePrompt(firstUser.text, currentTitle)),
           )
         : messagePrompt(firstUser.text)
       const selection = yield* context.selectTitle(session)
