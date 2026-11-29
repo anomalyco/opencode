@@ -10,6 +10,8 @@ import {
   AssistantMessage,
   type LLMRequest,
   Message,
+  SystemMessage,
+  ToolChoice,
   ToolDefinition,
   ToolMessage,
   type ContentPart,
@@ -24,6 +26,7 @@ import {
 } from "../schema/index.js"
 import { Json, decodeJson, encodeJson } from "../utils/json.js"
 import { isRecord } from "../utils/record.js"
+import { foldTools, toolsUpdate, withdrawnTools } from "../tool-updates.js"
 export { Json, decodeJson, encodeJson, isRecord }
 
 const isJson = Schema.is(Schema.Json)
@@ -362,7 +365,8 @@ export const unsupportedOperation = (input: {
 /**
  * Lower namespaces to flat definitions for protocols without a native
  * namespace construct. Leaf names join their namespace path with `_` because
- * `.` is not broadly accepted in provider tool names.
+ * `.` is not broadly accepted in provider tool names. A no-op on tools `flattenRequest` already flattened; adapters call
+ * it to type their tools.
  */
 export const flattenTools = (tools: ReadonlyArray<ToolEntry>, path: ReadonlyArray<string> = []) => {
   const flat = tools.flatMap((tool): ReadonlyArray<ToolDefinition> => {
@@ -373,28 +377,84 @@ export const flattenTools = (tools: ReadonlyArray<ToolEntry>, path: ReadonlyArra
   return [...new Map(flat.map((tool) => [tool.name, tool])).values()]
 }
 
-export const flattenToolRequest = (request: LLMRequest) => {
+/**
+ * The request as a protocol without native namespaces sees it: tools, tool updates, past calls and a forced choice all
+ * use flattened names. `Protocol.make` applies it before `body.from` for such protocols, so adapters only see flat
+ * requests.
+ */
+export const flattenRequest = (request: LLMRequest): LLMRequest => {
+  const all = [...request.tools, ...request.messages.flatMap((message) => toolsUpdate(message)?.add ?? [])]
+  const declared = new Set(flattenTools(all).map((tool) => tool.name))
+  const flatten = <Part extends ToolCallPart | ToolResultPart>(part: Part) => flattenToolName(part, declared)
+  // A tool update that redefines a namespace drops the tools it leaves out, which only the namespace shows, so name
+  // them as explicit removals.
+  let tools = request.tools
   const messages = request.messages.map((message) => {
+    if (message.role === "system" && message.tools !== undefined) {
+      const next = foldTools(tools, message.tools.add, message.tools.remove)
+      const remove = withdrawnTools(tools, next)
+      tools = next
+      return new SystemMessage({ ...message, tools: { add: flattenTools(message.tools.add), remove } })
+    }
     if (message.role === "assistant") {
       const content = message.content.map((part) =>
-        part.type === "tool-call" || part.type === "tool-result" ? flattenToolName(part) : part,
+        part.type === "tool-call" || part.type === "tool-result" ? flatten(part) : part,
       )
       return sameParts(content, message.content) ? message : new AssistantMessage({ ...message, content })
     }
     if (message.role !== "tool") return message
-    const content = message.content.map(flattenToolName)
+    const content = message.content.map(flatten)
     return sameParts(content, message.content) ? message : new ToolMessage({ ...message, content })
   })
   return {
+    ...request,
     tools: flattenTools(request.tools),
-    request: messages.every((message, index) => message === request.messages[index])
-      ? request
-      : { ...request, messages },
+    messages,
+    toolChoice: flattenToolChoice(request.toolChoice, all, declared),
   }
 }
 
-const flattenToolName = <Part extends ToolCallPart | ToolResultPart>(part: Part): Part =>
-  part.namespace === undefined ? part : { ...part, name: `${part.namespace}_${part.name}`, namespace: undefined }
+/**
+ * @deprecated Routes without native namespaces already receive flattened requests; use `flattenRequest`. Removed in
+ * the next minor.
+ */
+export const flattenToolRequest = (request: LLMRequest) => {
+  const flat = flattenRequest(request)
+  return { tools: flattenTools(flat.tools), request: flat }
+}
+
+// A forced choice names a namespaced tool by its path (`crm.lookup`); point it at the flattened definition.
+const flattenToolChoice = (
+  choice: LLMRequest["toolChoice"],
+  tools: ReadonlyArray<ToolEntry>,
+  declared: ReadonlySet<string>,
+) => {
+  if (choice?.type !== "tool" || choice.name === undefined || declared.has(choice.name)) return choice
+  const name = new Map(namespacedPaths(tools)).get(choice.name)
+  return name === undefined ? choice : new ToolChoice({ ...choice, name })
+}
+
+// Each namespaced tool's path and the name flattenTools gives it.
+const namespacedPaths = (
+  tools: ReadonlyArray<ToolEntry>,
+  path: ReadonlyArray<string> = [],
+): ReadonlyArray<readonly [string, string]> =>
+  tools.flatMap((tool) => {
+    if (tool.type === "namespace") return namespacedPaths(tool.tools, [...path, tool.name])
+    return path.length === 0 ? [] : [[[...path, tool.name].join("."), [...path, tool.name].join("_")] as const]
+  })
+
+const flattenToolName = <Part extends ToolCallPart | ToolResultPart>(
+  part: Part,
+  declared: ReadonlySet<string>,
+): Part => {
+  const flat = part.namespace === undefined ? part.name : `${part.namespace}_${part.name}`
+  // Models sometimes call names no tool declares, such as a Code Mode path like `a.b.c`. Several providers (OpenAI
+  // Chat Completions, Bedrock Converse) reject those characters when the call is replayed, so replace them. A
+  // declared name is kept as is, so a provider that accepts it sees calls under the tool's own name.
+  const name = declared.has(flat) ? flat : flat.replace(/[^a-zA-Z0-9_-]/g, "_") || "_"
+  return name === part.name && part.namespace === undefined ? part : { ...part, name, namespace: undefined }
+}
 
 const sameParts = (next: ReadonlyArray<ContentPart>, previous: ReadonlyArray<ContentPart>) =>
   next.every((part, index) => part === previous[index])
@@ -447,23 +507,18 @@ export const validateWith =
   (payload: I) =>
     decode(payload).pipe(Effect.mapError((error) => invalidRequest(error.message, error)))
 
-/**
- * Build an HTTP POST with a JSON body. Sets `content-type: application/json`
- * automatically after caller-supplied headers so routes cannot accidentally
- * send JSON with a stale content type. The body is passed pre-encoded so
- * routes can choose between
- * `Schema.encodeSync(payload)` and `ProviderShared.encodeJson(payload)`.
- * A `zstd` or `gzip` encoding compresses the body and sets `content-encoding`;
- * it falls back to plain JSON when the runtime has no zlib.
- */
-export const jsonPost = (input: {
+export interface JsonPostInput {
   readonly url: string
   readonly body: string
   readonly headers?: Headers.Input
   readonly encoding?: RequestEncoding
-}) => {
+}
+
+const buildJsonPost = (
+  input: JsonPostInput,
+  compressed: { readonly encoding: RequestEncoding; readonly body: Uint8Array } | undefined,
+) => {
   const headers = Headers.set(Headers.fromInput(input.headers), "content-type", "application/json")
-  const compressed = compressBody(input.body, input.encoding)
   if (!compressed)
     return HttpClientRequest.post(input.url).pipe(
       HttpClientRequest.setHeaders(headers),
@@ -475,18 +530,65 @@ export const jsonPost = (input: {
   )
 }
 
+/**
+ * Build an HTTP POST with a JSON body. Sets `content-type: application/json`
+ * automatically after caller-supplied headers so routes cannot accidentally
+ * send JSON with a stale content type. The body is passed pre-encoded so
+ * routes can choose between
+ * `Schema.encodeSync(payload)` and `ProviderShared.encodeJson(payload)`.
+ * A `zstd` or `gzip` encoding compresses the body and sets `content-encoding`;
+ * it falls back to plain JSON when the runtime has no zlib.
+ */
+export const jsonPost = (input: JsonPostInput) => buildJsonPost(input, compressBody(input.body, input.encoding))
+
+/**
+ * Effectful variant of `jsonPost` that runs gzip/zstd compression off the JS event loop via async `node:zlib`
+ * so large multimodal payloads do not stall concurrent sessions, PTYs, or UI streams.
+ */
+export const jsonPostEffect = (input: JsonPostInput) =>
+  Effect.map(compressBodyAsync(input.body, input.encoding), (compressed) => buildJsonPost(input, compressed))
+
+const fastGzipThreshold = 2 * 1024 * 1024
+const gzipOptions = (text: string) => (text.length > fastGzipThreshold ? { level: 1 } : {})
+
 function compressBody(text: string, encoding: RequestEncoding | undefined) {
   if (encoding === undefined || encoding === "none") return undefined
   // Looked up at call time instead of imported: a runtime without node:zlib or its zstd export
   // (browsers, older Node, some workerd setups) sends plain JSON rather than failing to load this module.
   const zlib = globalThis.process?.getBuiltinModule?.("node:zlib")
   try {
-    const body = encoding === "zstd" ? zlib?.zstdCompressSync?.(text) : zlib?.gzipSync(text)
+    const body = encoding === "zstd" ? zlib?.zstdCompressSync?.(text) : zlib?.gzipSync(text, gzipOptions(text))
     return body && { encoding, body }
   } catch {
     // Compression is an optimization, so a failure sends plain JSON instead of failing the request.
     return undefined
   }
+}
+
+function compressBodyAsync(
+  text: string,
+  encoding: RequestEncoding | undefined,
+): Effect.Effect<{ readonly encoding: RequestEncoding; readonly body: Uint8Array } | undefined> {
+  if (encoding === undefined || encoding === "none") return Effect.succeed(undefined)
+  const zlib = globalThis.process?.getBuiltinModule?.("node:zlib")
+  if (!zlib) return Effect.succeed(undefined)
+  return Effect.callback((resume) => {
+    const onDone = (error: Error | null, body: Buffer) => {
+      // Compression is an optimization, so a failure sends plain JSON instead of failing the request.
+      resume(Effect.succeed(error || !body ? undefined : { encoding, body }))
+    }
+    try {
+      if (encoding === "zstd") {
+        if (typeof zlib.zstdCompress !== "function") return resume(Effect.succeed(undefined))
+        zlib.zstdCompress(text, onDone)
+        return
+      }
+      if (typeof zlib.gzip !== "function") return resume(Effect.succeed(undefined))
+      zlib.gzip(text, gzipOptions(text), onDone)
+    } catch {
+      resume(Effect.succeed(undefined))
+    }
+  })
 }
 
 export * as ProviderShared from "./shared.js"

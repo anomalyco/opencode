@@ -50,7 +50,6 @@ export const Plugin = {
     const ripgrep = yield* Ripgrep.Service
     const location = yield* Location.Service
     const access = yield* FileAccess.Service
-    const environment = yield* Environment.Service
     const permission = yield* Permission.Service
 
     yield* ctx.tool
@@ -79,11 +78,7 @@ export const Plugin = {
               const pattern = anchored ? input.pattern : `/${segments.slice(split).join("/")}`
               const searchPath = anchored ? explicit : directory
               const target = anchored ? base : yield* access.resolve({ path: directory, kind: "directory" })
-              // Search walks files with a ripgrep binary on this server, so another machine's files cannot be searched here.
-              if (target.environment.id !== environment.id)
-                return yield* new ToolFailure({
-                  message: `Search is not available on ${target.environment.id} yet.`,
-                })
+              yield* ToolSearch.available(target.environment)
               yield* access.authorizeExternal([target], context)
               yield* permission.assert({
                 action: name,
