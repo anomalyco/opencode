@@ -222,3 +222,28 @@ describe("pty create defaults", () => {
     }),
   )
 })
+
+const unsupportedIt = testEffect(Pty.unsupportedLayer)
+
+describe("Pty.unsupportedLayer", () => {
+  unsupportedIt.effect("returns empty list, fails lookups with NotFoundError, and reports create as unavailable", () =>
+    Effect.gen(function* () {
+      const pty = yield* Pty.Service
+      const id = Pty.ID.make("pty_unsupported")
+
+      expect(yield* pty.list()).toEqual([])
+      expect(yield* pty.get(id).pipe(Effect.flip)).toEqual(new Pty.NotFoundError({ ptyID: id }))
+      expect(yield* pty.update(id, { title: "nope" }).pipe(Effect.flip)).toEqual(new Pty.NotFoundError({ ptyID: id }))
+      expect(yield* pty.remove(id).pipe(Effect.flip)).toEqual(new Pty.NotFoundError({ ptyID: id }))
+      expect(yield* pty.write(id, "hi").pipe(Effect.flip)).toEqual(new Pty.NotFoundError({ ptyID: id }))
+      expect(yield* pty.attach(id, { onData: () => {}, onEnd: () => {} }).pipe(Effect.flip)).toEqual(
+        new Pty.NotFoundError({ ptyID: id }),
+      )
+
+      // A declared failure, not a defect, so the server can answer 503 instead of an undeclared 500.
+      expect(yield* pty.create({}).pipe(Effect.flip)).toEqual(
+        new Pty.UnavailableError({ message: "PTY sessions are not available in this runtime" }),
+      )
+    }),
+  )
+})

@@ -70,7 +70,7 @@ export const httpJson = <Body, Frame>(input: HttpJsonInput<Body, Frame>): HttpJs
   prepare: (prepareInput) =>
     Effect.gen(function* () {
       const parts = yield* jsonRequestParts({ ...prepareInput })
-      const request = ProviderShared.jsonPost({
+      const request = yield* ProviderShared.jsonPostEffect({
         url: parts.url,
         body: parts.bodyText,
         headers: parts.headers,

@@ -68,6 +68,10 @@ export interface Interface {
   readonly run: (request: Request) => Effect.Effect<void, Error>
   // OpenCode stopped running the session, so a turn still waiting for tool results will not get them.
   readonly idle: (sessionID: string) => Effect.Effect<void>
+  // Stops the session's process in the background. Its saved Claude session stays, so the next request resumes it.
+  readonly retire: (sessionID: string) => Effect.Effect<void>
+  // OpenCode deleted the session, so nothing can resume it.
+  readonly remove: (sessionID: string) => Effect.Effect<void>
 }
 
 const launch = (request: Request) =>
@@ -105,22 +109,24 @@ export function registry() {
     )
   }, Effect.uninterruptible)
 
-  const armIdle = Effect.fn("ClaudeSessions.armIdle")(function* (entry: Entry) {
+  const armIdle = Effect.fn("ClaudeSessions.armIdle")(function* (entry: Entry, delay: number = IDLE_MS) {
     if (entry.idle) yield* Fiber.interrupt(entry.idle)
-    entry.idle = yield* Effect.sleep(IDLE_MS).pipe(
+    entry.idle = yield* Effect.sleep(delay).pipe(
       Effect.andThen(entry.lock.withPermit(stop(entry))),
       Effect.catch((error) => Effect.logWarning(error)),
       Effect.forkDetach,
     )
   })
 
+  const closeEntry = Effect.fn("ClaudeSessions.closeEntry")(function* (entry: Entry) {
+    if (entry.active) yield* Fiber.interrupt(entry.active)
+    // The active turn's finalizer can install a new idle timer.
+    if (entry.idle) yield* Fiber.interrupt(entry.idle)
+    yield* entry.lock.withPermit(stop(entry)).pipe(Effect.catch((error) => Effect.logWarning(error)))
+  })
+
   const closeEntries = Effect.fn("ClaudeSessions.closeEntries")(function* () {
-    for (const entry of [...entries.values(), ...temporary]) {
-      if (entry.active) yield* Fiber.interrupt(entry.active)
-      // The active turn's finalizer can install a new idle timer.
-      if (entry.idle) yield* Fiber.interrupt(entry.idle)
-      yield* entry.lock.withPermit(stop(entry)).pipe(Effect.catch((error) => Effect.logWarning(error)))
-    }
+    for (const entry of [...entries.values(), ...temporary]) yield* closeEntry(entry)
     entries.clear()
   })
 
@@ -189,8 +195,8 @@ export function registry() {
           const probe = yield* restore(
             attempt(() => process.session.ready).pipe(
               Effect.timeoutOrElse({
-                duration: "30 seconds",
-                orElse: () => Effect.fail(new Error("claude did not start within 30 seconds")),
+                duration: "60 seconds",
+                orElse: () => Effect.fail(new Error("claude did not start within 60 seconds")),
               }),
             ),
           ).pipe(Effect.onError(() => stop(entry).pipe(Effect.ignore)))
@@ -365,8 +371,6 @@ export function registry() {
     ) {
       const boundary = SyncDecision.boundary(request.prompt, source)
       if (!source || !boundary) return 0
-      // Validate catch-up input before creating a forked transcript on disk.
-      yield* attemptSync(() => CatchUp.content(request.prompt, boundary.start))
       const fork = yield* attempt(() =>
         input.io.fork(source.claudeSessionID, boundary.messageID, request.connection?.CLAUDE_CONFIG_DIR),
       )
@@ -490,7 +494,21 @@ export function registry() {
       yield* armIdle(entry)
     })
 
-    return { run, idle } satisfies Interface
+    const retire = Effect.fn("ClaudeSessions.retire")(function* (sessionID: string) {
+      const entry = entries.get(sessionID)
+      if (!entry || entry.active) return
+      // Runs as the idle timer, so the caller does not wait for the process to exit and a new request cancels it.
+      yield* armIdle(entry, 0)
+    })
+
+    const remove = Effect.fn("ClaudeSessions.remove")(function* (sessionID: string) {
+      const entry = entries.get(sessionID)
+      entries.delete(sessionID)
+      if (entry) yield* closeEntry(entry)
+      yield* records.remove(sessionID)
+    })
+
+    return { run, idle, retire, remove } satisfies Interface
   })
 
   return { attach, close }
