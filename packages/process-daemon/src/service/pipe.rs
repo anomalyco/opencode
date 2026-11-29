@@ -44,12 +44,19 @@ pub(in crate::service) use windows::Process;
 /// How long output is still read after the child exits.
 const DRAIN_AFTER_EXIT: Duration = Duration::from_secs(1);
 
+/// Maximum bytes written to a pipe's output file. Beyond this the file is
+/// closed and further output is dropped on disk (the process keeps running);
+/// the client is told the file stopped early. Without a cap a single command
+/// with endless or huge output can fill the disk (see issue #67112).
+const MAX_OUTPUT_FILE_BYTES: u64 = 10 * 1024 * 1024; // 10 MiB
+
 /// The output file and the actor queue, in the order every byte goes through
 /// them: the file first, so it always holds at least what subscribers have
 /// seen, even when the actor is backpressured.
 struct OutputSink {
     file: Option<File>,
     actor: Sender<ActorMessage>,
+    written: u64,
 }
 
 impl OutputSink {
@@ -57,26 +64,63 @@ impl OutputSink {
         Self {
             file: Some(file),
             actor,
+            written: 0,
         }
     }
 
     /// Returns false once the actor is gone.
     fn write(&mut self, bytes: &[u8]) -> bool {
         let mut newlines = 0;
-        if let Some(file) = &mut self.file
-            && let Err(error) = write_counting(file, bytes, &mut newlines)
-        {
-            // Ordered before this chunk's output, so the error is visible no
-            // later than the bytes the file lacks.
-            self.file = None;
-            if self
-                .actor
-                .send(ActorMessage::OutputFileFailed(format!(
-                    "failed to write output file: {error}"
-                )))
-                .is_err()
-            {
-                return false;
+        if self.file.is_some() {
+            if self.written >= MAX_OUTPUT_FILE_BYTES {
+                // Cap reached on a previous chunk: close once and report.
+                self.file = None;
+                if self
+                    .actor
+                    .send(ActorMessage::OutputFileFailed(format!(
+                        "output truncated at {MAX_OUTPUT_FILE_BYTES} bytes"
+                    )))
+                    .is_err()
+                {
+                    return false;
+                }
+            } else {
+                let remaining = (MAX_OUTPUT_FILE_BYTES - self.written) as usize;
+                let cap = bytes.len().min(remaining);
+                let to_write = &bytes[..cap];
+                let result = if let Some(file) = &mut self.file {
+                    write_counting(file, to_write, &mut newlines)
+                } else {
+                    Ok(())
+                };
+                if let Err(error) = result {
+                    // Ordered before this chunk's output, so the error is visible no
+                    // later than the bytes the file lacks.
+                    self.file = None;
+                    if self
+                        .actor
+                        .send(ActorMessage::OutputFileFailed(format!(
+                            "failed to write output file: {error}"
+                        )))
+                        .is_err()
+                    {
+                        return false;
+                    }
+                } else {
+                    self.written += to_write.len() as u64;
+                    if self.written >= MAX_OUTPUT_FILE_BYTES {
+                        self.file = None;
+                        if self
+                            .actor
+                            .send(ActorMessage::OutputFileFailed(format!(
+                                "output truncated at {MAX_OUTPUT_FILE_BYTES} bytes"
+                            )))
+                            .is_err()
+                        {
+                            return false;
+                        }
+                    }
+                }
             }
         }
         self.actor
@@ -305,6 +349,38 @@ mod tests {
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn output_file_stops_at_the_cap() {
+        let path =
+            std::env::temp_dir().join(format!("opencode-output-cap-{}.out", std::process::id()));
+        let file = File::create(&path).unwrap();
+        let (tx, rx) = bounded(4);
+        let mut sink = OutputSink::new(file, tx);
+
+        let big = vec![b'x'; MAX_OUTPUT_FILE_BYTES as usize + 1024];
+        assert!(sink.write(&big));
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().len(),
+            MAX_OUTPUT_FILE_BYTES
+        );
+
+        let mut truncated = false;
+        while let Ok(message) = rx.try_recv() {
+            if let ActorMessage::OutputFileFailed(text) = message {
+                truncated = text.contains("truncated");
+            }
+        }
+        assert!(truncated);
+
+        // Further output must not grow the file.
+        assert!(sink.write(b"more"));
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().len(),
+            MAX_OUTPUT_FILE_BYTES
+        );
+        std::fs::remove_file(&path).ok();
     }
 
     #[test]
