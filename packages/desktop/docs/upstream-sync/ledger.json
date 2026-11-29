@@ -2,12 +2,12 @@
   "generated_at": "2026-11-30",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "0963c4a3455c69280e6b0b78ecc2a5be21a8721b",
+  "upstream_head": "62f9566e56f4f23b0cfc21cfbbd9cf52890bb3ce",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "fd1fa3f3ac",
-  "post_1114_commit_count": 904,
-  "post_1114_in_ledger": 339,
+  "rune_desktop_head": "c9f98c666a",
+  "post_1114_commit_count": 905,
+  "post_1114_in_ledger": 340,
   "post_1114_skipped": 565,
   "post_1114_skipped_breakdown": {
     "test-only": 43,
@@ -18,10 +18,10 @@
     "server-core-ai-codemode-internal": 336
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 360,
+  "total_ledger_rows": 361,
   "status_counts": {
     "have it": 267,
-    "not applicable": 91,
+    "not applicable": 92,
     "differs on purpose": 1,
     "partly": 1,
     "missing": 0
@@ -9052,6 +9052,30 @@
       "status": "not applicable",
       "status_evidence": "Not applicable to Rune desktop: server/CLI machine connection schema and regenerated TS/CLI SDK types only; Rune desktop has no /api/experimental/machine UI consumer.",
       "depends_on": "UP-338",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-340",
+      "window": "post-1120",
+      "pr": 67162,
+      "sha": "62f9566e56",
+      "title": "fix: re-gate model speeds behind model_speeds flag",
+      "merged": "2026-11-29",
+      "packages": [
+        "core",
+        "schema",
+        "cli-rs",
+        "client"
+      ],
+      "main_files": [
+        "packages/client/src/promise/generated/types.ts"
+      ],
+      "summary": "Re-gates server-side model speed resolution behind the model_speeds feature flag in packages/core and packages/schema and regenerates OpenAPI/CLI/TS SDK types.",
+      "size": "XS",
+      "status": "not applicable",
+      "status_evidence": "Not applicable to Rune desktop: server-side packages/core/src/{models-dev,plugin/models-dev,plugin/provider/openai-subscription-models}.ts, packages/schema/src/config/flag.ts, and regenerated TS/CLI SDK types only; Rune desktop has 0 model_speeds flag checks and renders whatever model metadata the server returns.",
+      "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
     }
