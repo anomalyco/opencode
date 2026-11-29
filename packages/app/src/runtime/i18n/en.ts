@@ -1549,6 +1549,7 @@ export const dict = {
   "deepLink.open.title": "Open “{{name}}” as a project?",
   "deepLink.open.description": "A link asked OpenCode to open this folder.",
   "deepLink.open.folder": "Folder",
+  "deepLink.open.prompt": "Prompt",
   "deepLink.open.warning": "Opening a folder runs the plugins and settings inside it. Only open folders you trust.",
   "deepLink.open.button": "Open project",
 

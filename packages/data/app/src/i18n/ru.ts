@@ -272,6 +272,8 @@ export const dict = {
     "Стоимость сеанса — средняя стоимость за сеанс OpenCode. Цены токенов — официальные цены из каталога моделей OpenCode.",
   "methodology.retentionLabel": "Удержание",
   "methodology.retention": "Доля пользователей модели за неделю, которые снова используют ее на следующей неделе.",
+  "methodology.benchmarksLabel": "Бенчмарки",
+  "methodology.benchmarks": "Опубликованные результаты из каталога models.dev, сопоставленные с одной версией бенчмарка в каждом представлении.",
   "methodology.citeLabel": "Цитирование",
   "methodology.cite":
     "При цитировании указывайте OpenCode Data (opencode.ai/data) и время обновления, показанное вверху страницы.",

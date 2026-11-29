@@ -271,6 +271,8 @@ export const dict = {
     "セッションコストは、OpenCodeセッションあたりの平均コストです。トークン価格は、OpenCodeモデルカタログに掲載されている定価です。",
   "methodology.retentionLabel": "継続率",
   "methodology.retention": "ある週にモデルを使用したユーザーのうち、翌週も使用したユーザーの割合。",
+  "methodology.benchmarksLabel": "ベンチマーク",
+  "methodology.benchmarks": "models.dev カタログの公開スコア。各ビューで単一のベンチマークバージョンに統一しています。",
   "methodology.citeLabel": "引用",
   "methodology.cite":
     "引用する際は、OpenCode Data（opencode.ai/data）とページ上部に表示されている更新日時を記載してください。",

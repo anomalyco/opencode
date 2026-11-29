@@ -289,6 +289,8 @@ const en = {
     "Session cost is the average cost per OpenCode session. Token prices are list prices from the OpenCode model catalog.",
   "methodology.retentionLabel": "Retention",
   "methodology.retention": "The share of a model's users in one week who use it again the next week.",
+  "methodology.benchmarksLabel": "Benchmarks",
+  "methodology.benchmarks": "Published scores from the models.dev catalog, matched to a single benchmark version per view.",
   "methodology.citeLabel": "Citation",
   "methodology.cite": "Cite OpenCode Data (opencode.ai/data) with the update time shown at the top of the page.",
   // The share cards (share/sections.ts, share/card.ts), drawn on a canvas 1080px wide or more: headlines wrap to at
