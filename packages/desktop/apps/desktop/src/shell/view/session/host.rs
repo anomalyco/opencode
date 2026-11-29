@@ -325,7 +325,9 @@ impl session_view::TimelineHost for App {
         self.pages.more_above(session) || self.launch.cold_transcript.as_ref().is_some_and(|cold| cold.id == session && cold.older)
     }
     fn watch_scroll_top(&self, session: &str) -> Option<Box<dyn Fn(rune::ScrollPos)>> {
-        let (pages, nav) = (self.pages.watch_top(session), self.kernel.slots.get(&crate::message_nav::MESSAGE_NAV).watch());
+        // `watch()` only clones an internal `Rc<Cell<f32>>`; read untracked so layout updates to
+        // `MESSAGE_NAV.view` / `page` during window resizes don't invalidate `timeline-fade`.
+        let (pages, nav) = (self.pages.watch_top(session), self.kernel.slots.untracked(&crate::message_nav::MESSAGE_NAV).watch());
         Some(Box::new(move |at| {
             pages(at);
             nav(at);

@@ -228,6 +228,12 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
     menubar::install(
         app
             .gpu_backend(rune::GpuBackend::Metal)
+            // Windows: opt into Rune's drag-only synchronized resize path so top/left-edge drags
+            // keep text anchored instead of lurching and right/bottom expansion stays in step with
+            // the border instead of exposing a black gap (`RUNE_RESIZE_SYNC=0` stays an
+            // unconditional runtime kill switch; ignored on macOS, Linux, web, headless, overlays,
+            // and non-eligible Windows adapters).
+            .resize_sync(rune::ResizeSync::On)
             .playground(stories::playground())
             .on_ime(|s, ime, _| s.panels_ime(ime))
             .on_open_url(deep_links::open)
