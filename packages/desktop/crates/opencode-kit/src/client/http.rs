@@ -22,11 +22,26 @@ pub(crate) struct Answer {
     pub first_byte: Instant,
 }
 
+/// Standard inline body budget for multi-message session pages.
+pub(crate) const MESSAGE_INLINE_LIMIT: u64 = 32 << 20;
+
+/// Elevated inline body budget for an explicitly opened single-message fallback (`limit=1` or
+/// `/message/<id>`) carrying many inline screenshot attachments when media refs aren't used.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) const SINGLE_MESSAGE_INLINE_LIMIT: u64 = 256 << 20;
+#[cfg(target_arch = "wasm32")]
+pub(crate) const SINGLE_MESSAGE_INLINE_LIMIT: u64 = 64 << 20;
+
+fn is_message_route(path: &str) -> bool {
+    let route = path.split('?').next().unwrap_or(path);
+    route.starts_with("/api/session/") && route.split('/').nth(4) == Some("message")
+}
+
 /// Inline reads are bounded *before* JSON decoding, including chunked and decompressed bodies.
 fn inline_limit(path: &str) -> u64 {
     let route = path.split('?').next().unwrap_or(path);
     if route.starts_with("/api/fs/read/") { 16 << 20 }
-    else if route.starts_with("/api/session/") && route.split('/').nth(4) == Some("message") { 32 << 20 }
+    else if is_message_route(path) { MESSAGE_INLINE_LIMIT }
     else { 64 << 20 }
 }
 
@@ -86,17 +101,17 @@ impl Server {
             // The status remains authoritative even if its explanation is oversized or cut short.
             resp.body_mut().as_reader().take(64 << 10).read_to_end(&mut bytes).ok();
             bytes
-        } else if limit == 32 << 20 && is_json(&content_type) {
-            // An indefinite page may be a single enormous string. Four readers buffering to
-            // the page ceiling used hundreds of MiB before any one of them refused the page.
+        } else if is_message_route(path) && is_json(&content_type) {
+            // An indefinite or large page may be a single enormous tool text string. Probe up to
+            // the inline tool text budget first so giant text outputs still refuse early into
+            // PartialOutput without buffering the whole page, while inline screenshot payloads
+            // proceed cleanly up to `limit`.
             let declared_large = length.is_some_and(|n| n > limit);
+            let probe_budget = (2 << 20) + (64 << 10);
             let probe = match length {
-                Some(n) if n <= limit && header("content-encoding").is_none() => limit,
-                // Unknown-length legacy responses grow only to the inline tool budget plus a
-                // small allowance for the page envelope before inspecting the in-flight token.
-                None => (2 << 20) + (64 << 10),
-                Some(n) if n <= limit => (2 << 20) + (64 << 10),
-                _ => 8 << 10,
+                Some(n) if n <= limit && n <= probe_budget && header("content-encoding").is_none() => limit,
+                Some(n) if n > limit => 8 << 10,
+                _ => probe_budget,
             };
             let mut reader = resp.body_mut().as_reader();
             let mut bytes = Vec::new();
@@ -123,6 +138,31 @@ impl Server {
             resp.body_mut().with_config().limit(limit).read_to_vec().map_err(|e| fail(transport(e)))?
         };
         Ok(Answer { status, content_type, location, body, first_byte })
+    }
+
+    /// Reads a session message page with optional `media:` ref negotiation (`explicit_open`) and
+    /// optional elevated single-message body budget (`single_message`) for messages packed with
+    /// inline screenshot results. Speculative background prefetches pass `explicit_open = false`
+    /// so unvisited server locations are never initialized as a side effect of a read.
+    pub fn read_message_page(
+        &self,
+        path: &str,
+        explicit_open: bool,
+        single_message: bool,
+    ) -> Result<(Value, crate::client::ReadTiming), WireError> {
+        let caps;
+        let headers: &[(&str, &str)] = if self.media_refs || explicit_open {
+            caps = [("X-OpenCode-Capabilities", crate::client::MEDIA_CAPABILITY)];
+            &caps
+        } else {
+            &[]
+        };
+        let limit = if single_message { SINGLE_MESSAGE_INLINE_LIMIT } else { MESSAGE_INLINE_LIMIT };
+        let timeout = if single_message { Duration::from_secs(60) } else { Duration::from_secs(30) };
+        let answer = self.exchange_with_limit("GET", path, None, Some(timeout), headers, limit)?;
+        let first_byte = answer.first_byte;
+        let (value, bytes, parsing) = answer.json("GET", path)?;
+        Ok((value, crate::client::ReadTiming { first_byte, bytes, parsing }))
     }
 
     pub(crate) fn dress<B>(&self, mut req: ureq::RequestBuilder<B>, headers: &[(&str, &str)], timeout: Option<Duration>) -> ureq::RequestBuilder<B> {

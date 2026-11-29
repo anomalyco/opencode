@@ -10,7 +10,7 @@ use opencode_kit::client::Server;
 use rune::time::Instant;
 use serde_json::Value;
 
-use super::Fetch;
+use super::{Fetch, FetchOpts};
 
 /// The reader's ask for `path` takes this read's answer instead of asking again, while it is
 /// fresh: the answer may still be on its way, and the reader waits for it as it would for its own.
@@ -44,8 +44,10 @@ impl Early {
 /// The live reader's reads of `server`, the first for `early`'s path answered by it.
 pub(super) fn fetch(server: Server, early: Option<Early>) -> Fetch {
     let early = Mutex::new(early);
-    Arc::new(move |path| {
-        let taken = {
+    Arc::new(move |path, opts: FetchOpts| {
+        let taken = if opts.single_message {
+            None
+        } else {
             let mut slot = early.lock().unwrap_or_else(PoisonError::into_inner);
             match &*slot {
                 Some(e) if e.asked.elapsed() >= FRESH => {
@@ -60,7 +62,7 @@ pub(super) fn fetch(server: Server, early: Option<Early>) -> Fetch {
         if let Some(Ok(Some(value))) = taken.map(|early| early.answer.recv()) {
             return Ok(value);
         }
-        server.read_timed(path).map(|(value, t)| {
+        server.read_message_page(path, opts.explicit_open, opts.single_message).map(|(value, t)| {
             crate::telemetry::note_read(t.first_byte, t.bytes, t.parsing);
             value
         })

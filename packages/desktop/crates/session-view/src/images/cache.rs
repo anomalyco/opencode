@@ -22,6 +22,13 @@ pub const MD_MAX_PT: f32 = 720.0;
 /// Maximum logical side (points) for favicons.
 pub const FAVICON_MAX_PT: f32 = 32.0;
 
+/// Maximum number of newest attachments eagerly prepared/awaited on session open
+/// (`prepare_images` and `MediaStore::transcript_ready`). Bounded well below `PIXEL_BUDGET` so
+/// screenshot-heavy sessions never decode off-screen images on the UI thread or self-evict.
+pub(super) const PREPARE_MAX_IMAGES: usize = 6;
+/// Maximum decoded thumbnail pixel budget eagerly prepared/awaited on session open.
+pub(super) const PREPARE_PIXEL_BUDGET: usize = 12 << 20;
+
 /// Maximum decoded CPU pixel bytes kept in `MediaStore` (inline + `media:` refs combined).
 pub const PIXEL_BUDGET: usize = 48 << 20;
 /// Tighter decoded pixel budget kept when resting (leaves room for a full 2× viewport).

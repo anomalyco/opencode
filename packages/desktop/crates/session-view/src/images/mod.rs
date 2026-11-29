@@ -118,12 +118,12 @@ pub fn prepare_images(messages: &[Message], cache: &ImageCache) -> Vec<PreparedI
     let mut prepared = Vec::new();
     let mut weight = 0usize;
     let mut add = |f: &Attachment| {
-        if !decodable(&f.mime) || f.media.is_some() || prepared.len() >= 6 {
+        if !decodable(&f.mime) || f.media.is_some() || f.bytes.is_empty() || prepared.len() >= cache::PREPARE_MAX_IMAGES {
             return;
         }
         let size = dimensions(&f.bytes);
         let w = scaled_weight(size, max_px);
-        if weight + w > 12 << 20 {
+        if weight + w > cache::PREPARE_PIXEL_BUDGET {
             return;
         }
         weight += w;
@@ -264,32 +264,33 @@ impl MediaStore {
         }
     }
 
-    /// Start uncached/ref reads in the newest message window too. Older history stays
-    /// demand-loaded; preparing a page is not the same as finishing its image decodes.
+    /// Start uncached/ref reads in the newest visible window, matching `prepare_images`'s
+    /// newest-first cap and pixel budget so excess screenshots stay demand-loaded on mount
+    /// instead of hashing on the UI thread or self-evicting `PIXEL_BUDGET` while opening.
     pub fn transcript_ready(&self, t: &Transcript) -> bool {
         use opencode_kit::model::{Part, user_files};
-        let mut ready = true;
+        let max_px = target_px(THUMB_MAX_PT, display_scale());
+        let (mut ready, mut checked, mut weight) = (true, 0usize, 0usize);
         let mut check = |f: &Attachment| {
-            if !decodable(&f.mime) {
+            if !decodable(&f.mime) || (f.media.is_none() && f.bytes.is_empty()) || checked >= cache::PREPARE_MAX_IMAGES {
                 return;
             }
-            let loaded = self.image(f).is_some_and(|i| i.is_ready())
+            let w = scaled_weight(self.natural_size(f), max_px);
+            if weight + w > cache::PREPARE_PIXEL_BUDGET {
+                return;
+            }
+            checked += 1;
+            weight += w;
+            ready &= self.image(f).is_some_and(|i| i.is_ready())
                 || matches!(self.fetched(f), Some(Fetched::Failed(_)));
-            ready &= loaded;
         };
         for message in t.messages.iter().rev().take(LATEST) {
             match message {
-                Message::User { id, .. } => {
-                    for file in user_files(id).iter() {
-                        check(file);
-                    }
-                }
+                Message::User { id, .. } => user_files(id).iter().rev().for_each(&mut check),
                 Message::Assistant(a) => {
-                    for part in &a.parts {
+                    for part in a.parts.iter().rev() {
                         if let Part::Tool { files, .. } = part {
-                            for file in files {
-                                check(file);
-                            }
+                            files.iter().rev().for_each(&mut check);
                         }
                     }
                 }
@@ -487,6 +488,9 @@ impl MediaStore {
             return Some(img);
         }
 
+        if a.bytes.is_empty() {
+            return None;
+        }
         let key = (a.bytes.as_ptr() as usize, a.bytes.len());
         if let Some(entry) = self.images.borrow_mut().get_mut(&key)
             && entry.prepared.max_px >= wanted_px

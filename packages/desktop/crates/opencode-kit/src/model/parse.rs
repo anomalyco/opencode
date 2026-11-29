@@ -188,3 +188,12 @@ pub fn parse_messages(v: &Value) -> Vec<Message> {
     list.sort_by(|a, b| (i(&a["time"]["created"]), a["id"].as_str()).cmp(&(i(&b["time"]["created"]), b["id"].as_str())));
     list.into_iter().filter_map(parse_message).collect()
 }
+
+/// Owned variant of [`parse_messages`]: drops each message's JSON value immediately after its
+/// parts and base64 attachments are decoded so large inline screenshots aren't held twice in RAM.
+pub fn parse_messages_owned(mut v: Value) -> Vec<Message> {
+    let mut list = v.get_mut("data").and_then(Value::as_array_mut).map(std::mem::take).unwrap_or_default();
+    drop(v);
+    list.sort_by(|a, b| (i(&a["time"]["created"]), a["id"].as_str()).cmp(&(i(&b["time"]["created"]), b["id"].as_str())));
+    list.into_iter().filter_map(|m| parse_message(&m)).collect()
+}

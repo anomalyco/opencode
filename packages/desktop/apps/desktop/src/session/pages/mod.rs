@@ -218,8 +218,19 @@ impl QueueState {
     }
 }
 
+/// Per-request fetch options for session message pages.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FetchOpts {
+    /// True for explicit opened-session/history reads (opts into `media:` refs); false for
+    /// speculative prefetches so unvisited projects are never activated on the server.
+    pub explicit_open: bool,
+    /// True only on single-message fallback (`limit=1` or `/message/<id>`) after a multi-message
+    /// page exceeded the standard 32 MiB inline budget.
+    pub single_message: bool,
+}
+
 type Shared = Arc<(Mutex<QueueState>, Condvar)>;
-pub type Fetch = Arc<dyn Fn(&str) -> Result<Value, opencode_kit::wire_error::WireError> + Send + Sync>;
+pub type Fetch = Arc<dyn Fn(&str, FetchOpts) -> Result<Value, opencode_kit::wire_error::WireError> + Send + Sync>;
 pub type PageResult = Result<Arc<Page>, (Key, bridge::ReadOf, opencode_kit::wire_error::WireError)>;
 
 pub struct Pages {

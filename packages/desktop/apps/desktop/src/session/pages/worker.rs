@@ -9,7 +9,7 @@ use rune::Waker;
 use rune::time::Instant;
 use serde_json::Value;
 
-use super::{ENTRIES, Fetch, Job, LaneHealthEvent, MEMORY_BYTES, Page, PageResult, QueueEvent, QueueState, Shared, bridge, now};
+use super::{ENTRIES, Fetch, FetchOpts, Job, LaneHealthEvent, MEMORY_BYTES, Page, PageResult, QueueEvent, QueueState, Shared, bridge, now};
 
 /// Selects the next job for `foreground`'s lane: foreground picks newest-first; background serves
 /// explicit history/bridge page reads ahead of single-message re-reads and speculative prefetches.
@@ -69,12 +69,17 @@ pub(super) fn take_now(q: &Shared, foreground: bool) -> Option<Job> {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<PageResult>, wake: &Waker, images: &rune::ImageCache, foreground: bool, job: Job) -> bool {
     {
-        let publish = |value: Value, mut read: crate::telemetry::Read| {
+        let publish = |value: Value, mut read: crate::telemetry::Read, asked: usize| {
             let parsing = Instant::now();
-            let messages = if job.one { model::parse_message(&value["data"]).into_iter().collect() } else { model::parse_messages(&value) };
             let stubs = crate::context_window::stubs(&value);
             let cursor = value["cursor"]["next"].as_str().map(str::to_owned);
-            drop(value); // Free the JSON tree before decoding images to cut peak RAM.
+            // Consume `value` by ownership so each message's JSON base64 strings free before the
+            // next message decodes, cutting peak RAM on screenshot-heavy pages.
+            let messages = if job.one {
+                model::parse_message(&value["data"]).into_iter().collect()
+            } else {
+                model::parse_messages_owned(value)
+            };
             let preparing = Instant::now();
             let prepared = if job.cursor.is_none() { crate::attachments::prepare_images(&messages, images) } else { vec![] };
             let done = Instant::now();
@@ -84,7 +89,7 @@ pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<PageResult>, wake: &W
             read.thread = std::thread::current().name().unwrap_or("").to_owned();
             let wire = if read.bytes > 0 { read.bytes } else { read.inline_image_bytes + messages.len() * 1024 };
             let page = Arc::new(Page {
-                key: job.key.clone(), messages, stubs, asked: job.limit,
+                key: job.key.clone(), messages, stubs, asked,
                 cursor, history: job.cursor.is_some(), read_of: bridge::ReadOf::of(job.cursor.as_deref(), job.one),
                 bytes: wire + prepared.iter().map(|p| p.weight()).sum::<usize>(),
                 images: prepared,
@@ -108,27 +113,45 @@ pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<PageResult>, wake: &W
             }
             if out.send(Ok(page)).is_ok() { wake(); }
         };
-        let path = match &job.cursor {
-            Some(message) if job.one => format!("/api/session/{}/message/{message}", job.key.id),
-            Some(cursor) => format!("/api/session/{}/message?limit={}&cursor={}", job.key.id, job.limit, crate::switcher::encode(cursor)),
-            None => format!("/api/session/{}/message?limit={}&order=desc", job.key.id, job.limit),
-        };
+        let explicit_open = foreground || job.cursor.is_some();
+        let mut effective_limit = job.limit.max(1);
+        let mut single_large = false;
         let first = foreground && job.cursor.is_none();
         if first { rune::marks::mark("session.read.sent"); }
-        let mut start = Instant::now();
-        crate::telemetry::take_read();
-        let mut answer = fetch(&path);
-        for attempt in 0.. {
-            let Err(error) = &answer else { break };
-            if !foreground || !error.transient() { break; }
-            eprintln!("opencode-rune: session read failed, retrying: {error}");
-            q.0.lock().unwrap_or_else(PoisonError::into_inner).step(QueueEvent::Health(LaneHealthEvent::TransientFailure(now())));
-            wake();
-            if !pause(q, backoff(attempt)) { return false; }
+        let mut start;
+        let mut attempt = 0u32;
+        let answer = loop {
+            let path = match &job.cursor {
+                Some(message) if job.one => format!("/api/session/{}/message/{message}", job.key.id),
+                Some(cursor) => format!("/api/session/{}/message?limit={effective_limit}&cursor={}", job.key.id, crate::switcher::encode(cursor)),
+                None => format!("/api/session/{}/message?limit={effective_limit}&order=desc", job.key.id),
+            };
             start = Instant::now();
             crate::telemetry::take_read();
-            answer = fetch(&path);
-        }
+            match fetch(&path, FetchOpts { explicit_open, single_message: single_large }) {
+                Ok(value) => break Ok(value),
+                Err(error) => {
+                    if let opencode_kit::wire_error::WireKind::TooLarge { limit: cap, length } = error.kind {
+                        if !job.one && effective_limit > 1 {
+                            effective_limit = shrink_limit(effective_limit, cap, length);
+                            continue;
+                        }
+                        if explicit_open && !single_large {
+                            single_large = true;
+                            continue;
+                        }
+                    }
+                    if !foreground || !error.transient() {
+                        break Err(error);
+                    }
+                    eprintln!("opencode-rune: session read failed, retrying: {error}");
+                    q.0.lock().unwrap_or_else(PoisonError::into_inner).step(QueueEvent::Health(LaneHealthEvent::TransientFailure(now())));
+                    wake();
+                    if !pause(q, backoff(attempt)) { return false; }
+                    attempt = attempt.saturating_add(1);
+                }
+            }
+        };
         if answer.is_ok() { q.0.lock().unwrap_or_else(PoisonError::into_inner).step(QueueEvent::Health(LaneHealthEvent::Answered)); }
         match answer {
             Ok(value) => {
@@ -139,7 +162,7 @@ pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<PageResult>, wake: &W
                     (read.first_byte, read.bytes, read.json) = (Some(first_byte), bytes, Some((parsing, end)));
                     read.fetch = Some((start, parsing));
                 }
-                publish(value, read);
+                publish(value, read, effective_limit);
             }
             Err(error) => {
                 {
@@ -157,6 +180,19 @@ pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<PageResult>, wake: &W
         }
     }
     true
+}
+
+/// Shrinks a message page limit after `TooLarge` so screenshot-heavy pages split under the 32 MiB
+/// inline budget instead of failing the session load.
+fn shrink_limit(current: usize, cap: u64, length: Option<u64>) -> usize {
+    let half = (current / 2).max(1);
+    match length {
+        Some(len) if len > cap && cap > 0 => {
+            let scaled = (u128::from(current as u64) * u128::from(cap)) / (u128::from(len) * 2);
+            (scaled as usize).clamp(1, half)
+        }
+        _ => half,
+    }
 }
 
 /// 2 s, 4 s, then 8 s between reads.
