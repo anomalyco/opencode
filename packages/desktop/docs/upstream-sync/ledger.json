@@ -2,26 +2,26 @@
   "generated_at": "2026-11-30",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "f825fe34a8250475e7ce64b974f517add3387c0d",
+  "upstream_head": "a0c679a9f9026def4bf057d89095b189a7aa341a",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "fb046d73dc",
-  "post_1114_commit_count": 897,
-  "post_1114_in_ledger": 338,
-  "post_1114_skipped": 559,
+  "rune_desktop_head": "1df9948473",
+  "post_1114_commit_count": 899,
+  "post_1114_in_ledger": 339,
+  "post_1114_skipped": 560,
   "post_1114_skipped_breakdown": {
     "test-only": 40,
     "ci-bench-deps": 33,
     "docs-site-data": 96,
     "tui-only": 36,
     "cli-acp-only": 20,
-    "server-core-ai-codemode-internal": 334
+    "server-core-ai-codemode-internal": 335
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 359,
+  "total_ledger_rows": 360,
   "status_counts": {
     "have it": 267,
-    "not applicable": 90,
+    "not applicable": 91,
     "differs on purpose": 1,
     "partly": 1,
     "missing": 0
@@ -9025,6 +9025,33 @@
       "status": "not applicable",
       "status_evidence": "Not applicable to Rune desktop: internal TypeScript schema extraction for server/CLI machine API only; Rune desktop has no /api/experimental/machine UI consumer.",
       "depends_on": "UP-336",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-339",
+      "window": "post-1120",
+      "pr": 67154,
+      "sha": "427d8ccea8",
+      "title": "refactor(schema): type a machine's connection as websocket or iroh",
+      "merged": "2026-11-29",
+      "packages": [
+        "schema",
+        "client",
+        "cli",
+        "cli-rs",
+        "core",
+        "server"
+      ],
+      "main_files": [
+        "packages/client/src/effect/api/api.ts",
+        "packages/client/src/promise/generated/types.ts"
+      ],
+      "summary": "Types server/CLI machine connection metadata as a websocket or iroh union in packages/schema/src/machine.ts and regenerates TS/CLI SDK clients.",
+      "size": "XS",
+      "status": "not applicable",
+      "status_evidence": "Not applicable to Rune desktop: server/CLI machine connection schema and regenerated TS/CLI SDK types only; Rune desktop has no /api/experimental/machine UI consumer.",
+      "depends_on": "UP-338",
       "risks": "none",
       "workstream": "UPSTREAM"
     }
