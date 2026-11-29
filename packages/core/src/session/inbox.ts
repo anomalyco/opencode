@@ -92,15 +92,11 @@ const fromRow = (row: typeof SessionInboxTable.$inferSelect): Info => ({
   ...decodeItem(row),
 })
 
-const read = Effect.fnUntraced(function* (db: DatabaseService, row: typeof SessionInboxTable.$inferSelect) {
-  const [hydrated = row] = yield* SessionBlob.hydrateInbox(db, [row])
-  return fromRow(hydrated)
-})
-
 export const find = Effect.fn("SessionInbox.find")(function* (db: DatabaseService, id: SessionMessage.ID) {
   const row = yield* db.select().from(SessionInboxTable).where(eq(SessionInboxTable.id, id)).get().pipe(Effect.orDie)
   if (row === undefined) return undefined
-  return yield* read(db, row)
+  const [hydrated] = yield* SessionBlob.hydrateInbox(db, [row])
+  return hydrated && fromRow(hydrated)
 })
 
 const promotedFromMessage = Effect.fn("SessionInbox.promotedFromMessage")(function* (
@@ -239,7 +235,7 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
           .get()
           .pipe(Effect.orDie)
         if (pending) {
-          const item = yield* read(db, pending)
+          const item = fromRow(pending)
           if (item.type === "compaction") return item
           return yield* Effect.die(new Error(`Expected pending compaction ${pending.id}`))
         }
