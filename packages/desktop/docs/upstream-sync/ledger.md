@@ -1,9 +1,9 @@
 # Upstream Sync Ledger: `anomalyco/opencode` -> `anomalyco/opencode-rune`
 
 - **Updated:** 2026-11-30
-- **Upstream `origin/dev` audited:** `f6e0c2d083` -> `684a894cfa` (**906** post-14 Nov commits: **340** in ledger + **566** skipped) plus **15** pre-14 Nov carry-over rows (`3751be8138..f6e0c2d083`) and 6 owner-split sub-rows of `UP-095`.
-- **`opencode-rune` `origin/dev` checked:** `5b14a3519c`.
-- **Total ledger rows:** **361** - **267** have it, **92** not applicable, **1** differs on purpose, **1** partly, **0** missing.
+- **Upstream `origin/dev` audited:** `f6e0c2d083` -> `bdda7672c6` (**907** post-14 Nov commits: **341** in ledger + **566** skipped) plus **15** pre-14 Nov carry-over rows (`3751be8138..f6e0c2d083`) and 6 owner-split sub-rows of `UP-095`.
+- **`opencode-rune` `origin/dev` checked:** `79cb6714a5`.
+- **Total ledger rows:** **362** - **267** have it, **92** not applicable, **1** differs on purpose, **1** partly, **1** missing.
 - **Machine-readable twin:** `docs/upstream-sync/ledger.json` (generated together; identical rows).
 - **Status vs. Reviewed:** a row is **have it** only when its code is merged on `dev`; security-review tracking for browser rows lives in the separate **Reviewed** column.
 - **Open PR note column:** informational only (lists unmerged open PRs on `anomalyco/opencode-rune` that touch the same upstream PR; does not change row status).
@@ -27,8 +27,8 @@
 | **SCREENS-A** | 0 | 0 | 0 | _done_ |
 | **SCREENS-B** | 0 | 0 | 0 | _done_ |
 | **UPDATER** | 0 | 0 | 0 | _done_ |
-| **UPSTREAM** | 0 | 0 | 0 | |
-| **Total** | **0** | **1** | **1** | |
+| **UPSTREAM** | 1 | 0 | 1 | `UP-341` |
+| **Total** | **1** | **1** | **2** | |
 
 ## Browser Security Review Status (Tracked Separately in `Reviewed` Column)
 
@@ -407,3 +407,4 @@
 | UP-338 | #67052 (`f825fe34a8`)<br>refactor(schema): share the machine API types from @opencode/schema | 2026-11-29 | **schema, protocol, core, server, cli**<br>`packages/protocol/src/groups/machine.ts` | Moves machine API Effect schemas into packages/schema/src/machine.ts and reuses them across packages/{protocol,core,server,cli}. | XS | **not applicable** |  | Not applicable to Rune desktop: internal TypeScript schema extraction for server/CLI machine API only; Rune desktop has no /api/experimental/machine UI consumer. | UP-336 | none | UPSTREAM |  |
 | UP-339 | #67154 (`427d8ccea8`)<br>refactor(schema): type a machine's connection as websocket or iroh | 2026-11-29 | **schema, client, cli, cli-rs, core, server**<br>`packages/client/src/effect/api/api.ts`, `packages/client/src/promise/generated/types.ts` | Types server/CLI machine connection metadata as a websocket or iroh union in packages/schema/src/machine.ts and regenerates TS/CLI SDK clients. | XS | **not applicable** |  | Not applicable to Rune desktop: server/CLI machine connection schema and regenerated TS/CLI SDK types only; Rune desktop has no /api/experimental/machine UI consumer. | UP-338 | none | UPSTREAM |  |
 | UP-340 | #67162 (`62f9566e56`)<br>fix: re-gate model speeds behind model_speeds flag | 2026-11-29 | **core, schema, cli-rs, client**<br>`packages/client/src/promise/generated/types.ts` | Re-gates server-side model speed resolution behind the model_speeds feature flag in packages/core and packages/schema and regenerates OpenAPI/CLI/TS SDK types. | XS | **not applicable** |  | Not applicable to Rune desktop: server-side models-dev/schema flag and regenerated TS/CLI SDK types only; Rune desktop has 0 model_speeds flag checks. [verified-hunks] | none | none | UPSTREAM |  |
+| UP-341 | #67170 (`bdda7672c6`)<br>fix(app): show pre-filled prompt in deep-link confirmation dialog | 2026-11-29 | **app**<br>`packages/app/src/runtime/i18n/en.ts`, `packages/app/src/shell/deep-links/{deep-links.tsx,prompt-preview.ts}` | Shows a sanitized, 240-char/4-line clamped preview of any pre-filled prompt inside the deep-link folder confirmation dialog. | XS | **missing** | `apps/desktop/src/workspace/system/deep_links.rs`, `crates/opencode-i18n/locales/official/en.json` | Ported in open PR #1717 (head 80cec09065). | UP-252 | none | UPSTREAM | #1717 |

@@ -2,12 +2,12 @@
   "generated_at": "2026-11-30",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "684a894cfa95618a117b90fb92ea8b482f49a9d8",
+  "upstream_head": "bdda7672c60e6b7883498ca2ce7b5bad9738713a",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "5b14a3519c",
-  "post_1114_commit_count": 906,
-  "post_1114_in_ledger": 340,
+  "rune_desktop_head": "79cb6714a5",
+  "post_1114_commit_count": 907,
+  "post_1114_in_ledger": 341,
   "post_1114_skipped": 566,
   "post_1114_skipped_breakdown": {
     "test-only": 43,
@@ -18,13 +18,13 @@
     "server-core-ai-codemode-internal": 337
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 361,
+  "total_ledger_rows": 362,
   "status_counts": {
     "have it": 267,
     "not applicable": 92,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 0
+    "missing": 1
   },
   "rows": [
     {
@@ -9078,6 +9078,34 @@
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-341",
+      "window": "post-1120",
+      "pr": 67170,
+      "sha": "bdda7672c6",
+      "title": "fix(app): show pre-filled prompt in deep-link confirmation dialog",
+      "merged": "2026-11-29",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/runtime/i18n/en.ts",
+        "packages/app/src/shell/deep-links/deep-links.tsx",
+        "packages/app/src/shell/deep-links/prompt-preview.ts"
+      ],
+      "summary": "Shows a sanitized, 240-char/4-line clamped preview of any pre-filled prompt inside the deep-link folder confirmation dialog.",
+      "size": "XS",
+      "status": "missing",
+      "rune_files": [
+        "apps/desktop/src/workspace/system/deep_links.rs",
+        "crates/opencode-i18n/locales/official/en.json"
+      ],
+      "status_evidence": "Ported in open PR #1717 (head 80cec09065): adds prompt_preview (bidi strip + 240-char/4-line clamp), deepLink.open.prompt i18n key, deep-link-prompt UI block in dialog(), and --scene deep-link-confirm-prompt.",
+      "depends_on": "UP-252",
+      "risks": "none",
+      "workstream": "UPSTREAM",
+      "open_pr": "#1717"
     }
   ],
   "browser_security_review": {
