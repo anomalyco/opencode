@@ -387,7 +387,9 @@ describe("machine driver", () => {
       yield* worker.cut
       worker.forgetAfterHello(worker.runs[0].id)
       yield* worker.restore
-      expect(cause(yield* handle.exitCode.pipe(Effect.flip))).toBeInstanceOf(Machine.ProcessLost)
+      const lost = yield* handle.exitCode.pipe(Effect.flip)
+      expect(cause(lost)).toBeInstanceOf(Machine.ProcessLost)
+      expect(lost.message).toContain("gpu's worker refused to resume the process: unknown process")
       expect(cause(yield* Stream.runDrain(handle.all).pipe(Effect.flip))).toBeInstanceOf(Machine.ProcessLost)
     }),
   )
