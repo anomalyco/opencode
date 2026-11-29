@@ -52,17 +52,17 @@ export const trackSleeps = Effect.gen(function* () {
   let total = 0
   const clock: Clock.Clock = Object.assign(Object.create(Object.getPrototypeOf(base)), base, {
     sleep: (duration: Duration.Duration) =>
-      Effect.suspend(() => {
-        pending++
-        total++
-        return base.sleep(duration).pipe(
-          Effect.onExit(() =>
-            Effect.sync(() => {
-              pending--
-            }),
-          ),
-        )
-      }),
+      Effect.acquireUseRelease(
+        Effect.sync(() => {
+          pending++
+          total++
+        }),
+        () => base.sleep(duration),
+        () =>
+          Effect.sync(() => {
+            pending--
+          }),
+      ),
   })
   return { clock, pending: () => pending, total: () => total }
 })

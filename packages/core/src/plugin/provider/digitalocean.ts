@@ -133,7 +133,7 @@ export const DigitalOceanPlugin = define({
         const key = `digitalocean:${IntegrationConnection.key(connection)}`
         // An expired token cannot be refreshed, so it keeps the routers already loaded for the connection.
         if (credential.expires !== 0 && credential.expires <= (yield* Clock.currentTimeMillis))
-          return { connection, value: current.key === key ? current : { key, routers: [] } }
+          return { connection, value: current.key === key ? current : { key, routers: [] }, poll: false }
         const routers = yield* cache
           .get({
             key,
