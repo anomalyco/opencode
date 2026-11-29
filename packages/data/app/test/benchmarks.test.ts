@@ -24,6 +24,11 @@ describe("buildBenchmarkSeries", () => {
             { name: "SWE-Bench Pro", score: 80.3, metric: "resolve rate" },
             { name: "Terminal-Bench", version: "2.1", score: 88, metric: "success rate" },
             { name: "Terminal-Bench", version: "4.0", score: 55, metric: "score" },
+            { name: "DeepSWE", version: "1.1", score: 74.2, metric: "resolve rate" },
+            { name: "Humanity's Last Exam", score: 59, metric: "accuracy", variant: "no tools" },
+            { name: "Humanity's Last Exam", score: 64.5, metric: "accuracy", variant: "with tools" },
+            { name: "GPQA Diamond", score: 94.2, metric: "accuracy" },
+            { name: "BrowseComp", score: 85.4, metric: "accuracy" },
           ],
         },
         {
@@ -81,7 +86,14 @@ describe("buildBenchmarkSeries", () => {
     }
 
     const series = buildBenchmarkSeries(catalog)
-    expect(series.map((s) => s.id)).toEqual(["swe-bench-pro", "terminal-bench-2.1"])
+    expect(series.map((s) => s.id)).toEqual([
+      "swe-bench-pro",
+      "terminal-bench-2.1",
+      "deepswe-1.1",
+      "humanitys-last-exam",
+      "gpqa-diamond",
+      "browsecomp",
+    ])
 
     const swe = series[0]!
     expect(swe.entries.map((e) => [e.name, e.score, e.openWeights])).toEqual([

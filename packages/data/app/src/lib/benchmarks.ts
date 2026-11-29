@@ -5,7 +5,13 @@ import {
   type ModelCatalogBenchmark,
 } from "../routes/model-catalog"
 
-export type BenchmarkId = "swe-bench-pro" | "terminal-bench-2.1"
+export type BenchmarkId =
+  | "swe-bench-pro"
+  | "terminal-bench-2.1"
+  | "deepswe-1.1"
+  | "humanitys-last-exam"
+  | "gpqa-diamond"
+  | "browsecomp"
 
 export type BenchmarkEntry = {
   id: string
@@ -28,8 +34,6 @@ export type BenchmarkSeries = {
   entries: BenchmarkEntry[]
 }
 
-const BENCHMARK_LIMIT = 20
-
 const definitions: readonly {
   id: BenchmarkId
   label: string
@@ -44,6 +48,26 @@ const definitions: readonly {
     id: "terminal-bench-2.1",
     label: "Terminal-Bench 2.1",
     match: (b) => b.name === "Terminal-Bench" && b.version === "2.1",
+  },
+  {
+    id: "deepswe-1.1",
+    label: "DeepSWE 1.1",
+    match: (b) => b.name === "DeepSWE" && b.version === "1.1",
+  },
+  {
+    id: "humanitys-last-exam",
+    label: "Humanity's Last Exam",
+    match: (b) => b.name === "Humanity's Last Exam",
+  },
+  {
+    id: "gpqa-diamond",
+    label: "GPQA Diamond",
+    match: (b) => b.name === "GPQA Diamond",
+  },
+  {
+    id: "browsecomp",
+    label: "BrowseComp",
+    match: (b) => b.name === "BrowseComp",
   },
 ]
 
@@ -95,7 +119,7 @@ export function buildBenchmarkSeries(catalog: ModelCatalog): BenchmarkSeries[] {
       return {
         id: def.id,
         label: def.label,
-        entries: deduped.slice(0, BENCHMARK_LIMIT),
+        entries: deduped,
       }
     })
     .filter((series) => series.entries.length > 0)
