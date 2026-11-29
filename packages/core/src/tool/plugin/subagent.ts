@@ -170,7 +170,7 @@ export const Plugin = {
                     existing === undefined
                       ? ["You are a subagent spawned by another session.", input.prompt].join("\n")
                       : input.prompt,
-                  // The child reads its parent from here, and a client shows the prompt as coming from it.
+                  // Clients show every prompt as coming from the parent; follow-ups also surface sessionID via originFraming (initial spawns keep the spawn prefix).
                   metadata: {
                     origin: { type: "session", sessionID: context.sessionID } satisfies MessageOrigin.Session,
                   },

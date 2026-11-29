@@ -69,8 +69,8 @@ export type ToolFileSource = {
   peek: (input: ToolFileInput) => string | undefined
 }
 
-/** The host's automations page: the address a link carries, and the in-app navigation it runs instead. */
-export type AutomationsRoute = { href: string; open: () => void }
+/** The host's automations page: the address a link carries, the in-app navigation, and optional name lookup. */
+export type AutomationsRoute = { href: string; open: () => void; name?: (id: string) => string | undefined }
 
 export const {
   use: useData,

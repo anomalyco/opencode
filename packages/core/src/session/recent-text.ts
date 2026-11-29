@@ -2,6 +2,7 @@ export * as SessionRecentText from "./recent-text.js"
 
 import { MessageOrigin } from "@opencode/schema/message-origin"
 import type { SessionMessage } from "./message.js"
+import { OriginFormat } from "./origin-format.js"
 import type { SessionStored } from "./stored.js"
 
 const TOOL_OUTPUT_MAX_CHARS = 1_250
@@ -22,13 +23,13 @@ const userLabel = (message: { metadata?: Record<string, unknown> }) => {
   if (origin === undefined) return "[User]"
   switch (origin.type) {
     case "session":
-      return `[From session ${origin.sessionID}]`
+      return `[From session ${OriginFormat.sanitizeInline(origin.sessionID)}]`
     case "automation":
-      return `[Automation ${origin.automationID}${origin.run === undefined ? "" : ` #${origin.run}`}]`
+      return `[Automation ${OriginFormat.sanitizeInline(origin.automationID)}${origin.run === undefined ? "" : ` #${origin.run}`}]`
     case "voice":
       return "[Voice]"
     case "external":
-      return `[External (${origin.label})]`
+      return `[External (${OriginFormat.sanitizeInline(origin.label)})]`
   }
 }
 

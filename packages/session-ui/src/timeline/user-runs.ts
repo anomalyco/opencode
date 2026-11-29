@@ -1,4 +1,5 @@
 import type { SessionMessageAssistant, SessionMessageInfo } from "@opencode/client/promise"
+import { MessageOrigin } from "@opencode/schema/message-origin"
 import { Predicate } from "effect"
 import type { TimelineRow } from "./timeline-row"
 
@@ -30,11 +31,13 @@ export function userMessageRuns(
   messages: readonly SessionMessageInfo[],
   member: (messageID: string) => UserRunMember | undefined,
 ) {
-  const segments = boundarySegments(messages)
+  const { segments, origins } = scanMessages(messages)
   const members = rows.filter((row) => !Predicate.isTagged(row, "TurnGap"))
 
   const joins = (above: TimelineRow.TimelineRow | undefined, below: TimelineRow.TimelineRow | undefined) => {
     if (!Predicate.isTagged(above, "UserMessage") || !Predicate.isTagged(below, "UserMessage")) return false
+
+    if (origins.has(above.userMessageID) || origins.has(below.userMessageID)) return false
     const upper = member(above.userMessageID)
     const lower = member(below.userMessageID)
 
@@ -67,9 +70,10 @@ export function userMessageRuns(
   )
 }
 
-/** Each user message's count of agent, model, location and compaction boundaries before it. */
-function boundarySegments(messages: readonly SessionMessageInfo[]) {
+/** Each user message's boundary segment and the IDs of origin-bearing messages that never join a run. */
+function scanMessages(messages: readonly SessionMessageInfo[]) {
   const segments = new Map<string, number>()
+  const origins = new Set<string>()
   let segment = 0
   messages.forEach((message) => {
     if (
@@ -80,8 +84,12 @@ function boundarySegments(messages: readonly SessionMessageInfo[]) {
     )
       segment += 1
 
-    if (message.type === "user") segments.set(message.id, segment)
+    if (message.type === "user") {
+      segments.set(message.id, segment)
+
+      if (MessageOrigin.read(message.metadata) !== undefined) origins.add(message.id)
+    }
   })
 
-  return segments
+  return { segments, origins }
 }

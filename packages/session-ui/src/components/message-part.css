@@ -159,31 +159,53 @@
     color: var(--v2-icon-icon-muted);
   }
 
-  /* A prompt another Session, an automation or an outside source sent is incoming: left aligned, quiet, and never
-     the user's own right-aligned bubble. Its header names the source, and the body is theirs, not the user's. */
-  [data-slot="user-message-origin"] {
-    align-self: flex-start;
-    margin-inline-end: auto;
-    width: fit-content;
-    max-width: min(82%, 64ch);
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    padding: 8px 12px;
-    border-radius: 10px;
-    background: var(--v2-background-bg-layer-01);
-    border: 0.5px solid var(--v2-border-border-base);
+  /* A prompt another Session, an automation or an outside source sent is incoming: start-aligned, quiet, and never
+     the user's own end-aligned bubble. It reuses the user-message body, fold, menu and hover meta. */
+  &[data-incoming] {
+    align-items: flex-start;
+
+    [data-slot="user-message-attachments"] {
+      justify-content: flex-start;
+      margin-inline-start: 0;
+    }
+
+    [data-slot="user-message-body"] {
+      margin-inline-start: 0;
+      align-items: flex-start;
+    }
+
+    [data-slot="user-message-text"] {
+      --user-message-bubble: var(--v2-background-bg-layer-01);
+      background: var(--user-message-bubble);
+      border: 0.5px solid var(--v2-border-border-base);
+    }
+
+    [data-slot="user-message-copy-wrapper"],
+    [data-slot="user-message-meta-wrap"] {
+      justify-content: flex-start;
+    }
+
+    [data-slot="user-message-meta"] {
+      justify-content: flex-start;
+      text-align: start;
+    }
   }
 
   [data-slot="user-message-origin-header"] {
     display: flex;
     align-items: center;
     min-width: 0;
+    padding-inline-end: 24px;
     font-size: 12px;
     font-weight: 440;
     line-height: 18px;
     letter-spacing: 0.05px;
+    white-space: normal;
     color: var(--v2-text-text-faint);
+
+    &:has(~ :not([data-slot="user-message-menu"])) {
+      margin-bottom: 2px;
+    }
   }
 
   [data-slot="user-message-origin-label"],
@@ -208,13 +230,6 @@
       outline-offset: 2px;
       border-radius: 4px;
     }
-  }
-
-  [data-slot="user-message-origin-body"] {
-    white-space: pre-wrap;
-    word-break: break-word;
-    unicode-bidi: plaintext;
-    color: var(--v2-text-text-base);
   }
 
   /* A spoken prompt keeps its bubble; this only names how it arrived, under the bubble, with its transcript. */
@@ -285,7 +300,7 @@
     word-break: break-word;
     overflow: hidden;
     unicode-bidi: plaintext;
-    background: var(--v2-background-bg-layer-02);
+    background: var(--user-message-bubble, var(--v2-background-bg-layer-02));
     border: none;
     padding: 8px 12px;
     border-radius: 10px;
@@ -650,7 +665,7 @@
      float also widens a short bubble, so a one-word prompt stays readable. 20px spans the 20px button, less the 12px
      text padding it overlaps, plus a 4px gap at the 8px inset. */
   @media not (hover: hover) {
-    [data-slot="user-message-text"]:has(> [data-slot="user-message-menu"])::before {
+    &:not([data-incoming]) [data-slot="user-message-text"]:has(> [data-slot="user-message-menu"])::before {
       content: "";
       float: inline-end;
       width: 20px;
@@ -2164,7 +2179,7 @@
   font-weight: 440;
 
   [data-slot="user-message-text"] {
-    background: var(--v2-background-bg-layer-02);
+    background: var(--user-message-bubble, var(--v2-background-bg-layer-02));
     color: var(--v2-text-text-base);
   }
 

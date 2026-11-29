@@ -1,4 +1,5 @@
 import type { SessionMessageInfo, SessionMessageUser } from "@opencode/client/promise"
+import { MessageOrigin } from "@opencode/schema/message-origin"
 
 export function selectSessionUserMessages(messages: SessionMessageInfo[]) {
   return messages.filter((message): message is SessionMessageUser => message.type === "user")
@@ -6,13 +7,17 @@ export function selectSessionUserMessages(messages: SessionMessageInfo[]) {
 
 /**
  * The latest prompt, unless the model has already answered it with text or a tool call, or something else has run
- * since: a shell command, a compaction and a synthetic prompt each start a run of their own.
+ * since: a shell command, a compaction and a synthetic prompt each start a run of their own. Incoming prompts from
+ * automations, other sessions or external sources are never restored into the user's composer.
  */
 export function selectUnansweredPrompt(messages: SessionMessageInfo[]) {
   const index = messages.findLastIndex((message) => message.type === "user")
   const message = messages[index]
 
   if (message?.type !== "user") return
+  const origin = MessageOrigin.read(message.metadata)
+
+  if (origin !== undefined && origin.type !== "voice") return
 
   const answered = messages.slice(index + 1).some((item) => {
     if (item.type === "shell" || item.type === "compaction" || item.type === "synthetic") return true

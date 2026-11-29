@@ -2,6 +2,7 @@ import { DataProvider, type ToolFileSource, type TurnDiffInput } from "@opencode
 import { MarkdownProvider, type ReadMarkdownImage } from "@opencode/session-ui/context/markdown"
 import { useNavigate, useParams } from "@solidjs/router"
 import { createEffect, createMemo, createSignal, on, onCleanup, untrack, type ParentProps } from "solid-js"
+import { useAutomationSource } from "@/automations/source"
 import { useProviders } from "@/providers/catalog/providers"
 import { LocalProvider } from "@/providers/models/selection"
 import type { ServerConnection } from "@/runtime/server/registry"
@@ -44,7 +45,11 @@ export function SessionUIProvider(
   const tabs = useTabs()
   const language = useLanguage()
   const settings = useSettings()
+  const automationSource = useAutomationSource()
   const directory = () => props.directory
+
+  const automationName = (id: string) =>
+    automationSource.entries().find((entry) => entry.server === props.server && entry.row.id === id)?.row.name
 
   const readImage = createMemo<ReadMarkdownImage>(() => {
     const dir = directory()
@@ -272,7 +277,7 @@ export function SessionUIProvider(
         turnDiff={turnDiff()}
         onNavigateToSession={navigateToSession}
         onSessionHref={href}
-        automations={{ href: "/automations", open: () => navigate("/automations") }}
+        automations={{ href: "/automations", open: () => navigate("/automations"), name: automationName }}
       >
         <MarkdownProvider
           readImage={readImage()}

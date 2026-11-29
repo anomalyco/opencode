@@ -95,7 +95,10 @@ describe("command subagents", () => {
         expect(yield* sessions.context(parent.id)).toEqual([])
         expect(yield* llm.requests()).toHaveLength(1)
         expect((yield* sessions.context(child.id)).filter((message) => message.type === "user")).toMatchObject([
-          { text: "You are a subagent spawned by another session.\nReview changes: ready" },
+          {
+            text: "You are a subagent spawned by another session.\nReview changes: ready",
+            metadata: { origin: { type: "session", sessionID: parent.id } },
+          },
         ])
         yield* gate.release
         yield* llm.wait(2)

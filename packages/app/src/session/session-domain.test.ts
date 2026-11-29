@@ -55,3 +55,26 @@ test("the latest prompt is not unanswered once something else has run after it",
 
   expect(selectUnansweredPrompt([user("msg_a"), { ...assistant, id: "msg_b" }, shell])).toBeUndefined()
 })
+
+test("incoming origin prompts are not restored on stop, while voice prompts still are", () => {
+  const withMeta = (id: string, metadata: SessionMessageUser["metadata"]): SessionMessageUser => ({
+    ...user(id),
+    metadata,
+  })
+
+  expect(
+    selectUnansweredPrompt([withMeta("msg_a", { origin: { type: "automation", automationID: "aut_1" } })]),
+  ).toBeUndefined()
+  expect(
+    selectUnansweredPrompt([withMeta("msg_a", { origin: { type: "session", sessionID: "ses_parent" } })]),
+  ).toBeUndefined()
+  expect(
+    selectUnansweredPrompt([withMeta("msg_a", { origin: { type: "external", label: "GitHub" } })]),
+  ).toBeUndefined()
+  expect(
+    selectUnansweredPrompt([withMeta("msg_a", { automation: { id: "aut_1" } })]),
+  ).toBeUndefined()
+  expect(
+    selectUnansweredPrompt([withMeta("msg_a", { origin: { type: "voice", label: "iPhone" } })])?.id,
+  ).toBe("msg_a")
+})
