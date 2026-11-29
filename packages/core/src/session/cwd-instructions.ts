@@ -127,7 +127,7 @@ const layer = Layer.effect(
       ) {
         if (!cwd || !discovery.project || coveredByDiscovery(cwd)) return source(Effect.succeed(Instructions.removed))
         // Do not wake a cold or lazy sandbox just to probe for AGENTS.md before the model calls a tool.
-        if (!(yield* environments.ready(cwd.environment.id)))
+        if ((yield* environments.availability(cwd.environment.id))._tag !== "Ready")
           return source(
             hasStoredInstructions(sessionID).pipe(
               Effect.map((stored) => (stored ? Instructions.unavailable : Instructions.removed)),

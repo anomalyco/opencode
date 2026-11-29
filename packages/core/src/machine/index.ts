@@ -3,12 +3,15 @@ export * as Machine from "./index.js"
 export {
   type Connection,
   ConnectionInfo,
+  describeRefusal,
   type Interface,
   make,
   NotSent,
+  Offline,
   PeerFailed,
   type PeerRequest,
   ProcessLost,
+  Refusal,
   rules,
   Unknown,
 } from "./driver.js"

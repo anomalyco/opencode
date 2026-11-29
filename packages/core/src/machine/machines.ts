@@ -117,6 +117,10 @@ export interface Interface {
    * proved, never one the worker named.
    */
   readonly connect: (id: Environment.ID, connection: Machine.Connection) => Effect.Effect<void, NotFound>
+  /** Records why the machine's worker was refused, until it next connects. */
+  readonly refuse: (id: Environment.ID, reason: Machine.Refusal) => Effect.Effect<void>
+  /** Succeeds while the machine's worker is connected, otherwise fails with `NotSent` saying why it is not. */
+  readonly ready: (id: Environment.ID) => Effect.Effect<void, NotFound | Machine.NotSent>
   /** Prints one join string for this machine, good once and for five minutes. A second invite replaces the first. */
   readonly invite: (
     id: Environment.ID,
@@ -339,14 +343,20 @@ const layer = Layer.effect(
       home: Effect.fn("Machines.home")(function* (id) {
         const machine = instances.get(id)
         if (!machine) return yield* new NotFound({ machine: id })
-        const hello = machine.hello()
-        if (!hello) return yield* new Machine.NotSent({ machine: id })
-        return hello.home
+        return (yield* machine.connected).home
       }),
       connect: Effect.fn("Machines.connect")(function* (id, connection) {
         const machine = instances.get(id)
         if (!machine) return yield* new NotFound({ machine: id })
         yield* machine.connect(connection)
+      }),
+      refuse: Effect.fn("Machines.refuse")(function* (id, reason) {
+        instances.get(id)?.refuse(reason)
+      }),
+      ready: Effect.fn("Machines.ready")(function* (id) {
+        const machine = instances.get(id)
+        if (!machine) return yield* new NotFound({ machine: id })
+        yield* machine.connected
       }),
       invite: Effect.fn("Machines.invite")(function* (id, options) {
         // The yields come first, so only the checks and the `set` below hold the name's invitation lock.

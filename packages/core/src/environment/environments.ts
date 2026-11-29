@@ -22,12 +22,19 @@ export interface Interface {
   readonly lookup: (id: Environment.ID) => Effect.Effect<Environment.Interface, Machines.NotFound | Workspace.NotFound>
   /** Whether an environment prefix is known (local, any workspace ID, or a registered paired machine). */
   readonly has: (id: Environment.ID) => Effect.Effect<boolean>
-  /**
-   * Whether an environment is currently reachable in memory without waking a cold/lazy sandbox: a machine only while
-   * its worker is connected.
-   */
-  readonly ready: (id: Environment.ID) => Effect.Effect<boolean>
+  /** Whether an environment can take work right now, asked without waking a cold sandbox. */
+  readonly availability: (id: Environment.ID) => Effect.Effect<Availability>
 }
+
+export type Availability =
+  | { readonly _tag: "Ready" }
+  /** Not running now, and woken by its first operation. */
+  | { readonly _tag: "Cold" }
+  /** Cannot take work, as `error` says: a machine whose worker is offline, or one that does not exist. */
+  | { readonly _tag: "Unavailable"; readonly error: Error }
+
+const ready: Availability = { _tag: "Ready" }
+const cold: Availability = { _tag: "Cold" }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Environments") {}
 
@@ -63,10 +70,13 @@ const layer = Layer.effect(
         if (id === Environment.localID || Workspace.isID(id)) return true
         return (yield* machines.list()).some((info) => info.id === id)
       }),
-      ready: Effect.fn("Environments.ready")(function* (id: Environment.ID) {
-        if (id === Environment.localID) return true
-        if (Workspace.isID(id)) return yield* workspaces.connected(id)
-        return (yield* machines.list()).some((info) => info.id === id && info.online)
+      availability: Effect.fn("Environments.availability")(function* (id: Environment.ID) {
+        if (id === Environment.localID) return ready
+        if (Workspace.isID(id)) return (yield* workspaces.connected(id)) ? ready : cold
+        return yield* machines.ready(id).pipe(
+          Effect.as(ready),
+          Effect.catch((error) => Effect.succeed<Availability>({ _tag: "Unavailable", error })),
+        )
       }),
     })
   }),
