@@ -142,6 +142,7 @@ that may need cleanup at startup. It does not log grant tokens.
 - If a machine was removed or its paired key changed, cleanup cannot be
   confirmed through its replacement. Check the original worker, then forget the
   record with `force`.
+- If the home cannot read the stored record, only `force` clears it.
 - If creation did not receive a reply, a worker might still process it after a
   revoke. `unforward` requests cleanup but keeps reporting an unknown outcome
   and keeps the ID, even when both revokes return. Check the original workers.

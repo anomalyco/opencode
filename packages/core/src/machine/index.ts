@@ -7,6 +7,7 @@ export {
   make,
   NotSent,
   PeerFailed,
+  PeerTimeout,
   type PeerRequest,
   ProcessLost,
   rules,

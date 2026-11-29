@@ -106,9 +106,9 @@ export const LOCAL_PEER_REASON = "the server itself is not a machine peer"
 const cleanupHint = (id: string) => `machine.unforward with id ${id}`
 
 /**
- * A forward the home cannot confirm: an unreadable record, a machine or key that changed, an unconfirmed revoke, or
- * creation that never returned. The id and whether creation is still in flight are values, so a caller can retry
- * cleanup without reading the message.
+ * A forward the home cannot confirm: a machine or key that changed, an unconfirmed revoke, or creation that never
+ * returned. The id and whether creation is still in flight are values, so a caller can retry cleanup without reading
+ * the message.
  */
 export class ForwardUnknown extends Machine.Unknown {
   readonly forwardID: string
@@ -124,6 +124,15 @@ export class ForwardUnknown extends Machine.Unknown {
     if (this.pending)
       return `Forward creation may still be in progress. Cleanup was requested but cannot be confirmed; check the original workers. ID: ${this.forwardID}.`
     return `The forward's outcome is unknown. Use ${cleanupHint(this.forwardID)} to request cleanup, or with force to forget the record.`
+  }
+}
+
+/** A stored forward record this home cannot read. Only `force` can forget it. */
+export class ForwardRecordInvalid extends Schema.TaggedError<ForwardRecordInvalid>()("Machines.ForwardRecordInvalid", {
+  forwardID: Schema.String,
+}) {
+  override get message() {
+    return `The stored forward ${this.forwardID} cannot be read. Use machine.unforward with force to forget it.`
   }
 }
 
@@ -168,7 +177,10 @@ export interface Interface {
    * Ends a forward. False when there was no such forward; an unconfirmed revoke keeps the id for another attempt.
    * `force` forgets the record without contacting the workers, for cleanup this home can no longer confirm.
    */
-  readonly unforward: (id: string, options?: { readonly force?: boolean }) => Effect.Effect<boolean, Machine.Unknown>
+  readonly unforward: (
+    id: string,
+    options?: { readonly force?: boolean },
+  ) => Effect.Effect<boolean, Machine.Unknown | ForwardRecordInvalid>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Machines") {}
@@ -250,7 +262,7 @@ const layer = Layer.effect(
     // A crash can occur before the caller receives the ID. Report records without exposing their grant tokens.
     yield* scan(FORWARD_PREFIX, (entry) =>
       Effect.logWarning(
-        `Forward may still be active; use ${cleanupHint(entry.key.slice(FORWARD_PREFIX.length))} to request cleanup.`,
+        `Forward may still be active; use ${cleanupHint(entry.key.slice(FORWARD_PREFIX.length))} to request cleanup, or force to forget it.`,
       ).pipe(Effect.as(Option.none())),
     )
 
@@ -349,8 +361,7 @@ const layer = Layer.effect(
         return true
       }
       const decoded = decodeForward(value)
-      if (Option.isNone(decoded))
-        return yield* new ForwardUnknown({ machine: Environment.ID.make("unknown"), forwardID: id })
+      if (Option.isNone(decoded)) return yield* new ForwardRecordInvalid({ forwardID: id })
       const forward = decoded.value
       // Revoke whichever ends are still the workers this record was made with. A removed machine or a replaced key is
       // skipped, because its grant must never go to the replacement, while the other end is still revoked.

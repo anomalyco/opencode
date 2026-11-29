@@ -1116,7 +1116,7 @@ it.effect("forgets a forward record it can no longer read", () =>
         const kv = yield* KV.Service
         const id = crypto.randomUUID()
         yield* kv.set(`machine.forward:${id}`, { unreadable: true })
-        expect(yield* machines.unforward(id).pipe(Effect.flip)).toBeInstanceOf(Machines.ForwardUnknown)
+        expect(yield* machines.unforward(id).pipe(Effect.flip)).toBeInstanceOf(Machines.ForwardRecordInvalid)
         expect(yield* machines.unforward(id, { force: true })).toBe(true)
         expect(yield* machines.unforward(id)).toBe(false)
       }),

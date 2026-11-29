@@ -48,6 +48,7 @@ it.effect("reports unanswered peer link setup and cleanup instead of waiting for
     for (const peer of peers) {
       expect(peer.pollUnsafe()).toBeDefined()
       const error = yield* Fiber.join(peer)
+      expect(error).toBeInstanceOf(Machine.PeerTimeout)
       expect(error).toBeInstanceOf(Machine.Unknown)
       expect(error.message).toContain("peer request")
       expect(error.message).toContain("unknown")

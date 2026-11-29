@@ -50,7 +50,8 @@ export class Unknown extends Schema.TaggedError<Unknown>()("Machine.Unknown", { 
   }
 }
 
-class PeerTimeout extends Unknown {
+/** A peer control request that did not answer within the control deadline, so its outcome is unknown. */
+export class PeerTimeout extends Unknown {
   override get message() {
     return `${this.machine}'s peer request timed out; the outcome is unknown`
   }
