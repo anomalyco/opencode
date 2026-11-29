@@ -47,6 +47,8 @@ pub struct Launch {
 /// The shared context. Held as `Rc<Tui>`; widget callbacks keep a [`Weak`].
 pub struct Tui {
     pub app: App,
+    #[cfg(windows)]
+    console_defaults: Cell<Option<(usize, usize)>>,
     pub router: opencode_plugin::interact::Router,
     pub plugin_overlays: View,
     pub data: Data,
@@ -380,8 +382,17 @@ impl Tui {
         self.app.request_redraw();
     }
 
+    fn console_colors(&self) -> Option<TerminalColors> {
+        #[cfg(windows)]
+        if let Some(defaults) = self.console_defaults.get() {
+            let palette = opencode_util::win::console_palette(std::io::stdout())?;
+            return Some(console_colors(palette, defaults));
+        }
+        None
+    }
+
     pub fn theme_changed(&self) {
-        let (effects, error) = {
+        let (mut effects, error) = {
             let mut theme = self.theme.borrow_mut();
             (theme.take_effects(), theme.take_error())
         };
@@ -389,7 +400,13 @@ impl Tui {
             self.toasts.theme_error(error);
         }
         if effects.contains(&Effect::ProbePalette) {
-            self.app.refresh_palette();
+            if let Some(colors) = self.console_colors() {
+                let mut theme = self.theme.borrow_mut();
+                theme.palette(colors);
+                effects.extend(theme.take_effects());
+            } else {
+                self.app.refresh_palette();
+            }
         }
         if let Some(files) = self.files.clone() {
             let effects: Vec<Effect> =
@@ -541,6 +558,8 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
     let tui = Rc::new_cyclic(|this: &Weak<Tui>| Tui {
         local: crate::local::Local::new(app, data.clone(), dialogs.clone(), toasts.clone(), local_files, this.clone()),
         app: app.clone(),
+        #[cfg(windows)]
+        console_defaults: Cell::new(None),
         router: Default::default(),
         plugin_overlays,
         data,
@@ -656,12 +675,36 @@ pub fn run(launch: Launch) -> opentui::Result<()> {
     if let Some(manifest) = crate::features::drive::manifest() {
         return crate::features::drive::run(manifest?, options, launch);
     }
+    // ConPTY can deliver OSC reply fragments as keystrokes during the startup probe. The local Windows
+    // TUI reads the console color table directly; headless and remote apps keep their own palette source.
+    #[cfg(windows)]
+    let console = opencode_util::win::console_palette(std::io::stdout());
+    #[cfg(windows)]
+    if console.is_some() {
+        options.palette_size = 0;
+        options.light_theme = None;
+    }
     let app = App::new(options)?;
     // Around the hook `App::new` installed, which restores the terminal: a plugin's panic its catch stops is not the
     // end of the app.
     opencode_plugin::contain::filter_panics();
     // Only the TUI on the real terminal plays sounds out loud; tests and harnesses mix them without a device.
     run_on(app, launch, |tui| {
+        #[cfg(windows)]
+        if let Some(palette) = console {
+            // Once the TUI paints, wAttributes describes its last style. Keep the shell's original indices.
+            let defaults = (palette.foreground, palette.background);
+            tui.console_defaults.set(Some(defaults));
+            let colors = console_colors(palette, defaults);
+            {
+                let mut theme = tui.theme.borrow_mut();
+                if let Some(mode) = opencode_ui::theme::terminal_mode(&colors) {
+                    theme.terminal_mode(mode);
+                }
+                theme.startup_palette(colors);
+            }
+            tui.theme_changed();
+        }
         tui.attention.sound.set_output(crate::features::attention::sound::Output::Device);
         Ok(())
     })
@@ -1035,6 +1078,16 @@ fn app_theme(theme: &Theme) -> opentui::theme::Theme {
         selection_bg: theme.background.selection,
         selection_fg: theme.text.selection,
         ..opentui::theme::Theme::default()
+    }
+}
+
+#[cfg(windows)]
+fn console_colors(palette: opencode_util::win::ConsolePalette, (fg, bg): (usize, usize)) -> TerminalColors {
+    TerminalColors {
+        default_foreground: Some(palette.ansi[fg].clone()),
+        default_background: Some(palette.ansi[bg].clone()),
+        palette: palette.ansi.into_iter().map(Some).collect(),
+        ..Default::default()
     }
 }
 
