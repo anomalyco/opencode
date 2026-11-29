@@ -6,6 +6,7 @@ import path from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { and, asc, eq, gt, isNotNull, isNull, lte, min, ne, or } from "drizzle-orm"
 import {
+  absurd,
   Cause,
   Clock,
   Context,
@@ -190,19 +191,23 @@ const nextCron = (cron: Cron.Cron, now: number, from = now): number | undefined 
   return at > now ? at : nextCron(cron, now, at + HOUR)
 }
 
-/** The first slot strictly after `now`, or undefined for `at`. Missed slots are skipped, so downtime runs once. */
+/** The first slot strictly after `now`, or undefined for `at` and `event`. Missed slots are skipped, so downtime runs once. */
 const following = (row: Pick<Row, "trigger" | "tz" | "next_due_at">, now: number) => {
-  switch (row.trigger.type) {
+  const trigger = row.trigger
+  switch (trigger.type) {
     case "at":
+    case "event":
       return undefined
     case "every": {
       // Keep the phase: skip every missed slot rather than running them in a burst.
-      const every = millis(row.trigger.every)
+      const every = millis(trigger.every)
       const due = row.next_due_at ?? now
       return due + (Math.floor((now - due) / every) + 1) * every
     }
     case "cron":
-      return nextCron(Cron.parseUnsafe(row.trigger.cron, row.tz), now)
+      return nextCron(Cron.parseUnsafe(trigger.cron, row.tz), now)
+    default:
+      return absurd<number | undefined>(trigger)
   }
 }
 
@@ -566,91 +571,102 @@ const layer = Layer.effect(
           )
         }
 
-        if (action.type === "prompt") {
-          const text = event ? AutomationEvent.prompt(action.prompt, event) : action.prompt
-          // One oversized event is skipped, so the watch moves past it instead of stopping on it.
-          if (event && Buffer.byteLength(text) > 32_768)
-            return yield* settle(row, {
-              last_outcome: "skipped",
-              last_output: "Event prompt exceeds 32 KiB",
-              retry_at: null,
-              ...advance(row, now, false, event),
-              time_updated: now,
-            })
-          const target = yield* promptTarget(row, action.to)
-          // Only an unchanging timer prompt can be coalesced. Re-wake it in case the first wake was lost.
-          if (!event && action.to.session && row.last_message_id && (yield* pending(row.last_message_id))) {
-            yield* execution.wake(target)
-            return yield* settle(row, {
-              last_outcome: "skipped",
-              retry_at: null,
-              ...advance(row, yield* Clock.currentTimeMillis),
-              time_updated: now,
-            })
+        switch (action.type) {
+          case "prompt": {
+            const text = event ? AutomationEvent.prompt(action.prompt, event) : action.prompt
+            // One oversized event is skipped, so the watch moves past it instead of stopping on it.
+            if (event && Buffer.byteLength(text) > 32_768)
+              return yield* settle(row, {
+                last_outcome: "skipped",
+                last_output: "Event prompt exceeds 32 KiB",
+                retry_at: null,
+                ...advance(row, now, false, event),
+                time_updated: now,
+              })
+            const target = yield* promptTarget(row, action.to)
+            // Only an unchanging timer prompt can be coalesced. Re-wake it in case the first wake was lost.
+            if (!event && action.to.session && row.last_message_id && (yield* pending(row.last_message_id))) {
+              yield* execution.wake(target)
+              return yield* settle(row, {
+                last_outcome: "skipped",
+                retry_at: null,
+                ...advance(row, yield* Clock.currentTimeMillis),
+                time_updated: now,
+              })
+            }
+            return yield* admit(target, text, { last_output: deliverySummary(target, action.to.subagent) })
           }
-          return yield* admit(target, text, { last_output: deliverySummary(target, action.to.subagent) })
-        }
 
-        // The tools were authorized for the creating Session's agent and permissions, so a run needs that Session.
-        const owner = row.session_id === null ? undefined : yield* existing(row.session_id)
-        if (!owner)
-          return yield* pauseWith(row, now, `The session that authorized this automation's tools no longer exists`)
-        if (owner.projectID !== row.project_id)
-          return yield* pauseWith(
-            row,
-            now,
-            "The session that authorized this automation's tools moved to another project",
-          )
-        // Tool and code runs need a local session, the same as creating an automation from one.
-        if (owner.location.workspaceID !== undefined)
-          return yield* pauseWith(
-            row,
-            now,
-            "The session that authorized this automation's tools runs in a workspace environment",
-          )
-        const outcome = yield* AutomationCode.run(owner, action, {
-          automationID: row.id,
-          messageID: SessionMessage.ID.make(id),
-          state: row.state,
-          now,
-          runs: row.run_count,
-          ...(event && { event: AutomationEvent.input(event) }),
-        }).pipe(inDirectory(row.directory))
-        if (!outcome.ok && outcome.unavailable)
-          return yield* settle(row, {
-            last_outcome: "skipped",
-            last_output: `skipped: ${outcome.error}`,
-            retry_at: null,
-            ...advance(row, yield* Clock.currentTimeMillis, false, event),
-            time_updated: now,
-          })
-        if (!outcome.ok) return yield* codeFailed(row, now, outcome, event)
+          case "code": {
+            // The tools were authorized for the creating Session's agent and permissions, so a run needs that Session.
+            const owner = row.session_id === null ? undefined : yield* existing(row.session_id)
+            if (!owner)
+              return yield* pauseWith(row, now, `The session that authorized this automation's tools no longer exists`)
+            if (owner.projectID !== row.project_id)
+              return yield* pauseWith(
+                row,
+                now,
+                "The session that authorized this automation's tools moved to another project",
+              )
+            // Tool and code runs need a local session, the same as creating an automation from one.
+            if (owner.location.workspaceID !== undefined)
+              return yield* pauseWith(
+                row,
+                now,
+                "The session that authorized this automation's tools runs in a workspace environment",
+              )
+            const outcome = yield* AutomationCode.run(owner, action, {
+              automationID: row.id,
+              messageID: SessionMessage.ID.make(id),
+              state: row.state,
+              now,
+              runs: row.run_count,
+              ...(event && { event: AutomationEvent.input(event) }),
+            }).pipe(inDirectory(row.directory))
+            if (!outcome.ok && outcome.unavailable)
+              return yield* settle(row, {
+                last_outcome: "skipped",
+                last_output: `skipped: ${outcome.error}`,
+                retry_at: null,
+                ...advance(row, yield* Clock.currentTimeMillis, false, event),
+                time_updated: now,
+              })
+            if (!outcome.ok) return yield* codeFailed(row, now, outcome, event)
 
-        const values = {
-          ...(outcome.state !== undefined && { state: outcome.state }),
-          failures: 0,
-          last_output: outcome.output ?? null,
-        }
-        const send = outcome.send
-        if (!send) return yield* complete(values, outcome.done)
-        const sent = yield* promptTarget(row, send.to ?? { session: owner.id }).pipe(
-          Effect.flatMap((target) =>
-            admit(
-              target,
-              send.prompt,
-              {
-                ...values,
-                last_output: AutomationCode.handoffOutput(deliverySummary(target, send.to?.subagent), outcome.output),
-              },
-              outcome.done,
-            ),
-          ),
-          Effect.result,
-        )
-        if (Result.isFailure(sent)) {
-          const error = sent.failure
-          if (error instanceof InvalidError || error instanceof FileSystem.DirectoryNotFoundError) return yield* error
-          return yield* codeFailed(row, now, { ok: false, output: outcome.output, error: error.message }, event)
+            const values = {
+              ...(outcome.state !== undefined && { state: outcome.state }),
+              failures: 0,
+              last_output: outcome.output ?? null,
+            }
+            const send = outcome.send
+            if (!send) return yield* complete(values, outcome.done)
+            const sent = yield* promptTarget(row, send.to ?? { session: owner.id }).pipe(
+              Effect.flatMap((target) =>
+                admit(
+                  target,
+                  send.prompt,
+                  {
+                    ...values,
+                    last_output: AutomationCode.handoffOutput(
+                      deliverySummary(target, send.to?.subagent),
+                      outcome.output,
+                    ),
+                  },
+                  outcome.done,
+                ),
+              ),
+              Effect.result,
+            )
+            if (Result.isFailure(sent)) {
+              const error = sent.failure
+              if (error instanceof InvalidError || error instanceof FileSystem.DirectoryNotFoundError)
+                return yield* error
+              return yield* codeFailed(row, now, { ok: false, output: outcome.output, error: error.message }, event)
+            }
+            return
+          }
+          default:
+            return absurd<void>(action)
         }
       },
       (effect, row, now, _event?: AutomationEvent.Message) =>
@@ -1056,6 +1072,8 @@ const layer = Layer.effect(
           if (next === undefined) return yield* new InvalidError({ reason: `cron never runs: ${trigger.cron}` })
           return { trigger, due: next }
         }
+        default:
+          return absurd<{ trigger: Trigger; due: number | null }>(trigger)
       }
     })
 
@@ -1069,37 +1087,43 @@ const layer = Layer.effect(
       invocation?: Invocation,
     ) {
       const action = input.action
-      if (action.type === "prompt") {
-        const to = action.to ?? (owner === undefined ? undefined : { session: owner.id })
-        if (to === undefined)
-          return yield* new InvalidError({ reason: "A prompt action needs `to` when there is no session" })
-        // Another project's Session is out of reach, as it is for the automation tools.
-        if (to.session !== undefined && (yield* sessions.get(to.session)).projectID !== projectID)
-          return yield* new InvalidError({ reason: `Session ${to.session} is in another project` })
-        if (to.subagent !== undefined) {
-          // The child of each run hangs off the creating Session.
-          if (owner === undefined)
-            return yield* new InvalidError({ reason: "A prompt to a subagent needs a session to be its parent" })
-          yield* subagent(owner, to.subagent, invocation)
+      switch (action.type) {
+        case "prompt": {
+          const to = action.to ?? (owner === undefined ? undefined : { session: owner.id })
+          if (to === undefined)
+            return yield* new InvalidError({ reason: "A prompt action needs `to` when there is no session" })
+          // Another project's Session is out of reach, as it is for the automation tools.
+          if (to.session !== undefined && (yield* sessions.get(to.session)).projectID !== projectID)
+            return yield* new InvalidError({ reason: `Session ${to.session} is in another project` })
+          if (to.subagent !== undefined) {
+            // The child of each run hangs off the creating Session.
+            if (owner === undefined)
+              return yield* new InvalidError({ reason: "A prompt to a subagent needs a session to be its parent" })
+            yield* subagent(owner, to.subagent, invocation)
+          }
+          return { type: "prompt" as const, prompt: action.prompt, to }
         }
-        return { type: "prompt" as const, prompt: action.prompt, to }
+        case "shell": {
+          if (!owner) return yield* new InvalidError({ reason: "A shell action needs a session" })
+          yield* AutomationShell.authorize(owner, input.name, trigger, action, invocation).pipe(
+            instances.provide(owner),
+            Effect.mapError((error) => (typeof error === "string" ? new InvalidError({ reason: error }) : error)),
+          )
+          return action
+        }
+        case "code": {
+          // Tool permissions are asked in, and checked against, the creating Session.
+          if (owner === undefined) return yield* new InvalidError({ reason: "A code action needs a session" })
+          const code = { type: "code" as const, code: action.code, args: action.args }
+          yield* AutomationCode.authorize(owner, input.name, trigger, code, invocation).pipe(
+            inDirectory(directory),
+            Effect.mapError((error) => (typeof error === "string" ? new InvalidError({ reason: error }) : error)),
+          )
+          return code
+        }
+        default:
+          return absurd<Action>(action)
       }
-      if (action.type === "shell") {
-        if (!owner) return yield* new InvalidError({ reason: "A shell action needs a session" })
-        yield* AutomationShell.authorize(owner, input.name, trigger, action, invocation).pipe(
-          instances.provide(owner),
-          Effect.mapError((error) => (typeof error === "string" ? new InvalidError({ reason: error }) : error)),
-        )
-        return action
-      }
-      // Tool permissions are asked in, and checked against, the creating Session.
-      if (owner === undefined) return yield* new InvalidError({ reason: "A code action needs a session" })
-      const code = { type: "code" as const, code: action.code, args: action.args }
-      yield* AutomationCode.authorize(owner, input.name, trigger, code, invocation).pipe(
-        inDirectory(directory),
-        Effect.mapError((error) => (typeof error === "string" ? new InvalidError({ reason: error }) : error)),
-      )
-      return code
     })
 
     return Service.of({
