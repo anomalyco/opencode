@@ -503,7 +503,7 @@ pub fn timeline<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcript
     if t.is_some() {
         let (marks, keys) = (marks.clone(), specs.clone());
         stack = stack.on_visible_rows(move |_: &mut S, shown| {
-            marks.shown((shown.start.min(keys.len())..shown.end.min(keys.len())).filter_map(|i| keys.get(i).map(|r| r.key.clone())));
+            marks.shown((shown.start.min(keys.len())..shown.end.min(keys.len())).filter_map(|i| keys.get(i).map(|r| r.key.as_str())));
             false
         });
     }

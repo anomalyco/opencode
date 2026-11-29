@@ -164,6 +164,9 @@ fn workspace(app: &App, p: &Pal, a: &NodeArgs, sid: &str, kinds: Rc<HashMap<Stri
         if app.can_open_in() {
             let _ = app.kernel.slots.get(&crate::open_in::OPEN_IN).options();
         }
+        // The visible ids in order, not their count alone: a rename in place, or a file added
+        // as another goes, gives the tree's virtual rows a new version too.
+        let ids_ver = crate::files::view::visible_ids_version(&ws.tree, None);
         let tree_hash = {
             use std::hash::{DefaultHasher, Hash, Hasher};
             let mut expanded_xor = 0u64;
@@ -179,6 +182,7 @@ fn workspace(app: &App, p: &Pal, a: &NodeArgs, sid: &str, kinds: Rc<HashMap<Stri
                 kinds_xor ^= h.finish();
             }
             (
+                ids_ver,
                 ws.tree.visible_len(),
                 ws.known_files.len(),
                 ws.known_dirs.len(),
@@ -224,7 +228,9 @@ fn change_tree(app: &App, p: &Pal, sid: &str, kinds: Rc<HashMap<String, String>>
     if app.can_open_in() {
         let _ = app.kernel.slots.get(&crate::open_in::OPEN_IN).options();
     }
-    let count = app.kernel.slots.get(&crate::review::REVIEW).sessions.get(sid).map_or(0, |r| r.tree.visible_len());
+    let review = app.kernel.slots.get(&crate::review::REVIEW).sessions.get(sid);
+    let count = review.map_or(0, |r| r.tree.visible_len());
+    let version = review.map_or(0, |r| crate::files::view::visible_ids_version(&r.tree, None));
     let (sid_keys, sid_rows) = (sid.to_owned(), sid.to_owned());
     let pal = *p;
     let selected = Rc::new(selected);
@@ -271,7 +277,8 @@ fn change_tree(app: &App, p: &Pal, sid: &str, kinds: Rc<HashMap<String, String>>
                 };
                 crate::open_in::context(row, tr.id.to_owned())
             },
-        );
+        )
+        .virtual_rows_version(version);
     // Desktop's Pierre tree scrolls itself, with its own bar (`session-review-v2.css:213-220`;
     // `--trees-fg` muted on `bg-base`, `gui-plugins/src/file/pierre-tree.tsx:36-38`).
     crate::files::view::tree_scroll::<App>(p, "review-tree", sid, list)
@@ -326,7 +333,9 @@ fn filtered(app: &App, p: &Pal, sid: &str, query: &str, _kinds: Rc<HashMap<Strin
                 .and_then(|sr| sr.highlighted_filter_path.clone())
         })
         .filter(|h| found.iter().any(|p| p == h));
-    let keys = found.clone();
+    // The keys are the paths found, so they're the version too.
+    let found = Rc::new(found);
+    let (keys, version) = (found.clone(), found.clone());
     let sid_rows = sid.to_owned();
     let pal = *p;
     let list = col().key("review-filter-rows").w_full().px(4.0).pb(8.0).growth(GrowthSpec::default()).role("listbox").virtual_rows(
@@ -363,7 +372,7 @@ fn filtered(app: &App, p: &Pal, sid: &str, query: &str, _kinds: Rc<HashMap<Strin
             }
             crate::open_in::context(picked(r, &pick, path), path.clone())
         },
-    );
+    ).virtual_rows_version(version);
     // The filter's rows in the same Pierre tree as the folders, with its bar.
     crate::files::view::tree_scroll::<App>(p, "review-filter-scroll", sid, list)
 }

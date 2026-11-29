@@ -114,7 +114,10 @@ pub(crate) fn view<H: 'static>(
                         line.child(cell)
                     })
             },
-        );
+        )
+        // A row's key is its index's alone (`row_key`), so no list of this count ever keys
+        // differently.
+        .virtual_rows_version(());
     col()
         .key(key)
         .w_full()

@@ -321,6 +321,8 @@ pub struct Switcher {
     pub(crate) restore: Restore,
     /// The other servers' session sources while it searches sessions (`servers.rs`).
     pub(crate) remotes: Vec<servers::Remote>,
+    /// The session last prefetched since it opened ([`prefetch`]).
+    pub(crate) prefetched: RefCell<Option<String>>,
 }
 
 impl Default for Switcher {
@@ -342,6 +344,7 @@ impl Default for Switcher {
             shown: shown::Shown::default(),
             restore: Restore::Idle,
             remotes: Vec::new(),
+            prefetched: RefCell::default(),
         }
     }
 }
@@ -470,6 +473,7 @@ pub fn open_mode(host: &mut dyn SwitcherHost, mode: SwitcherMode, return_focus: 
         sw.sessions = search::Source::default();
         sw.files = search::Source::default();
         sw.restore = Restore::Idle;
+        *sw.prefetched.get_mut() = None;
     }
     let remotes = servers::open(host);
     {
@@ -673,7 +677,7 @@ pub fn nav(host: &mut dyn SwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
             host.switcher_mut().activate(key);
             if let Action::Session(id) = &rows[i].action {
-                host.prefetch_session(id);
+                prefetch(host, id);
             }
         }
         return true;
@@ -732,14 +736,26 @@ pub(crate) fn row_pointer_move(host: &mut dyn SwitcherHost, key: &str, ev: Point
         return tx.live_only();
     }
     tx.instant();
-    if let Some(id) = key.strip_prefix("session:") {
-        host.prefetch_session(id);
+    if let Some(id) = key.strip_prefix("session:").filter(|id| !id.contains(':')) {
+        prefetch(host, id);
     }
+}
+
+/// Prefetches session `id`, the lit row's, once while it stays lit: the keys, the pointer and
+/// the dialog's view all ask, and every view the list's scroll runs asks again.
+pub(crate) fn prefetch(host: &dyn SwitcherHost, id: &str) {
+    let mut last = host.switcher().prefetched.borrow_mut();
+    if last.as_deref() == Some(id) {
+        return;
+    }
+    *last = Some(id.to_owned());
+    drop(last);
+    host.prefetch_session(id);
 }
 
 pub(crate) fn row_drag(host: &mut dyn SwitcherHost, id: &str, phase: Phase) {
     if phase == Phase::Down {
-        host.prefetch_session(id);
+        prefetch(host, id);
     }
 }
 

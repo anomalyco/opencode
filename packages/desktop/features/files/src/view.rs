@@ -25,6 +25,20 @@ const LIST_ROW_H: f32 = 28.0;
 // `--font-weight-medium: 500`, `--line-height-large: 150%` (19.5px).
 const LIST_LABEL: rune::TextStyle = rune::TextStyle::new(13.0, 500.0).lh(19.5);
 
+/// A hash of `tree`'s visible row ids in order (only `rows` of them, when given), as a virtual
+/// list's version (`El::virtual_rows_version`): it changes whenever a row's key can, as folders
+/// open and close or files come and go, and reads ids in place where the list would format
+/// every row's key again.
+pub fn visible_ids_version<T>(tree: &rune_kit::TreeModel<T>, rows: Option<&[usize]>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    match rows {
+        Some(rows) => rows.iter().for_each(|&i| tree.visible_id(i).hash(&mut h)),
+        None => (0..tree.visible_len()).for_each(|i| tree.visible_id(i).hash(&mut h)),
+    }
+    h.finish()
+}
+
 fn on_filter_edit(host: &mut dyn FilesHost) -> &mut TextEdit {
     ops::request_sidebar_file_search(host);
     &mut host.files_mut().filter
@@ -174,6 +188,7 @@ pub fn workspace_tree_view<H: FilesHost + 'static>(
         .filter(|&i| ws.tree.row(i).is_some_and(|(n, _)| n.data != Some(true)))
         .collect();
     let count = visible_indices.len();
+    let version = visible_ids_version(&ws.tree, Some(&visible_indices));
     let idx_keys = visible_indices.clone();
     let sid_keys = session_id.to_owned();
     let sid_rows = session_id.to_owned();
@@ -237,7 +252,8 @@ pub fn workspace_tree_view<H: FilesHost + 'static>(
                 let r = r.children(status.map(|st| chrome::change_letter(&pal, st)));
                 attach_open_in_context::<H>(r, id_ctx)
             },
-        );
+        )
+        .virtual_rows_version(version);
     // Desktop's Pierre tree scrolls itself, with its own bar (`--trees-fg` muted on `bg-base`,
     // `gui-plugins/src/file/pierre-tree.tsx:36-38`).
     tree_scroll::<H>(p, "files-tree", session_id, list)
@@ -315,7 +331,9 @@ pub fn filtered_files_view<H: FilesHost + 'static>(
             .child(text(opencode_i18n::t!("palette.empty")).font(UI_SMALL).color(p.muted));
     }
     let count = filtered.len();
-    let keys_vec = filtered.clone();
+    // The keys are the paths found, so they're the version too.
+    let filtered = Rc::new(filtered);
+    let (keys_vec, version) = (filtered.clone(), filtered.clone());
     let sid_rows = session_id.to_owned();
     let act_owned = active_path.map(str::to_owned);
     let pal = *p;
@@ -381,7 +399,8 @@ pub fn filtered_files_view<H: FilesHost + 'static>(
                 let r = r.children(status.map(|st| chrome::change_letter(&pal, st)));
                 attach_open_in_context::<H>(r, path.clone())
             },
-        );
+        )
+        .virtual_rows_version(version);
     // The filter's flat list isn't Pierre's tree: it scrolls in the sidebar's own viewport
     // (`padding: 4px 8px 12px; overflow: auto`, session-ui `session-review-v2.css`), with
     // `scrollbar.css`'s bar, so its rows reach the pane's 8 px inset.

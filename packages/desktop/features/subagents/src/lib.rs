@@ -121,7 +121,7 @@ pub trait SubagentsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback 
     /// Live look-and-feel knobs (capsule fill/ring/radius, popover motion).
     fn knobs(&self) -> &Knobs;
 
-    /// Prefetches session `id` in the background (on row layout/hover in the activity list).
+    /// Prefetches session `id` in the background (as its row shows or is hovered in the activity list).
     fn prefetch_session(&self, id: &str) {
         let _ = id;
     }
@@ -377,7 +377,7 @@ pub fn panel<H: SubagentsHost + 'static>(host: &H, p: &Pal, id: &str) -> Option<
         let end_el = shells_view::end(host, p, &it.session, activity::Kind::Subagent, ms, layout.time_w);
         list = list.child(
             build_subagent_row_shell(p, it, name, layout.agent_w, end_el)
-                .on_layout_tx(move |s: &mut H, _, tx: &mut Tx| prefetch_on_layout(s, &visible, tx))
+                .on_visible(move |s: &mut H, on, tx: &mut Tx| prefetch_on_visible(s, &visible, on, tx))
                 .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| prefetch_on_hover(s, &hover, inside, tx))
                 .on_press_tx(move |s: &mut H, tx: &mut Tx| open_child_instant(s, &parent, &child, &title, &agent, tx))
                 .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| shells_view::stop_on_delete(s, &stop_key, activity::Kind::Subagent, ev, tx)),
@@ -476,9 +476,13 @@ fn build_panel_frame(knobs: &Knobs, p: &Pal, natural: f32, label: String, rows: 
         .child(rows)
 }
 
-fn prefetch_on_layout(host: &mut dyn SubagentsHost, id: &str, tx: &mut Tx) {
+/// A row coming on screen prefetches its session; one scrolling within the list asks nothing
+/// more (`on_layout` would ask on every frame of the scroll).
+fn prefetch_on_visible(host: &mut dyn SubagentsHost, id: &str, on: bool, tx: &mut Tx) {
     tx.live_only();
-    host.prefetch_session(id);
+    if on {
+        host.prefetch_session(id);
+    }
 }
 
 fn prefetch_on_hover(host: &mut dyn SubagentsHost, id: &str, inside: bool, tx: &mut Tx) {
