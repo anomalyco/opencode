@@ -7,6 +7,7 @@ import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Permission } from "@opencode/core/permission"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
+import { toSessionError } from "@opencode/core/session/to-session-error"
 import { Skill } from "@opencode/core/skill"
 import { Config } from "@opencode/core/config"
 import { Bus } from "@opencode/core/bus"
@@ -98,6 +99,7 @@ describe("SkillTool", () => {
                           rules: [],
                           permission: input.action,
                           resources: input.resources,
+                          reason: "Blocked by Acme's policy",
                         }),
                       )
                     : Effect.void,
@@ -161,15 +163,20 @@ describe("SkillTool", () => {
               error: { type: "tool.execution", message: "Unable to load skill missing" },
             })
             deny = true
-            expect(
-              yield* executeTool(registry, {
-                sessionID,
-                ...toolIdentity,
-                call: { type: "tool-call", id: "call-denied-skill", name: "skill", input: { id: "effect" } },
-              }),
-            ).toEqual({
-              status: "error",
-              error: { type: "permission.rejected", message: "Permission denied: skill" },
+            const denied = yield* registry.snapshot().pipe(
+              Effect.flatMap((tools) =>
+                tools.execute({
+                  sessionID,
+                  ...toolIdentity,
+                  call: { type: "tool-call", id: "call-denied-skill", name: "skill", input: { id: "effect" } },
+                }),
+              ),
+              Effect.flip,
+            )
+            expect(denied.message).toBe("Blocked by Acme's policy")
+            expect(toSessionError(denied)).toEqual({
+              type: "permission.rejected",
+              message: "Blocked by Acme's policy",
             })
             deny = false
             const flat = Skill.Info.make({
