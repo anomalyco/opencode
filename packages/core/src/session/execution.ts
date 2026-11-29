@@ -52,7 +52,12 @@ export function terminal(
   exit: Exit.Exit<void, SessionRunner.RunError>,
   reason?: InterruptReason,
 ): SessionOutcome.Outcome {
-  return SessionOutcome.fromExit(exit, (cause) => toSessionError(Cause.squash(cause)), reason)
+  if (Exit.isSuccess(exit)) return SessionOutcome.Outcome.Succeeded()
+  // Interruption keeps its settlement semantics even when cleanup also fails.
+  if (Cause.hasInterrupts(exit.cause)) {
+    return reason === "user" ? SessionOutcome.Outcome.Interrupted() : SessionOutcome.Outcome.Shutdown()
+  }
+  return SessionOutcome.Outcome.Failed({ error: toSessionError(Cause.squash(exit.cause)) })
 }
 
 /** Process-local execution: drains run in this process using the selected instance. */

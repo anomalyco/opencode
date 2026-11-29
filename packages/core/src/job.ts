@@ -319,7 +319,12 @@ export const make = Effect.gen(function* () {
 
   const settle = Effect.fnUntraced(function* (id: string, active: Active, exit: Exit.Exit<string, unknown>) {
     const completed_at = yield* Clock.currentTimeMillis
-    const outcome = SessionOutcome.fromExit(exit, (cause) => ({ type: "unknown", message: errorText(cause) }))
+    // Job settlement keeps failure-first precedence; teardown below handles interrupt-only exits.
+    const outcome = Exit.isSuccess(exit)
+      ? SessionOutcome.Outcome.Succeeded()
+      : Cause.hasInterruptsOnly(exit.cause)
+        ? SessionOutcome.Outcome.Shutdown()
+        : SessionOutcome.Outcome.Failed({ error: { type: "unknown", message: errorText(exit.cause) } })
     const status = toJobStatus(outcome)
     const output = Exit.isSuccess(exit) ? exit.value : undefined
     const error = Exit.isFailure(exit)

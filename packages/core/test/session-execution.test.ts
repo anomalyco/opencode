@@ -66,8 +66,14 @@ describe("SessionExecution lifecycle", () => {
       {
         exit: Exit.failCause(Cause.combine(failure, interrupted.cause)),
         reason: "user",
-        outcome: { _tag: "Failed", error },
-        status: "error",
+        outcome: { _tag: "Interrupted" },
+        status: "cancelled",
+      },
+      {
+        exit: Exit.failCause(Cause.combine(failure, interrupted.cause)),
+        reason: "shutdown",
+        outcome: { _tag: "Shutdown" },
+        status: "cancelled",
       },
     ] satisfies ReadonlyArray<{
       readonly exit: Exit.Exit<void, SessionRunner.RunError>
@@ -210,6 +216,95 @@ describe("SessionExecution lifecycle", () => {
       expect(yield* execution.interrupt(sessionID)).toBeTrue()
       yield* execution.awaitIdle(sessionID)
       expect((yield* claims(database))[sessionID]).toBe(false)
+    }),
+  )
+
+  it.effect("preserves shutdown continuity when an interrupted drain also fails", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const jobs = yield* Job.Service
+      const parent = Session.ID.make("ses_mixed_shutdown_parent")
+      const child = Session.ID.make("ses_mixed_shutdown_child")
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [child], { parent_id: parent })
+
+      const running = yield* Deferred.make<void>()
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const context = yield* buildExecution(scope, () =>
+        Deferred.succeed(running, undefined).pipe(
+          Effect.andThen(Effect.never),
+          Effect.onInterrupt(() => Effect.die(new Error("shutdown finalizer failed"))),
+        ),
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* jobs.start({
+        id: child,
+        type: "subagent",
+        recovery: {
+          kind: "subagent",
+          parentSessionID: parent,
+          childSessionID: child,
+          agent: "general",
+          description: "Shutdown continuity",
+        },
+        background: true,
+        run: Effect.never,
+      })
+      yield* execution.resume(child).pipe(Effect.forkIn(scope))
+      yield* Deferred.await(running)
+      expect((yield* claims(database))[child]).toBe(true)
+
+      yield* Scope.close(scope, Exit.void)
+
+      expect((yield* claims(database))[child]).toBe(true)
+      expect(yield* jobs.get(child)).toMatchObject({ status: "running" })
+      expect(yield* jobs.isCancelled(child)).toBe(false)
+      yield* jobs.cancel(child)
+    }),
+  )
+
+  it.effect("cancels the job and releases the claim when a user-interrupted drain also fails", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const jobs = yield* Job.Service
+      const parent = Session.ID.make("ses_mixed_user_parent")
+      const child = Session.ID.make("ses_mixed_user_child")
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [child], { parent_id: parent })
+
+      const running = yield* Deferred.make<void>()
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const context = yield* buildExecution(scope, () =>
+        Deferred.succeed(running, undefined).pipe(
+          Effect.andThen(Effect.never),
+          Effect.onInterrupt(() => Effect.die(new Error("user finalizer failed"))),
+        ),
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* jobs.start({
+        id: child,
+        type: "subagent",
+        recovery: {
+          kind: "subagent",
+          parentSessionID: parent,
+          childSessionID: child,
+          agent: "general",
+          description: "User interruption",
+        },
+        background: true,
+        run: Effect.never,
+      })
+      yield* execution.resume(child).pipe(Effect.forkScoped)
+      yield* Deferred.await(running)
+
+      expect(yield* execution.interrupt(child)).toBe(true)
+      yield* execution.awaitIdle(child)
+
+      expect((yield* claims(database))[child]).toBe(false)
+      expect(yield* jobs.get(child)).toMatchObject({ status: "cancelled" })
+      expect(yield* jobs.isCancelled(child)).toBe(true)
     }),
   )
 
