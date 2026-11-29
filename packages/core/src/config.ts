@@ -37,29 +37,18 @@ export type IntegrationResult = ConfigIntegration.IntegrationResult
 
 const rootKey = (target: string) => path.normalize(target).toLowerCase()
 
-// Ignore directory timestamps: identity only changes for creation, deletion,
-// replacement, and symlink retargets.
+// Ignore directory timestamps and non-directory entries: identity only changes
+// for directory creation, deletion, replacement, and symlink retargets.
 const readRootIdentity = (target: string) =>
   Effect.promise(async () => {
     const link = await lstat(target, { bigint: true }).catch(() => undefined)
-    if (!link) return { present: false }
-    const symbolic = link.isSymbolicLink()
-    const missing = {
-      present: false,
-      symbolic,
-      linkIno: symbolic ? link.ino.toString() : undefined,
-    }
+    if (!link) return
+    if (!link.isSymbolicLink()) return link.isDirectory() ? `dir:${link.dev}:${link.ino}` : undefined
     const targetStat = await stat(target, { bigint: true }).catch(() => undefined)
-    if (!targetStat?.isDirectory()) return missing
+    if (!targetStat?.isDirectory()) return
     const real = await realpath(target).catch(() => undefined)
-    if (!real) return missing
-    return {
-      ...missing,
-      present: true,
-      targetDev: targetStat.dev.toString(),
-      targetIno: targetStat.ino.toString(),
-      realPath: real,
-    }
+    if (!real) return
+    return `link:${targetStat.dev}:${targetStat.ino}:${real}`
   })
 
 export interface Interface {
@@ -443,7 +432,7 @@ export const layer = (options?: Options) =>
             yield* Effect.forEach(
               [...effective.claude, ...effective.agents],
               (root) => readRootIdentity(root).pipe(Effect.map((identity) => [rootKey(root), identity] as const)),
-              { concurrency: "unbounded" },
+              { concurrency: 8 },
             ),
           ),
         }
@@ -471,16 +460,18 @@ export const layer = (options?: Options) =>
             Effect.flatMap(
               Stream.runForEach((update) =>
                 Effect.gen(function* () {
-                  const key = rootKey(update.path)
+                  // Native watches can report the canonical path even after the root was deleted.
+                  const logical =
+                    real !== target.path && FSUtil.contains(real, update.path)
+                      ? path.join(target.path, path.relative(real, update.path))
+                      : update.path
+                  const key = rootKey(logical)
                   if (rootIdentities.has(key)) {
-                    const identity = yield* readRootIdentity(update.path)
-                    if (isDeepStrictEqual(rootIdentities.get(key), identity)) return
+                    const identity = yield* readRootIdentity(logical)
+                    if (rootIdentities.get(key) === identity) return
                   }
                   yield* PubSub.publish(updates, update)
-                  if (isInput(update.path)) return yield* requestReload
-                  // Native watches can report the canonical path even after the root was deleted.
-                  if (real === target.path || !FSUtil.contains(real, update.path)) return
-                  if (isInput(path.join(target.path, path.relative(real, update.path)))) yield* requestReload
+                  if (isInput(update.path) || (logical !== update.path && isInput(logical))) return yield* requestReload
                 }),
               ),
             ),
