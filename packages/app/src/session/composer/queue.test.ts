@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test"
 import type { SessionInboxInfo } from "@opencode/client/promise"
 import { extractPromptFromMessage } from "@/composer/prompt"
 import { blobDataUrl, setMediaBlobLoader } from "@/runtime/persistence/drafts"
-import { editedPromptInput, undoQueuedPrompt } from "./queue"
+import { editedPromptInput } from "./queue-edit"
+import { undoQueuedPrompt } from "./queue"
 import { queuedPromptAttachments, queuedPromptRows, type SentEdit } from "./queue-machine"
 
 const queued = [
@@ -318,6 +319,7 @@ describe("editedPromptInput", () => {
   const reference = "Attached file: `/repo/confidential.csv`"
   const review = "The user made the following comment regarding line 2 of /repo/app.ts: check the guard"
   const attachment = { name: "confidential.csv", mime: "text/plain", path: "/repo/confidential.csv" }
+
   const comments = [
     {
       path: "/repo/app.ts",
@@ -326,6 +328,7 @@ describe("editedPromptInput", () => {
       origin: "review",
     },
   ]
+
   const item = {
     ...queued[0],
     payload: {
@@ -341,6 +344,7 @@ describe("editedPromptInput", () => {
       metadata: { displayText: display, comments, attachments: [attachment] },
     },
   } satisfies SessionInboxInfo
+
   const editedText = "Use only public data"
   const typed = [{ type: "text" as const, content: editedText, start: 0, end: editedText.length }]
 
@@ -356,6 +360,7 @@ describe("editedPromptInput", () => {
       ...typed,
       { type: "path" as const, id: "file_1", filename: "confidential.csv", mime: "text/plain", path: attachment.path },
     ]
+
     const result = await editedPromptInput("ses_1", "/repo", item, prompt, editedText)
 
     expect(result.text).toBe(`${editedText}\n${reference}\n${review}`)
@@ -365,6 +370,7 @@ describe("editedPromptInput", () => {
 
   test("keeps a literal attachment-looking phrase typed by the user as ordinary text", async () => {
     const text = `${editedText}; Attached file: \`/repo/user-typed.txt\``
+
     const result = await editedPromptInput(
       "ses_1",
       "/repo",
@@ -385,6 +391,7 @@ describe("editedPromptInput", () => {
         metadata: { displayText: display, client: "external" },
       },
     } satisfies SessionInboxInfo
+
     const result = await editedPromptInput("ses_1", "/repo", external, typed, editedText)
 
     expect(result.text).toBe(`${editedText}\n${reference}`)
@@ -396,6 +403,7 @@ describe("editedPromptInput", () => {
       ...queued[0],
       payload: { text: review, metadata: { displayText: "", comments, attachments: [] } },
     } satisfies SessionInboxInfo
+
     const text = `${review} please`
     const prompt = [{ type: "text" as const, content: text, start: 0, end: text.length }]
     const result = await editedPromptInput("ses_1", "/repo", commentOnly, prompt, text)
@@ -406,6 +414,7 @@ describe("editedPromptInput", () => {
 
   test("keeps quoted comments before the edited text", async () => {
     const quote = { type: "quote" as const, text: "Earlier answer", comment: "check this" }
+
     const quoted = {
       ...queued[0],
       payload: {
@@ -413,6 +422,7 @@ describe("editedPromptInput", () => {
         metadata: { displayText: display, comments: [quote], attachments: [] },
       },
     } satisfies SessionInboxInfo
+
     const result = await editedPromptInput("ses_1", "/repo", quoted, typed, editedText)
 
     expect(result.text).toBe(`> Earlier answer\n\ncheck this\n\n${editedText}`)
