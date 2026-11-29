@@ -269,6 +269,7 @@ pub fn build() -> Kernel<App> {
         .register_slot(&crate::events::STREAM_GAPS)
         .register_slot(&crate::speech::SPEECH)
         .register_slot(&crate::crash_notice::CRASH_NOTICE)
+        .register_slot(&crate::export_logs::EXPORT_LOGS)
         .register_slot(&crate::key_sequence::SEQUENCE)
         .register_slot(&crate::servers::dialog::DIALOG)
         .register_slot(&crate::shell::memory_reclaim::SWEEP);
@@ -367,6 +368,11 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     language_poll.after("updater.poll");
     #[cfg(target_arch = "wasm32")]
     let _ = language_poll;
+    // Precaution: `export_logs.poll` formats completion/failure toasts via `I18N`.
+    b.schedule(stage::INGEST_LOCAL, "export_logs.poll", |s, _, _| {
+        crate::export_logs::poll(s)
+    })
+    .after("language.poll");
 
     // Precaution: `notifications.poll` can change `route` or answer `pending`/`requests` read by `speech.poll`.
     let speech_poll = b.schedule(stage::INGEST_DISPATCH, "speech.poll", |s, _, tx| {

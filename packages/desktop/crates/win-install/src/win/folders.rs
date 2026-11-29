@@ -66,6 +66,11 @@ pub fn documents() -> Option<PathBuf> {
     known(&FOLDERID_Documents)
 }
 
+/// The user's Downloads folder (moved by OneDrive or custom drive redirection, too).
+pub fn downloads() -> Option<PathBuf> {
+    known(&FOLDERID_Downloads)
+}
+
 /// The user's home folder, where a shortcut starts the app, so no process holds the install
 /// folder open against an update's swap.
 pub fn profile() -> Option<PathBuf> {

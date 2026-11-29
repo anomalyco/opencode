@@ -131,9 +131,18 @@ pub fn hex_support() -> Option<PathBuf> {
     Some(app()?.sibling("hex").data().to_owned())
 }
 
-/// Where Export saves a session.
+/// Where Export saves a session or debug logs.
+/// On Windows, honors the user's Downloads known folder (including OneDrive or custom drive
+/// redirection) unless `RUNE_DIRS_ROOT` roots all folders under a scratch directory.
 pub fn downloads() -> Option<PathBuf> {
-    Some(app()?.downloads()?.to_owned())
+    let app = app()?;
+    #[cfg(target_os = "windows")]
+    if !app.is_rooted()
+        && let Some(dir) = win_install::downloads()
+    {
+        return Some(dir);
+    }
+    Some(app.downloads()?.to_owned())
 }
 
 /// The user's home folder as text (`USERPROFILE` on Windows), or empty when there is none.
