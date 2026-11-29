@@ -104,11 +104,17 @@ describe("MachineInstructions", () => {
       const machines = yield* Machines.Service
       const pro = yield* machines.add("pro")
       const id = yield* machines.add("gpu")
+      const waiting = yield* load.pipe(Effect.flatMap(readInitial))
+      expect(waiting.text).toBe(
+        "These machines can't be used until someone acts on that machine or this server: gpu, pro.",
+      )
       const invite = yield* machines.invite(id, { reach: [{ type: "url", url: "https://home.example" }] })
       yield* machines.join({ secret: Option.getOrThrow(Join.decode(invite)).secret, key: randomBytes(32) })
-      const initialized = yield* load.pipe(Effect.flatMap(readInitial))
+      // The first usable machine restates the list, so the session learns how to name one in a path.
+      const initialized = yield* readUpdate(yield* load, waiting)
       expect(initialized.text).toBe(
         [
+          "The available machines have changed. This list supersedes the previous available machines list.",
           "Other machines are available: gpu.",
           "Name one in a path, as in gpu:/work/file, for the read, write, edit and patch tools, and as the shell tool's workdir to run a command there. A machine path is absolute or starts with ~/ for that machine's home. grep and glob cannot search another machine; run a search command there with the shell tool instead. A machine may be offline; the tool says so when it is.",
           "These machines can't be used until someone acts on that machine or this server: pro.",

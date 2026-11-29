@@ -30,20 +30,29 @@ const render = (entries: ReadonlyArray<Entry>) => {
   ].join("\n")
 }
 
-const update = Instructions.listUpdate<Entry>({
+const REPLACED = "The available machines have changed. This list supersedes the previous available machines list."
+
+const delta = Instructions.listUpdate<Entry>({
   key: (entry) => entry.name,
   changed: (previous, current) => previous.availability !== current.availability,
   entries: (entries) =>
     entries.map((entry) => (entry.availability === "usable" ? entry.name : `${entry.name} (${NEEDS_YOU})`)),
   render,
   text: {
-    replaced: "The available machines have changed. This list supersedes the previous available machines list.",
+    replaced: REPLACED,
     added: "New machines are available in addition to those previously listed:",
     changed:
       "The following machines have changed. Each entry replaces the previously listed machine with the same name:",
     removed: (names) => `The following machines are no longer available and must not be used: ${names}.`,
   },
 })
+
+// A session that has had no usable machine was never told how to name one in a path, so the first usable machine
+// restates the whole list.
+const update = (previous: ReadonlyArray<Entry>, current: ReadonlyArray<Entry>) =>
+  named(previous, "usable").length === 0 && named(current, "usable").length > 0
+    ? [REPLACED, render(current)].join("\n")
+    : delta(previous, current)
 
 export interface Interface {
   /** Lists the machines a tool path can name, when the `machines` flag is on. */
