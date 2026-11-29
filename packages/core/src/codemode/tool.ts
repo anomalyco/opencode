@@ -599,11 +599,11 @@ function formatResult(result: CodeMode.Result, calls: ReadonlyArray<ExecuteCall>
   return [value, warnings, logs].filter((part) => part !== undefined && part !== "").join("\n\n")
 }
 
-// Which call failed and what already ran, since a script's earlier calls aren't undone. Only when one call failed, so
-// the row is the one that stopped the script.
+// Which call failed and what already ran, since a script's earlier calls aren't undone. Only when one of several calls
+// failed: the row is then the one that stopped the script, and a single call needs no pointing out.
 function failedCall(calls: ReadonlyArray<ExecuteCall>) {
   const failed = calls.filter((call) => call.status === "error")
-  if (failed.length !== 1) return []
+  if (failed.length !== 1 || calls.length < 2) return []
   const input = JSON.stringify(failed[0].input ?? {})
   const completed = calls.filter((call) => call.status === "completed").length
   return [
