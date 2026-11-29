@@ -88,7 +88,23 @@ const serve = (incoming: Incoming, handshakes: Semaphore.Semaphore, admit: Effec
           (connection) => Effect.sync(() => connection.close(CLOSE, [])),
         )
         const stream = yield* Effect.tryPromise(() => connection.acceptBi()).pipe(Effect.timeout(DEADLINE))
-        return yield* Link.serve(carrier(stream, () => connection.close(CLOSE, [])))
+        return yield* Link.serve({
+          ...carrier(stream, () => connection.close(CLOSE, [])),
+          describe: () => {
+            // Iroh selects one path per remote key, not per connection: when a worker dials again while its old
+            // connection is still open (a restart, or a redial before the idle timeout), the old connection's path
+            // stays selected and the home never selects one on the new connection. Fall back to direct before relayed,
+            // then the lowest round trip.
+            const paths = connection.paths()
+            const path =
+              paths.find((path) => path.isSelected) ??
+              paths.toSorted((a, b) => Number(a.isRelay) - Number(b.isRelay) || a.rttMs - b.rttMs)[0]
+            return {
+              kind: "iroh",
+              ...(path ? { path: path.isRelay ? "relayed" : "direct", rtt: path.rttMs } : {}),
+            }
+          },
+        })
       }),
     )
     if (Option.isNone(admitted)) return yield* Effect.promise(() => incoming.refuse())
@@ -126,7 +142,12 @@ export const carrier = (stream: BiStream, drop: () => void): Link.Carrier => {
       const framed = new Uint8Array(2 + message.length)
       new DataView(framed.buffer).setUint16(0, message.length)
       framed.set(message, 2)
-      return Effect.tryPromise(() => stream.send.writeAll(Array.from(framed))).pipe(
+      return Effect.tryPromise(() => {
+        // Avoid the iterator: an indexed copy is ~22x faster than Array.from for 64 KiB in Bun.
+        const bytes = new Array<number>(framed.length)
+        for (let i = 0; i < framed.length; i++) bytes[i] = framed[i]
+        return stream.send.writeAll(bytes)
+      }).pipe(
         Effect.timeout(STALL),
         Effect.catchCause(() => Effect.sync(drop)),
       )

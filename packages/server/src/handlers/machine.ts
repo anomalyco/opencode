@@ -21,11 +21,11 @@ import { Socket } from "effect/socket"
 import { IncomingMessage } from "node:http"
 
 /** Handshakes in progress across the server: what strangers can hold open at once, each for at most ten seconds. */
-const MAX_HANDSHAKES = 32
+export const MAX_HANDSHAKES = 32
 /** Noise's largest message, so nothing longer is ever a frame. */
-const MAX_FRAME = 65_535
+export const MAX_FRAME = 65_535
 /** Noise's authentication tag, which every frame ends with, so nothing shorter is ever a frame. */
-const MIN_FRAME = 16
+export const MIN_FRAME = 16
 /**
  * The most that may wait unread. The link holds at most the one message it is reassembling, so a message's worth
  * waiting behind that means the socket is not holding the peer back, and the carrier ends rather than keep it.
@@ -43,7 +43,7 @@ const STOPPING = "1 second"
  * Policy violation, the code RFC 6455 gives for hiding the reason. Every close the home makes carries it and no
  * reason: a refused handshake, a bad frame, a removed machine and a shutdown look the same.
  */
-const CLOSE = 1008
+export const CLOSE = 1008
 
 /**
  * Only for tests, as `Link.Fixed` is: called with the endpoint's `ws` server when it is made, so a test can count its
@@ -131,6 +131,7 @@ export interface Transport {
 export const carrier = (reader: Socket.Reader, transport: Transport): Link.Carrier => {
   const waiting: Array<Uint8Array | string> = []
   return {
+    describe: () => ({ kind: "websocket" }),
     send: (message) =>
       Effect.gen(function* () {
         const taken = Latch.makeUnsafe()
@@ -310,7 +311,8 @@ export const makeMachine = Effect.gen(function* () {
           Effect.fail(new InvalidRequestError({ message: error.message, kind: "invalid_name", field: "name" })),
         ),
       )
-      const reach = Option.isSome(yield* iroh) ? [...payload.reach, { type: "iroh" as const }] : payload.reach
+      // Prefer Iroh first so laptops moving off a home LAN don't wait for a stale LAN URL timeout; URLs remain as fallback.
+      const reach = Option.isSome(yield* iroh) ? [{ type: "iroh" as const }, ...payload.reach] : payload.reach
       const join = yield* machines.invite(id, { reach, replace: payload.replace }).pipe(
         Effect.catchTags({
           "Machines.AlreadyPaired": (error) =>
@@ -322,7 +324,7 @@ export const makeMachine = Effect.gen(function* () {
       )
       const decoded = Option.getOrUndefined(Join.decode(join))
       if (!decoded) return yield* Effect.die(new Error("Server produced an unreadable join string"))
-      return { data: { name: id, join, expires: decoded.expires } }
+      return { data: { name: id, join, expires: decoded.expires, reach: decoded.reach } }
     }),
     remove: Effect.fn("MachineHandler.remove")(function* (name: string) {
       yield* requireEnabled

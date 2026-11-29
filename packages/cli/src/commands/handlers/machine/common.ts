@@ -5,6 +5,8 @@ import {
   isMachineNotFoundError,
   OpenCode,
   type MachineInfo,
+  type MachineInvite,
+  type MachineStatus,
 } from "@opencode/client/promise"
 import { Service } from "@opencode/client/effect/service"
 import { MACHINE_LINK_PATH, type MachineReach } from "@opencode/protocol/groups/machine"
@@ -23,8 +25,7 @@ export const ensureMachineClient = Effect.fn("cli.machine.client")(function* () 
       new Error("--standalone starts a server for this command only; a machine needs one that keeps running."),
     )
   const serverFlag = yield* Effect.serviceOption(Server).pipe(Effect.map(Option.flatten))
-  const config = yield* ServiceConfig.read()
-  if (Option.isNone(serverFlag) && config.disabled === true)
+  if (Option.isNone(serverFlag) && (yield* ServiceConfig.read()).disabled === true)
     return yield* Effect.fail(
       new Error("Managing machines requires the background service; run `opencode service unset disabled` first."),
     )
@@ -46,12 +47,19 @@ export function formatMachineAdd(input: {
   readonly name: string
   readonly join: string
   readonly expires: number
-  readonly reach: ReadonlyArray<MachineReach>
+  readonly reach: MachineInvite["reach"]
   readonly tty: boolean
   readonly now?: number
 }) {
   if (!input.tty) return input.join + EOL
-  const addresses = input.reach.length ? input.reach.map((entry) => `  ${entry.url}`) : ["  (none)"]
+  const addresses = input.reach.length
+    ? input.reach.map((entry) => `  ${entry.type === "iroh" ? "iroh" : entry.url}`)
+    : ["  (none)"]
+  const access = input.reach.some((entry) => entry.type === "iroh")
+    ? "Works from any network."
+    : input.reach.some((entry) => entry.type === "url" && !isLoopback(new URL(entry.url).hostname))
+      ? "Works from computers that can reach one of these addresses."
+      : "Only works on this computer. Pass --url with an address other computers can reach."
   return (
     [
       `Machine: ${input.name}`,
@@ -59,6 +67,7 @@ export function formatMachineAdd(input: {
       "",
       input.join,
       "",
+      access,
       "Addresses:",
       ...addresses,
     ].join(EOL) + EOL
@@ -68,17 +77,33 @@ export function formatMachineAdd(input: {
 export function formatMachineList(machines: ReadonlyArray<MachineInfo>) {
   if (machines.length === 0) return "No machines added."
   const nameWidth = Math.max(...machines.map((machine) => machine.id.length))
-  const pairedWidth = Math.max(...machines.map((machine) => (machine.paired ? "paired" : "waiting").length))
-  const onlineWidth = Math.max(...machines.map((machine) => (machine.online ? "connected" : "offline").length))
+  const statusWidth = Math.max(...machines.map((machine) => machine.status.type.length))
   return machines
     .map((machine) => {
-      const paired = (machine.paired ? "paired" : "waiting").padEnd(pairedWidth)
-      const online = machine.online ? "connected" : "offline"
-      const platform = machine.os && machine.arch ? `${machine.os}/${machine.arch}` : (machine.os ?? machine.arch)
-      if (!platform) return `${machine.id.padEnd(nameWidth)}  ${paired}  ${online}`
-      return `${machine.id.padEnd(nameWidth)}  ${paired}  ${online.padEnd(onlineWidth)}  ${platform}`
+      const details = formatMachineDetails(machine.status)
+      if (!details) return `${machine.id.padEnd(nameWidth)}  ${machine.status.type}`
+      return `${machine.id.padEnd(nameWidth)}  ${machine.status.type.padEnd(statusWidth)}  ${details}`
     })
     .join(EOL)
+}
+
+function formatMachineDetails(status: MachineStatus) {
+  if (status.type === "online") {
+    const connection = status.connection
+    const carrier = connection
+      ? [connection.kind, connection.path, connection.rtt === undefined ? undefined : `${Math.round(connection.rtt)}ms`]
+          .filter((part) => part !== undefined)
+          .join(" ")
+      : undefined
+    return [`${status.os}/${status.arch}`, carrier].filter((part) => part !== undefined).join("  ")
+  }
+  if (status.type !== "incompatible") return undefined
+  const reason = status.reason
+  if (reason.type === "protocol-error")
+    return "worker sent a first message this server can't read; update opencode-worker on that machine"
+  const update =
+    reason.worker < reason.server ? "update opencode-worker on that machine" : "update OpenCode on this server"
+  return `worker speaks protocol ${reason.worker}, this server needs ${reason.server}; ${update}`
 }
 
 export function formatMachineError(error: unknown, name?: string) {
