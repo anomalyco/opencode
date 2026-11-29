@@ -91,10 +91,9 @@ export function formatMachineList(machines: ReadonlyArray<MachineInfo>) {
 function formatMachineDetails(status: MachineStatus) {
   if (status.type === "online") {
     const connection = status.connection
+    const route = connection?.type === "iroh" ? connection.route : undefined
     const carrier = connection
-      ? [connection.kind, connection.path, connection.rtt === undefined ? undefined : `${Math.round(connection.rtt)}ms`]
-          .filter((part) => part !== undefined)
-          .join(" ")
+      ? [connection.type, route?.path, route && `${Math.round(route.rtt)}ms`].filter((part) => part).join(" ")
       : undefined
     return [`${status.os}/${status.arch}`, carrier].filter((part) => part !== undefined).join("  ")
   }
