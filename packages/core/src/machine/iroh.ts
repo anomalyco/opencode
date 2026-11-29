@@ -35,23 +35,23 @@ export const Testing = Context.Reference<{
 }>("@opencode/MachineIroh/Testing", { defaultValue: () => ({ offline: false, load: loadBinding, watch: () => {} }) })
 
 /**
- * Applies the relay policy to a builder. Direct-only keeps n0's address lookup but never falls back to a relay, so a
- * link a relay would have carried fails instead. The development default keeps n0's public relays and lookup.
+ * Applies the relay policy to a builder. Relays are opt-in: the default keeps n0's address lookup but never falls
+ * back to a relay, so a link a relay would have carried fails instead. Opting in allows n0's public relays.
  */
-export const applyRelayPolicy = (builder: EndpointBuilder, direct: boolean) => {
-  if (direct) return builder.applyN0DisableRelay()
-  builder.applyN0()
+export const applyRelayPolicy = (builder: EndpointBuilder, relay: boolean) => {
+  if (relay) return builder.applyN0()
+  builder.applyN0DisableRelay()
 }
 
 /**
  * Binds the home's endpoint with the home key and serves every link that arrives on it, each as the WebSocket route
  * serves one, until the scope closes. `admit` is asked before each connection, as the route reads its flag on each
- * upgrade, and `direct` keeps every link off relays. Fails when the binding is missing or cannot bind; links then keep
+ * upgrade, and `relay` allows public relays for links that cannot be direct. Fails when the binding is missing or cannot bind; links then keep
  * coming over WebSockets only.
  */
 export const listen = Effect.fn("Iroh.listen")(function* (options: {
   readonly admit: Effect.Effect<boolean>
-  readonly direct: Effect.Effect<boolean>
+  readonly relay: Effect.Effect<boolean>
 }) {
   const testing = yield* Testing
   const identity = yield* Identity.Service
@@ -62,7 +62,7 @@ export const listen = Effect.fn("Iroh.listen")(function* (options: {
   if (testing.offline) {
     builder.applyMinimal()
     builder.bindAddr("127.0.0.1:0")
-  } else applyRelayPolicy(builder, yield* options.direct)
+  } else applyRelayPolicy(builder, yield* options.relay)
   builder.secretKey(Array.from(yield* identity.seed()))
   builder.alpns([ALPN])
   const endpoint = yield* Effect.acquireRelease(

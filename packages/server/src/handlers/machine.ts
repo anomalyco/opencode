@@ -278,14 +278,14 @@ export const makeMachineLink = Effect.gen(function* () {
  */
 export const makeMachine = Effect.gen(function* () {
   const enabled = yield* machinesEnabled
-  const direct = yield* flagEnabled("machines_direct")
+  const relay = yield* flagEnabled("machines_relay")
   const machines = yield* Machines.Service
   const requireEnabled = Effect.gen(function* () {
     if (yield* enabled) return
     return yield* new ForbiddenError({ message: "Machines are disabled; enable experimental.machines" })
   })
   const iroh = yield* Effect.cached(
-    Iroh.listen({ admit: enabled, direct }).pipe(
+    Iroh.listen({ admit: enabled, relay }).pipe(
       Effect.tapError((error) =>
         Effect.logWarning("Machines connect over WebSockets only: Iroh is unavailable", error),
       ),

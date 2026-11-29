@@ -539,15 +539,19 @@ const layer = Layer.effect(
             yield* restore(
               Effect.gen(function* () {
                 yield* shared.to.peer({ type: "peer-allow", link: shared.id, token: grant, port: to.port }).pipe(
-                  Effect.catch((error): Effect.Effect<never, Machine.PeerFailed | Machine.Unknown> => {
-                    if (error instanceof Machine.PeerFailed) {
-                      return kv.remove(forwardKey(id)).pipe(Effect.andThen(Effect.fail(error)))
-                    }
-                    return Effect.fail(recover(error))
-                  }),
+                  Effect.catch(
+                    (error): Effect.Effect<never, Machine.PeerFailed | Machine.NotSent | Machine.Unknown> => {
+                      // Nothing reached the worker, so no grant or listener can exist for this forward.
+                      if (error instanceof Machine.PeerFailed || error instanceof Machine.NotSent) {
+                        return kv.remove(forwardKey(id)).pipe(Effect.andThen(Effect.fail(error)))
+                      }
+                      return Effect.fail(recover(error))
+                    },
+                  ),
                 )
                 yield* shared.from.peer({ type: "peer-forward", link: shared.id, token: grant, port: from.port }).pipe(
                   Effect.catch((error): Effect.Effect<never, Machine.PeerFailed | Machine.Unknown> => {
+                    // The allow reached the other worker, so a forward that was not sent can still need cleanup.
                     if (!(error instanceof Machine.PeerFailed)) return Effect.fail(recover(error))
                     return kv.set(forwardKey(id), { ...record, pending: false }).pipe(
                       Effect.andThen(shared.to.peer({ type: "peer-revoke", token: grant })),
