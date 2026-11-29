@@ -464,8 +464,8 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     });
 
     // ── Phase 2: Derive ──────────────────────────────────────────────────────────────────────────
-    b.schedule(stage::DERIVE_TIMELINE, "working.sync", |s, _, _| {
-        crate::working::sync(s)
+    b.schedule(stage::DERIVE_TIMELINE, "working.sync", |s, _, tx| {
+        crate::working::sync(s, tx)
     });
     b.schedule(stage::DERIVE_TIMELINE, "timeline.dock_morph", |s, _, tx| {
         let asked = s.take_asked_dock_face();

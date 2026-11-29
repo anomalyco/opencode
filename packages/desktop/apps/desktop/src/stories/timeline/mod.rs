@@ -4,6 +4,7 @@ pub(crate) mod compaction;
 pub(crate) mod find;
 pub(crate) mod gallery;
 pub(crate) mod fold;
+pub(crate) mod motion_audit;
 pub(crate) mod odometer;
 pub(crate) mod question;
 pub(crate) mod rewind;

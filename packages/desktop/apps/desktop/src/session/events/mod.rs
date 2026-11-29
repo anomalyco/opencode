@@ -16,6 +16,7 @@ use crate::{App, Route, Source, pickers, servers};
 
 pub mod incoming;
 pub mod stream;
+mod text_block;
 
 /// The latest uninterrupted run of stream writes to one transcript. Bulk loads, clears,
 /// other transcript writers and server swaps need no bookkeeping: the cell and both ends of
@@ -188,6 +189,8 @@ pub struct Done {
     pub inbox: bool,
     /// The delivered item occupied the queue, not a Pending row in the transcript.
     pub queued_delivery: bool,
+    /// The delivered item was a Pending steer under the run's tail.
+    pub steer_delivery: bool,
     /// A revert's mark moved.
     pub revert: bool,
     /// The session's agent or model, archive or metadata.
@@ -198,6 +201,22 @@ pub struct Done {
     pub transcript: bool,
     pub renamed: bool,
     pub project: bool,
+}
+
+/// A session-scoped live event that changes what the open timeline shows, its tail included: a
+/// step's words and tools, a run's start and end, a retry, a compaction, the inbox, a prompt, and
+/// the notices a turn records (`session.synthetic` among them). Nothing global — another
+/// project, a picker's list — opts a tail in.
+fn tail_event(ty: &str) -> bool {
+    ty.starts_with("session.text.")
+        || ty.starts_with("session.reasoning.")
+        || ty.starts_with("session.tool.")
+        || ty.starts_with("session.step.")
+        || ty.starts_with("session.execution.")
+        || ty.starts_with("session.compaction.")
+        || ty.starts_with("session.inbox.")
+        || matches!(ty, "session.retry.scheduled" | "session.user.message" | "session.prompted")
+        || opencode_kit::model::is_notice_event(ty)
 }
 
 impl App {
@@ -227,27 +246,51 @@ impl App {
     }
 
     /// Only live deliveries opt in, never a history page, replay on open, or reconnect read.
-    pub(crate) fn live_event(&mut self, ty: String, data: Value) -> bool {
+    pub(crate) fn live_event(&mut self, ty: String, data: Value, tx: &mut Tx) -> bool {
         let Heard::Event(e) = self.apply_shared(Incoming::Event { ty, data }) else { return false };
-        self.react_live(&e)
+        self.react_live(&e, tx)
     }
 
-    pub(crate) fn react_live(&mut self, e: &StreamEvent) -> bool {
+    pub(crate) fn react_live(&mut self, e: &StreamEvent, tx: &mut Tx) -> bool {
         let ty = e.ty.as_str();
         if !matches!(self.kernel.slots.untracked(&TAIL_CHANGE), TailChange::Page)
             && let Some(id) = e.data["sessionID"].as_str()
             && self.showing_here(id)
         {
-            // A queued delivery leaves the tray for the transcript: its row takes the tray's room.
-            let from = if self.settings.smooth_timeline && e.done.queued_delivery {
+            // Opt Smooth timeline commits into motion when they open the queued-prompt tray, start
+            // a new streamed text block (linear reveal mask), or update tool-call counts (rolling
+            // odometers / subagent chips) — each snaps on `Commit::Unprompted` otherwise.
+            let smooth = session_view::TimelineHost::smooth_timeline(self);
+            let item = &e.data["item"];
+            let queue_open = ty == "session.inbox.enqueued" && e.done.inbox && !e.done.transcript && item["type"] == "user" && item["delivery"] == "queue";
+            let animate = smooth
+                && (queue_open
+                    || e.done.queued_delivery
+                    // A delivered steer's Pending fades as its prompt lands.
+                    || e.done.steer_delivery
+                    || (ty == "session.text.delta" && e.done.transcript && self.opens_text_block(id, &e.data))
+                    || (e.done.transcript
+                        && matches!(ty, "session.tool.input.started" | "session.tool.called" | "session.tool.success" | "session.tool.error")));
+            if animate {
+                tx.animated();
+            }
+            if smooth && (queue_open || e.done.queued_delivery) {
+                tx.follow_edge();
+            }
+            if smooth && e.done.inbox {
+                tx.unclipped_flights();
+            }
+            // A queued delivery launches out of the tray into its new bubble while the tray
+            // collapses smoothly in lockstep with the timeline.
+            let from = if smooth && e.done.queued_delivery {
+                if let Some(qid) = e.data["inboxID"].as_str() {
+                    tx.launch(format!("queued-{qid}"), format!("u-{qid}/bubble"));
+                }
                 e.data["inboxID"].as_str().map(|id| format!("u-{id}"))
             } else {
                 None
             };
-            let live = (e.done.transcript || e.done.inbox)
-                && (ty.starts_with("session.text.") || ty.starts_with("session.reasoning.") || ty.starts_with("session.tool.")
-                    || matches!(ty, "session.synthetic" | "session.user.message" | "session.prompted" | "session.inbox.delivered")
-                    || (ty == "session.inbox.enqueued" && self.waiting_finish(id, &e.data)));
+            let live = (e.done.transcript || e.done.inbox || e.done.status) && tail_event(ty);
             let is_none = !matches!(self.kernel.slots.untracked(&TAIL_CHANGE), TailChange::Live { .. } | TailChange::Page);
             if from.is_some() || (live && is_none) {
                 let route = (*self.route).clone();
@@ -261,14 +304,14 @@ impl App {
         matches!(&*self.route, Route::Session { server, id } if id == sid && *server == servers::runtime::current())
     }
 
-    fn waiting_finish(&self, sid: &str, data: &Value) -> bool {
-        use session_view::TimelineHost as _;
-        use session_view::detail::{Placement, notice_placement};
-        let Some(id) = data["inboxID"].as_str() else { return false };
-        self.session_revert(sid).is_none()
-            && self.inboxes.get(sid).is_some_and(|i| i.waiting_notices().any(|n| n.id == id
-                && matches!(n.kind, opencode_kit::model::NoticeKind::Finished(_) | opencode_kit::model::NoticeKind::Job { script: Some(_), .. })
-                && notice_placement(n, &self.timeline_detail()) != Placement::Hidden))
+    /// The shown session's tail changes without a stream event: Stop turns a run's actions back
+    /// to Send, and a resumed run turns them around again. Opt the tail in as a stream event does,
+    /// so the resized row glides on its springs instead of snapping.
+    pub(crate) fn tail_moves(&mut self, sid: &str) {
+        if !self.showing_here(sid) { return; }
+        if matches!(self.kernel.slots.untracked(&TAIL_CHANGE), TailChange::Live { .. } | TailChange::Page) { return; }
+        let route = (*self.route).clone();
+        *self.kernel.slots.get_mut(&TAIL_CHANGE) = TailChange::Live { route, from: None };
     }
 
     pub(crate) fn tail_page(&mut self, sid: &str) {
@@ -278,7 +321,8 @@ impl App {
     pub(crate) fn finish_tail_change(&mut self, tx: &mut Tx) {
         let TailChange::Live { route, from } = std::mem::take(self.kernel.slots.get_mut(&TAIL_CHANGE)) else { return };
         let Route::Session { id, .. } = &route else { return };
-        let has_gap = self.kernel.slots.untracked(&STREAM_GAPS).0.contains_key(id);
+        // Only a step the drop left open is a gap: `UNSEEN` alone marks none yet.
+        let has_gap = self.kernel.slots.untracked(&STREAM_GAPS).0.get(id).is_some_and(|g| g.iter().any(|s| s != opencode_kit::model::UNSEEN));
         if *self.route != route || !self.timeline_fx.ends.at_end(id) || self.timeline_fx.ends.due(id) || has_gap { return; }
         let stack = format!("scroll-{id}/timeline");
         if !session_view::TimelineHost::smooth_timeline(self) {
@@ -286,7 +330,9 @@ impl App {
             tx.grow_visible_tail(stack);
             return;
         }
-        if let Some(from) = from { tx.grow_visible_tail_from(stack.clone(), from, "dock/queue-room"); }
+        // The tray's room is keyed inside the composer's region: the handoff names both, or
+        // Rune's key path finds no such panel and the row grows against a snapping viewport.
+        if let Some(from) = from { tx.grow_visible_tail_from(stack.clone(), from, "composer-dock/queue-room"); }
         tx.grow_visible_tail_with_ink(stack);
     }
 
@@ -296,8 +342,10 @@ impl App {
         let running_child = ty == "session.execution.succeeded" && self.has_running_child(&sid);
         let mut done = Done { status: self.apply_status(ty, data, &sid), running_child, ..Done::default() };
         if ty.starts_with("session.inbox.") && !sid.is_empty() {
-            done.queued_delivery = ty == "session.inbox.delivered" && data["inboxID"].as_str().is_some_and(|id|
-                self.inboxes.get(&sid).is_some_and(|i| i.queued().any(|item| item.id == id)));
+            let delivered = |of: fn(&opencode_kit::model::Inbox, &str) -> bool| ty == "session.inbox.delivered"
+                && data["inboxID"].as_str().is_some_and(|id| self.inboxes.get(&sid).is_some_and(|i| of(i, id)));
+            done.queued_delivery = delivered(|i, id| i.queued().any(|item| item.id == id));
+            done.steer_delivery = delivered(|i, id| i.steering().any(|item| item.id == id));
             done.inbox = self.apply_inbox(ty, data, &sid);
         }
         if ty.starts_with("session.revert.") && !sid.is_empty() {

@@ -111,8 +111,8 @@ pub fn group<S: TimelineHost>(
         };
     }
     trigger = match named {
-        Some(a) => trigger.child(activity_words(p, &a)),
-        None => trigger.child(used_words(p, &label(steps))),
+        Some(a) => trigger.child(activity_words(s, p, key, &a)),
+        None => trigger.child(used_words(s, p, key, &label(steps))),
     };
     // The arrow shows while the pointer is over the label, and always while open.
     let a = el().key("arrow").w(16.0).h(24.0).ml(2.0).center().child(arrow(p, open));
@@ -168,7 +168,7 @@ pub fn group<S: TimelineHost>(
         let output_after: std::rc::Rc<std::collections::HashMap<String, (String, String)>> = std::rc::Rc::new(
             placement.output_after.into_iter().map(|(k, (sid, text))| (k, (sid.to_owned(), text))).collect(),
         );
-        let keys: std::rc::Rc<Vec<String>> = std::rc::Rc::new(items.iter().map(|&(i, _)| item_key(steps, i)).collect());
+        let keys: std::rc::Rc<Vec<String>> = std::rc::Rc::new(items.iter().map(|&(i, _)| item_key(steps, at, i)).collect());
         let at: std::rc::Rc<[Loc]> = at.into();
         let version = (key, &*keys, flat);
         let (count, session, p, group_key) = (items.len(), session.to_owned(), *p, key.to_owned());
@@ -211,9 +211,18 @@ pub fn group<S: TimelineHost>(
 /// An activity label's words (`context-tool-group-title[data-activity]`): the verb muted, what it
 /// touched in base ink, then a dot and the rest, 6 apart, all at 440. Main and secondary details
 /// share one shrinking text run so a long secondary list never squeezes the headline before it.
-fn activity_words(p: &Pal, a: &activity::Activity) -> El {
+fn activity_words<S: TimelineHost>(s: &S, p: &Pal, key: &str, a: &activity::Activity) -> El {
     let mut r = row().key("words").gap(6.0).center_y().shrink().min_w(0.0)
         .child(text(a.verb.clone()).key("verb").font(UI).color(p.muted));
+    // A count ("3 commands") rolls its digits as the group grows, its other details after it.
+    if let Some(count) = rolling_count(s, p, key, "main", &a.main) {
+        r = r.child(count);
+        if !a.others.is_empty() {
+            r = r.child(text("\u{00b7}").key("sep").font(UI).color(p.muted))
+                .child(text(a.others.join(", ")).key("others").font(UI).color(p.text).shrink().min_w(0.0).truncate_fade());
+        }
+        return r;
+    }
     match (a.main.is_empty(), a.others.is_empty()) {
         (true, true) => {}
         (false, true) => {
@@ -244,12 +253,25 @@ fn activity_words(p: &Pal, a: &activity::Activity) -> El {
     r
 }
 
+/// A group's count, as an odometer (`odometer::odometer`) keyed by the group's `key` and
+/// `slot`, so "Ran 2 commands" rolls to "Ran 3 commands" instead of snapping: `words` when they
+/// start with a number and Smooth timeline is on (`smooth_timeline` is false under reduced motion,
+/// falling back to plain tabular text).
+fn rolling_count<S: TimelineHost>(s: &S, p: &Pal, key: &str, slot: &str, words: &str) -> Option<El> {
+    if !s.smooth_timeline() {
+        return None;
+    }
+    let n = words.split_whitespace().next()?.parse::<f64>().ok()?;
+    Some(crate::odometer::odometer_staggered(format!("odo-{key}-{slot}"), words.to_owned(), n, UI, p.text))
+}
+
 /// "Used 2 Thoughts" or "Updates" (`UsedTitle`).
-fn used_words(p: &Pal, l: &Label) -> El {
+fn used_words<S: TimelineHost>(s: &S, p: &Pal, key: &str, l: &Label) -> El {
     let words = |key: &'static str, words: &str| (!words.is_empty()).then(|| text(words.to_owned()).key(key).font(UI).color(p.muted));
+    let count = |n: usize| rolling_count(s, p, key, "count", &n.to_string()).unwrap_or_else(|| text(n.to_string()).key("count").font(UI.features("'tnum' 1")).color(p.text));
     row().key("words").gap(4.0).center_y().shrink().min_w(0.0)
         .children(words("used", &l.before))
-        .children(l.count.map(|n| text(n.to_string()).key("count").font(UI.features("'tnum' 1")).color(p.text)))
+        .children(l.count.map(count))
         .children(words("between", &l.between))
         .children((!l.title.is_empty()).then(|| text(l.title.clone()).key("title").font(UI).color(p.text).shrink().min_w(0.0).truncate_fade()))
         .children(words("after", &l.after))
@@ -282,18 +304,31 @@ fn plan(steps: &[Step]) -> Vec<(usize, usize)> {
     out
 }
 
-/// The key of the group row whose first step is `steps[i]`, as [`step_item`] keys it.
-fn item_key(steps: &[Step], i: usize) -> String {
+/// The key of the group row whose first step is `steps[i]`, as [`step_item`] keys it: from
+/// what the step is (an id, or its place in the transcript, `at`), never its place among the
+/// group's steps, so a step joining the group above an open row never remounts the rows under it.
+fn item_key(steps: &[Step], at: &[Loc], i: usize) -> String {
     match &steps[i] {
-        st if is_work(st) => format!("work-{i}"),
+        st if is_work(st) => work_key(st),
         Step::Thought { msg, index, .. } => format!("r-{msg}-{index}"),
         Step::Notice(n) => format!("notice-{}", n.id),
-        Step::Text { .. } => format!("text-{i}"),
+        Step::Text { .. } => match at.get(i) {
+            Some(l) => format!("text-{}-{}", l.entry, l.part),
+            None => format!("text-{i}"),
+        },
         st @ Step::Tool { id, .. } if grouped_read(st) => format!("reads-{id}"),
         st if file_like(st) => format!("files-{}", file_key(st)),
         st @ Step::Tool { id, .. } if named_skill(st) => format!("skills-{id}"),
         Step::Tool { id, .. } => format!("step-{id}"),
         Step::Change { .. } => format!("files-{}", file_key(&steps[i])),
+    }
+}
+
+/// A run of work's key: its first report's.
+fn work_key(st: &Step) -> String {
+    match st {
+        Step::Notice(n) => format!("work-{}", n.id),
+        _ => String::from("work-"),
     }
 }
 
@@ -453,7 +488,7 @@ fn step_item<S: TimelineHost>(
     let Some(first) = steps.first() else { return col() };
     match first {
         st if is_work(st) => {
-            let key = format!("{group}:events:{}", item_key(steps, 0));
+            let key = format!("{group}:events:{}", work_key(st));
             let open = s.expanded().contains(&key);
             col().key(format!("work-{key}")).w_full().child(event_row::view(
                 s,

@@ -44,6 +44,9 @@ pub fn shows_whole_prompt() -> bool {
 /// start out of sight in it, arrives where it lands instead of flying.
 pub fn land<S: TimelineHost>(s: &mut S, session: &str, local: &str, from: &str, tx: &mut Tx) {
     if s.ends().at_end(session) {
+        if s.smooth_timeline() {
+            tx.unclipped_flights();
+        }
         if shows_whole_prompt() {
             tx.launch(from, format!("u-{local}/bubble"));
         }
@@ -57,8 +60,13 @@ pub fn land<S: TimelineHost>(s: &mut S, session: &str, local: &str, from: &str, 
 
 /// Like [`land`], but keeps a scrolled-up timeline where it is instead of jumping to the end.
 pub fn land_in_place<S: TimelineHost>(s: &mut S, session: &str, local: &str, from: &str, tx: &mut Tx) {
-    if s.ends().at_end(session) && shows_whole_prompt() {
-        tx.launch(from, format!("u-{local}/bubble"));
+    if s.ends().at_end(session) {
+        if s.smooth_timeline() {
+            tx.unclipped_flights();
+        }
+        if shows_whole_prompt() {
+            tx.launch(from, format!("u-{local}/bubble"));
+        }
     }
 }
 

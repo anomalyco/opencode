@@ -67,7 +67,18 @@ impl App {
                 && let Route::Session { id, .. } = (*self.route).clone()
                 && self.busy(&id)
             {
-                tx.instant();
+                // The row `steer_first` will steer, from the key it shows under: none while a change
+                // is on its way or the first row is pending, so no flight launches for nothing.
+                if session_view::TimelineHost::smooth_timeline(self)
+                    && let Some(first) = crate::queue::first_steerable(self, &id)
+                {
+                    let from = crate::queue::row_key(self.kernel.slots.get(&crate::queue::QUEUE_OPS).get(&id), &first);
+                    tx.follow_edge();
+                    tx.unclipped_flights();
+                    tx.launch(from, format!("u-{}/bubble", first.id));
+                } else {
+                    tx.instant();
+                }
                 self.steer_first_queued(&id);
             }
             return;
@@ -165,8 +176,12 @@ impl App {
             opencode_kit::mention::set_user_path_attachments(&local, prompt.attachments.clone());
             self.admit_with(&id, prompt, if queue { Delivery::Queue } else { Delivery::Steer }, queue_first);
             if queue {
+                // Sent in place, the reader stays where they are.
+                if session_view::TimelineHost::smooth_timeline(self) && mode != SubmitMode::InPlace {
+                    tx.follow_edge();
+                }
                 if crate::view::shows_whole_prompt() {
-                    tx.launch("prompt", format!("queued-{local}"));
+                    tx.launch(from.as_str(), format!("queued-{local}"));
                 }
             } else if mode == SubmitMode::InPlace {
                 session_view::composer::land_in_place(self, &id, &local, &from, tx);

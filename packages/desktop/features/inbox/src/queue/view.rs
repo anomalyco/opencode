@@ -254,7 +254,7 @@ fn on_handle_key(host: &mut dyn QueueHost, session: &str, id: &str, ids: &[Strin
 }
 
 /// A row's key: its prompt's, as it was first queued while a change moves it.
-fn row_key(ops: Option<&Queue>, r: &QueueRow) -> String {
+pub fn row_key(ops: Option<&Queue>, r: &QueueRow) -> String {
     format!("queued-{}", ops.map_or_else(|| r.id.clone(), |q| q.origin(&r.id)))
 }
 
@@ -338,7 +338,7 @@ fn icon_button<H: QueueHost + 'static>(p: &Pal, key: &str, label: &str, glyph: &
 fn queue_row<H: QueueHost + 'static>(p: &Pal, session: &str, r: &QueueRow, ids: &[String], st: RowState) -> El {
     let busy = st.busy;
     let label = if r.text.is_empty() { attachments_label(r.files) } else { r.text.clone() };
-    let (ss, is) = (session.to_owned(), r.id.clone());
+    let (ss, is, from) = (session.to_owned(), r.id.clone(), st.key.clone());
     let (su, iu) = (session.to_owned(), r.id.clone());
     let (sr, ir) = (session.to_owned(), r.id.clone());
     let (se, ie) = (session.to_owned(), r.id.clone());
@@ -369,7 +369,16 @@ fn queue_row<H: QueueHost + 'static>(p: &Pal, session: &str, r: &QueueRow, ids: 
         .radius(4.0)
         .hover(p.hover)
         .press(p.pressed)
-        .on_press(move |s: &mut H| super::steer_queued(s, &ss, &is))
+        .on_press_tx(move |s: &mut H, tx: &mut Tx| {
+            // Smooth timeline flies the row into its bubble from the key it shows under, its
+            // prompt's as first queued (`row_key`), so a row edited since still launches.
+            if s.queue_flights() {
+                tx.follow_edge();
+                tx.unclipped_flights();
+                tx.launch(from.clone(), format!("u-{is}/bubble"));
+            }
+            super::steer_queued(s, &ss, &is);
+        })
         .child(icon(&ic::ARROW_UP, 16.0).color(p.icon_muted))
         .child(text(steer_label).font(UI_MED).color(p.faint));
     // Its tooltip shows only while the turn runs (`inactive={!working}`); row 0 also shows the

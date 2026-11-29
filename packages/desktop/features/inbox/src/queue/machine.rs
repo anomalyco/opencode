@@ -15,8 +15,8 @@ use opencode_kit::wire_error::{WireError, WireKind};
 use rune::machine::{Attempt, Effects, Seq};
 use opencode_ui::prompt_history::Entry;
 
-/// `QUEUE_MUTATION_TIMEOUT_MS`: bounds an edit, reorder or undo (a steer or removal is one
-/// request, bounded by the request itself).
+/// `QUEUE_MUTATION_TIMEOUT_MS`: bounds every change, a steer or removal too, so a reply that
+/// never comes can't hold the queue changing for good.
 pub const MUTATION_TIMEOUT_SECS: f64 = 60.0;
 /// How long a confirmed row stays hidden waiting for the server's event (`queue.ts:181`).
 pub const GONE_SECS: f64 = 30.0;
@@ -124,9 +124,9 @@ impl Operation {
         !matches!(self, Operation::Undo { .. } | Operation::First { .. } | Operation::Reorder { .. })
     }
 
-    /// Has a time bound (`bounded`).
+    /// Has a time bound (`bounded`): a steer or removal too, whose reply can be lost.
     fn bounded(&self) -> bool {
-        matches!(self, Operation::Undo { .. } | Operation::First { .. } | Operation::Reorder { .. } | Operation::Edit(_))
+        matches!(self, Operation::Steer { .. } | Operation::Remove { .. } | Operation::Undo { .. } | Operation::First { .. } | Operation::Reorder { .. } | Operation::Edit(_))
     }
 
     fn moved(&self) -> &[(String, String)] {

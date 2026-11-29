@@ -62,7 +62,7 @@ apps/desktop/src/plugin_host/ui/nodes.rs | NotAllowed | 1 | a plugin's disabled 
 
 # The arrow over what Rune would give the hand: a plain link in official has no cursor of its own
 crates/session-view/src/turn_errors.rs | Default | 1 | a limit notice's Switch model: a plain button, packages/session-ui/src/timeline-next/row.tsx:1536
-crates/session-view/src/turn_errors.rs | Help | 2 | a retry's message line and its text: packages/session-ui/src/components/session-retry.tsx:75 cursor-help
+crates/session-view/src/timeline/tail.rs | Help | 1 | a retry's countdown and message in the turn's tail, its message line: packages/session-ui/src/components/session-retry.tsx:75 cursor-help
 features/connect/src/welcome.rs | Default | 1 | the usage link: an ExternalLink with no cursor rule, packages/app/src/providers/connect/chatgpt-welcome.tsx:24; base.css:84
 features/settings/src/pages/about/notices.rs | Default | 2 | a notice's name: an ExternalLink outside .settings-about-content, packages/app/src/settings/about/notices/dialog.tsx:34; base.css:84
 features/settings/src/pages/providers.rs | Default | 1 | View all providers: Desktop's reset names .settings-providers-view-all (styles.css:15)

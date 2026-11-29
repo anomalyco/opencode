@@ -64,6 +64,10 @@ impl QueueHost for App {
         matches!(*self.source, Source::Fixture)
     }
 
+    fn queue_flights(&self) -> bool {
+        session_view::TimelineHost::smooth_timeline(self)
+    }
+
     fn can_write(&self) -> bool {
         App::can_write(self)
     }

@@ -201,6 +201,8 @@ const ARRIVED: &str = "msg_zzzzstory0000";
 /// The window's storybook: each story a scene, its triggers, knobs and variants.
 pub fn playground() -> Playground<App> {
     let mut pg = Playground::<App>::new()
+        // The audit's headless release captures open stories too (`--playground`).
+        .enabled(cfg!(debug_assertions) || crate::headless())
         .scenes(|name| name.contains('/'))
         .fresh(fresh)
         .keep(keep)

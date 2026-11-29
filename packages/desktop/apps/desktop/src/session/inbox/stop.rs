@@ -156,6 +156,8 @@ impl App {
             };
             if asked {
                 self.running.remove(&sid);
+                // Working goes and the turn's actions turn back to Send: glide them.
+                self.tail_moves(&sid);
                 // A stop that comes before the model has answered takes the prompt back.
                 crate::rewind::take_back::stopped(self, &sid);
             } else {
@@ -237,6 +239,7 @@ pub fn failed(s: &mut App, sid: &str, attempt: u32, e: &opencode_kit::wire_error
     for effect in s.stops.step(sid, Event::Failed { attempt: Attempt(attempt) }) {
         if effect == (Effect::Resume { failed: true }) {
             s.running.insert(sid.to_owned());
+            s.tail_moves(sid);
             crate::rewind::take_back::forget(s, sid);
             crate::windows::peer::touch(s);
             crate::status_toast::failed_wire(s, opencode_i18n::t!("rune.stop.failed"), e);
@@ -258,6 +261,7 @@ pub fn poll(s: &mut App, _clock: f64, tx: &mut rune::Tx) -> bool {
             if effect == (Effect::Resume { failed: false }) {
                 late = true;
                 s.running.insert(sid.clone());
+                s.tail_moves(&sid);
                 let why = if crate::reconnect::down(s) { opencode_i18n::t!("rune.stop.unreachable") } else { opencode_i18n::t!("rune.stop.unconfirmed") };
                 crate::status_toast::fail(s, why, "");
             }

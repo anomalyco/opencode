@@ -24,6 +24,9 @@ pub const NEW_LINE_REVEAL: Knob = Knob::choice("New line reveal", &["Clip", "Gro
 pub const LINE_GROW: Knob = Knob::new("Line grow", 40.0, 240.0, 80.0).step(5.0).about("Milliseconds streaming text takes to open a line");
 /// Soft edge's fade, in points.
 pub const SOFT_EDGE: Knob = Knob::new("Soft edge", 2.0, 24.0, 8.0).step(1.0).about("Points the soft clip edge fades over");
+/// [`LINE_GROW`] and [`SOFT_EDGE`] with Smooth timeline on: a slower line, a wider feather.
+pub const SMOOTH_LINE_GROW: Knob = Knob::new("Smooth line grow", 40.0, 240.0, 150.0).step(5.0).about("Line grow with Smooth timeline on");
+pub const SMOOTH_SOFT_EDGE: Knob = Knob::new("Smooth soft edge", 2.0, 32.0, 20.0).step(1.0).about("Soft edge with Smooth timeline on");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Reveal {
@@ -46,13 +49,19 @@ pub fn reveal(k: &Knobs) -> Reveal {
     Reveal::ALL.get(k.get(&NEW_LINE_REVEAL).round() as usize).copied().unwrap_or(Reveal::Clip)
 }
 
-pub fn line_grow(k: &Knobs) -> Spring {
-    Spring::new(k.get(&LINE_GROW) / 1000.0, 0.0)
+/// How long a new line takes to open, in milliseconds: [`SMOOTH_LINE_GROW`] with Smooth
+/// timeline on (`smooth`), [`LINE_GROW`] otherwise.
+pub fn grow_ms(k: &Knobs, smooth: bool) -> f32 {
+    k.get(if smooth { &SMOOTH_LINE_GROW } else { &LINE_GROW })
+}
+
+pub fn line_grow(k: &Knobs, smooth: bool) -> Spring {
+    Spring::new(grow_ms(k, smooth) / 1000.0, 0.0)
 }
 
 /// The feather on the row's moving edge, in points: none but for Soft edge.
-pub fn feather(k: &Knobs) -> f32 {
-    if reveal(k) == Reveal::SoftEdge { k.get(&SOFT_EDGE) } else { 0.0 }
+pub fn feather(k: &Knobs, smooth: bool) -> f32 {
+    if reveal(k) == Reveal::SoftEdge { k.get(if smooth { &SMOOTH_SOFT_EDGE } else { &SOFT_EDGE }) } else { 0.0 }
 }
 
 /// The room Held room keeps under a streaming reply, over Working: a line of reply text.
@@ -237,7 +246,7 @@ fn sig(text: &str) -> u64 {
 /// show's held words.
 pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
     let grow_then_show = reveal(s.knobs()) == Reveal::GrowThenShow;
-    let delay = f64::from(s.knobs().get(&LINE_GROW)) / 1000.0;
+    let delay = f64::from(grow_ms(s.knobs(), s.smooth_timeline())) / 1000.0;
     // Every poll comes here: with nothing streaming in the shown session and nothing held, the
     // hold isn't written.
     let live = s.active_session_id().is_some_and(|sid| s.is_session_live(sid));

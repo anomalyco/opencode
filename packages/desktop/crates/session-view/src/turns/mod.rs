@@ -52,6 +52,16 @@ pub enum Step<'a> {
     Change { msg: &'a str, script: &'a str, index: usize, file: &'a serde_json::Value },
 }
 
+impl<'a> Step<'a> {
+    /// A reasoning part as a thought step; `started == 0` (the epoch) leaves its duration unset
+    /// so a thought with no start time never prints hundreds of thousands of hours.
+    fn thought(msg: &'a str, index: usize, body: &'a str, started: i64, completed: Option<i64>) -> Self {
+        let took_ms = completed.filter(|_| started > 0).map(|c| (c - started).max(0));
+        let secs = took_ms.map(|ms| (ms as f64 / 1000.0).round() as i64);
+        Step::Thought { msg, index, body, secs, took_ms, started }
+    }
+}
+
 /// How calls on their own row draw.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Calls {
@@ -97,14 +107,7 @@ impl Loc {
         };
         Some(match a.parts.get(self.part as usize)? {
             Part::Text { text } => Step::Text { body: text },
-            Part::Reasoning { text, started, completed } => Step::Thought {
-                msg: &a.id,
-                index: self.n as usize,
-                body: text,
-                secs: completed.map(|c| ((c - started) as f64 / 1000.0).round().max(0.0) as i64),
-                took_ms: completed.map(|c| (c - started).max(0)),
-                started: *started,
-            },
+            Part::Reasoning { text, started, completed } => Step::thought(&a.id, self.n as usize, text, *started, *completed),
             Part::Tool { id, status, name, metadata, .. } if self.n > 0 => {
                 let index = self.n as usize - 1;
                 Step::Change { msg: &a.id, script: id, index, file: rules::script_change_at(name, status, metadata, index)? }
@@ -148,26 +151,69 @@ fn all_notices(group: &[Step]) -> bool {
     !group.is_empty() && group.iter().all(|s| matches!(s, Step::Notice(_)))
 }
 
+/// The row key of a notice, delivered or still waiting ("`PendingNotice`"): a subagent's
+/// report on the row its call made, a background shell's in the events that report, else the
+/// notice's own, or the activity group's it opens when notices fold into one (`fold_with`). A
+/// waiting notice becomes the delivered row under the same key, so delivery keeps its row.
+pub fn notice_row_key(n: &Notice, detail: &Detail) -> String {
+    match events::notice_event(n) {
+        Some(ev) if ev.kind == events::Kind::Subagent => format!("a-{}", n.id),
+        Some(_) => format!("c-ev-{}", n.id),
+        None if crate::detail::notice_folds(n, detail) => format!("c-{}", n.id),
+        None => format!("n-{}", n.id),
+    }
+}
+
 /// The finished thoughts the rows so far end on, with nothing after them, taken off: the open
 /// group's last steps, or the row of thoughts last pushed (`trailingThoughts`,
-/// `projection.ts:632-637`).
-fn take_tail<'a>(out: &mut Vec<Block<'a>>, group: &mut Vec<Step<'a>>, at: &mut Vec<Loc>, key: &mut Option<String>) -> Vec<Step<'a>> {
+/// `projection.ts:632-637`), and the key they stood under. A live thought row keeps the
+/// activity group's key (`c-`) it becomes when a call follows, and the group keeps it after.
+fn take_tail<'a>(out: &mut Vec<Block<'a>>, group: &mut Vec<Step<'a>>, at: &mut Vec<Loc>, key: &mut Option<String>) -> (Vec<Step<'a>>, Option<String>) {
     if group.is_empty() {
         if !matches!(out.last(), Some(Block::Thought { live: false, .. })) {
-            return Vec::new();
+            return (Vec::new(), key.take());
         }
         return match out.pop() {
-            Some(Block::Thought { steps, .. }) => steps,
-            _ => Vec::new(),
+            Some(Block::Thought { key: k, steps, .. }) => (steps, Some(k)),
+            _ => (Vec::new(), key.take()),
         };
     }
     let from = group.iter().rposition(|s| !matches!(s, Step::Thought { .. })).map_or(0, |i| i + 1);
     at.truncate(from);
     let tail = group.split_off(from);
-    if group.is_empty() {
-        *key = None;
+    // Only a group of thoughts alone hands its key on; one a call remains in keeps it.
+    let kept = if from == 0 { key.take() } else { None };
+    (tail, kept)
+}
+
+/// Whether the thoughts a running turn ends on read as Thinking in its tail's status line rather
+/// than on a row of their own: where thoughts fold into the activity group, shut. Nothing mounts
+/// for them then, and they join the group with whatever follows them, in the commit it arrives.
+pub fn thinking_in_slot(detail: &Detail) -> bool {
+    detail.placement(Category::Thinking) == Placement::Grouped && !detail.expanded(Category::Thinking)
+}
+
+/// Whether the turn `messages` end on ends in thoughts: its last part that shows is a thought,
+/// with only empty words, hidden calls or a run's end after it. A read of the last parts, not
+/// a fold of the turn, for the status line each poll asks about (`working::thinking`).
+pub fn ends_in_thought(messages: &[opencode_kit::model::Message]) -> bool {
+    use opencode_kit::model::{Message, NoticeKind};
+    for m in messages.iter().rev() {
+        let a = match m {
+            Message::Assistant(a) => a,
+            Message::Notice(n) if n.kind == NoticeKind::Idle => continue,
+            _ => return false,
+        };
+        for part in a.parts.iter().rev() {
+            match part {
+                Part::Text { text } if text.trim().is_empty() => {}
+                Part::Reasoning { .. } => return true,
+                Part::Tool { name, input, status, metadata, .. } if rules::rule(name, input).hidden || (rules::stopped(status, metadata) && input.as_object().is_none_or(|o| o.is_empty())) => {}
+                _ => return false,
+            }
+        }
     }
-    tail
+    false
 }
 
 /// A row of thoughts' key: its first thought's.
@@ -208,14 +254,18 @@ pub fn fold_with<'a>(entries: &[Entry<'a>], live: bool, detail: &Detail) -> Vec<
 /// script's file changes neither show nor count.
 pub fn fold_with_flags<'a>(entries: &[Entry<'a>], live: bool, detail: &Detail, script_diffs: bool) -> Vec<Block<'a>> {
     let commentary = commentary(entries, !live);
+    // The thoughts a running turn ends on read as Thinking in its tail (`thinking_in_slot`).
+    let in_slot = thinking_in_slot(detail);
     let mut out: Vec<Block<'a>> = Vec::new();
     let mut group: Vec<Step<'a>> = Vec::new();
     let mut at: Vec<Loc> = Vec::new();
     let mut key: Option<String> = None;
+    // A group takes the key its first step seeded; one no step used (a live thought row's, or
+    // one a separate block split off) never leaks past it.
     let flush = |out: &mut Vec<Block<'a>>, group: &mut Vec<Step<'a>>, at: &mut Vec<Loc>, key: &mut Option<String>| {
+        let seeded = key.take();
         if !group.is_empty() {
-            let key = key.take().unwrap_or_else(|| String::from("c-"));
-            out.push(Block::Group { key, steps: std::mem::take(group), at: std::mem::take(at) });
+            out.push(Block::Group { key: seeded.unwrap_or_else(|| String::from("c-")), steps: std::mem::take(group), at: std::mem::take(at) });
         }
     };
     // An events block joins the one before it only while nothing came between.
@@ -236,13 +286,13 @@ pub fn fold_with_flags<'a>(entries: &[Entry<'a>], live: bool, detail: &Detail, s
                 if let Some(ev) = events::notice_event(n) {
                     if ev.kind == events::Kind::Subagent {
                         flush(&mut out, &mut group, &mut at, &mut key);
-                        out.push(Block::Subagent { key: format!("a-{}", n.id), step: Step::Notice(n) });
+                        out.push(Block::Subagent { key: notice_row_key(n, detail), step: Step::Notice(n) });
                     } else if !ev.failed && launched(&group, &ev) {
                         group.push(Step::Notice(n));
                         at.push(Loc { entry: mi as u32, part: Loc::NOTICE, n: 0 });
                     } else {
                         flush(&mut out, &mut group, &mut at, &mut key);
-                        push_event(&mut out, format!("c-ev-{}", n.id), Step::Notice(n));
+                        push_event(&mut out, notice_row_key(n, detail), Step::Notice(n));
                     }
                     continue;
                 }
@@ -267,7 +317,7 @@ pub fn fold_with_flags<'a>(entries: &[Entry<'a>], live: bool, detail: &Detail, s
             let is_last = live_msg && pi + 1 == a.parts.len();
             // The group's key is its first step's: only that one formats it.
             let fold_in = |group: &mut Vec<Step<'a>>, at: &mut Vec<Loc>, key: &mut Option<String>, first: &dyn Fn() -> String, step: Step<'a>, n: usize| {
-                if group.is_empty() {
+                if key.is_none() {
                     *key = Some(first());
                 }
                 group.push(step);
@@ -277,8 +327,9 @@ pub fn fold_with_flags<'a>(entries: &[Entry<'a>], live: bool, detail: &Detail, s
                 Part::Text { text } => {
                     let n = texts;
                     texts += 1;
-                    // A live, still-empty answer keeps its row so the stream reveals into it.
-                    if text.trim().is_empty() && !is_last {
+                    // An empty text part shows nothing, live or not: its row arrives with its
+                    // first words.
+                    if text.trim().is_empty() {
                         continue;
                     }
                     let placement = if commentary.binary_search(&(mi, pi)).is_ok() { detail.placement(Category::Commentary) } else { Placement::Separate };
@@ -297,19 +348,41 @@ pub fn fold_with_flags<'a>(entries: &[Entry<'a>], live: bool, detail: &Detail, s
                     if detail.placement(Category::Thinking) == Placement::Hidden {
                         continue;
                     }
-                    let secs = completed.map(|c| ((c - started) as f64 / 1000.0).round().max(0.0) as i64);
-                    let step = Step::Thought { msg: &a.id, index: n, body: text, secs, took_ms: completed.map(|c| (c - started).max(0)), started: *started };
+                    let step = Step::thought(&a.id, n, text, *started, *completed);
                     // The thought the model is writing stands at the end of the turn, even before
                     // its first words (`textShows`, `stepEvent`'s `reasoning`), after the finished
                     // thoughts it follows with nothing between (`projection.ts:568-575`, `before`).
-                    if is_last && completed.is_none() {
-                        let mut steps = take_tail(&mut out, &mut group, &mut at, &mut key);
+                    let grouped = detail.placement(Category::Thinking) == Placement::Grouped;
+                    // A thought that ended with no words still ends the running turn: it reads as
+                    // Thinking until the next part arrives, rather than leaving its row for a
+                    // moment before that part takes it.
+                    if is_last && (completed.is_none() || text.trim().is_empty()) {
+                        // Notices never join a thought (`all_notices`, as a finished one below).
+                        if grouped && all_notices(&group) {
+                            flush(&mut out, &mut group, &mut at, &mut key);
+                        }
+                        // Grouped thinking seeds the activity group's key before it shows, so the
+                        // group a call turns it into is the row the thought stood on.
+                        if grouped && group.is_empty() && key.is_none() {
+                            key = Some(format!("c-{}-{n}", a.id));
+                        }
+                        // Read as Thinking in the tail: no row comes and goes for it.
+                        if in_slot {
+                            continue;
+                        }
+                        let (mut steps, kept) = take_tail(&mut out, &mut group, &mut at, &mut key);
                         flush(&mut out, &mut group, &mut at, &mut key);
                         steps.push(step);
-                        out.push(Block::Thought { key: thought_row_key(&steps), steps, live: true });
+                        let key = if grouped { kept.unwrap_or_else(|| thought_row_key(&steps)) } else { thought_row_key(&steps) };
+                        out.push(Block::Thought { key, steps, live: true });
                         continue;
                     }
                     if text.trim().is_empty() {
+                        // It still seeds the activity group's key, as it did while it ran, so
+                        // the group a call after it opens is the row its Thinking stood on.
+                        if grouped && group.is_empty() && key.is_none() {
+                            key = Some(format!("c-{}-{n}", a.id));
+                        }
                         continue;
                     }
                     match detail.placement(Category::Thinking) {
@@ -398,10 +471,14 @@ pub fn fold_with_flags<'a>(entries: &[Entry<'a>], live: bool, detail: &Detail, s
     }
     // While the turn runs, the thoughts it ends on read as Thinking until something else shows,
     // since the model may think again in its next step (`projection.ts:499-503`, `:525-530`).
-    let tail = if live { take_tail(&mut out, &mut group, &mut at, &mut key) } else { Vec::new() };
+    // Read in the tail's status line (`in_slot`), they wait out of the rows for what follows them.
+    let (tail, kept) = if live { take_tail(&mut out, &mut group, &mut at, &mut key) } else { (Vec::new(), None) };
     flush(&mut out, &mut group, &mut at, &mut key);
-    if !tail.is_empty() {
-        out.push(Block::Thought { key: thought_row_key(&tail), steps: tail, live: true });
+    if !tail.is_empty() && !in_slot {
+        // Grouped, the trailing thoughts keep the group's key: a call that follows joins that
+        // group rather than replacing the row they stand on.
+        let key = if detail.placement(Category::Thinking) == Placement::Grouped { kept.unwrap_or_else(|| thought_row_key(&tail)) } else { thought_row_key(&tail) };
+        out.push(Block::Thought { key, steps: tail, live: true });
     }
     out
 }

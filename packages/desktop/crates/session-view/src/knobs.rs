@@ -3,7 +3,7 @@
 use rune::{Curve, Easing, Spring};
 use rune_knobs::{Group, Knob, Knobs};
 
-use crate::line_reveal::{LINE_GROW, NEW_LINE_REVEAL, SOFT_EDGE};
+use crate::line_reveal::{LINE_GROW, NEW_LINE_REVEAL, SMOOTH_LINE_GROW, SMOOTH_SOFT_EDGE, SOFT_EDGE};
 
 /// Its corner radius in points: 12 is Desktop's; 14 makes a full pill.
 pub const CAPSULE_RADIUS: Knob = Knob::new("Capsule radius", 0.0, 14.0, 8.0).step(1.0).about("Corner radius of the subagent capsule");
@@ -47,7 +47,7 @@ pub const EXPERIMENTS: Group = Group::new("Experiments", "sources-chip", &[SOURC
 
 pub const TIMELINE: &[Knob] = &[
     GLOW_LENGTH, GLOW_RISE, GLOW_DECAY, GLOW_TAIL, GLOW_FADE, ROW_GROWTH, NEW_LINE_REVEAL,
-    LINE_GROW, SOFT_EDGE, ACTIONS_TAIL, JUMP_IN, JUMP_OUT, JUMP_RISE, IMAGE_FLIGHT,
+    LINE_GROW, SOFT_EDGE, SMOOTH_LINE_GROW, SMOOTH_SOFT_EDGE, ACTIONS_TAIL, JUMP_IN, JUMP_OUT, JUMP_RISE, IMAGE_FLIGHT,
 ];
 
 pub const TIMELINE_GROUP: Group = Group::new("Timeline", "timeline", TIMELINE);

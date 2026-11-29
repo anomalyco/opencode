@@ -120,8 +120,10 @@ pub struct Settings {
     pub tab_groups: Option<bool>,
     /// Experimental › Sidebar sections (`rune.settings`): opt-in.
     pub sidebar_sections: Option<bool>,
-    /// Ease a live delivery into place: the Pending label, the tray's room and joined prompts.
-    pub smooth_timeline: bool,
+    /// Smooth timeline motion: eased live deliveries, streamed text reveals, and rolling counts.
+    /// `None` until the user toggles it (`smoothTimelineV2`): the old `smoothTimeline` key saved
+    /// its `false` default for everyone, so it isn't read. Read [`Settings::smooth_timeline`].
+    pub smooth_timeline: Option<bool>,
     /// macOS: Option in the terminal is Meta (Esc and the key, for a shell's word motions) instead
     /// of typing the layout's character. Off by default.
     pub terminal_option_meta: bool,
@@ -209,7 +211,7 @@ impl Default for Settings {
             question_composer: None,
             tab_groups: None,
             sidebar_sections: None,
-            smooth_timeline: false,
+            smooth_timeline: None,
             terminal_option_meta: false,
             terminal_marks: Vec::new(),
             language: None,
@@ -250,6 +252,7 @@ impl Settings {
             if let Some(on) = self.tab_groups { m.insert("tabGroups".into(), json!(on)); }
         if let Some(on) = self.question_composer { m.insert("questionComposer".into(), json!(on)); }
             if let Some(on) = self.sidebar_sections { m.insert("sidebarSections".into(), json!(on)); }
+            if let Some(on) = self.smooth_timeline { m.insert("smoothTimelineV2".into(), json!(on)); }
         }
         v
     }
@@ -263,6 +266,11 @@ impl Settings {
     /// every build while preserving any explicit `Some(true)` / `Some(false)` saved by the user.
     pub fn tab_groups(&self) -> bool {
         self.tab_groups.unwrap_or(false)
+    }
+
+    /// Experimental › Smooth timeline (deliveries, text reveals, rolling counts): off unless turned on.
+    pub fn smooth_timeline(&self) -> bool {
+        self.smooth_timeline.unwrap_or(false)
     }
 
     fn to_json_base(&self) -> Value {
@@ -285,7 +293,6 @@ impl Settings {
             "navigation": self.navigation.name(),
             "tabGrouping": self.tab_grouping.name(),
             "sharedSidePanel": self.shared_side_panel,
-            "smoothTimeline": self.smooth_timeline,
             "terminal": { "optionAsMeta": self.terminal_option_meta, "marks": self.terminal_marks },
             "language": self.language,
             "workspaces": { "startIn": self.start_in.name(), "worktree": self.worktree.name(), "lastUsed": self.last_used },
@@ -349,7 +356,7 @@ impl Settings {
             question_composer: v["questionComposer"].as_bool(),
             tab_groups: v["tabGroups"].as_bool(),
             sidebar_sections: v["sidebarSections"].as_bool(),
-            smooth_timeline: v["smoothTimeline"].as_bool().unwrap_or(false),
+            smooth_timeline: v["smoothTimelineV2"].as_bool(),
             terminal_option_meta: v["terminal"]["optionAsMeta"].as_bool().unwrap_or(false),
             terminal_marks: v["terminal"]["marks"]
                 .as_array()

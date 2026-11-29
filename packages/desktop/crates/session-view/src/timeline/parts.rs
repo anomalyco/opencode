@@ -5,7 +5,7 @@ use crate::TimelineHost;
 use crate::focus::FocusExt as _;
 use crate::fold::Fold;
 use crate::palette::Pal;
-use crate::style::{BUBBLE, INSTANT, interrupted_label};
+use crate::style::{BUBBLE, INSTANT};
 pub use crate::style::{BUBBLE_MAX, markdown_style, markdown_tinted, markdown_with_highlights, readable};
 
 /// Where a prompt's bubble sits in its run (see `user_bubble`), and where it lays out.
@@ -80,7 +80,7 @@ pub fn prompt_meta<S: TimelineHost>(s: &S, t: &Transcript, message: Option<usize
         _ => None,
     };
     let turn = message.and_then(|i| {
-        let end = t.messages[i + 1..].iter().position(|m| matches!(m, Message::User { .. })).map_or(t.messages.len(), |n| i + 1 + n);
+        let end = t.messages[i + 1..].iter().position(|m| matches!(m, Message::User { .. } | Message::Note { .. })).map_or(t.messages.len(), |n| i + 1 + n);
         t.messages[i + 1..end].iter().rev().find_map(model_of)
     });
     let before = t.messages[..message.unwrap_or(t.messages.len())].iter().rev().find_map(model_of);
@@ -103,15 +103,16 @@ pub fn prompt_meta<S: TimelineHost>(s: &S, t: &Transcript, message: Option<usize
 /// line 8 below names the model (`meta`) while the bubble is hovered. A run's earlier prompts
 /// fold that line away.
 ///
-/// `pending` (the session) draws an undelivered steer: on `layer-01`, with Pending in view at
+/// `steer` (the key its Pending matches by, `RowContent::Pending`) draws an undelivered steer: on `layer-01`, with Pending in view at
 /// all times under it. Pending sits in the meta room, outside the bubble, so it never rides the
 /// bubble's flight in from the composer.
 ///
 /// `quotes` are the prompt's comment cards: inside the bubble under its words (`message-content.tsx:697-699`,
 /// `message-part.css:1931-1967`), or in its place when it has none.
 #[allow(clippy::too_many_arguments)]
-pub fn user_bubble<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, body: &str, place: Place, glow: f32, pending: bool, quotes: Option<El>, meta: &[(String, bool)]) -> El {
+pub fn user_bubble<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, body: &str, place: Place, glow: f32, steer: Option<&str>, quotes: Option<El>, meta: &[(String, bool)]) -> El {
     let Place { above, below, top: over, fold } = place;
+    let pending = steer.is_some();
     let menu = s.user_menu(p, session, id, body, pending);
     let open = s.user_menu_open_on(id);
     let (top, end) = (if above { 4.0 } else { 10.0 }, if below { 4.0 } else { 10.0 });
@@ -254,9 +255,17 @@ pub fn user_bubble<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, bod
         // a run's earlier prompts.
         None => {
             let mut room = el().key("meta-room").w_full().h(if below { 0.0 } else { 28.0 });
-            if !pending && s.smooth_timeline() { room = room.child_exit(rune::Transition::opacity()); }
+            if s.smooth_timeline() { room = room.child_exit(rune::Transition::opacity()); }
             if pending && !below {
-                room = room.child(pending_label(p).key("pending").pin(None, Some(9.0), Some(0.0), None).a11y_hidden().transition(rune::Transition::none()));
+                let lbl = pending_label(p).key("pending").pin(None, Some(9.0), Some(0.0), None).a11y_hidden();
+                let lbl = if s.smooth_timeline() {
+                    // One Pending per run of joined steers (`span`): it glides down as a steer
+                    // joins, and two runs never share a key.
+                    lbl.matched(steer.unwrap_or(id).to_owned()).transition(rune::Transition::opacity())
+                } else {
+                    lbl.transition(rune::Transition::none())
+                };
+                room = room.child(lbl);
             }
             c.child(room)
         }
@@ -294,7 +303,7 @@ fn has_rtl(s: &str) -> bool {
 pub const REPLY_HOVER: &str = "reply-hover";
 
 /// The footer's "Model · 1s" (`text-part-meta`): 12/18 at weight 440 in `text-faint`.
-const META: TextStyle = TextStyle::new(12.0, 440.0).lh(18.0).tracking(0.05);
+pub(super) const META: TextStyle = TextStyle::new(12.0, 440.0).lh(18.0).tracking(0.05);
 
 /// Whether part `part` of message `message` is the reply text the turn's footer copies: the
 /// last text of the last reply with any (`copyContentID`).
@@ -307,16 +316,30 @@ pub fn footer_text(t: &Transcript, message: usize, part: usize) -> bool {
 
 /// Whether part `part` of message `message` ends a turn a later prompt follows: the last text of
 /// the turn's last reply with any (`session-timeline-row.tsx:310-323`'s `copyContentID`), whose
-/// footer sits under it in its own row ([`turn_footer`]). The turn the timeline ends on keeps its
-/// footer in the actions row ([`turn_actions`]).
+/// footer is its turn's tail, a row of its own under it ([`super::tail::settled_tail`]).
 pub fn turn_footer_text(t: &Transcript, message: usize, part: usize) -> bool {
     let text = |p: &Part| matches!(p, Part::Text { text } if !text.trim().is_empty());
     let Some(Message::Assistant(a)) = t.messages.get(message) else { return false };
     if a.parts.iter().rposition(text) != Some(part) {
         return false;
     }
-    let Some(next) = t.messages[message + 1..].iter().position(|m| matches!(m, Message::User { .. })) else { return false };
+    let Some(next) = t.messages[message + 1..].iter().position(|m| matches!(m, Message::User { .. } | Message::Note { .. })) else { return false };
     !t.messages[message + 1..message + 1 + next].iter().any(|m| matches!(m, Message::Assistant(a) if a.parts.iter().any(text)))
+}
+
+/// The hover group part `part` of message `mi` shares with its turn's tail, a row of its own,
+/// as Desktop shows a footer while its text part is hovered: a finished turn's own
+/// ([`settled_hover`]), or the running turn's ([`REPLY_HOVER`], `footer`: [`footer_text`]).
+pub fn reply_hover(t: &Transcript, mi: usize, part: usize, live: bool, footer: bool) -> Option<String> {
+    if !live && turn_footer_text(t, mi, part) {
+        return Some(settled_hover(t.messages[mi].id()));
+    }
+    footer.then(|| REPLY_HOVER.to_owned())
+}
+
+/// The hover group of a finished turn whose reply is message `id`.
+pub fn settled_hover(id: &str) -> String {
+    format!("{REPLY_HOVER}-{id}")
 }
 
 /// The message index of the latest turn that has a finished reply to copy
@@ -324,67 +347,22 @@ pub fn turn_footer_text(t: &Transcript, message: usize, part: usize) -> bool {
 /// timeline build by walking backwards from the last non-live message, so each row check is `O(1)`
 /// even in a 10,000-message session.
 pub fn latest_copy_message<S: TimelineHost>(s: &S, t: &Transcript) -> Option<usize> {
-    let busy = s.timeline_busy(t) || s.is_session_live(&t.session);
+    let visible = &t.messages[..t.visible_len(s.session_revert(&t.session))];
+    let busy = s.run_state(&t.session).is_running();
     let live = if busy {
-        t.messages.iter().rposition(|m| matches!(m, Message::User { .. })).unwrap_or(0)
+        visible.iter().rposition(|m| matches!(m, Message::User { .. } | Message::Note { .. })).unwrap_or(0)
     } else {
-        t.messages.len()
+        visible.len()
     };
     let text = |p: &Part| matches!(p, Part::Text { text } if !text.trim().is_empty());
-    t.messages.get(..live)?.iter().rposition(|m| matches!(m, Message::Assistant(a) if a.parts.iter().any(text)))
-}
-
-/// A finished turn's footer under its reply's last text (`text-part-copy-wrapper`): 8 under the
-/// text, 20 tall, Copy (the part's text) then "Model · 1s". When `keep_copy` is true (the latest
-/// finished turn with a reply), Copy stays visible while metadata waits for hover or keyboard
-/// focus; earlier turns hide the whole footer until hover or focus (anomalyco/opencode#64640,
-/// `packages/session-ui/src/components/message-part.css`).
-pub fn turn_footer<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, message: usize, part: usize, keep_copy: bool) -> El {
-    use crate::working::{COPY, COPY_AT, COPY_GLYPH};
-    let Message::Assistant(a) = &t.messages[message] else { return el() };
-    let body = match a.parts.get(part) {
-        Some(Part::Text { text }) => text.clone(),
-        _ => String::new(),
-    };
-    let code_tail = if ends_with_code(&body) { 16.0 } else { 0.0 };
-    let copy_key = format!("copy-{}-{part}", a.id);
-    let key = copy_key.clone();
-    let done = crate::copied::is_copied(s, &copy_key);
-    let label = if done { opencode_i18n::t!("ui.message.copied") } else { opencode_i18n::t!("ui.message.copyResponse") };
-    let button = row().key("copy").role("button").label_static(label).help(label).help_above().help_open(done)
-        .size(COPY, COPY).center().radius(4.0).focus_inset(p).hover(p.hover).press(p.pressed).hover_motion(INSTANT, INSTANT)
-        .on_press_tx(move |s: &mut S, tx: &mut Tx| {
-            tx.copy(body.clone());
-            crate::copied::mark_copied(s, key.clone(), tx);
-        })
-        .child(crate::copied::glyph(s, &copy_key, COPY_GLYPH, p.icon_muted))
-        .ml(COPY_AT.0);
-    let interrupted = a.failure.as_ref().is_some_and(|f| super::interrupted(&f.kind));
-    let mut items = reply_meta(s, t, message);
-    if interrupted {
-        items.push((opencode_i18n::t!("ui.message.interrupted").to_owned(), false));
-    }
-    let mut meta = row().key("meta").h(COPY).gap(4.0).center_y().a11y_hidden();
-    for (k, (label, variant)) in items.into_iter().enumerate() {
-        if k > 0 && !variant {
-            meta = meta.child(text("\u{00b7}").key(format!("sep{k}")).font(META).color(p.faint));
-        }
-        meta = meta.child(text(label).key(format!("item{k}")).font(META).color(p.faint));
-    }
-    let wrapper = row().key("reply-footer").h(COPY).mt(COPY_AT.1 + code_tail).gap(4.0).center_y();
-    let wrapper = if interrupted { wrapper.w_full().child(rune::spacer()) } else { wrapper };
-    if keep_copy {
-        wrapper.child(button).child(crate::style::hover_reveal(meta))
-    } else {
-        wrapper.child(crate::style::hover_reveal(row().key("reply-footer-items").h(COPY).gap(4.0).center_y().child(button).child(meta)))
-    }
+    visible.get(..live)?.iter().rposition(|m| matches!(m, Message::Assistant(a) if a.parts.iter().any(text)))
 }
 
 /// The footer's items after Copy (`text-part-meta`): the model's name (and a variant other
 /// than default, with no separator), then how long the turn took, from its prompt to its last
 /// finished step (`SessionTurn.duration`), as "1s" or "1m 5s", then its tokens per second
 /// once every step has streamed (`SessionTurn.tokensPerSecond`), as "42.0 tok/s".
-fn reply_meta<S: TimelineHost>(s: &S, t: &Transcript, message: usize) -> Vec<(String, bool)> {
+pub(super) fn reply_meta<S: TimelineHost>(s: &S, t: &Transcript, message: usize) -> Vec<(String, bool)> {
     let mut items = Vec::new();
     let model = t.messages[..=message].iter().rev().find_map(|m| match m {
         Message::Assistant(a) => a.model.clone(),
@@ -398,7 +376,7 @@ fn reply_meta<S: TimelineHost>(s: &S, t: &Transcript, message: usize) -> Vec<(St
             items.push((v.next().map(|c| c.to_uppercase().chain(v).collect()).unwrap_or_default(), true));
         }
     }
-    let prompt = t.messages[..message].iter().rposition(|m| matches!(m, Message::User { .. }));
+    let prompt = t.messages[..message].iter().rposition(|m| matches!(m, Message::User { .. } | Message::Note { .. }));
     let started = prompt.and_then(|i| match &t.messages[i] {
         Message::User { id, .. } => model::user_created(id),
         _ => None,
@@ -409,7 +387,7 @@ fn reply_meta<S: TimelineHost>(s: &S, t: &Transcript, message: usize) -> Vec<(St
     });
     // The turn runs to the next prompt: its own last step's end, not the session's.
     let from = prompt.map_or(0, |i| i + 1);
-    let end = t.messages[message..].iter().position(|m| matches!(m, Message::User { .. })).map_or(t.messages.len(), |n| message + n);
+    let end = t.messages[message..].iter().position(|m| matches!(m, Message::User { .. } | Message::Note { .. })).map_or(t.messages.len(), |n| message + n);
     let done = t.messages[from..end].iter().rev().find_map(|m| match m {
         Message::Assistant(a) => a.completed,
         _ => None,
@@ -435,144 +413,30 @@ fn reply_meta<S: TimelineHost>(s: &S, t: &Transcript, message: usize) -> Vec<(St
     items
 }
 
-/// The turn's tail: the status line while it runs (`StatusLane`: Working, or what it waits on,
-/// `working::status`; the thought the model is writing stands in for it), then the reply's Copy
-/// footer, with room of its own over the timeline's tail when it ends the timeline (`last`).
-/// `asking`, the session waits on a question or permission, only builds the row again.
-// Public timeline row helper kept stable for callers across apps and features.
-#[allow(clippy::too_many_arguments)]
-pub fn turn_actions<S: TimelineHost>(s: &S, p: &Pal, busy: bool, _asking: bool, last: bool, session: &str, index: usize, message: &Message) -> El {
-    // These share a footprint and swap at once: a crossfade would lay the copy icon's outline
-    // over the W in Working.
-    let last_text = match message {
-        Message::Assistant(a) => a.parts.iter().rev().find_map(|part| match part {
-            Part::Text { text } if !text.trim().is_empty() => Some(text.as_str()),
-            _ => None,
-        }),
-        _ => None,
-    };
-    let has_text = last_text.is_some();
-    let code_tail = if last_text.is_some_and(ends_with_code) { 16.0 } else { 0.0 };
-    let copy_key = format!("copy-{}", message.id());
-    use crate::working::{COPY, COPY_AT, COPY_GLYPH};
-    let mut button = row().key("copy").role("button").label_static(opencode_i18n::t!("ui.message.copyResponse"))
-        .size(COPY, COPY).center().radius(4.0)
-        .opacity(if busy || !has_text { 0.0 } else { 1.0 })
-        .opacity_motion(INSTANT)
-        .child(crate::copied::glyph(s, &copy_key, COPY_GLYPH, p.icon_muted));
-    if !busy && has_text {
-        let done = crate::copied::is_copied(s, &copy_key);
-        let label = if done { opencode_i18n::t!("ui.message.copied") } else { opencode_i18n::t!("ui.message.copyResponse") };
-        button = button.label_static(label).help(label).help_above().help_open(done)
-            .focus_inset(p).hover(p.hover).press(p.pressed).hover_motion(INSTANT, INSTANT);
-        let session = session.to_owned();
-        let id = message.id().to_owned();
-        button = button.on_press_tx(move |s: &mut S, tx: &mut Tx| {
-            let copied = s
-                .with_transcript(&session, |t| {
-                    t.messages.iter().find(|m| m.id() == id).and_then(|m| match m {
-                        Message::Assistant(a) => Some(
-                            a.parts
-                                .iter()
-                                .filter_map(|part| match part {
-                                    Part::Text { text } => Some(text.as_str()),
-                                    _ => None,
-                                })
-                                .collect::<Vec<_>>()
-                                .join("\n\n"),
-                        ),
-                        _ => None,
-                    })
-                })
-                .flatten();
-            if let Some(body) = copied {
-                tx.copy(body);
-                crate::copied::mark_copied(s, copy_key.clone(), tx);
-            }
-        });
-    } else {
-        button = button.inert().a11y_hidden();
-    }
-    // One reserved tail: completion crossfades in place rather than first removing Working's
-    // height and then adding actions. The scroll endpoint cannot reverse during this handoff.
-    let interrupted = !busy && (matches!(message, Message::Assistant(a) if a.failure.as_ref().is_some_and(|f| super::interrupted(&f.kind))) || s.is_session_stopped(session));
-    // "Model · 1s" after Copy, 4 apart, the separator 4 from each item; a variant follows its
-    // model with no separator.
-    // The message's place, from its row (`index`): not a walk of the transcript for each row.
-    let at = |t: &Transcript| t.messages.get(index).filter(|m| m.id() == message.id()).map(|_| index).or_else(|| t.messages.iter().position(|m| m.id() == message.id()));
-    let items = (!busy && has_text)
-        .then(|| s.with_transcript(session, |t| at(t).map(|i| reply_meta(s, t, i)).unwrap_or_default()))
-        .flatten()
-        .unwrap_or_default();
-    let meta = |items: Vec<(String, bool)>| {
-        let mut r = row().key("meta").h(COPY).gap(4.0).center_y().a11y_hidden();
-        for (k, (label, variant)) in items.into_iter().enumerate() {
-            if k > 0 && !variant {
-                r = r.child(text("\u{00b7}").key(format!("sep{k}")).font(META).color(p.faint));
-            }
-            r = r.child(text(label).key(format!("item{k}")).font(META).color(p.faint));
-        }
-        crate::style::hover_reveal(r)
-    };
-    // The Sources experiment's chip leads a finished turn's footer that searched the web: it
-    // stays in view, 16 under the reply, and Copy follows it 8 on (`text-part-footer`).
-    let sources = (!busy && has_text && s.knobs().get(&crate::knobs::SOURCES_ENABLED) > 0.5)
-        .then(|| s.with_transcript(session, |t| at(t).and_then(|i| crate::sources_chip::of(t, i))).flatten())
-        .flatten();
-    // A finished reply's footer (`text-part-copy-wrapper`: 8 under it, 20 tall) sits over the
-    // Working lane, which Desktop's timeline tail keeps empty under it (`virtualizer.tsx:152`).
-    // Input waiting under the turn lands at once, so the footer doesn't push it down meanwhile.
-    let copy_y = COPY_AT.1 + code_tail;
-    let footer = if busy || !last || !(has_text || interrupted) {
-        0.0
-    } else if sources.is_some() && !interrupted {
-        16.0 + COPY
-    } else {
-        copy_y + COPY
-    };
-    // A thought stands in for plain "Working", but a wait ("Waiting for approval" / "Waiting for answer")
-    // still shows so the user sees what to act on (`message-timeline.tsx:491-496`).
-    let working = busy && (s.session_waiting(session).is_some() || s.working_label_for(session).is_some() || !crate::working::thinking(s, session));
-    let lane = el().w_full().h(footer + crate::working::LANE).token_motion(crate::knobs::actions_tail(s.knobs()))
-        .hover_group_shared(REPLY_HOVER)
-        .hover_group_focus()
-        .hover_motion(INSTANT, INSTANT)
-        .child(status_row(s, p, session, working, busy));
-    if interrupted {
-        // A stopped turn's footer runs to the reply's end edge, "Model · 3s · Interrupted"
-        // after Copy (`text-part-copy-wrapper[data-interrupted]`, `message-part.css:652-655`).
-        // Interrupted stays in view and rises out of Working's place as the run settles.
-        let mut tail = row().key("tail").pin(None, Some(copy_y), Some(0.0), None).h(COPY).gap(4.0).center_y();
-        if has_text {
-            tail = tail.child(button);
-            if !items.is_empty() {
-                tail = tail.child(meta(items)).child(crate::style::hover_reveal(text("\u{00b7}").key("sep-interrupted").font(META).color(p.faint)));
-            }
-        }
-        return lane.child(tail.child(interrupted_label(p)));
-    }
-    let (x, y) = match &sources {
-        Some(c) => (chip_width(c) + 8.0, 16.0),
-        None => (COPY_AT.0, copy_y),
-    };
-    let lane = match &sources {
-        Some(c) => lane.child(crate::sources_chip::chip(s, p, c).absolute(0.0, 16.0)),
-        None => lane,
-    };
-    let button = button.absolute(x, y);
-    lane.child(button)
-        .children((!items.is_empty()).then(|| meta(items).absolute(x + COPY + 4.0, y)))
+/// The Sources experiment's chip for the turn ending at `index`, when the experiment is on.
+pub(crate) fn sources_of<S: TimelineHost>(s: &S, t: &Transcript, index: usize) -> Option<crate::sources_chip::Chip> {
+    (s.knobs().get(&crate::knobs::SOURCES_ENABLED) > 0.5).then(|| crate::sources_chip::of(t, index)).flatten()
 }
 
-/// The lane's row, as official's `StatusLane` lays it out: Working's words, then what the host
-/// puts beside them (the background hint), 8 apart and centred on the 16 pt line, which sits
-/// at `LANE_TEXT_TOP` either way. Hidden, Working leaves the row's flow but keeps its place,
-/// so the hint starts the lane while a thought stands in for the words.
-fn status_row<S: TimelineHost>(s: &S, p: &Pal, session: &str, working: bool, busy: bool) -> El {
-    use crate::working::{H, LINE, ROW_TOP};
-    let words = crate::working::row(s, p, session, working).key("working").opacity(if working { 1.0 } else { 0.0 }).opacity_motion(INSTANT);
-    let words = if working { words } else { words.absolute(0.0, (H - LINE) / 2.0) };
-    row().key("status").absolute(0.0, ROW_TOP).h(H).gap(8.0).center_y().child(words).children(s.turn_tail_extra(p, session, busy))
+/// A reply's last words, which its footer sits under.
+pub(crate) fn last_reply_text(message: &Message) -> Option<&str> {
+    let Message::Assistant(a) = message else { return None };
+    a.parts.iter().rev().find_map(|part| match part {
+        Part::Text { text } if !text.trim().is_empty() => Some(text.as_str()),
+        _ => None,
+    })
+}
+
+/// How far under a reply's `last_text` its footer row sits, Copy's or the Sources chip's
+/// leading it (`sources`, 16 under): as much lower as the prose trimmed its bottom half-leading
+/// (`RowSpec::text_row`), and past a closing code block's 24, which the gap collapses into.
+pub(crate) fn footer_top(last_text: Option<&str>, sources: bool) -> f32 {
+    use crate::working::COPY_AT;
+    let gap = if sources { 16.0 } else { COPY_AT.1 };
+    let Some(t) = last_text else { return gap };
+    let code = ends_with_code(t);
+    let trim = if code { 0.0 } else { super::rhythm::prose_bottom_trim(t).round() };
+    gap.max(if code { COPY_AT.1 + 16.0 } else { 0.0 }) + trim
 }
 
 /// Whether a Markdown reply ends with a fenced code block (`pre` inside `[data-component="markdown-code"]`
@@ -607,7 +471,7 @@ fn ends_with_code(src: &str) -> bool {
 }
 
 /// The Sources chip's width: 2 in, its tiles (or the globe), 6, its words, 8 out.
-fn chip_width(c: &crate::sources_chip::Chip) -> f32 {
+pub(super) fn chip_width(c: &crate::sources_chip::Chip) -> f32 {
     let label = match c.count {
         0 => opencode_i18n::t!("ui.sources.none").to_owned(),
         n => opencode_i18n::plural!("ui.sources.count", n),

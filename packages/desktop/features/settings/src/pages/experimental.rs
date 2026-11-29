@@ -23,7 +23,7 @@ fn toggle_sidebar_sections(s: &mut dyn SettingsHost) {
 }
 
 fn toggle_smooth_timeline(s: &mut dyn SettingsHost) {
-    change_settings(s, |x| x.smooth_timeline = !x.smooth_timeline);
+    change_settings(s, |x| x.smooth_timeline = Some(!x.smooth_timeline()));
 }
 
 fn pick_organize(s: &mut dyn SettingsHost, id: &str, tx: &mut Tx) {
@@ -81,7 +81,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
                 "settings-smooth-timeline",
                 t!("rune.settings.experimental.row.smoothTimeline.title"),
                 t!("rune.settings.experimental.row.smoothTimeline.description"),
-                switch(p, "smooth-timeline-switch", st.smooth_timeline).on_press(|s: &mut H| toggle_smooth_timeline(s)),
+                switch(p, "smooth-timeline-switch", st.smooth_timeline()).on_press(|s: &mut H| toggle_smooth_timeline(s)),
             ),
         ),
     ];

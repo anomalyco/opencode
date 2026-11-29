@@ -34,6 +34,7 @@ pub mod popover;
 pub mod question_row;
 pub mod recall;
 pub mod returning;
+pub mod run_state;
 pub mod session_chips;
 pub mod sources_chip;
 pub mod story;
@@ -197,15 +198,16 @@ pub trait TimelineHost: Sized + 'static {
     fn is_session_stopped(&self, _session: &str) -> bool {
         false
     }
+    /// What session `session`'s run is doing: the one answer the turn's tail reads (Working's
+    /// words, Move to background, Copy and Interrupted). Hosts that can stop runs or move work
+    /// to the background say so here.
+    fn run_state(&self, session: &str) -> run_state::SessionRunState {
+        run_state::derive(self, session)
+    }
     /// The words in place of "Working" under a session that is still being started (Desktop's
     /// `PreparingSession` status line: "Creating worktree", "Starting session").
     fn working_label_for(&self, _session: &str) -> Option<&'static str> {
         None
-    }
-    /// Whether session `session` itself waits on a question or a permission, which hides its
-    /// Working (`message-timeline.tsx:339`).
-    fn session_asking(&self, session: &str) -> bool {
-        Self::session_waiting(self, session).is_some()
     }
     /// What session `session` waits on the user for, which its status line says
     /// (`timeline-next/status.ts`): a permission, or an answer to a question.
@@ -470,7 +472,7 @@ pub trait TimelineHost: Sized + 'static {
     }
     /// What sits beside the status line in a turn's lane, 8 after its words and centred on it
     /// (OpenCode (Rune)'s "Move to background" hint).
-    fn turn_tail_extra(&self, _p: &palette::Pal, _session: &str, _busy: bool) -> Option<El> {
+    fn turn_tail_extra(&self, _p: &palette::Pal, _session: &str, _lane: bool) -> Option<El> {
         None
     }
 
@@ -559,7 +561,7 @@ pub(crate) fn plain_click(tx: &Tx) -> bool {
 pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
     changed |= turn_errors::poll(s, tx);
-    changed |= working::sync(s);
+    changed |= working::sync(s, tx);
     changed |= disclosure::poll(s, now, tx);
     changed |= timeline::projection_poll(s, tx);
     changed |= line_reveal::poll(s, now, tx);

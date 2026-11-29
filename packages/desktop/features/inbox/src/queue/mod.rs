@@ -23,7 +23,7 @@ pub mod view;
 pub use edit::{base_rows, composer_draft, confirm_edit, edit_queued, editing, key, leave_edits, rows};
 pub use restore::{Removed, RestoreTask, execute_restore, unwithdraw};
 pub use run::{QueueJob, QueueReply, RewriteTask, Run, Runs, apply_reply, execute_rewrite};
-pub use view::{alternate_hint, panel, pending_label};
+pub use view::{alternate_hint, panel, pending_label, row_key};
 
 use crate::send_failed::{self, SendFailedHost, Sent, State as SendState};
 use machine::{Effect, Event, Operation, Stage};
@@ -97,6 +97,10 @@ pub trait QueueHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     /// says so itself, once.
     fn write_quiet(&mut self, write: Write) -> Offered {
         if self.write(write) { Offered::Sent } else { Offered::NoWriter }
+    }
+    /// Whether a steered row flies out of the tray into its bubble (Smooth timeline).
+    fn queue_flights(&self) -> bool {
+        false
     }
     /// Builds the write used to send `prompt` to `session` (`Send`).
     fn send_write(&self, session: &str, prompt: Prompt) -> Write {
@@ -277,10 +281,7 @@ pub fn first_queued(host: &mut dyn QueueHost, session: &str, id: &str, after: Ve
 /// Steers the first queued prompt when the normal-mode composer is empty (`Mod+Enter`, `#63111`).
 /// Only acts while the queue is idle so a second press never skips a busy first row.
 pub fn steer_first(host: &mut dyn QueueHost, session: &str) {
-    if host.queue_ops().get(session).is_some_and(|q| !matches!(q.state, machine::State::Idle)) {
-        return;
-    }
-    let Some(first) = edit::rows(host, session).into_iter().next().filter(|r| !r.pending) else {
+    let Some(first) = first_steerable(host, session) else {
         return;
     };
     let promoted_waiting = host
@@ -293,6 +294,15 @@ pub fn steer_first(host: &mut dyn QueueHost, session: &str) {
     }
     let now = host.clock();
     step_queue(host, session, Event::SteerFirstRequested { now });
+}
+
+/// The row [`steer_first`] would steer: the strip's first, unless it is pending or a change is
+/// on its way. A flight launched for it lands; with none, nothing flies.
+pub fn first_steerable(host: &dyn QueueHost, session: &str) -> Option<machine::Row> {
+    if host.queue_ops().get(session).is_some_and(|q| !matches!(q.state, machine::State::Idle)) {
+        return None;
+    }
+    edit::rows(host, session).into_iter().next().filter(|r| !r.pending)
 }
 
 /// Steers a queued prompt (sends it now when the turn has stopped).

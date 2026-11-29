@@ -40,7 +40,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
                     s.record_inbox_shown();
                 }
                 let gone = e.ty == "session.deleted" && e.data["sessionID"].as_str().is_some_and(|id| s.route == Route::here(id.to_owned()));
-                let reacted = s.react_live(e);
+                let reacted = s.react_live(e, tx);
                 let mut moved = false;
                 if e.ty == "session.deleted" && let Some(id) = e.data["sessionID"].as_str() {
                     let server = crate::servers::runtime::active(s).clone();
@@ -263,7 +263,7 @@ fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
         }
         Incoming::Event { ty, data } => {
             if crate::motion_log::wanted() { s.diag.motion_events.note(&ty); }
-            return s.live_event(ty, data);
+            return s.live_event(ty, data, tx);
         }
         Incoming::Status(e) => status_toast::from_server(s, e),
         Incoming::Failed(e) => failed(s, e, tx),

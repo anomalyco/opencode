@@ -1,10 +1,11 @@
-//! A turn's error, the Retry row and the session's notices, as Desktop draws them
+//! A turn's error, a retry's lines and the session's notices, as Desktop draws them
 //! (`session-timeline-row.tsx`: `Error`, `Retry`, `Notice`; `session-error.tsx`,
 //! `session-retry.tsx`, `timeline-separator.tsx`).
 //!
 //! An error is a warning mark and its message, or for a spent allowance or budget one muted
 //! line saying when it comes back, with Switch model for a budget. While the server waits to try
-//! a step again, the Retry row says what failed and counts down to the next attempt in place.
+//! a step again, the turn's tail says what failed and counts down to the next attempt in place
+//! (`timeline::tail`, from [`retry_copy`]).
 
 use std::cell::Cell;
 
@@ -165,12 +166,12 @@ fn full_len(words: &str, action: &str) -> usize {
 }
 
 /// A message with what's before its first colon in bold, as `SessionErrorMessage` sets it.
-fn titled(p: &Pal, message: &str, wrap: bool) -> El {
+fn titled(p: &Pal, message: &str) -> El {
     let mut t = text(message.to_owned()).key("message").font(UI).color(p.text);
     if let Some(at) = message.find(':') {
         t = t.spans(vec![Span::new(0, at + 1).weight(530.0)]);
     }
-    if wrap { readable(p, t.wrap().grow(1.0).shrink().min_w(0.0)) } else { readable(p, t.truncate_fade().shrink().min_w(0.0)) }
+    readable(p, t.wrap().grow(1.0).shrink().min_w(0.0))
 }
 
 fn mark(p: &Pal) -> El {
@@ -204,7 +205,7 @@ pub fn error<S: TimelineHost>(s: &S, p: &Pal, a: &Assistant) -> El {
         return row().key("limit").w_full().role("status").label(words).child(readable(p, line));
     }
     let message = unwrap_error(a.failure.as_ref().map_or(a.error.as_deref().unwrap_or(""), |f| f.message.as_str()));
-    row().key("error").w_full().gap(8.0).role("alert").label(message.clone()).child(mark(p)).child(titled(p, &message, true))
+    row().key("error").w_full().gap(8.0).role("alert").label(message.clone()).child(mark(p)).child(titled(p, &message))
 }
 
 /// The Retry row's lines: what failed, and the attempt with its countdown at `now`.
@@ -226,20 +227,6 @@ pub fn retry_copy(r: &Retry, now: i64) -> (String, String) {
 /// Whole seconds to the next attempt, as Desktop rounds them.
 fn countdown(r: &Retry, now: i64) -> i64 {
     ((r.at - now) as f64 / 1000.0).round().max(0.0) as i64
-}
-
-/// While the server waits to try the step again: what failed, and a countdown that changes in
-/// place.
-pub fn retry<S: TimelineHost>(s: &S, p: &Pal, r: &Retry) -> El {
-    let (message, info) = retry_copy(r, s.now_ms());
-    // `session-retry.tsx:68-78`: the message line shows the help cursor and, in a tooltip above
-    // it, the whole message (the line itself is cut to its width).
-    let what = row().key("what").w_full().hit().cursor(rune::Cursor::Help).help(r.message.clone()).help_above()
-        .child(titled(p, &message, false).cursor(rune::Cursor::Help));
-    let body = col().key("body").grow(1.0).shrink().min_w(0.0)
-        .child(what)
-        .child(text(info).key("info").font(UI).color(p.faint).pt(4.0));
-    row().key("retry").w_full().gap(8.0).role("status").child(mark(p)).child(body)
 }
 
 thread_local! {

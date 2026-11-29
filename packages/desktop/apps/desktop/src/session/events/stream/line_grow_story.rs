@@ -9,7 +9,7 @@ use rune_knobs::Group;
 use serde_json::{Value, json};
 
 use crate::App;
-use crate::line_reveal::{LINE_GROW, NEW_LINE_REVEAL, Reveal, SOFT_EDGE};
+use crate::line_reveal::{LINE_GROW, NEW_LINE_REVEAL, Reveal, SMOOTH_LINE_GROW, SMOOTH_SOFT_EDGE, SOFT_EDGE};
 use crate::stories::{Story, Trigger, replay, sid};
 
 const KEYS: &[Trigger] = &[replay(open)];
@@ -23,7 +23,7 @@ const VARIANTS: &[(&str, usize)] = &[
     ("Held room, slow", 6),
     ("Held room, fast", 7),
 ];
-const KNOBS: Group = Group::new("Timeline", "timeline", &[NEW_LINE_REVEAL, LINE_GROW, SOFT_EDGE]);
+const KNOBS: Group = Group::new("Timeline", "timeline", &[NEW_LINE_REVEAL, LINE_GROW, SOFT_EDGE, SMOOTH_LINE_GROW, SMOOTH_SOFT_EDGE]);
 
 /// The answer it streams, a word at a time.
 const ANSWER: &str = "The backoff resets on every message, so a flapping server never waits longer than the first delay. I'll keep the last success time and reset only after a healthy minute, so a server that drops every few seconds backs off properly instead of hammering the socket.";

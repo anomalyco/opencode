@@ -44,15 +44,12 @@ pub struct Projection {
     /// Which projection made the rows: a virtual list keeps the keys of the last commit given
     /// the same one (`El::virtual_rows_version`).
     pub generation: u64,
-    /// Extra bottom tail room past the 36 pt Working lane (`rhythm::tail_extra`), cached with the
-    /// projection so `timeline()` does not re-fold the last turn on every view build.
-    pub tail_extra: f32,
 }
 
 impl Projection {
     /// `same`: the rows' keys are the previous projection's (`generation`), in the same order.
     /// `older`: messages are still to land above the first row.
-    fn new(spans: Vec<Rc<Vec<RowSpec>>>, t: &Transcript, detail: &crate::detail::Detail, script_diffs: bool, same: Option<u64>, older: bool) -> Projection {
+    fn new(spans: Vec<Rc<Vec<RowSpec>>>, t: &Transcript, same: Option<u64>, older: bool) -> Projection {
         let mut starts = Vec::with_capacity(spans.len());
         let mut len = 0;
         for s in &spans {
@@ -64,8 +61,8 @@ impl Projection {
             GENERATION.set(g);
             g
         });
-        let mut p = Projection { spans, starts, len, seams: Vec::new(), generation, tail_extra: 0.0 };
-        p.seams = p.space_seams(t, detail, script_diffs);
+        let mut p = Projection { spans, starts, len, seams: Vec::new(), generation };
+        p.seams = p.space_seams(t);
         // The first row with messages still to land above takes no room over it: the row that
         // lands above it brings the room between them (`rhythm::space_at`), so the first row is
         // the same row before and after (official `packages/app/AGENTS.md`, "Rows that load
@@ -80,7 +77,6 @@ impl Projection {
                 None => p.seams.insert(0, (0, first)),
             }
         }
-        p.tail_extra = rhythm::tail_extra(t, detail, script_diffs, &p);
         p
     }
 
@@ -112,7 +108,7 @@ impl Projection {
     /// Where two spans meet, each span spaced its rows among themselves: the last row of the one
     /// above and the first of the one below learn what's beside them (`dividers`, `rhythm`): the
     /// upper one takes the room between them, which the lower one was built with over it.
-    fn space_seams(&self, t: &Transcript, detail: &crate::detail::Detail, script_diffs: bool) -> Vec<(usize, RowSpec)> {
+    fn space_seams(&self, t: &Transcript) -> Vec<(usize, RowSpec)> {
         let mut out: Vec<(usize, RowSpec)> = Vec::new();
         for &seam in self.starts.iter().skip(1).filter(|&&s| s > 0 && s < self.len) {
             let from = seam.saturating_sub(2);
@@ -120,7 +116,7 @@ impl Projection {
             let mut window: Vec<RowSpec> = (from..to).filter_map(|i| self.base(i).cloned()).collect();
             let at = seam - 1 - from..seam + 1 - from;
             dividers::stack_at(t, &mut window, at.clone());
-            rhythm::space_at(t, detail, script_diffs, &mut window, at.clone());
+            rhythm::space_at(t, &mut window, at.clone());
             // A span of one row meets a span on both sides: the seam under it knows its room.
             if out.last().is_some_and(|(i, _)| *i == seam - 1) {
                 out.pop();
@@ -141,18 +137,20 @@ struct Global {
     fold_user: bool,
     viewport: u32,
     revert: Option<String>,
+    /// The Sources experiment, whose chip leads finished turns' footers (`RowContent::TurnFooter`).
+    sources: bool,
     /// The device scale the rows were spaced at (`rhythm::prose_insets`): a projection filled
     /// before a window's first view spaced them at 1, so the view that knows the scale respaces.
     scale: u32,
 }
 
-/// What only the newest span reads: whether the turn runs, Working, and what waits to send.
+/// What only the newest span reads: whether the turn runs or was stopped, its tail, and what
+/// waits to send.
 #[derive(PartialEq)]
 struct Tail {
     older: bool,
     busy: bool,
-    live: bool,
-    asking: bool,
+    stopped: bool,
     actions: Option<usize>,
     queued: Option<String>,
     inbox: u64,
@@ -214,7 +212,7 @@ thread_local! {
 
 /// Transcript `t`'s rows: kept while what they read holds, projected only where it doesn't.
 pub fn rows<S: TimelineHost>(s: &S, t: &Transcript) -> Rc<Projection> {
-    let whole = |s: &S| Rc::new(Projection::new(vec![Rc::new(super::project(s, t))], t, &s.timeline_detail(), s.full_codemode(&t.session), None, s.more_above(&t.session)));
+    let whole = |s: &S| Rc::new(Projection::new(vec![Rc::new(super::project(s, t))], t, None, s.more_above(&t.session)));
     let Some(version) = s.transcript_version(&t.session) else { return whole(s) };
     let fold_user = s.fold_user_messages();
     // An opened prompt folds by where it stands on screen (`fold::place`): its rows move with the
@@ -232,6 +230,7 @@ pub fn rows<S: TimelineHost>(s: &S, t: &Transcript) -> Rc<Projection> {
         fold_user,
         viewport: crate::fold::place(s, &t.session)("").viewport.to_bits(),
         revert: inp.revert.map(str::to_owned),
+        sources: s.knobs().get(&crate::knobs::SOURCES_ENABLED) > 0.5,
         scale: crate::scroller::device_scale().to_bits(),
     };
     let tail = tail_of(s, t, &inp);
@@ -259,8 +258,7 @@ fn tail_of<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs) -> Tail {
     Tail {
         older: inp.older,
         busy: inp.busy,
-        live: s.is_session_live(&t.session),
-        asking: s.session_asking(&t.session),
+        stopped: inp.stopped,
         actions: inp.actions,
         queued: inp.queued.map(str::to_owned),
         inbox: inbox_hash(s, &t.session),
@@ -374,7 +372,11 @@ fn shifted(r: &RowSpec, by: usize) -> RowSpec {
     use super::RowContent::*;
     let mut r = r.clone();
     match &mut r.content {
-        User { message, .. } | Error { message, .. } | Retry { message, .. } | Compaction { message, .. } | TurnText { message, .. } | Actions { message, .. } => *message += by,
+        User { message, .. } | Error { message, .. } | Compaction { message, .. } | TurnText { message, .. } => *message += by,
+        TurnTail { reply, anchor, .. } | TurnFooter { reply, anchor, .. } => {
+            if let Some(r) = reply { *r += by; }
+            *anchor += by;
+        }
         Notice(i, ..) => *i += by,
         Turn { start, end, .. } | ToolImages { start, end, .. } => {
             *start += by;
@@ -423,7 +425,7 @@ fn assemble(t: &Transcript, inp: &Inputs, mut k: Session) -> Session {
         && old.iter().zip(&spans).rev().skip(1).all(|(a, b)| Rc::ptr_eq(a, b))
         && old.last().zip(spans.last()).is_some_and(|(a, b)| a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x.key == y.key)))
         .then_some(k.rows.generation);
-    k.rows = Rc::new(Projection::new(spans, t, &inp.detail, inp.full_codemode, same, inp.older || k.top() > 0));
+    k.rows = Rc::new(Projection::new(spans, t, same, inp.older || k.top() > 0));
     k
 }
 

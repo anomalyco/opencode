@@ -12,7 +12,7 @@ use std::collections::hash_map::Entry;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
-use opencode_kit::model::{Message, Part, Transcript};
+use opencode_kit::model::{Message, Part, TextPhase, Transcript};
 
 use crate::TimelineHost;
 
@@ -134,10 +134,16 @@ pub(super) fn of<S: TimelineHost>(
             Entry::Vacant(vac) => vac.insert(SessionCache::new(version, edits, script_diffs, t)),
         };
 
+        let last_tool = last_tool_in(&t.messages[range.clone()]);
         let mut h = DefaultHasher::new();
         (range.end - range.start).hash(&mut h);
-        for (slot, m) in entry.per_msg[range.clone()].iter_mut().zip(&t.messages[range.clone()]) {
-            let mh = *slot.get_or_insert_with(|| message_hash(m, edits, script_diffs));
+        for (rel, (slot, m)) in entry.per_msg[range.clone()].iter_mut().zip(&t.messages[range.clone()]).enumerate() {
+            let trailing_from = trailing_text_from(rel, last_tool);
+            let mh = if has_trailing_text(m, trailing_from) {
+                message_hash(m, edits, script_diffs, trailing_from)
+            } else {
+                *slot.get_or_insert_with(|| message_hash(m, edits, script_diffs, None))
+            };
             mh.hash(&mut h);
         }
         let combined = h.finish();
@@ -147,15 +153,59 @@ pub(super) fn of<S: TimelineHost>(
 }
 
 fn hash_uncached(messages: &[Message], edits: bool, script_diffs: bool) -> u64 {
+    let last_tool = last_tool_in(messages);
     let mut h = DefaultHasher::new();
     messages.len().hash(&mut h);
-    for m in messages {
-        message_hash(m, edits, script_diffs).hash(&mut h);
+    for (rel, m) in messages.iter().enumerate() {
+        message_hash(m, edits, script_diffs, trailing_text_from(rel, last_tool)).hash(&mut h);
     }
     h.finish()
 }
 
-fn message_hash(m: &Message, edits: bool, script_diffs: bool) -> u64 {
+/// The `(rel_msg, part)` of the last `Part::Tool` in `messages`.
+fn last_tool_in(messages: &[Message]) -> Option<(usize, usize)> {
+    for (mi, m) in messages.iter().enumerate().rev() {
+        let step = match m {
+            Message::Assistant(a) => Some(a),
+            Message::Note { step, .. } => Some(&**step),
+            _ => None,
+        };
+        if let Some(a) = step
+            && let Some(pi) = a.parts.iter().rposition(|p| matches!(p, Part::Tool { .. }))
+        {
+            return Some((mi, pi));
+        }
+    }
+    None
+}
+
+/// First part index in `rel` that comes after `last_tool`, if any.
+fn trailing_text_from(rel: usize, last_tool: Option<(usize, usize)>) -> Option<usize> {
+    match last_tool {
+        None => Some(0),
+        Some((tm, tp)) if rel == tm => Some(tp + 1),
+        Some((tm, _)) if rel > tm => Some(0),
+        Some(_) => None,
+    }
+}
+
+/// Whether `m` has a non-commentary `Part::Text` at or after `trailing_from`, whose hash differs
+/// from its pre-tool commentary hash.
+fn has_trailing_text(m: &Message, trailing_from: Option<usize>) -> bool {
+    let Some(from) = trailing_from else { return false };
+    let step = match m {
+        Message::Assistant(a) => Some(a),
+        Message::Note { step, .. } => Some(&**step),
+        _ => None,
+    };
+    step.is_some_and(|a| {
+        a.parts.iter().enumerate().skip(from).any(|(pi, p)| {
+            matches!(p, Part::Text { .. }) && a.text_phase(pi) != Some(TextPhase::Commentary)
+        })
+    })
+}
+
+fn message_hash(m: &Message, edits: bool, script_diffs: bool, trailing_from: Option<usize>) -> u64 {
     let mut h = DefaultHasher::new();
     if let Message::Notice(n) = m {
         (3u8, &n.id, format!("{:?}", n.kind)).hash(&mut h);
@@ -167,7 +217,7 @@ fn message_hash(m: &Message, edits: bool, script_diffs: bool) -> u64 {
     };
     if let Some(a) = step {
         (&a.id, a.completed, a.parts.len(), &a.text_phases).hash(&mut h);
-        for p in &a.parts {
+        for (pi, p) in a.parts.iter().enumerate() {
             match p {
                 Part::Tool { id, name, title, status, input, files, metadata } => {
                     let call = crate::tools::Call { id, name, status, input, metadata };
@@ -199,7 +249,8 @@ fn message_hash(m: &Message, edits: bool, script_diffs: bool) -> u64 {
                         metadata["status"].as_str(),
                         metadata["exit"].as_i64(),
                         metadata["loaded"].as_array().map(Vec::len),
-                        metadata["files"].as_array().map(Vec::len),
+                        // The group's label names up to two edited files (`activity::label`).
+                        metadata["files"].as_array().map(|f| (f.len(), f.first().and_then(|x| x["file"].as_str()), f.get(1).and_then(|x| x["file"].as_str()))),
                     )
                         .hash(&mut h);
                     // A script's changes name the group as they arrive; progress that adds
@@ -226,7 +277,17 @@ fn message_hash(m: &Message, edits: bool, script_diffs: bool) -> u64 {
                     }
                 }
                 Part::Reasoning { text, completed, .. } => (1u8, text.len(), completed).hash(&mut h),
-                Part::Text { text } => (2u8, text.len()).hash(&mut h),
+                // Final-answer text after the turn's last tool stays outside `c-` groups, so
+                // streaming token deltas needn't bust group memos once the text is non-empty.
+                Part::Text { text } => {
+                    let trailing = trailing_from.is_some_and(|from| pi >= from)
+                        && a.text_phase(pi) != Some(TextPhase::Commentary);
+                    if trailing {
+                        (2u8, !text.trim().is_empty()).hash(&mut h);
+                    } else {
+                        (2u8, text.len()).hash(&mut h);
+                    }
+                }
             }
         }
     }

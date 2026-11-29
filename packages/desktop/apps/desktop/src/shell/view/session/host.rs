@@ -32,7 +32,7 @@ impl session_view::TimelineHost for App {
         *self.appearance_state.reduced_motion
     }
     fn smooth_timeline(&self) -> bool {
-        self.settings.smooth_timeline && !*self.appearance_state.reduced_motion
+        self.settings.smooth_timeline() && !*self.appearance_state.reduced_motion
     }
     fn timeline_detail(&self) -> session_view::detail::Detail {
         self.settings.timeline_detail
@@ -132,6 +132,15 @@ impl session_view::TimelineHost for App {
     }
     fn is_session_stopped(&self, session: &str) -> bool {
         self.stops.has(session)
+    }
+    fn run_state(&self, session: &str) -> session_view::run_state::SessionRunState {
+        use session_view::run_state::{SessionRunState, derive};
+        // Liveness and stops each have one owner here (`App::subtree_busy`, `Stops`);
+        // this is where the tail reads them together.
+        match derive(self, session) {
+            SessionRunState::Interrupted if self.stops.pending(session) => SessionRunState::Stopping,
+            run => run,
+        }
     }
     fn session_waiting(&self, session: &str) -> Option<session_view::working::Waiting> {
         let family = self.pending_for(session);
@@ -382,7 +391,7 @@ impl session_view::TimelineHost for App {
     fn pending_steer_label(&self, item: &opencode_kit::model::InboxItem) -> String {
         queue::pending_label(item)
     }
-    fn turn_tail_extra(&self, p: &palette::Pal, session: &str, busy: bool) -> Option<rune::El> {
-        background::hint(self, p, session, busy)
+    fn turn_tail_extra(&self, p: &palette::Pal, session: &str, lane: bool) -> Option<rune::El> {
+        background::hint(self, p, session, lane)
     }
 }
