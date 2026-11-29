@@ -66,7 +66,7 @@ fn load() -> Result<&'static Api, String> {
     // when it is not its own.
     let api = unsafe { entry(&HOST, &engine::abi()) };
     // SAFETY: a non-null answer is the library's static `Api`, and the library is never unloaded.
-    unsafe { api.as_ref() }.ok_or_else(|| format!("The viewer for Word, Excel and PowerPoint files is from another version of OpenCode ({}). Install OpenCode again to open them.", path.display()))
+    unsafe { api.as_ref() }.ok_or_else(|| format!("The viewer for Word, Excel and PowerPoint files is from another version of OpenCode ({}). Restart OpenCode to open them.", path.display()))
 }
 
 fn path() -> Option<PathBuf> {

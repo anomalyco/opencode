@@ -89,6 +89,7 @@ else
     echo "package-linux: expected office library to load, got: $office_out" >&2
     exit 1
   }
+  echo "package-linux: $office_out" >&2
   office=1
   office_rpm_files=$'%dir /usr/lib/opencode-rune\n/usr/lib/opencode-rune/libopencode_office.so'
 fi

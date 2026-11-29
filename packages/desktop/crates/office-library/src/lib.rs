@@ -28,8 +28,9 @@ static HOST: AtomicPtr<Host> = AtomicPtr::new(std::ptr::null_mut());
 struct HostAllocator;
 
 fn host() -> Option<&'static Host> {
-    // SAFETY: the entry stores the app's `Host`, a static of the app's that outlives the library's use.
-    unsafe { HOST.load(Ordering::Relaxed).as_ref() }
+    // SAFETY: the entry stores the app's `Host` with Release ordering before any call runs;
+    // Acquire pairs with that store on weakly-ordered architectures (aarch64).
+    unsafe { HOST.load(Ordering::Acquire).as_ref() }
 }
 
 // SAFETY: each call goes to the app's `GlobalAlloc` with the same layout (`features/office`
