@@ -1,7 +1,8 @@
 import { describe, expect } from "bun:test"
 import { tmpdir } from "node:os"
 import { randomBytes } from "node:crypto"
-import { Effect, Layer, Option, Stream } from "effect"
+import { Effect, Fiber, Layer, Option, Stream } from "effect"
+import { TestClock } from "effect/testing"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Environment } from "@opencode/core/environment/index"
 import { FileAccess } from "@opencode/core/file-access"
@@ -188,6 +189,68 @@ describe("MachineTools", () => {
       })
       expect(peers.forwards.size).toBe(0)
       expect(peers.allows.size).toBe(0)
+    }).pipe(Effect.provide(graph)),
+  )
+
+  on.effect("reports a cleanup id when a forward reply is lost", () =>
+    Effect.gen(function* () {
+      const registry = yield* setup("machines")
+      const machines = yield* Machines.Service
+      const peers = makePeers()
+      const gpu = yield* paired(machines, "gpu", peers)
+      const pro = yield* paired(machines, "pro", peers)
+      const from = { machine: gpu.id, port: 3000 }
+      const to = { machine: pro.id, port: 8000 }
+      const initial = yield* machines.forward(from, to)
+      yield* machines.unforward(initial)
+      pro.worker.drop("home", "peer")
+      const pending = yield* Effect.forkChild(
+        run(
+          registry,
+          `return await tools.machine.forward({ from: { machine: "gpu", port: 3000 }, to: { machine: "pro", port: 8000 } })`,
+        ),
+        { startImmediately: true },
+      )
+      yield* Effect.yieldNow
+      expect(peers.allows.size).toBe(1)
+      yield* TestClock.adjust("60 seconds")
+      expect(pending.pollUnsafe()).toBeDefined()
+      const output = yield* Fiber.join(pending)
+      expect(output).toContain("machine.unforward")
+      const id = output.match(/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/)?.[0]
+      if (!id) throw new Error("the tool must report the forward cleanup id")
+      const cleanup = yield* run(registry, `return await tools.machine.unforward({ id: ${JSON.stringify(id)} })`)
+      expect(cleanup).toContain(id)
+      expect(cleanup).toContain("cannot be confirmed")
+      expect(peers.allows.size).toBe(0)
+    }).pipe(Effect.provide(graph)),
+  )
+
+  on.effect("keeps a cleanup id available when an unforward reply is lost", () =>
+    Effect.gen(function* () {
+      const registry = yield* setup("machines")
+      const machines = yield* Machines.Service
+      const peers = makePeers()
+      const gpu = yield* paired(machines, "gpu", peers)
+      const pro = yield* paired(machines, "pro", peers)
+      const id = yield* machines.forward({ machine: gpu.id, port: 3000 }, { machine: pro.id, port: 8000 })
+      pro.worker.drop("home", "peer")
+      const pending = yield* Effect.forkChild(
+        run(registry, `return await tools.machine.unforward({ id: ${JSON.stringify(id)} })`),
+        { startImmediately: true },
+      )
+      yield* TestClock.adjust("60 seconds")
+      expect(pending.pollUnsafe()).toBeDefined()
+      const output = yield* Fiber.join(pending)
+      expect(output).toContain(id)
+      expect(output).toContain("machine.unforward")
+      expect(
+        JSON.parse(yield* run(registry, `return await tools.machine.unforward({ id: ${JSON.stringify(id)} })`)),
+      ).toEqual({
+        removed: true,
+      })
+      expect(peers.allows.size).toBe(0)
+      expect(peers.forwards.size).toBe(0)
     }).pipe(Effect.provide(graph)),
   )
 

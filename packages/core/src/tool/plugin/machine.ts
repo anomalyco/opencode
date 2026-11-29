@@ -116,7 +116,7 @@ export const Plugin = {
         editor.add({
           name: "forward",
           description:
-            "Map a loopback port on one machine to a loopback port on another: each connection to `from` reaches `to`, directly between the two machines, until `machine.unforward` or either machine disconnects. Returns the forward's id.",
+            "Map a loopback port on one machine to a loopback port on another: each connection to `from` reaches `to` between the two machines, until `machine.unforward` or the peer link ends. Returns the forward's id.",
           input: ForwardInput,
           output: ForwardOutput,
           options: { namespace: "machine", codemode: true },
@@ -140,7 +140,11 @@ export const Plugin = {
           input: UnforwardInput,
           output: UnforwardOutput,
           options: { namespace: "machine", codemode: true },
-          execute: (input) => Effect.map(machines.unforward(input.id), (removed) => ({ output: { removed } })),
+          execute: (input) =>
+            machines.unforward(input.id).pipe(
+              Effect.map((removed) => ({ output: { removed } })),
+              Effect.mapError((error) => new ToolFailure({ message: "Unable to stop the forward", error })),
+            ),
         })
       })
       .pipe(Effect.orDie)

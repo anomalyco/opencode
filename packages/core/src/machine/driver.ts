@@ -18,6 +18,8 @@ import {
 
 /** How long a start whose connection was lost waits for the worker to come back before it is reported unknown. */
 const START_GRACE = "15 seconds"
+/** The worker has 30 seconds to accept a peer link; leave time for the reply to reach the home. */
+const PEER_CONTROL_DEADLINE = "45 seconds"
 /** The worker refuses a stdin write larger than 64 KiB. */
 const MAX_STDIN_CHUNK_SIZE = 64 * 1024
 
@@ -30,6 +32,12 @@ export class NotSent extends Schema.TaggedError<NotSent>()("Machine.NotSent", { 
 export class Unknown extends Schema.TaggedError<Unknown>()("Machine.Unknown", { machine: Environment.ID }) {
   override get message() {
     return `Lost connection to ${this.machine}. The command may or may not have started.`
+  }
+}
+
+class PeerTimeout extends Unknown {
+  override get message() {
+    return `${this.machine}'s peer request timed out; the outcome is unknown`
   }
 }
 
@@ -539,7 +547,22 @@ export const make = (id: Environment.ID): Interface => {
       const reply = Deferred.makeUnsafe<PeerReply, Unknown>()
       current.peers.set(peerID, reply)
       current.send({ ...request, req: peerID })
-      return Deferred.await(reply).pipe(
+      const wait = Deferred.await(reply)
+      const answer =
+        request.type === "peer-accept" ||
+        request.type === "peer-connect" ||
+        request.type === "peer-allow" ||
+        request.type === "peer-forward" ||
+        request.type === "peer-close" ||
+        request.type === "peer-revoke"
+          ? wait.pipe(
+              Effect.timeoutOrElse({
+                duration: PEER_CONTROL_DEADLINE,
+                orElse: () => Effect.fail(new PeerTimeout({ machine: id })),
+              }),
+            )
+          : wait
+      return answer.pipe(
         Effect.flatMap((answer) => {
           if (!answer.ok) return Effect.fail(new PeerFailed({ machine: id, reason: answer.message }))
           if (link !== current) return Effect.void

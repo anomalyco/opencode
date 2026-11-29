@@ -80,6 +80,7 @@ export const makeWorker = (
     /** Every message that reached the worker. */
     const received: Machine.ToWorker[] = []
     const drops: Array<{ readonly direction: Direction; readonly type: string }> = []
+    const refusals: Array<{ readonly type: Machine.PeerCall["type"]; readonly message: string }> = []
     let instance = Machine.Instance.make(crypto.randomUUID())
     let table = new Map<Machine.ProcessID, Process>()
     /** Processes the next hello still lists, then forgets before the home can attach. */
@@ -190,6 +191,8 @@ export const makeWorker = (
             ? { type: "peer", req: message.req, ok: true }
             : { type: "peer", req: message.req, ok: false, message: failure },
         )
+      const refusal = refusals.findIndex((entry) => entry.type === message.type)
+      if (refusal !== -1) return answer(refusals.splice(refusal, 1)[0].message)
       switch (message.type) {
         case "peer-accept":
         case "peer-connect": {
@@ -368,5 +371,7 @@ export const makeWorker = (
       forgetAfterHello: (processID: Machine.ProcessID) => forgetting.add(processID),
       /** Drops the next message of `type` heading to `direction`. */
       drop: (direction: Direction, type: string) => drops.push({ direction, type }),
+      /** Refuses the next peer request of `type` with `message`. */
+      refuse: (type: Machine.PeerCall["type"], message: string) => refusals.push({ type, message }),
     }
   })
