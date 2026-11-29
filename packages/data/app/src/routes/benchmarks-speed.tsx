@@ -11,7 +11,7 @@ type SpeedMetric = "tps" | "ttft"
 
 type HomeSpeedEntry = HomePageData["speed"][number]
 
-const ROW_LIMIT = 15
+const ROW_LIMIT = 10
 
 function formatPrice(output?: number) {
   if (output == null || !Number.isFinite(output)) return "–"

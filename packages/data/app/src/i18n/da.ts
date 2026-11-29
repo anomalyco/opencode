@@ -270,6 +270,8 @@ export const dict = {
     "Sessionsomkostning er den gennemsnitlige omkostning pr. OpenCode-session. Tokenpriser er listepriser fra OpenCode-modelkataloget.",
   "methodology.retentionLabel": "Fastholdelse",
   "methodology.retention": "Andelen af en models brugere i én uge, der bruger den igen ugen efter.",
+  "methodology.benchmarksLabel": "Benchmarks",
+  "methodology.benchmarks": "Offentliggjorte scorer fra models.dev-kataloget, matchet til en enkelt benchmark-version pr. visning.",
   "methodology.citeLabel": "Kildehenvisning",
   "methodology.cite":
     "Angiv OpenCode Data (opencode.ai/data) som kilde sammen med opdateringstidspunktet, der vises øverst på siden.",
