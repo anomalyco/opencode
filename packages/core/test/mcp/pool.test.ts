@@ -249,7 +249,7 @@ describe("MCP pool", () => {
   )
 
   it.live(
-    "stops a Location's event subscription on remove or URL replacement while another Location still holds the shared connection",
+    "stops a Location's event subscription on disconnect, URL replacement, or remove while another Location still holds the shared connection",
     () =>
       Effect.gen(function* () {
         const first = yield* serve({ era: "modern", events: true })
@@ -267,8 +267,24 @@ describe("MCP pool", () => {
         )
         expect(first.streams()).toHaveLength(1)
 
-        // Replacing the server URL in A closes its stream on the first server and re-attaches to the second,
-        // while B keeps the shared connection to the first server open.
+        // Disconnecting A closes its stream and ends its subscription while B keeps the shared connection open.
+        yield* a.mcp.disconnect("fixture")
+        yield* until("first server stream closes on disconnect", Effect.sync(() => first.streams().length), (n) => n === 0)
+        yield* until("subscription ended on disconnect", a.mcp.subscriptions(), (list) =>
+          list.some((item) => item.id === sub.id && item.status.status === "ended"),
+        )
+        expect(yield* b.mcp.callTool({ server: "fixture", name: "echo" })).toMatchObject({ isError: false })
+
+        // Reconnect A and re-subscribe, then replace the server URL in A: its stream closes on the first server
+        // and re-attaches to the second while B keeps the first open.
+        yield* a.mcp.connect("fixture")
+        yield* a.settled("fixture")
+        yield* a.mcp.subscribe("fixture", { name: "job.finished" })
+        yield* until("subscription active again on first", a.mcp.subscriptions(), (list) =>
+          list.some((item) => item.id === sub.id && item.status.status === "active"),
+        )
+        expect(first.streams()).toHaveLength(1)
+
         yield* a.mcp.add("fixture", remote(second.url, { pool: true }))
         yield* a.settled("fixture")
         yield* until("first server stream closes", Effect.sync(() => first.streams().length), (n) => n === 0)
