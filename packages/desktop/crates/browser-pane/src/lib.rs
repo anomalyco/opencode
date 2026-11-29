@@ -14,6 +14,9 @@
 //! The sidecar needs the `engine` feature. Without it, `BrowserHost` keeps its tab model and mock
 //! tabs, and reports `EngineStatus::Unsupported` instead of starting an engine.
 
+// Linux wgpu_core auto-trait depth through NativeSurface/Dmabuf exceeds default 128 in thread spawns.
+#![recursion_limit = "256"]
+
 pub mod address;
 #[cfg(feature = "engine")]
 mod background;
