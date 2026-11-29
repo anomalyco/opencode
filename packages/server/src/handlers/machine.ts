@@ -6,6 +6,7 @@ import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-services"
 import { Frames } from "@opencode/core/machine/frames"
 import { Identity } from "@opencode/core/machine/identity"
+import { Iroh } from "@opencode/core/machine/iroh"
 import { Join } from "@opencode/core/machine/join"
 import { Link } from "@opencode/core/machine/link"
 import { Machines } from "@opencode/core/machine/machines"
@@ -20,11 +21,11 @@ import { Socket } from "effect/socket"
 import { IncomingMessage } from "node:http"
 
 /** Handshakes in progress across the server: what strangers can hold open at once, each for at most ten seconds. */
-const MAX_HANDSHAKES = 32
+export const MAX_HANDSHAKES = 32
 /** Noise's largest message, so nothing longer is ever a frame. */
-const MAX_FRAME = 65_535
+export const MAX_FRAME = 65_535
 /** Noise's authentication tag, which every frame ends with, so nothing shorter is ever a frame. */
-const MIN_FRAME = 16
+export const MIN_FRAME = 16
 /**
  * The most that may wait unread. The link holds at most the one message it is reassembling, so a message's worth
  * waiting behind that means the socket is not holding the peer back, and the carrier ends rather than keep it.
@@ -42,7 +43,7 @@ const STOPPING = "1 second"
  * Policy violation, the code RFC 6455 gives for hiding the reason. Every close the home makes carries it and no
  * reason: a refused handshake, a bad frame, a removed machine and a shutdown look the same.
  */
-const CLOSE = 1008
+export const CLOSE = 1008
 
 /**
  * Only for tests, as `Link.Fixed` is: called with the endpoint's `ws` server when it is made, so a test can count its
@@ -130,6 +131,7 @@ export interface Transport {
 export const carrier = (reader: Socket.Reader, transport: Transport): Link.Carrier => {
   const waiting: Array<Uint8Array | string> = []
   return {
+    describe: () => ({ kind: "websocket" }),
     send: (message) =>
       Effect.gen(function* () {
         const taken = Latch.makeUnsafe()
@@ -262,7 +264,13 @@ export const makeMachineLink = Effect.gen(function* () {
   })
 })
 
-/** `machine.*` HTTP routes in the `server.experimental` group. Every route needs the `machines` flag. */
+/**
+ * `machine.*` HTTP routes in the `server.experimental` group. Every route needs the `machines` flag.
+ *
+ * The home's Iroh endpoint is bound the first time it is needed and kept for the routes' scope: when a join string is
+ * made, and at start when the flag is on and there are machines to come back. Until then the binding is not imported.
+ * Without it, logged once, join strings carry only their URLs.
+ */
 export const makeMachine = Effect.gen(function* () {
   const enabled = yield* machinesEnabled
   const machines = yield* Machines.Service
@@ -270,6 +278,25 @@ export const makeMachine = Effect.gen(function* () {
     if (yield* enabled) return
     return yield* new ForbiddenError({ message: "Machines are disabled; enable experimental.machines" })
   })
+  const iroh = yield* Effect.cached(
+    Iroh.listen(enabled).pipe(
+      Effect.tapError((error) =>
+        Effect.logWarning("Machines connect over WebSockets only: Iroh is unavailable", error),
+      ),
+      Effect.option,
+      Scope.provide(yield* Effect.scope),
+      Effect.provide(yield* Effect.context<Machines.Service | Identity.Service>()),
+    ),
+  )
+  yield* Effect.forkScoped(
+    Effect.gen(function* () {
+      // The list first: reading the flag starts the configuration's Location, which an idle server has not done.
+      const list = yield* machines.list()
+      if (list.length === 0) return
+      const on = yield* enabled
+      if (on) yield* iroh
+    }),
+  )
 
   return {
     list: Effect.fn("MachineHandler.list")(function* () {
@@ -284,7 +311,9 @@ export const makeMachine = Effect.gen(function* () {
           Effect.fail(new InvalidRequestError({ message: error.message, kind: "invalid_name", field: "name" })),
         ),
       )
-      const join = yield* machines.invite(id, { reach: payload.reach, replace: payload.replace }).pipe(
+      // Prefer Iroh first so laptops moving off a home LAN don't wait for a stale LAN URL timeout; URLs remain as fallback.
+      const reach = Option.isSome(yield* iroh) ? [{ type: "iroh" as const }, ...payload.reach] : payload.reach
+      const join = yield* machines.invite(id, { reach, replace: payload.replace }).pipe(
         Effect.catchTags({
           "Machines.AlreadyPaired": (error) =>
             Effect.fail(new ConflictError({ message: error.message, resource: error.machine })),
@@ -295,7 +324,7 @@ export const makeMachine = Effect.gen(function* () {
       )
       const decoded = Option.getOrUndefined(Join.decode(join))
       if (!decoded) return yield* Effect.die(new Error("Server produced an unreadable join string"))
-      return { data: { name: id, join, expires: decoded.expires } }
+      return { data: { name: id, join, expires: decoded.expires, reach: decoded.reach } }
     }),
     remove: Effect.fn("MachineHandler.remove")(function* (name: string) {
       yield* requireEnabled
