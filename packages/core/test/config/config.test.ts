@@ -34,7 +34,7 @@ import { emptyCredentialNode, emptyWellknownNode } from "../fixture/config-nodes
 import { withEnv } from "../fixture/env"
 import { location } from "../fixture/location"
 import { tmpdir, withTempDir } from "../fixture/tmpdir"
-import { advance, trackSleeps } from "../lib/clock"
+import { advance, drain, trackSleeps } from "../lib/clock"
 import { testEffect } from "../lib/effect"
 
 const it = testEffect(Layer.empty)
@@ -862,6 +862,77 @@ describe("Config", () => {
             yield* Effect.sleep("250 millis")
             expect(counter.reloads).toBe(before)
             expect(Config.latest(yield* config.entries(), "shell")).toBe("one")
+          }).pipe(
+            Effect.provide(testLayer(project, global, project, undefined, Watcher.testLayer)),
+            Effect.withTracer(tracer),
+          )
+        }),
+      ),
+    ),
+  )
+
+  for (const name of [".claude", ".agents"]) {
+    it.effect(`ignores metadata-only ${name} root updates`, () =>
+      Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+        Effect.flatMap((tmp) =>
+          Effect.gen(function* () {
+            const global = path.join(tmp.path, "global")
+            const project = path.join(tmp.path, "project")
+            const root = path.join(project, name)
+            yield* Effect.promise(async () => {
+              await fs.mkdir(root, { recursive: true })
+              await fs.mkdir(global, { recursive: true })
+            })
+            const { counter, tracer } = countReloads()
+            yield* Effect.gen(function* () {
+              const watcher = yield* Watcher.Test
+              yield* drain
+              const before = counter.reloads
+              expect(before).toBeGreaterThan(0)
+
+              yield* Effect.promise(() => fs.utimes(root, new Date(0), new Date(0)))
+              yield* watcher.emit({ type: "update", path: root })
+              yield* drain
+              expect(counter.reloads).toBe(before)
+            }).pipe(
+              Effect.provide(testLayer(project, global, project, undefined, Watcher.testLayer)),
+              Effect.withTracer(tracer),
+            )
+          }),
+        ),
+      ),
+    )
+  }
+
+  it.effect("reloads a symlinked compatibility root when its target changes", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const global = path.join(tmp.path, "global")
+          const project = path.join(tmp.path, "project")
+          const first = path.join(tmp.path, "first")
+          const second = path.join(tmp.path, "second")
+          const root = path.join(project, ".agents")
+          yield* Effect.promise(async () => {
+            await fs.mkdir(project, { recursive: true })
+            await fs.mkdir(global, { recursive: true })
+            await fs.mkdir(first)
+            await fs.mkdir(second)
+            await fs.symlink(first, root, process.platform === "win32" ? "junction" : undefined)
+          })
+          const { counter, tracer } = countReloads()
+          yield* Effect.gen(function* () {
+            const watcher = yield* Watcher.Test
+            yield* drain
+            const before = counter.reloads
+            expect(before).toBeGreaterThan(0)
+
+            yield* Effect.promise(async () => {
+              await fs.unlink(root)
+              await fs.symlink(second, root, process.platform === "win32" ? "junction" : undefined)
+            })
+            yield* watcher.emit({ type: "update", path: root })
+            yield* advance(() => counter.reloads === before + 1)
           }).pipe(
             Effect.provide(testLayer(project, global, project, undefined, Watcher.testLayer)),
             Effect.withTracer(tracer),

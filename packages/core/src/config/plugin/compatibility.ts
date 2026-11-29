@@ -24,15 +24,19 @@ export const Plugin = define({
       config.compatibility ? config.compatibility() : Effect.succeed({ claude: [], agents: [] })
 
     const watch = Effect.fn("ConfigCompatibilityPlugin.watch")(function* (
+      nextKeys: Set<string>,
       target: string,
       type: "file" | "directory",
     ) {
+      const key = `${type}:${target}`
+      nextKeys.add(key)
+      if (yield* FiberMap.has(watches, key)) return
       const updates = yield* watcher.subscribe(
         type === "directory" ? { path: target, type, ignore: SkillScan.ignore } : { path: target, type },
       )
       yield* FiberMap.run(
         watches,
-        `${type}:${target}`,
+        key,
         updates.pipe(Stream.runForEach((update) => PubSub.publish(changes, update.path).pipe(Effect.asVoid))),
         { onlyIfMissing: true, startImmediately: true },
       )
@@ -40,20 +44,28 @@ export const Plugin = define({
 
     const refresh = Effect.fn("ConfigCompatibilityPlugin.refresh")(
       function* () {
-        yield* FiberMap.clear(watches)
+        const nextKeys = new Set<string>()
         const roots = yield* compatibility()
         const directories = [...roots.claude, ...roots.agents].map((root) => path.join(root, "skills"))
         const loaded = new Map<Skill.ID, Skill.Info>()
         for (const directory of directories) {
+          const target = path.resolve(directory)
           const resolved = yield* fs.realPath(directory).pipe(Effect.orElseSucceed(() => undefined))
-          if (!resolved) continue
-          yield* watch(resolved, "directory")
+          if (!resolved) {
+            yield* watch(nextKeys, target, "file")
+            continue
+          }
+          yield* watch(nextKeys, resolved, "directory")
+          if (resolved !== target) yield* watch(nextKeys, target, "file")
           for (const filepath of yield* SkillScan.scan(resolved)) {
             const content = yield* fs.readFileStringSafe(filepath).pipe(Effect.orElseSucceed(() => undefined))
             if (!content) continue
             const parsed = SkillFile.parse(resolved, filepath, content)
             if (parsed._tag === "Parsed") loaded.set(parsed.skill.id, parsed.skill)
           }
+        }
+        for (const [key] of Array.from(watches)) {
+          if (!nextKeys.has(key)) yield* FiberMap.remove(watches, key)
         }
         skills.splice(0, skills.length, ...loaded.values())
       },

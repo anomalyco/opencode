@@ -2,6 +2,7 @@ export * as Config from "./config.js"
 
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import path from "path"
+import { lstat, realpath, stat } from "fs/promises"
 import { isDeepStrictEqual } from "node:util"
 import { applyEdits, modify, type ParseError, parse } from "jsonc-parser"
 import { Context, Effect, FiberHandle, FiberMap, Layer, Option, PubSub, Ref, Schema, Semaphore, Stream } from "effect"
@@ -33,6 +34,33 @@ export function latest<K extends keyof Info>(entries: readonly Entry[], key: K):
 }
 
 export type IntegrationResult = ConfigIntegration.IntegrationResult
+
+const rootKey = (target: string) => path.normalize(target).toLowerCase()
+
+// Ignore directory timestamps: identity only changes for creation, deletion,
+// replacement, and symlink retargets.
+const readRootIdentity = (target: string) =>
+  Effect.promise(async () => {
+    const link = await lstat(target, { bigint: true }).catch(() => undefined)
+    if (!link) return { present: false }
+    const symbolic = link.isSymbolicLink()
+    const missing = {
+      present: false,
+      symbolic,
+      linkIno: symbolic ? link.ino.toString() : undefined,
+    }
+    const targetStat = await stat(target, { bigint: true }).catch(() => undefined)
+    if (!targetStat?.isDirectory()) return missing
+    const real = await realpath(target).catch(() => undefined)
+    if (!real) return missing
+    return {
+      ...missing,
+      present: true,
+      targetDev: targetStat.dev.toString(),
+      targetIno: targetStat.ino.toString(),
+      realPath: real,
+    }
+  })
 
 export interface Interface {
   /** Returns location config documents and discovery sources from lowest to highest priority. */
@@ -411,11 +439,18 @@ export const layer = (options?: Options) =>
           ],
           sources: effective,
           isInput: yield* ConfigWatch.inputs(effective, references),
+          rootIdentities: new Map(
+            yield* Effect.forEach(
+              [...effective.claude, ...effective.agents],
+              (root) => readRootIdentity(root).pipe(Effect.map((identity) => [rootKey(root), identity] as const)),
+              { concurrency: "unbounded" },
+            ),
+          ),
         }
       })
 
       const initial = yield* ConfigDiscovery.discover(options)
-      let { configs, isInput, sources, integrationResults } = yield* load(initial)
+      let { configs, isInput, sources, integrationResults, rootIdentities } = yield* load(initial)
       const updates = yield* PubSub.unbounded<Watcher.Update>()
       const reloads = yield* PubSub.sliding<void>(1)
       // Readiness rescans recover writes made before a watch attached.
@@ -436,6 +471,11 @@ export const layer = (options?: Options) =>
             Effect.flatMap(
               Stream.runForEach((update) =>
                 Effect.gen(function* () {
+                  const key = rootKey(update.path)
+                  if (rootIdentities.has(key)) {
+                    const identity = yield* readRootIdentity(update.path)
+                    if (isDeepStrictEqual(rootIdentities.get(key), identity)) return
+                  }
                   yield* PubSub.publish(updates, update)
                   if (isInput(update.path)) return yield* requestReload
                   // Native watches can report the canonical path even after the root was deleted.
@@ -453,6 +493,7 @@ export const layer = (options?: Options) =>
         const next = yield* load(yield* ConfigDiscovery.discover(options))
         isInput = next.isInput
         integrationResults = next.integrationResults
+        rootIdentities = next.rootIdentities
         yield* reconcile(next.sources)
         const compatibilityChanged =
           !isDeepStrictEqual(sources.claude, next.sources.claude) ||
