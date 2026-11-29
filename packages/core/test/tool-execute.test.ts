@@ -68,6 +68,11 @@ test("execute takes raw code as freeform text, and Code Mode calls freeform tool
   )
   expect(JSON.parse(calls.output.output)).toEqual(["first", "second"])
   expect(calls.output.toolCalls.map((call) => call.input)).toEqual([{ text: "first" }, { text: "second" }])
+
+  const failed = await Effect.runPromise(
+    codeMode.execute({ code: 'await tools.send("first"); await tools.echo({ text: "" })' }, context),
+  )
+  expect(failed.output.output).toContain('Failed call: echo({"text":""})\nOther calls completed: 1.')
 })
 
 test("execute rows cap long input strings, and cut them to a preview once a script's rows hold 1M chars", async () => {
