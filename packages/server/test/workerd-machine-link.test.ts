@@ -119,7 +119,9 @@ const socketPair = Effect.gen(function* () {
 })
 
 const online = Effect.flatMap(Machines.Service, (machines) =>
-  Effect.map(machines.list(), (list) => list.filter((machine) => machine.online).map((machine) => machine.id)),
+  Effect.map(machines.list(), (list) =>
+    list.filter((machine) => machine.status.type === "online").map((machine) => machine.id),
+  ),
 )
 
 const until = Effect.fnUntraced(function* <R>(condition: Effect.Effect<boolean, never, R>) {
@@ -470,7 +472,7 @@ const joined = Effect.gen(function* () {
       }).pipe(Effect.scoped),
   })
   yield* worker.restore
-  yield* until(Effect.map(first.machines.list(), (list) => list.some((machine) => machine.online)))
+  yield* until(Effect.map(first.machines.list(), (list) => list.some((machine) => machine.status.type === "online")))
   /** The next wake: a fresh home over the same storage and sockets. The last is dropped, never closed, as hibernation does. */
   const wake = Effect.gen(function* () {
     route.current = undefined
@@ -511,7 +513,7 @@ it.live(
         const files = (yield* next.machines.get(home.id)).files
         expect((yield* files.read("/before")).bytes).toEqual(new Uint8Array([1, 2, 3]))
         expect(yield* listed(next.http)).toEqual([
-          expect.objectContaining({ id: "gpu", online: true, paired: true, os: "linux" }),
+          { id: "gpu", status: expect.objectContaining({ type: "online", os: "linux" }) },
         ])
 
         // Many frames both ways with a rekey every third message: one nonce or key out of step fails the link.
@@ -545,7 +547,7 @@ it.live("keeps the object awake while a machine has work in flight, and never re
     // Made before the wake that runs its process, so it closes once that wake is gone, as the process is then.
     const work = yield* detached
     const second = yield* home.wake
-    expect(yield* listed(second.http)).toEqual([expect.objectContaining({ id: "gpu", online: true })])
+    expect(yield* listed(second.http)).toEqual([{ id: "gpu", status: expect.objectContaining({ type: "online" }) }])
     const files = (yield* second.machines.get(home.id)).files
     yield* files.write("/after", new Uint8Array([4]))
     expect((yield* files.read("/after")).bytes).toEqual(new Uint8Array([4]))
@@ -557,7 +559,7 @@ it.live("keeps the object awake while a machine has work in flight, and never re
     expect(second.link.keepingAwake()).toBe(true)
     const third = yield* home.wake
     expect(yield* home.pair.closed).toBe(1008)
-    expect(yield* listed(third.http)).toEqual([expect.objectContaining({ id: "gpu", online: false })])
+    expect(yield* listed(third.http)).toEqual([{ id: "gpu", status: { type: "offline" } }])
     expect(third.link.keepingAwake()).toBe(false)
   }).pipe(Effect.scoped),
 )
@@ -567,7 +569,7 @@ it.live("a second make over the same ctx leaves the links the first holds alone"
     const home = yield* joined
     const sent = home.pair.socket.sent
     const twin = yield* boot(home.storage, home.ctx)
-    expect(yield* listed(twin.http)).toEqual([expect.objectContaining({ id: "gpu", online: false })])
+    expect(yield* listed(twin.http)).toEqual([{ id: "gpu", status: { type: "offline" } }])
     // Nor does it close one when workerd hands it the socket's events.
     twin.link.webSocketMessage(home.pair.socket, new ArrayBuffer(32))
     twin.link.webSocketError(home.pair.socket, new Error("dropped"))

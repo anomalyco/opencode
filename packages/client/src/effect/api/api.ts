@@ -2570,15 +2570,25 @@ export type ExperimentalJobCancelOperation<E = never> = (
 
 export type ExperimentalMachineListOutput = ReadonlyArray<{
   readonly id: string
-  readonly online: boolean
-  readonly paired: boolean
-  readonly os?: string
-  readonly arch?: string
-  readonly connection?: {
-    readonly kind: "websocket" | "iroh"
-    readonly path?: "direct" | "relayed"
-    readonly rtt?: number
-  }
+  readonly status:
+    | { readonly type: "unpaired" }
+    | { readonly type: "offline" }
+    | {
+        readonly type: "online"
+        readonly os: string
+        readonly arch: string
+        readonly connection?: {
+          readonly kind: "websocket" | "iroh"
+          readonly path?: "direct" | "relayed"
+          readonly rtt?: number
+        }
+      }
+    | {
+        readonly type: "incompatible"
+        readonly reason:
+          | { readonly type: "protocol-mismatch"; readonly worker: number; readonly server: number }
+          | { readonly type: "protocol-error" }
+      }
 }>
 export type ExperimentalMachineListOperation<E = never> = () => Effect.Effect<ExperimentalMachineListOutput, E>
 

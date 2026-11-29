@@ -2923,15 +2923,7 @@ export type LocationShutdown = _Event1<"location.shutdown", any>
 
 export type MachineInfo = {
     id: string,
-    online: boolean,
-    paired: boolean,
-    os: string?,
-    arch: string?,
-    connection: {
-        kind: ("websocket" | "iroh"),
-        path: ("direct" | "relayed")?,
-        rtt: (number | ("Infinity" | "-Infinity" | "NaN"))?,
-    }?,
+    status: MachineStatus,
 }
 
 export type MachineInvite = {
@@ -2947,6 +2939,32 @@ export type MachineReach = {
     type: "url",
     url: string,
 }
+
+export type MachineRefusal = ({
+    type: "protocol-mismatch",
+    worker: number,
+    server: number,
+} | {
+    type: "protocol-error",
+})
+
+export type MachineStatus = ({
+    type: "unpaired",
+} | {
+    type: "offline",
+} | {
+    type: "online",
+    os: string,
+    arch: string,
+    connection: {
+        kind: ("websocket" | "iroh"),
+        path: ("direct" | "relayed")?,
+        rtt: (number | ("Infinity" | "-Infinity" | "NaN"))?,
+    }?,
+} | {
+    type: "incompatible",
+    reason: MachineRefusal,
+})
 
 export type McpLocalConfigEncoded = {
     type: "local",

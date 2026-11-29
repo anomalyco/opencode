@@ -7,7 +7,8 @@ use opencode_api::client::Client;
 use opencode_api::error::Error as ApiError;
 use opencode_api::generated::{
     ConflictError, ExperimentalMachineAddInput, ExperimentalMachineRemoveInput, ForbiddenError, InvalidRequestError,
-    MachineInfo, MachineInvite, MachineInviteReachItem, MachineNotFoundError, MachineReach, tag,
+    MachineInfo, MachineInvite, MachineInviteReachItem, MachineNotFoundError, MachineReach, MachineRefusal,
+    MachineStatus, tag,
 };
 use opencode_util::time::{Zone, now_ms};
 use opencode_util::{bail, error};
@@ -167,26 +168,30 @@ fn expiry(expires: i64, now: i64, zone: Zone) -> String {
     }
 }
 
-/// `formatMachineList`: name, pairing, connection, then platform and how a connected machine connects.
+/// `formatMachineList`: name, status, then platform and how an online machine connects, or why it is incompatible.
 fn list_text(machines: &[MachineInfo]) -> String {
-    let paired = |machine: &MachineInfo| if machine.paired { "paired" } else { "waiting" };
-    let online = |machine: &MachineInfo| if machine.online { "connected" } else { "offline" };
     let Some(name_width) = machines.iter().map(|machine| machine.id.len()).max() else {
         return "No machines added.".into();
     };
-    let paired_width = machines.iter().map(|machine| paired(machine).len()).max().unwrap_or(0);
-    let online_width = machines.iter().map(|machine| online(machine).len()).max().unwrap_or(0);
+    let status_width = machines.iter().map(|machine| machine.status.tag().len()).max().unwrap_or(0);
     machines
         .iter()
         .map(|machine| {
-            // `os && arch ? os/arch : (os ?? arch)`: an empty part counts as missing only in the first test, so an
-            // empty platform still takes its place among the details.
-            let platform = match (&machine.os, &machine.arch) {
-                (Some(os), Some(arch)) if !os.is_empty() && !arch.is_empty() => Some(format!("{os}/{arch}")),
-                (Some(os), _) => Some(os.clone()),
-                (None, arch) => arch.clone(),
-            };
-            let carrier = machine.connection.as_ref().filter(|_| machine.online).map(|connection| {
+            let (id, status) = (&machine.id, machine.status.tag());
+            match details(&machine.status) {
+                None => format!("{id:name_width$}  {status}"),
+                Some(details) => format!("{id:name_width$}  {status:status_width$}  {details}"),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// `formatMachineDetails`.
+fn details(status: &MachineStatus) -> Option<String> {
+    match status {
+        MachineStatus::Online(online) => {
+            let carrier = online.connection.as_ref().map(|connection| {
                 let path = connection.path.as_ref().map(|path| path.as_str().to_string());
                 let rtt = connection.rtt.map(|rtt| format!("{}ms", js_round(rtt) as i64));
                 [Some(connection.kind.as_str().to_string()), path, rtt]
@@ -195,15 +200,27 @@ fn list_text(machines: &[MachineInfo]) -> String {
                     .collect::<Vec<_>>()
                     .join(" ")
             });
-            let details = [platform, carrier].into_iter().flatten().collect::<Vec<_>>().join("  ");
-            let (id, paired, online) = (&machine.id, paired(machine), online(machine));
-            match details.is_empty() {
-                true => format!("{id:name_width$}  {paired:paired_width$}  {online}"),
-                false => format!("{id:name_width$}  {paired:paired_width$}  {online:online_width$}  {details}"),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+            let platform = Some(format!("{}/{}", online.os, online.arch));
+            Some([platform, carrier].into_iter().flatten().collect::<Vec<_>>().join("  "))
+        }
+        MachineStatus::Incompatible(incompatible) => match &incompatible.reason {
+            MachineRefusal::ProtocolMismatch(reason) => Some(format!(
+                "worker speaks protocol {}, this server needs {}; {}",
+                reason.worker,
+                reason.server,
+                if reason.worker < reason.server {
+                    "update opencode-worker on that machine"
+                } else {
+                    "update OpenCode on this server"
+                }
+            )),
+            MachineRefusal::ProtocolError(_) => Some(
+                "worker sent a first message this server can't read; update opencode-worker on that machine".into(),
+            ),
+            MachineRefusal::Unknown(_) => None,
+        },
+        _ => None,
+    }
 }
 
 /// `formatMachineError`: the server's refusals with what to do about them, else the error's message.
@@ -337,7 +354,7 @@ mod tests {
 
     /// machine.test.ts "prints connection".
     #[test]
-    fn list_says_how_a_connected_machine_connects() {
+    fn list_says_how_an_online_machine_connects() {
         let cases = [
             (json!({ "kind": "websocket" }), "websocket"),
             (json!({ "kind": "iroh" }), "iroh"),
@@ -346,48 +363,35 @@ mod tests {
             (json!({ "kind": "iroh", "path": "direct", "rtt": 0 }), "iroh direct 0ms"),
         ];
         for (connection, label) in cases {
-            let info = |value| serde_json::from_value::<MachineInfo>(value).unwrap();
-            let online = info(
-                json!({ "id": "gpu", "paired": true, "online": true, "os": "linux", "arch": "x64", "connection": connection }),
-            );
-            assert_eq!(list_text(&[online]), format!("gpu  paired  connected  linux/x64  {label}"));
-            let offline = info(json!({ "id": "gpu", "paired": true, "online": false, "connection": connection }));
-            assert_eq!(list_text(&[offline]), "gpu  paired  offline");
+            let online = serde_json::from_value::<MachineInfo>(json!({
+                "id": "gpu",
+                "status": { "type": "online", "os": "linux", "arch": "x64", "connection": connection },
+            }))
+            .unwrap();
+            assert_eq!(list_text(&[online]), format!("gpu  online  linux/x64  {label}"));
         }
-        // An empty platform still holds its place before the connection, as `[platform, carrier].join("  ")`.
-        let bare = serde_json::from_value::<MachineInfo>(
-            json!({ "id": "pi", "paired": true, "online": true, "os": "", "connection": { "kind": "iroh" } }),
-        )
-        .unwrap();
-        assert_eq!(list_text(&[bare]), "pi  paired  connected    iroh");
     }
 
     #[test]
     fn list_aligns_its_columns() {
         assert_eq!(list_text(&[]), "No machines added.");
-        let machine = |id: &str, paired, online, os: Option<&str>, arch: Option<&str>| MachineInfo {
-            id: id.into(),
-            paired,
-            online,
-            os: os.map(Into::into),
-            arch: arch.map(Into::into),
-            connection: None,
-        };
-        let machines = [
-            machine("gpu", true, true, Some("linux"), Some("x64")),
-            machine("laptop", true, false, None, None),
-            machine("worker", false, false, None, None),
-            machine("mac", true, false, Some("darwin"), None),
-            machine("pi", true, false, Some(""), Some("arm64")),
-        ];
+        let machines = serde_json::from_value::<Vec<MachineInfo>>(json!([
+            { "id": "gpu", "status": { "type": "online", "os": "linux", "arch": "x64" } },
+            { "id": "laptop", "status": { "type": "offline" } },
+            { "id": "worker", "status": { "type": "unpaired" } },
+            {
+                "id": "pro",
+                "status": { "type": "incompatible", "reason": { "type": "protocol-mismatch", "worker": 2, "server": 3 } },
+            },
+        ]))
+        .unwrap();
         assert_eq!(
             list_text(&machines),
             [
-                "gpu     paired   connected  linux/x64",
-                "laptop  paired   offline",
-                "worker  waiting  offline",
-                "mac     paired   offline    darwin",
-                "pi      paired   offline",
+                "gpu     online        linux/x64",
+                "laptop  offline",
+                "worker  unpaired",
+                "pro     incompatible  worker speaks protocol 2, this server needs 3; update opencode-worker on that machine",
             ]
             .join("\n")
         );

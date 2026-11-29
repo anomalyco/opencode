@@ -157,7 +157,7 @@ it.effect("enrols an invited machine and carries transport messages both ways", 
       expect(accepted.machine).toBe(id)
       expect(dialed.machine).toBe("gpu")
       expect(yield* machines.identify(worker.publicKey)).toBe(id)
-      expect((yield* machines.list()).map((machine) => machine.paired)).toEqual([true])
+      expect((yield* machines.list()).map((machine) => machine.status.type)).toEqual(["offline"])
       // The Rust worker relies on these: messages 1 and 3 by the worker, message 2 by the home.
       expect(link.sent.byWorker.map((message) => message.length)).toEqual([32, 193])
       expect(link.sent.byHome[0]).toHaveLength(192)
