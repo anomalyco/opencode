@@ -7820,17 +7820,6 @@ body {
   color: var(--stats-muted);
 }
 
-[data-page="stats"] [data-slot="rank-badge"] {
-  flex: none;
-  padding: 1px 5px;
-  border: 1px solid color-mix(in srgb, var(--rank-open) 38%, transparent);
-  color: var(--rank-open);
-  font-size: 10px;
-  font-weight: 600;
-  line-height: 14px;
-  letter-spacing: 0.04em;
-}
-
 [data-page="stats"] [data-component="rank-bar"] {
   position: relative;
   height: 10px;

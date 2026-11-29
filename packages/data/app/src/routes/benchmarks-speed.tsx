@@ -157,9 +157,6 @@ export function BenchmarksSection(props: { series: BenchmarkSeries[]; catalogLab
                     >
                       <ProviderIcon id={providerIconId(item.lab)} class="rank-provider-icon" />
                       <span data-slot="rank-model-name">{item.name}</span>
-                      <Show when={item.openWeights}>
-                        <span data-slot="rank-badge">OPEN</span>
-                      </Show>
                     </a>
                   </th>
                   <td data-column="bar" role="cell">
@@ -313,9 +310,6 @@ export function ModelSpeedSection(props: { data: HomeSpeedEntry[] }) {
                       >
                         <ProviderIcon id={providerIconId(item.provider)} class="rank-provider-icon" />
                         <span data-slot="rank-model-name">{item.name}</span>
-                        <Show when={item.openWeights}>
-                          <span data-slot="rank-badge">OPEN</span>
-                        </Show>
                       </a>
                     </th>
                     <td data-column="bar" role="cell">
