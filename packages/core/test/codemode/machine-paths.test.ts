@@ -8,7 +8,7 @@ import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Context, Effect, Layer } from "effect"
-import { posix, win32 } from "node:path"
+import { posix, resolve, win32 } from "node:path"
 import { type CodeModeServiceOptions, codeModeServices } from "../fixture/codemode"
 import { tmpdir } from "../fixture/tmpdir"
 import { permissionService } from "../lib/permission"
@@ -392,10 +392,13 @@ describe("Code Mode Bun.Glob on a Windows-path machine", () => {
   })
 
   test("preserves typed environment prefixes on non-machine Windows-rules environments", async () => {
+    // The server's own Location resolves local paths by this host's rules: on a Windows host `/repo` is on the
+    // current drive, so name the folder by its host-absolute form (`/repo` on POSIX, `D:/repo` on Windows).
+    const root = resolve("/repo").replaceAll("\\", "/")
     const localWin = winEnvironment(Environment.localID, { local: true })
-    await Effect.runPromise(localWin.files.write("/repo/src/a.ts", encode("local-win")))
+    await Effect.runPromise(localWin.files.write(`${root}/src/a.ts`, encode("local-win")))
     const codeMode = create(
-      services("/repo", {
+      services(root, {
         environment: Layer.succeed(Environment.Service, localWin),
         flags: true,
       }),
@@ -404,7 +407,7 @@ describe("Code Mode Bun.Glob on a Windows-path machine", () => {
       await run(
         codeMode,
         `const glob = new Bun.Glob("src/*.ts")
-        return [glob.scanSync({ cwd: "local:/repo" }), await Bun.file("local:/repo/src/a.ts").text()]`,
+        return [glob.scanSync({ cwd: ${JSON.stringify(`local:${root}`)} }), await Bun.file(${JSON.stringify(`local:${root}/src/a.ts`)}).text()]`,
       ),
     ).toEqual([[String.raw`src\a.ts`], "local-win"])
   })
