@@ -469,6 +469,7 @@ export const layer = (options?: Options) =>
                   if (rootIdentities.has(key)) {
                     const identity = yield* readRootIdentity(logical)
                     if (rootIdentities.get(key) === identity) return
+                    rootIdentities.set(key, identity)
                   }
                   yield* PubSub.publish(updates, update)
                   if (isInput(update.path) || (logical !== update.path && isInput(logical))) return yield* requestReload
@@ -482,10 +483,22 @@ export const layer = (options?: Options) =>
 
       const reloadUnlocked = Effect.fn("Config.reload")(function* () {
         const next = yield* load(yield* ConfigDiscovery.discover(options))
+        const previousIdentities = rootIdentities
         isInput = next.isInput
         integrationResults = next.integrationResults
         rootIdentities = next.rootIdentities
         yield* reconcile(next.sources)
+        for (const root of new Set([
+          ...sources.claude,
+          ...sources.agents,
+          ...next.sources.claude,
+          ...next.sources.agents,
+        ])) {
+          const key = rootKey(root)
+          if (previousIdentities.get(key) !== next.rootIdentities.get(key)) {
+            yield* PubSub.publish(updates, { type: "update", path: root })
+          }
+        }
         const compatibilityChanged =
           !isDeepStrictEqual(sources.claude, next.sources.claude) ||
           !isDeepStrictEqual(sources.agents, next.sources.agents)
