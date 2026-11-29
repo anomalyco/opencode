@@ -33,7 +33,7 @@ Settings are read when the server starts. Restart the background service with `o
 
 Sandboxed shell commands and their descendants can write to the workspace, a dedicated scratch directory, and configured writable roots, except for protected metadata and credentials. Reads are restricted to those roots, configured readable roots, and selected system and Homebrew runtime paths. The sandbox blocks command network access.
 
-The built-in project skill directories under `.opencode`, `.agents`, and `.claude` are write-protected, including on project ancestors within a writable root. Use `readable_roots` to protect custom `skills` paths and targets of links inside skill directories if those targets are otherwise writable.
+The sandbox protects built-in project skill directories under `.opencode`, `.agents`, and `.claude`, as well as `opencode.json` and `opencode.jsonc`, against writes in the project and on its ancestors within a writable root. Use `readable_roots` to protect custom `skills` paths and targets of links inside skill directories if those targets are otherwise writable.
 
 Shell commands skip the default approval prompt when no rule matches. Explicit shell and external-directory rules still apply, including rules that ask for approval or deny a command. The sandbox does not currently support requesting an unsandboxed shell command. Commands that need access outside the sandbox must be run separately by the user, or the server must be restarted with the sandbox disabled.
 

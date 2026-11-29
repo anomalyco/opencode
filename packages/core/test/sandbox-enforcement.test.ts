@@ -8,18 +8,36 @@ import { nativeSandbox, sandboxHost } from "./fixture/sandbox-host"
 const backend = await nativeSandbox()
 const native = test.skipIf(!backend)
 
-native("protects built-in skill source directories on writable project ancestors", async () => {
+native("protects built-in skill sources and config files on writable project ancestors", async () => {
   await using temporary = await tmpdir()
   const host = await sandboxHost(temporary.path)
   const ancestor = path.join(host.directory, "parent")
   const project = path.join(ancestor, "project")
   await fs.mkdir(project, { recursive: true })
+  const existing = path.join(ancestor, "opencode.json")
+  const absent = path.join(ancestor, "opencode.jsonc")
+  await fs.writeFile(existing, "{}\n")
   const policy = await backend!.policy({ ...host, directory: project }, { writableRoots: [host.directory] })
   for (const directory of [host.directory, ancestor, project]) {
-    for (const name of [".opencode", ".agents", ".claude"]) {
+    for (const name of [".opencode", ".agents", ".claude", "opencode.json", "opencode.jsonc"]) {
       expect(policy.protectedPaths).toContain(path.join(directory, name))
     }
   }
+  {
+    await using lease = await SandboxPolicy.acquire(
+      await backend!.launch(
+        policy,
+        "/bin/sh",
+        ["-c", 'for file do (printf fixture > "$file") 2>/dev/null && exit 1; done; exit 0', "check", existing, absent],
+        SandboxPolicy.environment(process.env, host.scratch),
+      ),
+    )
+    const launch = lease.command
+    const result = Bun.spawnSync([launch.command, ...launch.args], { cwd: project, env: launch.env, timeout: 10_000 })
+    expect({ exit: result.exitCode, stderr: result.stderr.toString() }).toEqual({ exit: 0, stderr: "" })
+  }
+  expect(await fs.readFile(existing, "utf8")).toBe("{}\n")
+  await expect(fs.stat(absent)).rejects.toMatchObject({ code: "ENOENT" })
 })
 
 native.each([false, true])(

@@ -51,7 +51,7 @@ export async function policy(
         `${file}-journal`,
       ])
     : []
-  // Config discovery checks these directories at the Location and its ancestors.
+  // Config discovery checks for skill directories and config files at the Location and its ancestors.
   // An extra writable root can expose an ancestor between itself and the Location.
   const projectRoots = new Set(writableRoots)
   for (
@@ -63,13 +63,14 @@ export async function policy(
   }
   const protectedPaths = [
     path.join(scratch, ".runtime"),
-    ...[...projectRoots].flatMap((root) => [".opencode", ".agents", ".claude"].map((name) => path.join(root, name))),
+    ...[...projectRoots].flatMap((root) =>
+      [".opencode", ".agents", ".claude", "opencode.json", "opencode.jsonc"].map((name) => path.join(root, name)),
+    ),
     ...writableRoots.flatMap((root) => [
       ...(protectGitRoot(root, { directory, scratch, allowRootGitWrites: options.allowRootGitWrites })
         ? [path.join(root, ".git")]
         : []),
       ...[".codex", ".aws", ".ssh"].map((name) => path.join(root, name)),
-      ...["opencode.json", "opencode.jsonc"].map((name) => path.join(root, name)),
     ]),
     ...hostPaths,
     ...databasePaths,
