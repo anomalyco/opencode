@@ -10,6 +10,7 @@ import type { Context } from "@opencode/plugin/effect/plugin"
 import { ToolFailure } from "@opencode/ai/effect"
 import { Effect, Schema } from "effect"
 import { Flag } from "../../flag.js"
+import { native } from "#native"
 import { toolFailure } from "../runtime.js"
 import { FileMutation } from "../../file-mutation.js"
 import { FileWrite } from "../../file-write.js"
@@ -125,6 +126,9 @@ const withRegionEndings = (region: string, replacement: string, fallback: string
  * lines, the line it takes the place of; undefined for lines with no counterpart.
  */
 const alignLines = (before: string[], after: string[]) => {
+  if (before.length * after.length > 2048 && native.available()) {
+    return native.alignLines(before, after)
+  }
   const width = after.length + 1
   const table = new Uint32Array((before.length + 1) * width)
   for (let i = before.length - 1; i >= 0; i--)
