@@ -131,6 +131,17 @@ function json.items(arr: string): { string }
     return out
 end
 
+local INDENTS: { [number]: string } = { [0] = "\n" }
+
+local function indent(depth: number): string
+    local s = INDENTS[depth]
+    if s == nil then
+        s = "\n" .. string.rep("  ", depth)
+        INDENTS[depth] = s
+    end
+    return s
+end
+
 -- `JSON.stringify(JSON.parse(raw), null, 2)`'s layout, in the order `raw` has.
 function json.pretty(raw: string): string
     local out: { string } = {}
@@ -138,7 +149,7 @@ function json.pretty(raw: string): string
     local i = 1
     local n = #raw
     local function newline()
-        table.insert(out, "\n" .. string.rep("  ", depth))
+        table.insert(out, indent(depth))
     end
     while i <= n do
         local c = string.byte(raw, i)

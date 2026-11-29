@@ -223,7 +223,7 @@ pub fn map(fields: impl IntoIterator<Item = (&'static str, Data)>) -> Data {
 #[derive(Default)]
 pub struct Resource {
     pub ticket: Ticket,
-    pub value: Option<(i64, Rc<RegistryKey>, Rc<RegistryKey>)>,
+    pub value: Option<(i64, Option<Rc<RegistryKey>>, Rc<RegistryKey>)>,
 }
 
 /// Converts a [`Resource`]'s current state into a Luau `ServerResource` table, caching the decoded
@@ -245,11 +245,24 @@ pub fn resource_value(lua: &Lua, r: &mut Resource) -> mlua::Result<Value> {
         return Ok(Value::Table(out));
     };
     // The answer's text and JSON (or its items) become Luau values once per answer, not once per
-    // read.
+    // read. Split `items` answers omit the duplicate raw `text` string so a multi-megabyte page
+    // does not occupy twice its size in the Luau VM's heap.
     let (text, decoded) = match &r.value {
-        Some((g, text, decoded)) if *g == body.generation => (lua.registry_value::<Value>(text)?, lua.registry_value::<Value>(decoded)?),
+        Some((g, text, decoded)) if *g == body.generation => {
+            let text = match text {
+                Some(key) => lua.registry_value::<Value>(key)?,
+                None => Value::Nil,
+            };
+            (text, lua.registry_value::<Value>(decoded)?)
+        }
         _ => {
-            let text = Value::String(lua.create_string(&*body.text)?);
+            let (text, text_key) = if body.items.is_some() {
+                (Value::Nil, None)
+            } else {
+                let value = Value::String(lua.create_string(&*body.text)?);
+                let key = Rc::new(lua.create_registry_value(value.clone())?);
+                (value, Some(key))
+            };
             // A split answer keeps its items and the rest of it apart: `{ items, json }`.
             let decoded = match &body.items {
                 Some(items) => {
@@ -263,11 +276,13 @@ pub fn resource_value(lua: &Lua, r: &mut Resource) -> mlua::Result<Value> {
                     Err(_) => Value::Nil,
                 },
             };
-            r.value = Some((body.generation, Rc::new(lua.create_registry_value(text.clone())?), Rc::new(lua.create_registry_value(decoded.clone())?)));
+            r.value = Some((body.generation, text_key, Rc::new(lua.create_registry_value(decoded.clone())?)));
             (text, decoded)
         }
     };
-    out.raw_set("text", text)?;
+    if !matches!(text, Value::Nil) {
+        out.raw_set("text", text)?;
+    }
     match (&body.items, decoded) {
         (Some(_), Value::Table(both)) => {
             out.raw_set("items", both.raw_get::<Value>(1)?)?;

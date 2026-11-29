@@ -16,7 +16,7 @@ use crate::plugin_host::{app_half, dormant, panels, plugin};
 
 /// Runs `f(args)` of plugin `i` as a task, then carries out what it asked for.
 pub fn spawn(app: &mut App, i: usize, f: &Function, args: impl IntoLuaMulti, tx: &mut Tx) {
-    let Some(script) = app.plugins.list.get(i).and_then(|p| p.script()) else { return };
+    let Some(script) = app.plugins.list.get(i).and_then(|p| p.adopted_script()) else { return };
     cx::enter(app, || script.spawn_fn(f, args, Some(&mut *tx)).ok());
     super::requests::carry_out(app, tx);
 }
@@ -72,7 +72,7 @@ pub fn all(app: &App) -> Vec<Cmd> {
 /// Command `key`'s flag `name` (`enabled`, `hidden`): its function's answer ([`cx::answer`]),
 /// else its value, else `default`.
 fn flag(app: &App, i: usize, key: &str, name: &str, f: Option<&Function>, value: Option<bool>, default: bool) -> bool {
-    let (Some(f), Some(script)) = (f, app.plugins.list[i].script()) else { return value.unwrap_or(default) };
+    let (Some(f), Some(script)) = (f, app.plugins.list[i].adopted_script()) else { return value.unwrap_or(default) };
     let answer = cx::answer(app, app.plugins.list[i].half.surface_version(Some(script)), format!("command:{key}:{name}"), || script.eval_fn::<bool>(f, ()).map_or(Data::Nil, Data::Bool));
     match answer {
         Data::Bool(b) => b,
@@ -108,7 +108,7 @@ pub fn run(app: &mut App, id: &str, input: Option<&str>, tx: &mut Tx) -> bool {
     let Some((i, f)) = app.plugins.running().find_map(|(i, p)| Some((i, p.half.contribs.borrow().commands.iter().find(|c| c.key == id)?.f("run")?.clone()))) else {
         return false;
     };
-    let Some(script) = app.plugins.list[i].script() else { return false };
+    let Some(script) = app.plugins.list[i].adopted_script() else { return false };
     let Some(Ok(wrap)) = script.with_lua(|lua| wrapper(lua, "opencode.command", COMMAND)) else { return false };
     struct RestoreDeclined(bool);
     impl Drop for RestoreDeclined {
@@ -344,7 +344,7 @@ pub fn open_link(app: &mut App, href: &str, tx: &mut Tx) -> bool {
     handlers.sort_by_key(|h| -h.1);
     let link = map([("href", Data::String(href.to_owned()))]);
     for (i, _, matches, open) in handlers {
-        let Some(script) = app.plugins.list[i].script() else { continue };
+        let Some(script) = app.plugins.list[i].adopted_script() else { continue };
         if cx::enter(app, || script.eval_fn::<bool>(&matches, link.clone())).unwrap_or(false) {
             spawn(app, i, &open, link, tx);
             return true;
@@ -380,7 +380,7 @@ pub fn mcp_call(app: &mut App, call: McpCall, session: &str, directory: &str, tx
     dormant::wake_owners(app, |c| c.mcp_tools.iter().any(|t| t.spec.name == call.name));
     let found = app.plugins.running().find_map(|(i, p)| Some((i, p.half.contribs.borrow().mcp_tools.iter().find(|c| c.spec.name == call.name)?.f("call")?.clone())));
     let Some((i, f)) = found else { return Some(call) };
-    let Some(script) = app.plugins.list[i].script() else { return Some(call) };
+    let Some(script) = app.plugins.list[i].adopted_script() else { return Some(call) };
     let wrap = match script.with_lua(|lua| wrapper(lua, "opencode.tool", TOOL)) {
         Some(Ok(w)) => w,
         _ => {

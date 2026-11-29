@@ -189,6 +189,7 @@ fn stop(app: &mut App, i: usize, script: Script) {
         }
     }
     drop(script);
+    half.adopted_vm.set(None);
     *half.contribs.borrow_mut() = plugin::Contribs::default();
     services::reap(&half, None);
     services::store::withdraw_owner(&half.id, plugin::Kind::Window, None);
@@ -261,16 +262,7 @@ pub fn reload(app: &mut App, i: usize, prepared: Option<hot::Prepared>) {
     let outcome = match result {
         Ok(report) => {
             half.adopt(vm);
-            services::reap(&half, vm);
-            services::store::withdraw_owner(&id, plugin::Kind::Window, vm);
-            services::browser_contract::revoke_half(&half.token, vm);
-            app.plugins.clear_model_badges(&id, vm);
-            if app.plugins.dialog.as_ref().is_some_and(|d| {
-                *d.plugin == *id && !half.contribs.borrow().dialogs.iter().any(|c| c.spec.id == d.id)
-            }) {
-                app.plugins.dialog = None;
-                opencode_kernel::AppOverlays::on_overlay_closed(app, "plugin.dialog");
-            }
+            finish_adopted(app, i, vm);
             console::reloaded(&id, report);
             Ok(())
         }
@@ -280,6 +272,44 @@ pub fn reload(app: &mut App, i: usize, prepared: Option<hot::Prepared>) {
         }
     };
     drive(app, i, LifeEvent::Reloaded(outcome));
+}
+
+/// Completes host-side cleanup after `half.adopt(vm)` installed a new VM's contributions.
+fn finish_adopted(app: &mut App, i: usize, vm: Option<u64>) {
+    let id = app.plugins.list[i].manifest.id.clone();
+    let half = app.plugins.list[i].half.clone();
+    services::reap(&half, vm);
+    services::store::withdraw_owner(&id, plugin::Kind::Window, vm);
+    services::browser_contract::revoke_half(&half.token, vm);
+    app.plugins.clear_model_badges(&id, vm);
+    if app.plugins.dialog.as_ref().is_some_and(|d| {
+        *d.plugin == *id && !half.contribs.borrow().dialogs.iter().any(|c| c.spec.id == d.id)
+    }) {
+        app.plugins.dialog = None;
+        opencode_kernel::AppOverlays::on_overlay_closed(app, "plugin.dialog");
+    }
+}
+
+/// Adopts a VM swapped in by `rune-luau`'s error-card Reload button (`reload_from_card`), which
+/// runs inside `ScriptOptions::around` instead of `lifecycle::reload`. Without this adoption,
+/// `half.contribs` keeps the previous VM's `mlua::Function` handles and the next render passes
+/// the new VM's values into them, panicking inside `mlua`.
+pub(super) fn adopt_card_reload(app: &mut App, half: &std::rc::Rc<plugin::Half>, tx: Option<&mut Tx>) {
+    let Some(i) = app.plugins.list.iter().position(|p| std::rc::Rc::ptr_eq(&p.half, half)) else {
+        half.made.borrow_mut().take();
+        return;
+    };
+    let vm = app.plugins.list[i].script().and_then(Script::vm_id);
+    if !half.adopt(vm) {
+        return;
+    }
+    finish_adopted(app, i, vm);
+    bump();
+    rune::Tracked::touch(&app.plugins);
+    crate::plugin_host::contrib::sync(app);
+    if let Some(tx) = tx {
+        tx.instant();
+    }
 }
 
 /// Runs what is due in every plugin: finished work, timers, process output, server events,

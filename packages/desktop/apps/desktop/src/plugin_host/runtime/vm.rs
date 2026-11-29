@@ -52,13 +52,14 @@ impl Vmx {
 pub fn options(half: Rc<Half>) -> ScriptOptions {
     let kind = half.kind;
     let log_half = half.clone();
+    let around_half = half.clone();
     let mut options = ScriptOptions::new()
         .palette(Rc::new(palette))
         .shadows(Rc::new(shadows))
         .text(TextStyle::new(13.0, 440.0), [440.0, 530.0, 600.0, 700.0])
         .setup(move |host| setup(host, &half))
         .start(move |lua, module, vm| start(lua, module, vm, kind))
-        .around(around)
+        .around(move |state, tx, run| around(state, tx, run, &around_half))
         .around_read(around_read)
         .on_log(move |level, line| {
             if level == LogLevel::Error {
@@ -98,11 +99,15 @@ fn start(lua: &Lua, module: &Table, vm: u64, kind: Kind) -> mlua::Result<()> {
     setup.call::<()>(ctx)
 }
 
-/// Every press, hover or visible-rows entry: the app within reach, then what the plugin asked
-/// for, carried out in the same transaction.
-fn around(state: &mut dyn Any, mut tx: Option<&mut Tx>, run: &mut dyn FnMut(Option<&mut Tx>)) {
+/// Every press, hover, visible-rows or error-card Reload entry: the app within reach, then
+/// adopt any VM swapped in by `rune-luau`'s error card and carry out what the plugin asked for
+/// in the same transaction.
+fn around(state: &mut dyn Any, mut tx: Option<&mut Tx>, run: &mut dyn FnMut(Option<&mut Tx>), half: &Rc<Half>) {
     let Some(app) = state.downcast_mut::<App>() else { return run(tx) };
     cx::enter(app, || run(tx.as_deref_mut()));
+    if half.made.borrow().is_some() {
+        super::lifecycle::adopt_card_reload(app, half, tx.as_deref_mut());
+    }
     match tx {
         Some(tx) => requests::carry_out(app, tx),
         None => app.plugins.asked.set(true),

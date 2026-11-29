@@ -11,7 +11,7 @@ local tab = require("@self/tab")
 return plugin.defineWindow(function(ctx)
     local I18n = ctx:GetService("I18n")
     local handle: Contribution? = nil
-    local state: tab.State = { open = {}, toggles = 0, export = { kind = "idle" }, parsed = {}, pages = {} }
+    local state: tab.State = { open = {}, toggles = 0, export = { kind = "idle" }, session = nil, parsed = {}, pages = {} }
     local env = {
         Sessions = ctx:GetService("Sessions"),
         Models = ctx:GetService("Models"),

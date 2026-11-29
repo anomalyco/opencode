@@ -23,6 +23,8 @@ pub struct Half {
     pub owns_redraw: bool,
     /// The VM whose setup filled `made`, waiting for the host to adopt it.
     pub made: RefCell<Option<(u64, Contribs)>>,
+    /// The VM id whose contributions currently live in `contribs`.
+    pub adopted_vm: Cell<Option<u64>>,
     /// What the running VM contributed.
     pub contribs: RefCell<Contribs>,
     /// Host signals by VM and name (`Sessions.Changed`), made as a field is first read.
@@ -62,6 +64,7 @@ impl Half {
             token: Rc::new(()),
             owns_redraw: super::redraw::explicit(tier, id),
             made: RefCell::default(),
+            adopted_vm: Cell::new(None),
             contribs: RefCell::default(),
             signals: RefCell::default(),
             events: RefCell::default(),
@@ -91,6 +94,7 @@ impl Half {
         let made = self.made.borrow_mut().take();
         match (made, vm) {
             (Some((made_by, contribs)), Some(vm)) if made_by == vm => {
+                self.adopted_vm.set(Some(vm));
                 *self.contribs.borrow_mut() = contribs;
                 self.signals.borrow_mut().retain(|(v, _), _| *v == vm);
                 self.events.borrow_mut().retain(|(v, _, _)| *v == vm);

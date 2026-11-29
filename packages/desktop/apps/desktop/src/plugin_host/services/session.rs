@@ -401,7 +401,9 @@ fn server(lua: &Lua, vmx: &Rc<Vmx>, t: &Table) -> mlua::Result<()> {
                     // A server still loading its plugins answers `/api/skill` with 503 for a while.
                     let answer = srv.get_text_ready(&path).map(|text| {
                         // Split off the UI thread: a long list's JSON is too much to decode in a frame.
+                        // Drop the duplicate raw body once split so neither Rust nor Luau holds two copies.
                         let items = if items { split_items(&text) } else { None };
+                        let text = if items.is_some() { String::new() } else { text };
                         Fetched { text, items }
                     }).map_err(|e| e.to_string());
                     Box::new(move |s: &mut App, tx: &mut Tx| land(s, &plugin, &key, asked, answer, tx)) as crate::jobs::Apply
@@ -412,8 +414,12 @@ fn server(lua: &Lua, vmx: &Rc<Vmx>, t: &Table) -> mlua::Result<()> {
     })?;
     let half = vmx.half.clone();
     method(lua, t, "Invalidate", move |_, prefix: String| {
-        half.resources.borrow_mut().retain(|key, _| !key.split_once('\n').map_or(key.as_str(), |(_, path)| path).starts_with(&prefix));
-        crate::plugin_host::bump();
+        let mut map = half.resources.borrow_mut();
+        let before = map.len();
+        map.retain(|key, _| !key.split_once('\n').map_or(key.as_str(), |(_, path)| path).starts_with(&prefix));
+        if map.len() != before {
+            crate::plugin_host::bump();
+        }
         Ok(())
     })?;
     let v = vmx.clone();

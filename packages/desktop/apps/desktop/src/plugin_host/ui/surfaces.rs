@@ -33,7 +33,7 @@ pub fn note_error() {
 /// has the error. Other surfaces show the error card with Reload.
 pub fn render(app: &App, p: &Pal, i: usize, surface: &str, f: &Function, props: Data) -> El {
     let plugin = &app.plugins.list[i];
-    let Some(script) = plugin.script() else { return el() };
+    let Some(script) = plugin.adopted_script() else { return el() };
     let half = &plugin.half;
     let chrome = surface.starts_with("slot:");
     let settings_page = surface.starts_with("page:");
@@ -224,7 +224,7 @@ fn titlebar_pills(app: &App, p: &Pal, vertical: bool) -> Vec<El> {
     found
         .into_iter()
         .filter_map(|(i, (key, show, run))| {
-            let script = app.plugins.list[i].script()?;
+            let script = app.plugins.list[i].adopted_script()?;
             let view: opencode_plugin_spec::TitlebarItemView = cx::enter(app, || script.eval_fn::<Data>(show.as_ref()?, ()).ok())?.decode().ok()?;
             let plugin = app.plugins.list[i].manifest.id.as_str();
             let icon = view.icon.as_deref().map_or(&super::titlebar_pill::DOWNLOAD, |name| crate::plugin_host::icons::resolve(plugin, name));
@@ -268,7 +268,7 @@ pub fn pill_views(app: &App, p: &Pal, session: &str) -> Vec<El> {
     found
         .into_iter()
         .filter_map(|(i, (key, id, show, menu, run))| {
-            let script = app.plugins.list[i].script()?;
+            let script = app.plugins.list[i].adopted_script()?;
             let props = map([("sessionId", Data::String(session.to_owned())), ("directory", Data::String(directory.clone()))]);
             let view: opencode_plugin_spec::ComposerPillView = cx::enter(app, || script.eval_fn::<Data>(show.as_ref()?, props.clone()).ok())?.decode().ok()?;
             let anchor = format!("plugin-pill-{key}");
@@ -321,7 +321,7 @@ pub fn popover_view(app: &App, p: &Pal) -> Vec<El> {
     if let Overlay::PillMenu { anchor, .. } = &app.plugins.overlay {
         let pill = half.contribs.borrow().composer_pills.iter().find(|c| c.spec.id == *id).map(|c| (c.key, c.f("renderMenu").cloned(), c.f("show").cloned()));
         let Some((key, Some(menu), show)) = pill else { return Vec::new() };
-        let script = app.plugins.list[i].script();
+        let script = app.plugins.list[i].adopted_script();
         let view: Option<opencode_plugin_spec::ComposerPillView> = script.and_then(|s| cx::enter(app, || s.eval_fn::<Data>(show.as_ref()?, data.clone()).ok())).and_then(|d| d.decode().ok());
         let content = render(app, p, i, &format!("pill:{id}"), &menu, data.clone());
         // The host keeps only the frame: everything inside, any heading included, is the

@@ -120,6 +120,13 @@ impl Plugin {
     pub fn script(&self) -> Option<&Script> {
         self.life.script()
     }
+
+    /// The window half's script when `half.contribs` belongs to its current VM, preventing
+    /// cross-VM `mlua::Function` calls if a VM swap has not been adopted yet.
+    pub fn adopted_script(&self) -> Option<&Script> {
+        let script = self.script()?;
+        (self.half.adopted_vm.get() == script.vm_id()).then_some(script)
+    }
 }
 
 /// The plugin dialog on screen.
