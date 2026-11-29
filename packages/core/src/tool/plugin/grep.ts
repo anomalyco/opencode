@@ -4,6 +4,7 @@ import type { Context } from "@opencode/plugin/effect/plugin"
 import { ToolFailure } from "@opencode/ai/effect"
 import { Effect, Schema } from "effect"
 import path from "path"
+import { Config } from "../../config.js"
 import { FileSystem } from "../../filesystem.js"
 import { Location } from "../../location.js"
 import { FileAccess } from "../../file-access.js"
@@ -48,9 +49,13 @@ const note = (match: EncodedOutput[number]) => {
   return ` (${count < Ripgrep.MAX_SUBMATCHES ? count : `${count}+`} matches, showing the first)`
 }
 
-// Shows whole matches up to the tool output byte limit.
-const render = (matches: EncodedOutput, truncated: boolean) => {
+const notice = (shown: number) =>
+  `(Results are truncated: showing first ${shown} results. Consider using a more specific path or pattern.)`
+
+// Shows whole matches up to the tool output byte limit, leaving room for the truncation notice.
+const render = (matches: EncodedOutput, truncated: boolean, maxBytes = ToolOutput.MAX_BYTES) => {
   const lines = matches.length === 0 ? ["No matches found"] : [`Found ${matches.length} matches`]
+  const budget = maxBytes - Buffer.byteLength(`\n\n${notice(matches.length)}`)
   let bytes = Buffer.byteLength(lines[0]!)
   let current = ""
   let shown = 0
@@ -58,18 +63,14 @@ const render = (matches: EncodedOutput, truncated: boolean) => {
     const next = current === match.entry.path ? [] : [...(current ? [""] : []), `${match.entry.path}:`]
     next.push(`  Line ${match.line}${note(match)}: ${match.text}`)
     const size = next.reduce((total, line) => total + Buffer.byteLength(line) + 1, 0)
-    if (bytes + size > ToolOutput.MAX_BYTES) break
+    if (bytes + size > budget) break
     bytes += size
     lines.push(...next)
     current = match.entry.path
     shown++
   }
   const cut = truncated || shown < matches.length
-  if (cut)
-    lines.push(
-      "",
-      `(Results are truncated: showing first ${shown} results. Consider using a more specific path or pattern.)`,
-    )
+  if (cut) lines.push("", notice(shown))
   return { content: lines.join("\n"), truncated: cut }
 }
 
@@ -84,6 +85,7 @@ export const Plugin = {
     const location = yield* Location.Service
     const access = yield* FileAccess.Service
     const permission = yield* Permission.Service
+    const config = yield* Config.Service
 
     yield* ctx.tool
       .transform((editor) =>
@@ -139,6 +141,7 @@ export const Plugin = {
                   }),
                 ),
                 truncated: result.truncated,
+                maxBytes: Config.latest(yield* config.entries(), "tool_output")?.max_bytes,
               }
             }).pipe(
               Effect.map((result) => {
@@ -148,6 +151,7 @@ export const Plugin = {
                     entry: { ...match.entry, path: path.resolve(location.directory, match.entry.path) },
                   })),
                   result.truncated,
+                  result.maxBytes,
                 )
                 return {
                   output: result.matches,
