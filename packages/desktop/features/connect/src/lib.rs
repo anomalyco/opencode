@@ -297,6 +297,16 @@ pub trait ConnectHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + 
 
     /// Folder for a composer-launched sign-in (the active session's or draft's directory).
     fn active_directory(&self) -> String;
+    /// Active composer directory for per-location `/api/agent` reads (`None` off a composer page,
+    /// before the open session's directory is known, or when checked out on another server).
+    fn agent_directory(&self) -> Option<String> {
+        let dir = self.active_directory();
+        (!dir.is_empty()).then_some(dir)
+    }
+    /// Whether the active live server has finished initial connect so location-scoped reads may run.
+    fn server_connected(&self) -> bool {
+        self.is_live()
+    }
     /// Picker scope key for the composer that opened the dialog (e.g. session ID or `"draft"`).
     fn picker_scope(&self) -> String {
         "draft".into()

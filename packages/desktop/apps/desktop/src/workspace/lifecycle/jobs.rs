@@ -116,6 +116,17 @@ impl App {
             apply(self, tx);
         }
         any |= self.poll_server_jobs(tx);
+        any |= crate::connect::picker_reads::sync_active_agents(self, tx);
+        // In headless mode (`!harness_writes()`), `job_after(Duration::ZERO, ...)` runs inline
+        // and pushes its reply straight into `self.jobs.rx`. Drain it once so the active
+        // directory's agents land in the same tick.
+        let inline: Vec<Apply> = self.jobs.rx.try_iter().collect();
+        if !inline.is_empty() {
+            any = true;
+            for apply in inline {
+                apply(self, tx);
+            }
+        }
         any
     }
 }

@@ -559,7 +559,6 @@ impl App {
         if let Some(list) = match ty {
             "provider.updated" => Some(crate::connect::PickerList::Providers),
             "model.updated" => Some(crate::connect::PickerList::Models),
-            "agent.updated" => Some(crate::connect::PickerList::Agents),
             "config.updated" => Some(crate::connect::PickerList::Config),
             _ => None,
         } {
@@ -593,6 +592,11 @@ impl App {
         }
         if ty == "agent.updated" {
             let loc = data["eventLocation"]["directory"].as_str();
+            let now = *self.clock;
+            let server_dir = crate::start_location::server_directory(self).map(str::to_owned);
+            if crate::connect::picker_reads::on_agent_updated(self, loc, server_dir.as_deref(), now) {
+                changed = true;
+            }
             self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(loc);
         }
         if ty == "config.updated" {

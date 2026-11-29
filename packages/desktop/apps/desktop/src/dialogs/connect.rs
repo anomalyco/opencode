@@ -39,6 +39,38 @@ impl ConnectHost for App {
         }
     }
 
+    fn agent_directory(&self) -> Option<String> {
+        let active = crate::servers::runtime::active(self);
+        match &*self.route {
+            crate::Route::Session { id, server } if server == active => self
+                .session(id)
+                .map(|s| s.directory.as_str())
+                .filter(|d| !d.is_empty())
+                .or_else(|| {
+                    self.tabs
+                        .iter()
+                        .find(|t| !t.is_draft() && t.id == *id && t.server == *server)
+                        .map(|t| t.directory.as_str())
+                        .filter(|d| !d.is_empty())
+                })
+                .map(str::to_owned),
+            crate::Route::Draft(id) => match self.tabs.iter().find(|t| t.id == *id) {
+                Some(t) if t.server == *active && !t.directory.is_empty() => Some(t.directory.clone()),
+                Some(_) => None,
+                None if active.is_sidecar() => {
+                    let d = self.draft_dir();
+                    (!d.is_empty()).then(|| d.to_owned())
+                }
+                None => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn server_connected(&self) -> bool {
+        matches!(*self.source, crate::Source::Live { requests: Some(_), .. })
+    }
+
     fn picker_scope(&self) -> String {
         crate::pickers::PickerHost::picker_scope(self)
     }

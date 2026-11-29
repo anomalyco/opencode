@@ -63,7 +63,8 @@ impl Catalogs {
 pub struct CatalogRead {
     pub integrations: Option<Vec<Integration>>,
     pub providers: Option<Value>,
-    pub models: Option<(Value, Value)>,
+    pub models: Option<Value>,
+    pub agents: Option<Value>,
 }
 
 /// Continuation run on the UI thread after a catalog sync completes.
@@ -142,7 +143,8 @@ pub(crate) fn fetch_read(server: &Server, dir: Option<&str>) -> CatalogRead {
     CatalogRead {
         integrations: server.integrations(dir).ok(),
         providers: server.get(&format!("/api/provider{q}")).ok(),
-        models: server.get("/api/model").ok().map(|m| (m, server.get("/api/agent").unwrap_or_default())),
+        models: server.get("/api/model").ok(),
+        agents: server.get(&format!("/api/agent{q}")).ok(),
     }
 }
 
@@ -157,9 +159,11 @@ pub(crate) fn apply_read(host: &mut dyn ConnectHost, dir: Option<&str>, read: Ca
         host.catalogs_mut().insert_providers(dir, parse_providers(p));
         host.load_providers(p.get("data").unwrap_or(p));
     }
-    if let Some((m, agents)) = &read.models {
+    if let Some(m) = &read.models {
         host.load_models(m.get("data").unwrap_or(m));
-        host.load_agents(agents.get("data").unwrap_or(agents));
+    }
+    if let Some(agents) = &read.agents {
+        crate::picker_reads::seed_agents(host, dir, agents);
     }
     tx.instant();
     crate::catalogs_changed(host, tx);

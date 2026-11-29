@@ -42,6 +42,7 @@ pub enum ConnectRequest {
     PickerRead {
         generation: Attempt,
         list: PickerList,
+        dir: Option<String>,
         read: PickerRead,
     },
     LoadIntegration {
@@ -125,6 +126,7 @@ pub enum ConnectReply {
     PickerRead {
         generation: Attempt,
         list: PickerList,
+        dir: Option<String>,
         read: PickerRead,
         value: Option<Value>,
         client_error: bool,
@@ -178,7 +180,7 @@ pub fn execute_request(srv: &Server, request: ConnectRequest) -> ConnectReply {
             let read = catalog::fetch_read(srv, dir.as_deref());
             ConnectReply::CatalogsSynced { dir, read, after }
         }
-        ConnectRequest::PickerRead { generation, list, read } => picker_reads::execute(srv, generation, list, read),
+        ConnectRequest::PickerRead { generation, list, dir, read } => picker_reads::execute(srv, generation, list, dir, read),
         ConnectRequest::LoadIntegration { session, provider, dir, attempt } => {
             let catalog = match srv.integration(&provider, dir.as_deref()) {
                 Ok(i) => Catalog { methods: i.connect_methods(), integration: Some(i) },
@@ -288,8 +290,12 @@ pub fn apply_reply(host: &mut dyn ConnectHost, reply: ConnectReply, tx: &mut Tx)
                 }
             }
         }
-        ConnectReply::PickerRead { generation, list, read, value, client_error } => {
-            picker_reads::apply(host, generation, list, read, value, client_error, tx);
+        ConnectReply::PickerRead { generation, list, dir, read, value, client_error } => {
+            picker_reads::apply(
+                host,
+                picker_reads::PickerReadReply { generation, list, dir, read, value, client_error },
+                tx,
+            );
         }
         ConnectReply::DialogResult { session, provider, event, catalog } => {
             crate::connect_event(host, Event::Result { session, provider, event, catalog }, tx);

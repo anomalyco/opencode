@@ -66,6 +66,9 @@ impl PickerHost for App {
             crate::connect::picker_reads::refresh(self);
         }
     }
+    fn picker_agent_opening(&mut self, tx: &mut Tx) {
+        crate::connect::picker_reads::ensure_active_agents(self, true, tx);
+    }
     /// `+` connects an integration (`select-dialog.tsx:1010-1034`), then the sliders.
     fn model_budget(&self, key: &str) -> Option<(String, bool)> {
         self.plugins.model_badge(key)

@@ -49,6 +49,8 @@ pub trait PickerHost: ComposerHost {
 
     /// Lets a live host refresh a partial list or notify plugins without delaying the dialog or its input.
     fn picker_model_opening(&mut self, _tx: &mut Tx) {}
+    /// Lets a live host sync or retry the active workspace's agent catalog before listing agents.
+    fn picker_agent_opening(&mut self, _tx: &mut Tx) {}
 
     /// The buttons beside the model search, in order: Manage models opens here; a host that can
     /// connect a provider puts Connect first.
@@ -265,12 +267,16 @@ pub trait PickerHost: ComposerHost {
 
     fn open_picker_with(&mut self, kind: Kind, gesture: menu::Gesture, tx: &mut Tx) {
         let opening_model = kind == Kind::Model && self.pickers().open() != Some(Kind::Model);
+        let opening_agent = kind == Kind::Agent && self.pickers().open() != Some(Kind::Agent);
         if opening_model
             && !self.pickers().has_paid_provider()
             && self.pickers().models.iter().any(|m| m.free)
             && self.picker_open_unpaid(tx)
         {
             return;
+        }
+        if opening_agent {
+            self.picker_agent_opening(tx);
         }
         let item_keys: Vec<String> = self.picker_items_for(kind).into_iter().map(|i| i.key).collect();
         let pk = self.pickers_mut();
@@ -451,7 +457,10 @@ pub trait PickerHost: ComposerHost {
 
     /// ⌘. and ⇧⌘D: the next (or previous) agent or variant, picked directly without opening the
     /// menu or moving keyboard focus (`composer/commands.tsx:152-160`).
-    fn cycle_picker(&mut self, kind: Kind, backwards: bool, _tx: &mut Tx) {
+    fn cycle_picker(&mut self, kind: Kind, backwards: bool, tx: &mut Tx) {
+        if kind == Kind::Agent {
+            self.picker_agent_opening(tx);
+        }
         let items = self.picker_items_for(kind);
         if items.is_empty() { return; }
         let cur = self.picker_current(kind);
