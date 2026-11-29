@@ -23,26 +23,36 @@ function map(
 
 describe("AISDKNative", () => {
   test.each([
-    { specifier: "aisdk:constructor" },
-    { specifier: "aisdk:toString" },
-    { specifier: "aisdk:__proto__" },
-    { specifier: "constructor" },
+    { specifier: "aisdk:constructor", providerID: "test-provider" },
+    { specifier: "aisdk:toString", providerID: "test-provider" },
+    { specifier: "aisdk:__proto__", providerID: "test-provider" },
+    { specifier: "constructor", providerID: "test-provider" },
+    { specifier: "aisdk:toString", providerID: "cloudflare-ai-gateway" },
+    { specifier: "toString", providerID: "cloudflare-ai-gateway" },
+    { specifier: "aisdk:name", providerID: "constructor" },
+    { specifier: "name", providerID: "constructor" },
     { specifier: "aisdk:@ai-sdk/openai", providerID: "toString", expected: "@opencode/ai/providers/openai" },
     {
-      specifier: "aisdk:ai-gateway-provider",
+      specifier: "aisdk:@ai-sdk/openai",
       providerID: "cloudflare-ai-gateway",
       expected: "@opencode/ai/providers/cloudflare-ai-gateway",
     },
     {
       specifier: "@opencode/ai/providers/google-vertex-chat",
+      providerID: "test-provider",
       expected: "@opencode/ai/providers/google-vertex/chat",
     },
   ])(
-    "parses $specifier without inherited package lookups",
-    ({ specifier, providerID = "test-provider", expected = specifier }) => {
+    "parses $specifier for $providerID without inherited package lookups",
+    ({ specifier, providerID, expected = specifier }) => {
       const target: { package?: string; settings: Record<string, unknown> } = { package: specifier, settings: {} }
       AISDKNative.rewrite(target, { builtins: Provider.builtinPackages, specifier, providerID, modelID: "test-model" })
       expect(target.package).toBe(expected)
+      if (AISDKNative.isAISDK(specifier)) {
+        expect(AISDKNative.native(AISDKNative.packageName(specifier), { providerID })).toBe(
+          expected === specifier ? undefined : expected,
+        )
+      }
     },
   )
 
