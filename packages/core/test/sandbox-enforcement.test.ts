@@ -8,6 +8,20 @@ import { nativeSandbox, sandboxHost } from "./fixture/sandbox-host"
 const backend = await nativeSandbox()
 const native = test.skipIf(!backend)
 
+native("protects built-in skill source directories on writable project ancestors", async () => {
+  await using temporary = await tmpdir()
+  const host = await sandboxHost(temporary.path)
+  const ancestor = path.join(host.directory, "parent")
+  const project = path.join(ancestor, "project")
+  await fs.mkdir(project, { recursive: true })
+  const policy = await backend!.policy({ ...host, directory: project }, { writableRoots: [host.directory] })
+  for (const directory of [host.directory, ancestor, project]) {
+    for (const name of [".opencode", ".agents", ".claude"]) {
+      expect(policy.protectedPaths).toContain(path.join(directory, name))
+    }
+  }
+})
+
 native.each([false, true])(
   "The sandbox enforces file and process policy with fullDiskRead=%s",
   async (fullDiskRead) => {
@@ -18,6 +32,10 @@ native.each([false, true])(
     await fs.mkdir(path.join(nested, ".git"), { recursive: true })
     await fs.writeFile(path.join(nested, ".git", "config"), "git-canary")
     await fs.writeFile(path.join(host.directory, "opencode.json"), "{}")
+    const skills = path.join(host.directory, ".claude", "skills")
+    await fs.mkdir(skills, { recursive: true })
+    const skill = path.join(skills, "review.md")
+    await fs.writeFile(skill, "skill-canary")
     await fs.writeFile(path.join(host.config, "private"), "config-canary")
     const submodule = path.join(host.directory, "submodule")
     const extra = path.join(root, "extra")
@@ -64,6 +82,10 @@ native.each([false, true])(
     expect(await fs.readFile(index, "utf8")).toBe("original-index")
     expect((await run("echo allowed > .gitignore")).exitCode).toBe(0)
     expect((await run(`echo blocked > '${host.directory}/opencode.json'`)).exitCode).not.toBe(0)
+    expect((await run(`cat '${skill}'`)).stdout.toString()).toBe("skill-canary")
+    expect((await run(`printf denied > '${skill}'`)).exitCode).not.toBe(0)
+    expect((await run(`printf denied > '${skills}/new.md'`)).exitCode).not.toBe(0)
+    expect(await fs.readFile(skill, "utf8")).toBe("skill-canary")
 
     expect((await run(`cat '${readOnly}/file'`)).stdout.toString()).toBe("read-only-canary")
     expect((await run(`printf denied > '${readOnly}/file'`)).exitCode).not.toBe(0)
