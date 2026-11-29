@@ -14,6 +14,7 @@ import { AbsolutePath } from "../../schema.js"
 import { Skill } from "../../skill.js"
 import { ReadToolFileSystem } from "../read-filesystem.js"
 import { Environment } from "../../environment/index.js"
+import { markTruncated } from "../../tool-output-truncation.js"
 
 export const name = "read"
 const LocationInput = Schema.Struct({
@@ -197,10 +198,10 @@ export const Plugin = {
                 return Effect.succeed({
                   output: toOutput(result.output),
                   content: toModelContent(result.path, input.offset, result.output),
-                  metadata: {
+                  metadata: markTruncated({
                     truncated:
                       result.output.type !== "media" && (result.output.next !== undefined || !!page?.oversized),
-                  },
+                  }),
                 })
               }),
               Effect.mapError((error) => {

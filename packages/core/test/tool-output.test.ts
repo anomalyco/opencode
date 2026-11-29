@@ -5,7 +5,6 @@ import { TestClock } from "effect/testing"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { ToolOutput } from "@opencode/core/tool-output"
-import type { Tool } from "@opencode/core/tool"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 import { withTempDir } from "./fixture/tmpdir"
@@ -266,15 +265,35 @@ describe("ToolOutput", () => {
     ),
   )
 
-  it.live("skips results that report a truncation state", () =>
-    withStore((output) =>
-      Effect.gen(function* () {
-        const content: Tool.NormalizedResult["content"] = [{ type: "text", text: "one\ntwo" }]
-        const truncated = { content, metadata: { truncated: true, source: "tool" } }
-        const retained = { content, metadata: { truncated: false, source: "tool" } }
-        expect(yield* output.truncate(truncated)).toBe(truncated)
-        expect(yield* output.truncate(retained)).toBe(retained)
-      }),
+  it.live("enforces limits despite caller-provided truncation metadata", () =>
+    withStore(
+      (output) =>
+        Effect.gen(function* () {
+          for (const truncated of [null, false, true]) {
+            const result = yield* output.truncate({
+              content: [{ type: "text", text: "one\ntwo" }],
+              metadata: { truncated, source: "tool" },
+            })
+            expect(result.metadata).toMatchObject({ truncated: true, source: "tool" })
+            expect(result.content[0]).toEqual({ type: "text", text: "one" })
+          }
+        }),
+      { maxLines: 1, maxBytes: 1_000 },
+    ),
+  )
+
+  it.live("skips genuinely pre-truncated results", () =>
+    withStore(
+      (output) =>
+        Effect.gen(function* () {
+          const result = yield* output.truncate({
+            content: [{ type: "text", text: "one\ntwo" }],
+            metadata: { source: "tool" },
+          })
+          expect(yield* output.truncate(result)).toBe(result)
+          expect(result.metadata).toMatchObject({ truncated: true, source: "tool" })
+        }),
+      { maxLines: 1, maxBytes: 1_000 },
     ),
   )
 

@@ -11,6 +11,7 @@ import { FileAccess } from "../../file-access.js"
 import { Permission } from "../../permission.js"
 import { Ripgrep } from "../../ripgrep.js"
 import { ToolOutput } from "../../tool-output.js"
+import { markTruncated } from "../../tool-output-truncation.js"
 import { RelativePath } from "../../schema.js"
 import { ToolSearch } from "../search.js"
 
@@ -156,7 +157,7 @@ export const Plugin = {
                 return {
                   output: result.matches,
                   content: rendered.content,
-                  metadata: { matches: result.matches.length, truncated: rendered.truncated },
+                  metadata: markTruncated({ matches: result.matches.length, truncated: rendered.truncated }),
                 }
               }),
               Effect.mapError((error) => {

@@ -9,6 +9,7 @@ import { Global } from "@opencode/util/global"
 import { Identifier } from "@opencode/schema/identifier"
 import { FileRetention } from "./file-retention.js"
 import { State } from "./state.js"
+import { isMarkedTruncated, markTruncated } from "./tool-output-truncation.js"
 
 export const MAX_LINES = 2_000
 export const MAX_BYTES = 50 * 1024 // 50 KiB
@@ -81,7 +82,7 @@ const layer = Layer.effect(
     })
 
     const truncate = Effect.fnUntraced(function* (result: Result) {
-      if (result.metadata?.truncated !== undefined) return result
+      if (isMarkedTruncated(result.metadata)) return result
       const content = result.content
       // A line break joins text parts unless the text before already ends in one.
       const text = content.reduce(
@@ -147,7 +148,11 @@ const layer = Layer.effect(
       return {
         ...result,
         content: bounded,
-        metadata: { ...result.metadata, truncated: true, ...(failure === undefined && { outputPath: file }) },
+        metadata: markTruncated({
+          ...result.metadata,
+          truncated: true,
+          ...(failure === undefined && { outputPath: file }),
+        }),
       }
     })
 

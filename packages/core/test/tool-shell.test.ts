@@ -1448,13 +1448,19 @@ describe("ShellTool", () => {
       withTempDir((tmp) => {
         reset()
         return withSession(tmp.path, (registry) =>
-          executeTool(
-            registry,
-            call(
-              { command: `${overflowCommand(ToolOutput.MAX_BYTES + 1024)}${isWindows ? "; exit 3" : " && exit 3"}` },
-              "call-overflow-nonzero",
-            ),
-          ),
+          Effect.gen(function* () {
+            const settled = yield* executeTool(
+              registry,
+              call(
+                { command: `${overflowCommand(ToolOutput.MAX_BYTES + 1024)}${isWindows ? "; exit 3" : " && exit 3"}` },
+                "call-overflow-nonzero",
+              ),
+            )
+            const toolOutput = yield* ToolOutput.Service
+            const result = { content: settled.content!, metadata: settled.metadata }
+            expect(yield* toolOutput.truncate(result)).toBe(result)
+            return settled
+          }),
         ).pipe(
           Effect.andThen((settled) =>
             Effect.sync(() => {

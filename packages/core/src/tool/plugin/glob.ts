@@ -12,6 +12,7 @@ import { FileAccess } from "../../file-access.js"
 import { Ripgrep } from "../../ripgrep.js"
 import { RelativePath } from "../../schema.js"
 import { Permission } from "../../permission.js"
+import { markTruncated } from "../../tool-output-truncation.js"
 
 export const name = "glob"
 
@@ -108,7 +109,7 @@ export const Plugin = {
                   result.entries.map((entry) => ({ ...entry, path: path.resolve(location.directory, entry.path) })),
                   result.truncated,
                 ),
-                metadata: { count: result.entries.length, truncated: result.truncated },
+                metadata: markTruncated({ count: result.entries.length, truncated: result.truncated }),
               })),
               Effect.mapError((error) =>
                 error instanceof Ripgrep.InvalidGlobError
