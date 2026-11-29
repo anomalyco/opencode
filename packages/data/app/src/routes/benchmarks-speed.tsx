@@ -241,7 +241,7 @@ export function ModelSpeedSection(props: { data: HomeSpeedEntry[] }) {
                   setActiveIndex(0)
                 }}
               >
-                Tokens/sec
+                TOK/S
               </button>
               <button
                 type="button"
