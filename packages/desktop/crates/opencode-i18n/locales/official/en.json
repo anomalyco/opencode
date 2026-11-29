@@ -212,6 +212,7 @@
   "deepLink.open.button": "Open project",
   "deepLink.open.description": "A link asked OpenCode to open this folder.",
   "deepLink.open.folder": "Folder",
+  "deepLink.open.prompt": "Prompt",
   "deepLink.open.title": "Open “{{name}}” as a project?",
   "deepLink.open.warning": "Opening a folder runs the plugins and settings inside it. Only open folders you trust.",
   "desktop.backgroundNotice.detail": "Your sessions, terminals and MCP servers keep going after you quit. You can change this anytime in Settings > General.",

@@ -216,14 +216,48 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     false
 }
 
-/// `DialogOpenDeepLink` (`packages/app/src/shell/deep-links/deep-links.tsx:96-139`, `opencode#65803`):
-/// asks before opening a folder from an `opencode-rune://` link, with Cancel focused by default so
-/// a stray Enter can never open an untrusted folder.
+/// How many Unicode scalar values of a deep-link prompt the confirmation dialog previews
+/// (`packages/app/src/shell/deep-links/prompt-preview.ts:4`, `opencode#67170`).
+const PREVIEW_LENGTH: usize = 240;
+/// How many lines the confirmation dialog shows before cutting with an ellipsis.
+const PREVIEW_LINES: usize = 4;
+
+fn is_bidi_formatting(c: char) -> bool {
+    matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// The prompt preview shown in `DialogOpenDeepLink`, stripped of bidi formatting controls and
+/// capped at 240 characters and 4 lines (`prompt-preview.ts:13-26`, `opencode#67170`).
+pub(crate) fn prompt_preview(raw: Option<&str>) -> Option<String> {
+    let cleaned: String = raw?.chars().filter(|c| !is_bidi_formatting(*c)).collect();
+    let prompt = cleaned.trim();
+    if prompt.is_empty() {
+        return None;
+    }
+    let preview: String = if prompt.chars().count() > PREVIEW_LENGTH {
+        prompt.chars().take(PREVIEW_LENGTH).collect::<String>().trim_end().to_owned()
+    } else {
+        prompt.to_owned()
+    };
+    let lines: Vec<&str> = preview.split('\n').collect();
+    let text = if lines.len() > PREVIEW_LINES {
+        lines[..PREVIEW_LINES].join("\n")
+    } else {
+        lines.join("\n")
+    };
+    let text = text.trim_end();
+    Some(if text == prompt { prompt.to_owned() } else { format!("{text}\u{2026}") })
+}
+
+/// `DialogOpenDeepLink` (`packages/app/src/shell/deep-links/deep-links.tsx:96-153`, `opencode#65803`, `#67170`):
+/// asks before opening a folder from an `opencode-rune://` link, showing any pre-filled prompt
+/// preview with Cancel focused by default so a stray Enter can never open an untrusted folder.
 pub(crate) fn dialog(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     let Some((attempt, link)) = s.services.deep_links.asking() else {
         return vec![];
     };
     let dir = link.dir.clone();
+    let prompt = prompt_preview(link.prompt.as_deref());
     let name = folder_name(&dir);
     let k = kit(p);
     // Cancel has autofocus so a link cannot open a folder on a stray Enter (`deep-links.tsx:129`).
@@ -269,6 +303,32 @@ pub(crate) fn dialog(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
                         .child(text(t!("deepLink.open.folder")).font(FOLDER_LABEL).color(p.faint))
                         .child(folder_badge),
                 )
+                .children(prompt.map(|body| {
+                    col()
+                        .key("deep-link-prompt")
+                        .w_full()
+                        .gap(4.0)
+                        .child(text(t!("deepLink.open.prompt")).font(FOLDER_LABEL).color(p.faint))
+                        .child(
+                            el()
+                                .key("deep-link-prompt-box")
+                                .w_full()
+                                .radius(4.0)
+                                .px(8.0)
+                                .py(4.0)
+                                .fill(p.text.alpha(0.08))
+                                .child(
+                                    text(body)
+                                        .key("deep-link-prompt-text")
+                                        .font(BODY)
+                                        .color(p.text)
+                                        .dir(Direction::Auto)
+                                        .wrap_anywhere()
+                                        .max_lines(PREVIEW_LINES)
+                                        .w_full(),
+                                ),
+                        )
+                }))
                 .child(text(t!("deepLink.open.warning")).font(BODY).color(p.muted).wrap().w_full()),
         )
         .child(row().key("deep-link-footer").w_full().padding(16.0).gap(8.0).child(spacer()).child(cancel).child(open_btn));
@@ -563,5 +623,21 @@ mod scenes {
         );
     }
 
-    rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [("deep-link-confirm", open_deep_link_confirm)]);
+    fn open_deep_link_confirm_prompt(s: &mut App) {
+        crate::scenes::open_scene(s);
+        let server = opencode_kit::servers::ServerKey::SIDECAR.to_owned();
+        let _ = s.services.deep_links.step(
+            DeepLinkEvent::Received(Queued {
+                server,
+                dir: "/Users/dev/untrusted-repo".into(),
+                prompt: Some("  fix \u{202e}the build\nline two\nline three\nline four\nline five hidden  ".into()),
+            }),
+            |_| true,
+        );
+    }
+
+    rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
+        ("deep-link-confirm", open_deep_link_confirm),
+        ("deep-link-confirm-prompt", open_deep_link_confirm_prompt),
+    ]);
 }
