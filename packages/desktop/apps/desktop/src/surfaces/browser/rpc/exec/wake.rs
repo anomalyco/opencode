@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::super::hold;
 use super::super::session::SessionAttachment;
-use super::{ExecPhase, StepOutcome};
+use super::{ExecPhase, StepOutcome, engine_failure_outcome};
 use crate::App;
 
 /// Maximum time to wait for a hibernated tab to confirm and settle its initial load.
@@ -283,26 +283,11 @@ pub(super) fn step_wake(
     st: &mut WakeState,
     now: Instant,
 ) -> WakePoll {
+    if let Some(fail) = engine_failure_outcome(app) {
+        return WakePoll::Failed(fail);
+    }
     match app.workspace_panes.browser.host.status() {
         browser_pane::EngineStatus::Ready => {}
-        browser_pane::EngineStatus::Failed(why) => {
-            if matches!(why.fault, browser_pane::Fault::NotPublished) {
-                return WakePoll::Failed(Outcome::fail(
-                    failure_code::UNSUPPORTED,
-                    "Embedded browser engine is unavailable in this build.",
-                ));
-            }
-            return WakePoll::Failed(Outcome::fail(
-                failure_code::NAVIGATION_FAILED,
-                format!("Browser engine failed to start: {}", why.fault),
-            ));
-        }
-        browser_pane::EngineStatus::Unsupported => {
-            return WakePoll::Failed(Outcome::fail(
-                failure_code::UNSUPPORTED,
-                "Embedded browser engine is unavailable in this build.",
-            ));
-        }
         _ => {
             if now >= st.deadline {
                 return WakePoll::Failed(Outcome::fail(

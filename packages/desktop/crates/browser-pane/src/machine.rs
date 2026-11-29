@@ -122,9 +122,9 @@ pub(crate) enum EngineEvent {
     LinkStatus { generation: u64, status: EngineStatus },
     #[cfg(feature = "engine")]
     InstallStatus(EngineStatus),
-    /// The start-up index read found no engine published for this platform.
+    /// The start-up index read found no compatible engine published for this build.
     #[cfg(feature = "engine")]
-    ProbeNotPublished,
+    ProbeUnavailable(crate::installer::Fault),
     /// A later index read found an engine for this platform.
     #[cfg(feature = "engine")]
     ProbePublished,
@@ -449,20 +449,21 @@ impl SharedEngine {
                 self.phase = EnginePhase::Disconnected(status);
                 EngineEffect::Wake
             }
-            // Only before anything else looked for the engine: a page that started a connect or
-            // download meanwhile keeps its own outcome.
+            // Only before anything else started connecting or downloading: an idle host (including
+            // one that `prepare()` left at `NotInstalled`) learns that the index has no compatible
+            // engine, while a page that started a connect or download keeps its own outcome.
             #[cfg(feature = "engine")]
-            EngineEvent::ProbeNotPublished => {
-                if !matches!(self.phase, EnginePhase::Disconnected(EngineStatus::Unchecked)) {
+            EngineEvent::ProbeUnavailable(fault) => {
+                if !matches!(self.phase, EnginePhase::Disconnected(EngineStatus::Unchecked | EngineStatus::NotInstalled)) {
                     return EngineEffect::None;
                 }
-                self.phase = EnginePhase::Disconnected(EngineStatus::Failed(crate::installer::Fault::NotPublished.into()));
+                self.phase = EnginePhase::Disconnected(EngineStatus::Failed(fault.into()));
                 EngineEffect::Wake
             }
             // Back to unknown, so the next page downloads the engine the index now lists.
             #[cfg(feature = "engine")]
             EngineEvent::ProbePublished => {
-                if !matches!(&self.phase, EnginePhase::Disconnected(s) if s.is_not_published()) {
+                if !matches!(&self.phase, EnginePhase::Disconnected(s) if s.is_source_unavailable()) {
                     return EngineEffect::None;
                 }
                 self.phase = EnginePhase::Disconnected(EngineStatus::Unchecked);

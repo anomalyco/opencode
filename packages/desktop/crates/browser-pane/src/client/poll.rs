@@ -433,6 +433,12 @@ impl BrowserHost {
         }
         {
             let status = self.status();
+            if matches!(status, EngineStatus::Failed(_) | EngineStatus::Unsupported)
+                && (!self.pending_opens.is_empty() || self.tabs.iter().any(|t| t.loading || t.residency.is_waking()))
+            {
+                self.clear_pending_on_engine_failure();
+                changed = true;
+            }
             if status != self.last_polled_status {
                 if !self.is_connected() { self.clear_prompts_on_disconnect(); }
                 self.last_polled_status = status;
@@ -440,6 +446,29 @@ impl BrowserHost {
             }
         }
         changed
+    }
+
+    /// Stops pending/loading spinners and waking residency once the engine is unavailable or
+    /// failed so tabs never stay stuck in `loading = true` and `quiet()` settles cleanly.
+    fn clear_pending_on_engine_failure(&mut self) {
+        let now = rune::time::Instant::now();
+        for (tab_id, url) in std::mem::take(&mut self.pending_opens) {
+            if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id)
+                && !url.is_empty()
+                && (t.url.is_empty() || t.url == "about:blank")
+            {
+                t.url = url;
+            }
+        }
+        for t in &mut self.tabs {
+            t.loading = false;
+            if t.residency.is_waking() {
+                crate::residency::step(
+                    &mut t.residency,
+                    crate::residency::ResidencyEvent::WakeFailed { now },
+                );
+            }
+        }
     }
 
     /// Whether the connected engine supports `SetVisibleTabs` and `SetTabUnthrottled`.

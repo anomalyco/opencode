@@ -184,6 +184,7 @@ pub fn fault_text(fault: &Fault) -> String {
     let mb = |b: &u64| b.div_ceil(1_000_000);
     match fault {
         Fault::NotPublished => t!("rune.browser.engine.fault.notPublished").to_owned(),
+        Fault::Incompatible { expected, served } => t!("rune.browser.engine.fault.incompatible", expected = expected, served = served),
         Fault::Unreachable { host, why: Net::NotFound } => t!("rune.browser.engine.fault.offline", host = host),
         Fault::Unreachable { host, why: Net::Secure } => t!("rune.browser.engine.fault.secure", host = host),
         Fault::Unreachable { host, why: Net::Proxy } => t!("rune.browser.engine.fault.proxy", host = host),

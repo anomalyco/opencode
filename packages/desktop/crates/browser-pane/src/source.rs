@@ -159,7 +159,7 @@ pub(crate) fn latest() -> Result<Release, Fault> {
         return Err(Fault::NotPublished);
     };
     if !version.accepted() {
-        return Err(Fault::NotPublished);
+        return Err(Fault::Incompatible { expected: crate::installer::ENGINE_REVISION, served: version });
     }
     let sha256 = sha256.to_ascii_lowercase();
     // Also used in the on-disk partial filename. Validate before treating it as a path component.

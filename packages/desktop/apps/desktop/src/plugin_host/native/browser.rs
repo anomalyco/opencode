@@ -696,6 +696,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         let answer = match app.workspace_panes.browser.host.take_cdp_response(request) {
             Some(Ok(v)) => map([("result", json_to_data(&v))]),
             Some(Err(e)) => map([("error", Data::String(e["message"].as_str().map(str::to_owned).unwrap_or_else(|| e.to_string())))]),
+            None if !app.workspace_panes.browser.host.has_live_sidecar() => map([("error", Data::String(not_running(&app.workspace_panes.browser.host.status())))]),
             None if app.workspace_panes.browser.devtools.get(&request).is_some_and(|p| p.deadline <= now) => map([("error", Data::String("Browser command timed out".into()))]),
             None => continue,
         };

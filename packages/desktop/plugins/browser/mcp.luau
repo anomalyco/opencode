@@ -143,6 +143,10 @@ function mcp.add(ctx: WindowContext, Browser: BrowserService, Layout: LayoutServ
     local function waitLoad(tab: BrowserTab, before: string, beforeRejected: number)
         local loaded = tab:Loading()
         for _ = 1, 100 do
+            local st = Browser:Engine().state
+            if st == "failed" or st == "unsupported" then
+                break
+            end
             if tab:Rejected() > beforeRejected or tab:LoadError() ~= nil or ((loaded or tab:Url() ~= before) and not tab:Loading()) then
                 break
             end

@@ -160,6 +160,28 @@ impl crate::BrowserHost {
         self.send_typed_cdp_in_frame(tab_id, method, params, session_id, None)
     }
 
+    /// Plain-language reason why no live engine can serve requests right now, if any.
+    pub fn engine_unavailable_error(&self) -> Option<String> {
+        match self.status() {
+            crate::installer::EngineStatus::Ready => None,
+            crate::installer::EngineStatus::Unsupported => {
+                Some("The browser isn't available on this platform yet in OpenCode (Rune)".to_owned())
+            }
+            crate::installer::EngineStatus::Failed(err) => Some(format!("Browser engine unavailable: {err}")),
+            crate::installer::EngineStatus::NotInstalled
+            | crate::installer::EngineStatus::Downloading { .. }
+            | crate::installer::EngineStatus::Verifying
+            | crate::installer::EngineStatus::Paused(_) => {
+                Some("Browser engine isn't installed yet in OpenCode (Rune)".to_owned())
+            }
+            crate::installer::EngineStatus::Unchecked
+            | crate::installer::EngineStatus::Installed
+            | crate::installer::EngineStatus::Connecting => {
+                Some("Browser engine is still starting; try again in a moment".to_owned())
+            }
+        }
+    }
+
     /// As [`Self::send_typed_cdp`], naming the frame an element ref came from (`frame_id`), which
     /// the engine checks before the call and again on its reply.
     pub fn send_typed_cdp_in_frame(
@@ -170,6 +192,11 @@ impl crate::BrowserHost {
         session_id: Option<String>,
         frame_id: Option<String>,
     ) -> Result<u64, String> {
+        if !self.is_connected() {
+            return Err(self
+                .engine_unavailable_error()
+                .unwrap_or_else(|| "Browser engine is not connected.".to_owned()));
+        }
         let method = method.into();
         crate::policy::check_typed_cdp(&method, &params, self.engine_policy())?;
         let request_id = self.next_req_id;
@@ -420,7 +447,12 @@ impl crate::BrowserHost {
             self.clear_stale_fault_if_empty();
         }
         let connected = self.is_connected();
-        let ready = self.status() == crate::installer::EngineStatus::Ready;
+        let status = self.status();
+        let ready = status == crate::installer::EngineStatus::Ready;
+        let engine_unavailable = matches!(
+            status,
+            crate::installer::EngineStatus::Failed(_) | crate::installer::EngineStatus::Unsupported
+        );
         let mut prompts = crate::prompts::TabPromptState::default();
         prompts.agent_driven = agent_driven;
         let residency = self.initial_residency(id);
@@ -428,7 +460,7 @@ impl crate::BrowserHost {
             id,
             url: url.clone(),
             title: "New tab".into(),
-            loading: refused.is_none(),
+            loading: refused.is_none() && !engine_unavailable,
             audible: false,
             can_go_back: false,
             can_go_forward: false,
@@ -479,7 +511,7 @@ impl crate::BrowserHost {
                     allow_extension_pages,
                     ext_open_request_id,
                 );
-            } else {
+            } else if !engine_unavailable {
                 self.pending_opens.push((id, url));
                 self.ensure_connected();
             }
@@ -672,6 +704,11 @@ impl crate::BrowserHost {
         params: serde_json::Value,
         session_id: Option<String>,
     ) -> Result<u64, String> {
+        if !self.is_connected() {
+            return Err(self
+                .engine_unavailable_error()
+                .unwrap_or_else(|| "Browser engine is not connected.".to_owned()));
+        }
         if session_id.is_some() {
             return Err("DevTools CdpCall does not permit targeting a child sessionId.".into());
         }

@@ -188,11 +188,50 @@ impl ActiveCommand {
     }
 }
 
+/// Returns an immediate failure when the browser engine is unavailable or failed (`Unsupported`
+/// or `Failed`), so agent browser commands never hang until their local timeout.
+pub(super) fn engine_failure_outcome(app: &App) -> Option<Outcome> {
+    if app.use_mock_browser() {
+        return None;
+    }
+    match app.workspace_panes.browser.host.status() {
+        browser_pane::EngineStatus::Unsupported => Some(Outcome::fail(
+            failure_code::UNSUPPORTED,
+            "Embedded browser engine is unavailable in this build.",
+        )),
+        browser_pane::EngineStatus::Failed(why) => match why.fault {
+            browser_pane::Fault::NotPublished => Some(Outcome::fail(
+                failure_code::UNSUPPORTED,
+                "Embedded browser engine is unavailable in this build.",
+            )),
+            browser_pane::Fault::Incompatible { .. } => Some(Outcome::fail(
+                failure_code::UNSUPPORTED,
+                format!("Browser engine unavailable: {}", why.fault),
+            )),
+            _ => Some(Outcome::fail(
+                failure_code::NAVIGATION_FAILED,
+                format!("Browser engine failed to start: {}", why.fault),
+            )),
+        },
+        _ => None,
+    }
+}
+
 /// Checks non-negotiable per-tab guards before running an agent page action:
+/// 0. Fails immediately when the browser engine is unavailable/failed for live-engine actions.
 /// 1. Refuses extension pages (`chrome-extension://`, etc.) except leaving navigations.
 /// 2. Refuses when an HTTP 401 auth challenge requires human sign-in (`sign_in_required`).
 /// 3. Refuses when a JS dialog blocks the tab (`[browser.dialog_open]`), except for `dialog`.
 pub(super) fn check_page_guards(app: &App, host_id: u64, action_type: &str) -> Result<(), Outcome> {
+    let offline_ok = matches!(
+        action_type,
+        "stop" | "console" | "network.list" | "files.list" | "files.get"
+            | "trace.analyze" | "cpu.analyze" | "heap.summary" | "heap.query" | "heap.object"
+            | "heap.compare" | "lighthouse"
+    );
+    if !offline_ok && let Some(fail) = engine_failure_outcome(app) {
+        return Err(fail);
+    }
     let Some(tab) = app.workspace_panes.browser.host.tab(host_id) else {
         return Err(Outcome::fail(
             failure_code::OPERATION_FAILED,
@@ -498,7 +537,12 @@ pub(super) fn poll_commands(
             None
         };
 
-        let done = if let Some(fail) = mid_guard_fail {
+        let engine_fail = if matches!(cmd.phase, ExecPhase::Wake(_) | ExecPhase::WaitLoad(_)) {
+            None
+        } else {
+            engine_failure_outcome(app)
+        };
+        let done = if let Some(fail) = mid_guard_fail.or(engine_fail) {
             cmd.cancel_cleanup_with(att, app, Some(tx), other_waking());
             Some(fail)
         } else if now >= cmd.deadline && !matches!(cmd.phase, ExecPhase::Wake(_) | ExecPhase::Wait(_) | ExecPhase::WaitLoad(_)) {

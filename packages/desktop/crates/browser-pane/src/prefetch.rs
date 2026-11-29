@@ -237,6 +237,12 @@ impl Prefetch {
             if effect == Some(Effect::Nudge) && matches!(ctl.shown, EngineStatus::Downloading { .. } | EngineStatus::Verifying) {
                 wake = tell(shared, waker.as_ref(), EngineEvent::InstallStatus(ctl.shown.clone()));
             }
+        } else if mode == Mode::Launch
+            && effect.is_none()
+            && let EngineStatus::Failed(ref failure) = ctl.shown
+            && matches!(failure.fault, Fault::NotPublished | Fault::Incompatible { .. })
+        {
+            wake = tell(shared, waker.as_ref(), EngineEvent::ProbeUnavailable(failure.fault.clone()));
         }
         drop(ctl);
         match effect {
@@ -344,13 +350,12 @@ impl Prefetch {
     }
 
     /// The source lists no engine this build accepts: the pages that wait hear it and stop
-    /// waiting, every window's host hears it (the browser hides), and the job stays to read the
-    /// source again.
-    fn unlisted(&self) {
+    /// waiting, every idle host hears it, and the job stays to read the source again.
+    fn unlisted(&self, fault: Fault) {
         let mut ctl = self.lock();
-        let failed = EngineStatus::Failed(Fault::NotPublished.into());
+        let failed = EngineStatus::Failed(fault.clone().into());
         let mut wakes = ctl.release_watchers(&failed);
-        wakes.extend(ctl.each_host(|| EngineEvent::ProbeNotPublished));
+        wakes.extend(ctl.each_host(|| EngineEvent::ProbeUnavailable(fault.clone())));
         ctl.shown = failed;
         ctl.run = step(ctl.run, Event::Unlisted).0;
         drop(ctl);
@@ -433,12 +438,12 @@ impl Job {
                 // Nothing published for this build (a stale copy, or a revision it rejects): the
                 // index is read again every hour, so a running app finds an engine published
                 // meanwhile.
-                Err(Fault::NotPublished) if self.ctl.watches_source() => {
+                Err(err @ (Fault::NotPublished | Fault::Incompatible { .. })) if self.ctl.watches_source() => {
                     rune::marks::mark("browser.engine.probe.not_published");
                     if !std::mem::replace(&mut unlisted, true) {
-                        log(&format!("browser engine: {}", Fault::NotPublished));
+                        log(&format!("browser engine: {err}"));
                     }
-                    self.ctl.unlisted();
+                    self.ctl.unlisted(err);
                     self.ctl.wait(PROBE_RECHECK, false);
                     continue;
                 }

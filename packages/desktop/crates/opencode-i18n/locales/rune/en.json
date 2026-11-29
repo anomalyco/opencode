@@ -48,6 +48,7 @@
   "rune.browser.engine.fault.diskFull": "The disk filled up while the browser was installing. Free some space, then try again.",
   "rune.browser.engine.fault.exited": "The browser closed while it was starting (exit code {{code}}). Try again.",
   "rune.browser.engine.fault.hung": "The browser isn't responding. Retry restarts it.",
+  "rune.browser.engine.fault.incompatible": "No compatible browser engine is available for this build (needs revision {{expected}}, manifest serves {{served}}). Update OpenCode to use the built-in browser.",
   "rune.browser.engine.fault.interrupted": "The download stopped at {{have}} of {{total}} MB. Retry continues from there.",
   "rune.browser.engine.fault.launch": "Couldn't start the browser ({{error}}).",
   "rune.browser.engine.fault.noMemory": "There wasn't enough memory to install the browser. Close some apps, then try again: the download continues from where it stopped.",

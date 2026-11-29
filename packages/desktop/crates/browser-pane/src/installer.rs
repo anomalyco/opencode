@@ -66,6 +66,8 @@ pub(crate) fn dev_override(name: &str) -> Option<std::ffi::OsString> {
 pub enum Fault {
     /// This build has no engine download for its platform, or its source lists none.
     NotPublished,
+    /// The source's manifest serves an engine revision this build does not accept.
+    Incompatible { expected: u32, served: Version },
     /// The download's server couldn't be reached.
     Unreachable { host: String, why: Net },
     /// The server, a proxy or a filter refused the download (HTTP 401, 403, 407, 451).
@@ -159,6 +161,7 @@ impl std::fmt::Display for Fault {
         let mb = |b: &u64| b.div_ceil(1_000_000);
         match self {
             Self::NotPublished => write!(f, "this build has no browser engine download for its platform"),
+            Self::Incompatible { expected, served } => write!(f, "no compatible browser engine is published (expected revision {expected}, manifest served {served})"),
             Self::Unreachable { host, why } => write!(f, "couldn't reach {host} ({why:?})"),
             Self::Blocked { host, status } | Self::Server { host, status } => write!(f, "{host} answered HTTP {status}"),
             Self::Unexpected { host } => write!(f, "{host} answered with a page that isn't the engine's index"),
@@ -244,6 +247,11 @@ impl EngineStatus {
     /// The source publishes no engine this build accepts for this platform.
     pub fn is_not_published(&self) -> bool {
         matches!(self, Self::Failed(f) if f.fault == Fault::NotPublished)
+    }
+
+    /// The source publishes no engine or only an incompatible revision for this build.
+    pub fn is_source_unavailable(&self) -> bool {
+        matches!(self, Self::Failed(f) if matches!(f.fault, Fault::NotPublished | Fault::Incompatible { .. }))
     }
 }
 

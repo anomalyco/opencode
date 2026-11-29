@@ -17,7 +17,7 @@ use super::super::session::SessionAttachment;
 use super::same_doc::SameDocProbe;
 use super::settle;
 use super::target_url::parse_agent_url;
-use super::{ExecPhase, StepOutcome, check_page_guards};
+use super::{ExecPhase, StepOutcome, check_page_guards, engine_failure_outcome};
 use crate::App;
 
 const LOAD_TIMEOUT: Duration = Duration::from_secs(15);
@@ -107,6 +107,9 @@ fn start_tabs_open(
     cmd: &Command,
     now: Instant,
 ) -> StepOutcome {
+    if let Some(fail) = engine_failure_outcome(app) {
+        return StepOutcome::Done(fail);
+    }
     if let Err(o) = require_remote_proxy_if_remote(att, app) {
         return StepOutcome::Done(o);
     }
@@ -580,34 +583,19 @@ pub(super) fn step_wait_load(
     now: Instant,
     tx: &mut Tx,
 ) -> Option<Outcome> {
+    if let Some(fail) = engine_failure_outcome(app) {
+        if st.close_on_fail {
+            eprintln!(
+                "browser tab closed: its open failed (session={}, tab={}, reason=engine_failed)",
+                att.session_id, st.host_id
+            );
+            let sid = att.session_id.clone();
+            app.close_browser_tab_for_session(&sid, st.host_id, tx);
+        }
+        return Some(fail);
+    }
     match app.workspace_panes.browser.host.status() {
         browser_pane::EngineStatus::Ready => {}
-        browser_pane::EngineStatus::Failed(why) => {
-            if st.close_on_fail {
-                eprintln!(
-                    "browser tab closed: its open failed (session={}, tab={}, reason=engine_failed)",
-                    att.session_id, st.host_id
-                );
-                let sid = att.session_id.clone();
-                app.close_browser_tab_for_session(&sid, st.host_id, tx);
-            }
-            if matches!(why.fault, browser_pane::Fault::NotPublished) {
-                return Some(Outcome::fail(
-                    failure_code::UNSUPPORTED,
-                    "Embedded browser engine is unavailable in this build.",
-                ));
-            }
-            return Some(Outcome::fail(
-                failure_code::NAVIGATION_FAILED,
-                format!("Browser engine failed to start: {}", why.fault),
-            ));
-        }
-        browser_pane::EngineStatus::Unsupported => {
-            return Some(Outcome::fail(
-                failure_code::UNSUPPORTED,
-                "Embedded browser engine is unavailable in this build.",
-            ));
-        }
         _ => {
             if now >= st.deadline {
                 return Some(Outcome::fail(

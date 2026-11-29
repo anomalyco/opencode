@@ -708,13 +708,17 @@ impl BrowserHost {
         if from_address || !t.prompts.agent_driven {
             t.prompts.on_user_nav();
         }
+        if !connected {
+            t.url = url.clone();
+        }
         t.loading = true;
         if let Some(((width_pt, height_pt), scale, _file_roots, context, agent_driven, allow_ext_pages)) = promote_open {
             if !had_engine_tabs {
                 self.clear_stale_fault();
             }
             let connected = self.is_connected();
-            let ready = self.status() == EngineStatus::Ready;
+            let status = self.status();
+            let ready = status == EngineStatus::Ready;
             self.sync_has_tabs();
             if connected && (context.is_default() || ready) {
                 self.send_open_tab_with_ext(
@@ -731,9 +735,20 @@ impl BrowserHost {
                     allow_ext_pages,
                     None,
                 );
+            } else if matches!(status, EngineStatus::Failed(_) | EngineStatus::Unsupported) {
+                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    t.loading = false;
+                }
             } else {
                 self.pending_opens.push((tab_id, url));
                 self.ensure_connected();
+            }
+            return;
+        }
+        if !connected && matches!(self.status(), EngineStatus::Failed(_) | EngineStatus::Unsupported) {
+            self.pending_opens.retain(|(id, _)| *id != tab_id);
+            if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                t.loading = false;
             }
             return;
         }
@@ -752,6 +767,7 @@ impl BrowserHost {
             self.send(HostMsg::Navigate { tab_id, url });
         } else {
             self.pending_opens.push((tab_id, url));
+            self.ensure_connected();
         }
     }
 
