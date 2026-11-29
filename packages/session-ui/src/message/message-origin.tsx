@@ -6,7 +6,6 @@ import { createMemo, createSignal, createUniqueId, Show } from "solid-js"
 import { Icon } from "@opencode/ui/icon"
 import { useI18n } from "@opencode/ui/context/i18n"
 import { useData } from "../context"
-import { useMarkdown } from "../context/markdown"
 
 /** A message's host-supplied metadata, as the client's generated message types carry it. */
 type OriginMessage = { metadata?: NonNullable<SessionMessageUser["metadata"]> }
@@ -30,13 +29,52 @@ const decodeLegacyAutomationName = Schema.decodeUnknownOption(
 const legacyAutomationName = (metadata: OriginMessage["metadata"]) =>
   Option.getOrUndefined(decodeLegacyAutomationName(metadata?.automation))?.name.trim()
 
+function OriginHeaderLabel(props: {
+  text: string
+  tooltip: string
+  href?: string
+  external?: boolean
+  onOpen?: () => void
+}) {
+  return (
+    <Show
+      when={props.href}
+      fallback={
+        <span data-slot="user-message-origin-label" dir="auto" title={props.tooltip}>
+          {props.text}
+        </span>
+      }
+    >
+      {(href) => (
+        <a
+          data-slot="user-message-origin-link"
+          dir="auto"
+          href={href()}
+          title={props.tooltip}
+          target={props.external ? "_blank" : undefined}
+          rel={props.external ? "noopener noreferrer" : undefined}
+          onClick={(event) => {
+            if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+
+            if (!props.onOpen) return
+
+            event.preventDefault()
+            props.onOpen()
+          }}
+        >
+          {props.text}
+        </a>
+      )}
+    </Show>
+  )
+}
+
 /**
  * One line naming where a triggered message came from, and a link when the host can open it. Anything but the user's
  * own words (and their voice) is someone else's input, so it renders as the header of an incoming user-message card.
  */
 export function MessageOriginHeader(props: { origin: MessageOrigin.Origin; message: OriginMessage }) {
   const data = useData()
-  const markdown = useMarkdown()
   const i18n = useI18n()
 
   const session = createMemo(() => {
@@ -49,37 +87,15 @@ export function MessageOriginHeader(props: { origin: MessageOrigin.Origin; messa
     const origin = props.origin
 
     if (origin.type === "session") {
-      const rawTitle = session() ? session()?.title : markdown?.sessionTitle?.(origin.sessionID)
-      const resolved = realTitle(rawTitle)
-      const text = i18n.t("ui.message.origin.from", { title: resolved ?? shortID(origin.sessionID) })
-      const tooltip = i18n.t("ui.message.origin.from", { title: resolved ?? origin.sessionID })
-      const href = data.sessionHref?.(origin.sessionID)
+      const resolved = realTitle(session()?.title ?? data.sessionTitle?.(origin.sessionID))
 
       return (
-        <Show
-          when={href}
-          fallback={
-            <span data-slot="user-message-origin-label" title={tooltip}>
-              {text}
-            </span>
-          }
-        >
-          <a
-            data-slot="user-message-origin-link"
-            href={href}
-            title={tooltip}
-            onClick={(event) => {
-              if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
-
-              if (!data.navigateToSession) return
-
-              event.preventDefault()
-              data.navigateToSession(origin.sessionID)
-            }}
-          >
-            {text}
-          </a>
-        </Show>
+        <OriginHeaderLabel
+          text={i18n.t("ui.message.origin.from", { title: resolved ?? shortID(origin.sessionID) })}
+          tooltip={i18n.t("ui.message.origin.from", { title: resolved ?? origin.sessionID })}
+          href={data.sessionHref?.(origin.sessionID)}
+          onOpen={data.navigateToSession ? () => data.navigateToSession?.(origin.sessionID) : undefined}
+        />
       )
     }
 
@@ -89,72 +105,33 @@ export function MessageOriginHeader(props: { origin: MessageOrigin.Origin; messa
       const resolved =
         data.automations?.name?.(origin.automationID)?.trim() || legacyAutomationName(props.message.metadata)
 
-      const text = `${i18n.t("ui.message.origin.automation")} · ${resolved || shortID(origin.automationID)}${run}`
-      const tooltip = `${i18n.t("ui.message.origin.automation")} · ${resolved || origin.automationID}${run}`
       const target = data.automations
 
       return (
-        <Show
-          when={target}
-          fallback={
-            <span data-slot="user-message-origin-label" title={tooltip}>
-              {text}
-            </span>
-          }
-        >
-          {(target) => (
-            <a
-              data-slot="user-message-origin-link"
-              href={target().href}
-              title={tooltip}
-              onClick={(event) => {
-                if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
-                event.preventDefault()
-                target().open()
-              }}
-            >
-              {text}
-            </a>
-          )}
-        </Show>
+        <OriginHeaderLabel
+          text={`${i18n.t("ui.message.origin.automation")} · ${resolved || shortID(origin.automationID)}${run}`}
+          tooltip={`${i18n.t("ui.message.origin.automation")} · ${resolved || origin.automationID}${run}`}
+          href={target?.href}
+          onOpen={target?.open}
+        />
       )
     }
 
     if (origin.type === "external") {
-      const url = MessageOrigin.safeUrl(origin.url)
-
       return (
-        <Show
-          when={url}
-          fallback={
-            <span data-slot="user-message-origin-label" title={origin.label}>
-              {origin.label}
-            </span>
-          }
-        >
-          {(url) => (
-            <a
-              data-slot="user-message-origin-link"
-              href={url()}
-              title={origin.label}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              {origin.label}
-            </a>
-          )}
-        </Show>
+        <OriginHeaderLabel
+          text={origin.label}
+          tooltip={origin.label}
+          href={MessageOrigin.safeUrl(origin.url)}
+          external
+        />
       )
     }
 
     return undefined
   }
 
-  return (
-    <div data-slot="user-message-origin-header" dir="auto">
-      {content()}
-    </div>
-  )
+  return <div data-slot="user-message-origin-header">{content()}</div>
 }
 
 /** A spoken prompt stays the user's own bubble; this only names how it arrived and offers its transcript. */
@@ -175,7 +152,7 @@ export function MessageVoiceOrigin(props: { label?: string; transcript?: string 
               type="button"
               data-slot="user-message-transcript-toggle"
               aria-expanded={open()}
-              aria-controls={transcriptID}
+              aria-controls={open() ? transcriptID : undefined}
               onClick={() => setOpen(!open())}
             >
               {i18n.t("ui.message.origin.transcript")}

@@ -625,7 +625,7 @@ export function CurrentUserMessageDisplay(props: {
               </Tooltip>
             </div>
           </Show>
-          <div data-slot="user-message-text" dir="auto" onCopy={copySessionReferences}>
+          <div data-slot="user-message-text" dir={incoming() ? undefined : "auto"} onCopy={copySessionReferences}>
             <Show when={incoming()}>
               {(value) => <MessageOriginHeader origin={value()} message={props.message} />}
             </Show>

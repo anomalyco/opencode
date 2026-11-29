@@ -1,5 +1,6 @@
 import type { SessionMessageUser } from "@opencode/client/promise"
 import type { ContextItem, Prompt } from "@/composer/state"
+import { isRestorablePrompt } from "./session-domain"
 
 // A hung wait, media pin or revert request fails, so undo and redo cannot stay disabled forever.
 export const REVERT_TIMEOUT_MS = 30_000
@@ -146,7 +147,7 @@ export function transitionSessionRevert(state: SessionRevertState, event: Sessio
     const message = state.operation.message
 
     return changed(idle(state.attempt, state.echoes, state.known), [
-      { type: "draft.restoreMessage", message, prompt: event.prompt },
+      ...(isRestorablePrompt(message) ? [{ type: "draft.restoreMessage" as const, message, prompt: event.prompt }] : []),
       { type: "cursor.select", messageID: selectCursorAfterRevert(event, message.id) },
     ])
   }
@@ -166,7 +167,7 @@ export function transitionSessionRevert(state: SessionRevertState, event: Sessio
         draft: event.draft,
       },
       [
-        { type: "draft.restoreMessage", message },
+        ...(isRestorablePrompt(message) ? [{ type: "draft.restoreMessage" as const, message }] : []),
         { type: "cursor.select", messageID: selectCursorAfterRevert(event, message.id) },
         { type: "toast.showRewound", attempt: state.attempt },
       ],

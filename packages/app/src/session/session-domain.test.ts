@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test"
 import type { SessionMessageAssistant, SessionMessageInfo, SessionMessageUser } from "@opencode/client/promise"
-import { selectSessionUserMessages, selectUnansweredPrompt, selectVisibleSessionUserMessages } from "./session-domain"
+import {
+  isRestorablePrompt,
+  selectSessionUserMessages,
+  selectUnansweredPrompt,
+  selectVisibleSessionUserMessages,
+} from "./session-domain"
 
 const user = (id: string): SessionMessageUser => ({
   id,
@@ -56,25 +61,28 @@ test("the latest prompt is not unanswered once something else has run after it",
   expect(selectUnansweredPrompt([user("msg_a"), { ...assistant, id: "msg_b" }, shell])).toBeUndefined()
 })
 
-test("incoming origin prompts are not restored on stop, while voice prompts still are", () => {
-  const withMeta = (id: string, metadata: SessionMessageUser["metadata"]): SessionMessageUser => ({
+test("incoming origin prompts are not restorable or restored on stop, while regular and voice prompts are", () => {
+  const withMeta = (id: string, metadata?: SessionMessageUser["metadata"]): SessionMessageUser => ({
     ...user(id),
     metadata,
   })
 
-  expect(
-    selectUnansweredPrompt([withMeta("msg_a", { origin: { type: "automation", automationID: "aut_1" } })]),
-  ).toBeUndefined()
-  expect(
-    selectUnansweredPrompt([withMeta("msg_a", { origin: { type: "session", sessionID: "ses_parent" } })]),
-  ).toBeUndefined()
-  expect(
-    selectUnansweredPrompt([withMeta("msg_a", { origin: { type: "external", label: "GitHub" } })]),
-  ).toBeUndefined()
-  expect(
-    selectUnansweredPrompt([withMeta("msg_a", { automation: { id: "aut_1" } })]),
-  ).toBeUndefined()
-  expect(
-    selectUnansweredPrompt([withMeta("msg_a", { origin: { type: "voice", label: "iPhone" } })])?.id,
-  ).toBe("msg_a")
+  const incoming = [
+    withMeta("msg_a", { origin: { type: "automation", automationID: "aut_1" } }),
+    withMeta("msg_a", { origin: { type: "session", sessionID: "ses_parent" } }),
+    withMeta("msg_a", { origin: { type: "external", label: "GitHub" } }),
+    withMeta("msg_a", { automation: { id: "aut_1" } }),
+  ]
+
+  for (const message of incoming) {
+    expect(isRestorablePrompt(message)).toBe(false)
+    expect(selectUnansweredPrompt([message])).toBeUndefined()
+  }
+
+  const regular = withMeta("msg_a")
+  const voice = withMeta("msg_a", { origin: { type: "voice", label: "iPhone" } })
+
+  expect(isRestorablePrompt(regular)).toBe(true)
+  expect(isRestorablePrompt(voice)).toBe(true)
+  expect(selectUnansweredPrompt([voice])?.id).toBe("msg_a")
 })

@@ -6,6 +6,16 @@ export function selectSessionUserMessages(messages: SessionMessageInfo[]) {
 }
 
 /**
+ * Whether a user message belongs to the user's own composer and may be restored into it on undo, rewind, withdraw or
+ * recall. Incoming prompts from automations, other sessions or external sources are never restored into the composer.
+ */
+export function isRestorablePrompt(message: Pick<SessionMessageUser, "metadata">): boolean {
+  const origin = MessageOrigin.read(message.metadata)
+
+  return origin === undefined || origin.type === "voice"
+}
+
+/**
  * The latest prompt, unless the model has already answered it with text or a tool call, or something else has run
  * since: a shell command, a compaction and a synthetic prompt each start a run of their own. Incoming prompts from
  * automations, other sessions or external sources are never restored into the user's composer.
@@ -14,10 +24,7 @@ export function selectUnansweredPrompt(messages: SessionMessageInfo[]) {
   const index = messages.findLastIndex((message) => message.type === "user")
   const message = messages[index]
 
-  if (message?.type !== "user") return
-  const origin = MessageOrigin.read(message.metadata)
-
-  if (origin !== undefined && origin.type !== "voice") return
+  if (message?.type !== "user" || !isRestorablePrompt(message)) return
 
   const answered = messages.slice(index + 1).some((item) => {
     if (item.type === "shell" || item.type === "compaction" || item.type === "synthetic") return true

@@ -176,7 +176,6 @@
 
     [data-slot="user-message-text"] {
       --user-message-bubble: var(--v2-background-bg-layer-01);
-      background: var(--user-message-bubble);
       border: 0.5px solid var(--v2-border-border-base);
     }
 

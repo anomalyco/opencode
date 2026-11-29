@@ -277,6 +277,14 @@ export function SessionUIProvider(
         turnDiff={turnDiff()}
         onNavigateToSession={navigateToSession}
         onSessionHref={href}
+        onSessionTitle={(id) => {
+          if (id === params.id) return
+          const s = data.session.get(id)
+
+          if (!s) untrack(() => dispatchReferenceLookup({ type: "requested", sessionID: id }))
+
+          return s && !s.time.archived ? s.title : undefined
+        }}
         automations={{ href: "/automations", open: () => navigate("/automations"), name: automationName }}
       >
         <MarkdownProvider
