@@ -272,7 +272,8 @@ pub fn build() -> Kernel<App> {
         .register_slot(&crate::export_logs::EXPORT_LOGS)
         .register_slot(&crate::key_sequence::SEQUENCE)
         .register_slot(&crate::servers::dialog::DIALOG)
-        .register_slot(&crate::shell::memory_reclaim::SWEEP);
+        .register_slot(&crate::shell::memory_reclaim::SWEEP)
+        .register_slot(&crate::servers::health::HEALTH_WAKE);
     let kernel = b.build();
     crate::shortcuts::validate(&kernel.commands);
     kernel

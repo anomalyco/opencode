@@ -402,6 +402,7 @@ pub struct SidebarInbox {
     pub height: f32,
     /// The age labels' last tick: seconds while something works, minutes otherwise.
     tick: i64,
+    tick_wake: std::cell::Cell<TickWake>,
     /// Each server's newest archived root sessions (its session list leaves them out), read
     /// while the window works against it.
     pub(crate) archives: HashMap<ServerKey, Archive>,
@@ -427,8 +428,9 @@ pub struct SidebarInbox {
     pub(crate) focus: super::focus::FocusRescue,
 }
 
-/// The longest the inbox hides behind its loader on first open, so a stalled server can't hide
-/// it for good (`INBOX_SETTLE_TIMEOUT_MS`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum TickWake { #[default] Idle, Armed { due_ms: i64, due_clock: f64 } }
+
 const SETTLE_TIMEOUT_MS: i64 = 10_000;
 
 /// Whether the reveal timer (`SETTLE_TIMEOUT_MS`) has started (`timerArmed` in `inbox-settle-machine.ts`).
@@ -603,6 +605,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         Vec::new()
     };
     if s.tab_layout() != TabLayout::Inbox {
+        rune::Tracked::untracked(&s.sidebar_inbox).tick_wake.set(TickWake::Idle);
         if draft_dir.is_none() && hovered.is_none() && revealed.is_empty() {
             return false;
         }
@@ -642,7 +645,13 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         s.sidebar_inbox.tick = tick;
         changed = true;
     }
-    tx.wake_after(Duration::from_millis((step - s.now_ms.rem_euclid(step)).max(1) as u64));
+    let next_due_ms = (tick + 1) * step;
+    let wake_cell = &rune::Tracked::untracked(&s.sidebar_inbox).tick_wake;
+    if !matches!(wake_cell.get(), TickWake::Armed { due_ms, due_clock } if due_clock > now + 1e-6 && due_ms <= next_due_ms) {
+        let wait_ms = (next_due_ms - *s.now_ms).max(1) as u64;
+        wake_cell.set(TickWake::Armed { due_ms: next_due_ms, due_clock: now + wait_ms as f64 / 1000.0 });
+        tx.wake_after(Duration::from_millis(wait_ms));
+    }
     let server = crate::servers::runtime::active(s).clone();
     s.sidebar_inbox.branches.enqueue_draft(&server, draft_dir);
     s.sidebar_inbox.branches.observe(&server, dirs.into_iter().chain(hovered).chain(revealed));

@@ -59,6 +59,9 @@ pub struct State {
     pub mutate: MutatePhase,
     pub delete_modal: DeleteModal,
     pub results: Arc<Mutex<Vec<BgResult>>>,
+    /// Armed refresh timer for background/open polling (interior mutability avoids dirtying the
+    /// tracked slot on idle polls).
+    pub wake: std::cell::Cell<source::PollWake>,
 }
 
 impl Default for State {
@@ -73,6 +76,7 @@ impl Default for State {
             mutate: MutatePhase::Idle,
             delete_modal: DeleteModal::Closed,
             results: Arc::new(Mutex::new(Vec::new())),
+            wake: std::cell::Cell::new(source::PollWake::Idle),
         }
     }
 }

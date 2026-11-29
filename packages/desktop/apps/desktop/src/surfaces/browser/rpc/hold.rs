@@ -87,6 +87,32 @@ pub(super) fn acquire_now(att: &mut SessionAttachment, app: &mut App, host_id: u
     att.hold_touched.push(host_id);
 }
 
+/// Explicit timer-arming state for browser RPC polling deadlines so each deadline is scheduled
+/// once instead of re-pushing a wake on every poll.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum RpcWake {
+    #[default]
+    Idle,
+    Armed(Instant),
+}
+
+impl RpcWake {
+    pub(super) fn step(&mut self, now: Instant, want: Option<Instant>) -> Option<Duration> {
+        match (*self, want) {
+            (_, None) => {
+                *self = Self::Idle;
+                None
+            }
+            (Self::Armed(prev), Some(at)) if prev > now && prev <= at => None,
+            (_, Some(at)) => {
+                let delay = at.saturating_duration_since(now).max(Duration::from_millis(10));
+                *self = Self::Armed(now + delay);
+                Some(delay)
+            }
+        }
+    }
+}
+
 /// Tracks per-tab [`HoldState`] entries across all attached RPC sessions.
 #[derive(Default)]
 pub(super) struct RpcHoldManager {
@@ -94,6 +120,10 @@ pub(super) struct RpcHoldManager {
 }
 
 impl RpcHoldManager {
+    pub fn is_idle(&self) -> bool {
+        self.states.is_empty()
+    }
+
     /// Recomputes active RPC holds across all sessions, steps each tab's [`HoldState`],
     /// forwards transitions to `BrowserHost::set_tab_unthrottled`, and returns the earliest
     /// cooldown deadline to schedule on `tx.wake_after`.

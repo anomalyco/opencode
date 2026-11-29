@@ -122,6 +122,7 @@ pub struct BrowserRpcState {
     /// App-wide single active trace owner (`Some(host_id)` while tracing; official `shared.trace`).
     pub(super) active_trace_host: Option<u64>,
     holds: hold::RpcHoldManager,
+    wake: std::cell::Cell<hold::RpcWake>,
 }
 
 impl Default for BrowserRpcState {
@@ -145,6 +146,7 @@ impl Default for BrowserRpcState {
             ref_counter: 0,
             active_trace_host: None,
             holds: hold::RpcHoldManager::default(),
+            wake: std::cell::Cell::new(hold::RpcWake::Idle),
         }
     }
 }
@@ -315,10 +317,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     let mut changed = false;
 
     // 1. Drain worker messages (attach outcomes & fetched commands).
-    let msgs: Vec<WorkerMsg> = {
-        let st = app.kernel.slots.get_mut(&BROWSER_RPC);
-        st.worker_rx.try_iter().collect()
-    };
+    let msgs: Vec<WorkerMsg> = app.kernel.slots.untracked(&BROWSER_RPC).worker_rx.try_iter().collect();
     let mut pending_effects = Vec::new();
     let mut fetched_commands = Vec::new();
     for msg in msgs {
@@ -460,7 +459,13 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     }
 
     // 4. Start newly fetched commands & step in-flight commands without blocking the UI thread.
-    // Move `sessions` temporarily out of `Slot` so executors can mutably borrow `App`.
+    if fetched_commands.is_empty() {
+        let st = app.kernel.slots.untracked(&BROWSER_RPC);
+        if st.sessions.is_empty() && st.holds.is_idle() {
+            st.wake.set(hold::RpcWake::Idle);
+            return changed;
+        }
+    }
     let (mut sessions, mut holds, mut ref_counter, waker) = {
         let st = app.kernel.slots.get_mut(&BROWSER_RPC);
         (std::mem::take(&mut st.sessions), std::mem::take(&mut st.holds), st.ref_counter, st.waker.clone())
@@ -567,13 +572,12 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     }
     apply_batch_effects(app, tick_effects, Some(tx));
 
-    if let Some(at) = earliest_wake {
-        // Never spin the UI thread at 0 ms if a deadline just arrived.
-        let delay = at
-            .saturating_duration_since(now)
-            .max(std::time::Duration::from_millis(10));
+    let wake_cell = &app.kernel.slots.untracked(&BROWSER_RPC).wake;
+    let mut wake = wake_cell.get();
+    if let Some(delay) = wake.step(now, earliest_wake) {
         tx.wake_after(delay);
     }
+    wake_cell.set(wake);
     changed
 }
 

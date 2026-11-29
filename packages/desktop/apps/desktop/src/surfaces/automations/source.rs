@@ -17,6 +17,35 @@ use super::{AUTOMATIONS, DeleteModal};
 const OPEN_INTERVAL_SECS: f64 = 5.0;
 const BG_INTERVAL_SECS: f64 = 30.0;
 
+/// Explicit timer-arming state machine for automations polling so each due deadline is
+/// scheduled once instead of pushing a fresh relative `wake_after` on every poll (which creates a
+/// self-sustaining idle wake echo chamber).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum PollWake {
+    #[default]
+    Idle,
+    Armed { due: f64 },
+}
+
+enum WakeEvent {
+    Sync { now: f64, want_due: Option<f64> },
+}
+
+fn step_wake(state: &mut PollWake, event: WakeEvent) -> Option<f64> {
+    let WakeEvent::Sync { now, want_due } = event;
+    match (*state, want_due) {
+        (_, None) => {
+            *state = PollWake::Idle;
+            None
+        }
+        (PollWake::Armed { due: prev }, Some(due)) if prev > now + 1e-6 && prev <= due + 1e-6 => None,
+        (_, Some(due)) => {
+            *state = PollWake::Armed { due };
+            Some(due)
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Operation {
     Pause,
@@ -285,33 +314,50 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         st.results.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default()
     };
     for msg in landed {
-        changed = true;
         match msg {
             BgResult::List { server, res } => {
                 let st = s.kernel.slots.get_mut(&AUTOMATIONS);
                 if let Some(srv) = st.servers.get_mut(&server) {
                     match res {
                         Ok(AutomationEndpoint::Supported(rows)) => {
+                            let rows_changed = srv.rows != rows || !matches!(srv.phase, FetchPhase::Loaded { .. });
                             srv.rows = rows;
                             srv.phase = FetchPhase::Loaded { last_at: now };
+                            changed |= rows_changed;
                         }
                         Ok(AutomationEndpoint::Unsupported) => {
+                            let was_changed = !srv.rows.is_empty() || !matches!(srv.phase, FetchPhase::Unsupported);
                             srv.rows.clear();
                             srv.phase = FetchPhase::Unsupported;
+                            changed |= was_changed;
                         }
                         Err(_) => {
+                            let was_changed = !matches!(srv.phase, FetchPhase::Failed { .. });
                             srv.phase = FetchPhase::Failed { last_at: now };
+                            changed |= was_changed;
                         }
                     }
                 }
             }
             BgResult::Command { server, directory, offered } => {
-                let st = s.kernel.slots.get_mut(&AUTOMATIONS);
-                if let Some(srv) = st.servers.get_mut(&server) {
-                    srv.commands.insert(directory, if offered { CmdOffer::Offered } else { CmdOffer::Absent });
+                let next = if offered { CmdOffer::Offered } else { CmdOffer::Absent };
+                let prev = s
+                    .kernel
+                    .slots
+                    .untracked(&AUTOMATIONS)
+                    .servers
+                    .get(&server)
+                    .and_then(|srv| srv.commands.get(&directory).copied());
+                if prev != Some(next) {
+                    let st = s.kernel.slots.get_mut(&AUTOMATIONS);
+                    if let Some(srv) = st.servers.get_mut(&server) {
+                        srv.commands.insert(directory, next);
+                        changed = true;
+                    }
                 }
             }
             BgResult::Mutated { server, id, op, res } => {
+                changed = true;
                 {
                     let st = s.kernel.slots.get_mut(&AUTOMATIONS);
                     st.mutate = MutatePhase::Idle;
@@ -347,31 +393,44 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         }
     }
 
-    let all = entries(s);
-    let filtered = filtered_entries(s, &all);
-    let want_sel = selected_entry(s, &filtered).map(|e| e.key);
-    if s.kernel.slots.untracked(&AUTOMATIONS).selected != want_sel {
-        s.kernel.slots.get_mut(&AUTOMATIONS).selected = want_sel;
+    let open = *s.route == Route::Automations && !s.settings_open();
+    let (any_rows, has_sel, fixture_mode) = {
+        let st = s.kernel.slots.untracked(&AUTOMATIONS);
+        (st.servers.values().any(|srv| !srv.rows.is_empty()), st.selected.is_some(), st.fixture_mode)
+    };
+    if any_rows && (open || changed || has_sel) {
+        let all = entries(s);
+        let filtered = filtered_entries(s, &all);
+        let want_sel = selected_entry(s, &filtered).map(|e| e.key);
+        if s.kernel.slots.untracked(&AUTOMATIONS).selected != want_sel {
+            s.kernel.slots.get_mut(&AUTOMATIONS).selected = want_sel;
+            changed = true;
+        }
+    } else if !any_rows && has_sel {
+        s.kernel.slots.get_mut(&AUTOMATIONS).selected = None;
         changed = true;
     }
 
-    if s.kernel.slots.untracked(&AUTOMATIONS).fixture_mode {
+    if fixture_mode {
+        s.kernel.slots.untracked(&AUTOMATIONS).wake.set(PollWake::Idle);
         return changed;
     }
     let listed = crate::servers::runtime::listed();
-    let open = *s.route == Route::Automations && !s.settings_open();
     let interval = if open { OPEN_INTERVAL_SECS } else { BG_INTERVAL_SECS };
     let active_dir = match &*s.route {
         Route::Session { id, .. } => s.session(id).map(|i| i.directory.clone()),
         Route::Draft(_) => Some(s.draft_dir().to_owned()),
         Route::Home | Route::Automations => None,
     };
-    let tab_dirs: Vec<(ServerKey, String)> = s
-        .tabs
-        .iter()
-        .filter(|t| !t.directory.is_empty())
-        .map(|t| (t.server.clone(), t.directory.clone()))
-        .collect();
+    let tab_dirs: Vec<(ServerKey, String)> = if open {
+        s.tabs
+            .iter()
+            .filter(|t| !t.directory.is_empty())
+            .map(|t| (t.server.clone(), t.directory.clone()))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let proj_dirs: Vec<String> = if open {
         s.used_projects().iter().map(|p| p.directory.clone()).collect()
     } else {
@@ -379,13 +438,61 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     };
     let active_srv = crate::servers::runtime::active(s).clone();
 
+    let is_due = |srv: &ServerState| -> bool {
+        let offered = srv.commands.values().any(|c| *c == CmdOffer::Offered);
+        match srv.phase {
+            FetchPhase::Idle => true,
+            FetchPhase::Loaded { last_at } if (!srv.rows.is_empty() || offered) && now - last_at >= interval => true,
+            FetchPhase::Failed { last_at } if offered && now - last_at >= interval => true,
+            _ => false,
+        }
+    };
+
+    // Inspect untracked first so idle polls never bump the Tracked slot or allocate collections.
+    let needs_mut = {
+        let st = s.kernel.slots.untracked(&AUTOMATIONS);
+        st.servers.keys().any(|k| !listed.iter().any(|l| !l.signed_out && l.key == *k))
+            || listed.iter().filter(|l| !l.signed_out).any(|item| {
+                let Some(srv) = st.servers.get(&item.key) else {
+                    return true;
+                };
+                if srv
+                    .server
+                    .as_ref()
+                    .is_none_or(|cur| cur.base != item.server.base || cur.auth_header() != item.server.auth_header())
+                {
+                    return true;
+                }
+                if is_due(srv) {
+                    return true;
+                }
+                if item.key == active_srv {
+                    if let Some(d) = &active_dir
+                        && !d.is_empty()
+                        && !srv.commands.contains_key(d)
+                    {
+                        return true;
+                    }
+                    if proj_dirs.iter().any(|d| !d.is_empty() && !srv.commands.contains_key(d)) {
+                        return true;
+                    }
+                }
+                if open
+                    && (tab_dirs.iter().any(|(tk, td)| *tk == item.key && !td.is_empty() && !srv.commands.contains_key(td))
+                        || srv.rows.iter().any(|r| !r.directory.is_empty() && !srv.commands.contains_key(&r.directory)))
+                {
+                    return true;
+                }
+                false
+            })
+    };
+
     let mut to_fetch: Vec<(ServerKey, Server)> = Vec::new();
     let mut to_check_cmd: Vec<(ServerKey, Server, String)> = Vec::new();
 
-    {
+    if needs_mut {
         let st = s.kernel.slots.get_mut(&AUTOMATIONS);
-        let live_keys: HashSet<ServerKey> = listed.iter().filter(|l| !l.signed_out).map(|l| l.key.clone()).collect();
-        st.servers.retain(|k, _| live_keys.contains(k));
+        st.servers.retain(|k, _| listed.iter().any(|l| !l.signed_out && l.key == *k));
 
         for item in &listed {
             if item.signed_out {
@@ -394,14 +501,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
             let srv = st.servers.entry(item.key.clone()).or_default();
             srv.server = Some(item.server.clone());
 
-            let offered = srv.commands.values().any(|c| *c == CmdOffer::Offered);
-            let due = match srv.phase {
-                FetchPhase::Idle => true,
-                FetchPhase::Loaded { last_at } if (!srv.rows.is_empty() || offered) && now - last_at >= interval => true,
-                FetchPhase::Failed { last_at } if offered && now - last_at >= interval => true,
-                _ => false,
-            };
-            if due {
+            if is_due(srv) {
                 srv.phase = FetchPhase::Pending;
                 to_fetch.push((item.key.clone(), item.server.clone()));
             }
@@ -434,48 +534,69 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         }
     }
 
-    let results = Arc::clone(&s.kernel.slots.untracked(&AUTOMATIONS).results);
-    let waker = (*s.waker).clone();
+    if !to_fetch.is_empty() || !to_check_cmd.is_empty() {
+        let results = Arc::clone(&s.kernel.slots.untracked(&AUTOMATIONS).results);
+        let waker = s.launch.inbox_wake.clone().or_else(|| (*s.waker).clone());
 
-    for (key, server) in to_fetch {
-        let (results, waker, key_back) = (Arc::clone(&results), waker.clone(), key.clone());
-        if rune::task::spawn("automations-list", move || {
-            let res = server.list_automations().map_err(|e| e.to_string());
-            if let Ok(mut q) = results.lock() {
-                q.push(BgResult::List { server: key, res });
+        for (key, server) in to_fetch {
+            let (results, waker, key_back) = (Arc::clone(&results), waker.clone(), key.clone());
+            if rune::task::spawn("automations-list", move || {
+                let res = server.list_automations().map_err(|e| e.to_string());
+                if let Ok(mut q) = results.lock() {
+                    q.push(BgResult::List { server: key, res });
+                }
+                if let Some(w) = waker {
+                    w();
+                }
+            })
+            .is_err()
+            && let Some(srv) = s.kernel.slots.get_mut(&AUTOMATIONS).servers.get_mut(&key_back)
+            {
+                srv.phase = FetchPhase::Idle;
             }
-            if let Some(w) = waker {
-                w();
+        }
+
+        for (key, server, directory) in to_check_cmd {
+            let (results, waker, key_back, dir_back) = (Arc::clone(&results), waker.clone(), key.clone(), directory.clone());
+            if rune::task::spawn("automations-cmd", move || {
+                let offered = server.has_slash_command(&directory, "automation").unwrap_or(false);
+                if let Ok(mut q) = results.lock() {
+                    q.push(BgResult::Command { server: key, directory, offered });
+                }
+                if let Some(w) = waker {
+                    w();
+                }
+            })
+            .is_err()
+            && let Some(srv) = s.kernel.slots.get_mut(&AUTOMATIONS).servers.get_mut(&key_back)
+            {
+                srv.commands.remove(&dir_back);
             }
-        })
-        .is_err()
-        && let Some(srv) = s.kernel.slots.get_mut(&AUTOMATIONS).servers.get_mut(&key_back)
-        {
-            srv.phase = FetchPhase::Idle;
         }
     }
 
-    for (key, server, directory) in to_check_cmd {
-        let (results, waker, key_back, dir_back) = (Arc::clone(&results), waker.clone(), key.clone(), directory.clone());
-        if rune::task::spawn("automations-cmd", move || {
-            let offered = server.has_slash_command(&directory, "automation").unwrap_or(false);
-            if let Ok(mut q) = results.lock() {
-                q.push(BgResult::Command { server: key, directory, offered });
-            }
-            if let Some(w) = waker {
-                w();
+    // Arm at most one wake for the earliest server that will actually become due next.
+    let want_due = s
+        .kernel
+        .slots
+        .untracked(&AUTOMATIONS)
+        .servers
+        .values()
+        .filter_map(|srv| {
+            let offered = srv.commands.values().any(|c| *c == CmdOffer::Offered);
+            match srv.phase {
+                FetchPhase::Loaded { last_at } if !srv.rows.is_empty() || offered => Some(last_at + interval),
+                FetchPhase::Failed { last_at } if offered => Some(last_at + interval),
+                _ => None,
             }
         })
-        .is_err()
-        && let Some(srv) = s.kernel.slots.get_mut(&AUTOMATIONS).servers.get_mut(&key_back)
-        {
-            srv.commands.remove(&dir_back);
-        }
+        .reduce(f64::min);
+    let st = s.kernel.slots.untracked(&AUTOMATIONS);
+    let mut wake = st.wake.get();
+    if let Some(due) = step_wake(&mut wake, WakeEvent::Sync { now, want_due }) {
+        tx.wake_at(due);
     }
-
-    if !s.kernel.slots.untracked(&AUTOMATIONS).servers.is_empty() {
-        tx.wake_after(std::time::Duration::from_secs_f64(interval));
-    }
+    st.wake.set(wake);
 
     changed
 }

@@ -3,56 +3,54 @@
 //! (such as the Thinking spinner or blinking caret) never block reclamation indefinitely.
 
 use std::collections::HashSet;
-use std::time::Duration;
 
 use opencode_kit::servers::ServerKey;
 
 use crate::{App, Route, files, windows};
 
 /// Periodic quiet sweep cadence while the window is active and `App::on_rest` cannot fire.
-const SWEEP_INTERVAL_MS: i64 = 30_000;
-const SWEEP_INTERVAL: Duration = Duration::from_secs(30);
+const SWEEP_INTERVAL_SECS: f64 = 30.0;
 
 /// Explicit state machine for the periodic quiet memory sweep.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) enum MemorySweep {
     /// Window is idle/rested; no periodic timer is armed until activity resumes.
     #[default]
     Rested,
-    Scheduled { due_ms: i64 },
+    Scheduled { due: f64 },
 }
 
 enum SweepEvent {
-    Poll { now_ms: i64, active: bool },
+    Poll { now: f64, active: bool },
     Rested,
 }
 
 enum SweepEffect {
     None,
-    Schedule(Duration),
-    Run { reschedule: Option<Duration> },
+    Schedule(f64),
+    Run { reschedule: Option<f64> },
 }
 
 fn step_sweep(state: &mut MemorySweep, event: SweepEvent) -> SweepEffect {
     match (*state, event) {
-        (MemorySweep::Rested, SweepEvent::Poll { now_ms, active: true }) => {
-            *state = MemorySweep::Scheduled { due_ms: now_ms.saturating_add(SWEEP_INTERVAL_MS) };
-            SweepEffect::Schedule(SWEEP_INTERVAL)
+        (MemorySweep::Rested, SweepEvent::Poll { now, active: true }) => {
+            let due = now + SWEEP_INTERVAL_SECS;
+            *state = MemorySweep::Scheduled { due };
+            SweepEffect::Schedule(due)
         }
         (MemorySweep::Rested, SweepEvent::Poll { active: false, .. }) => SweepEffect::None,
-        (MemorySweep::Scheduled { due_ms }, SweepEvent::Poll { now_ms, active }) if now_ms >= due_ms => {
+        (MemorySweep::Scheduled { due }, SweepEvent::Poll { now, active }) if now + 1e-6 >= due => {
             if active {
-                *state = MemorySweep::Scheduled { due_ms: now_ms.saturating_add(SWEEP_INTERVAL_MS) };
-                SweepEffect::Run { reschedule: Some(SWEEP_INTERVAL) }
+                let next = now + SWEEP_INTERVAL_SECS;
+                *state = MemorySweep::Scheduled { due: next };
+                SweepEffect::Run { reschedule: Some(next) }
             } else {
                 *state = MemorySweep::Rested;
                 SweepEffect::Run { reschedule: None }
             }
         }
-        (MemorySweep::Scheduled { due_ms }, SweepEvent::Poll { now_ms, .. }) => {
-            let rem = (due_ms - now_ms).clamp(1, SWEEP_INTERVAL_MS) as u64;
-            SweepEffect::Schedule(Duration::from_millis(rem))
-        }
+        // Already armed on Rune's clock; do not re-push a new wake deadline on every poll.
+        (MemorySweep::Scheduled { .. }, SweepEvent::Poll { .. }) => SweepEffect::None,
         (_, SweepEvent::Rested) => {
             *state = MemorySweep::Rested;
             SweepEffect::None
@@ -66,16 +64,21 @@ pub(crate) static SWEEP: opencode_kernel::Slot<MemorySweep> = opencode_kernel::S
 /// image budgets across active and parked servers while active without forcing a redraw or
 /// re-arming periodic wakes once rested.
 pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx, changed: bool) {
-    let now_ms = *s.now_ms;
+    let now = *s.clock;
     let active = changed || !s.running.is_empty();
-    let effect = step_sweep(s.kernel.slots.get_or_default(&SWEEP), SweepEvent::Poll { now_ms, active });
+    let prev = s.kernel.slots.try_untracked(&SWEEP).copied().unwrap_or_default();
+    let mut next = prev;
+    let effect = step_sweep(&mut next, SweepEvent::Poll { now, active });
+    if next != prev {
+        *s.kernel.slots.get_or_default(&SWEEP) = next;
+    }
     match effect {
         SweepEffect::None => {}
-        SweepEffect::Schedule(d) => tx.wake_after(d),
+        SweepEffect::Schedule(due) => tx.wake_at(due),
         SweepEffect::Run { reschedule } => {
             sweep_all(s, false);
-            if let Some(d) = reschedule {
-                tx.wake_after(d);
+            if let Some(due) = reschedule {
+                tx.wake_at(due);
             }
         }
     }
@@ -84,7 +87,12 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx, changed: bool) {
 /// `App::on_rest`: full rest across the active server and every parked server, plus registered
 /// rest hooks and `mimalloc` purging. Disarms the periodic sweep until activity resumes.
 pub(crate) fn rest_all(s: &mut App, _: &mut rune::Tx) -> bool {
-    let _ = step_sweep(s.kernel.slots.get_or_default(&SWEEP), SweepEvent::Rested);
+    let prev = s.kernel.slots.try_untracked(&SWEEP).copied().unwrap_or_default();
+    let mut next = prev;
+    let _ = step_sweep(&mut next, SweepEvent::Rested);
+    if next != prev {
+        *s.kernel.slots.get_or_default(&SWEEP) = next;
+    }
     sweep_all(s, true);
     false
 }

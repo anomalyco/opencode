@@ -30,6 +30,36 @@ enum Timer {
     Every { due: f64, interval: f64 },
 }
 
+/// Per-window armed wake state so `health::poll` schedules each 10 s deadline once per window
+/// rather than re-pushing a wake deadline on every poll.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum HealthWake {
+    #[default]
+    Idle,
+    Armed { due: f64 },
+}
+
+pub(crate) static HEALTH_WAKE: opencode_kernel::Slot<std::cell::Cell<HealthWake>> = opencode_kernel::Slot::new();
+
+fn sync_wake(s: &App, want_due: Option<f64>, tx: &mut Tx) {
+    let now = *s.clock;
+    let Some(cell) = s.kernel.slots.try_untracked(&HEALTH_WAKE) else {
+        if let Some(due) = want_due {
+            tx.wake_at(due);
+        }
+        return;
+    };
+    let next = match (cell.get(), want_due) {
+        (_, None) => HealthWake::Idle,
+        (HealthWake::Armed { due: prev }, Some(due)) if prev > now + 1e-6 && prev <= due + 1e-6 => return,
+        (_, Some(due)) => {
+            tx.wake_at(due);
+            HealthWake::Armed { due }
+        }
+    };
+    cell.set(next);
+}
+
 enum Answer {
     Probe { key: ServerKey, attempt: Attempt, result: ProbeResult, discovered: Option<opencode_kit::client::Server> },
     /// Its home folder, asked for once it answers (`sync.data.path.home`), after the probe's
@@ -213,9 +243,13 @@ pub fn poll(s: &App, tx: &mut Tx) -> bool {
             });
             run(s, prev, fx, tx);
         }
-        if let Timer::Every { due, .. } = HEALTH.with_borrow(|h| h.timer) {
-            tx.wake_at(due);
-        }
+        let next_due = HEALTH.with_borrow(|h| match h.timer {
+            Timer::Every { due, .. } => Some(due),
+            Timer::Stopped => None,
+        });
+        sync_wake(s, next_due, tx);
+    } else {
+        sync_wake(s, None, tx);
     }
     version() != before
 }
@@ -250,10 +284,14 @@ fn run(s: &App, before: Shown, fx: rune::machine::Effects<Effect>, tx: &mut Tx) 
             }
             Effect::TimerStart { interval_ms } => {
                 let interval = interval_ms as f64 / 1000.0;
-                HEALTH.with_borrow_mut(|h| h.timer = Timer::Every { due: *s.clock + interval, interval });
-                tx.wake_at(*s.clock + interval);
+                let due = *s.clock + interval;
+                HEALTH.with_borrow_mut(|h| h.timer = Timer::Every { due, interval });
+                sync_wake(s, Some(due), tx);
             }
-            Effect::TimerStop => HEALTH.with_borrow_mut(|h| h.timer = Timer::Stopped),
+            Effect::TimerStop => {
+                HEALTH.with_borrow_mut(|h| h.timer = Timer::Stopped);
+                sync_wake(s, None, tx);
+            }
             Effect::ResolveWaiters(ids) => {
                 HEALTH.with_borrow_mut(|h| h.resolved.extend(ids));
                 changed = true;
