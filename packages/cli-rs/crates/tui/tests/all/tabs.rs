@@ -680,3 +680,27 @@ fn a_reload_keeps_the_rail_width_a_drag_committed() {
     });
     assert!(applied, "another client's width did not apply: rail {}", h.tui.frame.rail_width(&h.tui));
 }
+
+#[test]
+fn compact_rail_tooltip_hides_while_dragging_and_on_leave() {
+    let h = mount(120, json!({ "tabs": { "layout": "vertical" } }));
+    h.open("ses_b");
+    h.wait_for("Write the docs");
+    h.app.drag((41, 10), (3, 10));
+    assert!(h.app.wait_until(WAIT, || h.tui.frame.rail_width(&h.tui) == 5), "no compact rail");
+    h.app.render();
+
+    // Hovering a compact tab shows its title beside the rail.
+    h.app.hover(2, 3);
+    assert!(h.app.render().text().contains("Fix the parser"), "tooltip missing on hover:\n{}", h.app.text());
+
+    // Pressing to drag hides the tooltip until release.
+    h.app.mouse(opentui::input::MouseEventKind::Down(opentui::input::MouseButton::Left), 2, 3);
+    assert!(!h.app.render().text().contains("Fix the parser"), "tooltip stayed during press:\n{}", h.app.text());
+    h.app.mouse(opentui::input::MouseEventKind::Up(opentui::input::MouseButton::Left), 2, 3);
+    assert!(h.app.render().text().contains("Fix the parser"), "tooltip did not return on release:\n{}", h.app.text());
+
+    // Leaving the rail (including moving onto the tooltip's own cells) hides the tooltip.
+    h.app.hover(10, 3);
+    assert!(!h.app.render().text().contains("Fix the parser"), "tooltip stayed after leave:\n{}", h.app.text());
+}
