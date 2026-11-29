@@ -217,6 +217,13 @@ describe("Ripgrep", () => {
         expect(GrepTool.toModelContent(matches)).toContain(
           `  Line 2 (2 matches, showing the first): ...${"y".repeat(1_000)}Cloudflare`,
         )
+
+        // Output stops at whole matches once it would pass the tool output byte limit.
+        const capped = GrepTool.toModelContent(Array.from({ length: 100 }, () => matches[1]!))
+        expect(Buffer.byteLength(capped)).toBeLessThanOrEqual(50 * 1024)
+        expect(capped).toEndWith(
+          "(Results are truncated: showing first 24 results. Consider using a more specific path or pattern.)",
+        )
       }),
     ),
   )
