@@ -3,6 +3,7 @@ export * as ConfigCompatibilityPlugin from "./compatibility.js"
 import { define } from "@opencode/plugin/effect/plugin"
 import { FSUtil } from "@opencode/util/fs-util"
 import path from "path"
+import { stat } from "fs/promises"
 import { Effect, FiberMap, PubSub, Semaphore, Stream } from "effect"
 import { Config } from "../../config.js"
 import { Watcher } from "../../filesystem/watcher.js"
@@ -28,7 +29,16 @@ export const Plugin = define({
       target: string,
       type: "file" | "directory",
     ) {
-      const key = `${type}:${target}`
+      const identity =
+        type === "directory"
+          ? yield* Effect.promise(() =>
+              stat(target, { bigint: true })
+                .then((info) => `${info.dev}:${info.ino}`)
+                .catch(() => undefined),
+            )
+          : undefined
+      // Native directory watches may not survive same-path replacement.
+      const key = type === "directory" ? `${type}:${target}:${identity}` : `${type}:${target}`
       nextKeys.add(key)
       if (yield* FiberMap.has(watches, key)) return
       const updates = yield* watcher.subscribe(

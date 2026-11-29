@@ -553,6 +553,49 @@ describe("ConfigSkillPlugin.Plugin", () => {
     ),
   )
 
+  for (const source of ["configured", "compatibility"] as const) {
+    it.live(`replaces ${source} directory watches after same-path recreation`, () =>
+      Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+        Effect.flatMap((tmp) =>
+          Effect.gen(function* () {
+            const root =
+              source === "configured" ? path.join(tmp.path, "source") : path.join(tmp.path, ".claude", "skills")
+            const replacement = path.join(tmp.path, "replacement")
+            yield* Effect.promise(async () => {
+              await fs.mkdir(path.join(root, "probe"), { recursive: true })
+              await fs.mkdir(path.join(replacement, "probe"), { recursive: true })
+              await write(root, "probe", "Initial")
+              await write(replacement, "probe", "Recreated")
+            })
+            const watched = yield* Effect.promise(() => fs.realpath(root))
+            const skill =
+              source === "configured"
+                ? yield* start([root], tmp.path)
+                : yield* startEntries([], tmp.path, tmp.path, emptyDiscovery, {
+                    claude: [AbsolutePath.make(path.dirname(root))],
+                    agents: [],
+                  })
+            const watcher = yield* Watcher.Test
+            expect(
+              (yield* watcher.subscriptions()).filter((item) => item.type === "directory" && item.path === watched),
+            ).toHaveLength(1)
+
+            // Allocate the replacement first so its inode cannot reuse the old directory's inode.
+            yield* Effect.promise(async () => {
+              await fs.rename(root, path.join(tmp.path, "previous"))
+              await fs.rename(replacement, root)
+            })
+            yield* emitAndWait({ type: "update", path: watched })
+            expect((yield* skill.list()).find((item) => item.id === "probe")?.description).toBe("Recreated")
+            expect(
+              (yield* watcher.subscriptions()).filter((item) => item.type === "directory" && item.path === watched),
+            ).toHaveLength(2)
+          }),
+        ),
+      ),
+    )
+  }
+
   it.effect("discovers skills created inside an existing compatibility root", () =>
     Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
       Effect.flatMap((tmp) => {
