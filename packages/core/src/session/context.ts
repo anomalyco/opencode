@@ -9,6 +9,7 @@ import { CodeModeAgents } from "../codemode/agents.js"
 import { CodeModeApi } from "../codemode/api.js"
 import { CodeModeInstructions } from "../codemode/instructions.js"
 import { CodeModeTool } from "../codemode/tool.js"
+import { Config } from "../config.js"
 import { Database } from "../database/database.js"
 import { Environment } from "../environment/index.js"
 import { FileAccess } from "../file-access.js"
@@ -40,6 +41,7 @@ import { SessionModelRequest } from "./model-request.js"
 import { SessionRunnerModel } from "./runner/model.js"
 import { SessionSchema } from "./schema.js"
 import { SessionStore } from "./store.js"
+import { SubagentDepth } from "./subagent-depth.js"
 
 export interface Selection {
   readonly session: SessionSchema.Info
@@ -97,6 +99,7 @@ const layer = Layer.effect(
     const discovery = yield* InstructionDiscovery.Service
     const entries = yield* InstructionEntry.Service
     const flags = yield* Flag.Service
+    const config = yield* Config.Service
     const environment = yield* Environment.Service
     const location = yield* Location.Service
     const sessionCwd = yield* SessionCwd.make
@@ -217,7 +220,8 @@ const layer = Layer.effect(
           CodeModeInstructions.make(tools.codeModeCatalog),
           CodeModeAgents.instructions(
             codeModeAgents && tools.codeModeCatalog !== undefined,
-            !Permission.Policy.isActionDenied(policy, "subagent"),
+            !Permission.Policy.isActionDenied(policy, "subagent") &&
+              (yield* SubagentDepth.reached(session, store, config)) === undefined,
           ),
           loaded.mcp,
           loaded.references,
@@ -278,6 +282,7 @@ export const node = makeLocationNode({
     Agent.node,
     CodeModeAgents.node,
     CodeModeApi.node,
+    Config.node,
     Model.node,
     Database.node,
     Environment.node,
