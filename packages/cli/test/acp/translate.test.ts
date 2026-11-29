@@ -272,7 +272,7 @@ const rows: Row[] = [
     name: "titles a legacy task call without a blank description",
     events: live(
       toolStarted(root, "call_task", "task"),
-      toolCalled(root, "call_task", { agent: "explore", description: "  " }),
+      toolCalled(root, "call_task", { subagent_type: "explore", description: "  " }),
     ),
     expected: {
       updates: [

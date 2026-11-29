@@ -165,7 +165,7 @@ function toolTitle(toolName: string, input: ToolInput, fallback?: string) {
     if (id) return `Skill: ${id}`
   }
   if (name === "subagent") {
-    const agent = stringValue(input.agent)?.trim()
+    const agent = (stringValue(input.agent) ?? stringValue(input.subagent_type))?.trim()
     const description = stringValue(input.description)?.trim()
     if (agent) return description ? `Subagent: ${agent} — ${description}` : `Subagent: ${agent}`
   }
