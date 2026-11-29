@@ -34,6 +34,7 @@ export const Plugin = define({
       complete: false,
     }
     const watches = yield* FiberMap.make<string>()
+    const directoryWatches = new Map<string, string>()
     const changes = yield* PubSub.sliding<string>(1)
     const lock = Semaphore.makeUnsafe(1)
 
@@ -53,6 +54,14 @@ export const Plugin = define({
           : undefined
       // Native directory watches may not survive same-path replacement.
       const key = type === "directory" ? `${type}:${target}:${identity}` : `${type}:${target}`
+      if (type === "directory") {
+        const previous = directoryWatches.get(target)
+        if (previous && previous !== key) {
+          // The native watcher is shared by path, so close the old subscriber first.
+          yield* FiberMap.remove(watches, previous)
+        }
+        directoryWatches.set(target, key)
+      }
       nextKeys.add(key)
       if (yield* FiberMap.has(watches, key)) return
       const updates = yield* watcher.subscribe(
@@ -182,6 +191,11 @@ export const Plugin = define({
         const current = loaded.sources
         for (const source of current) {
           for (const skill of yield* load(source, nextKeys)) skills.set(skill.id, skill)
+        }
+        for (const [target, key] of Array.from(directoryWatches)) {
+          if (nextKeys.has(key)) continue
+          yield* FiberMap.remove(watches, key)
+          directoryWatches.delete(target)
         }
         for (const [key] of Array.from(watches)) {
           if (!nextKeys.has(key)) yield* FiberMap.remove(watches, key)

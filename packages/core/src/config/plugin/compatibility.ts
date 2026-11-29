@@ -18,6 +18,7 @@ export const Plugin = define({
     const fs = yield* FSUtil.Service
     const watcher = yield* Watcher.Service
     const watches = yield* FiberMap.make<string>()
+    const directoryWatches = new Map<string, string>()
     const changes = yield* PubSub.sliding<string>(1)
     const lock = Semaphore.makeUnsafe(1)
     const skills: Skill.Info[] = []
@@ -39,6 +40,14 @@ export const Plugin = define({
           : undefined
       // Native directory watches may not survive same-path replacement.
       const key = type === "directory" ? `${type}:${target}:${identity}` : `${type}:${target}`
+      if (type === "directory") {
+        const previous = directoryWatches.get(target)
+        if (previous && previous !== key) {
+          // The native watcher is shared by path, so close the old subscriber first.
+          yield* FiberMap.remove(watches, previous)
+        }
+        directoryWatches.set(target, key)
+      }
       nextKeys.add(key)
       if (yield* FiberMap.has(watches, key)) return
       const updates = yield* watcher.subscribe(
@@ -73,6 +82,11 @@ export const Plugin = define({
             const parsed = SkillFile.parse(resolved, filepath, content)
             if (parsed._tag === "Parsed") loaded.set(parsed.skill.id, parsed.skill)
           }
+        }
+        for (const [target, key] of Array.from(directoryWatches)) {
+          if (nextKeys.has(key)) continue
+          yield* FiberMap.remove(watches, key)
+          directoryWatches.delete(target)
         }
         for (const [key] of Array.from(watches)) {
           if (!nextKeys.has(key)) yield* FiberMap.remove(watches, key)
