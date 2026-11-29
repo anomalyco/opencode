@@ -451,7 +451,7 @@ describe("LMStudioPlugin", () => {
             (model) => model !== undefined,
           )
 
-          expect(yield* integrations.get(Integration.ID.make("lmstudio"))).toBeUndefined()
+          expect(yield* integrations.get(Integration.ID.make("lmstudio"))).toBeDefined()
           expect((yield* providers.get(providerID))?.integrationID).toBeUndefined()
           expect(yield* modelState.get(providerID, Model.ID.make("static-model"))).toBeUndefined()
           expect((yield* providers.available()).map((provider) => provider.id)).toContain(providerID)
@@ -473,6 +473,76 @@ describe("LMStudioPlugin", () => {
           expect(yield* modelState.get(providerID, Model.ID.make("static-model"))).toBeUndefined()
           expect(yield* integrations.get(Integration.ID.make("lmstudio"))).toBeDefined()
           expect((yield* providers.get(providerID))?.integrationID).toBe(Integration.ID.make("lmstudio"))
+        }),
+      ({ server }) => Effect.promise(() => server.stop(true)),
+    ),
+  )
+
+  it.live("keeps integration available after unauthenticated discovery so a key can be added", () =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const requests: Array<string | null> = []
+        return {
+          requests,
+          server: Bun.serve({
+            port: 0,
+            fetch: (request) => {
+              requests.push(request.headers.get("authorization"))
+              return Response.json({
+                models: [
+                  {
+                    type: "llm",
+                    key: "local-model",
+                    display_name: "Local Model",
+                    loaded_instances: [],
+                    max_context_length: 32_768,
+                  },
+                ],
+              })
+            },
+          }),
+        }
+      }),
+      ({ requests, server }) =>
+        Effect.gen(function* () {
+          const credentials = yield* Credential.Service
+          const integrations = yield* Integration.Service
+          const modelState = yield* Model.Service
+          const providers = yield* Provider.Service
+          const providerID = Provider.ID.make("lmstudio")
+          const integrationID = Integration.ID.make("lmstudio")
+          yield* integrations.transform((editor) => {
+            editor.update(integrationID, (integration) => {
+              integration.name = "LMStudio"
+            })
+            editor.method.update({ integrationID, method: { type: "key" } })
+          })
+          yield* providers.transform((editor) => {
+            editor.update(providerID, (provider) => {
+              provider.name = "LMStudio"
+              provider.package = "@opencode/ai/providers/openai-compatible"
+              provider.integrationID = integrationID
+            })
+          })
+
+          yield* addPlugin(server.url.origin)
+          yield* eventually(modelState.get(providerID, Model.ID.make("local-model")), (model) => model !== undefined)
+          expect(requests).toEqual([null])
+          expect(yield* integrations.get(integrationID)).toBeDefined()
+          expect((yield* providers.get(providerID))?.integrationID).toBeUndefined()
+
+          yield* credentials.create({
+            integrationID,
+            value: Credential.Key.make({ type: "key", key: "saved-key" }),
+          })
+          yield* eventually(
+            Effect.sync(() => requests.at(-1)),
+            (authorization) => authorization === "Bearer saved-key",
+          )
+          yield* eventually(
+            providers.get(providerID),
+            (provider) => provider?.integrationID === integrationID,
+          )
         }),
       ({ server }) => Effect.promise(() => server.stop(true)),
     ),
