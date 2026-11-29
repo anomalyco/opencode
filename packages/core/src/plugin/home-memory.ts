@@ -12,9 +12,7 @@ import { Environment } from "../environment/index.js"
 import { Flag } from "../flag.js"
 import { Reference } from "../reference.js"
 
-const WORKSPACE_DIRS = new Set(["memory", "docs", "scripts"])
 const LEGACY_PROJECT_ID = /^[0-9a-f]{40}$/
-const MIGRATED = "migrated/global"
 const STATE = "state/global"
 const DAY = 24 * 60 * 60 * 1000
 const MESSAGE_LIMIT = 4_000
@@ -89,21 +87,18 @@ export const Plugin = define({
             (target) => fs.ensureDir(target),
             { discard: true },
           )
-          if (yield* ctx.storage.get(MIGRATED)) return
           const entries = yield* fs.readDirectory(directory).pipe(Effect.orElseSucceed(() => [] as string[]))
-          const candidates = entries.filter((name) => LEGACY_PROJECT_ID.test(name)).toSorted()
           yield* Effect.forEach(
-            candidates,
+            entries.filter((name) => LEGACY_PROJECT_ID.test(name)).toSorted(),
             (name) =>
               Effect.gen(function* () {
                 const source = path.join(directory, name)
-                if (!(yield* isLegacyWorkspace(fs, source))) return
-                const complete = yield* copyMissing(fs, source, directory)
-                if (complete) yield* fs.remove(source, { recursive: true })
+                if (!(yield* fs.isDir(source))) return
+                yield* copyMissing(fs, source, directory)
+                yield* fs.remove(source, { recursive: true })
               }),
             { discard: true },
           )
-          yield* ctx.storage.set(MIGRATED, true)
         }),
       )
       .pipe(Effect.catchCause((cause) => Effect.logWarning("failed to prepare memory folders", { cause })))
@@ -202,37 +197,24 @@ export const Plugin = define({
   }),
 })
 
-const isLegacyWorkspace = Effect.fnUntraced(function* (fs: FSUtil.Interface, source: string) {
-  if (!(yield* fs.isDir(source))) return false
-  const checks = yield* Effect.forEach(Array.from(WORKSPACE_DIRS), (sub) => fs.isDir(path.join(source, sub)))
-  return checks.some(Boolean)
-})
-
-function copyMissing(fs: FSUtil.Interface, from: string, to: string): Effect.Effect<boolean, FSUtil.Error> {
+function copyMissing(fs: FSUtil.Interface, from: string, to: string): Effect.Effect<void, FSUtil.Error> {
   return Effect.gen(function* () {
     const entries = yield* fs.readDirectory(from)
-    const results = yield* Effect.forEach(entries, (name) =>
-      Effect.gen(function* () {
-        const source = path.join(from, name)
-        const target = path.join(to, name)
-        const info = yield* fs.stat(source).pipe(Effect.option)
-        if (Option.isNone(info)) return false
-        if (info.value.type === "Directory") return yield* copyMissing(fs, source, target)
-        if (info.value.type !== "File") return false
-        if (!(yield* fs.existsSafe(target))) {
+    yield* Effect.forEach(
+      entries,
+      (name) =>
+        Effect.gen(function* () {
+          const source = path.join(from, name)
+          const target = path.join(to, name)
+          const info = yield* fs.stat(source).pipe(Effect.option)
+          if (Option.isNone(info)) return
+          if (info.value.type === "Directory") return yield* copyMissing(fs, source, target)
+          if (info.value.type !== "File" || (yield* fs.existsSafe(target))) return
           yield* fs.ensureDir(path.dirname(target))
           yield* fs.copyFile(source, target)
-          return true
-        }
-        return yield* Effect.all([fs.readFile(source), fs.readFile(target)]).pipe(
-          Effect.map(
-            ([left, right]) => left.length === right.length && left.every((byte, index) => byte === right[index]),
-          ),
-          Effect.orElseSucceed(() => false),
-        )
-      }),
+        }),
+      { discard: true },
     )
-    return results.every(Boolean)
   })
 }
 
