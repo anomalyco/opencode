@@ -29,6 +29,59 @@ async function stat(target: string) {
 
 export const directory = () => path.join("/tmp", `opencode-sandbox-mounts-${process.getuid?.()}`)
 
+async function trustedRegistry(registry: string) {
+  const info = await stat(registry)
+  return (
+    info?.isDirectory() &&
+    info.uid === BigInt(process.getuid?.() ?? -1) &&
+    (info.mode & 0o077n) === 0n &&
+    (await fs.realpath(registry)) === registry
+  )
+}
+
+function withRegistry<A>(registry: string, run: () => Promise<A>) {
+  return Flock.withLock("mount-targets", run, { dir: registry, timeoutMs: 5_000 })
+}
+
+function markerPath(registry: string, target: string) {
+  return path.join(registry, createHash("sha256").update(target).digest("hex") + ".json")
+}
+
+async function readMarker(file: string): Promise<Marker | undefined> {
+  const text = await fs.readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (!missing(error)) throw error
+  })
+  return text === undefined ? undefined : JSON.parse(text)
+}
+
+/** Treat only the empty regular file recorded in the mount registry as absent. */
+export async function isConfigPlaceholder(
+  target: string,
+  registry = process.platform === "linux" ? directory() : undefined,
+) {
+  if (!registry || !["opencode.json", "opencode.jsonc"].includes(path.basename(target))) return false
+  try {
+    const candidate = await stat(target)
+    if (!candidate?.isFile() || candidate.size !== 0n || !(await trustedRegistry(registry))) return false
+    return await withRegistry(registry, async () => {
+      const parent = await fs.realpath(path.dirname(target))
+      const canonical = path.join(parent, path.basename(target))
+      const marker = await readMarker(markerPath(registry, canonical))
+      if (marker?.kind !== "file" || !marker.owners.length) return false
+      const current = await stat(canonical)
+      return (
+        !!current?.isFile() &&
+        current.size === 0n &&
+        matches(marker.target, identity(current)) &&
+        matches(marker.parent, identity(await fs.stat(parent, { bigint: true })))
+      )
+    })
+  } catch {
+    // Unverifiable registry state must not hide a real config file.
+    return false
+  }
+}
+
 export async function acquire<A>(
   registry: string,
   build: (register: (target: string, kind?: Kind) => Promise<boolean>) => Promise<A>,
@@ -36,26 +89,10 @@ export async function acquire<A>(
   await fs.mkdir(registry, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== "EEXIST") throw error
   })
-  const info = await fs.lstat(registry)
-  if (
-    !info.isDirectory() ||
-    info.uid !== process.getuid?.() ||
-    info.mode & 0o077 ||
-    (await fs.realpath(registry)) !== registry
-  )
-    throw new Error("Unsafe sandbox mount registry")
+  if (!(await trustedRegistry(registry))) throw new Error("Unsafe sandbox mount registry")
 
   const owner = randomUUID()
   const targets: string[] = []
-  const lock = <T>(fn: () => Promise<T>) => Flock.withLock("mount-targets", fn, { dir: registry, timeoutMs: 5_000 })
-  const markerPath = (target: string) =>
-    path.join(registry, createHash("sha256").update(target).digest("hex") + ".json")
-  const read = async (file: string): Promise<Marker | undefined> => {
-    const text = await fs.readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => {
-      if (!missing(error)) throw error
-    })
-    return text === undefined ? undefined : JSON.parse(text)
-  }
   const write = async (file: string, value: Marker) => {
     const temporary = `${file}.${owner}`
     await fs.writeFile(temporary, JSON.stringify(value), { mode: 0o600 })
@@ -68,10 +105,10 @@ export async function acquire<A>(
     if (!existing && !kind) return false
     const parent = path.dirname(target)
     if ((await fs.realpath(parent)) !== parent) throw new Error(`Sandbox mount parent is a symlink: ${parent}`)
-    const file = markerPath(target)
+    const file = markerPath(registry, target)
     const parentIdentity = identity(await fs.stat(parent, { bigint: true }))
     if (existing) {
-      const marker = await read(file)
+      const marker = await readMarker(file)
       if (!marker || !matches(marker.parent, parentIdentity) || !matches(marker.target, identity(existing)))
         return false
       marker.owners.push(owner)
@@ -107,8 +144,8 @@ export async function acquire<A>(
 
   const clean = async () => {
     for (const target of targets.toReversed()) {
-      const file = markerPath(target)
-      const marker = await read(file)
+      const file = markerPath(registry, target)
+      const marker = await readMarker(file)
       if (!marker?.owners.includes(owner)) continue
       marker.owners = marker.owners.filter((item) => item !== owner)
       if (marker.owners.length) {
@@ -119,7 +156,7 @@ export async function acquire<A>(
       await fs.unlink(file)
     }
   }
-  const value = await lock(async () => {
+  const value = await withRegistry(registry, async () => {
     try {
       return await build(register)
     } catch (error) {
@@ -128,7 +165,7 @@ export async function acquire<A>(
     }
   })
   let closing: Promise<void> | undefined
-  return { value, release: () => (closing ??= targets.length ? lock(clean) : Promise.resolve()) }
+  return { value, release: () => (closing ??= targets.length ? withRegistry(registry, clean) : Promise.resolve()) }
 }
 
 async function remove(target: string, marker: Marker) {

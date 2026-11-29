@@ -12,6 +12,14 @@ import type { Options } from "../config.js"
 
 export const names = ["opencode.json", "opencode.jsonc"]
 
+export const isSandboxPlaceholder = (file: string) =>
+  process.platform === "linux"
+    ? Effect.promise(async () => {
+        const { LinuxMountTargets } = await import("../sandbox/linux-mount-targets.js")
+        return LinuxMountTargets.isConfigPlaceholder(file)
+      })
+    : Effect.succeed(false)
+
 /** Eligible sources in priority order, including paths that may appear later. */
 export interface Sources {
   readonly system?: { readonly path: AbsolutePath; readonly present: boolean }

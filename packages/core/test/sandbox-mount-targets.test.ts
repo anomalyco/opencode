@@ -58,3 +58,27 @@ test("failed preparation cleans up while release preserves replaced files and po
   expect(await fs.readFile(path.join(directory, "keep"), "utf8")).toBe("user data")
   expect(await fs.readdir(registry)).toEqual([])
 })
+
+test("recognizes only the tracked empty config inode, including through a parent alias", async () => {
+  await using temporary = await tmpdir()
+  const registry = path.join(temporary.path, "registry")
+  const workspace = path.join(temporary.path, "workspace")
+  const alias = path.join(temporary.path, "alias")
+  await fs.mkdir(workspace)
+  await fs.symlink(workspace, alias, "dir")
+  const json = path.join(workspace, "opencode.json")
+  const jsonc = path.join(workspace, "opencode.jsonc")
+  await fs.writeFile(json, "")
+  const lease = await LinuxMountTargets.acquire(registry, (register) => register(jsonc, "file"))
+  try {
+    expect(await LinuxMountTargets.isConfigPlaceholder(json, registry)).toBe(false)
+    expect(await LinuxMountTargets.isConfigPlaceholder(jsonc, registry)).toBe(true)
+    expect(await LinuxMountTargets.isConfigPlaceholder(path.join(alias, "opencode.jsonc"), registry)).toBe(true)
+    await fs.rename(jsonc, path.join(workspace, "original"))
+    await fs.writeFile(jsonc, "")
+    expect(await LinuxMountTargets.isConfigPlaceholder(jsonc, registry)).toBe(false)
+  } finally {
+    await lease.release()
+  }
+  expect(await fs.readFile(jsonc, "utf8")).toBe("")
+})

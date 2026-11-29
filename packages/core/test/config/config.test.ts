@@ -3,6 +3,7 @@ import fs from "fs/promises"
 import { describe, expect, test } from "bun:test"
 import { Arbitrary, Effect, Fiber, Layer, Logger, Schema, Stream, Tracer } from "effect"
 import { Config } from "@opencode/core/config"
+import { LinuxMountTargets } from "@opencode/core/sandbox/linux-mount-targets"
 import { ConfigDiscovery } from "@opencode/core/config/discovery"
 import { ConfigIntegration } from "@opencode/core/config/integration"
 import { Directory, Document, type Entry, Event, Info } from "@opencode/schema/config"
@@ -83,6 +84,49 @@ function testLayer(
   // memoized instance the built graph uses.
   return Layer.mergeAll(built, watcher)
 }
+
+if (process.platform === "linux")
+  it.live("ignores tracked config mount targets when loading and updating config", () =>
+    withTempDir((tmp) => {
+      const global = path.join(tmp.path, "global")
+      const workspace = path.join(tmp.path, "workspace")
+      const projectConfig = path.join(workspace, "opencode.json")
+      const json = path.join(global, "opencode.json")
+      const jsonc = path.join(global, "opencode.jsonc")
+      const warnings: unknown[] = []
+      const logger = Logger.map(Logger.formatStructured, (entry) => {
+        if (entry.annotations.source === projectConfig || entry.annotations.source === jsonc) warnings.push(entry)
+      })
+      return Effect.gen(function* () {
+        yield* Effect.promise(async () => {
+          await fs.mkdir(global)
+          await fs.mkdir(workspace)
+          await fs.writeFile(json, '{"shell":"before"}')
+        })
+        yield* Effect.acquireRelease(
+          Effect.promise(() =>
+            LinuxMountTargets.acquire(LinuxMountTargets.directory(), async (register) => {
+              await register(projectConfig, "file")
+              await register(jsonc, "file")
+            }),
+          ),
+          (lease) => Effect.promise(lease.release),
+        )
+        yield* Effect.gen(function* () {
+          const config = yield* Config.Service
+          expect(Config.latest(yield* config.entries(), "shell")).toBe("before")
+          yield* config.update!({ shell: "after" })
+          expect(JSON.parse(yield* Effect.promise(() => fs.readFile(json, "utf8")))).toEqual({ shell: "after" })
+          expect(yield* Effect.promise(() => fs.readFile(jsonc, "utf8"))).toBe("")
+          expect(yield* Effect.promise(() => fs.readFile(projectConfig, "utf8"))).toBe("")
+          yield* Effect.promise(() => fs.unlink(json))
+          const update = yield* Effect.flip(config.update!({ shell: "retry" }))
+          expect(update.message).toContain("Retry after it exits")
+          expect(warnings).toEqual([])
+        }).pipe(Effect.provide(testLayer(workspace, global)))
+      }).pipe(Effect.provide(Logger.layer([logger])))
+    }),
+  )
 
 const tool = (effect: "allow" | "deny") => ({ action: "tool.use", resource: "shell:*", effect })
 
