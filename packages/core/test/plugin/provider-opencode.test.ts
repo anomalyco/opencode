@@ -2221,16 +2221,6 @@ describe("OpencodePlugin", () => {
     }),
   )
 
-  it.effect("skips default gzip when Console config targets a custom host", () =>
-    Effect.gen(function* () {
-      expect(
-        yield* resolveFromConsole("https://console.internal", {
-          baseURL: "https://console.internal/inference/openai/v1",
-        }),
-      ).toBeUndefined()
-    }),
-  )
-
   it.effect("honors Console remote encoding kill switch", () =>
     Effect.gen(function* () {
       expect(

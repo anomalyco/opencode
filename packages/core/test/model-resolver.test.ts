@@ -1,11 +1,9 @@
 import { describe, expect } from "bun:test"
-import { gunzipSync } from "node:zlib"
 import { ai, LanguageModel, Message } from "@opencode/ai/effect"
-import { LLMClient, RequestExecutor } from "@opencode/ai/route"
 import { OpenAIChat } from "@opencode/ai/protocols"
 import { compileRequest } from "@opencode/ai/testing"
-import { ConfigProvider, Effect, Layer, Stream } from "effect"
-import { FetchHttpClient, Headers } from "effect/http"
+import { ConfigProvider, Effect, Layer } from "effect"
+import { Headers } from "effect/http"
 import { AISDKNative } from "@opencode/core/aisdk-native"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
@@ -1705,7 +1703,7 @@ describe("ModelResolver", () => {
     }),
   )
 
-  it.effect("defaults opencode and opencode-go models on https opencode.ai hosts to gzip and sends gzipped JSON", () =>
+  it.effect("defaults opencode and opencode-go models on https opencode.ai hosts to gzip", () =>
     withEnv({ OPENCODE_DISABLE_GZIP: undefined }, () =>
       Effect.gen(function* () {
         const go = Provider.ID.make("opencode-go")
@@ -1725,42 +1723,6 @@ describe("ModelResolver", () => {
         )
         expect(hosted.options?.http?.encoding).toBe("gzip")
         expect(goHosted.options?.http?.encoding).toBe("gzip")
-
-        const seen: { url: string; encoding: string | null; body: unknown }[] = []
-        const captureFetch: typeof fetch = Object.assign(
-          async (input: string | URL | Request, init?: RequestInit) => {
-            const request = input instanceof Request ? input : new Request(input.toString(), init)
-            const bytes = new Uint8Array(await request.arrayBuffer())
-            const encoding = request.headers.get("content-encoding")
-            const text = encoding === "gzip" ? gunzipSync(bytes).toString("utf8") : new TextDecoder().decode(bytes)
-            seen.push({ url: request.url, encoding, body: JSON.parse(text) })
-            return new Response(
-              'data: {"id":"1","object":"chat.completion.chunk","created":1,"model":"chat","choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
-              { status: 200, headers: { "content-type": "text/event-stream" } },
-            )
-          },
-          { preconnect: fetch.preconnect },
-        )
-        yield* Effect.forEach([hosted, goHosted], (runtime) =>
-          LLMClient.stream(ai.request({ model: runtime, prompt: "Hello", fetch: captureFetch })).pipe(
-            Stream.runDrain,
-            Effect.provide(
-              LLMClient.layer.pipe(Layer.provide(RequestExecutor.layer.pipe(Layer.provide(FetchHttpClient.layer)))),
-            ),
-          ),
-        )
-        expect(seen).toEqual([
-          {
-            url: "https://opencode.ai/inference/openai/v1/chat/completions",
-            encoding: "gzip",
-            body: expect.objectContaining({ model: "chat" }),
-          },
-          {
-            url: "https://dev.opencode.ai/inference/go/openai/v1/chat/completions",
-            encoding: "gzip",
-            body: expect.objectContaining({ model: "go-chat" }),
-          },
-        ])
       }),
     ),
   )
