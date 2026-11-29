@@ -37,6 +37,7 @@ import {
   Duration,
   Effect,
   Exit,
+  Fiber,
   Option,
   PlatformError,
   Queue,
@@ -286,7 +287,7 @@ export interface Connection {
   readonly skills: Skills | undefined
   readonly onClose: (callback: (reason: string) => void) => void
   readonly onSessionExpired: (callback: () => void) => void
-  readonly onToolsChanged: (callback: () => void) => void
+  readonly onToolsChanged: (callback: () => Fiber.Fiber<void> | void) => void
   readonly onPromptsChanged: (callback: () => void) => void
   readonly onResourcesChanged: (callback: () => void) => void
 }
@@ -370,6 +371,7 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
   const timeout: (typeof ConfigMCP.Server.Type)["timeout"] =
     target.type === "attached" ? { execution: ATTACHED_EXECUTION_TIMEOUT } : target.config.timeout
   const protocol = target.type === "attached" ? (target.protocol ?? "legacy") : (target.config.protocol ?? "auto")
+  let toolsRefresh: Fiber.Fiber<void> | void
   const changed = { tools: () => {}, prompts: () => {}, resources: () => {} }
   const listChanged = (key: keyof typeof changed) => ({
     autoRefresh: false,
@@ -982,6 +984,8 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
           ),
           Effect.mapError(failure),
           Effect.tapError((error) => Effect.logWarning("failed to call MCP tool", { server, error: error.message })),
+          // Settle tool changes announced before this response so the next step sees the new catalog.
+          Effect.tap(() => (toolsRefresh ? Fiber.await(toolsRefresh) : Effect.void)),
           Effect.map(toCallToolResult),
         )
       },
@@ -992,7 +996,9 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
         session.expired = callback
       },
       onToolsChanged: (callback) => {
-        changed.tools = callback
+        changed.tools = () => {
+          toolsRefresh = callback()
+        }
       },
       onPromptsChanged: (callback) => {
         changed.prompts = callback

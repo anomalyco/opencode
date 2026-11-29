@@ -51,7 +51,7 @@ const unlisted = skillEntry("billing/disputes", { "SKILL.md": DISPUTES })
 /**
  * Tools: `echo` answers with what it received (arguments as structured content, `text` as text, plus the session and
  * whether a progress token came along); `confirm` asks for a URL elicitation; `ask` asks for a form; `agree` for one with no fields;
- * `roots` asks for the client's roots; `change` adds a tool and announces it through `changed`; `result` answers with
+ * `roots` asks for the client's roots; `change` adds a tool (or removes the last one) and announces it through `changed`; `result` answers with
  * the result its `result` argument holds; `typed` declares an output schema.
  */
 export function make(spec: Spec, state: State, changed: () => void) {
@@ -172,7 +172,8 @@ export function make(spec: Spec, state: State, changed: () => void) {
       case "typed":
         return Promise.resolve({ content: [], structuredContent: { ok: true } })
       case "change":
-        state.added.push(`added_${state.added.length + 1}`)
+        if (args.remove === true) state.added.pop()
+        else state.added.push(`added_${state.added.length + 1}`)
         changed()
         return Promise.resolve({ content: [{ type: "text" as const, text: "changed" }] })
       default:

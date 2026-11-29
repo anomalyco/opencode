@@ -2,7 +2,7 @@ export * as McpConnection from "./connection.js"
 
 import type { AuthProvider } from "@modelcontextprotocol/client"
 import type { Mcp } from "@opencode/schema/mcp"
-import { absurd, Cause, Effect, Exit, Scope } from "effect"
+import { absurd, Cause, Effect, Exit, type Fiber, Scope } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { Environment } from "../environment/index.js"
 import { KeyedMutex } from "../effect/keyed-mutex.js"
@@ -85,7 +85,7 @@ export interface Input {
    */
   readonly endpointLoads: KeyedMutex.KeyedMutex<string>
   /** Runs callbacks from the live connection. */
-  readonly callbacks: (effect: Effect.Effect<void>) => unknown
+  readonly callbacks: (effect: Effect.Effect<void>) => Fiber.Fiber<void>
   /** Runs recovery that a background request triggered. */
   readonly fork: (effect: Effect.Effect<void>) => unknown
   readonly events: Events

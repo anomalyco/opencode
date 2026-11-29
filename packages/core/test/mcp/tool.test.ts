@@ -13,7 +13,7 @@ import { permissionLayer } from "../lib/permission"
 import { codeModeListings, executeTool, registerToolPlugin, toolIdentity } from "../lib/tool"
 import { serve } from "./fixture/http"
 import { README } from "./fixture/server"
-import { remote, until, world } from "./harness"
+import { remote, stdio, until, world } from "./harness"
 
 const it = testEffect(Layer.empty)
 const SESSION = Session.ID.make("ses_mcp_tool")
@@ -176,6 +176,51 @@ describe("MCP tools", () => {
         error: { type: "permission.rejected", message: "Search the docs instead" },
       })
       expect(server.seen.calls).toEqual(["echo"])
+    }),
+  )
+
+  for (const era of ["legacy", "modern"] as const)
+    for (const codemode of [false, true])
+      it.live(`expose announced tools in the next step (${era}, codemode=${codemode})`, () =>
+        Effect.gen(function* () {
+          const places = yield* world
+          const place = yield* places.open({ servers: { fixture: stdio({ era }, { codemode }) } })
+          const listed = Effect.gen(function* () {
+            yield* place.mcpTool.flush
+            const snapshot = yield* place.tools.snapshot()
+            if (!codemode) return snapshot.definitions.map((tool) => tool.name)
+            if (!snapshot.codeModeCatalog) throw new Error("Expected a Code Mode catalog")
+            return codeModeListings(snapshot.codeModeCatalog).map((tool) => tool.path)
+          })
+          const added = codemode ? "fixture.added_1" : "fixture_added_1"
+          expect(yield* listed).not.toContain(added)
+          yield* place.mcp.callTool({ server: "fixture", name: "change" })
+          expect(yield* listed).toContain(added)
+          yield* place.mcp.callTool({ server: "fixture", name: "change", args: { remove: true } })
+          expect(yield* listed).not.toContain(added)
+        }),
+      )
+
+  it.live("finish tool calls while unrelated prompt discovery is pending", () =>
+    Effect.gen(function* () {
+      const server = yield* serve({ era: "legacy" })
+      const started = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      server.intercept(async (_, body) => {
+        if (body?.method === "prompts/list") {
+          started.resolve()
+          await release.promise
+        }
+        return undefined
+      })
+      yield* Effect.gen(function* () {
+        const places = yield* world
+        const place = yield* places.open({ servers: { fixture: remote(server.url) } })
+        yield* place.settled("fixture")
+        yield* Effect.promise(() => started.promise)
+        const result = yield* place.mcp.callTool({ server: "fixture", name: "echo", args: { text: "hello" } })
+        expect(result.content).toEqual([text("hello")])
+      }).pipe(Effect.ensuring(Effect.sync(() => release.resolve())))
     }),
   )
 
