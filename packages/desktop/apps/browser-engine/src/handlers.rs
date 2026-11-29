@@ -1398,21 +1398,31 @@ pub fn native_key_code(vk: i32, _mac: i32) -> i32 {
 
 #[cfg(windows)]
 pub fn native_key_code(vk: i32, _mac: i32) -> i32 {
+    if vk == 0 {
+        return 0;
+    }
     use windows::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VK_TO_VSC_EX, MapVirtualKeyW};
     let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC_EX) };
+    if scan == 0 {
+        return 0;
+    }
     // Extended keys (arrows, Home, Delete…) come back as 0xE0nn; lParam bit 24 marks them.
     let extended = u32::from(scan & 0xFF00 == 0xE000) << 24;
     (((scan & 0xFF) << 16) | extended | 1) as i32
 }
 
+/// Windows virtual-key code for a character on a US layout, or `0` (`VKEY_UNKNOWN`) so raw
+/// codepoints never collide with navigation/media VK codes (e.g. `'('` = `0x28` = `VK_DOWN`).
 pub fn ascii_vk(ch: char) -> i32 {
     match ch {
         'a'..='z' | 'A'..='Z' => ch.to_ascii_uppercase() as i32,
-        '0'..='9' => ch as i32,
+        '0' | ')' => 0x30, '1' | '!' => 0x31, '2' | '@' => 0x32, '3' | '#' => 0x33,
+        '4' | '$' => 0x34, '5' | '%' => 0x35, '6' | '^' => 0x36, '7' | '&' => 0x37,
+        '8' | '*' => 0x38, '9' | '(' => 0x39,
         ' ' => 0x20, '-' | '_' => 0xBD, '=' | '+' => 0xBB, '[' | '{' => 0xDB,
         ']' | '}' => 0xDD, '\\' | '|' => 0xDC, ';' | ':' => 0xBA, '\'' | '"' => 0xDE,
         ',' | '<' => 0xBC, '.' | '>' => 0xBE, '/' | '?' => 0xBF, '`' | '~' => 0xC0,
-        _ => ch as i32,
+        _ => 0,
     }
 }
 
