@@ -7658,7 +7658,26 @@ body {
 }
 
 [data-page="stats"] [data-slot="rank-controls"] button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   white-space: nowrap;
+}
+
+[data-page="stats"] [data-slot="rank-swatch"] {
+  display: inline-block;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+
+[data-page="stats"] [data-slot="rank-swatch"][data-tone="open"] {
+  background: var(--rank-open);
+}
+
+[data-page="stats"] [data-slot="rank-swatch"][data-tone="proprietary"] {
+  background: var(--rank-proprietary);
 }
 
 [data-page="stats"] [data-component="rank-select"] {
@@ -7698,42 +7717,11 @@ body {
   background: var(--stats-layer-2);
 }
 
-[data-page="stats"] [data-slot="rank-legend"] {
-  display: flex;
-  align-items: center;
-  gap: 20px;
-  margin-top: 24px;
-  color: var(--stats-muted);
-  font-size: 12px;
-  line-height: 16px;
-}
-
-[data-page="stats"] [data-slot="rank-legend"] > span {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-[data-page="stats"] [data-slot="rank-legend"] i {
-  display: inline-block;
-  width: 10px;
-  height: 10px;
-  border-radius: 2px;
-}
-
-[data-page="stats"] [data-slot="rank-legend"] i[data-tone="open"] {
-  background: var(--rank-open);
-}
-
-[data-page="stats"] [data-slot="rank-legend"] i[data-tone="proprietary"] {
-  background: var(--rank-proprietary);
-}
-
 [data-page="stats"] [data-component="rank-chart"] {
   display: grid;
   gap: 8px;
   min-width: 0;
-  margin-top: 16px;
+  margin-top: 28px;
 }
 
 :where([data-page="stats"] [data-component="rank-chart"]) :where(th, td) {
@@ -7830,17 +7818,6 @@ body {
   width: 16px;
   height: 16px;
   color: var(--stats-muted);
-}
-
-[data-page="stats"] [data-slot="rank-badge"] {
-  flex: none;
-  padding: 1px 5px;
-  border: 1px solid color-mix(in srgb, var(--rank-open) 38%, transparent);
-  color: var(--rank-open);
-  font-size: 10px;
-  font-weight: 600;
-  line-height: 14px;
-  letter-spacing: 0.04em;
 }
 
 [data-page="stats"] [data-component="rank-bar"] {

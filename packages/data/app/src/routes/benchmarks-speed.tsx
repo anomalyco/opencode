@@ -27,10 +27,10 @@ function formatTtfb(ms: number) {
 }
 
 function WeightToggle(props: { value: WeightFilter; onChange: (value: WeightFilter) => void; label: string }) {
-  const options: readonly { id: WeightFilter; label: string }[] = [
+  const options: readonly { id: WeightFilter; label: string; tone?: "open" | "proprietary" }[] = [
     { id: "all", label: "All" },
-    { id: "open", label: "Open" },
-    { id: "proprietary", label: "Closed" },
+    { id: "open", label: "Open", tone: "open" },
+    { id: "proprietary", label: "Closed", tone: "proprietary" },
   ]
   return (
     <div data-component="usage-filter" data-variant="range" role="group" aria-label={props.label}>
@@ -42,6 +42,9 @@ function WeightToggle(props: { value: WeightFilter; onChange: (value: WeightFilt
             aria-pressed={props.value === option.id}
             onClick={() => props.onChange(option.id)}
           >
+            <Show when={option.tone}>
+              {(tone) => <i data-slot="rank-swatch" data-tone={tone()} aria-hidden="true" />}
+            </Show>
             {option.label}
           </button>
         )}
@@ -75,8 +78,8 @@ export function BenchmarksSection(props: { series: BenchmarkSeries[]; catalogLab
     <section id="benchmarks" data-section="benchmarks">
       <SectionHeading
         href="#benchmarks"
-        title="Coding Benchmarks"
-        description="Official coding benchmark scores from models.dev."
+        title="Benchmarks"
+        description="Published scores by model."
         action={
           <div data-slot="rank-controls">
             <Show when={props.series.length > 0}>
@@ -114,17 +117,7 @@ export function BenchmarksSection(props: { series: BenchmarkSeries[]; catalogLab
           </div>
         }
       >
-        <div data-slot="rank-legend" aria-hidden="true">
-          <span>
-            <i data-tone="open" />
-            Open weights
-          </span>
-          <span>
-            <i data-tone="proprietary" />
-            Proprietary
-          </span>
-        </div>
-        <table data-component="rank-chart" role="table" aria-label={`${currentSeries()?.label ?? "Coding Benchmarks"} rankings`}>
+        <table data-component="rank-chart" role="table" aria-label={`${currentSeries()?.label ?? "Benchmarks"} rankings`}>
           <thead role="rowgroup">
             <tr data-slot="rank-heading" role="row">
               <th data-column="rank" role="columnheader" scope="col">
@@ -164,9 +157,6 @@ export function BenchmarksSection(props: { series: BenchmarkSeries[]; catalogLab
                     >
                       <ProviderIcon id={providerIconId(item.lab)} class="rank-provider-icon" />
                       <span data-slot="rank-model-name">{item.name}</span>
-                      <Show when={item.openWeights}>
-                        <span data-slot="rank-badge">OPEN</span>
-                      </Show>
                     </a>
                   </th>
                   <td data-column="bar" role="cell">
@@ -228,7 +218,7 @@ export function ModelSpeedSection(props: { data: HomeSpeedEntry[] }) {
       <SectionHeading
         href="#model-speed"
         title="Model Speed"
-        description="Real-world output throughput and time to first token across OpenCode (past 7 days)."
+        description="Output speed and latency by model."
         action={
           <div data-slot="rank-controls">
             <div data-component="usage-filter" data-variant="range" role="group" aria-label="Speed metric">
@@ -275,16 +265,6 @@ export function ModelSpeedSection(props: { data: HomeSpeedEntry[] }) {
           </div>
         }
       >
-        <div data-slot="rank-legend" aria-hidden="true">
-          <span>
-            <i data-tone="open" />
-            Open weights
-          </span>
-          <span>
-            <i data-tone="proprietary" />
-            Proprietary
-          </span>
-        </div>
         <table data-component="rank-chart" role="table" aria-label="Model speed rankings">
           <thead role="rowgroup">
             <tr data-slot="rank-heading" role="row">
@@ -330,9 +310,6 @@ export function ModelSpeedSection(props: { data: HomeSpeedEntry[] }) {
                       >
                         <ProviderIcon id={providerIconId(item.provider)} class="rank-provider-icon" />
                         <span data-slot="rank-model-name">{item.name}</span>
-                        <Show when={item.openWeights}>
-                          <span data-slot="rank-badge">OPEN</span>
-                        </Show>
                       </a>
                     </th>
                     <td data-column="bar" role="cell">
