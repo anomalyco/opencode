@@ -230,6 +230,7 @@ it.effect("generates a title from the sole user message and renames the session"
     expect(requests[0]?.tools).toEqual([])
     expect(requests[0]?.system.map((part) => part.text)).toEqual(["You are a title generator."])
     expect(JSON.stringify(requests[0]?.messages)).toContain("Help me debug the failing build")
+    expect(JSON.stringify(requests[0]?.messages)).not.toContain("Current title:")
     const renamed = yield* store.get(sessionID)
     expect(renamed?.title).toBe("Generated Title")
     expect(renamed?.tokens).toEqual({ input: 10, output: 4, reasoning: 2, cache: { read: 3, write: 2 } })
@@ -607,6 +608,8 @@ it.effect("regenerates an existing title using the title agent", () =>
     expect(JSON.stringify(requests[0]?.messages)).toContain("Investigate the login failure")
     expect(JSON.stringify(requests[0]?.messages)).toContain("The actual issue is expired OAuth credentials.")
     expect(JSON.stringify(requests[0]?.messages)).toContain("Switch to fixing OAuth token refresh")
+    expect(JSON.stringify(requests[0]?.messages)).toContain("Current title: Original title")
+    expect(JSON.stringify(requests[0]?.messages)).toContain("Reply with only a different title.")
     expect(JSON.stringify(requests[0]?.messages)).not.toContain("Private reasoning that should not appear")
     expect((yield* store.get(sessionID))?.title).toBe("Generated Title")
   }),
