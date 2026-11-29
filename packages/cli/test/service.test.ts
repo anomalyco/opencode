@@ -518,6 +518,52 @@ test("configured managed service port overrides the channel default", async () =
   }
 }, 30_000)
 
+// Naming the holder needs lsof, and Windows cannot answer the question at all, so the default port only moves there.
+test.skipIf(process.platform === "win32" || !Bun.which("lsof"))(
+  "the default service port held by an unrelated program moves the service to a free port it keeps",
+  async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-service-default-port-"))
+    const config = path.join(root, "config", "opencode", "service-local.json")
+    const registration = path.join(root, "state", "opencode", "service-local.json")
+    await fs.mkdir(path.dirname(config), { recursive: true })
+    const port = ServiceConfig.defaultPort()
+    // A local service already running on this machine holds the default port as an opencode owner, which is the
+    // case that must wait for the bind race instead, so there is nothing to observe here.
+    using listener = foreignListener(port)
+    if (listener === undefined) return
+    const owner = Bun.spawn([process.execPath, path.join(import.meta.dir, "../src/index.ts"), "serve", "--service"], {
+      env: { ...serviceEnv(root), OPENCODE_PRINT_LOGS: "1" },
+      stderr: "pipe",
+      stdout: "ignore",
+    })
+    const stderr = new Response(owner.stderr).text()
+    try {
+      const info = await waitForInfo(registration)
+      const chosen = Number(new URL(info.url).port)
+      expect(chosen).not.toBe(port)
+      expect(await Bun.file(config).json()).toMatchObject({ port: chosen })
+      // Clients discover the service from its registration file, so they follow the moved port.
+      const endpoint = await Effect.runPromise(
+        Service.discover({ file: registration }).pipe(
+          Effect.filterOrFail((value) => value !== undefined),
+          Effect.retry({ times: 200, schedule: Schedule.spaced("50 millis") }),
+          Effect.provide(NodeFileSystem.layer),
+        ),
+      )
+      expect(endpoint.url).toBe(info.url)
+      await Effect.runPromise(Service.stop({ file: registration }).pipe(Effect.provide(NodeFileSystem.layer)))
+      expect(await waitForExit(owner)).toBe(true)
+      expect(await stderr).toContain(`default service port ${port} is in use by PID ${process.pid} (`)
+      expect(await stderr).toContain(`; using port ${chosen}`)
+    } finally {
+      owner.kill("SIGTERM")
+      await owner.exited
+      await fs.rm(root, { recursive: true, force: true })
+    }
+  },
+  30_000,
+)
+
 test.each([
   { args: [], origins: ["http://192.0.2.10:3001", "https://configured.example.com"] },
   {
@@ -849,6 +895,15 @@ async function availablePort() {
   await server.stop(true)
   if (port === undefined) throw new Error("Server did not bind a port")
   return port
+}
+
+/** Holds a port the way an unrelated program would, or reports that something already holds it. */
+function foreignListener(port: number) {
+  try {
+    return Bun.serve({ hostname: "127.0.0.1", port, fetch: () => new Response("unrelated") })
+  } catch {
+    return undefined
+  }
 }
 
 /** A registration watched in-process. `stops` advances the test clock until the watch shuts the server down. */

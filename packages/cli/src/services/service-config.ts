@@ -192,6 +192,12 @@ const write = Effect.fn("cli.service-config.write")(function* (value: Info) {
   yield* fs.rename(temp, configFile).pipe(Effect.retry({ times: 20, schedule: Schedule.spaced("10 millis") }))
 })
 
+// The service keeps the port it actually bound, so later starts look for it there and a client that cannot
+// configure a port is never left waiting on an address nobody serves.
+export const port = Effect.fn("cli.service-config.port")(function* (value: number) {
+  yield* write({ ...(yield* read()), port: value })
+})
+
 export const password = Effect.fn("cli.service-config.password")(function* (value?: string) {
   const existing = yield* read()
   if (value === undefined && existing.password) return existing.password

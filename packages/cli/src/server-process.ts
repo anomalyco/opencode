@@ -13,6 +13,7 @@ import { HttpServer } from "effect/http"
 import { NetAddress } from "effect/net"
 import { Env } from "./env"
 import { PortOwner } from "./services/port-owner"
+import { PortProbe } from "./services/port-probe"
 import { ServiceConfig } from "./services/service-config"
 import { RetainedImage } from "./services/retained-image"
 import { ServiceRegistration } from "./services/service-registration"
@@ -70,12 +71,18 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
       const registrationFile = options.mode === "service" ? yield* ServiceConfig.registrationFile() : undefined
       const config = options.mode === "service" ? yield* ServiceConfig.read() : {}
       const hostname = options.hostname ?? config.hostname ?? "127.0.0.1"
-      const port = options.port ?? config.port ?? (options.mode === "service" ? ServiceConfig.defaultPort() : undefined)
-      const findIncumbent =
+      const configured = options.port ?? config.port
+      // A channel default lives inside the ephemeral range on Linux, so an unrelated program can be holding it.
+      const implicit = configured === undefined && options.mode === "service" ? ServiceConfig.defaultPort() : undefined
+      const incumbent = (port: number | undefined) =>
         registrationFile !== undefined && port !== undefined
           ? Service.incumbent({ file: registrationFile, url: serviceURL(hostname, port) })
           : undefined
-      if (findIncumbent !== undefined && (yield* findIncumbent) !== undefined) return
+      const registered = incumbent(configured ?? implicit)
+      if (registered !== undefined && (yield* registered) !== undefined) return
+      // A port the user configured is theirs to change, so only the implicit default moves off an occupied port.
+      const port = implicit === undefined ? configured : yield* bindable(implicit, hostname)
+      const findIncumbent = incumbent(port)
       // Desktop can launch the service directly without injecting its saved environment.
       Object.assign(process.env, ServiceConfig.processEnv(config.env))
       // Keep a package-manager or curl install replaceable while the service runs; Desktop updates its own copy.
@@ -221,6 +228,29 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
     }).pipe(Effect.annotateLogs({ role: "server" })),
   )
 })
+
+// The implicit default port only moves when a program that is not opencode holds it: contenders race for the same
+// port on purpose and the bind retry loop settles that race, while an unrelated holder would fail every start.
+const bindable = Effect.fnUntraced(function* (port: number, hostname: string) {
+  if (yield* PortProbe.free(port, hostname)) return port
+  const found = yield* PortOwner.owner(port, hostname)
+  if (found === undefined || opencodeOwner(found)) return port
+  const fallback = yield* PortProbe.find(hostname)
+  if (fallback === undefined) return port
+  // Clients find the service through its registration file, so the port only has to reach later starts.
+  yield* ServiceConfig.port(fallback)
+  yield* Effect.logWarning(
+    `default service port ${port} is in use by ${PortOwner.label(found)}; using port ${fallback}`,
+  )
+  return fallback
+})
+
+// A contender runs this same opencode build, so its command line names opencode: the binary of an install, or the
+// checkout a source run is started from. A renamed build counts as foreign and moves the port once, which is
+// cheaper than waiting out the bind deadline on every start.
+function opencodeOwner(owner: PortOwner.Owner) {
+  return owner.command.includes("opencode")
+}
 
 function serviceURL(hostname: string, port: number) {
   return `http://${hostname.includes(":") ? `[${hostname}]` : hostname}:${port}`
