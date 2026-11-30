@@ -17,6 +17,7 @@ export type AppIconName =
   | "bubble-5"
   | "bullet-list"
   | "check"
+  | "check-large"
   | "check-small"
   | "checklist"
   | "chevron-double-right"
