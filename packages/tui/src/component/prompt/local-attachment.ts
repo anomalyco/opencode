@@ -127,9 +127,8 @@ export async function readKeptAttachments<T extends KeptFile>(
       if (!file.path) return name
       const content = await readFileBounded(file.path, MAX_LOCAL_ATTACHMENT_BYTES).catch(() => undefined)
       if (!content) return name
-      const extension = path.extname(file.path).toLowerCase()
       const type = Bun.file(file.path).type
-      const mime = mimeTypes[extension] ?? (type.startsWith("video/") ? type : `video/${extension.slice(1)}`)
+      const mime = type.startsWith("video/") ? type : `video/${path.extname(file.path).slice(1).toLowerCase()}`
       return { ...file, uri: `data:${mime};base64,${content.toString("base64")}` }
     }),
   )
