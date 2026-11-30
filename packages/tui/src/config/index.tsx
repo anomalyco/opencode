@@ -184,6 +184,9 @@ export const Info = Schema.Struct({
       permissions: Schema.optional(Schema.Literals(["prompt", "autoaccept"])).annotate({
         description: "Prompt for permission requests or accept them automatically",
       }),
+      agent_model: Schema.optional(Schema.Literals(["per-agent", "shared"])).annotate({
+        description: "Keep a separate model per agent or share one model across agents in a session",
+      }),
     }),
   ).annotate({ description: "Session transcript presentation settings" }),
   tabs: Schema.optional(
@@ -275,7 +278,8 @@ export type Resolved = Omit<Info, "attention" | "cursor" | "keybinds" | "leader"
     style: "block" | "underline" | "line" | "default"
     blinking: boolean
   }
-  session: Omit<NonNullable<Info["session"]>, "new_location" | "permissions" | "tps"> & {
+  session: Omit<NonNullable<Info["session"]>, "agent_model" | "new_location" | "permissions" | "tps"> & {
+    agent_model: "per-agent" | "shared"
     new_location: "launch" | "inherit"
     permissions: "prompt" | "autoaccept"
     tps: boolean
@@ -326,6 +330,7 @@ export function resolve(
     },
     session: {
       ...input.session,
+      agent_model: input.session?.agent_model ?? "per-agent",
       new_location: input.session?.new_location ?? "launch",
       permissions: input.session?.permissions ?? "prompt",
       tps: input.session?.tps ?? true,

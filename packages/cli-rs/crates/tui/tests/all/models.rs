@@ -922,6 +922,87 @@ fn a_closed_go_upsell_is_freed() {
     assert_eq!(Rc::strong_count(&marker), 1);
 }
 
+#[test]
+fn shared_agent_model_keeps_selection_across_unconfigured_agents() {
+    use opencode_api::memory::{Memory, Route as MemoryRoute};
+    let dir = "/project";
+    let location = json!({ "directory": dir, "project": { "id": "p", "directory": dir, "canonical": dir } });
+    let list = |data: Value| json!({ "location": location, "data": data });
+    let session = json!({
+        "id": "ses_shared", "title": "Shared", "agent": "build", "projectID": "p", "cost": 0,
+        "model": { "providerID": "demo", "id": "first", "variant": "low" },
+        "tokens": { "input": 0, "output": 0, "reasoning": 0, "cache": { "read": 0, "write": 0 } },
+        "time": { "created": 1, "updated": 1 }, "location": { "directory": dir },
+    });
+    let mut architect = support::agent("architect", "primary", false);
+    architect["model"] = json!({ "providerID": "demo", "id": "third", "variant": "high" });
+    let model = |id: &str, name: &str| {
+        support::merge(support::model("demo", id, name), json!({ "variants": [{ "id": "low" }, { "id": "high" }] }))
+    };
+    let mut routes = vec![
+        MemoryRoute::json("GET", "/api/location", 200, &location),
+        MemoryRoute::json("GET", "/api/session", 200, &json!({ "data": [session], "cursor": {} })),
+        MemoryRoute::json(
+            "GET",
+            "/api/agent",
+            200,
+            &list(json!([
+                support::agent("build", "primary", false),
+                support::agent("plan", "primary", false),
+                architect,
+            ])),
+        ),
+        MemoryRoute::json("GET", "/api/provider", 200, &list(json!([{ "id": "demo", "name": "Demo" }]))),
+        MemoryRoute::json(
+            "GET",
+            "/api/model",
+            200,
+            &list(json!([model("first", "First"), model("second", "Second"), model("third", "Third")])),
+        ),
+    ];
+    routes.extend(support::session_routes(&session));
+    let deps = Deps {
+        directory: dir.into(),
+        config: opencode_local::cli_config::Resolved::new(
+            support::component_info(json!({ "session": { "agent_model": "shared" } })),
+            |_| None,
+        ),
+        route: support::session_route("ses_shared"),
+        events: true,
+        ..support::deps(Arc::new(Memory::new(routes)))
+    };
+    let h = support::mount(100, 30, deps);
+    h.wait("session model loaded", || {
+        h.tui.local.current() == Some(Model::new("demo", "first")) && h.tui.local.variant().as_deref() == Some("low")
+    });
+
+    h.tui.local.set_agent("plan");
+    assert_eq!(h.tui.local.current(), Some(Model::new("demo", "first")));
+    assert_eq!(h.tui.local.variant().as_deref(), Some("low"));
+
+    h.tui.local.set(&Model::new("demo", "second"), false);
+    h.tui.local.set_variant(Some("high"));
+    h.tui.local.set_agent("build");
+    assert_eq!(h.tui.local.current(), Some(Model::new("demo", "second")));
+    assert_eq!(h.tui.local.variant().as_deref(), Some("high"));
+
+    h.tui.local.set_agent("architect");
+    assert_eq!(h.tui.local.current(), Some(Model::new("demo", "third")));
+    assert_eq!(h.tui.local.variant().as_deref(), Some("high"));
+
+    h.tui.local.set_agent("plan");
+    assert_eq!(h.tui.local.current(), Some(Model::new("demo", "second")));
+    assert_eq!(h.tui.local.variant().as_deref(), Some("high"));
+
+    h.tui.navigate(Route::Home);
+    h.tui.local.set_agent("build");
+    h.tui.local.set(&Model::new("demo", "second"), false);
+    h.tui.local.set_agent("plan");
+    assert_eq!(h.tui.local.current(), Some(Model::new("demo", "second")));
+    h.tui.local.set_agent("architect");
+    assert_eq!(h.tui.local.current(), Some(Model::new("demo", "third")));
+}
+
 fn assert_no_writes(fixture: &Server) {
     let seen = fixture.seen();
     assert!(seen.iter().all(|(method, _)| method == "GET"), "a dialog sent a mutating request: {seen:?}");

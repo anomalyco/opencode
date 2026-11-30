@@ -8,9 +8,10 @@ use std::sync::{Arc, mpsc};
 
 use opencode_api::client::Client;
 use opencode_api::generated::{
-    AgentInfo, AgentInfoMode, IntegrationInfo, LocationQueryInput, ModelInfo, ModelInfoStatus, ModelRef, ModelSpeed,
-    ProviderInfo, SessionInfo, UsageLimitsInfo,
+    AgentID, AgentInfo, AgentInfoMode, IntegrationInfo, LocationQueryInput, ModelInfo, ModelInfoStatus, ModelRef,
+    ModelSpeed, ProviderInfo, SessionInfo, UsageLimitsInfo,
 };
+use opencode_local::cli_config::AgentModel;
 use opencode_local::model_pref::{self, Model, ModelPreferences, Preference};
 use opencode_local::storage::Storage;
 use opencode_local::watch::Watch;
@@ -119,7 +120,9 @@ struct State {
     agent: Option<String>,
     agent_drafts: HashMap<String, Option<String>>,
     new_session: HashMap<String, Model>,
+    new_session_shared: HashMap<String, Model>,
     selections: HashMap<String, HashMap<String, Selection>>,
+    shared_selections: HashMap<String, Selection>,
     /// Per session: the agent and selection key a submit committed, until the session reports them
     /// (`pendingSelectionCommits`).
     commits: HashMap<String, (String, String)>,
@@ -318,7 +321,7 @@ impl Local {
         Disposer::new(bind!(listeners, |listeners| listeners.borrow_mut().retain(|(other, _)| *other != id)))
     }
 
-    fn notify(&self) {
+    pub(crate) fn notify(&self) {
         let listeners: Vec<_> = self.listeners.borrow().iter().map(|(_, listener)| listener.clone()).collect();
         for listener in listeners {
             listener();
@@ -572,7 +575,7 @@ impl Local {
         }
         let changed = self.agent().is_none_or(|agent| agent.id.0 != id);
         if changed {
-            self.remember();
+            self.remember(id);
         }
         let routed = self.route();
         {
@@ -628,11 +631,35 @@ impl Local {
         self.models(|models| models.first().map(|first| Model::new(&first.provider_id.0, &first.id)))
     }
 
+    fn primary_agent(&self, id: &str) -> Option<AgentInfo> {
+        self.catalog(|data| primary(data).find(|agent| agent.id.0 == id).cloned())
+    }
+
+    fn is_shared_agent(&self, agent: Option<&AgentInfo>) -> bool {
+        self.tui.upgrade().is_some_and(|tui| tui.config().agent_model == AgentModel::Shared)
+            && agent.is_some_and(|agent| agent.model.is_none())
+    }
+
+    fn owns_durable(&self, session_agent: Option<&AgentID>, current: &AgentInfo) -> bool {
+        let Some(other) = session_agent else {
+            return true;
+        };
+        if *other == current.id {
+            return true;
+        }
+        self.is_shared_agent(Some(current)) && self.primary_agent(&other.0).is_none_or(|agent| agent.model.is_none())
+    }
+
     fn new_session_model(&self) -> Option<Model> {
         let agent = self.agent();
-        let chosen = agent
-            .as_ref()
-            .and_then(|agent| self.state.borrow().new_session.get(&self.location_agent_key(&agent.id.0)).cloned());
+        let chosen = agent.as_ref().and_then(|agent| {
+            let state = self.state.borrow();
+            if self.is_shared_agent(Some(agent)) {
+                state.new_session_shared.get(&self.location_key()).cloned()
+            } else {
+                state.new_session.get(&self.location_agent_key(&agent.id.0)).cloned()
+            }
+        });
         let configured = agent
             .as_ref()
             .and_then(|agent| agent.model.as_ref())
@@ -690,14 +717,17 @@ impl Local {
 
     fn session_selection(&self, routed: &Routed) -> Option<Selection> {
         let agent = self.agent()?;
-        let drafted =
-            self.state.borrow().selections.get(&routed.id().0).and_then(|drafts| drafts.get(&agent.id.0)).cloned();
+        let drafted = if self.is_shared_agent(Some(&agent)) {
+            self.state.borrow().shared_selections.get(&routed.id().0).cloned()
+        } else {
+            self.state.borrow().selections.get(&routed.id().0).and_then(|drafts| drafts.get(&agent.id.0)).cloned()
+        };
         let selected = drafted.or_else(|| {
-            self.data.read(|state| {
+            let (session_agent, durable) = self.data.read(|state| {
                 let session = state.session(routed.id());
-                let own = session.and_then(|session| session.agent.as_ref()).is_none_or(|other| *other == agent.id);
-                own.then(|| Self::durable(session)).flatten()
-            })
+                (session.and_then(|session| session.agent.clone()), Self::durable(session))
+            });
+            self.owns_durable(session_agent.as_ref(), &agent).then_some(durable).flatten()
         });
         if let Some(selected) = selected {
             let info = self.model_info(&selected.model);
@@ -736,12 +766,24 @@ impl Local {
 
     fn set_session_draft(&self, routed: &Routed, selection: Selection) {
         let Some(agent) = self.agent() else { return };
-        let (own, same) = self.data.read(|state| {
+        let (session_agent, same) = self.data.read(|state| {
             let session = state.session(routed.id());
-            let own = session.and_then(|session| session.agent.as_ref()).is_none_or(|other| *other == agent.id);
-            (own, Self::durable(session).is_some_and(|durable| durable.key() == selection.key()))
+            (
+                session.and_then(|session| session.agent.clone()),
+                Self::durable(session).is_some_and(|durable| durable.key() == selection.key()),
+            )
         });
+        let own = self.owns_durable(session_agent.as_ref(), &agent);
+        let shared = self.is_shared_agent(Some(&agent));
         let mut state = self.state.borrow_mut();
+        if shared {
+            if own && same {
+                state.shared_selections.remove(&routed.id().0);
+            } else {
+                state.shared_selections.insert(routed.id().0.clone(), selection);
+            }
+            return;
+        }
         let drafts = state.selections.entry(routed.id().0.clone()).or_default();
         if own && same {
             drafts.remove(&agent.id.0);
@@ -761,14 +803,23 @@ impl Local {
             return true;
         }
         let Some(agent) = self.agent() else { return false };
+        if self.is_shared_agent(Some(&agent)) {
+            let key = self.location_key();
+            self.state.borrow_mut().new_session_shared.insert(key, model.clone());
+            return true;
+        }
         let key = self.location_agent_key(&agent.id.0);
         self.state.borrow_mut().new_session.insert(key, model.clone());
         true
     }
 
-    fn location_agent_key(&self, agent: &str) -> String {
+    fn location_key(&self) -> String {
         let location = self.state.borrow().location.clone();
-        format!("{}:{agent}", location.unwrap_or_else(|| self.tui_location()).key())
+        location.unwrap_or_else(|| self.tui_location()).key()
+    }
+
+    fn location_agent_key(&self, agent: &str) -> String {
+        format!("{}:{agent}", self.location_key())
     }
 
     /// `trackSessionCommit`: a submit is committing `model` and `agent` to `session`; once the session
@@ -813,7 +864,22 @@ impl Local {
         self.state.borrow_mut().commits.remove(&id.0);
         // Inactive agents keep their remembered choices after another agent commits.
         let here = self.route().is_some_and(|routed| routed.id() == id);
-        if !here || self.agent().is_none_or(|agent| agent.id.0 != expected_agent) {
+        if !here {
+            return;
+        }
+        if self.is_shared_agent(self.primary_agent(&expected_agent).as_ref()) {
+            if !self.is_shared_agent(self.agent().as_ref()) {
+                return;
+            }
+            let mut state = self.state.borrow_mut();
+            if state.shared_selections.get(&id.0).is_some_and(|draft| draft.key() == expected_selection) {
+                state.shared_selections.remove(&id.0);
+            }
+            drop(state);
+            self.notify();
+            return;
+        }
+        if self.agent().is_none_or(|agent| agent.id.0 != expected_agent) {
             return;
         }
         let mut state = self.state.borrow_mut();
@@ -831,13 +897,21 @@ impl Local {
         let mut state = self.state.borrow_mut();
         state.agent_drafts.remove(&id.0);
         state.selections.remove(&id.0);
+        state.shared_selections.remove(&id.0);
         state.commits.remove(&id.0);
     }
 
-    fn remember(&self) {
+    fn remember(&self, next_id: &str) {
         let (Some(routed), Some(agent), Some(selection)) = (self.route(), self.agent(), self.selection()) else {
             return;
         };
+        if self.is_shared_agent(Some(&agent)) {
+            if self.is_shared_agent(self.primary_agent(next_id).as_ref()) {
+                return;
+            }
+            self.state.borrow_mut().shared_selections.insert(routed.id().0.clone(), selection);
+            return;
+        }
         self.state.borrow_mut().selections.entry(routed.id().0.clone()).or_default().insert(agent.id.0, selection);
     }
 
@@ -1034,8 +1108,13 @@ impl Local {
             self.set_session_draft(&routed, Selection { model, ..current });
         } else if let Some(agent) = self.agent() {
             // A new session starts on the model, which runs at the speed just saved for it.
-            let key = self.location_agent_key(&agent.id.0);
-            self.state.borrow_mut().new_session.insert(key, standard);
+            if self.is_shared_agent(Some(&agent)) {
+                let key = self.location_key();
+                self.state.borrow_mut().new_session_shared.insert(key, standard);
+            } else {
+                let key = self.location_agent_key(&agent.id.0);
+                self.state.borrow_mut().new_session.insert(key, standard);
+            }
         }
         self.notify();
     }

@@ -251,6 +251,16 @@ pub const SETTINGS: &[Setting] = &[
         &["approve", "accept", "permission requests"],
     ),
     choice(
+        "Agent model",
+        "Session",
+        &["session", "agent_model"],
+        "Whether switching agents keeps a separate model or shares one",
+        S("per-agent"),
+        &[S("per-agent"), S("shared")],
+        &["per agent", "shared"],
+        &["model", "agent", "switch", "plan", "build"],
+    ),
+    choice(
         "Mode",
         "Tabs",
         &["tabs", "mode"],
@@ -626,6 +636,9 @@ fn apply(tui: &Tui, info: Info) {
                 opencode_ui::keymap::Keybinds::defaults()
             },
         ));
+    }
+    if tui.settings.config().agent_model != before.agent_model {
+        tui.local.notify();
     }
     crate::tabs::route_changed(tui);
     crate::frame::refresh(tui);
