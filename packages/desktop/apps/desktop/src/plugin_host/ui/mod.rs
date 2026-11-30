@@ -7,6 +7,8 @@ pub(crate) mod nodes;
 mod office_nodes;
 pub mod panels;
 pub(crate) mod prompt_dialog;
+pub mod slots;
 pub mod surfaces;
 pub mod titlebar_pill;
+pub(crate) mod tooltip;
 pub(crate) mod view;

@@ -3,7 +3,19 @@
 
 use std::collections::BTreeMap;
 
-use mlua::{FromLua, Function, Lua, Table, Value};
+use std::cell::Cell;
+
+use mlua::{FromLua, Function, Lua, MultiValue, Table, Value};
+
+thread_local! {
+    /// Set by wrapped `Slot` render functions when a Luau callback returns `nil`.
+    static LAST_SLOT_RETURNED_NIL: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Clears and returns whether the last `Slot` render call returned `nil`.
+pub fn take_last_slot_returned_nil() -> bool {
+    LAST_SLOT_RETURNED_NIL.replace(false)
+}
 use opencode_plugin_spec::{self as spec, ContributionKind, Record};
 use rune_luau::{Data, Host};
 use serde::de::DeserializeOwned;
@@ -88,7 +100,20 @@ impl Contribs {
             K::ComposerPill => push(lua, &mut self.composer_pills, t, key, warn),
             K::CodeBlock => push(lua, &mut self.code_blocks, t, key, warn),
             K::CodeBlockAction => push(lua, &mut self.code_block_actions, t, key, warn),
-            K::Slot => push(lua, &mut self.slots, t, key, warn),
+            K::Slot => {
+                push(lua, &mut self.slots, t, key, warn)?;
+                if let Some(slot) = self.slots.iter_mut().find(|c| c.key == key)
+                    && let Some(orig) = slot.fns.remove("render")
+                {
+                    let wrapped = lua.create_function(move |_, args: MultiValue| {
+                        let out: Value = orig.call(args)?;
+                        LAST_SLOT_RETURNED_NIL.set(out.is_nil());
+                        Ok(out)
+                    })?;
+                    slot.fns.insert("render", wrapped);
+                }
+                Ok(())
+            }
             K::Theme => push(lua, &mut self.themes, t, key, warn),
             K::FileViewer => push(lua, &mut self.file_viewers, t, key, warn),
             K::ServerSource => push(lua, &mut self.server_sources, t, key, warn),

@@ -165,8 +165,10 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
         .pb(if tier == Tier::Narrow { 4.0 } else { 12.0 })
         .fill(p.bg_base)
         .sticky_top(0.0);
+    let home_main = crate::plugin_host::home_main_slots(s, p);
+    let show_new_btn = !groups.is_empty() && can_create;
     header = header.child(search::field(s, p, selected, width, window_h, tier == Tier::Narrow, scoped));
-    if !groups.is_empty() && can_create {
+    if show_new_btn && home_main.is_empty() {
         // `absolute right-0 top-[108px] z-20`: on the first group's line, staying while the list
         // scrolls, under the search's results (`z-30`), and after the search in Tab order, as in
         // Desktop's DOM. `right-0` is physical, so it stays on the right right to left as well.
@@ -264,9 +266,21 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
     };
     // `HomeSessionsView`'s `<section>` reveals the page's thumb (`thumbHoverTarget`). Only the
     // wide grid caps it (`lg:grid-cols-[280px_minmax(0,720px)]`); below that it takes the grid.
+    // When `home.main` slots are present, anchor `new_session_button` to the top of the session
+    // list instead of hanging it off the sticky search header over the plugin slot content.
+    let list = if show_new_btn && !home_main.is_empty() {
+        let btn_top = if tier == Tier::Narrow { 4.0 } else { 12.0 };
+        col().key("home-list-wrap").w_full().child(list).child(new_session_button(p).pin(None, Some(btn_top), Some(0.0), None))
+    } else {
+        list
+    };
     let column = col().key("home-column").grow(1.0).shrink().min_w(0.0);
     let column = if tier == Tier::Wide { column.max_w(SESSIONS_MAX) } else { column };
-    column.child(header).child(list).scroll_bar_hover("home")
+    column
+        .child(header)
+        .children((!home_main.is_empty()).then(|| col().key("plugin-home-main").w_full().pb(12.0).gap(8.0).children(home_main)))
+        .child(list)
+        .scroll_bar_hover("home")
 }
 
 /// The ghost-muted New session button (`h-7 px-2 [font-weight:530]`, the `edit` icon).

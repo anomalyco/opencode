@@ -114,7 +114,8 @@
     { "name": "MenuName", "rust": true, "doc": "A host menu a menu item joins.", "values": [
       { "value": "session.panel", "doc": "The + menu before the side panel's tabs, and the New tab view." },
       { "value": "server.add", "doc": "The Add server menu in Settings › Servers." },
-      { "value": "server.row", "doc": "The menu of each server row in Settings › Servers. `run` receives the row's server key." }
+      { "value": "server.row", "doc": "The menu of each server row in Settings › Servers. `run` receives the row's server key." },
+      { "value": "session.message", "since": "1.14", "doc": "A timeline message's action and context menu. `when`, `enabled`, and `run` receive the message id (and optional context table `{ sessionId, messageId, role, text }`)." }
     ] },
     { "name": "MenubarMenu", "rust": true, "doc": "A submenu of the app menu bar.", "values": [
       { "value": "app", "doc": "The app menu." },
@@ -131,7 +132,13 @@
       { "value": "session.location.menu", "doc": "Rows in the session's project and location menu." },
       { "value": "session.panel.end", "doc": "The actions after the side panel's tabs." },
       { "value": "session.panel.new", "doc": "The top of the side panel's New tab view, above its launchers." },
-      { "value": "session.panel.new.list", "doc": "Below the launchers of the side panel's New tab view, before Recently closed." }
+      { "value": "session.panel.new.list", "doc": "Below the launchers of the side panel's New tab view, before Recently closed." },
+      { "value": "home.main", "since": "1.14", "doc": "Rendered in the Home view above the session list. Receives `{ server?, directory? }`." },
+      { "value": "new-session.composer.after", "since": "1.14", "doc": "Rendered directly below the new-session (draft) composer. Receives `{ server?, directory? }`." },
+      { "value": "session.message.footer", "since": "1.14", "doc": "Rendered beneath each assistant turn in the session timeline. Receives `{ sessionId, messageId, model?, provider?, inputTokens, outputTokens, reasoningTokens, cacheReadTokens, cacheWriteTokens, cost, steps, completed }`." },
+      { "value": "session.message.menu", "since": "1.14", "doc": "Custom rows appended to a timeline message's action and context menu. Receives `{ sessionId, messageId, role, text }`." },
+      { "value": "sidebar.section", "since": "1.14", "doc": "Rendered as a custom section in the left navigation sidebar. Receives `{ server?, directory? }`." },
+      { "value": "window.overlay", "since": "1.14", "doc": "A full-window overlay layer drawn above window chrome (for splash screens, HUDs and visual effects). Receives `{ server?, directory?, sessionId? }`." }
     ] },
     { "name": "HostSettingsPage", "rust": true, "doc": "A host settings page a settings page can add a section to.", "values": [
       { "value": "general", "doc": "Settings › General." },
@@ -484,6 +491,7 @@
       { "name": "Changed", "kind": "signal", "payload": "LiveState", "doc": "Fires on every state change and every new value." }
     ] },
     { "name": "View", "kind": "object", "doc": "What a render callback receives first. Render callbacks must not yield.", "members": [
+      { "name": "reducedMotion", "kind": "field", "type": "boolean", "since": "1.14", "doc": "True when reduced motion is enabled by system preference, app setting, or `--reduced-motion`." },
       { "name": "Memo", "kind": "method", "sig": "(key: string, version: MemoVersion, build: () -> UiNode?) -> UiNode?", "doc": "Returns the subtree `build` returns, and calls `build` again only when `version` changes. An unchanged frame costs no Luau call. Keep `key` unique within the render." },
       { "name": "Handler", "kind": "method", "sig": "(callback: (event: UiEvent) -> ()) -> UiHandler", "doc": "Wraps `callback` for an `on*` property. The handler runs as a coroutine, so it may call `Async` methods and `task.wait`." }
     ] },
@@ -795,6 +803,13 @@
       { "name": "hideClose", "type": "boolean?", "doc": "Leaves out the close button." },
       { "name": "closeLabel", "type": "string?", "doc": "The close button's accessible name. Defaults to Close." },
       { "name": "wrapTitle", "type": "boolean?", "since": "1.5", "doc": "Whether the title wraps across lines (breaking anywhere for long identifiers). Defaults to true; set false for short single-line dialog titles." }
+    ] },
+    { "name": "UiTooltipProps", "kind": "record", "extends": ["UiLayoutProps"], "doc": "`ui.tooltip(props, { trigger, content })` props: wraps `trigger` and shows rich `UiNode` `content` in a floating tooltip surface while hovered or while `open` is true.", "fields": [
+      { "name": "side", "type": "Side?", "since": "1.14", "doc": "Where the tooltip shows relative to the trigger. Defaults to `bottom` (or `helpSide` when set)." },
+      { "name": "align", "type": "Align?", "since": "1.14", "doc": "Alignment along that side. Defaults to `center`." },
+      { "name": "gap", "type": "number?", "since": "1.14", "doc": "Distance from the trigger in points. Defaults to 6." },
+      { "name": "open", "type": "boolean?", "since": "1.14", "doc": "Keeps the rich tooltip open while true, regardless of pointer hover." },
+      { "name": "disabled", "type": "boolean?", "since": "1.14", "doc": "Suppresses hover opening while true." }
     ] },
     { "name": "UiMarkdownProps", "kind": "record", "extends": ["UiLayoutProps"], "doc": "`ui.markdown` props. Native: parsing, shaping, code fences and Mermaid diagrams stay in the host.", "fields": [
       { "name": "source", "type": "string", "doc": "The Markdown." },
@@ -1550,6 +1565,12 @@
       { "name": "render", "type": "(view: View, props: SettingsPageProps) -> UiNode?", "doc": "Draws the page or section." },
       { "name": "renderActions", "type": "((view: View) -> UiNode?)?", "doc": "Draws controls at the end of the page's header, such as a link out." }
     ] },
+    { "name": "MessageMenuContext", "kind": "record", "doc": "Message context passed as the second argument to `session.message` menu item callbacks (`when`, `enabled`, `run`).", "fields": [
+      { "name": "sessionId", "type": "string", "since": "1.14", "doc": "The session id." },
+      { "name": "messageId", "type": "string", "since": "1.14", "doc": "The message id." },
+      { "name": "role", "type": "string", "since": "1.14", "doc": "The message role (`\"user\"` or `\"assistant\"`)." },
+      { "name": "text", "type": "string", "since": "1.14", "doc": "The message's plain text body." }
+    ] },
     { "name": "MenuItemSpec", "kind": "record", "rust": true, "official": "MenuItem", "doc": "An item of a host menu.", "fields": [
       { "name": "menu", "type": "MenuName", "doc": "The menu." },
       { "name": "id", "type": "string", "doc": "Its id within the plugin." },
@@ -1559,12 +1580,12 @@
       { "name": "keybind", "type": "string?", "doc": "`session.panel`: a published command id whose shortcut it shows." },
       { "name": "description", "type": "string?", "doc": "`session.panel`: muted detail in launcher lists." },
       { "name": "primary", "type": "boolean?", "doc": "`session.panel`: + runs this item directly." },
-      { "name": "when", "type": "((target: string) -> boolean)?", "doc": "`server.row`: lists it only for rows where it returns true. `session.panel`: lists it only where it returns true for the session id." },
+      { "name": "when", "type": "((target: string, context: MessageMenuContext?) -> boolean)?", "doc": "`server.row`: lists it only for rows where it returns true. `session.panel`: lists it only where it returns true for the session id. `session.message`: lists it only where it returns true for the message (receives `(messageId, context)`)." },
       { "name": "opened", "type": "((sessionId: string) -> boolean)?", "doc": "`session.panel`: what it opens is already in the session's strip, so the New tab view leaves it out." },
       { "name": "detail", "type": "((sessionId: string) -> string?)?", "doc": "`session.panel`: muted detail for the session, instead of `description`." },
-      { "name": "enabled", "type": "((target: string) -> boolean)?", "doc": "`server.row`: shows it disabled while it returns false." },
+      { "name": "enabled", "type": "((target: string, context: MessageMenuContext?) -> boolean)?", "doc": "`server.row` and `session.message`: shows it disabled while it returns false (`session.message` receives `(messageId, context)`)." },
       { "name": "hover", "type": "((sessionId: string) -> ())?", "doc": "`session.panel`: runs once when the pointer comes onto its row in the + menu or the New tab view, before any press: the moment to get ready for it, such as `Browser:Prepare`." },
-      { "name": "run", "type": "(target: string?) -> ()", "doc": "Runs it. `server.row` passes the row's server key." }
+      { "name": "run", "type": "(target: string?, context: MessageMenuContext?) -> ()", "doc": "Runs it. `server.row` passes the row's server key; `session.message` passes `(messageId, context)`." }
     ] },
     { "name": "MenubarItemSpec", "kind": "record", "rust": true, "official": "MenubarItem", "doc": "An item of the app menu bar.", "fields": [
       { "name": "menu", "type": "MenubarMenu", "doc": "The submenu." },
@@ -1647,7 +1668,21 @@
       { "name": "shown", "type": "boolean?", "doc": "`session.location.menu`: the menu is open." },
       { "name": "pane", "type": "string?", "doc": "New tab slots: the pane (`side`, `split`, or `bottom`)." },
       { "name": "width", "type": "number?", "doc": "New tab slots: the pane's available width in points." },
-      { "name": "focusToken", "type": "integer?", "doc": "New tab slots: incremented when the user explicitly asked for this New tab, so its first field takes focus once." }
+      { "name": "focusToken", "type": "integer?", "doc": "New tab slots: incremented when the user explicitly asked for this New tab, so its first field takes focus once." },
+      { "name": "server", "type": "string?", "since": "1.14", "doc": "Home, draft, sidebar, and overlay slots: the active server key." },
+      { "name": "messageId", "type": "string?", "since": "1.14", "doc": "`session.message.footer` and `session.message.menu`: the message id." },
+      { "name": "model", "type": "string?", "since": "1.14", "doc": "`session.message.footer`: the model id that produced the turn." },
+      { "name": "provider", "type": "string?", "since": "1.14", "doc": "`session.message.footer`: the provider id that produced the turn." },
+      { "name": "inputTokens", "type": "number?", "since": "1.14", "doc": "`session.message.footer`: input tokens consumed by the turn." },
+      { "name": "outputTokens", "type": "number?", "since": "1.14", "doc": "`session.message.footer`: output tokens produced by the turn." },
+      { "name": "reasoningTokens", "type": "number?", "since": "1.14", "doc": "`session.message.footer`: reasoning tokens produced by the turn." },
+      { "name": "cacheReadTokens", "type": "number?", "since": "1.14", "doc": "`session.message.footer`: cache-read tokens for the turn." },
+      { "name": "cacheWriteTokens", "type": "number?", "since": "1.14", "doc": "`session.message.footer`: cache-write tokens for the turn." },
+      { "name": "cost", "type": "number?", "since": "1.14", "doc": "`session.message.footer`: total USD cost of the turn." },
+      { "name": "steps", "type": "integer?", "since": "1.14", "doc": "`session.message.footer`: number of assistant steps in the turn." },
+      { "name": "completed", "type": "boolean?", "since": "1.14", "doc": "`session.message.footer`: true when the turn has finished." },
+      { "name": "role", "type": "string?", "since": "1.14", "doc": "`session.message.menu`: the message role (`\"user\"` or `\"assistant\"`)." },
+      { "name": "text", "type": "string?", "since": "1.14", "doc": "`session.message.menu`: the message's plain text body." }
     ] },
     { "name": "SlotSpec", "kind": "record", "rust": true, "official": "Slot", "doc": "Content for one of the shell's slots.", "fields": [
       { "name": "id", "type": "string", "doc": "Its id within the plugin." },
@@ -2073,7 +2108,9 @@
       { "name": "Arg", "kind": "method", "sig": "(name: string) -> string?", "doc": "The value of command-line option `--name`." },
       { "name": "LogsDir", "kind": "method", "sig": "() -> string?", "doc": "The folder the app writes its logs to." },
       { "name": "DownloadsDir", "kind": "method", "sig": "() -> string?", "doc": "The folder the app saves downloads to." },
-      { "name": "LocaleChanged", "kind": "signal", "payload": "string", "doc": "Fires with the new interface language." }
+      { "name": "ReducedMotion", "kind": "method", "sig": "() -> boolean", "since": "1.14", "doc": "True when reduced motion is enabled by system preference, app setting, or `--reduced-motion`." },
+      { "name": "LocaleChanged", "kind": "signal", "payload": "string", "doc": "Fires with the new interface language." },
+      { "name": "ReducedMotionChanged", "kind": "signal", "payload": "boolean", "since": "1.14", "doc": "Fires when the effective reduced-motion preference changes." }
     ] },
     { "name": "System", "halves": ["window", "app"], "doc": "The clipboard, the system browser and file manager, and the clock.", "members": [
       { "name": "CopyText", "kind": "method", "sig": "(text: string) -> ()", "doc": "Puts text on the clipboard." },
@@ -2252,6 +2289,7 @@
     { "name": "settingsList", "category": "control", "sig": "(props: UiSettingsListProps, rows: { UiNode }) -> UiNode", "props": "UiSettingsListProps", "doc": "A card of settings rows." },
     { "name": "flyoutRow", "category": "control", "sig": "(props: UiFlyoutRowProps) -> UiNode", "props": "UiFlyoutRowProps", "doc": "A popover row that opens a nested popover." },
     { "name": "dialogHeader", "category": "control", "sig": "(props: UiDialogHeaderProps) -> UiNode", "props": "UiDialogHeaderProps", "doc": "The app's dialog header: title, description and close button. Its close button closes this plugin's dialog, as Esc does." },
+    { "name": "tooltip", "category": "control", "sig": "(props: UiTooltipProps, children: { UiNode }) -> UiNode", "props": "UiTooltipProps", "since": "1.14", "doc": "Wraps `children[1]` (trigger) and shows rich `UiNode` `children[2]` in a floating tooltip surface while hovered or while `open` is true." },
     { "name": "markdown", "category": "native", "sig": "(props: UiMarkdownProps) -> UiNode", "props": "UiMarkdownProps", "doc": "Markdown, as the timeline draws a reply.", "native": { "engine": "Markdown renderer with Mermaid diagrams", "native": "Parsing and AST caching, paragraph shaping, code fences, Mermaid layout", "luau": "What to show, streaming state, highlights" } },
     { "name": "virtualList", "category": "native", "sig": "(props: UiVirtualListProps) -> UiNode", "props": "UiVirtualListProps", "doc": "A long list that builds only its visible rows.", "native": { "engine": "Virtualized rows", "native": "Viewport windowing, height cache, scroll anchoring, incremental mounting", "luau": "Row count, version and each row's content" } },
     { "name": "terminalSurface", "category": "native", "sig": "(props: UiTerminalSurfaceProps) -> UiNode", "props": "UiTerminalSurfaceProps", "doc": "A terminal.", "native": { "engine": "Terminal emulator over the server's PTY stream", "native": "VT parsing, scrollback, cell grid, IME and key encoding, the PTY stream", "luau": "Tabs and their titles, commands, the + menu row, the narrow view" } },

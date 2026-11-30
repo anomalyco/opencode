@@ -118,6 +118,8 @@ string_enum! {
         ServerAdd = "server.add",
         /// The menu of each server row in Settings › Servers. `run` receives the row's server key.
         ServerRow = "server.row",
+        /// A timeline message's action and context menu. `when`, `enabled`, and `run` receive the message id (and optional context table `{ sessionId, messageId, role, text }`).
+        SessionMessage = "session.message",
     }
 }
 
@@ -156,6 +158,18 @@ string_enum! {
         SessionPanelNew = "session.panel.new",
         /// Below the launchers of the side panel's New tab view, before Recently closed.
         SessionPanelNewList = "session.panel.new.list",
+        /// Rendered in the Home view above the session list. Receives `{ server?, directory? }`.
+        HomeMain = "home.main",
+        /// Rendered directly below the new-session (draft) composer. Receives `{ server?, directory? }`.
+        NewSessionComposerAfter = "new-session.composer.after",
+        /// Rendered beneath each assistant turn in the session timeline. Receives `{ sessionId, messageId, model?, provider?, inputTokens, outputTokens, reasoningTokens, cacheReadTokens, cacheWriteTokens, cost, steps, completed }`.
+        SessionMessageFooter = "session.message.footer",
+        /// Custom rows appended to a timeline message's action and context menu. Receives `{ sessionId, messageId, role, text }`.
+        SessionMessageMenu = "session.message.menu",
+        /// Rendered as a custom section in the left navigation sidebar. Receives `{ server?, directory? }`.
+        SidebarSection = "sidebar.section",
+        /// A full-window overlay layer drawn above window chrome (for splash screens, HUDs and visual effects). Receives `{ server?, directory?, sessionId? }`.
+        WindowOverlay = "window.overlay",
     }
 }
 

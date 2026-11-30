@@ -216,6 +216,7 @@ fn contents_region(s: &App, p: &Pal, top: f32, surface: f32, peek_shown: bool) -
         format!("{:?}", chrome()),
         opencode_i18n::locale().id(),
         crate::plugin_host::surfaces_version(s),
+        crate::plugin_host::ui::tooltip::slot_version(s, "slot:sidebar.section:"),
         crate::keymap::overrides::version(),
         surface.to_bits(),
         peek_shown,
@@ -262,6 +263,10 @@ fn contents(s: &App, p: &Pal, top: f32, peek_shown: bool) -> El {
                 .child(el().key("toggle-slot").size(28.0, 28.0))
         }))
         .child(col().key("actions").w_full().gap(3.0).children(actions(s, p, home, new)))
+        .children({
+            let sections = crate::plugin_host::sidebar_section_slots(s, p);
+            (!sections.is_empty()).then(|| col().key("plugin-sidebar-sections").w_full().mt(10.0).gap(8.0).children(sections))
+        })
         .child(if crate::tabs::groups::on(s) { tab_groups::controls(s, p) } else { el().key("tabs-gap").w_full().h(16.0) })
         .child(list(s, p))
         .children(crate::plugin_host::sidebar_items(s, p))

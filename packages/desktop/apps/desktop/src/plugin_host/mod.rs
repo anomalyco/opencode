@@ -60,9 +60,11 @@ pub use servers::{
 };
 pub use sources::{Origin, Tier};
 pub use surfaces::{
-    dialog_card, dialog_view_in, file_viewer, has_live_settings_section, pill_views, popover_view, settings_page,
-    settings_page_actions, settings_page_icon, settings_page_ids, settings_page_key, settings_page_title,
-    settings_pages, sidebar_items, slot, slot_with, titlebar_items,
+    dialog_card, dialog_view_in, draft_composer_after_slots, file_viewer, has_live_settings_section, has_slot,
+    home_main_slots, message_footer_slots, message_footer_version, message_menu_slots, pill_views, popover_view,
+    settings_page, settings_page_actions, settings_page_icon, settings_page_ids, settings_page_key,
+    settings_page_title, settings_pages, sidebar_items, sidebar_section_slots, slot, slot_with, titlebar_items,
+    window_overlay_slots,
 };
 pub use trust::dialog as trust_dialog;
 pub use ui::view::settings_section;
@@ -94,6 +96,7 @@ pub fn surfaces_version(app: &App) -> u64 {
     app.plugins.titlebar_hover.hash(&mut h);
     app.plugins.titlebar_drops.hash(&mut h);
     app.plugins.titlebar_focus.hash(&mut h);
+    (*app.appearance_state.reduced_motion).hash(&mut h);
     for p in app.plugins.list.iter() {
         p.half.surface_version(p.script()).hash(&mut h);
     }
@@ -636,14 +639,33 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
     }
 
     fn register(&self, builder: &mut opencode_kernel::KernelBuilder<App>) {
+        builder.register_slot(&ui::tooltip::TOOLTIP);
+        builder.register_slot(&crate::popup::context::MESSAGE_MENU_SNAPSHOT);
         builder.register_slot(&ui::prompt_dialog::PROMPT_DIALOG);
+        builder.register_overlay(
+            opencode_kernel::OverlayRegistration::<App>::new("plugin.window_overlay")
+                .with_render(crate::overlays::layer::PLUGIN_TOP, |s, cx| {
+                    let p = crate::palette::pal(s.dark(cx));
+                    window_overlay_slots(s, p)
+                }),
+        );
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("plugin.popover")
                 .with_render(crate::overlays::layer::PLUGIN_TOP, |s, cx| {
                     let p = crate::palette::pal(s.dark(cx));
                     popover_view(s, p)
                 })
+                .above("plugin.window_overlay")
                 .with_key(popover_key),
+        );
+        builder.register_overlay(
+            opencode_kernel::OverlayRegistration::<App>::new("plugin.tooltip")
+                .with_render(crate::overlays::layer::PLUGIN_TOP, |s, cx| {
+                    let p = crate::palette::pal(s.dark(cx));
+                    ui::tooltip::overlay(s, p)
+                })
+                .above("plugin.popover")
+                .with_key(ui::tooltip::on_key),
         );
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("plugin.dialog.standard")
@@ -680,7 +702,7 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
                     let p = crate::palette::pal(s.dark(cx));
                     trust_dialog(s, p, cx)
                 })
-                .above("plugin.popover"),
+                .above("plugin.tooltip"),
         );
         builder.add_rest("plugin_host.rest", |s, keep| {
             s.plugins.shared.images.borrow_mut().rest();
@@ -694,6 +716,32 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
                         _ => true,
                     }
                 });
+                let keep_surface = |key: &str| {
+                    if key.starts_with("slot:session.")
+                        && let Some(sid) = key.split(':').nth(3)
+                        && !sid.is_empty()
+                    {
+                        return keep(sid);
+                    }
+                    true
+                };
+                let mut reads = p.half.reads.borrow_mut();
+                reads.retain(|key, _| keep_surface(key));
+                if reads.len() > 256 {
+                    reads.retain(|key, _| !key.starts_with("slot:session.message."));
+                }
+                drop(reads);
+                let mut failed = p.half.failed.borrow_mut();
+                failed.retain(|key| keep_surface(key));
+                if failed.len() > 256 {
+                    failed.retain(|key| !key.starts_with("slot:session.message."));
+                }
+                drop(failed);
+                let mut empty = p.half.empty.borrow_mut();
+                empty.retain(|key| keep_surface(key));
+                if empty.len() > 256 {
+                    empty.retain(|key| !key.starts_with("slot:session.message."));
+                }
             }
             if s.tabs.is_empty() && matches!(&*s.route, crate::Route::Home) {
                 dormant::sleep_unused(s);

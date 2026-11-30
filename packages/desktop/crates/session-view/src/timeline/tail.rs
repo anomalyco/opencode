@@ -18,6 +18,94 @@ use crate::run_state::{LiveActivity, TurnTailState};
 use crate::style::{INSTANT, UI, interrupted_label};
 use crate::working::{COPY, COPY_AT, COPY_GLYPH};
 
+/// Aggregated assistant turn metrics passed to [`TimelineHost::message_footer`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct MessageFooterInfo<'a> {
+    pub session_id: &'a str,
+    pub message_id: &'a str,
+    pub model: Option<&'a str>,
+    pub provider: Option<&'a str>,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub reasoning_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub cost: f64,
+    pub steps: u32,
+    pub completed: bool,
+}
+
+/// Sums assistant step tokens, cost, model/provider, and step count for the turn containing `idx`.
+/// Returns `None` unless `t.messages[idx]` is an assistant message, so a pending user prompt
+/// without an assistant step yet never inherits the previous turn's metrics. Uses the first
+/// assistant message id in the turn so `messageId` stays stable across steps.
+fn turn_footer_info<'a>(t: &'a Transcript, idx: usize, completed: bool) -> Option<MessageFooterInfo<'a>> {
+    if !matches!(t.messages.get(idx), Some(Message::Assistant(_))) {
+        return None;
+    }
+    let prompt = t.messages[..idx].iter().rposition(|m| matches!(m, Message::User { .. } | Message::Note { .. }));
+    let from = prompt.map_or(0, |i| i + 1);
+    let end = t.messages[idx..]
+        .iter()
+        .position(|m| matches!(m, Message::User { .. } | Message::Note { .. }))
+        .map_or(t.messages.len(), |n| idx + n);
+    let mut message_id = None;
+    let mut model = None;
+    let mut provider = None;
+    let mut input_tokens = 0u64;
+    let mut output_tokens = 0u64;
+    let mut reasoning_tokens = 0u64;
+    let mut cache_read_tokens = 0u64;
+    let mut cache_write_tokens = 0u64;
+    let mut cost = 0.0f64;
+    let mut steps = 0u32;
+    for msg in t.messages.get(from..end).into_iter().flatten() {
+        if let Message::Assistant(a) = msg {
+            if message_id.is_none() {
+                message_id = Some(a.id.as_str());
+            }
+            steps = steps.saturating_add(1);
+            cost += a.cost;
+            if let Some(tok) = &a.tokens {
+                input_tokens = input_tokens.saturating_add(tok.input);
+                output_tokens = output_tokens.saturating_add(tok.output);
+                reasoning_tokens = reasoning_tokens.saturating_add(tok.reasoning);
+                cache_read_tokens = cache_read_tokens.saturating_add(tok.cache_read);
+                cache_write_tokens = cache_write_tokens.saturating_add(tok.cache_write);
+            }
+            if let Some(m) = &a.model {
+                if !m.id.is_empty() {
+                    model = Some(m.id.as_str());
+                }
+                if !m.provider.is_empty() {
+                    provider = Some(m.provider.as_str());
+                }
+            }
+        }
+    }
+    Some(MessageFooterInfo {
+        session_id: &t.session,
+        message_id: message_id?,
+        model,
+        provider,
+        input_tokens,
+        output_tokens,
+        reasoning_tokens,
+        cache_read_tokens,
+        cache_write_tokens,
+        cost,
+        steps,
+        completed,
+    })
+}
+
+fn with_plugin_footer(lane: El, extra: Vec<El>) -> El {
+    if extra.is_empty() {
+        return lane;
+    }
+    col().w_full().child(lane).child(col().key("plugin-message-footer").w_full().mt(4.0).gap(4.0).children(extra))
+}
+
 /// The run's turn's tail (`StatusLane`): the status line while it runs (`busy`; Working, or what
 /// it waits on, `working::status`), then reply `reply`'s Copy footer in the same lane. `run_key`:
 /// the run's first prompt, which keys its fades, so a new run's lane lands at once and a steer
@@ -100,9 +188,15 @@ pub fn turn_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, run_key: &str,
         }
         None => tail,
     };
+    let plugin_footer = if s.message_footer_version() != 0 {
+        turn_footer_info(t, reply.unwrap_or(anchor), !busy).map_or_else(Vec::new, |info| s.message_footer(p, &info))
+    } else {
+        Vec::new()
+    };
     if interrupted {
         let tail = faded(interrupted_tail(p, items, true).pin(Some(0.0), Some(copy_y), Some(0.0), None).justify_end(), true);
-        return lane.children(has_text.then(|| button.absolute(COPY_AT.0, copy_y))).child(tail);
+        let lane = lane.children(has_text.then(|| button.absolute(COPY_AT.0, copy_y))).child(tail);
+        return with_plugin_footer(lane, plugin_footer);
     }
     let lane = match fades {
         Some(_) => lane.child(faded(interrupted_tail(p, Vec::new(), false).pin(Some(0.0), Some(copy_y), Some(0.0), None).justify_end(), false).inert().a11y_hidden()),
@@ -116,8 +210,9 @@ pub fn turn_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, run_key: &str,
         Some(c) => lane.child(crate::sources_chip::chip(s, p, c).absolute(0.0, chip_y)),
         None => lane,
     };
-    lane.child(button.absolute(x, y))
-        .children((!items.is_empty()).then(|| meta_row(p, items).absolute(x + COPY + 4.0, y)))
+    let lane = lane.child(button.absolute(x, y))
+        .children((!items.is_empty()).then(|| meta_row(p, items).absolute(x + COPY + 4.0, y)));
+    with_plugin_footer(lane, plugin_footer)
 }
 
 /// How tall the footer a run's lane holds stands: none with no reply or interruption, else Copy
@@ -155,7 +250,18 @@ pub fn settled_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, reply: Opti
         let trailing = if keep_copy { items_row } else { crate::style::hover_reveal(items_row) };
         wrapper.children(sources.as_ref().map(|c| crate::sources_chip::chip(s, p, c))).child(trailing)
     };
-    col().w_full().hover_group_shared(settled_hover(hover_id)).hover_group_focus().hover_motion(INSTANT, INSTANT).child(footer)
+    let plugin_footer = if s.message_footer_version() != 0 {
+        turn_footer_info(t, reply.unwrap_or(anchor), true).map_or_else(Vec::new, |info| s.message_footer(p, &info))
+    } else {
+        Vec::new()
+    };
+    col()
+        .w_full()
+        .hover_group_shared(settled_hover(hover_id))
+        .hover_group_focus()
+        .hover_motion(INSTANT, INSTANT)
+        .child(footer)
+        .children((!plugin_footer.is_empty()).then(|| col().key("plugin-message-footer").w_full().mt(4.0).gap(4.0).children(plugin_footer)))
 }
 
 /// The 20 pt Copy icon button: wired for press when `enabled`, inert placeholder while hidden so

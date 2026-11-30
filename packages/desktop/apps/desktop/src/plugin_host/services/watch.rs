@@ -171,6 +171,10 @@ fn observe(app: &App, plugin: &str, name: &str) -> Option<(u64, Data)> {
             Some((hash((p.theme, p.generation, p.dark)), map([("scheme", Data::String(if p.dark { "dark" } else { "light" }.into()))])))
         }
         "I18n.Changed" | "App.LocaleChanged" => Some((hash(opencode_i18n::locale().id()), Data::String(opencode_i18n::locale().id().to_owned()))),
+        "App.ReducedMotionChanged" => {
+            let on = *app.appearance_state.reduced_motion;
+            Some((u64::from(on), Data::Bool(on)))
+        }
         // The event connection of the server the window works against (the routed tab's): it
         // fires as that connection drops or comes back, and with the new one's state as the
         // window moves to another server.

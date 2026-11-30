@@ -28,6 +28,7 @@ pub fn all() -> Vec<HostNode> {
         ui_nodes::node("settingsList", settings_list),
         ui_nodes::node("flyoutRow", flyout_row),
         ui_nodes::node("dialogHeader", dialog_header),
+        ui_nodes::node("tooltip", super::tooltip::node),
         ui_nodes::node("markdown", markdown),
         ui_nodes::node("genUi", gen_ui),
     ]);

@@ -309,7 +309,21 @@ fn build<S: PopupHost + 'static>(
         }
         None => surface,
     };
-    surface.child(list.build(&name("popup-scroll", "popup-sub-scroll"), menu.max_h))
+    let surface = surface.child(list.build(&name("popup-scroll", "popup-sub-scroll"), menu.max_h));
+    if !nested && let Some(host) = s {
+        let extra = host.menu_footer(p, menu);
+        if !extra.is_empty() {
+            let mut foot = col().key("popup-menu-footer").w_full().px(MENU.inset).pb(MENU.inset).gap(MENU.row_gap);
+            if !menu.entries.is_empty() {
+                foot = foot.child(col().key("popup-sep-footer").py(2.0).mx(-MENU.inset).child(el().key("line").h(1.0).w_full().fill(p.border_muted)));
+            }
+            for (idx, item) in extra.into_iter().enumerate() {
+                foot = foot.child(col().key(format!("popup-footer-{idx}")).w_full().child(item));
+            }
+            return surface.child(foot);
+        }
+    }
+    surface
 }
 
 /// A row of a menu that holds focus: Kobalte's items take it (tabindex -1), the lit one showing

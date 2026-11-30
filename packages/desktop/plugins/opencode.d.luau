@@ -85,13 +85,13 @@ export type CommandSection = "general" | "session" | "navigation" | "model" | "t
 export type PanelMobileKind = "tab" | "menu" | "drawer"
 
 --- A host menu a menu item joins.
-export type MenuName = "session.panel" | "server.add" | "server.row"
+export type MenuName = "session.panel" | "server.add" | "server.row" | "session.message"
 
 --- A submenu of the app menu bar.
 export type MenubarMenu = "app" | "file" | "edit" | "view" | "go" | "window" | "help"
 
 --- A fixed place in the app's shell that a slot fills.
-export type SlotName = "window.bottom" | "session.header" | "session.location.menu" | "session.panel.end" | "session.panel.new" | "session.panel.new.list"
+export type SlotName = "window.bottom" | "session.header" | "session.location.menu" | "session.panel.end" | "session.panel.new" | "session.panel.new.list" | "home.main" | "new-session.composer.after" | "session.message.footer" | "session.message.menu" | "sidebar.section" | "window.overlay"
 
 --- A host settings page a settings page can add a section to.
 export type HostSettingsPage = "general" | "servers"
@@ -334,6 +334,8 @@ export type Live<T> = {
 
 --- What a render callback receives first. Render callbacks must not yield.
 export type View = {
+    --- True when reduced motion is enabled by system preference, app setting, or `--reduced-motion`.
+    reducedMotion: boolean,
     --- Returns the subtree `build` returns, and calls `build` again only when `version` changes. An unchanged frame costs no Luau call. Keep `key` unique within the render.
     Memo: (self: View, key: string, version: MemoVersion, build: () -> UiNode?) -> UiNode?,
     --- Wraps `callback` for an `on*` property. The handler runs as a coroutine, so it may call `Async` methods and `task.wait`.
@@ -2948,6 +2950,84 @@ export type UiDialogHeaderProps = {
     wrapTitle: boolean?,
 }
 
+--- `ui.tooltip(props, { trigger, content })` props: wraps `trigger` and shows rich `UiNode` `content` in a floating tooltip surface while hovered or while `open` is true.
+export type UiTooltipProps = {
+    --- Identity among siblings across renders, and the anchor key for popovers and menus.
+    key: string?,
+    --- Width.
+    w: UiSize?,
+    --- Height.
+    h: UiSize?,
+    --- Minimum width.
+    minW: number?,
+    --- Minimum height.
+    minH: number?,
+    --- Maximum width.
+    maxW: number?,
+    --- Maximum height.
+    maxH: number?,
+    --- Share of a stack's free space.
+    grow: number?,
+    --- May shrink below its content size.
+    shrink: boolean?,
+    --- Padding on every side.
+    pad: number?,
+    --- Left and right padding.
+    px: number?,
+    --- Top and bottom padding.
+    py: number?,
+    --- Top padding.
+    pt: number?,
+    --- Right padding.
+    pr: number?,
+    --- Bottom padding.
+    pb: number?,
+    --- Left padding.
+    pl: number?,
+    --- Margin on every side.
+    m: number?,
+    --- Left and right margin.
+    mx: number?,
+    --- Top and bottom margin.
+    my: number?,
+    --- Top margin.
+    mt: number?,
+    --- Right margin.
+    mr: number?,
+    --- Bottom margin.
+    mb: number?,
+    --- Left margin.
+    ml: number?,
+    --- Takes the node out of flow, at these offsets from its parent's edges.
+    pin: UiPin?,
+    --- 0 to 1.
+    opacity: number?,
+    --- The accessibility role.
+    role: Role?,
+    --- The accessible name.
+    label: string?,
+    --- A tooltip.
+    help: string?,
+    --- Where the tooltip shows. Defaults to below.
+    helpSide: Side?,
+    --- Keeps the tooltip showing while true, whatever the pointer does, as Desktop's `Tooltip forceOpen`: a Copy button's "Copied" for a moment after the press.
+    helpOpen: boolean?,
+    --- Which way the subtree reads, as HTML's `dir` does: `ltr` or `rtl` keeps a figure or a path in that order inside a window running the other way, `auto` takes a text's first strong direction (a name). On `ui.field` it is the value's direction, as on an `input`: `auto` starts an Arabic name at the right, `ltr` keeps an address or a host left to right. Defaults to the window's.
+    dir: ("ltr" | "rtl" | "auto")?,
+    --- The pointer's shape over the node and over what is inside it that sets none, by its CSS `cursor` name. Desktop shows the arrow on controls; set this only where its style sheet names another cursor, as the browser's address field does (`text`).
+    cursor: ("default" | "pointer" | "text" | "grab" | "grabbing" | "not-allowed" | "move" | "col-resize" | "row-resize" | "ew-resize" | "ns-resize" | "nwse-resize" | "nesw-resize" | "crosshair" | "cell" | "zoom-in" | "zoom-out")?,
+    --- Where the tooltip shows relative to the trigger. Defaults to `bottom` (or `helpSide` when set).
+    side: Side?,
+    --- Alignment along that side. Defaults to `center`.
+    align: Align?,
+    --- Distance from the trigger in points. Defaults to 6.
+    gap: number?,
+    --- Keeps the rich tooltip open while true, regardless of pointer hover.
+    open: boolean?,
+    --- Suppresses hover opening while true.
+    disabled: boolean?,
+}
+
 --- `ui.markdown` props. Native: parsing, shaping, code fences and Mermaid diagrams stay in the host.
 export type UiMarkdownProps = {
     --- Identity among siblings across renders, and the anchor key for popovers and menus.
@@ -5348,6 +5428,18 @@ export type SettingsPageSpec = {
     renderActions: ((view: View) -> UiNode?)?,
 }
 
+--- Message context passed as the second argument to `session.message` menu item callbacks (`when`, `enabled`, `run`).
+export type MessageMenuContext = {
+    --- The session id.
+    sessionId: string,
+    --- The message id.
+    messageId: string,
+    --- The message role (`"user"` or `"assistant"`).
+    role: string,
+    --- The message's plain text body.
+    text: string,
+}
+
 --- An item of a host menu. Desktop's plugin API calls it `MenuItem`.
 export type MenuItemSpec = {
     --- The menu.
@@ -5366,18 +5458,18 @@ export type MenuItemSpec = {
     description: string?,
     --- `session.panel`: + runs this item directly.
     primary: boolean?,
-    --- `server.row`: lists it only for rows where it returns true. `session.panel`: lists it only where it returns true for the session id.
-    when: ((target: string) -> boolean)?,
+    --- `server.row`: lists it only for rows where it returns true. `session.panel`: lists it only where it returns true for the session id. `session.message`: lists it only where it returns true for the message (receives `(messageId, context)`).
+    when: ((target: string, context: MessageMenuContext?) -> boolean)?,
     --- `session.panel`: what it opens is already in the session's strip, so the New tab view leaves it out.
     opened: ((sessionId: string) -> boolean)?,
     --- `session.panel`: muted detail for the session, instead of `description`.
     detail: ((sessionId: string) -> string?)?,
-    --- `server.row`: shows it disabled while it returns false.
-    enabled: ((target: string) -> boolean)?,
+    --- `server.row` and `session.message`: shows it disabled while it returns false (`session.message` receives `(messageId, context)`).
+    enabled: ((target: string, context: MessageMenuContext?) -> boolean)?,
     --- `session.panel`: runs once when the pointer comes onto its row in the + menu or the New tab view, before any press: the moment to get ready for it, such as `Browser:Prepare`.
     hover: ((sessionId: string) -> ())?,
-    --- Runs it. `server.row` passes the row's server key.
-    run: (target: string?) -> (),
+    --- Runs it. `server.row` passes the row's server key; `session.message` passes `(messageId, context)`.
+    run: (target: string?, context: MessageMenuContext?) -> (),
 }
 
 --- An item of the app menu bar. Desktop's plugin API calls it `MenubarItem`.
@@ -5544,6 +5636,34 @@ export type SlotProps = {
     width: number?,
     --- New tab slots: incremented when the user explicitly asked for this New tab, so its first field takes focus once.
     focusToken: number?,
+    --- Home, draft, sidebar, and overlay slots: the active server key.
+    server: string?,
+    --- `session.message.footer` and `session.message.menu`: the message id.
+    messageId: string?,
+    --- `session.message.footer`: the model id that produced the turn.
+    model: string?,
+    --- `session.message.footer`: the provider id that produced the turn.
+    provider: string?,
+    --- `session.message.footer`: input tokens consumed by the turn.
+    inputTokens: number?,
+    --- `session.message.footer`: output tokens produced by the turn.
+    outputTokens: number?,
+    --- `session.message.footer`: reasoning tokens produced by the turn.
+    reasoningTokens: number?,
+    --- `session.message.footer`: cache-read tokens for the turn.
+    cacheReadTokens: number?,
+    --- `session.message.footer`: cache-write tokens for the turn.
+    cacheWriteTokens: number?,
+    --- `session.message.footer`: total USD cost of the turn.
+    cost: number?,
+    --- `session.message.footer`: number of assistant steps in the turn.
+    steps: number?,
+    --- `session.message.footer`: true when the turn has finished.
+    completed: boolean?,
+    --- `session.message.menu`: the message role (`"user"` or `"assistant"`).
+    role: string?,
+    --- `session.message.menu`: the message's plain text body.
+    text: string?,
 }
 
 --- Content for one of the shell's slots. Desktop's plugin API calls it `Slot`.
@@ -6330,8 +6450,12 @@ export type AppService = {
     LogsDir: (self: AppService) -> string?,
     --- The folder the app saves downloads to.
     DownloadsDir: (self: AppService) -> string?,
+    --- True when reduced motion is enabled by system preference, app setting, or `--reduced-motion`.
+    ReducedMotion: (self: AppService) -> boolean,
     --- Fires with the new interface language.
     LocaleChanged: Signal<string>,
+    --- Fires when the effective reduced-motion preference changes.
+    ReducedMotionChanged: Signal<boolean>,
 }
 
 --- The clipboard, the system browser and file manager, and the clock. Both halves: `ctx:GetService("System")`.
@@ -6880,6 +7004,8 @@ export type UiLibrary = {
     flyoutRow: (props: UiFlyoutRowProps) -> UiNode,
     --- The app's dialog header: title, description and close button. Its close button closes this plugin's dialog, as Esc does.
     dialogHeader: (props: UiDialogHeaderProps) -> UiNode,
+    --- Wraps `children[1]` (trigger) and shows rich `UiNode` `children[2]` in a floating tooltip surface while hovered or while `open` is true.
+    tooltip: (props: UiTooltipProps, children: { UiNode }) -> UiNode,
     --- Markdown, as the timeline draws a reply. Native: the host renders it.
     markdown: (props: UiMarkdownProps) -> UiNode,
     --- A long list that builds only its visible rows. Native: the host renders it.

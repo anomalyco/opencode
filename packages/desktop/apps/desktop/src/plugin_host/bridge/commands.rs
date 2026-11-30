@@ -312,6 +312,76 @@ pub fn panel_menu_items(app: &App, i: usize, session: &str) -> Vec<crate::panels
         .collect()
 }
 
+/// One evaluated `session.message` plugin menu item for a timeline message.
+pub struct MessageMenuItem {
+    pub key: &'static str,
+    pub title: String,
+    pub icon: Option<&'static rune::Icon>,
+    pub enabled: bool,
+}
+
+fn message_ctx_data(session: &str, message_id: &str, role: &str, text: &str) -> Data {
+    map([
+        ("sessionId", Data::String(session.to_owned())),
+        ("messageId", Data::String(message_id.to_owned())),
+        ("role", Data::String(role.to_owned())),
+        ("text", Data::String(text.to_owned())),
+    ])
+}
+
+/// Luau `session.message` menu items offered for `(session, message_id, role, text)`.
+pub fn message_menu_items(app: &App, session: &str, message_id: &str, role: &str, text: &str) -> Vec<MessageMenuItem> {
+    let ctx = message_ctx_data(session, message_id, role, text);
+    let mut out = Vec::new();
+    for (i, p) in app.plugins.listed() {
+        let entries: Vec<_> = p
+            .half
+            .contribs
+            .borrow()
+            .menu_items
+            .iter()
+            .filter(|c| c.spec.menu == opencode_plugin_spec::MenuName::SessionMessage)
+            .map(|c| (c.key, c.spec.clone(), c.f("when").cloned(), c.f("enabled").cloned()))
+            .collect();
+        if entries.is_empty() {
+            continue;
+        }
+        if !p.running() {
+            dormant::want_now(app, &p.manifest.id);
+            continue;
+        }
+        let Some(script) = app.plugins.list[i].adopted_script() else { continue };
+        let plugin_id = app.plugins.list[i].manifest.id.as_str();
+        for (key, spec, when, enabled_fn) in entries {
+            if let Some(f) = when {
+                let ok = cx::enter(app, || script.eval_fn::<bool>(&f, (message_id.to_owned(), ctx.clone())).unwrap_or(false));
+                if !ok {
+                    continue;
+                }
+            }
+            let enabled = enabled_fn.map_or(true, |f| {
+                cx::enter(app, || script.eval_fn::<bool>(&f, (message_id.to_owned(), ctx.clone())).unwrap_or(true))
+            });
+            let icon = spec.icon.as_deref().map(|name| crate::plugin_host::icons::resolve(plugin_id, name));
+            out.push((spec.order.unwrap_or(0), MessageMenuItem { key, title: spec.title, icon, enabled }));
+        }
+    }
+    out.sort_by_key(|(order, _)| *order);
+    out.into_iter().map(|(_, item)| item).collect()
+}
+
+/// Runs Luau `session.message` menu item `key` for `(session, message_id, role, text)`.
+pub fn run_message_menu_item(app: &mut App, key: &str, session: &str, message_id: &str, role: &str, text: &str, tx: &mut Tx) -> bool {
+    dormant::wake_owners(app, |c| c.menu_items.iter().any(|c| c.key == key));
+    let found = app.plugins.running().find_map(|(i, p)| {
+        Some((i, p.half.contribs.borrow().menu_items.iter().find(|c| c.key == key)?.f("run")?.clone()))
+    });
+    let Some((i, f)) = found else { return false };
+    let ctx = message_ctx_data(session, message_id, role, text);
+    spawn(app, i, &f, (message_id.to_owned(), ctx), tx);
+    true
+}
+
 /// Runs Luau menu item `key` for `target`; false when it isn't one.
 pub fn run_menu_item(app: &mut App, key: &str, target: &str, tx: &mut Tx) -> bool {
     dormant::wake_owners(app, |c| c.menu_items.iter().any(|c| c.key == key));

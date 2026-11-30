@@ -40,6 +40,7 @@ export type SettingsListProps = UiSettingsListProps
 export type FlyoutRowProps = UiFlyoutRowProps
 export type BadgeProps = UiBadgeProps
 export type DialogHeaderProps = UiDialogHeaderProps
+export type TooltipProps = UiTooltipProps
 export type MarkdownProps = UiMarkdownProps
 export type VirtualListProps = UiVirtualListProps
 export type TerminalSurfaceProps = UiTerminalSurfaceProps

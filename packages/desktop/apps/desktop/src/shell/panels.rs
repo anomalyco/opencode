@@ -636,6 +636,7 @@ fn plugin_watched_stamp(app: &App) -> u64 {
         stamp(slots.cell_id(&crate::review::REVIEW), slots.version(&crate::review::REVIEW)),
         stamp(Tracked::id(&app.services.server_links), Tracked::version(&app.services.server_links)),
         stamp(Tracked::id(&app.plugins), Tracked::version(&app.plugins)),
+        stamp(Tracked::id(&app.appearance_state.reduced_motion), Tracked::version(&app.appearance_state.reduced_motion)),
     ]
         .hash(&mut h);
     let pickers = Tracked::untracked(&app.composer_ext.pickers);

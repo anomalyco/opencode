@@ -70,6 +70,8 @@ string_enum! {
         FlyoutRow = "flyoutRow",
         /// The app's dialog header: title, description and close button. Its close button closes this plugin's dialog, as Esc does.
         DialogHeader = "dialogHeader",
+        /// Wraps `children[1]` (trigger) and shows rich `UiNode` `children[2]` in a floating tooltip surface while hovered or while `open` is true.
+        Tooltip = "tooltip",
         /// Markdown, as the timeline draws a reply.
         Markdown = "markdown",
         /// A long list that builds only its visible rows.
@@ -118,7 +120,7 @@ impl NodeKind {
         match self {
             Self::Box | Self::Row | Self::Col | Self::Frame | Self::Spacer | Self::Divider | Self::Listbox | Self::Option => NodeCategory::Layout,
             Self::Text | Self::Icon | Self::Image | Self::Video | Self::Metric | Self::Shimmer | Self::Keybind | Self::ProgressCircle => NodeCategory::Content,
-            Self::Button | Self::IconButton | Self::Switch | Self::Checkbox | Self::Radio | Self::Field | Self::Select | Self::Segmented | Self::Loader | Self::ServerIndicator | Self::Pill | Self::Badge | Self::SettingsRow | Self::SettingsList | Self::FlyoutRow | Self::DialogHeader => NodeCategory::Control,
+            Self::Button | Self::IconButton | Self::Switch | Self::Checkbox | Self::Radio | Self::Field | Self::Select | Self::Segmented | Self::Loader | Self::ServerIndicator | Self::Pill | Self::Badge | Self::SettingsRow | Self::SettingsList | Self::FlyoutRow | Self::DialogHeader | Self::Tooltip => NodeCategory::Control,
             Self::Markdown | Self::VirtualList | Self::TerminalSurface | Self::TerminalTabLabel | Self::BrowserSurface | Self::CodeView | Self::DiffView | Self::FileTree | Self::PanelSidebar | Self::OpenInButton | Self::OfficePages | Self::OfficeSheet | Self::GenUi => NodeCategory::Native,
         }
     }
@@ -160,6 +162,7 @@ impl NodeKind {
             Self::SettingsList => &UI_SETTINGS_LIST_PROPS,
             Self::FlyoutRow => &UI_FLYOUT_ROW_PROPS,
             Self::DialogHeader => &UI_DIALOG_HEADER_PROPS,
+            Self::Tooltip => &UI_TOOLTIP_PROPS,
             Self::Markdown => &UI_MARKDOWN_PROPS,
             Self::VirtualList => &UI_VIRTUAL_LIST_PROPS,
             Self::TerminalSurface => &UI_TERMINAL_SURFACE_PROPS,
@@ -600,6 +603,15 @@ pub static UI_TEXT_PROPS: PropsSpec = PropsSpec::new("UiTextProps", Some(&UI_LAY
     PropSpec::new("textAlign", PropType::Enum("Align"), false),
     PropSpec::new("hoverGroupColor", PropType::Color, false),
     PropSpec::new("revealOnHover", PropType::Bool, false),
+]);
+
+/// `UiTooltipProps`.
+pub static UI_TOOLTIP_PROPS: PropsSpec = PropsSpec::new("UiTooltipProps", Some(&UI_LAYOUT_PROPS), &[
+    PropSpec::new("side", PropType::Enum("Side"), false),
+    PropSpec::new("align", PropType::Enum("Align"), false),
+    PropSpec::new("gap", PropType::Number, false),
+    PropSpec::new("open", PropType::Bool, false),
+    PropSpec::new("disabled", PropType::Bool, false),
 ]);
 
 /// `UiVideoProps`.

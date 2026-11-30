@@ -131,9 +131,23 @@ impl RewindHost for App {
     }
 
     fn open_message_popup(&mut self, menu: Menu, anchor: String, session: String, message_id: String, tx: &mut Tx) {
-        crate::popup::open(self, menu, anchor, tx, move |s: &mut App, picked, tx| {
+        let menu = crate::popup::context::append_plugin_message_items(self, &session, &message_id, menu);
+        crate::popup::context::snapshot_message_menu(self, &session, &message_id);
+        let has_slot = crate::plugin_host::has_slot(self, opencode_plugin_spec::SlotName::SessionMessageMenu);
+        let on_pick = move |s: &mut App, picked: Option<&str>, tx: &mut Tx| {
+            if let Some(id) = picked
+                && crate::popup::context::run_plugin_message_item(s, &session, &message_id, id, tx)
+            {
+                close_message_menu(s);
+                return;
+            }
             on_message_menu_picked(s, &session, &message_id, picked, tx);
-        });
+        };
+        if has_slot {
+            crate::popup::open_drawn(self, menu, anchor, tx, on_pick);
+        } else {
+            crate::popup::open(self, menu, anchor, tx, on_pick);
+        }
     }
 
     fn queue_pending(&mut self, session: &str, message_id: &str) {

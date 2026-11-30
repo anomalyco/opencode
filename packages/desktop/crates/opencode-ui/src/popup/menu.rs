@@ -297,6 +297,9 @@ pub struct Menu {
     pub(super) select: bool,
     /// Home's row uses a 1 pt dropdown trigger at the pointer, not ContextMenu's virtual point.
     pub(super) pointer_trigger: bool,
+    /// Optional host-defined tag (e.g. `session.message:<sid>:<mid>`) so [`PopupHost::menu_footer`]
+    /// can append contextual plugin slot rows to drawn menus.
+    pub(super) tag: Option<String>,
 }
 
 impl Menu {
@@ -319,7 +322,18 @@ impl Menu {
             card: false,
             select: false,
             pointer_trigger: false,
+            tag: None,
         }
+    }
+
+    /// Attaches an opaque host tag read by [`PopupHost::menu_footer`].
+    pub fn tag(mut self, tag: impl Into<String>) -> Menu {
+        self.tag = Some(tag.into());
+        self
+    }
+
+    pub fn tag_str(&self) -> Option<&str> {
+        self.tag.as_deref()
     }
 
     pub fn label(&self) -> &str {

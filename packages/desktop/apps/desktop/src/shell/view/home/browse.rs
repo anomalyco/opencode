@@ -366,10 +366,12 @@ pub(super) fn landing(s: &App, p: &Pal) -> El {
     let key = runtime::active(s);
     let server = s.kernel.slots.get(&crate::projects::HOME_STATE).servers.iter().find(|v| v.key == *key).map(|v| v.label.as_str()).unwrap_or(key.as_str());
     let caption = match target { Start::New(p) => format!("{} · {server}", p.name), _ => server.to_owned() };
+    let home_main = crate::plugin_host::home_main_slots(s, p);
     col().key("project-landing").w_full().h_full().grow(1.0).center().gap(12.0)
         .child(widgets::button(label, ButtonVariant::Neutral).disabled(matches!(target, Start::Loading)).on_press_tx(start).build(kit))
         .child(text(caption).font(UI).color(p.muted))
         .child(widgets::button(t!("project.browse.title"), ButtonVariant::Ghost).on_press_tx(open).build(kit))
+        .children((!home_main.is_empty()).then(|| col().key("plugin-home-main").w_full().max_w(super::SESSIONS_MAX).px(24.0).pt(12.0).gap(8.0).children(home_main)))
 }
 
 rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [

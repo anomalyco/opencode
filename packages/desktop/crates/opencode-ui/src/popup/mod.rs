@@ -125,6 +125,12 @@ pub trait PopupHost: Sized {
     fn over_modal(&self) -> bool {
         false
     }
+
+    /// Custom rows appended beneath a drawn root menu's items (for example plugin
+    /// `session.message.menu` slots). Returns empty by default.
+    fn menu_footer(&self, _p: &Pal, _menu: &Menu) -> Vec<El> {
+        Vec::new()
+    }
 }
 
 pub(super) type Pick<S> = Box<dyn FnOnce(&mut S, Option<&str>, &mut Tx)>;
@@ -265,6 +271,11 @@ impl<S> Popup<S> {
 
     pub fn is_open(&self) -> bool {
         self.shown.is_some()
+    }
+
+    /// The opaque tag attached to the currently open menu (`Menu::tag`), if any.
+    pub fn tag_str(&self) -> Option<&str> {
+        self.shown.as_ref().and_then(|s| s.menu.tag_str())
     }
 
     /// A menu showing now holds the keyboard (Kobalte's focus their items, outside every pane).

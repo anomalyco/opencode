@@ -17,8 +17,34 @@ pub fn carry_out(app: &mut App, tx: &mut Tx) {
     if asked.is_empty() {
         return;
     }
+    let mut dismiss_msg_popup = false;
     for (plugin, request) in asked {
+        if matches!(
+            request,
+            Request::ClosePopover
+                | Request::CopyText(_)
+                | Request::OpenDraft { .. }
+                | Request::NewDraft { .. }
+                | Request::OpenProject { .. }
+                | Request::Toast { .. }
+                | Request::OpenDialog { .. }
+                | Request::OpenPopover { .. }
+                | Request::RunCommand { .. }
+                | Request::OpenPanel { .. }
+                | Request::TogglePanel { .. }
+                | Request::OpenExternal(_)
+                | Request::Reveal(_)
+                | Request::OpenLink { .. }
+                | Request::OpenSettings(_)
+        ) {
+            dismiss_msg_popup = true;
+        }
         apply(app, &plugin, request, tx);
+    }
+    if dismiss_msg_popup
+        && app.popup.tag_str().is_some_and(|t| t.starts_with("session.message\0"))
+    {
+        crate::popup::dismiss(app, tx);
     }
     bump();
 }

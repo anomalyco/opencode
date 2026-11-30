@@ -18,6 +18,14 @@ use crate::popup::{self, Menu};
 
 pub use opencode_feature_settings::{CODE_FONTS, ReduceMotion, UI_FONTS, families, font_index};
 
+static REDUCED_MOTION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Process-wide mirror of the active window's effective reduced-motion preference,
+/// used by plugin `app` halves where no `&App` is on the stack.
+pub(crate) fn reduced_motion_global() -> bool {
+    REDUCED_MOTION.load(std::sync::atomic::Ordering::Relaxed) || crate::flag("--reduced-motion")
+}
+
 /// Where `App::reduced_motion` comes from: `--reduced-motion`, the setting and macOS's
 /// Reduce motion, which only the view can read (`note_system`).
 #[derive(Debug, Default)]
@@ -166,6 +174,7 @@ impl App {
                 ReduceMotion::On => true,
                 ReduceMotion::Off => false,
             };
+        REDUCED_MOTION.store(on, std::sync::atomic::Ordering::Relaxed);
         let changed = on != *self.appearance_state.reduced_motion;
         *self.appearance_state.reduced_motion = on;
         changed

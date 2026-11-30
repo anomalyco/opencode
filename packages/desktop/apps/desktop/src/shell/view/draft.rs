@@ -21,12 +21,14 @@ pub(crate) fn draft_page(s: &App, p: &Pal, width: f32) -> El {
     let composer = if egg { composer.paint_order(1) } else { composer };
     let tray = crate::egg::view::composer_part(s, super::draft_location::location(s, p, width));
     let wrap = col().key("draft-composer").w_full().mt(32.0).gap(4.0).child(composer).child(tray).children(crate::egg::view::front(s));
+    let after = crate::plugin_host::draft_composer_after_slots(s, p);
     let content = col()
         .key("draft-content")
         .w_full()
         .max_w(880.0)
         .child(crate::egg::view::wordmark(s, p, width, above_h.map(|a| 48.0 + a), p.dark))
-        .child(crate::egg::view::composer_wrap(s, wrap));
+        .child(crate::egg::view::composer_wrap(s, wrap))
+        .children((!after.is_empty()).then(|| col().key("plugin-draft-composer-after").w_full().mt(12.0).gap(8.0).children(after)));
     let above = match above_h {
         Some(h) => el().key("above").h(h).shrink(),
         None => el().key("above").grow(0.3),

@@ -167,6 +167,8 @@ pub enum Dep {
     Panel(Rc<str>, String),
     Narrow,
     Locale,
+    ReducedMotion,
+    Tooltip(String),
     Now,
     Server,
     /// The listed servers and their health.
