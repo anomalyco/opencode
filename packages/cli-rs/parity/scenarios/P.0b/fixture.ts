@@ -1,6 +1,6 @@
 // The P-PTY fixture of P0b's plugin verbs that need a real terminal: one directory under the sandbox's global
-// `plugins` directory holds the TS plugin (`parity/plugins/title/tui.ts`) and its opencode-native twin, a Luau plugin
-// (`plugin.toml` and `init.luau`). TS loads the first, Rust the second; each client ignores the other's files.
+// `plugins` directory holds the TS plugin (`parity/plugins/title/tui.ts`) and its opencode-native twin, a script
+// plugin (`plugin.toml` and `init.ts`). TS loads the first, Rust the second; each client ignores the other's files.
 import { copyFile, mkdir, writeFile } from "node:fs/promises"
 import path from "node:path"
 import type { PtyStep } from "../../pty/run"
@@ -10,7 +10,7 @@ import { parityRoot } from "../../cli/client"
 export async function install(root: string, config?: object) {
   const directory = path.join(root, "home/.config/opencode/plugins/title")
   await mkdir(directory, { recursive: true })
-  for (const file of ["tui.ts", "plugin.toml", "init.luau"]) {
+  for (const file of ["tui.ts", "plugin.toml", "init.ts"]) {
     await copyFile(path.join(parityRoot, "plugins/title", file), path.join(directory, file))
   }
   const configured = { ...config, plugins: ["./plugins/title"] }
