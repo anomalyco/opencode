@@ -49,6 +49,9 @@ export class NotFoundError extends Schema.TaggedError<NotFoundError>()("Shell.No
 // Keep recent exited processes observable in memory, including their file-backed output.
 // The process-local cap complements the time-based sweep, which also cleans files left by restarts.
 const EXITED_LIMIT = 25
+// The daemon keeps every exited process until it is forgotten, and a server sees Locations come and go (worktrees),
+// so its exited processes are also capped across all Locations.
+const DAEMON_EXITED_LIMIT = 100
 export const RETENTION = Duration.days(7)
 export const DIRECTORY = "shell"
 const SPAN_COMMAND_LIMIT = 200
@@ -259,6 +262,9 @@ export interface DaemonInterface {
 /** The process daemon's shell commands, owned by the server and grouped by Location. */
 export class Daemon extends Context.Service<Daemon, DaemonInterface>()("@opencode/Shell/Daemon") {}
 
+// Exited processes across a server's daemon Locations, oldest first.
+type Retained = Array<{ readonly id: Shell.ID; readonly completed: number; readonly remove: Effect.Effect<void> }>
+
 // Unified process lifecycle (timeout, stop escalation, exit, retention eviction, removal) shared by
 // persistent daemon runs and Location-scoped spawned runs.
 const makeRunPool = <E, Extra = {}>(options: {
@@ -266,6 +272,7 @@ const makeRunPool = <E, Extra = {}>(options: {
   readonly bus: Bus.Interface
   readonly fork: (effect: Effect.Effect<void>) => Effect.Effect<Fiber.Fiber<void>>
   readonly persistent: boolean
+  readonly retained?: Retained
   readonly lost: string
   readonly start: (input: RunCreateInput & Extra & { readonly metadata: Stored }) => Effect.Effect<CommandProcess, E>
 }) => {
@@ -307,6 +314,8 @@ const makeRunPool = <E, Extra = {}>(options: {
     const run = runs.get(id)
     const index = exitOrder.indexOf(id)
     if (index !== -1) exitOrder.splice(index, 1)
+    const shared = options.retained?.findIndex((item) => item.id === id) ?? -1
+    if (shared !== -1) options.retained?.splice(shared, 1)
     if (!run) return
     runs.delete(id)
     if (run.timeoutFiber) yield* Fiber.interrupt(run.timeoutFiber)
@@ -327,6 +336,7 @@ const makeRunPool = <E, Extra = {}>(options: {
       if (!oldest) break
       yield* remove(oldest)
     }
+    while (options.retained && options.retained.length > DAEMON_EXITED_LIMIT) yield* options.retained[0]!.remove
   })
 
   const finish = Effect.fnUntraced(function* (
@@ -351,6 +361,7 @@ const makeRunPool = <E, Extra = {}>(options: {
       publishOptions,
     )
     exitOrder.push(id)
+    options.retained?.push({ id, completed: outcome.completed, remove: remove(id) })
     yield* evict()
   })
 
@@ -514,11 +525,18 @@ const makeRunPool = <E, Extra = {}>(options: {
       yield* Deferred.succeed(run.done, run.info)
       finished.push(run)
     }
-    exitOrder.push(
-      ...finished
-        .toSorted((a, b) => (a.info.time.completed ?? 0) - (b.info.time.completed ?? 0))
-        .map((run) => run.info.id),
-    )
+    const sorted = finished.toSorted((a, b) => (a.info.time.completed ?? 0) - (b.info.time.completed ?? 0))
+    exitOrder.push(...sorted.map((run) => run.info.id))
+    if (options.retained) {
+      options.retained.push(
+        ...sorted.map((run) => ({
+          id: run.info.id,
+          completed: run.info.time.completed ?? 0,
+          remove: remove(run.info.id),
+        })),
+      )
+      options.retained.sort((a, b) => a.completed - b.completed)
+    }
     yield* evict()
   })
 
@@ -560,6 +578,7 @@ export const daemonNode = makeGlobalNode({
       // Fibers run with the server's context in its scope, so a Location closing never interrupts them.
       const fork = (effect: Effect.Effect<void>) =>
         effect.pipe(Effect.forkIn(scope, { startImmediately: true }), Effect.setContext(context))
+      const retained: Retained = []
 
       const wrapPipe = (info: PersistentPty.PipeInfo): CommandProcess => {
         let lines: number | undefined = info.lifecycle.status === "running" ? undefined : info.outputLines
@@ -602,6 +621,7 @@ export const daemonNode = makeGlobalNode({
           bus,
           fork,
           persistent: true,
+          retained,
           lost: "Command was killed: the process daemon stopped",
           start: (input) =>
             pty
