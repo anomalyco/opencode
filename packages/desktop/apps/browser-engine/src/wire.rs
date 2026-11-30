@@ -426,6 +426,8 @@ pub enum EngineMsg {
     },
     /// Copy image's result: the image under the menu, as PNG (base64), for the app's clipboard.
     CopiedImage { tab_id: u64, png_b64: String },
+    /// Copy image failed after its fallbacks; `reason` is a short machine token (e.g. `"too_large"`).
+    CopyImageFailed { tab_id: u64, reason: String },
     /// Selected text copied or cut by the user for the host app's clipboard (#1308).
     CopiedText { tab_id: u64, text: String },
     /// A tab whose first navigation became the person's download, now placed (or cancelled):

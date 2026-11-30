@@ -473,13 +473,30 @@ impl App {
                 tx.copy(text);
             }));
         }
-        let images: Vec<String> = self.workspace_panes.browser.host.drain_copied_images().collect();
-        for png_b64 in images {
-            let Ok(png) = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, png_b64) else { continue };
-            if let Some(image) = rune::ClipboardImage::from_png(png) {
-                self.later(Box::new(move |_s: &mut App, tx: &mut Tx| {
-                    tx.copy_rich(rune::ClipboardContent::default().with_image(image));
-                }));
+        let images: Vec<Result<String, String>> =
+            self.workspace_panes.browser.host.drain_copied_images().collect();
+        for item in images {
+            match item {
+                Ok(png_b64) => {
+                    let image = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, png_b64)
+                        .ok()
+                        .and_then(rune::ClipboardImage::from_png);
+                    if let Some(image) = image {
+                        self.later(Box::new(move |_s: &mut App, tx: &mut Tx| {
+                            tx.copy_rich(rune::ClipboardContent::default().with_image(image));
+                        }));
+                    } else {
+                        crate::status_toast::fail(self, t!("rune.browser.menu.copyImageFailed"), "");
+                    }
+                }
+                Err(reason) => {
+                    let desc = if reason == "too_large" {
+                        t!("rune.browser.menu.copyImageTooLarge")
+                    } else {
+                        ""
+                    };
+                    crate::status_toast::fail(self, t!("rune.browser.menu.copyImageFailed"), desc);
+                }
             }
         }
     }

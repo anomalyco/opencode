@@ -719,6 +719,12 @@ pub enum EngineMsg {
         tab_id: u64,
         png_b64: String,
     },
+    /// Copy image failed after its fallbacks; `reason` is a short machine token (e.g. `"too_large"`).
+    CopyImageFailed {
+        tab_id: u64,
+        #[serde(default)]
+        reason: String,
+    },
     /// Selected text copied or cut by the user for the host app's clipboard (#1308).
     CopiedText {
         tab_id: u64,

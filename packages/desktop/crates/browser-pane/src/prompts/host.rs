@@ -251,8 +251,8 @@ impl crate::BrowserHost {
         Some(url)
     }
 
-    /// The person's Copy image results (PNG, base64), for the app's clipboard.
-    pub fn drain_copied_images(&mut self) -> impl Iterator<Item = String> + '_ {
+    /// The person's Copy image results (`Ok(png_b64)` or `Err(reason)`), for the app's clipboard.
+    pub fn drain_copied_images(&mut self) -> impl Iterator<Item = Result<String, String>> + '_ {
         self.copied_images.drain(..)
     }
 
@@ -513,7 +513,13 @@ impl crate::BrowserHost {
             EngineMsg::CopiedImage { tab_id, png_b64 } => {
                 // Only for a tab this app opened; at most a few waiting (each is one person's click).
                 if self.tabs.iter().any(|t| t.id == tab_id) && self.copied_images.len() < 4 {
-                    self.copied_images.push_back(png_b64);
+                    self.copied_images.push_back(Ok(png_b64));
+                }
+                true
+            }
+            EngineMsg::CopyImageFailed { tab_id, reason } => {
+                if self.tabs.iter().any(|t| t.id == tab_id) && self.copied_images.len() < 4 {
+                    self.copied_images.push_back(Err(reason));
                 }
                 true
             }

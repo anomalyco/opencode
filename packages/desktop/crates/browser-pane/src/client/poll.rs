@@ -318,7 +318,7 @@ impl BrowserHost {
                 | EngineMsg::AuthRequest { .. } | EngineMsg::AuthReset { .. } | EngineMsg::AuthAgentRequired { .. }
                 | EngineMsg::PopupOpen { .. } | EngineMsg::PopupBlocked { .. }
                 | EngineMsg::AppLinkBlocked { .. } | EngineMsg::PasskeyRefused { .. }
-                | EngineMsg::FileChooserBlocked { .. } | EngineMsg::CopiedImage { .. }
+                | EngineMsg::FileChooserBlocked { .. } | EngineMsg::CopiedImage { .. } | EngineMsg::CopyImageFailed { .. }
                 | EngineMsg::CopiedText { .. } | EngineMsg::DownloadOnlyTab { .. } => {
                     changed |= self.handle_prompt_msg(msg);
                 }

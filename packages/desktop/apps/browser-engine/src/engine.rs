@@ -804,7 +804,7 @@ impl EngineManager {
                             }
                         }
                         Some(crate::menu::MenuFollowUp::CopyImage { url, frame_id }) => {
-                            crate::menu_extras::start_copy_image(t, &self.next_cdp_id, &url, frame_id);
+                            crate::menu_extras::start_copy_image(tab_id, t, &self.next_cdp_id, &url, frame_id, &self.out_tx);
                         }
                         Some(crate::menu::MenuFollowUp::CopyText { text }) => {
                             let _ = self.out_tx.send(EngineMsg::CopiedText { tab_id, text });

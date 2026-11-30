@@ -74,6 +74,8 @@
   "rune.browser.menu.copy": "Copy",
   "rune.browser.menu.copyImage": "Copy image",
   "rune.browser.menu.copyImageAddress": "Copy image address",
+  "rune.browser.menu.copyImageFailed": "Couldn't copy image",
+  "rune.browser.menu.copyImageTooLarge": "This image is too large to copy.",
   "rune.browser.menu.copyLink": "Copy link address",
   "rune.browser.menu.cut": "Cut",
   "rune.browser.menu.external": "Open link in default browser",

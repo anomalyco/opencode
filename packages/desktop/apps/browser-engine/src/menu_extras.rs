@@ -9,17 +9,36 @@
 //! so every format Chromium decodes reaches the app as PNG for its clipboard
 //! (`EngineMsg::CopiedImage`). The isolated world keeps the page's own scripts from replacing the
 //! functions the re-encode uses.
+//!
+//! When `Page.getResourceContent` finds no resource (for example a top-level image served with a
+//! CSP `sandbox` header such as GitHub attachments), step 2 still opens an isolated world and draws
+//! the frame's already-decoded `<img>` element onto an `OffscreenCanvas` with no extra network
+//! request. If that is tainted or missing (such as a cross-origin `<img>` in a sandboxed page or
+//! OOPIF), the engine falls back to CEF's `BrowserHost::download_image` using the tab's cache and
+//! partition. Any terminal failure logs a privacy-safe diagnostic and notifies the app
+//! (`EngineMsg::CopyImageFailed`).
 
 use std::sync::atomic::{AtomicI32, Ordering};
 
+use base64::Engine as _;
+use cef::rc::Rc as _;
 use cef::{
-    CefString, ImplBrowser, ImplBrowserHost, ImplFrame, ImplListValue, ImplPreferenceManager,
-    ImplValue, RequestContext,
+    BrowserHost, CefString, DownloadImageCallback, Image, ImplBinaryValue, ImplBrowser,
+    ImplBrowserHost, ImplDownloadImageCallback, ImplFrame, ImplImage, ImplListValue,
+    ImplPreferenceManager, ImplValue, RequestContext, WrapDownloadImageCallback,
+    wrap_download_image_callback,
 };
 use serde_json::{Value, json};
 
+use crate::output::Output;
+use crate::wire::EngineMsg;
+
 /// The largest image (as base64) the engine reads or sends: inside the wire's 32 MiB line bound.
 pub const MAX_COPIED_IMAGE_B64: usize = 24 * 1024 * 1024;
+const MAX_COPIED_IMAGE_RAW: usize = (MAX_COPIED_IMAGE_B64 / 4) * 3;
+const MAX_COPIED_IMAGE_DIM: usize = 8192;
+const MAX_COPIED_IMAGE_PIXELS: usize = 16_777_216;
+const PNG_MAGIC: [u8; 8] = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
 /// The largest plain-text selection copied or pasted over IPC (4 MiB, well inside the 16 MiB CDP
 /// and 32 MiB wire caps).
@@ -107,22 +126,63 @@ pub fn toggle_language(ctx: &RequestContext, value: &str) {
     set_pref(ctx, DICTIONARIES_PREF, val);
 }
 
+/// Source handed to step 2/3 of Copy image inside the isolated world.
+pub enum CopyImageSource {
+    /// Raw bytes returned by `Page.getResourceContent` (base64).
+    Bytes { b64: String, url: String },
+    /// Fallback when `Page.getResourceContent` finds no resource (e.g. CSP `sandbox`):
+    /// draw the frame's own already-decoded `<img>` element onto an `OffscreenCanvas`.
+    Dom { url: String },
+}
+
+impl CopyImageSource {
+    pub fn url(&self) -> &str {
+        match self {
+            Self::Bytes { url, .. } | Self::Dom { url } => url,
+        }
+    }
+}
+
+/// Outcome of inspecting a `Page.getResourceContent` reply.
+pub enum ResourceContent {
+    Bytes(String),
+    TooLarge,
+    Missing,
+}
+
+/// Outcome of step 3's PNG re-encode inside the isolated world.
+pub enum EncodeOutcome {
+    Png(String),
+    TooLarge,
+    Retryable(&'static str),
+}
+
 /// Step 1 of Copy image: the image's bytes from the frame's resources.
 pub fn resource_request(id: i32, frame_id: &str, url: &str) -> String {
     json!({ "id": id, "method": "Page.getResourceContent", "params": { "frameId": frame_id, "url": url } }).to_string()
 }
 
-/// The image's bytes (base64) from step 1's reply, when it found any that fit.
-pub fn resource_base64(result: &Value) -> Option<String> {
-    let content = result.get("content").and_then(Value::as_str)?;
-    if content.is_empty() || content.len() > MAX_COPIED_IMAGE_B64 {
-        return None;
+/// Classifies step 1's reply: usable base64 bytes, over wire cap, or missing/empty.
+pub fn resource_content(result: &Value) -> ResourceContent {
+    let Some(content) = result.get("content").and_then(Value::as_str) else {
+        return ResourceContent::Missing;
+    };
+    if content.is_empty() {
+        return ResourceContent::Missing;
     }
-    Some(if result.get("base64Encoded").and_then(Value::as_bool) == Some(true) {
+    if content.len() > MAX_COPIED_IMAGE_B64 {
+        return ResourceContent::TooLarge;
+    }
+    let b64 = if result.get("base64Encoded").and_then(Value::as_bool) == Some(true) {
         content.to_owned()
     } else {
-        base64::Engine::encode(&base64::engine::general_purpose::STANDARD, content.as_bytes())
-    })
+        base64::engine::general_purpose::STANDARD.encode(content.as_bytes())
+    };
+    if b64.len() > MAX_COPIED_IMAGE_B64 {
+        ResourceContent::TooLarge
+    } else {
+        ResourceContent::Bytes(b64)
+    }
 }
 
 /// Step 2: a fresh isolated world in the image's frame, so page script cannot touch step 3.
@@ -131,7 +191,7 @@ pub fn world_request(id: i32, frame_id: &str) -> String {
         .to_string()
 }
 
-/// Step 3: re-encode the bytes as PNG in that world, from step 2's reply.
+/// Step 3 (primary): re-encode raw resource bytes as PNG in the isolated world.
 pub fn encode_request(id: i32, world: &Value, b64: &str) -> Option<String> {
     let context_id = world.get("executionContextId").and_then(Value::as_i64)?;
     let b64_json = serde_json::to_string(b64).ok()?;
@@ -143,16 +203,23 @@ pub fn encode_request(id: i32, world: &Value, b64: &str) -> Option<String> {
   try {{ image = await createImageBitmap(new Blob([bytes])); }} catch {{
     // `createImageBitmap` takes no SVG from a Blob; an image element does.
     image = new Image(); const src = URL.createObjectURL(new Blob([bytes], {{ type: "image/svg+xml" }}));
-    try {{ image.src = src; await image.decode(); }} finally {{ URL.revokeObjectURL(src); }}
+    try {{ image.src = src; await image.decode(); }} catch {{ return {{ error: "encode_failed" }}; }} finally {{ URL.revokeObjectURL(src); }}
   }}
   const width = image.naturalWidth || image.width, height = image.naturalHeight || image.height;
   // A tiny file can claim a huge size (an SVG's own width and height): refuse it before the canvas.
-  if (!(width > 0 && height > 0 && width <= 8192 && height <= 8192 && width * height <= 16777216)) return null;
+  if (!(width > 0 && height > 0)) return {{ error: "encode_failed" }};
+  if (width > 8192 || height > 8192 || width * height > 16777216) return {{ error: "too_large" }};
   const canvas = new OffscreenCanvas(width, height);
-  canvas.getContext("2d").drawImage(image, 0, 0, width, height);
-  const png = new Uint8Array(await (await canvas.convertToBlob({{ type: "image/png" }})).arrayBuffer());
-  let s = ""; for (let i = 0; i < png.length; i += 32768) s += String.fromCharCode.apply(null, png.subarray(i, i + 32768));
-  return btoa(s);
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return {{ error: "encode_failed" }};
+  try {{
+    ctx.drawImage(image, 0, 0, width, height);
+    const png = new Uint8Array(await (await canvas.convertToBlob({{ type: "image/png" }})).arrayBuffer());
+    let s = ""; for (let i = 0; i < png.length; i += 32768) s += String.fromCharCode.apply(null, png.subarray(i, i + 32768));
+    return {{ png: btoa(s) }};
+  }} catch {{
+    return {{ error: "encode_failed" }};
+  }}
 }})()"#
     );
     let msg = json!({
@@ -163,10 +230,198 @@ pub fn encode_request(id: i32, world: &Value, b64: &str) -> Option<String> {
     Some(msg.to_string())
 }
 
-/// The PNG (base64) step 3 produced, when it is one and fits the wire.
-pub fn png_result(result: &Value) -> Option<String> {
-    let png = result.get("result")?.get("value")?.as_str()?;
-    (png.len() <= MAX_COPIED_IMAGE_B64 && png.starts_with("iVBORw0KGgo")).then(|| png.to_owned())
+/// Step 3 (fallback): draw the frame's own already-decoded `<img>` element onto an
+/// `OffscreenCanvas` in the isolated world. Handles top-level CSP `sandbox` image documents
+/// (such as GitHub attachments) where `Page.getResourceContent` reports no resource, without
+/// issuing a second network request.
+pub fn encode_dom_image_request(id: i32, world: &Value, url: &str) -> Option<String> {
+    let context_id = world.get("executionContextId").and_then(Value::as_i64)?;
+    let url_json = serde_json::to_string(url).ok()?;
+    let expression = format!(
+        r#"(async () => {{
+  const target = {url_json};
+  const ready = (el) => el && el.complete && (el.naturalWidth || 0) > 0 && (el.naturalHeight || 0) > 0;
+  let image = null;
+  for (const el of document.images) {{
+    if (ready(el) && (el.currentSrc === target || el.src === target)) {{ image = el; break; }}
+  }}
+  if (!image && document.images.length === 1 && String(document.contentType || "").toLowerCase().startsWith("image/")) {{
+    if (ready(document.images[0])) image = document.images[0];
+  }}
+  if (!image) {{
+    const stack = [document];
+    let visited = 0;
+    while (stack.length > 0 && visited < 10000 && !image) {{
+      const root = stack.pop();
+      if (!root || !root.querySelectorAll) continue;
+      for (const el of root.querySelectorAll("*")) {{
+        if (++visited > 10000) break;
+        if (el.tagName === "IMG" && ready(el) && (el.currentSrc === target || el.src === target)) {{
+          image = el;
+          break;
+        }}
+        if (el.shadowRoot) stack.push(el.shadowRoot);
+      }}
+    }}
+  }}
+  if (!image) return {{ error: "not_found" }};
+  const width = image.naturalWidth || image.width, height = image.naturalHeight || image.height;
+  if (!(width > 0 && height > 0)) return {{ error: "encode_failed" }};
+  if (width > 8192 || height > 8192 || width * height > 16777216) return {{ error: "too_large" }};
+  const canvas = new OffscreenCanvas(width, height);
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return {{ error: "encode_failed" }};
+  try {{
+    ctx.drawImage(image, 0, 0, width, height);
+    const png = new Uint8Array(await (await canvas.convertToBlob({{ type: "image/png" }})).arrayBuffer());
+    let s = ""; for (let i = 0; i < png.length; i += 32768) s += String.fromCharCode.apply(null, png.subarray(i, i + 32768));
+    return {{ png: btoa(s) }};
+  }} catch (e) {{
+    return {{ error: e && e.name === "SecurityError" ? "tainted" : "encode_failed" }};
+  }}
+}})()"#
+    );
+    let msg = json!({
+        "id": id,
+        "method": "Runtime.evaluate",
+        "params": { "expression": expression, "contextId": context_id, "awaitPromise": true, "returnByValue": true },
+    });
+    Some(msg.to_string())
+}
+
+/// Classifies step 3's `Runtime.evaluate` reply.
+pub fn parse_encode_outcome(result: &Value) -> EncodeOutcome {
+    if result.get("exceptionDetails").is_some() {
+        return EncodeOutcome::Retryable("eval_exception");
+    }
+    let Some(val) = result.get("result").and_then(|r| r.get("value")) else {
+        return EncodeOutcome::Retryable("invalid_result");
+    };
+    if let Some(png) = val.get("png").and_then(Value::as_str) {
+        if png.len() > MAX_COPIED_IMAGE_B64 {
+            return EncodeOutcome::TooLarge;
+        }
+        return if png.starts_with("iVBORw0KGgo") {
+            EncodeOutcome::Png(png.to_owned())
+        } else {
+            EncodeOutcome::Retryable("invalid_png")
+        };
+    }
+    match val.get("error").and_then(Value::as_str) {
+        Some("too_large") => EncodeOutcome::TooLarge,
+        Some("not_found") => EncodeOutcome::Retryable("not_found"),
+        Some("tainted") => EncodeOutcome::Retryable("tainted"),
+        Some("encode_failed") => EncodeOutcome::Retryable("encode_failed"),
+        _ => EncodeOutcome::Retryable("invalid_result"),
+    }
+}
+
+/// Logs a privacy-safe diagnostic (origin only, never path/query/credentials) and notifies the
+/// app that Copy image failed so the user gets visible feedback instead of silent nothing.
+pub fn report_copy_image_failure(tab_id: u64, url: &str, stage: &str, reason: &str, out_tx: &Output) {
+    let _ = out_tx.send(EngineMsg::PageDiagnostic {
+        tab_id,
+        level: "warn".into(),
+        event: "browser copy image failed".into(),
+        fields: json!({
+            "stage": stage,
+            "reason": reason,
+            "origin": crate::diagnostics::log_origin(url),
+        }),
+    });
+    let _ = out_tx.send(EngineMsg::CopyImageFailed {
+        tab_id,
+        reason: reason.to_owned(),
+    });
+}
+
+fn encode_cef_image_png(image: &Image) -> Result<String, &'static str> {
+    if image.is_empty() != 0 {
+        return Err("empty_image");
+    }
+    let (w, h) = (image.width(), image.height());
+    if w == 0 || h == 0 {
+        return Err("empty_image");
+    }
+    if w > MAX_COPIED_IMAGE_DIM
+        || h > MAX_COPIED_IMAGE_DIM
+        || w.saturating_mul(h) > MAX_COPIED_IMAGE_PIXELS
+    {
+        return Err("too_large");
+    }
+    let (mut pw, mut ph) = (0, 0);
+    let bin = image.as_png(1.0, 1, Some(&mut pw), Some(&mut ph)).ok_or("encode_failed")?;
+    let size = bin.size();
+    if size < PNG_MAGIC.len() {
+        return Err("encode_failed");
+    }
+    if size > MAX_COPIED_IMAGE_RAW {
+        return Err("too_large");
+    }
+    let mut bytes = vec![0u8; size];
+    let read = bin.data(Some(&mut bytes), 0);
+    if read < PNG_MAGIC.len() || !bytes.starts_with(&PNG_MAGIC) {
+        return Err("invalid_png");
+    }
+    bytes.truncate(read);
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    if b64.len() > MAX_COPIED_IMAGE_B64 {
+        return Err("too_large");
+    }
+    Ok(b64)
+}
+
+wrap_download_image_callback! {
+    struct CopyImageDownloadCallback {
+        tab_id: u64,
+        url: String,
+        out_tx: Output,
+    }
+
+    impl DownloadImageCallback {
+        fn on_download_image_finished(
+            &self,
+            _image_url: Option<&CefString>,
+            http_status_code: ::std::os::raw::c_int,
+            image: Option<&mut Image>,
+        ) {
+            let status_ok = http_status_code == 0 || (200..300).contains(&http_status_code);
+            if !status_ok {
+                report_copy_image_failure(self.tab_id, &self.url, "download_image", "http_error", &self.out_tx);
+                return;
+            }
+            let Some(img) = image else {
+                report_copy_image_failure(self.tab_id, &self.url, "download_image", "empty_image", &self.out_tx);
+                return;
+            };
+            match encode_cef_image_png(img) {
+                Ok(png_b64) => {
+                    let _ = self.out_tx.send(EngineMsg::CopiedImage { tab_id: self.tab_id, png_b64 });
+                }
+                Err(reason) => {
+                    report_copy_image_failure(self.tab_id, &self.url, "download_image", reason, &self.out_tx);
+                }
+            }
+        }
+    }
+}
+
+/// Secondary Copy image fallback: fetches/decodes the image through CEF's `BrowserHost::download_image`
+/// using the tab's cache and partition (`bypass_cache = 0`). Returns `false` when the URL is not
+/// eligible (non-HTTP(S)).
+pub fn start_download_image_fallback(tab_id: u64, host: &BrowserHost, url: &str, out_tx: &Output) -> bool {
+    if browser_policy::destination_origin(url).is_none() {
+        return false;
+    }
+    let mut cb = CopyImageDownloadCallback::new(tab_id, url.to_owned(), out_tx.clone());
+    host.download_image(
+        Some(&CefString::from(url)),
+        0, // is_favicon = false
+        0, // max_image_size = 0 (preserve full dimensions; bounded before PNG encoding)
+        0, // bypass_cache = false
+        Some(&mut cb),
+    );
+    true
 }
 
 /// Truncates `s` to at most `max_bytes` on a UTF-8 character boundary.
@@ -181,27 +436,39 @@ pub fn truncate_utf8(s: &str, max_bytes: usize) -> String {
     s[..end].to_owned()
 }
 
-/// Starts the 3-step Copy image DevTools pipeline for a held context menu.
+/// Starts the Copy image pipeline for a held context menu.
 pub(crate) fn start_copy_image(
+    tab_id: u64,
     t: &crate::engine::ManagedTab,
     next_cdp_id: &AtomicI32,
     url: &str,
     frame_id: Option<String>,
+    out_tx: &Output,
 ) {
     // The menu's own frame when the engine knows it on the tab's session,
-    // else the main frame (an image in an out-of-process frame is not read).
+    // else the main frame (an image in an out-of-process frame falls back via `download_image`).
     let frame = {
         let ledger = t.cdp_ledger.lock().unwrap();
         frame_id.filter(|f| ledger.is_root_session_frame(f)).or_else(|| ledger.main_frame_id())
     };
     if let Some(frame) = frame {
         let msg_id = next_cdp_id.fetch_add(1, Ordering::Relaxed);
-        t.cdp_id_map
-            .lock()
-            .unwrap()
-            .insert(msg_id, crate::handlers::CdpPending::CopyImageContent { frame_id: frame.clone() });
+        t.cdp_id_map.lock().unwrap().insert(
+            msg_id,
+            crate::handlers::CdpPending::CopyImageContent {
+                frame_id: frame.clone(),
+                url: url.to_owned(),
+            },
+        );
         let raw = resource_request(msg_id, &frame, url);
-        t.host.send_dev_tools_message(Some(raw.as_bytes()));
+        if t.host.send_dev_tools_message(Some(raw.as_bytes())) != 1 {
+            t.cdp_id_map.lock().unwrap().remove(&msg_id);
+            if t.preview.is_some() || !start_download_image_fallback(tab_id, &t.host, url, out_tx) {
+                report_copy_image_failure(tab_id, url, "resource_send", "devtools_rejected", out_tx);
+            }
+        }
+    } else if t.preview.is_some() || !start_download_image_fallback(tab_id, &t.host, url, out_tx) {
+        report_copy_image_failure(tab_id, url, "start", "no_frame", out_tx);
     }
 }
 
