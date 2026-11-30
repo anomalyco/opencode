@@ -1452,7 +1452,7 @@ export function Prompt(props: PromptProps) {
     history.append(entry)
     // Files history or the stash kept as local paths are sent as the bytes read now, never as this machine's paths.
     const localServer = terminalEnvironment.localServer === true
-    const server = promptServer(client.url)
+    const server = richMedia() ? promptServer(client.url) : undefined
     const kept = entry.files?.some((file) => isKeptAttachment(file, localServer, server))
       ? await readKeptAttachments(entry.files, localServer, server)
       : undefined
