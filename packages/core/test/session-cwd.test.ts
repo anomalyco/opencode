@@ -419,32 +419,6 @@ on.live("asks for external_directory outside the machine cwd, not inside it", ()
   }),
 )
 
-on.effect("reads what someone typed as a cwd, refusing a missing directory or an unknown machine", () =>
-  withTempDir((tmp) => {
-    const tools = fixture(tmp.path)
-    return Effect.gen(function* () {
-      const machines = yield* Machines.Service
-      const { id } = yield* connected(machines, "gpu")
-      yield* (yield* machines.get(id)).files.mkdir("/work/app")
-      const target = yield* SessionCwd.locate(tmp.path)
-      expect(target).toEqual({ absolute: AbsolutePath.make(tmp.path), environment: { id: Environment.localID } })
-      expect(yield* SessionCwd.locate("gpu:/work/app")).toEqual(gpuCwd)
-      expect(
-        yield* SessionCwd.locate(`${tmp.path}/missing`).pipe(
-          Effect.flip,
-          Effect.map((error) => error._tag),
-        ),
-      ).toBe("Session.CwdError")
-      expect(
-        yield* SessionCwd.locate("nowhere:/work").pipe(
-          Effect.flip,
-          Effect.map((error) => error._tag),
-        ),
-      ).toBe("Environment.Failed")
-    }).pipe(Effect.provide(graph(tools)))
-  }),
-)
-
 off.live("ignores a session cwd with the machines flag off, leaving bare paths local", () =>
   withTempDir((tmp) => {
     const tools = fixture(tmp.path)

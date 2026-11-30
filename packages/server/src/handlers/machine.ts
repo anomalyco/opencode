@@ -1,5 +1,7 @@
 import { NodeHttpServerRequest } from "@effect/platform-node"
 import { type WebSocket, WebSocketServer } from "@effect/platform-node-shared/NodeWS"
+import { App } from "@opencode/core/app"
+import { Config } from "@opencode/core/config"
 import { Environment } from "@opencode/core/environment/index"
 import { Flag } from "@opencode/core/flag"
 import { Location } from "@opencode/core/location"
@@ -13,9 +15,11 @@ import { Link } from "@opencode/core/machine/link"
 import { Machines } from "@opencode/core/machine/machines"
 import { AbsolutePath } from "@opencode/core/schema"
 import { ConflictError, ForbiddenError, InvalidRequestError, MachineNotFoundError } from "@opencode/protocol/errors"
-import { isWebSocketUpgrade, type MachineAddPayload } from "@opencode/protocol/groups/machine"
+import { isWebSocketUpgrade } from "@opencode/protocol/groups/machine"
+import type { Machine } from "@opencode/schema/machine"
+import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Global } from "@opencode/util/global"
-import { Context, Effect, Latch, Option, Scope, Semaphore } from "effect"
+import { Context, Effect, Latch, Layer, Option, Scope, Semaphore } from "effect"
 import { HttpMiddleware, type HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiSchema } from "effect/http-api"
 import { Socket } from "effect/socket"
@@ -24,9 +28,9 @@ import { IncomingMessage } from "node:http"
 /** Handshakes in progress across the server: what strangers can hold open at once, each for at most ten seconds. */
 export const MAX_HANDSHAKES = 32
 /** Noise's largest message, so nothing longer is ever a frame. */
-export const MAX_FRAME = 65_535
+export const MAX_FRAME = Frames.MAX_FRAME
 /** Noise's authentication tag, which every frame ends with, so nothing shorter is ever a frame. */
-export const MIN_FRAME = 16
+export const MIN_FRAME = Frames.MIN_FRAME
 /**
  * The most that may wait unread. The link holds at most the one message it is reassembling, so a message's worth
  * waiting behind that means the socket is not holding the peer back, and the carrier ends rather than keep it.
@@ -65,8 +69,72 @@ const flagEnabled = (key: ConfigFlag.Key) =>
     )
   })
 
+const baseConfigMachinesEnabled = flagEnabled("machines")
+
+/**
+ * Server-level machine flag provider. Defaults to reading the flags from the server's base configuration Location;
+ * workerd replaces it with `MachinesFlag.inline` so waking a Durable Object with hibernated machine sockets never
+ * boots a Location or arms `LocationActivity`'s sweep timer.
+ */
+export namespace MachinesFlag {
+  export interface Interface {
+    readonly enabled: Effect.Effect<boolean>
+    readonly relay: Effect.Effect<boolean>
+  }
+
+  export class Service extends Context.Service<Service, Interface>()("@opencode/MachineLink/MachinesFlag") {}
+
+  export const node = makeGlobalNode({
+    service: Service,
+    layer: Layer.effect(
+      Service,
+      Effect.gen(function* () {
+        const enabled = yield* baseConfigMachinesEnabled
+        const relay = yield* flagEnabled("machines_relay")
+        return Service.of({ enabled, relay })
+      }),
+    ),
+    deps: [Global.node, LocationServiceMap.node],
+  })
+
+  export const inline = (content?: string) =>
+    makeGlobalNode({
+      service: Service,
+      layer: Layer.effect(
+        Service,
+        Effect.gen(function* () {
+          const app = yield* App.Service
+          const document = content !== undefined ? Config.parseInline(content) : Option.none()
+          const entries = Option.isSome(document) ? [document.value] : []
+          return Service.of({
+            enabled: Effect.map(
+              Flag.Overrides,
+              (overrides) => Flag.resolve({ entries, channel: app.channel, overrides }).machines.enabled,
+            ),
+            relay: Effect.map(
+              Flag.Overrides,
+              (overrides) => Flag.resolve({ entries, channel: app.channel, overrides }).machines_relay.enabled,
+            ),
+          })
+        }),
+      ),
+      deps: [App.node],
+    })
+}
+
 /** Whether the `machines` flag is on in the server's base configuration, where the video routes read theirs. */
-export const machinesEnabled = flagEnabled("machines")
+export const machinesEnabled = Effect.gen(function* () {
+  const flag = Option.getOrUndefined(yield* Effect.serviceOption(MachinesFlag.Service))
+  if (flag) return flag.enabled
+  return yield* baseConfigMachinesEnabled
+})
+
+/** Whether Iroh machine links may fall back to public relays. */
+export const machinesRelayEnabled = Effect.gen(function* () {
+  const flag = Option.getOrUndefined(yield* Effect.serviceOption(MachinesFlag.Service))
+  if (flag) return flag.relay
+  return yield* flagEnabled("machines_relay")
+})
 
 /** Sends the close and drops the connection at once, without the time a machine has to answer it. */
 const drop = (socket: WebSocket) => {
@@ -136,7 +204,7 @@ export interface Transport {
 export const carrier = (reader: Socket.Reader, transport: Transport): Link.Carrier => {
   const waiting: Array<Uint8Array | string> = []
   return {
-    describe: () => ({ kind: "websocket" }),
+    describe: () => ({ type: "websocket" }),
     send: (message) =>
       Effect.gen(function* () {
         const taken = Latch.makeUnsafe()
@@ -278,7 +346,7 @@ export const makeMachineLink = Effect.gen(function* () {
  */
 export const makeMachine = Effect.gen(function* () {
   const enabled = yield* machinesEnabled
-  const relay = yield* flagEnabled("machines_relay")
+  const relay = yield* machinesRelayEnabled
   const machines = yield* Machines.Service
   const requireEnabled = Effect.gen(function* () {
     if (yield* enabled) return
@@ -309,7 +377,7 @@ export const makeMachine = Effect.gen(function* () {
       yield* requireEnabled
       return { data: yield* machines.list() }
     }),
-    add: Effect.fn("MachineHandler.add")(function* (payload: MachineAddPayload) {
+    add: Effect.fn("MachineHandler.add")(function* (payload: Machine.AddPayload) {
       yield* requireEnabled
       const id = yield* machines.add(payload.name).pipe(
         Effect.catchTag("Machines.AlreadyExists", (error) => Effect.succeed(error.machine)),

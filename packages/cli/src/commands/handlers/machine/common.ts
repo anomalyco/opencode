@@ -9,7 +9,8 @@ import {
   type MachineStatus,
 } from "@opencode/client/promise"
 import { Service } from "@opencode/client/effect/service"
-import { MACHINE_LINK_PATH, type MachineReach } from "@opencode/protocol/groups/machine"
+import { MACHINE_LINK_PATH } from "@opencode/protocol/groups/machine"
+import type { Machine } from "@opencode/schema/machine"
 import { Effect, Option } from "effect"
 import { EOL } from "node:os"
 import { Server, Standalone } from "../../commands"
@@ -33,7 +34,7 @@ export const ensureMachineClient = Effect.fn("cli.machine.client")(function* () 
   return OpenCode.make({ baseUrl: server.endpoint.url, headers: Service.headers(server.endpoint) })
 })
 
-export function machineReach(urls: ReadonlyArray<string>): Array<MachineReach> {
+export function machineReach(urls: ReadonlyArray<string>): Array<Machine.Reach> {
   const parsed = urls.map((raw) => {
     const url = new URL(MACHINE_LINK_PATH, raw)
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:"
@@ -90,10 +91,9 @@ export function formatMachineList(machines: ReadonlyArray<MachineInfo>) {
 function formatMachineDetails(status: MachineStatus) {
   if (status.type === "online") {
     const connection = status.connection
+    const route = connection?.type === "iroh" ? connection.route : undefined
     const carrier = connection
-      ? [connection.kind, connection.path, connection.rtt === undefined ? undefined : `${Math.round(connection.rtt)}ms`]
-          .filter((part) => part !== undefined)
-          .join(" ")
+      ? [connection.type, route?.path, route && `${Math.round(route.rtt)}ms`].filter((part) => part).join(" ")
       : undefined
     return [`${status.os}/${status.arch}`, carrier].filter((part) => part !== undefined).join("  ")
   }

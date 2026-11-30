@@ -64,9 +64,10 @@ services. The machine list shows the carrier and, for Iroh, whether the path is
 opencode machine add homelab --url https://opencode.example.com
 ```
 
-`waiting` means the computer has not paired yet. `paired` and `connected`
-mean it has paired and its worker is online. A paired machine can be offline.
-The worker must reconnect after a lost link.
+`unpaired` means no worker has joined yet. `offline` means it paired but no
+worker is connected. `online` means its worker is connected. `incompatible`
+means the last connection was refused. The worker must reconnect after a lost
+link.
 
 To replace the key of an already paired machine, add it with `--replace`. The
 previous worker loses access once the new worker joins. Do not use this option

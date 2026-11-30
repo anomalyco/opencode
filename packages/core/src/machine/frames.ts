@@ -16,8 +16,12 @@ import type { Noise } from "./noise.js"
 
 const FINAL = 0
 const MORE = 1
+/** Noise's authentication tag, which every frame ends with, so nothing shorter is ever a frame. */
+export const MIN_FRAME = 16
+/** Noise's largest message, so nothing longer is ever a frame. */
+export const MAX_FRAME = 65_535
 /** Noise's largest message, 65,535 bytes, less its 16-byte tag and the frame's tag byte. */
-const PIECE = 65_535 - 16 - 1
+const PIECE = MAX_FRAME - MIN_FRAME - 1
 /**
  * The largest message either side sends or accepts, in bytes of JSON. The largest file the home reads whole is
  * video-generate's 100 MiB input (`MAX_INPUT_BYTES`), which base64 turns into about 133.4 MiB; the rest is headroom for
@@ -49,7 +53,7 @@ export const read = (carrier: Carrier, cipher: Ciphers["receive"]) =>
       size += frame.length - 1
       if (size > MAX_MESSAGE) return yield* Effect.fail("TooLong" as const)
       pieces.push(frame.subarray(1))
-      if (tag === FINAL) return new Uint8Array(Buffer.concat(pieces))
+      if (tag === FINAL) return pieces.length === 1 ? pieces[0] : new Uint8Array(Buffer.concat(pieces))
     }
   })
 

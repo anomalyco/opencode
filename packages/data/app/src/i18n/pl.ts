@@ -273,6 +273,8 @@ export const dict = {
   "methodology.retentionLabel": "Retencja",
   "methodology.retention":
     "Odsetek użytkowników modelu w danym tygodniu, którzy ponownie korzystają z niego w kolejnym tygodniu.",
+  "methodology.benchmarksLabel": "Benchmarki",
+  "methodology.benchmarks": "Opublikowane wyniki z katalogu models.dev, dopasowane do jednej wersji benchmarku w każdym widoku.",
   "methodology.citeLabel": "Cytowanie",
   "methodology.cite": "Cytując, podaj OpenCode Data (opencode.ai/data) oraz czas aktualizacji widoczny u góry strony.",
   "share.title.retention": "Retencja tygodniowa",

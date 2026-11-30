@@ -125,7 +125,6 @@ export const { use: useAutomationSource, provider: AutomationSourceProvider } = 
         queries.some(
           (query, index) => query.isError && enabled().some((target) => target.server === connections()[index]?.server),
         ),
-      active: createMemo(() => entries().filter((entry) => entry.row.status === "active").length),
     }
   },
 })

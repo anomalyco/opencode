@@ -223,8 +223,10 @@ it.live("pairs a worker over Iroh, carries its frames, and refuses a bad join wi
     yield* until(Effect.map(server.machines.list(), (list) => list.some((machine) => machine.status.type === "online")))
     const listed = yield* Effect.promise(() => server.api.experimental.machine.list())
     const status = listed[0].status
-    expect(status).toMatchObject({ type: "online", connection: { kind: "iroh", path: "direct" } })
-    expect(status.type === "online" && status.connection?.rtt).toBeGreaterThanOrEqual(0)
+    expect(status).toMatchObject({ type: "online", connection: { type: "iroh", route: { path: "direct" } } })
+    expect(
+      status.type === "online" && status.connection?.type === "iroh" && status.connection.route?.rtt,
+    ).toBeGreaterThanOrEqual(0)
     const files = (yield* server.machines.get(Environment.ID.make("gpu"))).files
     const bytes = randomBytes(200_000)
     yield* files.write("/note.bin", bytes)
@@ -263,8 +265,10 @@ it.live("reports the path of a worker that dials again while its old Iroh connec
     yield* until(Effect.map(server.machines.list(), (list) => list.some((machine) => machine.status.type === "online")))
     const listed = yield* Effect.promise(() => server.api.experimental.machine.list())
     const status = listed[0].status
-    expect(status).toMatchObject({ type: "online", connection: { kind: "iroh", path: "direct" } })
-    expect(status.type === "online" && status.connection?.rtt).toBeGreaterThanOrEqual(0)
+    expect(status).toMatchObject({ type: "online", connection: { type: "iroh", route: { path: "direct" } } })
+    expect(
+      status.type === "online" && status.connection?.type === "iroh" && status.connection.route?.rtt,
+    ).toBeGreaterThanOrEqual(0)
   }),
 )
 
