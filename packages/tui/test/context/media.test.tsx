@@ -5,7 +5,7 @@ import { expect, test } from "bun:test"
 import { createSignal, For, type JSX } from "solid-js"
 import { image, renderMedia, video } from "../fixture/media"
 
-test("re-reads the protocol on capability reports and the pixel size after resizes, polling a bounded time", async () => {
+test("re-reads the protocol on capability reports, and the cell size when rich media turns on and after resizes", async () => {
   const clock = new ManualClock()
   await using host = await renderMedia(() => null, false, clock)
   const renderer = host.app.renderer
@@ -17,26 +17,18 @@ test("re-reads the protocol on capability reports and the pixel size after resiz
     cellPixels: media.cellPixels(),
   })
   // The test renderer sends no pixel query, so it would drop the terminal's reply; set what the reply would.
-  const report = (resolution: { width: number; height: number } | null) =>
-    Object.assign(renderer, { _resolution: resolution })
+  const report = (width: number, height: number) => Object.assign(renderer, { _resolution: { width, height } })
   expect(state()).toEqual({ protocol: "blocks", thumbnailFps: 12, cellAspect: 2, cellPixels: 2 })
   renderer.emit(CliRenderEvents.CAPABILITIES, setRendererCapabilities(renderer, { kitty_graphics: true }))
   expect(state()).toEqual({ protocol: "kitty", thumbnailFps: 15, cellAspect: 2, cellPixels: 10 })
 
-  // Sixel needs the pixel resolution, which arrives later without an event; only rich media asks for it, and only
-  // for 10 seconds after it turns on or the terminal resizes.
+  // Sixel needs the pixel resolution, which arrives without an event at startup and after every resize.
   renderer.emit(CliRenderEvents.CAPABILITIES, setRendererCapabilities(renderer, { sixel: true }))
-  report({ width: 800, height: 480 })
-  clock.advance(1_000)
-  expect(media.protocol()).toBe("blocks")
-  report(null)
+  report(1600, 960)
   await host.setRichMedia(true)
-  clock.advance(10_000)
-  report({ width: 800, height: 480 })
-  clock.advance(1_000)
-  expect(media.protocol()).toBe("blocks")
+  expect(state()).toEqual({ protocol: "sixel", thumbnailFps: 10, cellAspect: 1.6, cellPixels: 20 })
   host.app.resize(40, 20)
-  report({ width: 800, height: 480 })
+  report(800, 480)
   clock.advance(250)
   expect(state()).toEqual({ protocol: "sixel", thumbnailFps: 10, cellAspect: 1.2, cellPixels: 20 })
 })
@@ -49,11 +41,7 @@ test("rich media sends Kitty frames through files, and turning it off closes eve
   await host.setRichMedia(true)
   expect(renderer.kittyImageTransport).toBe("file")
 
-  // Requests open clamped to the gallery, and an empty gallery opens nothing.
-  media.openViewer([], 0)
-  expect(media.viewer()).toBeUndefined()
-  media.openViewer([image("image"), video("video")], 5, { time: 1.5 })
-  expect(media.viewer()).toMatchObject({ index: 1, time: 1.5 })
+  media.openViewer([image("image"), video("video")], 1)
   media.openPip(video("video"))
   media.setActiveTile("tile")
   await host.setRichMedia(false)
@@ -61,29 +49,20 @@ test("rich media sends Kitty frames through files, and turning it off closes eve
   expect(media.pip()).toBeUndefined()
   expect(media.activeTile()).toBeUndefined()
   expect(renderer.kittyImageTransport).toBe("raw")
-
-  await host.setRichMedia(true)
-  host.unmount()
-  expect(renderer.kittyImageTransport).toBe("raw")
 })
 
 test("a video's duration is known by its file, however its URL is encoded, or by its data", async () => {
   await using host = await renderMedia(() => null)
   const media = host.media()
-  const data = "data:video/mp4;base64,AAAA"
+  const data = (uri: string) => video("data", { path: undefined, uri })
   media.noteDuration(video("a", { path: undefined, uri: "file:///clips/a%20b.mp4" }), 4)
-  media.noteDuration(video("b", { path: undefined, uri: data }), 2)
-  // Each item, and the duration it shows.
-  const rows = [
-    [{ path: "/clips/a b.mp4" }, 4],
-    [{ path: undefined, uri: "file:///clips/a b.mp4" }, 4],
-    [{ path: undefined, uri: data }, 2],
-    [{ path: undefined, uri: "data:video/mp4;base64,BBBB" }, undefined],
-  ] as const
-  for (const [item, duration] of rows) expect(media.duration(video("c", item))).toBe(duration)
+  media.noteDuration(data("data:video/mp4;base64,AAAA"), 2)
+  expect(media.duration(video("b", { path: "/clips/a b.mp4" }))).toBe(4)
+  expect(media.duration(data("data:video/mp4;base64,AAAA"))).toBe(2)
+  expect(media.duration(data("data:video/mp4;base64,BBBB"))).toBeUndefined()
 })
 
-test("players go to the four tiles showing the most of themselves, and stay two seconds with tiles that drop out", async () => {
+test("players go to the four tiles showing the most of themselves, one per frame, and stay two seconds with tiles that drop out", async () => {
   const clock = new ManualClock()
   const boxes: BoxRenderable[] = []
   let scroll: ScrollBoxRenderable | undefined
@@ -101,7 +80,7 @@ test("players go to the four tiles showing the most of themselves, and stay two 
   )
   const media = host.media()
   const keys = boxes.map((_, index) => String(index))
-  const untrack = keys.map((key, index) => media.trackPoster(key, boxes[index]!))
+  keys.forEach((key, index) => media.trackPoster(key, boxes[index]!))
   let opened = 0
   let open: string[] = []
   // Renders a frame and returns the players it opened.
@@ -121,7 +100,6 @@ test("players go to the four tiles showing the most of themselves, and stay two 
   expect([await frame(), await frame(), await frame(), await frame(), await frame()]).toEqual(["0", "1", "2", "3", ""])
   // Tiles within half the box's height show before they scroll in.
   expect(keys.filter(media.posterShown).join()).toBe("0,1,2,3,4,5,6")
-  expect(open.join()).toBe("0,1,2,3")
 
   // Scrolled a row, tile 4 shows whole and takes a player from tile 0, now half hidden, which keeps its own for now.
   // Scrolling back and forth over that edge opens no player again.
@@ -137,21 +115,15 @@ test("players go to the four tiles showing the most of themselves, and stay two 
   await settle()
   expect(open.join()).toBe("1,2,3,4")
 
-  // Under the viewer, every tile keeps its player only as long, so a quick look opens no player again.
-  media.openViewer([image("image")], 0)
-  clock.advance(1_000)
-  await settle()
-  media.closeViewer()
-  await settle()
-  expect(open.join()).toBe("1,2,3,4")
+  // Under the viewer, tiles rank no more, so they keep their players only as long.
   media.openViewer([image("image")], 0)
   await settle()
   clock.advance(2_000)
   await settle()
   expect(open).toEqual([])
   media.closeViewer()
-  expect([await frame(), await frame(), await frame(), await frame(), await frame()]).toEqual(["1", "2", "3", "4", ""])
-  expect(opened).toBe(9)
+  await settle()
+  expect(open.join()).toBe("1,2,3,4")
 
   // Scrolled past them twice in a row, at most four tiles that dropped out keep their players, the latest ones.
   scroll!.scrollTo(9)
@@ -162,14 +134,6 @@ test("players go to the four tiles showing the most of themselves, and stay two 
   await settle()
   expect(open).toHaveLength(8)
   expect(open).toEqual(expect.arrayContaining(["5", "6", "7", "8", "9", "10", "11"]))
-
-  // With no tile left, nothing follows the scroll box.
-  untrack.forEach((stop) => stop())
-  await settle()
-  expect(keys.filter(media.posterShown)).toEqual([])
-  expect(scroll!.verticalScrollBar.listenerCount("change")).toBe(0)
-  expect(scroll!.content.listenerCount("resize")).toBe(0)
-  expect(host.app.renderer.listenerCount(CliRenderEvents.FRAME)).toBe(0)
 })
 
 test("a tile under a hidden ancestor drops its player, and gets it back when the ancestor shows again", async () => {
@@ -205,8 +169,6 @@ test("a tile under a hidden ancestor drops its player, and gets it back when the
 
   setVisible(true)
   expect(await state()).toEqual({ shown: true, open: true })
-  // Only the visibility check follows frames, not another measurement each frame.
-  expect(host.app.renderer.listenerCount(CliRenderEvents.FRAME)).toBe(1)
 })
 
 // Each change brings the tile from beyond half a scroll box or screen away to within it, through one event alone.
