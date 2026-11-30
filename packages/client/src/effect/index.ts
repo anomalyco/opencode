@@ -5,6 +5,7 @@ import type { OpenCode } from "./client.js"
 
 export * from "./generated/index"
 export { OpenCode } from "./client.js"
+export { webSocketHttpClientLayer } from "./ws-http-client.js"
 export type {
   AgentApi,
   AppApi,

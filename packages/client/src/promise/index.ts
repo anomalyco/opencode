@@ -1,7 +1,8 @@
 import type { OpenCode } from "./client.js"
 
 export * from "./generated/index.js"
-export { OpenCode } from "./client.js"
+export { OpenCode, type ClientOptions } from "./client.js"
+export { createWebSocketFetch, type WebSocketFetch, type WebSocketFetchOptions } from "./ws-fetch.js"
 export { mediaHashFromUri, withMediaRefs, type MediaRequestOptions } from "./media.js"
 export type {
   AgentApi,

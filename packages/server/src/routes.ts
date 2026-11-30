@@ -67,6 +67,7 @@ import { layer } from "./location"
 import { formLocationLayer } from "./middleware/form-location"
 import { sessionLocationLayer } from "./middleware/session-location"
 import { ServerInfo } from "./server-info"
+import { wsTransportRoute } from "./ws-transport"
 import type { EmbeddedRoutesOptions, ServerOptions } from "./options"
 
 const applicationServiceNodes = [
@@ -243,8 +244,12 @@ function makeRoutes(
         ),
         ServerInfo.layer(serviceURLs, Context.get(context, Global.Service).tmp, options.app),
       )
-      const api = HttpApiBuilder.layer(Api, { openapiPath: "/openapi.json" }).pipe(
-        Layer.provide(handlers.pipe(Layer.provide(services), Layer.provide(Layer.succeed(CorsConfig, options)))),
+      const api = Layer.merge(
+        HttpApiBuilder.layer(Api, { openapiPath: "/openapi.json" }),
+        wsTransportRoute(() => internal),
+      ).pipe(
+        Layer.provide(handlers.pipe(Layer.provide(services))),
+        Layer.provide(Layer.succeed(CorsConfig, options)),
         Layer.provide(formLocationLayer),
         Layer.provide(sessionLocationLayer),
         Layer.provide(layer),
