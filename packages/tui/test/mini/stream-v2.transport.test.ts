@@ -4990,12 +4990,24 @@ describe("V2 mini transport", () => {
     expect(ui.commits.map((commit) => [commit.kind, commit.text])).toEqual([
       ["user", "latest prompt"],
       ["assistant", "latest reply"],
+      ["assistant", ""],
     ])
     expect(requests).toEqual([
       { sessionID: "ses_1", limit: 2, order: "desc" },
       { sessionID: "ses_1", limit: 1, cursor: "2" },
       { sessionID: "ses_1", limit: 1, cursor: "3" },
     ])
+    await transport.replayOnResize({
+      localRows: () => [
+        { commit: { kind: "user", source: "system", phase: "start", messageID: "msg_old", text: "older prompt" } },
+        { commit: { kind: "user", source: "system", phase: "start", messageID: "msg_prompt", text: "latest prompt" } },
+      ],
+      reset: async () => {
+        ui.commits.length = 0
+      },
+    })
+    expect(ui.commits.map((commit) => commit.text)).toEqual(["latest prompt", "latest reply", ""])
+    expect(requests.at(-1)).toEqual({ sessionID: "ses_1", limit: 1, cursor: "4" })
     await transport.close()
   })
 })
