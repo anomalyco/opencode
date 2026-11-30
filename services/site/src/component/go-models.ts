@@ -36,6 +36,7 @@ export const goModels: GoModel[] = [
   { id: "deepseek-v4-pro", name: "DeepSeek V4 Pro", requests: 1050, allowance: 15 },
   { id: "kimi-k2.7-code", name: "Kimi K2.7 Code", requests: 1350, allowance: 60 },
   { id: "hy4", name: "Hy4", requests: 2710, allowance: 60 },
+  { id: "hy4-flash", name: "Hy4 Flash", requests: 60700, allowance: 100, featured: true, fresh: true },
   { id: "hy4-preview", name: "Hy4 preview", requests: 1350, allowance: 30 },
   { id: "gpt-5.6-luna", name: "GPT 5.6 Luna", requests: 2050, allowance: 15 },
   { id: "minimax-m3", name: "MiniMax M3", requests: 3200, allowance: 60 },
@@ -92,15 +93,6 @@ export const goModels: GoModel[] = [
     limitedTime: true,
   },
   {
-    id: "hy4-flash-free",
-    name: "Hy4 flash Free",
-    requests: Infinity,
-    allowance: Infinity,
-    featured: true,
-    fresh: true,
-    limitedTime: true,
-  },
-  {
     id: "hungerg-free",
     name: "HungerG Free",
     requests: Infinity,
@@ -125,6 +117,7 @@ const plusLimits: Record<string, [number, number]> = {
   "deepseek-v4-pro": [4200, 60],
   "kimi-k2.7-code": [4050, 180],
   hy4: [10840, 240],
+  "hy4-flash": [121000, 200],
   "hy4-preview": [5400, 120],
   "gpt-5.6-luna": [8200, 60],
   "minimax-m3": [9600, 180],
@@ -143,7 +136,6 @@ const plusLimits: Record<string, [number, number]> = {
   "muse-spark-1.2-contributor": [90600, 120],
   "beam-free": [Infinity, Infinity],
   "iceman-contributor-free": [Infinity, Infinity],
-  "hy4-flash-free": [Infinity, Infinity],
   "hungerg-free": [Infinity, Infinity],
 }
 
@@ -160,6 +152,7 @@ const teamsLimits: Record<string, [number, number]> = {
   "deepseek-v4-pro": [1400, 20],
   "kimi-k2.7-code": [1462, 65],
   hy4: [2936, 65],
+  "hy4-flash": [63700, 105],
   "hy4-preview": [1575, 35],
   "gpt-5.6-luna": [2733, 20],
   "minimax-m3": [3467, 65],
@@ -178,7 +171,6 @@ const teamsLimits: Record<string, [number, number]> = {
   "muse-spark-1.2-contributor": [49075, 65],
   "beam-free": [Infinity, Infinity],
   "iceman-contributor-free": [Infinity, Infinity],
-  "hy4-flash-free": [Infinity, Infinity],
   "hungerg-free": [Infinity, Infinity],
 }
 
