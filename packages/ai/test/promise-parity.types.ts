@@ -3,7 +3,7 @@ import type { Client, GenerationHandle, RunOptions } from "../src/index.js"
 import type { Generation, ai } from "../src/effect.js"
 
 // The Promise `ai` mirrors the Effect `ai`: same namespaces, methods, arguments and results. The only allowed differences
-// are `RunOptions` (`signal`, `http`) on the options bag, Promise for Effect, AsyncIterable for Stream (in results and
+// are `RunOptions` (`signal`, `middleware`) in place of the Effect `http` middleware on the options bag, Promise for Effect, AsyncIterable for Stream (in results and
 // arguments) and GenerationHandle for Generation.
 
 type Equal<A, B> = [A, B] extends [B, A] ? true : false
@@ -37,7 +37,8 @@ type Options<P> = P extends readonly [unknown, ...infer Rest]
     ? Keyed<WithoutRunOptions<NonNullable<O>>>
     : Keyed<{}>
 type Keyed<T> = [keyof T, T]
-type WithoutRunOptions<T> = T extends object ? Omit<T, keyof RunOptions> : T
+// The Promise side swaps the Effect-typed `http` middleware for `RunOptions.middleware`.
+type WithoutRunOptions<T> = T extends object ? Omit<T, keyof RunOptions | "http"> : T
 
 type Promised<R> =
   R extends Effect.Effect<Generation<infer A>, infer _E, infer _R>

@@ -257,18 +257,31 @@ To hook only some calls, such as adding a per-user header, scope middleware to t
 they make, whatever the modality: submits, polls, results and cancels. Executor-wide middleware wraps it.
 
 ```ts
+// Effect: an Effect or a Stream
 const signed: HttpMiddleware = (request, next) => next(HttpClientRequest.setHeader(request, "x-user", "user-1"))
 
-// Effect: an Effect or a Stream
 const video =
   yield *
   Effect.gen(function* () {
     const job = yield* ai.video.start({ model, prompt: "A red balloon floats up" })
     return yield* ai.video.result(model, job.id)
   }).pipe(RequestExecutor.withMiddleware(signed))
+```
 
-// Promise: `http` on any call's options; a handle it returns keeps it
-await AI.ai.video.start({ model, prompt: "A red balloon floats up" }, { http: signed })
+The Promise API takes the same hook with standard fetch types as `middleware` on any call's options; a handle the call
+returns keeps it. Response bodies stream through unread, and `request.signal` aborts when the call does.
+
+```ts
+import { ai, type FetchMiddleware } from "@opencode/ai"
+
+const signed: FetchMiddleware = async (request, next) => {
+  request.headers.set("x-user", "user-1")
+  const response = await next(request)
+  console.log(response.status, response.headers.get("x-request-id"))
+  return response
+}
+
+await ai.video.start({ model, prompt: "A red balloon floats up" }, { middleware: signed })
 ```
 
 Downloading a `url` asset never uses the caller's scoped middleware, so hooks that add credentials can't reach another
@@ -1488,7 +1501,7 @@ const compacted = Effect.gen(function* () {
 })
 ```
 
-From the Promise API, `await ai.compact(request)` takes the same request and options (plus `signal`) and returns the same result.
+From the Promise API, `await ai.compact(request)` takes the same request and options (with `signal`, and `middleware` in place of `http`) and returns the same result.
 
 `replacement` replaces the complete input window. Do not append it to the original transcript or extract only the encrypted item: the provider may retain additional messages in its output. Retained user and assistant messages remain ordinary messages with typed text, media, or reasoning parts, in their original order. Provider-specific message IDs, status, and phase use `providerMetadata`, not a raw output array hidden in an assistant message. Unsupported returned item types fail explicitly.
 

@@ -6,7 +6,7 @@ import { Effect, Layer, Schema } from "effect"
 import { HttpClientRequest } from "effect/http"
 import { AIError, LLMEvent, Media } from "../src/effect.js"
 import { SpeechEvent, TranscriptionEvent } from "../src/experimental.js"
-import { RequestExecutor, type StreamOptions } from "../src/route.js"
+import { RequestExecutor } from "../src/route.js"
 import { AI } from "../src/index.js"
 import { AssemblyAI, OpenAI, XAI } from "../src/providers.js"
 import { handlerLayer, json } from "./lib/http.js"
@@ -236,10 +236,10 @@ describe("AI promise client", () => {
   test("forwards per-call options to generate, stream, and loop, and checks compaction support", async () => {
     const seen: Array<string> = []
     const ai = AI.make({ layer: executor([]) })
-    const options: StreamOptions = {
-      http: (request, handler) => {
+    const options: AI.RunOptions = {
+      middleware: async (request, next) => {
         seen.push(request.url)
-        return handler(request)
+        return next(request)
       },
     }
     const request = { model: openai.chat("gpt-4o-mini"), prompt: "Say hello." }
