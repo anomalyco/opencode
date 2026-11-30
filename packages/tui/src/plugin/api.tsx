@@ -23,8 +23,7 @@ import type {
   SlotPath,
   Toast,
 } from "@opencode/plugin/tui/context"
-import type { Placement, PlacementKind } from "./structure"
-import { infoStringToFiletype, type MarkdownCodeBlockRenderer } from "@opentui/core"
+import { infoStringToFiletype, type MarkdownCodeBlockRenderer, type SlotOwner } from "@opentui/core"
 import { useRenderer } from "@opentui/solid"
 import { useClient } from "../context/client"
 import { useData } from "../context/data"
@@ -47,29 +46,26 @@ import { useLocal } from "../context/local"
 import { errorMessage } from "../util/error"
 import { abbreviateHome } from "../util/path-format"
 
+// @opencode/plugin defines SlotClaim locally to keep its @opentui/core >=0.8.0
+// peer floor; ExactSlotClaim collapses to never if it drifts from OpenTUI's.
+type OpenTuiSlotClaim = Parameters<SlotOwner<JSX.Element, SlotMap>["claim"]>[0]
+type ExactSlotClaim = [SlotClaim] extends [OpenTuiSlotClaim]
+  ? [OpenTuiSlotClaim] extends [SlotClaim]
+    ? SlotClaim
+    : never
+  : never
+
 export type Dispose = () => Promise<void>
 
-// Slot inputs erased to their union: the registry stores one render shape
-// regardless of which path a claim targets.
-export type SlotRender = (input: SlotMap[SlotPath]) => JSX.Element
-
-// A registered claim as stored by the plugin provider's registry.
-export type RegisteredSlot = {
-  readonly placement: Placement
-  readonly render: SlotRender
-}
-
-const placements = ["prepend", "append", "before", "after", "replace"] as const satisfies readonly PlacementKind[]
-
 // The provider's registration store, narrowed to what a plugin context needs:
-// route/slot registration lands there, but ordering and lifecycle stay owned
-// by the provider.
+// route registration lands there and slot claims go to the plugin's owner in
+// the slot tree, but ordering and lifecycle stay owned by the provider.
 export type Registry = {
-  has(kind: "routes" | "slots" | "markdown", name: string): boolean
+  has(kind: "routes" | "markdown", name: string): boolean
   set(kind: "routes", name: string, page: Page): void
-  set(kind: "slots", name: string, claim: RegisteredSlot): void
   set(kind: "markdown", name: string, render: MarkdownCodeBlockRenderer): void
-  remove(kind: "routes" | "slots" | "markdown", name: string): void
+  remove(kind: "routes" | "markdown", name: string): void
+  slot(claim: SlotClaim): () => void
   active(): boolean
 }
 
@@ -112,7 +108,6 @@ export function createPluginContext(input: {
   const host = input.host
   input.owned.push(async () => host.panel?.release(input.id))
   let context: Context
-  let claims = 0
   // Every dialog and registered render is wrapped so plugin components can
   // reach their own context through usePlugin().
   const provide = (render: () => JSX.Element) => (
@@ -150,7 +145,7 @@ export function createPluginContext(input: {
   }
   // Unregistering after deactivation is a no-op: deactivate already resets
   // the registration's routes and slots wholesale.
-  const registration = (kind: "routes" | "slots" | "markdown", name: string) => {
+  const registration = (kind: "routes" | "markdown", name: string) => {
     let registered = true
     const unregister = () => {
       if (!registered) return
@@ -314,19 +309,13 @@ export function createPluginContext(input: {
         },
       },
       slot(value: SlotClaim) {
-        // Keys are counter-suffixed so one plugin may claim several places;
-        // order within the plugin is registration order.
-        const key = `slot#${claims++}`
-        // Exactly one placement kind, enforced at runtime for untyped plugins.
-        const kinds = placements.filter((item) => value[item] !== undefined)
-        if (kinds.length !== 1) throw new Error("Slot claim requires exactly one placement key")
-        const kind = kinds[0]
-        input.registry.set("slots", key, {
-          placement: { kind, target: value[kind] as string },
-          // The registration map erases the path-specific input type.
-          render: (slotInput) => provide(() => (value.render as SlotRender)(slotInput)),
-        })
-        return registration("slots", key)
+        // The tree checks the placement, and its boundary contains output
+        // that isn't renderable.
+        const render = value.render as (input: SlotMap[SlotPath]) => JSX.Element
+        return input.registry.slot({
+          ...value,
+          render: (slotInput: SlotMap[SlotPath]) => provide(() => render(slotInput)),
+        } satisfies ExactSlotClaim)
       },
     },
   }

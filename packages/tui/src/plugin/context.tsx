@@ -1,6 +1,6 @@
 import type { PluginInfo } from "@opencode/client"
 import type { Plugin } from "@opencode/plugin/tui"
-import type { MarkdownCodeBlockRenderer, MarkdownOptions } from "@opentui/core"
+import { SlotTree, type MarkdownCodeBlockRenderer, type MarkdownOptions } from "@opentui/core"
 import {
   batch,
   createContext,
@@ -11,14 +11,15 @@ import {
   onCleanup,
   onMount,
   useContext,
+  type JSX,
   type ParentProps,
 } from "solid-js"
 import path from "path"
 import { stat } from "fs/promises"
 import { fileURLToPath } from "url"
-import type { Page } from "@opencode/plugin/tui/context"
+import type { Page, SlotMap } from "@opencode/plugin/tui/context"
+import { createTreeSlot } from "@opentui/solid"
 import { Host } from "@opencode/plugin/host"
-import { resolveSlots, type Claim } from "./structure"
 import { createStore, produce, reconcile as reconcileStore, unwrap } from "solid-js/store"
 import { isDeepEqual } from "remeda"
 import "#runtime-plugin-support"
@@ -27,7 +28,7 @@ import { useTuiLifecycle } from "../context/runtime"
 import { useClient } from "../context/client"
 import { useData } from "../context/data"
 import { errorMessage } from "../util/error"
-import { createPluginContext, usePluginHost, type Dispose, type RegisteredSlot, type SlotRender } from "./api"
+import { createPluginContext, usePluginHost, type Dispose } from "./api"
 import { createSourceWatcher } from "./watch"
 import { discoverPluginTargets, localSource, mergePluginTargets } from "./discovery"
 import { createPluginSources } from "./source"
@@ -56,11 +57,7 @@ type Value = {
   readonly server: () => readonly PluginInfo[]
   readonly registered: () => ReadonlyArray<RegisteredPlugin>
   readonly route: (id: string, name: string) => Page["render"] | undefined
-  readonly slots: {
-    // A mounted <Slot> instance registers its path; the disposer unregisters.
-    readonly register: (path: string) => () => void
-    readonly resolved: () => ReturnType<typeof resolveSlots<SlotRender>>
-  }
+  readonly Slot: ReturnType<typeof createTreeSlot<SlotMap>>
   readonly markdown: () => MarkdownOptions["renderBlock"]
   readonly activate: (id: string) => Promise<boolean>
   readonly deactivate: (id: string) => Promise<boolean>
@@ -74,7 +71,6 @@ type Registration = {
   options?: Readonly<Record<string, any>>
   active: boolean
   routes: Record<string, Page>
-  slots: Record<string, RegisteredSlot>
   markdown: Record<string, MarkdownCodeBlockRenderer>
   cleanups: Dispose[]
 }
@@ -141,10 +137,20 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
   const markdown = createMarkdownRenderer(() =>
     Object.values(store.registrations).flatMap((registration) => (registration.active ? [registration.markdown] : [])),
   )
+  // The slot tree: one owner per plugin id, which keeps its place in the
+  // slot order across a hot reload.
+  const tree = new SlotTree<JSX.Element, SlotMap>({
+    onError: (event) =>
+      host.toast.show({
+        variant: "error",
+        title: "Plugin",
+        message: `${event.owner} crashed in slot ${event.path}: ${errorMessage(event.error)}`,
+      }),
+  })
   const clearContributions = (id: string) => {
     setStore("registrations", id, "routes", reconcileStore({}))
-    setStore("registrations", id, "slots", reconcileStore({}))
     setStore("registrations", id, "markdown", reconcileStore({}))
+    tree.owner(id).reset()
   }
 
   const activate = async (id: string) => {
@@ -156,6 +162,10 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
       setStore("registrations", id, "cleanups", [])
     })
     const owned: Dispose[] = []
+    // Claims made during setup show once the plugin is active, as they did
+    // when the claims memo read only active registrations. A reset ends the
+    // stage, so a late claim from a deactivated plugin does nothing.
+    const stage = tree.owner(id).stage()
     const context = createPluginContext({
       host,
       id,
@@ -163,11 +173,9 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
       owned,
       registry: {
         has: (kind, name) => Boolean(store.registrations[id]?.[kind][name]),
-        set: (
-          kind: "routes" | "slots" | "markdown",
-          name: string,
-          value: Page | RegisteredSlot | MarkdownCodeBlockRenderer,
-        ) => setStore("registrations", id, kind, name, () => value),
+        set: (kind: "routes" | "markdown", name: string, value: Page | MarkdownCodeBlockRenderer) =>
+          setStore("registrations", id, kind, name, () => value),
+        slot: stage.claim,
         remove: (kind, name) =>
           setStore(
             "registrations",
@@ -194,6 +202,7 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
     if (cleanup) owned.push(async () => cleanup())
     if (item.target && sameGeneration(setupFailures.get(item.target), item)) setupFailures.delete(item.target)
     batch(() => {
+      stage.commit()
       setStore("registrations", id, "cleanups", owned)
       setStore("registrations", id, "active", true)
       setStore("states", (items) =>
@@ -210,6 +219,7 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
     if (!item?.active) return false
     const cleanups = [...item.cleanups]
     batch(() => {
+      tree.owner(id).reset()
       setStore("registrations", id, "active", false)
       setStore("registrations", id, "cleanups", [])
     })
@@ -410,7 +420,11 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
           .map(([id]) => deactivateNoisily(id)),
       )
       setStore("registrations", reconcileStore({}))
+      tree.clear()
     }
+    // The registration order is the slot order; owners created later take
+    // their listed place.
+    tree.order(desiredIds)
     const changed = structural
       ? desiredIds
       : desiredIds.filter((id) => {
@@ -486,44 +500,6 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
     setStore("states", reconcileStore(states))
     log.info("plugin reconciliation completed", { id, durationMs: Date.now() - started, plugins: desired.size })
   }
-  const slotItems = new WeakMap<SlotRender, Claim<SlotRender>>()
-  // The mounted slot tree: path -> live <Slot> instance count. Reference
-  // counted because the same path can be mounted several times (one composer
-  // footer per session tab); a path exists while any instance is mounted.
-  const [mounted, setMounted] = createStore<Record<string, number>>({})
-  const registerSlot = (slotPath: string) => {
-    setMounted(slotPath, (count) => (count ?? 0) + 1)
-    return () =>
-      setMounted(
-        produce((counts) => {
-          const count = counts[slotPath]
-          if (count && count > 1) counts[slotPath] = count - 1
-          else delete counts[slotPath]
-        }),
-      )
-  }
-  // Claims come back in enable order: registration-store key order across
-  // plugins (generations preserve key positions in place), then registration
-  // order within one plugin. The resolver's last-wins rules depend on it.
-  const claims = createMemo(() =>
-    Object.entries(store.registrations).flatMap(([id, registration]) =>
-      Object.entries(registration.active ? registration.slots : {}).map(([key, slot]) => {
-        // Rows downstream diff by reference; a stable claim per render
-        // function keeps untouched plugins' slot rows (and their state)
-        // alive across other plugins' reloads.
-        const cached = slotItems.get(slot.render)
-        if (cached) return cached
-        // Placements are immutable once registered; unwrap the store proxy
-        // so resolver reads don't subscribe tracked scopes.
-        const item = { key: `${id}/${key}`, plugin: id, placement: unwrap(slot.placement), render: slot.render }
-        slotItems.set(slot.render, item)
-        return item
-      }),
-    ),
-  )
-  // Object.keys tracks the store's keys node only: refcount changes on an
-  // already-mounted path (a second tab's composer) skip re-resolution.
-  const resolved = createMemo(() => resolveSlots({ paths: new Set(Object.keys(mounted)), claims: claims() }))
   createEffect(
     on(
       () => JSON.stringify([serverTuiPlugins(), config.data.plugins ?? []]),
@@ -606,7 +582,7 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
             active: plugin.active,
           })),
         route: (id, name) => store.registrations[id]?.routes[name]?.render,
-        slots: { register: registerSlot, resolved },
+        Slot: createTreeSlot(tree),
         markdown,
         // Manual dialog toggles join the same chain as reconciles so a
         // toggle mid-reload cannot mix registrations across generations.
@@ -706,7 +682,6 @@ function toRegistration(item: Desired): Registration {
     options: snapshotOptions(item.options),
     active: false,
     routes: {},
-    slots: {},
     markdown: {},
     cleanups: [],
   }

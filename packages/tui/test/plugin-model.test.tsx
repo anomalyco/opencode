@@ -13,7 +13,7 @@ function pluginModel(local: ReturnType<typeof usePluginHost>["local"]) {
     sessionTabs: {},
     local,
   } as unknown as ReturnType<typeof usePluginHost>
-  const registry: Registry = { has: () => false, set() {}, remove() {}, active: () => true }
+  const registry: Registry = { has: () => false, set() {}, remove() {}, slot: () => () => {}, active: () => true }
   return createPluginContext({ host, id: "test", options: undefined, owned: [], registry }).ui.model
 }
 

@@ -35,7 +35,7 @@ function setup(route: Route) {
     },
     data: { session: { root, get: (sessionID: string) => sessions[sessionID] } },
   } as unknown as Host
-  const registry: Registry = { has: () => false, set() {}, remove() {}, active: () => true }
+  const registry: Registry = { has: () => false, set() {}, remove() {}, slot: () => () => {}, active: () => true }
   const context = createPluginContext({ host, id: "test", options: undefined, owned: [], registry })
   return { shown, navigated, toast: context.ui.toast }
 }

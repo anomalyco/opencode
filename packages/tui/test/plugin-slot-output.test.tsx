@@ -7,9 +7,15 @@ test("a slot that renders bare text crashes only its own contribution", async ()
   await using setup = await createAppFixture({ config: { animations: false, plugins: [plugin.directory] } })
   await setup.ready
   await setup.waitForFrame(
-    (frame) => frame.includes("Plugin still alive") && frame.includes("fixture.slot-string crashed in slot home.footer"),
+    (frame) =>
+      frame.includes("Plugin still alive") && frame.includes("fixture.slot-string crashed in slot home.footer"),
   )
-  expect(setup.captureCharFrame()).not.toContain("hello from a plugin")
+  // The toast quotes the text; nothing else draws it.
+  const drawn = setup
+    .captureCharFrame()
+    .split("\n")
+    .filter((line) => line.includes("hello from a plugin") && !line.includes('bare text "hello from a plugin"'))
+  expect(drawn).toEqual([])
 })
 
 test("a dialog that throws while rendering closes instead of crashing the app", async () => {
