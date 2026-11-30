@@ -87,22 +87,18 @@ pub fn cursor(config: &Resolved) -> (opentui::native::CursorStyle, bool) {
     (style, config.cursor_blinking)
 }
 
-/// Retain screenshot payloads only while transcript previews are enabled; live events carry inline base64.
-pub(crate) fn image_preview(info: &Info) -> bool {
-    info.session.as_ref().and_then(|session| session.image_preview) == Some(true)
-}
-
 /// Apply live mouse, title, and transcript preview settings.
 fn install_effects(tui: &Rc<Tui>) {
     let mouse = Rc::new(Cell::new(tui.config().mouse));
     let title = Rc::new(Cell::new(title_enabled(&tui.config().info)));
-    let preview = Rc::new(Cell::new(image_preview(&tui.config().info)));
+    // Live tool events carry screenshots as inline base64, so the store keeps them only while the transcript shows them.
+    let preview = Rc::new(Cell::new(tui.transcript_media()));
     tui.settings.on_change(move |tui| {
         let info = tui.settings.info();
         if !title.replace(title_enabled(&info)) && title.get() {
             crate::features::title::route_changed(tui);
         }
-        let next = image_preview(&info);
+        let next = tui.transcript_media();
         if preview.replace(next) != next {
             tui.data.set_omit_tool_file_data(!next);
             // Reload screenshots discarded while previews are off.
