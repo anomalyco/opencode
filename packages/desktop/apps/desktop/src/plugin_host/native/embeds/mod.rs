@@ -498,6 +498,7 @@ fn new_entry(
         background_color,
         injected_css,
         pending_messages: Vec::new(),
+        #[cfg(not(target_arch = "wasm32"))]
         synced_ready: false,
         #[cfg(not(target_arch = "wasm32"))]
         next_msg_poll: None,
@@ -584,6 +585,7 @@ pub fn apply_action(app: &mut App, plugin: &Rc<str>, action: EmbedAction, tx: &m
             return;
         };
         let eff = machine::step(&mut entry.phase, event);
+        #[cfg(not(target_arch = "wasm32"))]
         if matches!(entry.phase, EmbedPhase::Loading { .. }) {
             entry.synced_ready = false;
         }

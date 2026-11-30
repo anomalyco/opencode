@@ -6,12 +6,14 @@
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 
-/// Dangerous Windows executable, script, and shortcut extensions refused by `System:OpenPath`.
+/// Dangerous shell-executable, installer, script, and shortcut extensions refused by `System:OpenPath`.
 #[cfg(not(target_arch = "wasm32"))]
 const BLOCKED_EXTENSIONS: &[&str] = &[
     "exe", "bat", "cmd", "com", "ps1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta", "lnk",
     "url", "msi", "msp", "scr", "scf", "pif", "reg", "command", "tool", "terminal", "webloc",
-    "desktop",
+    "desktop", "cpl", "msc", "chm", "inf", "appref-ms", "settingcontent-ms", "library-ms",
+    "search-ms", "jar", "msix", "appx", "msixbundle", "appxbundle", "inetloc", "fileloc", "scpt",
+    "applescript", "mobileconfig",
 ];
 
 /// Strips Windows' `\\?\` verbatim prefix ONLY for local drive paths (`\\?\C:\...`),
@@ -29,7 +31,7 @@ fn strip_local_drive_verbatim(raw: &str) -> &str {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn is_blocked_target(path: &Path, verified_str: &str, is_dir: bool) -> bool {
-    if browser_policy::is_clsid_folder_name(verified_str) || browser_policy::is_macos_bundle_path(verified_str) {
+    if browser_policy::is_clsid_folder_name(verified_str) || browser_policy::is_macos_bundle(verified_str) {
         return true;
     }
     if !is_dir {

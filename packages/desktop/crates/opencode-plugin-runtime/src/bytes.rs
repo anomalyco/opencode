@@ -13,10 +13,18 @@ const MAX_STASH_BYTES: usize = 256 << 20;
 
 static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum LiveVm {
+    #[default]
+    Unbound,
+    Active(u64),
+    Closed,
+}
+
 #[derive(Default)]
 struct Inner {
-    /// Active VM id for this half; late inserts from older/dead VMs are rejected immediately.
-    live_vm: Option<u64>,
+    /// Active VM lifecycle for this half; late inserts from older or closed VMs are rejected immediately.
+    live_vm: LiveVm,
     entries: HashMap<u64, (u64, Vec<u8>)>,
     total_bytes: usize,
 }
@@ -35,11 +43,11 @@ impl ByteStash {
     pub fn insert(&self, vm: u64, bytes: Vec<u8>) -> Option<u64> {
         let len = bytes.len();
         let mut inner = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if inner.live_vm.is_some_and(|live| live != vm) {
-            return None;
-        }
-        if inner.live_vm.is_none() {
-            inner.live_vm = Some(vm);
+        match inner.live_vm {
+            LiveVm::Closed => return None,
+            LiveVm::Active(live) if live != vm => return None,
+            LiveVm::Unbound => inner.live_vm = LiveVm::Active(vm),
+            LiveVm::Active(_) => {}
         }
         if inner.entries.len() >= MAX_STASH_ENTRIES || inner.total_bytes.saturating_add(len) > MAX_STASH_BYTES {
             return None;
@@ -59,10 +67,13 @@ impl ByteStash {
     }
 
     /// Drops all stashed buffers belonging to VMs other than `keep_vm` and records `keep_vm` as
-    /// the only VM allowed to insert future payloads (rejecting late worker completions from old VMs).
+    /// the only VM allowed to insert future payloads (rejecting late worker completions from dead VMs).
     pub fn reap(&self, keep_vm: Option<u64>) {
         let mut inner = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        inner.live_vm = keep_vm;
+        inner.live_vm = match keep_vm {
+            Some(vm) => LiveVm::Active(vm),
+            None => LiveVm::Closed,
+        };
         inner.entries.retain(|_, (vm, _)| Some(*vm) == keep_vm);
         inner.total_bytes = inner.entries.values().map(|(_, b)| b.len()).sum();
     }

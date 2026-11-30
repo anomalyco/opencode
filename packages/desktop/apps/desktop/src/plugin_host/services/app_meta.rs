@@ -9,6 +9,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 #[cfg(not(target_arch = "wasm32"))]
 use std::collections::HashMap;
 #[cfg(not(target_arch = "wasm32"))]
@@ -70,9 +71,11 @@ pub static WINDOW_VISIBILITY: Slot<WindowVisibility> = Slot::new();
 
 /// Updates window visibility and returns true when effective visibility toggled.
 pub fn step_visibility(app: &mut App, event: VisibilityEvent) -> bool {
-    let slot = app.kernel.slots.get_mut(&WINDOW_VISIBILITY);
-    let (next, changed) = slot.step(event);
-    *slot = next;
+    let cur = *app.kernel.slots.get(&WINDOW_VISIBILITY);
+    let (next, changed) = cur.step(event);
+    if next != cur {
+        *app.kernel.slots.get_mut(&WINDOW_VISIBILITY) = next;
+    }
     changed
 }
 
@@ -229,8 +232,8 @@ pub fn cleanup_temp_dirs() {
 // ── Dock / Taskbar badge override ────────────────────────────────────────────────────────────────
 
 thread_local! {
-    /// Per-(half_token, vm) badge counts set via `App:SetBadge(count?)`.
-    static BADGES: RefCell<BTreeMap<(usize, u64), u32>> = const { RefCell::new(BTreeMap::new()) };
+    /// Per-(half_token, vm) badge counts paired with owning plugin ID, set via `App:SetBadge(count?)`.
+    static BADGES: RefCell<BTreeMap<(usize, u64), (Rc<str>, u32)>> = const { RefCell::new(BTreeMap::new()) };
     /// Process-wide sequence + history of `App.HostWindowClosed` events: `(seq, remaining_count)`.
     static CLOSED_EVENTS: RefCell<(u64, Vec<(u64, usize)>)> = const { RefCell::new((0, Vec::new())) };
     /// Process-wide sequence + history of `Workspace.Removed` events: `(seq, server, directory)`.
@@ -240,10 +243,10 @@ thread_local! {
 const MAX_BROADCAST_HISTORY: usize = 64;
 
 /// Sets or clears a plugin half VM's dock/taskbar badge count and wakes open windows to apply it.
-pub fn set_plugin_badge(token: usize, vm: u64, count: Option<i64>) {
+pub fn set_plugin_badge(token: usize, vm: u64, plugin: Rc<str>, count: Option<i64>) {
     let next = count.filter(|&n| n > 0).map(|n| u32::try_from(n.min(9999)).unwrap_or(9999));
     let changed = BADGES.with_borrow_mut(|map| match next {
-        Some(n) => map.insert((token, vm), n) != Some(n),
+        Some(n) => map.insert((token, vm), (plugin, n)).map(|(_, c)| c) != Some(n),
         None => map.remove(&(token, vm)).is_some(),
     });
     if changed {
@@ -263,9 +266,17 @@ pub fn reap_plugin_badge(token: usize, keep_vm: Option<u64>) {
     }
 }
 
-/// Combined plugin badge count (added onto the host's own waiting/unread count in `taskbar.rs`).
+/// Combined plugin badge count across unique plugins (max across each plugin's halves so multi-window
+/// halves do not multiply the badge), added onto the host's own waiting/unread count in `taskbar.rs`.
 pub fn plugin_badge_count() -> u32 {
-    BADGES.with_borrow(|map| map.values().copied().fold(0u32, u32::saturating_add))
+    BADGES.with_borrow(|map| {
+        let mut by_plugin: BTreeMap<&str, u32> = BTreeMap::new();
+        for (plugin, count) in map.values() {
+            let entry = by_plugin.entry(plugin.as_ref()).or_insert(0);
+            *entry = (*entry).max(*count);
+        }
+        by_plugin.values().copied().fold(0u32, u32::saturating_add)
+    })
 }
 
 /// Records a host window closing event with `remaining` open host windows.

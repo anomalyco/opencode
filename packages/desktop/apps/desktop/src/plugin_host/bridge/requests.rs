@@ -118,11 +118,18 @@ fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, tx: &mut Tx
             }
             let root = app.panel_root(&target_sid).to_owned();
             if app.panel_session_id() != Some(root.as_str()) {
-                let st = crate::panels::session_side_mut(app, &root);
-                if crate::panels::tabs::session_tab_pane(&st.tab_state.tabs, &key) == crate::panels::SessionPane::Bottom {
-                    st.bottom_open = false;
+                let is_bottom = crate::panels::PanelsHost::side(app)
+                    .sessions
+                    .get(&root)
+                    .is_some_and(|st| crate::panels::tabs::session_tab_pane(&st.tab_state.tabs, &key) == crate::panels::SessionPane::Bottom);
+                if is_bottom {
+                    crate::panels::session_side_mut(app, &root).bottom_open = false;
+                } else if crate::panels::PanelsHost::shared_side_panel(app) {
+                    let side = crate::panels::PanelsHost::side_mut(app);
+                    side.shared_open = Some(false);
+                    side.focus.blur();
                 } else {
-                    st.visibility.step(false);
+                    crate::panels::session_side_mut(app, &root).visibility.step(false);
                 }
             } else {
                 crate::panels::hide_side_tab(app, &key, tx);

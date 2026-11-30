@@ -301,28 +301,47 @@ pub fn poll(app: &App, now: f64, tx: &mut Tx) -> bool {
         let sig = menubar_sig(app);
         if MENUBAR_SIG.get() != sig {
             MENUBAR_SIG.set(sig);
-            crate::menubar::refresh();
+            crate::menubar::refresh_in(Some(app));
         }
     }
     changed
 }
 
 fn menubar_sig(app: &App) -> u64 {
+    use std::collections::HashMap;
     use std::hash::{Hash, Hasher};
     let mut h = std::hash::DefaultHasher::new();
     let updater_on = crate::updater::shared_enabled();
     let halves: Vec<Rc<AppHalf>> = HALVES.with_borrow(|hs| hs.clone());
+    let mut enabled_cache: HashMap<&'static str, bool> = HashMap::new();
     for a in &halves {
-        for item in &a.half.contribs.borrow().menubar_items {
-            item.key.hash(&mut h);
-            item.spec.label.hash(&mut h);
-            item.spec.order.hash(&mut h);
-            item.spec.after.hash(&mut h);
-            item.spec.bind.hash(&mut h);
-            let enabled = crate::plugin_host::commands::eval_menubar_enabled(Some(app), &a.script, item, updater_on);
+        let items: Vec<_> = a
+            .half
+            .contribs
+            .borrow()
+            .menubar_items
+            .iter()
+            .map(|c| (c.key, c.spec.clone(), c.f("enabled").cloned()))
+            .collect();
+        for (key, spec, enabled_fn) in items {
+            key.hash(&mut h);
+            spec.label.hash(&mut h);
+            spec.order.hash(&mut h);
+            spec.after.hash(&mut h);
+            spec.bind.hash(&mut h);
+            let enabled = crate::plugin_host::commands::eval_menubar_enabled(
+                Some(app),
+                &a.script,
+                key,
+                spec.enabled,
+                enabled_fn.as_ref(),
+                updater_on,
+            );
+            enabled_cache.insert(key, enabled);
             enabled.hash(&mut h);
         }
     }
+    crate::plugin_host::commands::replace_menubar_enabled_cache(enabled_cache);
     h.finish()
 }
 

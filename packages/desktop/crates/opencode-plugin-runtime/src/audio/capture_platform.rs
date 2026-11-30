@@ -348,7 +348,8 @@ pub(in crate::audio) fn start_platform_capture(
                     continue;
                 };
                 *w_child.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
-                let mut carry: Option<u8> = None;
+                let frame_bytes = 2 * usize::from(opts.channels.max(1));
+                let mut carry: Vec<u8> = Vec::with_capacity(frame_bytes);
                 let mut total_bytes = 0usize;
                 while !w_stop_flag.load(Ordering::Acquire) {
                     match stdout.read(&mut raw) {
@@ -360,21 +361,31 @@ pub(in crate::audio) fn start_platform_capture(
                                 ready_tx.send(Ok(())).ok();
                             }
                             floats.clear();
-                            let mut i = 0;
-                            if let Some(prev) = carry.take() {
-                                let s = i16::from_le_bytes([prev, raw[0]]);
+                            let mut offset = 0usize;
+                            if !carry.is_empty() {
+                                let take = (frame_bytes - carry.len()).min(n);
+                                carry.extend_from_slice(&raw[..take]);
+                                offset = take;
+                                if carry.len() == frame_bytes {
+                                    for pair in carry.chunks_exact(2) {
+                                        let s = i16::from_le_bytes([pair[0], pair[1]]);
+                                        floats.push(f32::from(s) / 32768.0);
+                                    }
+                                    carry.clear();
+                                }
+                            }
+                            let rem = n - offset;
+                            let aligned = rem - (rem % frame_bytes);
+                            for pair in raw[offset..offset + aligned].chunks_exact(2) {
+                                let s = i16::from_le_bytes([pair[0], pair[1]]);
                                 floats.push(f32::from(s) / 32768.0);
-                                i = 1;
                             }
-                            while i + 1 < n {
-                                let s = i16::from_le_bytes([raw[i], raw[i + 1]]);
-                                floats.push(f32::from(s) / 32768.0);
-                                i += 2;
+                            if aligned < rem {
+                                carry.extend_from_slice(&raw[offset + aligned..n]);
                             }
-                            if i < n {
-                                carry = Some(raw[i]);
+                            if !floats.is_empty() {
+                                sink.push_f32(&floats);
                             }
-                            sink.push_f32(&floats);
                         }
                     }
                 }

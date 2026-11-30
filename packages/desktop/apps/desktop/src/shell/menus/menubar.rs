@@ -54,12 +54,12 @@ fn fixed(item: MenuItem<App>, keys: &str) -> MenuItem<App> {
     }
 }
 
-fn items() -> Vec<MenuItem<App>> {
-    let all_plugins = crate::plugin_host::menubar_items();
+fn items_in(app: Option<&App>) -> Vec<MenuItem<App>> {
+    let all_plugins = crate::plugin_host::menubar_items_in(app);
     let (app_plugins, other_plugins): (Vec<_>, Vec<_>) =
         all_plugins.iter().partition(|e| e.menu == "app");
     [
-        app(&app_plugins, &all_plugins),
+        self::app(&app_plugins, &all_plugins),
         file(),
         edit(),
         crate::find::menu_items(),
@@ -77,15 +77,23 @@ fn items() -> Vec<MenuItem<App>> {
     .collect()
 }
 
-/// The app menu after About: the items Luau plugins add there (the Updater's Check for Updates,
-/// Desktop's `MenubarItem { menu: "app", after: "about" }`); then Settings, Reload Webview,
-/// Restart, and Export Logs.
+/// The app menu after About: plugin items with `after` omitted or `"about"` (the Updater's Check
+/// for Updates, Desktop's `MenubarItem { menu: "app", after: "about" }`), then Settings, Reload
+/// Webview, Restart, and Export Logs, followed by any remaining app-menu plugin items whose
+/// `after` targets one of those built-in items.
 fn app(
     app_plugins: &[&crate::plugin_host::contrib::MenubarEntry],
     all_plugins: &[crate::plugin_host::contrib::MenubarEntry],
 ) -> Vec<MenuItem<App>> {
-    app_plugins
-        .iter()
+    let (before_settings, after_builtin): (Vec<_>, Vec<_>) = app_plugins.iter().copied().partition(|e| {
+        e.after
+            .as_deref()
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
+            .is_none_or(|a| a.eq_ignore_ascii_case("about"))
+    });
+    before_settings
+        .into_iter()
         .map(|e| build_plugin_native_item(e, all_plugins))
         .chain([
             keyed(MenuItem::new(t!("desktop.menu.settings"), |s: &mut App, tx: &mut Tx| run(s, Act::Settings, tx)).id("App/Settings"), Bind::Settings).keys_first(),
@@ -97,6 +105,7 @@ fn app(
             .id("App/Restart"),
             MenuItem::new(t!("desktop.menu.exportLogs"), |s: &mut App, tx: &mut Tx| run(s, Act::ExportLogs, tx)).id("App/ExportLogs"),
         ])
+        .chain(after_builtin.into_iter().map(|e| build_plugin_native_item(e, all_plugins)))
         .collect()
 }
 
@@ -259,17 +268,22 @@ fn help() -> Vec<MenuItem<App>> {
 /// Every window is an App with these items; the key window's are on the menu bar (Rune), and
 /// they act in that window.
 pub fn install(app: rune::App<App>) -> rune::App<App> {
-    let app = items().into_iter().fold(app, |a, i| a.menu_item(i));
+    let app = items_in(None).into_iter().fold(app, |a, i| a.menu_item(i));
     HANDLES.lock().unwrap_or_else(|e| e.into_inner()).push(app.handle());
     app
 }
 
-/// Puts the commands' current keys and the language's words in every window's items, so the
-/// next window to take focus brings them too; a closed window's App answers `NotRunning` and
-/// keeps nothing. Off macOS, where the menu is drawn in the window from the keymap each time
-/// it opens, Rune has no native menu and this does nothing.
-pub fn refresh() {
+/// Puts the commands' current keys, the language's words, and live plugin `enabled` state in
+/// every window's items, so the next window to take focus brings them too; a closed window's App
+/// answers `NotRunning` and keeps nothing. Off macOS, where the menu is drawn in the window from
+/// the keymap each time it opens, Rune has no native menu and this does nothing.
+pub fn refresh_in(app: Option<&App>) {
     for handle in HANDLES.lock().unwrap_or_else(|e| e.into_inner()).iter() {
-        handle.set_menu(items()).ok();
+        handle.set_menu(items_in(app)).ok();
     }
+}
+
+/// Same as [`refresh_in`] without an active `&App` (using cached dynamic plugin `enabled` state).
+pub fn refresh() {
+    refresh_in(None);
 }

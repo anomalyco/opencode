@@ -685,6 +685,7 @@ pub struct EmbedEntry {
     pub background_color: Option<opencode_plugin_spec::ColorSpec>,
     pub injected_css: BTreeMap<String, String>,
     pub pending_messages: Vec<String>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub synced_ready: bool,
     #[cfg(not(target_arch = "wasm32"))]
     pub next_msg_poll: Option<Instant>,

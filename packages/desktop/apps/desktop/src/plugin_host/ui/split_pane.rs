@@ -189,17 +189,21 @@ struct StoredSize {
 #[derive(Default)]
 pub(crate) struct SplitPaneRuntime {
     pub drag: SplitDragState,
-    sizes: HashMap<String, StoredSize>,
+    sizes: RefCell<HashMap<String, StoredSize>>,
     extents: RefCell<HashMap<String, f32>>,
 }
 
 impl SplitPaneRuntime {
     fn live_size(&self, full_key: &str, prop_size: Option<f32>, is_drag: bool) -> f32 {
         let prop_bits = prop_size.map(f32::to_bits);
-        if let Some(stored) = self.sizes.get(full_key)
-            && (is_drag || prop_bits.is_none() || stored.prop_bits == prop_bits)
-        {
-            return stored.size;
+        let mut sizes = self.sizes.borrow_mut();
+        if let Some(stored) = sizes.get(full_key).copied() {
+            if is_drag || prop_bits.is_none() || stored.prop_bits == prop_bits {
+                return stored.size;
+            }
+            // Controlled prop diverged from the drag baseline: clear the stale drag override so
+            // returning to the prior controlled `size` later honors the prop instead of snapping back.
+            sizes.remove(full_key);
         }
         prop_size.unwrap_or(DEFAULT_SIZE)
     }
@@ -210,7 +214,7 @@ impl SplitPaneRuntime {
 pub(crate) fn dep_version(app: &App, full_key: &str) -> u64 {
     let rt = app.kernel.slots.get(&SPLIT_PANE);
     let mut h = DefaultHasher::new();
-    rt.sizes.get(full_key).map(|s| (s.size.to_bits(), s.prop_bits)).hash(&mut h);
+    rt.sizes.borrow().get(full_key).map(|s| (s.size.to_bits(), s.prop_bits)).hash(&mut h);
     (rt.drag.dragging_key() == Some(full_key)).hash(&mut h);
     h.finish()
 }
@@ -220,7 +224,7 @@ pub(crate) fn clear_plugin(app: &mut App, plugin: &str) {
     let prefix = format!("{plugin}:");
     let has_any = {
         let rt = app.kernel.slots.untracked(&SPLIT_PANE);
-        rt.drag.plugin() == Some(plugin) || rt.sizes.keys().any(|k| k.starts_with(&prefix))
+        rt.drag.plugin() == Some(plugin) || rt.sizes.borrow().keys().any(|k| k.starts_with(&prefix))
     };
     app.kernel
         .slots
@@ -231,7 +235,7 @@ pub(crate) fn clear_plugin(app: &mut App, plugin: &str) {
     if has_any {
         let rt = app.kernel.slots.get_mut(&SPLIT_PANE);
         let _ = step(&mut rt.drag, SplitDragEvent::ClearPlugin(Rc::from(plugin)));
-        rt.sizes.retain(|k, _| !k.starts_with(&prefix));
+        rt.sizes.borrow_mut().retain(|k, _| !k.starts_with(&prefix));
     }
 }
 
@@ -354,7 +358,7 @@ pub(crate) fn node(a: &mut NodeArgs) -> Result<El, String> {
             let effect = step(&mut rt.drag, event);
             match effect {
                 SplitDragEffect::Resize { key, size } | SplitDragEffect::Restore { key, size } => {
-                    rt.sizes.insert(key, StoredSize { size, prop_bits });
+                    rt.sizes.borrow_mut().insert(key, StoredSize { size, prop_bits });
                     tx.instant();
                     if let Some(cb) = &drag_cb {
                         cb.run(app, tx, vec![("size", Data::Number(f64::from(size)))]);
@@ -389,7 +393,7 @@ pub(crate) fn node(a: &mut NodeArgs) -> Result<El, String> {
                 .live_size(&key_key, prop_size, false)
                 .clamp(min_s, max_s);
             let next = (cur + step_delta).clamp(min_s, max_s);
-            app.kernel.slots.get_mut(&SPLIT_PANE).sizes.insert(key_key.clone(), StoredSize { size: next, prop_bits });
+            app.kernel.slots.get_mut(&SPLIT_PANE).sizes.borrow_mut().insert(key_key.clone(), StoredSize { size: next, prop_bits });
             tx.instant();
             if let Some(cb) = &key_cb {
                 cb.run(app, tx, vec![("size", Data::Number(f64::from(next)))]);

@@ -94,6 +94,27 @@ pub fn on_engine_tab_closed(app: &mut App, tab_id: u64) -> bool {
 
 /// Closes every embed owned by `plugin_id` whose VM differs from `keep_vm` (or all when `None`).
 pub fn reap_plugin(app: &mut App, plugin_id: &str, keep_vm: Option<u64>) {
+    {
+        let embeds = app.kernel.slots.untracked(&EMBEDS);
+        embeds
+            .message_listeners
+            .borrow_mut()
+            .retain(|(p, vm), _| !(&**p == plugin_id && (keep_vm.is_none() || Some(*vm) != keep_vm)));
+    }
+    if app
+        .kernel
+        .slots
+        .untracked(&EMBEDS)
+        .inbound_messages
+        .iter()
+        .any(|(p, vm, _, _)| &**p == plugin_id && (keep_vm.is_none() || *vm != keep_vm))
+    {
+        app.kernel
+            .slots
+            .get_mut(&EMBEDS)
+            .inbound_messages
+            .retain(|(p, vm, _, _)| !(&**p == plugin_id && (keep_vm.is_none() || *vm != keep_vm)));
+    }
     let to_close: Vec<(String, Option<u64>)> = app
         .kernel
         .slots
@@ -122,11 +143,6 @@ pub fn reap_plugin(app: &mut App, plugin_id: &str, keep_vm: Option<u64>) {
         app.kernel.slots.get_mut(&EMBEDS).entries.remove(&embed_id);
     }
     let embeds = app.kernel.slots.get_mut(&EMBEDS);
-    embeds.inbound_messages.retain(|(p, vm, _, _)| !(&**p == plugin_id && (keep_vm.is_none() || *vm != keep_vm)));
-    embeds
-        .message_listeners
-        .borrow_mut()
-        .retain(|(p, vm), _| !(&**p == plugin_id && (keep_vm.is_none() || Some(*vm) != keep_vm)));
     embeds
         .surface_embeds
         .borrow_mut()

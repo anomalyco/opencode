@@ -112,8 +112,9 @@ pub fn build(lua: &Lua, vmx: &Rc<Vmx>, name: &str, t: &Table) -> mlua::Result<()
         })?;
         let badge_token = Rc::as_ptr(&vmx.half.token) as usize;
         let badge_vm = vmx.vm.clone();
+        let badge_plugin = p.clone();
         method(lua, t, "SetBadge", move |_, count: Option<i64>| {
-            app_meta::set_plugin_badge(badge_token, badge_vm.get(), count);
+            app_meta::set_plugin_badge(badge_token, badge_vm.get(), badge_plugin.clone(), count);
             Ok(())
         })?;
         let sigs: &'static [&'static str] = if is_window {

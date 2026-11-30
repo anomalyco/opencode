@@ -314,7 +314,7 @@ pub fn apply_attach_file(app: &mut App, plugin: &str, id: String, spec: Composer
         comment: spec.comment.unwrap_or_default(),
         preview: spec.preview,
         origin,
-        id: Some(id.clone()),
+        id: None,
     });
     let live_keys: HashSet<u64> = app.kernel.slots.get(&crate::quote::QUOTE).items.iter().map(|q| q.key).collect();
     let att = app.kernel.slots.get_mut(&COMPOSER_ATTACHMENTS);

@@ -4,7 +4,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use rune::{Drag, El, Icon, Key, KeyEvent, Live, Phase, TextStyle, Tx, col, el, icon as rune_icon, row, text};
 use rune_luau::{Data, NodeArgs, Press};
@@ -235,6 +235,9 @@ struct ZoneEntry {
     group: String,
     disabled: bool,
     rect: Option<[f32; 4]>,
+    /// Weak handle tied to the mounted `El`'s layout closure so unmounted surfaces/zones drop out
+    /// of hit-testing immediately without waiting for another render of that surface.
+    alive: Weak<()>,
     on_drag_over: Option<Press>,
     on_drop: Option<Press>,
 }
@@ -306,7 +309,11 @@ impl DragRuntime {
         let [px, py] = pointer;
         let mut best: Option<(f32, OverZone)> = None;
         for (zone_key, entry) in zones.iter() {
-            if entry.disabled || entry.plugin.as_ref() != plugin || entry.group != group {
+            if entry.disabled
+                || entry.alive.upgrade().is_none()
+                || entry.plugin.as_ref() != plugin
+                || entry.group != group
+            {
                 continue;
             }
             let Some(rect) = entry.rect else { continue };
@@ -528,9 +535,11 @@ pub(crate) fn drop_zone(a: &mut NodeArgs) -> Result<El, String> {
         }
     });
 
+    let live_token = Rc::new(());
     cx::with_app(|app| {
         let rt = app.kernel.slots.untracked(&DRAG);
         let mut zones = rt.zones.borrow_mut();
+        zones.retain(|k, z| k == &full_key || z.alive.upgrade().is_some());
         let prev_rect = zones.get(&full_key).and_then(|z| z.rect);
         zones.insert(
             full_key.clone(),
@@ -540,28 +549,21 @@ pub(crate) fn drop_zone(a: &mut NodeArgs) -> Result<El, String> {
                 group: group.clone(),
                 disabled,
                 rect: prev_rect,
+                alive: Rc::downgrade(&live_token),
                 on_drag_over,
                 on_drop,
             },
         );
     });
 
-    let layout_key = full_key.clone();
-    let vis_key = full_key;
+    let layout_key = full_key;
     let out = col()
         .key(user_key)
         .children(std::mem::take(&mut a.children))
         .on_layout_tx(move |app: &mut App, rect, tx: &mut Tx| {
+            let _alive = &live_token;
             if let Some(entry) = app.kernel.slots.untracked(&DRAG).zones.borrow_mut().get_mut(&layout_key) {
                 entry.rect = Some(rect);
-            }
-            tx.live_only();
-        })
-        .on_visible(move |app: &mut App, visible: bool, tx: &mut Tx| {
-            if !visible
-                && let Some(entry) = app.kernel.slots.untracked(&DRAG).zones.borrow_mut().get_mut(&vis_key)
-            {
-                entry.rect = None;
             }
             tx.live_only();
         });

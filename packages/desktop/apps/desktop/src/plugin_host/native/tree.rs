@@ -16,6 +16,7 @@ use rune_theme_opencode::tree_icons;
 
 use super::super::cx::{self, Dep};
 use super::super::services::{method, with_app};
+use super::super::vm::Vmx;
 use super::{handle_field, p, string_map};
 use crate::App;
 use crate::palette::Pal;
@@ -85,11 +86,11 @@ pub fn methods(lua: &Lua) -> mlua::Result<Table> {
     )?;
     m.raw_set(
         "Version",
-        lua.create_function(|_, this: Table| {
+        lua.create_function(|lua, this: Table| {
             if let Some(cid) = custom_diff_id(&this) {
+                let owner = caller_plugin(lua)?;
                 return with_app("FileTreeModel:Version", |app| {
-                    cx::read(Dep::CustomDiff(cid));
-                    Ok((super::custom_diff::version(app, cid) >> 11) as f64)
+                    Ok((super::custom_diff::version_owned(app, &owner, cid) >> 11) as f64)
                 });
             }
             let sid: String = this.raw_get("sessionId")?;
@@ -108,10 +109,12 @@ pub fn methods(lua: &Lua) -> mlua::Result<Table> {
         "Find",
         lua.create_function(|lua, (this, query): (Table, String)| {
             if let Some(cid) = custom_diff_id(&this) {
-                let owner: String = this.raw_get::<Option<String>>("owner")?.unwrap_or_default();
+                let owner = caller_plugin(lua)?;
                 let found = with_app("FileTreeModel:Find", |app| {
+                    let Some(all) = super::custom_diff::file_paths_owned(app, &owner, cid) else {
+                        return Ok(Vec::new());
+                    };
                     cx::read(Dep::CustomDiff(cid));
-                    let all = super::custom_diff::file_paths(app, &owner, cid);
                     Ok(filter_review_files(&all, &query))
                 })?;
                 return lua.create_sequence_from(found);
@@ -141,6 +144,12 @@ pub fn methods(lua: &Lua) -> mlua::Result<Table> {
 /// Whether `this` is a workspace's tree (`Workspace:OpenTree`) rather than a diff's.
 fn is_workspace(this: &Table) -> bool {
     this.raw_get::<Option<String>>("kind").ok().flatten().as_deref() == Some("workspace")
+}
+
+fn caller_plugin(lua: &Lua) -> mlua::Result<Rc<str>> {
+    lua.app_data_ref::<Rc<Vmx>>()
+        .map(|vmx| vmx.half.id.clone())
+        .ok_or_else(|| mlua::Error::runtime("the plugin host isn't set up"))
 }
 
 fn is_custom_diff(this: &Table) -> bool {

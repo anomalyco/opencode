@@ -316,8 +316,8 @@ pub fn build_message_signal(lua: &Lua, vmx: &std::rc::Rc<crate::plugin_host::vm:
         "local sig, delta = ...
         local proxy = {}
         function proxy:Connect(fn)
-            delta(1)
             local conn = sig:Connect(fn)
+            delta(1)
             local alive = true
             return {
                 Disconnect = function()
@@ -330,7 +330,6 @@ pub fn build_message_signal(lua: &Lua, vmx: &std::rc::Rc<crate::plugin_host::vm:
             }
         end
         function proxy:Once(fn)
-            delta(1)
             local alive = true
             local conn = sig:Once(function(...)
                 if alive then
@@ -339,6 +338,7 @@ pub fn build_message_signal(lua: &Lua, vmx: &std::rc::Rc<crate::plugin_host::vm:
                 end
                 fn(...)
             end)
+            delta(1)
             return {
                 Disconnect = function()
                     if alive then
@@ -413,7 +413,10 @@ pub fn capture_async(lua: &Lua, a: MultiValue, done: Completer) -> mlua::Result<
                             },
                         );
                     }
-                    Err(_) => done.complete(Data::Nil),
+                    Err(_) => {
+                        s.sync_visible_browser_tabs();
+                        done.complete(Data::Nil);
+                    }
                 }
             });
             Ok(())

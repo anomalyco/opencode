@@ -95,8 +95,7 @@ pub fn resolve_theme_variant(
             ca[2] + (cb[2] - ca[2]) * t,
             ca[3] + (cb[3] - ca[3]) * t,
         ]);
-        let byte = |x: f32| (x.clamp(0.0, 1.0) * 255.0).round() as u8;
-        Some(format!("#{:02x}{:02x}{:02x}{:02x}", byte(c.r), byte(c.g), byte(c.b), byte(c.a)))
+        Some(c.hex())
     };
 
     if let Some(seeds) = &variant.seeds {

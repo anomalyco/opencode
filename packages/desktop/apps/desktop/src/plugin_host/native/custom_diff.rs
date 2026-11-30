@@ -84,13 +84,11 @@ fn remove_signal(app: &App, plugin: &str, id: u64) {
 fn enforce_pending_caps(app: &App, plugin: &str, incoming_bytes: usize) {
     let store = app.kernel.slots.untracked(&CUSTOM_DIFFS);
     let mut pending = store.pending.borrow_mut();
-    let entries_count = store.entries.values().filter(|e| e.plugin == plugin).count();
-    let entries_bytes: usize = store.entries.values().filter(|e| e.plugin == plugin).map(|e| e.approx_bytes).sum();
     loop {
         let pend_count = pending.iter().filter(|e| e.plugin == plugin).count();
         let pend_bytes: usize = pending.iter().filter(|e| e.plugin == plugin).map(|e| e.approx_bytes).sum();
-        if entries_count + pend_count < MAX_DOCS_PER_PLUGIN
-            && entries_bytes + pend_bytes + incoming_bytes <= MAX_RETAINED_BYTES_PER_PLUGIN
+        if pend_count < MAX_DOCS_PER_PLUGIN
+            && pend_bytes + incoming_bytes <= MAX_RETAINED_BYTES_PER_PLUGIN
         {
             break;
         }
@@ -259,12 +257,26 @@ pub fn watched_stamp(app: &App) -> u64 {
     acc
 }
 
-/// File paths of custom diff `id` owned by `plugin` (for `FileTreeModel:Find` and `ui.fileTree`).
-pub fn file_paths(app: &App, plugin: &str, id: u64) -> Vec<String> {
+/// Dependency version for `FileTreeModel:Version`, returning `0` and skipping `Dep::CustomDiff`
+/// when `id` does not belong to `plugin`.
+pub fn version_owned(app: &App, plugin: &str, id: u64) -> u64 {
+    if with_owned_entry(app, plugin, id, |_| ()).is_none() {
+        return 0;
+    }
+    cx::read(Dep::CustomDiff(id));
+    version(app, id)
+}
+
+/// File paths of custom diff `id` if owned by `plugin`, or `None` when unowned/closed.
+pub fn file_paths_owned(app: &App, plugin: &str, id: u64) -> Option<Vec<String>> {
     with_owned_entry(app, plugin, id, |e| {
         e.diffs.files().iter().map(|f| f.path().to_owned()).collect()
     })
-    .unwrap_or_default()
+}
+
+/// File paths of custom diff `id` owned by `plugin` (for `ui.fileTree`).
+pub fn file_paths(app: &App, plugin: &str, id: u64) -> Vec<String> {
+    file_paths_owned(app, plugin, id).unwrap_or_default()
 }
 
 /// Registers `Diff:FromFiles` and `Diff:FromPatch` on the `Diff` service table.
@@ -481,7 +493,6 @@ fn document(lua: &Lua, vmx: &Rc<Vmx>, id: u64) -> mlua::Result<Table> {
     })?;
     method(lua, &m, "SetSource", |_, (_source, _message): (String, Option<String>)| Ok(()))?;
     method(lua, &m, "Retry", |_, ()| Ok(()))?;
-    let p_tree = plugin.clone();
     method(lua, &m, "Tree", move |lua, ()| {
         let id_val = super::diff::lua_data(lua, Data::Integer(id as i64))?;
         object(
@@ -491,7 +502,6 @@ fn document(lua: &Lua, vmx: &Rc<Vmx>, id: u64) -> mlua::Result<Table> {
                 ("kind", Value::String(lua.create_string("custom-diff")?)),
                 ("sessionId", Value::String(lua.create_string("")?)),
                 ("customDiffId", id_val),
-                ("owner", Value::String(lua.create_string(p_tree.as_ref())?)),
             ],
             super::tree::methods(lua)?,
         )
@@ -560,6 +570,11 @@ pub fn view(app: &App, a: &mut NodeArgs, id: u64, plugin: Option<&str>) -> Resul
                         e.active_path = Some(path.to_owned());
                         mutated = true;
                     }
+                } else if file_prop.is_none()
+                    && e.applied_props.as_ref().is_some_and(|(_, _, prev)| prev.is_some())
+                {
+                    e.diffs.show_only(None);
+                    mutated = true;
                 }
                 e.applied_props = Some(wanted);
                 if mutated {

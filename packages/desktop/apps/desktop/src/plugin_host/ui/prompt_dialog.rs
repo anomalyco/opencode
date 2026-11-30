@@ -503,11 +503,11 @@ pub fn key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             if unmodified && !filter.as_deref().is_some_and(TextEdit::is_composing) {
                 let visible = filtered_indices(options, filter.as_deref());
                 match ev.key {
-                    Key::Up => {
+                    Key::Up if !ev.mods.shift => {
                         step_tx(app, PromptDialogEvent::MoveSelection(-1), tx);
                         return true;
                     }
-                    Key::Down => {
+                    Key::Down if !ev.mods.shift => {
                         step_tx(app, PromptDialogEvent::MoveSelection(1), tx);
                         return true;
                     }
@@ -653,6 +653,7 @@ pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
                             _ => &mut slot.scratch,
                         }
                     })
+                    .on_key(|s: &mut App, ev, tx| key(s, ev, tx))
                     .on_submit(|s: &mut App, tx: &mut Tx| step_tx(s, PromptDialogEvent::Accept, tx))
                     .build(k)
                     .key(SELECT_FILTER_KEY)

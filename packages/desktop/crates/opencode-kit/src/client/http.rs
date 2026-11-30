@@ -97,7 +97,9 @@ impl Server {
         let (status, content_type, location) = (resp.status().as_u16(), header("content-type").unwrap_or_default(), header("location"));
         // An error's body is only its explanation: a little of it is enough.
         let length = header("content-length").and_then(|s| s.parse::<u64>().ok());
-        let body = if status >= 300 {
+        let body = if method == "HEAD" {
+            Vec::new()
+        } else if status >= 300 {
             let mut bytes = Vec::new();
             // The status remains authoritative even if its explanation is oversized or cut short.
             resp.body_mut().as_reader().take(64 << 10).read_to_end(&mut bytes).ok();

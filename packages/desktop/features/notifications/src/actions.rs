@@ -127,13 +127,7 @@ pub fn take(host: &dyn NotificationsHost) -> Vec<rune_notify::Click> {
             return c.get("window").is_some_and(|w| w == window_id) || (c.get("window").is_none_or(orphan) && host.takes_extension_clicks());
         }
         if c.get("kind") == Some("plugin") {
-            if c.get("window").is_some_and(|w| w == window_id) {
-                return true;
-            }
-            // If the posting window closed, only an orphan without a window-bound callback_id
-            // (e.g. session-only or app-half callback) may route to another live window.
-            let is_window_cb = c.get("callback_id").is_some_and(|id| id.starts_with("w:"));
-            return !is_window_cb && c.get("window").is_none_or(orphan);
+            return c.get("window").is_some_and(|w| w == window_id) || c.get("window").is_none_or(orphan);
         }
         c.get("window").is_none_or(|w| w == window_id || orphan(w))
     };

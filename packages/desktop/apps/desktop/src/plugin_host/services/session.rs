@@ -198,9 +198,9 @@ pub(super) fn last_error_status(t: Option<&opencode_kit::model::Transcript>) -> 
     last_assistant(t)?.failure.as_ref()?.status
 }
 
-/// Whether `t`'s last assistant reply failed (HTTP or non-HTTP error).
+/// Whether `t`'s last assistant reply failed (HTTP or non-HTTP error, excluding user aborts).
 pub(super) fn has_assistant_failure(t: Option<&opencode_kit::model::Transcript>) -> bool {
-    last_assistant(t).is_some_and(|a| a.failure.is_some())
+    last_assistant(t).is_some_and(|a| a.failure.as_ref().is_some_and(|f| f.kind != "aborted"))
 }
 
 fn last_assistant(t: Option<&opencode_kit::model::Transcript>) -> Option<&opencode_kit::model::Assistant> {

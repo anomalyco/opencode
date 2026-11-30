@@ -135,12 +135,8 @@ pub struct MenubarEntry {
     pub bind: Option<String>,
 }
 
-/// The app menu's plugin items, sorted by ascending `order`, with dynamic `enabled` evaluated.
-pub fn menubar_items() -> Vec<MenubarEntry> {
-    menubar_items_in(None)
-}
-
-/// Same as [`menubar_items`], wrapping dynamic `enabled` predicates in `cx::enter(app, ...)`.
+/// The app menu's plugin items, sorted by ascending `order`, wrapping dynamic `enabled`
+/// predicates in `cx::enter(app, ...)` when `app` is available.
 pub fn menubar_items_in(app: Option<&App>) -> Vec<MenubarEntry> {
     let mut items: Vec<_> = super::commands::menubar_items_in(app)
         .into_iter()

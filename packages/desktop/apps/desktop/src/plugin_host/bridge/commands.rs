@@ -473,6 +473,18 @@ pub fn mcp_call(app: &mut App, call: McpCall, session: &str, directory: &str, tx
     None
 }
 
+thread_local! {
+    /// Last evaluated dynamic `enabled` state per plugin menubar key (from `menubar_sig(app)`
+    /// or `menubar_items_in(Some(app))`), so refreshes without an `&App` preserve dynamic state.
+    static MENUBAR_ENABLED_CACHE: std::cell::RefCell<std::collections::HashMap<&'static str, bool>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// Replaces the cached dynamic menubar `enabled` map after a full `menubar_sig(app)` sweep.
+pub(crate) fn replace_menubar_enabled_cache(entries: std::collections::HashMap<&'static str, bool>) {
+    MENUBAR_ENABLED_CACHE.with_borrow_mut(|m| *m = entries);
+}
+
 /// One plugin-contributed app menu bar item with evaluated dynamic `enabled` state.
 #[derive(Clone, Debug)]
 pub struct MenubarRow {
@@ -486,24 +498,33 @@ pub struct MenubarRow {
 }
 
 /// Evaluates a running app-half menubar item's `enabled` boolean or `() -> boolean` predicate,
-/// entering `cx::enter(app, ...)` when `app` is available so predicates can read host services.
+/// entering `cx::enter(app, ...)` when `app` is available so predicates can read host services,
+/// and falling back to the last cached value when `app` is `None`.
 pub(crate) fn eval_menubar_enabled(
     app: Option<&App>,
     script: &rune_luau::Script,
-    item: &plugin::Contrib<opencode_plugin_spec::MenubarItemSpec>,
+    key: &'static str,
+    static_enabled: Option<bool>,
+    enabled_fn: Option<&Function>,
     updater_on: bool,
 ) -> bool {
-    if item.key == "updater.check" {
+    if key == "updater.check" {
         return updater_on;
     }
-    if let Some(f) = item.f("enabled") {
-        let eval = || script.eval_fn::<bool>(f, ()).unwrap_or(true);
-        return match app {
-            Some(a) => cx::enter(a, eval),
-            None => eval(),
-        };
+    if let Some(f) = enabled_fn {
+        if let Some(a) = app {
+            let val = cx::enter(a, || script.eval_fn::<bool>(f, ()).unwrap_or(true));
+            MENUBAR_ENABLED_CACHE.with_borrow_mut(|m| {
+                m.insert(key, val);
+            });
+            return val;
+        }
+        if let Some(cached) = MENUBAR_ENABLED_CACHE.with_borrow(|m| m.get(key).copied()) {
+            return cached;
+        }
+        return script.eval_fn::<bool>(f, ()).unwrap_or(true);
     }
-    item.spec.enabled.unwrap_or(true)
+    static_enabled.unwrap_or(true)
 }
 
 /// App menu items Luau app halves add, evaluating dynamic `enabled` predicates on live halves
@@ -511,20 +532,27 @@ pub(crate) fn eval_menubar_enabled(
 pub fn menubar_items_in(app: Option<&App>) -> Vec<MenubarRow> {
     let updater_on = crate::updater::shared_enabled();
     let running = app_half::each(|a| {
-        let rows = a
+        let snapshot: Vec<_> = a
             .half
             .contribs
             .borrow()
             .menubar_items
             .iter()
-            .map(|c| MenubarRow {
-                key: c.key,
-                menu: c.spec.menu.as_str().to_owned(),
-                label: c.spec.label.clone(),
-                order: c.spec.order.unwrap_or(0),
-                enabled: eval_menubar_enabled(app, &a.script, c, updater_on),
-                after: c.spec.after.clone(),
-                bind: c.spec.bind.clone(),
+            .map(|c| (c.key, c.spec.clone(), c.f("enabled").cloned()))
+            .collect();
+        let rows = snapshot
+            .into_iter()
+            .map(|(key, spec, enabled_fn)| {
+                let enabled = eval_menubar_enabled(app, &a.script, key, spec.enabled, enabled_fn.as_ref(), updater_on);
+                MenubarRow {
+                    key,
+                    menu: spec.menu.as_str().to_owned(),
+                    label: spec.label,
+                    order: spec.order.unwrap_or(0),
+                    enabled,
+                    after: spec.after,
+                    bind: spec.bind,
+                }
             })
             .collect::<Vec<_>>();
         Some(rows)
@@ -560,12 +588,16 @@ pub fn run_menubar(app: &mut App, key: &str, tx: &mut Tx) -> bool {
     dormant::wake_owners(app, |c| c.menubar_items.iter().any(|c| c.key == key));
     let updater_on = crate::updater::shared_enabled();
     let found = app_half::each(|a| {
-        let contribs = a.half.contribs.borrow();
-        let item = contribs.menubar_items.iter().find(|c| c.key == key)?;
-        if !eval_menubar_enabled(Some(app), &a.script, item, updater_on) {
+        let picked = {
+            let contribs = a.half.contribs.borrow();
+            let item = contribs.menubar_items.iter().find(|c| c.key == key)?;
+            (item.key, item.spec.enabled, item.f("enabled").cloned(), item.f("run")?.clone())
+        };
+        let (item_key, static_enabled, enabled_fn, run_fn) = picked;
+        if !eval_menubar_enabled(Some(app), &a.script, item_key, static_enabled, enabled_fn.as_ref(), updater_on) {
             return None;
         }
-        Some((a.half.id.clone(), item.f("run")?.clone()))
+        Some((a.half.id.clone(), run_fn))
     })
     .into_iter()
     .next();

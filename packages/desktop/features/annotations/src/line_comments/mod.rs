@@ -625,8 +625,9 @@ pub fn remove_line_comment(host: &mut dyn LineCommentsHost, sid: &str, id: &str)
         if removed_card.is_some() && lc.active_card == removed_card {
             lc.active_card = None;
         }
-        let Some(session) = lc.sessions.get_mut(sid) else { return };
-        if let Some(gone) = session.list.iter().position(|c| c.id == id).map(|i| session.list.remove(i)) {
+        if let Some(session) = lc.sessions.get_mut(sid)
+            && let Some(gone) = session.list.iter().position(|c| c.id == id).map(|i| session.list.remove(i))
+        {
             drop(focus::step(&mut lc.focus_seq, &mut session.focus, focus::Event::Removed(focus::Target { file: gone.file, id: gone.id })));
             lc.saved.touch(sid);
         }
@@ -677,7 +678,13 @@ pub fn remove_line_comment_card(host: &mut dyn LineCommentsHost, key: u64) {
         host.quotes_mut().remove(key);
         return;
     };
-    let Some(sid) = host.active_session_id().map(str::to_owned) else { return };
+    let Some(sid) = host.active_session_id().map(str::to_owned) else {
+        host.quotes_mut().remove(key);
+        if host.line_comments().active_card == Some(key) {
+            host.line_comments_mut().active_card = None;
+        }
+        return;
+    };
     remove_line_comment(host, &sid, &id);
     if host.line_comments().active_card == Some(key) {
         host.line_comments_mut().active_card = None;

@@ -492,7 +492,9 @@ pub fn poll(host: &mut dyn NotificationsHost, tx: &mut Tx) -> bool {
             let callback_id = click.get("callback_id").unwrap_or("").to_owned();
             let session = click.get("session").unwrap_or("").to_owned();
             let from = click.get("server").unwrap_or("").to_owned();
-            if host.is_live() {
+            let orphaned_window_cb = callback_id.starts_with("w:")
+                && click.get("window") != Some(host.window_id());
+            if host.is_live() && !(session.is_empty() && orphaned_window_cb) {
                 host.activate_window(click.activation_token());
             }
             host.notifier_mut().take_out(&click.id);

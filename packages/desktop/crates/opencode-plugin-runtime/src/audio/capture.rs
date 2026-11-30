@@ -517,6 +517,7 @@ pub(super) struct CaptureSink {
     prev_frame: [f32; 2],
     has_prev: bool,
     last_level_at: Option<Instant>,
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     f32_scratch: Vec<f32>,
     out_scratch: Vec<i16>,
     samples: Arc<Mutex<Vec<i16>>>,
@@ -551,6 +552,7 @@ impl CaptureSink {
             prev_frame: [0.0; 2],
             has_prev: false,
             last_level_at: None,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             f32_scratch: Vec::with_capacity(4096),
             out_scratch: Vec::with_capacity(4096),
             samples,
