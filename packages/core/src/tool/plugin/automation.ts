@@ -7,6 +7,7 @@ import { DateTime, Effect, Option, Schema } from "effect"
 import { Automation } from "../../automation.js"
 import { Config } from "../../config.js"
 import { ConfigEntryObserver } from "../../config/plugin/entry-observer.js"
+import { Environment } from "../../environment/index.js"
 import { Permission } from "../../permission.js"
 import PROMPT_AUTOMATION from "../../plugin/command/automation.txt"
 import { Session } from "../../session.js"
@@ -44,6 +45,11 @@ const RemoveOutput = Schema.Struct({ id: Automation.ID, removed: Schema.Boolean 
 export const Plugin = {
   id: "opencode.tool.automation",
   effect: Effect.fn("AutomationTools.Plugin")(function* (ctx: Context) {
+    const environment = yield* Environment.Service
+    // Automations target the server Location (not a workspace sandbox), so none of their tools or
+    // the command that creates them belong in a confined workspace environment. Bare server
+    // Locations (id === localID, local === false) keep prompt automations.
+    if (environment.id !== Environment.localID) return
     const config = yield* Config.Service
     const automations = yield* Automation.Service
     const sessions = yield* Session.Service

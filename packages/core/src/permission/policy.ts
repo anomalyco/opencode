@@ -6,14 +6,19 @@ import { Wildcard } from "../util/wildcard.js"
 /** Actions whose resources are file paths. */
 export const pathActions = ["external_directory", "read", "edit"] as const
 
-/** macOS volumes ignore case by default, so `.OPENCODE/x` opens `.opencode/x`; rules for file paths must match it too. */
+/** macOS and Windows volumes ignore case by default, so `.OPENCODE/x` opens `.opencode/x`; rules for file paths must match it too. */
 export function ignoresCase(action: string, resource?: string) {
   if (!pathActions.some((item) => item === action)) return false
-  // A Windows machine's paths (`win:C:/…`, `win://server/…`) ignore case too, whatever this server runs on.
-  return process.platform === "darwin" || (resource !== undefined && WINDOWS_MACHINE_PATH.test(resource))
+  // Windows paths ignore case on any host: local server paths (`C:/…`, `//server/…`, `\\server\…`)
+  // and machine/local-prefixed paths (`win:C:/…`, `win:\\server\…`, `win://server/…`, `local:C:/…`).
+  return (
+    process.platform === "darwin" ||
+    process.platform === "win32" ||
+    (resource !== undefined && WINDOWS_PATH.test(resource))
+  )
 }
 
-const WINDOWS_MACHINE_PATH = /^[a-z][a-z0-9-]{1,62}:(?:[A-Za-z]:\/|\/\/)/
+const WINDOWS_PATH = /^(?:[a-z][a-z0-9-]{1,62}:)?(?:[A-Za-z]:[\\/]|\/\/|\\\\)/
 
 /**
  * True when `pattern` matches every possible string under `Wildcard.match`:

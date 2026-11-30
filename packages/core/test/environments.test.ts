@@ -16,6 +16,7 @@ import { InstructionDiscovery } from "@opencode/core/instruction-discovery"
 import { Location } from "@opencode/core/location"
 import { Machines } from "@opencode/core/machine/machines"
 import { Permission } from "@opencode/core/permission"
+import { PermissionPolicy } from "@opencode/core/permission/policy"
 import { PersistentPty } from "@opencode/core/persistent-pty"
 import { Project } from "@opencode/core/project"
 import { ToolSearch } from "@opencode/core/tool/search"
@@ -27,6 +28,7 @@ import { InstructionState } from "@opencode/core/session/instruction-state"
 import { SessionSchema } from "@opencode/core/session/schema"
 import { SessionTable } from "@opencode/core/session/sql"
 import { Shell } from "@opencode/core/shell"
+import { ShellPermissions } from "@opencode/core/shell/permissions"
 import { toSessionError } from "@opencode/core/session/to-session-error"
 import { Workspace } from "@opencode/core/workspace"
 import { WorkspaceDriver } from "@opencode/core/workspace/driver"
@@ -339,6 +341,9 @@ describe("Environments", () => {
           // Stays inside the sandbox environment instead of jumping to the server host.
           expect(target.environment.id).toBe(Environment.ID.make(wrkID))
         }
+        const machineShaped = yield* access.resolve({ path: "gpu:/secret", kind: "file" })
+        expect(machineShaped.environment.id).toBe(Environment.ID.make(wrkID))
+        expect(machineShaped.resource).toBe("./gpu:/secret")
       }).pipe(Effect.provide(layer))
     }),
   )
@@ -358,10 +363,13 @@ describe("Environments", () => {
         const localPrefixed = yield* access.resolve({ path: "local:/x", kind: "file" })
         expect(localPrefixed.environment.id).toBe(Environment.localID)
         expect(`${localPrefixed.absolute}`).toBe(path.join(tmp.path, "local:/x"))
+        // Reserved prefixes stay escaped so a saved rule from when `machines` was off never collides when it turns on.
+        expect(localPrefixed.resource).toBe("./local:/x")
 
         const wrkPrefixed = yield* access.resolve({ path: "wrk_other:/x", kind: "file" })
         expect(wrkPrefixed.environment.id).toBe(Environment.localID)
         expect(`${wrkPrefixed.absolute}`).toBe(path.join(tmp.path, "wrk_other:/x"))
+        expect(wrkPrefixed.resource).toBe("./wrk_other:/x")
         expect(calls).toEqual([])
       }).pipe(Effect.provide(layer))
     }),
@@ -617,6 +625,79 @@ describe("Environments", () => {
         expect(target.resource).toBe(`${wrkID}:/workspace/hello.txt`)
         expect(calls).toEqual([])
       }).pipe(Effect.provide(layer))
+    }),
+  )
+
+  it.live("resolves ~/foo in a sandbox Location against sandbox home and never leaks host Global.Path.home", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const wrkID = Workspace.ID.make("wrk_sandbox_home")
+      const withHome = Environment.workspace(wrkID, {
+        ...makeMemoryDriver(),
+        options: { home: Effect.succeed("/home/sandbox") },
+      })
+      const withHomeLayer = buildLayer({
+        directory: AbsolutePath.make("/workspace"),
+        dataDirectory: tmp.path,
+        workspaceID: wrkID,
+        driver: makeSandboxDriver([]),
+        environment: withHome,
+      })
+
+      yield* Effect.gen(function* () {
+        const access = yield* FileAccess.Service
+        const file = yield* access.resolve({ path: "~/notes.md", kind: "file" })
+        expect(`${file.absolute}`).toBe("/home/sandbox/notes.md")
+        expect(file.resource).toBe("/home/sandbox/notes.md")
+        expect(file.externalDirectory).toMatchObject({
+          directory: "/home/sandbox",
+          resource: "/home/sandbox/*",
+        })
+
+        const cwd = yield* access.resolve({ path: ".", kind: "directory" })
+        const requests = yield* ShellPermissions.requests(access, {
+          command: "cd ~/sub",
+          program: "sh",
+          target: cwd,
+          policy: Effect.succeed(PermissionPolicy.empty),
+        })
+        expect(requests).toMatchObject([{ action: "external_directory", resources: ["/home/sandbox/sub/*"] }])
+
+        // Unexpanded ~other must never read host /etc/passwd or silently resolve under /workspace.
+        const otherErr = yield* ShellPermissions.requests(access, {
+          command: "cd ~other/sub",
+          program: "sh",
+          target: cwd,
+          policy: Effect.succeed(PermissionPolicy.empty),
+        }).pipe(Effect.flip)
+        expect(otherErr).toBeInstanceOf(Environment.Failed)
+        expect((otherErr as Environment.Failed).cause).toBeInstanceOf(EnvironmentPath.NotAbsolute)
+      }).pipe(Effect.provide(withHomeLayer))
+
+      const withoutHomeLayer = buildLayer({
+        directory: AbsolutePath.make("/workspace"),
+        dataDirectory: tmp.path,
+        workspaceID: Workspace.ID.make("wrk_sandbox_no_home"),
+        driver: makeSandboxDriver([]),
+        environment: Environment.workspace(Workspace.ID.make("wrk_sandbox_no_home"), makeMemoryDriver()),
+      })
+
+      yield* Effect.gen(function* () {
+        const access = yield* FileAccess.Service
+        for (const tilde of ["~", "~/notes.md"]) {
+          const err = yield* access.resolve({ path: tilde, kind: "file" }).pipe(Effect.flip)
+          expect(err.cause).toBeInstanceOf(EnvironmentPath.NotAbsolute)
+        }
+        const cwd = yield* access.resolve({ path: ".", kind: "directory" })
+        const shellErr = yield* ShellPermissions.requests(access, {
+          command: "cd ~/sub",
+          program: "sh",
+          target: cwd,
+          policy: Effect.succeed(PermissionPolicy.empty),
+        }).pipe(Effect.flip)
+        expect(shellErr).toBeInstanceOf(Environment.Failed)
+        expect((shellErr as Environment.Failed).cause).toBeInstanceOf(EnvironmentPath.NotAbsolute)
+      }).pipe(Effect.provide(withoutHomeLayer))
     }),
   )
 

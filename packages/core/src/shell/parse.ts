@@ -10,7 +10,8 @@ import { Wildcard } from "../util/wildcard.js"
 
 type Part = { type: string; text: string; raw: string; unquotedTilde?: boolean }
 const CWD = new Set(["cd", "chdir", "popd", "pushd", "push-location", "set-location"])
-const POWERSHELL_LITERAL_FLAG_RE = /^-(?:lp|l(?:i(?:t(?:e(?:r(?:a(?:l(?:p(?:a(?:t(?:h)?)?)?)?)?)?)?)?)?)?|psp(?:a(?:t(?:h)?)?)?):?$/i
+const POWERSHELL_LITERAL_FLAG_RE =
+  /^-(?:lp|l(?:i(?:t(?:e(?:r(?:a(?:l(?:p(?:a(?:t(?:h)?)?)?)?)?)?)?)?)?)?|psp(?:a(?:t(?:h)?)?)?):?$/i
 const POWERSHELL_STACK_FLAG_RE = /^-(?:stack(?:name|nam|na|n)?|st):?$/i
 
 export type Result = {
@@ -147,10 +148,11 @@ export function scan(
   command: string,
   shell: string,
   cwd: string,
-  options: { readonly home?: string | null } = {},
+  options: { readonly home?: string | null; readonly path?: path.PlatformPath } = {},
 ): Effect.Effect<Result, OpaqueError> {
-  // A machine's home is not this server's, so `~` there is left as written for locating to resolve on that machine.
+  // A non-local environment's home is not this server's, so `~` there is left as written for locating to resolve there.
   const home = options.home === null ? undefined : (options.home ?? os.homedir())
+  const rules = options.path ?? path
   return Effect.gen(function* () {
     const powershell = ShellSelect.ps(shell)
     const shellName = ShellSelect.name(shell)
@@ -170,7 +172,8 @@ export function scan(
         output.commands.push({ resource: item.resource, save: `${head}${separator}*` })
         continue
       }
-      const words = item.redirectWordCount === undefined ? item.rawWords : item.rawWords.slice(0, item.redirectWordCount)
+      const words =
+        item.redirectWordCount === undefined ? item.rawWords : item.rawWords.slice(0, item.redirectWordCount)
       // Bare statement-head foreach blocks act as PowerShell control flow rather than cmdlet invocations.
       if (
         powershell &&
@@ -208,7 +211,7 @@ export function scan(
           })
       const directoryCommand = unwrapDirectoryCommand(powershell ? words : item.rawWords, parts, powershell)
       if (directoryCommand) {
-        const resolved = directoryArgs(directoryCommand, powershell, cwd, shell, home)
+        const resolved = directoryArgs(directoryCommand, powershell, cwd, shell, home, rules)
         output.directories.push(...resolved.directories)
         if (directoryCommand === parts && resolved.complete) continue
       }
@@ -441,7 +444,14 @@ function hasPowerShellDotWildcard(raw: string) {
   return false
 }
 
-function directoryArgs(command: Part[], powershell: boolean, cwd: string, shell: string, home: string | undefined) {
+function directoryArgs(
+  command: Part[],
+  powershell: boolean,
+  cwd: string,
+  shell: string,
+  home: string | undefined,
+  rules: path.PlatformPath,
+) {
   const head = command[0]?.text.toLowerCase() ?? ""
   if (head === "popd" || head === "pop-location") return { directories: [], complete: false }
 
@@ -460,7 +470,7 @@ function directoryArgs(command: Part[], powershell: boolean, cwd: string, shell:
     const resolved = operands.map((part) =>
       part.text === "-"
         ? undefined
-        : directoryArgument(part.text, false, cwd, shell, part.unquotedTilde ?? false, home),
+        : directoryArgument(part.text, false, cwd, shell, part.unquotedTilde ?? false, home, rules),
     )
     const directories = resolved.filter((item): item is string => item !== undefined)
     return { directories, complete: directories.length === operands.length }
@@ -482,7 +492,7 @@ function directoryArgs(command: Part[], powershell: boolean, cwd: string, shell:
       const value =
         !literalFlag && (hasPowerShellDotWildcard(part.raw) || part.text === "-" || part.text === "+")
           ? undefined
-          : directoryArgument(part.text, true, cwd, shell, false, home)
+          : directoryArgument(part.text, true, cwd, shell, false, home, rules)
       if (value) directories.push(value)
       if (!value) complete = false
       pathFlag = false
@@ -502,7 +512,7 @@ function directoryArgs(command: Part[], powershell: boolean, cwd: string, shell:
     const value =
       hasPowerShellDotWildcard(part.raw) || (!endOfParameters && (part.raw === "-" || part.raw === "+"))
         ? undefined
-        : directoryArgument(part.text, true, cwd, shell, false, home)
+        : directoryArgument(part.text, true, cwd, shell, false, home, rules)
     if (value) directories.push(value)
     if (!value) complete = false
   }
@@ -516,14 +526,15 @@ function directoryArgument(
   shell: string,
   unquotedTilde: boolean,
   home: string | undefined,
+  rules: path.PlatformPath,
 ) {
-  if (!powershell) return expandKnownDirectory(value, false, cwd, unquotedTilde, home)
+  if (!powershell) return expandKnownDirectory(value, false, cwd, unquotedTilde, home, rules)
   const quote = value[0]
   const text = (quote === '"' || quote === "'") && value.at(-1) === quote ? value.slice(1, -1) : value
 
   // PowerShell exposes environment variables through $env:NAME and provides these
-  // automatic directory variables. Expand only values we can determine without executing code: on a machine, whose
-  // variables this server does not know, only $PWD. What is left unexpanded keeps its `$` and stays unresolved.
+  // automatic directory variables. Expand only values we can determine without executing code: on a non-local
+  // environment, whose variables this server does not know, only $PWD. What is left unexpanded keeps its `$` and stays unresolved.
   if (home === undefined)
     return expandKnownDirectory(
       text.replace(/\$(?:\{PWD\}|PWD(?=$|[\\/]))/gi, () => cwd),
@@ -531,6 +542,7 @@ function directoryArgument(
       cwd,
       false,
       home,
+      rules,
     )
   return expandKnownDirectory(
     text
@@ -538,14 +550,15 @@ function directoryArgument(
       .replace(/\$env:([A-Za-z_][A-Za-z0-9_]*)/gi, (_, key: string) => environment(key) ?? "")
       .replace(/\$(?:\{(HOME|PWD|PSHOME)\}|(HOME|PWD|PSHOME)(?=$|[\\/]))/gi, (_, braced?: string, bare?: string) => {
         const key = (braced ?? bare ?? "").toUpperCase()
-        if (key === "HOME") return os.homedir()
+        if (key === "HOME") return home
         if (key === "PWD") return cwd
-        return path.dirname(shell)
+        return rules.dirname(shell)
       }),
     true,
     cwd,
     false,
     home,
+    rules,
   )
 }
 
@@ -555,29 +568,30 @@ function expandKnownDirectory(
   cwd: string,
   unquotedTilde: boolean,
   home: string | undefined,
+  rules: path.PlatformPath,
 ) {
   // Unknown shell expressions cannot be resolved safely during permission analysis.
   if (value.includes("$") || value.includes("`") || (powershell && value.startsWith("("))) return
   const resolved = value.replaceAll("\0", "$")
+  const windows = rules === path.win32
   if (resolved.startsWith("~")) {
-    // A machine's home is not this server's: leave `~` as written so locating resolves it on that machine. A quoted
+    // A non-local environment's home is not this server's: leave `~` as written so locating resolves it there. A quoted
     // or escaped `~` is a directory of that name to `sh`, and `./` keeps locating from reading it as a home.
     // PowerShell words carry no such flag and stay as written.
     if (home === undefined) return unquotedTilde || powershell ? resolved : `./${resolved}`
     if (resolved === "~") return home
-    if (resolved.startsWith("~/") || (process.platform === "win32" && resolved.startsWith("~\\")))
-      return path.join(home, resolved.slice(2))
+    if (resolved.startsWith("~/") || (windows && resolved.startsWith("~\\"))) return rules.join(home, resolved.slice(2))
   }
-  if (unquotedTilde && process.platform !== "win32") {
+  if (unquotedTilde && !windows) {
     if (resolved === "~+") return cwd
-    if (resolved.startsWith("~+/")) return path.join(cwd, resolved.slice(3))
+    if (resolved.startsWith("~+/")) return rules.join(cwd, resolved.slice(3))
     if (/^~(?:[-+](?:\d+)?|\d+)(?=$|\/)/.test(resolved)) return
     const userMatch = /^~([A-Za-z_][A-Za-z0-9._-]*)(?=$|\/)/.exec(resolved)
     if (userMatch) {
       const user = userMatch[1]
-      const home = resolveUserHome(user)
-      if (!home) return
-      return path.join(home, resolved.slice(user.length + 1))
+      const userHome = resolveUserHome(user)
+      if (!userHome) return
+      return rules.join(userHome, resolved.slice(user.length + 1))
     }
   }
   return resolved

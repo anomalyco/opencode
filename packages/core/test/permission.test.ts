@@ -395,6 +395,17 @@ describe("Permission", () => {
     ]
     expect(Permission.evaluate("read", "win:c:/windows/win.ini", rules).effect).toBe("deny")
     expect(Permission.evaluate("read", "win://SERVER/Share/x", rules).effect).toBe("deny")
+    expect(Permission.evaluate("read", "win:\\\\SERVER\\Share\\x", rules).effect).toBe("deny")
+    // Local Windows paths match case-insensitively on any server platform.
+    const localWinRules: Permission.Ruleset = [
+      { action: "*", resource: "*", effect: "allow" },
+      { action: "read", resource: "C:/Users/Alice/*", effect: "deny" },
+      { action: "read", resource: "//server/share/*", effect: "deny" },
+    ]
+    expect(Permission.evaluate("read", "c:/users/alice/secret.txt", localWinRules).effect).toBe("deny")
+    expect(Permission.evaluate("read", "C:\\USERS\\ALICE\\secret.txt", localWinRules).effect).toBe("deny")
+    expect(Permission.evaluate("read", "//SERVER/Share/x", localWinRules).effect).toBe("deny")
+    expect(Permission.evaluate("read", "\\\\SERVER\\Share\\x", localWinRules).effect).toBe("deny")
     // A POSIX machine's paths keep their case where this server's files do.
     expect(Permission.evaluate("read", "gpu:/WORK/a", rules).effect).toBe(
       process.platform === "darwin" || process.platform === "win32" ? "deny" : "allow",

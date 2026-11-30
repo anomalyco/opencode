@@ -44,7 +44,9 @@ export const make = Effect.gen(function* () {
     const cwd = yield* read(database.db, sessionID)
     if (!cwd) return undefined
     if (cwd.environment.id === environment.id) return { absolute: cwd.absolute, environment }
-    if (!environments) return undefined
+    // Only the server's own Location may honor a cwd stored for another environment; a sandbox
+    // Location stays inside its own environment rather than borrowing a local or paired-machine path.
+    if (environment.id !== Environment.localID || !environments) return undefined
     return { absolute: cwd.absolute, environment: yield* environments.get(cwd.environment.id) }
   })
 
