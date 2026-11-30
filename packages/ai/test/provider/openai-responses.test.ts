@@ -2084,7 +2084,7 @@ describe("OpenAI Responses route", () => {
         ai.request({
           model: OpenAI.configure({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).model("gpt-5.2"),
           prompt: "think",
-          promptCacheKey: "session_123",
+          affinity: "session_123",
           presencePenalty: 0.25,
           frequencyPenalty: -0.25,
           tools: [
@@ -2259,7 +2259,7 @@ describe("OpenAI Responses route", () => {
             apiKey: "test",
           }).model("gpt-4.1-mini"),
           prompt: "no cache",
-          promptCacheKey: "request_cache",
+          affinity: "request_cache",
         }),
       )
 
@@ -2273,7 +2273,7 @@ describe("OpenAI Responses route", () => {
         ai.request({
           model,
           prompt: "Hello",
-          promptCacheKey: "request_cache",
+          affinity: "request_cache",
           cache: "none",
         }),
       )
@@ -2286,16 +2286,16 @@ describe("OpenAI Responses route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          model: LanguageModel.update(model, { capabilities: { promptCacheKey: false } }),
+          model: LanguageModel.update(model, { capabilities: { cache: { affinity: false } } }),
           prompt: "Hello",
-          promptCacheKey: "request_cache",
+          affinity: "request_cache",
         }),
       )
 
       expect(prepared.body).not.toHaveProperty("prompt_cache_key")
-      expect(model.capabilities?.promptCacheKey).toBeUndefined()
+      expect(ProviderShared.acceptsAffinity(model)).toBeUndefined()
       expect(
-        (yield* compileRequest(ai.request({ model, prompt: "Hello", promptCacheKey: "request_cache" }))).body,
+        (yield* compileRequest(ai.request({ model, prompt: "Hello", affinity: "request_cache" }))).body,
       ).toHaveProperty("prompt_cache_key", "request_cache")
     }),
   )

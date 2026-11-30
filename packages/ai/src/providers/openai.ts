@@ -108,7 +108,7 @@ export const configure = (input: Config = {}) => {
   const chat = (id: string | ModelID) =>
     chatRoute.with(withOpenAIOptions(id, modelDefaults)).model<OpenAIProviderOptionsInput>({
       id,
-      capabilities: { promptCacheKey: true },
+      capabilities: { cache: { affinity: true } },
     })
   const media = MediaRoute.deployment(
     { ...mergeTransport(input, { http: { query: input.queryParams } }), baseURL: input.baseURL },

@@ -86,7 +86,7 @@ const fixture = (mode: "success" | "invalid" | "fallback") =>
           providerOptions: { parallelToolCalls: true },
         }).responses("fixture"),
         prompt: "First",
-        promptCacheKey: "session-key",
+        affinity: "session-key",
       }),
     }
   })

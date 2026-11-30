@@ -287,7 +287,7 @@ for (const overlay of [undefined, { service_tier: "priority", prompt_cache_key: 
       ai.request({
         model: OpenAI.configure({ apiKey: "test" }).responses("fixture"),
         prompt: "hello",
-        promptCacheKey: "affinity",
+        affinity: "affinity",
         providerOptions: {
           serviceTier: "flex",
           reasoningEffort: "low",

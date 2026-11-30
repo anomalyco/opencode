@@ -21,7 +21,7 @@ const cacheRequest = ai.request({
   prompt: "Say hi.",
   maxTokens: 16,
   temperature: 0,
-  promptCacheKey: "recorded-cache-test",
+  affinity: "recorded-cache-test",
 })
 
 // GPT-6.2 never caches top-level `instructions`; a system prompt this size caches only as a developer message.
@@ -31,7 +31,7 @@ const frontierRequest = ai.request({
   system: LARGE_CACHEABLE_SYSTEM,
   prompt: "Say hi.",
   maxTokens: 64,
-  promptCacheKey: "recorded-cache-test-gpt-6-2",
+  affinity: "recorded-cache-test-gpt-6-2",
   providerOptions: { reasoningEffort: "low" },
 })
 

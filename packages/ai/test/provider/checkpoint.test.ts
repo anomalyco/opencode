@@ -72,7 +72,7 @@ testEffect(
       model: request.model,
       system: "Keep the context",
       prompt: "hello",
-      promptCacheKey: "session-key",
+      affinity: "session-key",
       tools: [{ name: "lookup", description: "Lookup", inputSchema: { type: "object", properties: {} } }],
       toolChoice: { type: "tool", name: "lookup" },
       providerOptions: {

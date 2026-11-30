@@ -89,7 +89,7 @@ export const configure = (input: Config = {}) => {
   const chat = (modelID: string | ModelID) =>
     configured.model<OpenAIProviderOptionsInput>({
       id: modelID,
-      capabilities: { promptCacheKey: true },
+      capabilities: { cache: { affinity: true } },
     })
   return {
     id,

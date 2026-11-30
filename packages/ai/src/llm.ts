@@ -62,7 +62,7 @@ interface TextRequestFields<Model extends LanguageModel>
   readonly toolChoice?: ToolChoice.Input
   readonly cache?: CachePolicy
   /** Stable cache affinity for protocols that support provider-managed prompt caching. */
-  readonly promptCacheKey?: string
+  readonly affinity?: string
   /** Emit a `raw` event with each provider frame before the events parsed from it. */
   readonly includeRaw?: boolean
 }
@@ -336,7 +336,7 @@ export const request = <const Model extends LanguageModel>(input: LLMRequestInpu
     timeout: input.timeout,
     http: input.http,
     cache: input.cache,
-    promptCacheKey: input.promptCacheKey,
+    affinity: input.affinity,
     includeRaw: input.includeRaw,
   }
 }

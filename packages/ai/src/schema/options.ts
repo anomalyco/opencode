@@ -276,6 +276,11 @@ export interface Capabilities {
     | false
     | {
         readonly implicit?: true | { readonly ttl?: ReadonlyArray<CacheTTL>; readonly minTokens?: number }
+        /**
+         * Accepts the request's `affinity` in the body, such as `prompt_cache_key`. OpenAI Chat omits it unless
+         * this is true; other protocols omit it only when this is false. Session-affinity headers still flow regardless.
+         */
+        readonly affinity?: boolean
         readonly explicit?:
           | true
           | {
@@ -295,10 +300,6 @@ export interface Capabilities {
   readonly store?: boolean
   /** Accepts `stream_options.include_usage`. OpenAI Chat defaults to true. */
   readonly streamUsage?: boolean
-  // Accepts `prompt_cache_key` in the request body. Chat omits the key unless
-  // this is true; other protocols omit it only when this is false.
-  // Session-affinity headers still flow regardless.
-  readonly promptCacheKey?: boolean
   readonly serviceTier?: ReadonlyArray<OpenString<"flex" | "priority" | "fast" | "ultrafast" | "standby">>
 }
 

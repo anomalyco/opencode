@@ -112,17 +112,23 @@ export const knownString = <Known extends string>() =>
 
 export const OPENAI_PROMPT_CACHE_KEY_MAX_LENGTH = 64
 
+// Whether the model accepts request affinity in the body; undefined leaves it to the protocol's default.
+export const acceptsAffinity = (model: LLMRequest["model"]) => {
+  const cache = model.capabilities?.cache
+  return cache === false ? undefined : cache?.affinity
+}
+
 // Body-level `prompt_cache_key` is off when caching is disabled or the model
 // explicitly rejects the field. Header-based affinity is unaffected.
 export const sendsPromptCacheKey = (request: LLMRequest) =>
-  request.cache !== "none" && request.model.capabilities?.promptCacheKey !== false
+  request.cache !== "none" && acceptsAffinity(request.model) !== false
 
 // OpenAI limits `prompt_cache_key` to 64 chars; DeepSeek and Zai inherit the same
 // limit via their OpenAI-compatible APIs. Clamp with unicode-aware slicing.
 export const promptCacheKey = (request: LLMRequest): string | undefined => {
-  if (!sendsPromptCacheKey(request) || request.promptCacheKey === undefined) return undefined
-  const chars = Array.from(request.promptCacheKey)
-  if (chars.length <= OPENAI_PROMPT_CACHE_KEY_MAX_LENGTH) return request.promptCacheKey
+  if (!sendsPromptCacheKey(request) || request.affinity === undefined) return undefined
+  const chars = Array.from(request.affinity)
+  if (chars.length <= OPENAI_PROMPT_CACHE_KEY_MAX_LENGTH) return request.affinity
   return chars.slice(0, OPENAI_PROMPT_CACHE_KEY_MAX_LENGTH).join("")
 }
 
