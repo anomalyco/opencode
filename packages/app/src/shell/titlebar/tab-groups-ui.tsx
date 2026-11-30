@@ -8,11 +8,13 @@ import { TextInput } from "@opencode/ui/text-input"
 import { displayName } from "@opencode/ui/project-avatar"
 import { uuid } from "@opencode/util/uuid"
 import { useLanguage } from "@/runtime/i18n/language"
+import { usePlatform } from "@/runtime/platform/platform"
 import { Persist, persisted } from "@/runtime/persistence/storage"
 import { ServerConnection, useServers } from "@/runtime/server/registry"
 import { useGlobal } from "@/runtime/server/runtime"
 import { useSettings } from "@/settings/model"
-import { tabKey, useTabs, type Tab } from "@/shell/tabs/tabs"
+import { tabHref, tabKey, useTabs, type Tab } from "@/shell/tabs/tabs"
+import { openTornOffTab, tabTearOffPoint } from "./tab-tear-off"
 import {
   applyVerticalDragCommit,
   INITIAL_VERTICAL_DRAG_STATE,
@@ -97,6 +99,7 @@ export const { use: useTabGroups, provider: TabGroupsProvider } = createSimpleCo
     const settings = useSettings()
     const language = useLanguage()
     const tabs = useTabs()
+    const platform = usePlatform()
 
     const [state, setState, , stateReady] = persisted(
       Persist.window("tabs.groups"),
@@ -448,6 +451,56 @@ export const { use: useTabGroups, provider: TabGroupsProvider } = createSimpleCo
     let autoScrollVelocity = 0
     let dwellTimer: ReturnType<typeof setTimeout> | undefined
     let cleanupListeners: (() => void) | undefined
+    // Whether the window for this drag is already being built, so a drop only has to show it.
+    let preparedTearOff = false
+    let preparePending: Promise<unknown> | undefined
+
+    const tearOffPointAt = (clientX: number, clientY: number) => {
+      const current = untrack(drag)
+
+      if (current.status !== "dragging" || current.source.kind !== "tab" || !activeListEl) return
+
+      const key = current.source.tabKey
+      const tab = tabs.store.find((item) => tabKey(item) === key)
+
+      // A draft has no route a new window could reopen it from, so it stays a reorder.
+      if (tab?.type !== "session") return
+
+      return tabTearOffPoint({
+        clientX,
+        clientY,
+        strip: activeListEl.getBoundingClientRect(),
+        orientation: "vertical",
+        viewport: { width: window.innerWidth, height: window.innerHeight },
+        window: { x: window.screenX, y: window.screenY },
+      })
+    }
+
+    const prepareTearOff = (clientX: number, clientY: number) => {
+      if (preparedTearOff) return
+      const current = untrack(drag)
+
+      if (current.status !== "dragging" || current.source.kind !== "tab") return
+      const key = current.source.tabKey
+      const tab = tabs.store.find((item) => tabKey(item) === key)
+
+      if (tab?.type !== "session" || !tearOffPointAt(clientX, clientY)) return
+
+      preparedTearOff = true
+      preparePending = platform.prepareTearOffTab?.(tabHref(tab))
+    }
+
+    const cancelTearOff = () => {
+      if (!preparedTearOff) return
+
+      preparedTearOff = false
+      const pending = preparePending
+      preparePending = undefined
+      void Promise.resolve(pending).then(
+        () => platform.cancelTearOffTab?.(),
+        () => platform.cancelTearOffTab?.(),
+      )
+    }
 
     const clearDwellTimer = () => {
       if (dwellTimer !== undefined) clearTimeout(dwellTimer)
@@ -736,6 +789,7 @@ export const { use: useTabGroups, provider: TabGroupsProvider } = createSimpleCo
 
     const cancelDrag = () => {
       detachWindowListeners()
+      cancelTearOff()
       dispatchDrag({ type: "cancel" })
     }
 
@@ -793,6 +847,8 @@ export const { use: useTabGroups, provider: TabGroupsProvider } = createSimpleCo
       detachWindowListeners()
       activeListEl = listEl
       activeScrollEl = scrollEl
+      preparedTearOff = false
+      preparePending = undefined
 
       dispatchDrag({
         type: "pointer.down",
@@ -831,11 +887,52 @@ export const { use: useTabGroups, provider: TabGroupsProvider } = createSimpleCo
         if (nextState.status === "dragging") {
           if (moveEvent.cancelable) moveEvent.preventDefault()
           updateAutoScroll(moveEvent.clientY)
+
+          if (tearOffPointAt(moveEvent.clientX, moveEvent.clientY))
+            prepareTearOff(moveEvent.clientX, moveEvent.clientY)
+          else cancelTearOff()
         }
       }
 
       const onUp = (upEvent: PointerEvent) => {
         detachWindowListeners()
+
+        const current = untrack(drag)
+
+        // Released beside the strip, the tab leaves for a window at the pointer; the strip keeps none of it.
+        if (current.status === "dragging" && current.source.kind === "tab" && activeListEl) {
+          const key = current.source.tabKey
+
+          const at = tabTearOffPoint({
+            clientX: upEvent.clientX,
+            clientY: upEvent.clientY,
+            strip: activeListEl.getBoundingClientRect(),
+            orientation: "vertical",
+            viewport: { width: window.innerWidth, height: window.innerHeight },
+            window: { x: window.screenX, y: window.screenY },
+          })
+
+          const tab = at ? tabs.store.find((item) => tabKey(item) === key) : undefined
+
+          // A draft has no route a new window could reopen it from, so it stays a reorder.
+          if (at && tab?.type === "session") {
+            const pending = preparePending
+
+            preparedTearOff = false
+            preparePending = undefined
+            dispatchDrag({ type: "cancel" })
+            void Promise.resolve(pending)
+              .catch(() => {})
+              .then(() => openTornOffTab({ url: tabHref(tab), at, platform }))
+              .then((opened) => {
+                if (opened) closeTab(tab)
+              })
+
+            return
+          }
+        }
+
+        cancelTearOff()
         dispatchDrag({ type: "pointer.up", pointerId: upEvent.pointerId })
       }
 

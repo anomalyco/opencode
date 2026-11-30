@@ -45,7 +45,7 @@ import {
   type StartupEvent,
 } from "./startup/machine"
 import { LoadingSplash } from "./startup/splash"
-import { getLastActiveUrl } from "./window/route-storage"
+import { acceptedLastActiveUrl, getLastActiveUrl } from "./window/route-storage"
 import { DesktopMemoryRouter } from "./window/router"
 
 const offline = { url: "http://127.0.0.1:0" }
@@ -54,7 +54,11 @@ const MigrationStatus = lazy(() => import("./migration-status").then((module) =>
 
 export function DesktopApp(props: { api: ElectronAPI; version: string }) {
   const windowState = { id: props.api.getWindowID(), version: props.version }
-  const initialUrl = getLastActiveUrl(windowState.id)
+
+  const initialUrl = acceptedLastActiveUrl(
+    props.api.getWindowBootstrap().initialUrl ?? getLastActiveUrl(windowState.id),
+  )
+
   const url = new URL(initialUrl, "http://localhost")
   const platform = createDesktopPlatform(props.api, windowState)
 
@@ -68,7 +72,9 @@ export function DesktopApp(props: { api: ElectronAPI; version: string }) {
     firstLaunch: props.api.getWindowBootstrap().firstLaunchPending,
   })
 
-  const router = (routerProps: BaseRouterProps) => <DesktopMemoryRouter {...routerProps} windowID={windowState.id} />
+  const router = (routerProps: BaseRouterProps) => (
+    <DesktopMemoryRouter {...routerProps} windowID={windowState.id} initialUrl={initialUrl} />
+  )
 
   function DesktopShell() {
     const pluginServers = usePluginServers()

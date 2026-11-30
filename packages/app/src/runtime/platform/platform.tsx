@@ -42,6 +42,19 @@ type PlatformBase = {
   /** Open a web or mail URL in the default system application */
   openExternal(url: string): void
 
+  /**
+   * Open a tab's route in a new window placed at the screen point (DIP) it was dropped on, as dragging the tab out
+   * of the strip does. Resolves false when no window opened (desktop only).
+   */
+  tearOffTab?(url: string, at: { x: number; y: number }): Promise<boolean>
+
+  /**
+   * Build the window a torn-off tab would open while the tab is still being dragged, so the drop shows it at once.
+   * Cancel it when the drag ends back inside the strip (desktop only).
+   */
+  prepareTearOffTab?(url: string): Promise<boolean>
+  cancelTearOffTab?(): void
+
   /** Open an authentication page, reporting whether the browser could be launched. */
   openBrowser?(url: string): Promise<boolean>
 

@@ -5,6 +5,8 @@ export type WindowBootstrap = {
   firstLaunchPending?: boolean
   /** The app runs packaged (`app.isPackaged`), as plugins' `App.packaged` reports in both processes. */
   packaged?: boolean
+  /** The app route this window opens, set when a tab is torn off into the window. */
+  initialUrl?: string
 }
 
 const prefix = "--opencode-window="

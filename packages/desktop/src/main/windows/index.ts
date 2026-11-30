@@ -28,6 +28,7 @@ import {
 import { registerRendererProtocol, setProtocolReporter } from "./protocol"
 import { loadWindow } from "./scheme"
 import { createWindowRegistry } from "./registry"
+import { placeWindow, type WindowPoint } from "./placement"
 import { windowRecovery } from "./recovery"
 import { createRevealDriver } from "./reveal-machine"
 import { restoreEarlyWindow, type EarlyWindow } from "./early"
@@ -110,6 +111,23 @@ export function setWindowThemeReady(win: BrowserWindow) {
   revealDrivers.get(win)?.dispatch({ type: "theme.ready" })
 }
 
+export type CreateWindowOptions = {
+  /** The app route the window opens, instead of the one its own window last showed. */
+  readonly url?: string
+  /** Screen point (DIP) to place the window under, where a torn-off tab was dropped. */
+  readonly at?: WindowPoint
+  /**
+   * When the window shows: once its content and theme are ready, as it is created, or never — a torn-off tab's window
+   * is built while the tab is still being dragged and shown when it is dropped.
+   */
+  readonly reveal?: "ready" | "immediately" | "manual"
+  /**
+   * Whether the window joins the window list that is restored on the next launch. A window prepared for a drag joins
+   * it only once the drag tears a tab off into it.
+   */
+  readonly persist?: boolean
+}
+
 export const mainWindows = Effect.fn("Window.make")(function* (input: {
   readonly appState: () => State
   readonly relaunch: () => void
@@ -139,9 +157,14 @@ export const mainWindows = Effect.fn("Window.make")(function* (input: {
       openExternal: (url) => runFork(openExternalURL(url)),
     }).map((step) => create(step.id, step.kind === "adopt" ? step.entry : undefined))
 
-  const create = (id: string = randomUUID(), early?: EarlyWindow) => {
+  const create = (id: string = randomUUID(), early?: EarlyWindow, options?: CreateWindowOptions) => {
     const stateFile = path.join(app.getPath("userData"), windowStateFile(id))
-    const state = early?.state ?? resolveWindowState(readWindowState(stateFile), { width: 1280, height: 800 }, displays)
+    const saved = early?.state ?? resolveWindowState(readWindowState(stateFile), { width: 1280, height: 800 }, displays)
+
+    const state = options?.at
+      ? { ...saved, ...placeWindow(saved, options.at, screen.getDisplayNearestPoint(options.at).workArea) }
+      : saved
+
     const appearance = windowAppearance(path, paths)
 
     const win =
@@ -156,7 +179,7 @@ export const mainWindows = Effect.fn("Window.make")(function* (input: {
         ...appearance,
         webPreferences: {
           ...appearance.webPreferences,
-          additionalArguments: windowArguments(id),
+          additionalArguments: windowArguments(id, options?.url),
         },
       })
 
@@ -179,6 +202,9 @@ export const mainWindows = Effect.fn("Window.make")(function* (input: {
       early: !!early,
       show: (reason) => {
         if (win.isDestroyed()) return
+
+        if (options?.reveal === "manual") return
+
         win.show()
         focusForTests()
         runFork(Effect.logInfo("main window visible", reason === "ready" ? { window: id } : { window: id, reason }))
@@ -191,12 +217,20 @@ export const mainWindows = Effect.fn("Window.make")(function* (input: {
       relaunch: input.relaunch,
       reveal: () => reveal.dispatch({ type: "recovery.requested" }),
     })
-    register(win, id)
+
+    if (options?.persist !== false) register(win, id)
+
     wireFullscreen(win)
     wireFocus(win)
 
     if (!early) loadWindow(win, "index.html")
     wireZoom(win)
+
+    if (!early && options?.reveal === "immediately") {
+      win.show()
+      focusForTests()
+      runFork(Effect.logInfo("main window visible", { window: id, reason: "immediately" }))
+    }
 
     if (early) {
       focusForTests()
@@ -242,5 +276,52 @@ export const mainWindows = Effect.fn("Window.make")(function* (input: {
     opened.forEach((listener) => listener(win, id))
   }
 
-  return { create, restore }
+  // A window built while a tab is dragged out of the strip, ready to be shown where the tab is dropped. It stays out
+  // of the restored window list until a drop adopts it, so a drag that ends in the strip leaves nothing behind.
+  let prepared: { readonly win: BrowserWindow; readonly id: string; readonly url: string } | undefined
+
+  const cancelPrepared = () => {
+    const current = prepared
+
+    prepared = undefined
+
+    if (current && !current.win.isDestroyed()) current.win.destroy()
+  }
+
+  const prepare = (url: string) => {
+    cancelPrepared()
+
+    const id = randomUUID()
+    const win = create(id, undefined, { url, reveal: "manual", persist: false })
+
+    prepared = { win, id, url }
+
+    win.once("closed", () => {
+      if (prepared?.win === win) prepared = undefined
+    })
+  }
+
+  const tearOff = (url: string, at: WindowPoint) => {
+    const current = prepared
+
+    prepared = undefined
+
+    if (current && current.url === url && !current.win.isDestroyed()) {
+      const win = current.win
+
+      win.setBounds(placeWindow(win.getBounds(), at, screen.getDisplayNearestPoint(at).workArea))
+      register(win, current.id)
+      win.show()
+      win.focus()
+      runFork(Effect.logInfo("main window visible", { window: current.id, reason: "prepared" }))
+
+      return win
+    }
+
+    if (current && !current.win.isDestroyed()) current.win.destroy()
+
+    return create(undefined, undefined, { url, at, reveal: "immediately" })
+  }
+
+  return { create, restore, prepare, cancelPrepared, tearOff }
 })

@@ -11,7 +11,8 @@ import { sendMenuCommand } from "../native/menu"
 import { onNativeTranslations } from "../native/translations"
 import { DesktopStorage } from "../storage"
 import { safeWebContentsOrigin } from "../windows/state"
-import { getLastFocusedWindow, mainWindows } from "../windows"
+import { getLastFocusedWindow, mainWindows, type CreateWindowOptions } from "../windows"
+import type { WindowPoint } from "../windows/placement"
 import type { Scope } from "@opencode/plugin/gui/host"
 import { marks } from "./marks"
 import { createBackgroundNotice } from "./background-notice"
@@ -37,7 +38,12 @@ export interface Interface {
    * handoff fails, the stopped plugins start again before the promise rejects.
    */
   readonly restart: (keep: Scope, handoff?: Handoff) => Promise<void>
-  readonly createWindow: () => BrowserWindow
+  readonly createWindow: (options?: CreateWindowOptions) => BrowserWindow
+  /** Builds a torn-off tab's window while the tab is still dragged; a drop into the strip cancels it. */
+  readonly prepareTearOffTab: (url: string) => void
+  readonly cancelTearOffTab: () => void
+  /** Opens a torn-off tab's route in the prepared window where the tab was dropped, or in a new one. */
+  readonly tearOffTab: (url: string, at: WindowPoint) => BrowserWindow
   readonly restoreWindows: () => BrowserWindow[]
 }
 
@@ -95,7 +101,10 @@ const runtime = Layer.effect(
       sessionEnding: () => driver.dispatch({ type: "session.ending" }),
     })
 
-    const createWindow = windows.create
+    const createWindow = (options?: CreateWindowOptions) => windows.create(undefined, undefined, options)
+    const prepareTearOffTab = windows.prepare
+    const cancelTearOffTab = windows.cancelPrepared
+    const tearOffTab = windows.tearOff
     const restoreWindows = windows.restore
 
     const focusWindow = (win: BrowserWindow | null) => {
@@ -251,6 +260,9 @@ const runtime = Layer.effect(
       state: driver.state,
       restart: driver.restart,
       createWindow,
+      prepareTearOffTab,
+      cancelTearOffTab,
+      tearOffTab,
       restoreWindows: () => {
         // A quit that started while the layers loaded (the user closed the first window) opens no new window.
         if (!restoresWindows(driver.state())) return []

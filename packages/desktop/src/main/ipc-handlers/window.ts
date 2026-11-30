@@ -2,7 +2,9 @@ import { app, BrowserWindow, systemPreferences } from "electron"
 import { Effect } from "effect"
 import { WindowRpcs } from "../../shared/ipc-rpc"
 import { IpcPortHandoff } from "../ipc-transport"
+import { ApplicationLifecycle } from "../lifecycle"
 import { Toasts } from "../notifications"
+import { isAppRoute } from "../windows/route"
 import {
   getPinchZoomEnabled,
   setPinchZoomEnabled,
@@ -22,6 +24,7 @@ import { sender } from "./context"
 export const windowHandlers = WindowRpcs.toLayer(
   Effect.gen(function* () {
     const handoff = yield* IpcPortHandoff
+    const lifecycle = yield* ApplicationLifecycle.Service
 
     return WindowRpcs.of({
       WindowRequestAttention: (_args, context) =>
@@ -89,6 +92,23 @@ export const windowHandlers = WindowRpcs.toLayer(
       WindowShowToast: ({ tag, ...input }, context) =>
         Effect.sync(() => Toasts.show(sender(handoff, context), tag, input)),
       WindowDismissToast: ({ tag }) => Effect.sync(() => Toasts.dismiss(tag)),
+      WindowTearOffTab: ({ url, x, y }) =>
+        Effect.sync(() => {
+          if (!isAppRoute(url) || !Number.isFinite(x) || !Number.isFinite(y)) return false
+
+          lifecycle.tearOffTab(url, { x, y })
+
+          return true
+        }),
+      WindowPrepareTearOffTab: ({ url }) =>
+        Effect.sync(() => {
+          if (!isAppRoute(url)) return false
+
+          lifecycle.prepareTearOffTab(url)
+
+          return true
+        }),
+      WindowCancelTearOffTab: () => Effect.sync(() => lifecycle.cancelTearOffTab()),
     })
   }),
 )

@@ -50,6 +50,8 @@ import {
 import { setSidebarUnread } from "@/shell/sidebar-peek"
 import { createSideFocus } from "@/runtime/plugin/closed-tabs"
 import { createEventListener } from "@solid-primitives/event-listener"
+import { usePlatform } from "@/runtime/platform/platform"
+import { openTornOffTab, tabTearOffPoint } from "./tab-tear-off"
 import {
   INITIAL_TAB_HINTS_STATE,
   selectTabHintsShown,
@@ -708,6 +710,7 @@ export function TitlebarTabStrip(props: {
   const global = useGlobal()
   const language = useLanguage()
   const appTabs = useTabs()
+  const platform = usePlatform()
   const vertical = () => props.orientation === "vertical"
   const sections = () => props.sections
   const customDrag = () => (vertical() ? props.customVerticalDrag : undefined)
@@ -724,6 +727,60 @@ export function TitlebarTabStrip(props: {
 
   let listRef!: HTMLDivElement
   let scrollRef!: HTMLDivElement
+  // The tab a strip drag carries and where the pointer last was, so a drop outside the strip tears the tab off.
+  let dragTab: Tab | undefined
+  let dragPointer: { x: number; y: number } | undefined
+  // Whether the window for this drag is already being built, so a drop only has to show it.
+  let prepared = false
+  let preparePending: Promise<unknown> | undefined
+
+  const dragTearOffPoint = (clientX: number, clientY: number) =>
+    dragTab?.type === "session"
+      ? tabTearOffPoint({
+          clientX,
+          clientY,
+          strip: listRef.getBoundingClientRect(),
+          orientation: "horizontal",
+          viewport: { width: window.innerWidth, height: window.innerHeight },
+          window: { x: window.screenX, y: window.screenY },
+        })
+      : undefined
+
+  const prepareTearOff = (point: ReturnType<typeof dragTearOffPoint>) => {
+    if (prepared || !dragTab || !point) return
+
+    prepared = true
+    preparePending = platform.prepareTearOffTab?.(tabHref(dragTab))
+  }
+
+  const cancelTearOff = () => {
+    if (!prepared) return
+
+    prepared = false
+    const pending = preparePending
+    preparePending = undefined
+    void Promise.resolve(pending).then(
+      () => platform.cancelTearOffTab?.(),
+      () => platform.cancelTearOffTab?.(),
+    )
+  }
+
+  const trackDragPointer = (event: PointerEvent) => {
+    dragPointer = { x: event.clientX, y: event.clientY }
+
+    const point = dragTearOffPoint(event.clientX, event.clientY)
+
+    if (point) prepareTearOff(point)
+    else cancelTearOff()
+  }
+
+  const stopTrackingDragPointer = () => window.removeEventListener("pointermove", trackDragPointer, { capture: true })
+
+  onCleanup(() => {
+    stopTrackingDragPointer()
+    cancelTearOff()
+  })
+
   // Each vertical edge feathers by as much as there is left to scroll past it, so it appears and leaves without a jump.
   const [fade, setFade] = createStore({ top: 0, bottom: 0 })
 
@@ -1188,10 +1245,52 @@ export function TitlebarTabStrip(props: {
               if (!tab) return
 
               if (vertical()) return
+              dragTab = tab
+              dragPointer = undefined
+              prepared = false
+              preparePending = undefined
+              window.addEventListener("pointermove", trackDragPointer, { capture: true, passive: true })
               const tabEl = source.element?.querySelector<HTMLDivElement>("[data-titlebar-tab]")
               props.onNavigate(tab, tabEl ?? undefined)
             }}
             onDragEnd={(event) => {
+              stopTrackingDragPointer()
+              const tab = dragTab
+              const pointer = dragPointer
+
+              dragTab = undefined
+              dragPointer = undefined
+
+              // Released outside the strip, a session tab leaves for a window at the pointer; the strip keeps none of
+              // it. A draft has no route a new window could reopen it from, so it stays a reorder.
+              if (tab?.type === "session" && pointer && !event.canceled) {
+                const at = tabTearOffPoint({
+                  clientX: pointer.x,
+                  clientY: pointer.y,
+                  strip: listRef.getBoundingClientRect(),
+                  orientation: "horizontal",
+                  viewport: { width: window.innerWidth, height: window.innerHeight },
+                  window: { x: window.screenX, y: window.screenY },
+                })
+
+                if (at) {
+                  const pending = preparePending
+
+                  prepared = false
+                  preparePending = undefined
+                  void Promise.resolve(pending)
+                    .catch(() => {})
+                    .then(() => openTornOffTab({ url: tabHref(tab), at, platform }))
+                    .then((opened) => {
+                      if (opened) props.onClose(tab)
+                    })
+
+                  return
+                }
+              }
+
+              cancelTearOff()
+
               const current = visibleTabIds()
               const source = event.operation.source
 
