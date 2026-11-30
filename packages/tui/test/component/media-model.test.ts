@@ -302,6 +302,24 @@ test("a layout crops whole pixels into whole cells, fits first, pans by the cell
   })
 })
 
+test("key and wheel zoom steps that cancel out land on the fit exactly", () => {
+  // Keys zoom by 3/2 and the wheel by 5/4, so steps that cancel out multiply back to 1 only within rounding. The
+  // sequences, in any order, never pass below the fit, where the zoom clamps, nor reach the maximum.
+  const g = { source: { width: 96, height: 48 }, stage: { width: 80, height: 28 }, cellAspect: 2 }
+  const above = (factors: number[]) =>
+    factors.every((_, index) => factors.slice(0, index + 1).reduce((sum, factor) => sum + Math.log(factor), 0) > -1e-9)
+  const cancelling = FastCheck.array(FastCheck.constantFrom(1.5, 1.25), { minLength: 1, maxLength: 6 })
+    .chain((up) => FastCheck.shuffledSubarray([...up, ...up.map((factor) => 1 / factor)], { minLength: up.length * 2 }))
+    .filter(above)
+  // Few orders drift, so this cheap property takes more runs than the rest.
+  FastCheck.assert(
+    FastCheck.property(cancelling, (factors) => {
+      expect(factors.reduce((view, factor) => zoomAt(g, view, factor), initialView(g.source)).zoom).toBe(1)
+    }),
+    { numRuns: 3_000 },
+  )
+})
+
 test("past the fill zoom a large source covers the stage, and zooming keeps the pixel under the pointer unless an edge stops it", () => {
   // A stage of terminal proportions over a source of 8 to 20 pixels a cell, so a pixel of rounding stays under a cell.
   const shape = FastCheck.tuple(size(200), between(1, 3), between(8, 20), between(8, 20))
