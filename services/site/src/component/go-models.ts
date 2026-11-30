@@ -24,7 +24,7 @@ export const goModels: GoModel[] = [
   { id: "qwen4-max", name: "Qwen4 Max", requests: 460, allowance: 15, fresh: true },
   { id: "grok-4.7", name: "Grok 4.7", requests: 169, allowance: 15 },
   { id: "glm-5.3", name: "GLM-5.3", requests: 1467, allowance: 100, featured: true },
-  { id: "step-5-preview", name: "Step 5 Preview", requests: 430, allowance: 15 },
+  { id: "step-5", name: "Step 5", requests: 426, allowance: 15, featured: true, fresh: true },
   {
     id: "gemini-4-argon",
     name: "Gemini 4 Argon",
@@ -92,15 +92,6 @@ export const goModels: GoModel[] = [
     allowance: Infinity,
     limitedTime: true,
   },
-  {
-    id: "hungerg-free",
-    name: "HungerG Free",
-    requests: Infinity,
-    allowance: Infinity,
-    featured: true,
-    fresh: true,
-    limitedTime: true,
-  },
 ].sort((a, b) => a.requests - b.requests)
 
 // Go Plus and Go Teams limits are published per model in the Console (packages/shared/src/domain/go-published-limits.ts).
@@ -111,7 +102,7 @@ const plusLimits: Record<string, [number, number]> = {
   "qwen4-max": [1840, 60],
   "grok-4.7": [676, 60],
   "glm-5.3": [2933, 200],
-  "step-5-preview": [1720, 60],
+  "step-5": [1700, 60],
   "gemini-4-argon": [1760, 120],
   "glm-5.2": [2640, 180],
   "deepseek-v4-pro": [4200, 60],
@@ -136,7 +127,6 @@ const plusLimits: Record<string, [number, number]> = {
   "muse-spark-1.2-contributor": [90600, 120],
   "beam-free": [Infinity, Infinity],
   "iceman-contributor-free": [Infinity, Infinity],
-  "hungerg-free": [Infinity, Infinity],
 }
 
 const teamsLimits: Record<string, [number, number]> = {
@@ -146,7 +136,7 @@ const teamsLimits: Record<string, [number, number]> = {
   "qwen4-max": [613, 20],
   "grok-4.7": [225, 20],
   "glm-5.3": [1540, 105],
-  "step-5-preview": [573, 20],
+  "step-5": [568, 20],
   "gemini-4-argon": [513, 35],
   "glm-5.2": [953, 65],
   "deepseek-v4-pro": [1400, 20],
@@ -171,7 +161,6 @@ const teamsLimits: Record<string, [number, number]> = {
   "muse-spark-1.2-contributor": [49075, 65],
   "beam-free": [Infinity, Infinity],
   "iceman-contributor-free": [Infinity, Infinity],
-  "hungerg-free": [Infinity, Infinity],
 }
 
 // A bonus multiplies a model's usual allowance, which is shown crossed out beside the current limits.
