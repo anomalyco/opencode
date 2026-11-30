@@ -22,7 +22,7 @@ import { resolveSlots, type Claim } from "./structure"
 import { createStore, produce, reconcile as reconcileStore, unwrap } from "solid-js/store"
 import { isDeepEqual } from "remeda"
 import "#runtime-plugin-support"
-import { useConfig } from "../config"
+import { Config, useConfig } from "../config"
 import { useTuiLifecycle } from "../context/runtime"
 import { useClient } from "../context/client"
 import { useData } from "../context/data"
@@ -416,9 +416,8 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
       : desiredIds.filter((id) => {
           const registration = store.registrations[id]!
           const item = desired.get(id)!
-          // enabled derives from config directives alone, so config wins over
-          // manual dialog toggles on every reconcile — the same semantics
-          // config saves had before hot reload existed, just more frequent.
+          // Persisted manual toggles update config directives, so subsequent reconciles
+          // preserve the user's activation choice across reloads and location switches.
           return !sameGeneration(registration, item) || registration.active !== item.enabled
         })
 
@@ -593,6 +592,13 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
     })
   })
 
+  const persist = async (id: string, enabled: boolean, target?: string) => {
+    if (!config.writable) return
+    await config.update((draft) => {
+      draft.plugins = updatePluginDirectives(draft.plugins, { id, enabled, target })
+    })
+  }
+
   return (
     <PluginContext.Provider
       value={{
@@ -610,8 +616,20 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
         markdown,
         // Manual dialog toggles join the same chain as reconciles so a
         // toggle mid-reload cannot mix registrations across generations.
-        activate: (id) => enqueue(() => activate(id)),
-        deactivate: (id) => enqueue(() => deactivate(id)),
+        activate: (id) =>
+          enqueue(async () => {
+            const target = store.registrations[id]?.target
+            const ok = await activate(id)
+            if (ok) await persist(id, true, target)
+            return ok
+          }),
+        deactivate: (id) =>
+          enqueue(async () => {
+            const target = store.registrations[id]?.target
+            const ok = await deactivate(id)
+            if (ok) await persist(id, false, target)
+            return ok
+          }),
       }}
     >
       {props.children}
@@ -647,6 +665,35 @@ async function setup(plugin: Plugin.Definition, context: Plugin.Context, owned: 
 
 function matches(selector: string, id: string) {
   return selector === "*" || selector === id || (selector.endsWith(".*") && id.startsWith(selector.slice(0, -1)))
+}
+
+function isDisabledByDirectives(plugins: NonNullable<Config.Info["plugins"]>, id: string) {
+  let disabled = false
+  for (const entry of plugins) {
+    const target = typeof entry === "string" ? entry : entry.package
+    if (target.startsWith("-")) {
+      if (matches(target.slice(1), id)) disabled = true
+      continue
+    }
+    if (matches(target, id)) disabled = false
+  }
+  return disabled
+}
+
+export function updatePluginDirectives(
+  plugins: Config.Info["plugins"],
+  input: { readonly id: string; readonly enabled: boolean; readonly target?: string },
+): Config.Info["plugins"] {
+  const disableDirective = `-${input.id}`
+  const next = (plugins ?? []).filter((entry) => {
+    if (typeof entry !== "string") return true
+    if (entry === disableDirective) return false
+    if (!input.enabled && entry === input.id && entry !== input.target) return false
+    return true
+  })
+  if (!input.enabled) return [...next, disableDirective]
+  if (!isDisabledByDirectives(next, input.id)) return next
+  return [...next, input.id]
 }
 
 async function resolvePlugin(
