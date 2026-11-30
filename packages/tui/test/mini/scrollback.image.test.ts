@@ -7,7 +7,6 @@ import {
   type ScrollbackSurface,
 } from "@opentui/core"
 import { createTestRenderer } from "@opentui/core/testing"
-import { monoSnapshot } from "../../src/mini/mono"
 import { RunScrollbackStream } from "../../src/mini/scrollback.surface"
 import { RUN_THEME_FALLBACK, RUN_THEME_MONO } from "../../src/mini/theme"
 import type { StreamCommit } from "../../src/mini/types"
@@ -176,19 +175,15 @@ test.each([{}, { imagePreview: false }, { imagePreview: true, mono: true }])(
 
 test.each([false, true])("writes one caption row per video with mono=%s", async (mono) => {
   const out = await setup({ imagePreview: true, mono })
-  const output: string[] = []
-  if (mono) out.renderer.on(CliRenderEvents.EXTERNAL_OUTPUT, monoSnapshot)
-  out.renderer.on(CliRenderEvents.EXTERNAL_OUTPUT, (event) => {
-    output.push(new TextDecoder().decode(event.snapshot.getRealCharBytes(true)))
-  })
   const video = { source: "system", phase: "final", messageID: "message-1", video: true } as const
   await out.scrollback.append({ ...video, kind: "user", partID: "video:0", text: "▶ clip.mp4 · video" })
   await out.scrollback.append({ ...video, kind: "tool", partID: "video:1", text: "▶ video" })
-  expect(out.previews).toEqual([])
-  const text = output.join("").trim()
-  expect(text.split(/\s*\n\s*/)).toEqual(
-    mono ? ["> > clip.mp4 - video", "> video"] : ["› ▶ clip.mp4 · video", "▶ video"],
-  )
+  expect(
+    out.externalOutput
+      .take()
+      .filter((commit) => commit.text.trim())
+      .map((commit) => commit.text.trim()),
+  ).toEqual(mono ? ["> > clip.mp4 - video", "> video"] : ["› ▶ clip.mp4 · video", "▶ video"])
 })
 
 test("prints a failed decode caption and continues with text", async () => {

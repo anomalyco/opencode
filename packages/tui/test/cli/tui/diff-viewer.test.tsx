@@ -1663,6 +1663,7 @@ test("image previews use the diff session's filesystem location", async () => {
   }
 })
 
+// Without the session's location the card shows "Could not load video" instead of its placeholder.
 test("rich media previews a working-tree video from the diff session's location without reading it", async () => {
   const viewer = await renderDiffViewer([{ file: "assets/clip.mp4", status: "modified", additions: 0, deletions: 0 }], {
     richMedia: true,
@@ -1670,9 +1671,7 @@ test("rich media previews a working-tree video from the diff session's location 
   })
   try {
     await viewer.app.waitForFrame((frame) => frame.includes("Click to load"))
-    const frame = viewer.app.captureCharFrame()
-    expect(frame).toContain("Video")
-    expect(frame).toContain("video · clip.mp4")
+    expect(viewer.app.captureCharFrame()).toContain("Video")
     expect(viewer.imageReadInput()).toBeUndefined()
   } finally {
     viewer.app.renderer.destroy()

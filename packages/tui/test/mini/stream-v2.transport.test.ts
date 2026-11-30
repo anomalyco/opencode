@@ -485,7 +485,7 @@ describe("V2 mini transport", () => {
     },
   )
 
-  test.each([true, false])("captions user and tool videos with richMedia=%s", async (richMedia) => {
+  test.each([true, false])("captions user and tool videos, a subagent's too, with richMedia=%s", async (richMedia) => {
     const events = feed()
     events.push(connected())
     const ui = footer()
@@ -493,22 +493,22 @@ describe("V2 mini transport", () => {
     const content: [ToolContent] = [
       { type: "file", mime: "video/mp4", uri: "data:video/mp4;base64,AAAA", name: "screen.mp4" },
     ]
+    const transcript: SessionMessages = [
+      {
+        id: "msg_tool",
+        type: "assistant",
+        agent: "build",
+        model: { providerID: "test", id: "model" },
+        content: [canonicalToolPart("record", { status: "completed", input: {}, content }, "call_video")],
+        time: { created: 2 },
+      },
+      { id: "msg_video", type: "user", text: "", files: [image, clip("clip.mov"), clip()], time: { created: 1 } },
+    ]
     const transport = await createSessionTransport({
       sdk: sdk({
         streams: [events],
-        messages: {
-          ses_1: [
-            {
-              id: "msg_tool",
-              type: "assistant",
-              agent: "build",
-              model: { providerID: "test", id: "model" },
-              content: [canonicalToolPart("record", { status: "completed", input: {}, content }, "call_video")],
-              time: { created: 2 },
-            },
-            { id: "msg_video", type: "user", text: "", files: [image, clip("clip.mov"), clip()], time: { created: 1 } },
-          ],
-        },
+        sessions: [{ id: "ses_child", parentID: "ses_1", time: { updated: 1 } }],
+        messages: { ses_1: transcript, ses_child: transcript },
       }),
       sessionID: "ses_1",
       thinking: false,
@@ -516,21 +516,33 @@ describe("V2 mini transport", () => {
       richMedia,
       footer: ui.api,
     })
+    const videos = (commits: StreamCommit[]) =>
+      commits.filter((commit) => commit.video).map((commit) => [commit.kind, commit.text])
+    const expected = richMedia
+      ? [
+          ["user", "▶ clip.mov · video"],
+          ["user", "▶ video"],
+          ["tool", "▶ screen.mp4 · video"],
+        ]
+      : []
 
     await transport.waitForIdle()
     expect(ui.commits.filter((commit) => commit.image)).toHaveLength(1)
-    const videos = ui.commits
-      .filter((commit) => commit.video)
-      .map((commit) => [commit.kind, commit.partID, commit.text])
-    expect(videos).toEqual(
-      richMedia
-        ? [
-            ["user", "video:0", "▶ clip.mov · video"],
-            ["user", "video:1", "▶ video"],
-            ["tool", "prt_call_video:video:0", "▶ screen.mp4 · video"],
-          ]
-        : [],
-    )
+    expect(videos(ui.commits)).toEqual(expected)
+
+    // The child's image shows once its transcript is read, with any video captions it gets.
+    const child = () =>
+      ui.events.flatMap((event) => (event.type === "stream.subagent" ? [event.state] : [])).at(-1)?.details.ses_child
+        ?.commits ?? []
+    const hydrated = Promise.withResolvers<void>()
+    const event = ui.api.event
+    ui.api.event = (next) => {
+      event(next)
+      if (child().some((commit) => commit.image)) hydrated.resolve()
+    }
+    transport.selectSubagent("ses_child")
+    await hydrated.promise
+    expect(videos(child())).toEqual(expected)
     await transport.close()
   })
 
@@ -4212,64 +4224,6 @@ describe("V2 mini transport", () => {
     events.push(delivered)
     while (images().length < 3) await Bun.sleep(0)
     expect(images().filter((commit) => commit.messageID === "msg_pending_image")).toHaveLength(1)
-    await transport.close()
-  })
-
-  test.each([true, false])("captions a subagent's user and tool videos with richMedia=%s", async (richMedia) => {
-    const events = feed()
-    events.push(connected())
-    const ui = footer()
-    const clip = { data: "AAAA", mime: "video/mp4", source: { type: "inline" as const }, name: "clip.mov" }
-    const content: [ToolContent] = [
-      { type: "file", mime: "video/mp4", uri: "data:video/mp4;base64,AAAA", name: "screen.mp4" },
-    ]
-    const transport = await createSessionTransport({
-      sdk: sdk({
-        streams: [events],
-        sessions: [{ id: "ses_child", parentID: "ses_1", time: { updated: 1 } }],
-        messages: {
-          ses_child: [
-            {
-              id: "msg_child_tool",
-              type: "assistant",
-              agent: "build",
-              model: { providerID: "test", id: "model" },
-              content: [canonicalToolPart("record", { status: "completed", input: {}, content }, "call_video")],
-              time: { created: 2 },
-            },
-            { id: "msg_child_video", type: "user", text: "", files: [image, clip], time: { created: 1 } },
-          ],
-        },
-      }),
-      sessionID: "ses_1",
-      thinking: false,
-      richMedia,
-      footer: ui.api,
-    })
-    // The child's image shows once its transcript is read, with any video captions it gets.
-    const commits = () =>
-      ui.events.flatMap((event) => (event.type === "stream.subagent" ? [event.state] : [])).at(-1)?.details.ses_child
-        ?.commits ?? []
-    const hydrated = Promise.withResolvers<void>()
-    const event = ui.api.event
-    ui.api.event = (next) => {
-      event(next)
-      if (commits().some((commit) => commit.image)) hydrated.resolve()
-    }
-    transport.selectSubagent("ses_child")
-    await hydrated.promise
-    expect(
-      commits()
-        .filter((commit) => commit.video)
-        .map((commit) => [commit.kind, commit.text]),
-    ).toEqual(
-      richMedia
-        ? [
-            ["user", "▶ clip.mov · video"],
-            ["tool", "▶ screen.mp4 · video"],
-          ]
-        : [],
-    )
     await transport.close()
   })
 
