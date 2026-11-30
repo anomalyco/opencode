@@ -10,10 +10,13 @@ import {
   TextPart,
 } from "@opencode/ai/effect"
 import { AmazonBedrock } from "@opencode/ai/providers/amazon-bedrock"
+import { Cohere } from "@opencode/ai/providers/cohere"
 import { Mistral } from "@opencode/ai/providers/mistral"
+import { OpenAI } from "@opencode/ai/providers/openai"
 import { compileRequest } from "@opencode/ai/testing"
-import { Effect } from "effect"
-import { boundImages, boundVideos, unsupportedParts } from "@opencode/core/session/model-request"
+import { Effect, Exit } from "effect"
+import FastCheck from "fast-check"
+import { boundImages, boundVideos, mediaBytes, unsupportedParts } from "@opencode/core/session/model-request"
 
 const capabilities = (input: string[]) => ({ tools: true, input, output: ["text"] })
 
@@ -25,7 +28,6 @@ describe("SessionModelRequest.unsupportedParts", () => {
           TextPart.make("Describe these files"),
           { type: "media", media: Media.base64("aGVsbG8=", "image/png"), filename: "logo.png" },
           { type: "media", media: Media.base64("JVBERg==", "application/pdf"), filename: "document.pdf" },
-          { type: "media", media: Media.base64("AAAAGGZ0eXBtcDQy", "VIDEO/MP4"), filename: "CLIP.MP4" },
         ]),
       ],
       capabilities(["text"]),
@@ -35,7 +37,6 @@ describe("SessionModelRequest.unsupportedParts", () => {
       TextPart.make("Describe these files"),
       TextPart.make('ERROR: Cannot read "logo.png" (this model does not support image input). Inform the user.'),
       TextPart.make('ERROR: Cannot read "document.pdf" (this model does not support pdf input). Inform the user.'),
-      TextPart.make('ERROR: Cannot read "CLIP.MP4" (this model does not support video input). Inform the user.'),
     ])
   })
 
@@ -121,30 +122,25 @@ describe("SessionModelRequest.unsupportedParts", () => {
     expect(unsupportedParts(messages, capabilities(["text", "image"]), openai)).toEqual(messages)
   })
 
-  test("degrades video the model's protocol cannot send, whatever the catalog says", async () => {
-    const send = (model: LanguageModel, mime: string) =>
-      Effect.runPromise(
-        compileRequest(
-          ai.request({
-            model,
-            messages: unsupportedParts(
-              [Message.user([{ type: "media", media: Media.base64("AAAAGGZ0eXBtcDQy", mime) }])],
-              capabilities(["text", "video"]),
-              model,
-            ),
-          }),
-        ),
-      ).then((prepared) => JSON.stringify(prepared.body))
-    const mistral = Mistral.mistral({ apiKey: "fixture" }).model("mistral-large-latest")
-    const bedrock = AmazonBedrock.amazonBedrock({ baseURL: "https://bedrock-runtime.test", apiKey: "fixture" }).model(
-      "amazon.nova-pro-v1:0",
+  test("degrades a video exactly when the model cannot take it, whatever the catalog says", async () => {
+    const model = FastCheck.constantFrom<LanguageModel>(
+      Mistral.mistral({ apiKey: "fixture" }).model("mistral-large-latest"),
+      Cohere.cohere({ apiKey: "fixture" }).model("command-a-03-2025"),
+      AmazonBedrock.amazonBedrock({ baseURL: "https://bedrock.test", apiKey: "fixture" }).model("amazon.nova-pro-v1:0"),
+      OpenAI.openai({ apiKey: "fixture" }).model("gpt-5"),
     )
-    for (const model of [mistral, bedrock])
-      for (const mime of ["video/mp4", "video/quicktime", "video/webm"]) {
-        const body = await send(model, mime)
-        expect(body).toContain("this model does not support video input")
-        expect(body).not.toContain("AAAAGGZ0eXBtcDQy")
-      }
+    const mime = FastCheck.constantFrom("video/mp4", "video/quicktime", "video/webm", "VIDEO/MP4")
+    const property = async (model: LanguageModel, mime: string, catalog: boolean) => {
+      const data = "AAAAGGZ0eXBtcDQy"
+      const request = (messages: Message[]) => compileRequest(ai.request({ model, messages }))
+      const messages = [Message.user([TextPart.make("Watch this"), { type: "media", media: Media.base64(data, mime) }])]
+      const raw = await Effect.runPromiseExit(request(messages))
+      // The model takes what is left, and that holds the video whenever its catalog entry and its protocol take it.
+      const shaped = unsupportedParts(messages, capabilities(catalog ? ["video"] : []), model)
+      const sent = await Effect.runPromise(request(shaped))
+      expect(JSON.stringify(sent.body).includes(data)).toBe(catalog && Exit.isSuccess(raw))
+    }
+    await FastCheck.assert(FastCheck.asyncProperty(model, mime, FastCheck.boolean(), property), { numRuns: 100 })
   })
 
   test("returns the same messages when nothing is unsupported", () => {
@@ -286,38 +282,52 @@ describe("SessionModelRequest.boundImages", () => {
 })
 
 describe("SessionModelRequest.boundVideos", () => {
-  const video = (size = 16) => ({ type: "media" as const, media: Media.base64("a".repeat(size), "video/mp4") })
-  const image = { type: "media" as const, media: Media.base64("aGVsbG8=", "image/png") }
-  const removed = { type: "text" as const, text: expect.stringContaining("video was removed") }
-  const tooLarge = { type: "text" as const, text: expect.stringContaining("shorter or smaller clip") }
   const cap = 18 * 1024 * 1024
-
-  // Each word is a message: v is a video, c one at the inline cap, V one over it, i an image, r and t replacements.
-  const parts = { v: video(), c: video(cap), V: video(cap + 4), i: image, r: removed, t: tooLarge }
-  const request = (words: string) =>
-    words.split(" ").map((word) => [...word].map((key) => parts[key as keyof typeof parts]))
-  test.each([
-    ["keeps a lone video at the inline cap", "ci", "ci"],
-    ["replaces a lone video over the inline cap", "V", "t"],
-    ["keeps only the newest video", "vi vv", "ri rv"],
-  ])("%s", (_, input, output) => {
-    const result = boundVideos(request(input).map((content) => Message.user(content)))
-    expect<readonly unknown[]>(result.map((message) => message.content)).toEqual(request(output))
-  })
-
-  test("counts tool result videos and leaves the image budget alone", () => {
-    const tool = Message.tool(
-      ToolResultPart.make({
-        id: "call_1",
-        name: "read",
-        result: { type: "content", value: [{ type: "file", uri: "data:video/mp4;base64,AAAA", mime: "video/mp4" }] },
+  const payload = "a".repeat(cap + 1) // Slices of one string: the bounds read only their length.
+  const isVideo = (mime: string) => mime.toLowerCase().startsWith("video/")
+  const size = FastCheck.oneof(FastCheck.nat(64), FastCheck.constantFrom(cap, cap + 1))
+  const file = FastCheck.oneof(
+    FastCheck.tuple(FastCheck.constantFrom("video/mp4", "Video/WebM"), size),
+    FastCheck.constant(["image/png", 8] as const),
+  ).map(([mime, size]) => ({ type: "file" as const, mime, uri: payload.slice(0, size) }))
+  const text = FastCheck.constant(TextPart.make("hi"))
+  const media = file.map((file) => ({ type: "media" as const, media: Media.base64(file.uri, file.mime) }))
+  const history = FastCheck.array(
+    FastCheck.oneof(
+      FastCheck.array(FastCheck.oneof(media, text), { maxLength: 3 }).map(Message.user),
+      FastCheck.array(file, { maxLength: 2 }).map((value) =>
+        Message.tool({ id: "call", name: "read", result: { type: "content", value } }),
+      ),
+    ),
+    { maxLength: 6 },
+  )
+  // The request's texts and each media's type and size, in order, tool results' included.
+  const view = (messages: ReadonlyArray<Message>) =>
+    messages.flatMap((message) =>
+      message.content.flatMap((part) => {
+        if (part.type === "text") return [part.text]
+        if (part.type === "media") return [[part.media.mediaType, mediaBytes(part.media)] as const]
+        if (part.type !== "tool-result" || part.result.type !== "content") return []
+        return part.result.value.map((item) =>
+          item.type === "text" ? item.text : ([item.mime, item.uri.length] as const),
+        )
       }),
     )
-    expect(boundVideos([tool, Message.user([video()])])[0]?.content[0]).toMatchObject({
-      result: { value: [{ type: "text" as const, text: expect.stringContaining("video was removed") }] },
-    })
-    // Videos past the image trigger leave the images alone.
-    const large = [Message.user([video(13 * 1024 * 1024), image]), Message.user([video(13 * 1024 * 1024)])]
-    expect(boundImages(large)).toEqual(large)
+
+  test("keeps only the newest video, if it fits, and leaves everything else, image budget included, as it was", () => {
+    const property = (messages: ReadonlyArray<Message>) => {
+      const before = view(messages)
+      const newest = before.findLastIndex((item) => typeof item !== "string" && isVideo(item[0]))
+      const expected = before.map((item, index) =>
+        typeof item === "string" || !isVideo(item[0]) || (index === newest && item[1] <= cap)
+          ? item
+          : expect.stringContaining(index === newest ? "too large to send" : "This video was removed"),
+      )
+      const bounded = boundVideos(messages)
+      expect(view(bounded)).toEqual(expected)
+      expect(boundVideos(bounded)).toEqual(bounded)
+      expect(boundImages(messages)).toBe(messages)
+    }
+    FastCheck.assert(FastCheck.property(history, property), { numRuns: 300 })
   })
 })

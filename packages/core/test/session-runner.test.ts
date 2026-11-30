@@ -464,8 +464,8 @@ const layer = Layer.unwrap(
       default: () => Effect.undefined,
       small: () => Effect.undefined,
     })
-    const flags = () =>
-      Flag.resolve({ entries: [], channel: "test", overrides: state.richMedia ? "rich_media" : undefined })
+    // Every flag is off, as on any channel but local and dev, except rich_media while a test turns it on.
+    const flags = () => Flag.resolve({ entries: [], channel: "test", overrides: state.richMedia ? "rich_media" : "" })
     const replacements: LayerNode.Replacements = [
       Snapshot.node.replace(Snapshot.noopLayer),
       LayerNodePlatform.aiClient.replace(testLLM),
@@ -477,13 +477,8 @@ const layer = Layer.unwrap(
       ReferenceInstructions.node.replace(referenceInstructions),
       Permission.node.replace(permission),
       Config.node.replace(config),
-      // The runner is built apart from the rest, with its own Config, so tests turn rich_media on through the state.
-      // Every other flag is off, as on any channel but local and dev.
       Flag.node.replace(
-        Layer.mock(Flag.Service)({
-          current: () => flags(),
-          enabled: (key) => Effect.sync(() => flags()[key].enabled),
-        }),
+        Layer.mock(Flag.Service)({ current: flags, enabled: (key) => Effect.sync(() => flags()[key].enabled) }),
       ),
       PluginSupervisor.node.replace(Layer.empty),
       Plugin.node.replace(Layer.mock(Plugin.Service, { awaitActivation: Effect.suspend(() => state.activationHook) })),
@@ -3572,24 +3567,16 @@ describe("SessionRunnerLLM", () => {
   })
 
   scenario("sends attached videos only while the rich_media flag is on", function* (s) {
-    const videos = (request: LLMRequest | undefined) =>
-      request?.messages.flatMap((message) =>
-        message.content.flatMap((part) => (part.type === "media" ? [part.media.mediaType] : [])),
-      )
-    yield* s.session.prompt({
-      sessionID,
-      text: "Watch this",
-      // An MP4 `ftyp` box: admission detects the type from the bytes.
-      files: [{ uri: "data:video/mp4;base64,AAAAGGZ0eXBpc29tAAACAGlzb21pc28y" }],
-      resume: false,
-    })
+    // An MP4 `ftyp` box: admission detects the type from the bytes.
+    const video = "AAAAGGZ0eXBpc29tAAACAGlzb21pc28y"
+    const files = [{ uri: `data:video/mp4;base64,${video}` }]
+    yield* s.session.prompt({ sessionID, text: "Watch this", files, resume: false })
     yield* s.llm.push(TestLLM.text("Not sent", "off"), TestLLM.text("Sent", "on"))
     yield* s.resume
-    expect(videos(s.requests[0])).toEqual([])
-
+    expect(JSON.stringify(s.requests[0]?.messages)).not.toContain(video)
     s.richMedia = true
     yield* s.runPrompt("And now?")
-    expect(videos(s.requests[1])).toEqual(["video/mp4"])
+    expect(JSON.stringify(s.requests[1]?.messages)).toContain(video)
   })
 
   scenario("shortens the only exchange's user text when it does not fit", function* (s) {
