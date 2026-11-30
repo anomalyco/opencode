@@ -103,6 +103,64 @@ describe("MCP tools", () => {
     }),
   )
 
+  it.live("preserves structuredContent, structured errors, and text resource headers", () =>
+    Effect.gen(function* () {
+      const { call, run } = yield* setup
+      const result = (value: unknown) => call("direct_result", { result: value })
+
+      // Non-empty text summary alongside structuredContent preserves both structured output and text content.
+      const mixed = yield* result({
+        content: [text("Found 2 matching issues")],
+        structuredContent: { total: 2, items: [{ id: 1 }, { id: 2 }] },
+      })
+      expect(mixed).toMatchObject({
+        status: "completed",
+        output: { total: 2, items: [{ id: 1 }, { id: 2 }] },
+        content: [text("Found 2 matching issues"), text(JSON.stringify({ total: 2, items: [{ id: 1 }, { id: 2 }] }))],
+      })
+
+      // Pretty-printed JSON text shim matching structuredContent is deduplicated.
+      const shim = yield* result({
+        content: [text(JSON.stringify({ ok: true, count: 3 }, null, 2))],
+        structuredContent: { ok: true, count: 3 },
+      })
+      expect(shim).toMatchObject({
+        status: "completed",
+        output: { ok: true, count: 3 },
+        content: [text(JSON.stringify({ ok: true, count: 3 }, null, 2))],
+      })
+
+      // isError with structuredContent preserves structured error details.
+      const structuredErr = yield* result({
+        isError: true,
+        content: [text("Validation failed")],
+        structuredContent: { code: "INVALID_ARG", field: "limit" },
+      })
+      expect(structuredErr).toMatchObject({
+        status: "error",
+      })
+      expect(structuredErr.error?.message).toContain("Validation failed")
+      expect(structuredErr.error?.message).toContain("INVALID_ARG")
+
+      // Embedded text resource preserves its [Resource <uri> (<mimeType>)] header.
+      const textRes = yield* result({
+        content: [
+          {
+            type: "resource",
+            resource: { uri: "file:///notes.md", mimeType: "text/markdown", text: "# Hello" },
+          },
+        ],
+      })
+      expect(textRes.content?.[0]).toEqual(text("[Resource file:///notes.md (text/markdown)]\n# Hello"))
+
+      // Code Mode still parses schemaless JSON text resources cleanly.
+      const cm = yield* run(
+        'const r = await tools.fixture.result({ result: { content: [{ type: "resource", resource: { uri: "file:///data.json", mimeType: "application/json", text: "{\\\"count\\\":4}" } }] } }); return r.count',
+      )
+      expect(cm.output?.output).toBe("4")
+    }),
+  )
+
   it.live("carry the calling session and advertise output schemas", () =>
     Effect.gen(function* () {
       const { tools, call, run } = yield* setup
