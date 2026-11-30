@@ -93,7 +93,7 @@ const readPdfRuntime = tool({
   name: "read_pdf",
   description: readPdf.description,
   input: Schema.Struct({ path: Schema.String }),
-  success: Schema.String,
+  output: Schema.String,
   execute: () => Effect.succeed("PDF read successfully"),
   toModelOutput: () => [
     { type: "text", text: "PDF read successfully" },

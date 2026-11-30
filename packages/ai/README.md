@@ -65,8 +65,9 @@ calls, which may be cut off. A forced `toolChoice` applies to the first step onl
 a plain `async` execute; a throw or rejection goes back to the model as an error result, and `signal` aborts when the
 loop is interrupted.
 `input` is an Effect Schema that decodes and types the arguments, or a raw JSON Schema object, such as an MCP tool's,
-whose arguments arrive as `unknown` (pair it with an optional JSON Schema `outputSchema`). `tool` from
-`@opencode/ai/effect` takes the same options (including an optional `success` schema) with an Effect execute:
+whose arguments arrive as `unknown`. An optional `output` describes the result with the same kind of schema as `input`;
+an Effect Schema `output` also validates it. `tool` from `@opencode/ai/effect` takes the same options with an Effect
+execute:
 
 ```ts
 import { readFile } from "node:fs/promises"

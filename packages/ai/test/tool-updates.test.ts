@@ -36,7 +36,7 @@ const lookup = tool({
   name: "lookup",
   description: "Look something up.",
   input: Schema.Struct({ query: Schema.String }),
-  success: Schema.String,
+  output: Schema.String,
   execute: ({ query }) => Effect.succeed(`found ${query}`),
 })
 

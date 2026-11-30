@@ -13,7 +13,7 @@ const executable = tool({
   name: "executable",
   description: "Get weather.",
   input: Schema.Struct({ city: Schema.String }),
-  success: Schema.Struct({ forecast: Schema.String }),
+  output: Schema.Struct({ forecast: Schema.String }),
   execute: (input) => Effect.succeed({ forecast: input.city }),
 })
 
@@ -21,14 +21,14 @@ const schemaOnly = tool({
   name: "schemaOnly",
   description: "Get weather.",
   input: Schema.Struct({ city: Schema.String }),
-  success: Schema.Struct({ forecast: Schema.String }),
+  output: Schema.Struct({ forecast: Schema.String }),
 })
 
 tool({
   name: "forecast",
   description: "Encode success before projection.",
   input: Schema.Struct({ city: Schema.String }),
-  success: Schema.Struct({ forecast: Schema.NumberFromString }),
+  output: Schema.Struct({ forecast: Schema.NumberFromString }),
   execute: () => Effect.succeed({ forecast: 1 }),
   toModelOutput: ({ id, input, output }) => [{ type: "text", text: `${id}:${input.city}:${output.forecast}` }],
 })
@@ -54,7 +54,7 @@ tool({
   name: "run_code",
   description: "Run JavaScript.",
   input: code,
-  success: Schema.String,
+  output: Schema.String,
   freeform: { type: "lark", grammar: 'start: "ZZ" /[0-9]{3}/' },
   execute: (input) => Effect.succeed(input.code),
 })
@@ -71,7 +71,7 @@ tool({
   name: "run_code",
   description: "Run JavaScript.",
   input: Schema.Struct({ code: Schema.Number }),
-  success: Schema.String,
+  output: Schema.String,
   // @ts-expect-error A freeform tool's only parameter must be a string.
   freeform: { type: "text" },
 })
@@ -98,7 +98,7 @@ const sum = {
   name: "sum",
   description: "Add two numbers.",
   input: Schema.Struct({ a: Schema.Number, b: Schema.Number }),
-  success: Schema.Number,
+  output: Schema.Number,
   toModelOutput: ({ output }: { readonly output: number }) => [{ type: "text" as const, text: String(output) }],
 }
 const declared: AI.Tool<typeof sum.input, typeof Schema.Number> = AI.tool(sum)
@@ -108,7 +108,7 @@ toDefinitions([declared, effectSum, promiseSum, AI.tool({ name: "dynamic", descr
 
 // @ts-expect-error The Effect tool's execute returns an Effect.
 tool({ ...sum, execute: ({ a, b }) => a + b })
-// @ts-expect-error The execute result must match `success`.
+// @ts-expect-error The execute result must match `output`.
 AI.tool({ ...sum, execute: async () => "3" })
 
 type Equal<A, B> = [A, B] extends [B, A] ? true : false
@@ -117,7 +117,7 @@ tool({
   name: "raw",
   description: "Raw JSON Schema input.",
   input: raw,
-  outputSchema: { type: "object" },
+  output: { type: "object" },
   execute: (input) => Effect.succeed(true satisfies Equal<typeof input, unknown>),
 })
 AI.tool({ name: "raw", description: "Raw JSON Schema input.", input: raw, execute: (input) => input })
@@ -125,7 +125,11 @@ AI.tool({ name: "raw", description: "Raw JSON Schema input.", input: raw, execut
 tool({ name: "old", description: "Old option.", parameters: Schema.String })
 // @ts-expect-error `jsonSchema` is now `input`.
 AI.tool({ name: "old", description: "Old option.", jsonSchema: raw })
-// @ts-expect-error A JSON Schema result goes with a JSON Schema `input`; an Effect Schema `input` takes `success`.
-tool({ name: "mixed", description: "Mixed.", input: Schema.String, outputSchema: { type: "object" } })
-// @ts-expect-error `success` validates an Effect Schema `input`'s result; a JSON Schema `input` takes `outputSchema`.
-AI.tool({ name: "mixed", description: "Mixed.", input: raw, success: Schema.String })
+// @ts-expect-error `success` is now `output`.
+tool({ name: "old", description: "Old option.", input: Schema.String, success: Schema.String })
+// @ts-expect-error `outputSchema` is now `output`.
+AI.tool({ name: "old", description: "Old option.", input: raw, outputSchema: { type: "object" } })
+// @ts-expect-error A JSON Schema `output` goes with a JSON Schema `input`; an Effect Schema `input` takes an Effect Schema `output`.
+tool({ name: "mixed", description: "Mixed.", input: Schema.String, output: { type: "object" } })
+// @ts-expect-error An Effect Schema `output` goes with an Effect Schema `input`; a JSON Schema `input` takes a JSON Schema `output`.
+AI.tool({ name: "mixed", description: "Mixed.", input: raw, output: Schema.String })

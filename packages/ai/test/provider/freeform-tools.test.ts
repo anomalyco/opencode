@@ -26,7 +26,7 @@ const tools = (freeform?: Freeform) =>
       name: "run",
       description: "Run code",
       input: Schema.Struct({ code: Schema.String }),
-      success: Schema.String,
+      output: Schema.String,
       freeform,
     }),
   ])
@@ -324,7 +324,7 @@ describe("freeform tools", () => {
         timeout: Schema.optionalKey(Schema.Number.check(Schema.isInt())),
         background: Schema.optionalKey(Schema.Boolean),
       }),
-      success: Schema.String,
+      output: Schema.String,
       freeform: { type: "text", field: "code" },
     }),
   ])
