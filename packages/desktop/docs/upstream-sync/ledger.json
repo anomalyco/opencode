@@ -2,12 +2,12 @@
   "generated_at": "2026-11-30",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "e19c80c5053951a84c59457fbf60726a4bd83335",
+  "upstream_head": "45577dc99fcddb4a0b8bf351f8b945b75b03fe27",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "d63aa71a4c",
-  "post_1114_commit_count": 955,
-  "post_1114_in_ledger": 352,
+  "rune_desktop_head": "59d619ddb5",
+  "post_1114_commit_count": 956,
+  "post_1114_in_ledger": 353,
   "post_1114_skipped": 603,
   "post_1114_skipped_breakdown": {
     "test-only": 45,
@@ -18,10 +18,10 @@
     "server-core-ai-codemode-internal": 363
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 373,
+  "total_ledger_rows": 374,
   "status_counts": {
     "have it": 275,
-    "not applicable": 95,
+    "not applicable": 96,
     "differs on purpose": 1,
     "partly": 1,
     "missing": 1
@@ -9446,6 +9446,27 @@
       "risks": "none",
       "workstream": "UPSTREAM",
       "open_pr": "#1840"
+    },
+    {
+      "id": "UP-353",
+      "window": "post-1120",
+      "pr": 67330,
+      "sha": "45577dc99f",
+      "title": "fix(ui): let selects and menus render on the server",
+      "merged": "2026-11-30",
+      "packages": [
+        "ui"
+      ],
+      "main_files": [
+        "packages/ui/src/context/overlay-focus.tsx"
+      ],
+      "summary": "Adds typeof window === undefined SSR guards to retainOpenGesture and releaseOpenGesture in packages/ui/src/context/overlay-focus.tsx so Console site prerendering mounts selects and menus without throwing.",
+      "size": "XS",
+      "status": "not applicable",
+      "status_evidence": "Not applicable to Rune desktop: adds two SSR guards (if (typeof window === 'undefined') return) in packages/ui/src/context/overlay-focus.tsx:36,44 (+ unit test) for SolidJS server-side rendering of the Console site; zero desktop runtime change.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
     }
   ],
   "browser_security_review": {
