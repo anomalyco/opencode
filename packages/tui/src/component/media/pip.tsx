@@ -4,7 +4,6 @@ import { batch, createEffect, createSignal, Match, on, Show, Switch } from "soli
 import { Keymap } from "../../context/keymap"
 import { MEDIA_PIP_Z_INDEX, useMedia, type MediaPipRequest } from "../../context/media"
 import { useTheme } from "../../context/theme"
-import { useDialog } from "../../ui/dialog"
 import { mediaName } from "./model"
 import { Control, createTransport, TransportControls } from "./seek-bar"
 import { createVideoFile } from "./source"
@@ -13,7 +12,6 @@ import { createMediaClick } from "./tile"
 /** The floating mini player, shown while `useMedia().pip()` is set. It never takes keyboard focus. */
 export function MediaPip(props: { pip: MediaPipRequest }) {
   const media = useMedia()
-  const dialog = useDialog()
   const renderer = useRenderer()
   const dimensions = useTerminalDimensions()
   const theme = useTheme()
@@ -80,23 +78,13 @@ export function MediaPip(props: { pip: MediaPipRequest }) {
   )
 
   const commands = [
-    { id: "media.pip.toggle", title: "play or pause", run: transport.toggle },
-    { id: "media.pip.expand", title: "open in viewer", run: expand },
-    { id: "media.pip.close", title: "close", run: media.closePip },
+    { id: "media.pip.toggle", title: "Picture-in-picture: play or pause", run: transport.toggle },
+    { id: "media.pip.expand", title: "Picture-in-picture: open in viewer", run: expand },
+    { id: "media.pip.close", title: "Picture-in-picture: close", run: media.closePip },
   ]
   Keymap.createLayer(() => ({
     mode: "global",
-    commands: commands.map((command) => ({
-      id: command.id,
-      title: `Picture-in-picture: ${command.title}`,
-      group: "Media",
-      palette: true,
-      bind: false,
-      run: () => {
-        command.run()
-        if (dialog.stack.length > 0) dialog.clear()
-      },
-    })),
+    commands: commands.map((command) => ({ ...command, group: "Media", palette: true, bind: false })),
   }))
   Keymap.createLayer(() => ({ bindings: commands.map((command) => command.id) }))
 
