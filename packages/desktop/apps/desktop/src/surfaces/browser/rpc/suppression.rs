@@ -1,14 +1,42 @@
 //! Legacy `rune_mcp` `browser_*` suppression and one-shot local RPC capability probing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use opencode_kit::browser_rpc::{AttachState, BlockReason, LocationRef};
 use opencode_kit::client::Server;
+use opencode_kit::model::BrowserGrant;
 use opencode_kit::servers::ServerKey;
 
 use super::{BROWSER_RPC, BrowserRpcState, ServerRpcVerdict, WorkerMsg, live_server_clone};
 use crate::App;
 
+/// Whether legacy local `browser_*` MCP tools must be refused for one specific session on
+/// `server_key`: true while this window's attachment is active / replaced / in short transient
+/// reconnect, or while the server reports `BrowserGrant::Held` (this window or another desktop).
+/// Unattached sessions (unopened tabs, subagents, failed attaches) return `false` so they fall
+/// back to legacy `browser_*` instead of getting zero browser tools.
+pub(super) fn session_suppressed(
+    app: &App,
+    st: &BrowserRpcState,
+    server_key: &ServerKey,
+    session_id: &str,
+) -> bool {
+    if st
+        .sessions
+        .iter()
+        .any(|((k, sid), att)| k == server_key && sid == session_id && att.attach.suppresses_local_mcp())
+    {
+        return true;
+    }
+    if crate::servers::runtime::active(app) == server_key
+        && app.session(session_id).is_some_and(|info| info.browser == BrowserGrant::Held)
+    {
+        return true;
+    }
+    false
+}
+
+/// Fail-closed server-level suppression fallback used only for unscoped callers (`session_id == None`).
 pub(super) fn server_suppressed(st: &BrowserRpcState, server_key: &ServerKey) -> bool {
     let mut any_proven_legacy = false;
     for ((k, _), att) in &st.sessions {
@@ -131,38 +159,36 @@ pub(super) fn sync_mcp_suppression(app: &mut App) {
         }
     }
 
-    let mut keys: BTreeMap<ServerKey, Server> = BTreeMap::new();
-    for (k, (srv, _, _)) in &st.server_verdicts {
-        keys.insert(k.clone(), srv.clone());
+    let mut current: BTreeMap<ServerKey, (Server, BTreeSet<String>)> = BTreeMap::new();
+    for ((k, sid), att) in &st.sessions {
+        if att.attach.suppresses_local_mcp() {
+            current
+                .entry(k.clone())
+                .or_insert_with(|| (att.server.clone(), BTreeSet::new()))
+                .1
+                .insert(sid.clone());
+        }
     }
-    for ((k, _), att) in &st.sessions {
-        keys.entry(k.clone()).or_insert_with(|| att.server.clone());
-    }
-    let mut current: BTreeMap<ServerKey, (Server, bool)> = BTreeMap::new();
-    for (k, srv) in keys {
-        let suppressed = server_suppressed(st, &k);
-        current.insert(k, (srv, suppressed));
-    }
-    let mut updates: Vec<(Server, Option<bool>)> = Vec::new();
-    for (k, (srv, suppressed)) in &current {
+    let mut updates: Vec<(Server, BTreeSet<String>)> = Vec::new();
+    for (k, (srv, sessions)) in &current {
         match st.mcp_suppressed.get(k) {
             Some((prev_srv, _)) if prev_srv.endpoint_key() != srv.endpoint_key() => {
-                updates.push((prev_srv.clone(), None));
-                updates.push((srv.clone(), Some(*suppressed)));
+                updates.push((prev_srv.clone(), BTreeSet::new()));
+                updates.push((srv.clone(), sessions.clone()));
             }
-            Some((_, prev_s)) if *prev_s == *suppressed => {}
+            Some((_, prev_s)) if prev_s == sessions => {}
             _ => {
-                updates.push((srv.clone(), Some(*suppressed)));
+                updates.push((srv.clone(), sessions.clone()));
             }
         }
     }
     for (k, (srv, _)) in &st.mcp_suppressed {
         if !current.contains_key(k) {
-            updates.push((srv.clone(), None));
+            updates.push((srv.clone(), BTreeSet::new()));
         }
     }
     st.mcp_suppressed = current;
-    for (srv, suppressed) in updates {
-        crate::rune_mcp::set_browser_rpc_attached(window_id, &srv, suppressed);
+    for (srv, sessions) in updates {
+        crate::rune_mcp::set_browser_rpc_attached_sessions(window_id, &srv, sessions);
     }
 }

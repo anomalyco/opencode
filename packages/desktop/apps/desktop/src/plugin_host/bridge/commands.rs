@@ -141,31 +141,33 @@ end
 "#;
 
 /// Runs an MCP tool's `call` and answers the call with what it returns or raises, whenever
-/// that is, recording the coroutine's `sessionId` in the VM registry while it runs.
+/// that is, recording the coroutine's target `sessionId` and original calling `callerId` in the VM
+/// registry while it runs.
 const TOOL: &str = r#"
-local finish, sessions = ...
-return function(f, id, args, context)
+local finish, sessions, callers = ...
+return function(f, id, args, context, callerId)
     local th = coroutine.running()
-    sessions[th] = if type(context) == "table" and type(context.sessionId) == "string" then context.sessionId else false
+    local target = if type(context) == "table" and type(context.sessionId) == "string" then context.sessionId else false
+    sessions[th] = target
+    callers[th] = if type(callerId) == "string" then callerId else target
     local ok, value = pcall(f, args, context)
     sessions[th] = nil
+    callers[th] = nil
     finish(id, ok, value)
 end
 "#;
 
-/// Session scope for the running Luau coroutine: `(Some(sid), _)` inside an MCP tool call, else
-/// `(None, in_flight)` with any in-flight MCP tool session IDs in this VM.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn current_tool_scope(lua: &mlua::Lua) -> (Option<Option<String>>, Vec<String>) {
-    let Ok(Some(sessions)) = lua.named_registry_value::<Option<mlua::Table>>("opencode.tool.sessions") else {
+fn read_tool_registry(lua: &mlua::Lua, key: &str) -> (Option<Option<String>>, Vec<String>) {
+    let Ok(Some(tbl)) = lua.named_registry_value::<Option<mlua::Table>>(key) else {
         return (None, Vec::new());
     };
-    let current = match sessions.raw_get::<mlua::Value>(lua.current_thread()) {
+    let current = match tbl.raw_get::<mlua::Value>(lua.current_thread()) {
         Ok(mlua::Value::String(s)) => Some(Some(s.to_string_lossy())),
         Ok(mlua::Value::Boolean(false)) => Some(None),
         _ => None,
     };
-    let in_flight = sessions
+    let in_flight = tbl
         .pairs::<mlua::Value, mlua::Value>()
         .flatten()
         .filter_map(|(_, v)| match v {
@@ -174,6 +176,20 @@ pub fn current_tool_scope(lua: &mlua::Lua) -> (Option<Option<String>>, Vec<Strin
         })
         .collect();
     (current, in_flight)
+}
+
+/// Target session scope for the running Luau coroutine: `(Some(sid), _)` inside an MCP tool call,
+/// else `(None, in_flight)` with any in-flight MCP tool target session IDs in this VM.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn current_tool_scope(lua: &mlua::Lua) -> (Option<Option<String>>, Vec<String>) {
+    read_tool_registry(lua, "opencode.tool.sessions")
+}
+
+/// Original calling MCP session ID (which may be a child subagent of the target tab) for the
+/// running Luau coroutine, used for per-session `experimental.browser` suppression checks.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn current_tool_caller(lua: &mlua::Lua) -> (Option<Option<String>>, Vec<String>) {
+    read_tool_registry(lua, "opencode.tool.callers")
 }
 
 /// The VM's `source` wrapper, made once and kept under `name` in its registry.
@@ -193,12 +209,18 @@ fn wrapper(lua: &mlua::Lua, name: &str, source: &str) -> mlua::Result<Function> 
             call.respond(tool_result(lua, ok, value));
             Ok(())
         })?;
-        let sessions = lua.create_table()?;
-        let meta = lua.create_table()?;
-        meta.raw_set("__mode", "k")?;
-        sessions.set_metatable(Some(meta))?;
+        let make_weak = || -> mlua::Result<mlua::Table> {
+            let tbl = lua.create_table()?;
+            let meta = lua.create_table()?;
+            meta.raw_set("__mode", "k")?;
+            tbl.set_metatable(Some(meta))?;
+            Ok(tbl)
+        };
+        let sessions = make_weak()?;
+        let callers = make_weak()?;
         lua.set_named_registry_value("opencode.tool.sessions", &sessions)?;
-        lua.load(source).set_name(format!("={name}")).call((host, sessions))?
+        lua.set_named_registry_value("opencode.tool.callers", &callers)?;
+        lua.load(source).set_name(format!("={name}")).call((host, sessions, callers))?
     };
     lua.set_named_registry_value(name, &f)?;
     Ok(f)
@@ -459,11 +481,12 @@ pub fn mcp_call(app: &mut App, call: McpCall, session: &str, directory: &str, tx
         }
     };
     let input = services::json_to_data(&call.arguments);
+    let caller = call.session_id.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| session.to_owned());
     let context = map([("sessionId", Data::String(session.to_owned())), ("directory", Data::String(directory.to_owned()))]);
     let id = app.plugins.next_mcp_call.get() + 1;
     app.plugins.next_mcp_call.set(id);
     app.plugins.mcp_calls.borrow_mut().insert(id, (call, rune::time::Instant::now() + TOOL_TIMEOUT));
-    if let Err(e) = cx::enter(app, || script.spawn_fn(&wrap, (f, id, input, context), Some(&mut *tx)))
+    if let Err(e) = cx::enter(app, || script.spawn_fn(&wrap, (f, id, input, context, caller), Some(&mut *tx)))
         && let Some((call, _)) = app.plugins.mcp_calls.borrow_mut().remove(&id)
     {
         call.respond(McpResult::error(e.message));

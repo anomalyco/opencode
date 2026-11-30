@@ -40,12 +40,20 @@ pub fn is_browser_tool(name: &str) -> bool {
     name.starts_with("browser_")
 }
 
-/// Announces whether `window_id` currently suppresses local `browser_*` tools on `server`
-/// (because `experimental.browser` v4 is attached or in sticky transient reconnect), updating
-/// `ClientMcp::set_tools` (`notifications/tools/list_changed`) in place without affecting other
-/// windows attached to the same endpoint.
-pub fn set_browser_rpc_attached(window_id: u64, server: &Server, suppressed: Option<bool>) {
-    global_hub().set_browser_rpc_attached(window_id, server, suppressed);
+/// Updates the set of session IDs on `server` for which `window_id` currently suppresses legacy
+/// local `browser_*` MCP calls (because those sessions are attached to `experimental.browser` v4
+/// or in short transient reconnect).
+///
+/// Local servers keep `browser_*` listed in `tools/list` so unattached sessions (unopened tabs,
+/// subagents, or sessions whose attach failed) can fall back to legacy tools, while attached
+/// sessions are refused per session at call time. Remote servers still drop `browser_*` from
+/// `tools/list` and refuse every call unconditionally.
+pub fn set_browser_rpc_attached_sessions(
+    window_id: u64,
+    server: &Server,
+    sessions: BTreeSet<String>,
+) {
+    global_hub().set_browser_rpc_attached_sessions(window_id, server, sessions);
 }
 
 static NEXT_WINDOW_ID: AtomicU64 = AtomicU64::new(1);
@@ -140,11 +148,9 @@ struct HubInner {
     /// Open connections and whether `browser_*` tools were suppressed in the last pushed catalog.
     connections: HashMap<FolderKey, (ClientMcp, bool)>,
     routers: HashMap<EndpointKey, Sender<McpCall>>,
-    /// `(window_id, EndpointKey)` pairs actively suppressing legacy `browser_*` tools.
-    browser_rpc_attached: HashSet<(u64, EndpointKey)>,
-    /// `(window_id, EndpointKey)` pairs where `experimental.browser` was explicitly proven
-    /// `Unsupported` or `Unavailable` (legacy `browser_*` fails closed until present here).
-    legacy_browser_allowed: HashSet<(u64, EndpointKey)>,
+    /// Per `(window_id, EndpointKey)` set of session IDs actively suppressing legacy `browser_*`
+    /// calls because `experimental.browser` v4 is attached (or in short transient reconnect).
+    browser_rpc_attached: HashMap<(u64, EndpointKey), BTreeSet<String>>,
     /// The plugin tools generation the open connections listed (`tools::generation`).
     tools_generation: u64,
     reconnect_min: Duration,
@@ -168,8 +174,7 @@ impl RuneMcpHub {
                 windows: HashMap::new(),
                 connections: HashMap::new(),
                 routers: HashMap::new(),
-                browser_rpc_attached: HashSet::new(),
-                legacy_browser_allowed: HashSet::new(),
+                browser_rpc_attached: HashMap::new(),
                 tools_generation: tools::generation(),
                 reconnect_min,
                 reconnect_max,
@@ -178,39 +183,24 @@ impl RuneMcpHub {
         })
     }
 
-    /// Updates `(window_id, server)` suppression vote: `Some(true)` suppresses legacy `browser_*`,
-    /// `Some(false)` marks `server` proven `Unsupported`/`Unavailable`, and `None` clears the
-    /// window's vote (reverting to fail-closed if no other window proved legacy fallback).
-    pub fn set_browser_rpc_attached(self: &Arc<Self>, window_id: u64, server: &Server, suppressed: Option<bool>) {
+    /// Updates `(window_id, server)`'s per-session `experimental.browser` v4 suppression set.
+    /// An empty set clears the window's entry for `server`.
+    pub fn set_browser_rpc_attached_sessions(
+        self: &Arc<Self>,
+        window_id: u64,
+        server: &Server,
+        sessions: BTreeSet<String>,
+    ) {
         let ep = server.endpoint_key();
-        let to_drop = {
-            let mut inner = lock(&self.inner);
-            let changed = match suppressed {
-                Some(true) => {
-                    let a = inner.browser_rpc_attached.insert((window_id, ep.clone()));
-                    let b = inner.legacy_browser_allowed.remove(&(window_id, ep));
-                    a || b
-                }
-                Some(false) => {
-                    let a = inner.browser_rpc_attached.remove(&(window_id, ep.clone()));
-                    let b = inner.legacy_browser_allowed.insert((window_id, ep));
-                    a || b
-                }
-                None => {
-                    let a = inner.browser_rpc_attached.remove(&(window_id, ep.clone()));
-                    let b = inner.legacy_browser_allowed.remove(&(window_id, ep));
-                    a || b
-                }
-            };
-            if !changed {
-                return;
-            }
-            Self::reconcile_locked(self, &mut inner)
-        };
-        close_later(to_drop);
+        let mut inner = lock(&self.inner);
+        if sessions.is_empty() {
+            inner.browser_rpc_attached.remove(&(window_id, ep));
+        } else {
+            inner.browser_rpc_attached.insert((window_id, ep), sessions);
+        }
     }
 
-    fn browser_tools_refusal(&self, server: &Server) -> Option<&'static str> {
+    fn browser_tools_refusal(&self, server: &Server, session_id: Option<&str>) -> Option<&'static str> {
         if !server.is_local() {
             return Some(REMOTE_BROWSER_MCP_ERROR);
         }
@@ -223,9 +213,12 @@ impl RuneMcpHub {
         if any_remote {
             return Some(REMOTE_BROWSER_MCP_ERROR);
         }
-        let suppressed = inner.browser_rpc_attached.iter().any(|(_, k)| *k == ep)
-            || !inner.legacy_browser_allowed.iter().any(|(_, k)| *k == ep);
-        suppressed.then_some(RPC_ATTACHED_BROWSER_MCP_ERROR)
+        let sid = session_id.filter(|s| !s.is_empty())?;
+        let attached = inner
+            .browser_rpc_attached
+            .iter()
+            .any(|((_, k), sessions)| *k == ep && sessions.contains(sid));
+        attached.then_some(RPC_ATTACHED_BROWSER_MCP_ERROR)
     }
 
     /// The window shows `entry`'s server now. Its entries for the other servers it still has tabs on
@@ -252,15 +245,9 @@ impl RuneMcpHub {
         let to_drop = {
             let mut inner = lock(&self.inner);
             let before_w = inner.windows.len();
-            let before_s = inner.browser_rpc_attached.len();
-            let before_l = inner.legacy_browser_allowed.len();
             inner.windows.retain(|(w, _), _| *w != window_id);
-            inner.browser_rpc_attached.retain(|(w, _)| *w != window_id);
-            inner.legacy_browser_allowed.retain(|(w, _)| *w != window_id);
-            if inner.windows.len() == before_w
-                && inner.browser_rpc_attached.len() == before_s
-                && inner.legacy_browser_allowed.len() == before_l
-            {
+            inner.browser_rpc_attached.retain(|(w, _), _| *w != window_id);
+            if inner.windows.len() == before_w {
                 return;
             }
             Self::reconcile_locked(self, &mut inner)
@@ -293,11 +280,11 @@ impl RuneMcpHub {
             .filter(|t| !is_browser_tool(&t.name))
             .cloned()
             .collect();
-        let suppress_for = |ep: &EndpointKey| -> bool {
-            remote_endpoints.contains(ep)
-                || inner.browser_rpc_attached.iter().any(|(_, k)| k == ep)
-                || !inner.legacy_browser_allowed.iter().any(|(_, k)| k == ep)
-        };
+        // Drop legacy `browser_*` from `tools/list` on remote servers (security boundary: no local
+        // network access without tunnel confinement). Keep them listed on local servers so
+        // unattached sessions (unopened tabs, subagents, failed attaches) can fall back to them,
+        // while attached sessions are refused per session at call time.
+        let suppress_for = |ep: &EndpointKey| -> bool { remote_endpoints.contains(ep) };
 
         // OpenCode's attached MCP client refreshes on `notifications/tools/list_changed`
         // (`packages/core/src/mcp/index.ts` `attach`), so open connections announce the new list
@@ -391,9 +378,10 @@ fn route(weak_hub: &Weak<RuneMcpHub>, server: &Server, parent_cache: &mut HashMa
         return ControlFlow::Break(());
     };
     // Hard enforcement at execution time (not merely hiding from `tools/list`): refuse `browser_*`
-    // and raw `browser_cdp` on remote servers and on servers attached via `experimental.browser` v4.
+    // and raw `browser_cdp` unconditionally on remote servers, and per session on local servers
+    // when that session is attached via `experimental.browser` v4.
     if is_browser_tool(&call.name)
-        && let Some(reason) = hub.browser_tools_refusal(server)
+        && let Some(reason) = hub.browser_tools_refusal(server, call.session_id.as_deref())
     {
         call.respond(McpResult::error(reason));
         return ControlFlow::Continue(());

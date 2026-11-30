@@ -191,11 +191,27 @@ impl AttachMachine {
     }
 
     /// Whether local `rune_mcp` `browser_*` / `browser_cdp` tools must stay suppressed for this
-    /// session: fail closed across every state (`Idle`, `Connecting`, `Attached`, `Backoff`,
-    /// `Blocked::*`, `Closed`) and allow legacy fallback ONLY once the server is proven
-    /// `Unsupported` (older `v2.2.6`/`v2.3.0`) or `Unavailable` (browser plugin disabled).
+    /// session: true while attached (`Attached`), held by another desktop window
+    /// (`Blocked::Replaced`), or in short transient reconnect (`Connecting`/`Loading`/`Backoff`
+    /// after a prior attach with `failures <= 2`). Unattached sessions (`Idle`, cold
+    /// `Connecting`/`Loading`/`Backoff`, `Unsupported`, `Unavailable`, `Blocked::Missing`,
+    /// `Closed`) return `false` so they fall back to legacy `browser_*` instead of getting zero
+    /// browser tools.
     pub fn suppresses_local_mcp(&self) -> bool {
-        !matches!(self.state, AttachState::Unsupported | AttachState::Unavailable)
+        match self.state {
+            AttachState::Attached { .. }
+            | AttachState::Blocked { reason: BlockReason::Replaced } => true,
+            AttachState::Connecting { failures, .. }
+            | AttachState::Loading { failures, .. }
+            | AttachState::Backoff { failures, .. } => self.ever_attached && failures <= 2,
+            AttachState::Idle
+            | AttachState::Unavailable
+            | AttachState::Unsupported
+            | AttachState::Blocked {
+                reason: BlockReason::Missing | BlockReason::RemoteUnproxied,
+            }
+            | AttachState::Closed => false,
+        }
     }
 
     pub fn is_connecting(&self) -> bool {

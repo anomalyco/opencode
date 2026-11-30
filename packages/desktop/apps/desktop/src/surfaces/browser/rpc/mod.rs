@@ -35,7 +35,7 @@ use self::session::SessionAttachment;
 pub use self::tunnel::grant_remote_navigation;
 use self::start_gate::{StartWaiter, drain_start_waiters};
 pub use self::start_gate::{hold_start_gate, release_start_waiters};
-use self::suppression::{maybe_start_capability_probe, server_suppressed, sync_mcp_suppression};
+use self::suppression::{maybe_start_capability_probe, server_suppressed, session_suppressed, sync_mcp_suppression};
 use crate::{App, Route, Source};
 
 pub static BROWSER_RPC: Slot<BrowserRpcState> = Slot::new();
@@ -113,7 +113,7 @@ pub struct BrowserRpcState {
     /// sessions/tab close/slow SSE until reconnect or `plugin.updated`).
     server_verdicts: BTreeMap<ServerKey, (Server, u64, ServerRpcVerdict)>,
     probe_gen: u64,
-    mcp_suppressed: BTreeMap<ServerKey, (Server, bool)>,
+    mcp_suppressed: BTreeMap<ServerKey, (Server, BTreeSet<String>)>,
     tunnels: tunnel::RemoteTunnelManager,
     worker_tx: Sender<WorkerMsg>,
     worker_rx: Receiver<WorkerMsg>,
@@ -153,14 +153,17 @@ impl Default for BrowserRpcState {
 }
 
 /// Whether legacy local `browser_*` MCP tools must be suppressed on `server_key` / `session_id`:
-/// fail closed on live servers until the server is proven `Unsupported` or `Unavailable` (via
-/// session attach or one-shot capability probe), keeping `LegacyAllowed` sticky per window
-/// endpoint until reconnect or `plugin.updated`.
-pub fn is_mcp_browser_suppressed(app: &App, server_key: &ServerKey, _session_id: Option<&str>) -> bool {
+/// per-session when `session_id` is known (only attached/reconnecting/`BrowserGrant::Held`
+/// sessions), falling back to fail-closed server suppression when `session_id` is `None`.
+pub fn is_mcp_browser_suppressed(app: &App, server_key: &ServerKey, session_id: Option<&str>) -> bool {
     if !app.live() {
         return false;
     }
-    server_suppressed(app.kernel.slots.get(&BROWSER_RPC), server_key)
+    let st = app.kernel.slots.get(&BROWSER_RPC);
+    match session_id {
+        Some(sid) => session_suppressed(app, st, server_key, sid),
+        None => server_suppressed(st, server_key),
+    }
 }
 
 /// Returns the owning `ServerKey` of any session tracked in `BROWSER_RPC` (including background

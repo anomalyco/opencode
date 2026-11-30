@@ -14,7 +14,7 @@
 
 use mlua::Lua;
 
-use super::super::super::commands::current_tool_scope;
+use super::super::super::commands::{current_tool_caller, current_tool_scope};
 use super::super::super::vm::Vmx;
 use crate::App;
 
@@ -24,6 +24,8 @@ pub(super) struct TabScope {
     pub plugin_id: String,
     pub tool_sid: Option<Option<String>>,
     pub in_flight: Vec<String>,
+    pub tool_caller: Option<Option<String>>,
+    pub in_flight_callers: Vec<String>,
 }
 
 impl TabScope {
@@ -33,7 +35,8 @@ impl TabScope {
             .map(|vmx| (vmx.half.is_builtin("browser"), vmx.half.id.to_string()))
             .unwrap_or((false, String::new()));
         let (tool_sid, in_flight) = current_tool_scope(lua);
-        Self { is_builtin_browser, plugin_id, tool_sid, in_flight }
+        let (tool_caller, in_flight_callers) = current_tool_caller(lua);
+        Self { is_builtin_browser, plugin_id, tool_sid, in_flight, tool_caller, in_flight_callers }
     }
 
     /// Returns the controlling driver when this caller is an MCP tool (`Agent`) or a third-party
@@ -98,7 +101,7 @@ impl TabScope {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let suppressed = match &self.tool_sid {
+            let suppressed = match &self.tool_caller {
                 Some(caller_opt) => crate::surfaces::browser::rpc::is_mcp_browser_suppressed(
                     app,
                     server_key,
@@ -109,7 +112,7 @@ impl TabScope {
                         app,
                         server_key,
                         app.active_session_id(),
-                    ) || self.in_flight.iter().any(|sid| {
+                    ) || self.in_flight_callers.iter().any(|sid| {
                         crate::surfaces::browser::rpc::is_mcp_browser_suppressed(
                             app,
                             server_key,

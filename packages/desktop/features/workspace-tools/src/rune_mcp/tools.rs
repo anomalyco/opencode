@@ -48,8 +48,9 @@ pub fn generation() -> u64 {
 /// Routes `call` to the plugin whose tool it names, in this window.
 pub(super) fn execute(host: &mut dyn RuneMcpHost, sid: &str, call: McpCall, tx: &mut Tx) {
     let name = call.name.clone();
+    let caller = call.session_id.as_deref().filter(|s| !s.is_empty()).unwrap_or(sid);
     if super::is_browser_tool(&name)
-        && let Some(reason) = host.browser_mcp_refusal(sid)
+        && let Some(reason) = host.browser_mcp_refusal(caller)
     {
         call.respond(McpResult::error(reason));
         return;
