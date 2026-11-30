@@ -131,8 +131,8 @@ export function permissionPresentation(
   if (action === "doom_loop") {
     return {
       icon: "⟳",
-      title: "Continue after repeated failures",
-      lines: ["This keeps the session running despite repeated failures."],
+      title: "Continue after repeated tool calls",
+      lines: ["This keeps the session running despite a suspected tool-call loop."],
     }
   }
 
