@@ -1425,13 +1425,20 @@ export const layer = (options?: Options) =>
           return yield* target.entry.connection.recovering(target.client, call).pipe(failed("server"))
         }),
         instructions: Effect.fn("MCP.instructions")(function* () {
+          // An attached client's instructions speak for its name, as its tools do; the newest live one serves.
+          const clients = Array.from(attached).flatMap(([server, stack]) => {
+            const instructions = stack.at(-1)?.client.instructions
+            return instructions ? [{ server, instructions }] : []
+          })
+          const replaced = new Set(clients.map((client) => client.server))
           return Array.from(entries)
             .flatMap(([server, entry]) => {
               const instructions = entry.connection.client?.instructions ?? entry.retained?.instructions
               // A server that offers skills says what it needs to in them. Dynamic skills aren't registered.
               if (!instructions || entry.connection.skills?.some((skill) => skill.resources !== "dynamic")) return []
-              return [{ server, instructions }]
+              return replaced.has(server) ? [] : [{ server, instructions }]
             })
+            .concat(clients)
             .toSorted((a, b) => a.server.localeCompare(b.server))
         }),
         prompts: Effect.fn("MCP.prompts")(function* () {
