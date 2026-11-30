@@ -1,7 +1,7 @@
 export * as ConfigExperimental from "./experimental.js"
 
 import { Record, Schema } from "effect"
-import { NonNegativeInt, optional } from "../schema.js"
+import { NonNegativeInt, PositiveInt, optional } from "../schema.js"
 import { ConfigFlag } from "./flag.js"
 import { ConfigModel } from "./model.js"
 import { ConfigPolicy } from "./policy.js"
@@ -60,6 +60,24 @@ export class Info extends Schema.Class<Info>("ConfigExperimental.Info")({
   subagent_depth: NonNegativeInt.pipe(optional).annotate({
     description: "Maximum subagent nesting depth. Defaults to 1.",
   }),
+  codemode_agent_limits: Schema.Struct({
+    agent_concurrency: PositiveInt.pipe(optional).annotate({
+      description: "Maximum concurrent agent() calls in one Code Mode script. Defaults to 64.",
+    }),
+    agent_total: PositiveInt.pipe(optional).annotate({
+      description: "Maximum total agent() calls started by one Code Mode script. Defaults to 500.",
+    }),
+    llm_concurrency: PositiveInt.pipe(optional).annotate({
+      description: "Maximum concurrent llm() calls in one Code Mode script. Defaults to 128.",
+    }),
+    llm_total: PositiveInt.pipe(optional).annotate({
+      description: "Maximum total llm() calls started by one Code Mode script. Defaults to 2000.",
+    }),
+  })
+    .pipe(optional)
+    .annotate({
+      description: "Per-script concurrency and total call limits for Code Mode agent() and llm().",
+    }),
   location_idle_timeout: Schema.Union([Schema.DurationFromString, Schema.Literal(false)])
     .pipe(optional)
     .annotate({

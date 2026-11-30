@@ -89,7 +89,7 @@ Calls run concurrently when you start them before awaiting:
 const results = await Promise.all(files.map((file) => agent(`Review ${file}`, { schema: Findings })))
 ```
 
-- At most 16 agents and 32 `llm()` calls run at once; the rest wait their turn. A script may start 100 agents and 500 `llm()` calls in total.
+- Concurrency and total call caps follow the limits in your instructions (defaults: 64 agents and 128 `llm()` calls at once; 500 agents and 2000 `llm()` calls in total, configurable via `experimental.codemode_agent_limits`).
 - `Promise.all` rejects on the first failure. Use `Promise.allSettled` when some may fail and the rest are still useful.
 - After any call hits a usage or rate limit, no more calls start: they would fail the same way.
 

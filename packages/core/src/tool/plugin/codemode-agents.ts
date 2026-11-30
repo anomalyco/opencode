@@ -3,6 +3,7 @@
 export * as CodeModeAgentsPlugin from "./codemode-agents.js"
 
 import { ToolFailure } from "@opencode/ai/effect"
+import type { Entry as ConfigEntry } from "@opencode/schema/config"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
 import { Effect, Result, type Schema } from "effect"
@@ -231,9 +232,12 @@ export const Plugin = {
       return yield* attempt(undefined, LLM_ATTEMPTS)
     })
 
+    const limits = config.entries().pipe(Effect.map(mergeLimits))
+
     yield* registry.register({
       agent: (input, execution) => agent(input, execution).pipe(Effect.mapError(callError)),
       llm: (input, execution) => llm(input, execution).pipe(Effect.mapError(callError)),
+      limits,
     })
 
     yield* skills.transform((editor) => {
@@ -302,3 +306,23 @@ const frame = (prompt: string, structured: boolean) =>
     "Task:",
     prompt,
   ].join("\n")
+
+/** Merges `experimental.codemode_agent_limits` across config layers so an unrelated `experimental` key or partial override does not wipe earlier fields. */
+export function mergeLimits(entries: readonly ConfigEntry[]): CodeModeAgents.Limits {
+  const merged: {
+    agent_concurrency?: number
+    agent_total?: number
+    llm_concurrency?: number
+    llm_total?: number
+  } = {}
+  for (const entry of entries) {
+    if (entry.type !== "document") continue
+    const limits = entry.info.experimental?.codemode_agent_limits
+    if (!limits) continue
+    if (limits.agent_concurrency !== undefined) merged.agent_concurrency = limits.agent_concurrency
+    if (limits.agent_total !== undefined) merged.agent_total = limits.agent_total
+    if (limits.llm_concurrency !== undefined) merged.llm_concurrency = limits.llm_concurrency
+    if (limits.llm_total !== undefined) merged.llm_total = limits.llm_total
+  }
+  return CodeModeAgents.resolveLimits(merged)
+}

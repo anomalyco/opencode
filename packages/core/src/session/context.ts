@@ -196,6 +196,9 @@ const layer = Layer.effect(
       const cwd = yield* sessionCwd.current(session.id)
       const loaded = yield* Effect.all(
         {
+          codeModeAgentLimits: codeModeAgents
+            ? agentRunner.current.pipe(Effect.flatMap((impl) => impl?.limits ?? Effect.succeed(CodeModeAgents.LIMITS)))
+            : Effect.succeed(CodeModeAgents.LIMITS),
           builtins: builtins.load({ cwd: cwd && SessionCwd.describe(cwd, environment.id) }),
           cwd: cwdInstructions.load(cwd, session.id),
           discovery: discovery.load(),
@@ -215,7 +218,10 @@ const layer = Layer.effect(
         // the date and environment, which vary by day and directory.
         instructions: Instructions.combine([
           CodeModeInstructions.make(tools.codeModeCatalog),
-          CodeModeAgents.instructions(codeModeAgents && tools.codeModeCatalog !== undefined),
+          CodeModeAgents.instructions(
+            codeModeAgents && tools.codeModeCatalog !== undefined,
+            loaded.codeModeAgentLimits,
+          ),
           loaded.mcp,
           loaded.references,
           loaded.skills,

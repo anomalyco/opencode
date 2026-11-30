@@ -84,10 +84,25 @@ export class CallError extends Schema.TaggedError<CallError>()("CodeModeAgents.C
 
 type Execution = CodeModeExecution.Service["Service"]
 
+export interface Limits {
+  readonly agentConcurrency: number
+  readonly agentTotal: number
+  readonly llmConcurrency: number
+  readonly llmTotal: number
+}
+
+export interface ConfiguredLimits {
+  readonly agent_concurrency?: number | undefined
+  readonly agent_total?: number | undefined
+  readonly llm_concurrency?: number | undefined
+  readonly llm_total?: number | undefined
+}
+
 /** What runs agent() and llm() for a session; the codemode-agents plugin provides it. */
 export interface Implementation {
   readonly agent: (input: AgentInput, execution: Execution) => Effect.Effect<unknown, CallError>
   readonly llm: (input: LlmInput, execution: Execution) => Effect.Effect<unknown, CallError>
+  readonly limits?: Effect.Effect<Limits>
 }
 
 export interface Interface {
@@ -117,22 +132,29 @@ export const node = makeLocationNode({ service: Service, layer, deps: [] })
 /** For runs without the `agents` extension, whose environment still names this service. */
 export const unavailable = Service.of({ register: () => Effect.void, current: Effect.succeed(undefined) })
 
-/** Per-run limits. A script that needs more should be split into several runs. */
-export const LIMITS = {
-  agentConcurrency: 16,
-  agentTotal: 100,
-  llmConcurrency: 32,
-  llmTotal: 500,
+/** Default per-run limits; override with `experimental.codemode_agent_limits`. */
+export const LIMITS: Limits = {
+  agentConcurrency: 64,
+  agentTotal: 500,
+  llmConcurrency: 128,
+  llmTotal: 2000,
 }
 
+export const resolveLimits = (configured?: ConfiguredLimits): Limits => ({
+  agentConcurrency: configured?.agent_concurrency ?? LIMITS.agentConcurrency,
+  agentTotal: configured?.agent_total ?? LIMITS.agentTotal,
+  llmConcurrency: configured?.llm_concurrency ?? LIMITS.llmConcurrency,
+  llmTotal: configured?.llm_total ?? LIMITS.llmTotal,
+})
+
 // prettier-ignore
-const guide = `## agent() and llm() in Code Mode
+const guide = (limits: Limits) => `## agent() and llm() in Code Mode
 
 Scripts you run with \`execute\` also have these globals:
 - \`await agent(prompt, { schema?, agent?, model?, effort?, label?, retries? })\` starts a subagent (default \`"general"\`, use \`"explore"\` for read-only work) in its own child session, waits for it, and returns its final text — or a value checked against \`schema\` (a JSON Schema object).
 - \`await llm(prompt, { schema?, system?, model?, effort?, label?, retries? })\` makes one fast model call with no tools and no history (defaults to low reasoning effort). Use it whenever the script already has the text to classify, extract, summarize or verify.
 
-For speed, put scouting, per-item pipelining (\`Promise.all(items.map(async (item) => { const a = await ...; const b = a.flagged ? await ... : null; return ... }))\`), and writing final files in ONE \`execute\` call instead of bouncing intermediate results back to the main session between turns. Read small shared files once in the script and include them in prompts instead of having every worker re-read them. Pass \`effort: "low"\` to \`agent()\` for mechanical stages; omit or pass \`"high"\` for harder reasoning. Up to ${LIMITS.agentConcurrency} agents and ${LIMITS.llmConcurrency} \`llm()\` calls run at once (caps: ${LIMITS.agentTotal} agents, ${LIMITS.llmTotal} \`llm()\`); after any usage/rate limit, no more calls start.
+For speed, put scouting, per-item pipelining (\`Promise.all(items.map(async (item) => { const a = await ...; const b = a.flagged ? await ... : null; return ... }))\`), and writing final files in ONE \`execute\` call instead of bouncing intermediate results back to the main session between turns. Read small shared files once in the script and include them in prompts instead of having every worker re-read them. Pass \`effort: "low"\` to \`agent()\` for mechanical stages; omit or pass \`"high"\` for harder reasoning. Up to ${limits.agentConcurrency} agents and ${limits.llmConcurrency} \`llm()\` calls run at once (caps: ${limits.agentTotal} agents, ${limits.llmTotal} \`llm()\`); after any usage/rate limit, no more calls start.
 
 Each \`agent()\` is a full subagent run. Start agents only when the user asks for parallel agents, multi-agent work or a workflow; otherwise describe what a script would do and ask. Load the \`codemode-agents\` skill only if you need advanced multi-stage patterns.`
 
@@ -140,11 +162,11 @@ const instructionsKey = Instructions.Key.make("core/codemode-agents")
 const instructionsCodec = Schema.toCodecJson(Schema.String)
 
 /** The short guide to agent() and llm(), sent while the session's Code Mode has them. */
-export const instructions = (enabled: boolean): Instructions.List =>
+export const instructions = (enabled: boolean, limits: Limits = LIMITS): Instructions.List =>
   Instructions.make({
     key: instructionsKey,
     codec: instructionsCodec,
-    read: Effect.succeed(enabled ? guide : Instructions.removed),
+    read: Effect.succeed(enabled ? guide(limits) : Instructions.removed),
     render: {
       initial: (text) => text,
       changed: (previous, current) => (previous === current ? undefined : current),
@@ -160,8 +182,8 @@ export const extension = Extension.make({
       Effect.gen(function* () {
         const input = yield* parseInput(AgentOptions, "agent", prompt, options)
         const output = yield* parseOutput("agent", input.options?.schema)
-        const run = yield* runState
         const implementation = yield* requireImplementation
+        const run = yield* runState(implementation)
         const execution = yield* CodeModeExecution.Service
         const call = implementation.agent(
           {
@@ -181,8 +203,8 @@ export const extension = Extension.make({
       Effect.gen(function* () {
         const input = yield* parseInput(LlmOptions, "llm", prompt, options)
         const output = yield* parseOutput("llm", input.options?.schema)
-        const run = yield* runState
         const implementation = yield* requireImplementation
+        const run = yield* runState(implementation)
         const execution = yield* CodeModeExecution.Service
         const call = implementation.llm(
           {
@@ -276,17 +298,23 @@ type RunState = {
 // Keyed by the execution's context object, which each execute call makes anew, so limits are per script run.
 const runs = new WeakMap<object, RunState>()
 
-const runState = Effect.map(CodeModeExecution.Service, (execution) => {
-  const existing = runs.get(execution)
-  if (existing) return existing
-  const created: RunState = {
-    agent: { semaphore: Semaphore.makeUnsafe(LIMITS.agentConcurrency), started: 0, total: LIMITS.agentTotal },
-    llm: { semaphore: Semaphore.makeUnsafe(LIMITS.llmConcurrency), started: 0, total: LIMITS.llmTotal },
-    stopped: undefined,
-  }
-  runs.set(execution, created)
-  return created
-})
+const runState = (implementation: Implementation) =>
+  Effect.gen(function* () {
+    const execution = yield* CodeModeExecution.Service
+    const existing = runs.get(execution)
+    if (existing) return existing
+    const limits = implementation.limits ? yield* implementation.limits : LIMITS
+    // Re-check after awaiting limits so concurrent first calls in one script share one RunState.
+    const raced = runs.get(execution)
+    if (raced) return raced
+    const created: RunState = {
+      agent: { semaphore: Semaphore.makeUnsafe(limits.agentConcurrency), started: 0, total: limits.agentTotal },
+      llm: { semaphore: Semaphore.makeUnsafe(limits.llmConcurrency), started: 0, total: limits.llmTotal },
+      stopped: undefined,
+    }
+    runs.set(execution, created)
+    return created
+  })
 
 const requireImplementation = Effect.gen(function* () {
   const service = yield* Service
