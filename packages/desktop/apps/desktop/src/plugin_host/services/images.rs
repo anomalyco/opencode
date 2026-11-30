@@ -19,7 +19,15 @@ use crate::plugin_host::vm::Vmx;
 
 pub fn build(lua: &Lua, vmx: &Rc<Vmx>, t: &Table) -> mlua::Result<()> {
     let plugin = vmx.half.id.clone();
-    method(lua, t, "Load", move |_, src: String| with_app("Images:Load", |app| Ok(load_src(app, &plugin, &src))))?;
+    method(lua, t, "Load", move |_, (src, opts_val): (String, Option<Value>)| {
+        let max_size = decode_max_size(opts_val)?;
+        with_app("Images:Load", |app| Ok(load_src_scaled(app, &plugin, &src, max_size)))
+    })?;
+    let plugin = vmx.half.id.clone();
+    method(lua, t, "LoadWorkspace", move |_, (path, opts_val): (String, Option<Value>)| {
+        let max_size = decode_max_size(opts_val)?;
+        with_app("Images:LoadWorkspace", |app| Ok(load_workspace_image(app, &plugin, &path, max_size)))
+    })?;
     let plugin = vmx.half.id.clone();
     method(lua, t, "State", move |lua, id: u32| {
         cx::read(Dep::Image(plugin.clone(), id));
@@ -109,9 +117,24 @@ fn bytes_of(v: &Value) -> Option<Vec<u8>> {
     }
 }
 
+fn decode_max_size(opts_val: Option<Value>) -> mlua::Result<Option<u32>> {
+    match opts_val {
+        None | Some(Value::Nil) => Ok(None),
+        Some(Value::Table(t)) => {
+            let max = t.raw_get::<Option<i64>>("maxSize")?;
+            Ok(max.filter(|&n| n > 0).map(|n| u32::try_from(n).unwrap_or(8192)))
+        }
+        Some(_) => Err(mlua::Error::runtime("ImageLoadOptions: expected table")),
+    }
+}
+
 /// Plugin `plugin`'s image from `src` (`Images:Load`): the web, the window's server, a data URL
 /// or a file of the plugin's folder.
 pub fn load_src(app: &App, plugin: &str, src: &str) -> u32 {
+    load_src_scaled(app, plugin, src, None)
+}
+
+fn load_src_scaled(app: &App, plugin: &str, src: &str, max_size: Option<u32>) -> u32 {
     let src = src.trim();
     let lower = src.get(..8).unwrap_or(src).to_ascii_lowercase();
     let (key, source): (String, Box<dyn FnOnce() -> Option<Source>>) = if lower.starts_with("https://") || lower.starts_with("http://") {
@@ -134,7 +157,33 @@ pub fn load_src(app: &App, plugin: &str, src: &str) -> u32 {
         let path = src.replace('\\', "/");
         (format!("file:{path}"), Box::new(move || plugin_file(origin?, &path)))
     };
-    app.plugins.shared.images.borrow_mut().load(plugin, key, source)
+    app.plugins.shared.images.borrow_mut().load_scaled(plugin, key, max_size, source)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn load_workspace_image(app: &App, plugin: &str, path: &str, max_size: Option<u32>) -> Option<u32> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let root = super::workspace::resolve_local_workspace_root().ok()?;
+    let norm_path = trimmed.replace('\\', "/");
+    let key = format!("ws:{root}:{norm_path}");
+    let rel = trimmed.to_owned();
+    let id = app
+        .plugins
+        .shared
+        .images
+        .borrow_mut()
+        .load_scaled(plugin, key, max_size, move || {
+            Some(Source::WorkspaceFile { root, path: rel })
+        });
+    handed(id)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn load_workspace_image(_app: &App, _plugin: &str, _path: &str, _max_size: Option<u32>) -> Option<u32> {
+    None
 }
 
 /// File `path` of a plugin's folder: relative, and inside it.

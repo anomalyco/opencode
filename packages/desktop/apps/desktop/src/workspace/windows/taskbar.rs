@@ -32,6 +32,8 @@ pub struct Summary {
     pub failed: bool,
     /// A tab's session works.
     pub busy: bool,
+    /// Additional badge count set by plugins (`App:SetBadge`), added onto host waiting/unread.
+    pub plugin_badge: u32,
 }
 
 impl Summary {
@@ -49,7 +51,7 @@ impl Summary {
     }
 
     fn count(self) -> u32 {
-        self.waiting + self.unread
+        self.waiting.saturating_add(self.unread).saturating_add(self.plugin_badge)
     }
 
     fn shown(self) -> rune::Taskbar {
@@ -124,7 +126,7 @@ impl App {
     /// the window isn't checked out on counts as its mark was when the window last read it there.
     fn taskbar_summary(&self) -> Summary {
         let server = crate::servers::runtime::active(self);
-        self.tabs.iter().filter(|t| !t.is_draft()).fold(Summary::default(), |mut sum, t| {
+        let mut sum = self.tabs.iter().filter(|t| !t.is_draft()).fold(Summary::default(), |mut sum, t| {
             let (mut attention, mut unread, busy, failed) = if t.server == *server {
                 let marks = self.marks(&t.id);
                 (marks.attention, marks.unread, marks.busy, self.session(&t.id).is_some_and(|s| s.outcome.as_deref() == Some("failed")))
@@ -147,7 +149,9 @@ impl App {
             sum.failed |= ended && failed;
             sum.busy |= busy;
             sum
-        })
+        });
+        sum.plugin_badge = crate::plugin_host::services::app_meta::plugin_badge_count();
+        sum
     }
 
     /// `poll`: steps the window's taskbar machine and shows what it says.

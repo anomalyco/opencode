@@ -97,7 +97,19 @@ fn start(lua: &Lua, module: &Table, vm: u64, kind: Kind) -> mlua::Result<()> {
     let hot: Table = lua.named_registry_value("opencode.hot")?;
     let ctx = bridge::ctx::build(lua, &vmx, &hot)?;
     let setup: Function = module.raw_get("__setup")?;
-    setup.call::<()>(ctx)
+    setup.call::<()>(ctx)?;
+    // Fire `ctx.Disposing("reload")` on the previous VM only AFTER the new VM compiled and its
+    // `setup(ctx)` succeeded, while the old VM is still alive in `rune_luau::Inner::swap`.
+    if let Some(old_vm) = vmx.half.adopted_vm.get().filter(|&old| old != vm) {
+        let old_fire = vmx.half.fire.borrow().get(&old_vm).cloned();
+        let old_sig = vmx.half.signals.borrow().get(&(old_vm, "ctx.Disposing".to_owned())).cloned();
+        if let (Some(old_fire), Some(old_sig)) = (old_fire, old_sig) {
+            old_fire
+                .call::<()>((old_sig, opencode_plugin_spec::DisposeReason::Reload.as_str()))
+                .ok();
+        }
+    }
+    Ok(())
 }
 
 /// Every press, hover, visible-rows or error-card Reload entry: the app within reach, then

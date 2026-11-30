@@ -37,7 +37,7 @@ pub fn field(c: &Contract, ty: &str) -> Result<RustField, String> {
 }
 
 fn is_handle(c: &Contract, name: &str) -> bool {
-    c.type_def(name).is_some_and(|t| matches!(t.kind, TypeKind::Opaque | TypeKind::Object))
+    name == "buffer" || c.type_def(name).is_some_and(|t| matches!(t.kind, TypeKind::Opaque | TypeKind::Object))
 }
 
 fn data(c: &Contract, ty: &str) -> Result<String, String> {

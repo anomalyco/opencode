@@ -68,7 +68,7 @@ What a plugin half's setup function receives.
 | `CreateSignal` | `<T...>() -> ScriptSignal<T...>` | A signal this plugin fires itself. |
 | `CreateEditor` | `(initial: string?) -> Editor` | A host-owned text field's content. The n-th editor a setup creates is the same field after a hot reload. |
 | `BindHotState` | `(save: () -> any, load: (state: any) -> ()) -> ()` | Carries plain data across a hot reload: the host calls `save` on the old code and `load` on the new. |
-| `GetService` | `(name) -> <Name>Service` | One of: [`Sessions`](#sessions), [`Models`](#models), [`Server`](#server), [`Servers`](#servers), [`Http`](#http), [`Process`](#process), [`Store`](#store), [`Contracts`](#contracts), [`Console`](#console), [`Toast`](#toast), [`Popover`](#popover), [`Dialog`](#dialog), [`Tabs`](#tabs), [`Menu`](#menu), [`Layout`](#layout), [`Links`](#links), [`Commands`](#commands), [`Theme`](#theme), [`App`](#app), [`System`](#system), [`Notifications`](#notifications), [`Workspace`](#workspace), [`Diff`](#diff), [`Terminal`](#terminal), [`Browser`](#browser), [`Composer`](#composer), [`Office`](#office), [`Updater`](#updater), [`Diagnostics`](#diagnostics), [`Power`](#power), [`Qr`](#qr), [`Images`](#images), [`Video`](#video), [`Audio`](#audio), [`I18n`](#i18n), [`WebSocket`](#websocket), [`Plugins`](#plugins), [`Embeds`](#embeds), [`Windows`](#windows), [`Timeline`](#timeline), [`Comments`](#comments). |
+| `GetService` | `(name) -> <Name>Service` | One of: [`Sessions`](#sessions), [`Models`](#models), [`Server`](#server), [`Servers`](#servers), [`Http`](#http), [`Process`](#process), [`Store`](#store), [`Contracts`](#contracts), [`Console`](#console), [`Toast`](#toast), [`Popover`](#popover), [`Dialog`](#dialog), [`Tabs`](#tabs), [`Menu`](#menu), [`Layout`](#layout), [`Links`](#links), [`Commands`](#commands), [`Theme`](#theme), [`App`](#app), [`System`](#system), [`Notifications`](#notifications), [`Workspace`](#workspace), [`Diff`](#diff), [`Terminal`](#terminal), [`Browser`](#browser), [`Composer`](#composer), [`Office`](#office), [`Updater`](#updater), [`Diagnostics`](#diagnostics), [`Power`](#power), [`Qr`](#qr), [`Images`](#images), [`Video`](#video), [`Audio`](#audio), [`I18n`](#i18n), [`WebSocket`](#websocket), [`Plugins`](#plugins), [`Embeds`](#embeds), [`Windows`](#windows), [`Timeline`](#timeline), [`Comments`](#comments), [`Secrets`](#secrets). |
 | `AddCommand` | `(spec: CommandSpec) -> Contribution` | Adds a command to the palette, its keybind and its slash command. |
 | `AddPanel` | `(spec: PanelSpec) -> Contribution` | Adds a panel: tabs in the session's side region. |
 | `AddSetting` | `(spec: SettingSpec) -> Contribution` | Adds a row to Settings › Plugins. |
@@ -87,7 +87,7 @@ What a plugin half's setup function receives.
 | `AddPopover` | `(spec: PopoverSpec) -> Contribution` | Adds popover content, opened with `Popover:Open` or `ui.flyoutRow`. |
 | `AddMcpTool` | `(spec: McpToolSpec) -> Contribution` | Adds a tool to the app's client MCP server. |
 | `AddWindow` | `(spec: WindowSpec) -> Contribution` | Adds a floating or auxiliary Rune window, opened and managed through the `Windows` service. |
-| `Disposing` | `Signal<()>` | Fires as the half goes away: the plugin turns off, reloads, or its window closes. The host disconnects every connection afterwards. |
+| `Disposing` | `Signal<DisposeReason>` | Fires as the half goes away with the reason (`"quit"`, `"reload"`, `"disable"`, or `"window-close"`). Existing 0-argument listeners ignore the argument. The host disconnects every connection afterwards. |
 | `FocusChanged` | `Signal<boolean>` | Fires as the window gains or loses focus. |
 
 ### `AppContext`
@@ -99,11 +99,11 @@ What a plugin half's setup function receives.
 | `contract` | `string` | The contract version the host implements, such as `"1.0"`. |
 | `CreateSignal` | `<T...>() -> ScriptSignal<T...>` | A signal this plugin fires itself. |
 | `BindHotState` | `(save: () -> any, load: (state: any) -> ()) -> ()` | Carries plain data across a hot reload: the host calls `save` on the old code and `load` on the new. |
-| `GetService` | `(name) -> <Name>Service` | One of: [`Sessions`](#sessions), [`Models`](#models), [`Server`](#server), [`Servers`](#servers), [`Http`](#http), [`Process`](#process), [`Store`](#store), [`Contracts`](#contracts), [`Console`](#console), [`Toast`](#toast), [`Theme`](#theme), [`App`](#app), [`System`](#system), [`Notifications`](#notifications), [`Workspace`](#workspace), [`Terminal`](#terminal), [`Updater`](#updater), [`Diagnostics`](#diagnostics), [`Power`](#power), [`Qr`](#qr), [`Askpass`](#askpass), [`I18n`](#i18n), [`WebSocket`](#websocket), [`Plugins`](#plugins). |
+| `GetService` | `(name) -> <Name>Service` | One of: [`Sessions`](#sessions), [`Models`](#models), [`Server`](#server), [`Servers`](#servers), [`Http`](#http), [`Process`](#process), [`Store`](#store), [`Contracts`](#contracts), [`Console`](#console), [`Toast`](#toast), [`Theme`](#theme), [`App`](#app), [`System`](#system), [`Notifications`](#notifications), [`Workspace`](#workspace), [`Terminal`](#terminal), [`Updater`](#updater), [`Diagnostics`](#diagnostics), [`Power`](#power), [`Qr`](#qr), [`Askpass`](#askpass), [`I18n`](#i18n), [`WebSocket`](#websocket), [`Plugins`](#plugins), [`Secrets`](#secrets). |
 | `AddMenubarItem` | `(spec: MenubarItemSpec) -> Contribution` | Adds an item to the app menu bar. |
 | `AddServerSource` | `(spec: ServerSourceSpec) -> ServerSource` | Adds a source of servers. Add it in the app half so every window shares one list. |
 | `AddMcpTool` | `(spec: McpToolSpec) -> Contribution` | Adds a tool to the app's client MCP server. |
-| `Disposing` | `Signal<()>` | Fires as the half goes away: the plugin turns off, reloads, or its window closes. The host disconnects every connection afterwards. |
+| `Disposing` | `Signal<DisposeReason>` | Fires as the half goes away with the reason (`"quit"`, `"reload"`, `"disable"`, or `"window-close"`). Existing 0-argument listeners ignore the argument. The host disconnects every connection afterwards. |
 
 ## Contributions
 
@@ -174,6 +174,8 @@ The OpenCode server this window works with: the server of the session or draft i
 | `:IsLocal` | `() -> boolean` | It runs on this machine. |
 | `:IsLive` | `() -> boolean` | The window works with a live server rather than an offline fixture. Since 1.5. |
 | `:CanWrite` | `() -> boolean` | The app may change things on it. |
+| `:PairAsync` | `(options: ServerRequestOptions?) -> PairingCode?` | Requests a short-lived device pairing code from the server (`POST /api/pair`). Returns nil on failure. Yields. Since 1.15. |
+| `:RpcAsync` | `(rpcId: string, method: string, input: any?, options: ServerRequestOptions?) -> ServerResponse` | Calls a server plugin RPC method (`POST /api/rpc/<rpcId>/<method>`). Yields. Since 1.15. |
 | `.Connected` | `Signal<boolean>` | Fires as its event connection goes up or down. |
 
 ### Servers
@@ -186,6 +188,7 @@ The servers the app lists. Halves: window, app.
 | `:Current` | `() -> string?` | The key of the server this window works with now. |
 | `:Health` | `(key: string) -> ServerHealth?` | A server's latest health check. |
 | `:Connect` | `(key: string) -> ()` | Shows a listed server on Home. Every listed server stays connected, so nothing switches and no tab closes. |
+| `:Endpoint` | `(key: string?) -> ServerEndpointInfo?` | Returns a server's base URL and `sameMachine` flag (defaults to the window's active server, or `local` in the app half). Never exposes credentials. Since 1.15. |
 | `.Changed` | `Signal<()>` | Fires when the list or a server's state changes. |
 
 ### Http
@@ -374,6 +377,15 @@ The running app. Halves: window, app.
 | `:Announce` | `(message: string, politeness: AnnouncePoliteness?) -> ()` | Announces status text to assistive technology / screen readers (`"polite"` by default). Since 1.15. |
 | `.LocaleChanged` | `Signal<string>` | Fires with the new interface language. |
 | `.ReducedMotionChanged` | `Signal<boolean>` | Fires when the effective reduced-motion preference changes. Since 1.14. |
+| `:CliCommand` | `() -> CliCommand?` | Returns the OpenCode CLI command and prefix arguments resolved by the host, or nil when unavailable. Since 1.15. |
+| `:HostWindowCount` | `() -> number` | Number of currently open main host windows. Since 1.15. |
+| `:PluginOptions` | `() -> { [string]: any }` | This plugin's user-configured options table from `opencode.json`, or an empty table when unset. Since 1.15. |
+| `:PluginDataDir` | `() -> string` | Per-plugin persistent data directory (`<data>/plugin-data/<id>`), strictly scoped to this plugin. Since 1.15. |
+| `:TempDir` | `() -> string` | Per-plugin scratch temporary directory, strictly scoped to this plugin and cleaned up on app exit. Since 1.15. |
+| `:SetBadge` | `(count: number?) -> ()` | Sets the app's dock/taskbar badge count, or clears this plugin's badge when nil or <= 0. Safe no-op on unsupported platforms. Since 1.15. |
+| `.BeforeQuit` | `Signal<()>` | Fires in the app half during application shutdown before exit for synchronous cleanup and detached `Process:Spawn({ detached = true })` launches (long async work may not complete before exit). Since 1.15. |
+| `.HostWindowClosed` | `Signal<integer>` | Fires with the remaining open host window count when a main host window closes. Since 1.15. |
+| `.VisibilityChanged` | `Signal<boolean>` | Fires in the window half when the host window hides/minimizes (false) or becomes visible again (true). Since 1.15. |
 
 ### System
 
@@ -389,6 +401,7 @@ The clipboard, the system browser and file manager, and the clock. Halves: windo
 | `:UtcOffset` | `(ms: number) -> number` | The local time zone's offset from UTC in seconds, at that time. |
 | `:FreePort` | `() -> number?` | A TCP port nothing listens on now on the loopback address, for a server or tunnel a plugin starts. Nil when the system has none. |
 | `:RandomId` | `() -> string` | A random version 4 UUID from the system's secure source, for passwords and tokens. |
+| `:OpenPath` | `(path: string) -> boolean` | Opens a file or folder confined to the active workspace, this plugin's data dir, or this plugin's temp dir using the OS default application. Since 1.15. |
 
 ### Notifications
 
@@ -419,7 +432,13 @@ Files in the workspace and the apps that open them. Halves: window, app.
 | `:PickFileAsync` | `(opts: PickFileOptions?) -> { string }?` | Opens the native file picker and returns chosen path(s), or nil if cancelled. Yields. Since 1.14. |
 | `:PickDirectoryAsync` | `(opts: PickDirectoryOptions?) -> string?` | Opens the native folder picker and returns the chosen directory path, or nil if cancelled. Yields. Since 1.14. |
 | `:WatchPath` | `(path: string) -> WatchHandle` | Watches a file or directory confined within the active workspace for on-disk changes. Since 1.14. |
+| `:CreateDirAsync` | `(path: string, opts: CreateDirOptions?) -> WriteFileResult` | Creates a directory strictly confined within the active local workspace. Yields. Since 1.15. |
+| `:DeleteFileAsync` | `(path: string, opts: DeleteFileOptions?) -> WriteFileResult` | Deletes a file or directory strictly confined within the active local workspace (refuses deleting the workspace root). Yields. Since 1.15. |
+| `:RenameFileAsync` | `(from: string, to: string, opts: RenameFileOptions?) -> WriteFileResult` | Renames or moves a file or directory with both paths strictly confined within the active local workspace. Yields. Since 1.15. |
+| `:ReadBytesAsync` | `(path: string) -> buffer?` | Reads a binary file strictly confined within the active local workspace as a Luau `buffer` (bounded to 32 MiB). Yields. Since 1.15. |
+| `:SaveFileAsAsync` | `(name: string, content: string \| buffer) -> boolean` | Opens the native Save-As dialog to save text or binary content. Returns false if cancelled or failed. Window half only. Yields. Since 1.15. |
 | `.FileChanged` | `Signal<string>` | Fires with a workspace path after it changes on disk. |
+| `.Removed` | `Signal<WorkspaceRemoved>` | Fires when a workspace or project is removed from the sidebar or server. Since 1.15. |
 
 ### Diff
 
@@ -570,7 +589,8 @@ Images for `ui.image`: loaded from a source or handed over, decoded off the UI t
 
 | Member | Type | Description |
 |---|---|---|
-| `:Load` | `(src: string) -> ImageId` | The image at `src`, loading off the UI thread: an `https:` or `http:` URL, fetched as a browser loads an image (no credentials, 15 s, at most 8 MB); a path from `/`, read from the window's server with its sign-in (`/api/...`); a `data:` URL; or a file of the plugin's own folder by its relative path (`icons/logo.svg`). The same source is the same image, and its state is shared: one that failed fails again at once. `Images:State` says where it stands. |
+| `:Load` | `(src: string, opts: ImageLoadOptions?) -> ImageId` | The image at `src`, loading off the UI thread: an `https:` or `http:` URL, fetched as a browser loads an image (no credentials, 15 s, at most 8 MB); a path from `/`, read from the window's server with its sign-in (`/api/...`); a `data:` URL; or a file of the plugin's own folder by its relative path (`icons/logo.svg`). The same source is the same image, and its state is shared: one that failed fails again at once. `Images:State` says where it stands. Since 1.15, pass `opts.maxSize` to downscale large raster images off the UI thread. |
+| `:LoadWorkspace` | `(path: string, opts: ImageLoadOptions?) -> ImageId?` | Loads a local image file strictly confined within the active workspace directly off disk (optionally downscaled via `opts.maxSize`), or nil if unavailable. Since 1.15. |
 | `:State` | `(image: ImageId) -> ImageState` | Where the image stands. Read in a render, it redraws as the image lands or fails. |
 | `:VideoFailed` | `(src: string) -> boolean` | Whether the `ui.video` playing `src` can't play: its box then shows what's behind it. Read in a render, it redraws when the clip fails; a render memoized with `view:Memo` should put it in the memo's version, as with `Images:State`. |
 | `:FromEncoded` | `(data: buffer \| string) -> ImageId?` | A PNG, JPEG, GIF or WebP image, decoded off the UI thread. Nil when refused. |
@@ -712,6 +732,17 @@ Inline draft line comments unified with the host's code and diff comment store. 
 | `:Focused` | `() -> string?` | Returns the id of the currently focused or active draft comment on the active session. |
 | `:SetFocused` | `(id: string?) -> ()` | Focuses and reveals draft comment `id` (or clears focus when nil). |
 | `.Changed` | `Signal<()>` | Fires when the active session's draft comments or focused comment changes. |
+
+### Secrets
+
+OS-backed encrypted secret storage (macOS Keychain, Windows Credential Manager, Linux Secret Service), namespaced per plugin (`opencode.plugin.<id>`) at the API boundary. Fail-closed: never falls back to plaintext files. Keys must match `[A-Za-z0-9._-]` (1..128 bytes, no leading `-`), and values are capped uniformly at 2560 bytes. Halves: window, app. Since 1.15.
+
+| Member | Type | Description |
+|---|---|---|
+| `:Available` | `() -> boolean` | True when an OS keyring backend is available on this platform. Since 1.15. |
+| `:GetAsync` | `(key: string) -> string?` | Reads a secret stored under `key` (`[A-Za-z0-9._-]`, 1..128 bytes) in this plugin's namespace (`opencode.plugin.<id>`), or nil when absent or unavailable. Yields. Since 1.15. |
+| `:SetAsync` | `(key: string, value: string) -> boolean` | Stores a secret (up to 2560 bytes) under `key` (`[A-Za-z0-9._-]`, 1..128 bytes) in this plugin's namespace. Returns false if unavailable, oversized, or refused. Yields. Since 1.15. |
+| `:DeleteAsync` | `(key: string) -> boolean` | Deletes a secret stored under `key` in this plugin's namespace. Returns false if absent or unavailable. Yields. Since 1.15. |
 
 ## UI nodes
 
@@ -1686,6 +1717,38 @@ Which notification preference and sound category a plugin notification follows.
 |---|---|
 | `"default"` | Follows the user's Agent notification and sound preferences. Since 1.15. |
 | `"error"` | Follows the user's Errors notification and sound preferences. Since 1.15. |
+
+### DisposeReason
+
+Why a plugin half is being disposed (`ctx.Disposing`).
+
+| Value | Meaning |
+|---|---|
+| `"quit"` | The application is quitting. Since 1.15. |
+| `"reload"` | The plugin is reloading. Since 1.15. |
+| `"disable"` | The plugin was disabled, put to sleep, or lost trust. Since 1.15. |
+| `"window-close"` | The host window closed. Since 1.15. |
+
+### SessionStatus
+
+Detailed activity status of a session, distinguishing waiting-for-input from active work.
+
+| Value | Meaning |
+|---|---|
+| `"idle"` | No active run and no pending prompts or failures. Since 1.15. |
+| `"busy"` | A turn or subagent in this session is running. Since 1.15. |
+| `"waiting-permission"` | A permission request is waiting for user approval. Since 1.15. |
+| `"waiting-question"` | A question or form is waiting for user input. Since 1.15. |
+| `"error"` | The last run failed. Since 1.15. |
+
+### HttpResponseType
+
+How `Http:FetchAsync` returns the response body.
+
+| Value | Meaning |
+|---|---|
+| `"text"` | Decode the body as UTF-8 text (default, up to 16 MiB). Since 1.15. |
+| `"bytes"` | Return the raw body as a Luau `buffer` in `bytes` (up to 64 MiB). Since 1.15. |
 
 ## Types
 
@@ -2802,6 +2865,7 @@ A session as the app holds it.
 | `updated` | `number?` | When it last changed, in milliseconds since the Unix epoch. |
 | `messages` | `number?` | How many messages the app holds for it. Nil before it has read them. |
 | `lastErrorStatus` | `number?` | The HTTP status code of the session's last assistant message failure, when it failed with one (such as 402 or 429). Since 1.5. |
+| `status` | `SessionStatus?` | Detailed session state distinguishing `waiting-permission`, `waiting-question`, `busy`, `error`, and `idle`. Since 1.15. |
 
 ### ModelInfo
 
@@ -2968,6 +3032,8 @@ An HTTP request.
 | `json` | `any?` | A JSON body, instead of `body`. Sets the content type. |
 | `basicAuth` | `BasicAuth?` | Sends `Authorization: Basic`. |
 | `timeout` | `number?` | Seconds before it gives up. Defaults to 30. |
+| `bytes` | `buffer?` | A binary request body, instead of `body` or `json`. Since 1.15. |
+| `responseType` | `HttpResponseType?` | How to decode the response body: `"text"` (default) or `"bytes"` (returns `bytes` buffer, up to 64 MiB). Since 1.15. |
 
 ### HttpResponse
 
@@ -2981,6 +3047,7 @@ An HTTP answer.
 | `text` | `string` | The body as text. |
 | `json` | `any?` | The body as JSON, when it is JSON. |
 | `error` | `string?` | Why it failed. |
+| `bytes` | `buffer?` | The raw response body as a `buffer` when `responseType` is `"bytes"`. Since 1.15. |
 
 ### ProcessSpec
 
@@ -2997,6 +3064,7 @@ A process to start.
 | `timeout` | `number?` | Seconds before the host kills it. |
 | `encoding` | `TextEncoding?` | How it encodes its output. Defaults to UTF-8, or UTF-16LE when its first output reads as that. |
 | `stderrFile` | `boolean?` | Sends stderr to a file rather than a pipe, read back as one `stderr` chunk as it exits: for programs that never exit after writing to a stderr pipe, as Windows' OpenSSH does after a failure. |
+| `detached` | `boolean?` | When true, the child process is detached and is not killed when the plugin disposes or the app quits. Since 1.15. |
 
 ### ProcessExit
 
@@ -4324,11 +4392,14 @@ Which session or draft tab to open with `Tabs:Open`.
 
 ### ServerRequestOptions
 
-Options for `Server:RequestAsync`.
+Options for `Server:RequestAsync`, `Server:PairAsync`, and `Server:RpcAsync`.
 
 | Field | Type | Description |
 |---|---|---|
 | `server` | `string?` | Target server key (`ServerInfo.key`, `local` for the app's own server). Defaults to the window's active server. Since 1.14. |
+| `directory` | `string?` | Optional workspace directory scope sent as the request location. Since 1.15. |
+| `headers` | `{ [string]: string }?` | Optional extra HTTP request headers (authorization and hop-by-hop headers are ignored). Since 1.15. |
+| `timeout` | `number?` | Optional request timeout in seconds, clamped to 1..300. Since 1.15. |
 
 ### ServerResourceOptions
 
@@ -4797,6 +4868,75 @@ One file entry passed to `Diff:FromFiles`.
 | `before` | `string?` | Original file text before changes. Since 1.15. |
 | `after` | `string?` | Modified file text after changes. Since 1.15. |
 | `status` | `CustomDiffFileStatus?` | Optional explicit file status; inferred from `before` and `after` when omitted. Since 1.15. |
+
+### CliCommand
+
+The host-resolved OpenCode CLI command and leading arguments (`App:CliCommand`).
+
+| Field | Type | Description |
+|---|---|---|
+| `program` | `string` | Executable path or command name. Since 1.15. |
+| `args` | `{ string }` | Leading arguments to pass before subcommands. Since 1.15. |
+
+### ServerEndpointInfo
+
+A server's network endpoint without credentials (`Servers:Endpoint`).
+
+| Field | Type | Description |
+|---|---|---|
+| `key` | `string` | The server's key (`local`, `<plugin>:<id>`, or address). Since 1.15. |
+| `url` | `string` | The server's base URL (never includes credentials). Since 1.15. |
+| `sameMachine` | `boolean` | True when the server runs on this machine and shares its local filesystem. Since 1.15. |
+
+### PairingCode
+
+A short-lived device pairing code returned by `Server:PairAsync`.
+
+| Field | Type | Description |
+|---|---|---|
+| `code` | `string` | Single-use pairing code. Since 1.15. |
+| `expiresIn` | `number` | Lifetime of the code in seconds. Since 1.15. |
+
+### CreateDirOptions
+
+Options for `Workspace:CreateDirAsync`.
+
+| Field | Type | Description |
+|---|---|---|
+| `recursive` | `boolean?` | Create missing parent directories inside the workspace. Since 1.15. |
+
+### DeleteFileOptions
+
+Options for `Workspace:DeleteFileAsync`.
+
+| Field | Type | Description |
+|---|---|---|
+| `recursive` | `boolean?` | Recursively delete a directory and its contents. Since 1.15. |
+
+### RenameFileOptions
+
+Options for `Workspace:RenameFileAsync`.
+
+| Field | Type | Description |
+|---|---|---|
+| `overwrite` | `boolean?` | Allow overwriting an existing file at the destination path. Since 1.15. |
+
+### WorkspaceRemoved
+
+Payload of `Workspace.Removed` when a workspace or project is removed.
+
+| Field | Type | Description |
+|---|---|---|
+| `server` | `string` | The server key that owned the workspace. Since 1.15. |
+| `directory` | `string` | The removed workspace directory path. Since 1.15. |
+
+### ImageLoadOptions
+
+Options for `Images:Load` and `Images:LoadWorkspace`.
+
+| Field | Type | Description |
+|---|---|---|
+| `maxSize` | `number?` | Optional maximum width or height in pixels; larger raster images are downscaled off the UI thread. Since 1.15. |
 
 ## plugin.toml
 

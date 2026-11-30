@@ -5,10 +5,11 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
-use opencode_plugin_spec::Manifest;
+use opencode_plugin_spec::{DisposeReason, Manifest};
 use rune::Tx;
-use rune_luau::Script;
+use rune_luau::{Data, Script};
 
 use super::plugin::{Half, Kind};
 use super::vm;
@@ -21,18 +22,63 @@ pub struct AppHalf {
     updater_rev: Cell<u64>,
 }
 
+/// Explicit shutdown state machine for the process-wide app halves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum AppQuitPhase {
+    #[default]
+    Running,
+    BeforeQuitFired,
+    #[cfg(not(target_arch = "wasm32"))]
+    Disposed,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum AppQuitEvent {
+    BeforeQuit,
+    #[cfg(not(target_arch = "wasm32"))]
+    FinishQuit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AppQuitEffect {
+    None,
+    FireBeforeQuit,
+    #[cfg(not(target_arch = "wasm32"))]
+    FireBeforeQuitAndDispose,
+    #[cfg(not(target_arch = "wasm32"))]
+    Dispose,
+}
+
+impl AppQuitPhase {
+    fn step(self, event: AppQuitEvent) -> (Self, AppQuitEffect) {
+        match (self, event) {
+            (Self::Running, AppQuitEvent::BeforeQuit) => (Self::BeforeQuitFired, AppQuitEffect::FireBeforeQuit),
+            #[cfg(not(target_arch = "wasm32"))]
+            (Self::Running, AppQuitEvent::FinishQuit) => (Self::Disposed, AppQuitEffect::FireBeforeQuitAndDispose),
+            #[cfg(not(target_arch = "wasm32"))]
+            (Self::BeforeQuitFired, AppQuitEvent::FinishQuit) => (Self::Disposed, AppQuitEffect::Dispose),
+            (state, _) => (state, AppQuitEffect::None),
+        }
+    }
+}
+
 thread_local! {
     static HALVES: RefCell<Vec<Rc<AppHalf>>> = const { RefCell::new(Vec::new()) };
     /// The frame clock of the last poll: a second window polling in the same tick skips.
     static POLLED: Cell<f64> = const { Cell::new(f64::NAN) };
     /// Hash of all app halves' menubar items after the last refresh.
     static MENUBAR_SIG: Cell<u64> = const { Cell::new(0) };
+    /// Process-wide shutdown phase so `App.BeforeQuit` and `ctx.Disposing("quit")` fire once.
+    static QUIT_PHASE: Cell<AppQuitPhase> = const { Cell::new(AppQuitPhase::Running) };
     /// Snapshot of (halves_len, host_epoch, updater_rev) at the last menubar check.
     static MENUBAR_EPOCH: Cell<Option<(usize, u64, u64)>> = const { Cell::new(None) };
 }
 
 /// Starts plugin `manifest`'s app half from `entry`, unless it runs already.
 pub fn ensure(app: &App, tier: Tier, manifest: &Manifest, files: &[(String, String)], catalogs: Catalogs, sources: rune_luau::Sources) {
+    if QUIT_PHASE.get() != AppQuitPhase::Running {
+        return;
+    }
     if HALVES.with_borrow(|h| h.iter().any(|a| *a.half.id == *manifest.id)) {
         return;
     }
@@ -55,14 +101,108 @@ pub fn runs(id: &str) -> bool {
     HALVES.with_borrow(|h| h.iter().any(|a| &*a.half.id == id))
 }
 
-/// Stops plugin `id`'s app half (it turned off).
+/// Stops plugin `id`'s app half (it turned off, slept, or lost trust).
 pub fn stop(id: &str) {
     let gone = HALVES.with_borrow_mut(|h| h.iter().position(|a| &*a.half.id == id).map(|i| h.remove(i)));
     if let Some(a) = gone {
+        fire_half_signal(&a, None, "ctx.Disposing", Some(Data::String(DisposeReason::Disable.as_str().to_owned())));
         services::reap(&a.half, None);
         services::notifications::reap_app(id);
         services::store::withdraw_owner(id, Kind::App, None);
     }
+}
+
+/// Fires `App.BeforeQuit` once across all running app halves during shutdown, giving plugins a
+/// bounded synchronous cleanup window and flushing any detached child process spawns.
+pub fn before_quit(app: Option<&App>) {
+    let (next, effect) = QUIT_PHASE.get().step(AppQuitEvent::BeforeQuit);
+    QUIT_PHASE.set(next);
+    if effect == AppQuitEffect::FireBeforeQuit {
+        run_before_quit(app);
+    }
+}
+
+/// Completes process-wide plugin shutdown: ensures `App.BeforeQuit` ran, fires
+/// `ctx.Disposing("quit")` on every app half, reaps non-detached resources, flushes detached
+/// spawns, and removes per-plugin temp directories.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn finish_quit(app: Option<&App>) {
+    let (next, effect) = QUIT_PHASE.get().step(AppQuitEvent::FinishQuit);
+    QUIT_PHASE.set(next);
+    match effect {
+        AppQuitEffect::None => {}
+        AppQuitEffect::FireBeforeQuit => run_before_quit(app),
+        AppQuitEffect::FireBeforeQuitAndDispose => {
+            run_before_quit(app);
+            run_dispose_all(app);
+        }
+        AppQuitEffect::Dispose => run_dispose_all(app),
+    }
+}
+
+fn run_before_quit(app: Option<&App>) {
+    HALVES.with_borrow(|halves| {
+        let mut any = false;
+        for a in halves {
+            any |= fire_half_signal(a, app, "App.BeforeQuit", None);
+        }
+        if any {
+            let now = POLLED.get();
+            let clock = if now.is_finite() { now } else { 0.0 };
+            let mut tx = Tx::default();
+            for _ in 0..8 {
+                let mut progressed = false;
+                for a in halves {
+                    progressed |= with_optional_app(app, || a.script.poll(clock, &mut tx));
+                }
+                if !progressed {
+                    break;
+                }
+            }
+        }
+    });
+    opencode_plugin_runtime::process::flush_detached(Duration::from_millis(500));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn run_dispose_all(app: Option<&App>) {
+    let halves = HALVES.with_borrow_mut(std::mem::take);
+    for a in halves {
+        fire_half_signal(&a, app, "ctx.Disposing", Some(Data::String(DisposeReason::Quit.as_str().to_owned())));
+        services::reap(&a.half, None);
+        services::store::withdraw_owner(&a.half.id, Kind::App, None);
+    }
+    opencode_plugin_runtime::process::flush_detached(Duration::from_millis(500));
+    services::app_meta::cleanup_temp_dirs();
+}
+
+fn with_optional_app<R>(app: Option<&App>, f: impl FnOnce() -> R) -> R {
+    match app {
+        Some(a) => cx::enter(a, f),
+        None => f(),
+    }
+}
+
+fn fire_half_signal(a: &AppHalf, app: Option<&App>, name: &str, payload: Option<Data>) -> bool {
+    let Some(vm) = a.script.vm_id() else { return false };
+    let Some(signal) = a.half.signals.borrow().get(&(vm, name.to_owned())).cloned() else {
+        return false;
+    };
+    let Some(fire) = a.half.fire.borrow().get(&vm).cloned() else { return false };
+    with_optional_app(app, || {
+        let values = a.script.with_lua(|lua| {
+            let mut v = mlua::MultiValue::new();
+            v.push_back(signal.clone());
+            if let Some(data) = payload {
+                v.push_back(mlua::IntoLua::into_lua(data, lua)?);
+            }
+            Ok::<_, mlua::Error>(v)
+        });
+        match values {
+            Some(Ok(values)) => a.script.spawn_fn(&fire, values, None).is_ok(),
+            _ => false,
+        }
+    })
 }
 
 /// Polls every app half once per tick.
@@ -76,7 +216,9 @@ pub fn poll(app: &App, now: f64, tx: &mut Tx) -> bool {
         halves.iter().fold(false, |changed, a| {
             let before = a.half.epoch.get();
             let vm = a.script.vm_id().unwrap_or(0);
-            let prompts = services::askpass::drain(&a.half, vm).into_iter().filter_map(|(name, args)| Some((a.half.signals.borrow().get(&(vm, name))?.clone(), args)));
+            let prompts = services::askpass::drain(&a.half, vm)
+                .into_iter()
+                .filter_map(|(name, args)| Some((a.half.signals.borrow().get(&(vm, name))?.clone(), args)));
             let (watches, watch_more) = services::workspace::drain(&a.half, vm);
             let mut fired: Vec<_> = services::process::drain(&a.half, vm).into_iter().chain(watches).chain(prompts).collect();
             if a.updater_rev.get() != updater_rev {
@@ -85,10 +227,31 @@ pub fn poll(app: &App, now: f64, tx: &mut Tx) -> bool {
                     fired.push((sig, crate::updater::state_data(app)));
                 }
             }
+            let (closed_seq, closed_counts) = services::app_meta::host_window_closed_since(a.half.host_window_closed_seq.get());
+            a.half.host_window_closed_seq.set(closed_seq);
+            if !closed_counts.is_empty()
+                && let Some(sig) = a.half.signals.borrow().get(&(vm, "App.HostWindowClosed".to_owned())).cloned()
+            {
+                for remaining in closed_counts {
+                    fired.push((sig.clone(), Data::Integer(remaining as i64)));
+                }
+            }
+            let (rem_seq, removed_ws) = services::app_meta::workspace_removed_since(a.half.workspace_removed_seq.get());
+            a.half.workspace_removed_seq.set(rem_seq);
+            if !removed_ws.is_empty()
+                && let Some(sig) = a.half.signals.borrow().get(&(vm, "Workspace.Removed".to_owned())).cloned()
+            {
+                for (server, directory) in removed_ws {
+                    fired.push((
+                        sig.clone(),
+                        services::map([("server", Data::String(server)), ("directory", Data::String(directory))]),
+                    ));
+                }
+            }
             for (signal, args) in fired {
                 if let Some(fire) = a.half.fire.borrow().get(&vm).cloned() {
                     let args = match args {
-                        rune_luau::Data::List(items) => items,
+                        Data::List(items) => items,
                         other => vec![other],
                     };
                     cx::enter(app, || {

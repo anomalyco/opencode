@@ -290,6 +290,15 @@ export type AudioCaptureFormat = "wav" | "pcm16"
 --- Which notification preference and sound category a plugin notification follows.
 export type NotificationVariant = "default" | "error"
 
+--- Why a plugin half is being disposed (`ctx.Disposing`).
+export type DisposeReason = "quit" | "reload" | "disable" | "window-close"
+
+--- Detailed activity status of a session, distinguishing waiting-for-input from active work.
+export type SessionStatus = "idle" | "busy" | "waiting-permission" | "waiting-question" | "error"
+
+--- How `Http:FetchAsync` returns the response body.
+export type HttpResponseType = "text" | "bytes"
+
 -- Opaque host types -------------------------------------------------------------------------------
 
 --- A literal color from `ui.hex("#RRGGBB")` or `ui.hex("#RRGGBBAA")`. Prefer a `SemanticToken`: a literal color does not follow the theme.
@@ -4828,6 +4837,8 @@ export type Session = {
     messages: number?,
     --- The HTTP status code of the session's last assistant message failure, when it failed with one (such as 402 or 429).
     lastErrorStatus: number?,
+    --- Detailed session state distinguishing `waiting-permission`, `waiting-question`, `busy`, `error`, and `idle`.
+    status: SessionStatus?,
 }
 
 --- A model as the server's catalog names it.
@@ -5020,6 +5031,10 @@ export type HttpRequest = {
     basicAuth: BasicAuth?,
     --- Seconds before it gives up. Defaults to 30.
     timeout: number?,
+    --- A binary request body, instead of `body` or `json`.
+    bytes: buffer?,
+    --- How to decode the response body: `"text"` (default) or `"bytes"` (returns `bytes` buffer, up to 64 MiB).
+    responseType: HttpResponseType?,
 }
 
 --- An HTTP answer.
@@ -5036,6 +5051,8 @@ export type HttpResponse = {
     json: any?,
     --- Why it failed.
     error: string?,
+    --- The raw response body as a `buffer` when `responseType` is `"bytes"`.
+    bytes: buffer?,
 }
 
 --- A process to start.
@@ -5058,6 +5075,8 @@ export type ProcessSpec = {
     encoding: TextEncoding?,
     --- Sends stderr to a file rather than a pipe, read back as one `stderr` chunk as it exits: for programs that never exit after writing to a stderr pipe, as Windows' OpenSSH does after a failure.
     stderrFile: boolean?,
+    --- When true, the child process is detached and is not killed when the plugin disposes or the app quits.
+    detached: boolean?,
 }
 
 --- How a process ended.
@@ -6648,10 +6667,16 @@ export type TabOpenSpec = {
     focus: boolean?,
 }
 
---- Options for `Server:RequestAsync`.
+--- Options for `Server:RequestAsync`, `Server:PairAsync`, and `Server:RpcAsync`.
 export type ServerRequestOptions = {
     --- Target server key (`ServerInfo.key`, `local` for the app's own server). Defaults to the window's active server.
     server: string?,
+    --- Optional workspace directory scope sent as the request location.
+    directory: string?,
+    --- Optional extra HTTP request headers (authorization and hop-by-hop headers are ignored).
+    headers: { [string]: string }?,
+    --- Optional request timeout in seconds, clamped to 1..300.
+    timeout: number?,
 }
 
 --- Options for `Server:Resource`.
@@ -7228,6 +7253,64 @@ export type CustomDiffFile = {
     status: CustomDiffFileStatus?,
 }
 
+--- The host-resolved OpenCode CLI command and leading arguments (`App:CliCommand`).
+export type CliCommand = {
+    --- Executable path or command name.
+    program: string,
+    --- Leading arguments to pass before subcommands.
+    args: { string },
+}
+
+--- A server's network endpoint without credentials (`Servers:Endpoint`).
+export type ServerEndpointInfo = {
+    --- The server's key (`local`, `<plugin>:<id>`, or address).
+    key: string,
+    --- The server's base URL (never includes credentials).
+    url: string,
+    --- True when the server runs on this machine and shares its local filesystem.
+    sameMachine: boolean,
+}
+
+--- A short-lived device pairing code returned by `Server:PairAsync`.
+export type PairingCode = {
+    --- Single-use pairing code.
+    code: string,
+    --- Lifetime of the code in seconds.
+    expiresIn: number,
+}
+
+--- Options for `Workspace:CreateDirAsync`.
+export type CreateDirOptions = {
+    --- Create missing parent directories inside the workspace.
+    recursive: boolean?,
+}
+
+--- Options for `Workspace:DeleteFileAsync`.
+export type DeleteFileOptions = {
+    --- Recursively delete a directory and its contents.
+    recursive: boolean?,
+}
+
+--- Options for `Workspace:RenameFileAsync`.
+export type RenameFileOptions = {
+    --- Allow overwriting an existing file at the destination path.
+    overwrite: boolean?,
+}
+
+--- Payload of `Workspace.Removed` when a workspace or project is removed.
+export type WorkspaceRemoved = {
+    --- The server key that owned the workspace.
+    server: string,
+    --- The removed workspace directory path.
+    directory: string,
+}
+
+--- Options for `Images:Load` and `Images:LoadWorkspace`.
+export type ImageLoadOptions = {
+    --- Optional maximum width or height in pixels; larger raster images are downscaled off the UI thread.
+    maxSize: number?,
+}
+
 -- Services ----------------------------------------------------------------------------------------
 
 --- The sessions the app holds. Both halves: `ctx:GetService("Sessions")`.
@@ -7278,6 +7361,10 @@ export type ServerService = {
     IsLive: (self: ServerService) -> boolean,
     --- The app may change things on it.
     CanWrite: (self: ServerService) -> boolean,
+    --- Requests a short-lived device pairing code from the server (`POST /api/pair`). Returns nil on failure. Yields: call it from a handler, a task or a signal callback.
+    PairAsync: (self: ServerService, options: ServerRequestOptions?) -> PairingCode?,
+    --- Calls a server plugin RPC method (`POST /api/rpc/<rpcId>/<method>`). Yields: call it from a handler, a task or a signal callback.
+    RpcAsync: (self: ServerService, rpcId: string, method: string, input: any?, options: ServerRequestOptions?) -> ServerResponse,
     --- Fires as its event connection goes up or down.
     Connected: Signal<boolean>,
 }
@@ -7292,6 +7379,8 @@ export type ServersService = {
     Health: (self: ServersService, key: string) -> ServerHealth?,
     --- Shows a listed server on Home. Every listed server stays connected, so nothing switches and no tab closes.
     Connect: (self: ServersService, key: string) -> (),
+    --- Returns a server's base URL and `sameMachine` flag (defaults to the window's active server, or `local` in the app half). Never exposes credentials.
+    Endpoint: (self: ServersService, key: string?) -> ServerEndpointInfo?,
     --- Fires when the list or a server's state changes.
     Changed: Signal<()>,
 }
@@ -7518,6 +7607,24 @@ export type AppService = {
     LocaleChanged: Signal<string>,
     --- Fires when the effective reduced-motion preference changes.
     ReducedMotionChanged: Signal<boolean>,
+    --- Returns the OpenCode CLI command and prefix arguments resolved by the host, or nil when unavailable.
+    CliCommand: (self: AppService) -> CliCommand?,
+    --- Number of currently open main host windows.
+    HostWindowCount: (self: AppService) -> number,
+    --- This plugin's user-configured options table from `opencode.json`, or an empty table when unset.
+    PluginOptions: (self: AppService) -> { [string]: any },
+    --- Per-plugin persistent data directory (`<data>/plugin-data/<id>`), strictly scoped to this plugin.
+    PluginDataDir: (self: AppService) -> string,
+    --- Per-plugin scratch temporary directory, strictly scoped to this plugin and cleaned up on app exit.
+    TempDir: (self: AppService) -> string,
+    --- Sets the app's dock/taskbar badge count, or clears this plugin's badge when nil or <= 0. Safe no-op on unsupported platforms.
+    SetBadge: (self: AppService, count: number?) -> (),
+    --- Fires in the app half during application shutdown before exit for synchronous cleanup and detached `Process:Spawn({ detached = true })` launches (long async work may not complete before exit).
+    BeforeQuit: Signal<()>,
+    --- Fires with the remaining open host window count when a main host window closes.
+    HostWindowClosed: Signal<number>,
+    --- Fires in the window half when the host window hides/minimizes (false) or becomes visible again (true).
+    VisibilityChanged: Signal<boolean>,
 }
 
 --- The clipboard, the system browser and file manager, and the clock. Both halves: `ctx:GetService("System")`.
@@ -7538,6 +7645,8 @@ export type SystemService = {
     FreePort: (self: SystemService) -> number?,
     --- A random version 4 UUID from the system's secure source, for passwords and tokens.
     RandomId: (self: SystemService) -> string,
+    --- Opens a file or folder confined to the active workspace, this plugin's data dir, or this plugin's temp dir using the OS default application.
+    OpenPath: (self: SystemService, path: string) -> boolean,
 }
 
 --- System notifications that follow the user's notification settings. Both halves: `ctx:GetService("Notifications")`.
@@ -7578,8 +7687,20 @@ export type WorkspaceService = {
     PickDirectoryAsync: (self: WorkspaceService, opts: PickDirectoryOptions?) -> string?,
     --- Watches a file or directory confined within the active workspace for on-disk changes.
     WatchPath: (self: WorkspaceService, path: string) -> WatchHandle,
+    --- Creates a directory strictly confined within the active local workspace. Yields: call it from a handler, a task or a signal callback.
+    CreateDirAsync: (self: WorkspaceService, path: string, opts: CreateDirOptions?) -> WriteFileResult,
+    --- Deletes a file or directory strictly confined within the active local workspace (refuses deleting the workspace root). Yields: call it from a handler, a task or a signal callback.
+    DeleteFileAsync: (self: WorkspaceService, path: string, opts: DeleteFileOptions?) -> WriteFileResult,
+    --- Renames or moves a file or directory with both paths strictly confined within the active local workspace. Yields: call it from a handler, a task or a signal callback.
+    RenameFileAsync: (self: WorkspaceService, from: string, to: string, opts: RenameFileOptions?) -> WriteFileResult,
+    --- Reads a binary file strictly confined within the active local workspace as a Luau `buffer` (bounded to 32 MiB). Yields: call it from a handler, a task or a signal callback.
+    ReadBytesAsync: (self: WorkspaceService, path: string) -> buffer?,
+    --- Opens the native Save-As dialog to save text or binary content. Returns false if cancelled or failed. Window half only. Yields: call it from a handler, a task or a signal callback.
+    SaveFileAsAsync: (self: WorkspaceService, name: string, content: string | buffer) -> boolean,
     --- Fires with a workspace path after it changes on disk.
     FileChanged: Signal<string>,
+    --- Fires when a workspace or project is removed from the sidebar or server.
+    Removed: Signal<WorkspaceRemoved>,
 }
 
 --- Session changes for `ui.diffView` and read-only workspace change summaries. The window half only: `ctx:GetService("Diff")`.
@@ -7770,8 +7891,10 @@ export type AskpassService = {
 
 --- Images for `ui.image`: loaded from a source or handed over, decoded off the UI thread by the window's image cache (PNG and APNG, JPEG, GIF, WebP, BMP, ICO, AVIF, ICNS and SVG). The window half only: `ctx:GetService("Images")`.
 export type ImagesService = {
-    --- The image at `src`, loading off the UI thread: an `https:` or `http:` URL, fetched as a browser loads an image (no credentials, 15 s, at most 8 MB); a path from `/`, read from the window's server with its sign-in (`/api/...`); a `data:` URL; or a file of the plugin's own folder by its relative path (`icons/logo.svg`). The same source is the same image, and its state is shared: one that failed fails again at once. `Images:State` says where it stands.
-    Load: (self: ImagesService, src: string) -> ImageId,
+    --- The image at `src`, loading off the UI thread: an `https:` or `http:` URL, fetched as a browser loads an image (no credentials, 15 s, at most 8 MB); a path from `/`, read from the window's server with its sign-in (`/api/...`); a `data:` URL; or a file of the plugin's own folder by its relative path (`icons/logo.svg`). The same source is the same image, and its state is shared: one that failed fails again at once. `Images:State` says where it stands. Since 1.15, pass `opts.maxSize` to downscale large raster images off the UI thread.
+    Load: (self: ImagesService, src: string, opts: ImageLoadOptions?) -> ImageId,
+    --- Loads a local image file strictly confined within the active workspace directly off disk (optionally downscaled via `opts.maxSize`), or nil if unavailable.
+    LoadWorkspace: (self: ImagesService, path: string, opts: ImageLoadOptions?) -> ImageId?,
     --- Where the image stands. Read in a render, it redraws as the image lands or fails.
     State: (self: ImagesService, image: ImageId) -> ImageState,
     --- Whether the `ui.video` playing `src` can't play: its box then shows what's behind it. Read in a render, it redraws when the clip fails; a render memoized with `view:Memo` should put it in the memo's version, as with `Images:State`.
@@ -7966,6 +8089,18 @@ export type CommentsService = {
     Changed: Signal<()>,
 }
 
+--- OS-backed encrypted secret storage (macOS Keychain, Windows Credential Manager, Linux Secret Service), namespaced per plugin (`opencode.plugin.<id>`) at the API boundary. Fail-closed: never falls back to plaintext files. Keys must match `[A-Za-z0-9._-]` (1..128 bytes, no leading `-`), and values are capped uniformly at 2560 bytes. Both halves: `ctx:GetService("Secrets")`.
+export type SecretsService = {
+    --- True when an OS keyring backend is available on this platform.
+    Available: (self: SecretsService) -> boolean,
+    --- Reads a secret stored under `key` (`[A-Za-z0-9._-]`, 1..128 bytes) in this plugin's namespace (`opencode.plugin.<id>`), or nil when absent or unavailable. Yields: call it from a handler, a task or a signal callback.
+    GetAsync: (self: SecretsService, key: string) -> string?,
+    --- Stores a secret (up to 2560 bytes) under `key` (`[A-Za-z0-9._-]`, 1..128 bytes) in this plugin's namespace. Returns false if unavailable, oversized, or refused. Yields: call it from a handler, a task or a signal callback.
+    SetAsync: (self: SecretsService, key: string, value: string) -> boolean,
+    --- Deletes a secret stored under `key` in this plugin's namespace. Returns false if absent or unavailable. Yields: call it from a handler, a task or a signal callback.
+    DeleteAsync: (self: SecretsService, key: string) -> boolean,
+}
+
 -- Plugin contexts ---------------------------------------------------------------------------------
 
 export type WindowContextCreateSignal = <T...>(self: WindowContext) -> ScriptSignal<T...>
@@ -8066,6 +8201,8 @@ declare extern type WindowContext with
     function GetService(self, name: "Timeline"): TimelineService
     --- Returns a host service by name; each overload narrows the type. The app half alone has: Askpass.
     function GetService(self, name: "Comments"): CommentsService
+    --- Returns a host service by name; each overload narrows the type. The app half alone has: Askpass.
+    function GetService(self, name: "Secrets"): SecretsService
     --- Adds a command to the palette, its keybind and its slash command.
     function AddCommand(self, spec: CommandSpec): Contribution
     --- Adds a panel: tabs in the session's side region.
@@ -8102,8 +8239,8 @@ declare extern type WindowContext with
     function AddMcpTool(self, spec: McpToolSpec): Contribution
     --- Adds a floating or auxiliary Rune window, opened and managed through the `Windows` service.
     function AddWindow(self, spec: WindowSpec): Contribution
-    --- Fires as the half goes away: the plugin turns off, reloads, or its window closes. The host disconnects every connection afterwards.
-    Disposing: Signal<()>
+    --- Fires as the half goes away with the reason (`"quit"`, `"reload"`, `"disable"`, or `"window-close"`). Existing 0-argument listeners ignore the argument. The host disconnects every connection afterwards.
+    Disposing: Signal<DisposeReason>
     --- Fires as the window gains or loses focus.
     FocusChanged: Signal<boolean>
 end
@@ -8170,14 +8307,16 @@ declare extern type AppContext with
     function GetService(self, name: "WebSocket"): WebSocketService
     --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments.
     function GetService(self, name: "Plugins"): PluginsService
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments.
+    function GetService(self, name: "Secrets"): SecretsService
     --- Adds an item to the app menu bar.
     function AddMenubarItem(self, spec: MenubarItemSpec): Contribution
     --- Adds a source of servers. Add it in the app half so every window shares one list.
     function AddServerSource(self, spec: ServerSourceSpec): ServerSource
     --- Adds a tool to the app's client MCP server.
     function AddMcpTool(self, spec: McpToolSpec): Contribution
-    --- Fires as the half goes away: the plugin turns off, reloads, or its window closes. The host disconnects every connection afterwards.
-    Disposing: Signal<()>
+    --- Fires as the half goes away with the reason (`"quit"`, `"reload"`, `"disable"`, or `"window-close"`). Existing 0-argument listeners ignore the argument. The host disconnects every connection afterwards.
+    Disposing: Signal<DisposeReason>
 end
 
 -- Modules -----------------------------------------------------------------------------------------

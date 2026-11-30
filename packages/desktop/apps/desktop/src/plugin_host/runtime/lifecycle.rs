@@ -183,20 +183,65 @@ fn poll_restarts(app: &mut App, tx: &mut Tx) -> bool {
     true
 }
 
-/// [`LifeEffect::Stop`]: fires `Disposing` in `script`, then withdraws what plugin `i`
+/// Explicit per-window disposal state machine so `ctx.Disposing` fires at most once per window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WindowDisposePhase {
+    #[default]
+    Running,
+    Disposed,
+}
+
+/// Registered in `PluginHostFeature::register`.
+pub static WINDOW_DISPOSE: opencode_kernel::Slot<WindowDisposePhase> = opencode_kernel::Slot::new();
+
+fn fire_disposing(app: &App, half: &plugin::Half, script: &Script, reason: opencode_plugin_spec::DisposeReason) {
+    let Some(vm) = script.vm_id() else { return };
+    let fire = half.fire.borrow().get(&vm).cloned();
+    let signal = half.signals.borrow().get(&(vm, "ctx.Disposing".to_owned())).cloned();
+    if let (Some(fire), Some(signal)) = (fire, signal) {
+        let reason_str = reason.as_str().to_owned();
+        cx::enter(app, || {
+            let values = script.with_lua(|lua| {
+                let mut v = mlua::MultiValue::new();
+                v.push_back(signal.clone());
+                v.push_back(mlua::IntoLua::into_lua(reason_str, lua)?);
+                Ok::<_, mlua::Error>(v)
+            });
+            if let Some(Ok(values)) = values {
+                script.spawn_fn(&fire, values, None).ok();
+            }
+        });
+    }
+}
+
+/// Fires `ctx.Disposing(reason)` on every running window-half plugin as the host window closes or
+/// the application quits, then reaps non-detached resources and flushes detached child spawns.
+pub fn dispose_window(app: &mut App, reason: opencode_plugin_spec::DisposeReason) {
+    let slot = app.kernel.slots.get_mut(&WINDOW_DISPOSE);
+    if *slot == WindowDisposePhase::Disposed {
+        return;
+    }
+    *slot = WindowDisposePhase::Disposed;
+    for i in 0..app.plugins.list.len() {
+        let half = app.plugins.list[i].half.clone();
+        if let Some(script) = app.plugins.list[i].script() {
+            fire_disposing(app, &half, script, reason);
+        }
+        services::reap(&half, None);
+        services::store::withdraw_owner(&half.id, plugin::Kind::Window, None);
+        services::browser_contract::revoke_half(&half.token, None);
+    }
+    opencode_plugin_runtime::process::flush_detached(std::time::Duration::from_millis(300));
+}
+
+/// [`LifeEffect::Stop`]: fires `Disposing("disable")` in `script`, then withdraws what plugin `i`
 /// contributed and reaps its processes; the script goes with this call.
 fn stop(app: &mut App, i: usize, script: Script) {
     // Off its error card some other way first (Reload, disable, trust): no restart comes after.
     let id = app.plugins.list[i].manifest.id.clone();
     app.plugins.restarts.due.retain(|(k, _)| *k != id);
     let half = app.plugins.list[i].half.clone();
-    if let Some(vm) = script.vm_id() {
-        let fire = half.fire.borrow().get(&vm).cloned();
-        let signal = half.signals.borrow().get(&(vm, "ctx.Disposing".to_owned())).cloned();
-        if let (Some(fire), Some(signal)) = (fire, signal) {
-            cx::enter(app, || script.spawn_fn(&fire, signal, None).ok());
-        }
-    }
+    fire_disposing(app, &half, &script, opencode_plugin_spec::DisposeReason::Disable);
     drop(script);
     half.adopted_vm.set(None);
     *half.contribs.borrow_mut() = plugin::Contribs::default();
@@ -494,9 +539,16 @@ pub fn poll(app: &mut App, fresh: bool, tx: &mut Tx) -> bool {
                 );
             }
         }
-        if fresh || changed || delivered || ran {
+        let cur_closed_seq = services::app_meta::host_window_closed_seq();
+        let cur_removed_seq = services::app_meta::workspace_removed_seq();
+        let broadcast_pending =
+            half.host_window_closed_seq.get() != cur_closed_seq || half.workspace_removed_seq.get() != cur_removed_seq;
+        if fresh || changed || delivered || ran || broadcast_pending {
             ran |= services::fire_watched(app, i, vm);
         }
+        // Always advance watermarks even for unsubscribed plugins so broadcast_pending never spins.
+        half.host_window_closed_seq.set(cur_closed_seq);
+        half.workspace_removed_seq.set(cur_removed_seq);
         let p = &app.plugins.list[i];
         let Some(script) = p.script() else { continue };
         ran |= cx::enter(app, || script.poll(now, tx));

@@ -104,6 +104,104 @@ pub(crate) fn push_peer_sessions(lua: &Lua, list: &Table, key: &ServerKey, dir_f
     Ok(())
 }
 
+/// Strips any embedded userinfo (username/password) from a server URL so credentials never leak.
+/// Returns `None` if the URL fails strict parsing or uses an unexpected scheme.
+fn sanitize_endpoint_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    let mut parsed = url::Url::parse(trimmed).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        parsed.set_username("").ok();
+        parsed.set_password(None).ok();
+    }
+    Some(parsed.as_str().trim_end_matches('/').to_owned())
+}
+
+/// `Servers:Endpoint(key?)`: returns `{ key, url, sameMachine }` without credentials, or nil.
+pub(super) fn server_endpoint_value(lua: &Lua, app: &App, window: bool, key: Option<String>) -> mlua::Result<Value> {
+    let target = match key.as_deref().filter(|s| !s.is_empty()) {
+        Some(k) => resolve_server_key(k),
+        None if window => crate::servers::runtime::active(app).clone(),
+        None => ServerKey::sidecar(),
+    };
+    let own = crate::servers::runtime::own_server();
+    let own_url = own.as_ref().map(|s| s.base.as_str());
+    let live = live_server(app, &target);
+    let reg = crate::servers::registry::list(app).into_iter().find(|e| e.key() == target);
+    let raw_url = live
+        .as_ref()
+        .map(|s| s.base.as_str())
+        .or_else(|| reg.as_ref().and_then(|e| e.conn.http()).map(|h| h.url.as_str()))
+        .filter(|u| !u.is_empty());
+    let Some(raw_url) = raw_url else {
+        return Ok(Value::Nil);
+    };
+    // Fixtures have no live server; do not hand back a synthetic URL when sidecar isn't live.
+    if target.is_sidecar() && live.is_none() && own.is_none() {
+        return Ok(Value::Nil);
+    }
+    let Some(url) = sanitize_endpoint_url(raw_url) else {
+        return Ok(Value::Nil);
+    };
+    let same_machine = target.is_sidecar()
+        || reg.as_ref().is_some_and(|e| e.conn.local(own_url))
+        || live.as_ref().is_some_and(|s| s.is_local());
+    let key_str = server_id(&target);
+    record(lua, 3, |e| {
+        e.str(c"key", &key_str);
+        e.str(c"url", &url);
+        e.bool(c"sameMachine", same_machine);
+    })
+    .map(Value::Table)
+}
+
+/// Detailed session status for `Session.status`, distinguishing waiting-for-input from active work.
+pub(super) fn session_status_for(
+    app: &App,
+    info: &opencode_kit::model::SessionInfo,
+    busy: bool,
+    has_error: bool,
+) -> &'static str {
+    let (mut has_perm, mut has_form) = if info.parent.is_none() {
+        let (perm, form) = app.family_requests(&info.id);
+        (perm.is_some(), form.is_some())
+    } else {
+        (false, false)
+    };
+    if !has_perm && !has_form {
+        for (sid, req_id) in app.requests.iter() {
+            if sid != &info.id && !app.descends(sid, &info.id) {
+                continue;
+            }
+            let is_form = match app.pending.iter().find(|p| p.id() == req_id) {
+                Some(opencode_kit::model::Pending::Form { .. }) => true,
+                Some(opencode_kit::model::Pending::Permission { .. }) => false,
+                None => !req_id.starts_with("per"),
+            };
+            if is_form {
+                has_form = true;
+            } else if !app.kernel.slots.get(&crate::permission::PERMISSION_SENT).busy(req_id)
+                && !app.auto_accepts(sid)
+            {
+                has_perm = true;
+            }
+        }
+    }
+    if has_perm {
+        "waiting-permission"
+    } else if has_form {
+        "waiting-question"
+    } else if busy {
+        "busy"
+    } else if has_error || info.outcome.as_deref() == Some("failed") {
+        "error"
+    } else {
+        "idle"
+    }
+}
+
 fn peer_session_record(
     lua: &Lua,
     key: &ServerKey,
@@ -111,11 +209,18 @@ fn peer_session_record(
     busy: bool,
     messages: Option<usize>,
 ) -> mlua::Result<Value> {
+    let status = if busy {
+        "busy"
+    } else if info.outcome.as_deref() == Some("failed") {
+        "error"
+    } else {
+        "idle"
+    };
     let mut h = std::hash::DefaultHasher::new();
-    (&info.title, &info.directory, info.updated, busy, messages, &info.model.provider, &info.model.id, &info.model.variant, &info.agent).hash(&mut h);
+    (&info.title, &info.directory, info.updated, busy, status, messages, &info.model.provider, &info.model.id, &info.model.variant, &info.agent).hash(&mut h);
     let version = h.finish();
     snapshot(lua, &format!("session:{}:{}", server_id(key), info.id), version, || {
-        record(lua, 15, |s| {
+        record(lua, 16, |s| {
             s.str(c"id", &info.id);
             s.str(c"serverId", &server_id(key));
             s.str(c"directory", &info.directory);
@@ -125,6 +230,7 @@ fn peer_session_record(
             s.opt_str(c"agent", (!info.agent.is_empty()).then_some(info.agent.as_str()));
             s.opt_str(c"variant", (!info.model.variant.is_empty() && info.model.variant != "default").then_some(info.model.variant.as_str()));
             s.bool(c"busy", busy);
+            s.str(c"status", status);
             s.num(c"version", (version >> 11) as f64);
             s.num(c"cost", 0.0);
             if !info.model.id.is_empty() {

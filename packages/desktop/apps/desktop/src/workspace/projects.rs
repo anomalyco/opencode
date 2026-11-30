@@ -421,7 +421,12 @@ impl App {
     }
 
     pub fn hide_project(&mut self, id: &str, tx: &mut Tx) {
+        let removed_dir = self.project(id).map(|p| p.directory.clone());
+        let server = crate::plugin_host::services::session::server_id(crate::servers::runtime::active(self));
         hide_project(self, id, tx);
+        if let Some(dir) = removed_dir {
+            crate::plugin_host::workspace_removed(&server, &dir);
+        }
     }
 
     pub fn toggle_home_project(&mut self, id: &str, tx: &mut Tx) {

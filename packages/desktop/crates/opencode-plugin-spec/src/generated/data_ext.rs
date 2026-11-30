@@ -408,15 +408,21 @@ pub struct TabOpenSpec {
 }
 impl_record!(TabOpenSpec, ["server", "sessionId", "directory", "focus"], [], []);
 
-/// Options for `Server:RequestAsync`.
+/// Options for `Server:RequestAsync`, `Server:PairAsync`, and `Server:RpcAsync`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct ServerRequestOptions {
     /// Target server key (`ServerInfo.key`, `local` for the app's own server). Defaults to the window's active server.
     pub server: Option<String>,
+    /// Optional workspace directory scope sent as the request location.
+    pub directory: Option<String>,
+    /// Optional extra HTTP request headers (authorization and hop-by-hop headers are ignored).
+    pub headers: Option<BTreeMap<String, String>>,
+    /// Optional request timeout in seconds, clamped to 1..300.
+    pub timeout: Option<f64>,
 }
-impl_record!(ServerRequestOptions, ["server"], [], []);
+impl_record!(ServerRequestOptions, ["server", "directory", "headers", "timeout"], [], []);
 
 /// Options for `Server:Resource`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

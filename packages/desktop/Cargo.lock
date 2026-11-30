@@ -3762,6 +3762,7 @@ name = "opencode-plugin-runtime"
 version = "0.0.1"
 dependencies = [
  "base64 0.22.1",
+ "browser-policy",
  "cpal",
  "getrandom 0.3.4",
  "harness-log",

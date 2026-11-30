@@ -84,6 +84,7 @@ impl Server {
         let a = self.agent();
         let sent = match (method, body) {
             ("GET", _) => self.dress(a.get(url), headers, timeout).call(),
+            ("HEAD", _) => self.dress(a.head(url), headers, timeout).call(),
             ("DELETE", None) => self.dress(a.delete(url), headers, timeout).call(),
             ("DELETE", Some(b)) => self.dress(a.delete(url).force_send_body(), headers, timeout).header("Content-Type", "application/json").send(b),
             ("PATCH", b) => self.dress(a.patch(url), headers, timeout).header("Content-Type", "application/json").send(b.unwrap_or(&b"{}"[..])),

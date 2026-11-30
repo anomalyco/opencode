@@ -42,6 +42,7 @@ pub(crate) fn restore(s: &mut App) {
     let pickers = &mut s.composer_ext.pickers;
     pickers.load_providers(&saved["providers"]);
     pickers.load_config(&saved["config"]);
+    crate::plugin_host::services::app_meta::update_from_config(&saved["config"]);
     pickers.load_models(&saved["models"]);
     pickers.load_agents(&saved["agents"]);
 }

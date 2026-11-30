@@ -89,6 +89,14 @@ pub fn resolve_cli_command() -> (Option<Vec<String>>, BTreeMap<String, String>) 
     (command, env)
 }
 
+/// Non-blocking CLI command resolution for `App:CliCommand()`: uses the cached resolved CLI or
+/// fast path lookup without spawning `--version` on the UI thread.
+pub fn cached_cli_command() -> Option<Vec<String>> {
+    let (_, isolated) = server_flags();
+    let env = shell_env::service_env(isolated);
+    cli::resolve_fast(&env, isolated).filter(|c| !c.is_empty())
+}
+
 /// Full user environment merged with the cached Unix login-shell environment, or `None` on
 /// Windows or when the login shell probe is unavailable.
 pub fn login_env() -> Option<BTreeMap<String, String>> {

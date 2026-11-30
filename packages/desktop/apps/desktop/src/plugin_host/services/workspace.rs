@@ -91,7 +91,7 @@ fn raw_workspace_dir(app: &App) -> String {
 /// Resolves the active workspace's verified local physical root, refusing remote servers
 /// (`!app.can_reveal_outside()`), `$HOME`, broad roots, and symlinked/UNC roots (matching
 /// `surfaces/files/mod.rs` `pinned_local_root`).
-fn resolve_local_workspace_root() -> Result<String, String> {
+pub(super) fn resolve_local_workspace_root() -> Result<String, String> {
     cx::with_app(|app| {
         if !app.can_reveal_outside() {
             return Err("local filesystem access is unavailable for remote workspaces".into());
@@ -207,7 +207,7 @@ fn write_confined_atomic(root: &str, path: &str, bytes: &[u8], create_dirs: bool
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn rename_with_retry(src: &Path, dst: &Path) -> std::io::Result<()> {
+pub(super) fn rename_with_retry(src: &Path, dst: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
     {
         const DELAYS_MS: [u64; 2] = [15, 40];

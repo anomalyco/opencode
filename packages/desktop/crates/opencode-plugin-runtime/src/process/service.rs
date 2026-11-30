@@ -20,6 +20,7 @@ pub type Inbox = Arc<Mutex<Vec<(u64, Event)>>>;
 /// One running process: its control, the VM that started it, its signals and its waiters.
 pub struct Proc {
     pub vm: u64,
+    pub detached: bool,
     pub control: Control,
     pub output: Value,
     pub exited: Value,
@@ -31,13 +32,14 @@ pub struct Proc {
 pub struct Procs {
     procs: RefCell<HashMap<u64, Proc>>,
     inbox: Inbox,
-    runs: RefCell<Vec<(u64, Control)>>,
+    runs: RefCell<Vec<(u64, bool, Control)>>,
 }
 
 impl Procs {
-    /// Whether this half has any live spawned or `RunAsync` processes.
+    /// Whether this half has any live non-detached spawned or `RunAsync` processes.
     pub fn is_busy(&self) -> bool {
-        !self.procs.borrow().is_empty() || !self.runs.borrow().is_empty()
+        self.procs.borrow().values().any(|p| !p.detached)
+            || self.runs.borrow().iter().any(|(_, detached, c)| !*detached && c.running())
     }
 
     /// What the host fires for this half's processes since the last poll: `(signal, args)`, and
@@ -71,18 +73,19 @@ impl Procs {
         out
     }
 
-    /// Kills every process of this half whose VM is not `keep_vm` (`RunAsync`'s too).
+    /// Kills every non-detached process of this half whose VM is not `keep_vm` (`RunAsync`'s too).
+    /// Detached processes (`ProcessSpec.detached = true`) are dropped from tracking without killing.
     pub fn reap(&self, keep_vm: Option<u64>) {
         self.procs.borrow_mut().retain(|_, p| {
             let keep = Some(p.vm) == keep_vm;
-            if !keep {
+            if !keep && !p.detached {
                 p.control.kill();
             }
             keep
         });
-        self.runs.borrow_mut().retain(|(vm, control)| {
+        self.runs.borrow_mut().retain(|(vm, detached, control)| {
             let keep = Some(*vm) == keep_vm && control.running();
-            if !keep {
+            if !keep && !*detached {
                 control.kill();
             }
             keep
@@ -129,8 +132,9 @@ pub fn asyncs(host: &Host<'_>, t: &Table, procs: &Rc<Procs>, get_vm: fn(&Lua) ->
     )
 }
 
-fn decode(lua: &Lua, spec: Value) -> mlua::Result<Spec> {
+fn decode(lua: &Lua, spec: Value, for_run: bool) -> mlua::Result<Spec> {
     let s: spec::ProcessSpec = Data::from_lua(spec, lua)?.decode().map_err(|e| mlua::Error::runtime(format!("ProcessSpec: {e}")))?;
+    let detached = s.detached.unwrap_or(false);
     Ok(Spec {
         program: s.program,
         args: s.args.unwrap_or_default(),
@@ -144,6 +148,8 @@ fn decode(lua: &Lua, spec: Value) -> mlua::Result<Spec> {
             _ => Encoding::Utf8,
         }),
         stderr_file: s.stderr_file.unwrap_or(false),
+        detached,
+        capture_output: for_run || !detached,
     })
 }
 
@@ -165,7 +171,8 @@ fn spawn(
     get_waker: fn() -> Option<rune::Waker>,
     spec: Value,
 ) -> mlua::Result<Table> {
-    let spec = decode(lua, spec)?;
+    let spec = decode(lua, spec, false)?;
+    let detached = spec.detached;
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let inbox = procs.inbox.clone();
     let waker = get_waker();
@@ -179,7 +186,7 @@ fn spawn(
     });
     let output: Value = script_signal.call(())?;
     let exited: Value = script_signal.call(())?;
-    procs.procs.borrow_mut().insert(id, Proc { vm, control: control.clone(), output: output.clone(), exited: exited.clone(), waiters: Vec::new() });
+    procs.procs.borrow_mut().insert(id, Proc { vm, detached, control: control.clone(), output: output.clone(), exited: exited.clone(), waiters: Vec::new() });
     let h = lua.create_table()?;
     h.raw_set("Id", id)?;
     h.raw_set("Output", output)?;
@@ -202,7 +209,8 @@ fn spawn(
 /// `Process:RunAsync(spec)`: runs to the end, then resumes with a `ProcessOutput`.
 fn run(lua: &Lua, a: MultiValue, done: Completer, owner: &Weak<Procs>, get_vm: fn(&Lua) -> Option<u64>) -> mlua::Result<()> {
     let (spec,): (Value,) = mlua::FromLuaMulti::from_lua_multi(a, lua)?;
-    let spec = decode(lua, spec)?;
+    let spec = decode(lua, spec, true)?;
+    let detached = spec.detached;
     let out: Arc<Mutex<(String, String, Option<Completer>)>> = Arc::new(Mutex::new((String::new(), String::new(), Some(done))));
     let control: Arc<Mutex<Option<Control>>> = Arc::default();
     let held = control.clone();
@@ -232,8 +240,8 @@ fn run(lua: &Lua, a: MultiValue, done: Completer, owner: &Weak<Procs>, get_vm: f
     }
     if let (Some(procs), Some(vm)) = (owner.upgrade(), get_vm(lua)) {
         let mut runs = procs.runs.borrow_mut();
-        runs.retain(|(_, c)| c.running());
-        runs.push((vm, launched));
+        runs.retain(|(_, _, c)| c.running());
+        runs.push((vm, detached, launched));
     }
     Ok(())
 }

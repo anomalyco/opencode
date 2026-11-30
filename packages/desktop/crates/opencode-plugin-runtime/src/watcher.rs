@@ -165,6 +165,48 @@ fn path_eq_ci(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// Confines `raw` to `root` by canonicalizing ONLY the parent directory and joining the raw
+/// leaf name without following a leaf symlink. Used by `DeleteFileAsync` and `RenameFileAsync`
+/// so symlinks inside the workspace are unlinked or renamed directly rather than destroying or
+/// overwriting their target. Always refuses the workspace root itself.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn confine_parent(root: &str, raw: &str, for_write: bool) -> Result<(PathBuf, PathBuf), String> {
+    if root.trim().is_empty() {
+        return Err("no active workspace directory".into());
+    }
+    let trimmed = raw.trim().trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() || trimmed == "." {
+        return Err("path must not be the workspace root".into());
+    }
+    validate_raw_path(trimmed, for_write)?;
+    let canon_root = std::fs::canonicalize(root).map_err(|e| format!("workspace root unavailable: {e}"))?;
+    let lex_root = normalize_lexical(&strip_verbatim(&canon_root))?;
+    let input = Path::new(trimmed);
+    let norm = if input.is_absolute() {
+        normalize_lexical(input)?
+    } else {
+        normalize_lexical(&lex_root.join(input))?
+    };
+    if !path_starts_with_ci(&norm, &lex_root) || norm == lex_root {
+        return Err("path escapes or targets the active workspace root".into());
+    }
+    let count = lex_root.components().count();
+    let rel: PathBuf = norm.components().skip(count).collect();
+    let leaf = rel.file_name().ok_or_else(|| "invalid file path".to_owned())?;
+    let rel_parent = rel.parent().unwrap_or_else(|| Path::new(""));
+    let parent_candidate = canon_root.join(rel_parent);
+    let canon_parent =
+        std::fs::canonicalize(&parent_candidate).map_err(|e| format!("parent directory unavailable: {e}"))?;
+    if !canon_parent.starts_with(&canon_root) {
+        return Err("parent directory escapes the active workspace".into());
+    }
+    let final_path = canon_parent.join(leaf);
+    if final_path == canon_root {
+        return Err("path must not be the workspace root".into());
+    }
+    Ok((canon_root, final_path))
+}
+
 /// Resolves `raw` inside `root` strictly, performing lexical confinement BEFORE any OS syscall
 /// on `raw` (preventing Windows SMB/UNC NTLM leaks and escape probing), then verifying physical
 /// containment via `canonicalize` and rejecting symlinks or dangling symlinks that escape.

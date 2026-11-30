@@ -277,6 +277,8 @@ thread_local! {
 /// idle one can't hold it.
 #[cfg(not(target_arch = "wasm32"))]
 fn quit_last() {
+    // Run plugin `App.BeforeQuit` / `ctx.Disposing("quit")`, flush detached spawns, and clean temp dirs.
+    plugin_host::finish_app_quit();
     // Release waiters on local server startup and stop the local daemon when the user turned
     // off "Keep running in the background" (`opencode#66499`).
     servers::sidecar::shutdown_on_quit(background_notice::should_stop_service_on_quit());
@@ -473,6 +475,8 @@ pub fn run_native() {
             motion_log.frame(rt);
         })
         .on_close(|s, _| {
+            plugin_host::on_app_before_quit(Some(s));
+            plugin_host::dispose_window(s, opencode_plugin_spec::DisposeReason::Quit);
             plugin_host::aux_windows::close_all(s);
             plugin_host::native::embeds::close_all(s);
             let scheduler = s.kernel.scheduler.clone();
@@ -481,6 +485,7 @@ pub fn run_native() {
         })
         .on_rest(App::rest);
     app.run();
+    plugin_host::finish_app_quit();
     storage::close();
     diagnostics.shutdown();
     // A headless run's marks too (`--launch-trace`): the harness's realtime probes, such as the

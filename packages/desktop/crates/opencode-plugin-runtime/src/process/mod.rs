@@ -18,7 +18,7 @@ pub mod service;
 use std::io::{Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 /// What a plugin asked to start.
@@ -35,6 +35,12 @@ pub struct Spec {
     /// Stderr goes to a file, read back as it exits (Windows' OpenSSH never exits after writing
     /// to a stderr pipe once something failed).
     pub stderr_file: bool,
+    /// When true, the child is detached from host job/process-group teardown and survives plugin
+    /// disposal and app quit.
+    pub detached: bool,
+    /// When false (detached `Spawn`), stdout/stderr are connected to null so the child never
+    /// receives SIGPIPE after the host exits.
+    pub capture_output: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,13 +169,71 @@ pub enum Event {
     Exit { code: Option<i64>, error: String },
 }
 
-/// Starts `spec` on the supervisor, as a plugin's process (window hidden, in the app's job);
-/// `sink` hears its output and exit on the supervisor's threads.
+fn pending_detached() -> &'static (Mutex<usize>, Condvar) {
+    static PENDING: OnceLock<(Mutex<usize>, Condvar)> = OnceLock::new();
+    PENDING.get_or_init(|| (Mutex::new(0), Condvar::new()))
+}
+
+struct DetachedSpawnGuard(bool);
+
+impl DetachedSpawnGuard {
+    fn arm(detached: bool) -> Self {
+        Self(detached)
+    }
+
+    fn finish(&mut self) {
+        if std::mem::replace(&mut self.0, false) {
+            let (lock, cv) = pending_detached();
+            if let Ok(mut n) = lock.lock() {
+                *n = n.saturating_sub(1);
+                if *n == 0 {
+                    cv.notify_all();
+                }
+            }
+        }
+    }
+}
+
+impl Drop for DetachedSpawnGuard {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
+/// Waits up to `timeout` for every queued detached `Process:Spawn` to finish `Command::spawn` on
+/// the supervisor thread, so detached cleanup commands spawned in `App.BeforeQuit` /
+/// `ctx.Disposing` are guaranteed to have launched before fast exit terminates the host.
+pub fn flush_detached(timeout: Duration) {
+    let (lock, cv) = pending_detached();
+    let deadline = rune::time::Instant::now() + timeout;
+    let Ok(mut n) = lock.lock() else { return };
+    while *n > 0 {
+        let now = rune::time::Instant::now();
+        if now >= deadline {
+            break;
+        }
+        let Ok((guard, _)) = cv.wait_timeout(n, deadline.saturating_duration_since(now)) else {
+            break;
+        };
+        n = guard;
+    }
+}
+
+/// Starts `spec` on the supervisor, as a plugin's process (window hidden, in the app's job unless
+/// `spec.detached`); `sink` hears its output and exit on the supervisor's threads.
 pub fn launch(spec: Spec, sink: impl Fn(Event) + Send + Sync + 'static) -> Control {
     let ctl = Arc::new(Ctl::default());
     let sink: Sink = Arc::new(sink);
+    let detached = spec.detached;
+    if detached && let Ok(mut n) = pending_detached().0.lock() {
+        *n += 1;
+    }
     let job = Job { spec, ctl: ctl.clone(), sink: sink.clone() };
     if !supervisor().lock().ok().is_some_and(|tx| tx.send(job).is_ok()) {
+        if detached {
+            let mut g = DetachedSpawnGuard::arm(true);
+            g.finish();
+        }
         sink(Event::Exit { code: None, error: "the process supervisor isn't running".into() });
     }
     Control(ctl)
@@ -221,14 +285,17 @@ pub fn warm() {
 
 /// On the supervisor: starts `job`'s process and the threads that read and wait for it.
 fn start(job: Job) {
+    let mut detached_guard = DetachedSpawnGuard::arm(job.spec.detached);
     let spec = &job.spec;
     if job.ctl.life.lock().is_ok_and(|l| matches!(*l, Life::Cancelled(_))) {
+        detached_guard.finish();
         job.ctl.step(LifeEvent::Exited);
         return job.send(Event::Exit { code: None, error: String::new() });
     }
     let resolved = RESOLVER.get().and_then(|resolve| resolve(&spec.program));
     // Re-check cancellation in case the resolver waited (e.g. login-shell probe or CLI staging).
     if job.ctl.life.lock().is_ok_and(|l| matches!(*l, Life::Cancelled(_))) {
+        detached_guard.finish();
         job.ctl.step(LifeEvent::Exited);
         return job.send(Event::Exit { code: None, error: String::new() });
     }
@@ -237,8 +304,14 @@ fn start(job: Job) {
         None => (spec.program.clone(), Vec::new(), None),
     };
     let mut cmd = Command::new(&program);
-    cmd.args(&prefix_args).args(&spec.args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let log = spec.stderr_file.then(StderrFile::create).flatten();
+    let need_stdin = spec.keep_stdin || !spec.stdin.is_empty();
+    let stdio_out = if spec.capture_output { Stdio::piped } else { Stdio::null };
+    cmd.args(&prefix_args)
+        .args(&spec.args)
+        .stdin(if need_stdin || !spec.detached { Stdio::piped() } else { Stdio::null() })
+        .stdout(stdio_out())
+        .stderr(stdio_out());
+    let log = (spec.capture_output && spec.stderr_file).then(StderrFile::create).flatten();
     if let Some(file) = log.as_ref().and_then(|l| l.handle()) {
         cmd.stderr(file);
     }
@@ -254,15 +327,18 @@ fn start(job: Job) {
     if !spec.cwd.is_empty() {
         cmd.current_dir(&spec.cwd);
     }
-    platform::hide(&mut cmd);
+    platform::configure(&mut cmd, spec.detached);
     let mut child: Child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
+            detached_guard.finish();
             job.ctl.step(LifeEvent::Exited);
             return job.send(Event::Exit { code: None, error: format!("{program}: {e}") });
         }
     };
-    platform::adopt(&child);
+    if !spec.detached {
+        platform::adopt(&child);
+    }
     let mut stdin = child.stdin.take();
     if let Some(s) = stdin.as_mut()
         && !spec.stdin.is_empty()
@@ -276,6 +352,7 @@ fn start(job: Job) {
     } else {
         drop(stdin);
     }
+    detached_guard.finish();
     job.ctl.step(LifeEvent::Started(Killer::of(&child)));
     let job = Arc::new(job);
     let (read_done, readers_done) = channel::<()>();
@@ -506,7 +583,7 @@ impl Killer {
 /// A browser starts no processes: `Command::spawn` fails there, and nothing gets this far.
 #[cfg(target_arch = "wasm32")]
 mod platform {
-    pub fn hide(_: &mut std::process::Command) {}
+    pub fn configure(_: &mut std::process::Command, _: bool) {}
     pub fn adopt(_: &std::process::Child) {}
 }
 
@@ -523,9 +600,12 @@ mod platform {
 
     /// No console window for a console program (`windowsHide`).
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    /// Isolate detached processes into their own process group so host console signals don't kill them.
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
-    pub fn hide(cmd: &mut Command) {
-        cmd.creation_flags(CREATE_NO_WINDOW);
+    pub fn configure(cmd: &mut Command, detached: bool) {
+        let flags = if detached { CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP } else { CREATE_NO_WINDOW };
+        cmd.creation_flags(flags);
     }
 
     /// The job every plugin process joins: closing it, as the app's exit does, kills them all.
@@ -559,9 +639,14 @@ mod platform {
 
 #[cfg(unix)]
 mod platform {
+    use std::os::unix::process::CommandExt;
     use std::process::{Child, Command};
 
-    pub fn hide(_: &mut Command) {}
+    pub fn configure(cmd: &mut Command, detached: bool) {
+        if detached {
+            cmd.process_group(0);
+        }
+    }
 
     pub fn adopt(_: &Child) {}
 }

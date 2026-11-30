@@ -10,7 +10,8 @@ use rune::Tx;
 use rune_luau::Data;
 
 pub(crate) use super::session_peer::{live_server, resolve_server_key};
-use super::session_peer::{peer_session_value, push_peer_sessions};
+pub(super) use super::session_peer::session_status_for;
+use super::session_peer::{peer_session_value, push_peer_sessions, server_endpoint_value};
 use super::{lazy_signals, method, record, snapshot, with_app};
 use crate::App;
 use crate::plugin_host::cx::{self, Dep};
@@ -193,16 +194,20 @@ fn session_project_id<'a>(app: &'a App, info: &'a opencode_kit::model::SessionIn
 }
 
 /// HTTP status code of `t`'s last assistant reply failure, when it failed with one.
-fn last_error_status(t: Option<&opencode_kit::model::Transcript>) -> Option<u16> {
-    t?.messages
-        .iter()
-        .rev()
-        .find_map(|m| match m {
-            opencode_kit::model::Message::Assistant(a) => Some(a),
-            _ => None,
-        })
-        .and_then(|a| a.failure.as_ref())
-        .and_then(|e| e.status)
+pub(super) fn last_error_status(t: Option<&opencode_kit::model::Transcript>) -> Option<u16> {
+    last_assistant(t)?.failure.as_ref()?.status
+}
+
+/// Whether `t`'s last assistant reply failed (HTTP or non-HTTP error).
+pub(super) fn has_assistant_failure(t: Option<&opencode_kit::model::Transcript>) -> bool {
+    last_assistant(t).is_some_and(|a| a.failure.is_some())
+}
+
+fn last_assistant(t: Option<&opencode_kit::model::Transcript>) -> Option<&opencode_kit::model::Assistant> {
+    t?.messages.iter().rev().find_map(|m| match m {
+        opencode_kit::model::Message::Assistant(a) => Some(a),
+        _ => None,
+    })
 }
 
 /// A session's version, as plugins see it: it moves when its title, cost, usage, message count
@@ -221,9 +226,11 @@ pub(super) fn session_version_for(app: &App, info: &opencode_kit::model::Session
     let last = last_usage_for(app, info, t);
     let cost = app.session_cost(id);
     let messages = t.map(|t| t.messages.len());
+    let err_status = last_error_status(t);
+    let status = session_status_for(app, info, busy, has_assistant_failure(t));
     let usage = last.map(|(_, k)| (k.input, k.output, k.reasoning, k.cache_read, k.cache_write));
     let mut h = std::hash::DefaultHasher::new();
-    (&info.title, info.updated, cost.to_bits(), messages, last_error_status(t), busy, usage, last.map(|(a, _)| (&a.id, a.completed)), (&info.model.provider, &info.model.id, &info.model.variant, &info.agent, session_project_id(app, info), app.held(id))).hash(&mut h);
+    (&info.title, info.updated, cost.to_bits(), messages, err_status, busy, status, usage, last.map(|(a, _)| (&a.id, a.completed)), (&info.model.provider, &info.model.id, &info.model.variant, &info.agent, session_project_id(app, info), app.held(id))).hash(&mut h);
     // The Context tab lists the inbox's waiting input too.
     messages_version_for(app, Some(info.updated), t, id).hash(&mut h);
     h.finish()
@@ -275,17 +282,25 @@ pub fn server_id(key: &opencode_kit::servers::ServerKey) -> String {
 /// Tab `tab`'s session on a server the window isn't working with: its saved title and folder,
 /// busy while its mark says so.
 pub(super) fn other_server_session(lua: &Lua, app: &App, tab: &crate::tabs::Tab) -> mlua::Result<Value> {
-    let busy = app.checkout.snap(&tab.server, &tab.id) == Some(crate::TabStatus::Busy);
+    let snap = app.checkout.snap(&tab.server, &tab.id);
+    let busy = snap == Some(crate::TabStatus::Busy);
+    let status = match snap {
+        Some(crate::TabStatus::Attention) => "waiting-permission",
+        Some(crate::TabStatus::Busy) => "busy",
+        Some(crate::TabStatus::Failed) => "error",
+        _ => "idle",
+    };
     let mut h = std::hash::DefaultHasher::new();
-    (&tab.title, &tab.directory, busy).hash(&mut h);
+    (&tab.title, &tab.directory, busy, status).hash(&mut h);
     let version = h.finish();
     snapshot(lua, &format!("session:{}:{}", tab.server, tab.id), version, || {
-        record(lua, 6, |s| {
+        record(lua, 8, |s| {
             s.str(c"id", &tab.id);
             s.str(c"serverId", &server_id(&tab.server));
             s.str(c"directory", &tab.directory);
             s.str(c"title", &tab.title);
             s.bool(c"busy", busy);
+            s.str(c"status", status);
             s.num(c"version", (version >> 11) as f64);
             s.num(c"cost", 0.0);
         })
@@ -298,10 +313,11 @@ fn build_session(lua: &Lua, app: &App, id: &str) -> mlua::Result<Value> {
     let t = rune::Tracked::untracked(&app.transcripts).get(&info.id);
     let last = last_usage(app, id);
     let busy = app.subtree_running(&info.id);
+    let status = session_status_for(app, info, busy, has_assistant_failure(t));
     let version = (session_version(app, id) >> 11) as f64;
     let cost = app.session_cost(id);
     let held = app.held(id);
-    let s = record(lua, 25, |s| {
+    let s = record(lua, 26, |s| {
         s.str(c"id", &info.id);
         s.str(c"serverId", &server_id(crate::servers::runtime::active(app)));
         s.str(c"directory", &info.directory);
@@ -311,6 +327,7 @@ fn build_session(lua: &Lua, app: &App, id: &str) -> mlua::Result<Value> {
         s.opt_str(c"agent", (!info.agent.is_empty()).then_some(info.agent.as_str()));
         s.opt_str(c"variant", (!info.model.variant.is_empty() && info.model.variant != "default").then_some(info.model.variant.as_str()));
         s.bool(c"busy", busy);
+        s.str(c"status", status);
         s.num(c"version", version);
         s.num(c"messagesVersion", (messages_version(app, &info.id) >> 11) as f64);
         s.num(c"cost", cost);
@@ -586,6 +603,8 @@ fn server(lua: &Lua, vmx: &Rc<Vmx>, t: &Table) -> mlua::Result<()> {
         with_app("Server:CanWrite", |app| Ok(app.can_write()))
     })?;
     super::async_method(lua, vmx, t, "RequestAsync", "Server.RequestAsync")?;
+    super::async_method(lua, vmx, t, "PairAsync", "Server.PairAsync")?;
+    super::async_method(lua, vmx, t, "RpcAsync", "Server.RpcAsync")?;
     lazy_signals(lua, vmx, t, "Server", &["Connected"])
 }
 
@@ -668,6 +687,11 @@ fn servers(lua: &Lua, vmx: &Rc<Vmx>, t: &Table) -> mlua::Result<()> {
     method(lua, t, "Connect", move |_, key: String| {
         cx::ask(&plugin, cx::Request::RunCommand { id: format!("server:{key}"), input: None });
         Ok(())
+    })?;
+    method(lua, t, "Endpoint", move |lua, key: Option<String>| {
+        cx::read(Dep::Server);
+        cx::read(Dep::Servers);
+        with_app("Servers:Endpoint", |app| server_endpoint_value(lua, app, window, key))
     })?;
     lazy_signals(lua, vmx, t, "Servers", &["Changed"])
 }

@@ -153,6 +153,7 @@ impl ConnectHost for App {
 
     fn load_config(&mut self, list: &Value) {
         self.composer_ext.pickers.load_config(list);
+        crate::plugin_host::services::app_meta::update_from_config(list);
     }
 
     fn load_models(&mut self, list: &Value) {

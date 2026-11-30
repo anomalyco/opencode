@@ -21,6 +21,8 @@ const MAX_SOURCE_ENTRIES: usize = 128;
 const MAX_SOURCE_PIXELS: usize = 32 << 20;
 /// Maximum width or height of a plugin RGBA surface (matches Rune's atlas limit).
 const MAX_SURFACE_SIDE: u32 = 8192;
+/// Maximum downscale side for `Images:Load` / `Images:LoadWorkspace` `maxSize` option.
+const MAX_SCALED_SIDE: u32 = 4096;
 /// Maximum byte size of a single RGBA surface (64 MiB: 4K RGBA is ~33 MiB).
 const MAX_SURFACE_BYTES: usize = 64 << 20;
 /// Maximum live RGBA surfaces held concurrently by one plugin.
@@ -32,7 +34,7 @@ const MAX_PLUGIN_VM_IMAGES: usize = 32;
 /// Maximum combined encoded/decoded bytes for VM-scoped images per plugin (128 MiB).
 const MAX_PLUGIN_VM_IMAGE_BYTES: usize = 128 << 20;
 
-type ReadPool = Arc<Mutex<(VecDeque<(u32, Source)>, usize)>>;
+type ReadPool = Arc<Mutex<(VecDeque<(u32, Source, Option<u32>)>, usize)>>;
 
 /// Explicit lifecycle state of the plugin image store.
 #[derive(Default)]
@@ -52,8 +54,8 @@ pub struct Images {
     tick: Cell<u64>,
     /// Id → the plugin it belongs to and where it stands.
     map: HashMap<u32, Entry>,
-    /// A plugin's loads by source key, so the same source is the same image.
-    by_source: HashMap<(String, String), u32>,
+    /// A plugin's loads by `(plugin, source_key, max_size)`, so the same source is the same image.
+    by_source: HashMap<(String, String, Option<u32>), u32>,
     next: u32,
     next_surface_gen: u64,
     /// What the readers read, already decoding, waiting for the poll.
@@ -67,7 +69,7 @@ struct Entry {
     plugin: String,
     vm: Option<u64>,
     load: Load,
-    source_key: Option<String>,
+    source_key: Option<(String, Option<u32>)>,
     last_used: Cell<u64>,
 }
 
@@ -251,18 +253,32 @@ impl Images {
     /// Plugin `plugin`'s image from `source`, known by `key`: the image it loaded from there
     /// before (loading, loaded or failed), else a new one its bounded worker pool starts reading.
     pub fn load(&mut self, plugin: &str, key: String, source: impl FnOnce() -> Option<Source>) -> u32 {
-        if let Some(&id) = self.by_source.get(&(plugin.to_owned(), key.clone())) {
+        self.load_scaled(plugin, key, None, source)
+    }
+
+    /// Like [`Self::load`], with an optional `max_size` (clamped to `16..=4096` px) that downscales
+    /// large raster images off the UI thread via Rune's `ImageCache::load_scaled`.
+    pub fn load_scaled(
+        &mut self,
+        plugin: &str,
+        key: String,
+        max_size: Option<u32>,
+        source: impl FnOnce() -> Option<Source>,
+    ) -> u32 {
+        let max_size = max_size.map(|m| m.clamp(16, MAX_SCALED_SIDE));
+        let full_key = (plugin.to_owned(), key.clone(), max_size);
+        if let Some(&id) = self.by_source.get(&full_key) {
             let now = self.next_tick();
             if let Some(entry) = self.map.get(&id) {
                 entry.last_used.set(now);
             }
             return id;
         }
-        let id = self.insert(plugin, None, Load::Fetching, Some(key.clone()));
-        self.by_source.insert((plugin.to_owned(), key), id);
+        let id = self.insert(plugin, None, Load::Fetching, Some((key, max_size)));
+        self.by_source.insert(full_key, id);
         let sent = match source() {
             Some(source) => {
-                if self.enqueue(id, source) {
+                if self.enqueue(id, source, max_size) {
                     Ok(())
                 } else {
                     Err("this window loads no images")
@@ -277,14 +293,14 @@ impl Images {
         id
     }
 
-    fn insert(&mut self, plugin: &str, vm: Option<u64>, load: Load, source_key: Option<String>) -> u32 {
+    fn insert(&mut self, plugin: &str, vm: Option<u64>, load: Load, source_key: Option<(String, Option<u32>)>) -> u32 {
         let now = self.next_tick();
         self.next += 1;
         self.map.insert(self.next, Entry { plugin: plugin.to_owned(), vm, load, source_key, last_used: Cell::new(now) });
         self.next
     }
 
-    fn enqueue(&mut self, id: u32, source: Source) -> bool {
+    fn enqueue(&mut self, id: u32, source: Source, max_size: Option<u32>) -> bool {
         struct ActiveGuard { pool: ReadPool, armed: bool }
         impl Drop for ActiveGuard {
             fn drop(&mut self) {
@@ -297,7 +313,7 @@ impl Images {
         let StoreState::Started { cache, waker, pool } = &self.state else { return false };
         let (cache, waker, pool) = (cache.clone(), waker.clone(), pool.clone());
         let mut guard = pool.lock().unwrap_or_else(|e| e.into_inner());
-        guard.0.push_back((id, source));
+        guard.0.push_back((id, source, max_size));
         if guard.1 >= MAX_READERS {
             return true;
         }
@@ -319,10 +335,16 @@ impl Images {
                         }
                     }
                 };
-                let (id, source) = next;
+                let (id, source, max_size) = next;
                 let read = source.read().map(|bytes| {
                     let bytes: Arc<[u8]> = bytes.into();
-                    (cache.load(bytes.clone()), bytes)
+                    let img = match max_size {
+                        Some(max_px) if load::mime(&bytes) != "image/svg+xml" => {
+                            cache.load_scaled(bytes.clone(), max_px as f32, 1.0)
+                        }
+                        _ => cache.load(bytes.clone()),
+                    };
+                    (img, bytes)
                 });
                 fetched.lock().unwrap_or_else(|e| e.into_inner()).push((id, read));
                 waker();
@@ -335,7 +357,7 @@ impl Images {
         let mut g = pool.lock().unwrap_or_else(|e| e.into_inner());
         g.1 = g.1.saturating_sub(1);
         if g.1 == 0 {
-            if let Some(pos) = g.0.iter().rposition(|(queued, _)| *queued == id) {
+            if let Some(pos) = g.0.iter().rposition(|(queued, _, _)| *queued == id) {
                 g.0.remove(pos);
             }
             return false;
@@ -377,8 +399,8 @@ impl Images {
             let Some(id) = oldest else { break };
             if let Some(removed) = self.map.remove(&id) {
                 pixels = pixels.saturating_sub(weight_of(&removed));
-                if let Some(key) = removed.source_key {
-                    self.by_source.remove(&(removed.plugin, key));
+                if let Some((key, max_size)) = removed.source_key {
+                    self.by_source.remove(&(removed.plugin, key, max_size));
                     count = count.saturating_sub(1);
                 }
             }
@@ -434,7 +456,7 @@ impl Images {
     /// Forgets everything plugin `plugin` handed over or loaded (it stopped).
     pub fn forget(&mut self, plugin: &str) {
         self.map.retain(|_, e| e.plugin != plugin);
-        self.by_source.retain(|(p, _), _| p != plugin);
+        self.by_source.retain(|(p, _, _), _| p != plugin);
     }
 }
 

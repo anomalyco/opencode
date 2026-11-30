@@ -1030,3 +1030,43 @@ string_enum! {
         Error = "error",
     }
 }
+
+string_enum! {
+    /// Why a plugin half is being disposed (`ctx.Disposing`).
+    pub enum DisposeReason {
+        /// The application is quitting.
+        Quit = "quit",
+        /// The plugin is reloading.
+        Reload = "reload",
+        /// The plugin was disabled, put to sleep, or lost trust.
+        Disable = "disable",
+        /// The host window closed.
+        WindowClose = "window-close",
+    }
+}
+
+string_enum! {
+    /// Detailed activity status of a session, distinguishing waiting-for-input from active work.
+    pub enum SessionStatus {
+        /// No active run and no pending prompts or failures.
+        Idle = "idle",
+        /// A turn or subagent in this session is running.
+        Busy = "busy",
+        /// A permission request is waiting for user approval.
+        WaitingPermission = "waiting-permission",
+        /// A question or form is waiting for user input.
+        WaitingQuestion = "waiting-question",
+        /// The last run failed.
+        Error = "error",
+    }
+}
+
+string_enum! {
+    /// How `Http:FetchAsync` returns the response body.
+    pub enum HttpResponseType {
+        /// Decode the body as UTF-8 text (default, up to 16 MiB).
+        Text = "text",
+        /// Return the raw body as a Luau `buffer` in `bytes` (up to 64 MiB).
+        Bytes = "bytes",
+    }
+}

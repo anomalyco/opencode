@@ -46,6 +46,12 @@ pub struct Half {
     pub sockets: Rc<opencode_plugin_runtime::websocket::WebSockets>,
     /// Workspace-confined filesystem watchers (`Workspace:WatchPath`) owned by this half.
     pub watchers: Rc<opencode_plugin_runtime::watcher::Watchers>,
+    /// Pending binary payloads for async Luau `buffer` returns (`Http:FetchAsync`, `Workspace:ReadBytesAsync`).
+    pub bytes_stash: opencode_plugin_runtime::bytes::ByteStash,
+    /// Last seen process-wide `App.HostWindowClosed` sequence watermark.
+    pub host_window_closed_seq: Cell<u64>,
+    /// Last seen process-wide `Workspace.Removed` sequence watermark.
+    pub workspace_removed_seq: Cell<u64>,
     /// What the half holds of the host's process-wide services (display locks, prompt
     /// listeners), by VM, let go with the half.
     pub held: RefCell<Vec<(u64, crate::plugin_host::services::Held)>>,
@@ -82,6 +88,9 @@ impl Half {
             procs: Rc::default(),
             sockets: Rc::default(),
             watchers: Rc::default(),
+            bytes_stash: opencode_plugin_runtime::bytes::ByteStash::default(),
+            host_window_closed_seq: Cell::new(crate::plugin_host::services::app_meta::host_window_closed_seq()),
+            workspace_removed_seq: Cell::new(crate::plugin_host::services::app_meta::workspace_removed_seq()),
             held: RefCell::default(),
             epoch: Cell::new(0),
             seen: RefCell::default(),

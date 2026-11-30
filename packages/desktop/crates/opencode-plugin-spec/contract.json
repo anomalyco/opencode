@@ -523,6 +523,23 @@
     { "name": "NotificationVariant", "rust": true, "doc": "Which notification preference and sound category a plugin notification follows.", "values": [
       { "value": "default", "since": "1.15", "doc": "Follows the user's Agent notification and sound preferences." },
       { "value": "error", "since": "1.15", "doc": "Follows the user's Errors notification and sound preferences." }
+    ] },
+    { "name": "DisposeReason", "rust": true, "doc": "Why a plugin half is being disposed (`ctx.Disposing`).", "values": [
+      { "value": "quit", "since": "1.15", "doc": "The application is quitting." },
+      { "value": "reload", "since": "1.15", "doc": "The plugin is reloading." },
+      { "value": "disable", "since": "1.15", "doc": "The plugin was disabled, put to sleep, or lost trust." },
+      { "value": "window-close", "since": "1.15", "doc": "The host window closed." }
+    ] },
+    { "name": "SessionStatus", "rust": true, "doc": "Detailed activity status of a session, distinguishing waiting-for-input from active work.", "values": [
+      { "value": "idle", "since": "1.15", "doc": "No active run and no pending prompts or failures." },
+      { "value": "busy", "since": "1.15", "doc": "A turn or subagent in this session is running." },
+      { "value": "waiting-permission", "since": "1.15", "doc": "A permission request is waiting for user approval." },
+      { "value": "waiting-question", "since": "1.15", "doc": "A question or form is waiting for user input." },
+      { "value": "error", "since": "1.15", "doc": "The last run failed." }
+    ] },
+    { "name": "HttpResponseType", "rust": true, "doc": "How `Http:FetchAsync` returns the response body.", "values": [
+      { "value": "text", "since": "1.15", "doc": "Decode the body as UTF-8 text (default, up to 16 MiB)." },
+      { "value": "bytes", "since": "1.15", "doc": "Return the raw body as a Luau `buffer` in `bytes` (up to 64 MiB)." }
     ] }
   ],
   "types": [
@@ -1155,7 +1172,8 @@
       { "name": "created", "type": "number?", "doc": "When it was created, in milliseconds since the Unix epoch." },
       { "name": "updated", "type": "number?", "doc": "When it last changed, in milliseconds since the Unix epoch." },
       { "name": "messages", "type": "integer?", "doc": "How many messages the app holds for it. Nil before it has read them." },
-      { "name": "lastErrorStatus", "type": "integer?", "since": "1.5", "doc": "The HTTP status code of the session's last assistant message failure, when it failed with one (such as 402 or 429)." }
+      { "name": "lastErrorStatus", "type": "integer?", "since": "1.5", "doc": "The HTTP status code of the session's last assistant message failure, when it failed with one (such as 402 or 429)." },
+      { "name": "status", "type": "SessionStatus?", "since": "1.15", "doc": "Detailed session state distinguishing `waiting-permission`, `waiting-question`, `busy`, `error`, and `idle`." }
     ] },
     { "name": "ModelInfo", "kind": "record", "rust": true, "doc": "A model as the server's catalog names it.", "fields": [
       { "name": "providerName", "type": "string?", "doc": "The provider's name. Nil when the catalog does not list the provider." },
@@ -1251,7 +1269,9 @@
       { "name": "body", "type": "string?", "doc": "A text body." },
       { "name": "json", "type": "any?", "doc": "A JSON body, instead of `body`. Sets the content type." },
       { "name": "basicAuth", "type": "BasicAuth?", "doc": "Sends `Authorization: Basic`." },
-      { "name": "timeout", "type": "number?", "doc": "Seconds before it gives up. Defaults to 30." }
+      { "name": "timeout", "type": "number?", "doc": "Seconds before it gives up. Defaults to 30." },
+      { "name": "bytes", "type": "buffer?", "since": "1.15", "doc": "A binary request body, instead of `body` or `json`." },
+      { "name": "responseType", "type": "HttpResponseType?", "since": "1.15", "doc": "How to decode the response body: `\"text\"` (default) or `\"bytes\"` (returns `bytes` buffer, up to 64 MiB)." }
     ] },
     { "name": "HttpResponse", "kind": "record", "rust": true, "doc": "An HTTP answer.", "fields": [
       { "name": "ok", "type": "boolean", "doc": "A 2xx status." },
@@ -1259,7 +1279,8 @@
       { "name": "headers", "type": "{ [string]: string }", "doc": "Response headers, with lowercase names." },
       { "name": "text", "type": "string", "doc": "The body as text." },
       { "name": "json", "type": "any?", "doc": "The body as JSON, when it is JSON." },
-      { "name": "error", "type": "string?", "doc": "Why it failed." }
+      { "name": "error", "type": "string?", "doc": "Why it failed." },
+      { "name": "bytes", "type": "buffer?", "since": "1.15", "doc": "The raw response body as a `buffer` when `responseType` is `\"bytes\"`." }
     ] },
     { "name": "ProcessSpec", "kind": "record", "rust": true, "doc": "A process to start.", "fields": [
       { "name": "program", "type": "string", "doc": "The program, as a path or a name on PATH." },
@@ -1270,7 +1291,8 @@
       { "name": "keepStdin", "type": "boolean?", "doc": "Keeps stdin open for `Write`." },
       { "name": "timeout", "type": "number?", "doc": "Seconds before the host kills it." },
       { "name": "encoding", "type": "TextEncoding?", "doc": "How it encodes its output. Defaults to UTF-8, or UTF-16LE when its first output reads as that." },
-      { "name": "stderrFile", "type": "boolean?", "doc": "Sends stderr to a file rather than a pipe, read back as one `stderr` chunk as it exits: for programs that never exit after writing to a stderr pipe, as Windows' OpenSSH does after a failure." }
+      { "name": "stderrFile", "type": "boolean?", "doc": "Sends stderr to a file rather than a pipe, read back as one `stderr` chunk as it exits: for programs that never exit after writing to a stderr pipe, as Windows' OpenSSH does after a failure." },
+      { "name": "detached", "type": "boolean?", "since": "1.15", "doc": "When true, the child process is detached and is not killed when the plugin disposes or the app quits." }
     ] },
     { "name": "ProcessExit", "kind": "record", "rust": true, "doc": "How a process ended.", "fields": [
       { "name": "code", "type": "integer?", "doc": "Its exit code, when it has one." },
@@ -2067,8 +2089,11 @@
       { "name": "directory", "type": "string?", "since": "1.14", "doc": "Workspace folder for a new draft tab." },
       { "name": "focus", "type": "boolean?", "since": "1.14", "doc": "Whether to focus the opened tab. Defaults to true." }
     ] },
-    { "name": "ServerRequestOptions", "kind": "record", "rust": true, "doc": "Options for `Server:RequestAsync`.", "fields": [
-      { "name": "server", "type": "string?", "since": "1.14", "doc": "Target server key (`ServerInfo.key`, `local` for the app's own server). Defaults to the window's active server." }
+    { "name": "ServerRequestOptions", "kind": "record", "rust": true, "doc": "Options for `Server:RequestAsync`, `Server:PairAsync`, and `Server:RpcAsync`.", "fields": [
+      { "name": "server", "type": "string?", "since": "1.14", "doc": "Target server key (`ServerInfo.key`, `local` for the app's own server). Defaults to the window's active server." },
+      { "name": "directory", "type": "string?", "since": "1.15", "doc": "Optional workspace directory scope sent as the request location." },
+      { "name": "headers", "type": "{ [string]: string }?", "since": "1.15", "doc": "Optional extra HTTP request headers (authorization and hop-by-hop headers are ignored)." },
+      { "name": "timeout", "type": "number?", "since": "1.15", "doc": "Optional request timeout in seconds, clamped to 1..300." }
     ] },
     { "name": "ServerResourceOptions", "kind": "record", "rust": true, "doc": "Options for `Server:Resource`.", "fields": [
       { "name": "server", "type": "string?", "since": "1.14", "doc": "Target server key (`ServerInfo.key`, `local` for the app's own server). Defaults to the window's active server." }
@@ -2325,6 +2350,35 @@
       { "name": "before", "type": "string?", "since": "1.15", "doc": "Original file text before changes." },
       { "name": "after", "type": "string?", "since": "1.15", "doc": "Modified file text after changes." },
       { "name": "status", "type": "CustomDiffFileStatus?", "since": "1.15", "doc": "Optional explicit file status; inferred from `before` and `after` when omitted." }
+    ] },
+    { "name": "CliCommand", "kind": "record", "doc": "The host-resolved OpenCode CLI command and leading arguments (`App:CliCommand`).", "fields": [
+      { "name": "program", "type": "string", "since": "1.15", "doc": "Executable path or command name." },
+      { "name": "args", "type": "{ string }", "since": "1.15", "doc": "Leading arguments to pass before subcommands." }
+    ] },
+    { "name": "ServerEndpointInfo", "kind": "record", "doc": "A server's network endpoint without credentials (`Servers:Endpoint`).", "fields": [
+      { "name": "key", "type": "string", "since": "1.15", "doc": "The server's key (`local`, `<plugin>:<id>`, or address)." },
+      { "name": "url", "type": "string", "since": "1.15", "doc": "The server's base URL (never includes credentials)." },
+      { "name": "sameMachine", "type": "boolean", "since": "1.15", "doc": "True when the server runs on this machine and shares its local filesystem." }
+    ] },
+    { "name": "PairingCode", "kind": "record", "doc": "A short-lived device pairing code returned by `Server:PairAsync`.", "fields": [
+      { "name": "code", "type": "string", "since": "1.15", "doc": "Single-use pairing code." },
+      { "name": "expiresIn", "type": "integer", "since": "1.15", "doc": "Lifetime of the code in seconds." }
+    ] },
+    { "name": "CreateDirOptions", "kind": "record", "doc": "Options for `Workspace:CreateDirAsync`.", "fields": [
+      { "name": "recursive", "type": "boolean?", "since": "1.15", "doc": "Create missing parent directories inside the workspace." }
+    ] },
+    { "name": "DeleteFileOptions", "kind": "record", "doc": "Options for `Workspace:DeleteFileAsync`.", "fields": [
+      { "name": "recursive", "type": "boolean?", "since": "1.15", "doc": "Recursively delete a directory and its contents." }
+    ] },
+    { "name": "RenameFileOptions", "kind": "record", "doc": "Options for `Workspace:RenameFileAsync`.", "fields": [
+      { "name": "overwrite", "type": "boolean?", "since": "1.15", "doc": "Allow overwriting an existing file at the destination path." }
+    ] },
+    { "name": "WorkspaceRemoved", "kind": "record", "doc": "Payload of `Workspace.Removed` when a workspace or project is removed.", "fields": [
+      { "name": "server", "type": "string", "since": "1.15", "doc": "The server key that owned the workspace." },
+      { "name": "directory", "type": "string", "since": "1.15", "doc": "The removed workspace directory path." }
+    ] },
+    { "name": "ImageLoadOptions", "kind": "record", "doc": "Options for `Images:Load` and `Images:LoadWorkspace`.", "fields": [
+      { "name": "maxSize", "type": "integer?", "since": "1.15", "doc": "Optional maximum width or height in pixels; larger raster images are downscaled off the UI thread." }
     ] }
   ],
   "context": {
@@ -2384,6 +2438,8 @@
       { "name": "IsLocal", "kind": "method", "sig": "() -> boolean", "doc": "It runs on this machine." },
       { "name": "IsLive", "kind": "method", "sig": "() -> boolean", "since": "1.5", "doc": "The window works with a live server rather than an offline fixture." },
       { "name": "CanWrite", "kind": "method", "sig": "() -> boolean", "doc": "The app may change things on it." },
+      { "name": "PairAsync", "kind": "method", "sig": "(options: ServerRequestOptions?) -> PairingCode?", "yields": true, "since": "1.15", "doc": "Requests a short-lived device pairing code from the server (`POST /api/pair`). Returns nil on failure." },
+      { "name": "RpcAsync", "kind": "method", "sig": "(rpcId: string, method: string, input: any?, options: ServerRequestOptions?) -> ServerResponse", "yields": true, "since": "1.15", "doc": "Calls a server plugin RPC method (`POST /api/rpc/<rpcId>/<method>`)." },
       { "name": "Connected", "kind": "signal", "payload": "boolean", "doc": "Fires as its event connection goes up or down." }
     ] },
     { "name": "Servers", "halves": ["window", "app"], "doc": "The servers the app lists.", "members": [
@@ -2391,6 +2447,7 @@
       { "name": "Current", "kind": "method", "sig": "() -> string?", "doc": "The key of the server this window works with now." },
       { "name": "Health", "kind": "method", "sig": "(key: string) -> ServerHealth?", "doc": "A server's latest health check." },
       { "name": "Connect", "kind": "method", "sig": "(key: string) -> ()", "doc": "Shows a listed server on Home. Every listed server stays connected, so nothing switches and no tab closes." },
+      { "name": "Endpoint", "kind": "method", "sig": "(key: string?) -> ServerEndpointInfo?", "since": "1.15", "doc": "Returns a server's base URL and `sameMachine` flag (defaults to the window's active server, or `local` in the app half). Never exposes credentials." },
       { "name": "Changed", "kind": "signal", "payload": "()", "doc": "Fires when the list or a server's state changes." }
     ] },
     { "name": "Http", "halves": ["window", "app"], "doc": "HTTP requests off the UI thread.", "members": [
@@ -2503,7 +2560,16 @@
       { "name": "ReducedMotion", "kind": "method", "sig": "() -> boolean", "since": "1.14", "doc": "True when reduced motion is enabled by system preference, app setting, or `--reduced-motion`." },
       { "name": "Announce", "kind": "method", "sig": "(message: string, politeness: AnnouncePoliteness?) -> ()", "since": "1.15", "doc": "Announces status text to assistive technology / screen readers (`\"polite\"` by default)." },
       { "name": "LocaleChanged", "kind": "signal", "payload": "string", "doc": "Fires with the new interface language." },
-      { "name": "ReducedMotionChanged", "kind": "signal", "payload": "boolean", "since": "1.14", "doc": "Fires when the effective reduced-motion preference changes." }
+      { "name": "ReducedMotionChanged", "kind": "signal", "payload": "boolean", "since": "1.14", "doc": "Fires when the effective reduced-motion preference changes." },
+      { "name": "CliCommand", "kind": "method", "sig": "() -> CliCommand?", "since": "1.15", "doc": "Returns the OpenCode CLI command and prefix arguments resolved by the host, or nil when unavailable." },
+      { "name": "HostWindowCount", "kind": "method", "sig": "() -> integer", "since": "1.15", "doc": "Number of currently open main host windows." },
+      { "name": "PluginOptions", "kind": "method", "sig": "() -> { [string]: any }", "since": "1.15", "doc": "This plugin's user-configured options table from `opencode.json`, or an empty table when unset." },
+      { "name": "PluginDataDir", "kind": "method", "sig": "() -> string", "since": "1.15", "doc": "Per-plugin persistent data directory (`<data>/plugin-data/<id>`), strictly scoped to this plugin." },
+      { "name": "TempDir", "kind": "method", "sig": "() -> string", "since": "1.15", "doc": "Per-plugin scratch temporary directory, strictly scoped to this plugin and cleaned up on app exit." },
+      { "name": "SetBadge", "kind": "method", "sig": "(count: integer?) -> ()", "since": "1.15", "doc": "Sets the app's dock/taskbar badge count, or clears this plugin's badge when nil or <= 0. Safe no-op on unsupported platforms." },
+      { "name": "BeforeQuit", "kind": "signal", "halves": ["app"], "payload": "()", "since": "1.15", "doc": "Fires in the app half during application shutdown before exit for synchronous cleanup and detached `Process:Spawn({ detached = true })` launches (long async work may not complete before exit)." },
+      { "name": "HostWindowClosed", "kind": "signal", "payload": "integer", "since": "1.15", "doc": "Fires with the remaining open host window count when a main host window closes." },
+      { "name": "VisibilityChanged", "kind": "signal", "halves": ["window"], "payload": "boolean", "since": "1.15", "doc": "Fires in the window half when the host window hides/minimizes (false) or becomes visible again (true)." }
     ] },
     { "name": "System", "halves": ["window", "app"], "doc": "The clipboard, the system browser and file manager, and the clock.", "members": [
       { "name": "CopyText", "kind": "method", "sig": "(text: string) -> ()", "doc": "Puts text on the clipboard." },
@@ -2513,7 +2579,8 @@
       { "name": "Now", "kind": "method", "sig": "() -> number", "doc": "The wall clock in milliseconds since the Unix epoch." },
       { "name": "UtcOffset", "kind": "method", "sig": "(ms: number) -> number", "doc": "The local time zone's offset from UTC in seconds, at that time." },
       { "name": "FreePort", "kind": "method", "sig": "() -> number?", "doc": "A TCP port nothing listens on now on the loopback address, for a server or tunnel a plugin starts. Nil when the system has none." },
-      { "name": "RandomId", "kind": "method", "sig": "() -> string", "doc": "A random version 4 UUID from the system's secure source, for passwords and tokens." }
+      { "name": "RandomId", "kind": "method", "sig": "() -> string", "doc": "A random version 4 UUID from the system's secure source, for passwords and tokens." },
+      { "name": "OpenPath", "kind": "method", "sig": "(path: string) -> boolean", "since": "1.15", "doc": "Opens a file or folder confined to the active workspace, this plugin's data dir, or this plugin's temp dir using the OS default application." }
     ] },
     { "name": "Notifications", "halves": ["window", "app"], "doc": "System notifications that follow the user's notification settings.", "members": [
       { "name": "Notify", "kind": "method", "sig": "(spec: NotificationSpec) -> ()", "doc": "Shows a notification when the window is not in front." }
@@ -2534,7 +2601,13 @@
       { "name": "PickFileAsync", "kind": "method", "sig": "(opts: PickFileOptions?) -> { string }?", "yields": true, "since": "1.14", "doc": "Opens the native file picker and returns chosen path(s), or nil if cancelled." },
       { "name": "PickDirectoryAsync", "kind": "method", "sig": "(opts: PickDirectoryOptions?) -> string?", "yields": true, "since": "1.14", "doc": "Opens the native folder picker and returns the chosen directory path, or nil if cancelled." },
       { "name": "WatchPath", "kind": "method", "sig": "(path: string) -> WatchHandle", "since": "1.14", "doc": "Watches a file or directory confined within the active workspace for on-disk changes." },
-      { "name": "FileChanged", "kind": "signal", "payload": "string", "doc": "Fires with a workspace path after it changes on disk." }
+      { "name": "CreateDirAsync", "kind": "method", "sig": "(path: string, opts: CreateDirOptions?) -> WriteFileResult", "yields": true, "since": "1.15", "doc": "Creates a directory strictly confined within the active local workspace." },
+      { "name": "DeleteFileAsync", "kind": "method", "sig": "(path: string, opts: DeleteFileOptions?) -> WriteFileResult", "yields": true, "since": "1.15", "doc": "Deletes a file or directory strictly confined within the active local workspace (refuses deleting the workspace root)." },
+      { "name": "RenameFileAsync", "kind": "method", "sig": "(from: string, to: string, opts: RenameFileOptions?) -> WriteFileResult", "yields": true, "since": "1.15", "doc": "Renames or moves a file or directory with both paths strictly confined within the active local workspace." },
+      { "name": "ReadBytesAsync", "kind": "method", "sig": "(path: string) -> buffer?", "yields": true, "since": "1.15", "doc": "Reads a binary file strictly confined within the active local workspace as a Luau `buffer` (bounded to 32 MiB)." },
+      { "name": "SaveFileAsAsync", "kind": "method", "halves": ["window"], "sig": "(name: string, content: string | buffer) -> boolean", "yields": true, "since": "1.15", "doc": "Opens the native Save-As dialog to save text or binary content. Returns false if cancelled or failed. Window half only." },
+      { "name": "FileChanged", "kind": "signal", "payload": "string", "doc": "Fires with a workspace path after it changes on disk." },
+      { "name": "Removed", "kind": "signal", "payload": "WorkspaceRemoved", "since": "1.15", "doc": "Fires when a workspace or project is removed from the sidebar or server." }
     ] },
     { "name": "Diff", "halves": ["window"], "doc": "Session changes for `ui.diffView` and read-only workspace change summaries.", "members": [
       { "name": "Open", "kind": "method", "sig": "(spec: DiffOpenSpec) -> DiffDocument", "doc": "Opens a set of changes." },
@@ -2630,7 +2703,8 @@
       { "name": "Listen", "kind": "method", "sig": "() -> AskpassListener", "doc": "Starts a loopback prompt endpoint." }
     ] },
     { "name": "Images", "halves": ["window"], "doc": "Images for `ui.image`: loaded from a source or handed over, decoded off the UI thread by the window's image cache (PNG and APNG, JPEG, GIF, WebP, BMP, ICO, AVIF, ICNS and SVG).", "members": [
-      { "name": "Load", "kind": "method", "sig": "(src: string) -> ImageId", "doc": "The image at `src`, loading off the UI thread: an `https:` or `http:` URL, fetched as a browser loads an image (no credentials, 15 s, at most 8 MB); a path from `/`, read from the window's server with its sign-in (`/api/...`); a `data:` URL; or a file of the plugin's own folder by its relative path (`icons/logo.svg`). The same source is the same image, and its state is shared: one that failed fails again at once. `Images:State` says where it stands." },
+      { "name": "Load", "kind": "method", "sig": "(src: string, opts: ImageLoadOptions?) -> ImageId", "doc": "The image at `src`, loading off the UI thread: an `https:` or `http:` URL, fetched as a browser loads an image (no credentials, 15 s, at most 8 MB); a path from `/`, read from the window's server with its sign-in (`/api/...`); a `data:` URL; or a file of the plugin's own folder by its relative path (`icons/logo.svg`). The same source is the same image, and its state is shared: one that failed fails again at once. `Images:State` says where it stands. Since 1.15, pass `opts.maxSize` to downscale large raster images off the UI thread." },
+      { "name": "LoadWorkspace", "kind": "method", "sig": "(path: string, opts: ImageLoadOptions?) -> ImageId?", "since": "1.15", "doc": "Loads a local image file strictly confined within the active workspace directly off disk (optionally downscaled via `opts.maxSize`), or nil if unavailable." },
       { "name": "State", "kind": "method", "sig": "(image: ImageId) -> ImageState", "doc": "Where the image stands. Read in a render, it redraws as the image lands or fails." },
       { "name": "VideoFailed", "kind": "method", "sig": "(src: string) -> boolean", "doc": "Whether the `ui.video` playing `src` can't play: its box then shows what's behind it. Read in a render, it redraws when the clip fails; a render memoized with `view:Memo` should put it in the memo's version, as with `Images:State`." },
       { "name": "FromEncoded", "kind": "method", "sig": "(data: buffer | string) -> ImageId?", "doc": "A PNG, JPEG, GIF or WebP image, decoded off the UI thread. Nil when refused." },
@@ -2727,10 +2801,16 @@
       { "name": "Focused", "kind": "method", "sig": "() -> string?", "doc": "Returns the id of the currently focused or active draft comment on the active session." },
       { "name": "SetFocused", "kind": "method", "sig": "(id: string?) -> ()", "doc": "Focuses and reveals draft comment `id` (or clears focus when nil)." },
       { "name": "Changed", "kind": "signal", "payload": "()", "doc": "Fires when the active session's draft comments or focused comment changes." }
+    ] },
+    { "name": "Secrets", "halves": ["window", "app"], "since": "1.15", "doc": "OS-backed encrypted secret storage (macOS Keychain, Windows Credential Manager, Linux Secret Service), namespaced per plugin (`opencode.plugin.<id>`) at the API boundary. Fail-closed: never falls back to plaintext files. Keys must match `[A-Za-z0-9._-]` (1..128 bytes, no leading `-`), and values are capped uniformly at 2560 bytes.", "members": [
+      { "name": "Available", "kind": "method", "sig": "() -> boolean", "since": "1.15", "doc": "True when an OS keyring backend is available on this platform." },
+      { "name": "GetAsync", "kind": "method", "sig": "(key: string) -> string?", "yields": true, "since": "1.15", "doc": "Reads a secret stored under `key` (`[A-Za-z0-9._-]`, 1..128 bytes) in this plugin's namespace (`opencode.plugin.<id>`), or nil when absent or unavailable." },
+      { "name": "SetAsync", "kind": "method", "sig": "(key: string, value: string) -> boolean", "yields": true, "since": "1.15", "doc": "Stores a secret (up to 2560 bytes) under `key` (`[A-Za-z0-9._-]`, 1..128 bytes) in this plugin's namespace. Returns false if unavailable, oversized, or refused." },
+      { "name": "DeleteAsync", "kind": "method", "sig": "(key: string) -> boolean", "yields": true, "since": "1.15", "doc": "Deletes a secret stored under `key` in this plugin's namespace. Returns false if absent or unavailable." }
     ] }
   ],
   "events": [
-    { "name": "Disposing", "halves": ["window", "app"], "payload": "()", "doc": "Fires as the half goes away: the plugin turns off, reloads, or its window closes. The host disconnects every connection afterwards." },
+    { "name": "Disposing", "halves": ["window", "app"], "payload": "DisposeReason", "doc": "Fires as the half goes away with the reason (`\"quit\"`, `\"reload\"`, `\"disable\"`, or `\"window-close\"`). Existing 0-argument listeners ignore the argument. The host disconnects every connection afterwards." },
     { "name": "FocusChanged", "halves": ["window"], "payload": "boolean", "doc": "Fires as the window gains or loses focus." }
   ],
   "nodes": [

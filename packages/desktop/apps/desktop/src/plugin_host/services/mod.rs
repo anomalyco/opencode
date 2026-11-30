@@ -9,6 +9,7 @@
 //! The rest answer with an error naming the package that brings them (see `PENDING`).
 
 pub(super) mod app;
+pub mod app_meta;
 pub mod askpass;
 pub mod audio;
 pub mod browser_contract;
@@ -25,6 +26,7 @@ pub mod power;
 mod office;
 pub mod process;
 mod qr;
+mod secrets;
 pub(crate) mod session;
 pub(crate) mod session_peer;
 pub mod store;
@@ -36,6 +38,7 @@ pub mod video;
 mod watch;
 pub mod websocket;
 pub mod workspace;
+mod workspace_fs;
 
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
@@ -75,6 +78,8 @@ pub fn reap(half: &Half, keep_vm: Option<u64>) {
     process::reap(half, keep_vm);
     websocket::reap(half, keep_vm);
     workspace::reap(half, keep_vm);
+    half.bytes_stash.reap(keep_vm);
+    app_meta::reap_plugin_badge(Rc::as_ptr(&half.token) as usize, keep_vm);
     let gone: Vec<Held> = {
         let mut held = half.held.borrow_mut();
         let (keep, gone): (Vec<_>, Vec<_>) = held.drain(..).partition(|(vm, _)| Some(*vm) == keep_vm);
@@ -115,8 +120,10 @@ pub fn get(lua: &Lua, vmx: &Rc<Vmx>, name: &str) -> mlua::Result<Value> {
         "Workspace" => {
             net::build(lua, vmx, name, &t)?;
             workspace::build(lua, vmx, &t)?;
+            workspace_fs::build(lua, vmx, &t)?;
             super::native::build(lua, vmx, name, &t)?;
         }
+        "Secrets" => secrets::build(lua, vmx, &t)?,
         "WebSocket" => websocket::build(lua, vmx, &t)?,
         "Plugins" => plugins::build(lua, vmx, &t)?,
         "Process" => process::build(lua, vmx, &t)?,
@@ -152,6 +159,8 @@ pub fn get(lua: &Lua, vmx: &Rc<Vmx>, name: &str) -> mlua::Result<Value> {
 pub fn asyncs(host: &Host<'_>, t: &Table, half: &Rc<Half>) -> mlua::Result<()> {
     net::asyncs(host, t, half)?;
     workspace::asyncs(host, t, half)?;
+    workspace_fs::asyncs(host, t, half)?;
+    secrets::asyncs(host, t, half)?;
     plugins::asyncs(host, t, half)?;
     process::asyncs(host, t, half)?;
     diag::asyncs(host, t, half)?;
@@ -354,6 +363,7 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
         Dep::Narrow => ui::narrow(app).hash(&mut h),
         Dep::Locale => opencode_i18n::locale().id().hash(&mut h),
         Dep::ReducedMotion => (*app.appearance_state.reduced_motion).hash(&mut h),
+        Dep::HostWindowCount => crate::windows::host_window_count().hash(&mut h),
         Dep::Tooltip(key) => super::ui::tooltip::dep_version(app, key).hash(&mut h),
         Dep::Now => (*app.now_ms).hash(&mut h),
         Dep::Server => (app.server_key(), app.can_write()).hash(&mut h),

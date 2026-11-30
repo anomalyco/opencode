@@ -25,16 +25,26 @@ fn hash(v: impl Hash) -> u64 {
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct SessionInputs {
     server: opencode_kit::servers::ServerKey,
-    shared: [Stamp; 5],
+    shared: [Stamp; 8],
     transcript: Stamp,
 }
 
 impl SessionInputs {
     fn read(app: &App) -> Self {
+        let slots = &app.kernel.slots;
         Self {
             // Polling a parked server checks out and restores these cells within one turn.
             server: crate::servers::runtime::active(app).clone(),
-            shared: [Stamp::of(&app.sessions), Stamp::of(&app.projects), Stamp::of(&app.running), Stamp::of(&app.inboxes), Stamp::of(&app.context_windows)],
+            shared: [
+                Stamp::of(&app.sessions),
+                Stamp::of(&app.projects),
+                Stamp::of(&app.running),
+                Stamp::of(&app.inboxes),
+                Stamp::of(&app.context_windows),
+                Stamp::of(&app.requests),
+                Stamp::of(&app.pending),
+                Stamp(slots.cell_id(&crate::permission::PERMISSION_SENT), slots.version(&crate::permission::PERMISSION_SENT)),
+            ],
             transcript: Stamp::of(&app.transcripts),
         }
     }
@@ -115,6 +125,27 @@ pub fn fire_watched(app: &App, i: usize, vm: u64) -> bool {
             drop(seen);
             for id in moved {
                 fired |= super::super::fire_named(app, i, &name, Data::String(id));
+            }
+            continue;
+        }
+        if name == "App.HostWindowClosed" {
+            let (seq, counts) = super::app_meta::host_window_closed_since(half.host_window_closed_seq.get());
+            half.host_window_closed_seq.set(seq);
+            for remaining in counts {
+                fired |= super::super::fire_named(app, i, &name, Data::Integer(remaining as i64));
+            }
+            continue;
+        }
+        if name == "Workspace.Removed" {
+            let (seq, items) = super::app_meta::workspace_removed_since(half.workspace_removed_seq.get());
+            half.workspace_removed_seq.set(seq);
+            for (server, directory) in items {
+                fired |= super::super::fire_named(
+                    app,
+                    i,
+                    &name,
+                    map([("server", Data::String(server)), ("directory", Data::String(directory))]),
+                );
             }
             continue;
         }
@@ -217,6 +248,10 @@ fn observe(app: &App, plugin: &str, name: &str) -> Option<(u64, Data)> {
         "App.ReducedMotionChanged" => {
             let on = *app.appearance_state.reduced_motion;
             Some((u64::from(on), Data::Bool(on)))
+        }
+        "App.VisibilityChanged" => {
+            let visible = super::app_meta::window_visible(app);
+            Some((u64::from(visible), Data::Bool(visible)))
         }
         // The event connection of the server the window works against (the routed tab's): it
         // fires as that connection drops or comes back, and with the new one's state as the
@@ -321,6 +356,14 @@ pub fn baseline(app: &App, half: &crate::plugin_host::Half, name: &str) {
         }
         return;
     }
+    if name == "App.HostWindowClosed" {
+        half.host_window_closed_seq.set(super::app_meta::host_window_closed_seq());
+        return;
+    }
+    if name == "Workspace.Removed" {
+        half.workspace_removed_seq.set(super::app_meta::workspace_removed_seq());
+        return;
+    }
     if let Some((v, _)) = observe(app, &half.id, name) {
         seen.entry(name.to_owned()).or_insert(v);
     }
@@ -329,11 +372,15 @@ pub fn baseline(app: &App, half: &crate::plugin_host::Half, name: &str) {
 /// A session as `Data`, the record `Sessions:Get` returns.
 pub fn session_data(app: &App, id: &str) -> Data {
     let Some(info) = app.session(id) else { return Data::Nil };
+    let busy = app.subtree_running(&info.id);
+    let t = rune::Tracked::untracked(&app.transcripts).get(&info.id);
+    let status = super::session::session_status_for(app, info, busy, super::session::has_assistant_failure(t));
     map([
         ("id", Data::String(info.id.clone())),
         ("directory", Data::String(info.directory.clone())),
         ("title", Data::String(info.title.clone())),
-        ("busy", Data::Bool(app.subtree_running(&info.id))),
+        ("busy", Data::Bool(busy)),
+        ("status", Data::String(status.to_owned())),
         ("version", Data::Integer((session_version(app, id) >> 11) as i64)),
         ("cost", Data::Number(app.session_cost(id))),
     ])

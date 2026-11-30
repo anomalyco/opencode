@@ -318,6 +318,20 @@ fn saved_ids() -> Vec<String> {
     OPEN.with(|o| o.borrow().iter().filter(|w| w.life.listed()).map(|w| w.id.clone()).collect())
 }
 
+/// Number of currently open main host windows (`App:HostWindowCount`).
+pub fn host_window_count() -> usize {
+    OPEN.with(|o| o.borrow().iter().filter(|w| w.life.saved()).count())
+}
+
+/// Wakes every currently open host window so process-wide plugin updates (dock badge,
+/// `App.HostWindowClosed`, `Workspace.Removed`) apply promptly.
+pub fn wake_all_windows() {
+    let apps: Vec<AppHandle<App>> = OPEN.with(|o| o.borrow().iter().map(|w| w.app.clone()).collect());
+    for app in apps {
+        app.wake();
+    }
+}
+
 /// Window `id`'s native handle, while it's open (a kept window has closed: its frame was saved
 /// as it did).
 pub fn handle(id: &str) -> Option<WindowHandle> {
@@ -381,6 +395,12 @@ impl App {
     fn window_frame(&mut self) -> Option<store::Frame> {
         let p = handle(&self.window.id)?.placement()?;
         self.set_browser_window_minimized(p.minimized);
+        if crate::plugin_host::services::app_meta::step_visibility(
+            self,
+            crate::plugin_host::services::app_meta::VisibilityEvent::Minimized(p.minimized),
+        ) {
+            crate::plugin_host::bump();
+        }
         let (next, frame) = self.window.placement.step(p);
         if self.window.placement != next {
             self.window.placement = next;
@@ -401,6 +421,7 @@ impl App {
         let frame = self.window_frame();
         if !self.persists() {
             OPEN.with(|o| o.borrow_mut().retain(|w| w.id != id));
+            crate::plugin_host::on_host_window_closed(host_window_count());
             return;
         }
         let last = OPEN.with(|o| !o.borrow().iter().any(|w| w.id != id && w.life.saved()));
@@ -411,6 +432,7 @@ impl App {
         }
         let effect = life(&id, life::LifeEvent::Closing { keep: rune::quitting() || last });
         life(&id, life::LifeEvent::Closed);
+        crate::plugin_host::on_host_window_closed(host_window_count());
         if effect != life::LifeEffect::Keep {
             return;
         }

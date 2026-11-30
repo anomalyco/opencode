@@ -154,6 +154,8 @@ mod platform {
                 timeout: None,
                 encoding: None,
                 stderr_file: false,
+                detached: false,
+                capture_output: true,
             };
             *held = Some(launch(spec, |_| {}));
         });

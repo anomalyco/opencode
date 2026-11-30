@@ -384,6 +384,27 @@ fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, tx: &mut Tx
                 }
             });
         }
+        Request::SaveFileAs { options, bytes, done } => {
+            let payload = RefCell::new(Some((bytes, done)));
+            tx.save_file(options, move |_: &mut App, res, _: &mut Tx| {
+                let Some((bytes, done)) = payload.borrow_mut().take() else { return };
+                match res {
+                    Ok(Some(path)) => {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        crate::plugin_host::tasks::run(move || {
+                            let ok = std::fs::write(&path, &bytes).is_ok();
+                            done.complete(Data::Bool(ok));
+                        });
+                        #[cfg(target_arch = "wasm32")]
+                        {
+                            let _ = (path, bytes);
+                            done.complete(Data::Bool(false));
+                        }
+                    }
+                    _ => done.complete(Data::Bool(false)),
+                }
+            });
+        }
         Request::EditorChanged(index) => crate::plugin_host::input_changed(app, plugin, index, tx),
         Request::Dev { name, value } => services::diag::apply(app, &name, value, tx),
         Request::ServersChanged => crate::plugin_host::servers_changed(app, tx),

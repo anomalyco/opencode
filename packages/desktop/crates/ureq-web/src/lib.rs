@@ -61,6 +61,9 @@ impl Agent {
     pub fn get(&self, url: impl AsRef<str>) -> RequestBuilder<WithoutBody> {
         self.request("GET", url)
     }
+    pub fn head(&self, url: impl AsRef<str>) -> RequestBuilder<WithoutBody> {
+        self.request("HEAD", url)
+    }
     pub fn delete(&self, url: impl AsRef<str>) -> RequestBuilder<WithoutBody> {
         self.request("DELETE", url)
     }

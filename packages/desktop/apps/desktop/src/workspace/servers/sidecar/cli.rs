@@ -89,6 +89,33 @@ pub(super) fn resolve(env: &BTreeMap<String, String>, isolated: bool) -> Result<
     result
 }
 
+/// Fast non-spawning CLI lookup for `App:CliCommand()`: returns the cached resolved CLI command
+/// when already resolved, else checks dev/bundled/system paths without running `--version`.
+pub(super) fn resolve_fast(env: &BTreeMap<String, String>, isolated: bool) -> Option<Vec<String>> {
+    if let Some(lock) = CLI_STATE.get()
+        && let Ok(state) = lock.lock()
+        && let ResolveState::Resolved(cli) = &*state
+    {
+        return Some(cli.command.clone());
+    }
+    if !packaged()
+        && let Some(dev_dir) = env.get("OPENCODE_DESKTOP_CLI_DEV").map(String::as_str).filter(|s| !s.is_empty())
+    {
+        return Some(vec![
+            "bun".into(),
+            "run".into(),
+            "--cwd".into(),
+            dev_dir.into(),
+            "--define=OPENCODE_VERSION=process.env.OPENCODE_VERSION".into(),
+            "src/index.ts".into(),
+        ]);
+    }
+    if let Some(bundled) = find_bundled_cli(isolated) {
+        return Some(vec![bundled.to_string_lossy().into_owned()]);
+    }
+    find_system_or_official_cli(env)
+}
+
 /// Synchronous read of opencode-cli.version beside a bundled CLI for the fast initial probe
 /// (packages/desktop/src/main/service/sidecar-probe.ts:18-36). Returns None when no bundled
 /// CLI is present or when running on the beta channel.

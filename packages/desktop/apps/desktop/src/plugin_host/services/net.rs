@@ -1,10 +1,11 @@
-//! Requests off the UI thread: `Server:RequestAsync`, `Http:FetchAsync`, and Workspace's files
-//! and downloads. Each yields its task and resumes it with the answer.
+//! Requests off the UI thread: `Server:RequestAsync`, `Server:PairAsync`, `Server:RpcAsync`,
+//! `Http:FetchAsync` (text & binary), and Workspace's files and downloads. Each yields its task
+//! and resumes it with the answer.
 
 use std::rc::Rc;
 use std::time::Duration;
 
-use mlua::{FromLua, Lua, MultiValue, Table, Value};
+use mlua::{FromLua, Function, Lua, MultiValue, Table, Value};
 use opencode_plugin_spec as spec;
 use rune_luau::{Completer, Data, Host};
 
@@ -14,9 +15,30 @@ use crate::plugin_host::cx;
 use crate::plugin_host::plugin::Half;
 use crate::plugin_host::vm::Vmx;
 
+const MAX_HTTP_TEXT_BYTES: u64 = 16 << 20;
+const MAX_HTTP_BINARY_BYTES: u64 = 64 << 20;
+
 pub fn build(lua: &Lua, vmx: &Rc<Vmx>, name: &str, t: &Table) -> mlua::Result<()> {
     match name {
-        "Http" => async_method(lua, vmx, t, "FetchAsync", "Http.FetchAsync"),
+        "Http" => {
+            let raw_fetch: Function = vmx.asyncs.raw_get("Http.FetchAsync")?;
+            let stash = vmx.half.bytes_stash.clone();
+            let take = lua.create_function(move |lua, token: i64| {
+                if token <= 0 {
+                    return Ok(Value::Nil);
+                }
+                match stash.take(token as u64) {
+                    Some(bytes) => Ok(Value::Buffer(lua.create_buffer(&bytes)?)),
+                    None => Ok(Value::Nil),
+                }
+            })?;
+            let wrap: Function = opencode_plugin_runtime::chunk::load(
+                lua,
+                "local f, take = ... ; return function(_, req) local res = f(req); if type(res) == 'table' and res._bytesToken ~= nil then res.bytes = take(res._bytesToken); res._bytesToken = nil end; return res end",
+            )
+            .call((raw_fetch, take))?;
+            t.raw_set("FetchAsync", wrap)
+        }
         _ => {
             async_method(lua, vmx, t, "ReadFileAsync", "Workspace.ReadFileAsync")?;
             async_method(lua, vmx, t, "SaveDownloadAsync", "Workspace.SaveDownloadAsync")?;
@@ -24,7 +46,10 @@ pub fn build(lua: &Lua, vmx: &Rc<Vmx>, name: &str, t: &Table) -> mlua::Result<()
             // machine's files (`session.server.local`); none on another machine's.
             method(lua, t, "OpenInApps", |lua, ()| {
                 super::with_app("Workspace:OpenInApps", |app| {
-                    let apps: Vec<Data> = crate::open_in::apps_for_plugin(app).into_iter().map(|(id, name)| map([("id", Data::String(id.to_owned())), ("name", Data::String(name.to_owned()))])).collect();
+                    let apps: Vec<Data> = crate::open_in::apps_for_plugin(app)
+                        .into_iter()
+                        .map(|(id, name)| map([("id", Data::String(id.to_owned())), ("name", Data::String(name.to_owned()))]))
+                        .collect();
                     mlua::IntoLua::into_lua(Data::List(apps), lua)
                 })
             })?;
@@ -50,15 +75,21 @@ pub fn build(lua: &Lua, vmx: &Rc<Vmx>, name: &str, t: &Table) -> mlua::Result<()
                 })?;
                 Ok(verified.then_some(rel))
             })?;
-            super::lazy_signals(lua, vmx, t, "Workspace", &["FileChanged"])
+            super::lazy_signals(lua, vmx, t, "Workspace", &["FileChanged", "Removed"])
         }
     }
 }
 
 pub fn asyncs(host: &Host<'_>, t: &Table, half: &Rc<Half>) -> mlua::Result<()> {
     let app_half = half.kind == crate::plugin_host::plugin::Kind::App;
+    let stash = half.bytes_stash.clone();
     t.raw_set("Server.RequestAsync", host.async_function("Server:RequestAsync", move |lua, a, done| request(lua, a, done, app_half))?)?;
-    t.raw_set("Http.FetchAsync", host.async_function("Http:FetchAsync", fetch)?)?;
+    t.raw_set("Server.PairAsync", host.async_function("Server:PairAsync", move |lua, a, done| pair(lua, a, done, app_half))?)?;
+    t.raw_set("Server.RpcAsync", host.async_function("Server:RpcAsync", move |lua, a, done| rpc(lua, a, done, app_half))?)?;
+    t.raw_set(
+        "Http.FetchAsync",
+        host.async_function("Http:FetchAsync", move |lua, a, done| fetch(lua, a, done, &stash))?,
+    )?;
     t.raw_set("Workspace.ReadFileAsync", host.async_function("Workspace:ReadFileAsync", read_file)?)?;
     t.raw_set("Workspace.SaveDownloadAsync", host.async_function("Workspace:SaveDownloadAsync", save_download)?)?;
     Ok(())
@@ -68,57 +99,132 @@ fn args<T: mlua::FromLuaMulti>(lua: &Lua, args: MultiValue) -> mlua::Result<T> {
     T::from_lua_multi(args, lua)
 }
 
-/// `Server:RequestAsync(method, path, body?, options?)`: on the server `options.server` names,
-/// else the server the window works with now (`local:`, and every untargeted request of the app
-/// half, asks the app's own); resumes with a `ServerResponse`.
-fn request(lua: &Lua, a: MultiValue, done: Completer, app_half: bool) -> mlua::Result<()> {
-    let (method, path, body, options): (String, String, Value, Option<Value>) = args(lua, a)?;
+struct ServerReqParams {
+    directory: Option<String>,
+    headers: Vec<(String, String)>,
+    timeout: Option<Duration>,
+}
+
+fn decode_server_opts(lua: &Lua, options: Option<Value>) -> mlua::Result<(Option<String>, ServerReqParams)> {
     let opts: spec::ServerRequestOptions = match options {
-        Some(v) if !v.is_nil() => Data::from_lua(v, lua)?.decode().map_err(|e| mlua::Error::runtime(format!("ServerRequestOptions: {e}")))?,
+        Some(v) if !v.is_nil() => Data::from_lua(v, lua)?
+            .decode()
+            .map_err(|e| mlua::Error::runtime(format!("ServerRequestOptions: {e}")))?,
         _ => Default::default(),
     };
     let explicit_server = opts.server.filter(|s| !s.is_empty());
-    let path = if explicit_server.is_none() && app_half && !path.starts_with("local:") { format!("local:{path}") } else { path };
-    let body = match body {
-        Value::Nil => None,
-        other => Some(Data::from_lua(other, lua)?.to_json()),
+    let directory = opts.directory.filter(|s| !s.is_empty());
+    let headers: Vec<(String, String)> = opts.headers.unwrap_or_default().into_iter().collect();
+    let timeout = opts
+        .timeout
+        .filter(|t| t.is_finite() && *t > 0.0)
+        .map(|t| Duration::from_secs_f64(t.clamp(1.0, 300.0)));
+    Ok((explicit_server, ServerReqParams { directory, headers, timeout }))
+}
+
+fn dispatch_server(
+    app_half: bool,
+    explicit_server: Option<String>,
+    path: String,
+    work: impl FnOnce(&opencode_kit::client::Server, String) + Send + 'static,
+    on_unavailable: impl FnOnce(String),
+) -> mlua::Result<()> {
+    let path = if explicit_server.is_none() && app_half && !path.starts_with("local:") {
+        format!("local:{path}")
+    } else {
+        path
     };
+    let mut work = Some(work);
+    let mut on_unavailable = Some(on_unavailable);
     cx::with_app(|app| {
+        let (Some(work), Some(on_unavailable)) = (work.take(), on_unavailable.take()) else { return };
         if let Some(target) = explicit_server {
             let key = super::session::resolve_server_key(&target);
             let clean = path.strip_prefix("local:").map_or_else(|| path.clone(), str::to_owned);
             match super::session::live_server(app, &key) {
-                Some(srv) => {
-                    crate::plugin_host::tasks::run(move || finish_server_request(&srv, &method, &clean, body, done));
-                }
-                None => {
-                    done.complete(map([
-                        ("ok", Data::Bool(false)),
-                        ("status", Data::Integer(0)),
-                        ("text", Data::String(String::new())),
-                        ("error", Data::String(format!("Server {target:?} is not connected"))),
-                    ]));
-                }
+                Some(srv) => crate::plugin_host::tasks::run(move || work(&srv, clean)),
+                None => on_unavailable(format!("Server {target:?} is not connected")),
             }
             return;
         }
-        // A window without a server (a fixture) runs no jobs: answer at once rather than never. A
-        // `local:` request goes to the app's own server, and without one it would wait on those jobs.
         let local = path.starts_with("local:");
         if !app.live() && (!local || crate::servers::runtime::own_server().is_none()) {
             let error = if local { "This app has no local server" } else { "This window has no server" };
-            done.complete(map([("ok", Data::Bool(false)), ("status", Data::Integer(0)), ("text", Data::String(String::new())), ("error", Data::String(error.into()))]));
+            on_unavailable(error.into());
             return;
         }
         match (path.strip_prefix("local:"), crate::servers::runtime::own_server()) {
             (Some(local), Some(own)) => {
                 let local = local.to_owned();
-                crate::plugin_host::tasks::run(move || finish_server_request(&own, &method, &local, body, done));
+                crate::plugin_host::tasks::run(move || work(&own, local));
             }
             (local, _) => {
                 let path = local.map_or(path.clone(), str::to_owned);
                 app.job(move |srv| {
-                    finish_server_request(srv, &method, &path, body, done);
+                    work(srv, path);
+                    Box::new(|_: &mut App, _: &mut rune::Tx| {}) as crate::jobs::Apply
+                });
+            }
+        }
+    })
+    .ok_or_else(|| mlua::Error::runtime("Server request needs a window"))?;
+    Ok(())
+}
+
+/// `Server:RequestAsync(method, path, body?, options?)`.
+fn request(lua: &Lua, a: MultiValue, done: Completer, app_half: bool) -> mlua::Result<()> {
+    let (method, path, body, options): (String, String, Value, Option<Value>) = args(lua, a)?;
+    let (explicit_server, params) = decode_server_opts(lua, options)?;
+    let body = match body {
+        Value::Nil => None,
+        other => Some(Data::from_lua(other, lua)?.to_json()),
+    };
+    dispatch_server_response(app_half, explicit_server, method, path, body, params, done)
+}
+
+fn dispatch_server_response(
+    app_half: bool,
+    explicit_server: Option<String>,
+    method: String,
+    path: String,
+    body: Option<serde_json::Value>,
+    params: ServerReqParams,
+    done: Completer,
+) -> mlua::Result<()> {
+    let path = if explicit_server.is_none() && app_half && !path.starts_with("local:") {
+        format!("local:{path}")
+    } else {
+        path
+    };
+    let mut done = Some(done);
+    cx::with_app(|app| {
+        let Some(done) = done.take() else { return };
+        if let Some(target) = explicit_server {
+            let key = super::session::resolve_server_key(&target);
+            let clean = path.strip_prefix("local:").map_or_else(|| path.clone(), str::to_owned);
+            match super::session::live_server(app, &key) {
+                Some(srv) => {
+                    crate::plugin_host::tasks::run(move || finish_server_request(&srv, &method, &clean, body, &params, done));
+                }
+                None => done.complete(server_err(format!("Server {target:?} is not connected"))),
+            }
+            return;
+        }
+        let local = path.starts_with("local:");
+        if !app.live() && (!local || crate::servers::runtime::own_server().is_none()) {
+            let error = if local { "This app has no local server" } else { "This window has no server" };
+            done.complete(server_err(error.into()));
+            return;
+        }
+        match (path.strip_prefix("local:"), crate::servers::runtime::own_server()) {
+            (Some(local), Some(own)) => {
+                let local = local.to_owned();
+                crate::plugin_host::tasks::run(move || finish_server_request(&own, &method, &local, body, &params, done));
+            }
+            (local, _) => {
+                let path = local.map_or(path.clone(), str::to_owned);
+                app.job(move |srv| {
+                    finish_server_request(srv, &method, &path, body, &params, done);
                     Box::new(|_: &mut App, _: &mut rune::Tx| {}) as crate::jobs::Apply
                 });
             }
@@ -128,52 +234,171 @@ fn request(lua: &Lua, a: MultiValue, done: Completer, app_half: bool) -> mlua::R
     Ok(())
 }
 
+fn server_err(error: String) -> Data {
+    map([
+        ("ok", Data::Bool(false)),
+        ("status", Data::Integer(0)),
+        ("text", Data::String(String::new())),
+        ("error", Data::String(error)),
+    ])
+}
+
+fn normalize_method(method: &str) -> &'static str {
+    match method.to_ascii_uppercase().as_str() {
+        "GET" => "GET",
+        "HEAD" => "HEAD",
+        "PATCH" => "PATCH",
+        "PUT" => "PUT",
+        "DELETE" => "DELETE",
+        _ => "POST",
+    }
+}
+
 fn finish_server_request(
     srv: &opencode_kit::client::Server,
     method: &str,
     path: &str,
     body: Option<serde_json::Value>,
+    params: &ServerReqParams,
     done: Completer,
 ) {
-    let answer = if method.eq_ignore_ascii_case("GET") {
-        srv.get_text_ready(path).map(|text| (serde_json::from_str(&text).ok(), text)).map_err(|e| e.to_string())
-    } else {
-        let method = match method.to_ascii_uppercase().as_str() {
-            "PATCH" => "PATCH",
-            "PUT" => "PUT",
-            "DELETE" => "DELETE",
-            _ => "POST",
-        };
-        srv.call_within(method, path, body, Duration::from_secs(600)).map(|v| {
-            let text = v.to_string();
-            (Some(v), text)
-        })
-    };
-    done.complete(match answer {
-        Ok((json, text)) => map([
-            ("ok", Data::Bool(true)),
-            ("status", Data::Integer(200)),
-            ("json", json.as_ref().map_or(Data::Nil, json_to_data)),
-            ("text", Data::String(text)),
-        ]),
-        Err(e) => map([
-            ("ok", Data::Bool(false)),
-            ("status", Data::Integer(0)),
-            ("text", Data::String(String::new())),
-            ("error", Data::String(e)),
-        ]),
-    });
+    let m = normalize_method(method);
+    let custom = params.directory.is_some() || !params.headers.is_empty() || params.timeout.is_some();
+    if m == "GET" && !custom {
+        let answer = srv
+            .get_text_ready(path)
+            .map(|text| (serde_json::from_str::<serde_json::Value>(&text).ok(), text))
+            .map_err(|e| e.to_string());
+        done.complete(match answer {
+            Ok((json, text)) => map([
+                ("ok", Data::Bool(true)),
+                ("status", Data::Integer(200)),
+                ("json", json.as_ref().map_or(Data::Nil, json_to_data)),
+                ("text", Data::String(text)),
+            ]),
+            Err(e) => server_err(e),
+        });
+        return;
+    }
+    match srv.plugin_request(m, path, body, params.directory.as_deref(), &params.headers, params.timeout) {
+        Ok((status, json, text)) => {
+            let ok = (200..300).contains(&status);
+            let err = (!ok).then(|| {
+                json.as_ref()
+                    .and_then(|v| v["message"].as_str().or_else(|| v["error"].as_str()))
+                    .map_or_else(|| format!("HTTP {status}"), str::to_owned)
+            });
+            done.complete(map([
+                ("ok", Data::Bool(ok)),
+                ("status", Data::Integer(i64::from(status))),
+                ("json", json.as_ref().map_or(Data::Nil, json_to_data)),
+                ("text", Data::String(text)),
+                ("error", err.map_or(Data::Nil, Data::String)),
+            ]));
+        }
+        Err(e) => done.complete(server_err(e)),
+    }
 }
 
-/// `Http:FetchAsync(request)`: any URL, off the UI thread; resumes with an `HttpResponse`.
-fn fetch(lua: &Lua, a: MultiValue, done: Completer) -> mlua::Result<()> {
-    let (req,): (Value,) = args(lua, a)?;
-    let req: spec::HttpRequest = Data::from_lua(req, lua)?.decode().map_err(|e| mlua::Error::runtime(format!("HttpRequest: {e}")))?;
-    crate::plugin_host::tasks::run(move || done.complete(send(&req)));
+/// `Server:PairAsync(options?)`: calls `POST /api/pair` on the target server.
+fn pair(lua: &Lua, a: MultiValue, done: Completer, app_half: bool) -> mlua::Result<()> {
+    let (options,): (Option<Value>,) = args(lua, a)?;
+    let (explicit_server, params) = decode_server_opts(lua, options)?;
+    let done = std::sync::Arc::new(std::sync::Mutex::new(Some(done)));
+    let done_err = done.clone();
+    dispatch_server(
+        app_half,
+        explicit_server,
+        "/api/pair".to_owned(),
+        move |srv, clean| {
+            let res = srv
+                .plugin_request("POST", &clean, None, params.directory.as_deref(), &params.headers, params.timeout)
+                .ok()
+                .filter(|(status, _, _)| (200..300).contains(status))
+                .and_then(|(_, json, _)| json)
+                .and_then(|v| {
+                    let obj = if v["data"].is_object() { &v["data"] } else { &v };
+                    let code = obj["code"].as_str().filter(|s| !s.is_empty())?.to_owned();
+                    let expires = obj["expires_in"]
+                        .as_i64()
+                        .or_else(|| obj["expiresIn"].as_i64())
+                        .or_else(|| obj["expires_in"].as_f64().map(|f| f as i64))
+                        .or_else(|| obj["expiresIn"].as_f64().map(|f| f as i64))
+                        .unwrap_or(300);
+                    Some(map([("code", Data::String(code)), ("expiresIn", Data::Integer(expires))]))
+                });
+            if let Some(d) = done.lock().ok().and_then(|mut g| g.take()) {
+                d.complete(res.unwrap_or(Data::Nil));
+            }
+        },
+        move |_| {
+            if let Some(d) = done_err.lock().ok().and_then(|mut g| g.take()) {
+                d.complete(Data::Nil);
+            }
+        },
+    )
+}
+
+fn valid_rpc_segment(seg: &str) -> bool {
+    !seg.is_empty()
+        && seg != "."
+        && seg != ".."
+        && !seg.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | '?' | '#' | '%'))
+}
+
+/// `Server:RpcAsync(rpcId, method, input?, options?)`: `POST /api/rpc/<rpcId>/<method>`.
+fn rpc(lua: &Lua, a: MultiValue, done: Completer, app_half: bool) -> mlua::Result<()> {
+    let (rpc_id, method, input, options): (String, String, Value, Option<Value>) = args(lua, a)?;
+    let (rpc_id, method) = (rpc_id.trim(), method.trim());
+    if !valid_rpc_segment(rpc_id) || !valid_rpc_segment(method) {
+        done.complete(server_err("invalid rpcId or method segment".into()));
+        return Ok(());
+    }
+    let (explicit_server, params) = decode_server_opts(lua, options)?;
+    let body = match input {
+        Value::Nil => None,
+        other => Some(Data::from_lua(other, lua)?.to_json()),
+    };
+    let path = format!(
+        "/api/rpc/{}/{}",
+        super::session::encode_uri(rpc_id.trim()),
+        super::session::encode_uri(method.trim()),
+    );
+    dispatch_server_response(app_half, explicit_server, "POST".to_owned(), path, body, params, done)
+}
+
+/// `Http:FetchAsync(request)`: any URL, off the UI thread; supports text and binary `buffer` bodies.
+fn fetch(
+    lua: &Lua,
+    a: MultiValue,
+    done: Completer,
+    stash: &opencode_plugin_runtime::bytes::ByteStash,
+) -> mlua::Result<()> {
+    let (req_val,): (Value,) = args(lua, a)?;
+    let req_bytes = match &req_val {
+        Value::Table(tbl) => match tbl.raw_get::<Value>("bytes")? {
+            Value::Nil => None,
+            Value::Buffer(b) => Some(b.to_vec()),
+            Value::String(s) => Some(s.as_bytes().to_vec()),
+            _ => return Err(mlua::Error::runtime("HttpRequest.bytes must be a buffer")),
+        },
+        _ => None,
+    };
+    let req: spec::HttpRequest = Data::from_lua(req_val, lua)?
+        .decode()
+        .map_err(|e| mlua::Error::runtime(format!("HttpRequest: {e}")))?;
+    let vm = lua.app_data_ref::<Rc<Vmx>>().map_or(0, |v| v.vm.get());
+    let stash = stash.clone();
+    crate::plugin_host::tasks::run(move || done.complete(send(&req, req_bytes, &stash, vm)));
     Ok(())
 }
 
-fn send(r: &spec::HttpRequest) -> Data {
+fn send(
+    r: &spec::HttpRequest,
+    req_bytes: Option<Vec<u8>>,
+    stash: &opencode_plugin_runtime::bytes::ByteStash,
+    vm: u64,
+) -> Data {
     let timeout = Duration::from_secs_f64(r.timeout.unwrap_or(30.0).max(0.1));
     let agent: ureq::Agent = net_trust::agent_config().timeout_global(Some(timeout)).http_status_as_error(false).build().into();
     let method = r.method.map_or("GET", |m| m.as_str());
@@ -186,27 +411,62 @@ fn send(r: &spec::HttpRequest) -> Data {
         let token = base64::engine::general_purpose::STANDARD.encode(format!("{}:{}", auth.user, auth.password));
         req = req.header("authorization", format!("Basic {token}"));
     }
-    let body = match (&r.json, &r.body) {
-        (Some(json), _) => {
-            req = req.header("content-type", "application/json");
-            Some(json.to_string())
-        }
-        (None, Some(body)) => Some(body.clone()),
-        _ => None,
+    let sent = if let Some(bytes) = req_bytes {
+        req.body(bytes).map(|req| agent.run(req))
+    } else if let Some(json) = &r.json {
+        req = req.header("content-type", "application/json");
+        req.body(json.to_string()).map(|req| agent.run(req))
+    } else if let Some(body) = &r.body {
+        req.body(body.clone()).map(|req| agent.run(req))
+    } else {
+        req.body(()).map(|req| agent.run(req))
     };
-    let sent = match body {
-        Some(body) => req.body(body).map(|req| agent.run(req)),
-        None => req.body(()).map(|req| agent.run(req)),
+    let failed = |e: String| {
+        map([
+            ("ok", Data::Bool(false)),
+            ("status", Data::Integer(0)),
+            ("headers", Data::Map(Default::default())),
+            ("text", Data::String(String::new())),
+            ("error", Data::String(e)),
+        ])
     };
-    let failed = |e: String| map([("ok", Data::Bool(false)), ("status", Data::Integer(0)), ("headers", Data::Map(Default::default())), ("text", Data::String(String::new())), ("error", Data::String(e))]);
     let mut resp = match sent {
         Ok(Ok(resp)) => resp,
         Ok(Err(e)) => return failed(e.to_string()),
         Err(e) => return failed(e.to_string()),
     };
     let status = resp.status().as_u16();
-    let headers = resp.headers().iter().map(|(k, v)| (k.as_str().to_owned(), Data::String(v.to_str().unwrap_or_default().to_owned()))).collect();
-    match resp.body_mut().with_config().limit(16 << 20).read_to_string() {
+    let headers = resp
+        .headers()
+        .iter()
+        .map(|(k, v)| (k.as_str().to_owned(), Data::String(v.to_str().unwrap_or_default().to_owned())))
+        .collect();
+    if r.response_type == Some(spec::HttpResponseType::Bytes) {
+        let declared = resp
+            .headers()
+            .get("content-length")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse::<u64>().ok());
+        if declared.is_some_and(|n| n > MAX_HTTP_BINARY_BYTES) {
+            return failed("response exceeds 64 MiB limit".into());
+        }
+        return match resp.body_mut().with_config().limit(MAX_HTTP_BINARY_BYTES).read_to_vec() {
+            Ok(bytes) => {
+                let Some(token) = stash.insert(vm, bytes) else {
+                    return failed("binary response buffer budget exceeded".into());
+                };
+                map([
+                    ("ok", Data::Bool((200..300).contains(&status))),
+                    ("status", Data::Integer(i64::from(status))),
+                    ("headers", Data::Map(headers)),
+                    ("text", Data::String(String::new())),
+                    ("_bytesToken", Data::Integer(token as i64)),
+                ])
+            }
+            Err(e) => failed(e.to_string()),
+        };
+    }
+    match resp.body_mut().with_config().limit(MAX_HTTP_TEXT_BYTES).read_to_string() {
         Ok(text) => {
             let json = serde_json::from_str::<serde_json::Value>(&text).ok();
             map([
@@ -235,7 +495,11 @@ fn read_file(lua: &Lua, a: MultiValue, done: Completer) -> mlua::Result<()> {
 fn save_download(lua: &Lua, a: MultiValue, done: Completer) -> mlua::Result<()> {
     let (name, content): (String, String) = args(lua, a)?;
     let persists = cx::with_app(App::persists).unwrap_or(false);
-    let saved = if persists { opencode_kit::client::save_download(&name, &content) } else { Err("This window doesn't save files".to_owned()) };
+    let saved = if persists {
+        opencode_kit::client::save_download(&name, &content)
+    } else {
+        Err("This window doesn't save files".to_owned())
+    };
     done.complete(match saved {
         Ok(path) => map([("path", Data::String(path))]),
         Err(e) => map([("error", Data::String(e))]),

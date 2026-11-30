@@ -111,6 +111,8 @@ pub enum Source {
     Data(String),
     /// A file of a plugin's folder.
     File(PathBuf),
+    /// A workspace-confined local image file, resolved and canonicalized on the worker thread.
+    WorkspaceFile { root: String, path: String },
     /// A text file of a built-in plugin's embedded copy (an SVG).
     Embedded(&'static str),
 }
@@ -122,10 +124,56 @@ impl Source {
             Source::Web(url) => opencode_platform::web_fetch::get(&url),
             Source::Server { server, path } => server.get_bytes(&path).map_err(|e| e.to_string()),
             Source::Data(url) => data_url(&url),
-            Source::File(path) => std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display())),
+            Source::File(path) => read_file_bounded(&path),
+            Source::WorkspaceFile { root, path } => read_workspace_file_bounded(&root, &path),
             Source::Embedded(text) => Ok(text.as_bytes().to_vec()),
         }
     }
+}
+
+/// Maximum local image file size read for a plugin image (32 MiB).
+const MAX_FILE_IMAGE_BYTES: u64 = 32 << 20;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_workspace_file_bounded(root: &str, rel: &str) -> Result<Vec<u8>, String> {
+    let (canon_root, target) = crate::watcher::confine_path(root, rel, false)?;
+    let canon = std::fs::canonicalize(&target).map_err(|e| format!("{rel}: {e}"))?;
+    if !canon.starts_with(&canon_root) {
+        return Err("image path escapes the active workspace".into());
+    }
+    let meta = std::fs::metadata(&canon).map_err(|e| format!("{rel}: {e}"))?;
+    if !meta.is_file() {
+        return Err(format!("{rel}: not a regular file"));
+    }
+    if meta.len() > MAX_FILE_IMAGE_BYTES {
+        return Err(format!("{rel}: image exceeds 32 MiB limit"));
+    }
+    read_file_bounded(&canon)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn read_workspace_file_bounded(_root: &str, _rel: &str) -> Result<Vec<u8>, String> {
+    Err("workspace image loading is unavailable on wasm32".into())
+}
+
+fn read_file_bounded(path: &std::path::Path) -> Result<Vec<u8>, String> {
+    use std::io::Read as _;
+    let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("{}: not a regular file", path.display()));
+    }
+    if meta.len() > MAX_FILE_IMAGE_BYTES {
+        return Err(format!("{}: image exceeds 32 MiB limit", path.display()));
+    }
+    let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_FILE_IMAGE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if bytes.len() as u64 > MAX_FILE_IMAGE_BYTES {
+        return Err(format!("{}: image exceeds 32 MiB limit", path.display()));
+    }
+    Ok(bytes)
 }
 
 /// Maximum `data:` URL length decoded for a plugin image (16 MiB encoded).
