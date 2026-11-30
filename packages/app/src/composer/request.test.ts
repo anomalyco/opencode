@@ -70,6 +70,25 @@ describe("buildPromptRequest", () => {
     ])
   })
 
+  test("sends local native image path attachments as file URIs without inline data or attachment refs", () => {
+    const result = buildPromptRequest({
+      prompt: [
+        { type: "path", id: "img_1", filename: "shot.png", mime: "image/png", path: "/tmp/opencode/uploads/shot.png" },
+      ],
+      context: [],
+      images: [],
+      text: "inspect this",
+      sessionDirectory: "/repo",
+    })
+
+    expect(result.files).toEqual([
+      { uri: "file:///tmp/opencode/uploads/shot.png", mime: "image/png", name: "shot.png" },
+    ])
+    expect(result.files.some((file) => file.uri.startsWith("data:"))).toBe(false)
+    expect(result.attachments).toEqual([])
+    expect(result.text).toBe("inspect this")
+  })
+
   test("preserves reference aliases as directory files", () => {
     const result = buildPromptRequest({
       prompt: [

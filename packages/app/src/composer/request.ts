@@ -89,6 +89,8 @@ const isSkillAttachment = (part: Prompt[number]): part is SkillPart => part.type
 
 const isPathAttachment = (part: Prompt[number]): part is PathAttachmentPart => part.type === "path"
 
+const nativeImageMimes = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf"])
+
 /** The sent form of a note: optional display fields, link and live subject travel only when present. */
 export function noteComment(item: NoteContextItem, comment: string) {
   const note: NoteComment = {
@@ -212,10 +214,18 @@ export function buildPromptRequest(input: BuildPromptRequestInput): PromptReques
     name: attachment.sourcePath ?? attachment.filename,
   }))
 
+  const pathAttachments = input.prompt.filter(isPathAttachment)
+  const mediaPaths = pathAttachments.filter((part) => nativeImageMimes.has(part.mime))
+  const filePaths = pathAttachments.filter((part) => !nativeImageMimes.has(part.mime))
+
+  const mediaFiles = mediaPaths.map((part) => ({
+    uri: `file://${encodeFilePath(absolute(input.sessionDirectory, part.path))}`,
+    mime: part.mime,
+    name: part.filename,
+  }))
+
   // Like comments, path references reach the model as text and the message UI through metadata.
-  const attachments = input.prompt
-    .filter(isPathAttachment)
-    .map((part) => ({ name: part.filename, mime: part.mime, path: part.path }))
+  const attachments = filePaths.map((part) => ({ name: part.filename, mime: part.mime, path: part.path }))
 
   return {
     // Quotes lead, like an email reply, and the rest follows the user's own text.
@@ -236,7 +246,7 @@ export function buildPromptRequest(input: BuildPromptRequestInput): PromptReques
       .filter(Boolean)
       .join("\n\n"),
     displayText: text,
-    files: [...files, ...context, ...inline],
+    files: [...files, ...context, ...mediaFiles, ...inline],
     agents,
     skills,
     comments,
