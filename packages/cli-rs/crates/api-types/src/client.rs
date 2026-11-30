@@ -1958,7 +1958,7 @@ pub fn shell_list(input: &ShellListInput) -> Call<ShellListOutput> {
 
 /// `POST /api/shell` (`create`)
 pub fn shell_create(input: &ShellCreateInput) -> Call<ShellCreateOutput> {
-    let mut call = Call::new("POST", "/api/shell".to_owned(), Reply::Json, 200, &[400, 401, 404]);
+    let mut call = Call::new("POST", "/api/shell".to_owned(), Reply::Json, 200, &[400, 401, 404, 503]);
     call.object();
     if let Some(value) = &input.location {
         call.query("location", value);

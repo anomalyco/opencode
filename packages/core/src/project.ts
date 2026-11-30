@@ -143,6 +143,7 @@ const layer = Layer.effect(
     const host = yield* EnvironmentHost.Service
     const hostLocal = host.available
 
+    const directoryID = (directory: AbsolutePath) => ID.make(Hash.fast(`directory:${directory}`))
     const announcing = new Set<string>()
     const persist = Effect.fnUntraced(function* (project: Resolved, local = true) {
       const previous = local
@@ -212,6 +213,7 @@ const layer = Layer.effect(
             .pipe(Effect.orDie)
           if (stored) return
           const directory = AbsolutePath.make(yield* fs.resolve(item.directory))
+          const dirID = directoryID(directory)
           const markerless = yield* db
             .select({ id: ProjectTable.id, directory: ProjectTable.worktree })
             .from(ProjectTable)
@@ -240,7 +242,7 @@ const layer = Layer.effect(
             {
               projectID: item.projectID,
               directory: item.directory,
-              previous: project.previous ?? ID.global,
+              previous: project.previous ?? (item.projectID === dirID ? ID.global : dirID),
               ...(adopted.length ? { adopted: adopted.map((candidate) => candidate.id) } : {}),
             },
             {
@@ -385,7 +387,7 @@ const layer = Layer.effect(
             )
       const resolved: Resolved = {
         previous,
-        id: id ?? ID.global,
+        id: id ?? directoryID(AbsolutePath.make(yield* fs.resolve(canonical))),
         directory: repo.worktree,
         canonical,
         vcs: { type: "git" as const, store: repo.commonDirectory },
@@ -428,7 +430,7 @@ const layer = Layer.effect(
       const id = previous ?? (yield* hgRoot(worktree))
       return {
         previous,
-        id: id ?? ID.global,
+        id: id ?? directoryID(worktree),
         directory: worktree,
         vcs: { type: "hg" as const, store: dotHg },
       }
@@ -440,7 +442,7 @@ const layer = Layer.effect(
         options?.persist === false ? Effect.succeed(project) : persist(project, local)
       if (!local) {
         return yield* save({
-          id: ID.make(Hash.fast(`directory:${input}`)),
+          id: directoryID(input),
           directory: input,
           canonical: input,
           vcs: undefined,
@@ -472,7 +474,7 @@ const layer = Layer.effect(
       }
 
       return yield* save({
-        id: ID.make(Hash.fast(`directory:${directory}`)),
+        id: directoryID(directory),
         directory,
         canonical: directory,
         vcs: undefined,

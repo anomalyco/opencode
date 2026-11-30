@@ -6,6 +6,9 @@ import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Environment } from "@opencode/core/environment/index"
 import { Environments } from "@opencode/core/environment/environments"
+import { WorkspaceConnector } from "@opencode/core/environment/workspace-connector"
+import { Workspace } from "@opencode/core/workspace"
+import { WorkspaceDriver } from "@opencode/core/workspace/driver"
 import { Global } from "@opencode/util/global"
 import { InstructionDiscovery } from "@opencode/core/instruction-discovery"
 import { InstructionBuiltIns } from "@opencode/core/instructions/builtins"
@@ -305,5 +308,248 @@ describe("SessionCwdInstructions", () => {
       expect(loaded.values["core/cwd-instructions"]).toBeUndefined()
       expect(loaded.text).toContain("  Working directory: /repo")
     }),
+  )
+
+  testEffect(Layer.empty).effect("degrades cleanly on a bare workerd location", () => {
+    const bare = Environment.bare()
+    const bareLayer = AppNodeBuilder.build(
+      LayerNode.group([Database.node, Environment.node, InstructionBuiltIns.node, SessionCwdInstructions.node]),
+      [
+        Environment.node.replace(Layer.succeed(Environment.Service, bare)),
+        Location.node.replace(
+          Layer.succeed(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make("/") }))),
+        ),
+        Global.node.replace(Global.layerWith({ config: temporary, tmp: temporary })),
+        Environments.node.replace(
+          Layer.mock(Environments.Service, { availability: () => Effect.succeed({ _tag: "Ready" }) }),
+        ),
+        InstructionDiscovery.node.replace(
+          Layer.mock(InstructionDiscovery.Service, { project: true, global: true, claude: true }),
+        ),
+      ],
+    )
+    return Effect.gen(function* () {
+      const loaded = yield* readInitial(yield* load(undefined))
+      expect(loaded.values["core/cwd-instructions"]).toBeUndefined()
+    }).pipe(Effect.provide(bareLayer))
+  })
+
+  testEffect(Layer.empty).effect(
+    "boots a wrk_ workspace cold without waking it, then loads /workspace/AGENTS.md on the first step after connect",
+    () => {
+      const workspaceID = Workspace.ID.make("wrk_cold_then_warm")
+      const calls: string[] = []
+      const memory = Environment.makeMemoryDriver()
+      const fakeDriver = WorkspaceDriver.make({
+        create: ({ workspaceID: id }) => {
+          calls.push("create")
+          return Effect.succeed({ binding: { workspaceID: id } })
+        },
+        connect: () => {
+          calls.push("connect")
+          return Effect.succeed(memory)
+        },
+        suspendForIdle: () => Effect.void,
+        destroy: () => Effect.void,
+      })
+      const wrkLayer = AppNodeBuilder.build(
+        LayerNode.group([
+          Database.node,
+          Environment.node,
+          Environments.node,
+          InstructionBuiltIns.node,
+          SessionCwdInstructions.node,
+          Workspace.node,
+        ]),
+        [
+          Location.node.replace(
+            Layer.succeed(
+              Location.Service,
+              Location.Service.of(location({ directory: AbsolutePath.make("/workspace"), workspaceID })),
+            ),
+          ),
+          Global.node.replace(Global.layerWith({ config: temporary, tmp: temporary })),
+          InstructionDiscovery.node.replace(
+            Layer.mock(InstructionDiscovery.Service, { project: true, global: true, claude: true }),
+          ),
+          WorkspaceConnector.node.replace(Workspace.connectorNode),
+          WorkspaceDriver.node.replace(WorkspaceDriver.registryNode({ fake: fakeDriver })),
+        ],
+      )
+      return Effect.gen(function* () {
+        const workspaces = yield* Workspace.Service
+        const environment = yield* Environment.Service
+        yield* workspaces.create({ id: workspaceID, provider: "fake" })
+
+        // Step 1: workspace is cold -> does not wake or provision, returns removed.
+        const cold = yield* readInitial(yield* load(undefined))
+        expect(cold.values["core/cwd-instructions"]).toBeUndefined()
+        expect(calls).toEqual([])
+
+        // First tool wakes the workspace and populates /workspace/AGENTS.md.
+        yield* environment.files.mkdir("/workspace")
+        yield* environment.files.write("/workspace/AGENTS.md", bytes("Workspace rules"))
+        expect(calls).toEqual(["create", "connect"])
+
+        // Step 2: workspace is now connected -> loads /workspace/AGENTS.md even with cwd unset.
+        const warm = yield* readInitial(yield* load(undefined))
+        expect(warm.text).toContain("Instructions from: /workspace/AGENTS.md\nWorkspace rules")
+      }).pipe(Effect.provide(wrkLayer))
+    },
+  )
+
+  testEffect(Layer.empty).effect(
+    "recovers when a wrk_ workspace fails a read once, then preserves instructions across later transient failures",
+    () => {
+      const workspaceID = Workspace.ID.make("wrk_flaky_recover")
+      const memory = Environment.workspace(workspaceID, Environment.makeMemoryDriver())
+      const state = { failing: true }
+      const workspaceEnv: Environment.Interface = {
+        ...memory,
+        files: {
+          ...memory.files,
+          read: (filepath, range) =>
+            state.failing
+              ? Effect.fail(new Environment.Failed({ path: filepath, cause: new Error("transient rpc") }))
+              : memory.files.read(filepath, range),
+        },
+      }
+      const wrkLayer = AppNodeBuilder.build(
+        LayerNode.group([Database.node, Environment.node, InstructionBuiltIns.node, SessionCwdInstructions.node]),
+        [
+          Environment.node.replace(Layer.succeed(Environment.Service, workspaceEnv)),
+          Location.node.replace(
+            Layer.succeed(
+              Location.Service,
+              Location.Service.of(
+                location(
+                  { directory: AbsolutePath.make("/workspace/packages/app"), workspaceID },
+                  { projectDirectory: AbsolutePath.make("/workspace") },
+                ),
+              ),
+            ),
+          ),
+          Global.node.replace(Global.layerWith({ config: temporary, tmp: temporary })),
+          Environments.node.replace(
+            Layer.mock(Environments.Service, { availability: () => Effect.succeed({ _tag: "Ready" }) }),
+          ),
+          InstructionDiscovery.node.replace(
+            Layer.mock(InstructionDiscovery.Service, { project: true, global: true, claude: true }),
+          ),
+        ],
+      )
+      return Effect.gen(function* () {
+        const db = (yield* Database.Service).db
+        const sessionID = SessionSchema.ID.make("ses_wrk_recover")
+        yield* db
+          .insert(ProjectTable)
+          .values({ id: Project.ID.global, worktree: AbsolutePath.make("/workspace"), sandboxes: [] })
+          .onConflictDoNothing()
+          .run()
+          .pipe(Effect.orDie)
+        yield* db
+          .insert(SessionTable)
+          .values({
+            id: sessionID,
+            project_id: Project.ID.global,
+            directory: AbsolutePath.make("/workspace/packages/app"),
+            slug: "wrk",
+            version: "test",
+          })
+          .run()
+          .pipe(Effect.orDie)
+        yield* memory.files.mkdir("/workspace/packages/app")
+        yield* memory.files.write("/workspace/AGENTS.md", bytes("Recovered workspace rules"))
+
+        // Step 1: transient RPC failure does not block initialization (returns removed).
+        const failed = yield* readInitial(yield* load(undefined, sessionID))
+        expect(failed.values["core/cwd-instructions"]).toBeUndefined()
+
+        // Step 2: RPC recovers -> walks up from /workspace/packages/app to /workspace/AGENTS.md.
+        state.failing = false
+        const list = yield* load(undefined, sessionID)
+        const recovered = yield* readInitial(list)
+        expect(recovered.text).toContain("Instructions from: /workspace/AGENTS.md\nRecovered workspace rules")
+        const observed = yield* InstructionState.observe(db, list, sessionID)
+        yield* InstructionState.initialize(db, sessionID, 1, observed.current)
+
+        // Step 3: transient failure after load preserves the previously loaded instructions.
+        state.failing = true
+        const preserved = yield* readUpdate(yield* load(undefined, sessionID), recovered)
+        expect(preserved).toEqual({ values: recovered.values, text: "", changed: false })
+      }).pipe(Effect.provide(wrkLayer))
+    },
+  )
+
+  testEffect(Layer.empty).effect(
+    "loads all ancestor AGENTS.md files up to project root on a wrk_ location when cwd is nested",
+    () => {
+      const workspaceID = Workspace.ID.make("wrk_multi_ancestor")
+      const memory = Environment.workspace(workspaceID, Environment.makeMemoryDriver())
+      const state = { failApp: false }
+      const workspaceEnv: Environment.Interface = {
+        ...memory,
+        files: {
+          ...memory.files,
+          read: (filepath, range) =>
+            state.failApp && filepath.startsWith("/workspace/packages/app/")
+              ? Effect.fail(new Environment.Failed({ path: filepath, cause: new Error("transient") }))
+              : memory.files.read(filepath, range),
+        },
+      }
+      const wrkLayer = AppNodeBuilder.build(
+        LayerNode.group([Database.node, Environment.node, InstructionBuiltIns.node, SessionCwdInstructions.node]),
+        [
+          Environment.node.replace(Layer.succeed(Environment.Service, workspaceEnv)),
+          Location.node.replace(
+            Layer.succeed(
+              Location.Service,
+              Location.Service.of(
+                location(
+                  { directory: AbsolutePath.make("/workspace/packages/app"), workspaceID },
+                  { projectDirectory: AbsolutePath.make("/workspace") },
+                ),
+              ),
+            ),
+          ),
+          Global.node.replace(Global.layerWith({ config: temporary, tmp: temporary })),
+          Environments.node.replace(
+            Layer.mock(Environments.Service, { availability: () => Effect.succeed({ _tag: "Ready" }) }),
+          ),
+          InstructionDiscovery.node.replace(
+            Layer.mock(InstructionDiscovery.Service, { project: true, global: true, claude: true }),
+          ),
+        ],
+      )
+      return Effect.gen(function* () {
+        yield* memory.files.mkdir("/workspace/packages/app")
+        yield* memory.files.write("/workspace/AGENTS.md", bytes("workspace root rules"))
+        yield* memory.files.write("/workspace/packages/app/AGENTS.md", bytes("workspace app rules"))
+
+        // Both /workspace/packages/app/AGENTS.md and /workspace/AGENTS.md load in nearest-to-farthest order.
+        const both = yield* readInitial(yield* load(at(workspaceEnv, "/workspace/packages/app")))
+        expect(both.text).toContain(
+          [
+            "Instructions from: /workspace/packages/app/AGENTS.md\nworkspace app rules",
+            "Instructions from: /workspace/AGENTS.md\nworkspace root rules",
+          ].join("\n\n"),
+        )
+
+        // Same when cwd is unset (falls back to location.directory = /workspace/packages/app).
+        const fallback = yield* readInitial(yield* load(undefined))
+        expect(fallback.text).toContain(
+          [
+            "Instructions from: /workspace/packages/app/AGENTS.md\nworkspace app rules",
+            "Instructions from: /workspace/AGENTS.md\nworkspace root rules",
+          ].join("\n\n"),
+        )
+
+        // If one ancestor fails transiently on initial load, successfully read ancestors are preserved.
+        state.failApp = true
+        const partial = yield* readInitial(yield* load(at(workspaceEnv, "/workspace/packages/app")))
+        expect(partial.text).toContain("Instructions from: /workspace/AGENTS.md\nworkspace root rules")
+        expect(partial.text).not.toContain("workspace app rules")
+      }).pipe(Effect.provide(wrkLayer))
+    },
   )
 })

@@ -3,10 +3,13 @@ import { Cause, Deferred, Effect, Exit, Layer, Queue } from "effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Bus } from "@opencode/core/bus"
+import { EnvironmentHost } from "@opencode/core/environment/host"
+import { Environment } from "@opencode/core/environment/index"
 import { Location } from "@opencode/core/location"
 import { Pty } from "@opencode/core/pty"
 import { AbsolutePath } from "@opencode/core/schema"
 import { ShellSelect } from "@opencode/core/shell/select"
+import { Workspace } from "@opencode/core/workspace"
 import { location } from "../fixture/location"
 import { testEffect } from "../lib/effect"
 
@@ -241,6 +244,45 @@ describe("Pty.unsupportedLayer", () => {
       )
 
       // A declared failure, not a defect, so the server can answer 503 instead of an undeclared 500.
+      expect(yield* pty.create({}).pipe(Effect.flip)).toEqual(
+        new Pty.UnavailableError({ message: "PTY sessions are not available in this runtime" }),
+      )
+    }),
+  )
+})
+
+const sandboxIt = testEffect(
+  AppNodeBuilder.build(LayerNode.group([Pty.node, Bus.node]), [
+    Location.node.replace(locationLayer),
+    Environment.node.replace(
+      Layer.succeed(
+        Environment.Service,
+        Environment.workspace(Workspace.ID.make("wrk_pty_sandbox"), Environment.makeMemoryDriver()),
+      ),
+    ),
+  ]),
+)
+
+const unavailableHostIt = testEffect(
+  AppNodeBuilder.build(LayerNode.group([Pty.node, Bus.node]), [
+    Location.node.replace(locationLayer),
+    EnvironmentHost.node.replace(EnvironmentHost.unavailableLayer),
+  ]),
+)
+
+describe("Pty.create environment confinement", () => {
+  sandboxIt.effect("rejects PTY creation on a non-local workspace sandbox Location", () =>
+    Effect.gen(function* () {
+      const pty = yield* Pty.Service
+      expect(yield* pty.create({}).pipe(Effect.flip)).toEqual(
+        new Pty.UnavailableError({ message: "PTY sessions are not available for this location" }),
+      )
+    }),
+  )
+
+  unavailableHostIt.effect("rejects PTY creation when EnvironmentHost is unavailable", () =>
+    Effect.gen(function* () {
+      const pty = yield* Pty.Service
       expect(yield* pty.create({}).pipe(Effect.flip)).toEqual(
         new Pty.UnavailableError({ message: "PTY sessions are not available in this runtime" }),
       )

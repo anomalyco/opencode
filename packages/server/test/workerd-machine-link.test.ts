@@ -660,3 +660,95 @@ it.live("answers a peer's close with its code, or 1000 for one no endpoint may s
     expect(answered).toEqual([1000, 1001, 1000, 1000, 1000, 1011, 1014, 1000, 1000, 3000, 4999, 1000])
   }).pipe(Effect.scoped),
 )
+
+it.live("survives throwing serializeAttachment and close on dead sockets during wake and cleanup", () =>
+  Effect.gen(function* () {
+    const home = yield* joined
+    // Mutate the live socket so serializeAttachment and close throw during teardown, then force disconnect via bad message.
+    const live = home.pair.socket
+    live.serializeAttachment = () => {
+      throw new Error("socket already closed")
+    }
+    live.close = () => {
+      throw new Error("socket already closed")
+    }
+    home.first.link.webSocketMessage(live, "not-binary")
+    yield* until(
+      Effect.map(home.first.machines.list(), (list) => list.every((machine) => machine.status.type === "offline")),
+    )
+
+    // Waking with dead/closing sockets whose serializeAttachment, deserializeAttachment, and close all throw must not crash.
+    const deadClosing: WorkerdMachineLink.HibernatableSocket = {
+      readyState: 2,
+      send: () => {
+        throw new Error("dead")
+      },
+      close: () => {
+        throw new Error("dead")
+      },
+      serializeAttachment: () => {
+        throw new Error("dead")
+      },
+      deserializeAttachment: () => {
+        throw new Error("dead")
+      },
+    }
+    const deadOpen: WorkerdMachineLink.HibernatableSocket = {
+      readyState: 1,
+      send: () => {
+        throw new Error("dead")
+      },
+      close: () => {
+        throw new Error("dead")
+      },
+      serializeAttachment: () => {
+        throw new Error("dead")
+      },
+      deserializeAttachment: () => {
+        throw new Error("dead")
+      },
+    }
+    const ctx: WorkerdMachineLink.State = {
+      acceptWebSocket: () => {},
+      getWebSockets: () => [deadClosing, deadOpen],
+    }
+    const awake = yield* boot(home.storage, ctx)
+    expect(() => awake.link.webSocketClose(deadClosing, 1006, "", false)).not.toThrow()
+    expect(() => awake.link.webSocketMessage(deadOpen, new ArrayBuffer(32))).not.toThrow()
+  }).pipe(Effect.scoped),
+)
+
+it.live("releases handshake permits when acceptWebSocket throws so upgrades never permanently 503", () =>
+  Effect.gen(function* () {
+    const failing = { active: true }
+    const accepted: WorkerdMachineLink.HibernatableSocket[] = []
+    const ctx: WorkerdMachineLink.State = {
+      acceptWebSocket: (socket) => {
+        if (failing.active) throw new Error("acceptWebSocket rejected")
+        accepted.push(socket)
+      },
+      getWebSockets: () => accepted,
+    }
+    const awake = yield* boot(makeDurableObjectStorage(), ctx)
+    const request = new Request("http://opencode.local/api/experimental/machine/link", {
+      headers: { upgrade: "websocket" },
+    })
+
+    // Exceed MAX_HANDSHAKES (32) throws, with socket.close also throwing inside cleanup.
+    for (let i = 0; i < 40; i++) {
+      const pair = yield* hibernatable({})
+      pair.socket.close = () => {
+        throw new Error("close failed")
+      }
+      const exit = yield* Effect.exit(awake.link(request, pair.Pair)!)
+      expect(Exit.isFailure(exit)).toBe(true)
+    }
+
+    // Once acceptWebSocket succeeds again, the next upgrade must still receive 101 (not 503).
+    failing.active = false
+    const pair = yield* hibernatable({})
+    const response = yield* awake.link(request, pair.Pair)!
+    expect(response.status).toBe(101)
+    expect(accepted).toHaveLength(1)
+  }).pipe(Effect.scoped),
+)

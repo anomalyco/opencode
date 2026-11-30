@@ -34,7 +34,12 @@ const workingContext = Effect.gen(function* () {
   const cwd = yield* Environment.CurrentWorkingDirectory
   if (cwd) return { directory: cwd.absolute, rules: cwd.environment.path }
   const location = yield* Effect.serviceOption(Location.Service)
-  if (Option.isSome(location)) return { directory: location.value.directory, rules: path }
+  if (Option.isSome(location)) {
+    // The Location's environment knows its own path rules, which a workspace or a machine need not share with this
+    // server's. Without it, the host's rules are all there are.
+    const environment = yield* Effect.serviceOption(Environment.Service)
+    return { directory: location.value.directory, rules: Option.isSome(environment) ? environment.value.path : path }
+  }
   return yield* Effect.die(new Error("Code Mode path needs a Location."))
 })
 

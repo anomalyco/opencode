@@ -14,9 +14,10 @@ import type {
 import { Identifier } from "@opencode/schema/identifier"
 import { TextBoundary } from "@opencode/util/text-boundary"
 import { CallID } from "@opencode/schema/tool"
-import { Clock, Context, Effect, Ref, Schema, Scope, Semaphore } from "effect"
+import { Clock, Context, Effect, Option, Ref, Schema, Scope, Semaphore } from "effect"
 import { toSessionError } from "../session/to-session-error.js"
 import { definition, normalizedName } from "../tool/runtime.js"
+import { Environment } from "../environment/index.js"
 import { FileAccess } from "../file-access.js"
 import { FileMutation } from "../file-mutation.js"
 import { FileWrite } from "../file-write.js"
@@ -88,10 +89,12 @@ export const Parent = Context.Reference<CallID | undefined>("@opencode/CodeModeT
 export type Services = Location.Service | CodeModeBun.Services
 
 /** Those services alone, so a run they are given to keeps its own scope and the rest of its context. */
-export const services = Effect.map(
-  Effect.context<Services>(),
-  Context.pick(Location.Service, FileAccess.Service, FileMutation.Service, FileWrite.Service),
-)
+export const services: Effect.Effect<Context.Context<Services>, never, Services> = Effect.gen(function* () {
+  const context = yield* Effect.context<Services>()
+  const picked = Context.pick(Location.Service, FileAccess.Service, FileMutation.Service, FileWrite.Service)(context)
+  const environment = yield* Effect.serviceOption(Environment.Service)
+  return Option.isSome(environment) ? Context.add(picked, Environment.Service, environment.value) : picked
+})
 
 /** What `opencode://` fetch acts through: this process's OpenCode API and the session's Location. */
 export type Api = CodeModeApi.Service | Location.Service

@@ -11334,27 +11334,67 @@ pub struct MachineStatusOffline {
     pub r#type: tag::Offline,
 }
 
-literal_enum! {
-MachineStatusOnlineConnectionKind {
-    Websocket => "websocket",
-    Iroh => "iroh",
-}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct MachineTransportWebsocket {
+    pub r#type: tag::Websocket,
 }
 
 literal_enum! {
-MachineStatusOnlineConnectionPath {
+MachineTransportIrohRoutePath {
     Direct => "direct",
     Relayed => "relayed",
 }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct MachineStatusOnlineConnection {
-    pub kind: MachineStatusOnlineConnectionKind,
+pub struct MachineTransportIrohRoute {
+    pub path: MachineTransportIrohRoutePath,
+    #[serde(serialize_with = "crate::ser::number")]
+    pub rtt: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct MachineTransportIroh {
+    pub r#type: tag::Iroh,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub path: Option<MachineStatusOnlineConnectionPath>,
-    #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
-    pub rtt: Option<f64>,
+    pub route: Option<MachineTransportIrohRoute>,
+}
+
+/// `Machine.Transport`, tagged by `type`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum MachineTransport {
+    Websocket(MachineTransportWebsocket),
+    Iroh(MachineTransportIroh),
+    /// A member this client does not know, kept as it arrived.
+    Unknown(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for MachineTransport {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::de::union(deserializer, Self::from_raw)
+    }
+}
+
+impl MachineTransport {
+    pub fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
+        match raw.field("type").as_str() {
+            Some("websocket") => raw.variant().map(Self::Websocket),
+            Some("iroh") => raw.variant().map(Self::Iroh),
+            _ => raw.unknown().map(Self::Unknown),
+        }
+    }
+}
+
+impl MachineTransport {
+    /// The `type` tag, also of an unknown member.
+    pub fn tag(&self) -> &str {
+        match self {
+            Self::Websocket(value) => value.r#type.as_str(),
+            Self::Iroh(value) => value.r#type.as_str(),
+            Self::Unknown(value) => value.get("type").and_then(serde_json::Value::as_str).unwrap_or_default(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -11363,7 +11403,7 @@ pub struct MachineStatusOnline {
     pub os: String,
     pub arch: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub connection: Option<MachineStatusOnlineConnection>,
+    pub connection: Option<MachineTransport>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -13270,6 +13310,8 @@ pub struct ConfigEntryDocumentInfoExperimental {
     pub console_watches: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recommended_api: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_speeds: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full_codemode: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

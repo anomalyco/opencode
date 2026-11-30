@@ -28,6 +28,7 @@ import { methodologyItems } from "../lib/methodology"
 import { loadHomePage, type HomePageData } from "../lib/page-data"
 import { homeSummary } from "../lib/summaries"
 import { formatCatalogLabName, isKnownCatalogLab } from "./model-catalog"
+import { BenchmarksSection, ModelSpeedSection } from "./benchmarks-speed"
 import { NewModelsSection } from "./new-models"
 import { SectionHeading } from "./section-heading"
 import { installShareDesign } from "../share/design"
@@ -198,6 +199,8 @@ export default function StatsHome() {
                 <CacheRatioSection data={stats().cacheRatio} names={modelNames(stats())} />
                 <MarketShareSection data={stats().market} labPaths={stats().labPaths} />
                 <GeoBreakdownSection data={stats().country} />
+                <BenchmarksSection series={stats().benchmarks} catalogLabs={stats().catalogLabs} />
+                <ModelSpeedSection data={stats().speed} />
                 <MethodologySection />
                 <ComparisonCardsSection
                   share={(locale) => comparisonCard(locale, stats(), stats().catalogLabs)}
@@ -1487,7 +1490,7 @@ function MethodologySection() {
   const i18n = useI18n()
   return (
     <section id="methodology" data-section="methodology">
-      <SectionBridge label={i18n.t("nav.geoBreakdown").toUpperCase()} href="#geo-breakdown" />
+      <SectionBridge label="MODEL SPEED" href="#model-speed" />
       <SectionTitle
         id="methodology"
         title={i18n.t("methodology.title")}

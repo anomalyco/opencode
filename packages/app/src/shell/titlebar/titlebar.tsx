@@ -25,7 +25,6 @@ import { SidebarInbox } from "@/shell/titlebar/inbox"
 import { SidebarCustomized, type SidebarStripGrouping } from "@/shell/titlebar/sidebar-customized"
 import { RecentSessions } from "@/shell/titlebar/recent-sessions"
 import { createNavigationSwitch } from "@/shell/tabs/navigation-switch"
-import { useAutomationSource } from "@/automations/source"
 import { makeEventListener } from "@solid-primitives/event-listener"
 import { createMediaQuery } from "@solid-primitives/media"
 import { readSessionTabsRemovedDetail, SESSION_TABS_REMOVED_EVENT } from "@/shell/titlebar/session-events"
@@ -88,7 +87,6 @@ function SidebarAction(props: {
   icon: string
   label: string
   keybind: string[]
-  count?: number
   pressed?: boolean
   current?: boolean
   onClick: () => void
@@ -107,14 +105,6 @@ function SidebarAction(props: {
     >
       <Icon name={props.icon} class="shrink-0" />
       <span class="min-w-0 truncate">{props.label}</span>
-      <Show when={props.count}>
-        <span
-          class="ms-auto text-[12px] tabular-nums"
-          classList={{ "group-hover:hidden group-focus-visible:hidden": props.keybind.length > 0 }}
-        >
-          {props.count}
-        </span>
-      </Show>
       <Show when={props.keybind.length > 0}>
         <div class="ms-auto hidden shrink-0 group-hover:block group-focus-visible:block" aria-hidden="true">
           <Keybind keys={props.keybind} variant="neutral" dir="ltr" />
@@ -418,8 +408,6 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
             const homeLabel = () =>
               language.t(settings.appearance.navigationPrototype() ? "sidebar.sessions" : "home.title")
 
-            const automations = useAutomationSource()
-
             const toggleAutomations = () =>
               tabs.toggleAutomations({ automations: layout.route().type === "automations", current: currentTab() })
 
@@ -547,7 +535,6 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                   icon="clock"
                   label={language.t("automations.title")}
                   keybind={command.keybindParts("automations.open")}
-                  count={automations.active()}
                   pressed={layout.route().type === "automations"}
                   onClick={toggleAutomations}
                 />
