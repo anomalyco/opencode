@@ -29,6 +29,7 @@ import { toolEvent, workKey, type TimelineEvent } from "../events"
 import { toolRule } from "../rules"
 import { sameFileFact, toolStopped } from "../../timeline/facts"
 import { activityLabel, activityText, usedLabel } from "./activity-label"
+import { NamespaceChip } from "./codemode-tools"
 import { FileGroup } from "./file-group"
 import { ToolResultImages } from "../../tools/tool-result-images"
 import { ThoughtRow } from "./thought"
@@ -212,14 +213,24 @@ export function ContextGroup(props: {
                   {(value) => (
                     <span data-slot="context-tool-group-title" data-activity="">
                       <span data-slot="context-tool-group-verb">{value().verb}</span>
+                      <For each={value().chips ?? []}>{(ns) => <NamespaceChip name={ns} />}</For>
                       <Show when={value().main}>
                         <span data-slot="context-tool-group-detail">{value().main}</span>
                       </Show>
-                      <Show when={value().others.length > 0}>
+                      <Show when={value().others.length > 0 || (value().otherChips?.length ?? 0) > 0}>
                         <span data-slot="context-tool-group-separator" aria-hidden="true">
                           ·
                         </span>
-                        <span data-slot="context-tool-group-detail">{value().others.join(", ")}</span>
+                        <Show when={value().others.length > 0}>
+                          <span data-slot="context-tool-group-detail">
+                            {value().others.join(", ")}
+                            {(value().otherChips?.length ?? 0) > 0 ? "," : ""}
+                          </span>
+                        </Show>
+                        <Show when={(value().otherChips?.length ?? 0) > 0}>
+                          <span data-slot="context-tool-group-detail">{i18n.t("ui.timeline.activity.usedOther")}</span>
+                          <For each={value().otherChips ?? []}>{(ns) => <NamespaceChip name={ns} />}</For>
+                        </Show>
                       </Show>
                     </span>
                   )}

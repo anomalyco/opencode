@@ -1,6 +1,7 @@
 import type { UiI18n } from "@opencode/ui/context/i18n"
 import { getFilename } from "@opencode/util/path"
 import { factsOf, summarize, type FactMode, type FactPart } from "../../timeline/facts"
+import { CODEMODE_LLM_TOOL, CODEMODE_SEARCH_TOOL, splitToolNamespace } from "../codemode"
 import { launchKeys, verbKeys, workKey } from "../events"
 import type { ActivityGroupPart } from "./context-group"
 
@@ -46,7 +47,8 @@ export function activityFacts(parts: readonly ActivityGroupPart[], scriptSteps =
  * started 1 shell". A background shell is counted once by its outcome.
  */
 export function activityLabel(parts: readonly ActivityGroupPart[], i18n: UiI18n, scriptSteps = false) {
-  const summary = summarize(activityFacts(parts, scriptSteps))
+  const facts = activityFacts(parts, scriptSteps)
+  const summary = summarize(facts)
   const launches = summary.background.verbs
   const launched = launches.map((bucket) => i18n.plural(launchKeys[bucket.verb], bucket.count))
 
@@ -72,11 +74,15 @@ export function activityLabel(parts: readonly ActivityGroupPart[], i18n: UiI18n,
 
   const files = summary.files
 
+  const foregroundCalls = facts.flatMap((fact) => (fact.kind === "call" && !fact.background ? [fact] : []))
+  const codemodeSearches = foregroundCalls.filter((call) => call.name === CODEMODE_SEARCH_TOOL).length
+  const modelCalls = foregroundCalls.filter((call) => call.name === CODEMODE_LLM_TOOL).length
+
   // Reads count as files where exploring names the group, and as reads beside other work.
   const explore = (main: boolean) =>
     [
       [main ? "ui.timeline.activity.files" : "ui.timeline.activity.reads", summary.reads] as const,
-      ["ui.timeline.activity.searches", summary.searches] as const,
+      ["ui.timeline.activity.searches", summary.searches + codemodeSearches] as const,
       ["ui.timeline.activity.webSearches", summary.webSearches] as const,
       ["ui.timeline.activity.pages", summary.pages] as const,
       ["ui.timeline.activity.skills", summary.skills] as const,
@@ -84,13 +90,34 @@ export function activityLabel(parts: readonly ActivityGroupPart[], i18n: UiI18n,
 
   // Commands are counted, never quoted: a command can be any length.
   const commands = summary.commands ? [i18n.plural("ui.timeline.activity.commands", summary.commands)] : []
+
+  // Flattened namespaced MCP/arbitrary tools render their raw namespace inside inline mono chips.
+  const directNamespaces = [
+    ...new Set(
+      foregroundCalls.flatMap((call) => {
+        if (call.mode !== "tool" || call.id.includes(":step:")) return []
+        const ns = splitToolNamespace(call.name)?.namespace
+
+        return ns ? [ns] : []
+      }),
+    ),
+  ]
+
+  const directNamespaceTools = new Set(
+    foregroundCalls.flatMap((call) =>
+      call.mode === "tool" && !call.id.includes(":step:") && splitToolNamespace(call.name) ? [call.name] : [],
+    ),
+  )
+
+  const remainingTools = summary.tools.filter((name) => name !== CODEMODE_LLM_TOOL && !directNamespaceTools.has(name))
   // Counting a script's steps, tools the timeline doesn't know read as one "Tool", after the ones it does.
-  const titles = summary.tools.map((name) => toolTitle(name, i18n))
+  const titles = remainingTools.map((name) => toolTitle(name, i18n))
   const other = i18n.t("ui.timeline.activity.otherTool")
-  const unknown = scriptSteps && summary.tools.some((name, index) => titles[index] === name)
+  const unknown = scriptSteps && remainingTools.some((name, index) => titles[index] === name)
 
   const used = [
-    ...new Set(titles.filter((title, index) => !scriptSteps || title !== summary.tools[index])),
+    ...(modelCalls > 0 ? [i18n.plural("ui.timeline.activity.modelCalls", modelCalls)] : []),
+    ...new Set(titles.filter((title, index) => !scriptSteps || title !== remainingTools[index])),
     ...(unknown ? [other] : []),
   ]
 
@@ -115,7 +142,11 @@ export function activityLabel(parts: readonly ActivityGroupPart[], i18n: UiI18n,
   return {
     verb: i18n.t(modeVerb[mode]),
     main,
+    chips: mode === "tool" ? directNamespaces : [],
     others: [...modePriority.filter((item) => item !== mode).flatMap((item) => others[item]), ...launched],
+    otherChips: mode !== "tool" ? directNamespaces : [],
+    otherChipsVerb:
+      mode !== "tool" && directNamespaces.length > 0 ? i18n.t("ui.timeline.activity.usedOther") : undefined,
   }
 }
 
@@ -123,8 +154,16 @@ export function activityLabel(parts: readonly ActivityGroupPart[], i18n: UiI18n,
 export function activityText(value: ReturnType<typeof activityLabel>) {
   if (!value) return
 
+  const head = [value.verb, ...(value.chips ?? []), value.main].filter(Boolean).join(" ")
+
+  const otherChips = value.otherChips?.length
+    ? [[value.otherChipsVerb, ...value.otherChips].filter(Boolean).join(" ")]
+    : []
+
+  const tail = [...value.others, ...otherChips].filter(Boolean).join(", ")
+
   return {
-    text: [[value.verb, value.main].filter(Boolean).join(" "), value.others.join(", ")].filter(Boolean).join(" · "),
+    text: [head, tail].filter(Boolean).join(" · "),
   }
 }
 
