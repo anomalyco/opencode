@@ -5,7 +5,7 @@
   "upstream_head": "259e7cbb8048ac24677274fa7521cfc7ffbb92e3",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "0467da4f3a",
+  "rune_desktop_head": "553dc972c9",
   "post_1114_commit_count": 963,
   "post_1114_in_ledger": 355,
   "post_1114_skipped": 608,
@@ -20,11 +20,11 @@
   "pre_1114_carryover_rows": 15,
   "total_ledger_rows": 376,
   "status_counts": {
-    "have it": 277,
+    "have it": 278,
     "not applicable": 96,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 1
+    "missing": 0
   },
   "rows": [
     {
@@ -9530,15 +9530,15 @@
       ],
       "summary": "Reports waitingShell in the timeline status line whenever any running/streaming tool part in the current step is a shell or a running Code Mode execute call with a running inner shell call.",
       "size": "XS",
-      "status": "missing",
+      "status": "have it",
       "rune_files": [
-        "crates/session-view/src/run_state.rs"
+        "crates/session-view/src/run_state.rs",
+        "apps/desktop/src/stories/timeline/tool_group.rs"
       ],
-      "status_evidence": "Port open in #1863: adds is_waiting_shell in crates/session-view/src/run_state.rs scanning all parts of the current assistant step for running/pending shell or running execute with a running inner shell call, plus --scene codemode-waiting-shell.",
+      "status_evidence": "Merged in #1863 (dev 553dc972c9, head a520d6c587, CI run 46449470550 green across guardrails + macOS/Win x64/Win arm64/Linux x64; Linux arm64 skipped): adds is_waiting_shell in crates/session-view/src/run_state.rs scanning all parts of the current assistant step for running/pending shell or running execute with a running inner shell call, plus --scene codemode-waiting-shell.",
       "depends_on": "UP-354",
       "risks": "none",
-      "workstream": "UPSTREAM",
-      "open_pr": "#1863"
+      "workstream": "UPSTREAM"
     }
   ],
   "browser_security_review": {
