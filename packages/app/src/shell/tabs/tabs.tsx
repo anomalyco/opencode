@@ -575,6 +575,7 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
         if (options?.selection) {
           memory.ensure(tabKey(tab), "initial-selection", () => ({ range: options.selection }))
         }
+
         await startTransition(() => {
           preview.clear()
           setStore(

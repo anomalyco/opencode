@@ -277,24 +277,30 @@ function setRangeBoundary(range: Range, parent: HTMLElement, position: number, e
   const apply = (node: Node, offset: number) => {
     if (edge === "start") {
       range.setStart(node, offset)
+
       return
     }
+
     range.setEnd(node, offset)
   }
 
   const applyBefore = (node: Node) => {
     if (edge === "start") {
       range.setStartBefore(node)
+
       return
     }
+
     range.setEndBefore(node)
   }
 
   const applyAfter = (node: Node) => {
     if (edge === "start") {
       range.setStartAfter(node)
+
       return
     }
+
     range.setEndAfter(node)
   }
 
@@ -309,24 +315,33 @@ function setRangeBoundary(range: Range, parent: HTMLElement, position: number, e
 
     if (isText && remaining <= length) {
       apply(node, remaining)
+
       return
     }
 
     if ((isPill || isBreak) && remaining <= length) {
       if (remaining === 0) {
         applyBefore(node)
+
         return
       }
+
       if (isPill) {
         applyAfter(node)
+
         return
       }
+
       const next = node.nextSibling
+
       if (next && next.nodeType === Node.TEXT_NODE) {
         apply(next, 0)
+
         return
       }
+
       applyAfter(node)
+
       return
     }
 
@@ -338,6 +353,7 @@ function setRangeBoundary(range: Range, parent: HTMLElement, position: number, e
 
   if (last && last.nodeType === Node.TEXT_NODE) {
     apply(last, last.textContent ? last.textContent.length : 0)
+
     return
   }
 

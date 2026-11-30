@@ -143,6 +143,7 @@ export function createComposerEditor(input: {
 
     if (request.selectionEnd !== undefined && request.selectionEnd > request.cursor) {
       setSelectionRange(editor, request.cursor, request.selectionEnd)
+
       return
     }
 

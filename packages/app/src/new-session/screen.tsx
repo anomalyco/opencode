@@ -77,13 +77,18 @@ export default function NewSessionPage(props: { draftId: string }) {
       // Search projects opened this draft; the picker returns focus to the composer when it closes.
       if (layout.draft.projectSearch.take(props.draftId)) {
         location()
+
         return
       }
+
       const selection = tabs.takeDraftSelection(props.draftId)
+
       if (selection) {
         model.restoreFocus(selection.start, selection.end)
+
         return
       }
+
       model.restoreFocus()
     }),
   )

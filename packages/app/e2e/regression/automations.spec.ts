@@ -84,7 +84,7 @@ test("inspects event and timer automations and manages the selected row", async 
   const detail = page.getByRole("article")
   await expect(page.getByRole("button", { name: /Morning release brief/ })).toContainText("Weekdays at 9:00 AM")
   await page.getByRole("button", { name: /Morning release brief/ }).click()
-  await expect(detail).toContainText("Runs weekdays at 9:00 AM")
+  await expect(detail).toContainText("Weekdays at 9:00 AM")
   await page.getByRole("button", { name: /Release health watch/ }).click()
   await expect(detail.getByRole("heading", { name: "Release health watch" })).toBeVisible()
   await expect(detail.getByText("deployment.finished from deployments", { exact: true })).toBeVisible()

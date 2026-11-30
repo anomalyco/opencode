@@ -199,17 +199,14 @@ export function AutomationInspector(props: {
     return statusLabel(row(), t)
   }
 
-  const lowercaseLead = (text: string) =>
-    /^(Every|Weekdays|Weekends|Once)\b/.test(text) ? text[0]!.toLowerCase() + text.slice(1) : text
-
   const scheduleInline = () => {
     const span = scheduleSpan()
 
-    if (!span) return <bdi>{lowercaseLead(props.entry.trigger)}</bdi>
+    if (!span) return <bdi>{props.entry.trigger}</bdi>
 
     return (
       <bdi>
-        {lowercaseLead(span.before)}
+        {span.before}
         {timeWithZone(() => span.time)}
         {span.after}
       </bdi>
@@ -262,7 +259,7 @@ export function AutomationInspector(props: {
                 </Show>
               }
             >
-              <span>{language.rich("automations.runsSchedule", { schedule: scheduleInline() })}</span>
+              <span>{scheduleInline()}</span>
             </Show>
             <Show when={props.context.length > 0}>
               <span class="text-v2-text-text-faint">·</span>

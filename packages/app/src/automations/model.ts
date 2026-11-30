@@ -170,12 +170,19 @@ export function createAutomationsController() {
     },
     fixInSession(entry: AutomationEntry) {
       const row = entry.row
-      const details = row.lastOutput ? `\n\nError:\n${row.lastOutput}` : ""
-      const prompt = `Fix the failing automation "${row.name}" (${row.id}).${details}`
+      const output = row.lastOutput?.trim()
+      const tail = output && output.length > MAX_FIX_OUTPUT ? output.slice(-MAX_FIX_OUTPUT) : output
+
+      const prompt = tail
+        ? language.t("automations.fixPromptWithError", { name: row.name, id: row.id, error: tail })
+        : language.t("automations.fixPrompt", { name: row.name, id: row.id })
+
       void tabs.newDraft({ server: entry.server, directory: row.directory, worktree: row.directory }, prompt)
     },
   }
 }
+
+const MAX_FIX_OUTPUT = 2000
 
 const statuses: AutomationInfo["status"][] = ["active", "paused", "done"]
 

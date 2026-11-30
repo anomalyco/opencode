@@ -46,8 +46,7 @@ export function CodeSurface(props: { copyText: string; children: JSX.Element }) 
   )
 }
 
-export function CopyButton(props: { text: string; class?: string }) {
-  const language = useLanguage()
+function createCopy(text: () => string) {
   const platform = usePlatform()
   const [copied, setCopied] = createSignal(false)
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -55,16 +54,32 @@ export function CopyButton(props: { text: string; class?: string }) {
   onCleanup(() => clearTimeout(timer))
 
   const copy = async () => {
+    const value = text()
+
     const write = platform.writeClipboardText
-      ? platform.writeClipboardText(props.text)
-      : navigator.clipboard?.writeText(props.text)
+      ? platform.writeClipboardText(value)
+      : navigator.clipboard?.writeText(value)
 
     if (!write) return
-    await write.catch(() => undefined)
+
+    const ok = await write.then(
+      () => true,
+      () => false,
+    )
+
+    if (!ok) return
+
     setCopied(true)
     clearTimeout(timer)
     timer = setTimeout(() => setCopied(false), 1600)
   }
+
+  return { copied, copy }
+}
+
+export function CopyButton(props: { text: string; class?: string }) {
+  const language = useLanguage()
+  const { copied, copy } = createCopy(() => props.text)
 
   return (
     <Tooltip placement="top" value={language.t(copied() ? "automations.copied" : "automations.copy")}>
@@ -84,23 +99,7 @@ export function CopyButton(props: { text: string; class?: string }) {
 
 export function CopyPathButton(props: { path: string }) {
   const language = useLanguage()
-  const platform = usePlatform()
-  const [copied, setCopied] = createSignal(false)
-  let timer: ReturnType<typeof setTimeout> | undefined
-
-  onCleanup(() => clearTimeout(timer))
-
-  const copy = async () => {
-    const write = platform.writeClipboardText
-      ? platform.writeClipboardText(props.path)
-      : navigator.clipboard?.writeText(props.path)
-
-    if (!write) return
-    await write.catch(() => undefined)
-    setCopied(true)
-    clearTimeout(timer)
-    timer = setTimeout(() => setCopied(false), 1600)
-  }
+  const { copied, copy } = createCopy(() => props.path)
 
   return (
     <Tooltip placement="top" value={language.t(copied() ? "automations.copied" : "automations.copy")} class="max-w-full">
