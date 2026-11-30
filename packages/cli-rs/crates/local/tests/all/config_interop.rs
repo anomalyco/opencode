@@ -370,6 +370,8 @@ fn jsonl_parsers_match_typescript() {
             "broken\n".into(),
             "{\"text\":1,\"pasted\":[]}\n".into(),
             "{\"text\":\"crlf\",\"pasted\":[]}\r\n".into(),
+            "{\"text\":\"server\",\"pasted\":[],\"files\":[{\"uri\":\"file:///a.mp4\",\"server\":null},{\"uri\":\"file:///b\",\"path\":\"/b\"},{\"uri\":\"file:///c\",\"mention\":{\"text\":\"@c\"}},{\"uri\":\"data:,\"}]}\n".into(),
+            "{\"text\":\"bad mention\",\"pasted\":[],\"files\":[{\"uri\":\"file:///d\",\"mention\":{}}]}\n".into(),
             "\n\n".into(),
         ])
         .collect();
