@@ -325,6 +325,19 @@ const signIns: ReadonlyArray<{
       }),
   },
   {
+    name: "keeps a published root resource exactly as written, without the trailing slash URL parsing adds (#58956)",
+    server: { prm: "well-known", resource: "" },
+    run: (server) =>
+      Effect.gen(function* () {
+        const { authorization, sent, redirect } = yield* signIn(server.url, { client_id: "client" })
+        expect(sent.searchParams.get("resource")).toBe(server.origin)
+        yield* Effect.promise(() => fetch(redirect()))
+        const result = yield* authorization.callback
+        expect(server.state.tokens[0]?.get("resource")).toBe(server.origin)
+        expect(result.metadata?.discovery).toEqual({ authorizationServer: server.origin, resource: server.origin })
+      }),
+  },
+  {
     name: "uses configured authorization server metadata when the resource publishes none",
     run: (server) =>
       Effect.gen(function* () {
@@ -814,6 +827,19 @@ describe("MCP OAuth refresh", () => {
       await using saved = await processes(server.url, { ...row.saved?.(server), config: row.config?.(server) })
       await row.run(server, saved).finally(() => server.server.stop(true))
     })
+
+  test("strips the echoed dial query from a pathless resource without adding a slash", async () => {
+    const server = authServer({ prm: "header", resource: "" })
+    const url = `${server.origin}/`
+    await using saved = await processes(url, { expires: Date.now() - 1_000 })
+    await unauthorized(await saved.provider(), url, `Bearer resource_metadata="${server.origin}/prm?codemode=false"`)
+    expect(server.state.tokens.map((body) => body.get("resource"))).toEqual([server.origin])
+    expect((await saved.stored())?.metadata?.discovery).toEqual({
+      authorizationServer: server.origin,
+      resource: server.origin,
+    })
+    server.server.stop(true)
+  })
 
   test("asks nothing of a server that refuses a connection with no credential", async () => {
     const server = authServer()

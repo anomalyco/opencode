@@ -188,7 +188,10 @@ const provider = (options: Options): OAuthClientProvider => {
     saveDiscoveryState: (state) => {
       discovery = state
     },
-    validateResourceURL: async (_serverUrl, resource) => selectResource(options.target, resource),
+    // With published metadata the SDK sends its resource string verbatim; a URL round-trip would add a slash to a root.
+    ...(options.discovery.resourceMetadata
+      ? {}
+      : { validateResourceURL: async (_serverUrl, resource) => new URL(resourceIndicator(options.target, resource)) }),
     ...(options.clientMetadataUrl ? { clientMetadataUrl: options.clientMetadataUrl } : {}),
     state: () => redirect.state,
     clientMetadata: {
@@ -225,14 +228,22 @@ const provider = (options: Options): OAuthClientProvider => {
 }
 
 // The SDK sends no RFC 8707 resource when the server publishes no resource metadata; some
-// authorization servers require one, so fall back to the configured URL.
-const selectResource = (target: McpTarget.Remote, resource: string | undefined) => {
+// authorization servers require one, so fall back to the configured URL. Keep a published
+// resource string as it is: URL#toString adds a slash a root resource was published without.
+const resourceIndicator = (target: McpTarget.Remote, resource: string | undefined) => {
   const identity = new URL(target.url)
   identity.hash = ""
-  if (!resource) return identity
-  if (!checkResourceAllowed({ requestedResource: identity, configuredResource: resource }))
+  if (!resource) return identity.toString()
+  const parsed = new URL(resource)
+  if (!checkResourceAllowed({ requestedResource: identity, configuredResource: parsed }))
     throw new Error(`Protected resource ${resource} does not cover ${identity}`)
-  return McpTarget.withoutDialParams(new URL(resource), identity)
+  const clean = McpTarget.withoutDialParams(parsed, identity)
+  if (clean.href === parsed.href) return resource
+  // Removing a query must not turn a pathless resource into its slashed URL form.
+  const authority = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]+/i.exec(resource)?.[0]
+  if (clean.pathname === "/" && authority !== undefined && !resource.slice(authority.length).startsWith("/"))
+    return authority + clean.search + clean.hash
+  return clean.toString()
 }
 
 const memoryStore = (): Store => {
@@ -445,7 +456,7 @@ const exchange = (input: {
       const issuer = metadata.issuer
       if (issuer !== undefined && found.replace(/\/$/, "") !== issuer.replace(/\/$/, ""))
         throw new IssuerChanged({ message: `issued by ${issuer}, but discovery names ${found}` })
-      const resource = saved?.resource ?? selectResource(input.target, server.resourceMetadata?.resource).toString()
+      const resource = saved?.resource ?? resourceIndicator(input.target, server.resourceMetadata?.resource)
       // Some authorization servers (Microsoft Entra ID) refuse a refresh that names no scope.
       const scope = metadata.scope ?? oauth?.scope
       const tokens = await refreshAuthorization(server.authorizationServerUrl, {
@@ -585,9 +596,19 @@ export const authorize = (input: {
     // CIMD needs the server to advertise it and accept public clients, and our published document only
     // lists the loopback redirect; a configured client_id always wins.
     const discovery = yield* Effect.tryPromise({
-      try: async () =>
-        (await configuredDiscovery({ target: input.target, fetchFn })) ??
-        discover(input.target.url, { resourceMetadataUrl, fetchFn }),
+      try: async () => {
+        const discovery =
+          (await configuredDiscovery({ target: input.target, fetchFn })) ??
+          (await discover(input.target.url, { resourceMetadataUrl, fetchFn }))
+        if (!discovery.resourceMetadata) return discovery
+        return {
+          ...discovery,
+          resourceMetadata: {
+            ...discovery.resourceMetadata,
+            resource: resourceIndicator(input.target, discovery.resourceMetadata.resource),
+          },
+        }
+      },
       catch: (error) => (error instanceof Error ? error : new Error(String(error))),
     })
     const cimd =
@@ -646,7 +667,7 @@ export const authorize = (input: {
           ? undefined
           : {
               authorizationServer: discovery.authorizationServerUrl,
-              resource: selectResource(input.target, discovery.resourceMetadata?.resource).toString(),
+              resource: resourceIndicator(input.target, discovery.resourceMetadata?.resource),
             },
       })
     })
