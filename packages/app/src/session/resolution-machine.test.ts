@@ -161,6 +161,29 @@ test("a gateway failure keeps retry available while the server is unreachable", 
   expect(sessionRouteView(failed.state, undefined)).toEqual({ type: "unreachable", sessionID: "ses_a" })
 })
 
+test.each(["in progress", "timed out"] as const)("reconnecting replaces a manual retry that is %s", (phase) => {
+  const current = target("ses_a")
+  const retry = replay([open("ses_a", { connected: false }), { type: "retry.requested", target: current }])
+  const state = phase === "timed out" ? replay([{ type: "resolve.timed-out", attempt: 2 }], retry.state).state : retry.state
+  const connected = transitionSessionResolution(state, { type: "connected", target: current, refresh: true })
+
+  expect(connected.state).toEqual({
+    status: phase === "timed out" ? "resolving" : "retrying",
+    target: current,
+    attempt: 3,
+  })
+  expect(connected.effects).toEqual([
+    { type: "sync.transcript", target: current, retry: true },
+    { type: "sync.metadata", target: current, attempt: 3, retry: true },
+    timer(3),
+  ])
+
+  const result = { type: "sync.settled", target: current, session: info("ses_a") } as const
+
+  expect(transitionSessionResolution(connected.state, { ...result, attempt: 2 }).state).toBe(connected.state)
+  expect(transitionSessionResolution(connected.state, { ...result, attempt: 3 }).state).toMatchObject({ status: "ready" })
+})
+
 test.each<{ name: string; event: Event; effects: SessionResolutionEffect<string>["type"][] }>([
   {
     name: "a cached session without refresh loads only its transcript",

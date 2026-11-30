@@ -139,17 +139,10 @@ export function transitionSessionResolution<T, Scope, P = never>(
     if (state.status !== "unreachable" && state.status !== "resolving") return unchanged(state)
     const attempt = state.attempt + 1
 
-    return changed(state, { status: "retrying", target: state.target, attempt }, [
-      { type: "sync.transcript", target: state.target, retry: true },
-      { type: "sync.metadata", target: state.target, attempt, retry: true },
-    ])
+    return changed(state, { status: "retrying", target: state.target, attempt }, syncs(state.target, attempt, true, true))
   }
 
-  if (event.type === "connected") {
-    if (state.status === "retrying") return unchanged(state)
-
-    return reconnected(state, event.refresh)
-  }
+  if (event.type === "connected") return reconnected(state, event.refresh)
 
   // Only the sync started for the current attempt answers a target that is still resolving, or that timed out
   // waiting for it: once the cache holds the session it is authoritative, and a deleted session is evicted from it.
@@ -312,8 +305,11 @@ function reconnected<T, Scope, P>(
 ): SessionResolutionTransition<T, Scope, P> {
   if (state.status === "ready") return { state, effects: syncs(state.target, state.attempt, refresh) }
   const attempt = state.attempt + 1
+  const status = state.status === "retrying" ? "retrying" : "resolving"
+  // The old reads can still be pending when the connection returns, even after the route timed out.
+  const retry = state.status === "retrying" || state.status === "unreachable" ? true : undefined
 
-  return changed(state, { status: "resolving", target: state.target, attempt }, syncs(state.target, attempt, true))
+  return changed(state, { status, target: state.target, attempt }, syncs(state.target, attempt, true, retry))
 }
 
 function released<T, Scope, P>(state: SessionResolutionState<T, Scope, P>): SessionResolutionTransition<T, Scope, P> {
@@ -327,12 +323,16 @@ function syncs<Scope>(
   target: SessionTarget<Scope>,
   attempt: number,
   metadata: boolean,
+  retry?: true,
 ): readonly SessionResolutionEffect<Scope>[] {
-  if (!metadata) return [{ type: "sync.transcript", target }]
+  const options = retry ? { retry } : undefined
+  const transcript = { type: "sync.transcript", target, ...options } as const
+
+  if (!metadata) return [transcript]
 
   return [
-    { type: "sync.transcript", target },
-    { type: "sync.metadata", target, attempt },
+    transcript,
+    { type: "sync.metadata", target, attempt, ...options },
   ]
 }
 
