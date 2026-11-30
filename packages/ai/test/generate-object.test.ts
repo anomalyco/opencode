@@ -211,10 +211,7 @@ describe("schema on ai.stream and ai.loop", () => {
     Effect.gen(function* () {
       const client = yield* TestLLM.Test
       yield* client.push(
-        TestLLM.complete(
-          { reason: { normalized: "length" } },
-          LLMEvent.toolCall({ id: "call-1", name: "generate_object", input: {} }),
-        ),
+        TestLLM.complete({ reason: "length" }, LLMEvent.toolCall({ id: "call-1", name: "generate_object", input: {} })),
       )
 
       const error = yield* ai.generate({ model, prompt: "Pick a city.", schema: City, maxTokens: 1 }).pipe(Effect.flip)

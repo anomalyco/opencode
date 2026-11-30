@@ -30,7 +30,7 @@ describe("Google Interactions recorded", () => {
 
       expect(response.text.trim().toLowerCase()).toBe("hello")
       expect(response.events.some(LLMEvent.is.textDelta)).toBe(true)
-      expect(response.finishReason.normalized).toBe("stop")
+      expect(response.finish.reason).toBe("stop")
       expect(response.events.filter(LLMEvent.is.finish)).toHaveLength(1)
       expect(response.usage?.inputTokens).toBeGreaterThan(0)
       expect(response.usage?.contextTokens).toBeGreaterThan(0)
@@ -62,7 +62,7 @@ describe("Google Interactions recorded", () => {
           ]),
         )
         expect(response.text.length).toBeGreaterThan(0)
-        expect(response.finishReason.normalized).toBe("stop")
+        expect(response.finish.reason).toBe("stop")
       }),
     120_000,
   )
@@ -84,7 +84,7 @@ describe("Google Interactions recorded", () => {
 
         expect(first.toolCalls).toHaveLength(1)
         expect(first.events.some(LLMEvent.is.toolInputDelta)).toBe(true)
-        expect(first.finishReason.normalized).toBe("tool-calls")
+        expect(first.finish.reason).toBe("tool-calls")
         const call = first.toolCalls[0]
         if (!call) throw new Error("Missing recorded weather tool call")
         expect(call.name).toBe(weatherTool.name)
@@ -109,7 +109,7 @@ describe("Google Interactions recorded", () => {
         expect(second.text.toLowerCase()).toContain("sunny")
         expect(second.text).toContain("22")
         expect(second.toolCalls).toHaveLength(0)
-        expect(second.finishReason.normalized).toBe("stop")
+        expect(second.finish.reason).toBe("stop")
       }),
     120_000,
   )
@@ -161,7 +161,7 @@ describe("Google Interactions recorded", () => {
           expect(second.text.toLowerCase()).toContain("sunny")
           expect(second.text).toContain("22")
           expect(second.toolCalls).toHaveLength(0)
-          expect(second.finishReason.normalized).toBe("stop")
+          expect(second.finish.reason).toBe("stop")
         }).pipe(Effect.ensuring(cleanup))
       }),
     120_000,

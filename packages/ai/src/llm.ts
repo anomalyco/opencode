@@ -306,7 +306,7 @@ const decodeObject = (output: Tool, response: LLMResponse) => {
   const invalid = (message: string, cause?: unknown) =>
     new AIError({ reason: new InvalidProviderOutputError({ message, cause }), partial: response })
   // A cut-off call arrives with truncated or empty input, so its decode error would hide the real cause.
-  if (response.finishReason.normalized === "length")
+  if (response.finish.reason === "length")
     return Effect.fail(invalid("output hit the token limit before the forced tool call completed"))
   if (call)
     return output

@@ -550,7 +550,7 @@ test("step start waits for the pending start snapshot", async () => {
 test("step finish records settlement without publishing step ended", async () => {
   const { published, publisher } = capture()
   await Effect.runPromise(publisher.publish(LLMEvent.stepStart({ index: 0 })))
-  await Effect.runPromise(publisher.publish(LLMEvent.stepFinish({ index: 0, reason: { normalized: "stop" } })))
+  await Effect.runPromise(publisher.publish(LLMEvent.stepFinish({ index: 0, reason: "stop" })))
 
   expect(published.map((event) => event.type)).toEqual(["session.step.started.1"])
   expect(publisher.record().finish).toMatchObject({ finish: "stop" })
@@ -563,7 +563,8 @@ test("content-filter finish retains failure evidence until step closeout", async
     publisher.publish(
       LLMEvent.stepFinish({
         index: 0,
-        reason: { normalized: "content-filter", raw: "refusal" },
+        reason: "content-filter",
+        raw: "refusal",
         providerMetadata: {
           anthropic: {
             stopDetails: { type: "refusal", category: "safety", explanation: "Blocked" },
@@ -620,7 +621,7 @@ test("content-filter finish preserves partial streamed text and never ends the s
         LLMEvent.stepStart({ index: 0 }),
         LLMEvent.textStart({ id: "text" }),
         LLMEvent.textDelta({ id: "text", text: "Partial" }),
-        LLMEvent.stepFinish({ index: 0, reason: { normalized: "content-filter" } }),
+        LLMEvent.stepFinish({ index: 0, reason: "content-filter" }),
       ],
       (event) => publisher.publish(event),
       { discard: true },
@@ -642,12 +643,9 @@ test("content-filter failure explains the refusal when the provider gives a reas
     publisher.publish(
       LLMEvent.stepFinish({
         index: 0,
-        reason: {
-          normalized: "content-filter",
-          raw: "refusal",
-          category: "cyber",
-          explanation: "This request was declined because it could enable cyber harm.",
-        },
+        reason: "content-filter",
+        raw: "refusal",
+        detail: "This request was declined because it could enable cyber harm.",
       }),
     ),
   )
@@ -656,7 +654,7 @@ test("content-filter failure explains the refusal when the provider gives a reas
   expect(published.at(-1)?.data).toMatchObject({
     error: {
       type: "provider.content-filter",
-      message: "Provider blocked the response (cyber): This request was declined because it could enable cyber harm.",
+      message: "Provider blocked the response: This request was declined because it could enable cyber harm.",
     },
   })
 })

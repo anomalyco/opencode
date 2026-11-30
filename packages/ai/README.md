@@ -91,10 +91,12 @@ for await (const event of events) {
 }
 ```
 
-The terminal `finish` carries the final assistant `message` and `usage`. To skip the events, `ai.collect` folds a
+The terminal `finish` carries the final assistant `message`, `usage`, and why the model stopped: `reason` (`stop`,
+`length`, `tool-calls`, `content-filter`, `error` or `unknown`), an optional human-readable `detail` such as why a
+content filter blocked the response, and the provider's `raw` finish reason. To skip the events, `ai.collect` folds a
 stream from `stream` or `loop` into one result: `text` of the final step, `steps` (one `LLMResponse` per call),
 `messages` (each step's assistant message and its tool results, ready to append to the next request), the total
-`usage`, `finishReason`, and `object` with `schema`.
+`usage`, `finish` (`{ reason, detail?, raw? }`), and `object` with `schema`.
 
 ```ts
 const result = await ai.collect(ai.loop({ model, prompt: "Summarize package.json.", tools: { read_file } }))
@@ -1584,7 +1586,7 @@ providerOptions: {
 - The trigger is optional (provider default: 150,000 tokens), with a minimum of 50,000.
 - Custom instructions replace Anthropic's default summarization instructions.
 - The route adds `compact-2026-01-12` to existing beta headers, including when replaying a checkpoint without enabling new compactions.
-- A pause is exposed as `response.finishReason.raw === "compaction"`. It occurs only if the threshold triggers compaction: `pauseAfterCompaction` does not mean "compact now". The caller explicitly issues the next request; the package never automatically resumes.
+- A pause is exposed as `response.finish.raw === "compaction"`. It occurs only if the threshold triggers compaction: `pauseAfterCompaction` does not mean "compact now". The caller explicitly issues the next request; the package never automatically resumes.
 - Anthropic can return a compaction block with `content: null` when summarization fails. This becomes a compaction part with `text: null`, which is **not** a successful replacement for prior history. The package never prunes history automatically.
 - `Usage` totals include all reported Anthropic `usage.iterations`, including compaction. `contextTokens` separately reports the final message iteration's inclusive input size, when available. A compaction-only pause does not report a post-compaction context size. Raw iteration usage remains in `providerMetadata`.
 

@@ -496,7 +496,7 @@ describe("OpenRouter", () => {
         ),
       )
 
-      expect(response.finishReason).toEqual({ normalized: "stop", raw: "end_turn" })
+      expect(response.finish).toEqual({ reason: "stop", raw: "end_turn" })
     }),
   )
 

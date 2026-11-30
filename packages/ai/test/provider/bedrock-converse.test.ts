@@ -830,7 +830,8 @@ describe("Bedrock Converse route", () => {
       expect(finishes).toHaveLength(1)
       expect(finishes[0]).toMatchObject({
         type: "finish",
-        reason: { normalized: "stop", raw: "end_turn" },
+        reason: "stop",
+        raw: "end_turn",
       })
       expect(response.usage).toMatchObject({
         inputTokens: 5,
@@ -896,7 +897,7 @@ describe("Bedrock Converse route", () => {
       )
 
       expect(response.text).toBe("Hello")
-      expect(response.finishReason).toEqual({ normalized: "stop", raw: "end_turn" })
+      expect(response.finish).toEqual({ reason: "stop", raw: "end_turn" })
     }),
   )
 
@@ -906,8 +907,8 @@ describe("Bedrock Converse route", () => {
         Effect.provide(fixedBytes(eventStreamBody(["messageStop", { stopReason: "model_context_window_exceeded" }]))),
       )
 
-      expect(response.finishReason).toEqual({
-        normalized: "length",
+      expect(response.finish).toEqual({
+        reason: "length",
         raw: "model_context_window_exceeded",
       })
     }),
@@ -993,7 +994,7 @@ describe("Bedrock Converse route", () => {
       const response = yield* LLMClient.generate(baseRequest).pipe(Effect.provide(fixedBytes(body)))
 
       expect(response.events.filter((event) => event.type === "finish")).toHaveLength(1)
-      expect(response.finishReason).toEqual({ normalized: "stop", raw: "end_turn" })
+      expect(response.finish).toEqual({ reason: "stop", raw: "end_turn" })
       expect(response.usage).toMatchObject({ inputTokens: 5, outputTokens: 2, totalTokens: 7 })
     }),
   )
@@ -1055,7 +1056,8 @@ describe("Bedrock Converse route", () => {
       ])
       expect(response.events.at(-1)).toMatchObject({
         type: "finish",
-        reason: { normalized: "tool-calls", raw: "tool_use" },
+        reason: "tool-calls",
+        raw: "tool_use",
       })
     }),
   )
@@ -1168,7 +1170,7 @@ describe("Bedrock Converse route", () => {
         name: "lookup",
         raw: '{"query":"partial',
       })
-      expect(response.finishReason).toEqual({ normalized: "tool-calls", raw: "end_turn" })
+      expect(response.finish).toEqual({ reason: "tool-calls", raw: "end_turn" })
     }),
   )
 
@@ -1615,7 +1617,7 @@ describe("Bedrock Converse route", () => {
       ])
       const response = yield* LLMClient.generate(baseRequest).pipe(Effect.provide(fixedBytes(body)))
 
-      expect(response.finishReason).toEqual({ normalized: "stop", raw: "end_turn" })
+      expect(response.finish).toEqual({ reason: "stop", raw: "end_turn" })
     }),
   )
 
@@ -2528,7 +2530,7 @@ describe("Bedrock Converse recorded", () => {
       )
 
       expect(response.text.trim()).toBe("Paris is sunny; London is rainy.")
-      expect(response.finishReason?.normalized).toBe("stop")
+      expect(response.finish?.reason).toBe("stop")
     }),
   )
 })

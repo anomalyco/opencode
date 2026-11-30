@@ -179,7 +179,7 @@ describe("freeform tools", () => {
           providerMetadata: { openai: { itemId: "ctc_1", custom: true } },
         }),
       ])
-      expect(response.finishReason.normalized).toBe("tool-calls")
+      expect(response.finish.reason).toBe("tool-calls")
 
       const replay = yield* compileRequest(ai.request({ model: responses, messages: [response.message], tools: lark }))
       expect(replay.body.input[0]).toEqual({
@@ -235,7 +235,7 @@ describe("freeform tools", () => {
       expect(response.events.filter(LLMEvent.is.toolCall)).toEqual([
         expect.objectContaining({ id: "call_1", name: "run", input: { code: 'ZZ"1\n' } }),
       ])
-      expect(response.finishReason.normalized).toBe("tool-calls")
+      expect(response.finish.reason).toBe("tool-calls")
     }),
   )
 

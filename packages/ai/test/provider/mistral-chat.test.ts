@@ -506,7 +506,7 @@ describe("Mistral Chat", () => {
         ),
       )
 
-      expect(response.finishReason).toEqual({ normalized: "tool-calls", raw: "stop" })
+      expect(response.finish).toEqual({ reason: "tool-calls", raw: "stop" })
       expect(response.toolCalls).toMatchObject([{ name: "lookup", input: { city: "Paris" } }])
       expect(response.events.filter(LLMEvent.is.toolCall)).toHaveLength(1)
     }),
@@ -653,7 +653,7 @@ describe("Mistral Chat", () => {
         const response = yield* LLMClient.generate(request).pipe(
           Effect.provide(fixedResponse(sseEvents(chunk({}, raw)))),
         )
-        expect(response.finishReason).toEqual({ normalized, raw })
+        expect(response.finish).toEqual({ reason: normalized, raw })
       }
 
       for (const [raw, tag] of [
@@ -684,7 +684,7 @@ describe("Mistral Chat", () => {
           ),
         ),
       )
-      expect(truncated.finishReason).toEqual({ normalized: "length", raw: "length" })
+      expect(truncated.finish).toEqual({ reason: "length", raw: "length" })
       expect(truncated.events.some(LLMEvent.is.toolCall)).toBe(false)
       expect(truncated.events.some(LLMEvent.is.toolInputEnd)).toBe(false)
     }),

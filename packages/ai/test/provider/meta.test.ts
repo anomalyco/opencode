@@ -74,7 +74,7 @@ it.effect("Meta Responses stays on HTTP when a WebSocket executor is supplied", 
         ),
       )
       expect(response.text).toBe("Hello")
-      expect(response.finishReason.normalized).toBe("stop")
+      expect(response.finish.reason).toBe("stop")
     }
   }),
 )

@@ -472,7 +472,7 @@ describe("Open Responses-compatible route", () => {
         ),
       )
 
-      expect(response.finishReason).toMatchObject({ normalized: "content-filter", category: "TextCopyright" })
+      expect(response.finish).toMatchObject({ reason: "content-filter", detail: "TextCopyright" })
     }),
   )
 

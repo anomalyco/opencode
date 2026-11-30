@@ -1325,7 +1325,8 @@ describe("Anthropic Messages route", () => {
       ])
       expect(response.events.at(-1)).toMatchObject({
         type: "finish",
-        reason: { normalized: "stop", raw: "end_turn" },
+        reason: "stop",
+        raw: "end_turn",
         providerMetadata: { anthropic: { stopSequence: "\n\nHuman:" } },
       })
     }),
@@ -1396,15 +1397,17 @@ describe("Anthropic Messages route", () => {
       )
 
       expect(response.usage).toMatchObject({ inputTokens: 5, outputTokens: 10, totalTokens: 15 })
-      expect(response.finishReason).toEqual({ normalized: "stop", raw: "end_turn" })
+      expect(response.finish).toEqual({ reason: "stop", raw: "end_turn" })
       expect(response.events.find((event) => event.type === "step-finish")).toMatchObject({
-        reason: { normalized: "stop", raw: "end_turn" },
+        reason: "stop",
+        raw: "end_turn",
         usage: { inputTokens: 5, outputTokens: 10, totalTokens: 15 },
         providerMetadata: { anthropic: { stopSequence: "X" } },
       })
       expect(response.events.at(-1)).toMatchObject({
         type: "finish",
-        reason: { normalized: "stop", raw: "end_turn" },
+        reason: "stop",
+        raw: "end_turn",
         usage: { inputTokens: 5, outputTokens: 10, totalTokens: 15 },
         providerMetadata: { anthropic: { stopSequence: "X" } },
       })
@@ -1470,7 +1473,7 @@ describe("Anthropic Messages route", () => {
       )
 
       expect(response.message.content).toEqual([{ type: "text", text: "Hello" }])
-      expect(response.finishReason).toEqual({ normalized: "stop", raw: "end_turn" })
+      expect(response.finish).toEqual({ reason: "stop", raw: "end_turn" })
     }),
   )
 
@@ -1500,7 +1503,7 @@ describe("Anthropic Messages route", () => {
       )
 
       expect(response.message.content).toEqual([{ type: "text", text: "Hello" }])
-      expect(response.finishReason).toEqual({ normalized: "stop", raw: "end_turn" })
+      expect(response.finish).toEqual({ reason: "stop", raw: "end_turn" })
     }),
   )
 
@@ -1872,7 +1875,7 @@ describe("Anthropic Messages route", () => {
         ),
       )
 
-      expect(response.finishReason).toEqual({ normalized: "length", raw: "model_context_window_exceeded" })
+      expect(response.finish).toEqual({ reason: "length", raw: "model_context_window_exceeded" })
     }),
   )
 
@@ -1890,11 +1893,11 @@ describe("Anthropic Messages route", () => {
         ),
       )
 
-      expect(response.finishReason).toEqual({ normalized: "stop", raw: "pause_turn" })
+      expect(response.finish).toEqual({ reason: "stop", raw: "pause_turn" })
     }),
   )
 
-  it.effect("carries a refusal's category and explanation on the content-filter finish", () =>
+  it.effect("carries a refusal's explanation and category as the content-filter finish detail", () =>
     Effect.gen(function* () {
       const refusal = (stop_details: unknown) =>
         LLMClient.generate(request).pipe(
@@ -1914,15 +1917,19 @@ describe("Anthropic Messages route", () => {
           type: "refusal",
           category: "cyber",
           explanation: "This request was declined because it could enable cyber harm.",
-        })).finishReason,
+        })).finish,
       ).toEqual({
-        normalized: "content-filter",
+        reason: "content-filter",
         raw: "refusal",
-        category: "cyber",
-        explanation: "This request was declined because it could enable cyber harm.",
+        detail: "This request was declined because it could enable cyber harm. (cyber)",
       })
-      expect((yield* refusal({ type: "refusal", category: null, explanation: null })).finishReason).toEqual({
-        normalized: "content-filter",
+      expect((yield* refusal({ type: "refusal", category: "cyber", explanation: null })).finish).toEqual({
+        reason: "content-filter",
+        raw: "refusal",
+        detail: "cyber",
+      })
+      expect((yield* refusal({ type: "refusal", category: null, explanation: null })).finish).toEqual({
+        reason: "content-filter",
         raw: "refusal",
       })
     }),
@@ -1986,13 +1993,15 @@ describe("Anthropic Messages route", () => {
         {
           type: "step-finish",
           index: 0,
-          reason: { normalized: "tool-calls", raw: "tool_use" },
+          reason: "tool-calls",
+          raw: "tool_use",
           usage,
           providerMetadata: undefined,
         },
         {
           type: "finish",
-          reason: { normalized: "tool-calls", raw: "tool_use" },
+          reason: "tool-calls",
+          raw: "tool_use",
           providerMetadata: undefined,
           usage,
         },
@@ -2024,7 +2033,7 @@ describe("Anthropic Messages route", () => {
 
       expect(response.text).toBe("Hello")
       expect(response.toolCalls).toEqual([])
-      expect(response.finishReason).toEqual({ normalized: "stop", raw: "end_turn" })
+      expect(response.finish).toEqual({ reason: "stop", raw: "end_turn" })
     }),
   )
 
@@ -2053,7 +2062,7 @@ describe("Anthropic Messages route", () => {
       )
 
       expect(response.toolCalls).toMatchObject([{ id: "call_1", name: "lookup", input: { query: "weather" } }])
-      expect(response.finishReason).toEqual({ normalized: "tool-calls", raw: "tool_use" })
+      expect(response.finish).toEqual({ reason: "tool-calls", raw: "tool_use" })
     }),
   )
 
@@ -2101,7 +2110,7 @@ describe("Anthropic Messages route", () => {
         { type: "tool-call", id: "call_paris", name: "weather", input: { city: "Paris" } },
         { type: "tool-call", id: "call_london", name: "weather", input: { city: "London" } },
       ])
-      expect(response.finishReason).toEqual({ normalized: "tool-calls", raw: "tool_use" })
+      expect(response.finish).toEqual({ reason: "tool-calls", raw: "tool_use" })
     }),
   )
 
@@ -2295,7 +2304,8 @@ describe("Anthropic Messages route", () => {
       expect(response.text).toBe("Found it.")
       expect(response.events.at(-1)).toMatchObject({
         type: "finish",
-        reason: { normalized: "stop", raw: "end_turn" },
+        reason: "stop",
+        raw: "end_turn",
       })
     }),
   )

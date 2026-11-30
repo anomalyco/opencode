@@ -860,8 +860,8 @@ const fragmentFixture = (kind: FragmentKind, id: string, chunks: readonly string
         completeEvents: [
           ...partialEvents,
           LLMEvent.textEnd({ id }),
-          LLMEvent.stepFinish({ index: 0, reason: { normalized: "stop" } }),
-          LLMEvent.finish({ reason: { normalized: "stop" } }),
+          LLMEvent.stepFinish({ index: 0, reason: "stop" }),
+          LLMEvent.finish({ reason: "stop" }),
         ],
         expectedAssistant: { type: "assistant", finish: "stop", content: [expectedContent] },
         expectedContent,
@@ -880,8 +880,8 @@ const fragmentFixture = (kind: FragmentKind, id: string, chunks: readonly string
         completeEvents: [
           ...partialEvents,
           LLMEvent.reasoningEnd({ id }),
-          LLMEvent.stepFinish({ index: 0, reason: { normalized: "stop" } }),
-          LLMEvent.finish({ reason: { normalized: "stop" } }),
+          LLMEvent.stepFinish({ index: 0, reason: "stop" }),
+          LLMEvent.finish({ reason: "stop" }),
         ],
         expectedAssistant: { type: "assistant", finish: "stop", content: [expectedContent] },
         expectedContent,
@@ -3164,7 +3164,7 @@ describe("SessionRunnerLLM", () => {
           TestLLM.textWithUsage("Earlier answer", "prefix-answer", 185_000),
           TestLLM.complete(
             {
-              reason: { normalized: "stop" },
+              reason: "stop",
               providerMetadata: { [s.currentModel.provider]: { responseId: "summary" } },
             },
             LLMEvent.textDelta({ id: "prefix-summary", text: "## Objective\n- Checkpoint summary" }),
@@ -3323,7 +3323,7 @@ describe("SessionRunnerLLM", () => {
     )
     const draft = TestLLM.complete(
       {
-        reason: { normalized: "unknown" },
+        reason: "unknown",
         usage: { nonCachedInputTokens: 10 },
         providerMetadata: { openai: { responseId: "discarded-draft" } },
       },
@@ -3332,10 +3332,7 @@ describe("SessionRunnerLLM", () => {
     yield* s.llm.push(
       TestLLM.failAfter(streamDisconnected(), ...draft.slice(0, -1)),
       draft,
-      TestLLM.complete(
-        { reason: { normalized: "error" } },
-        LLMEvent.textDelta({ id: "failed", text: "## Objective\n- Failed draft" }),
-      ),
+      TestLLM.complete({ reason: "error" }, LLMEvent.textDelta({ id: "failed", text: "## Objective\n- Failed draft" })),
       Stream.fail(rateLimited(60_000)),
       TestLLM.textWithUsage("## Objective\n- Accepted summary", "accepted", 30),
     )
@@ -3389,12 +3386,9 @@ describe("SessionRunnerLLM", () => {
     yield* s.runPrompt("Earlier question")
     yield* s.llm.push(
       TestLLM.complete({
-        reason: {
-          normalized: "content-filter",
-          raw: "refusal",
-          category: "cyber",
-          explanation: "This request was declined because it could enable cyber harm.",
-        },
+        reason: "content-filter",
+        raw: "refusal",
+        detail: "This request was declined because it could enable cyber harm.",
       }),
     )
     const compaction = yield* s.session.compact({ sessionID })
@@ -3405,7 +3399,7 @@ describe("SessionRunnerLLM", () => {
       error: {
         type: "provider.content-filter",
         message:
-          "Compaction summary was blocked by the provider (cyber): This request was declined because it could enable cyber harm.",
+          "Compaction summary was blocked by the provider: This request was declined because it could enable cyber harm.",
       },
     })
   })
@@ -3456,7 +3450,7 @@ describe("SessionRunnerLLM", () => {
       s.requests.length = 0
       yield* s.llm.push(
         TestLLM.complete(
-          { reason: { normalized: response } },
+          { reason: response },
           LLMEvent.textDelta({ id: "truncated", text: "## Objective\n- Incomplete summary" }),
         ),
       )
@@ -3589,7 +3583,7 @@ describe("SessionRunnerLLM", () => {
     const answer = (index: number) =>
       TestLLM.complete(
         {
-          reason: { normalized: "stop" },
+          reason: "stop",
           usage: { inputTokens: 60_000, nonCachedInputTokens: 60_000, outputTokens: 10 },
         },
         LLMEvent.textStart({ id: `answer-${index}` }),
@@ -4341,7 +4335,7 @@ describe("SessionRunnerLLM", () => {
     yield* s.llm.push(
       TestLLM.complete(
         {
-          reason: { normalized: "tool-calls" },
+          reason: "tool-calls",
           usage: {
             inputTokens: 10,
             nonCachedInputTokens: 8,
@@ -4481,7 +4475,7 @@ describe("SessionRunnerLLM", () => {
     yield* s.llm.push(
       Stream.fromIterable(
         TestLLM.complete(
-          { reason: { normalized: "tool-calls" }, usage: { outputTokens: 100, reasoningTokens: 80 } },
+          { reason: "tool-calls", usage: { outputTokens: 100, reasoningTokens: 80 } },
           LLMEvent.toolCall({ id: "call-streamed", name: "echo", input: { text: "hello" } }),
         ),
       ).pipe(
@@ -4758,8 +4752,8 @@ describe("SessionRunnerLLM", () => {
       ),
     ])
     const final = Stream.fromIterable([
-      LLMEvent.stepFinish({ index: 0, reason: { normalized: "tool-calls" } }),
-      LLMEvent.finish({ reason: { normalized: "tool-calls" } }),
+      LLMEvent.stepFinish({ index: 0, reason: "tool-calls" }),
+      LLMEvent.finish({ reason: "tool-calls" }),
     ])
     yield* s.llm.push(
       Stream.concat(initial, Stream.fromEffect(Deferred.await(providerGate)).pipe(Stream.flatMap(() => final))),
@@ -5915,7 +5909,7 @@ describe("SessionRunnerLLM", () => {
     yield* s.admit("Reject permission")
     yield* s.llm.push(TestLLM.toolCall("call-permission", "permissionfail", {}), [
       LLMEvent.stepStart({ index: 0 }),
-      LLMEvent.stepFinish({ index: 0, reason: { normalized: "stop" } }),
+      LLMEvent.stepFinish({ index: 0, reason: "stop" }),
     ])
 
     yield* s.resume
@@ -6088,8 +6082,8 @@ describe("SessionRunnerLLM", () => {
         input: { text: "blocked" },
         providerMetadata: { openai: { thoughtSignature: "tool_sig_1" } },
       }),
-      LLMEvent.stepFinish({ index: 0, reason: { normalized: "tool-calls" } }),
-      LLMEvent.finish({ reason: { normalized: "tool-calls" } }),
+      LLMEvent.stepFinish({ index: 0, reason: "tool-calls" }),
+      LLMEvent.finish({ reason: "tool-calls" }),
     ])
     const streamed = yield* s.bus.subscribe(SessionEvent.Step.Streamed).pipe(
       Stream.filter((event) => event.data.sessionID === sessionID),
@@ -6297,7 +6291,8 @@ describe("SessionRunnerLLM", () => {
     yield* s.llm.push(
       TestLLM.complete(
         {
-          reason: { normalized: "stop", raw: "end_turn" },
+          reason: "stop",
+          raw: "end_turn",
           providerMetadata: { openai: { responseId: "response-1", serviceTier: "priority" } },
         },
         LLMEvent.textStart({ id: "answer" }),
@@ -6324,7 +6319,8 @@ describe("SessionRunnerLLM", () => {
     yield* s.llm.push(
       TestLLM.complete(
         {
-          reason: { normalized: "content-filter", raw: "SAFETY" },
+          reason: "content-filter",
+          raw: "SAFETY",
           providerMetadata: {
             openai: {
               responseId: "response-blocked",
@@ -6367,7 +6363,7 @@ describe("SessionRunnerLLM", () => {
     const tools = yield* s.blockTools()
     yield* s.llm.push(
       TestLLM.complete(
-        { reason: { normalized: "content-filter" } },
+        { reason: "content-filter" },
         LLMEvent.toolCall({ id: "call-before-content-filter", name: "echo", input: { text: "settled" } }),
       ),
     )
@@ -6557,8 +6553,8 @@ describe("SessionRunnerLLM", () => {
     yield* s.admit("Retry unknown finish")
     yield* s.llm.push([
       LLMEvent.stepStart({ index: 0 }),
-      LLMEvent.stepFinish({ index: 0, reason: { normalized: "unknown" } }),
-      LLMEvent.finish({ reason: { normalized: "unknown" } }),
+      LLMEvent.stepFinish({ index: 0, reason: "unknown" }),
+      LLMEvent.finish({ reason: "unknown" }),
     ])
     yield* s.llm.push(TestLLM.text("Recovered", "unknown-finish-success"))
 
@@ -6622,10 +6618,7 @@ describe("SessionRunnerLLM", () => {
               LLMEvent.reasoningDelta({ id: "partial", text: "Partial" }),
               LLMEvent.reasoningEnd({ id: "partial" }),
             ]
-      yield* s.llm.push(
-        TestLLM.complete({ reason: { normalized: "length" } }, ...partial),
-        TestLLM.text("Finished", "finished"),
-      )
+      yield* s.llm.push(TestLLM.complete({ reason: "length" }, ...partial), TestLLM.text("Finished", "finished"))
 
       yield* s.runPrompt("Complete the response")
 
@@ -6656,7 +6649,7 @@ describe("SessionRunnerLLM", () => {
     s.currentModel = recoveryModel
     yield* s.llm.push(
       TestLLM.complete({
-        reason: { normalized: "length" },
+        reason: "length",
         usage: { inputTokens: 199_994, nonCachedInputTokens: 199_994, outputTokens: 0 },
       }),
       TestLLM.text("## Objective\n- summary", "summary"),
@@ -6692,7 +6685,7 @@ describe("SessionRunnerLLM", () => {
             ]
       const truncated = () =>
         TestLLM.complete(
-          { reason: { normalized: "length" } },
+          { reason: "length" },
           ...toolEvents,
           LLMEvent.textStart({ id: "partial" }),
           LLMEvent.textDelta({ id: "partial", text: "Partial" }),
@@ -6766,8 +6759,8 @@ describe("SessionRunnerLLM", () => {
       LLMEvent.textStart({ id: "unknown-partial" }),
       LLMEvent.textDelta({ id: "unknown-partial", text: "Partial" }),
       LLMEvent.textEnd({ id: "unknown-partial" }),
-      LLMEvent.stepFinish({ index: 0, reason: { normalized: "unknown" } }),
-      LLMEvent.finish({ reason: { normalized: "unknown" } }),
+      LLMEvent.stepFinish({ index: 0, reason: "unknown" }),
+      LLMEvent.finish({ reason: "unknown" }),
     ])
     yield* s.llm.push(TestLLM.text("Recovered", "unknown-continuation"))
 
@@ -7214,7 +7207,7 @@ describe("SessionRunnerLLM", () => {
   scenario("settles unfinished tool input after an output limit", function* (s) {
     yield* s.llm.push(
       TestLLM.complete(
-        { reason: { normalized: "length" } },
+        { reason: "length" },
         LLMEvent.toolInputStart({ id: "call-empty", name: "echo" }),
         LLMEvent.toolInputStart({ id: "call-incomplete", name: "echo" }),
         LLMEvent.toolInputDelta({ id: "call-incomplete", name: "echo", text: '{"text":"partial' }),
@@ -7275,7 +7268,7 @@ describe("SessionRunnerLLM", () => {
       ].join("\n")
       yield* s.llm.push(
         TestLLM.complete(
-          { reason: { normalized: finish } },
+          { reason: finish },
           LLMEvent.toolInputStart({ id: "call-malformed", name: "echo" }),
           LLMEvent.toolInputDelta({ id: "call-malformed", name: "echo", text: raw }),
           LLMEvent.toolInputEnd({ id: "call-malformed", name: "echo" }),

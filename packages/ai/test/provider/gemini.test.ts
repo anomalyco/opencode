@@ -1102,13 +1102,15 @@ describe("Gemini route", () => {
         {
           type: "step-finish",
           index: 0,
-          reason: { normalized: "stop", raw: "STOP" },
+          reason: "stop",
+          raw: "STOP",
           usage,
           providerMetadata: undefined,
         },
         {
           type: "finish",
-          reason: { normalized: "stop", raw: "STOP" },
+          reason: "stop",
+          raw: "STOP",
           usage,
         },
       ])
@@ -1228,7 +1230,7 @@ describe("Gemini route", () => {
       )
 
       expect(response.text).toBe("Hello world")
-      expect(response.finishReason).toEqual({ normalized: "stop", raw: "STOP" })
+      expect(response.finish).toEqual({ reason: "stop", raw: "STOP" })
     }),
   )
 
@@ -1558,13 +1560,15 @@ describe("Gemini route", () => {
         {
           type: "step-finish",
           index: 0,
-          reason: { normalized: "tool-calls", raw: "STOP" },
+          reason: "tool-calls",
+          raw: "STOP",
           usage,
           providerMetadata: undefined,
         },
         {
           type: "finish",
-          reason: { normalized: "tool-calls", raw: "STOP" },
+          reason: "tool-calls",
+          raw: "STOP",
           usage,
         },
       ])
@@ -1616,7 +1620,7 @@ describe("Gemini route", () => {
         { type: "tool-call", id: "call_1", name: "lookup", input: { query: "weather" } },
         { type: "text", text: "after" },
       ])
-      expect(response.finishReason).toEqual({ normalized: "tool-calls", raw: "STOP" })
+      expect(response.finish).toEqual({ reason: "tool-calls", raw: "STOP" })
     }),
   )
 
@@ -1670,7 +1674,7 @@ describe("Gemini route", () => {
             ),
           ),
         )
-        expect(response.finishReason).toEqual({ normalized: "tool-calls", raw: undefined })
+        expect(response.finish).toEqual({ reason: "tool-calls", raw: undefined })
       }
     }),
   )
@@ -1711,7 +1715,8 @@ describe("Gemini route", () => {
       expect(response.toolCalls[0].id).not.toBe(response.toolCalls[1].id)
       expect(response.events.at(-1)).toMatchObject({
         type: "finish",
-        reason: { normalized: "tool-calls", raw: "STOP" },
+        reason: "tool-calls",
+        raw: "STOP",
       })
     }),
   )
@@ -1790,12 +1795,14 @@ describe("Gemini route", () => {
       expect(length.events.map((event) => event.type)).toEqual(["step-start", "step-finish", "finish"])
       expect(length.events.at(-1)).toMatchObject({
         type: "finish",
-        reason: { normalized: "length", raw: "MAX_TOKENS" },
+        reason: "length",
+        raw: "MAX_TOKENS",
       })
       expect(filtered.events.map((event) => event.type)).toEqual(["step-start", "step-finish", "finish"])
       expect(filtered.events.at(-1)).toMatchObject({
         type: "finish",
-        reason: { normalized: "content-filter", raw: "SAFETY" },
+        reason: "content-filter",
+        raw: "SAFETY",
       })
     }),
   )
@@ -1829,7 +1836,8 @@ describe("Gemini route", () => {
       expect(blocked.events.map((event) => event.type)).toEqual(["step-start", "step-finish", "finish"])
       expect(blocked.events.at(-1)).toMatchObject({
         type: "finish",
-        reason: { normalized: "content-filter", raw: "FUTURE_SAFETY_REASON" },
+        reason: "content-filter",
+        raw: "FUTURE_SAFETY_REASON",
         providerMetadata: {
           google: {
             promptFeedback: {
@@ -1840,7 +1848,7 @@ describe("Gemini route", () => {
           },
         },
       })
-      expect(blockedWithUsage.finishReason).toEqual({ normalized: "content-filter", raw: "SAFETY" })
+      expect(blockedWithUsage.finish).toEqual({ reason: "content-filter", raw: "SAFETY" })
       expect(blockedWithUsage.usage).toMatchObject({ inputTokens: 7, totalTokens: 7 })
     }),
   )
@@ -1861,7 +1869,7 @@ describe("Gemini route", () => {
             fixedResponse(sseEvents({ candidates: [{ content: { role: "model", parts: [] }, finishReason: raw }] })),
           ),
         )
-        expect(response.finishReason).toEqual({ normalized, raw })
+        expect(response.finish).toEqual({ reason: normalized, raw })
       }
 
       for (const raw of [
@@ -1940,7 +1948,7 @@ describe("Gemini route", () => {
       )
 
       expect(response.text).toBe("Hello")
-      expect(response.finishReason).toEqual({ normalized: "stop", raw: "STOP" })
+      expect(response.finish).toEqual({ reason: "stop", raw: "STOP" })
     }),
   )
 
@@ -2094,7 +2102,7 @@ describe("Gemini response continuation", () => {
       expect(response.events.find((event) => event.type === "reasoning-end")).toMatchObject({
         providerMetadata: { google: { thoughtSignature: "sig_1" } },
       })
-      expect(response.finishReason).toEqual({ normalized: "stop", raw: "STOP" })
+      expect(response.finish).toEqual({ reason: "stop", raw: "STOP" })
       expect(server.bodies).toHaveLength(3)
       expect(server.bodies[0]).not.toHaveProperty("continuationToken")
       expect(server.bodies[1]).toEqual({ ...server.bodies[0], continuationToken: "token-1" })
@@ -2129,7 +2137,7 @@ describe("Gemini response continuation", () => {
         id: "call_1",
         providerMetadata: { google: { thoughtSignature: "call_sig" } },
       })
-      expect(response.finishReason).toEqual({ normalized: "tool-calls", raw: "STOP" })
+      expect(response.finish).toEqual({ reason: "tool-calls", raw: "STOP" })
     }),
   )
 
@@ -2144,7 +2152,7 @@ describe("Gemini response continuation", () => {
       const response = yield* LLMClient.generate(continuedRequest).pipe(Effect.provide(server.layer))
 
       expect(response.text).toBe("THIRTEEN THOUSAND")
-      expect(response.finishReason).toEqual({ normalized: "stop", raw: "STOP" })
+      expect(response.finish).toEqual({ reason: "stop", raw: "STOP" })
       expect(response.events.filter(LLMEvent.is.finish).map((event) => event.providerMetadata)).toEqual([undefined])
     }),
   )
@@ -2158,7 +2166,7 @@ describe("Gemini response continuation", () => {
       const response = yield* LLMClient.generate(continuedRequest).pipe(Effect.provide(server.layer))
 
       expect(response.text).toBe("THIRTEEN THOUSAND TWO")
-      expect(response.finishReason).toEqual({ normalized: "stop", raw: "STOP" })
+      expect(response.finish).toEqual({ reason: "stop", raw: "STOP" })
       expect(server.bodies[1]).toEqual({ ...server.bodies[0], continuationToken: "checkpoint-1" })
     }),
   )
@@ -2273,7 +2281,7 @@ describe("Gemini response continuation", () => {
       ])
       const response = yield* LLMClient.generate(continuedRequest).pipe(Effect.provide(server.layer))
 
-      expect(response.finishReason).toEqual({ normalized: "length", raw: "MAX_TOKENS" })
+      expect(response.finish).toEqual({ reason: "length", raw: "MAX_TOKENS" })
       expect(server.bodies).toHaveLength(1)
     }),
   )

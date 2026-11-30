@@ -441,7 +441,8 @@ describe("OpenAI-compatible Chat route", () => {
       expect(response.usage).toMatchObject({ inputTokens: 5, outputTokens: 2, totalTokens: 7 })
       expect(response.events.at(-1)).toMatchObject({
         type: "finish",
-        reason: { normalized: "stop", raw: "stop" },
+        reason: "stop",
+        raw: "stop",
       })
     }),
   )
@@ -455,7 +456,7 @@ describe("OpenAI-compatible Chat route", () => {
       const response = yield* LLMClient.generate(request).pipe(Effect.provide(fixedResponse(body)))
 
       expect(response.text).toBe("Hello")
-      expect(response.finishReason).toEqual({ normalized: "stop", raw: "stop" })
+      expect(response.finish).toEqual({ reason: "stop", raw: "stop" })
     }),
   )
 
@@ -476,7 +477,7 @@ describe("OpenAI-compatible Chat route", () => {
       )
 
       expect(response.text).toBe("Hello!")
-      expect(response.finishReason).toEqual({ normalized: "stop", raw: "stop" })
+      expect(response.finish).toEqual({ reason: "stop", raw: "stop" })
     }),
   )
 
@@ -575,7 +576,7 @@ describe("OpenAI-compatible Chat route", () => {
         Effect.provide(fixedResponse(sseEvents(deltaChunk({ content: "Hello" }), deltaChunk({}, "")))),
       )
 
-      expect(response.finishReason).toEqual({ normalized: "stop" })
+      expect(response.finish).toEqual({ reason: "stop" })
     }),
   )
 
@@ -585,7 +586,7 @@ describe("OpenAI-compatible Chat route", () => {
         Effect.provide(fixedResponse(sseEvents(deltaChunk({ content: "Hello" }), deltaChunk({}, "end")))),
       )
 
-      expect(response.finishReason).toEqual({ normalized: "stop", raw: "end" })
+      expect(response.finish).toEqual({ reason: "stop", raw: "end" })
     }),
   )
 
@@ -617,7 +618,7 @@ describe("OpenAI-compatible Chat route", () => {
       const unknown = yield* LLMClient.generate(request).pipe(
         Effect.provide(fixedResponse(sseEvents(deltaChunk({}, "future_reason")))),
       )
-      expect(unknown.finishReason).toEqual({ normalized: "unknown", raw: "future_reason" })
+      expect(unknown.finish).toEqual({ reason: "unknown", raw: "future_reason" })
     }),
   )
 
@@ -651,7 +652,7 @@ describe("OpenAI-compatible Chat route", () => {
         Effect.provide(fixedResponse(sseEvents(deltaChunk({}, "model_context_window_exceeded")))),
       )
 
-      expect(response.finishReason).toEqual({ normalized: "length", raw: "model_context_window_exceeded" })
+      expect(response.finish).toEqual({ reason: "length", raw: "model_context_window_exceeded" })
     }),
   )
 
@@ -661,7 +662,7 @@ describe("OpenAI-compatible Chat route", () => {
         Effect.provide(fixedResponse(sseEvents(deltaChunk({}, "content_filter")))),
       )
 
-      expect(filtered.finishReason).toEqual({ normalized: "content-filter", raw: "content_filter" })
+      expect(filtered.finish).toEqual({ reason: "content-filter", raw: "content_filter" })
     }),
   )
 
@@ -671,7 +672,7 @@ describe("OpenAI-compatible Chat route", () => {
         Effect.provide(fixedResponse(sseEvents(deltaChunk({}, "sensitive")))),
       )
 
-      expect(filtered.finishReason).toEqual({ normalized: "content-filter", raw: "sensitive" })
+      expect(filtered.finish).toEqual({ reason: "content-filter", raw: "sensitive" })
     }),
   )
 
@@ -684,19 +685,19 @@ describe("OpenAI-compatible Chat route", () => {
               sseEvents({ id: "chatcmpl_fixture", choices: [{ finish_reason: "content_filter", ...choice }] }),
             ),
           ),
-          Effect.map((response) => response.finishReason),
+          Effect.map((response) => response.finish),
         )
 
       expect(yield* finish({ delta: { copilot_annotations: { TextCopyright: [{ id: 1 }] } } })).toMatchObject({
-        normalized: "content-filter",
-        category: "TextCopyright",
+        reason: "content-filter",
+        detail: "TextCopyright",
       })
       expect(
         yield* finish({
           delta: {},
           content_filter_results: { hate: { filtered: false }, violence: { filtered: true } },
         }),
-      ).toMatchObject({ normalized: "content-filter", category: "violence" })
+      ).toMatchObject({ reason: "content-filter", detail: "violence" })
     }),
   )
 
@@ -724,7 +725,7 @@ describe("OpenAI-compatible Chat route", () => {
 
       expect(response.text).toBe("Hello world (refusal)")
       expect(response.reasoning).toBe("First then more thoughts")
-      expect(response.finishReason).toEqual({ normalized: "tool-calls", raw: "tool_calls" })
+      expect(response.finish).toEqual({ reason: "tool-calls", raw: "tool_calls" })
       expect(response.usage).toMatchObject({ inputTokens: 11, outputTokens: 7 })
       expect(response.toolCalls).toMatchObject([{ id: "call_1", name: "lookup", input: {} }])
       expect(response.toolCalls).toHaveLength(1)

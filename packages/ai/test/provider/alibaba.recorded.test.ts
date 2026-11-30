@@ -54,7 +54,7 @@ for (const api of ["chat", "messages", "responses"] as const) {
             const response = yield* LLMClient.generate(request)
             expect(response.text.replaceAll(",", "")).toContain("37887")
             expect(response.reasoning.length > 0).toBe(effort !== "none")
-            expect(response.finishReason.normalized).toBe("stop")
+            expect(response.finish.reason).toBe("stop")
             expectUsage(response)
           }),
         120_000,
@@ -81,7 +81,7 @@ for (const api of ["chat", "messages", "responses"] as const) {
           })
           const first = yield* LLMClient.generate(request)
           expect(first.toolCalls).toMatchObject([{ name: "get_weather", input: { city: "Paris" } }])
-          expect(first.finishReason.normalized).toBe("tool-calls")
+          expect(first.finish.reason).toBe("tool-calls")
           expect(first.reasoning.length).toBeGreaterThan(0)
           expect(first.events.some(LLMEvent.is.toolInputDelta)).toBe(true)
           expectUsage(first)
@@ -99,7 +99,7 @@ for (const api of ["chat", "messages", "responses"] as const) {
           const second = yield* LLMClient.generate(continuation)
           expect(second.text.toLowerCase()).toContain("sunny")
           expect(second.toolCalls).toHaveLength(0)
-          expect(second.finishReason.normalized).toBe("stop")
+          expect(second.finish.reason).toBe("stop")
           expectUsage(second)
           const followUp = {
             ...continuation,
@@ -113,7 +113,7 @@ for (const api of ["chat", "messages", "responses"] as const) {
           const third = yield* LLMClient.generate(followUp)
           expect(third.text).toContain("18")
           expect(third.toolCalls).toHaveLength(0)
-          expect(third.finishReason.normalized).toBe("stop")
+          expect(third.finish.reason).toBe("stop")
           expectUsage(third)
         }),
       180_000,
