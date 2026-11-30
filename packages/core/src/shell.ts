@@ -940,11 +940,17 @@ const spawnProcess = Effect.fnUntraced(function* (
   input: RunCreateInput & { readonly target: Environment.Interface },
   onFirstRemoteSpill: (target: Environment.Interface, storagePath: string) => void,
 ) {
+  // The command's fibers run in the Location's FiberSet, built with the layer; they also carry the context of the call
+  // that started it, so its target's spawner and the capture's writes there see what that call's caller provided (an
+  // embedder's per-call state, such as an approval its driver checks).
+  const caller = yield* Effect.context<never>()
+  const fork = <A, E>(effect: Effect.Effect<A, E>) =>
+    runFork(Effect.updateContext(effect, (context: Context.Context<never>) => Context.merge(context, caller)))
   return yield* Effect.uninterruptibleMask((restore) =>
     Effect.gen(function* () {
       const ready = Deferred.makeUnsafe<CommandProcess, AppProcess.AppProcessError>()
       const release = Deferred.makeUnsafe<void>()
-      const manager = runFork(
+      const manager = fork(
         Effect.scoped(
           Effect.gen(function* () {
             const handle = yield* input.target.spawner
@@ -962,12 +968,7 @@ const spawnProcess = Effect.fnUntraced(function* (
               )
               .pipe(Effect.mapError((cause) => new AppProcess.AppProcessError({ command: input.info.command, cause })))
 
-            const capture = yield* ShellCapture.createCapture(
-              input.target,
-              input.outputPath,
-              runFork,
-              onFirstRemoteSpill,
-            )
+            const capture = yield* ShellCapture.createCapture(input.target, input.outputPath, fork, onFirstRemoteSpill)
             if (input.info.metadata.background === true) yield* capture.ensureFile()
 
             const outputDone = Latch.makeUnsafe()
@@ -1004,12 +1005,11 @@ const spawnProcess = Effect.fnUntraced(function* (
                   yield* Deferred.succeed(release, undefined)
                   return { ...outcome, exitedAt }
                 }),
-              signal: (signal) =>
-                Effect.sync(() => void runFork(handle.kill({ killSignal: signal }).pipe(Effect.ignore))),
+              signal: (signal) => Effect.sync(() => void fork(handle.kill({ killSignal: signal }).pipe(Effect.ignore))),
               remove: () =>
                 Effect.gen(function* () {
                   yield* Fiber.interrupt(pumpFiber)
-                  if (!exited) runFork(handle.kill({ forceKillAfter: STOP_GRACE }).pipe(Effect.ignore))
+                  if (!exited) fork(handle.kill({ forceKillAfter: STOP_GRACE }).pipe(Effect.ignore))
                   yield* Deferred.succeed(release, undefined)
                 }),
             })
