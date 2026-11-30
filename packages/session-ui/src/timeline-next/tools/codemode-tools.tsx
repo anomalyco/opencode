@@ -3,7 +3,7 @@ import { useI18n } from "@opencode/ui/context/i18n"
 import { TextShimmer } from "@opencode/ui/text-shimmer"
 import { getFilename } from "@opencode/util/path"
 import { Predicate } from "effect"
-import { createMemo, For, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js"
 import { BasicTool } from "../../components/basic-tool"
 import { ConsoleCopy, toolInput, type ToolProps } from "../../tools/tool-renderer"
 import { repeatCountOf, splitToolNamespace } from "../codemode"
@@ -44,37 +44,38 @@ function scalarKind(value: unknown): "null" | "boolean" | "number" | "string" {
   return "string"
 }
 
-function inlineValuePreview(value: unknown): string {
-  if (value === null) return "null"
+function inlineValuePreview(value: unknown): { text: string; truncated: boolean } {
+  if (value === null) return { text: "null", truncated: false }
 
-  if (Predicate.isBoolean(value) || Predicate.isNumber(value)) return String(value)
+  if (Predicate.isBoolean(value) || Predicate.isNumber(value)) return { text: String(value), truncated: false }
 
   if (Predicate.isString(value)) {
+    const multiline = value.includes("\n")
     const single = value.replace(/\s+/g, " ").trim()
     const clipped = single.length > 32 ? `${single.slice(0, 31)}…` : single
 
-    return JSON.stringify(clipped)
+    return { text: JSON.stringify(clipped), truncated: multiline || single.length > 32 }
   }
 
   if (Array.isArray(value)) {
-    if (value.length === 0) return "[]"
+    if (value.length === 0) return { text: "[]", truncated: false }
 
     if (value.length <= 3 && value.every((item) => isShortPrimitive(item))) {
       const joined = value.map((item) => (Predicate.isString(item) ? JSON.stringify(item) : String(item))).join(", ")
 
-      if (joined.length <= 30) return `[${joined}]`
+      if (joined.length <= 30) return { text: `[${joined}]`, truncated: false }
     }
 
-    return `[…${value.length}]`
+    return { text: `[…${value.length}]`, truncated: true }
   }
 
   if (Predicate.isObject(value)) {
     const count = Object.keys(value).length
 
-    return count === 0 ? "{}" : "{…}"
+    return count === 0 ? { text: "{}", truncated: false } : { text: "{…}", truncated: true }
   }
 
-  return String(value)
+  return { text: String(value), truncated: false }
 }
 
 function isPrimitiveArray(value: unknown): value is (string | number | boolean)[] {
@@ -98,21 +99,33 @@ export function McpTool(props: ToolProps) {
   const repeat = createMemo(() => repeatCountOf(props.metadata))
   const entries = createMemo(() => Object.entries(props.input ?? {}))
 
-  const inlineEntries = createMemo(() => entries().map(([key, value]) => ({ key, preview: inlineValuePreview(value) })))
+  const inlineEntries = createMemo(() =>
+    entries().map(([key, value]) => {
+      const preview = inlineValuePreview(value)
 
-  const expandable = createMemo(() => {
-    const list = entries()
+      return { key, preview: preview.text, truncated: preview.truncated }
+    }),
+  )
 
-    if (list.length === 0) return false
+  const dataHidden = createMemo(() => inlineEntries().length > 3 || inlineEntries().some((entry) => entry.truncated))
 
-    if (list.length > 2) return true
+  const [argsRef, setArgsRef] = createSignal<HTMLSpanElement | undefined>()
+  const [overflows, setOverflows] = createSignal(false)
 
-    if (list.some(([, value]) => !isShortPrimitive(value))) return true
+  createEffect(() => {
+    const el = argsRef()
 
-    const totalLength = list.reduce((sum, [key, value]) => sum + key.length + String(value).length + 2, 0)
+    if (!el || dataHidden() || inlineEntries().length === 0) return
+    const measure = () => setOverflows(el.scrollWidth > el.clientWidth + 1)
+    measure()
 
-    return totalLength > 56
+    if (typeof ResizeObserver === "undefined") return
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    onCleanup(() => observer.disconnect())
   })
+
+  const expandable = createMemo(() => entries().length > 0 && (dataHidden() || overflows()))
 
   const rawJson = createMemo(() => JSON.stringify(props.input ?? {}, null, 2))
 
@@ -133,7 +146,7 @@ export function McpTool(props: ToolProps) {
               <NamespaceChip name={props.tool} />
             </Show>
             <Show when={inlineEntries().length > 0 && !(expandable() && open())}>
-              <span data-slot="codemode-inline-args" dir="ltr">
+              <span ref={setArgsRef} data-slot="codemode-inline-args" dir="ltr">
                 <span data-slot="codemode-inline-arg-punct">(</span>
                 <For each={inlineEntries().slice(0, 3)}>
                   {(entry, index) => (
