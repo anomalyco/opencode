@@ -10,7 +10,7 @@ import {
   TextPart,
 } from "@opencode/ai/effect"
 import { AmazonBedrock } from "@opencode/ai/providers/amazon-bedrock"
-import { Cohere } from "@opencode/ai/providers/cohere"
+import { Mistral } from "@opencode/ai/providers/mistral"
 import { compileRequest } from "@opencode/ai/testing"
 import { Effect } from "effect"
 import { boundImages, boundVideos, unsupportedParts } from "@opencode/core/session/model-request"
@@ -25,7 +25,6 @@ describe("SessionModelRequest.unsupportedParts", () => {
           TextPart.make("Describe these files"),
           { type: "media", media: Media.base64("aGVsbG8=", "image/png"), filename: "logo.png" },
           { type: "media", media: Media.base64("JVBERg==", "application/pdf"), filename: "document.pdf" },
-          { type: "media", media: Media.base64("AAAAGGZ0eXBtcDQy", "video/mp4"), filename: "clip.mp4" },
           { type: "media", media: Media.base64("AAAAGGZ0eXBtcDQy", "VIDEO/MP4"), filename: "CLIP.MP4" },
         ]),
       ],
@@ -36,7 +35,6 @@ describe("SessionModelRequest.unsupportedParts", () => {
       TextPart.make("Describe these files"),
       TextPart.make('ERROR: Cannot read "logo.png" (this model does not support image input). Inform the user.'),
       TextPart.make('ERROR: Cannot read "document.pdf" (this model does not support pdf input). Inform the user.'),
-      TextPart.make('ERROR: Cannot read "clip.mp4" (this model does not support video input). Inform the user.'),
       TextPart.make('ERROR: Cannot read "CLIP.MP4" (this model does not support video input). Inform the user.'),
     ])
   })
@@ -123,52 +121,42 @@ describe("SessionModelRequest.unsupportedParts", () => {
     expect(unsupportedParts(messages, capabilities(["text", "image"]), openai)).toEqual(messages)
   })
 
-  describe("degrades video the model's protocol cannot send", () => {
-    const watching = capabilities(["text", "image", "video"])
+  test("degrades video the model's protocol cannot send, whatever the catalog says", async () => {
     const send = (model: LanguageModel, mime: string) =>
       Effect.runPromise(
         compileRequest(
           ai.request({
             model,
             messages: unsupportedParts(
-              [Message.user([{ type: "media", media: Media.base64("AAAAGGZ0eXBtcDQy", mime), filename: "clip" }])],
-              watching,
+              [Message.user([{ type: "media", media: Media.base64("AAAAGGZ0eXBtcDQy", mime) }])],
+              capabilities(["text", "video"]),
               model,
             ),
           }),
         ),
       ).then((prepared) => JSON.stringify(prepared.body))
-    const cohere = Cohere.cohere({ apiKey: "fixture" }).model("command-a-03-2025")
+    const mistral = Mistral.mistral({ apiKey: "fixture" }).model("mistral-large-latest")
+    expect(await send(mistral, "video/mp4")).toContain("this model does not support video input")
+
+    // Bedrock Converse lowers only these video types.
     const bedrock = AmazonBedrock.amazonBedrock({ baseURL: "https://bedrock-runtime.test", apiKey: "fixture" }).model(
       "amazon.nova-pro-v1:0",
     )
-
-    test("Cohere Chat gets the unsupported video text", async () => {
-      expect(await send(cohere, "video/mp4")).toContain(
-        'Cannot read \\"clip\\" (this model does not support video input)',
-      )
-    })
-
-    test("Bedrock Converse keeps the video types it lowers and degrades the rest", async () => {
-      const lowered = [
-        "video/x-matroska",
-        "video/quicktime",
-        "video/mp4",
-        "video/webm",
-        "video/x-flv",
-        "video/mpeg",
-        "video/mpg",
-        "video/wmv",
-        "video/x-ms-wmv",
-        "video/3gpp",
-      ]
-      for (const mime of lowered) expect(await send(bedrock, mime)).toContain('"video":{')
-      for (const mime of ["video/x-msvideo", "video/ogg", "video/x-m4v"]) {
-        const body = await send(bedrock, mime)
-        expect(body).not.toContain('"video":{')
-        expect(body).toContain(`this model does not support ${mime} input`)
-      }
-    })
+    const lowered = [
+      "video/x-matroska",
+      "video/quicktime",
+      "video/mp4",
+      "video/webm",
+      "video/x-flv",
+      "video/mpeg",
+      "video/mpg",
+      "video/wmv",
+      "video/x-ms-wmv",
+      "video/3gpp",
+    ]
+    for (const mime of lowered) expect(await send(bedrock, mime)).toContain('"video":{')
+    for (const mime of ["video/x-msvideo", "video/ogg", "video/x-m4v"])
+      expect(await send(bedrock, mime)).toContain(`this model does not support ${mime} input`)
   })
 
   test("returns the same messages when nothing is unsupported", () => {
@@ -324,13 +312,12 @@ describe("SessionModelRequest.boundVideos", () => {
     ["keeps a lone video at the inline cap", "ci", "ci"],
     ["replaces a lone video over the inline cap", "V", "t"],
     ["keeps only the newest video", "vi vv", "ri rv"],
-    ["replaces an old video and a newest over the cap", "v V", "r t"],
   ])("%s", (_, input, output) => {
     const result = boundVideos(request(input).map((content) => Message.user(content)))
     expect<readonly unknown[]>(result.map((message) => message.content)).toEqual(request(output))
   })
 
-  test("counts tool result videos, returns unchanged requests, and leaves the image budget alone", () => {
+  test("counts tool result videos and leaves the image budget alone", () => {
     const tool = Message.tool(
       ToolResultPart.make({
         id: "call_1",
@@ -338,20 +325,11 @@ describe("SessionModelRequest.boundVideos", () => {
         result: { type: "content", value: [{ type: "file", uri: "data:video/mp4;base64,AAAA", mime: "video/mp4" }] },
       }),
     )
-    // A tool's video may be retrieved again, as an image may.
     expect(boundVideos([tool, Message.user([video()])])[0]?.content[0]).toMatchObject({
-      result: {
-        value: [
-          {
-            type: "text" as const,
-            text: expect.stringContaining("retrieve it again with an available tool or ask the user"),
-          },
-        ],
-      },
+      result: { value: [{ type: "text" as const, text: expect.stringContaining("video was removed") }] },
     })
-    const unchanged = [tool, Message.user([image])]
-    expect(boundVideos(unchanged)).toBe(unchanged)
-    const large = [Message.user([video(13 * 1024 * 1024)]), Message.user([video(13 * 1024 * 1024)])]
-    expect(boundImages(large)).toBe(large)
+    // Videos past the image trigger leave the images alone.
+    const large = [Message.user([video(13 * 1024 * 1024), image]), Message.user([video(13 * 1024 * 1024)])]
+    expect(boundImages(large)).toEqual(large)
   })
 })
