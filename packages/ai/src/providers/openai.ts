@@ -169,8 +169,7 @@ const config = ({
   return {
     apiKey,
     baseURL,
-    headers: Object.keys(headers).length === 0 ? undefined : headers,
-    http: body === undefined ? undefined : { body },
+    http: { headers: Object.keys(headers).length === 0 ? undefined : headers, body },
     providerOptions,
     queryParams,
   }

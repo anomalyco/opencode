@@ -48,8 +48,7 @@ describe("Image", () => {
           apiKey: "test",
           baseURL: "https://api.openai.test/v1",
           queryParams: { "api-version": "v1" },
-          headers: { "x-default": "yes" },
-          http: { body: { deployment: "test" } },
+          http: { headers: { "x-default": "yes" }, body: { deployment: "test" } },
         }).image("gpt-image-2"),
         prompt: "A robot tending a rooftop garden",
         n: 2,
@@ -65,8 +64,8 @@ describe("Image", () => {
           native_default: true,
           future_option: true,
         },
-        headers: { "x-request": "yes" },
         http: {
+          headers: { "x-request": "yes" },
           body: { output_format: "webp", output_compression: 50, future_option: "http", request_metadata: "value" },
           query: { trace: "1" },
         },
@@ -803,8 +802,7 @@ describe("Image", () => {
         model: Google.configure({
           apiKey: "test",
           baseURL: "https://generativelanguage.test/v1beta/",
-          headers: { "x-default": "yes" },
-          http: { body: { labels: { deployment: "test" } }, query: { api: "v1" } },
+          http: { headers: { "x-default": "yes" }, body: { labels: { deployment: "test" } }, query: { api: "v1" } },
         }).image("any-model-id"),
         prompt: "A robot tending a rooftop garden",
         aspect: "16:9",
@@ -817,8 +815,8 @@ describe("Image", () => {
           imageConfig: { aspectRatio: "4:3", nativeImageOption: true },
           thinkingConfig: { thinkingLevel: "LOW", nativeThinkingOption: true },
         },
-        headers: { "x-request": "yes" },
         http: {
+          headers: { "x-request": "yes" },
           body: {
             safetySettings: [],
             generationConfig: {

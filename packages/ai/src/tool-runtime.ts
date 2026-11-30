@@ -70,7 +70,7 @@ const decodeAndExecute = (tool: Tool, call: ToolCallPart): Effect.Effect<ToolSet
             Effect.mapError(
               (error) =>
                 new ToolFailure({
-                  message: `Tool returned an invalid value for its success schema: ${error.message}`,
+                  message: `Tool returned an invalid value for its output schema: ${error.message}`,
                 }),
             ),
           ),

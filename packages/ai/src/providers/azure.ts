@@ -205,8 +205,7 @@ const config = ({
   const common = {
     apiKey,
     apiVersion,
-    headers,
-    http: body === undefined ? undefined : { body },
+    http: { headers, body },
     providerOptions,
     queryParams,
     useDeploymentBasedUrls,

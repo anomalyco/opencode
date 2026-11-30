@@ -331,8 +331,8 @@ describe("request option precedence", () => {
           .with({
             endpoint: { baseURL: "https://api.openai.test/v1/" },
             auth: Auth.bearer("fresh-key"),
-            headers: { "x-route": "route", "x-shared": "route" },
             http: {
+              headers: { "x-route": "route", "x-shared": "route" },
               body: { metadata: { route: true, shared: "route" }, value: "route" },
               query: { route: "1", shared: "route" },
             },
@@ -340,16 +340,19 @@ describe("request option precedence", () => {
           .model({
             id: "gpt-4o-mini",
             options: {
-              headers: { "x-model": "model", "x-shared": "model" },
               http: {
+                headers: { "x-model": "model", "x-shared": "model" },
                 body: { metadata: { model: true, shared: "model" }, value: "model" },
                 query: { model: "1", shared: "model" },
               },
             },
           }),
         prompt: "Say hello.",
-        headers: { "x-request": "request" },
-        http: { body: { metadata: { request: true }, value: null }, query: { request: "1" } },
+        http: {
+          headers: { "x-request": "request" },
+          body: { metadata: { request: true }, value: null },
+          query: { request: "1" },
+        },
       }),
     ).pipe(
       Effect.provide(

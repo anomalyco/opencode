@@ -95,8 +95,7 @@ function config(settings: Settings) {
   return {
     apiKey,
     baseURL: baseURL(settings),
-    headers,
-    http: body === undefined ? undefined : { body },
+    http: { headers, body },
     providerOptions,
   }
 }

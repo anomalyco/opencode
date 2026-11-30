@@ -12,7 +12,7 @@ const run = toDefinitions([
     name: "run",
     description: "Run a Python snippet.",
     input: Schema.Struct({ code: Schema.String }),
-    success: Schema.String,
+    output: Schema.String,
     freeform: { type: "text" },
   }),
 ])

@@ -84,8 +84,8 @@ testEffect(
         maxToolCalls: 1,
         textVerbosity: "low",
       },
-      headers: { "chatgpt-account-id": "fixture-account", "x-beta-features": "remote_compaction_v2" },
       http: {
+        headers: { "chatgpt-account-id": "fixture-account", "x-beta-features": "remote_compaction_v2" },
         query: { trace: "request" },
         body: {
           service_tier: "priority",

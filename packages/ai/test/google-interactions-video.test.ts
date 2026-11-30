@@ -50,8 +50,7 @@ describe("ai.video.start / Google Interactions", () => {
           resolution: "4K",
           sound: true,
           providerOptions: { service_tier: "flex", response_format: { delivery: "uri" } },
-          headers: { "x-request": "yes" },
-          http: { query: { trace: "1" } },
+          http: { headers: { "x-request": "yes" }, query: { trace: "1" } },
         })
         .pipe(
           Effect.provide(

@@ -90,8 +90,7 @@ describe("Decision", () => {
         model: TypeSafeAI.configure({
           apiKey: "test",
           baseURL: "https://typesafe.test/v1/",
-          headers: { "x-default": "yes" },
-          http: { body: { deployment: "test" }, query: { api: "v1" } },
+          http: { headers: { "x-default": "yes" }, body: { deployment: "test" }, query: { api: "v1" } },
         }).decision("jev-latest"),
         input: [
           { type: "text", text: "Ticket:" },
@@ -100,8 +99,7 @@ describe("Decision", () => {
         ],
         questions,
         providerOptions: { trace: { enabled: true } },
-        headers: { "x-request": "yes" },
-        http: { body: { request_metadata: "value" }, query: { trace: "1" } },
+        http: { headers: { "x-request": "yes" }, body: { request_metadata: "value" }, query: { trace: "1" } },
       })
 
       expect(response.answers).toEqual(expectedAnswers)

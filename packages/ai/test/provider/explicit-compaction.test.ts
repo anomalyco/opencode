@@ -65,17 +65,19 @@ testEffect(
         return { "x-deployment": "fixture", "x-override": "route" }
       },
       options: {
-        headers: { "x-default": "configured", "x-override": "configured" },
         providerOptions: { store: false },
-        http: { body: { instructions: "default instructions" } },
+        http: {
+          headers: { "x-default": "configured", "x-override": "configured" },
+          body: { instructions: "default instructions" },
+        },
       },
     })
     const request = ai.request({
       model: route.model({ id: "fixture" }),
       prompt: "hello",
       system: "system instructions",
-      headers: { "x-override": "request" },
       http: {
+        headers: { "x-override": "request" },
         query: { trace: "request" },
         body: {
           model: "overlaid",

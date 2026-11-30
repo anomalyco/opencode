@@ -68,8 +68,7 @@ const providerRejected = (input: { readonly message: string }) =>
 const successfulTitle = () =>
   Stream.make(
     LLMEvent.textDelta({ id: "title", text: "Generated Title\n" }),
-    LLMEvent.stepFinish({
-      index: 0,
+    LLMEvent.finish({
       reason: "stop",
       usage: {
         inputTokens: 15,
@@ -79,9 +78,6 @@ const successfulTitle = () =>
         cacheWriteInputTokens: 2,
         reasoningTokens: 2,
       },
-    }),
-    LLMEvent.finish({
-      reason: "stop",
     }),
   )
 let titleStream: (request: LLMRequest) => Stream.Stream<LLMEvent, AIError> = successfulTitle
@@ -217,7 +213,7 @@ it.effect("generates a title from the sole user message and renames the session"
     yield* title.generate(sessionID)
 
     expect(requests).toHaveLength(1)
-    expect(requests[0]?.headers).toEqual({
+    expect(requests[0]?.http?.headers).toEqual({
       "x-opencode-session-id": sessionID,
       "x-session-affinity": sessionID,
       "X-Session-Id": sessionID,

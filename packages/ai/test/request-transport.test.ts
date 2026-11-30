@@ -9,7 +9,7 @@ import { sseEvents } from "./lib/sse.js"
 const openai = OpenAI.configure({
   apiKey: "test",
   baseURL: "https://openai.test/v1",
-  headers: { "x-shared": "provider" },
+  http: { headers: { "x-shared": "provider" } },
 })
 
 const chatBody = sseEvents(
@@ -39,9 +39,7 @@ describe("request transport fields", () => {
     const response = await ai.generate({
       model: openai.chat("gpt-4o-mini"),
       prompt: "Say hello.",
-      fetch: recorder.fetch,
-      headers: { "x-shared": "call" },
-      http: { query: { trace: "1" } },
+      http: { fetch: recorder.fetch, headers: { "x-shared": "call" }, query: { trace: "1" } },
     })
 
     expect(response.text).toBe("Hello")
@@ -62,8 +60,7 @@ describe("request transport fields", () => {
     const response = await ai.image.generate({
       model: openai.image("gpt-image-1"),
       prompt: "A lighthouse",
-      fetch: recorder.fetch,
-      headers: { "x-call": "yes" },
+      http: { fetch: recorder.fetch, headers: { "x-call": "yes" } },
     })
 
     expect(response.images).toHaveLength(1)

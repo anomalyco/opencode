@@ -1272,7 +1272,7 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
           }),
         })
       tools = result.tools
-      if (result.events.length) lifecycle = Lifecycle.stepStart(lifecycle, events)
+      if (result.events.length) lifecycle = Lifecycle.start(lifecycle)
       events.push(...result.events)
     }
 
@@ -1362,7 +1362,7 @@ export const finishEvents = Effect.fnUntraced(function* (state: ParserState) {
         )
       : state.lifecycle
   const ended = Lifecycle.reasoningEnd(started, events, "reasoning-0", metadata)
-  const lifecycle = toolCallEvents.length ? Lifecycle.stepStart(ended, events) : ended
+  const lifecycle = toolCallEvents.length ? Lifecycle.start(ended) : ended
   events.push(...toolCallEvents)
   Lifecycle.finish(lifecycle, events, { ...finish, usage: state.usage })
   return events

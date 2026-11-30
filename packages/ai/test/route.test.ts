@@ -18,13 +18,13 @@ describe("Route.with", () => {
           baseURL: "https://api.example.test/v1",
           query: { keep: "base", base: "1" },
         },
-        headers: { "x-base": "base", "x-override": "base" },
+        http: { headers: { "x-base": "base", "x-override": "base" } },
         auth: Auth.headers({ "x-auth": "old" }),
       })
       .with({
         id: "patched-chat",
         endpoint: { query: { keep: "patch", patch: "1" } },
-        headers: { "x-override": "patch", "x-patch": "patch" },
+        http: { headers: { "x-override": "patch", "x-patch": "patch" } },
         auth,
       })
 
@@ -35,7 +35,7 @@ describe("Route.with", () => {
       path: "/chat/completions",
       query: { keep: "patch", base: "1", patch: "1" },
     })
-    expect(route.options?.headers).toEqual({
+    expect(route.options?.http?.headers).toEqual({
       "x-base": "base",
       "x-override": "patch",
       "x-patch": "patch",
@@ -44,7 +44,9 @@ describe("Route.with", () => {
 
   test("assigns metadata ownership to a replacement provider and preserves explicit overrides", () => {
     const route = OpenAIChat.route.with({ provider: "azure" })
-    const overridden = route.with({ providerMetadataKey: "custom-azure" }).with({ headers: { "x-test": "value" } })
+    const overridden = route
+      .with({ providerMetadataKey: "custom-azure" })
+      .with({ http: { headers: { "x-test": "value" } } })
 
     expect(route.providerMetadataKey).toBe("azure")
     expect(overridden.providerMetadataKey).toBe("custom-azure")

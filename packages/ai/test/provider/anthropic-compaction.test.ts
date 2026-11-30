@@ -116,7 +116,7 @@ for (const model of [
           const request = ai.request({
             model,
             prompt: "hello",
-            headers: { "anthropic-beta": "existing-beta" },
+            http: { headers: { "anthropic-beta": "existing-beta" } },
             providerOptions: {
               contextManagement: {
                 edits: [

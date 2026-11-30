@@ -7,11 +7,13 @@ import { Command } from "@opencode/core/command"
 import { Config } from "@opencode/core/config"
 import { ConfigMcpPlugin } from "@opencode/core/config/plugin/mcp"
 import { Credential } from "@opencode/core/credential"
+import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Environment } from "@opencode/core/environment/index"
 import { Flag } from "@opencode/core/flag"
 import { Form } from "@opencode/core/form"
 import { Integration } from "@opencode/core/integration"
+import { KV } from "@opencode/core/kv"
 import { Location } from "@opencode/core/location"
 import { Mcp } from "@opencode/core/mcp/index"
 import { McpPool } from "@opencode/core/mcp/pool"
@@ -163,116 +165,139 @@ export interface Open extends Configuration {
   readonly integration?: Layer.Layer<Integration.Service>
   /** Where local servers run; the host by default. */
   readonly environment?: Layer.Layer<Environment.Service>
+  /** Wraps the Location's KV service, for ordering and failure probes. */
+  readonly kv?: (real: KV.Interface) => KV.Interface
 }
 
 /**
  * Locations on one host: each a real Mcp service with its config, skills and command plugins, sharing one Bus,
  * credential store and MCP pool, as Locations in one process do.
  */
-export const world = Effect.gen(function* () {
-  const shared = yield* Layer.build(
-    AppNodeBuilder.build(LayerNode.group([Bus.node, Credential.node, McpPool.node]), [TestDatabase.replacement]),
-  )
-  const bus = Context.get(shared, Bus.Service)
-  const credentials = Context.get(shared, Credential.Service)
-  const pool = Context.get(shared, McpPool.Service)
+const makeWorld = (options?: { readonly database?: string }) =>
+  Effect.gen(function* () {
+    const database = options?.database
+      ? Database.node.replace(
+          Database.layer({ path: options.database }).pipe(
+            Layer.provide(
+              Layer.succeed(
+                Global.Service,
+                Global.make({ data: path.dirname(options.database), state: path.dirname(options.database) }),
+              ),
+            ),
+          ),
+        )
+      : TestDatabase.replacement
+    const shared = yield* Layer.build(
+      AppNodeBuilder.build(LayerNode.group([Bus.node, Credential.node, McpPool.node, KV.node]), [database]),
+    )
+    const bus = Context.get(shared, Bus.Service)
+    const credentials = Context.get(shared, Credential.Service)
+    const pool = Context.get(shared, McpPool.Service)
+    const kv = Context.get(shared, KV.Service)
 
-  const open = Effect.fnUntraced(function* (input: Open = {}) {
-    const directory = AbsolutePath.make(input.directory ?? DIRECTORIES[0])
-    const scope = yield* Scope.make()
-    yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
-    const document = (configuration: Configuration) =>
-      new Document({
-        type: "document",
-        info: new Info({
-          username: configuration.username,
-          policies: [...(configuration.policies ?? [])],
-          mcp: new ConfigMCP.Info({ timeout: configuration.timeout, servers: configuration.servers ?? {} }),
-        }),
-      })
-    const config = yield* Layer.build(Config.testLayer([document(input)]))
-    const context = yield* Layer.buildWithScope(
-      AppNodeBuilder.build(
-        LayerNode.group([
-          Mcp.node,
-          Form.node,
-          Skill.node,
-          Command.node,
-          Location.node,
-          Tool.node,
-          McpTool.node,
-          plugins(!input.unconfigured),
-        ]),
-        [
-          Permission.node.replace(input.permission ?? permissionLayer()),
-          Image.node.replace(imagePassthrough),
-          Global.node.replace(Global.layerWith({ data: (yield* tmpdirScoped()).path })),
-          Bus.node.replace(Layer.succeed(Bus.Service, bus)),
-          Credential.node.replace(Layer.succeed(Credential.Service, credentials)),
-          McpPool.node.replace(Layer.succeed(McpPool.Service, pool)),
-          Config.node.replace(Layer.succeed(Config.Service, Context.get(config, Config.Service))),
-          Flag.node.replace(Flag.testLayer([], { overrides: input.flags ?? "mcp_skills" })),
-          Location.node.replace(Layer.succeed(Location.Service, Location.Service.of(location({ directory })))),
-          Environment.node.replace(input.environment ?? hostEnvironmentLayer),
-          Integration.node.replace(input.integration ?? integration()),
-        ],
-      ),
-      scope,
-    )
-    const run = <A, E>(effect: Effect.Effect<A, E, Location.Service>) =>
-      effect.pipe(Effect.provideService(Location.Service, Context.get(context, Location.Service)))
-    // Every event this Location sees, in order.
-    const events: Array<{ readonly type: string; readonly data: unknown }> = []
-    yield* bus.subscribe().pipe(
-      Stream.provideService(Location.Service, Context.get(context, Location.Service)),
-      Stream.runForEach((event) => Effect.sync(() => events.push({ type: event.type, data: event.data }))),
-      Effect.forkIn(scope, { startImmediately: true }),
-    )
-    const mcp = Context.get(context, Mcp.Service)
-    const status = (name: string) =>
-      mcp.servers().pipe(Effect.map((servers) => servers.find((server) => server.name === name)?.status))
-    return {
-      directory,
-      mcp,
-      forms: Context.get(context, Form.Service),
-      skills: Context.get(context, Skill.Service),
-      commands: Context.get(context, Command.Service),
-      tools: Context.get(context, Tool.Service),
-      mcpTool: Context.get(context, McpTool.Service),
-      events,
-      /** The events of one kind this Location saw, decoded, with where they fall among all its events. */
-      published: <A>(definition: {
-        readonly type: string
-        readonly data: Schema.Codec<A, unknown>
-      }): Array<{ readonly position: number; readonly data: A }> =>
-        events.flatMap((event, position) =>
-          event.type === definition.type
-            ? Option.toArray(Schema.decodeUnknownOption(definition.data)(event.data)).map((data) => ({
-                position,
-                data,
-              }))
-            : [],
+    const open = Effect.fnUntraced(function* (input: Open = {}) {
+      const directory = AbsolutePath.make(input.directory ?? DIRECTORIES[0])
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const document = (configuration: Configuration) =>
+        new Document({
+          type: "document",
+          info: new Info({
+            username: configuration.username,
+            policies: [...(configuration.policies ?? [])],
+            mcp: new ConfigMCP.Info({ timeout: configuration.timeout, servers: configuration.servers ?? {} }),
+          }),
+        })
+      const config = yield* Layer.build(Config.testLayer([document(input)]))
+      const context = yield* Layer.buildWithScope(
+        AppNodeBuilder.build(
+          LayerNode.group([
+            Mcp.node,
+            KV.node,
+            Form.node,
+            Skill.node,
+            Command.node,
+            Location.node,
+            Tool.node,
+            McpTool.node,
+            plugins(!input.unconfigured),
+          ]),
+          [
+            database,
+            KV.node.replace(Layer.succeed(KV.Service, input.kv ? input.kv(kv) : kv)),
+            Permission.node.replace(input.permission ?? permissionLayer()),
+            Image.node.replace(imagePassthrough),
+            Global.node.replace(Global.layerWith({ data: (yield* tmpdirScoped()).path })),
+            Bus.node.replace(Layer.succeed(Bus.Service, bus)),
+            Credential.node.replace(Layer.succeed(Credential.Service, credentials)),
+            McpPool.node.replace(Layer.succeed(McpPool.Service, pool)),
+            Config.node.replace(Layer.succeed(Config.Service, Context.get(config, Config.Service))),
+            Flag.node.replace(Flag.testLayer([], { overrides: input.flags ?? "mcp_skills" })),
+            Location.node.replace(Layer.succeed(Location.Service, Location.Service.of(location({ directory })))),
+            Environment.node.replace(input.environment ?? hostEnvironmentLayer),
+            Integration.node.replace(input.integration ?? integration()),
+          ],
         ),
-      run,
-      status,
-      /** Waits until the server is no longer pending, and returns its status. */
-      settled: (name: string) =>
-        first(
-          `${name} to settle`,
-          status(name).pipe(Effect.map((value) => Option.toArray(Option.fromNullishOr(value && settledOf(value))))),
-        ),
-      /** Replaces the config and announces it, as editing a config file does. */
-      configure: (configuration: Configuration) =>
-        Context.get(config, Config.Test)
-          .setEntries([document(configuration)])
-          .pipe(Effect.andThen(run(bus.publish(Event.Updated, {}))), Effect.asVoid),
-      /** Closes the Location as eviction does. */
-      close: State.shutdown(Scope.close(scope, Exit.void)),
-    }
+        scope,
+      )
+      const run = <A, E>(effect: Effect.Effect<A, E, Location.Service>) =>
+        effect.pipe(Effect.provideService(Location.Service, Context.get(context, Location.Service)))
+      // Every event this Location sees, in order.
+      const events: Array<{ readonly type: string; readonly data: unknown }> = []
+      yield* bus.subscribe().pipe(
+        Stream.provideService(Location.Service, Context.get(context, Location.Service)),
+        Stream.runForEach((event) => Effect.sync(() => events.push({ type: event.type, data: event.data }))),
+        Effect.forkIn(scope, { startImmediately: true }),
+      )
+      const mcp = Context.get(context, Mcp.Service)
+      const status = (name: string) =>
+        mcp.servers().pipe(Effect.map((servers) => servers.find((server) => server.name === name)?.status))
+      return {
+        directory,
+        mcp,
+        kv: Context.get(context, KV.Service),
+        forms: Context.get(context, Form.Service),
+        skills: Context.get(context, Skill.Service),
+        commands: Context.get(context, Command.Service),
+        tools: Context.get(context, Tool.Service),
+        mcpTool: Context.get(context, McpTool.Service),
+        events,
+        /** The events of one kind this Location saw, decoded, with where they fall among all its events. */
+        published: <A>(definition: {
+          readonly type: string
+          readonly data: Schema.Codec<A, unknown>
+        }): Array<{ readonly position: number; readonly data: A }> =>
+          events.flatMap((event, position) =>
+            event.type === definition.type
+              ? Option.toArray(Schema.decodeUnknownOption(definition.data)(event.data)).map((data) => ({
+                  position,
+                  data,
+                }))
+              : [],
+          ),
+        run,
+        status,
+        /** Waits until the server is no longer pending, and returns its status. */
+        settled: (name: string) =>
+          first(
+            `${name} to settle`,
+            status(name).pipe(Effect.map((value) => Option.toArray(Option.fromNullishOr(value && settledOf(value))))),
+          ),
+        /** Replaces the config and announces it, as editing a config file does. */
+        configure: (configuration: Configuration) =>
+          Context.get(config, Config.Test)
+            .setEntries([document(configuration)])
+            .pipe(Effect.andThen(run(bus.publish(Event.Updated, {}))), Effect.asVoid),
+        /** Closes the Location as eviction does. */
+        close: State.shutdown(Scope.close(scope, Exit.void)),
+      }
+    })
+
+    return { bus, credentials, pool, open }
   })
 
-  return { bus, credentials, pool, open }
-})
+export const world = makeWorld()
+export const worldWith = makeWorld
 
 export type World = Effect.Success<typeof world>
 export type Place = Effect.Success<ReturnType<World["open"]>>

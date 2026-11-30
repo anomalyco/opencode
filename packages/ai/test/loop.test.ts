@@ -22,7 +22,7 @@ const read_file = tool({
   name: "read_file",
   description: "Read a file.",
   input: Schema.Struct({ path: Schema.String }),
-  success: Schema.String,
+  output: Schema.String,
   execute: ({ path }) =>
     path === "missing.txt" ? new ToolFailure({ message: `No such file: ${path}` }) : Effect.succeed("hello"),
 })
@@ -119,7 +119,7 @@ describe("ai.loop", () => {
     }),
   )
 
-  it.effect("runs Promise tools, validating success and projecting toModelOutput", () =>
+  it.effect("runs Promise tools, validating output and projecting toModelOutput", () =>
     Effect.gen(function* () {
       const client = yield* TestLLM.Test
       yield* client.push(
@@ -133,7 +133,7 @@ describe("ai.loop", () => {
         name: "add",
         description: "Add two numbers.",
         input: Schema.Struct({ a: Schema.Number, b: Schema.Number }),
-        success: Schema.Number,
+        output: Schema.Number,
         execute: async ({ a, b }) => (a < 0 ? "negative" : a + b) as number,
         toModelOutput: ({ output }) => [{ type: "text", text: `sum=${output}` }],
       })
@@ -143,7 +143,7 @@ describe("ai.loop", () => {
       expect(Array.from(events).filter(LLMEvent.is.toolResult)).toEqual([
         expect.objectContaining({ id: "call-1", result: { type: "text", value: "sum=5" } }),
         expect.objectContaining({
-          result: { type: "error", value: expect.stringContaining("invalid value for its success schema") },
+          result: { type: "error", value: expect.stringContaining("invalid value for its output schema") },
         }),
       ])
     }),

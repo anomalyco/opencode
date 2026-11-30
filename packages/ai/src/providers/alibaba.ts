@@ -153,11 +153,11 @@ export const embeddingModel = (id: string, settings: Settings) => {
 }
 
 function config(input: Settings<Config["providerOptions"]>) {
-  const { body, ...rest } = input
+  const { body, headers, ...rest } = input
   return {
     ...rest,
-    http: body === undefined ? undefined : { body },
-    providerOptions: Struct.omit(rest, ["apiKey", "baseURL", "headers", "region", "workspaceID"]),
+    http: { headers, body },
+    providerOptions: Struct.omit(rest, ["apiKey", "baseURL", "region", "workspaceID"]),
   }
 }
 

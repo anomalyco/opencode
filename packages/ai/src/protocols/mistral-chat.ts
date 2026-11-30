@@ -622,7 +622,7 @@ const appendTools = Effect.fnUntraced(function* (
       "Mistral Chat tool call delta is missing a name",
     )
     if (ToolStream.isError(result)) return yield* result
-    if (result.events.length > 0) state = { ...state, lifecycle: Lifecycle.stepStart(state.lifecycle, events) }
+    if (result.events.length > 0) state = { ...state, lifecycle: Lifecycle.start(state.lifecycle) }
     events.push(...result.events)
     const pendingTools = { ...state.pendingTools }
     delete pendingTools[key]
@@ -720,7 +720,7 @@ const finishEvents = Effect.fnUntraced(function* (state: ParserState) {
     })
   const events: LLMEvent[] = []
   const closed = closeActive(state, events)
-  const lifecycle = closed.completedTools.length > 0 ? Lifecycle.stepStart(closed.lifecycle, events) : closed.lifecycle
+  const lifecycle = closed.completedTools.length > 0 ? Lifecycle.start(closed.lifecycle) : closed.lifecycle
   events.push(...closed.completedTools)
   const reason =
     state.finish.reason === "stop" && closed.completedTools.some(LLMEvent.is.toolCall)

@@ -494,7 +494,7 @@ describe("OpenAI Responses route", () => {
           model: OpenAI.configure({
             baseURL: "https://api.openai.test/v1/",
             apiKey: "test",
-            headers: { "openai-beta": "custom-protocol" },
+            http: { headers: { "openai-beta": "custom-protocol" } },
           }).responses("gpt-4.1-mini"),
           prompt: "Say hello.",
         }),
@@ -1090,8 +1090,8 @@ describe("OpenAI Responses route", () => {
         ai.request({
           model: OpenAI.configure({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).responses("gpt-4.1-mini"),
           prompt: "Say hello.",
-          headers: { "x-request": "request" },
           http: {
+            headers: { "x-request": "request" },
             body: {
               model: "overlaid-model",
               metadata: { source: "overlay" },
@@ -1562,7 +1562,7 @@ describe("OpenAI Responses route", () => {
         model: Azure.configure({
           baseURL: "https://opencode-test.openai.azure.com/openai/",
           apiKey: "azure-key",
-          headers: { authorization: "Bearer stale" },
+          http: { headers: { authorization: "Bearer stale" } },
         }).responses("gpt-4.1-mini"),
       }).pipe(
         Effect.provide(
@@ -2335,19 +2335,10 @@ describe("OpenAI Responses route", () => {
 
       expect(response.text).toBe("Hello!")
       expect(response.events).toEqual([
-        { type: "step-start", index: 0 },
         { type: "text-start", id: "msg_1", providerMetadata: { openai: { itemId: "msg_1" } } },
         { type: "text-delta", id: "msg_1", text: "Hello" },
         { type: "text-delta", id: "msg_1", text: "!" },
         { type: "text-end", id: "msg_1" },
-        {
-          type: "step-finish",
-          index: 0,
-          reason: "stop",
-          raw: undefined,
-          providerMetadata: { openai: { responseId: "resp_1", serviceTier: "default" } },
-          usage,
-        },
         {
           type: "finish",
           reason: "stop",
@@ -3024,14 +3015,12 @@ describe("OpenAI Responses route", () => {
       expect(response.reasoning).toBe("thinking")
       expect(response.text).toBe("Hello")
       expect(response.events).toMatchObject([
-        { type: "step-start", index: 0 },
         { type: "reasoning-start", id: "rs_1:0" },
         { type: "reasoning-delta", id: "rs_1:0", text: "thinking" },
         { type: "text-start", id: "msg_1" },
         { type: "text-delta", id: "msg_1", text: "Hello" },
         { type: "reasoning-end", id: "rs_1:0" },
         { type: "text-end", id: "msg_1" },
-        { type: "step-finish", index: 0, reason: "stop", raw: undefined },
         { type: "finish", reason: "stop", raw: undefined },
       ])
       expect(response.events.filter((event) => event.type === "finish")).toHaveLength(1)
@@ -3229,7 +3218,6 @@ describe("OpenAI Responses route", () => {
 
       expect(response.reasoning).toBe("FirstSecond")
       expect(response.events).toMatchObject([
-        { type: "step-start", index: 0 },
         {
           type: "reasoning-start",
           id: "rs_1:0",
@@ -3248,7 +3236,6 @@ describe("OpenAI Responses route", () => {
           id: "rs_1:1",
           providerMetadata: { openai: { itemId: "rs_1", reasoningEncryptedContent: "encrypted-state" } },
         },
-        { type: "step-finish", index: 0, reason: "stop", raw: undefined },
         { type: "finish", reason: "stop", raw: undefined },
       ])
     }),
@@ -4270,7 +4257,6 @@ describe("OpenAI Responses route", () => {
       })
 
       expect(response.events).toEqual([
-        { type: "step-start", index: 0 },
         {
           type: "tool-input-start",
           id: "call_1",
@@ -4304,14 +4290,6 @@ describe("OpenAI Responses route", () => {
           input: { query: "weather" },
           providerExecuted: undefined,
           providerMetadata: { openai: { itemId: "fc_item_1" } },
-        },
-        {
-          type: "step-finish",
-          index: 0,
-          reason: "tool-calls",
-          raw: undefined,
-          usage,
-          providerMetadata: undefined,
         },
         {
           type: "finish",

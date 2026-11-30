@@ -73,12 +73,10 @@ const client = Layer.mock(LLMClient.Service)({
       requests.push(request)
       options.push(requestOptions)
       const response = LLMResponse.fromEvents([
-        LLMEvent.stepStart({ index: 0 }),
         LLMEvent.textStart({ id: "generate" }),
         LLMEvent.textDelta({ id: "generate", text: "Transient answer" }),
         LLMEvent.textEnd({ id: "generate" }),
-        LLMEvent.stepFinish({
-          index: 0,
+        LLMEvent.finish({
           reason: "stop",
           usage: {
             inputTokens: 100,
@@ -88,7 +86,6 @@ const client = Layer.mock(LLMClient.Service)({
             cacheWriteInputTokens: 10,
           },
         }),
-        LLMEvent.finish({ reason: "stop" }),
       ])
       if (!response) throw new Error("Incomplete generate response")
       return response
@@ -364,7 +361,7 @@ it.effect(
       expect(requests).toHaveLength(1)
       expect(requests[0]?.model).toBe(model)
       expect(requests[0]?.system.map((part) => part.text)).toContain("Initial context")
-      expect(requests[0]?.headers).toMatchObject({ "X-Session-Id": sessionID })
+      expect(requests[0]?.http?.headers).toMatchObject({ "X-Session-Id": sessionID })
       expect(requests[0]?.affinity).toBe(sessionID)
       const instructionUpdates = requests[0]?.messages.flatMap((message) =>
         message.role === "system"
