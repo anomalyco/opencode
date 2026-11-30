@@ -16,7 +16,7 @@ import {
 import path from "path"
 import { stat } from "fs/promises"
 import { fileURLToPath } from "url"
-import type { Page } from "@opencode/plugin/tui/context"
+import type { MarkdownPreprocessor, Page } from "@opencode/plugin/tui/context"
 import { Host } from "@opencode/plugin/host"
 import { resolveSlots, type Claim } from "./structure"
 import { createStore, produce, reconcile as reconcileStore, unwrap } from "solid-js/store"
@@ -77,7 +77,7 @@ type Registration = {
   routes: Record<string, Page>
   slots: Record<string, RegisteredSlot>
   markdown: Record<string, MarkdownCodeBlockRenderer>
-  preprocessors: Record<string, import("@opencode/plugin/tui/context").MarkdownPreprocessor>
+  preprocessors: Record<string, MarkdownPreprocessor>
   cleanups: Dispose[]
 }
 
@@ -143,10 +143,14 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
   const markdown = createMarkdownRenderer(() =>
     Object.values(store.registrations).flatMap((registration) => (registration.active ? [registration.markdown] : [])),
   )
-  const preprocessMarkdown = createMarkdownPreprocessor(() =>
-    Object.values(store.registrations).flatMap((registration) =>
-      registration.active ? [Object.values(registration.preprocessors)] : [],
-    ),
+  const preprocessMarkdown = createMarkdownPreprocessor(
+    () =>
+      Object.entries(store.registrations).flatMap(([id, registration]) =>
+        registration.active
+          ? [Object.values(registration.preprocessors).map((preprocess) => ({ id, preprocess }))]
+          : [],
+      ),
+    (id, error) => log.warn("a markdown preprocessor threw", { id, error: errorMessage(error) }),
   )
   const clearContributions = (id: string) => {
     setStore("registrations", id, "routes", reconcileStore({}))
@@ -174,7 +178,7 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
         set: (
           kind: "routes" | "slots" | "markdown" | "preprocessors",
           name: string,
-          value: Page | RegisteredSlot | MarkdownCodeBlockRenderer | import("@opencode/plugin/tui/context").MarkdownPreprocessor,
+          value: Page | RegisteredSlot | MarkdownCodeBlockRenderer | MarkdownPreprocessor,
         ) => setStore("registrations", id, kind, name, () => value),
         remove: (kind, name) =>
           setStore(

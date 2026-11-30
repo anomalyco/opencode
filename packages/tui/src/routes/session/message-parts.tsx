@@ -227,6 +227,7 @@ export function TextPart(props: {
           renderBlock={plugins.markdown()}
           content={plugins.preprocessMarkdown(props.part.text.trim(), {
             streaming: props.message.time.completed === undefined,
+            sessionID: ctx.sessionID,
             messageID: props.message.id,
             partID: props.partID,
           })}
