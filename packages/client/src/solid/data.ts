@@ -834,6 +834,10 @@ export function createData(config: CreateDataInput) {
   }
 
   function handleEvent(event: OpenCodeEvent) {
+    if ((event.type === "session.tool.success" || event.type === "session.tool.failed") && event.data.resultPosition)
+      message.editAssistant(event.data.sessionID, event.data.resultPosition.messageID, (assistant) => {
+        ;(assistant.hostedResultIDs ??= []).push(event.data.id)
+      })
     switch (event.type) {
       case "server.connected": {
         const updates = new Map<string, DataSessionStatus | undefined>()
@@ -1275,6 +1279,7 @@ export function createData(config: CreateDataInput) {
           }
           tool.executed = event.data.executed || tool.executed === true
           if (event.data.native) tool.native = { ...tool.native, ...event.data.native }
+          if (event.data.resultPosition !== undefined) tool.resultIndex = event.data.resultPosition?.index ?? null
           tool.time.completed = event.created
         })
         return
@@ -1290,6 +1295,7 @@ export function createData(config: CreateDataInput) {
           }
           tool.executed = event.data.executed || tool.executed === true
           if (event.data.native) tool.native = { ...tool.native, ...event.data.native }
+          if (event.data.resultPosition !== undefined) tool.resultIndex = event.data.resultPosition?.index ?? null
           tool.time.completed = event.created
         })
         return

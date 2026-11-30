@@ -24,7 +24,7 @@ import { SessionSchema } from "../schema.js"
 import { toSessionError } from "../to-session-error.js"
 import { SessionUsage } from "../usage.js"
 import { SessionRunnerModel } from "./model.js"
-import { createLLMEventPublisher } from "./publish-llm-event.js"
+import { createLLMEventPublisher, type DeferredHostedCall } from "./publish-llm-event.js"
 import { SessionRunnerRetry } from "./retry.js"
 
 export type Outcome = Data.TaggedEnum<{
@@ -50,6 +50,7 @@ interface Input {
   readonly assistantMessageID: SessionMessage.ID
   readonly agent: Agent.ID
   readonly model: SessionRunnerModel.Resolved
+  readonly deferred?: readonly DeferredHostedCall[]
   readonly prepared: Omit<SessionModelRequest.Prepared, "event">
   /** Set when this attempt runs because an earlier one in the step scheduled a retry. */
   readonly retryAttempt?: number
@@ -63,6 +64,33 @@ interface Input {
   readonly endsTurnTool?: string
   /** The runner owns compaction policy; the attempt invokes it only before durable output. */
   readonly recoverOverflow: Effect.Effect<boolean>
+}
+
+/** Recover only unanswered server calls in this model's current mixed-tool exchange. */
+export const deferredHostedCalls = (
+  history: readonly SessionMessage.Info[],
+  model: SessionRunnerModel.Resolved,
+  assistantMessageID: SessionMessage.ID,
+) => {
+  if (model.model.route.protocol !== "anthropic-messages") return
+  const calls: DeferredHostedCall[] = []
+  for (let i = history.length - 1; i >= 0; i--) {
+    const message = history[i]
+    if (message.type === "system") continue
+    if (message.type !== "assistant") break
+    if (message.id === assistantMessageID) continue
+    if (
+      message.finish !== "tool-calls" ||
+      message.rawFinish !== "tool_use" ||
+      message.model.providerID !== model.ref.providerID ||
+      message.model.id !== model.ref.id
+    )
+      break
+    for (const part of message.content)
+      if (part.type === "tool" && part.executed && part.state.status === "running")
+        calls.push({ id: part.id, name: part.name, messageID: message.id })
+  }
+  return calls
 }
 
 const TOOLS_INTERRUPTED = { type: "aborted", message: "Tool execution interrupted" } as const
@@ -91,12 +119,15 @@ export const make = Effect.gen(function* () {
       "gen_ai.agent.name": input.agent,
       ...(input.retryAttempt === undefined ? {} : { "opencode.retry.attempt": input.retryAttempt }),
     })
+    const anthropic = input.model.model.route.protocol === "anthropic-messages"
     const publisher = createLLMEventPublisher(bus, {
       sessionID: input.sessionID,
       assistantMessageID: input.assistantMessageID,
       agent: input.agent,
       model: input.model.ref,
       providerMetadataKey: input.model.model.route.providerMetadataKey ?? input.model.model.provider,
+      anthropic,
+      deferred: input.deferred,
       pendingSnapshot: Fiber.join(pendingStartSnapshot),
       started,
     })
@@ -174,14 +205,17 @@ export const make = Effect.gen(function* () {
         const stream = yield* restore(providerStream).pipe(Effect.exit)
         const streamFailure = Option.getOrUndefined(Exit.findErrorOption(stream))
         const streamInterrupted = Exit.hasInterrupts(stream)
-        // Cancelled before the start snapshot existed: record nothing, as when the capture preceded the request.
+        // No new step to record before the start snapshot, but a user's stop still closes earlier deferred calls.
         if (
           Exit.isFailure(stream) &&
           streamInterrupted &&
           !publisher.hasStarted() &&
           !pendingStartSnapshot.pollUnsafe()
-        )
+        ) {
+          if (input.interruption?.() === "user" || !input.handoffPrepared?.())
+            for (const call of input.deferred ?? []) yield* publisher.failTool(call.id, TOOLS_INTERRUPTED)
           return yield* Effect.failCause(stream.cause)
+        }
         if (publisher.hasStarted()) yield* publisher.streamed()
         if (streamInterrupted) yield* stopTools
         const fibers = toolRuns.map((run) => run.fiber)
@@ -282,13 +316,27 @@ export const make = Effect.gen(function* () {
             : recorded.providerFailed
               ? TOOLS_INTERRUPTED
               : undefined
+        if (!toolFailure && !llmFailure && Exit.isFailure(stream))
+          for (const call of input.deferred ?? [])
+            yield* publisher.failTool(call.id, toSessionError(Cause.squash(stream.cause)))
         if (toolFailure) yield* publisher.failUnsettledTools(toolFailure)
         if (interrupted) yield* publisher.failAssistant(STEP_INTERRUPTED)
 
         // Parsers may leave unfinished calls without an execution event.
         if (llmError || (Exit.isSuccess(stream) && !recorded.providerFailed)) {
-          const missing = yield* publisher.failUnsettledTools(RESULT_MISSING, "hosted")
-          if (missing && !llmError && !recorded.finish) yield* publisher.failAssistant(RESULT_MISSING)
+          // Messages runs these server calls only after receiving the parallel client tool results.
+          const defer =
+            anthropic &&
+            !toolFailure &&
+            !llmError &&
+            recorded.finish?.rawFinish === "tool_use" &&
+            toolRuns.length > 0 &&
+            !endsTurn &&
+            input.prepared.request.toolChoice?.type !== "none"
+          if (!defer) {
+            const missing = yield* publisher.failUnsettledTools(RESULT_MISSING, "hosted")
+            if (missing && !llmError && !recorded.finish) yield* publisher.failAssistant(RESULT_MISSING)
+          }
           yield* publisher.failIncompleteTools()
         }
 

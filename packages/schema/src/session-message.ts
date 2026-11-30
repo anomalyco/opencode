@@ -7,7 +7,7 @@ import { Location } from "./location.js"
 import { Model } from "./model.js"
 import { Project } from "./project.js"
 import { Attachment, Prompt } from "./prompt.js"
-import { DateTimeUtcFromMillis, PositiveInt, RelativePath, statics } from "./schema.js"
+import { DateTimeUtcFromMillis, NonNegativeInt, PositiveInt, RelativePath, statics } from "./schema.js"
 import { ascending } from "./identifier.js"
 import { Shell as ShellSchema } from "./shell.js"
 import { FinishReason } from "./llm.js"
@@ -168,6 +168,10 @@ export const ToolState = Schema.Union([ToolStateStreaming, ToolStateRunning, Too
 )
 export type ToolState = ToolStateStreaming | ToolStateRunning | ToolStateCompleted | ToolStateError
 
+/** The actual response block, or null when a deferred call was closed without one. */
+export const HostedResultPosition = Schema.NullOr(Schema.Struct({ messageID: ID, index: NonNegativeInt }))
+export type HostedResultPosition = typeof HostedResultPosition.Type
+
 export interface AssistantTool extends Schema.Schema.Type<typeof AssistantTool> {}
 export const AssistantTool = Schema.Struct({
   type: Schema.tag("tool"),
@@ -175,6 +179,8 @@ export const AssistantTool = Schema.Struct({
   name: Schema.String,
   executed: Schema.Boolean.pipe(optional),
   native: Native.pipe(optional),
+  /** Wire block index in the assistant response that lists this call in `hostedResultIDs`. */
+  resultIndex: Schema.NullOr(NonNegativeInt).pipe(optional),
   state: ToolState,
   time: Schema.Struct({
     created: DateTimeUtcFromMillis,
@@ -227,6 +233,7 @@ export const Assistant = Schema.Struct({
   model: Model.Ref,
   /** Read by the session search index's SQL (`packages/core/src/session/search-index.ts`); a rename needs its `Version` bumped. */
   content: AssistantContent.pipe(Schema.Array),
+  hostedResultIDs: Schema.Array(Schema.String).pipe(optional),
   snapshot: Schema.Struct({
     start: Snapshot.ID.pipe(optional),
     end: Snapshot.ID.pipe(optional),

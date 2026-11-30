@@ -2295,6 +2295,7 @@ export type SessionToolSuccess = {
     metadata?: { [x: string]: JsonValue }
     executed: boolean
     native?: SessionMessageNative1
+    resultPosition?: { messageID: SessionMessageID; index: number } | null
   }
 }
 
@@ -2314,6 +2315,7 @@ export type SessionToolFailed = {
     metadata?: { [x: string]: JsonValue }
     executed: boolean
     native?: SessionMessageNative1
+    resultPosition?: { messageID: SessionMessageID; index: number } | null
   }
 }
 
@@ -2837,6 +2839,7 @@ export type SessionMessageAssistantTool = {
   name: string
   executed?: boolean
   native?: SessionMessageNative
+  resultIndex?: number | null
   state:
     | SessionMessageToolStateStreaming
     | SessionMessageToolStateRunning
@@ -2859,6 +2862,7 @@ export type SessionMessageAssistantTool1 = {
   name: string
   executed?: boolean
   native?: SessionMessageNative1
+  resultIndex?: number | null
   state:
     | SessionMessageToolStateStreaming
     | SessionMessageToolStateRunning1
@@ -2949,6 +2953,7 @@ export type SessionMessageAssistant = {
   agent: AgentID
   model: ModelRef
   content: Array<SessionMessageAssistantText | SessionMessageAssistantReasoning | SessionMessageAssistantTool>
+  hostedResultIDs?: Array<string>
   snapshot?: { start?: SnapshotID; end?: SnapshotID; files?: Array<RelativePath> }
   finish?: "stop" | "length" | "tool-calls" | "content-filter" | "error" | "unknown"
   rawFinish?: string

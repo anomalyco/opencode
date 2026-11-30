@@ -309,6 +309,7 @@ const layer = Layer.effect(
             assistantMessageID,
             agent: loaded.agent.id,
             model: loaded.model,
+            deferred: SessionStep.deferredHostedCalls(loaded.messages, loaded.model, assistantMessageID),
             prepared: {
               ...prepared,
               // A tool call can arrive during a reload; its permission check reads the session's agent.

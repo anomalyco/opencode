@@ -4418,6 +4418,112 @@ describe("SessionRunnerLLM", () => {
     ])
   })
 
+  scenario("replays deferred Anthropic results in the response that returned them", function* (s) {
+    s.currentModel = LanguageModel.make({ id: "claude-opus-5", provider: "anthropic", route: AnthropicMessages.route })
+    const found = [{ type: "web_search_result", url: "https://example.com", title: "Found", encrypted_content: "abc" }]
+    const error = { type: "web_search_tool_result_error", error_code: "max_uses_exceeded" }
+    const search = (id: string, value: typeof found | typeof error) =>
+      LLMEvent.toolResult({
+        id,
+        name: "web_search",
+        providerExecuted: true,
+        result: { type: Array.isArray(value) ? "json" : "error", value },
+        providerMetadata: { anthropic: { blockType: "web_search_tool_result", result: value } },
+      })
+    yield* s.llm.push(
+      TestLLM.complete(
+        { reason: { normalized: "tool-calls", raw: "tool_use" }, usage: {} },
+        hostedCall("srv_a", "first"),
+        LLMEvent.toolCall({ id: "client", name: "echo", input: { text: "alpha" } }),
+        hostedCall("srv_b", "second"),
+      ),
+      TestLLM.stop(
+        search("srv_b", error),
+        LLMEvent.textStart({ id: "text" }),
+        LLMEvent.textDelta({ id: "text", text: "Between results" }),
+        LLMEvent.textEnd({ id: "text" }),
+        search("srv_a", found),
+      ),
+    )
+    yield* s.runPrompt("Search twice and echo")
+    expect(s.executions).toEqual(["alpha"])
+    expect(s.requests).toHaveLength(2)
+    const prefix = [
+      { role: "user" },
+      {
+        role: "assistant",
+        content: [
+          { type: "server_tool_use", id: "srv_a", input: { query: "first" } },
+          { type: "tool_use", id: "client" },
+          { type: "server_tool_use", id: "srv_b", input: { query: "second" } },
+        ],
+      },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "client", content: "alpha" }] },
+    ]
+    expect((yield* compileRequest(s.requests[1]!)).body.messages).toMatchObject(prefix)
+    yield* replaySessionProjection(sessionID)
+    expect(requireAssistant(yield* s.context).content).toMatchObject([
+      { id: "srv_a", state: { status: "completed" }, native: { result: found } },
+      { id: "client", state: { status: "completed" } },
+      { id: "srv_b", state: { status: "error" }, native: { result: error } },
+    ])
+    yield* s.runPrompt("Again")
+    expect((yield* compileRequest(s.requests[2]!)).body.messages).toMatchObject([
+      ...prefix,
+      {
+        role: "assistant",
+        content: [
+          { type: "web_search_tool_result", tool_use_id: "srv_b", content: error },
+          { type: "text", text: "Between results" },
+          { type: "web_search_tool_result", tool_use_id: "srv_a", content: found },
+        ],
+      },
+      { role: "user" },
+    ])
+  })
+
+  for (const failure of ["rejected", "orphan"] as const) {
+    scenario(`closes deferred Anthropic calls without inventing a result on a ${failure} continuation`, function* (s) {
+      s.currentModel = LanguageModel.make({
+        id: "claude-opus-5",
+        provider: "anthropic",
+        route: AnthropicMessages.route,
+      })
+      yield* s.llm.push(
+        TestLLM.complete(
+          { reason: { normalized: "tool-calls", raw: "tool_use" }, usage: {} },
+          hostedCall("pending", "search"),
+          LLMEvent.toolCall({ id: "client", name: "echo", input: { text: "alpha" } }),
+        ),
+        failure === "rejected"
+          ? Stream.fail(invalidRequest())
+          : TestLLM.stop(
+              LLMEvent.toolResult({
+                id: "unknown",
+                name: "web_search",
+                result: { type: "json", value: [] },
+                providerExecuted: true,
+              }),
+            ),
+      )
+      const exit = yield* s.runPrompt("Search and echo").pipe(Effect.exit)
+      if (Exit.isSuccess(exit)) throw new Error("Expected the continuation to fail")
+      expect(Cause.pretty(exit.cause)).toContain(
+        failure === "rejected" ? "Invalid request" : "Tool result before call: unknown",
+      )
+      yield* replaySessionProjection(sessionID)
+      expect(requireAssistant(yield* s.context).content[0]).toMatchObject({
+        id: "pending",
+        state: { status: "error" },
+        resultIndex: null,
+      })
+      yield* s.runPrompt("Next question")
+      expect(JSON.stringify((yield* compileRequest(s.requests[2]!)).body.messages)).not.toContain(
+        "web_search_tool_result",
+      )
+    })
+  }
+
   scenario("continues with reloaded history after durably settling one local tool call", function* (s) {
     yield* s.admit("Echo this")
 

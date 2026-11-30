@@ -358,6 +358,7 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
             if (match.state.status === "running") {
               match.executed = event.data.executed || match.executed === true
               if (event.data.native) match.native = { ...match.native, ...event.data.native }
+              if (event.data.resultPosition !== undefined) match.resultIndex = event.data.resultPosition?.index ?? null
               match.time.completed = created
               match.state = castDraft(
                 SessionMessage.ToolStateCompleted.make({
@@ -379,6 +380,7 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
             if (match.state.status === "streaming" || match.state.status === "running") {
               match.executed = event.data.executed || match.executed === true
               if (event.data.native) match.native = { ...match.native, ...event.data.native }
+              if (event.data.resultPosition !== undefined) match.resultIndex = event.data.resultPosition?.index ?? null
               match.time.completed = created
               match.state = castDraft(
                 SessionMessage.ToolStateError.make({
@@ -491,6 +493,17 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
       "session.revert.committed": () => Effect.void,
     }),
   )
+  if (
+    (event.type === SessionEvent.Tool.Success.type || event.type === SessionEvent.Tool.Failed.type) &&
+    event.data.resultPosition
+  )
+    return project(event).pipe(
+      Effect.andThen(
+        updateOwnedAssistant(event.data.resultPosition.messageID, (draft) => {
+          ;(draft.hostedResultIDs ??= []).push(event.data.id)
+        }),
+      ),
+    )
   return project(event)
 }
 
