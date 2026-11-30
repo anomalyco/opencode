@@ -5,7 +5,7 @@
   "upstream_head": "9268e29823012e527d1b5ed98e3201cbedaafb4c",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "02e72ebd58",
+  "rune_desktop_head": "dd4226a216",
   "post_1114_commit_count": 952,
   "post_1114_in_ledger": 351,
   "post_1114_skipped": 601,
@@ -20,11 +20,11 @@
   "pre_1114_carryover_rows": 15,
   "total_ledger_rows": 372,
   "status_counts": {
-    "have it": 270,
+    "have it": 272,
     "not applicable": 95,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 5
+    "missing": 3
   },
   "rows": [
     {
@@ -9256,19 +9256,18 @@
       ],
       "summary": "Starts OpenCode provider connection on an account sign-in screen with an API-key fallback link (and back-to-sign-in link on the API key form) plus an Open browser again button on the device-code waiting screen.",
       "size": "S",
-      "status": "missing",
+      "status": "have it",
       "rune_files": [
-        "features/connect/src/machine.rs",
-        "features/connect/src/steps/method.rs",
-        "features/connect/src/steps/key.rs",
-        "features/connect/src/steps/console.rs",
-        "crates/opencode-i18n/locales/official/en.json"
+        "features/connect/src/dialog.rs",
+        "features/connect/src/steps/mod.rs",
+        "features/connect/src/steps/auth.rs",
+        "crates/opencode-i18n/locales/official/en.json",
+        "apps/desktop/src/dialogs/connect.rs"
       ],
-      "status_evidence": "Not yet ported: features/connect still opens OpenCode on the generic method chooser and lacks console-start / console-key views and the Open browser again action on the Console device-code screen.",
+      "status_evidence": "Merged in #1815 (dev 5ac8b5e503, head 658a3eb73e, CI run 46391753168 green across guardrails + macOS/Win x64/Win arm64/Linux x64; Linux arm64 skipped): adds Body::ConsoleStart and Body::ConsoleKey, console_start and console_key views with Open Console link and Sign in instead button, Open browser again on ConsoleSignIn, official i18n keys, and --scene connect-console-{start,key,signin}. Verified headless on Windows x64 PR build (run 46387354256, 4/4 exit 0, peak <= 0.59 GiB): connect-console-start renders Connect OpenCode + Sign in with OpenCode + Use an API key instead, tapping console-api-key transitions to ConsoleKey (matching connect-console-key), and connect-console-signin renders ABCD-1234 + Copy sign-in link + Open browser again + Waiting for confirmation. Not run: real window, macOS, Linux.",
       "depends_on": "none",
       "risks": "none",
-      "workstream": "UPSTREAM",
-      "open_pr": "#1815"
+      "workstream": "UPSTREAM"
     },
     {
       "id": "UP-348",
@@ -9322,17 +9321,22 @@
       ],
       "summary": "Splits free models into a dedicated Free group listed last in the model picker, Manage Models dialog, and Settings Models page, keeping Console workspace providers grouped together and preserving OpenCode's collapse key when only free models exist.",
       "size": "M",
-      "status": "missing",
+      "status": "have it",
       "rune_files": [
-        "crates/session-view/src/pickers/",
+        "crates/opencode-kit/src/model/catalog.rs",
+        "crates/session-view/src/pickers/mod.rs",
+        "crates/session-view/src/pickers/host.rs",
+        "crates/session-view/src/pickers/dialog.rs",
+        "crates/session-view/src/pickers/drawer.rs",
+        "crates/session-view/src/pickers/manage.rs",
         "features/settings/src/pages/models.rs",
-        "crates/opencode-i18n/locales/official/en.json"
+        "crates/opencode-i18n/locales/official/en.json",
+        "apps/desktop/src/dialogs/model_picker/story.rs"
       ],
-      "status_evidence": "Not yet ported: model picker, Manage Models dialog, and Settings Models page do not yet separate free models into a trailing Free group.",
+      "status_evidence": "Merged in #1823 (dev dd4226a216, head 63550c0507, CI run 46392521495 green across guardrails + macOS/Win x64/Win arm64/Linux x64; Linux arm64 skipped): splits free models into a trailing Free group in the model picker, Manage Models dialog, and Settings Models page, preserving Console workspace provider grouping and OpenCode's collapse key when only free models exist; adds --scene model-picker-free-group, --scene manage-models-free-group, and --scene settings-models-free-group.",
       "depends_on": "none",
       "risks": "none",
-      "workstream": "UPSTREAM",
-      "open_pr": "#1823"
+      "workstream": "UPSTREAM"
     },
     {
       "id": "UP-350",
