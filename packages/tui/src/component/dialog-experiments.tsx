@@ -60,12 +60,7 @@ export function DialogExperiments() {
 
   const enabled = (experiment: Experiment) =>
     experiment.flag
-      ? flagEnabled({
-          key: experiment.flag,
-          experimental: config.data.experimental,
-          channel: app.channel,
-          overrides: process.env.OPENCODE_FLAGS,
-        })
+      ? flagEnabled(experiment.flag, config.data.experimental, app.channel)
       : (config.data.experimental?.[experiment.id] ?? experiment.default ?? false) === true
 
   const options = createMemo(() =>

@@ -15,13 +15,7 @@ import { SessionMessage } from "@opencode/schema/session-message"
 import { blockerStatus, pickBlockerView } from "./session-data"
 import { writeSessionOutput } from "./stream"
 import { createFragmentReconciler, fragmentRef, type FragmentReconciler } from "./stream-v2.fragment"
-import {
-  toolImageCommits,
-  toolVideoCommits,
-  userImageCommits,
-  userVideoCommits,
-  type ImageCommit,
-} from "./stream-v2.image"
+import { toolMediaCommits, userMediaCommits, type ImageCommit } from "./stream-v2.image"
 import { messagePrompt } from "./session.shared"
 import { createSubagentTracker, toolCommit, toolFinalPhase } from "./stream-v2.subagent"
 import { normalizeTool, toolOutputText } from "./tool"
@@ -618,10 +612,7 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
   ) => {
     const visible = state.messageIDs.has(messageID)
     state.messageIDs.add(messageID)
-    const images = freshImages(
-      [...userImageCommits(messageID, files), ...(input.richMedia ? userVideoCommits(messageID, files) : [])],
-      render,
-    )
+    const images = freshImages(userMediaCommits(messageID, files, input.richMedia), render)
     if (!render) return
     write([
       ...(!visible && showTools() ? skillCommits(messageID, skills) : []),
@@ -770,10 +761,7 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
     state.finishedTools.add(key)
     state.tools.delete(key)
     if (!sourcePending(key)) state.toolSources.delete(key)
-    const images = freshImages(
-      [...toolImageCommits(part, messageID), ...(input.richMedia ? toolVideoCommits(part, messageID) : [])],
-      render,
-    )
+    const images = freshImages(toolMediaCommits(part, messageID, input.richMedia), render)
     if (!render) return
     const phase = toolFinalPhase(part)
     if (part.state.status === "error" && delta)

@@ -37,17 +37,27 @@ export function toolImageCommits(part: SessionMessageAssistantTool, messageID: s
     }))
 }
 
-// Scrollback rows are static, so a video gets a one-line caption instead of a player.
-export function userVideoCommits(messageID: string, files: SessionMessageUser["files"]): ImageCommit[] {
-  return (files ?? [])
-    .filter((file) => file.mime.startsWith("video/"))
-    .map((file, index) => videoCommit("user", messageID, `video:${index}`, file.name ?? file.mention?.text))
+// Scrollback rows are static, so with rich media a video gets a one-line caption after the images instead of a player.
+export function userMediaCommits(messageID: string, files: SessionMessageUser["files"], richMedia?: boolean) {
+  const images = userImageCommits(messageID, files)
+  if (!richMedia) return images
+  return images.concat(
+    (files ?? [])
+      .filter((file) => file.mime.startsWith("video/"))
+      .map((file, index) => videoCommit("user", messageID, `video:${index}`, file.name ?? file.mention?.text)),
+  )
 }
 
-export function toolVideoCommits(part: SessionMessageAssistantTool, messageID: string): ImageCommit[] {
-  return toolDisplayContent(part.state)
-    .flatMap((content) => (content.type === "file" && content.mime.startsWith("video/") ? [content] : []))
-    .map((content, index) => videoCommit("tool", messageID, `prt_${part.id}:video:${index}`, content.name ?? undefined))
+export function toolMediaCommits(part: SessionMessageAssistantTool, messageID: string, richMedia?: boolean) {
+  const images = toolImageCommits(part, messageID)
+  if (!richMedia) return images
+  return images.concat(
+    toolDisplayContent(part.state)
+      .flatMap((content) => (content.type === "file" && content.mime.startsWith("video/") ? [content] : []))
+      .map((content, index) =>
+        videoCommit("tool", messageID, `prt_${part.id}:video:${index}`, content.name ?? undefined),
+      ),
+  )
 }
 
 function videoCommit(kind: "user" | "tool", messageID: string, partID: string, name: string | undefined): ImageCommit {

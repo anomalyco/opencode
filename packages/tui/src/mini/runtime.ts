@@ -793,12 +793,7 @@ async function runInteractiveRuntime(input: RunRuntimeInput, deps: RunRuntimeDep
         sessionID: state.sessionID,
         thinking: thinking(),
         tools: configState.current.tools === "show",
-        richMedia: flagEnabled({
-          key: "rich_media",
-          experimental: (await tuiConfigTask).experimental,
-          channel: input.host.channel,
-          overrides: process.env.OPENCODE_FLAGS,
-        }),
+        richMedia: flagEnabled("rich_media", (await tuiConfigTask).experimental, input.host.channel),
         replay: input.replay,
         replayLimit: input.replayLimit,
         footer,

@@ -22,7 +22,7 @@ export function isDiffImageFile(file: string) {
 /** The kind of working-tree preview a changed file gets; videos only with the `rich_media` flag. */
 export function diffMediaKind(file: string, richMedia: boolean) {
   if (isDiffImageFile(file)) return "image" as const
-  if (richMedia && /\.(mp4|mov|m4v)$/i.test(file)) return "video" as const
+  if (richMedia && mediaMime(file)?.startsWith("video/")) return "video" as const
 }
 
 export function DiffViewerImage(props: {
