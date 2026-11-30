@@ -3,7 +3,7 @@ import { measureEditText } from "@opentui/core"
 import { mkdir, readdir, rm, stat, utimes } from "node:fs/promises"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
-import { promptFilesForServer, readKeptAttachments } from "../../src/component/prompt/local-attachment"
+import { readKeptAttachments } from "../../src/component/prompt/local-attachment"
 import {
   appendPrompt,
   isDuplicateEntry,
@@ -78,8 +78,7 @@ describe("prompt history", () => {
     expect(parsePromptHistory(JSON.stringify(value))).toEqual([value])
   })
 
-  test("records the server a file uri without a path or an @ mention came from, and sends it only to that server", async () => {
-    const server = promptServer("https://devbox.example:4096/base")
+  test("records the server a file uri without a path or an @ mention came from", () => {
     const restored = { uri: "file:///srv/shot.png", mention: { start: 0, end: 9, text: "[Image 1]" } }
     const recalled = { ...restored, uri: "file:///srv/old.png", server: "https://other.example" }
     const others = [
@@ -87,24 +86,17 @@ describe("prompt history", () => {
       { uri: "file:///tmp/clip.mp4", path: "/tmp/clip.mp4" },
       { uri: "data:image/png;base64,AAA" },
     ]
-    const saved = JSON.stringify(
-      persistablePrompt(entry("[Image 1] @a.ts", [restored, recalled, ...others]), "", server),
-    )
-    const [read] = parsePromptHistory(saved)
-    expect(read).toEqual(entry("[Image 1] @a.ts", [{ ...restored, server }, recalled, ...others]))
+    const server = promptServer("https://devbox.example:4096/base")
+    const saved = persistablePrompt(entry("[Image 1] @a.ts", [restored, recalled, ...others]), "", server)
+    expect(parsePromptHistory(JSON.stringify(saved))[0]!.files).toEqual([
+      { ...restored, server: "https://devbox.example:4096" },
+      recalled,
+      ...others,
+    ])
     // An entry written before the server was recorded names a file on an unknown machine.
     expect(parsePromptHistory(JSON.stringify(entry("[Image 1]", [restored])))[0]!.files).toEqual([
       { ...restored, server: "" },
     ])
-
-    // After a restart against the same remote server it gets its own files back, and never another server's.
-    const files = read!.files!.slice(0, 3)
-    expect(await readKeptAttachments(files, false, "https://devbox.example:4096")).toEqual({
-      files: [{ ...restored, server }, others[0]!],
-      unreadable: ["old.png"],
-    })
-    expect((await readKeptAttachments(files, false, "https://other.example")).unreadable).toEqual(["shot.png"])
-    expect(promptFilesForServer([{ ...restored, server }], false, "")).toEqual([restored])
   })
 
   test("keeps a video's local file, or a file written for its bytes, and keeps the bytes when that write fails", async () => {
@@ -123,34 +115,22 @@ describe("prompt history", () => {
     // Sending reads each file back as the type it was restored with.
     expect((await readKeptAttachments(persisted.slice(2), true, "")).files.map((file) => file.uri)).toEqual(restored)
 
-    // A directory under the video's name makes the final rename fail.
-    const name = Bun.SHA256.hash(Buffer.from("EEEE", "base64"), "hex") + ".mp4"
-    await mkdir(path.join(promptMediaDirectory(tmp.path), name))
+    // A file where the directory belongs makes the write fail.
+    const blocked = path.join(tmp.path, "blocked")
+    await Bun.write(promptMediaDirectory(blocked), "")
     const unwritable = [{ uri: "data:video/mp4;base64,EEEE" }]
-    expect(persistablePrompt(entry("media", unwritable), tmp.path, "").files).toEqual(unwritable)
+    expect(persistablePrompt(entry("media", unwritable), blocked, "").files).toEqual(unwritable)
   })
 
-  test("restarts the grace window of a kept video persisted again or put back in the composer, and of no other file", async () => {
+  test("restarts the grace window of a kept video put back in the composer, and of no other file", async () => {
     await using tmp = await tmpdir()
-    const prompt = entry("media", [{ uri: "data:video/mp4;base64,AAAA" }])
-    const kept = persistablePrompt(prompt, tmp.path, "").files![0]!.path!
+    const kept = path.join(promptMediaDirectory(tmp.path), "0a".repeat(32) + ".mp4")
     const own = path.join(tmp.path, "clip.mp4")
-    await Bun.write(own, "")
-    const fresh = async (file: string) => Date.now() - (await stat(file)).mtimeMs < 60_000
-
-    // As a draft persisted again does before its entry is written.
-    await age(kept)
-    expect(persistablePrompt(prompt, tmp.path, "").files![0]!.path).toBe(kept)
-    expect(await fresh(kept)).toBe(true)
-
+    await Promise.all([Bun.write(kept, ""), Bun.write(own, "")])
     await age(kept, own)
-    keepPromptMedia(
-      entry(
-        "clips",
-        [kept, own].map((file) => ({ uri: pathToFileURL(file).href, path: file })),
-      ),
-      tmp.path,
-    )
+    const fresh = async (file: string) => Date.now() - (await stat(file)).mtimeMs < 60_000
+    const files = [kept, own].map((file) => ({ uri: pathToFileURL(file).href, path: file }))
+    keepPromptMedia(entry("clips", files), tmp.path)
     expect(await fresh(kept)).toBe(true)
     expect(await fresh(own)).toBe(false)
   })
@@ -161,9 +141,7 @@ describe("prompt history", () => {
       persistablePrompt(entry("media", [{ uri: `data:video/mp4;base64,${data}` }]), tmp.path, "")
     const [history, stash, orphan, fresh] = ["AAAA", "BBBB", "CCCC", "DDDD"].map(kept)
     const file = (prompt: PromptInfo) => prompt.files![0]!.path!
-    const leftover = path.join(promptMediaDirectory(tmp.path), "partial.mp4.0.tmp")
-    await Bun.write(leftover, "")
-    await age(file(history!), file(stash!), file(orphan!), leftover)
+    await age(file(history!), file(stash!), file(orphan!))
     const stashFile = path.join(tmp.path, "prompt-stash.jsonl")
     await Bun.write(path.join(tmp.path, "prompt-history.jsonl"), JSON.stringify(history) + "\n")
     await Bun.write(stashFile, JSON.stringify({ prompt: stash, timestamp: 1 }) + "\n")

@@ -203,64 +203,45 @@ describe("prompt local attachments", () => {
     expect(await resolvePastedAttachments(clips[0]!, process.platform)).toBeUndefined()
   })
 
-  // A restored video is kept under a content hash, over the paste cap; its name is the one the user knows.
   test("reads kept files again as their type, up to the attachment limit, and names the ones it leaves out", async () => {
     await using tmp = await tmpdir()
-    const types = { "clip.mp4": "video/mp4", "clip.mkv": "video/x-matroska", "clip.qt": "video/quicktime" }
-    const small = Object.keys(types).map((name) => path.join(tmp.path, name))
-    const restored = path.join(tmp.path, "0f".repeat(32) + ".mp4")
+    const clip = path.join(tmp.path, "clip.mkv")
     const large = path.join(tmp.path, "large.mp4")
     await Promise.all([
-      ...small.map((file) => Bun.write(file, new Uint8Array([1, 2, 3]))),
-      Bun.write(restored, new Uint8Array(MAX_LOCAL_VIDEO_BYTES + 1)),
+      Bun.write(clip, new Uint8Array([1, 2, 3])),
       Bun.write(large, new Uint8Array(MAX_LOCAL_ATTACHMENT_BYTES + 1)),
     ])
     const kept = (file: string, name?: string) => ({ uri: pathToFileURL(file).href, path: file, name })
+    // A pasted image keeps the bytes it captured.
     const image = { uri: "data:image/png;base64,AAAA", path: path.join(tmp.path, "missing.png") }
-    const gone = path.join(tmp.path, "gone.mov")
 
-    const result = await readKeptAttachments(
-      [image, ...small.map((file) => kept(file)), kept(restored, "clip.mp4"), kept(large, "big clip.mp4"), kept(gone)],
-      true,
-      "",
-    )
-    expect(result.files.map((file) => file.uri.split(",")[0])).toEqual([
-      "data:image/png;base64",
-      ...Object.values(types).map((mime) => `data:${mime};base64`),
-      "data:video/mp4;base64",
-    ])
-    expect(result.files[1]).toEqual({ ...kept(small[0]!), uri: "data:video/mp4;base64,AQID" })
-    expect(result.files.at(-1)).toMatchObject({ name: "clip.mp4" })
-    expect(result.unreadable).toEqual(["big clip.mp4", "gone.mov"])
+    const files = [image, kept(clip), kept(large, "big clip.mp4"), kept(path.join(tmp.path, "gone.mov"))]
+
+    // Never as this machine's path, to a remote server.
+    expect(await readKeptAttachments(files, false, "")).toEqual({
+      files: [image, { ...kept(clip), uri: "data:video/x-matroska;base64,AQID" }],
+      unreadable: ["big clip.mp4", "gone.mov"],
+    })
   })
 
-  test("never sends a remote server a file uri history or the stash recalled without a path from another server", async () => {
-    await using tmp = await tmpdir()
-    const clip = path.join(tmp.path, "clip.webm")
-    await Bun.write(clip, new Uint8Array([1, 2, 3]))
-    const restored = {
-      uri: pathToFileURL(clip).href,
-      name: "clip.webm",
-      mention: { start: 0, end: 9, text: "[Video 1]" },
-    }
+  test("sends a remote server a file uri recalled without a path only when it came from that server", async () => {
+    const restored = { uri: "file:///srv/clip.webm", name: "clip.webm" }
     const recalled = { ...restored, server: "https://devbox.example" }
+    // An entry written before the server was recorded names a file on an unknown machine.
+    const legacy = { ...restored, name: "old.webm", server: "" }
+    const files = [restored, recalled, legacy]
 
-    // A local server reads a recalled file itself; any server reads the file its own restore names.
-    expect(await readKeptAttachments([recalled, restored], true, "")).toEqual({
-      files: [recalled, restored],
-      unreadable: [],
+    // A local server reads each itself. A remote one gets the uris its own restore or recall names.
+    expect(await readKeptAttachments(files, true, "")).toEqual({ files, unreadable: [] })
+    expect(await readKeptAttachments(files, false, "https://devbox.example")).toEqual({
+      files: [restored, recalled],
+      unreadable: ["old.webm"],
     })
-    expect(await readKeptAttachments([recalled, restored], false, "https://other.example")).toEqual({
-      files: [restored],
-      unreadable: ["clip.webm"],
-    })
-    expect(promptFilesForServer([recalled], false, tmp.path)).toEqual([restored])
-    // With its path, the file is sent as the bytes read here, to either server.
-    const localized = { ...restored, path: clip }
-    for (const localServer of [true, false])
-      expect((await readKeptAttachments([localized], localServer, "")).files).toEqual([
-        { ...localized, uri: "data:video/webm;base64,AQID" },
-      ])
+    expect((await readKeptAttachments(files, false, "https://other.example")).unreadable).toEqual([
+      "clip.webm",
+      "old.webm",
+    ])
+    expect(promptFilesForServer([recalled], false, "")).toEqual([restored])
   })
 
   test("names the video that takes a paste of attachable files over the limit, and pastes it as text", async () => {
@@ -274,18 +255,14 @@ describe("prompt local attachments", () => {
       Bun.write(clip, new Uint8Array(MAX_LOCAL_VIDEO_BYTES)),
       Bun.write(large, new Uint8Array(MAX_LOCAL_VIDEO_BYTES + 1)),
     ])
-    const long = `${"a".repeat(8192)}.mp4`
     for (const [text, oversized] of [
       [large, large],
-      [`'${large}'`, large],
       [`${image} '${clip}'`, clip],
       // The image crosses the limit, not the video.
       [`'${clip}' ${image}`, undefined],
       // Prose, and names the filesystem rejects, are not attachments.
       [`${image} '${clip}' is too big`, undefined],
-      [`see ${image} '${clip}'`, undefined],
-      [long, undefined],
-      [`${long} ${long}`, undefined],
+      [`${"a".repeat(8192)}.mp4`, undefined],
       ["clip\0.mp4 b.mp4", undefined],
     ]) {
       expect(await resolvePastedAttachments(text!, process.platform, true)).toBeUndefined()

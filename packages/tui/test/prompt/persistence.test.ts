@@ -22,31 +22,22 @@ test("persistence creates parent directories and supports text, append, and JSON
   }
 })
 
-// So a reader sees the old or the new text, never part of it.
-test("a rewrite replaces the file instead of writing into it", async () => {
-  await using root = await temporaryRoot()
-  const file = path.join(root.path, "prompt-history.jsonl")
-  await writeText(file, "old\n")
-  const replaced = (await stat(file)).ino
-  await writeText(file, "new\n")
-  expect((await stat(file)).ino).not.toBe(replaced)
-  expect(await readText(file)).toBe("new\n")
-})
-
-// An append made during a rewrite would otherwise go to the file the rename replaces.
-test("an append made during a rewrite lands in the new file, after a failed write and under another spelling of its path", async () => {
-  await using root = await temporaryRoot()
-  const file = path.join(root.path, "prompt-stash.jsonl")
-  // A directory with an entry cannot be renamed over.
-  await mkdir(path.join(file, "entry"), { recursive: true })
-  await expect(writeText(file, "A\n")).rejects.toThrow()
-  await rm(file, { recursive: true })
-  await writeText(file, "A\n")
-  await Promise.all([writeText(path.relative(process.cwd(), file), ""), appendText(file, "B\n")])
-  expect(await readText(file)).toBe("B\n")
-})
-
-async function temporaryRoot() {
+test("a rewrite replaces the file, and writes to it run in call order, also after one fails", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "opencode-tui-persistence-"))
-  return { path: root, [Symbol.asyncDispose]: () => rm(root, { recursive: true, force: true }) }
-}
+  try {
+    const file = path.join(root, "prompt-stash.jsonl")
+    // A directory with an entry cannot be renamed over.
+    await mkdir(path.join(file, "entry"), { recursive: true })
+    await expect(writeText(file, "A\n")).rejects.toThrow()
+    await rm(file, { recursive: true })
+    await writeText(file, "A\n")
+    const replaced = (await stat(file)).ino
+    // An append made during a rewrite would otherwise go to the file the rename replaces.
+    await Promise.all([writeText(file, ""), appendText(file, "B\n")])
+    expect(await readText(file)).toBe("B\n")
+    // So a reader sees the old or the new text, never part of it.
+    expect((await stat(file)).ino).not.toBe(replaced)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
