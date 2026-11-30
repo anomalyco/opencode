@@ -40,7 +40,7 @@ describe("OpenAI Responses image generation recorded", () => {
 
       const result = response.events.find(LLMEvent.is.toolResult)
       expect(result).toBeDefined()
-      expect(result?.providerExecuted).toBe(true)
+      expect(result?.executor).toBe("provider")
       expect(result?.result.type).toBe("content")
       if (result?.result.type !== "content") return
       expect(result.result.value).toHaveLength(1)

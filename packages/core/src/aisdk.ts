@@ -611,7 +611,7 @@ function assistantPart(part: ContentPart): AssistantContent {
           toolCallId: part.id,
           toolName: part.name,
           input: part.input,
-          providerExecuted: part.providerExecuted,
+          providerExecuted: part.executor === "provider" ? true : undefined,
           providerOptions: metadataProviderOptions(part.providerMetadata),
         },
       ]
@@ -784,7 +784,7 @@ function streamPartEvents(
         LLMEvent.toolInputStart({
           id: event.id,
           name: event.toolName,
-          providerExecuted: event.providerExecuted,
+          executor: event.providerExecuted ? "provider" : undefined,
           providerMetadata: providerMetadata(event.providerMetadata),
         }),
       ])
@@ -808,7 +808,7 @@ function streamPartEvents(
             id: event.toolCallId,
             name: event.toolName,
             input,
-            providerExecuted: event.providerExecuted,
+            executor: event.providerExecuted ? "provider" : undefined,
             providerMetadata: providerMetadata(event.providerMetadata),
           }),
         ]),
@@ -831,7 +831,7 @@ function streamPartEvents(
           id: event.toolCallId,
           name: event.toolName,
           result: ToolResultValue.make(event.result, event.isError ? "error" : "json"),
-          providerExecuted: true,
+          executor: "provider",
           providerMetadata: providerMetadata(event.providerMetadata),
         }),
       ])

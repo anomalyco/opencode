@@ -362,7 +362,7 @@ describe("Open Responses-compatible route", () => {
               id: item.id,
               name: item.type,
               result: { type: "json", value: item },
-              providerExecuted: true,
+              executor: "provider",
               providerMetadata: { example: { itemId: item.id } },
             }),
           ),

@@ -209,7 +209,7 @@ describe("ToolStream", () => {
         id: "call_1",
         name: "web_search",
         input: '{"query":"partial',
-        providerExecuted: true,
+        executor: "provider",
       })
       const result = yield* Effect.exit(ToolStream.finish(ADAPTER, tools, "item_1"))
 
@@ -217,7 +217,7 @@ describe("ToolStream", () => {
     }),
   )
 
-  it.effect("preserves providerExecuted and clears all tools", () =>
+  it.effect("preserves executor and clears all tools", () =>
     Effect.gen(function* () {
       const first: ToolStream.State<number> = ToolStream.start(ToolStream.empty<number>(), 0, {
         id: "call_1",
@@ -228,7 +228,7 @@ describe("ToolStream", () => {
         id: "call_2",
         name: "web_search",
         input: '{"query":"docs"}',
-        providerExecuted: true,
+        executor: "provider",
       })
       const finished = yield* ToolStream.finishAll(ADAPTER, tools)
 
@@ -243,7 +243,7 @@ describe("ToolStream", () => {
             id: "call_2",
             name: "web_search",
             input: { query: "docs" },
-            providerExecuted: true,
+            executor: "provider",
           },
         ],
       })

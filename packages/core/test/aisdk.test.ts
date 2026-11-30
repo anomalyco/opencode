@@ -511,7 +511,7 @@ it.effect("projects replay metadata onto AI SDK prompt parts", () =>
               id: "hosted",
               name: "web_search",
               input: { query: "Effect" },
-              providerExecuted: true,
+              executor: "provider",
               providerMetadata: { anthropic: { blockType: "server_tool_use" } },
             },
           ]),

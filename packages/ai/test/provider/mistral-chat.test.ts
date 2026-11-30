@@ -476,7 +476,7 @@ describe("Mistral Chat", () => {
           id: "Ab12Cd34E",
           name: "lookup",
           input: { city: "Paris" },
-          providerExecuted: undefined,
+          executor: undefined,
           providerMetadata: undefined,
         },
       ])

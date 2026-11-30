@@ -41,7 +41,7 @@ describe("tool history normalization", () => {
   test("fills missing results for trailing calls without replacing available results", () => {
     const calls = Message.assistant([toolCall("answered"), toolCall("unanswered")])
     const answered = toolResult("answered", "done", "answered", "text")
-    const hosted = ToolCallPart.make({ id: "hosted", name: "web_search", input: {}, providerExecuted: true })
+    const hosted = ToolCallPart.make({ id: "hosted", name: "web_search", input: {}, executor: "provider" })
 
     expect(normalizeToolHistory([calls, answered])).toEqual([
       calls,
@@ -89,14 +89,14 @@ describe("tool history normalization", () => {
       id: "hosted",
       name: "web_search",
       input: {},
-      providerExecuted: true,
+      executor: "provider",
     })
     const hostedResult = ToolResultPart.make({
       id: "hosted",
       name: "web_search",
       result: "",
       resultType: "text",
-      providerExecuted: true,
+      executor: "provider",
     })
     const hosted = Message.assistant([hostedCall, hostedResult])
     const orphan = toolResult("orphan", "ignored", "orphan", "text")

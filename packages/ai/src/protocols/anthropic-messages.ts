@@ -769,7 +769,7 @@ const splitsLocalToolResults = (messages: LLMRequest["messages"], index: number)
   const pending = new Set<string>()
   for (const message of messages.slice(0, index)) {
     for (const part of message.content) {
-      if (message.role === "assistant" && part.type === "tool-call" && part.providerExecuted !== true)
+      if (message.role === "assistant" && part.type === "tool-call" && part.executor !== "provider")
         pending.add(part.id)
       if (message.role === "tool" && part.type === "tool-result") pending.delete(part.id)
     }
@@ -921,10 +921,10 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoi
           continue
         }
         if (part.type === "tool-call") {
-          content.push(part.providerExecuted ? lowerServerToolCall(part) : lowerToolCall(part))
+          content.push(part.executor === "provider" ? lowerServerToolCall(part) : lowerToolCall(part))
           continue
         }
-        if (part.type === "tool-result" && part.providerExecuted) {
+        if (part.type === "tool-result" && part.executor === "provider") {
           content.push(yield* lowerServerToolResult(part, providerMetadataKey))
           continue
         }
@@ -1161,7 +1161,7 @@ const mergeUsage = (left: Usage | undefined, right: Usage | undefined, providerM
 
 // Server tool result blocks come whole in `content_block_start` (no streaming
 // delta sequence). We convert the payload to a `tool-result` event with
-// `providerExecuted: true`. The runtime appends it to the assistant message
+// `executor: "provider"`. The runtime appends it to the assistant message
 // for round-trip; downstream consumers can inspect `result.value` for the
 // structured payload.
 const SERVER_TOOL_RESULT_NAMES: Record<AnthropicServerToolResultType, string> = {
@@ -1181,7 +1181,7 @@ const serverToolResultEvent = (block: AnthropicStreamBlock, providerMetadataKey:
     id: block.tool_use_id ?? "",
     name: SERVER_TOOL_RESULT_NAMES[block.type],
     result: isError ? { type: "error", value: block.content } : { type: "json", value: block.content },
-    providerExecuted: true,
+    executor: "provider",
     // The complete payload is irreducible provider replay state: subsequent
     // stateless requests must round-trip the typed result block verbatim.
     providerMetadata: providerMetadata(providerMetadataKey, { blockType: block.type, result: block.content }),
@@ -1218,7 +1218,7 @@ const onContentBlockStart = (
             block.input !== undefined && (!ProviderShared.isRecord(block.input) || Object.keys(block.input).length > 0)
               ? ProviderShared.encodeJson(block.input)
               : undefined,
-          providerExecuted: block.type === "server_tool_use",
+          executor: block.type === "server_tool_use" ? "provider" : undefined,
         }),
       },
       [
@@ -1226,7 +1226,7 @@ const onContentBlockStart = (
         LLMEvent.toolInputStart({
           id: block.id,
           name: block.name ?? "",
-          providerExecuted: block.type === "server_tool_use" ? true : undefined,
+          executor: block.type === "server_tool_use" ? "provider" : undefined,
         }),
       ],
     ]

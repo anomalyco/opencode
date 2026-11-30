@@ -83,7 +83,7 @@ export const onDone: (
       id: item.id,
       name: tool.name,
       input: tool.input(item),
-      providerExecuted: true,
+      executor: "provider",
       providerMetadata,
     }),
     LLMEvent.toolResult({
@@ -94,7 +94,7 @@ export const onDone: (
         : item.error !== undefined && item.error !== null
           ? { type: "error", value: item.error }
           : { type: "json", value: item },
-      providerExecuted: true,
+      executor: "provider",
       providerMetadata,
     }),
   )

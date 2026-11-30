@@ -116,12 +116,12 @@ test("local tool success serializes media base64 once through canonical content"
 
 test("provider-executed success derives content and retains provider result state", async () => {
   const { published, publisher } = capture()
-  await Effect.runPromise(publisher.publish(LLMEvent.toolCall({ ...call, providerExecuted: true })))
+  await Effect.runPromise(publisher.publish(LLMEvent.toolCall({ ...call, executor: "provider" })))
   await Effect.runPromise(
     publisher.publish(
       LLMEvent.toolResult({
         ...hostedResult,
-        providerExecuted: true,
+        executor: "provider",
         providerMetadata: { anthropic: { result: { type: "content", value: [] } } },
       }),
     ),
@@ -174,7 +174,7 @@ testEffect(
         started: 0,
       },
     )
-    yield* publisher.publish(LLMEvent.toolCall({ ...call, providerExecuted: true }))
+    yield* publisher.publish(LLMEvent.toolCall({ ...call, executor: "provider" }))
     yield* Effect.acquireRelease(
       bus.listen((event) =>
         event.type === SessionEvent.Renamed.type
@@ -189,7 +189,7 @@ testEffect(
       .pipe(Effect.forkScoped({ startImmediately: true }))
     yield* Deferred.await(held)
     const publication = yield* publisher
-      .publish(LLMEvent.toolResult({ ...hostedResult, providerExecuted: true }))
+      .publish(LLMEvent.toolResult({ ...hostedResult, executor: "provider" }))
       .pipe(Effect.forkScoped({ startImmediately: true }))
     yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined))
     yield* Deferred.await(queued)
@@ -500,7 +500,7 @@ test("provider-executed tool metadata is flattened using the route key", async (
         id: "hosted",
         name: "web_search",
         input: { query: "Effect" },
-        providerExecuted: true,
+        executor: "provider",
         providerMetadata: { openai: { itemId: "call" } },
       }),
     ),
@@ -511,7 +511,7 @@ test("provider-executed tool metadata is flattened using the route key", async (
         id: "hosted",
         name: "web_search",
         result: { type: "json", value: { found: true } },
-        providerExecuted: true,
+        executor: "provider",
         providerMetadata: { openai: { itemId: "result" } },
       }),
     ),

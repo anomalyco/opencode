@@ -183,7 +183,7 @@ describe("xAI Responses route", () => {
                 id: "x_search_1",
                 name: "x_search",
                 result: { type: "json", value: item },
-                providerExecuted: true,
+                executor: "provider",
                 providerMetadata: { xai: { itemId: "x_search_1" } },
               },
             ]),
@@ -211,7 +211,7 @@ describe("xAI Responses route", () => {
               id: item.id,
               name: item.type,
               result: { type: "json", value: item },
-              providerExecuted: true,
+              executor: "provider",
               providerMetadata: { xai: { itemId: item.id } },
             }),
           ),
@@ -316,7 +316,7 @@ describe("xAI Responses route", () => {
         id: "x_search_1",
         name: "x_search",
         input: { query: "news" },
-        providerExecuted: true,
+        executor: "provider",
         providerMetadata: { xai: { itemId: "x_search_1" } },
       })
       expect(response.events.find(LLMEvent.is.toolResult)).toMatchObject({

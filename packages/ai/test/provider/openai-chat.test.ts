@@ -2090,7 +2090,7 @@ describe("OpenAI Chat route", () => {
           id: "call_1",
           name: "lookup",
           input: { query: "weather" },
-          providerExecuted: undefined,
+          executor: undefined,
           providerMetadata: undefined,
         },
         { type: "finish", reason: "tool-calls", raw: "tool_calls", usage: undefined },
@@ -2131,7 +2131,7 @@ describe("OpenAI Chat route", () => {
           id: "call_1",
           name: "lookup",
           input: { city: "Paris" },
-          providerExecuted: undefined,
+          executor: undefined,
           providerMetadata: { openai: { extraContent: { google: { thought_signature: "sig_1" } } } },
         },
         {
@@ -2139,7 +2139,7 @@ describe("OpenAI Chat route", () => {
           id: "call_2",
           name: "lookup",
           input: { city: "Tokyo" },
-          providerExecuted: undefined,
+          executor: undefined,
           providerMetadata: undefined,
         },
       ])
@@ -2186,7 +2186,7 @@ describe("OpenAI Chat route", () => {
           type: "tool-input-start",
           id: "call_1",
           name: "lookup",
-          providerExecuted: undefined,
+          executor: undefined,
           providerMetadata: undefined,
         },
         {
@@ -2233,7 +2233,7 @@ describe("OpenAI Chat route", () => {
           type: "tool-input-start",
           id: "call_1",
           name: "lookup",
-          providerExecuted: undefined,
+          executor: undefined,
           providerMetadata: undefined,
         },
         {
@@ -2368,7 +2368,7 @@ describe("OpenAI Chat route", () => {
           id: "call_1",
           name: "lookup",
           input: { query: "weather" },
-          providerExecuted: undefined,
+          executor: undefined,
           providerMetadata: undefined,
         },
         { type: "finish", reason: "tool-calls", usage: undefined },

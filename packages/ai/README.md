@@ -536,7 +536,7 @@ shared host; the entry above follows the base URL table. Dedicated hosts can be 
   `previousResponseId`, and `conversation`. Omitted `store` retains the API's default (`true`);
   set it to `false` for client-managed history. `previousResponseId` requires a stored response.
   Hosted tools are `Alibaba.webSearch()`, `Alibaba.webExtractor()`, and `Alibaba.codeInterpreter()`.
-  Web extraction is used together with web search. Hosted calls/results carry `providerExecuted: true`.
+  Web extraction is used together with web search. Hosted calls/results carry `executor: "provider"`.
 
 Omitted options preserve provider defaults. Effort values pass through unchanged and accept future
 strings. Qwen 3.8 Chat rejects requests combining a thinking budget with effort.

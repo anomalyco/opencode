@@ -12,7 +12,7 @@ const cutOff = (...events: ReadonlyArray<LLMEvent>) =>
   LLMResponse.fromEvents([...events, LLMEvent.finish({ reason: "length" })])!
 
 const read = LLMEvent.toolCall({ id: "call-1", name: "read_file", input: { path: "a.txt" } })
-const hosted = LLMEvent.toolCall({ id: "call-2", name: "web_search", input: {}, providerExecuted: true })
+const hosted = LLMEvent.toolCall({ id: "call-2", name: "web_search", input: {}, executor: "provider" })
 const invalid = LLMEvent.toolInputError({ id: "call-4", name: "read_file", raw: '{"path": "a' })
 const answer = LLMEvent.toolCall({ id: "call-3", name: "generate_object", input: { text: "hi" } })
 

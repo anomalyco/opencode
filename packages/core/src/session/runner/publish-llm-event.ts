@@ -1,4 +1,4 @@
-import { type LLMEvent, type ProviderMetadata, type ToolResultValue } from "@opencode/ai/effect"
+import { type LLMEvent, type ProviderMetadata, type ToolExecutor, type ToolResultValue } from "@opencode/ai/effect"
 import { isRecord } from "@opencode/util/record"
 import type { Agent } from "@opencode/schema/agent"
 import type { Model } from "@opencode/schema/model"
@@ -303,7 +303,7 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
   const startToolInput = Effect.fnUntraced(function* (event: {
     readonly id: string
     readonly name: string
-    readonly providerExecuted?: boolean
+    readonly executor?: ToolExecutor
   }) {
     if (tools.has(event.id)) return yield* Effect.die(new Error(`Duplicate tool input start: ${event.id}`))
     yield* startAssistant()
@@ -311,7 +311,7 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
       name: event.name,
       called: false,
       settled: false,
-      providerExecuted: event.providerExecuted === true,
+      providerExecuted: event.executor === "provider",
     }
     tools.set(event.id, tool)
     yield* toolInput.start(event.id)
@@ -495,7 +495,7 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
           return yield* Effect.die(new Error(`Tool call name changed for ${event.id}: ${tool.name} -> ${event.name}`))
         if (tool.called) return yield* Effect.die(new Error(`Duplicate tool call: ${event.id}`))
         tool.called = true
-        tool.providerExecuted = event.providerExecuted === true
+        tool.providerExecuted = event.executor === "provider"
         yield* bus.publish(SessionEvent.Tool.Called, {
           sessionID: input.sessionID,
           assistantMessageID,
@@ -520,7 +520,7 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
         }
         tool.settled = true
         LiveToolMetadata.clear(assistantMessageID, event.id)
-        const executed = event.providerExecuted === true || tool.providerExecuted
+        const executed = event.executor === "provider" || tool.providerExecuted
         if (event.result.type === "error") {
           yield* bus.publish(SessionEvent.Tool.Failed, {
             sessionID: input.sessionID,

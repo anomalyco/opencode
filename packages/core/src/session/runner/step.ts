@@ -145,7 +145,7 @@ export const make = Effect.gen(function* () {
           yield* publisher.publish(event)
           if (firstOutputAt === undefined && publisher.record().outputStarted)
             firstOutputAt = yield* Clock.currentTimeMillis
-          if (event.type !== "tool-call" || event.providerExecuted) return
+          if (event.type !== "tool-call" || event.executor === "provider") return
           const cancel = makeCancel()
           toolRuns.push({
             call: event,

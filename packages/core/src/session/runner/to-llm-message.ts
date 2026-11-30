@@ -109,7 +109,7 @@ const toolCall = (tool: SessionMessage.AssistantTool, providerMetadata: Provider
     id: tool.id,
     name: tool.name,
     input: toolInput(tool),
-    providerExecuted: tool.executed,
+    executor: tool.executed ? "provider" : undefined,
     providerMetadata,
   })
 
@@ -125,7 +125,7 @@ const toolResult = (tool: SessionMessage.AssistantTool, providerMetadata: Provid
         single?.type === "text"
           ? { type: "text" as const, value: single.text }
           : { type: "content" as const, value: content },
-      providerExecuted: tool.executed,
+      executor: tool.executed ? "provider" : undefined,
       providerMetadata,
     })
   }
@@ -135,7 +135,7 @@ const toolResult = (tool: SessionMessage.AssistantTool, providerMetadata: Provid
       name: tool.name,
       result: { error: tool.state.error, content: tool.state.content ?? [] },
       resultType: "error",
-      providerExecuted: tool.executed,
+      executor: tool.executed ? "provider" : undefined,
       providerMetadata,
     })
   }

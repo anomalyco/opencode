@@ -410,7 +410,7 @@ describe("Open Responses basic-item lifecycles", () => {
           id: "call_1",
           name: "lookup",
           input: { query: "final" },
-          providerExecuted: undefined,
+          executor: undefined,
           providerMetadata: { "openai-compatible": { itemId: "fc_1" } },
         },
         { type: "reasoning-end", id: "rs_1:0" },

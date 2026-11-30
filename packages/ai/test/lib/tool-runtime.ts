@@ -98,14 +98,14 @@ const stepState = (events: ReadonlyArray<LLMEvent>) => {
       appendText(assistantContent, event.type === "text-end" ? "text" : "reasoning", "", event.providerMetadata)
     } else if (event.type === "tool-call") {
       assistantContent.push(event)
-      if (!event.providerExecuted) toolCalls.push(event)
-    } else if (event.type === "tool-result" && event.providerExecuted && event.result !== undefined) {
+      if (event.executor !== "provider") toolCalls.push(event)
+    } else if (event.type === "tool-result" && event.executor === "provider" && event.result !== undefined) {
       assistantContent.push(
         ToolResultPart.make({
           id: event.id,
           name: event.name,
           result: event.result,
-          providerExecuted: true,
+          executor: "provider",
           providerMetadata: event.providerMetadata,
         }),
       )

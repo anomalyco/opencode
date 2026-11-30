@@ -37,7 +37,7 @@ export function normalizeToolHistory(messages: ReadonlyArray<Message>) {
     normalized.push(message)
     if (message.role !== "assistant") continue
     for (const part of message.content) {
-      if (part.type === "tool-call" && part.providerExecuted !== true) pending.set(part.id, part)
+      if (part.type === "tool-call" && part.executor !== "provider") pending.set(part.id, part)
     }
   }
   appendMissingResults()
@@ -64,7 +64,7 @@ function missingToolResults(calls: Iterable<ToolCallPart>) {
 
 function normalizeToolMessage(message: ToolMessage, pending: Map<string, ToolCallPart>): Message | undefined {
   const content = message.content.map((part) => {
-    if (part.type !== "tool-result" || part.providerExecuted === true) return part
+    if (part.type !== "tool-result" || part.executor === "provider") return part
     const call = pending.get(part.id)
     if (call) pending.delete(part.id)
     return normalizeToolResult(part, call)

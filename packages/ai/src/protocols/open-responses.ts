@@ -768,12 +768,12 @@ export const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, a
         }
         if (part.type === "tool-call") {
           flushText()
-          if (part.providerExecuted === true) continue
+          if (part.executor === "provider") continue
           input.push(lowerToolCall(part, providerMetadataKey, customTool(part)))
           calledTool = true
           continue
         }
-        if (part.type === "tool-result" && part.providerExecuted === true) {
+        if (part.type === "tool-result" && part.executor === "provider") {
           flushText()
           const id = itemID(part.providerMetadata, providerMetadataKey)
           const hosted =

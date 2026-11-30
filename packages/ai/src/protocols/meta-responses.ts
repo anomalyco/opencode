@@ -72,7 +72,7 @@ const fromRequest = Effect.fn("MetaResponses.fromRequest")(function* (request: L
               content: message.content.map((part) => {
                 if (
                   part.type !== "tool-result" ||
-                  !part.providerExecuted ||
+                  part.executor !== "provider" ||
                   part.name !== "image_generation" ||
                   part.result.type !== "content" ||
                   part.providerMetadata?.[key]?.itemId !== part.id

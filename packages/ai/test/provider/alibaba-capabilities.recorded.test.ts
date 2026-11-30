@@ -208,8 +208,8 @@ responses.effect.with(
       const response = yield* LLMClient.generate(request)
       expect(response.toolCalls).toEqual(
         expect.arrayContaining([
-          expect.objectContaining({ name: "web_search", providerExecuted: true }),
-          expect.objectContaining({ name: "web_extractor", providerExecuted: true }),
+          expect.objectContaining({ name: "web_search", executor: "provider" }),
+          expect.objectContaining({ name: "web_extractor", executor: "provider" }),
         ]),
       )
       expect(response.text.toLowerCase()).toContain("alibaba")
@@ -244,7 +244,7 @@ responses.effect.with(
         }),
       )
       expect(response.toolCalls).toEqual(
-        expect.arrayContaining([expect.objectContaining({ name: "code_interpreter", providerExecuted: true })]),
+        expect.arrayContaining([expect.objectContaining({ name: "code_interpreter", executor: "provider" })]),
       )
       expect(response.text).toContain("2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824")
       expect(response.events.some(LLMEvent.is.toolResult)).toBe(true)

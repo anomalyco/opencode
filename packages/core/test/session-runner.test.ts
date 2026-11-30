@@ -792,7 +792,7 @@ const recordedStepSettlementTypes = (id: Session.ID, assistantMessageID: Session
   recordedStepSettlementEvents(id, assistantMessageID).pipe(Effect.map((events) => events.map((event) => event.type)))
 
 const hostedCall = (id: string, query: string) =>
-  LLMEvent.toolCall({ id, name: "web_search", input: { query }, providerExecuted: true })
+  LLMEvent.toolCall({ id, name: "web_search", input: { query }, executor: "provider" })
 
 const requireAssistant = (messages: readonly SessionMessage.Info[]) => {
   const assistant = messages.find((message) => message.type === "assistant")
@@ -3624,12 +3624,12 @@ describe("SessionRunnerLLM", () => {
     })
     yield* s.llm.push(
       TestLLM.stop(
-        LLMEvent.toolCall({ id: "hosted", name: "web_search", input: { query: "earlier" }, providerExecuted: true }),
+        LLMEvent.toolCall({ id: "hosted", name: "web_search", input: { query: "earlier" }, executor: "provider" }),
         LLMEvent.toolResult({
           id: "hosted",
           name: "web_search",
           result: { type: "text", value: "x".repeat(5_000) },
-          providerExecuted: true,
+          executor: "provider",
         }),
         LLMEvent.textStart({ id: "history" }),
         LLMEvent.textDelta({ id: "history", text: "Earlier answer" }),
@@ -3669,13 +3669,13 @@ describe("SessionRunnerLLM", () => {
               id: `hosted-${index}-${call}`,
               name: "web_search",
               input: { query: "q" },
-              providerExecuted: true,
+              executor: "provider",
             }),
             LLMEvent.toolResult({
               id: `hosted-${index}-${call}`,
               name: "web_search",
               result: { type: "text", value: "x".repeat(2_000) },
-              providerExecuted: true,
+              executor: "provider",
             }),
           ]).flat(),
           LLMEvent.textStart({ id: `answer-${index}` }),
@@ -4326,13 +4326,13 @@ describe("SessionRunnerLLM", () => {
         LLMEvent.toolInputStart({ id: "call-error", name: "write" }),
         LLMEvent.toolInputDelta({ id: "call-error", name: "write", text: '{"path":"README.md"}' }),
         LLMEvent.toolInputEnd({ id: "call-error", name: "write" }),
-        LLMEvent.toolCall({ id: "call-error", name: "write", input: { path: "README.md" }, providerExecuted: true }),
+        LLMEvent.toolCall({ id: "call-error", name: "write", input: { path: "README.md" }, executor: "provider" }),
         LLMEvent.toolResult({ id: "call-error", name: "write", result: { type: "error", value: "Denied" } }),
         LLMEvent.toolCall({
           id: "call-provider",
           name: "web_search",
           input: { query: "hello" },
-          providerExecuted: true,
+          executor: "provider",
           providerMetadata: { openai: { source: "provider" } },
         }),
         LLMEvent.toolResult({
@@ -4345,7 +4345,7 @@ describe("SessionRunnerLLM", () => {
               { type: "file", uri: "data:image/png;base64,aGVsbG8=", mime: "image/png", name: "hello.png" },
             ],
           },
-          providerExecuted: true,
+          executor: "provider",
           providerMetadata: { openai: { source: "provider" } },
         }),
       ),
@@ -4675,14 +4675,14 @@ describe("SessionRunnerLLM", () => {
           id: "hosted-search",
           name: "web_search",
           input: { query: "Effect" },
-          providerExecuted: true,
+          executor: "provider",
           providerMetadata: { openai: { itemId: "hosted-search" }, fake: { ignored: true } },
         }),
         LLMEvent.toolResult({
           id: "hosted-search",
           name: "web_search",
           result: { type: "json", value: [{ title: "Effect" }] },
-          providerExecuted: true,
+          executor: "provider",
           providerMetadata: { openai: { blockType: "web_search_tool_result" }, anthropic: { ignored: true } },
         }),
       ),
@@ -4701,7 +4701,7 @@ describe("SessionRunnerLLM", () => {
         id: "hosted-search",
         name: "web_search",
         input: { query: "Effect" },
-        providerExecuted: true,
+        executor: "provider",
         providerMetadata: { openai: { itemId: "hosted-search" } },
       },
       {
@@ -4710,7 +4710,7 @@ describe("SessionRunnerLLM", () => {
         name: "web_search",
         // The generic replay result derives from canonical stored content.
         result: { type: "text", value: '[{"title":"Effect"}]' },
-        providerExecuted: true,
+        executor: "provider",
         providerMetadata: { openai: { blockType: "web_search_tool_result" } },
       },
     ])
@@ -5438,10 +5438,10 @@ describe("SessionRunnerLLM", () => {
       {
         type: "tool-call",
         id: "call-hosted-interrupted",
-        providerExecuted: true,
+        executor: "provider",
         providerMetadata: { openai: { itemId: "call-hosted-interrupted" } },
       },
-      { type: "tool-result", id: "call-hosted-interrupted", providerExecuted: true, result: { type: "error" } },
+      { type: "tool-result", id: "call-hosted-interrupted", executor: "provider", result: { type: "error" } },
     ])
   })
 
@@ -6629,7 +6629,7 @@ describe("SessionRunnerLLM", () => {
               LLMEvent.toolResult({
                 id: "hosted-search",
                 name: "web_search",
-                providerExecuted: true,
+                executor: "provider",
                 result: { type: "json", value: [] },
               }),
             ]
@@ -7374,7 +7374,7 @@ describe("SessionRunnerLLM", () => {
     yield* s.llm.push(
       TestLLM.failAfter(
         failure,
-        LLMEvent.toolInputStart({ id: "call-hosted", name: "web_search", providerExecuted: true }),
+        LLMEvent.toolInputStart({ id: "call-hosted", name: "web_search", executor: "provider" }),
         LLMEvent.toolInputDelta({ id: "call-hosted", name: "web_search", text: '{"query":"partial' }),
       ),
     )

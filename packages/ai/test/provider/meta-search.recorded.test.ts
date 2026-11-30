@@ -40,14 +40,14 @@ for (const api of ["responses", "messages"] as const) {
         expect(first.text.toLowerCase()).toContain("armstrong")
         expect(
           first.events.some(
-            (event) => LLMEvent.is.toolCall(event) && event.providerExecuted && event.name === "web_search",
+            (event) => LLMEvent.is.toolCall(event) && event.executor === "provider" && event.name === "web_search",
           ),
         ).toBe(true)
         expect(first.finish.reason).toBe("stop")
         if (api === "responses") {
           const results = first.events
             .filter(LLMEvent.is.toolResult)
-            .filter((event) => event.providerExecuted && event.name === "web_search")
+            .filter((event) => event.executor === "provider" && event.name === "web_search")
           expect(results.length).toBeGreaterThan(0)
           expect(structuredClone(results[0]?.result)).toMatchObject({
             type: "json",

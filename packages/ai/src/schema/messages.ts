@@ -136,6 +136,9 @@ const toolResultText = (value: unknown) => {
   return Option.getOrElse(encodeJsonOption(value), () => String(value))
 }
 
+export const ToolExecutor = Schema.Literals(["client", "provider"]).annotate({ identifier: "LLM.ToolExecutor" })
+export type ToolExecutor = Schema.Schema.Type<typeof ToolExecutor>
+
 export const ToolCallPart = withStatics(
   Schema.Struct({
     type: Schema.Literal("tool-call"),
@@ -143,7 +146,7 @@ export const ToolCallPart = withStatics(
     name: Schema.String,
     namespace: Schema.optional(Schema.String),
     input: Schema.Unknown,
-    providerExecuted: Schema.optional(Schema.Boolean),
+    executor: Schema.optional(ToolExecutor),
     cache: Schema.optional(CacheHint),
     providerMetadata: Schema.optional(ProviderMetadata),
   }).annotate({ identifier: "LLM.Content.ToolCall" }),
@@ -160,7 +163,7 @@ export const ToolResultPart = withStatics(
     name: Schema.String,
     namespace: Schema.optional(Schema.String),
     result: ToolResultValue,
-    providerExecuted: Schema.optional(Schema.Boolean),
+    executor: Schema.optional(ToolExecutor),
     cache: Schema.optional(CacheHint),
     providerMetadata: Schema.optional(ProviderMetadata),
   }).annotate({ identifier: "LLM.Content.ToolResult" }),
@@ -176,7 +179,7 @@ export const ToolResultPart = withStatics(
       name: input.name,
       namespace: input.namespace,
       result: ToolResultValue.make(input.result, input.resultType),
-      providerExecuted: input.providerExecuted,
+      executor: input.executor,
       cache: input.cache,
       providerMetadata: input.providerMetadata,
     }),

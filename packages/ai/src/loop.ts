@@ -26,7 +26,7 @@ export const pendingCalls = (response: LLMResponse, answerTool?: string): Readon
   if (response.finish.reason === "length") return []
   if (answerTool !== undefined && response.toolCalls.some((call) => call.name === answerTool)) return []
   return [
-    ...response.toolCalls.filter((call) => call.providerExecuted !== true).map((call) => ({ call })),
+    ...response.toolCalls.filter((call) => call.executor !== "provider").map((call) => ({ call })),
     ...response.events.filter(LLMEvent.is.toolInputError).map((event) => ({
       call: invalidCall(event),
       error: `Invalid tool arguments: the input is not valid JSON. Received: ${event.raw}`,

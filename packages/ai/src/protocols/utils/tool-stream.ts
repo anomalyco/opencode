@@ -1,5 +1,5 @@
 import { Effect, Option } from "effect"
-import { AIError, LLMEvent, type ProviderMetadata, type ToolCall, type ToolInputError } from "../../schema/index.js"
+import { AIError, LLMEvent, type ProviderMetadata, type ToolCall, type ToolExecutor, type ToolInputError } from "../../schema/index.js"
 import { eventError, parseToolInput, type ToolAccumulator } from "../shared.js"
 import { parse } from "./partial-json.js"
 
@@ -12,7 +12,7 @@ const parsePartialInput = Option.liftThrowable(parse)
  * so far, not the parsed object.
  */
 export interface PendingTool extends ToolAccumulator {
-  readonly providerExecuted?: boolean
+  readonly executor?: ToolExecutor
   readonly providerMetadata?: ProviderMetadata
 }
 
@@ -56,7 +56,7 @@ const inputStart = (tool: PendingTool) =>
     id: tool.id,
     name: tool.name,
     namespace: tool.namespace,
-    providerExecuted: tool.providerExecuted ? true : undefined,
+    executor: tool.executor,
     providerMetadata: tool.providerMetadata,
   })
 
@@ -86,12 +86,12 @@ const toolCall = (route: string, tool: PendingTool, inputOverride?: string) => {
           name: tool.name,
           namespace: tool.namespace,
           input,
-          providerExecuted: tool.providerExecuted ? true : undefined,
+          executor: tool.executor,
           providerMetadata: tool.providerMetadata,
         }),
     ),
     Effect.catch((error) =>
-      tool.providerExecuted
+      tool.executor === "provider"
         ? Effect.fail(error)
         : Effect.succeed(LLMEvent.toolInputError({ id: tool.id, name: tool.name, namespace: tool.namespace, raw })),
     ),
@@ -167,7 +167,7 @@ export const appendOrStart = <K extends StreamKey>(
     name,
     namespace: current?.namespace,
     input: `${current?.input ?? ""}${delta.text}`,
-    providerExecuted: current?.providerExecuted,
+    executor: current?.executor,
     providerMetadata: current?.providerMetadata ?? delta.providerMetadata,
   }
   if (current && delta.text.length === 0 && current.id === id && current.name === name)

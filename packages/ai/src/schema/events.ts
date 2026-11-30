@@ -6,6 +6,7 @@ import {
   Message,
   CompactionPart,
   ToolCallPart,
+  ToolExecutor,
   ToolOutput,
   ToolResultPart,
   ToolResultValue,
@@ -208,7 +209,7 @@ export const ToolInputStart = Schema.Struct({
   id: ToolCallID,
   name: Schema.String,
   namespace: Schema.optional(Schema.String),
-  providerExecuted: Schema.optional(Schema.Boolean),
+  executor: Schema.optional(ToolExecutor),
   providerMetadata: Schema.optional(ProviderMetadata),
 }).annotate({ identifier: "LLM.Event.ToolInputStart" })
 export type ToolInputStart = Schema.Schema.Type<typeof ToolInputStart>
@@ -249,7 +250,7 @@ export const ToolCall = Schema.Struct({
   name: Schema.String,
   namespace: Schema.optional(Schema.String),
   input: Schema.Unknown,
-  providerExecuted: Schema.optional(Schema.Boolean),
+  executor: Schema.optional(ToolExecutor),
   providerMetadata: Schema.optional(ProviderMetadata),
 }).annotate({ identifier: "LLM.Event.ToolCall" })
 export type ToolCall = Schema.Schema.Type<typeof ToolCall>
@@ -261,7 +262,7 @@ export const ToolResult = Schema.Struct({
   namespace: Schema.optional(Schema.String),
   result: ToolResultValue,
   output: Schema.optional(ToolOutput),
-  providerExecuted: Schema.optional(Schema.Boolean),
+  executor: Schema.optional(ToolExecutor),
   providerMetadata: Schema.optional(ProviderMetadata),
 }).annotate({ identifier: "LLM.Event.ToolResult" })
 export type ToolResult = Schema.Schema.Type<typeof ToolResult>
@@ -612,7 +613,7 @@ const toolCallContent = (event: ToolCall): AssistantPart =>
     name: event.name,
     namespace: event.namespace,
     input: event.input,
-    ...(event.providerExecuted === undefined ? {} : { providerExecuted: event.providerExecuted }),
+    ...(event.executor === undefined ? {} : { executor: event.executor }),
     ...(event.providerMetadata === undefined ? {} : { providerMetadata: event.providerMetadata }),
   })
 
@@ -622,7 +623,7 @@ const toolResultContent = (event: ToolResult): AssistantPart =>
     name: event.name,
     namespace: event.namespace,
     result: event.result,
-    ...(event.providerExecuted === undefined ? {} : { providerExecuted: event.providerExecuted }),
+    ...(event.executor === undefined ? {} : { executor: event.executor }),
     ...(event.providerMetadata === undefined ? {} : { providerMetadata: event.providerMetadata }),
   })
 

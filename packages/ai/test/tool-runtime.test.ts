@@ -886,7 +886,7 @@ describe("LLMClient tools", () => {
           id: "srvtoolu_abc",
           name: "web_search",
           input: { query: "x" },
-          providerExecuted: true,
+          executor: "provider",
         },
       ])
       expect(LLMResponse.text({ events })).toBe("Done.")

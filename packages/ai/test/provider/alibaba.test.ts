@@ -370,7 +370,7 @@ it.effect("Alibaba Responses lowers hosted tools and named selection using HTTP 
     expect(response.toolCalls).toMatchObject([
       {
         name: "web_extractor",
-        providerExecuted: true,
+        executor: "provider",
         input: { urls: ["https://example.com"], goal: "Read the page" },
       },
     ])

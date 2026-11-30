@@ -89,7 +89,7 @@ recorded.effect.with(
       ])
       const first = yield* LLMClient.generate(request)
       const image = first.events.filter(LLMEvent.is.toolResult).find((event) => event.name === "image_generation")
-      expect(image?.providerExecuted).toBe(true)
+      expect(image?.executor).toBe("provider")
       expect(structuredClone(image?.result)).toMatchObject({
         type: "content",
         value: [{ type: "file", mime: "image/webp", uri: expect.stringMatching(/^data:image\/webp;base64,/) }],
@@ -110,7 +110,7 @@ recorded.effect.with(
       const second = yield* LLMClient.generate(next)
       expect(
         second.events.some(
-          (event) => LLMEvent.is.toolResult(event) && event.name === "image_generation" && event.providerExecuted,
+          (event) => LLMEvent.is.toolResult(event) && event.name === "image_generation" && event.executor === "provider",
         ),
       ).toBe(true)
       expect(second.finish.reason).toBe("stop")
