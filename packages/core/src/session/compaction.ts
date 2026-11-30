@@ -326,20 +326,35 @@ export const layer = Layer.effect(
           : model.cap
 
       const selected = model.context === context ? trigger : { ...trigger, context: model.context }
-      // The runner opened the manual compaction's message when it delivered the `/compact` item. An automatic one
-      // opens here, before any wait, so a background summary still being written shows as a running compaction.
-      if (trigger.reason !== "manual")
-        yield* bus.publish(SessionEvent.Compaction.Started, { sessionID: context.session.id, reason: "auto" })
-      const swapped = held ? yield* usePrecomputed(selected, held, budget, native) : undefined
-      const compaction = swapped
-        ? Effect.succeed(swapped)
-        : native
-          ? compactNatively(selected, budget, settings.keep)
-          : summarize(selected, budget, settings.keep)
-      return yield* compaction.pipe(
-        Effect.matchEffect({
-          onSuccess: (result) => publish(selected, result),
-          onFailure: (failure) => publish(selected, failure),
+      // Only a started automatic compaction owns an interruption failure. Install its finalizer together with
+      // the marker; cancellation during model preparation must not create an unstarted compaction.
+      return yield* Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          // The runner already opened a manual compaction when it delivered the `/compact` inbox item.
+          if (trigger.reason !== "manual")
+            yield* bus.publish(SessionEvent.Compaction.Started, { sessionID: context.session.id, reason: "auto" })
+          return yield* restore(
+            Effect.gen(function* () {
+              const swapped = held ? yield* usePrecomputed(selected, held, budget, native) : undefined
+              const compaction = swapped
+                ? Effect.succeed(swapped)
+                : native
+                  ? compactNatively(selected, budget, settings.keep)
+                  : summarize(selected, budget, settings.keep)
+              return yield* compaction.pipe(
+                Effect.matchEffect({
+                  onSuccess: (result) => publish(selected, result),
+                  onFailure: (failure) => publish(selected, failure),
+                }),
+              )
+            }),
+          ).pipe(
+            Effect.onInterrupt(() =>
+              trigger.reason === "manual"
+                ? Effect.void
+                : publish(selected, { error: { type: "compaction.interrupted", message: "Compaction was interrupted" } }),
+            ),
+          )
         }),
       )
     })
@@ -984,14 +999,8 @@ export const layer = Layer.effect(
     return Service.of({
       transform: state.transform,
       reload: state.reload,
-      // A manual compaction settles through its `/compact` inbox item, which the runner owns.
       compact: (trigger) =>
         compact(trigger).pipe(
-          Effect.onInterrupt(() =>
-            trigger.reason === "manual"
-              ? Effect.void
-              : publish(trigger, { error: { type: "compaction.interrupted", message: "Compaction was interrupted" } }),
-          ),
           Effect.ensuring(Effect.sync(() => spent.delete(trigger.context.session.id))),
         ),
       precompute,
@@ -1092,9 +1101,16 @@ const recentStart = (
   const start = oldestToDrop(entries, (entry) => Token.estimate(entry.text) + 1, keep)
   if (start > 0) return start
 
-  // Everything fits. Keep only the latest exchange rather than duplicating the whole conversation beside the summary.
+  // Everything fits. Keep the latest exchange, including consecutive unanswered users such as a batch of steers,
+  // rather than only the last question or the whole conversation beside the summary.
   const latestUser = entries.findLastIndex((entry) => entry.message.type === "user")
-  if (latestUser > 0) return latestUser
+  const latestReply = entries.findLastIndex((entry, index) => index < latestUser && entry.message.type === "assistant")
+  // Checkpoints are not recent-text entries. Their presence still gives an unanswered batch a prefix to summarize.
+  if (latestUser >= 0 && latestReply < 0 && previous) return 0
+  // Without an earlier reply or checkpoint, leave a prefix to summarize rather than keeping all the history.
+  const exchange =
+    latestReply < 0 ? latestUser : entries.findIndex((entry, index) => index > latestReply && entry.message.type === "user")
+  if (exchange > 0) return exchange
 
   // One exchange, nothing older. Summarize it all and keep nothing, unless a previous summary already
   // kept recent text, in which case keep everything and summarize only the summary before it.

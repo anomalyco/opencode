@@ -3776,6 +3776,131 @@ describe("SessionRunnerLLM", () => {
     })
   })
 
+  scenario("rebuilds history after interrupted automatic compaction and preserves newer questions", function* (s) {
+    const compaction = yield* SessionCompaction.Service
+    yield* compaction.transform((editor) => editor.configure({ background: false }))
+    const earlier = `HISTORY_BEFORE_COMPACTION ${"x".repeat(8_000)}`
+    yield* s.llm.push(TestLLM.textWithUsage("Earlier answer", "earlier", 198_000))
+    yield* s.runPrompt(earlier)
+
+    const streamed = yield* Deferred.make<void>()
+    yield* s.llm.push(
+      Stream.concat(
+        Stream.make(LLMEvent.textDelta({ id: "partial", text: "## Objective\n- Interrupted draft" })),
+        Stream.fromEffect(Deferred.succeed(streamed, undefined)).pipe(Stream.flatMap(() => Stream.never)),
+      ),
+    )
+    yield* s.admit("Original pending request")
+    const run = yield* s.resume.pipe(Effect.forkChild)
+    yield* Deferred.await(streamed)
+    const marker = (yield* s.messages).find((message) => message.type === "compaction")
+    expect(marker).toMatchObject({ status: "running", reason: "auto" })
+    const first = yield* s.admit("What are you doing?")
+    yield* s.session.interrupt(sessionID)
+    yield* Fiber.await(run)
+
+    expect((yield* s.messages).find((message) => message.id === marker?.id)).toMatchObject({
+      status: "failed",
+      error: { type: "compaction.interrupted" },
+    })
+    expect((yield* s.inbox).map((item) => item.id)).toEqual([first.id])
+    const second = yield* s.admit("Why are you loading context again?")
+    yield* replaySessionProjection(sessionID)
+    expect((yield* s.inbox).map((item) => item.id)).toEqual([first.id, second.id])
+
+    yield* s.llm.push(
+      TestLLM.text("## Objective\n- Earlier work checkpoint", "accepted-summary"),
+      TestLLM.toolCall("recovered-tool", "echo", { text: "recovered" }),
+      TestLLM.textWithUsage("Answered the newer questions", "answer", 100),
+    )
+    const retry = yield* s.resumePaused
+    yield* s.admit("Answer this question directly")
+    yield* retry.finish
+
+    expect(s.requests).toHaveLength(5)
+    const resumed = JSON.stringify(s.requests[4].messages)
+    for (const text of [
+      "Original pending request",
+      "What are you doing?",
+      "Why are you loading context again?",
+      "Answer this question directly",
+    ]) {
+      expect(resumed).toContain(text)
+      expect(resumed.split(text).length - 1).toBe(1)
+    }
+    expect(resumed).not.toContain("HISTORY_BEFORE_COMPACTION")
+    expect(resumed).not.toContain("Interrupted draft")
+    expect(resumed).not.toContain("Continue if you have next steps")
+    expect(yield* s.inbox).toEqual([])
+    expect((yield* s.messages).filter((message) => message.type === "compaction").toReversed()).toMatchObject([
+      { id: marker?.id, status: "failed" },
+      { status: "completed", summary: "## Objective\n- Earlier work checkpoint" },
+    ])
+
+    yield* s.llm.push(TestLLM.text("Answered directly", "next-answer"))
+    yield* s.runPrompt("Next question")
+    expect(s.requests).toHaveLength(6)
+    expect(JSON.stringify(s.requests[5].messages)).not.toContain("HISTORY_BEFORE_COMPACTION")
+    expect((yield* s.messages).filter((message) => message.type === "compaction")).toHaveLength(2)
+  })
+
+  scenario("keeps unanswered questions after a checkpoint through another compaction", function* (s) {
+    yield* s.runPrompt("Earlier work")
+    yield* s.llm.push(TestLLM.text("## Objective\n- Earlier checkpoint", "first-checkpoint"))
+    yield* s.session.compact({ sessionID })
+    yield* s.resume
+
+    const first = yield* s.admit("Question A")
+    yield* s.admit("Question B")
+    yield* SessionInbox.promote(s.db, s.bus, sessionID, "steer")
+    yield* s.llm.push(TestLLM.text("## Objective\n- Updated checkpoint", "second-checkpoint"))
+    const marker = yield* s.session.compact({ sessionID })
+    yield* s.resume
+
+    expect((yield* s.context).find((message) => message.id === marker.id)).toMatchObject({
+      status: "completed",
+      metadata: { keepID: first.id, recent: "[User]: Question A\n\n[User]: Question B" },
+    })
+    yield* s.llm.push(TestLLM.text("Both questions answered", "answer"))
+    yield* s.runPrompt("Answer both questions")
+    const request = JSON.stringify(s.requests.at(-1)?.messages)
+    expect(request.split("Question A").length - 1).toBe(1)
+    expect(request.split("Question B").length - 1).toBe(1)
+    expect((yield* s.messages).filter((message) => message.type === "compaction")).toHaveLength(2)
+  })
+
+  scenario("does not publish an automatic compaction failure before its marker is started", function* (s) {
+    const compaction = yield* SessionCompaction.Service
+    yield* compaction.transform((editor) => editor.configure({ background: false }))
+    yield* s.llm.push(TestLLM.textWithUsage("Earlier answer", "earlier", 198_000))
+    yield* s.runPrompt("Earlier question")
+    const agents = yield* Agent.Service
+    yield* agents.transform((editor) =>
+      editor.update(Agent.ID.make("compaction"), (agent) => {
+        agent.model = { id: Model.ID.make("fake-model"), providerID: Provider.ID.make("fake") }
+      }),
+    )
+    const preparing = yield* Deferred.make<void>()
+    const resolutions: number[] = []
+    // Resolve the normal model, then hold compaction model preparation before its marker exists.
+    s.modelResolveHook = Effect.suspend(() =>
+      resolutions.push(0) === 2
+        ? Deferred.succeed(preparing, undefined).pipe(Effect.andThen(Effect.never))
+        : Effect.void,
+    )
+    yield* s.admit("New question")
+    const run = yield* s.resume.pipe(Effect.forkChild)
+    yield* Deferred.await(preparing)
+    yield* s.session.interrupt(sessionID)
+    yield* Fiber.await(run)
+
+    expect((yield* s.messages).filter((message) => message.type === "compaction")).toEqual([])
+    expect(
+      (yield* recordedEventTypes(sessionID)).filter((type) => type.startsWith("session.compaction.")),
+    ).toEqual([])
+    expect(s.requests).toHaveLength(1)
+  })
+
   scenario("settles an admitted manual compaction when pre-start resolution throws", function* (s) {
     yield* s.llm.push(TestLLM.text("Earlier answer", "text-manual-resolution-history"))
     yield* s.runPrompt("Earlier question")
