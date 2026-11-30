@@ -1041,6 +1041,14 @@
         "hash": "60d2791a244672f5d15dfbeeb33a43b9466a70e169aa25f5cb936c28e63886e8"
       },
       {
+        "file": "packages/opencode/test/peer/hosted-subagent-handler.test.ts",
+        "hash": "6f9dde5bc8270c56b762b16909dc6a91ae8041862660a4c859b7ee1fb215d2d7"
+      },
+      {
+        "file": "packages/opencode/test/peer/hosted-subagent.test.ts",
+        "hash": "1eb148015ac2dc8d3c705c5bc489c1dc860a042e54093edf87a3ee8e1a2b6553"
+      },
+      {
         "file": "packages/opencode/test/provider/transform.test.ts",
         "hash": "33647dab2f6d60bbbbb7f90a1081daaddeb5948d8d86322f644aa3bb1b84a531"
       },
