@@ -307,7 +307,7 @@ pub struct FileVideo {
     /// Last presentation snapshot reported to the Files panel.
     reported: Cell<Option<Presentation>>,
     /// The timeline under a drag: the clip time it points at.
-    pub scrub: Scrub,
+    scrub: Cell<Scrub>,
     /// Decode-failure handoff state (`poll`).
     fallback: DecodeFallback,
     /// Keeps an authenticated remote download alive on disk until this player drops.
@@ -329,7 +329,7 @@ impl FileVideo {
             overlay: Cell::default(),
             time_update: Cell::default(),
             reported: Cell::default(),
-            scrub: Scrub::Idle,
+            scrub: Cell::new(Scrub::Idle),
             fallback: DecodeFallback::Active,
             #[cfg(not(target_arch = "wasm32"))]
             _temp_file: None,
@@ -353,17 +353,21 @@ impl FileVideo {
         self.overlay.get() == Overlay::Loading
     }
 
+    pub fn scrub(&self) -> Scrub {
+        self.scrub.get()
+    }
+
     /// Chromium's controls show (and so does Desktop's expand button).
     pub fn controls_shown(&self) -> bool {
-        self.overlay.get().shown() || self.scrub != Scrub::Idle
+        self.overlay.get().shown() || self.scrub.get() != Scrub::Idle
     }
 
     fn presentation(&self) -> Presentation {
         let p = &self.player;
         let shown = self.controls_shown();
-        let scrub_bits = match self.scrub {
+        let scrub_bits = match self.scrub.get() {
             Scrub::Idle => None,
-            Scrub::Dragging { at, .. } => Some(at.to_bits()),
+            Scrub::Dragging { preview, .. } => Some(preview.at().to_bits()),
         };
         Presentation {
             state: std::mem::discriminant(&p.state()),
@@ -415,6 +419,31 @@ impl FileVideo {
         }
         eff.redraw
     }
+
+    fn flush_pending_seek(&self) {
+        let mut scrub = self.scrub.get();
+        if matches!(scrub, Scrub::Dragging { preview: PreviewSeek::Pending(_), .. }) {
+            let effects = step_scrub(&mut scrub, ScrubEvent::Frame);
+            self.scrub.set(scrub);
+            if let Some(to) = effects.seek {
+                self.player.seek(to);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PreviewSeek {
+    Sent(f64),
+    Pending(f64),
+}
+
+impl PreviewSeek {
+    pub fn at(self) -> f64 {
+        match self {
+            Self::Sent(t) | Self::Pending(t) => t,
+        }
+    }
 }
 
 /// The timeline's drag (Chromium's range input): where it points, where it started (for cancel),
@@ -423,45 +452,47 @@ impl FileVideo {
 pub enum Scrub {
     #[default]
     Idle,
-    Dragging { at: f64, origin: f64, resume: bool },
+    Dragging { preview: PreviewSeek, origin: f64, resume: bool },
 }
 
 #[derive(Clone, Copy, Debug)]
 enum ScrubEvent {
     Down { at: f64, origin: f64, playing: bool },
     Move { at: f64 },
+    Frame,
     Up { at: f64, cancelled: bool },
-}
-
-#[derive(Clone, Copy, Debug)]
-enum SeekKind {
-    Fast(f64),
-    Exact(f64),
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 struct ScrubEffects {
     pause: bool,
     play: bool,
-    seek: Option<SeekKind>,
+    seek: Option<f64>,
 }
 
 fn step_scrub(state: &mut Scrub, event: ScrubEvent) -> ScrubEffects {
     match (*state, event) {
         (Scrub::Idle, ScrubEvent::Down { at, origin, playing }) => {
-            *state = Scrub::Dragging { at, origin, resume: playing };
-            ScrubEffects { pause: playing, play: false, seek: Some(SeekKind::Fast(at)) }
+            *state = Scrub::Dragging { preview: PreviewSeek::Sent(at), origin, resume: playing };
+            ScrubEffects { pause: playing, play: false, seek: Some(at) }
         }
-        (Scrub::Dragging { origin, resume, .. }, ScrubEvent::Down { at, .. } | ScrubEvent::Move { at }) => {
-            *state = Scrub::Dragging { at, origin, resume };
-            ScrubEffects { pause: false, play: false, seek: Some(SeekKind::Fast(at)) }
+        (Scrub::Dragging { preview, origin, resume }, ScrubEvent::Down { at, .. } | ScrubEvent::Move { at }) => {
+            if at != preview.at() {
+                *state = Scrub::Dragging { preview: PreviewSeek::Pending(at), origin, resume };
+            }
+            ScrubEffects::default()
         }
-        (Scrub::Dragging { origin, resume, .. }, ScrubEvent::Up { at, cancelled }) => {
+        (Scrub::Dragging { preview: PreviewSeek::Pending(at), origin, resume }, ScrubEvent::Frame) => {
+            *state = Scrub::Dragging { preview: PreviewSeek::Sent(at), origin, resume };
+            ScrubEffects { pause: false, play: false, seek: Some(at) }
+        }
+        (Scrub::Dragging { preview, origin, resume }, ScrubEvent::Up { at, cancelled }) => {
             let target = if cancelled { origin } else { at };
             *state = Scrub::Idle;
-            ScrubEffects { pause: false, play: resume, seek: Some(SeekKind::Exact(target)) }
+            let already_sent = matches!(preview, PreviewSeek::Sent(t) if t == target);
+            ScrubEffects { pause: false, play: resume, seek: (!already_sent).then_some(target) }
         }
-        (Scrub::Idle, ScrubEvent::Move { .. } | ScrubEvent::Up { .. }) => ScrubEffects::default(),
+        _ => ScrubEffects::default(),
     }
 }
 
@@ -519,6 +550,7 @@ pub fn poll(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
     let mut read = Vec::new();
     for (sid, ws) in host.files().sessions.iter() {
         for (path, v) in ws.videos.iter() {
+            v.flush_pending_seek();
             if v.failed() && v.fallback == DecodeFallback::Active {
                 read.push((sid.clone(), path.clone()));
             }
@@ -648,19 +680,22 @@ pub(super) fn on_timeline_drag(host: &mut dyn FilesHost, sid: &str, path: &str, 
         Phase::Move => ScrubEvent::Move { at },
         Phase::Up => ScrubEvent::Up { at, cancelled: d.cancelled() },
     };
-    let effects = step_scrub(&mut v.scrub, event);
+    let mut scrub = v.scrub.get();
+    let effects = step_scrub(&mut scrub, event);
+    v.scrub.set(scrub);
     if effects.pause {
         v.player.pause();
     }
-    match effects.seek {
-        Some(SeekKind::Fast(to)) => v.player.seek_fast(to),
-        Some(SeekKind::Exact(to)) => v.player.seek(to),
-        None => {}
+    if let Some(to) = effects.seek {
+        v.player.seek(to);
     }
     if effects.play {
         v.player.play();
     }
     let now = tx.clock();
+    if d.phase == Phase::Move {
+        tx.wake_at(now);
+    }
     if d.phase == Phase::Up {
         let paused = !v.player.is_playing();
         v.step_overlay(Event::Playback { paused, now }, tx);

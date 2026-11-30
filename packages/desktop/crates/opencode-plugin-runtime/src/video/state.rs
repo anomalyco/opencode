@@ -50,12 +50,26 @@ pub(super) struct LastProps {
     pub(super) volume_bits: Option<u32>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum PreviewSeek {
+    Sent(f64),
+    Pending(f64),
+}
+
+impl PreviewSeek {
+    pub(super) fn at(self) -> f64 {
+        match self {
+            Self::Sent(t) | Self::Pending(t) => t,
+        }
+    }
+}
+
 /// Explicit scrub drag state machine for `ui.video({ controls = true })`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) enum ScrubState {
     #[default]
     Idle,
-    Dragging { origin: f64, resume: bool },
+    Dragging { preview: PreviewSeek, origin: f64, resume: bool },
 }
 
 /// Input event to `Videos::scrub`.
@@ -63,38 +77,40 @@ pub(super) enum ScrubState {
 pub enum ScrubEvent {
     Down { target: f64 },
     Move { target: f64 },
+    Frame,
     Up { target: f64, cancelled: bool },
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(super) enum ScrubSeek {
-    Fast(f64),
-    Exact(f64),
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct ScrubEffects {
     pub(super) pause: bool,
     pub(super) play: bool,
-    pub(super) seek: Option<ScrubSeek>,
+    pub(super) seek: Option<f64>,
 }
 
 pub(super) fn step_scrub(state: &mut ScrubState, event: ScrubEvent, origin: f64, playing: bool) -> ScrubEffects {
     match (*state, event) {
         (ScrubState::Idle, ScrubEvent::Down { target }) => {
-            *state = ScrubState::Dragging { origin, resume: playing };
-            ScrubEffects { pause: playing, play: false, seek: Some(ScrubSeek::Fast(target)) }
+            *state = ScrubState::Dragging { preview: PreviewSeek::Sent(target), origin, resume: playing };
+            ScrubEffects { pause: playing, play: false, seek: Some(target) }
         }
-        (ScrubState::Dragging { origin, resume }, ScrubEvent::Down { target } | ScrubEvent::Move { target }) => {
-            *state = ScrubState::Dragging { origin, resume };
-            ScrubEffects { pause: false, play: false, seek: Some(ScrubSeek::Fast(target)) }
+        (ScrubState::Dragging { preview, origin, resume }, ScrubEvent::Down { target } | ScrubEvent::Move { target }) => {
+            if target != preview.at() {
+                *state = ScrubState::Dragging { preview: PreviewSeek::Pending(target), origin, resume };
+            }
+            ScrubEffects::default()
         }
-        (ScrubState::Dragging { origin, resume }, ScrubEvent::Up { target, cancelled }) => {
+        (ScrubState::Dragging { preview: PreviewSeek::Pending(target), origin, resume }, ScrubEvent::Frame) => {
+            *state = ScrubState::Dragging { preview: PreviewSeek::Sent(target), origin, resume };
+            ScrubEffects { pause: false, play: false, seek: Some(target) }
+        }
+        (ScrubState::Dragging { preview, origin, resume }, ScrubEvent::Up { target, cancelled }) => {
             *state = ScrubState::Idle;
             let to = if cancelled { origin } else { target };
-            ScrubEffects { pause: false, play: resume, seek: Some(ScrubSeek::Exact(to)) }
+            let already_sent = matches!(preview, PreviewSeek::Sent(t) if t == to);
+            ScrubEffects { pause: false, play: resume, seek: (!already_sent).then_some(to) }
         }
-        (ScrubState::Idle, ScrubEvent::Move { .. } | ScrubEvent::Up { .. }) => ScrubEffects::default(),
+        _ => ScrubEffects::default(),
     }
 }
 

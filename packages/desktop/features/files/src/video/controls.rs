@@ -101,8 +101,8 @@ pub fn stage<H: FilesHost + 'static>(s: &H, p: &Pal, session_id: &str, path: &st
 fn controls<H: FilesHost + 'static>(sid: &str, path: &str, v: &FileVideo, w: f32, h: f32, shown: bool) -> El {
     let player = &v.player;
     let duration = player.duration().unwrap_or(0.0);
-    let time = match v.scrub {
-        Scrub::Dragging { at, .. } => at,
+    let time = match v.scrub() {
+        Scrub::Dragging { preview, .. } => preview.at(),
         Scrub::Idle => player.time(),
     };
     let playing = player.is_playing();
@@ -272,7 +272,7 @@ fn timeline<H: FilesHost + 'static>(sid: &str, path: &str, v: &FileVideo, w: f32
     } else {
         0.0
     };
-    let scrubbing = v.scrub != Scrub::Idle;
+    let scrubbing = v.scrub() != Scrub::Idle;
     let (drag_sid, drag_path) = (sid.to_owned(), path.to_owned());
     let (key_sid, key_path) = (sid.to_owned(), path.to_owned());
     timeline_shell(track, played, scrubbing)

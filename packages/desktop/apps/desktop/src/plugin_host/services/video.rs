@@ -505,6 +505,9 @@ fn controls_bar(plugin: &Rc<str>, id: u32, info: &opencode_plugin_runtime::video
                 Phase::Up => ScrubEvent::Up { target, cancelled: d.cancelled() },
             };
             app.plugins.shared.videos.borrow_mut().scrub(&scrub_plugin, id, event);
+            if d.phase == Phase::Move {
+                tx.wake_at(tx.clock());
+            }
             tx.instant();
         });
 
