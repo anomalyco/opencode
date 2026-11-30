@@ -278,6 +278,21 @@ const unregister = context.markdown.registerCodeBlockRenderer("acme", (_token, r
 return unregister
 ```
 
+Register a display-only text transform; the stored message keeps its raw Markdown.
+
+```ts
+const unregister = context.markdown.registerPreprocessor((text, input) =>
+  text.replace(/\\\((.*?)\\\)/g, (_, inner) => inner.trim()),
+)
+return unregister
+```
+
+Preprocessors run in registration order, and each one sees the text its predecessor returned. Returning
+`undefined` leaves the text unchanged, and a preprocessor that throws is logged and skipped.
+
+They reach assistant text parts, compaction summaries, and the `/btw` answer. Reasoning parts and the
+mini-mode scrollback still render raw text.
+
 ## Commands and keymaps
 
 Register palette, slash, and keyboard commands in a reactive keymap layer.

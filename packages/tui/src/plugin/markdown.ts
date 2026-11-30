@@ -1,4 +1,5 @@
 import { createMarkdownCodeBlockRenderer, type MarkdownCodeBlockRenderer } from "@opentui/core"
+import type { MarkdownPreprocessor, MarkdownPreprocessorInput } from "@opencode/plugin/tui/context"
 import { isShallowEqual } from "remeda"
 import { createMemo } from "solid-js"
 
@@ -15,4 +16,34 @@ export function createMarkdownRenderer(
   return createMemo(() =>
     Object.keys(renderers()).length === 0 ? undefined : createMarkdownCodeBlockRenderer(renderers()),
   )
+}
+
+export interface MarkdownPreprocessorSource {
+  /** The plugin the preprocessor belongs to, so a failure can name it. */
+  readonly id: string
+  readonly preprocess: MarkdownPreprocessor
+}
+
+export function createMarkdownPreprocessor(
+  sources: () => ReadonlyArray<ReadonlyArray<MarkdownPreprocessorSource>>,
+  onError?: (id: string, error: unknown) => void,
+) {
+  const preprocessors = createMemo(() => sources().flat())
+  // A render covers every streaming chunk, so report a broken preprocessor once instead of on each frame.
+  const reported = new WeakSet<MarkdownPreprocessor>()
+  return (text: string, input: MarkdownPreprocessorInput): string => {
+    let current = text
+    for (const { id, preprocess } of preprocessors()) {
+      try {
+        const next = preprocess(current, input)
+        if (typeof next === "string") current = next
+      } catch (error) {
+        // Keep TUI rendering resilient: a throwing preprocessor loses its own output, not the message.
+        if (reported.has(preprocess)) continue
+        reported.add(preprocess)
+        onError?.(id, error)
+      }
+    }
+    return current
+  }
 }
