@@ -1,8 +1,8 @@
 //! Desktop host adapter for `opencode-feature-notifications` (`features/notifications`).
 //!
 //! `rune-notify` is a no-op (`available() == false`) on `wasm32` (it uses Notification Center on
-//! macOS and Windows toasts on Windows, not the browser Notifications API), so the feature crate
-//! and `rune-notify` are omitted on `wasm32`.
+//! macOS, Windows toasts on Windows, and D-Bus notifications on Linux, not the browser
+//! Notifications API), so the feature crate and `rune-notify` are omitted on `wasm32`.
 
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(unused_imports)]

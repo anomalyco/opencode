@@ -7,8 +7,9 @@
 //!
 //! Only a live window with a person at it posts (`NotificationsHost::persists`), through
 //! `rune_notify`: Notification Center on macOS, toasts on Windows (`identify` gives the app its
-//! name and icon there), and `org.freedesktop.Notifications` on Linux. Where
-//! `rune_notify::available()` is `false`, platform calls are safe no-ops.
+//! name and icon there), and `org.freedesktop.Notifications` on Linux (`identify` registers the
+//! display name and `opencode-rune` desktop entry). Where `rune_notify::available()` is `false`,
+//! platform calls are safe no-ops.
 
 #![forbid(unsafe_code)]
 
@@ -602,22 +603,25 @@ pub fn clicked(click: &rune_notify::Click) {
 
 /// Gives a windowed run the app's identity before its window opens, writing nothing: on Windows
 /// the `AppUserModelID` its taskbar button groups under (the Start menu shortcut carries it too)
-/// and its toasts carry. The setup registered the toasts' name and icon and the app's URL scheme
-/// for the install (`win_install::register`); [`settle_identity`] finds out after the first frame
-/// whether this is that install. macOS takes all of it from the bundle.
-#[cfg(target_os = "windows")]
+/// and its toasts carry; on Linux the display name and `desktop-entry` hint (`opencode-rune`,
+/// matching `opencode-rune.desktop` and `rune::set_app_id`) so the notification daemon resolves
+/// the app's name and icon. On Windows, the setup registered the toasts' name and icon and the
+/// app's URL scheme for the install (`win_install::register`), and [`settle_identity`] finds out
+/// after the first frame whether this is that install. macOS takes all of it from the bundle.
 pub fn identify(product: &win_install::Product, headless: bool) {
     if headless {
         return;
     }
+    #[cfg(target_os = "windows")]
     if let Err(e) = rune_notify::adopt(&rune_notify::Identity::new(product.id(), product.name())) {
         eprintln!("notifications: {e}");
     }
-}
-
-#[cfg(not(target_os = "windows"))]
-pub fn identify(product: &win_install::Product, headless: bool) {
-    let _ = (product, headless);
+    #[cfg(target_os = "linux")]
+    if let Err(e) = rune_notify::register(&rune_notify::Identity::new("opencode-rune", product.name())) {
+        eprintln!("notifications: {e}");
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    let _ = product;
 }
 
 /// After the first frame, off the UI thread: the registered install's toasts open the app's
