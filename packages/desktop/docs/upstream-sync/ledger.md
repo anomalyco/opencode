@@ -1,9 +1,9 @@
 # Upstream Sync Ledger: `anomalyco/opencode` -> `anomalyco/opencode-rune`
 
 - **Updated:** 2026-12-01
-- **Upstream `origin/dev` audited:** `f6e0c2d083` -> `06a0f6cedc` (**967** post-14 Nov commits: **356** in ledger + **611** skipped) plus **15** pre-14 Nov carry-over rows (`3751be8138..f6e0c2d083`) and 6 owner-split sub-rows of `UP-095`.
-- **`opencode-rune` `origin/dev` checked:** `1219246c9f`.
-- **Total ledger rows:** **377** - **278** have it, **97** not applicable, **1** differs on purpose, **1** partly, **0** missing.
+- **Upstream `origin/dev` audited:** `f6e0c2d083` -> `fa7bcadfae` (**968** post-14 Nov commits: **357** in ledger + **611** skipped) plus **15** pre-14 Nov carry-over rows (`3751be8138..f6e0c2d083`) and 6 owner-split sub-rows of `UP-095`.
+- **`opencode-rune` `origin/dev` checked:** `8eb0921490`.
+- **Total ledger rows:** **378** - **278** have it, **97** not applicable, **1** differs on purpose, **1** partly, **1** missing.
 - **Machine-readable twin:** `docs/upstream-sync/ledger.json` (generated together; identical rows).
 - **Status vs. Reviewed:** a row is **have it** only when its code is merged on `dev`; security-review tracking for browser rows lives in the separate **Reviewed** column.
 - **Open PR note column:** informational only (lists unmerged open PRs on `anomalyco/opencode-rune` that touch the same upstream PR; does not change row status).
@@ -28,7 +28,7 @@
 | **SCREENS-B** | 0 | 0 | 0 | _done_ |
 | **UPDATER** | 0 | 0 | 0 | _done_ |
 | **UPSTREAM** | 0 | 0 | 0 | |
-| **Total** | **0** | **1** | **1** | |
+| **Total** | **1** | **1** | **2** | |
 
 ## Browser Security Review Status (Tracked Separately in `Reviewed` Column)
 
@@ -423,3 +423,4 @@
 | UP-354 | #67341 (`6612fe207c`)<br>feat(session-ui): flatten Code Mode execute calls in New timeline | 2026-11-30 | **session-ui, ui**<br>`packages/session-ui/src/timeline-next/{codemode.ts,projection.ts,row.tsx}`, `packages/session-ui/src/timeline-next/tools/{codemode-tools.tsx,script.tsx,activity-label.ts,tool-display.tsx}`, `packages/ui/src/i18n/en.ts` | Flattens Code Mode execute calls (1..10 collapsed inner calls) into normal timeline rows with xN badges, namespaced MCP chips, codemode_search/codemode_llm rows, and >10 Script step disclosures. | L | **have it** | `crates/session-view/src/{turns/*,tools/*,activity/*,timeline/mod.rs}`, `crates/opencode-i18n/locales/official/en.json` | Merged in #1853 (dev 98e4a0245b, CI run 46442757908 green; Linux arm64 skipped): flattens 1..=10 collapsed execute calls into synthetic rows with RepeatBadge, NamespaceChip, ScriptTool, McpTool, CodeModeSearchTool, CodeModeLlmTool, RepeatedReadTool, and error cards. Verified headless on Windows x64 PR build (run 46442757908, PASS). | none | none | UPSTREAM | #1853 |
 | UP-355 | #67350 (`bfb0740fff`)<br>fix(session-ui): show waitingShell when Code Mode execute runs a shell | 2026-11-30 | **session-ui**<br>`packages/session-ui/src/timeline-next/status.ts` | Reports waitingShell whenever any running/streaming tool part in the current step is a shell or a running Code Mode execute call running an inner shell. | XS | **have it** | `crates/session-view/src/run_state.rs`, `apps/desktop/src/stories/timeline/tool_group.rs` | Merged in #1863 (dev 553dc972c9, CI run 46449470550 green; Linux arm64 skipped): adds is_waiting_shell scanning all parts of the current assistant step + --scene codemode-waiting-shell. Verified headless on Windows x64 PR build (run 46449470550, 2/2 exit 0 PASS). | UP-354 | none | UPSTREAM | #1863 |
 | UP-356 | #67365 (`eed3c2b723`)<br>fix(server): stop unarchiving archived sessions on prompt | 2026-11-30 | **server, protocol, core**<br>`packages/protocol/src/groups/session.ts`, `packages/server/src/handlers/session.ts` | Removes server-side unarchiveOnUserInput on session prompt/command/skill/shell and updates OpenAPI description strings. | XS | **not applicable** |  | Not applicable to Rune desktop: server-side handler removal and OpenAPI description strings only (0 app/ui/session-ui/client/desktop hunks). [verified-hunks] | none | none | UPSTREAM |  |
+| UP-357 | #67373 (`fa7bcadfae`)<br>feat(app): polish automations tab layout and inspector | 2026-11-30 | **app**<br>`packages/app/src/automations/{view.tsx,route.tsx,model.ts,format.ts,code-block.tsx,automations.css}`, `packages/app/src/runtime/i18n/en.ts`, `packages/app/src/shell/tabs/tabs.tsx` | Polishes the Automations tab layout and inspector with code blocks, copy actions, updated i18n, and new-session prefill actions. | M | **missing** | `apps/desktop/src/surfaces/automations/*`, `crates/opencode-i18n/locales/official/en.json` | Not yet ported: automations surface lacks #67373 layout/inspector polish and prefill actions. | UP-285 | none | UPSTREAM |  |

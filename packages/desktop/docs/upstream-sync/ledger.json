@@ -2,12 +2,12 @@
   "generated_at": "2026-12-01",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "06a0f6cedc285d5bc97273925b0df3599114b1f1",
+  "upstream_head": "fa7bcadfaeb4d9984f4fbf241420bb8635971f96",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "1219246c9f",
-  "post_1114_commit_count": 967,
-  "post_1114_in_ledger": 356,
+  "rune_desktop_head": "8eb0921490",
+  "post_1114_commit_count": 968,
+  "post_1114_in_ledger": 357,
   "post_1114_skipped": 611,
   "post_1114_skipped_breakdown": {
     "test-only": 45,
@@ -18,13 +18,13 @@
     "server-core-ai-codemode-internal": 365
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 377,
+  "total_ledger_rows": 378,
   "status_counts": {
     "have it": 278,
     "not applicable": 97,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 0
+    "missing": 1
   },
   "rows": [
     {
@@ -9561,6 +9561,38 @@
       "status": "not applicable",
       "status_evidence": "Not applicable to Rune desktop: removes server-side unarchiveOnUserInput in packages/server/src/handlers/session.ts and removes OpenAPI doc-string sentences in packages/protocol/src/groups/session.ts (+ openapi.json and 2 core skill markdown docs) with 0 app/ui/session-ui/client/desktop hunks; Rune desktop never auto-unarchives on prompt/command/shell send and runs unarchive strictly on explicit user unarchive/undo or server-pushed session events. [verified-hunks]",
       "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-357",
+      "window": "post-1120",
+      "pr": 67373,
+      "sha": "fa7bcadfae",
+      "title": "feat(app): polish automations tab layout and inspector",
+      "merged": "2026-11-30",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/automations/view.tsx",
+        "packages/app/src/automations/route.tsx",
+        "packages/app/src/automations/model.ts",
+        "packages/app/src/automations/format.ts",
+        "packages/app/src/automations/code-block.tsx",
+        "packages/app/src/automations/automations.css",
+        "packages/app/src/runtime/i18n/en.ts",
+        "packages/app/src/shell/tabs/tabs.tsx"
+      ],
+      "summary": "Polishes the Automations tab layout and inspector with structured schedule/action/payload sections, highlighted code blocks with copy button, quick-create / edit-in-new-session prefill wiring, and updated copy.",
+      "size": "M",
+      "status": "missing",
+      "rune_files": [
+        "apps/desktop/src/surfaces/automations/",
+        "crates/opencode-i18n/locales/official/en.json"
+      ],
+      "status_evidence": "Not yet ported: apps/desktop/src/surfaces/automations does not yet have the polished tab layout, inspector code block, updated i18n keys, or new-session prefill actions from opencode#67373.",
+      "depends_on": "UP-285",
       "risks": "none",
       "workstream": "UPSTREAM"
     }
