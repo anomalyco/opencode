@@ -60,6 +60,7 @@ members = [
     "crates/project-icon",
     "crates/rune-parts",
     "crates/session-view",
+    "crates/tar-zst",
     "crates/terminal",
     "crates/ureq-web",
     "crates/win-install",

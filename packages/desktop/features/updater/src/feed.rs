@@ -16,9 +16,10 @@ use std::time::Duration;
 pub use super::protocol::DEFAULT_SERVICE_URL;
 
 /// The feed Windows builds read: the release workflow publishes each signed build's install
-/// folder there as target `windows-x64` / `windows-arm64`. Only a build that the release's
-/// publisher signed reads it (`windows::EXPECTED_PUBLISHER`); a debug build reaches a local feed
-/// through `OPENCODE_RUNE_UPDATE_FEED` instead.
+/// folder there as target `windows-x64-zst` / `windows-arm64-zst` (plus legacy `.zip` targets
+/// `windows-x64` / `windows-arm64`). Only a build that the release's publisher signed reads it
+/// (`windows::EXPECTED_PUBLISHER`); a debug build reaches a local feed through
+/// `OPENCODE_RUNE_UPDATE_FEED` instead.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub const WINDOWS_SERVICE_URL: &str = DEFAULT_SERVICE_URL;
 
@@ -28,6 +29,7 @@ pub const INITIAL_DELAY: Duration = Duration::from_secs(10);
 pub const INTERVAL: Duration = Duration::from_secs(600);
 
 /// The release target this build installs.
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux", windows)), allow(dead_code))]
 pub fn target_name() -> &'static str {
     if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         super::protocol::TARGET_MACOS_ARM64
@@ -41,6 +43,25 @@ pub fn target_name() -> &'static str {
         "linux-arm64"
     } else {
         "linux-x64"
+    }
+}
+
+/// Preferred in-app update target keys in priority order: `.tar.zst` first on macOS and
+/// Windows, falling back to the legacy `.zip` target when a manifest does not publish a `-zst`
+/// entry. Linux uses format-specific external targets via `Engine::check_target`.
+pub fn preferred_targets() -> &'static [&'static str] {
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        &["macos-arm64-zst", super::protocol::TARGET_MACOS_ARM64]
+    } else if cfg!(target_os = "macos") {
+        &["macos-x64-zst", "macos-x64"]
+    } else if cfg!(all(windows, target_arch = "aarch64")) {
+        &["windows-arm64-zst", "windows-arm64"]
+    } else if cfg!(windows) {
+        &["windows-x64-zst", "windows-x64"]
+    } else if cfg!(target_arch = "aarch64") {
+        &["linux-arm64"]
+    } else {
+        &["linux-x64"]
     }
 }
 

@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use super::engine::{self, Engine, Facts};
 use super::feed;
 use super::platform::Platform;
+use super::protocol::{ArchiveFormat, Target};
 
 /// Team release bundle ID installed from the release feed (the dev channel's, the only one).
 pub const TEAM_BUNDLE_ID: &str = "anomaly.opencode-rune";
@@ -173,42 +174,30 @@ impl Platform for Mac {
         let found = self.engine.found().ok_or_else(|| "No update to download".to_owned())?;
         if let Ok(staged) = self.staged.lock()
             && let Some(st) = staged.as_ref()
-            && st.sha256 == found.target.sha256
+            && (st.sha256 == found.target.sha256
+                || found.fallback.as_ref().is_some_and(|fb| st.sha256 == fb.sha256))
             && st.app.exists()
         {
             return Ok(());
         }
         check_replaceable(&self.bundle.path)?;
-        let root = &self.engine.facts.updates;
-        std::fs::create_dir_all(root).map_err(|e| format!("could not create update dir: {e}"))?;
-        let dir = root.join(format!("stage-{}-{}", std::process::id(), STAGE_SEQ.fetch_add(1, Ordering::Relaxed)));
-        std::fs::remove_dir_all(&dir).ok();
-        std::fs::create_dir_all(&dir).map_err(|e| format!("could not create stage dir: {e}"))?;
-        let result = (|| {
-            let zip = dir.join("update.zip");
-            let found = self.engine.download(&zip, progress)?;
-            let unpacked = dir.join("unpacked");
-            std::fs::create_dir_all(&unpacked).map_err(|e| format!("could not create unpack dir: {e}"))?;
-            let app = unpack_zip(&zip, &unpacked)?;
-            std::fs::remove_file(&zip).ok();
-            verify_bundle(&app, &self.bundle.id, self.check_team.as_deref(), self.check_gatekeeper)?;
-            first_run(&app.join(&self.exe_rel));
-            Ok(Staged { version: found.version, dir: dir.clone(), app, sha256: found.target.sha256 })
-        })();
-        match result {
-            Ok(staged) => {
-                if let Ok(mut slot) = self.staged.lock()
-                    && let Some(prev) = slot.replace(staged)
-                {
-                    std::fs::remove_dir_all(prev.dir).ok();
-                }
-                Ok(())
+        let staged = match self.stage_target(&found.version, &found.target, progress) {
+            Ok(staged) => staged,
+            Err(primary_err) if found.target.format == ArchiveFormat::TarZst => {
+                let Some(fallback) = found.fallback.as_ref().filter(|fb| fb.format == ArchiveFormat::Zip) else {
+                    return Err(primary_err);
+                };
+                eprintln!("updater: tar.zst staging failed ({primary_err}); retrying with legacy zip fallback");
+                self.stage_target(&found.version, fallback, progress)?
             }
-            Err(e) => {
-                std::fs::remove_dir_all(&dir).ok();
-                Err(e)
-            }
+            Err(err) => return Err(err),
+        };
+        if let Ok(mut slot) = self.staged.lock()
+            && let Some(prev) = slot.replace(staged)
+        {
+            std::fs::remove_dir_all(prev.dir).ok();
         }
+        Ok(())
     }
 
     fn install(&self) -> Result<(), String> {
@@ -302,6 +291,36 @@ done
 "#;
 
 impl Mac {
+    fn stage_target(&self, version: &str, target: &Target, progress: &dyn Fn(u64, u64)) -> Result<Staged, String> {
+        let root = &self.engine.facts.updates;
+        std::fs::create_dir_all(root).map_err(|e| format!("could not create update dir: {e}"))?;
+        let dir = root.join(format!("stage-{}-{}", std::process::id(), STAGE_SEQ.fetch_add(1, Ordering::Relaxed)));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).map_err(|e| format!("could not create stage dir: {e}"))?;
+        let result = (|| {
+            let ext = match target.format {
+                ArchiveFormat::TarZst => "tar.zst",
+                ArchiveFormat::Zip => "zip",
+            };
+            let archive = dir.join(format!("update.{ext}"));
+            self.engine.download_target(target, &archive, progress)?;
+            let unpacked = dir.join("unpacked");
+            std::fs::create_dir_all(&unpacked).map_err(|e| format!("could not create unpack dir: {e}"))?;
+            let app = match target.format {
+                ArchiveFormat::TarZst => unpack_tar_zst(&archive, &unpacked)?,
+                ArchiveFormat::Zip => unpack_zip(&archive, &unpacked)?,
+            };
+            std::fs::remove_file(&archive).ok();
+            verify_bundle(&app, &self.bundle.id, self.check_team.as_deref(), self.check_gatekeeper)?;
+            first_run(&app.join(&self.exe_rel));
+            Ok(Staged { version: version.to_owned(), dir: dir.clone(), app, sha256: target.sha256.clone() })
+        })();
+        if result.is_err() {
+            std::fs::remove_dir_all(&dir).ok();
+        }
+        result
+    }
+
     /// The channel's DMG for this Mac (`…/opencode/desktop-rune/dev/macos-arm64-dmg`).
     fn download_url(&self) -> String {
         let facts = &self.engine.facts;
@@ -415,13 +434,27 @@ fn first_run(exe: &Path) {
     }
 }
 
+fn unpack_tar_zst(archive: &Path, into: &Path) -> Result<PathBuf, String> {
+    tar_zst::unpack_file(archive, into, tar_zst::Policy { symlinks: true })?;
+    find_app_bundle(into)
+}
+
 fn unpack_zip(zip: &Path, into: &Path) -> Result<PathBuf, String> {
     let out = Command::new("/usr/bin/ditto").args(["-x", "-k"]).arg(zip).arg(into).output().map_err(|e| format!("failed to run ditto: {e}"))?;
     if !out.status.success() {
         return Err(format!("could not unpack update archive: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
+    find_app_bundle(into)
+}
+
+fn find_app_bundle(into: &Path) -> Result<PathBuf, String> {
     let entries = std::fs::read_dir(into).map_err(|e| format!("could not read unpacked dir: {e}"))?;
-    let mut apps: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir() && p.extension().and_then(|e| e.to_str()) == Some("app")).collect();
+    // DirEntry::file_type() does not follow symlinks, refusing symlinked top-level .app entries.
+    let mut apps: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()) && e.path().extension().and_then(|ext| ext.to_str()) == Some("app"))
+        .map(|e| e.path())
+        .collect();
     if apps.len() != 1 {
         return Err(format!("expected 1 .app in update archive, found {}", apps.len()));
     }

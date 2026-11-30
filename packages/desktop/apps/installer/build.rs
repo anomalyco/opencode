@@ -1,5 +1,6 @@
-//! Embeds the app (`OPENCODE_RUNE_SETUP_PAYLOAD`: the release zip of the install folder, the
-//! same archive the updater downloads) and, on Windows, the setup's icon, version and manifest.
+//! Embeds the app (`OPENCODE_RUNE_SETUP_PAYLOAD`: the release `.tar.zst` or legacy `.zip` of
+//! the install folder, the same archive the updater downloads) and, on Windows, the setup's icon,
+//! version and manifest.
 //! Without a payload the setup builds, and says it has nothing to install.
 
 fn main() {
@@ -8,7 +9,7 @@ fn main() {
     }
     #[allow(clippy::disallowed_methods)]
     let env = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
-    let out = std::path::PathBuf::from(env("OUT_DIR").unwrap_or_default()).join("payload.zip");
+    let out = std::path::PathBuf::from(env("OUT_DIR").unwrap_or_default()).join("payload.bin");
     let payload = env("OPENCODE_RUNE_SETUP_PAYLOAD");
     if let Some(payload) = &payload {
         println!("cargo:rerun-if-changed={payload}");

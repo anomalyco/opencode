@@ -10,11 +10,19 @@ pub const APP_NAME: &str = "opencode";
 pub const ARTIFACT_NAME: &str = "desktop-rune";
 pub const TARGET_MACOS_ARM64: &str = "macos-arm64";
 
+/// Archive format of an update target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArchiveFormat {
+    Zip,
+    TarZst,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Target {
     pub url: String,
     pub size: u64,
     pub sha256: String,
+    pub format: ArchiveFormat,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,6 +32,13 @@ pub struct Release {
     pub rollout_percent: u8,
     pub required: bool,
     pub target: Option<Target>,
+    /// Secondary target for the same release (e.g. legacy `.zip` alongside `.tar.zst`) used for
+    /// runtime fallback if the primary target fails to download, unpack, or verify.
+    pub fallback: Option<Target>,
+    /// SHA-256 digests of fallback targets for the same release (e.g. legacy `.zip` alongside
+    /// `.tar.zst`) so an install already running this release from another archive format is
+    /// recognized as up to date.
+    pub alternate_sha256s: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,7 +55,7 @@ pub enum Decision {
     UpToDate,
     NoTarget,
     RolloutDeferred { version: String },
-    Install { version: String, target: Target },
+    Install { version: String, target: Target, fallback: Option<Target> },
 }
 
 pub fn manifest_url(service_base: &str, channel: &str) -> String {
@@ -77,7 +92,23 @@ pub fn resolve_target_url(manifest_url: &str, target_url: &str) -> Result<String
     Ok(resolved)
 }
 
+fn archive_format(target_name: &str, url: &str) -> ArchiveFormat {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    if target_name.ends_with("-zst") || path.ends_with(".tar.zst") {
+        ArchiveFormat::TarZst
+    } else {
+        ArchiveFormat::Zip
+    }
+}
+
 pub fn parse_manifest(text: &str, manifest_url: &str, target_name: &str) -> Result<Manifest, String> {
+    parse_manifest_targets(text, manifest_url, &[target_name])
+}
+
+/// Parses a release manifest, selecting the first target present from `preferred_targets` (in
+/// priority order) and recording the SHA-256 of any remaining present candidates in
+/// `Release::alternate_sha256s`.
+pub fn parse_manifest_targets(text: &str, manifest_url: &str, preferred_targets: &[&str]) -> Result<Manifest, String> {
     let v: Value = serde_json::from_str(text).map_err(|e| format!("malformed manifest JSON: {e}"))?;
     if v.get("schema").and_then(Value::as_u64) != Some(1) {
         return Err("unsupported manifest schema".into());
@@ -109,25 +140,44 @@ pub fn parse_manifest(text: &str, manifest_url: &str, target_name: &str) -> Resu
         _ => return Err("manifest release.required must be a boolean".into()),
     };
     let notes_url = rel.get("notes_url").and_then(Value::as_str).map(str::to_owned);
-    let target = match rel.get("targets").and_then(|t| t.get(target_name)) {
-        Some(t) => {
-            let raw_url = str_field(t, "url")?;
-            let url = resolve_target_url(manifest_url, &raw_url)?;
-            let size = t.get("size").and_then(Value::as_u64).ok_or_else(|| "target missing size".to_owned())?;
-            let sha256 = str_field(t, "sha256")?.to_ascii_lowercase();
-            if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err("target sha256 must be 64 hex chars".into());
-            }
-            Some(Target { url, size, sha256 })
+    let parse_target = |candidate: &str, t: &Value| -> Result<Target, String> {
+        let raw_url = str_field(t, "url")?;
+        let url = resolve_target_url(manifest_url, &raw_url)?;
+        let size = t.get("size").and_then(Value::as_u64).ok_or_else(|| "target missing size".to_owned())?;
+        let sha256 = str_field(t, "sha256")?.to_ascii_lowercase();
+        if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("target sha256 must be 64 hex chars".into());
         }
-        None => None,
+        let format = archive_format(candidate, &url);
+        Ok(Target { url, size, sha256, format })
     };
+    let mut target = None;
+    let mut fallback = None;
+    let mut alternate_sha256s = Vec::new();
+    if let Some(targets) = rel.get("targets") {
+        for &candidate in preferred_targets {
+            let Some(t) = targets.get(candidate) else { continue };
+            if target.is_none() {
+                target = Some(parse_target(candidate, t)?);
+            } else if fallback.is_none()
+                && let Ok(fb) = parse_target(candidate, t)
+            {
+                alternate_sha256s.push(fb.sha256.clone());
+                fallback = Some(fb);
+            } else if let Some(sha) = t.get("sha256").and_then(Value::as_str)
+                && sha.len() == 64
+                && sha.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                alternate_sha256s.push(sha.to_ascii_lowercase());
+            }
+        }
+    }
     Ok(Manifest {
         app,
         artifact,
         channel,
         sequence,
-        release: Release { version, notes_url, rollout_percent, required, target },
+        release: Release { version, notes_url, rollout_percent, required, target, fallback, alternate_sha256s },
     })
 }
 
@@ -151,7 +201,10 @@ pub fn decide(
         return Ok(Decision::NoTarget);
     };
     let already_running = match installed_sha256 {
-        Some(sha) if !sha.is_empty() => sha.eq_ignore_ascii_case(&target.sha256),
+        Some(sha) if !sha.is_empty() => {
+            sha.eq_ignore_ascii_case(&target.sha256)
+                || manifest.release.alternate_sha256s.iter().any(|alt| sha.eq_ignore_ascii_case(alt))
+        }
         _ => manifest.release.version == running_version,
     };
     if already_running {
@@ -162,5 +215,9 @@ pub fn decide(
     {
         return Ok(Decision::RolloutDeferred { version: manifest.release.version.clone() });
     }
-    Ok(Decision::Install { version: manifest.release.version.clone(), target: target.clone() })
+    Ok(Decision::Install {
+        version: manifest.release.version.clone(),
+        target: target.clone(),
+        fallback: manifest.release.fallback.clone(),
+    })
 }

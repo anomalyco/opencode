@@ -4007,6 +4007,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tar-zst",
  "ureq",
  "ureq-web",
  "win-install",
@@ -4123,6 +4124,7 @@ dependencies = [
 name = "opencode-rune-setup"
 version = "0.0.1"
 dependencies = [
+ "tar-zst",
  "win-install",
  "windows-sys 0.61.2",
 ]
@@ -6279,6 +6281,13 @@ dependencies = [
  "serde",
  "slotmap",
  "smallvec",
+]
+
+[[package]]
+name = "tar-zst"
+version = "0.0.1"
+dependencies = [
+ "zstd",
 ]
 
 [[package]]

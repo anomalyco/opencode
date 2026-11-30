@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use win_install::{EXE, Product};
 
-/// The app: a zip of its install folder (see `build.rs`).
-static PAYLOAD: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/payload.zip"));
+/// The app: a `.tar.zst` (or legacy `.zip`) of its install folder (see `build.rs`).
+static PAYLOAD: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/payload.bin"));
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
@@ -129,26 +129,31 @@ pub fn install(p: &Product, root: &Path, desktop_shortcut: bool, log: &dyn Fn(&s
     Ok(())
 }
 
-/// Unpacks the payload into `staging` with Windows' own bsdtar (as the updater does); returns
-/// the app's folder in it. bsdtar reads its arguments in the ANSI code page, where a user folder
-/// named `测试` arrives as `??`: so the zip goes in on standard input and `staging` is the
-/// working directory, and no path is an argument.
+/// Unpacks the embedded payload into `staging` and returns the app's folder in it.
+/// `.tar.zst` payloads stream directly from memory via libzstd; legacy `.zip` payloads fall back
+/// to Windows' own bsdtar on standard input (no path in argv, avoiding ANSI code-page corruption).
 fn unpack(staging: &Path) -> Result<PathBuf, String> {
+    // Clear any leftover directory from an earlier crashed process that happened to share this PID.
+    win_install::remove_dir(staging);
     std::fs::create_dir_all(staging).map_err(|e| format!("{}: {e}", staging.display()))?;
-    let zip = staging.join("payload.zip");
-    std::fs::write(&zip, PAYLOAD).map_err(|e| format!("couldn't write the app: {e}"))?;
-    let archive = std::fs::File::open(&zip).map_err(|e| format!("couldn't read the app: {e}"))?;
-    let system = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
-    let out = Command::new(system.join("System32").join("tar.exe"))
-        .args(["-xf", "-"])
-        .current_dir(staging)
-        .stdin(archive)
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|e| format!("couldn't run tar: {e}"))?;
-    std::fs::remove_file(&zip).ok();
-    if !out.status.success() {
-        return Err(format!("couldn't unpack the app: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    if tar_zst::is_zstd(PAYLOAD) {
+        tar_zst::unpack_slice(PAYLOAD, staging, tar_zst::Policy { symlinks: false })?;
+    } else {
+        let zip = staging.join("payload.zip");
+        std::fs::write(&zip, PAYLOAD).map_err(|e| format!("couldn't write the app: {e}"))?;
+        let archive = std::fs::File::open(&zip).map_err(|e| format!("couldn't read the app: {e}"))?;
+        let system = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+        let out = Command::new(system.join("System32").join("tar.exe"))
+            .args(["-xf", "-"])
+            .current_dir(staging)
+            .stdin(archive)
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| format!("couldn't run tar: {e}"))?;
+        std::fs::remove_file(&zip).ok();
+        if !out.status.success() {
+            return Err(format!("couldn't unpack the app: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        }
     }
     if staging.join(EXE).is_file() {
         return Ok(staging.to_path_buf());

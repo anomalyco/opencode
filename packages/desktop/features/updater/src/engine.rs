@@ -34,6 +34,7 @@ pub struct Facts {
 pub struct Found {
     pub version: String,
     pub target: Target,
+    pub fallback: Option<Target>,
 }
 
 pub struct Engine {
@@ -130,14 +131,20 @@ impl Engine {
     }
 
     /// The release to install, or `None` when a valid manifest for this platform names no newer
-    /// build to install. Any missing, unreachable or malformed manifest, or one without an entry
-    /// for `target_name`, fails the check instead of claiming the install is up to date.
+    /// build to install. Prefers the `<target>-zst` (`.tar.zst`) entry when published and falls
+    /// back to `<target>` (`.zip`). Any missing, unreachable or malformed manifest, or one without
+    /// a matching target, fails the check instead of claiming the install is up to date.
     pub fn check(&self) -> Result<Option<String>, String> {
-        Ok(self.check_target(feed::target_name())?.map(|f| f.version))
+        Ok(self.check_targets(feed::preferred_targets())?.map(|f| f.version))
     }
 
-    /// [`Engine::check`] for release target `target_name`.
+    /// [`Engine::check`] for a single exact release target `target_name`.
     pub fn check_target(&self, target_name: &str) -> Result<Option<Found>, String> {
+        self.check_targets(&[target_name])
+    }
+
+    /// [`Engine::check`] selecting the first present target in `target_names`.
+    pub fn check_targets(&self, target_names: &[&str]) -> Result<Option<Found>, String> {
         let url = protocol::manifest_url(&self.facts.service, &self.facts.channel);
         let fail = |why: &str| -> String {
             eprintln!("updater: check failed ({url}): {why}");
@@ -147,12 +154,15 @@ impl Engine {
             return Err(fail("refusing insecure manifest URL"));
         }
         let text = self.fetch_manifest(&url).map_err(|e| fail(&e))?;
-        let manifest = protocol::parse_manifest(&text, &url, target_name).map_err(|e| fail(&e))?;
+        let manifest = protocol::parse_manifest_targets(&text, &url, target_names).map_err(|e| fail(&e))?;
         let installed = read_installed_sha(&self.facts.version);
         let decision = protocol::decide(&manifest, &self.facts.channel, &self.facts.version, installed.as_deref(), self.rollout_bucket).map_err(|e| fail(&e))?;
         let found = match decision {
-            Decision::Install { version, target } => Some(Found { version, target }),
-            Decision::NoTarget => return Err(fail(&format!("manifest for {} has no target {target_name}", manifest.release.version))),
+            Decision::Install { version, target, fallback } => Some(Found { version, target, fallback }),
+            Decision::NoTarget => {
+                let wanted = target_names.join(" or ");
+                return Err(fail(&format!("manifest for {} has no target {wanted}", manifest.release.version)));
+            }
             Decision::UpToDate | Decision::RolloutDeferred { .. } => None,
         };
         if let Ok(mut slot) = self.found.lock() {
@@ -165,15 +175,22 @@ impl Engine {
         self.found.lock().ok()?.clone()
     }
 
-    /// Downloads the last check's archive to `archive`, checking its size and SHA-256 against
-    /// the manifest's; `progress` hears the bytes so far and the total.
-    pub fn download(&self, archive: &Path, progress: &dyn Fn(u64, u64)) -> Result<Found, String> {
-        let found = self.found().ok_or_else(|| "No update to download".to_owned())?;
-        let result = self.fetch(&found.target, archive, progress);
+    /// Downloads `target` to `archive`, checking its size and SHA-256 against the manifest's;
+    /// `progress` hears the bytes so far and the total.
+    pub fn download_target(&self, target: &Target, archive: &Path, progress: &dyn Fn(u64, u64)) -> Result<(), String> {
+        let result = self.fetch(target, archive, progress);
         if result.is_err() {
             std::fs::remove_file(archive).ok();
         }
-        result.map(|()| found)
+        result
+    }
+
+    /// Downloads the last check's primary archive to `archive`, checking its size and SHA-256
+    /// against the manifest's; `progress` hears the bytes so far and the total.
+    pub fn download(&self, archive: &Path, progress: &dyn Fn(u64, u64)) -> Result<Found, String> {
+        let found = self.found().ok_or_else(|| "No update to download".to_owned())?;
+        self.download_target(&found.target, archive, progress)?;
+        Ok(found)
     }
 
     fn fetch(&self, target: &Target, archive: &Path, progress: &dyn Fn(u64, u64)) -> Result<(), String> {

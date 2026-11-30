@@ -1,17 +1,18 @@
 # Builds OpenCode (Rune)'s Windows artifacts into -Out:
 #
-#   OpenCode-Rune-<version>-windows-<arch>.zip        the install folder (opencode-desktop.exe, opencode-desktop.dll,
-#                                                     the toasts' icon, the licences), the updater's windows-<arch> target
-#   OpenCode-Rune-<version>-windows-<arch>-setup.exe  the setup, with that zip inside
+#   OpenCode-Rune-<version>-windows-<arch>.tar.zst    the install folder (opencode-desktop.exe, opencode-desktop.dll,
+#                                                     the toasts' icon, the licences), the updater's windows-<arch>-zst target
+#   OpenCode-Rune-<version>-windows-<arch>.zip        legacy DEFLATE zip of the same folder (windows-<arch> target)
+#   OpenCode-Rune-<version>-windows-<arch>-setup.exe  the setup, with the .tar.zst payload embedded
 #
-#   pwsh apps/installer/scripts/package.ps1 -Out <folder> [-Profile release|dev] [-Arch x64|arm64] [-Cargo <command>] [-Payload <zip>]
+#   pwsh apps/installer/scripts/package.ps1 -Out <folder> [-Profile release|dev] [-Arch x64|arm64] [-Cargo <command>] [-Payload <archive>]
 #
 # -Arch defaults to this machine's. Another arch cross-builds (`--target`), and the app's
 # `--version` check is skipped, because this machine can't run it.
 #
-# -Payload builds only the setup, around a zip built before: the release workflow's
-# package-windows job wraps the zip of the install folder that sign-windows signed, so the setup
-# installs the same signed files the updater downloads. It writes the setup alone.
+# -Payload builds only the setup, around an archive (.tar.zst or .zip) built before: the release
+# workflow's package-windows job wraps the .tar.zst of the install folder that sign-windows signed,
+# so the setup installs the same signed files the updater downloads. It writes the setup alone.
 #
 # Environment, as the macOS build reads it (every artifact of a build gets the same):
 #   OPENCODE_RUNE_VERSION, OPENCODE_RUNE_BUILD_CHANNEL   required; `opencode-desktop --version` must report them
@@ -23,8 +24,9 @@
 #
 # .github/workflows/release.yml runs this script in build-windows (x64 and arm64;
 # the unsigned setups go to the rolling GitHub pre-release), signs the install folder through
-# Azure Artifact Signing, runs it again with -Payload around the signed zip, signs that setup,
-# and publishes the zip as target windows-<arch> and the setup as windows-<arch>-setup.
+# Azure Artifact Signing, runs it again with -Payload around the signed .tar.zst, signs that setup,
+# and publishes the .tar.zst as windows-<arch>-zst, legacy .zip as windows-<arch>, and setup as
+# windows-<arch>-setup.
 param(
     [Parameter(Mandatory)] [string] $Out,
     [ValidateSet('release', 'dev')] [string] $Profile = 'release',
@@ -57,7 +59,7 @@ function Invoke-Cargo([string[]] $Arguments) {
 }
 
 if ($Payload) {
-    $zip = (Resolve-Path $Payload).Path
+    $embed = (Resolve-Path $Payload).Path
 } else {
     # A release app is the shipped build: its profile-guided optimisation profile comes with it.
     if ($Profile -eq 'release') {
@@ -113,12 +115,18 @@ if ($Payload) {
     $zip = Join-Path $Out "$stem.zip"
     Remove-Item -Force $zip -ErrorAction SilentlyContinue
     Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip
+    $tarZst = Join-Path $Out "$stem.tar.zst"
+    Remove-Item -Force $tarZst -ErrorAction SilentlyContinue
+    $entries = @(Get-ChildItem -LiteralPath $stage | Sort-Object Name | ForEach-Object Name)
+    & "$env:SystemRoot\System32\tar.exe" --format paxr --zstd --options 'zstd:compression-level=19,zstd:threads=0' -cf $tarZst -C $stage -- @entries
+    if ($LASTEXITCODE -ne 0) { throw "creating $tarZst failed" }
+    $embed = $tarZst
     Remove-Item -Recurse -Force $stage
     # The PDB keeps the name its image looks for beside itself: the library's, which holds the app.
     if ($Profile -eq 'release' -and $symbols) { Copy-Item (Join-Path $appBin $(if ($thin) { 'opencode_desktop_app.pdb' } else { 'opencode_desktop.pdb' })) $Out }
 }
 
-$env:OPENCODE_RUNE_SETUP_PAYLOAD = $zip
+$env:OPENCODE_RUNE_SETUP_PAYLOAD = $embed
 try {
     Invoke-Cargo (@('build', '-p', 'opencode-rune-setup') + $flags)
 } finally {
@@ -127,7 +135,7 @@ try {
 $setup = Join-Path $Out "$stem-setup.exe"
 Copy-Item (Join-Path $bin 'opencode-rune-setup.exe') $setup -Force
 
-foreach ($file in @(if (-not $Payload) { $zip }) + $setup) {
+foreach ($file in @(if (-not $Payload) { $zip, $tarZst }) + $setup) {
     $hash = (Get-FileHash -Algorithm SHA256 $file).Hash.ToLowerInvariant()
     '{0}  {1}  {2:N0} bytes' -f $hash, (Split-Path -Leaf $file), (Get-Item $file).Length
 }

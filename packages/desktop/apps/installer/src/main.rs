@@ -3,7 +3,7 @@
 //!
 //! 1. Install (with "Create a desktop shortcut") on the first page.
 //! 2. Copies of the app running from the install are asked to close.
-//! 3. The embedded release zip (the archive the updater downloads) unpacks beside the install
+//! 3. The embedded release archive (the `.tar.zst` the updater downloads) unpacks beside the install
 //!    folder and takes its place with a rename, the way the updater swaps versions, so a failed
 //!    install leaves the previous version as it was.
 //! 4. The Start menu shortcut (and the desktop one), the Apps & features entry, the app's URL
@@ -26,7 +26,7 @@
 //! follow the install wherever it is.
 //!
 //! Release builds are Authenticode-signed (the release workflow's `sign-windows` and
-//! `sign-windows-setup`): the setup, and the install folder in its payload before it's zipped.
+//! `sign-windows-setup`): the setup, and the install folder in its payload before it's archived.
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 #[cfg(target_os = "windows")]

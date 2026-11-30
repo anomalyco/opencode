@@ -1,0 +1,13 @@
+[package]
+name = "tar-zst"
+version = "0.0.1"
+description = "Safe streaming .tar.zst archive unpacker for desktop updates and Windows setup"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+zstd = { version = "0.13", default-features = false }
+
+[lints]
+workspace = true

@@ -150,7 +150,8 @@ ln -s usr/bin/opencode-rune "$work/AppDir/AppRun"
 ln -s "usr/$icon" "$work/AppDir/opencode-rune.png"
 ln -s "usr/$icon" "$work/AppDir/.DirIcon"
 ln -s "usr/$desktop" "$work/AppDir/opencode-rune.desktop"
-mksquashfs "$work/AppDir" "$work/app.squashfs" -root-owned -noappend -comp gzip -no-progress
+# Pinned type2-runtime 20251108 links libzstd statically into squashfuse 0.5.2.
+mksquashfs "$work/AppDir" "$work/app.squashfs" -root-owned -noappend -comp zstd -Xcompression-level 19 -no-progress
 cat "$work/runtime" "$work/app.squashfs" > "$stem.AppImage"
 chmod +x "$stem.AppImage"
 [[ $(cd "$work" && "$stem.AppImage" --appimage-extract-and-run --version) == "$expected" ]]
@@ -234,8 +235,10 @@ if [ "\$1" = "0" ] && [ -f /etc/apparmor.d/opencode-rune-browser-engine ]; then
 fi
 EOF
 # Keep __strip a no-op: opencode-cli is a Bun single-file executable whose payload sits at EOF.
-rpmbuild -bb --define "_topdir $work/rpm" --define 'debug_package %{nil}' --define '__strip /bin/true' "$work/app.spec"
+# Use multi-threaded zstd level 19 payload (RPM 4.14+: Fedora 31+, RHEL 8+, openSUSE, Ubuntu 20.04+).
+rpmbuild -bb --define "_topdir $work/rpm" --define 'debug_package %{nil}' --define '__strip /bin/true' --define '_binary_payload w19T0.zstdio' "$work/app.spec"
 cp "$work/rpm/RPMS/$machine/"*.rpm "$stem.rpm"
+[[ $(rpm -qp --qf '%{PAYLOADCOMPRESSOR}' "$stem.rpm") == zstd ]]
 rpm -qp --list "$stem.rpm" | grep -Fx /usr/bin/opencode-rune
 for size in 16 22 24 32 48 64 128 256 512; do
   rpm -qp --list "$stem.rpm" | grep -Fx "/usr/$icon_dir/${size}x${size}/apps/opencode-rune.png"
@@ -302,7 +305,7 @@ if [ "${1:-}" = "remove" ] || [ "${1:-}" = "purge" ]; then
 fi
 EOF
 chmod 0755 "$root/DEBIAN/postinst" "$root/DEBIAN/postrm"
-dpkg-deb --root-owner-group --build "$root" "$stem.deb"
+dpkg-deb -Zzstd -z19 --root-owner-group --build "$root" "$stem.deb"
 dpkg-deb --extract "$stem.deb" "$work/installed"
 [[ $("$work/installed/usr/bin/opencode-rune" --version) == "$expected" ]]
 if [ "$office" = "1" ]; then
