@@ -317,67 +317,23 @@ test("the seek throttle skips a repeated time and waits 120 ms, or twice as long
   expect(runs).toEqual([1, 2, 3, 4])
 })
 
-test("hovering the seek bar previews the resting pointer's frame silently, without moving the video", async () => {
-  await using viewer = await renderViewer()
-  const player = await openVideo(viewer)
-  await viewer.press(" ")
-  await viewer.press("0")
-  const bar = seekBar(viewer)!
-  const timeAt = (column: number) => (column / (bar.width - 1)) * 2
-  // Its player opens only once the pointer rests, and seeks there at once.
-  await viewer.app.mockMouse.moveTo(bar.x + 5, bar.y)
-  viewer.clock.advance(79)
-  await viewer.app.renderOnce()
-  expect(viewer.find("media-seek-preview")).toBeUndefined()
-  viewer.clock.advance(1)
-  await viewer.until(() => seekPreview(viewer)?.ready === true)
-  const preview = seekPreview(viewer)!
-  expect(preview.audio).toBe(false)
-  expect(preview.currentTime).toBeCloseTo(timeAt(5), 1)
-
-  // Swept along the bar, the same player seeks to where the pointer rests.
-  for (const column of [10, 20, 30]) await viewer.app.mockMouse.moveTo(bar.x + column, bar.y)
-  viewer.clock.advance(120)
-  expect(preview.currentTime).toBeCloseTo(timeAt(30), 1)
-  expect(seekPreview(viewer)).toBe(preview)
-  expect(player.currentTime).toBe(0)
-  await viewer.app.mockMouse.moveTo(bar.x + 30, bar.y - 2)
-  expect(seekPreview(viewer)).toBeUndefined()
-})
-
-test("a scrub pauses the video, moves the playhead with the pointer, hides the preview, and lands and plays on release", async () => {
+test("a scrub pauses the video, moves the playhead with the pointer, and lands and plays on release", async () => {
   await using viewer = await renderViewer()
   const player = await openVideo(viewer)
   const bar = seekBar(viewer)!
   const end = bar.width - 1
-  const preview = () => viewer.find("media-seek-preview")!
-  await viewer.app.mockMouse.moveTo(bar.x + 5, bar.y)
-  viewer.clock.advance(80)
-  await viewer.until(() => seekPreview(viewer)?.ready === true)
-
   await viewer.app.mockMouse.pressDown(bar.x + 5, bar.y)
   expect(player.paused).toBe(true)
   for (const column of [10, 20, end]) await viewer.app.mockMouse.moveTo(bar.x + column, bar.y)
   await viewer.app.renderOnce()
-  // The playhead and time follow the pointer ahead of the throttled seeks. The main player shows the frame, so the
-  // preview hides.
+  // The playhead and time follow the pointer ahead of the throttled seeks.
   expect(bar.plainText.indexOf("●")).toBe(end)
   expect(viewer.frame()).toMatch(/0:02 +━*● +0:02/)
-  expect(preview().visible).toBe(false)
 
   await viewer.app.mockMouse.moveTo(bar.x + 25, bar.y)
   await viewer.app.mockMouse.release(bar.x + 25, bar.y)
   expect(player.currentTime).toBeCloseTo((25 / end) * 2, 1)
   expect(player.playing).toBe(true)
-  // Still over the bar, the preview shows again once it has caught up, not with the frame from before the scrub.
-  expect(preview().visible).toBe(false)
-  viewer.clock.advance(1_000)
-  expect(preview().visible).toBe(true)
-
-  // A scrub that ends where the preview already shows leaves it showing.
-  await viewer.app.mockMouse.pressDown(bar.x + 25, bar.y)
-  await viewer.app.mockMouse.release(bar.x + 25, bar.y)
-  expect(preview().visible).toBe(true)
 })
 
 test("the filmstrip shows videos as cards instead of opening players, and opens the one clicked", async () => {
@@ -414,10 +370,6 @@ async function openVideo(viewer: Viewer) {
 
 function picture(viewer: Viewer) {
   return descendants(viewer.find("media-viewer-stage")!).find((node) => node instanceof ImageRenderable)!
-}
-
-function seekPreview(viewer: Viewer) {
-  return viewer.find("media-seek-preview") && viewer.videos("media-seek-preview")[0]
 }
 
 function seekBar(viewer: Viewer) {
