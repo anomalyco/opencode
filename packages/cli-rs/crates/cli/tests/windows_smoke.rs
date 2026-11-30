@@ -36,10 +36,6 @@ fn the_tui_reaches_home_and_ctrl_c_restores_the_terminal() {
     run.wait(Some("Ask anything"), 500, 30_000).unwrap();
     assert!(!run.screen().contains(MARKER), "{}", run.screen());
     run.press("\x03");
-    run.wait(None, 300, 5_000).unwrap();
-    if run.exit.get().is_none() {
-        run.press("\x03");
-    }
     assert_eq!(run.code(), Some(0), "{}", run.screen());
     run.wait(Some(MARKER), 0, 5_000).unwrap();
 }

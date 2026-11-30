@@ -21,11 +21,11 @@ use windows_sys::Win32::Storage::FileSystem::{
     GetFileInformationByHandle,
 };
 use windows_sys::Win32::System::Console::{
-    CONSOLE_SCREEN_BUFFER_INFO, CONSOLE_SCREEN_BUFFER_INFOEX, CTRL_BREAK_EVENT, CTRL_C_EVENT, ENABLE_ECHO_INPUT,
-    ENABLE_LINE_INPUT, ENABLE_MOUSE_INPUT, ENABLE_PROCESSED_INPUT, ENABLE_PROCESSED_OUTPUT,
-    ENABLE_VIRTUAL_TERMINAL_INPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING, ENABLE_WINDOW_INPUT, FlushConsoleInputBuffer,
-    GetConsoleMode, GetConsoleScreenBufferInfo, GetConsoleScreenBufferInfoEx, GetStdHandle, STD_ERROR_HANDLE,
-    STD_INPUT_HANDLE, SetConsoleCtrlHandler, SetConsoleMode, SetStdHandle,
+    CONSOLE_SCREEN_BUFFER_INFO, CTRL_BREAK_EVENT, CTRL_C_EVENT, ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT,
+    ENABLE_MOUSE_INPUT, ENABLE_PROCESSED_INPUT, ENABLE_PROCESSED_OUTPUT, ENABLE_VIRTUAL_TERMINAL_INPUT,
+    ENABLE_VIRTUAL_TERMINAL_PROCESSING, ENABLE_WINDOW_INPUT, FlushConsoleInputBuffer, GetConsoleMode,
+    GetConsoleScreenBufferInfo, GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, SetConsoleCtrlHandler,
+    SetConsoleMode, SetStdHandle,
 };
 use windows_sys::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32,
@@ -315,33 +315,6 @@ pub fn console_size(handle: impl AsHandle) -> Option<(u16, u16)> {
     let width = u16::try_from(i32::from(window.Right) - i32::from(window.Left) + 1).unwrap_or(0);
     let height = u16::try_from(i32::from(window.Bottom) - i32::from(window.Top) + 1).unwrap_or(0);
     Some((if width == 0 { 80 } else { width }, if height == 0 { 24 } else { height }))
-}
-
-/// The console color table in ANSI order, with the current foreground and background indices.
-pub struct ConsolePalette {
-    pub ansi: [String; 16],
-    pub foreground: usize,
-    pub background: usize,
-}
-
-pub fn console_palette(handle: impl AsHandle) -> Option<ConsolePalette> {
-    let mut info =
-        CONSOLE_SCREEN_BUFFER_INFOEX { cbSize: size_of::<CONSOLE_SCREEN_BUFFER_INFOEX>() as u32, ..Default::default() };
-    // SAFETY: the size describes the writable structure; non-console handles fail the call.
-    if unsafe { GetConsoleScreenBufferInfoEx(handle.as_handle().as_raw_handle(), &mut info) } == 0 {
-        return None;
-    }
-    let hex = |index: usize| {
-        let [r, g, b, _] = info.ColorTable[index].to_le_bytes();
-        format!("#{r:02x}{g:02x}{b:02x}")
-    };
-    // Win32 uses BGR index bits; ANSI uses RGB index bits.
-    const SWAP_RED_BLUE: [usize; 16] = [0, 4, 2, 6, 1, 5, 3, 7, 8, 12, 10, 14, 9, 13, 11, 15];
-    Some(ConsolePalette {
-        ansi: SWAP_RED_BLUE.map(hex),
-        foreground: SWAP_RED_BLUE[usize::from(info.wAttributes & 15)],
-        background: SWAP_RED_BLUE[usize::from((info.wAttributes >> 4) & 15)],
-    })
 }
 
 pub fn set_console_mode(handle: impl AsHandle, mode: u32) -> io::Result<()> {
