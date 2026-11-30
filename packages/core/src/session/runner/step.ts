@@ -66,29 +66,18 @@ interface Input {
   readonly recoverOverflow: Effect.Effect<boolean>
 }
 
-/** Recover only unanswered server calls in this model's current mixed-tool exchange. */
-export const deferredHostedCalls = (
-  history: readonly SessionMessage.Info[],
-  model: SessionRunnerModel.Resolved,
-  assistantMessageID: SessionMessage.ID,
-) => {
-  if (model.model.route.protocol !== "anthropic-messages") return
-  const calls: DeferredHostedCall[] = []
+/** Steers and selection notices do not end a mixed-tool exchange; an idle boundary or terminal step does. */
+export const deferredHostedCalls = (history: readonly SessionMessage.Info[], assistantMessageID?: SessionMessage.ID) => {
+  const calls: Array<DeferredHostedCall & { model: SessionMessage.Assistant["model"] }> = []
   for (let i = history.length - 1; i >= 0; i--) {
     const message = history[i]
-    if (message.type === "system") continue
-    if (message.type !== "assistant") break
+    if (message.type === "idle" || (message.type === "compaction" && message.status === "completed")) break
+    if (message.type !== "assistant") continue
     if (message.id === assistantMessageID) continue
-    if (
-      message.finish !== "tool-calls" ||
-      message.rawFinish !== "tool_use" ||
-      message.model.providerID !== model.ref.providerID ||
-      message.model.id !== model.ref.id
-    )
-      break
+    if (message.finish !== "tool-calls" || message.rawFinish !== "tool_use") break
     for (const part of message.content)
       if (part.type === "tool" && part.executed && part.state.status === "running")
-        calls.push({ id: part.id, name: part.name, messageID: message.id })
+        calls.push({ id: part.id, name: part.name, messageID: message.id, model: message.model })
   }
   return calls
 }
@@ -387,7 +376,22 @@ export const make = Effect.gen(function* () {
     )
   }, Effect.scoped)
 
-  return { attempt }
+  const abandonHostedCalls = Effect.fnUntraced(function* (
+    sessionID: SessionSchema.ID,
+    calls: readonly DeferredHostedCall[],
+  ) {
+    for (const call of calls)
+      yield* bus.publish(SessionEvent.Tool.Failed, {
+        sessionID,
+        assistantMessageID: call.messageID,
+        id: call.id,
+        executed: true,
+        error: RESULT_MISSING,
+        resultPosition: null,
+      })
+  })
+
+  return { attempt, abandonHostedCalls }
 })
 
 const isInterruptedStream = (failure: AIError) => {

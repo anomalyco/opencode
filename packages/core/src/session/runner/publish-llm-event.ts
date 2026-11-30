@@ -134,7 +134,6 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
       origin: call.messageID,
     })
   let blockIndex = 0
-  let hasClientCall = false
   const failureSnapshot = (tool: { readonly progress?: Tool.Metadata }, metadata?: Tool.Metadata) => {
     if (tool.progress === undefined) return metadata === undefined ? {} : { metadata }
     if (metadata === undefined) return { metadata: tool.progress }
@@ -402,10 +401,8 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
           : error,
       ...failureSnapshot(tool, metadata),
       executed: tool.providerExecuted,
-      ...(tool.origin ||
-      (input.anthropic && tool.providerExecuted && stepSettlement?.rawFinish === "tool_use" && hasClientCall)
-        ? { resultPosition: null }
-        : {}),
+      // Local settlement has no provider block to replay, even for a non-deferred Anthropic call.
+      ...(input.anthropic && tool.providerExecuted ? { resultPosition: null } : {}),
     })
     return true
   })
@@ -527,7 +524,6 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
         if (tool.called) return yield* Effect.die(new Error(`Duplicate tool call: ${event.id}`))
         tool.called = true
         tool.providerExecuted = event.providerExecuted === true
-        if (!tool.providerExecuted) hasClientCall = true
         yield* bus.publish(SessionEvent.Tool.Called, {
           sessionID: input.sessionID,
           assistantMessageID,

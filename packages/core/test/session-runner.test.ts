@@ -4445,7 +4445,13 @@ describe("SessionRunnerLLM", () => {
         search("srv_a", found),
       ),
     )
-    yield* s.runPrompt("Search twice and echo")
+    yield* s.admit("Search twice and echo")
+    const tools = yield* s.blockTools()
+    const run = yield* s.resume.pipe(Effect.forkChild)
+    yield* tools.started
+    yield* s.admit("Use both sources")
+    yield* tools.release
+    yield* Fiber.join(run)
     expect(s.executions).toEqual(["alpha"])
     expect(s.requests).toHaveLength(2)
     const prefix = [
@@ -4459,6 +4465,7 @@ describe("SessionRunnerLLM", () => {
         ],
       },
       { role: "user", content: [{ type: "tool_result", tool_use_id: "client", content: "alpha" }] },
+      { role: "user", content: [{ type: "text", text: "Use both sources" }] },
     ]
     expect((yield* compileRequest(s.requests[1]!)).body.messages).toMatchObject(prefix)
     yield* replaySessionProjection(sessionID)
@@ -4518,11 +4525,66 @@ describe("SessionRunnerLLM", () => {
         resultIndex: null,
       })
       yield* s.runPrompt("Next question")
-      expect(JSON.stringify((yield* compileRequest(s.requests[2]!)).body.messages)).not.toContain(
-        "web_search_tool_result",
-      )
+      const history = JSON.stringify((yield* compileRequest(s.requests[2]!)).body.messages)
+      expect(history).not.toContain("server_tool_use")
+      expect(history).not.toContain("web_search_tool_result")
+      expect(history).toContain("client")
     })
   }
+
+  scenario("settles a deferred Anthropic call before switching models", function* (s) {
+    s.currentModel = LanguageModel.make({ id: "claude-opus-5", provider: "anthropic", route: AnthropicMessages.route })
+    yield* s.llm.push(
+      TestLLM.complete(
+        { reason: { normalized: "tool-calls", raw: "tool_use" }, usage: {} },
+        hostedCall("previous-model", "search"),
+        LLMEvent.toolCall({ id: "client", name: "echo", input: { text: "alpha" } }),
+      ),
+      TestLLM.text("Done", "answer"),
+    )
+    yield* s.admit("Search and echo")
+    const tools = yield* s.blockTools()
+    const run = yield* s.resume.pipe(Effect.forkChild)
+    yield* tools.started
+    s.currentModel = LanguageModel.update(s.currentModel, { id: "another-model" })
+    yield* tools.release
+    yield* Fiber.join(run)
+    const history = JSON.stringify((yield* compileRequest(s.requests[1]!)).body.messages)
+    expect(history).not.toContain("previous-model")
+    expect(history).toContain("client")
+    yield* replaySessionProjection(sessionID)
+    expect(requireAssistant(yield* s.context).content[0]).toMatchObject({
+      id: "previous-model",
+      state: { status: "error", error: { type: "tool.result-missing" } },
+      resultIndex: null,
+    })
+  })
+
+  scenario("settles a deferred Anthropic call when compaction replaces its history", function* (s) {
+    s.currentModel = LanguageModel.make({ id: "claude-opus-5", provider: "anthropic", route: AnthropicMessages.route })
+    yield* s.llm.push(
+      TestLLM.complete(
+        { reason: { normalized: "tool-calls", raw: "tool_use" }, usage: {} },
+        hostedCall("before-compaction", "search"),
+        LLMEvent.toolCall({ id: "client", name: "echo", input: { text: "alpha" } }),
+      ),
+      TestLLM.text("## Objective\n- Continue after echo", "summary"),
+      TestLLM.text("Done", "answer"),
+    )
+    yield* s.admit("Search and echo")
+    const tools = yield* s.blockTools()
+    const run = yield* s.resume.pipe(Effect.forkChild)
+    yield* tools.started
+    yield* s.session.compact({ sessionID })
+    yield* tools.release
+    yield* Fiber.join(run)
+    yield* replaySessionProjection(sessionID)
+    const parts = (yield* s.messages).flatMap((message) => (message.type === "assistant" ? message.content : []))
+    expect(parts.find((part) => part.type === "tool" && part.id === "before-compaction")).toMatchObject({
+      state: { status: "error", error: { type: "tool.result-missing" } },
+      resultIndex: null,
+    })
+  })
 
   scenario("continues with reloaded history after durably settling one local tool call", function* (s) {
     yield* s.admit("Echo this")
@@ -7764,6 +7826,7 @@ describe("SessionRunnerLLM", () => {
   })
 
   scenario("fails an unresolved hosted tool before one clean step end", function* (s) {
+    s.currentModel = LanguageModel.make({ id: "claude-opus-5", provider: "anthropic", route: AnthropicMessages.route })
     yield* s.llm.push(TestLLM.stop(hostedCall("call-hosted-clean-end", "effect")))
 
     yield* s.runPrompt("Settle hosted tool before ending")
@@ -7779,6 +7842,8 @@ describe("SessionRunnerLLM", () => {
     expect(
       events.filter((event) => event.type.startsWith("session.step.") && event.type !== "session.step.started.1"),
     ).toHaveLength(1)
+    yield* s.runPrompt("Next question")
+    expect(JSON.stringify((yield* compileRequest(s.requests[1]!)).body.messages)).not.toContain("call-hosted-clean-end")
   })
 
   scenario("settles unresolved local and hosted tools before one raw provider failure", function* (s) {

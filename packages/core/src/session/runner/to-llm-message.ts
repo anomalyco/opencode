@@ -178,7 +178,8 @@ const assistant = (
           (item.state.status === "error" && item.state.error.type.startsWith("tool.input")),
       )
     : kept
-  const content = items.flatMap((item, index): Array<AssistantMessage["content"][number]> => {
+  type Block = AssistantMessage["content"][number]
+  const content = items.flatMap((item, index): Array<Block | undefined> => {
     if (item.type === "text")
       return [
         {
@@ -208,6 +209,8 @@ const assistant = (
           ? [{ type: "reasoning", text: item.text }]
           : []
     }
+    // Keep the wire slot until positioned results are inserted, but never replay an unpaired server_tool_use.
+    if (item.resultIndex === null) return [undefined]
     // Call-side metadata is model-scoped proof of generation (Gemini thought
     // signatures, OpenAI encrypted reasoning): only the producing model may
     // replay it.
@@ -216,7 +219,6 @@ const assistant = (
     // Hosted tools (e.g. google_search) run inside the provider, so their
     // native data is provider-format result data rather than model-scoped
     // proof: it stays replayable across models of the same provider.
-    if (item.resultIndex === null) return [call]
     const result = toolResult(item, sameProvider ? providerMetadata(providerMetadataKey, item.native) : undefined)
     if (result && item.resultIndex !== undefined) {
       positioned.set(item.id, { index: item.resultIndex, result })
@@ -231,7 +233,8 @@ const assistant = (
     content.splice(entry.index, 0, entry.result)
     positioned.delete(id)
   }
-  const meaningful = content.filter((part) => {
+  const meaningful = content.filter((part): part is Block => {
+    if (!part) return false
     if (part.type === "text") return cut ? part.text.trim() !== "" : part.text !== ""
     if (part.type !== "reasoning") return true
     return part.text !== "" || (part.providerMetadata !== undefined && Object.keys(part.providerMetadata).length > 0)
