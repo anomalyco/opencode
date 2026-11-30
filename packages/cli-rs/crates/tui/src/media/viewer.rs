@@ -4,14 +4,49 @@ use opencode_ui::dialog::MODAL_MODE;
 use opentui::native::ImageFit;
 use opentui::widget::{ImageView, VideoEvent, VideoView};
 
+use opencode_ui::select::truncate_middle;
+use opentui::app::{HandlerId, TimerId};
+use opentui::style::{Span, Style};
+
 use super::files;
 use super::model::{MediaItem, MediaKind, is_playable_video, media_name, media_path};
-use super::tile::on_click;
+use super::seek::{Control, Controls, Transport};
+use super::tile::{format_duration, on_click};
 use crate::prelude::*;
 
 /// The viewer draws above the PiP (2000) and below toasts (2600) and dialogs (3000).
 pub const Z_INDEX: i32 = 2500;
 const PLAYABLE_HINT: &str = "The viewer plays MP4, MOV and M4V files with H.264 video and AAC audio.";
+const CARD_HEIGHT: u16 = 4;
+const CARD_GAP: u16 = 2;
+/// How long a message such as "Volume 80%" stays on the picture.
+const OSD: Duration = Duration::from_millis(1200);
+/// The keys panel. Zoom and pan need OpenTUI's crop (RM-viewer-zoom), so their keys are left out.
+const KEYS: &[(&str, &[(&str, &str)])] = &[
+    (
+        "Playback",
+        &[
+            ("space", "Play or pause"),
+            ("← →", "Seek 5 seconds"),
+            ("⇧← ⇧→", "Seek 1 second"),
+            (", .", "Step one frame"),
+            ("0–9", "Jump to 0–90%"),
+            ("↑ ↓", "Volume"),
+            ("m", "Mute"),
+            ("l", "Loop"),
+        ],
+    ),
+    (
+        "Navigate",
+        &[
+            ("[ ]", "Previous or next"),
+            ("← →", "Previous or next image"),
+            ("p", "Picture-in-picture"),
+            ("esc", "Close"),
+        ],
+    ),
+    ("View", &[("i", "Details"), ("c", "Copy path"), ("?", "Keys")]),
+];
 
 /// `MediaPlayback`: where and how a video picks up, as the PiP hands it over.
 #[derive(Clone, Copy, Debug)]
@@ -28,6 +63,9 @@ impl Default for Playback {
         Self { time: None, playing: None, muted: false, volume: 1.0, looping: false }
     }
 }
+
+/// The transport row, with the mute and loop toggles.
+type Toggles = (Rc<Controls>, Rc<Control>, Rc<Control>);
 
 pub struct Viewer {
     tui: Weak<Tui>,
@@ -49,6 +87,19 @@ pub struct Viewer {
     /// A failure: its title and explanation lines.
     error: RefCell<Option<Vec<String>>>,
     video: RefCell<Option<VideoView>>,
+    transport: RefCell<Transport>,
+    image_size: Cell<Option<(u32, u32)>>,
+    /// The transport row, the filmstrip, and what fills them.
+    controls: View,
+    transport_row: View,
+    toggles: RefCell<Option<Toggles>>,
+    filmstrip: View,
+    cards: RefCell<Vec<Card>>,
+    osd: RefCell<Option<(View, Text, TimerId)>>,
+    info: RefCell<Option<(View, Vec<Text>)>>,
+    keys: RefCell<Option<(View, View, usize)>>,
+    key_scroll: Cell<usize>,
+    capture: Cell<Option<HandlerId>>,
     texts: RefCell<Vec<(Text, bool)>>,
     focused: RefCell<Option<AnyWidget>>,
     layers: RefCell<Vec<Disposer>>,
@@ -73,8 +124,11 @@ pub fn open(tui: &Rc<Tui>, items: Vec<MediaItem>, index: usize, playback: Playba
 pub fn close(tui: &Tui) {
     let Some(viewer) = tui.media.viewer.borrow_mut().take() else { return };
     viewer.layers.borrow_mut().clear();
-    if let Some(handler) = viewer.resize.take() {
+    for handler in [viewer.resize.take(), viewer.capture.take()].into_iter().flatten() {
         tui.app.remove_handler(handler);
+    }
+    if let Some((_, _, timer)) = viewer.osd.borrow_mut().take() {
+        tui.app.cancel_timer(timer);
     }
     if let Some(video) = viewer.video.borrow_mut().take() {
         video.close();
@@ -86,6 +140,11 @@ pub fn close(tui: &Tui) {
     }
     super::invalidate(tui);
     tui.app.request_redraw();
+}
+
+/// Another mode, such as a question form mounting behind the viewer, takes the keys: the viewer closes.
+pub fn yield_keys(tui: &Tui) {
+    close(tui);
 }
 
 /// Runs `run` on the open viewer.
@@ -113,6 +172,16 @@ impl Viewer {
             .child(&name)
             .child(&View::new(app).row().gap(2).shrink(0.0).child(&count).child(&esc));
         let stage = View::new(app).grow(1.0).basis(Length::Auto).min_height(1);
+        let transport_row =
+            View::new(app).height(1).padding_edge(Edge::Left, 2).padding_edge(Edge::Right, 2).visible(false);
+        let filmstrip = View::new(app)
+            .row()
+            .height(CARD_HEIGHT + 1)
+            .margin_edge(Edge::Top, 1)
+            .justify(Justify::Center)
+            .gap(CARD_GAP)
+            .visible(false);
+        let controls = View::new(app).column().shrink(0.0).child(&transport_row).child(&filmstrip);
         let root = View::new(app)
             .absolute()
             .position(Edge::Left, 0)
@@ -123,7 +192,8 @@ impl Viewer {
             .bg(opaque(theme.background.base))
             .column()
             .child(&header)
-            .child(&stage);
+            .child(&stage)
+            .child(&controls);
         Rc::new_cyclic(|this| Self {
             tui: tui.weak(),
             this: this.clone(),
@@ -142,6 +212,18 @@ impl Viewer {
             stage,
             error: RefCell::default(),
             video: RefCell::default(),
+            transport: RefCell::new(Transport::new(app)),
+            image_size: Cell::new(None),
+            controls,
+            transport_row,
+            toggles: RefCell::default(),
+            filmstrip,
+            cards: RefCell::default(),
+            osd: RefCell::default(),
+            info: RefCell::default(),
+            keys: RefCell::default(),
+            key_scroll: Cell::new(0),
+            capture: Cell::new(None),
             texts: RefCell::default(),
             focused: RefCell::default(),
             layers: RefCell::default(),
@@ -175,6 +257,21 @@ impl Viewer {
             }
         });
         self.resize.set(Some(handler));
+        // A comma splits key bindings, so the previous-frame key is read directly.
+        let weak = tui.weak();
+        let capture = tui.app.on_key_capture(move |cx, key| {
+            let Some(tui) = weak.upgrade().filter(|tui| !tui.dialogs.is_open()) else { return };
+            if key.text() != Some(',')
+                || [Modifiers::CTRL, Modifiers::META, Modifiers::SUPER]
+                    .into_iter()
+                    .any(|modifier| key.modifiers.contains(modifier))
+            {
+                return;
+            }
+            with(&tui, |viewer| viewer.step(-1));
+            cx.stop_propagation();
+        });
+        self.capture.set(Some(capture));
         let mut layers = self.layers.borrow_mut();
         layers.push(tui.keymap.push_mode(MODAL_MODE, Condition::Always));
         let open = Condition::when(bind!(tui, |tui| !tui.dialogs.is_open()));
@@ -182,6 +279,25 @@ impl Viewer {
             layers.push(layer);
         }
         drop(layers);
+        // A click on the picture that does not drag plays or pauses.
+        let weak = self.this.clone();
+        let pressed = Cell::new(None);
+        self.stage.on_mouse(move |_, event| match event.kind {
+            MouseEventKind::Down(MouseButton::Left) => pressed.set(Some((event.x, event.y))),
+            MouseEventKind::Drag(_) => {
+                if pressed.get() != Some((event.x, event.y)) {
+                    pressed.set(None);
+                }
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                if pressed.take().is_some()
+                    && let Some(viewer) = weak.upgrade()
+                {
+                    viewer.toggle();
+                }
+            }
+            _ => {}
+        });
         self.layout();
         self.load(tui);
     }
@@ -197,15 +313,130 @@ impl Viewer {
             .title(title)
             .group("Media")
         };
-        vec![
-            command("escape,q,ctrl+c", "Close keys, details or viewer", |_, tui| close(tui)),
+        let mut commands = vec![
+            command("escape,q,ctrl+c", "Close keys, details or viewer", |viewer, tui| {
+                if viewer.keys.borrow().is_some() || viewer.info.borrow().is_some() {
+                    viewer.show_keys(tui, false);
+                    return viewer.show_info(tui, false);
+                }
+                close(tui);
+            }),
             command("[,pageup", "Previous item", |viewer, tui| viewer.go(tui, -1)),
             command("],pagedown", "Next item", |viewer, tui| viewer.go(tui, 1)),
-            command("left", "Previous image, pan or seek back", |viewer, tui| viewer.arrow(tui, -1)),
-            command("right", "Next image, pan or seek forward", |viewer, tui| viewer.arrow(tui, 1)),
+            command("left", "Previous image, pan or seek back", |viewer, tui| viewer.arrow(tui, -1, 0)),
+            command("right", "Next image, pan or seek forward", |viewer, tui| viewer.arrow(tui, 1, 0)),
+            command("up", "Pan up or volume up", |viewer, tui| viewer.arrow(tui, 0, -1)),
+            command("down", "Pan down or volume down", |viewer, tui| viewer.arrow(tui, 0, 1)),
+            command("shift+left", "Seek back 1s", |viewer, _| viewer.seek_by(-1.0, Some("−1s"))),
+            command("shift+right", "Seek forward 1s", |viewer, _| viewer.seek_by(1.0, Some("+1s"))),
             command("space", "Play or pause", |viewer, _| viewer.toggle()),
+            command(".", "Next frame", |viewer, _| viewer.step(1)),
+            command("m", "Mute", |viewer, _| viewer.toggle_mute()),
+            command("l", "Loop", |viewer, _| viewer.toggle_loop()),
+            command("i", "Media details", |viewer, tui| viewer.show_info(tui, viewer.info.borrow().is_none())),
             command("c", "Copy path", |viewer, tui| viewer.copy(tui)),
-        ]
+            command("?,shift+?,shift+/", "Keys", |viewer, tui| {
+                viewer.key_scroll.set(0);
+                viewer.show_keys(tui, viewer.keys.borrow().is_none());
+            }),
+        ];
+        commands.extend((0..10).map(|digit| {
+            let weak = tui.weak();
+            TuiCommand::inline(digit.to_string(), move |_, _| {
+                let Some(tui) = weak.upgrade() else { return };
+                with(&tui, |viewer| {
+                    let transport = viewer.transport.borrow().clone();
+                    viewer.seek_to(transport.duration() * f64::from(digit) / 10.0, None);
+                });
+            })
+            .title(format!("Go to {}%", digit * 10))
+            .group("Media")
+        }));
+        commands
+    }
+
+    /// Shows `message` on the picture for a moment.
+    fn flash(&self, message: String) {
+        let Some(tui) = self.tui.upgrade() else { return };
+        if let Some((view, _, timer)) = self.osd.borrow_mut().take() {
+            tui.app.cancel_timer(timer);
+            view.detach();
+        }
+        let theme = tui.page();
+        let text = Text::new(&tui.app, message).fg(theme.text.base).wrap(WrapMode::None).selectable(false);
+        let pill = View::new(&tui.app)
+            .padding_edge(Edge::Left, 2)
+            .padding_edge(Edge::Right, 2)
+            .bg(theme.background.raised.high)
+            .child(&text);
+        let row = View::new(&tui.app)
+            .absolute()
+            .position(Edge::Top, 1)
+            .position(Edge::Left, 0)
+            .width(Length::percent(100.0))
+            .z_index(6)
+            .row()
+            .justify(Justify::Center)
+            .child(&pill);
+        self.stage.add(&row);
+        let weak = self.this.clone();
+        let timer = tui.app.set_timeout(OSD, move |_| {
+            if let Some(viewer) = weak.upgrade()
+                && let Some((view, _, _)) = viewer.osd.borrow_mut().take()
+            {
+                view.detach();
+            }
+        });
+        *self.osd.borrow_mut() = Some((row, text, timer));
+    }
+
+    fn playable(&self) -> bool {
+        self.current().kind == MediaKind::Video && self.error.borrow().is_none() && self.video.borrow().is_some()
+    }
+
+    fn seek_to(&self, target: f64, message: Option<&str>) {
+        if !self.playable() {
+            return;
+        }
+        self.transport.borrow().seek(target);
+        if let Some(message) = message {
+            self.flash(message.to_owned());
+        }
+    }
+
+    fn step(&self, frames: i32) {
+        let transport = self.transport.borrow().clone();
+        let Some(video) = transport.player().filter(|_| self.playable()) else { return };
+        video.pause();
+        let fps = transport.info().map(|info| info.fps).filter(|fps| *fps > 0.0).unwrap_or(30.0);
+        let target = ((transport.position() * fps).round() + f64::from(frames)) / fps;
+        self.seek_to(target, Some(if frames > 0 { "Next frame" } else { "Previous frame" }));
+    }
+
+    fn toggle_mute(&self) {
+        self.muted.set(!self.muted.get());
+        if let Some(video) = &*self.video.borrow() {
+            video.muted(self.muted.get());
+        }
+        self.paint_toggles();
+        let volume = (self.volume.get() * 100.0).round();
+        self.flash(if self.muted.get() { "Muted".into() } else { format!("Volume {volume}%") });
+    }
+
+    fn toggle_loop(&self) {
+        self.looping.set(!self.looping.get());
+        if let Some(video) = &*self.video.borrow() {
+            video.looping(self.looping.get());
+        }
+        self.paint_toggles();
+        self.flash(if self.looping.get() { "Loop on" } else { "Loop off" }.into());
+    }
+
+    fn paint_toggles(&self) {
+        if let Some((_, mute, repeat)) = &*self.toggles.borrow() {
+            mute.set("♪", !self.muted.get(), self.muted.get());
+            repeat.set("↻", self.looping.get(), false);
+        }
     }
 
     pub fn current(&self) -> &MediaItem {
@@ -221,6 +452,12 @@ impl Viewer {
         let margin = u16::from(self.roomy(&tui));
         self.header.margin_edge(Edge::Top, margin);
         self.stage.margin_edge(Edge::Top, margin);
+        self.transport_row.margin_edge(Edge::Top, margin);
+        self.controls.padding_edge(Edge::Bottom, margin);
+        self.build_filmstrip(&tui);
+        if self.keys.borrow().is_some() {
+            self.show_keys(&tui, true);
+        }
         tui.app.request_redraw();
     }
 
@@ -241,40 +478,46 @@ impl Viewer {
         self.load(tui);
     }
 
-    fn arrow(self: &Rc<Self>, tui: &Rc<Tui>, dx: isize) {
-        if self.current().kind == MediaKind::Image {
-            return self.go(tui, dx);
+    fn arrow(self: &Rc<Self>, tui: &Rc<Tui>, dx: isize, dy: isize) {
+        if self.keys.borrow().is_some() && dy != 0 {
+            return self.scroll_keys(tui, dy);
         }
-        self.seek_by(dx as f64 * 5.0);
+        if self.current().kind == MediaKind::Image {
+            if dx != 0 {
+                self.go(tui, dx);
+            }
+            return;
+        }
+        if dx != 0 {
+            return self.seek_by(dx as f64 * 5.0, Some(if dx > 0 { "+5s" } else { "−5s" }));
+        }
+        if !self.playable() {
+            return;
+        }
+        let volume = ((self.volume.get() - dy as f32 * 0.1).clamp(0.0, 1.0) * 10.0).round() / 10.0;
+        self.volume.set(volume);
+        if let Some(video) = &*self.video.borrow() {
+            video.volume(volume);
+        }
+        self.flash(format!("Volume {}%", (volume * 100.0).round()));
     }
 
-    fn seek_by(&self, seconds: f64) {
-        let video = self.video.borrow();
-        let Some(video) = video.as_ref().filter(|_| self.error.borrow().is_none()) else { return };
-        let now = video.state().map_or(0.0, |state| state.current_time.as_secs_f64());
-        let duration = video.info().map_or(0.0, |info| info.duration.as_secs_f64());
-        video.seek(Duration::from_secs_f64((now + seconds).clamp(0.0, duration)));
+    fn seek_by(&self, seconds: f64, message: Option<&str>) {
+        let position = self.transport.borrow().position();
+        self.seek_to(position + seconds, message);
     }
 
     /// Pauses a playing video, or plays it, from the start once it has reached the end.
     fn toggle(&self) {
-        let video = self.video.borrow();
-        let Some(video) = video.as_ref() else { return };
-        if video.is_playing() {
-            return video.pause();
+        if self.playable() {
+            self.transport.borrow().toggle();
         }
-        let ended = video.state().is_some_and(|state| state.ended);
-        let at_end = video.state().zip(video.info()).is_some_and(|(state, info)| state.current_time >= info.duration);
-        if ended || at_end {
-            video.seek(Duration::ZERO);
-        }
-        video.play();
     }
 
     fn copy(&self, tui: &Tui) {
         match media_path(self.current()) {
             Some(path) => drop(crate::dialogs::working_directory::copy_path(tui, &path)),
-            None => tui.toasts.show(ToastOptions::new(Variant::Info, "No file to copy")),
+            None => self.flash("No file to copy".into()),
         }
     }
 
@@ -298,9 +541,18 @@ impl Viewer {
         }
         self.stage.clear();
         self.texts.borrow_mut().clear();
+        self.osd.borrow_mut().take();
+        self.info.borrow_mut().take();
+        self.transport_row.clear();
+        self.transport_row.visible(false);
+        self.toggles.borrow_mut().take();
+        *self.transport.borrow_mut() = Transport::new(&tui.app);
+        self.image_size.set(None);
+        self.build_filmstrip(tui);
         *self.error.borrow_mut() = unsupported(&item);
         if self.error.borrow().is_some() {
-            return self.show_error(tui);
+            self.show_error(tui);
+            return self.refresh_info();
         }
         let sources = files::Sources {
             files: tui.media.files.clone(),
@@ -316,8 +568,17 @@ impl Viewer {
                     .fit(ImageFit::Contain)
                     .width(Length::percent(100.0))
                     .height(Length::percent(100.0));
-                match result.ok().and_then(|bytes| image.load(&bytes).ok()) {
-                    Some(image) => drop(viewer.stage.add(&image)),
+                let decoded = result.ok().and_then(|bytes| {
+                    let decoded = opentui::native::Image::decode(tui.app.session().context(), &bytes).ok()?;
+                    let info = decoded.info().ok()?;
+                    Some((decoded, info))
+                });
+                match decoded {
+                    Some((decoded, info)) => {
+                        viewer.image_size.set(Some((info.width, info.height)));
+                        viewer.stage.add(&image.image(Some(decoded)));
+                        viewer.refresh_info();
+                    }
                     None => viewer.fail(vec!["Couldn't load this image".into()]),
                 }
             });
@@ -360,14 +621,260 @@ impl Viewer {
         };
         tui.media.note_duration(self.current(), info.duration);
         self.stage.add(&video);
-        let start = self.start.get();
-        if let Some(time) = start.time.filter(|time| *time > 0.0) {
-            video.seek(Duration::from_secs_f64(time.min(info.duration.as_secs_f64())));
+        *self.video.borrow_mut() = Some(video.clone());
+        let transport = self.transport.borrow().clone();
+        transport.attach(&video, path.to_path_buf(), info, self.start.get());
+        let controls = Controls::new(&tui, &transport, 2);
+        let weak = self.this.clone();
+        let mute = Control::new(&tui, "♪", false, move |_| {
+            if let Some(viewer) = weak.upgrade() {
+                viewer.toggle_mute();
+            }
+        });
+        let weak = self.this.clone();
+        let repeat = Control::new(&tui, "↻", false, move |_| {
+            if let Some(viewer) = weak.upgrade() {
+                viewer.toggle_loop();
+            }
+        });
+        if info.has_audio && !tui.app.is_remote() {
+            controls.add(&mute);
         }
-        if start.playing != Some(false) {
-            video.play();
+        controls.add(&repeat);
+        self.transport_row.add(&controls.root);
+        self.transport_row.visible(true);
+        *self.toggles.borrow_mut() = Some((controls, mute, repeat));
+        self.paint_toggles();
+        let weak = self.this.clone();
+        transport.on_change(move || {
+            if let Some(viewer) = weak.upgrade() {
+                viewer.refresh_info();
+            }
+        });
+        self.refresh_info();
+    }
+
+    fn show_info(&self, tui: &Tui, open: bool) {
+        if let Some((view, _)) = self.info.borrow_mut().take() {
+            view.detach();
         }
-        *self.video.borrow_mut() = Some(video);
+        if !open {
+            return;
+        }
+        let theme = tui.page();
+        let stage = self.stage.element().rect();
+        let view = View::new(&tui.app)
+            .absolute()
+            .position(Edge::Top, 0)
+            .position(Edge::Right, 2)
+            .z_index(5)
+            .max_width((stage.width as u16).saturating_sub(4).max(4))
+            .max_height(stage.height as u16)
+            .overflow(Overflow::Hidden)
+            .border(BorderStyle::Rounded)
+            .border_color(theme.border.base)
+            .title(" Details ")
+            .title_color(theme.text.base)
+            .padding_edge(Edge::Left, 1)
+            .padding_edge(Edge::Right, 1)
+            .column()
+            .bg(theme.background.raised.base);
+        self.stage.add(&view);
+        *self.info.borrow_mut() = Some((view, Vec::new()));
+        self.refresh_info();
+    }
+
+    /// The details rows, painted again when they change.
+    fn refresh_info(&self) {
+        let Some(tui) = self.tui.upgrade() else { return };
+        let mut info = self.info.borrow_mut();
+        let Some((view, texts)) = info.as_mut() else { return };
+        let theme = tui.page();
+        let rows = self.info_rows(&tui);
+        if texts.len() != rows.len() {
+            view.clear();
+            texts.clear();
+            for _ in &rows {
+                let text = Text::new(&tui.app, "").wrap(WrapMode::None).truncate(true).shrink(0.0).selectable(false);
+                view.add(&text);
+                texts.push(text);
+            }
+        }
+        for (text, (label, value)) in texts.iter().zip(rows) {
+            let spans = vec![
+                Span::styled(format!("{label:<12}"), Style::new().fg(theme.text.muted)),
+                Span::styled(value, Style::new().fg(theme.text.base)),
+            ];
+            text.set_text(spans);
+        }
+    }
+
+    fn info_rows(&self, tui: &Tui) -> Vec<(&'static str, String)> {
+        let item = self.current();
+        let transport = self.transport.borrow();
+        let metadata = transport.info();
+        let size = metadata.map(|info| (info.width, info.height)).or(self.image_size.get());
+        let video = item.kind == MediaKind::Video;
+        let mut rows = vec![
+            ("Name", truncate_middle(&media_name(item), 40)),
+            ("Type", if item.mime.is_empty() { item.kind.label().to_owned() } else { item.mime.clone() }),
+            ("Resolution", size.map_or_else(|| "…".to_owned(), |(width, height)| format!("{width}×{height}"))),
+        ];
+        if video {
+            rows.push((
+                "Duration",
+                metadata.map_or_else(|| "…".into(), |info| format_duration(info.duration.as_secs_f64())),
+            ));
+            let fps = metadata.map(|info| info.fps).filter(|fps| *fps > 0.0);
+            rows.push(("Frame rate", fps.map_or_else(|| "…".into(), |fps| format!("{} fps", fixed(fps)))));
+            let sound = match metadata {
+                Some(info) if info.has_audio && tui.app.is_remote() => "off in a remote session".to_owned(),
+                Some(info) if info.has_audio && self.muted.get() => "muted".to_owned(),
+                Some(info) if info.has_audio => format!("{}%", (self.volume.get() * 100.0).round()),
+                _ => "none".to_owned(),
+            };
+            rows.push(("Sound", sound));
+            let tier = transport.tier();
+            rows.push((
+                "Quality",
+                if tier > 0 { format!("reduced to keep up (tier {tier})") } else { "full size".into() },
+            ));
+        }
+        let bytes = item.path.as_ref().and_then(|path| std::fs::metadata(path).ok()).map_or(0, |info| info.len());
+        if bytes > 0 {
+            let size = if bytes >= 1_000_000 {
+                format!("{:.1} MB", bytes as f64 / 1e6)
+            } else {
+                format!("{} KB", (bytes as f64 / 1e3).ceil())
+            };
+            rows.push(("Size", size));
+        }
+        let protocol = match super::Media::protocol(tui) {
+            opentui::native::ImageProtocol::Kitty => "kitty",
+            opentui::native::ImageProtocol::Sixel => "sixel",
+            _ => "blocks",
+        };
+        rows.push(("Protocol", protocol.to_owned()));
+        rows.push(("Zoom", "fit".to_owned()));
+        if let Some(path) = media_path(item) {
+            rows.push(("Path", truncate_middle(&path, 40)));
+        }
+        rows
+    }
+
+    fn show_keys(&self, tui: &Tui, open: bool) {
+        if let Some((overlay, _, _)) = self.keys.borrow_mut().take() {
+            overlay.detach();
+        }
+        if !open {
+            return;
+        }
+        let theme = tui.page();
+        let (width, height) = tui.app.size();
+        let list = View::new(&tui.app).row().flex_wrap(Wrap::Wrap).column_gap(4).shrink(0.0);
+        for (title, keys) in KEYS {
+            let group = View::new(&tui.app).column().padding_edge(Edge::Bottom, 1);
+            group.add(&Text::new(&tui.app, *title).fg(theme.text.base).bold().wrap(WrapMode::None).selectable(false));
+            for (key, description) in *keys {
+                let spans = vec![
+                    Span::styled(format!("{key:<7}"), Style::new().fg(theme.text.base)),
+                    Span::styled(*description, Style::new().fg(theme.text.muted)),
+                ];
+                group.add(&Text::new(&tui.app, spans).wrap(WrapMode::None).selectable(false));
+            }
+            list.add(&group);
+        }
+        let panel = View::new(&tui.app)
+            .max_width(width.saturating_sub(2))
+            .max_height(height.saturating_sub(2))
+            .overflow(Overflow::Hidden)
+            .border(BorderStyle::Rounded)
+            .border_color(theme.border.base)
+            .title(" Keys ")
+            .title_color(theme.text.base)
+            .bg(theme.background.raised.base)
+            .padding_edge(Edge::Left, 2)
+            .padding_edge(Edge::Right, 2)
+            .padding_edge(Edge::Top, u16::from(self.roomy(tui)))
+            .child(&list);
+        let weak = self.this.clone();
+        panel.on_mouse(move |_, event| {
+            let rows = match event.kind {
+                MouseEventKind::ScrollUp => -1,
+                MouseEventKind::ScrollDown => 1,
+                _ => return,
+            };
+            if let (Some(viewer), Some(tui)) = (weak.upgrade(), weak.upgrade().and_then(|viewer| viewer.tui.upgrade()))
+            {
+                viewer.scroll_keys(&tui, rows);
+            }
+        });
+        let weak = self.this.clone();
+        list.on_resize(move |_, rect| {
+            if let Some(viewer) = weak.upgrade()
+                && let Some((_, list, height)) = viewer.keys.borrow_mut().as_mut()
+            {
+                *height = rect.height as usize;
+                list.margin_edge(Edge::Top, -(viewer.key_offset() as i32));
+            }
+        });
+        let overlay = View::new(&tui.app)
+            .absolute()
+            .position(Edge::Left, 0)
+            .position(Edge::Top, 0)
+            .width(Length::percent(100.0))
+            .height(Length::percent(100.0))
+            .z_index(10)
+            .align_items(Align::Center)
+            .justify(Justify::Center)
+            .child(&panel);
+        self.root.add(&overlay);
+        *self.keys.borrow_mut() = Some((overlay, list, 0));
+    }
+
+    /// The rows of the keys list a short terminal cuts off: the panel fits the terminal less a row above and below, and
+    /// has a border and, when roomy, a padding row.
+    fn key_overflow(&self) -> usize {
+        let Some(tui) = self.tui.upgrade() else { return 0 };
+        let height = self.keys.borrow().as_ref().map_or(0, |(_, _, height)| *height);
+        let room = usize::from(tui.app.size().1).saturating_sub(4 + usize::from(self.roomy(&tui)));
+        height.saturating_sub(room)
+    }
+
+    fn key_offset(&self) -> usize {
+        self.key_scroll.get().min(self.key_overflow())
+    }
+
+    fn scroll_keys(&self, _tui: &Tui, rows: isize) {
+        let next = (self.key_offset() as isize + rows).clamp(0, self.key_overflow() as isize) as usize;
+        self.key_scroll.set(next);
+        if let Some((_, list, _)) = &*self.keys.borrow() {
+            list.margin_edge(Edge::Top, -(next as i32));
+        }
+    }
+
+    /// The filmstrip: cards share the width evenly, within bounds, and the window keeps the current item near its
+    /// middle. It shows with more than one item on a terminal at least 24 rows tall.
+    fn build_filmstrip(&self, tui: &Tui) {
+        let (width, height) = tui.app.size();
+        let count = self.items.len();
+        let shown = count > 1 && height >= 24;
+        self.filmstrip.visible(shown);
+        self.filmstrip.clear();
+        self.cards.borrow_mut().clear();
+        if !shown {
+            return;
+        }
+        let room = (i32::from(width) - 4 + i32::from(CARD_GAP)).max(0) as usize;
+        let card = (room / count).saturating_sub(usize::from(CARD_GAP)).clamp(12, 18);
+        let fit = (room / (card + usize::from(CARD_GAP))).clamp(1, count);
+        let first = self.index.get().saturating_sub(fit / 2).min(count - fit);
+        for index in first..first + fit {
+            let current = index == self.index.get();
+            let card = Card::new(tui, self, &self.items[index], index, card as u16, current);
+            self.filmstrip.add(&card.root);
+            self.cards.borrow_mut().push(card);
+        }
     }
 
     fn fail(&self, lines: Vec<String>) {
@@ -414,6 +921,81 @@ impl Viewer {
                 .child(&panel),
         );
     }
+}
+
+/// A filmstrip card: an image's thumbnail, or for a video a play mark and its duration once a player has read it,
+/// with the name under it. The current item has a heavy border in the accent.
+struct Card {
+    root: View,
+}
+
+impl Card {
+    fn new(tui: &Tui, viewer: &Viewer, item: &MediaItem, index: usize, width: u16, current: bool) -> Self {
+        let theme = tui.page();
+        let formfield = theme.text.formfield;
+        let border = if current { formfield.selected } else { theme.border.base };
+        let frame = View::new(&tui.app)
+            .height(CARD_HEIGHT)
+            .border(if current { BorderStyle::Heavy } else { BorderStyle::Rounded })
+            .border_color(border)
+            .align_items(Align::Center)
+            .justify(Justify::Center);
+        match item.kind {
+            MediaKind::Image => {
+                let image = ImageView::new(&tui.app)
+                    .fit(ImageFit::Cover)
+                    .width(Length::percent(100.0))
+                    .height(Length::percent(100.0));
+                frame.add(&image);
+                let sources = files::Sources {
+                    files: tui.media.files.clone(),
+                    local_server: tui.startup.args.local,
+                    client: tui.data.client().clone(),
+                };
+                tui.app.spawn(files::image_bytes(item.clone(), sources), move |_, result| {
+                    if let Ok(bytes) = result {
+                        drop(image.load(&bytes));
+                    }
+                });
+            }
+            _ => {
+                let fg = if is_playable_video(item) { theme.text.base } else { theme.text.muted };
+                frame.add(&Text::new(&tui.app, "▶").fg(fg).selectable(false));
+                if let Some(duration) = tui.media.duration(item) {
+                    let text = format_duration(duration.as_secs_f64());
+                    frame.add(&Text::new(&tui.app, text).fg(theme.text.muted).selectable(false));
+                }
+            }
+        }
+        let hovered = formfield.hovered;
+        let base = border;
+        let target = frame.clone();
+        frame.on_hover(move |_, over| {
+            if !current {
+                target.border_color(if over { hovered } else { base });
+            }
+        });
+        let weak = viewer.this.clone();
+        on_click(tui, &frame, move |tui| {
+            if let Some(viewer) = weak.upgrade() {
+                let step = index as isize - viewer.index.get() as isize;
+                viewer.go(tui, step);
+            }
+        });
+        let name = Text::new(&tui.app, truncate_middle(&media_name(item), usize::from(width)))
+            .fg(if current { theme.text.base } else { theme.text.muted })
+            .wrap(WrapMode::None)
+            .selectable(false)
+            .align_self(Align::Center);
+        let root = View::new(&tui.app).width(width).shrink(0.0).column().child(&frame).child(&name);
+        Self { root }
+    }
+}
+
+/// `+value.toFixed(2)`: two decimals without trailing zeros.
+fn fixed(value: f64) -> String {
+    let text = format!("{value:.2}");
+    text.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
 /// What the viewer cannot show at all.
