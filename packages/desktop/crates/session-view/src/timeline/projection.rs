@@ -490,7 +490,10 @@ fn shape(m: &Message, detail: &crate::detail::Detail, script_diffs: bool) -> u64
                 Part::Reasoning { text, .. } => (1u8, text.trim().is_empty()).hash(h),
                 Part::Tool { id, name, status, input, metadata, files, .. } => {
                     (2u8, id, name, std::mem::discriminant(status), crate::detail::failed(name, status, metadata), metadata["jobID"].as_str(), crate::images::shows(files)).hash(h);
-                    // A script's changes each place as a step of their own.
+                    // A script's flattened call structure and file changes place as steps of their own.
+                    if name == "execute" {
+                        crate::turns::codemode::execute_flattened_signature(id, status, metadata, files, script_diffs).hash(h);
+                    }
                     if script_diffs && detail.placement(crate::detail::Category::Edit) != crate::detail::Placement::Hidden {
                         crate::activity::rules::script_changes(name, status, metadata).count().hash(h);
                     }

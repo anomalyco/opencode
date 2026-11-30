@@ -174,6 +174,40 @@ pub fn resolve_execute_part(
     find_in(script_diffs).or_else(|| if script_diffs { find_in(false) } else { None })
 }
 
+/// Compact structural signature for an `execute` part's flattening state
+/// (`executeFlattenedSignature`, `packages/session-ui/src/timeline-next/codemode.ts:173-179`):
+/// changes only when the projected row structure changes (new distinct call or status flip),
+/// never when a polling loop increments `×N` or a `> K` fan-out loop adds more calls.
+pub fn execute_flattened_signature(
+    parent_id: &str,
+    status: &ToolStatus,
+    metadata: &Value,
+    files: &[Attachment],
+    script_diffs: bool,
+) -> String {
+    let Some(parts) = flatten_execute_parts(parent_id, status, metadata, files, script_diffs) else {
+        return "script".into();
+    };
+    let mut sig = String::from("flat:");
+    for (i, part) in parts.iter().enumerate() {
+        if i > 0 {
+            sig.push('|');
+        }
+        let st = match part.status {
+            ToolStatus::Pending => "p",
+            ToolStatus::Running => "r",
+            ToolStatus::Completed => "c",
+            ToolStatus::Error => "e",
+        };
+        sig.push_str(&part.id);
+        sig.push(':');
+        sig.push_str(&part.name);
+        sig.push(':');
+        sig.push_str(st);
+    }
+    sig
+}
+
 /// Extracts a concise script-level runtime error message if the execute call failed (not user-stopped).
 pub fn script_runtime_error(status: &ToolStatus, metadata: &Value) -> Option<String> {
     if rules::stopped(status, metadata) {

@@ -344,6 +344,7 @@ rune_register::register!(crate::stories::scenes::SCENE_LIST: crate::stories::sce
     ("tools-shell-link", shell_link),
     ("tools-long-summary", long_summary_scene),
     ("codemode-flattened", codemode_flattened_scene),
+    ("codemode-script-cards", codemode_script_cards_scene),
     ("codemode-waiting-shell", codemode_waiting_shell_scene),
 ]);
 
@@ -395,6 +396,62 @@ fn codemode_flattened_scene(s: &mut App) {
     ];
     s.timeline_fx.expanded.insert("c-call_cm_flat:call:0".into());
     s.timeline_fx.expanded.insert("c-call_cm_fanout".into());
+}
+
+/// Headless verification scene for Code Mode timeline parity: expanded MCP params grid with
+/// aligned keys/pills/nested JSON, separate rounded script diff cards + consecutive 32 pt
+/// bordered counts cards (16 pt gap between every card), and open shell console (10x12 padding).
+fn codemode_script_cards_scene(s: &mut App) {
+    use opencode_kit::model::{Assistant, Message, Part, ToolStatus};
+    use serde_json::json;
+    let sid = crate::stories::fixture_ids::TOUR;
+    tour(s, None, &[]);
+    let dir = s.session(sid).map(|i| i.directory.clone()).filter(|d| !d.is_empty());
+    crate::session::meta::flags::set_fixture(s, dir, "full_codemode", true);
+    let Some(t) = s.transcripts.get_mut(sid) else { return };
+    let patch_a = "--- a/src/config.ts\n+++ b/src/config.ts\n@@ -1,2 +1,3 @@\n export const timeout = 5000;\n+export const retries = 3;\n export const host = \"api\";\n";
+    let patch_b = "--- a/src/client.ts\n+++ b/src/client.ts\n@@ -1,2 +1,2 @@\n-export const mode = \"old\";\n+export const mode = \"next\";\n export const ready = true;\n";
+    let exec = Part::Tool {
+        id: "call_cm_cards".into(),
+        name: "execute".into(),
+        title: String::new(),
+        status: ToolStatus::Completed,
+        input: json!({ "code": "await tools.figma.export_assets(...); await updateFiles();" }),
+        files: vec![],
+        metadata: json!({
+            "toolCalls": [
+                {
+                    "tool": "figma.export_assets",
+                    "status": "completed",
+                    "input": {
+                        "id": "12:34",
+                        "configuration_options": "high-dpi",
+                        "tags": ["hero", "dark", "v2"],
+                        "payload": { "format": "png", "scale": 2, "transparent": true }
+                    }
+                },
+                {
+                    "tool": "shell",
+                    "status": "completed",
+                    "input": { "command": "bun test packages/session-ui" }
+                }
+            ],
+            "files": [
+                { "file": "src/config.ts", "status": "modified", "additions": 1, "deletions": 0, "patch": patch_a },
+                { "file": "src/client.ts", "status": "modified", "additions": 1, "deletions": 1, "patch": patch_b },
+                { "file": "assets/banner.png", "status": "added", "additions": 0, "deletions": 0 },
+                { "file": "dist/bundle.min.js", "status": "modified", "additions": 420, "deletions": 18 }
+            ]
+        }),
+    };
+    t.messages = vec![
+        Message::User { id: "msg_cmsc_u1".into(), text: "Export assets and update config, client, banner, and bundle.".into() },
+        Message::Assistant(Assistant { id: "msg_cmsc_a1".into(), completed: Some(1), parts: vec![exec], ..Default::default() }),
+        Message::Assistant(Assistant { id: "msg_cmsc_a2".into(), completed: Some(2), parts: vec![Part::Text { text: "Updated all four files.".into() }], ..Default::default() }),
+    ];
+    s.timeline_fx.expanded.insert("c-call_cm_cards:call:0".into());
+    s.timeline_fx.expanded.insert("tool:call_cm_cards:call:0".into());
+    s.timeline_fx.expanded.insert("tool:call_cm_cards:call:1".into());
 }
 
 fn codemode_waiting_shell_scene(s: &mut App) {

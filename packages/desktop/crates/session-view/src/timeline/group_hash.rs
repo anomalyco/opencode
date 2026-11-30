@@ -260,19 +260,24 @@ fn message_hash(m: &Message, edits: bool, script_diffs: bool, trailing_from: Opt
                             .for_each(|(i, f)| (i, f["file"].as_str(), crate::tools::script::is_card(f)).hash(&mut h));
                     }
                     if name == "execute" {
-                        if script_diffs {
-                            metadata["toolCalls"].as_array().into_iter().flatten().for_each(|c| {
-                                (
-                                    c["tool"].as_str(),
-                                    c["status"].as_str(),
-                                    c["input"]["method"].as_str(),
-                                    c["input"]["filePath"].as_str(),
-                                    c["input"]["path"].as_str(),
-                                )
-                                    .hash(&mut h);
-                            });
-                        } else {
-                            crate::tools::execute_has_calls(metadata).hash(&mut h);
+                        // Flattening runs regardless of `full_codemode`, so always hash inner calls.
+                        let calls = metadata["toolCalls"].as_array();
+                        calls.map(Vec::len).hash(&mut h);
+                        for c in calls.into_iter().flatten() {
+                            (
+                                c["tool"].as_str(),
+                                c["status"].as_str(),
+                                c["input"]["method"].as_str(),
+                                c["input"]["filePath"].as_str(),
+                                c["input"]["path"].as_str(),
+                                c["input"]["namespace"].as_str(),
+                                c["input"]["query"].as_str(),
+                                c["input"]["command"].as_str(),
+                                c["input"]["url"].as_str(),
+                                c["input"]["label"].as_str(),
+                                c["input"].as_object().map(serde_json::Map::len),
+                            )
+                                .hash(&mut h);
                         }
                     }
                 }

@@ -125,7 +125,12 @@ fn find(t: &opencode_kit::model::Transcript, id: &str) -> Option<Details> {
             Part::Tool { id: i, name, status, input, metadata, .. } if i == id => {
                 let c = Call { id, name, status, input, metadata };
                 let error = super::execute::error(&c);
-                let output = if error.is_some() { String::new() } else { super::plain::clean(super::output(&c)).trim().to_owned() };
+                let output = if *status != ToolStatus::Completed || error.is_some() {
+                    String::new()
+                } else {
+                    let t = super::plain::clean(super::output(&c)).trim_end().to_owned();
+                    if t.is_empty() || t == "undefined" { String::new() } else { t }
+                };
                 let code = input["code"].as_str().unwrap_or("").trim_end().to_owned();
                 Some(Details { id: id.to_owned(), code, output, error, status: status.clone() })
             }

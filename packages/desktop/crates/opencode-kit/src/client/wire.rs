@@ -7,6 +7,17 @@ use super::Prompt;
 use crate::model::{self, Delivery, Message, Pending, SessionInfo};
 use crate::wire_error::WireError;
 
+/// Outcome of `GET /api/experimental/flag` (`packages/client/src/solid/data.ts:244-252`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FlagsOutcome {
+    /// Server returned resolved flags (plus optional canonical `location.directory`).
+    Loaded { canonical: Option<String>, flags: std::collections::BTreeMap<String, bool> },
+    /// Older server answered 404/405/501 without `LocationNotFoundError`: every flag is off.
+    Unsupported,
+    /// Transient transport/5xx/malformed/location error: caller should retry rather than cache empty.
+    Failed,
+}
+
 #[derive(Clone)]
 pub enum Incoming {
     Sessions(Vec<SessionInfo>),
@@ -67,7 +78,7 @@ pub enum Incoming {
     /// `Request::DefaultDirectory`).
     DefaultDirectory(String),
     /// Resolved UI feature flags for `directory` (the reply to `Request::Flags`).
-    Flags { directory: Option<String>, flags: std::collections::BTreeMap<String, bool> },
+    Flags { directory: Option<String>, outcome: FlagsOutcome },
     /// A folder resolved and registered as a project (`Write::OpenProject`), with the updated
     /// project list and, when `start_session` was set, the new session opened in it.
     ProjectOpened { location: model::LocationInfo, projects: Vec<model::Project>, session: Option<SessionInfo> },

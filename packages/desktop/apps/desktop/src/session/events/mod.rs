@@ -681,6 +681,7 @@ impl App {
             crate::settings::pages::extensions::on_config_updated(self);
             crate::settings::pages::project_extensions::on_updated(self, loc);
         }
+        changed |= crate::session::meta::flags::on_sse_event(self, ty, data);
         if done.project || done.renamed {
             self.session_search.invalidate();
             changed = true;

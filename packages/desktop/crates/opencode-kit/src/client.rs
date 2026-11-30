@@ -79,7 +79,7 @@ impl Server {
     }
 }
 pub use upload::UploadError;
-pub use wire::{Incoming, Request, Ticket, TicketKind, Write};
+pub use wire::{FlagsOutcome, Incoming, Request, Ticket, TicketKind, Write};
 pub use worker::{connect, connect_with_idle};
 
 pub const DEFAULT_SERVER: &str = "http://127.0.0.1:4096";

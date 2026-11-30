@@ -42,7 +42,6 @@ pub use console::{console_open, follow as shell_follow};
 pub use details::overlay as details_overlay;
 pub use files::{draws_card as file_draws_card, group as file_group, is_file_tool, shut_group};
 pub use execute::script_output_text;
-pub(crate) use execute::has_calls as execute_has_calls;
 pub use lists::{read_group, skill_group, skill_name};
 pub use plain::strip_ansi;
 
@@ -189,7 +188,8 @@ pub fn shows_body_with<S: TimelineHost>(s: &S, cx: Ctx, c: &Call, after_changes:
             Display::of(s, cx, c, opens).open()
         }
         name if crate::turns::codemode::split_tool_namespace(name).is_some() => {
-            let opens = codemode::mcp_expandable(c.input);
+            let repeat = crate::turns::codemode::repeat_count_of(c.metadata);
+            let opens = codemode::mcp_expandable_in(c.input, name, repeat, lists::column(cx.session));
             Display::of(s, cx, c, opens).open()
         }
         _ => false,

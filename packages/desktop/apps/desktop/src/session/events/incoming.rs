@@ -393,7 +393,7 @@ fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             s.list_unlisted_worktrees();
         }
         Incoming::DefaultDirectory(directory) => crate::start_location::answered(s, directory),
-        Incoming::Flags { directory, flags } => crate::session::meta::flags::answered(s, directory, flags),
+        Incoming::Flags { directory, outcome } => crate::session::meta::flags::answered(s, directory, outcome),
         Incoming::ProjectOpened { location, projects, session } => {
             s.apply_project_opened(location, projects, session, tx);
         }

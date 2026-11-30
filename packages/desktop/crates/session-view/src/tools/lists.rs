@@ -242,7 +242,12 @@ pub fn skill_group<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call]) -> 
     let template = opencode_i18n::plural_text(opencode_i18n::plural_key!("ui.tool.loadedSkills"), names.len() as u64);
     let (before, after) = template.split_once("{{name}}").unwrap_or((opencode_i18n::t!("ui.tool.loaded"), ""));
     let after = after.replace("{{count}}", &names.len().to_string());
-    loaded_item(s, p, before.trim(), &names, Some(after.trim()).filter(|a| !a.is_empty())).key(format!("tool-{}", first.id))
+    let item = loaded_item(s, p, before.trim(), &names, Some(after.trim()).filter(|a| !a.is_empty()));
+    let repeat = (calls.len() == 1).then(|| crate::turns::codemode::repeat_count_of(first.metadata)).flatten();
+    match super::codemode::repeat_badge(p, repeat) {
+        Some(badge) => row().key(format!("tool-{}", first.id)).w_full().min_h(28.0).gap(6.0).center_y().child(item.shrink().min_w(0.0)).child(badge),
+        None => item.key(format!("tool-{}", first.id)),
+    }
 }
 
 /// A skill call's name: its metadata's, else what the model asked for.

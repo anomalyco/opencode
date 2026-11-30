@@ -1,10 +1,10 @@
 //! The changes a script made to files (`session-ui/src/tools/tool-renderer.tsx`'s
-//! `ScriptChanges`, `ScriptChangeGroup`, `anomalyco/opencode#65002`, `#65247`, `#66751`):
-//! consecutive changes with a diff from the same script share one stacked patch group
-//! ([`super::files::stacked_group`]), one row per path, merging repeated changes to the same path
-//! under its single row and keying disclosure by the id of its first change. A change without a
-//! diff (past the size cap, a binary file, counts alone) stands alone as a counts row
-//! ([`super::files::counts_row`]).
+//! `ScriptChanges`, `timeline-next.css:48-88`, `opencode#67341`):
+//! each changed file renders as its own separate rounded card separated by `CARD_GAP` (`16 pt` /
+//! `--timeline-gap-s`), merging repeated diff-bearing changes to the same path under one card
+//! ([`super::files::group`]). A change without a diff (past the size cap, a binary file, counts
+//! alone) renders as a 32 pt bordered counts card ([`super::files::counts_row`]), also separated
+//! by `CARD_GAP`.
 
 use opencode_kit::model::ToolStatus;
 use rune::{El, col};
@@ -91,10 +91,8 @@ fn runs(
 }
 
 /// A script's changes, `(msg, script, index, file)` in order (`ScriptChanges`,
-/// `tool-renderer.tsx:1178-1292`, `opencode#66751`). Consecutive diff-bearing changes from the
-/// same script share one stacked patch group; non-diff changes render as flush counts rows;
-/// a patch group stands [`CARD_GAP`] from whatever is beside it. When `output_after` names a
-/// script whose last change ends a run, its flat `Output` row follows `CARD_GAP` below it.
+/// `timeline-next.css:48-88`, `opencode#67341`). Each diff-bearing file and each non-diff counts
+/// card renders as its own rounded card separated by [`CARD_GAP`] (`16 pt`).
 pub fn changes<S: TimelineHost>(
     s: &S,
     p: &Pal,
@@ -103,10 +101,9 @@ pub fn changes<S: TimelineHost>(
     output_after: &std::collections::HashMap<String, (&str, String)>,
 ) -> El {
     let mut out = col().key("script-changes").w_full();
-    // Whether the item above drew a card/patch group; `None` above the first.
-    let mut above: Option<bool> = None;
+    let mut has_above = false;
     for run in runs(list, output_after) {
-        let (card, item, last_id) = match run {
+        let (item, last_id) = match run {
             Run::Patch(range) => {
                 let slice = &list[range];
                 let ids: Vec<String> = slice.iter().map(|&(m, sc, idx, _)| change_id(m, sc, idx)).collect();
@@ -128,26 +125,24 @@ pub fn changes<S: TimelineHost>(
                         .zip(&payloads)
                         .map(|(probe, metadata)| Call { metadata, ..*probe })
                         .collect();
-                    super::files::stacked_group(s, p, cx, &calls)
+                    super::files::group(s, p, cx, &calls)
                 });
                 let first_id = ids[0].clone();
                 let last_id = ids.last().cloned().unwrap_or_default();
-                (true, col().key(format!("change-{first_id}")).w_full().child(drawn), last_id)
+                (col().key(format!("change-{first_id}")).w_full().child(drawn), last_id)
             }
             Run::Counts(at) => {
                 let (msg, script, index, file) = list[at];
                 let id = change_id(msg, script, index);
                 let row = super::files::counts_row(s, p, cx, format!("change-{id}"), file);
-                (false, row, id)
+                (row, id)
             }
         };
-        // Only two rows of counts in a row sit flush.
-        let gap = above.is_some_and(|a| a || card);
-        out = out.child(if gap { item.mt(CARD_GAP) } else { item });
-        above = Some(card);
+        // Both patch cards and 32 pt bordered counts cards separate by CARD_GAP (timeline-next.css:48-51).
+        out = out.child(if has_above { item.mt(CARD_GAP) } else { item });
+        has_above = true;
         if let Some((script_id, text)) = output_after.get(&last_id).filter(|(_, t)| !t.is_empty()) {
             out = out.child(super::execute::output_row(s, p, cx.session, script_id, text, true).mt(CARD_GAP));
-            above = Some(true);
         }
     }
     out

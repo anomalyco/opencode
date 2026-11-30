@@ -761,7 +761,7 @@ fn file_like(st: &Step) -> bool {
 }
 
 fn named_skill(st: &Step) -> bool {
-    st.tool_ref().is_some_and(|t| t.name == "skill" && *t.status != ToolStatus::Error)
+    st.tool_ref().is_some_and(|t| t.name == "skill" && *t.status != ToolStatus::Error && codemode::repeat_count_of(t.metadata).is_none())
         && call(st).is_some_and(|c| crate::tools::skill_name(&c).is_some())
 }
 

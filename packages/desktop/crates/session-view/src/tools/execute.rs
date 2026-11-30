@@ -32,11 +32,6 @@ pub fn shown_calls<S: TimelineHost>(s: &S, id: &str) -> (usize, usize) {
     (presses, CALLS_SHOWN + presses * CALLS_REVEALED)
 }
 
-/// Whether Code Mode reported at least one nested call, without allocating.
-pub fn has_calls(metadata: &Value) -> bool {
-    metadata["toolCalls"].as_array().is_some_and(|a| a.iter().any(|v| v["tool"].is_string()))
-}
-
 /// Whether an `execute` call failed, without allocating or stripping ANSI.
 pub fn has_error(c: &Call) -> bool {
     *c.status == ToolStatus::Error || c.metadata["error"] == Value::Bool(true)
@@ -95,7 +90,7 @@ pub(crate) fn output_row<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &st
     }
 }
 
-/// View code: a 24 pt ghost icon button that opens the script and its result in a dialog.
+/// View code: a 20 pt ghost icon button (`timeline-next.css:557`) that opens the script modal.
 pub(super) fn view_code_button<S: TimelineHost>(p: &Pal, session: &str, id: &str) -> El {
     let open = super::details::key(session, id);
     row()
@@ -103,9 +98,9 @@ pub(super) fn view_code_button<S: TimelineHost>(p: &Pal, session: &str, id: &str
         .role("button")
         .label_static(opencode_i18n::t!("ui.tool.execute.viewCode"))
         .help(opencode_i18n::t!("ui.tool.execute.viewCode"))
-        .size(24.0, 24.0)
+        .size(20.0, 20.0)
         .center()
-        .radius(6.0)
+        .radius(5.0)
         .focus_default(p)
         .hover(p.hover)
         .press(p.pressed)

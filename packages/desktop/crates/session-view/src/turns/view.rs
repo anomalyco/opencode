@@ -339,10 +339,11 @@ fn run_events(steps: &[Step]) -> Vec<events::Event> {
 }
 
 /// Whether a `file_like` step draws a bordered file card (0 pt overhang) rather than a 28 pt
-/// trigger or `counts_row` (6 pt overhang).
+/// pending trigger (6 pt overhang). Every script `Step::Change` (both diff accordions and 32 pt
+/// bordered `counts_row` cards, `timeline-next.css:54-65`) is a bordered card.
 fn file_step_is_card(st: &Step) -> bool {
     match st {
-        Step::Change { file, .. } => crate::tools::script::is_card(file),
+        Step::Change { .. } => true,
         st if st.tool_ref().is_some() => call(st).is_some_and(|c| crate::tools::file_draws_card(&c)),
         _ => false,
     }
@@ -649,7 +650,7 @@ pub fn calls<S: TimelineHost>(
         Calls::One => {
             let files = steps[0].tool_ref().map_or(&[][..], |t| t.files);
             col().key(format!("step-{}", first.id)).w_full().child(crate::tools::view_with(s, p, cx, first, after_changes))
-                .children(crate::images::gallery(s, p, &format!("step-images-{}", first.id), files, false, 22.0, None).map(|g| g.pl(22.0).pt(SCRIPT_CHANGE_GAP)))
+                .children(crate::images::gallery(s, p, &format!("step-images-{}", first.id), files, false, 0.0, None).map(|g| g.pt(SCRIPT_CHANGE_GAP)))
         }
     }
 }
