@@ -78,6 +78,7 @@ export const codeModeServices = (
                 },
               }),
             ),
+            Machines.node.replace(Layer.mock(Machines.Service, {})),
             Permission.node.replace(permissionLayer(permission)),
           ],
         ),
