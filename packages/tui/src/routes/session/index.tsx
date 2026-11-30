@@ -50,6 +50,7 @@ import {
   primitiveInputSummary,
   toolDisplayContent,
   toolDisplayMetadata,
+  widgetTemplateLine,
   type ExecuteCall,
 } from "../../util/tool-display"
 import { DialogExecute } from "./dialog-execute"
@@ -87,6 +88,8 @@ import { useEpilogue } from "../../context/epilogue"
 import { normalizePath } from "../../util/path"
 import { PermissionPrompt } from "./permission"
 import { FormPrompt } from "./form"
+import { createWidgetStates, widgetInfo, widgetKey, widgetNotice } from "../../component/widget/backend"
+import { createWidgetFocus, WidgetMessage, WidgetNotice } from "../../component/widget/message"
 import { DialogExportOptions } from "../../ui/dialog-export-options"
 import { DialogExportResult } from "../../ui/dialog-export-result"
 import { useConfig, useNewDesigns, useSessionFindExperiment } from "../../config"
@@ -223,6 +226,15 @@ export function Session(props: {
       .flatMap((sessionID) => data.session.form.list(sessionID) ?? [])
       .concat(global)
   })
+  const widgets = createWidgetStates(() => route.sessionID)
+  const widgetFocus = createWidgetFocus(
+    createMemo(() =>
+      widgets
+        .list()
+        .toSorted((a, b) => a.time.created - b.time.created)
+        .map((state) => ({ id: widgetKey(state.messageID, state.callID), status: state.status })),
+    ),
+  )
   const pendingUsers = createMemo(() =>
     data.session.pending.list(route.sessionID).flatMap((item) => (item.type === "user" ? [item] : [])),
   )
@@ -1644,6 +1656,8 @@ export function Session(props: {
         config,
         mutatePending,
         pendingDelivery: (inboxID) => pendingDeliveries().get(inboxID),
+        widgetFocus,
+        widgets,
         find: {
           pattern: findActivePattern,
           current: findCurrent,
@@ -1812,6 +1826,8 @@ export function Session(props: {
                   {/* Hidden rather than unmounted, so the draft, cursor and undo history survive Find. */}
                   <Prompt
                     visible={!findOpen()}
+                    inactive={widgetFocus.engaged() !== undefined}
+                    onActivate={widgetFocus.release}
                     ref={bind}
                     muted={props.promptMuted}
                     onSubmit={() => {
@@ -2097,6 +2113,7 @@ function BackgroundToolHint(props: { messages: SessionMessageInfo[] }) {
 function SessionMessageView(props: { message: SessionMessageInfo }) {
   return (
     <Switch>
+      <Match when={widgetNotice(props.message)}>{(text) => <WidgetNotice text={text()} />}</Match>
       <Match when={props.message.type === "user"}>
         <UserMessage message={props.message as SessionMessageUser} />
       </Match>
@@ -2126,6 +2143,22 @@ function SessionMessageView(props: { message: SessionMessageInfo }) {
         {(error) => <ExecutionError error={error()} />}
       </Match>
     </Switch>
+  )
+}
+
+/**
+ * A `widget` tool call, rendered as the widget once the plugin has stored its state; until then, or when the call
+ * failed before posting, as the generic tool row.
+ */
+function SessionWidget(props: { toolprops: ToolProps; messageID: string }) {
+  const ctx = use()
+  const widget = createMemo(() =>
+    widgetInfo(props.toolprops.part, props.messageID, ctx.widgets?.get(props.messageID, props.toolprops.part.id)),
+  )
+  return (
+    <Show when={ctx.widgetFocus && widget()} fallback={<GenericTool {...props.toolprops} />}>
+      <WidgetMessage message={widget()!} focus={ctx.widgetFocus!} />
+    </Show>
   )
 }
 
@@ -2169,7 +2202,11 @@ function SessionPartView(props: {
             />
           </Match>
           <Match when={item().type === "tool"}>
-            <ToolPart part={item() as SessionMessageAssistantTool} images={props.images} />
+            <ToolPart
+              part={item() as SessionMessageAssistantTool}
+              messageID={props.partRef.messageID}
+              images={props.images}
+            />
           </Match>
         </Switch>
       )}
@@ -2753,7 +2790,7 @@ function AssistantRetry(props: { retry: SessionMessageAssistant["retry"] }) {
 
 // Pending messages moved to individual tool pending functions
 
-function ToolPart(props: { part: SessionMessageAssistantTool; images?: boolean }) {
+function ToolPart(props: { part: SessionMessageAssistantTool; messageID: string; images?: boolean }) {
   const display = createMemo(() => toolDisplay(props.part.name))
 
   const toolprops = {
@@ -2818,8 +2855,14 @@ function ToolPart(props: { part: SessionMessageAssistantTool; images?: boolean }
       <Match when={display() === "question"}>
         <Question {...toolprops} />
       </Match>
+      <Match when={display() === "widget"}>
+        <SessionWidget toolprops={toolprops} messageID={props.messageID} />
+      </Match>
       <Match when={display() === "skill"}>
         <Skill {...toolprops} />
+      </Match>
+      <Match when={display() === "widget_template"}>
+        <WidgetTemplate {...toolprops} />
       </Match>
       <Match when={true}>
         <GenericTool {...toolprops} />
@@ -3844,6 +3887,15 @@ function Skill(props: ToolProps) {
   return (
     <InlineTool icon="→" pending="Loading skill…" complete={name()} part={props.part}>
       Skill "{name()}"
+    </InlineTool>
+  )
+}
+
+// One quiet line per widget template call; the source stays out of the transcript (the result has short metadata).
+function WidgetTemplate(props: ToolProps) {
+  return (
+    <InlineTool icon="◈" pending="Writing widget template…" complete={props.metadata.action} part={props.part}>
+      {widgetTemplateLine(props.input, props.metadata)}
     </InlineTool>
   )
 }
