@@ -139,7 +139,7 @@ import {
 } from "./message-parts"
 import { defaultVerbosity, type GroupKind, type SessionEntry } from "./grouping/session"
 import { SessionGroupView, type ToolRef } from "./group-view"
-import { createSessionGallery } from "./gallery"
+import { createSessionGallery, galleryMessages, inPart } from "./gallery"
 import { useEntryAnchor } from "./anchor-view"
 import { containsAnchor, createTimelineAnchors, groupID } from "./anchors"
 import { rowsAfter, rowsBefore, rowWeight } from "./mount-budget"
@@ -249,15 +249,11 @@ export function Session(props: {
     ),
   )
   const openingTab = () => busyTab(busyCounts({ data, sessionID: route.sessionID, location: location() }))
-  // The transcript's media without the reverted and queued messages it hides.
-  const visible = createMemo(() => {
-    if (!richMedia()) return []
-    const boundary = session()?.revert?.messageID
-    const queued = new Set(queuedPrompts().map((item) => item.id))
-    return messages().filter((message) => !queued.has(message.id) && (!boundary || message.id < boundary))
-  })
   const mediaSources = useMediaSources()
   const client = useClient()
+  const visible = createMemo(() =>
+    galleryMessages(messages(), richMedia(), session()?.revert?.messageID, queuedPrompts()),
+  )
   const gallery = createSessionGallery(visible, () => session()?.location, {
     localServer: mediaSources.localServer,
     home: mediaSources.localServer ? paths.home : undefined,
@@ -2618,7 +2614,7 @@ function UserMessage(props: { message: SessionMessageUser }) {
         backgroundColor={theme.background.raised.base}
       >
         <Show when={richMedia()} fallback={<SessionImages images={images()} paddingLeft={2} />}>
-          <SessionMedia match={(item) => item.id.startsWith(`${props.message.id}:file:`)} paddingLeft={2} />
+          <SessionMedia match={inPart(props.message.id, "file")} paddingLeft={2} />
         </Show>
         <box
           onMouseOver={() => {
@@ -2892,7 +2888,7 @@ function ToolImages(props: { tools: readonly ToolRef[] }) {
   return (
     <Show when={richMedia()} fallback={<SessionImages images={images()} />}>
       <SessionMedia
-        match={(item) => props.tools.some((tool) => item.id.startsWith(`${tool.messageID}:tool:${tool.part.id}:`))}
+        match={(item) => props.tools.some((tool) => inPart(tool.messageID, `tool:${tool.part.id}`)(item))}
       />
     </Show>
   )

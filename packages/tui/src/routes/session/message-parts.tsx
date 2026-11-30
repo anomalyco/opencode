@@ -16,6 +16,7 @@ import { reasoningSummary } from "../../context/thinking"
 import { usePlugin } from "../../plugin/context"
 import { SplitBorder } from "../../ui/border"
 import { Locale } from "../../util/locale"
+import { inPart } from "./gallery"
 import { use } from "./render-context"
 import { generateThinkingSyntax } from "./thinking-syntax"
 import { canonicalToolName } from "../../util/tool-display"
@@ -237,8 +238,7 @@ export function TextPart(props: {
           bg={theme.background.base}
         />
       </box>
-      {/* The videos this text names; the gallery numbers them by its `text:<n>` part id. */}
-      <SessionMedia match={(item) => item.id.startsWith(`${props.message.id}:${props.partID}:`)} />
+      <SessionMedia match={inPart(props.message.id, props.partID)} />
     </Show>
   )
 }

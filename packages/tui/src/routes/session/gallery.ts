@@ -95,3 +95,19 @@ export function createSessionGallery(
   const items = () => media().flatMap((memo) => memo())
   return createMemo<readonly MediaItem[]>((previous) => keepMediaItems(previous, items()), [])
 }
+
+/** The messages whose media the transcript shows: with rich media, all but the reverted and queued ones it hides. */
+export function galleryMessages(
+  messages: readonly SessionMessageInfo[],
+  richMedia: boolean,
+  revert: string | undefined,
+  queued: readonly { id: string }[],
+) {
+  if (!richMedia) return []
+  return messages.filter(
+    (message) => !queued.some((item) => item.id === message.id) && (!revert || message.id < revert),
+  )
+}
+
+/** Whether a gallery item lies under part `part` of message `id`: a `text:<n>`'s videos, a `tool:<id>`'s files, `file`s. */
+export const inPart = (id: string, part: string) => (item: MediaItem) => item.id.startsWith(`${id}:${part}:`)
