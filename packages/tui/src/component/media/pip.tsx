@@ -112,7 +112,8 @@ export function MediaPip(props: { pip: MediaPipRequest }) {
         gap={1}
         backgroundColor={theme.background.raised.high}
         onMouseDown={(event: MouseEvent) => {
-          if (event.button !== 0) return
+          // A control's press is its click: dragging the control along would release over it and click it.
+          if (event.button !== 0 || ["media-pip-expand", "media-pip-close"].includes(event.target?.id ?? "")) return
           event.stopPropagation()
           drag = { x: event.x, y: event.y, ...place() }
         }}
