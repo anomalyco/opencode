@@ -1,3 +1,4 @@
+import type { UsageLimitsInfo } from "@opencode/client/promise"
 import { Button } from "@opencode/ui/button"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { onMount } from "solid-js"
@@ -13,6 +14,7 @@ function makeModel(input: {
   name: string
   providerID: string
   providerName: string
+  integrationID?: string
   family: string
   inputCost: number
   outputCost: number
@@ -48,6 +50,7 @@ function makeModel(input: {
     provider: {
       id: input.providerID,
       name: input.providerName,
+      integrationID: input.integrationID,
       source: "custom",
       env: [],
       options: {},
@@ -115,10 +118,78 @@ const manyModels: StoryModel[] = [
   ),
 ]
 
+// A Console workspace's catalog, its free model, a paid model of OpenCode's own and its Go models, beside Anthropic.
+const workspaceModels: StoryModel[] = [
+  ...[
+    { id: "big-pickle", name: "Big Pickle", family: "pickle", inputCost: 0, outputCost: 0 },
+    { id: "claude-opus-5-5", name: "Claude Opus 5.5", family: "claude-opus", inputCost: 5, outputCost: 25 },
+  ].map((model) =>
+    makeModel({ ...model, providerID: "opencode", providerName: "Personal / OpenCode", integrationID: "opencode" }),
+  ),
+  ...[
+    { id: "kimi-k3", name: "Kimi K3", family: "kimi" },
+    { id: "glm-5", name: "GLM-5", family: "glm" },
+  ].map((model) =>
+    makeModel({
+      ...model,
+      providerID: "opencode-go",
+      providerName: "Personal / OpenCode Go",
+      integrationID: "opencode",
+      inputCost: 1,
+      outputCost: 3,
+    }),
+  ),
+  ...models.filter((model) => model.provider.id === "anthropic"),
+]
+
+// The sign-in accounts, the active one first, and an API key the picker's menu leaves out.
+const consoleAccounts = (...labels: string[]) => [
+  {
+    id: "opencode",
+    name: "OpenCode Console",
+    methods: [
+      { type: "oauth" as const, id: "console", label: "OpenCode Console account" },
+      { type: "key" as const, label: "API key (service account)" },
+    ],
+    connections: [
+      ...labels.map((label) => ({
+        type: "credential" as const,
+        id: `cred_${label.toLowerCase()}`,
+        method: "oauth" as const,
+        label,
+      })),
+      { type: "credential" as const, id: "cred_service_key", method: "key" as const, label: "Service key" },
+    ],
+  },
+]
+
+// The workspace's Go allowance, its windows resetting in 2 hours, 4 days and 18 days.
+const goUsage = (percents: [number, number, number], limited = false): UsageLimitsInfo => {
+  const now = Date.now()
+
+  const window = (percent: number, hours: number) => ({
+    percent,
+    limited: limited && percent >= 100,
+    resetsAt: now + hours * 3_600_000,
+  })
+
+  return {
+    workspace: { id: "wrk_story", name: "Personal", usageURL: "https://opencode.ai/workspace/wrk_story/usage" },
+    go: { rolling: window(percents[0], 2), weekly: window(percents[1], 96), monthly: window(percents[2], 432) },
+    budgets: [],
+  }
+}
+
 const keyOf = (model: StoryModel) => `${model.provider.id}:${model.id}`
 
-function SelectorStory(props: { favorite?: boolean; provider?: string; empty?: boolean; many?: boolean }) {
-  const all = props.many ? manyModels : models
+function SelectorStory(props: {
+  favorite?: boolean
+  provider?: string
+  empty?: boolean
+  many?: boolean
+  workspace?: boolean
+}) {
+  const all = props.workspace ? workspaceModels : props.many ? manyModels : models
 
   const dialog = useDialog()
 
@@ -220,6 +291,42 @@ export const NoModels = {
   render: () => (
     <DialogStoryRuntime>
       <SelectorStory empty />
+    </DialogStoryRuntime>
+  ),
+}
+
+/** Signed in to a Console workspace with Go, with another OpenCode account to switch to. */
+export const Workspace = {
+  render: () => (
+    <DialogStoryRuntime integrations={consoleAccounts("Personal", "Acme")}>
+      <SelectorStory workspace />
+    </DialogStoryRuntime>
+  ),
+}
+
+/** One sign-in account still opens the menu, to add or manage accounts. */
+export const WorkspaceOneAccount = {
+  render: () => (
+    <DialogStoryRuntime integrations={consoleAccounts("Personal")}>
+      <SelectorStory workspace />
+    </DialogStoryRuntime>
+  ),
+}
+
+/** The workspace's Go usage beside its accounts: the highest window, here the weekly one, names the meter. */
+export const WorkspaceGoUsage = {
+  render: () => (
+    <DialogStoryRuntime integrations={consoleAccounts("Personal", "Acme")} usageLimits={goUsage([35, 62, 41])}>
+      <SelectorStory workspace />
+    </DialogStoryRuntime>
+  ),
+}
+
+/** Go's 5-hour limit is reached: the meter says when Go serves requests again. */
+export const WorkspaceGoLimited = {
+  render: () => (
+    <DialogStoryRuntime integrations={consoleAccounts("Personal")} usageLimits={goUsage([100, 78, 52], true)}>
+      <SelectorStory workspace />
     </DialogStoryRuntime>
   ),
 }

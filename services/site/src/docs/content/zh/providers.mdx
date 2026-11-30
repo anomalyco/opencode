@@ -52,6 +52,24 @@ OpenCode 内置了来自 [models.dev](https://models.dev) 的提供商和模型�
 }
 ```
 
+## Claude Agent
+
+使用你的 Claude 套餐或其他 Claude Code 登录。Claude Agent 会在你的机器上运行 Claude Code，因此请先安装 Claude Code 2.1.248 或更高版本并登录。
+
+```bash
+claude auth login
+```
+
+然后连接 **Claude Agent** 并选择一个模型。模型列表来自 Claude Code。推理强度以变体形式表示，例如 `claude-agent/opus#high`。
+
+```text
+/connect
+# Select Claude Agent.
+/models
+```
+
+详情请参阅 [Claude Agent](/claude-agent)。
+
 ## 自定义提供商
 
 如果某个提供商的 API 不在目录中，可以自行添加。下面这个兼容 OpenAI 的示例同时定义了凭据、运行时包、端点和第一个模型。
@@ -588,6 +606,9 @@ OpenRouter 使用其原生运行时和目录。向 OpenCode 服务器提供 `OPE
 | Bedrock 未出现 | 选择具名的凭据配置，或提供 AWS 凭据链支持的其他凭据。单独设置 `AWS_REGION` 只会选择区域。 |
 | Ollama 没有模型 | 确认服务器在根据 `baseURL` 推导出的路径上提供 `/api/tags` 和 `/api/show`，并且 `/api/show` 报告了 `completion` 能力。 |
 | Copilot 没有模型 | 确认当前 OAuth 账号拥有 Copilot Chat 访问权限。模型同步失败时会记录日志 `failed to sync GitHub Copilot models`。 |
+| `Claude Code is not installed` | 安装 Claude Code，或将 `OPENCODE_CLAUDE_PATH` 设为其路径。 |
+| `Claude Code is not logged in` | 运行 `claude auth login`，然后重新连接 Claude Agent。使用 `configDir` 时，请运行错误中为该文件夹显示的命令。 |
+| `Claude Code ... is too old` | 运行 `claude update`。 |
 
 V2 会拒绝已停用的提供商 ID，并给出直接的替代方案。请使用 `azure/<model>` 代替 `azure-cognitive-services/<model>`，使用 `google-vertex/<model>` 代替 `google-vertex-anthropic/<model>`。
 

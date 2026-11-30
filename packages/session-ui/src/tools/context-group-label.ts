@@ -1,4 +1,5 @@
 import type { UiI18n } from "@opencode/ui/context/i18n"
+import { cappedExecuteToolCallCount } from "../message/current-tool-state"
 import { factsOf, summarize, type FactPart, type Summary } from "../timeline/facts"
 import type { ContextGroupPart } from "./tool-renderer"
 
@@ -73,7 +74,15 @@ export function contextGroupFacts(parts: readonly ContextGroupPart[], scriptStep
 
 /** The closed label of a group of calls and thoughts: "Used 3 Read, Grep". */
 export function contextGroupLabel(parts: readonly ContextGroupPart[], i18n: UiI18n, scriptSteps = false) {
-  const facts = contextGroupFacts(parts, scriptSteps)
+  const cappedScripts = new Map(
+    parts.flatMap((part) => {
+      if (!scriptSteps || part.type !== "tool") return []
+      const count = cappedExecuteToolCallCount(part)
+      return count ? [[part, count] as const] : []
+    }),
+  )
+  const capped = [...cappedScripts.values()].reduce((total, count) => total + count, 0)
+  const facts = contextGroupFacts(parts.filter((part) => part.type !== "tool" || !cappedScripts.has(part)), scriptSteps)
   const summary = summarize(facts)
   const thoughts = summary.thoughts
   // Rows pass calls by their part id and a script's changes by message and part id, so a change names its script by either.
@@ -99,7 +108,10 @@ export function contextGroupLabel(parts: readonly ContextGroupPart[], i18n: UiI1
   })
 
   const names = i18n.list([
-    ...new Set(titles.filter((title) => !scriptSteps || title !== other)),
+    ...new Set([
+      ...titles.filter((title) => !scriptSteps || title !== other),
+      ...(capped ? [i18n.t("ui.tool.execute")] : []),
+    ]),
     ...(scriptSteps && titles.includes(other) ? [other] : []),
   ])
 
@@ -110,7 +122,7 @@ export function contextGroupLabel(parts: readonly ContextGroupPart[], i18n: UiI1
   }
 
   const title = names || i18n.plural("ui.messagePart.context.thought", thoughts)
-  const count = summary.calls + scripts.size || thoughts
+  const count = summary.calls + scripts.size + capped || thoughts
   const text = i18n.plural("ui.messagePart.tools.used", count, { tools: title })
   const index = text.indexOf(title)
   const before = text.slice(0, index).trim()

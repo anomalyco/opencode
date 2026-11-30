@@ -34,6 +34,12 @@ import {
   type PlaceFactOf,
 } from "../timeline/place"
 import { placeFacts } from "../timeline/projection"
+import {
+  executeFlattenedSignature,
+  flattenExecuteParts,
+  resolveExecutePart,
+  type FlattenedExecuteResult,
+} from "./codemode"
 import { noticeEvent, workKey, type TimelineEvent } from "./events"
 import { echoesUserShell, liveThinkingShows, movedInPlace, textShows } from "./rules"
 
@@ -78,6 +84,8 @@ type Input = {
   place: (content: Content, commentary?: boolean) => Place
   /** What placing a call reads, through a signal per call. */
   factOf?: PlaceFactOf
+  /** Flattens a Code Mode execute tool part into normal timeline parts when 1..K calls are present. */
+  flatten: (tool: Extract<Content, { type: "tool" }>) => FlattenedExecuteResult
 }
 
 // A field of the wrong type decodes as absent, so one bad field does not discard its neighbours.
@@ -145,9 +153,40 @@ export function createNextTimelineProjection(input: {
   const textVisible = createMemo(() => new Map<Content, Accessor<boolean>>(textParts()))
   const factOf = placeFacts(input.sessionMessages, input.scriptDiffs)
 
+  // Track each execute part's flattening signature through a signal so progress that keeps the same flattened rows
+  // (e.g. polling ×N increments or > K fan-out loops) never rebuilds the projection.
+  const executeParts = mapArray(
+    () =>
+      input
+        .sessionMessages()
+        .flatMap((message) =>
+          message.type === "assistant"
+            ? message.content.filter(
+                (content): content is Extract<Content, { type: "tool" }> =>
+                  content.type === "tool" && content.name === "execute",
+              )
+            : [],
+        ),
+    (tool) => {
+      const diffs = () => input.scriptDiffs?.() ?? true
+      const [signature, setSignature] = createSignal(untrack(() => executeFlattenedSignature(tool, diffs())))
+      createComputed(() => setSignature(executeFlattenedSignature(tool, diffs())))
+
+      return [tool, () => (signature(), untrack(() => flattenExecuteParts(tool, diffs())))] as const
+    },
+  )
+
+  const executeByTool = createMemo(
+    () => new Map<Extract<Content, { type: "tool" }>, Accessor<FlattenedExecuteResult>>(executeParts()),
+  )
+
   const projection = createMemo(() => {
     const detail = input.timelineDetail()
     const place = placer(detail, "next", factOf)
+    const diffs = input.scriptDiffs?.() ?? true
+
+    const flatten = (tool: Extract<Content, { type: "tool" }>) =>
+      executeByTool().get(tool)?.() ?? flattenExecuteParts(tool, diffs)
 
     return constructRows({
       messages: input.sessionMessages(),
@@ -158,6 +197,7 @@ export function createNextTimelineProjection(input: {
       turnDiffs: input.turnDiffs?.() ?? false,
       place,
       factOf,
+      flatten,
       shows: (content) =>
         content.type === "tool"
           ? place(content).placement !== "hidden"
@@ -247,11 +287,13 @@ export function workedDuration(user: SessionMessageUser | undefined, steps: read
   return Math.max(0, end - start)
 }
 
-/** A part of an assistant message by its ID: a tool's own ID, or `<message>:<text|reasoning>:<n>`. */
+/** A part of an assistant message by its ID: a tool's own ID, a flattened execute call, or `<message>:<text|reasoning>:<n>`. */
 export function resolveContent(message: SessionMessageInfo | undefined, partID: string): Content | undefined {
   if (message?.type !== "assistant") return undefined
 
-  return contentEntries(message).find((entry) => entry.id === partID)?.content
+  return (
+    contentEntries(message).find((entry) => entry.id === partID)?.content ?? resolveExecutePart(message.content, partID)
+  )
 }
 
 export function contentEntries(message: SessionMessageAssistant) {
@@ -299,6 +341,20 @@ function constructRows(input: Input) {
   const visible = (content: Content) =>
     !(commentary.has(content) && input.place(content, true).placement === "hidden") && input.shows(content)
 
+  const contentVisible = (content: Content) => {
+    if (content.type === "tool" && content.name === "execute") {
+      const flat = input.flatten(content)
+
+      if (flat.flattened)
+        return (
+          flat.parts.some((part) => visible(part.content)) ||
+          (input.detail.edit.placement !== "hidden" && (input.factOf?.(content).changes ?? 0) > 0)
+        )
+    }
+
+    return visible(content)
+  }
+
   const noticeShows = (message: Notice) => placeNotice(message, input.detail, "next") !== "hidden"
 
   // Your messages and the commands you ran always show; any other turn shows when something in it does.
@@ -313,7 +369,7 @@ function constructRows(input: Input) {
             entry.type === "diff" ||
             !!entry.message.error ||
             !!entry.message.retry ||
-            entry.message.content.some(visible),
+            entry.message.content.some(contentVisible),
       ),
   )
 
@@ -347,6 +403,7 @@ function constructRows(input: Input) {
         visible,
         commentary,
         input.place,
+        input.flatten,
         input.factOf,
       )
     }),
@@ -490,6 +547,7 @@ function turnRows(
   isVisible: (content: Content) => boolean,
   commentary: ReadonlySet<Content>,
   place: Input["place"],
+  flatten: Input["flatten"],
   factOf?: PlaceFactOf,
 ) {
   const rows: TimelineRow.TimelineRow[] = []
@@ -515,13 +573,33 @@ function turnRows(
   // segment so none of those rows cross it.
   const appendAssistantSegment = (messages: SessionMessageAssistant[]) => {
     const visibleRefs = messages.flatMap((message, messageIndex) =>
-      contentEntries(message).flatMap((entry) => [
-        ...(isVisible(entry.content) && !(thinking?.messageID === message.id && thinking.partID === entry.id)
-          ? [{ messageID: message.id, messageIndex, partID: entry.id, content: entry.content, script: false }]
-          : []),
-        // A script's changes follow it, placed by the Edits setting even where the script itself hides.
-        ...scriptChangeItems(message.id, messageIndex, entry.content, detail, factOf),
-      ]),
+      contentEntries(message).flatMap((entry) => {
+        if (entry.content.type === "tool" && entry.content.name === "execute") {
+          const flat = flatten(entry.content)
+
+          if (flat.flattened) {
+            const visibleParts = flat.parts.flatMap((part) =>
+              isVisible(part.content)
+                ? [{ messageID: message.id, messageIndex, partID: part.partID, content: part.content, script: false }]
+                : [],
+            )
+
+            const calls = visibleParts.filter((part) => !part.partID.endsWith(":error"))
+
+            const errors = visibleParts.filter((part) => part.partID.endsWith(":error"))
+
+            return [...calls, ...scriptChangeItems(message.id, messageIndex, entry.content, detail, factOf), ...errors]
+          }
+        }
+
+        return [
+          ...(isVisible(entry.content) && !(thinking?.messageID === message.id && thinking.partID === entry.id)
+            ? [{ messageID: message.id, messageIndex, partID: entry.id, content: entry.content, script: false }]
+            : []),
+          // A script's changes follow it, placed by the Edits setting even where the script itself hides.
+          ...scriptChangeItems(message.id, messageIndex, entry.content, detail, factOf),
+        ]
+      }),
     )
 
     // While the turn runs, the thoughts it ends on read as Thinking until something else shows, since the model may

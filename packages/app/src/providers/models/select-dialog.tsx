@@ -38,6 +38,7 @@ import { ExternalLink } from "@/runtime/platform/external-link"
 import { useData } from "@/runtime/server/current"
 import { useWorkspaceLocation } from "@/workspaces/location"
 import { createModelUsage, ModelUsageTag } from "@/usage/model"
+import { DialogUsage } from "@/usage/dialog"
 import {
   createDialogFlyoutState,
   createModelDrawerState,
@@ -69,6 +70,12 @@ import {
   ProviderModelSections,
 } from "@/providers/models/provider-group"
 import { consoleProviderName } from "@/providers/catalog/console"
+import { useIntegrations } from "@/providers/catalog/integrations"
+import { CONSOLE_INTEGRATION } from "@/providers/connect/dialog-machine"
+import { providerAccounts } from "@/settings/providers/accounts"
+import { useProviderAccountActions } from "@/settings/providers/account-actions"
+import { pickerSections, signInAccounts, splitFreeModels, type PickerSection } from "./picker-sections"
+import { WorkspaceHeader } from "./picker-header"
 import "@/settings/settings.css"
 import "@/shell/commands/dialog.css"
 import "./select-dialog.css"
@@ -134,20 +141,24 @@ const ModelList: Component<{
   const expanded = (provider: string) => store.search.length > 0 || !store.collapsed[provider]
   const managedIDs = createMemo(() => new Set(managed()?.providers.map((provider) => provider.id) ?? []))
 
-  // Rows in display order: ProviderModelSections nests every managed provider at the first one's position.
+  // Rows in display order: ProviderModelSections nests every managed provider at the first one's position and lists
+  // the free models last.
   const visibleModels = () => {
-    const groups = modelGroups()
-    const first = groups.findIndex((group) => managedIDs().has(group.category))
+    const split = splitFreeModels(modelGroups())
+    const first = split.groups.findIndex((group) => managedIDs().has(group.category))
 
-    return groups.flatMap((group, index) => {
-      if (!managedIDs().has(group.category)) return expanded(group.category) ? group.items : []
+    return [
+      ...split.groups.flatMap((group, index) => {
+        if (!managedIDs().has(group.category)) return expanded(group.category) ? group.items : []
 
-      if (index !== first || !expanded(CONSOLE_GROUP_KEY)) return []
+        if (index !== first || !expanded(CONSOLE_GROUP_KEY)) return []
 
-      return groups
-        .filter((item) => managedIDs().has(item.category) && expanded(item.category))
-        .flatMap((item) => item.items)
-    })
+        return split.groups
+          .filter((item) => managedIDs().has(item.category) && expanded(item.category))
+          .flatMap((item) => item.items)
+      }),
+      ...(split.free && expanded(split.free.category) ? split.free.items : []),
+    ]
   }
 
   let scrollRef: HTMLDivElement | undefined
@@ -542,6 +553,7 @@ function createProviderLabels(all: () => ModelItem[]) {
   )
 
   return {
+    group: managed,
     name: (provider: ModelItem["provider"]) => {
       const group = managed()
 
@@ -558,39 +570,23 @@ function createProviderLabels(all: () => ModelItem[]) {
   }
 }
 
-type ModelGroup = { category: string; items: ModelItem[]; title?: string }
-
-// Favorites and recent models lead the list until a search narrows it. As in the TUI, they then leave their provider
-// group, so no model is listed twice.
-function withSections(input: {
-  groups: ModelGroup[]
-  favorites: ModelItem[]
-  recent: ModelItem[]
-  titles: { favorite: string; recent: string }
-}): ModelGroup[] {
-  const favorites = new Set(input.favorites.map(modelKey))
-
-  const recent = input.recent.filter((item) => !favorites.has(modelKey(item)))
-  const listed = new Set([...favorites, ...recent.map(modelKey)])
-
-  return [
-    ...(input.favorites.length > 0
-      ? [{ category: "favorite", title: input.titles.favorite, items: input.favorites }]
-      : []),
-    ...(recent.length > 0 ? [{ category: "recent", title: input.titles.recent, items: recent }] : []),
-    ...input.groups.flatMap((group) => {
-      const items = group.items.filter((item) => !listed.has(modelKey(item)))
-
-      return items.length > 0 ? [{ ...group, items }] : []
-    }),
-  ]
-}
+const listTitles = {
+  favorite: "dialog.model.favorites",
+  recent: "dialog.model.recent",
+  free: "dialog.model.group.free",
+} as const
 
 const clamp = (value: number) => Math.max(0, Math.min(1, value))
 
 const round = (value: number) => Math.round(value * 1000) / 1000
 
-type ModelRow = { id: string; item: ModelItem; section: string; title?: string }
+type ModelRow = {
+  id: string
+  item: ModelItem
+  section: string
+  list: PickerSection<ModelItem>["list"]
+  workspace: PickerSection<ModelItem>["workspace"]
+}
 
 function createChatgptPlan(current: () => string | undefined) {
   const data = useData()
@@ -631,6 +627,10 @@ function ChatgptPlanFooter() {
 export function DialogSelectModel(props: { provider?: string; model?: ModelState }) {
   const dialog = useDialog()
   const language = useLanguage()
+  const data = useData()
+  const location = useWorkspaceLocation()
+  const integrations = useIntegrations(() => location().directory)
+  const accountActions = useProviderAccountActions(() => location().directory)
 
   const controller = createModelSelectorController({
     model: props.model,
@@ -650,6 +650,15 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
   const chatgptPlan = createChatgptPlan(controller.current)
   const usage = createModelUsage({ refresh: true })
 
+  const accounts = createMemo(() =>
+    signInAccounts(providerAccounts(integrations.list().find((integration) => integration.id === CONSOLE_INTEGRATION))),
+  )
+
+  const go = () => !!labels.group()?.providers.some((provider) => provider.id === "opencode-go")
+
+  // Loaded with the budgets above. Only a workspace the member subscribes to Go in has an allowance.
+  const goUsage = () => data.location.usage.limits(location().ref)?.go
+
   // `navigated`: the arrows have moved through the results since the query last changed.
   const [query, setQuery] = createStore({ search: "", navigated: false })
   const [flyout, setFlyout] = createSignal(createDialogFlyoutState())
@@ -664,31 +673,31 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
   let timer: ReturnType<typeof setTimeout> | undefined
   let pointer: { x: number; y: number } | undefined
 
-  const groups = createMemo((): ModelGroup[] => {
-    const providers = controller.groups(controller.models(query.search))
-
-    if (query.search.trim()) return providers
-
-    return withSections({
-      groups: providers,
+  const sections = createMemo(() =>
+    pickerSections({
+      groups: controller.groups(controller.models(query.search)),
+      all: controller.all(),
       favorites: controller.favorites(),
       recent: controller.recent(),
-      titles: { favorite: language.t("dialog.model.favorites"), recent: language.t("dialog.model.recent") },
-    })
-  })
+      searching: query.search.trim().length > 0,
+    }),
+  )
 
   // A row that still shows the same model in the same section keeps its object, so a narrower search re-renders none of
   // the rows that stay.
   const rows = createMemo((previous: ModelRow[]) => {
     const kept = new Map(previous.map((row) => [row.id, row]))
 
-    return groups().flatMap((group) =>
-      group.items.map((item): ModelRow => {
+    return sections().flatMap((section) =>
+      section.items.map((item): ModelRow => {
         const row = kept.get(modelKey(item))
 
-        return row?.item === item && row.section === group.category && row.title === group.title
+        return row?.item === item &&
+          row.section === section.key &&
+          row.list === section.list &&
+          row.workspace === section.workspace
           ? row
-          : { id: modelKey(item), item, section: group.category, title: group.title }
+          : { id: modelKey(item), item, section: section.key, list: section.list, workspace: section.workspace }
       }),
     )
   }, [])
@@ -737,12 +746,25 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
     void dialog.show(() => <DialogManageModels />)
   }
 
-  const location = useWorkspaceLocation()
-
   const connect = async () => {
     const { DialogConnectProvider } = await import("@/providers/connect/dialog")
     // The model chosen after connecting applies to this composer.
     void dialog.show(() => <DialogConnectProvider directory={location().directory} selection={props.model} />)
+  }
+
+  // Add account signs in to another OpenCode account; Manage accounts opens OpenCode's accounts.
+  const connectOpenCode = async (accounts: boolean) => {
+    const { DialogConnectProvider, useProviderConnectController } = await import("@/providers/connect/dialog")
+    const controller = useProviderConnectController()
+    controller.select(CONSOLE_INTEGRATION)
+    void dialog.show(() => (
+      <DialogConnectProvider
+        directory={location().directory}
+        controller={controller}
+        accounts={accounts}
+        selection={props.model}
+      />
+    ))
   }
 
   const flyoutRect = () => cachedFlyoutRect ?? (flyoutRef?.isConnected ? flyoutRef.getBoundingClientRect() : undefined)
@@ -1012,6 +1034,10 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
   const searchButton = (target: EventTarget | null) =>
     target instanceof Element && !!scroller?.contains(target.closest('[data-slot="text-input-v2-trailing"]'))
 
+  const headerTrigger = (target: EventTarget | null): target is HTMLElement =>
+    target instanceof HTMLElement &&
+    target.matches('[data-slot="model-dialog-account"], [data-slot="go-meter-trigger"]')
+
   const inDialog = (target: EventTarget | null) =>
     target instanceof Node &&
     (!!scroller?.closest('[data-slot="dialog-container"]')?.contains(target) || !!flyoutRef?.contains(target))
@@ -1026,8 +1052,21 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
   )
 
   createEventListener(document, "focusin", (event: FocusEvent) => {
-    if (inDialog(event.target) && event.target !== field() && !searchButton(event.target))
-      field()?.focus({ preventScroll: true })
+    const target = event.target
+
+    // The header's menus, the account switcher and the Go meter, keep focus they got from the keyboard. Closing after a
+    // click returns focus to the trigger without the ring, and Kobalte focuses it once more right after, so the field
+    // takes focus back once both have run.
+    if (headerTrigger(target)) {
+      if (!target.matches(":focus-visible"))
+        queueMicrotask(() => {
+          if (document.activeElement === target) field()?.focus({ preventScroll: true })
+        })
+
+      return
+    }
+
+    if (inDialog(target) && target !== field() && !searchButton(target)) field()?.focus({ preventScroll: true })
   })
 
   // The flyout is placed once when it opens, so moving the rows under it closes it instead.
@@ -1109,6 +1148,9 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
       <button
         type="button"
         {...row.attrs}
+        // The highlight moves with the arrow keys while the search field keeps focus, so Tab skips the rows and reaches
+        // the controls among them, such as the OpenCode account menu.
+        tabIndex={-1}
         data-option-key={row.model.id}
         aria-current={selected() ? "true" : undefined}
         onMouseMove={(event) => {
@@ -1146,13 +1188,14 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
             <SearchHighlight text={item().name} />
           </span>
           {/* Favorites and Recent mix providers, so their rows name one, with its workspace when its header has one. */}
-          <Show when={row.model.title}>
+          <Show when={row.model.list === "favorite" || row.model.list === "recent"}>
             <span class="min-w-0 shrink-[999] truncate text-v2-text-text-faint">{labels.name(item().provider)}</span>
             <Show when={labels.workspace(item().provider)}>
               {(workspace) => <Badge class="shrink-0">{workspace()}</Badge>}
             </Show>
           </Show>
-          <Show when={isFreeModel(item())}>
+          {/* The Free group's header already says so. */}
+          <Show when={isFreeModel(item()) && row.model.list !== "free"}>
             <Badge class="shrink-0">{language.t("model.tag.free")}</Badge>
           </Show>
           <Show when={item().latest}>
@@ -1239,10 +1282,52 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
             key={(row) => row.id}
             section={(row) => row.section}
             header={(row) => (
-              <span data-slot="model-dialog-header-label" class="flex min-w-0 items-center gap-1.5">
-                <span class="min-w-0 truncate">{row.title ?? labels.name(row.item.provider)}</span>
-                <Show when={!row.title && labels.workspace(row.item.provider)}>
-                  {(workspace) => <Badge class="shrink-0">{workspace()}</Badge>}
+              <span data-slot="model-dialog-header-label" class="flex min-w-0 flex-1 flex-col">
+                <Show when={row.workspace === "lead" && labels.group()}>
+                  {(group) => (
+                    <WorkspaceHeader
+                      workspace={group().workspace}
+                      accounts={accounts()}
+                      go={go()}
+                      usage={goUsage()}
+                      onActivate={(account) =>
+                        void accountActions.activate({
+                          integrationID: CONSOLE_INTEGRATION,
+                          provider: language.t("provider.connect.opencode.name"),
+                          account,
+                        })
+                      }
+                      onAdd={() => void connectOpenCode(false)}
+                      onManage={() => void connectOpenCode(true)}
+                      onViewUsage={() => void dialog.show(() => <DialogUsage location={location().ref} />)}
+                    />
+                  )}
+                </Show>
+                {/* OpenCode's own models sit right under the group's header, which also heads Go's when they lead. */}
+                <Show
+                  when={
+                    !(
+                      row.workspace === "lead" &&
+                      (row.item.provider.id === "opencode" || row.item.provider.id === "opencode-go")
+                    )
+                  }
+                >
+                  <span
+                    data-slot="model-dialog-header-line"
+                    data-sub={row.workspace === "lead" ? "" : undefined}
+                    class="flex min-w-0 items-center gap-1.5"
+                  >
+                    <span class="min-w-0 truncate">
+                      {row.list
+                        ? language.t(listTitles[row.list])
+                        : row.workspace && row.item.provider.id === "opencode-go"
+                          ? language.t("dialog.model.group.go")
+                          : labels.name(row.item.provider)}
+                    </span>
+                    <Show when={!row.list && labels.workspace(row.item.provider)}>
+                      {(workspace) => <Badge class="shrink-0">{workspace()}</Badge>}
+                    </Show>
+                  </span>
                 </Show>
               </span>
             )}

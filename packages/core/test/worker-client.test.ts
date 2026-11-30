@@ -541,6 +541,16 @@ describe("WorkerClient.fromWebSocket", () => {
       expect(over.a.lastCloseCode).toBe(4008)
       expect(over.a.listenerCount()).toBe(0)
 
+      // Frames shorter than Noise's 16-byte tag (including 0-byte frames) close with 4008 and cannot grow the queue.
+      for (const length of [0, 15]) {
+        const under = makeMockWebSocketPair(1)
+        const underCarrier = yield* WorkerClient.fromWebSocket(under.a)
+        under.a.deliverRaw(new Uint8Array(length))
+        expect(yield* underCarrier.receive.pipe(Effect.flip)).toEqual(new Link.Closed())
+        expect(under.a.lastCloseCode).toBe(4008)
+        expect(under.a.listenerCount()).toBe(0)
+      }
+
       // Closing while still CONNECTING fails with Link.Closed and immediately detaches listeners.
       const dying = makeMockWebSocketPair(0)
       const dyingFiber = yield* Effect.forkChild(WorkerClient.fromWebSocket(dying.a), { startImmediately: true })

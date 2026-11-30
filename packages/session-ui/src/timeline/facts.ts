@@ -110,6 +110,7 @@ const modes = new Map<string, FactMode>(
     webfetch: "explore",
     websearch: "explore",
     skill: "explore",
+    codemode_search: "explore",
     edit: "edit",
     write: "edit",
     patch: "edit",
@@ -204,6 +205,7 @@ function placeFact(tool: Tool, id: string, read: Reads, scriptDiffs = true): Pla
   const name = toolName(tool.name)
   const state = tool.state
   const stopped = toolStopped(tool)
+  const repeat = tool.name === "read" ? read.metadata().repeatCount : undefined
 
   return {
     kind: "call",
@@ -219,7 +221,8 @@ function placeFact(tool: Tool, id: string, read: Reads, scriptDiffs = true): Pla
       tool.name === "read" &&
       state.status !== "error" &&
       !readImagePath(read.input()) &&
-      !currentToolHasLoadedFiles(tool),
+      !currentToolHasLoadedFiles(tool) &&
+      !(Predicate.isNumber(repeat) && repeat > 1),
     background: name === "subagent" || (name === "shell" && read.input().background === true),
     changes: name === "execute" && scriptDiffs ? scriptChanges(tool, read).length : 0,
   }

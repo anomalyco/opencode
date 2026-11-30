@@ -5,11 +5,13 @@ import { useI18n } from "@opencode/ui/context/i18n"
 import { type ComponentProps, createMemo, onMount, Show, splitProps } from "solid-js"
 import { createStore } from "solid-js/store"
 import { createDisclosure } from "../../components/disclosure"
+import { RepeatBadge } from "./codemode-tools"
 
 export interface ErrorCardProps extends Omit<ComponentProps<typeof Card>, "children" | "variant"> {
   tool: string
   error: string
   title?: string
+  count?: number
   defaultOpen?: boolean
   open?: boolean
   onOpenChange?: (open: boolean) => void
@@ -65,6 +67,7 @@ export function ErrorCard(props: ErrorCardProps) {
     "tool",
     "error",
     "title",
+    "count",
     "defaultOpen",
     "open",
     "onOpenChange",
@@ -123,6 +126,7 @@ export function ErrorCard(props: ErrorCardProps) {
                         </a>
                       </Show>
                     </Show>
+                    <RepeatBadge count={split.count} />
                     <Badge data-slot="tool-error-card-failed" variant="danger">
                       {i18n.t("ui.toolErrorCard.failed")}
                     </Badge>

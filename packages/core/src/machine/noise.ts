@@ -289,9 +289,9 @@ const cipherState = (initial: Uint8Array | undefined, nonce = 0n) => {
     rekey: () => {
       if (k !== undefined) k = encrypt(k, MAX_NONCE, EMPTY, new Uint8Array(32)).slice(0, 32)
     },
-    /** A copy of k with n, or undefined once failed or without a key. */
+    /** A copy of k with n, or undefined once failed, spent, or without a key. */
     state: (): CipherStateSnapshot | undefined =>
-      failed || k === undefined ? undefined : { key: new Uint8Array(k), nonce: n },
+      k === undefined || !usable() ? undefined : { key: new Uint8Array(k), nonce: n },
   }
 }
 

@@ -38,11 +38,16 @@ export function currentToolOutput(tool: SessionMessageAssistantTool) {
 export function currentToolImages(tool: SessionMessageAssistantTool) {
   if (!("content" in tool.state) || !tool.state.content) return []
 
-  if (tool.name === "read" && readImagePath(currentToolInput(tool))) return []
+  const metadata = currentToolMetadata(tool)
+  const fromExecute = metadata.fromExecute === true
+
+  if (!fromExecute && tool.name === "read" && readImagePath(currentToolInput(tool))) return []
+
+  const callID = Predicate.isString(metadata.sourceCallID) && metadata.sourceCallID ? metadata.sourceCallID : tool.id
 
   // Each keeps its call and position, so a host that dropped its bytes can read it again.
   return tool.state.content.flatMap((item, index) =>
-    item.type === "file" && item.mime.startsWith("image/") ? [{ ...item, callID: tool.id, index }] : [],
+    item.type === "file" && item.mime.startsWith("image/") ? [{ ...item, callID, index }] : [],
   )
 }
 
@@ -89,6 +94,19 @@ function executeToolCallList(metadata: ToolProps["metadata"]): readonly unknown[
 
 export function executeToolCallCount(metadata: ToolProps["metadata"]) {
   return executeToolCallList(metadata).length
+}
+
+export function executeToolOmittedCount(metadata: ToolProps["metadata"]) {
+  const count = metadata.toolCallsOmitted
+  return typeof count === "number" && Number.isSafeInteger(count) && count > 0 ? count : 0
+}
+
+// The exact total is known, but the omitted calls cannot be attributed to individual tool types.
+export function cappedExecuteToolCallCount(tool: SessionMessageAssistantTool) {
+  if (tool.name !== "execute") return 0
+  const metadata = currentToolMetadata(tool)
+  const omitted = executeToolOmittedCount(metadata)
+  return omitted ? executeToolCallCount(metadata) + omitted : 0
 }
 
 /** The position of the last call that failed, or -1. */

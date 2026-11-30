@@ -269,6 +269,8 @@ export const dict = {
   "methodology.cost": "세션 비용은 OpenCode 세션당 평균 비용입니다. 토큰 가격은 OpenCode 모델 카탈로그의 정가입니다.",
   "methodology.retentionLabel": "유지율",
   "methodology.retention": "한 주에 모델을 사용한 사용자 중 다음 주에 다시 사용한 사용자의 비율입니다.",
+  "methodology.benchmarksLabel": "벤치마크",
+  "methodology.benchmarks": "models.dev 카탈로그의 공개 점수로, 각 보기마다 단일 벤치마크 버전에 맞춰 표시합니다.",
   "methodology.citeLabel": "인용",
   "methodology.cite":
     "인용할 때는 OpenCode Data(opencode.ai/data)와 페이지 상단에 표시된 업데이트 시간을 함께 표기해 주세요.",

@@ -270,6 +270,8 @@ export const dict = {
     "ต้นทุนเซสชันคือต้นทุนเฉลี่ยต่อเซสชัน OpenCode ราคา token คือราคาตั้งจากแค็ตตาล็อกโมเดลของ OpenCode",
   "methodology.retentionLabel": "การรักษาผู้ใช้",
   "methodology.retention": "สัดส่วนผู้ใช้ของโมเดลในสัปดาห์หนึ่งที่กลับมาใช้โมเดลนั้นอีกครั้งในสัปดาห์ถัดไป",
+  "methodology.benchmarksLabel": "เบนช์มาร์ก",
+  "methodology.benchmarks": "คะแนนที่เผยแพร่จากแค็ตตาล็อก models.dev โดยจับคู่กับเบนช์มาร์กเวอร์ชันเดียวต่อมุมมอง",
   "methodology.citeLabel": "การอ้างอิง",
   "methodology.cite": "อ้างอิง OpenCode Data (opencode.ai/data) พร้อมระบุเวลาอัปเดตที่แสดงอยู่ด้านบนของหน้า",
   "share.title.retention": "การรักษาผู้ใช้รายสัปดาห์",

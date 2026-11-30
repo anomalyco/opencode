@@ -1,5 +1,5 @@
 import { expect } from "bun:test"
-import { Clock, Effect, Layer, Sink, Stream } from "effect"
+import { Clock, Context, Deferred, Effect, Layer, Option, Result, Schema, Sink, Stream } from "effect"
 import { ChildProcessSpawner } from "effect/process"
 import { TestClock } from "effect/testing"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -7,8 +7,15 @@ import { Environment, makeFiles, makeMemoryDriver } from "@opencode/core/environ
 import { FileSystem } from "@opencode/core/filesystem"
 import { Database } from "@opencode/core/database/database"
 import { Location } from "@opencode/core/location"
+import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Image } from "@opencode/core/image"
 import { Identity } from "@opencode/core/machine/identity"
+import { Machine } from "@opencode/core/machine/index"
+import { Iroh } from "@opencode/core/machine/iroh"
+import { Join } from "@opencode/core/machine/join"
+import { Link } from "@opencode/core/machine/link"
+import { Machines } from "@opencode/core/machine/machines"
+import { Noise } from "@opencode/core/machine/noise"
 import { Project } from "@opencode/core/project"
 import { Pty } from "@opencode/core/pty"
 import { ProjectTable } from "@opencode/core/project/sql"
@@ -26,7 +33,9 @@ import { makeDurableObjectStorage } from "../../core/test/fixture/durable-object
 import { location } from "../../core/test/fixture/location"
 import { trackSleeps } from "../../core/test/lib/clock"
 import { it } from "../../core/test/lib/effect"
+import { ServerFetch } from "../src/fetch"
 import { ServerWorkerd } from "../src/workerd"
+import type { WorkerdMachineLink } from "../src/workerd-machine-link"
 
 // Covers the profile's replacement graph composing and the database booting
 // through the injected Durable Object storage.
@@ -184,6 +193,8 @@ it.effect("closes workerd workspace connections immediately and suspends idle wo
     const result = yield* Workspace.Service.use((workspace) => workspace.suspendIdle()).pipe(Effect.provide(layer))
     expect(result).toEqual([workspaceID])
     expect(suspended).toEqual([workspaceID])
+    // Once no pending idle deadlines remain, the DO alarm is cleared via deleteAlarm().
+    expect(yield* Effect.promise(() => storage.getAlarm())).toBeNull()
   }),
 )
 
@@ -426,4 +437,206 @@ it.effect("skips the 24-hour PluginUpdate interval loop when Npm is unsupported"
       expect(sleeps.total()).toBe(0)
     }).pipe(Effect.provide(layer), Effect.provideService(Clock.Clock, sleeps.clock))
   }),
+)
+
+it.effect(
+  "waking ServerWorkerd with a hibernated machine socket skips configLocation and leaves zero pending timers",
+  () =>
+    Effect.gen(function* () {
+      const storage = makeDurableObjectStorage()
+      const seedLayer = AppNodeBuilder.build(
+        LayerNode.group([Database.node, Machines.node, Identity.node]),
+        ServerWorkerd.replacements({ storage }),
+      )
+      const id = yield* Machines.Service.use((machines) =>
+        Effect.gen(function* () {
+          const id = yield* machines.add("gpu")
+          const invite = yield* machines.invite(id, { reach: [] })
+          const decoded = Option.getOrThrow(Join.decode(invite))
+          yield* machines.join({ secret: decoded.secret, key: new Uint8Array(32).fill(7) })
+          return id
+        }),
+      ).pipe(Effect.provide(seedLayer))
+
+      const transport = Result.getOrThrow(
+        Result.flatMap(
+          Noise.restoreTransport({
+            send: { key: new Uint8Array(32).fill(1), nonce: 4n },
+            receive: { key: new Uint8Array(32).fill(2), nonce: 4n },
+          }),
+          (restored) => restored.snapshot(),
+        ),
+      )
+      const attachment = {
+        v: 1,
+        ...Schema.encodeSync(Link.Resumable)({
+          machine: id,
+          hello: {
+            type: "hello",
+            protocol: 3,
+            os: "linux",
+            arch: "x64",
+            home: "/home/worker",
+            instance: Machine.Instance.make("wake-1"),
+            processes: [],
+          },
+          transport,
+        }),
+      }
+      const makeSocket = () => {
+        const closed = Deferred.makeUnsafe<number>()
+        const held = { attachment: structuredClone(attachment) as unknown }
+        const socket: WorkerdMachineLink.HibernatableSocket = {
+          readyState: 1,
+          send: () => {},
+          close: (code) => {
+            Deferred.doneUnsafe(closed, Effect.succeed(code))
+          },
+          serializeAttachment: (value) => {
+            held.attachment = structuredClone(value)
+          },
+          deserializeAttachment: () => structuredClone(held.attachment),
+        }
+        return { socket, closed: Deferred.await(closed) }
+      }
+
+      const noIroh = { offline: false, load: async () => undefined, watch: () => {} }
+      const sleeps = yield* trackSleeps
+      const onSocket = makeSocket()
+      const onState: WorkerdMachineLink.State = {
+        acceptWebSocket: () => {},
+        getWebSockets: () => [onSocket.socket],
+      }
+
+      // Wake with machines enabled: machine resumes online without booting configLocation or arming any timers.
+      yield* Effect.gen(function* () {
+        const options: ServerWorkerd.Options = {
+          storage,
+          state: onState,
+          app: { version: "workerd-test" },
+          config: { content: JSON.stringify({ experimental: { machines: true } }) },
+        }
+        const context = yield* ServerFetch.build(ServerWorkerd.routes(options))
+        yield* ServerWorkerd.serve(context, options)
+        yield* Effect.yieldNow
+
+        const machines = Context.get(context, Machines.Service)
+        const locations = Context.get(context, LocationServiceMap.Service)
+        expect(yield* machines.list()).toEqual([
+          { id, status: expect.objectContaining({ type: "online", os: "linux" }) },
+        ])
+        expect(yield* locations.keys).toEqual([])
+        expect(sleeps.pending()).toBe(0)
+        expect(sleeps.total()).toBe(0)
+
+        yield* TestClock.adjust("24 hours")
+        expect(sleeps.pending()).toBe(0)
+        expect(sleeps.total()).toBe(0)
+      }).pipe(Effect.provideService(Clock.Clock, sleeps.clock), Effect.provideService(Iroh.Testing, noIroh))
+
+      // Wake with machines disabled: closes the hibernated socket with 1008 while still booting zero Locations/timers.
+      const offSleeps = yield* trackSleeps
+      const offSocket = makeSocket()
+      const offState: WorkerdMachineLink.State = {
+        acceptWebSocket: () => {},
+        getWebSockets: () => [offSocket.socket],
+      }
+      yield* Effect.gen(function* () {
+        const options: ServerWorkerd.Options = {
+          storage,
+          state: offState,
+          app: { version: "workerd-test" },
+          config: { content: JSON.stringify({ experimental: { machines: false } }) },
+        }
+        const context = yield* ServerFetch.build(ServerWorkerd.routes(options))
+        yield* ServerWorkerd.serve(context, options)
+        expect(yield* offSocket.closed).toBe(1008)
+
+        const machines = Context.get(context, Machines.Service)
+        const locations = Context.get(context, LocationServiceMap.Service)
+        expect(yield* machines.list()).toEqual([{ id, status: { type: "offline" } }])
+        expect(yield* locations.keys).toEqual([])
+        expect(offSleeps.pending()).toBe(0)
+        expect(offSleeps.total()).toBe(0)
+      }).pipe(Effect.provideService(Clock.Clock, offSleeps.clock), Effect.provideService(Iroh.Testing, noIroh))
+
+      // Wake with {env:...} substitution in inline config: evaluated at layer build time, not route construction time.
+      const envKey = "OPENCODE_WORKERD_MACHINES_TEST"
+      const withEnv = (value: string) =>
+        Effect.acquireRelease(
+          Effect.sync(() => {
+            const previous = process.env[envKey]
+            process.env[envKey] = value
+            return previous
+          }),
+          (previous) =>
+            Effect.sync(() => {
+              if (previous === undefined) delete process.env[envKey]
+              else process.env[envKey] = previous
+            }),
+        )
+
+      const envOnSleeps = yield* trackSleeps
+      const envOnSocket = makeSocket()
+      const envOnOptions: ServerWorkerd.Options = {
+        storage,
+        state: {
+          acceptWebSocket: () => {},
+          getWebSockets: () => [envOnSocket.socket],
+        },
+        app: { version: "workerd-test" },
+        config: { content: `{ "experimental": { "machines": {env:${envKey}} } }` },
+      }
+      // Build routes before setting process.env to prove MachinesFlag.inline evaluates inside Layer.effect.
+      const envOnRoutes = ServerWorkerd.routes(envOnOptions)
+      yield* Effect.gen(function* () {
+        yield* withEnv("true")
+        const context = yield* ServerFetch.build(envOnRoutes)
+        yield* ServerWorkerd.serve(context, envOnOptions)
+        yield* Effect.yieldNow
+
+        const machines = Context.get(context, Machines.Service)
+        const locations = Context.get(context, LocationServiceMap.Service)
+        expect(yield* machines.list()).toEqual([
+          { id, status: expect.objectContaining({ type: "online", os: "linux" }) },
+        ])
+        expect(yield* locations.keys).toEqual([])
+        expect(envOnSleeps.pending()).toBe(0)
+        expect(envOnSleeps.total()).toBe(0)
+      }).pipe(
+        Effect.scoped,
+        Effect.provideService(Clock.Clock, envOnSleeps.clock),
+        Effect.provideService(Iroh.Testing, noIroh),
+      )
+
+      const envOffSleeps = yield* trackSleeps
+      const envOffSocket = makeSocket()
+      const envOffOptions: ServerWorkerd.Options = {
+        storage,
+        state: {
+          acceptWebSocket: () => {},
+          getWebSockets: () => [envOffSocket.socket],
+        },
+        app: { version: "workerd-test" },
+        config: { content: `{ "experimental": { "machines": {env:${envKey}} } }` },
+      }
+      const envOffRoutes = ServerWorkerd.routes(envOffOptions)
+      yield* Effect.gen(function* () {
+        yield* withEnv("false")
+        const context = yield* ServerFetch.build(envOffRoutes)
+        yield* ServerWorkerd.serve(context, envOffOptions)
+        expect(yield* envOffSocket.closed).toBe(1008)
+
+        const machines = Context.get(context, Machines.Service)
+        const locations = Context.get(context, LocationServiceMap.Service)
+        expect(yield* machines.list()).toEqual([{ id, status: { type: "offline" } }])
+        expect(yield* locations.keys).toEqual([])
+        expect(envOffSleeps.pending()).toBe(0)
+        expect(envOffSleeps.total()).toBe(0)
+      }).pipe(
+        Effect.scoped,
+        Effect.provideService(Clock.Clock, envOffSleeps.clock),
+        Effect.provideService(Iroh.Testing, noIroh),
+      )
+    }),
 )

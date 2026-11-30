@@ -272,6 +272,8 @@ export const dict = {
     "O custo da sessão é o custo médio por sessão do OpenCode. Os preços de tokens são os preços de tabela do catálogo de modelos do OpenCode.",
   "methodology.retentionLabel": "Retenção",
   "methodology.retention": "A parcela dos usuários de um modelo em uma semana que voltam a usá-lo na semana seguinte.",
+  "methodology.benchmarksLabel": "Benchmarks",
+  "methodology.benchmarks": "Pontuações publicadas do catálogo models.dev, alinhadas a uma única versão de benchmark por visualização.",
   "methodology.citeLabel": "Citação",
   "methodology.cite":
     "Cite o OpenCode Data (opencode.ai/data) com o horário de atualização mostrado no topo da página.",

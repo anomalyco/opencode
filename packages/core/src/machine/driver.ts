@@ -1,9 +1,11 @@
+import { Refusal, type Transport } from "@opencode/schema/machine"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { posix, win32 } from "node:path"
 import { Cause, Deferred, Effect, PlatformError, Queue, Redacted, Schema, Sink, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { Environment } from "../environment/index.js"
 import { Failed, NotFound, WrongKind, type DirEntry, type FileInfo } from "../environment/files.js"
+import { Frames } from "./frames.js"
 import {
   ProcessID,
   Signal,
@@ -20,14 +22,9 @@ import {
 const START_GRACE = "15 seconds"
 /** The worker refuses a stdin write larger than 64 KiB. */
 const MAX_STDIN_CHUNK_SIZE = 64 * 1024
+const utf8 = new TextEncoder()
 
-/** Why the home refused a worker that proved its key: it cannot serve the hello. */
-export const Refusal = Schema.Union([
-  Schema.Struct({ type: Schema.Literal("protocol-mismatch"), worker: Schema.Int, server: Schema.Int }),
-  /** The first message could not be read as a hello. */
-  Schema.Struct({ type: Schema.Literal("protocol-error") }),
-])
-export type Refusal = typeof Refusal.Type
+export { Refusal }
 
 export const describeRefusal = (refusal: Refusal) => {
   switch (refusal.type) {
@@ -66,15 +63,30 @@ export class Unknown extends Schema.TaggedError<Unknown>()("Machine.Unknown", { 
   }
 }
 
-/** The worker no longer has a process: it restarted, or it forgot the process. */
+/** Why the worker can no longer give a process back. */
+export const LostReason = Schema.Union([
+  /** A new worker instance answered: every process the old one held is gone. */
+  Schema.TaggedStruct("Restarted", {}),
+  /** The same worker reconnected without listing the process. */
+  Schema.TaggedStruct("Missing", {}),
+  /** The worker refused to resume the process's output, for the reason it gave. */
+  Schema.TaggedStruct("Refused", { detail: Schema.String }),
+])
+export type LostReason = typeof LostReason.Type
+
 export class ProcessLost extends Schema.TaggedError<ProcessLost>()("Machine.ProcessLost", {
   machine: Environment.ID,
-  restarted: Schema.Boolean,
+  reason: LostReason,
 }) {
   override get message() {
-    return this.restarted
-      ? `${this.machine}'s worker restarted, the process was lost`
-      : `${this.machine}'s worker no longer has the process`
+    switch (this.reason._tag) {
+      case "Restarted":
+        return `${this.machine}'s worker restarted, the process was lost`
+      case "Missing":
+        return `${this.machine}'s worker no longer has the process`
+      case "Refused":
+        return `${this.machine}'s worker refused to resume the process: ${this.reason.detail}`
+    }
   }
 }
 
@@ -97,21 +109,12 @@ export const rules = (hello: Partial<Pick<Hello, "os" | "shell">>) => ({
 /** A peer request as the home asks for it, before it is given a `req`. */
 export type PeerRequest<M = PeerCall> = M extends unknown ? Omit<M, "req"> : never
 
-export const ConnectionInfo = Schema.Struct({
-  kind: Schema.Literals(["websocket", "iroh"]),
-  path: Schema.optionalKey(Schema.Literals(["direct", "relayed"])),
-  /** Round-trip time in milliseconds. */
-  rtt: Schema.optionalKey(Schema.Number),
-})
-
 /** A machine's connection now: connected with its hello, or offline and why. */
-export type Status =
-  | Offline
-  | { readonly _tag: "Connected"; readonly hello: Hello; readonly connection?: typeof ConnectionInfo.Type }
+export type Status = Offline | { readonly _tag: "Connected"; readonly hello: Hello; readonly connection?: Transport }
 
 /** One connection from the worker, as the endpoint that accepted it hands it over. */
 export interface Connection {
-  readonly describe?: () => typeof ConnectionInfo.Type
+  readonly describe?: () => Transport
   readonly hello: Hello
   /** Queues the message and returns. A message queued on a connection that is lost is dropped. */
   readonly send: (message: ToWorker) => void
@@ -302,7 +305,7 @@ export const make = (id: Environment.ID): Interface => {
           processID,
           process,
           Deferred.isDoneUnsafe(process.started)
-            ? new ProcessLost({ machine: id, restarted })
+            ? new ProcessLost({ machine: id, reason: { _tag: restarted ? "Restarted" : "Missing" } })
             : restarted
               ? new Unknown({ machine: id })
               : new NotSent({ machine: id, offline: disconnected }),
@@ -349,10 +352,15 @@ export const make = (id: Environment.ID): Interface => {
         Deferred.doneUnsafe(process.started, Effect.succeed(message.pid))
         return
       case "failed":
-        // A refused start never ran, and a refused attach means the worker no longer has the process. A refused kill
+        // A refused start never ran, and a refused attach leaves no way to resume the process. A refused kill
         // changes nothing: the exit still arrives through the attach, or the attach is refused too.
         if (message.request === "start") gone(message.id, process, new Error(message.message))
-        if (message.request === "attach") gone(message.id, process, new ProcessLost({ machine: id, restarted: false }))
+        if (message.request === "attach")
+          gone(
+            message.id,
+            process,
+            new ProcessLost({ machine: id, reason: { _tag: "Refused", detail: message.message } }),
+          )
         return
       case "output": {
         // A chunk past what was delivered follows a lost one; the exit's byte count attaches again from the gap.
@@ -567,12 +575,43 @@ export const make = (id: Environment.ID): Interface => {
     }),
   )
 
+  // Exact UTF-8 JSON byte length of an outbound `fs` request without base64-encoding `bytes` on the heap.
+  const fsBytes = (callID: number, request: Call) => {
+    if (request.call === "write" || request.call === "append") {
+      const base64 = Math.ceil(request.bytes.byteLength / 3) * 4
+      const envelope = utf8.encode(
+        JSON.stringify({ type: "fs", req: callID, call: request.call, path: request.path, bytes: "" }),
+      ).byteLength
+      return envelope + base64
+    }
+    return utf8.encode(JSON.stringify({ type: "fs", req: callID, ...request })).byteLength
+  }
+
   // The worker keeps the `Files` contract: each call is answered with its own result and only the refusals it allows.
   const call = <A, E extends NotFound | WrongKind = never>(path: string, request: Call) =>
     Effect.suspend(() => {
       const current = link()
       if (!current) return Effect.fail(new Failed({ path, cause: notSent() }))
-      const callID = ++req
+      if (
+        request.call === "read" &&
+        request.range !== undefined &&
+        (!Number.isSafeInteger(request.range.offset) ||
+          request.range.offset < 0 ||
+          !Number.isSafeInteger(request.range.length) ||
+          request.range.length < 0)
+      ) {
+        return Effect.fail(new Failed({ path, cause: new Error("Invalid read range") }))
+      }
+      const callID = req + 1
+      if (fsBytes(callID, request) > Frames.MAX_MESSAGE) {
+        return Effect.fail(
+          new Failed({
+            path,
+            cause: new Error(`File ${request.call} exceeds maximum message size (${Frames.MAX_MESSAGE} bytes)`),
+          }),
+        )
+      }
+      req = callID
       const reply = Deferred.makeUnsafe<Reply, Unknown>()
       current.calls.set(callID, reply)
       current.send({ type: "fs", req: callID, ...request })
