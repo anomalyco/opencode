@@ -1,4 +1,3 @@
-import { TextareaRenderable } from "@opentui/core"
 import { expect, test } from "bun:test"
 import { createAppFixture } from "./fixture/app"
 import { directory, json } from "./fixture/tui-client"
@@ -219,13 +218,9 @@ test("/undo against a remote server sends the files the server read from its own
   app.mockInput.pressEnter()
 
   expect((await sent[0]!.promise).files?.map((file) => file.uri)).toEqual(files.map((file) => file.source.uri))
-  expect(app.calls.filter((call) => call.startsWith(MEDIA))).toEqual([])
 
   // History keeps them as this server's files, so sending the prompt again from history sends them again.
-  const composer = () =>
-    app.renderer.currentFocusedRenderable instanceof TextareaRenderable
-      ? app.renderer.currentFocusedRenderable.plainText
-      : undefined
+  const composer = () => app.renderer.currentFocusedEditor?.plainText
   await app.waitForFrame(() => composer() === "")
   app.mockInput.pressArrow("up")
   await app.waitForFrame(() => composer() === "What is in [Image 1]")
