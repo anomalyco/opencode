@@ -10,6 +10,9 @@ pub struct Experiment {
     pub id: &'static str,
     pub title: &'static str,
     pub description: &'static str,
+    /// The feature flag the entry switches, whose id is its key in the config. A flag is on by default in local and
+    /// dev builds, so the entry shows its resolved value rather than only the config's.
+    pub flag: Option<&'static str>,
 }
 
 /// Experiments available in the settings dialog.
@@ -18,40 +21,64 @@ pub const EXPERIMENTS: &[Experiment] = &[
         id: "client-mcp",
         title: "TUI tools",
         description: "Let the agent open terminals in this TUI (requires server support)",
+        flag: None,
     },
     Experiment {
         id: "session-find",
         title: "Find in session",
         description: "Search the open session's messages with /find or <leader>f",
+        flag: None,
+    },
+    Experiment {
+        id: "rich_media",
+        title: "Rich media",
+        description: "Inline video, a fullscreen media viewer and picture-in-picture",
+        flag: Some("rich_media"),
     },
     Experiment {
         id: "model-picker",
         title: "Model picker",
         description: "Try the model picker changes in progress, such as search by model ID and provider/model",
+        flag: None,
     },
     Experiment {
         id: "model-picker-collapse",
         title: "Model picker: older versions",
         description: "Collapse older model versions in the model picker; needs Model picker on too",
+        flag: None,
     },
     Experiment {
         id: "automations",
         title: "Automations",
         description: "List the server's automations with /automations",
+        flag: None,
     },
-    Experiment { id: "quiet-chrome", title: "Quiet chrome", description: "Show less around the prompt" },
+    Experiment { id: "quiet-chrome", title: "Quiet chrome", description: "Show less around the prompt", flag: None },
     Experiment {
         id: "drawer-slide",
         title: "Sliding drawers",
         description: "Slide floating side panels in from their edge (with Quiet chrome)",
+        flag: None,
     },
 ];
+
+fn enabled(tui: &Tui, experiment: &Experiment) -> bool {
+    match experiment.flag {
+        Some(flag) => opencode_local::flag::enabled(
+            flag,
+            tui.settings.config().info.experimental.as_ref(),
+            tui.flag_channel(),
+            tui.flag_overrides(),
+        ),
+        None => tui.settings.experiment(experiment.id),
+    }
+}
 
 fn options(tui: &Tui) -> Vec<SelectOption<&'static str>> {
     EXPERIMENTS
         .iter()
         .map(|experiment| {
-            let on = tui.settings.experiment(experiment.id);
+            let on = enabled(tui, experiment);
             SelectOption::new(experiment.title, experiment.id).search_text(experiment.description).footer(if on {
                 "on"
             } else {
@@ -63,10 +90,11 @@ fn options(tui: &Tui) -> Vec<SelectOption<&'static str>> {
 
 /// Toggle the experiment unless its previous save is pending.
 fn toggle(tui: &Tui, saving: &Rc<Cell<bool>>, id: &'static str) {
+    let Some(experiment) = EXPERIMENTS.iter().find(|experiment| experiment.id == id) else { return };
     if saving.get() {
         return;
     }
-    let next = !tui.settings.experiment(id);
+    let next = !enabled(tui, experiment);
     saving.set(true);
     let saving = saving.clone();
     settings::write(
