@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { measureEditText } from "@opentui/core"
-import { mkdir, readdir, rm, stat, utimes } from "node:fs/promises"
+import FastCheck from "fast-check"
+import { mkdir, readdir, stat, utimes } from "node:fs/promises"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
 import { readKeptAttachments } from "../../src/component/prompt/local-attachment"
@@ -13,8 +14,8 @@ import {
   removePrompt,
   persistablePrompt,
   promptMediaDirectory,
-  promptServer,
   prunePromptMedia,
+  type PromptFile,
   type PromptInfo,
 } from "../../src/prompt/history"
 import { tmpdir } from "../fixture/fixture"
@@ -78,84 +79,77 @@ describe("prompt history", () => {
     expect(parsePromptHistory(JSON.stringify(value))).toEqual([value])
   })
 
-  test("records the server a file uri without a path or an @ mention came from", () => {
-    const restored = { uri: "file:///srv/shot.png", mention: { start: 0, end: 9, text: "[Image 1]" } }
-    const recalled = { ...restored, uri: "file:///srv/old.png", server: "https://other.example" }
-    const others = [
-      { uri: "file:///srv/a.ts", mention: { start: 10, end: 15, text: "@a.ts" } },
-      { uri: "file:///tmp/clip.mp4", path: "/tmp/clip.mp4" },
-      { uri: "data:image/png;base64,AAA" },
-    ]
-    const server = promptServer("https://devbox.example:4096/base")
-    const saved = persistablePrompt(entry("[Image 1] @a.ts", [restored, recalled, ...others]), "", server)
-    expect(parsePromptHistory(JSON.stringify(saved))[0]!.files).toEqual([
-      { ...restored, server: "https://devbox.example:4096" },
-      recalled,
-      ...others,
-    ])
-    // An entry written before the server was recorded names a file on an unknown machine.
-    expect(parsePromptHistory(JSON.stringify(entry("[Image 1]", [restored])))[0]!.files).toEqual([
-      { ...restored, server: "" },
-    ])
+  test("keeps a video as its file and every other file as it was, and loads back what it saved", async () => {
+    await using tmp = await tmpdir()
+    // A file where the kept videos' directory belongs fails every write, so a video keeps its bytes.
+    await Bun.write(promptMediaDirectory(path.join(tmp.path, "blocked")), "")
+    const input = FastCheck.tuple(promptFiles, FastCheck.constantFrom("", SERVER), FastCheck.boolean())
+    await FastCheck.assert(
+      FastCheck.asyncProperty(input, async ([files, server, writable]) => {
+        const state = writable ? tmp.path : path.join(tmp.path, "blocked")
+        const save = (prompt: PromptInfo) => persistablePrompt(prompt, state, server)
+        const load = (prompt: PromptInfo) => parsePromptHistory(JSON.stringify(prompt))[0]!
+        const saved = save(entry("media", files))
+        const restored = (list: PromptFile[]) => list.filter((_, index) => isRestored(files[index]!))
+        expect({
+          files: saved.files,
+          // A kept video is named for its content, so saving again gives the same entry.
+          again: [load(saved), save(entry("media", files)), save(saved)],
+          // An entry written before servers were recorded loads with its server files' server unknown.
+          legacy: load(entry("media", files)).files,
+          read: (await readKeptAttachments(restored(saved.files!), true, server)).files.map((file) => file.uri),
+        }).toEqual({
+          files: files.map((file, index) => {
+            if (isServerFile(file)) return { ...file, server: file.server ?? server }
+            if (!file.uri.startsWith("data:video/") || !(writable || file.path)) return file
+            const local = file.path ?? path.join(promptMediaDirectory(state), path.basename(saved.files![index]!.path!))
+            return { ...file, uri: pathToFileURL(local).href, path: local }
+          }),
+          again: [saved, saved, saved],
+          legacy: files.map((file) => (isServerFile(file) ? { ...file, server: file.server ?? "" } : file)),
+          read: restored(files).map((file) => file.uri),
+        })
+      }),
+      { numRuns: 200 },
+    )
   })
 
-  test("keeps a video's local file, or a file written for its bytes, and keeps the bytes when that write fails", async () => {
+  test("prunes exactly the kept videos past the grace window that no history or stash entry names", async () => {
     await using tmp = await tmpdir()
-    const image = { uri: "data:image/png;base64,AAAA", path: "/tmp/shot.png" }
-    const video = { uri: "data:video/mp4;base64,BBBB", path: "/tmp/my clip.mp4" }
-    const restored = ["data:video/mp4;base64,CCCC", "data:video/webm;base64,DDDD", "data:video/x-matroska;base64,CCCC"]
-    const files = [image, video, ...restored.map((uri) => ({ uri }))]
-    const persisted = persistablePrompt(entry("media", files), tmp.path, "").files!
-
-    expect(persisted.slice(0, 2)).toEqual([image, { ...video, uri: pathToFileURL(video.path).href }])
-    for (const file of persisted.slice(2)) {
-      expect(path.dirname(file.path!)).toBe(promptMediaDirectory(tmp.path))
-      expect(file.uri).toBe(pathToFileURL(file.path!).href)
-    }
-    // Sending reads each file back as the type it was restored with.
-    expect((await readKeptAttachments(persisted.slice(2), true, "")).files.map((file) => file.uri)).toEqual(restored)
-
-    // A file where the directory belongs makes the write fail.
-    const blocked = path.join(tmp.path, "blocked")
-    await Bun.write(promptMediaDirectory(blocked), "")
-    const unwritable = [{ uri: "data:video/mp4;base64,EEEE" }]
-    expect(persistablePrompt(entry("media", unwritable), blocked, "").files).toEqual(unwritable)
-  })
-
-  test("restarts the grace window of a kept video put back in the composer, and of no other file", async () => {
-    await using tmp = await tmpdir()
-    const kept = path.join(promptMediaDirectory(tmp.path), "0a".repeat(32) + ".mp4")
-    const own = path.join(tmp.path, "clip.mp4")
-    await Promise.all([Bun.write(kept, ""), Bun.write(own, "")])
-    await age(kept, own)
-    const fresh = async (file: string) => Date.now() - (await stat(file)).mtimeMs < 60_000
-    const files = [kept, own].map((file) => ({ uri: pathToFileURL(file).href, path: file }))
-    keepPromptMedia(entry("clips", files), tmp.path)
-    expect(await fresh(kept)).toBe(true)
-    expect(await fresh(own)).toBe(false)
-  })
-
-  test("prunes kept videos that no history or stash entry names, once they are past the grace window", async () => {
-    await using tmp = await tmpdir()
-    const kept = (data: string) =>
-      persistablePrompt(entry("media", [{ uri: `data:video/mp4;base64,${data}` }]), tmp.path, "")
-    const [history, stash, orphan, fresh] = ["AAAA", "BBBB", "CCCC", "DDDD"].map(kept)
-    const file = (prompt: PromptInfo) => prompt.files![0]!.path!
-    await age(file(history!), file(stash!), file(orphan!))
-    const stashFile = path.join(tmp.path, "prompt-stash.jsonl")
-    await Bun.write(path.join(tmp.path, "prompt-history.jsonl"), JSON.stringify(history) + "\n")
-    await Bun.write(stashFile, JSON.stringify({ prompt: stash, timestamp: 1 }) + "\n")
-    const remaining = [history!, stash!, fresh!].map((prompt) => path.basename(file(prompt))).toSorted()
-    const listed = async () => (await readdir(promptMediaDirectory(tmp.path))).toSorted()
-
-    await prunePromptMedia(tmp.path)
-    expect(await listed()).toEqual(remaining)
-
-    // Nothing goes when an entry file cannot be read: it may name any of them.
-    await rm(stashFile)
-    await mkdir(stashFile)
-    await prunePromptMedia(tmp.path)
-    expect(await listed()).toEqual(remaining)
+    let run = 0
+    // Each kept video's age in hours and what names it.
+    const hours = FastCheck.oneof(FastCheck.nat(23), FastCheck.integer({ min: 25, max: 96 }))
+    const video = FastCheck.tuple(hours, FastCheck.constantFrom("history", "stash", "composer", "none"))
+    const entryFile = FastCheck.constantFrom("present", "missing", "unreadable")
+    const input = FastCheck.tuple(FastCheck.array(video, { maxLength: 6 }), entryFile, entryFile)
+    await FastCheck.assert(
+      FastCheck.asyncProperty(input, async ([videos, history, stash]) => {
+        const state = path.join(tmp.path, String(run++))
+        const files = videos.map((_, index) => path.join(promptMediaDirectory(state), `${index}.mp4`))
+        // The user's own file, which putting it back in the composer leaves alone.
+        const own = path.join(state, "clip.mp4")
+        for (const [index, file] of [...files, own].entries()) {
+          const time = new Date(Date.now() - (videos[index]?.[0] ?? 48) * 3_600_000)
+          await Bun.write(file, "").then(() => utimes(file, time, time))
+        }
+        const by = (name: string) => files.filter((_, index) => videos[index]![1] === name)
+        for (const [name, kind] of Object.entries({ history, stash })) {
+          const target = path.join(state, `prompt-${name}.jsonl`)
+          if (kind === "present") await Bun.write(target, JSON.stringify(kept(by(name))))
+          if (kind === "unreadable") await mkdir(target)
+        }
+        keepPromptMedia(kept([...by("composer"), own]), state)
+        await prunePromptMedia(state)
+        // Nothing goes when an entry file cannot be read: it may name any of them.
+        const present = { history: history === "present", stash: stash === "present", composer: true, none: false }
+        const stays = videos.map(([age, name]) => age < 24 || present[name] || [history, stash].includes("unreadable"))
+        expect([
+          (await readdir(promptMediaDirectory(state)).catch(() => [])).toSorted(),
+          Date.now() - (await stat(own)).mtimeMs > 47 * 3_600_000,
+        ]).toEqual([files.filter((_, index) => stays[index]).map((file) => path.basename(file)), true])
+      }),
+      { numRuns: 100 },
+    )
   })
 
   test.each(["wcwidth", "unicode"] as const)("appends a prompt and shifts ranges by the %s offset", (widthMethod) => {
@@ -203,8 +197,27 @@ describe("prompt history", () => {
   )
 })
 
-// Past the day-long grace window of kept videos.
-async function age(...files: string[]) {
-  const day = new Date(Date.now() - 25 * 60 * 60 * 1000)
-  for (const file of files) await utimes(file, day, day)
-}
+const SERVER = "https://devbox.example:4096"
+// Every kind of prompt file: a video as bytes, as a restore gives it, with or without the file it was pasted from; a
+// pasted video; a pasted image's bytes; a file the server read from its own machine, maybe recalled from an entry that
+// recorded which server; and an @ mention. The video types include ones Bun names by extension.
+const file = FastCheck.tuple(
+  FastCheck.constantFrom("mp4", "quicktime", "x-m4v", "webm", "3gpp", "ogg", "x-matroska", "x-msvideo"),
+  FastCheck.uint8Array({ maxLength: 12 }),
+  FastCheck.constantFrom<PromptFile>(
+    { uri: "", name: "clip.mp4", mention: { start: 0, end: 9, text: "[Video 1]" } },
+    { uri: "", path: "/tmp/my clip.mp4" },
+    { uri: pathToFileURL("/tmp/clip.mov").href, path: "/tmp/clip.mov" },
+    { uri: "data:image/png;base64,AAAA", path: "/tmp/shot.png", name: "shot.png" },
+    { uri: "file:///srv/shot.png", mention: { start: 0, end: 9, text: "[Image 1]" } },
+    ...["", SERVER, "https://other.example"].map((server) => ({ uri: "file:///srv/shot.png", server })),
+    { uri: "file:///srv/a.ts", mention: { start: 0, end: 5, text: "@a.ts" } },
+  ),
+).map(([type, bytes, file]) =>
+  file.uri ? file : { ...file, uri: `data:video/${type};base64,${Buffer.from(bytes).toString("base64")}` },
+)
+const promptFiles = FastCheck.array(file, { maxLength: 6 })
+const reference = (file: string) => ({ uri: pathToFileURL(file).href, path: file })
+const kept = (list: string[]) => entry("clips", list.map(reference))
+const isServerFile = (file: PromptFile) => /^file:/.test(file.uri) && !file.path && !file.mention?.text.startsWith("@")
+const isRestored = (file: PromptFile) => file.uri.startsWith("data:video/") && !file.path
