@@ -3,6 +3,8 @@ import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-services"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
+import { Global } from "@opencode/util/global"
+import path from "node:path"
 import { LocationNotFoundError, InvalidRequestError } from "@opencode/protocol/errors"
 import { Effect, Layer, Schema } from "effect"
 import { HttpServerRequest } from "effect/http"
@@ -54,11 +56,17 @@ export const sessionInfo = Effect.fnUntraced(function* (sessions: Session.Interf
   return yield* sessions.get(id).pipe(Effect.catchTag("Session.NotFoundError", missingSession))
 })
 
+// A service launched from the filesystem root should not implicitly open the whole drive.
+export function defaultDirectory() {
+  const cwd = process.cwd()
+  return AbsolutePath.make(path.parse(cwd).root === cwd ? Global.Path.home : cwd)
+}
+
 export function requestRef(request: HttpServerRequest.HttpServerRequest): Location.Ref {
   const query = new URL(request.url, "http://localhost").searchParams
   const directory =
     query.get("location[directory]") ||
-    (request.headers["x-opencode-directory"] ? decode(request.headers["x-opencode-directory"]) : process.cwd())
+    (request.headers["x-opencode-directory"] ? decode(request.headers["x-opencode-directory"]) : defaultDirectory())
   return Location.Ref.make({
     directory: AbsolutePath.make(directory),
   })
