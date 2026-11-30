@@ -1,10 +1,15 @@
+import { ImageRenderable, InputRenderable, VideoRenderable } from "@opentui/core"
+import type { SessionMessageAssistant, SessionMessageInfo } from "@opencode/client"
 import { expect, test } from "bun:test"
+import { collectSessionMedia, mediaName, viewerMedia } from "../src/component/media/model"
+import type { Config } from "../src/config"
 import { createAppFixture } from "./fixture/app"
 import { directory, json } from "./fixture/tui-client"
 import { takeDraft } from "../src/component/prompt/draft-stash"
 import type { PromptInfo } from "../src/prompt/history"
 import { copyPlugin } from "./fixture/fixture"
 import { waitForHighlightedFrame } from "./fixture/frame"
+import { descendants, imageFixture, showsHeader, videoFixture } from "./fixture/media"
 
 const hash = "e".repeat(64)
 const location = { directory, project: { id: "proj_test", directory, canonical: directory } }
@@ -86,6 +91,9 @@ async function openSession(server: {
   messages?: unknown[]
   plugins?: string[]
   respond?: Record<string, Respond>
+  config?: Config.Info
+  height?: number
+  revert?: { messageID: string }
 }) {
   // Drafts are stashed per tab for the whole process, so an earlier test or test file would prefill a composer. A home
   // draft would also turn the slash command typed there by `leaveAndReturn` into more text.
@@ -102,13 +110,13 @@ async function openSession(server: {
   }
   const setup = await createAppFixture({
     width: 100,
-    height: 30,
-    config: { animations: false, tabs: { enabled: false }, plugins: server.plugins },
+    height: server.height ?? 30,
+    config: { animations: false, tabs: { enabled: false }, plugins: server.plugins, ...server.config },
     args: { sessionID: session.id },
     fetch: async (url, request) => {
       const key = `${request.method} ${url.pathname}`
       const [, id, rest] = /^\/api\/(?:experimental\/)?session\/([^/]+)(.*)$/.exec(url.pathname) ?? []
-      const info = [session, forked].find((item) => item.id === id)
+      const info = [{ ...session, revert: server.revert }, forked].find((item) => item.id === id)
       if (rest === "/message") {
         capabilities.set(url.pathname, request.headers.get("x-opencode-capabilities"))
         return json({
@@ -116,7 +124,7 @@ async function openSession(server: {
           cursor: {},
         })
       }
-      if (url.pathname === "/api/session") return json({ data: [session], cursor: {} })
+      if (url.pathname === "/api/session") return json({ data: [{ ...session, revert: server.revert }], cursor: {} })
       // Sending a prompt needs an agent and a model.
       if (url.pathname === "/api/agent")
         return json({ location, data: [{ id: "build", mode: "primary", hidden: false, permissions: [] }] })
@@ -126,6 +134,9 @@ async function openSession(server: {
       if (info && (rest === "" || rest === "/interrupt")) return json({ data: info })
       if (info && rest === "/inbox") return json({ data: id === session.id ? (server.inbox ?? []) : [] })
       if (info && rest === "/permission") return json({ data: [] })
+      // Showing tool files again reads back the ones the store dropped while they were hidden.
+      const read = (server.messages as SessionMessageInfo[] | undefined)?.find((item) => rest === `/message/${item.id}`)
+      if (read) return json({ data: read })
       if (info && rest === "/wait") return new Response(null, { status: 204 })
       const respond = logged[key]
       if (!respond) return undefined
@@ -141,6 +152,25 @@ async function openSession(server: {
 }
 
 type App = Awaited<ReturnType<typeof openSession>>
+
+// Media tiles, in reading order.
+const tiles = (app: App) =>
+  descendants(app.renderer.root)
+    .filter((node) => node instanceof VideoRenderable || node instanceof ImageRenderable)
+    .toSorted((a, b) => a.y - b.y || a.x - b.x)
+
+// Tiles open and pastes resolve off the frame clock, so look after each frame until they have.
+async function until(app: App, condition: () => boolean) {
+  while (!condition()) await new Promise((resolve) => app.renderer.once("frame", resolve))
+}
+
+// Settings join the palette's commands once its search applies.
+async function palette(app: App, command: string) {
+  app.mockInput.pressKey("p", { ctrl: true })
+  await app.waitFor(() => app.renderer.currentFocusedRenderable instanceof InputRenderable)
+  await app.mockInput.typeText(command)
+  return app.waitForFrame((frame) => frame.includes(command) && frame.includes("Settings ·"))
+}
 
 async function undoLast(app: App) {
   await app.mockInput.typeText("/undo")
@@ -416,3 +446,90 @@ test("an undo in a session opened with a seeded prompt, such as a fork, lands in
   expect(draft?.text).toBe("What is in [Image 1]\n\nForked ask [Image 1]")
   expect(draft?.files?.map((file) => file.uri)).toEqual([pngURI, pngURI])
 }, 30000)
+
+const videoBase64 = Buffer.from(await Bun.file(videoFixture).arrayBuffer()).toString("base64")
+const imageBase64 = Buffer.from(await Bun.file(imageFixture).arrayBuffer()).toString("base64")
+const time = { created: 2, completed: 3 }
+const text = (text: string) => ({ type: "text" as const, text })
+// At 100 columns the first three fit before "+3 more".
+const shots = [imageBase64, videoBase64, imageBase64, videoBase64, imageBase64, videoBase64].map((data, index) => {
+  const mime = data === videoBase64 ? "video/mp4" : "image/png"
+  return { type: "file" as const, uri: `data:${mime};base64,${data}`, mime, name: `shot-${index}` }
+})
+const screenshots: SessionMessageAssistant["content"][number] = {
+  type: "tool",
+  id: "call_shots",
+  name: "screenshot",
+  time,
+  state: { status: "completed", input: {}, content: [text("captured"), ...shots] },
+}
+const [reply, shot] = messages as SessionMessageInfo[]
+// Newest first. The revert hides the newest prompt and its image. The reply names a video in its second text part.
+const media: SessionMessageInfo[] = [
+  {
+    ...shot!,
+    id: "msg_undone",
+    files: [{ data: "AAAA", mime: "image/png", source: { type: "inline" } }],
+  } as SessionMessageInfo,
+  {
+    type: "synthetic",
+    id: "msg_generated",
+    time,
+    description: "Image generation",
+    text: `Image request finished. Saved image: ${directory}/generated/image.png (provider/model).`,
+    metadata: { source: "experimental_image_generate", state: "completed", path: `${directory}/generated/image` },
+  },
+  { ...reply!, content: [text("Looked at it"), text("Rendered `out/demo.mp4`."), screenshots] } as SessionMessageInfo,
+  shot!,
+]
+
+test("with rich media, each tile opens the viewer at its file in the session's media", async () => {
+  await using app = await openSession({
+    config: { experimental: { rich_media: true }, session: { image_preview: false } },
+    height: 80,
+    revert: { messageID: "msg_undone" },
+    messages: media,
+    respond: {
+      "GET /api/fs/read/generated/image.png": () => new Response(Bun.file(imageFixture)),
+      "GET /api/fs/read/out/demo.mp4": () => new Response(Bun.file(videoFixture)),
+      "GET /api/fs/list": () => json({ location, data: [{ path: "out/demo.mp4", type: "file" }] }),
+    },
+  })
+  expect(tiles(app)).toEqual([])
+
+  await palette(app, "Transcript images")
+  app.mockInput.pressEnter()
+  await app.waitForFrame((frame) => /Transcript images +off /.test(frame))
+  app.mockInput.pressArrow("right")
+  await until(app, () => tiles(app).length === 6)
+  app.mockInput.pressEscape()
+  await app.waitForFrame((frame) => !frame.includes("Transcript images"))
+  const gallery = collectSessionMedia(media.slice(1).toReversed(), { directory }, { exists: () => true }, false)
+  // "+3 more" stands in for the tool's last three files, after its text.
+  const shown = gallery.filter((item) => !/:tool:call_shots:[4-6]$/.test(item.id))
+  for (const [index, tile] of tiles(app).entries()) {
+    const view = viewerMedia(gallery, shown[index])
+    await app.mockMouse.click(tile.x + 1, tile.y + 1)
+    await app.waitForFrame((frame) =>
+      showsHeader(frame, mediaName(view.items[view.index]!), `${view.index + 1} of ${view.items.length}`),
+    )
+    // Escape closes the viewer, which covers the transcript. A named video sits under the text naming it.
+    app.mockInput.pressEscape()
+    const lines = (await app.waitForFrame((frame) => frame.includes("Rendered"))).split("\n")
+    if (shown[index]!.id.includes(":text:"))
+      expect(tile.y).toBeGreaterThan(lines.findIndex((line) => line.includes("Rendered")))
+  }
+  app.mockInput.pressKey("x", { ctrl: true })
+  app.mockInput.pressKey("v")
+  await app.waitForFrame((frame) => showsHeader(frame, "image.png", "5 of 5"))
+})
+
+test("without rich media, the palette offers no View media, and a pasted video's path stays text", async () => {
+  await using app = await openSession({ config: { session: { image_preview: true } } })
+  expect((await palette(app, "View media")).match(/View media/g)).toEqual(["View media"])
+  app.mockInput.pressEscape()
+  app.mockInput.pasteBracketedText(videoFixture)
+  const composer = () => app.renderer.currentFocusedEditor?.plainText ?? ""
+  await until(app, () => composer().includes(videoFixture))
+  expect(composer()).not.toContain("[Video")
+})

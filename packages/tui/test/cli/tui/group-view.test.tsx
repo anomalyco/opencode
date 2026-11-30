@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { testRender } from "@opentui/solid"
+import FastCheck from "fast-check"
 import { createSignal, type JSX } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
 import { addDefaultParsers, TextRenderable } from "@opentui/core"
@@ -11,6 +12,7 @@ import { SessionGroupView } from "../../../src/routes/session/group-view"
 import { createTimelineAnchors, groupID, type AnchorTarget } from "../../../src/routes/session/anchors"
 import { context } from "../../../src/routes/session/render-context"
 import type { SessionEntry, SessionGroup } from "../../../src/routes/session/grouping/session"
+import { reduceSessionRows } from "../../../src/routes/session/rows"
 import { emptyThemeSource } from "../../fixture/fixture"
 import { descendants } from "../../fixture/media"
 import { TestTuiContexts } from "../../fixture/tui-environment"
@@ -203,9 +205,8 @@ test("expanded instructions stay adjacent to their summary and each other", asyn
   }
 })
 
-// With rich media, its media strip stays the same strip as its tools change.
 test("a low activity group with nothing finished stays collapsed behind a status", async () => {
-  const config = createTuiResolvedConfig({ animations: false, experimental: { rich_media: true } })
+  const config = createTuiResolvedConfig({ animations: false })
   const shell = (id: string) => ({
     type: "tool" as const,
     id,
@@ -213,14 +214,14 @@ test("a low activity group with nothing finished stays collapsed behind a status
     time: { created: 0 },
     state: { status: "running" as const, input: {}, metadata: {} },
   })
-  const [message, setMessage] = createSignal<SessionMessageAssistant>({
+  const message: SessionMessageAssistant = {
     id: "a",
     type: "assistant",
     agent: "build",
     model: { providerID: "fixture", id: "fixture" },
     time: { created: 0 },
     content: [shell("one"), shell("two")],
-  })
+  }
   const app = await mount({
     row: {
       type: "group",
@@ -238,32 +239,21 @@ test("a low activity group with nothing finished stays collapsed behind a status
     config,
     expanded: () => false,
     setExpanded: () => {},
-    message: () => message(),
+    message: () => message,
     entry: (entry) => <text>{entry.type === "part" ? `Shell ${entry.ref.partID}` : ""}</text>,
   })
-  const strip = () =>
-    descendants(app.renderer.root).find(
-      (node): node is TextRenderable => node instanceof TextRenderable && node.plainText.startsWith("Image"),
-    )
   try {
     app.renderer.start()
     await app.waitForFrame((frame) => frame.includes("Running command…"))
     expect(app.captureCharFrame()).not.toContain("Shell one")
     expect(app.captureCharFrame()).not.toContain("Shell two")
-    const shown = strip()
-    expect(shown?.plainText).toBe("Image previews a/one,a/two")
-    setMessage((value) => ({ ...value, content: [shell("one")] }))
-    await app.renderOnce()
-    expect(strip()).toBe(shown)
-    expect(shown?.plainText).toBe("Image previews a/one")
   } finally {
     app.renderer.destroy()
   }
 })
 
-// A collapsed summary shows its tools' media with rich media; expanded, each tool shows its own.
-test.each([false, true])("failed low activity has a disclosure icon and expandable details %p", async (rich) => {
-  const config = createTuiResolvedConfig({ animations: false, experimental: { rich_media: rich } })
+test("failed low activity uses a disclosure icon and keeps details expandable", async () => {
+  const config = createTuiResolvedConfig({ animations: false })
   const anchors = createTimelineAnchors()
   const [expanded, setExpanded] = createStore<Record<string, boolean>>({})
   const message: SessionMessageAssistant = {
@@ -304,15 +294,77 @@ test.each([false, true])("failed low activity has a disclosure icon and expandab
     await app.waitForFrame((frame) => frame.includes("1 command"))
     expect(app.captureCharFrame()).toContain("+ 1 command")
     expect(app.captureCharFrame()).not.toContain("command failed")
-    expect(app.captureCharFrame().includes("Image previews a/failed-shell")).toBe(rich)
     await app.mockMouse.click(4, anchors.get({ type: "group", groupID: groupID(row, 0)! })?.node.y ?? -1)
     await app.renderOnce()
     expect(app.captureCharFrame()).toContain("− 1 command")
     expect(app.captureCharFrame()).toContain("command failed")
-    expect(app.captureCharFrame()).not.toContain("Image previews")
   } finally {
     app.renderer.destroy()
   }
+})
+
+// With rich media, a collapsed activity group shows its tools' media in one strip; dev shows none there.
+test("each tool's media shows once, in its group's strip or under the tool, however groups expand", async () => {
+  // A permission blocks only a running tool.
+  const tool = FastCheck.record({
+    name: FastCheck.constantFrom("shell", "read", "grep"),
+    state: FastCheck.constantFrom("done", "running", "blocked"),
+  })
+  await FastCheck.assert(
+    FastCheck.asyncProperty(
+      FastCheck.array(tool, { minLength: 1, maxLength: 6 }),
+      FastCheck.boolean(),
+      FastCheck.func(FastCheck.boolean()),
+      async (tools, rich, expanded) => {
+        const message = (done: boolean): SessionMessageAssistant => ({
+          ...{ id: "a", type: "assistant", agent: "build", model: { providerID: "fixture", id: "fixture" } },
+          time: { created: 0 },
+          content: tools.map((tool, index) => ({
+            ...{ type: "tool", id: `t${index}`, name: tool.name, time: { created: 0 } },
+            state:
+              done || tool.state === "done"
+                ? { status: "completed", input: {}, content: [{ type: "text", text: "done" }] }
+                : { status: "running", input: {}, metadata: {} },
+          })),
+        })
+        const [current, setCurrent] = createSignal(message(false))
+        const group = reduceSessionRows([current()], new Set(), false, "low").find((row) => row.type === "group")
+        if (group?.kind !== "activity") throw new Error("Missing activity group")
+        const pending = tools.flatMap((tool, index) => (tool.state === "blocked" ? [`a/t${index}`] : []))
+        const row = { ...group, pending: pending.map((ref) => ({ messageID: "a", partID: ref.slice(2) })) }
+        const app = await mount({
+          ...{ row, expanded, setExpanded: () => {}, message: () => current(), anchors: createTimelineAnchors() },
+          config: createTuiResolvedConfig({ animations: false, experimental: { rich_media: rich } }),
+          // An entry that shows its own media lists it as a strip does.
+          entry: (entry, images) => (
+            <text>{entry.type === "part" && images !== false ? `Image previews a/${entry.ref.partID}` : ""}</text>
+          ),
+        })
+        const texts = () => descendants(app.renderer.root).filter((node) => node instanceof TextRenderable)
+        const strips = () => texts().filter((node) => node.plainText.startsWith("Image"))
+        const shown = () =>
+          strips()
+            .flatMap((node) => node.plainText.trim().split(" ").slice(2))
+            .toSorted()
+        const hidden = !rich && !expanded(groupID(row, 0)!, row.kind)
+        const expected = tools.map((_, index) => `a/t${index}`).filter((ref) => !hidden || pending.includes(ref))
+        try {
+          await app.renderOnce()
+          expect(shown()).toEqual(expected)
+
+          // Finishing the tools keeps each strip shown, the same strip.
+          const before = strips()
+          setCurrent(message(true))
+          await app.renderOnce()
+          expect(shown()).toEqual(expected)
+          expect(before.filter((node) => !strips().includes(node))).toEqual([])
+        } finally {
+          app.renderer.destroy()
+        }
+      },
+    ),
+    { numRuns: 20 },
+  )
 })
 
 function mount(input: {
@@ -322,7 +374,7 @@ function mount(input: {
   expanded: (id: string) => boolean
   setExpanded: (id: string, value: boolean) => void
   message: (id: string) => SessionMessageInfo | undefined
-  entry: (entry: SessionEntry) => JSX.Element
+  entry: (entry: SessionEntry, images?: boolean) => JSX.Element
 }) {
   return testRender(
     () => (
@@ -359,7 +411,7 @@ function mount(input: {
                       Image previews{" "}
                       {tools()
                         .map((tool) => `${tool.messageID}/${tool.part.id}`)
-                        .join(",")}
+                        .join(" ")}
                     </text>
                   )}
                   entry={input.entry}
