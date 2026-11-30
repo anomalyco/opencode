@@ -333,7 +333,7 @@ export const compatibility = {
   maxTokensField: "max_completion_tokens",
 } satisfies LanguageModelCompatibility
 
-export const capabilities = { promptCacheKey: true } satisfies Capabilities
+export const capabilities = { cache: { affinity: true } } satisfies Capabilities
 
 export const protocol = Protocol.make({
   id: "venice-chat",

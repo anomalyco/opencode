@@ -42,7 +42,7 @@ const model = openai.responses("gpt-4o-mini")
 //
 //   - `maxTokens`, `temperature`, `topP`, `topK`, penalties, `seed` and `stop`:
 //     common controls set at the top level.
-//   - `promptCacheKey`: stable cache affinity for protocols that support it.
+//   - `affinity`: stable cache affinity for protocols that support it.
 //   - `providerOptions`: model-typed provider-native behavior. For example,
 //     OpenAI store behavior, Anthropic thinking, Gemini thinking config, or
 //     OpenRouter routing/reasoning.
@@ -56,7 +56,7 @@ const request = ai.request({
   prompt: "Tell me a joke",
   maxTokens: 80,
   temperature: 0.7,
-  promptCacheKey: "tutorial-joke",
+  affinity: "tutorial-joke",
 })
 
 // 3. `generate` sends the request and collects the event stream into one

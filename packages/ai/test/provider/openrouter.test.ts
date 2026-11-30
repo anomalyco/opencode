@@ -372,7 +372,7 @@ describe("OpenRouter", () => {
             },
           }).model("anthropic/claude-3.7-sonnet:thinking"),
           prompt: "Think briefly.",
-          promptCacheKey: "session_123",
+          affinity: "session_123",
         }),
       )
 
@@ -437,7 +437,7 @@ describe("OpenRouter", () => {
         ai.request({
           model: OpenRouter.configure({ apiKey: "test-key" }).model("openai/gpt-4o-mini"),
           prompt: "Hello",
-          promptCacheKey: "session_123",
+          affinity: "session_123",
           cache: "none",
         }),
       )

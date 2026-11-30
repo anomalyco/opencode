@@ -400,7 +400,7 @@ export const fromRequest = Effect.fn("MistralChat.fromRequest")(function* (reque
     presence_penalty: request.presencePenalty,
     stop: request.stop,
     prompt_cache_key: ProviderShared.sendsPromptCacheKey(request)
-      ? (options.promptCacheKey ?? request.promptCacheKey)
+      ? (options.promptCacheKey ?? request.affinity)
       : undefined,
     safe_prompt: options.safePrompt,
     document_image_limit: options.documentImageLimit,

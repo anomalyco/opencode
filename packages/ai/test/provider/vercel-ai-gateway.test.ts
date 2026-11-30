@@ -118,7 +118,7 @@ it.effect("Gateway Responses keeps cache-key and cache controls out of upstream 
       ai.request({
         model: VercelAIGateway.configure({ apiKey: "fixture" }).responses("openai/gpt-6-luna"),
         prompt: "Hello",
-        promptCacheKey: "opaque-session",
+        affinity: "opaque-session",
         providerOptions: { cacheTTL: "1h", cacheAnchorItems: 1 },
       }),
     )
@@ -279,7 +279,7 @@ it.effect("Gateway authentication supports OIDC fallback and affinity without re
         ai.request({
           model: VercelAIGateway.configure()[api]("openai/gpt-6-luna"),
           prompt: "Hello",
-          promptCacheKey: "opaque-session",
+          affinity: "opaque-session",
         }),
       ).pipe(
         Effect.result,

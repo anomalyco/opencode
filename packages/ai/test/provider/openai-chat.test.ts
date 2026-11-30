@@ -406,9 +406,9 @@ describe("OpenAI Chat route", () => {
         ai.request({
           model: OpenAIChat.route
             .with({ endpoint: { baseURL: "https://api.compatible.test/v1" }, auth: Auth.bearer("test") })
-            .model({ id: "compatible-model", capabilities: { promptCacheKey: true } }),
+            .model({ id: "compatible-model", capabilities: { cache: { affinity: true } } }),
           prompt: "Hello",
-          promptCacheKey: "session_123",
+          affinity: "session_123",
         }),
       )
 
@@ -441,7 +441,7 @@ describe("OpenAI Chat route", () => {
             apiKey: "test",
           }).model("compatible-model"),
           prompt: "Hello",
-          promptCacheKey: "session_123",
+          affinity: "session_123",
         }),
       )
 
@@ -455,7 +455,7 @@ describe("OpenAI Chat route", () => {
         ai.request({
           model,
           prompt: "Hello",
-          promptCacheKey: "session_123",
+          affinity: "session_123",
           cache: "none",
         }),
       )
@@ -469,7 +469,7 @@ describe("OpenAI Chat route", () => {
       ai.request({
         model: XAI.configure({ apiKey: "test", baseURL: "https://api.x.ai/v1" }).chat("grok-4.5"),
         prompt: "Hello",
-        promptCacheKey: "session_123",
+        affinity: "session_123",
       }),
     ).pipe(
       Effect.provide(

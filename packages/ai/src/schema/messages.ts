@@ -522,7 +522,7 @@ export interface LLMRequest<Model extends LanguageModel = LanguageModel>
   readonly toolChoice?: ToolChoice
   readonly cache?: CachePolicy
   /** Stable cache affinity for protocols that support provider-managed prompt caching. */
-  readonly promptCacheKey?: string
+  readonly affinity?: string
   /** Emit a `raw` event with each provider frame before the events parsed from it. */
   readonly includeRaw?: boolean
 }

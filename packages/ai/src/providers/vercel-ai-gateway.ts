@@ -187,7 +187,7 @@ const route = <Body, Event, State>(input: {
     endpoint: Endpoint.path(input.path, { baseURL }),
     framing: input.framing,
     headers: ({ request }): Record<string, string> =>
-      request.promptCacheKey ? { "x-session-affinity": request.promptCacheKey } : {},
+      request.affinity ? { "x-session-affinity": request.affinity } : {},
     options: input.options,
   })
 
