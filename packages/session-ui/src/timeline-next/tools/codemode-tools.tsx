@@ -34,17 +34,23 @@ function isShortPrimitive(value: unknown): value is string | number | boolean | 
   return Predicate.isString(value) && !value.includes("\n") && value.length <= 32
 }
 
-function scalarKind(value: unknown): "null" | "boolean" | "number" | "string" {
-  if (value === null) return "null"
+type InlinePreview = { text: string; truncated: boolean }
 
-  if (Predicate.isBoolean(value)) return "boolean"
+type ToolArgEntry = { readonly key: string; readonly value: unknown }
 
-  if (Predicate.isNumber(value)) return "number"
+function scalarKind(entry: ToolArgEntry): "null" | "boolean" | "number" | "string" {
+  if (entry.value === null) return "null"
+
+  if (Predicate.isBoolean(entry.value)) return "boolean"
+
+  if (Predicate.isNumber(entry.value)) return "number"
 
   return "string"
 }
 
-function inlineValuePreview(value: unknown): { text: string; truncated: boolean } {
+function inlineValuePreview(entry: ToolArgEntry): InlinePreview {
+  const value = entry.value
+
   if (value === null) return { text: "null", truncated: false }
 
   if (Predicate.isBoolean(value) || Predicate.isNumber(value)) return { text: String(value), truncated: false }
@@ -104,6 +110,7 @@ function observeInlineOverflow(el: Element, listener: (overflows: boolean) => vo
   const observer = overflowObserver()
 
   if (!observer) return () => {}
+
   overflowListeners.set(el, listener)
   observer.observe(el)
 
@@ -136,7 +143,7 @@ export function McpTool(props: ToolProps) {
 
   const inlineEntries = createMemo(() =>
     entries().map(([key, value]) => {
-      const preview = inlineValuePreview(value)
+      const preview = inlineValuePreview({ key, value })
 
       return { key, preview: preview.text, truncated: preview.truncated }
     }),
@@ -220,7 +227,7 @@ export function McpTool(props: ToolProps) {
                         <Show
                           when={Array.isArray(value) || Predicate.isObject(value)}
                           fallback={
-                            <span data-slot="codemode-params-scalar" data-kind={scalarKind(value)}>
+                            <span data-slot="codemode-params-scalar" data-kind={scalarKind({ key, value })}>
                               {value === null ? "null" : String(value)}
                             </span>
                           }

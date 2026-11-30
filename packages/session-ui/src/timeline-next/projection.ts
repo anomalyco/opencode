@@ -288,16 +288,11 @@ export function workedDuration(user: SessionMessageUser | undefined, steps: read
 }
 
 /** A part of an assistant message by its ID: a tool's own ID, a flattened execute call, or `<message>:<text|reasoning>:<n>`. */
-export function resolveContent(
-  message: SessionMessageInfo | undefined,
-  partID: string,
-  scriptDiffs = true,
-): Content | undefined {
+export function resolveContent(message: SessionMessageInfo | undefined, partID: string): Content | undefined {
   if (message?.type !== "assistant") return undefined
 
   return (
-    contentEntries(message).find((entry) => entry.id === partID)?.content ??
-    resolveExecutePart(message.content, partID, scriptDiffs)
+    contentEntries(message).find((entry) => entry.id === partID)?.content ?? resolveExecutePart(message.content, partID)
   )
 }
 
@@ -588,7 +583,9 @@ function turnRows(
                 ? [{ messageID: message.id, messageIndex, partID: part.partID, content: part.content, script: false }]
                 : [],
             )
+
             const calls = visibleParts.filter((part) => !part.partID.endsWith(":error"))
+
             const errors = visibleParts.filter((part) => part.partID.endsWith(":error"))
 
             return [...calls, ...scriptChangeItems(message.id, messageIndex, entry.content, detail, factOf), ...errors]

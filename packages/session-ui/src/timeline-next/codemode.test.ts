@@ -72,6 +72,7 @@ describe("Code Mode flattening in New timeline", () => {
     expect(flat.parts).toHaveLength(1)
     expect(flat.parts[0]?.content.name).toBe("shell")
     expect(flat.parts[0]?.content.state.status).toBe("completed")
+
     if (flat.parts[0]?.content.state.status === "completed") {
       expect(flat.parts[0].content.state.metadata?.repeatCount).toBe(100)
     }
@@ -85,6 +86,7 @@ describe("Code Mode flattening in New timeline", () => {
       { code: "return 'waiting'" },
       { output: '"waiting"', metadata: { toolCalls: [] } },
     )
+
     expect(flattenExecuteParts(pureJs).flattened).toBe(false)
 
     const fanout = storyTool(
@@ -102,6 +104,7 @@ describe("Code Mode flattening in New timeline", () => {
         },
       },
     )
+
     expect(flattenExecuteParts(fanout).flattened).toBe(false)
     expect(executeFlattenedSignature(fanout)).toBe("script")
 
@@ -120,6 +123,7 @@ describe("Code Mode flattening in New timeline", () => {
         },
       },
     )
+
     expect(flattenExecuteParts(atThreshold).flattened).toBe(true)
     expect(flattenExecuteParts(atThreshold).parts).toHaveLength(10)
   })
@@ -274,9 +278,13 @@ describe("Code Mode flattening in New timeline", () => {
     )
 
     const messages = sessionWith(exec)
-    const parts = [0, 1]
-      .map((i) => resolveContent(messages[1], `exec_mixed:call:${i}`))
-      .filter((part) => part?.type === "tool")
+
+    const parts = [0, 1].flatMap((i) => {
+      const part = resolveContent(messages[1], `exec_mixed:call:${i}`)
+
+      return part?.type === "tool" ? [part] : []
+    })
+
     const label = activityLabel(parts, i18n)
 
     expect(label?.verb).toBe("Ran")
@@ -316,7 +324,7 @@ describe("Code Mode flattening in New timeline", () => {
     expect(images[0]?.mime).toBe("image/png")
   })
 
-  test("resolveContent honors scriptDiffs=false for flattened edit calls", () => {
+  test("resolveContent resolves flattened edit calls even when metadata.files is present", () => {
     const exec = storyTool(
       "exec_nodiff",
       "execute",
@@ -332,8 +340,7 @@ describe("Code Mode flattening in New timeline", () => {
 
     const messages = sessionWith(exec)
 
-    expect(resolveContent(messages[1], "exec_nodiff:call:0", true)).toBeUndefined()
-    expect(resolveContent(messages[1], "exec_nodiff:call:0", false)?.type).toBe("tool")
+    expect(resolveContent(messages[1], "exec_nodiff:call:0")?.type).toBe("tool")
   })
 
   test("splitToolNamespace splits raw namespace and method cleanly", () => {

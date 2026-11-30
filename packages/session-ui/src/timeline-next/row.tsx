@@ -129,11 +129,7 @@ export function createNextTimelineRowRenderer(input: {
     rows.forEach((row) => {
       if (!Predicate.isTagged(row, "AssistantPart") || row.group.type !== "context") return
       row.group.refs.forEach((ref) => {
-        const content = resolveContent(
-          input.projection.messageByID().get(ref.messageID),
-          ref.partID,
-          data.flag("full_codemode"),
-        )
+        const content = resolveContent(input.projection.messageByID().get(ref.messageID), ref.partID)
 
         if (content?.type !== "tool" || toolRule(content).layout !== "file" || content.state.status === "error") return
         const part = `${ref.messageID}:${ref.partID}`

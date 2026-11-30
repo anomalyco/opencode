@@ -5,12 +5,25 @@ import { scriptChangePaths, toolName, toolStopped } from "../timeline/facts"
 import { stripAnsi } from "../tools/ansi"
 
 type Content = SessionMessageAssistant["content"][number]
+
 type Tool = SessionMessageAssistantTool
+
+type RepeatMetadata = { readonly repeatCount?: unknown }
+
+type ExecuteCallsMetadata = { readonly toolCalls?: unknown }
+
+type SyntheticMetadata = {
+  fromExecute: true
+  sourceCallID: string
+  repeatCount?: number
+  status?: "completed"
+}
 
 /** Maximum distinct (post-dedup) inner calls to flatten into normal timeline rows. Above this stays a Script row. */
 export const FLATTEN_THRESHOLD = 10
 
 export const CODEMODE_SEARCH_TOOL = "codemode_search"
+
 export const CODEMODE_LLM_TOOL = "codemode_llm"
 
 export type CollapsedExecuteCall = {
@@ -40,7 +53,7 @@ export function splitToolNamespace(name: string): { namespace: string; method: s
 }
 
 /** Reads the repeat count from a flattened tool's metadata, if > 1. */
-export function repeatCountOf(metadata: Readonly<Record<string, unknown>> | undefined): number | undefined {
+export function repeatCountOf(metadata: RepeatMetadata | undefined): number | undefined {
   const value = metadata?.repeatCount
 
   return Predicate.isNumber(value) && value > 1 ? value : undefined
@@ -52,7 +65,7 @@ export function collapseExecuteCalls(tool: Tool): CollapsedExecuteCall[] {
 }
 
 /** Collapses consecutive identical calls directly from an execute tool's metadata object. */
-export function collapseExecuteCallsFromMetadata(metadata: Readonly<Record<string, unknown>>): CollapsedExecuteCall[] {
+export function collapseExecuteCallsFromMetadata(metadata: ExecuteCallsMetadata): CollapsedExecuteCall[] {
   const raw = metadata.toolCalls
 
   if (!Array.isArray(raw) || raw.length === 0) return []
@@ -104,6 +117,7 @@ export function flattenExecuteParts(tool: Tool, scriptDiffs = true): FlattenedEx
     if (hasScriptFiles && isEditTool(call.tool) && call.status !== "error") return
 
     const partID = `${tool.id}:call:${index}`
+
     const callError =
       call.status === "error"
         ? index === collapsed.length - 1 && errorText
@@ -157,10 +171,15 @@ export function flattenExecuteParts(tool: Tool, scriptDiffs = true): FlattenedEx
 }
 
 const executeCallPattern = /^(.*?):call:(\d+)$/
+
 const executeErrorSuffix = ":error"
 
-/** Resolves a synthetic flattened call or script error partID back to its synthetic tool part. */
-export function resolveExecutePart(content: readonly Content[], partID: string, scriptDiffs = true): Tool | undefined {
+/**
+ * Resolves a synthetic flattened call or script error partID back to its synthetic tool part.
+ * Falls back to `scriptDiffs = false` when a call was deduplicated against `metadata.files`,
+ * so every caller resolves projected `edit`/`write`/`patch` rows identically regardless of flag state.
+ */
+export function resolveExecutePart(content: readonly Content[], partID: string): Tool | undefined {
   const scriptID = partID.endsWith(executeErrorSuffix)
     ? partID.slice(0, -executeErrorSuffix.length)
     : executeCallPattern.exec(partID)?.[1]
@@ -173,7 +192,10 @@ export function resolveExecutePart(content: readonly Content[], partID: string, 
 
   if (!tool) return undefined
 
-  return flattenExecuteParts(tool, scriptDiffs).parts.find((part) => part.partID === partID)?.content
+  return (
+    flattenExecuteParts(tool, true).parts.find((part) => part.partID === partID)?.content ??
+    flattenExecuteParts(tool, false).parts.find((part) => part.partID === partID)?.content
+  )
 }
 
 /**
@@ -197,6 +219,7 @@ export function scriptRuntimeError(tool: Tool): string | undefined {
   if (tool.state.status !== "error" && metadata.error !== true) return undefined
 
   const raw = (tool.state.status === "error" ? currentToolError(tool) : undefined) || currentToolOutput(tool)
+
   const text = raw
     ? stripAnsi(raw)
         .replace(/^Error:\s*/, "")
@@ -207,12 +230,13 @@ export function scriptRuntimeError(tool: Tool): string | undefined {
 }
 
 function syntheticTool(parent: Tool, partID: string, call: CollapsedExecuteCall, errorText?: string): Tool {
-  const metadata: { [key: string]: JsonValue } = {
+  const metadata: SyntheticMetadata = {
     fromExecute: true,
     sourceCallID: parent.id,
   }
 
   if (call.count > 1) metadata.repeatCount = call.count
+
   if (call.tool === "subagent" && call.status === "completed") metadata.status = "completed"
 
   const state = Match.value(call.status).pipe(

@@ -155,9 +155,11 @@ export function activityText(value: ReturnType<typeof activityLabel>) {
   if (!value) return
 
   const head = [value.verb, ...(value.chips ?? []), value.main].filter(Boolean).join(" ")
+
   const otherChips = value.otherChips?.length
     ? [[value.otherChipsVerb, ...value.otherChips].filter(Boolean).join(" ")]
     : []
+
   const tail = [...value.others, ...otherChips].filter(Boolean).join(", ")
 
   return {

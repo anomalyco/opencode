@@ -31,9 +31,12 @@ const presetLabels = {
 } as const
 
 const segments = { width: "auto" }
+
 const segment = { flex: "none" }
 
 type CallSpec = { tool: string; status: "running" | "completed" | "error"; input?: Record<string, JsonValue> }
+
+type ExecMetadata = { toolCalls: CallSpec[]; error?: true; files?: JsonValue[] }
 
 function execPart(
   id: string,
@@ -46,9 +49,10 @@ function execPart(
     status?: "running" | "completed" | "error"
   } = {},
 ) {
-  const metadata: { [key: string]: JsonValue } = { toolCalls }
+  const metadata: ExecMetadata = { toolCalls }
 
   if (options.error) metadata.error = true
+
   if (options.files) metadata.files = options.files
 
   return storyTool(
@@ -330,8 +334,10 @@ export const Scenarios = {
       const address = new URLSearchParams(location.search)
       address.set("scenario", state.scenario)
       address.set("preset", state.preset)
+
       if (state.flat) address.delete("flag")
       else address.set("flag", "off")
+
       history.replaceState(history.state, "", `?${address}`)
     })
 
@@ -369,6 +375,7 @@ export const Scenarios = {
                 value={state.preset}
                 onChange={(value) => {
                   const preset = timelinePresets.find((item) => item.id === value)
+
                   if (preset) setState("preset", preset.id)
                 }}
               >

@@ -116,31 +116,37 @@ function scriptSummary(metadata: ToolProps["metadata"], status: ToolProps["statu
 
     if (call.tool === "read") {
       reads += n
+
       return
     }
 
     if (call.tool === "glob" || call.tool === "grep" || call.tool === "list" || call.tool === CODEMODE_SEARCH_TOOL) {
       searches += n
+
       return
     }
 
     if (call.tool === "shell") {
       commands += n
+
       return
     }
 
     if (call.tool === CODEMODE_LLM_TOOL) {
       modelCalls += n
+
       return
     }
 
     if (call.tool === "subagent") {
       subagents += n
+
       return
     }
 
     if (call.tool === "edit" || call.tool === "write" || call.tool === "patch") {
       edits += n
+
       return
     }
 
