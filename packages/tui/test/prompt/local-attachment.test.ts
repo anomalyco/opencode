@@ -242,6 +242,9 @@ describe("prompt local attachments", () => {
       "old.webm",
     ])
     expect(promptFilesForServer([recalled], false, "")).toEqual([restored])
+    // Without rich media, every recalled uri is sent as it is, whatever server it came from.
+    for (const localServer of [true, false])
+      expect(await readKeptAttachments(files, localServer, undefined)).toEqual({ files, unreadable: [] })
   })
 
   test("names the video that takes a paste of attachable files over the limit, and pastes it as text", async () => {
