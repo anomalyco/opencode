@@ -2065,6 +2065,62 @@
       { "name": "state", "type": "string", "since": "1.14", "doc": "Runtime status (`active`, `failed`, or server-provided status)." },
       { "name": "error", "type": "string?", "since": "1.14", "doc": "Failure description when `state` is `failed`." },
       { "name": "features", "type": "ServerPluginFeatures", "since": "1.14", "doc": "Capabilities declared by the plugin." }
+    ] },
+    { "name": "EmbedCreateOptions", "kind": "record", "rust": true, "doc": "Options for `Embeds:CreateAsync`.", "fields": [
+      { "name": "url", "type": "string?", "doc": "Initial URL (`https://`, loopback `http://127.0.0.1` / `http://localhost`, `about:blank`, or `data:text/html`)." },
+      { "name": "html", "type": "string?", "doc": "Inline HTML document rendered inside an isolated private context." },
+      { "name": "title", "type": "string?", "doc": "Initial title shown before the document sets one." },
+      { "name": "width", "type": "number?", "doc": "Initial logical viewport width in points." },
+      { "name": "height", "type": "number?", "doc": "Initial logical viewport height in points." }
+    ] },
+    { "name": "EmbedState", "kind": "record", "doc": "Current state of an embedded web surface returned by `Embeds:State`.", "fields": [
+      { "name": "status", "type": "\"loading\" | \"ready\" | \"error\" | \"unavailable\" | \"closed\"", "doc": "Embed lifecycle phase." },
+      { "name": "url", "type": "string", "doc": "Current document URL." },
+      { "name": "title", "type": "string", "doc": "Current document title." },
+      { "name": "loading", "type": "boolean", "doc": "Whether a navigation or reload is currently in progress." },
+      { "name": "canGoBack", "type": "boolean", "doc": "Whether back history navigation is available." },
+      { "name": "canGoForward", "type": "boolean", "doc": "Whether forward history navigation is available." },
+      { "name": "error", "type": "string?", "doc": "Last policy refusal or page load error, when present." }
+    ] },
+    { "name": "UiEmbedProps", "kind": "record", "extends": ["UiLayoutProps"], "doc": "`ui.embed` props. Renders a plugin-owned isolated web surface inside any panel, dialog, slot or auxiliary window.", "fields": [
+      { "name": "embed", "type": "string", "doc": "Opaque embed id returned by `Embeds:CreateAsync`." },
+      { "name": "radius", "type": "number?", "doc": "Corner radius in points." },
+      { "name": "label", "type": "string?", "doc": "Accessible name for the embedded web surface." }
+    ] },
+    { "name": "WindowProps", "kind": "record", "doc": "Props passed to a contributed window's `render(view, props)` callback.", "fields": [
+      { "name": "id", "type": "string", "doc": "Window contribution id." },
+      { "name": "title", "type": "string", "doc": "Current window title." },
+      { "name": "focused", "type": "boolean", "doc": "Whether this auxiliary window currently holds OS focus." },
+      { "name": "width", "type": "number", "doc": "Current logical content width in points." },
+      { "name": "height", "type": "number", "doc": "Current logical content height in points." }
+    ] },
+    { "name": "WindowSpec", "kind": "record", "rust": true, "doc": "A floating or auxiliary Rune window contributed with `ctx:AddWindow`.", "fields": [
+      { "name": "id", "type": "string", "doc": "Window id within the plugin." },
+      { "name": "title", "type": "string", "doc": "Initial window title and accessible name." },
+      { "name": "width", "type": "number", "doc": "Initial logical content width in points." },
+      { "name": "height", "type": "number", "doc": "Initial logical content height in points." },
+      { "name": "minWidth", "type": "number?", "doc": "Minimum logical content width in points." },
+      { "name": "minHeight", "type": "number?", "doc": "Minimum logical content height in points." },
+      { "name": "resizable", "type": "boolean?", "doc": "Whether the user can resize the window. Defaults to `true`." },
+      { "name": "alwaysOnTop", "type": "boolean?", "doc": "Keep the window above normal windows. Defaults to `false`." },
+      { "name": "frameless", "type": "boolean?", "doc": "Borderless window without OS titlebar chrome. Defaults to `false`." },
+      { "name": "transparent", "type": "boolean?", "doc": "Transparent window background for HUDs and floating islands. Defaults to `false`." },
+      { "name": "render", "type": "(view: View, props: WindowProps) -> UiNode?", "doc": "Draws the auxiliary window's content." },
+      { "name": "onClose", "type": "(() -> ())?", "doc": "Runs when the auxiliary window closes." }
+    ] },
+    { "name": "WindowOpenOptions", "kind": "record", "rust": true, "doc": "Optional placement and chrome overrides for `Windows:Open`.", "fields": [
+      { "name": "title", "type": "string?", "doc": "Overrides the window title when opening." },
+      { "name": "x", "type": "number?", "doc": "Outer X position in logical desktop points." },
+      { "name": "y", "type": "number?", "doc": "Outer Y position in logical desktop points." },
+      { "name": "width", "type": "number?", "doc": "Initial logical content width in points." },
+      { "name": "height", "type": "number?", "doc": "Initial logical content height in points." },
+      { "name": "alwaysOnTop", "type": "boolean?", "doc": "Overrides always-on-top state when opening." }
+    ] },
+    { "name": "WindowInfo", "kind": "record", "doc": "Status entry for one contributed window returned by `Windows:List`.", "fields": [
+      { "name": "id", "type": "string", "doc": "Window contribution id." },
+      { "name": "title", "type": "string", "doc": "Current window title." },
+      { "name": "open", "type": "boolean", "doc": "Whether the window is currently open." },
+      { "name": "focused", "type": "boolean", "doc": "Whether the window currently holds OS focus." }
     ] }
   ],
   "context": {
@@ -2096,7 +2152,8 @@
     { "kind": "serverSource", "method": "AddServerSource", "spec": "ServerSourceSpec", "returns": "ServerSource", "halves": ["window", "app"], "doc": "Adds a source of servers. Add it in the app half so every window shares one list." },
     { "kind": "dialog", "method": "AddDialog", "spec": "DialogSpec", "halves": ["window"], "doc": "Adds a modal dialog, opened with `Dialog:Open`." },
     { "kind": "popover", "method": "AddPopover", "spec": "PopoverSpec", "halves": ["window"], "doc": "Adds popover content, opened with `Popover:Open` or `ui.flyoutRow`." },
-    { "kind": "mcpTool", "method": "AddMcpTool", "spec": "McpToolSpec", "halves": ["window", "app"], "doc": "Adds a tool to the app's client MCP server." }
+    { "kind": "mcpTool", "method": "AddMcpTool", "spec": "McpToolSpec", "halves": ["window", "app"], "doc": "Adds a tool to the app's client MCP server." },
+    { "kind": "window", "method": "AddWindow", "spec": "WindowSpec", "halves": ["window"], "since": "1.14", "doc": "Adds a floating or auxiliary Rune window, opened and managed through the `Windows` service." }
   ],
   "services": [
     { "name": "Sessions", "halves": ["window", "app"], "doc": "The sessions the app holds.", "members": [
@@ -2395,6 +2452,28 @@
       { "name": "ListAsync", "kind": "method", "sig": "(dir: string?) -> { ServerPluginInfo }", "yields": true, "since": "1.14", "doc": "Lists plugins loaded by the active server (optionally scoped to `dir`). Returns an empty list if unsupported, offline, or failed." },
       { "name": "CheckUpdatesAsync", "kind": "method", "sig": "(target: string?) -> { ServerPluginInfo }", "yields": true, "since": "1.14", "doc": "Checks one or all package plugins for available updates. Returns an empty list if unsupported, offline, or failed." },
       { "name": "UpdateAsync", "kind": "method", "sig": "(targets: { string }) -> boolean", "yields": true, "since": "1.14", "doc": "Installs updates for the given package targets and reloads affected locations. Returns false when `targets` is empty, unsupported, offline, or failed." }
+    ] },
+    { "name": "Embeds", "halves": ["window"], "since": "1.14", "doc": "Isolated live web surfaces owned by this plugin (parity with Desktop's `ctx.embeds.View`). Each embed runs in a private context with no access to user cookies, history, extensions or workspace files, and is closed automatically on plugin dispose or reload.", "members": [
+      { "name": "Available", "kind": "method", "sig": "() -> boolean", "doc": "Whether the host's web embed engine is available on this build and platform." },
+      { "name": "CreateAsync", "kind": "method", "sig": "(opts: EmbedCreateOptions?) -> string", "yields": true, "doc": "Creates an isolated embedded web surface and returns its opaque embed id." },
+      { "name": "Navigate", "kind": "method", "sig": "(id: string, url: string) -> ()", "doc": "Navigates embed `id` to `url` after enforcing URL policy (`https://`, loopback `http://`, `about:blank`, or `data:text/html`)." },
+      { "name": "Reload", "kind": "method", "sig": "(id: string) -> ()", "doc": "Reloads embed `id`." },
+      { "name": "Back", "kind": "method", "sig": "(id: string) -> ()", "doc": "Navigates embed `id` back in its own history." },
+      { "name": "Forward", "kind": "method", "sig": "(id: string) -> ()", "doc": "Navigates embed `id` forward in its own history." },
+      { "name": "Close", "kind": "method", "sig": "(id: string) -> ()", "doc": "Closes embed `id` and frees its backing web surface." },
+      { "name": "State", "kind": "method", "sig": "(id: string) -> EmbedState", "doc": "Current status, URL, title, loading, history and error state of embed `id`." },
+      { "name": "EvalAsync", "kind": "method", "sig": "(id: string, js: string) -> any", "yields": true, "doc": "Evaluates JavaScript inside this plugin's own embed `id` and returns the JSON-serializable result." },
+      { "name": "Changed", "kind": "signal", "payload": "string", "doc": "Fires with an embed's id when its status, URL, title, loading state or error changes." }
+    ] },
+    { "name": "Windows", "halves": ["window"], "since": "1.14", "doc": "Floating and auxiliary Rune windows contributed by this plugin through `ctx:AddWindow`.", "members": [
+      { "name": "Open", "kind": "method", "sig": "(id: string, opts: WindowOpenOptions?) -> ()", "doc": "Opens (or focuses and updates) this plugin's contributed window `id`." },
+      { "name": "Close", "kind": "method", "sig": "(id: string) -> ()", "doc": "Closes this plugin's auxiliary window `id`." },
+      { "name": "IsOpen", "kind": "method", "sig": "(id: string) -> boolean", "doc": "Whether this plugin's auxiliary window `id` is currently open." },
+      { "name": "SetTitle", "kind": "method", "sig": "(id: string, title: string) -> ()", "doc": "Updates the title of this plugin's auxiliary window `id`." },
+      { "name": "SetAlwaysOnTop", "kind": "method", "sig": "(id: string, alwaysOnTop: boolean) -> ()", "doc": "Updates whether this plugin's auxiliary window `id` stays above normal windows." },
+      { "name": "Focus", "kind": "method", "sig": "(id: string) -> ()", "doc": "Brings this plugin's open auxiliary window `id` to the front." },
+      { "name": "List", "kind": "method", "sig": "() -> { WindowInfo }", "doc": "Every window contributed by this plugin, with its current title, open state and focus state." },
+      { "name": "Changed", "kind": "signal", "payload": "string", "doc": "Fires with a window's id when its open, title, always-on-top or focus state changes." }
     ] }
   ],
   "events": [
@@ -2448,7 +2527,8 @@
     { "name": "openInButton", "category": "native", "sig": "(props: UiOpenInButtonProps) -> UiNode", "props": "UiOpenInButtonProps", "doc": "The app's Open in split button for a path.", "native": { "engine": "The system's app registry", "native": "Finding installed apps and their marks, launching them, the remembered choice", "luau": "Which path it opens" } },
     { "name": "officePages", "category": "native", "sig": "(props: UiOfficePagesProps) -> UiNode", "props": "UiOfficePagesProps", "doc": "A Word document's pages or a deck's slides, fit to the pane's width, with zoom controls.", "native": { "engine": "Office engines and a GPU vector renderer", "native": "Layout, the page column, scenes drawn at the display's scale, near-viewport loading, zoom", "luau": "Opening the file, its binary placeholder, the words" } },
     { "name": "officeSheet", "category": "native", "sig": "(props: UiOfficeSheetProps) -> UiNode", "props": "UiOfficeSheetProps", "doc": "A workbook's sheet: its headers and the cells under the scroll position.", "native": { "engine": "Office engines and a GPU vector renderer", "native": "Frames of the sheet drawn as it scrolls, headers, the selection (click, Shift-click, drag, header and corner presses, Excel's keys), copying cells as tab-separated text and an HTML table, and the cell text screen readers read", "luau": "Opening the file, the sheet tabs, the words" } },
-    { "name": "genUi", "category": "native", "sig": "(props: UiGenUiProps) -> UiNode", "props": "UiGenUiProps", "doc": "An interactive UI outline, from a ```` ```ui ```` code block.", "native": { "engine": "UI outline renderer", "native": "Outline parsing, widget primitives and their motion", "luau": "Which blocks render, through `AddCodeBlock`" } }
+    { "name": "genUi", "category": "native", "sig": "(props: UiGenUiProps) -> UiNode", "props": "UiGenUiProps", "doc": "An interactive UI outline, from a ```` ```ui ```` code block.", "native": { "engine": "UI outline renderer", "native": "Outline parsing, widget primitives and their motion", "luau": "Which blocks render, through `AddCodeBlock`" } },
+    { "name": "embed", "category": "native", "since": "1.14", "sig": "(props: UiEmbedProps) -> UiNode", "props": "UiEmbedProps", "doc": "An isolated embedded web surface created by `Embeds:CreateAsync`, usable in panels, dialogs, slots and auxiliary windows.", "native": { "engine": "Embedded browser engine", "native": "Out-of-process isolated private web surface, GPU texture sharing, URL policy enforcement and input forwarding", "luau": "Panel, dialog, slot or floating window composition and embed lifecycle orchestration" } }
   ],
   "uiExtras": [
     { "name": "hex", "kind": "function", "sig": "(color: string) -> HexColor", "doc": "A literal color from `#RRGGBB` or `#RRGGBBAA`. Prefer a semantic token, which follows the theme." },

@@ -9,6 +9,7 @@
 
 pub mod browser;
 pub mod diff;
+pub mod embeds;
 pub mod files;
 pub mod icons;
 pub mod open_in;
@@ -38,12 +39,13 @@ pub fn nodes() -> Vec<HostNode> {
         ui_nodes::node("terminalSurface", terminal::view),
         ui_nodes::node("terminalTabLabel", terminal::label),
         ui_nodes::node("browserSurface", browser::view),
+        ui_nodes::node("embed", embeds::view),
     ]
 }
 
 /// IME for the native view that has the keyboard: the terminal's, else the page's.
 pub fn on_ime(app: &mut App, ime: &rune::Ime) -> bool {
-    terminal::ime(app, ime) || browser::ime(app, ime)
+    terminal::ime(app, ime) || embeds::on_ime(app, ime) || browser::ime(app, ime)
 }
 
 /// Keys for the native views on screen: the terminal that has the keyboard, the panel sidebar's
@@ -91,6 +93,7 @@ pub fn build(lua: &Lua, vmx: &Rc<Vmx>, name: &str, t: &Table) -> mlua::Result<()
         "Workspace" => files::build(lua, t),
         "Terminal" => terminal::build(lua, vmx, t),
         "Browser" => browser::build(lua, vmx, t),
+        "Embeds" => embeds::build(lua, vmx, t),
         "Composer" => browser::composer(lua, vmx, t),
         _ => Ok(()),
     }
@@ -99,5 +102,6 @@ pub fn build(lua: &Lua, vmx: &Rc<Vmx>, name: &str, t: &Table) -> mlua::Result<()
 /// The native objects' async functions, made with the VM.
 pub fn asyncs(host: &rune_luau::Host<'_>, t: &Table) -> mlua::Result<()> {
     terminal::asyncs(host, t)?;
+    embeds::asyncs(host, t)?;
     browser::asyncs(host, t)
 }

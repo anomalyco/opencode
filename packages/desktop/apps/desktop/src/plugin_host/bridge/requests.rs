@@ -336,6 +336,8 @@ fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, tx: &mut Tx
         Request::CloseTab(tab_id) => services::tabs::apply_close(app, &tab_id, tx),
         Request::MoveTab { tab_id, index } => services::tabs::apply_move(app, &tab_id, index, tx),
         Request::PromptDialog(req) => crate::plugin_host::ui::prompt_dialog::open(app, req, tx),
+        Request::Embed(action) => crate::plugin_host::native::embeds::apply_action(app, plugin, action, tx),
+        Request::Window(action) => crate::plugin_host::aux_windows::apply_action(app, plugin, action, tx),
         Request::Redraw => {}
     }
 }

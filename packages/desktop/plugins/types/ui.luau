@@ -56,6 +56,7 @@ export type OfficePagesProps = UiOfficePagesProps
 export type OfficeSheetProps = UiOfficeSheetProps
 export type GenUiProps = UiGenUiProps
 export type ProgressCircleProps = UiProgressCircleProps
+export type EmbedProps = UiEmbedProps
 export type Align = UiAlign
 export type Justify = UiJustify
 export type Direction = UiDirection

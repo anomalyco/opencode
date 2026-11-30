@@ -18,6 +18,7 @@
 //!   plugins ask about, and their images; processes ([`process`]) and background work ([`tasks`])
 //!   off the app's thread; icons and strings interned for Rune's `&'static` data ([`icons`]).
 
+pub mod aux_windows;
 pub(crate) mod bridge;
 pub mod native;
 pub(crate) mod runtime;

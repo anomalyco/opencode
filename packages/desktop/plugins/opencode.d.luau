@@ -6472,6 +6472,180 @@ export type ServerPluginInfo = {
     features: ServerPluginFeatures,
 }
 
+--- Options for `Embeds:CreateAsync`.
+export type EmbedCreateOptions = {
+    --- Initial URL (`https://`, loopback `http://127.0.0.1` / `http://localhost`, `about:blank`, or `data:text/html`).
+    url: string?,
+    --- Inline HTML document rendered inside an isolated private context.
+    html: string?,
+    --- Initial title shown before the document sets one.
+    title: string?,
+    --- Initial logical viewport width in points.
+    width: number?,
+    --- Initial logical viewport height in points.
+    height: number?,
+}
+
+--- Current state of an embedded web surface returned by `Embeds:State`.
+export type EmbedState = {
+    --- Embed lifecycle phase.
+    status: "loading" | "ready" | "error" | "unavailable" | "closed",
+    --- Current document URL.
+    url: string,
+    --- Current document title.
+    title: string,
+    --- Whether a navigation or reload is currently in progress.
+    loading: boolean,
+    --- Whether back history navigation is available.
+    canGoBack: boolean,
+    --- Whether forward history navigation is available.
+    canGoForward: boolean,
+    --- Last policy refusal or page load error, when present.
+    error: string?,
+}
+
+--- `ui.embed` props. Renders a plugin-owned isolated web surface inside any panel, dialog, slot or auxiliary window.
+export type UiEmbedProps = {
+    --- Identity among siblings across renders, and the anchor key for popovers and menus.
+    key: string?,
+    --- Width.
+    w: UiSize?,
+    --- Height.
+    h: UiSize?,
+    --- Minimum width.
+    minW: number?,
+    --- Minimum height.
+    minH: number?,
+    --- Maximum width.
+    maxW: number?,
+    --- Maximum height.
+    maxH: number?,
+    --- Share of a stack's free space.
+    grow: number?,
+    --- May shrink below its content size.
+    shrink: boolean?,
+    --- Padding on every side.
+    pad: number?,
+    --- Left and right padding.
+    px: number?,
+    --- Top and bottom padding.
+    py: number?,
+    --- Top padding.
+    pt: number?,
+    --- Right padding.
+    pr: number?,
+    --- Bottom padding.
+    pb: number?,
+    --- Left padding.
+    pl: number?,
+    --- Margin on every side.
+    m: number?,
+    --- Left and right margin.
+    mx: number?,
+    --- Top and bottom margin.
+    my: number?,
+    --- Top margin.
+    mt: number?,
+    --- Right margin.
+    mr: number?,
+    --- Bottom margin.
+    mb: number?,
+    --- Left margin.
+    ml: number?,
+    --- Takes the node out of flow, at these offsets from its parent's edges.
+    pin: UiPin?,
+    --- 0 to 1.
+    opacity: number?,
+    --- The accessibility role.
+    role: Role?,
+    --- Accessible name for the embedded web surface.
+    label: string?,
+    --- A tooltip.
+    help: string?,
+    --- Where the tooltip shows. Defaults to below.
+    helpSide: Side?,
+    --- Keeps the tooltip showing while true, whatever the pointer does, as Desktop's `Tooltip forceOpen`: a Copy button's "Copied" for a moment after the press.
+    helpOpen: boolean?,
+    --- Which way the subtree reads, as HTML's `dir` does: `ltr` or `rtl` keeps a figure or a path in that order inside a window running the other way, `auto` takes a text's first strong direction (a name). On `ui.field` it is the value's direction, as on an `input`: `auto` starts an Arabic name at the right, `ltr` keeps an address or a host left to right. Defaults to the window's.
+    dir: ("ltr" | "rtl" | "auto")?,
+    --- The pointer's shape over the node and over what is inside it that sets none, by its CSS `cursor` name. Desktop shows the arrow on controls; set this only where its style sheet names another cursor, as the browser's address field does (`text`).
+    cursor: ("default" | "pointer" | "text" | "grab" | "grabbing" | "not-allowed" | "move" | "col-resize" | "row-resize" | "ew-resize" | "ns-resize" | "nwse-resize" | "nesw-resize" | "crosshair" | "cell" | "zoom-in" | "zoom-out")?,
+    --- Opaque embed id returned by `Embeds:CreateAsync`.
+    embed: string,
+    --- Corner radius in points.
+    radius: number?,
+}
+
+--- Props passed to a contributed window's `render(view, props)` callback.
+export type WindowProps = {
+    --- Window contribution id.
+    id: string,
+    --- Current window title.
+    title: string,
+    --- Whether this auxiliary window currently holds OS focus.
+    focused: boolean,
+    --- Current logical content width in points.
+    width: number,
+    --- Current logical content height in points.
+    height: number,
+}
+
+--- A floating or auxiliary Rune window contributed with `ctx:AddWindow`.
+export type WindowSpec = {
+    --- Window id within the plugin.
+    id: string,
+    --- Initial window title and accessible name.
+    title: string,
+    --- Initial logical content width in points.
+    width: number,
+    --- Initial logical content height in points.
+    height: number,
+    --- Minimum logical content width in points.
+    minWidth: number?,
+    --- Minimum logical content height in points.
+    minHeight: number?,
+    --- Whether the user can resize the window. Defaults to `true`.
+    resizable: boolean?,
+    --- Keep the window above normal windows. Defaults to `false`.
+    alwaysOnTop: boolean?,
+    --- Borderless window without OS titlebar chrome. Defaults to `false`.
+    frameless: boolean?,
+    --- Transparent window background for HUDs and floating islands. Defaults to `false`.
+    transparent: boolean?,
+    --- Draws the auxiliary window's content.
+    render: (view: View, props: WindowProps) -> UiNode?,
+    --- Runs when the auxiliary window closes.
+    onClose: (() -> ())?,
+}
+
+--- Optional placement and chrome overrides for `Windows:Open`.
+export type WindowOpenOptions = {
+    --- Overrides the window title when opening.
+    title: string?,
+    --- Outer X position in logical desktop points.
+    x: number?,
+    --- Outer Y position in logical desktop points.
+    y: number?,
+    --- Initial logical content width in points.
+    width: number?,
+    --- Initial logical content height in points.
+    height: number?,
+    --- Overrides always-on-top state when opening.
+    alwaysOnTop: boolean?,
+}
+
+--- Status entry for one contributed window returned by `Windows:List`.
+export type WindowInfo = {
+    --- Window contribution id.
+    id: string,
+    --- Current window title.
+    title: string,
+    --- Whether the window is currently open.
+    open: boolean,
+    --- Whether the window currently holds OS focus.
+    focused: boolean,
+}
+
 -- Services ----------------------------------------------------------------------------------------
 
 --- The sessions the app holds. Both halves: `ctx:GetService("Sessions")`.
@@ -7068,6 +7242,50 @@ export type PluginsService = {
     UpdateAsync: (self: PluginsService, targets: { string }) -> boolean,
 }
 
+--- Isolated live web surfaces owned by this plugin (parity with Desktop's `ctx.embeds.View`). Each embed runs in a private context with no access to user cookies, history, extensions or workspace files, and is closed automatically on plugin dispose or reload. The window half only: `ctx:GetService("Embeds")`.
+export type EmbedsService = {
+    --- Whether the host's web embed engine is available on this build and platform.
+    Available: (self: EmbedsService) -> boolean,
+    --- Creates an isolated embedded web surface and returns its opaque embed id. Yields: call it from a handler, a task or a signal callback.
+    CreateAsync: (self: EmbedsService, opts: EmbedCreateOptions?) -> string,
+    --- Navigates embed `id` to `url` after enforcing URL policy (`https://`, loopback `http://`, `about:blank`, or `data:text/html`).
+    Navigate: (self: EmbedsService, id: string, url: string) -> (),
+    --- Reloads embed `id`.
+    Reload: (self: EmbedsService, id: string) -> (),
+    --- Navigates embed `id` back in its own history.
+    Back: (self: EmbedsService, id: string) -> (),
+    --- Navigates embed `id` forward in its own history.
+    Forward: (self: EmbedsService, id: string) -> (),
+    --- Closes embed `id` and frees its backing web surface.
+    Close: (self: EmbedsService, id: string) -> (),
+    --- Current status, URL, title, loading, history and error state of embed `id`.
+    State: (self: EmbedsService, id: string) -> EmbedState,
+    --- Evaluates JavaScript inside this plugin's own embed `id` and returns the JSON-serializable result. Yields: call it from a handler, a task or a signal callback.
+    EvalAsync: (self: EmbedsService, id: string, js: string) -> any,
+    --- Fires with an embed's id when its status, URL, title, loading state or error changes.
+    Changed: Signal<string>,
+}
+
+--- Floating and auxiliary Rune windows contributed by this plugin through `ctx:AddWindow`. The window half only: `ctx:GetService("Windows")`.
+export type WindowsService = {
+    --- Opens (or focuses and updates) this plugin's contributed window `id`.
+    Open: (self: WindowsService, id: string, opts: WindowOpenOptions?) -> (),
+    --- Closes this plugin's auxiliary window `id`.
+    Close: (self: WindowsService, id: string) -> (),
+    --- Whether this plugin's auxiliary window `id` is currently open.
+    IsOpen: (self: WindowsService, id: string) -> boolean,
+    --- Updates the title of this plugin's auxiliary window `id`.
+    SetTitle: (self: WindowsService, id: string, title: string) -> (),
+    --- Updates whether this plugin's auxiliary window `id` stays above normal windows.
+    SetAlwaysOnTop: (self: WindowsService, id: string, alwaysOnTop: boolean) -> (),
+    --- Brings this plugin's open auxiliary window `id` to the front.
+    Focus: (self: WindowsService, id: string) -> (),
+    --- Every window contributed by this plugin, with its current title, open state and focus state.
+    List: (self: WindowsService) -> { WindowInfo },
+    --- Fires with a window's id when its open, title, always-on-top or focus state changes.
+    Changed: Signal<string>,
+}
+
 -- Plugin contexts ---------------------------------------------------------------------------------
 
 export type WindowContextCreateSignal = <T...>(self: WindowContext) -> ScriptSignal<T...>
@@ -7160,6 +7378,10 @@ declare extern type WindowContext with
     function GetService(self, name: "WebSocket"): WebSocketService
     --- Returns a host service by name; each overload narrows the type. The app half alone has: Askpass.
     function GetService(self, name: "Plugins"): PluginsService
+    --- Returns a host service by name; each overload narrows the type. The app half alone has: Askpass.
+    function GetService(self, name: "Embeds"): EmbedsService
+    --- Returns a host service by name; each overload narrows the type. The app half alone has: Askpass.
+    function GetService(self, name: "Windows"): WindowsService
     --- Adds a command to the palette, its keybind and its slash command.
     function AddCommand(self, spec: CommandSpec): Contribution
     --- Adds a panel: tabs in the session's side region.
@@ -7194,6 +7416,8 @@ declare extern type WindowContext with
     function AddPopover(self, spec: PopoverSpec): Contribution
     --- Adds a tool to the app's client MCP server.
     function AddMcpTool(self, spec: McpToolSpec): Contribution
+    --- Adds a floating or auxiliary Rune window, opened and managed through the `Windows` service.
+    function AddWindow(self, spec: WindowSpec): Contribution
     --- Fires as the half goes away: the plugin turns off, reloads, or its window closes. The host disconnects every connection afterwards.
     Disposing: Signal<()>
     --- Fires as the window gains or loses focus.
@@ -7214,53 +7438,53 @@ declare extern type AppContext with
     CreateSignal: AppContextCreateSignal
     --- Carries plain data across a hot reload: the host calls `save` on the old code and `load` on the new.
     function BindHotState(self, save: () -> any, load: (state: any) -> ()): ()
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
     function GetService(self, name: "Sessions"): SessionsService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
     function GetService(self, name: "Models"): ModelsService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
     function GetService(self, name: "Server"): ServerService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
     function GetService(self, name: "Servers"): ServersService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
     function GetService(self, name: "Http"): HttpService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
     function GetService(self, name: "Process"): ProcessService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
     function GetService(self, name: "Store"): StoreService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
     function GetService(self, name: "Contracts"): ContractsService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
     function GetService(self, name: "Console"): ConsoleService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
     function GetService(self, name: "Toast"): ToastService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
     function GetService(self, name: "Theme"): ThemeService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
     function GetService(self, name: "App"): AppService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
     function GetService(self, name: "System"): SystemService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
     function GetService(self, name: "Notifications"): NotificationsService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
     function GetService(self, name: "Workspace"): WorkspaceService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
     function GetService(self, name: "Terminal"): TerminalService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
     function GetService(self, name: "Updater"): UpdaterService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
     function GetService(self, name: "Diagnostics"): DiagnosticsService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
     function GetService(self, name: "Power"): PowerService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
     function GetService(self, name: "Qr"): QrService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
     function GetService(self, name: "Askpass"): AskpassService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
     function GetService(self, name: "I18n"): I18nService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
     function GetService(self, name: "WebSocket"): WebSocketService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
     function GetService(self, name: "Plugins"): PluginsService
     --- Adds an item to the app menu bar.
     function AddMenubarItem(self, spec: MenubarItemSpec): Contribution
@@ -7370,6 +7594,8 @@ export type UiLibrary = {
     officeSheet: (props: UiOfficeSheetProps) -> UiNode,
     --- An interactive UI outline, from a ```` ```ui ```` code block. Native: the host renders it.
     genUi: (props: UiGenUiProps) -> UiNode,
+    --- An isolated embedded web surface created by `Embeds:CreateAsync`, usable in panels, dialogs, slots and auxiliary windows. Native: the host renders it.
+    embed: (props: UiEmbedProps) -> UiNode,
     --- A literal color from `#RRGGBB` or `#RRGGBBAA`. Prefer a semantic token, which follows the theme.
     hex: (color: string) -> HexColor,
     --- A node for each item, as children to pass on: `build(item, index)`, memoized per item as `view:Memo` is, by its key and version. A render builds again only the items whose version changed. `key` and `version` are field names (`"id"`) or functions of the item. An item's key becomes its node's key, so keep keys unique in the render. Put everything the row draws with, the theme among it, in its version.

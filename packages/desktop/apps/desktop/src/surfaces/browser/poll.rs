@@ -303,21 +303,27 @@ impl App {
     /// fallbacks; empty when on Home, Settings, narrow layout, hidden/minimized window, or
     /// covered by New Tab).
     pub fn visible_browser_tabs(&self) -> Vec<u64> {
+        if self.workspace_panes.browser.host.tabs().is_empty() {
+            return Vec::new();
+        }
+        let mut visible: Vec<u64> = crate::plugin_host::native::embeds::active_mounted_tab_ids(self)
+            .into_iter()
+            .filter(|&id| self.workspace_panes.browser.host.tab(id).is_some())
+            .collect();
         if self.window.hidden
             || self.workspace_panes.browser.visibility.window.is_hidden()
             || self.settings_open()
             || self.narrow()
-            || self.workspace_panes.browser.host.tabs().is_empty()
         {
-            return Vec::new();
+            return visible;
         }
         let side_is_open = self.side_open();
         let bottom_is_open = self.bottom_open();
         if !side_is_open && !bottom_is_open {
-            return Vec::new();
+            return visible;
         }
         let Some(reg) = self.resolve_side_region() else {
-            return Vec::new();
+            return visible;
         };
         let empty = SessionTabs::default();
         let side = self.kernel.slots.get(&crate::panels::SIDE);
@@ -326,7 +332,6 @@ impl App {
             .get(&reg.session_id)
             .map_or(&empty, |st| &st.tab_state.tabs);
         let panel_surfaces = self.workspace_panes.browser.panel_surfaces.borrow();
-        let mut visible = Vec::new();
         for pane in SESSION_PANES {
             let pane_open = match pane {
                 SessionPane::Side | SessionPane::Split => side_is_open,
@@ -492,6 +497,10 @@ impl App {
         let engine_closed: Vec<(u64, bool)> =
             self.workspace_panes.browser.host.drain_closed_tabs().collect();
         for (closed_id, fatal_close) in engine_closed {
+            if crate::plugin_host::native::embeds::on_engine_tab_closed(self, closed_id) {
+                changed = true;
+                continue;
+            }
             self.workspace_panes.browser.proxy_wake_tried.remove(&closed_id);
             self.workspace_panes.browser.closing_tabs.remove(&closed_id);
             self.workspace_panes.browser.page_opened_tabs.remove(&closed_id);

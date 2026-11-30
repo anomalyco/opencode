@@ -59,7 +59,7 @@ pub(crate) use watch::SessionInputs;
 const PENDING: &[(&str, &str)] = &[];
 
 /// Window-half-only services.
-const WINDOW_ONLY: &[&str] = &["Popover", "Dialog", "Menu", "Layout", "Links", "Commands", "Diff", "Office", "Browser", "Composer", "Images", "Tabs", "Video", "Audio"];
+const WINDOW_ONLY: &[&str] = &["Popover", "Dialog", "Menu", "Layout", "Links", "Commands", "Diff", "Office", "Browser", "Embeds", "Windows", "Composer", "Images", "Tabs", "Video", "Audio"];
 
 /// App-half-only services.
 const APP_ONLY: &[&str] = &["Askpass"];
@@ -132,7 +132,8 @@ pub fn get(lua: &Lua, vmx: &Rc<Vmx>, name: &str) -> mlua::Result<Value> {
         "Audio" => audio::build(lua, vmx, &t)?,
         #[cfg(feature = "office")]
         "Office" => office::build(lua, vmx, &t)?,
-        "Diff" | "Terminal" | "Browser" | "Composer" => super::native::build(lua, vmx, name, &t)?,
+        "Diff" | "Terminal" | "Browser" | "Embeds" | "Composer" => super::native::build(lua, vmx, name, &t)?,
+        "Windows" => super::aux_windows::build(lua, vmx, &t)?,
         _ => {
             let why = PENDING.iter().find(|(n, _)| *n == name).map_or_else(|| format!("there is no service {name:?}"), |(_, pkg)| format!("{name} isn't in this app yet ({pkg} brings it)"));
             return Err(mlua::Error::runtime(why));
@@ -366,6 +367,10 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
         #[cfg(not(feature = "office"))]
         Dep::Office(_) => 0.hash(&mut h),
         Dep::Browser => super::native::browser::version(app).hash(&mut h),
+        Dep::EmbedEngine => super::native::embeds::engine_version(app).hash(&mut h),
+        Dep::Embed(plugin, id) => super::native::embeds::version(app, plugin, id).hash(&mut h),
+        Dep::AuxWindow(plugin, id) => super::aux_windows::version(app, plugin, id).hash(&mut h),
+        Dep::AuxWindows(plugin) => super::aux_windows::list_version(app, plugin).hash(&mut h),
         Dep::Composer => {
             use crate::pickers::PickerHost as _;
             let sel = app.selection();

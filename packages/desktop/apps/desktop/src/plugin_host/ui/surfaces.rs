@@ -81,6 +81,7 @@ pub(super) fn render_opt_hashed(app: &App, p: &Pal, i: usize, surface: &str, f: 
     let t0 = crate::files::trace::on().then(rune::time::Instant::now);
     let id = half.id.clone();
     let _ = opencode_plugin_runtime::contribs::take_last_slot_returned_nil();
+    let embed_guard = crate::plugin_host::native::embeds::begin_surface_render();
     let (built, read) = cx::recording(|| {
         cx::rendering_as(&id, || {
             super::tooltip::with_surface(surface, || {
@@ -88,6 +89,8 @@ pub(super) fn render_opt_hashed(app: &App, p: &Pal, i: usize, surface: &str, f: 
             })
         })
     });
+    let executed = script.metrics().renders > before;
+    embed_guard.finish(app, id.clone(), surface, executed);
     let failed = FAILED.get();
     drop(restore_failed);
     if failed && (chrome || settings_page) {
@@ -97,7 +100,7 @@ pub(super) fn render_opt_hashed(app: &App, p: &Pal, i: usize, surface: &str, f: 
         }
         return Some(page_error_card(p, &plugin.manifest.id, &plugin.manifest.name, None));
     }
-    if script.metrics().renders > before {
+    if executed {
         if chrome {
             if opencode_plugin_runtime::contribs::take_last_slot_returned_nil() {
                 half.empty.borrow_mut().insert(surface.to_owned());

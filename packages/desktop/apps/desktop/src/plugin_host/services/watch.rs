@@ -127,6 +127,36 @@ pub fn fire_watched(app: &App, i: usize, vm: u64) -> bool {
             }
             continue;
         }
+        if name == "Embeds.Changed" || name == "Windows.Changed" {
+            let prefix = if name == "Embeds.Changed" { "Embeds.Changed:" } else { "Windows.Changed:" };
+            let items = if name == "Embeds.Changed" {
+                super::super::native::embeds::changes(app, &half.id)
+            } else {
+                super::super::aux_windows::changes(app, &half.id)
+            };
+            let mut seen = half.seen.borrow_mut();
+            let gone: Vec<String> = seen
+                .keys()
+                .filter_map(|k| k.strip_prefix(prefix))
+                .filter(|id| !items.iter().any(|(x, _)| x == id))
+                .map(str::to_owned)
+                .collect();
+            let mut moved: Vec<String> = Vec::new();
+            for id in gone {
+                seen.remove(&format!("{prefix}{id}"));
+                moved.push(id);
+            }
+            for (id, v) in items {
+                if seen.insert(format!("{prefix}{id}"), v) != Some(v) {
+                    moved.push(id);
+                }
+            }
+            drop(seen);
+            for id in moved {
+                fired |= super::super::fire_named(app, i, &name, Data::String(id));
+            }
+            continue;
+        }
         let Some((v, payload)) = observe(app, &half.id, &name) else { continue };
         let was = half.seen.borrow_mut().insert(name.clone(), v);
         if was.is_some_and(|w| w != v) {
@@ -261,6 +291,18 @@ pub fn baseline(app: &App, half: &crate::plugin_host::Half, name: &str) {
         for s in &app.sessions {
             seen.entry(format!("Sessions.Changed:{}", s.id))
                 .or_insert_with(|| super::session::session_version_for(app, s, running.contains(s.id.as_str())));
+        }
+        return;
+    }
+    if name == "Embeds.Changed" {
+        for (id, v) in super::super::native::embeds::changes(app, &half.id) {
+            seen.entry(format!("Embeds.Changed:{id}")).or_insert(v);
+        }
+        return;
+    }
+    if name == "Windows.Changed" {
+        for (id, v) in super::super::aux_windows::changes(app, &half.id) {
+            seen.entry(format!("Windows.Changed:{id}")).or_insert(v);
         }
         return;
     }

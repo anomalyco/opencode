@@ -382,6 +382,9 @@ impl App {
         let popups: Vec<_> = self.workspace_panes.browser.host.drain_popup_opens().collect();
         let mut changed = false;
         for popup in popups {
+            if crate::plugin_host::native::embeds::is_embed_tab(self, popup.opener_tab_id) {
+                continue;
+            }
             if self.workspace_panes.browser.host.popup_tab_id() == Some(popup.opener_tab_id) {
                 let (ext_id, about_tab) = self
                     .workspace_panes
@@ -458,6 +461,9 @@ impl App {
         let mut changed = false;
         let download_only: Vec<u64> = self.workspace_panes.browser.host.drain_download_only_tabs().collect();
         for tab_id in download_only {
+            if crate::plugin_host::native::embeds::is_embed_tab(self, tab_id) {
+                continue;
+            }
             if self.workspace_panes.browser.page_opened_tabs.remove(&tab_id)
                 && let Some(sid) = self.browser_tab_session(tab_id).map(str::to_owned)
             {

@@ -47,6 +47,8 @@ string_enum! {
         Popover = "popover",
         /// Adds a tool to the app's client MCP server.
         McpTool = "mcpTool",
+        /// Adds a floating or auxiliary Rune window, opened and managed through the `Windows` service.
+        Window = "window",
     }
 }
 
@@ -72,6 +74,7 @@ impl ContributionKind {
             Self::Dialog => "AddDialog",
             Self::Popover => "AddPopover",
             Self::McpTool => "AddMcpTool",
+            Self::Window => "AddWindow",
         }
     }
 
@@ -96,6 +99,7 @@ impl ContributionKind {
             Self::Dialog => "DialogSpec",
             Self::Popover => "PopoverSpec",
             Self::McpTool => "McpToolSpec",
+            Self::Window => "WindowSpec",
         }
     }
 
@@ -120,6 +124,7 @@ impl ContributionKind {
             Self::Dialog => &[Half::Window],
             Self::Popover => &[Half::Window],
             Self::McpTool => &[Half::Window, Half::App],
+            Self::Window => &[Half::Window],
         }
     }
 }
@@ -203,6 +208,10 @@ string_enum! {
         WebSocket = "WebSocket",
         /// Server plugin inventory and package update administration.
         Plugins = "Plugins",
+        /// Isolated live web surfaces owned by this plugin (parity with Desktop's `ctx.embeds.View`). Each embed runs in a private context with no access to user cookies, history, extensions or workspace files, and is closed automatically on plugin dispose or reload.
+        Embeds = "Embeds",
+        /// Floating and auxiliary Rune windows contributed by this plugin through `ctx:AddWindow`.
+        Windows = "Windows",
     }
 }
 
@@ -248,6 +257,8 @@ impl ServiceName {
             Self::I18n => &[Half::Window, Half::App],
             Self::WebSocket => &[Half::Window, Half::App],
             Self::Plugins => &[Half::Window, Half::App],
+            Self::Embeds => &[Half::Window],
+            Self::Windows => &[Half::Window],
         }
     }
 
@@ -292,6 +303,8 @@ impl ServiceName {
             Self::I18n => &["T", "Has", "Locale", "Direction", "Plural", "Number", "Date", "RelativeTime", "RelativeDay", "List", "Changed"],
             Self::WebSocket => &["Connect"],
             Self::Plugins => &["ListAsync", "CheckUpdatesAsync", "UpdateAsync"],
+            Self::Embeds => &["Available", "CreateAsync", "Navigate", "Reload", "Back", "Forward", "Close", "State", "EvalAsync", "Changed"],
+            Self::Windows => &["Open", "Close", "IsOpen", "SetTitle", "SetAlwaysOnTop", "Focus", "List", "Changed"],
         }
     }
 }

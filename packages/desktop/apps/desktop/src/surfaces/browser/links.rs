@@ -385,6 +385,9 @@ impl App {
         if self.workspace_panes.browser.host.has_app_links() {
             let links: Vec<_> = self.workspace_panes.browser.host.drain_app_links().collect();
             for (tab_id, url) in links {
+                if crate::plugin_host::native::embeds::is_embed_tab(self, tab_id) {
+                    continue;
+                }
                 if self.queue_browser_app_link_review_for_tab(tab_id, &url, AppSchemeSource::Page) {
                     changed = true;
                 }

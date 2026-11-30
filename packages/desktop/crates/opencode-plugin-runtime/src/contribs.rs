@@ -71,6 +71,7 @@ pub struct Contribs {
     pub dialogs: Vec<Contrib<spec::DialogSpec>>,
     pub popovers: Vec<Contrib<spec::PopoverSpec>>,
     pub mcp_tools: Vec<Contrib<spec::McpToolSpec>>,
+    pub windows: Vec<Contrib<spec::WindowSpec>>,
 }
 
 /// Which half may add contribution `kind` (the contract's `halves`).
@@ -120,6 +121,7 @@ impl Contribs {
             K::Dialog => push(lua, &mut self.dialogs, t, key, warn),
             K::Popover => push(lua, &mut self.popovers, t, key, warn),
             K::McpTool => push(lua, &mut self.mcp_tools, t, key, warn),
+            K::Window => push(lua, &mut self.windows, t, key, warn),
         }
     }
 
@@ -150,6 +152,7 @@ impl Contribs {
             K::Dialog => drop_id(&mut self.dialogs, id, |s| &s.id),
             K::Popover => drop_id(&mut self.popovers, id, |s| &s.id),
             K::McpTool => drop_id(&mut self.mcp_tools, id, |s| &s.name),
+            K::Window => drop_id(&mut self.windows, id, |s| &s.id),
         }
     }
 }

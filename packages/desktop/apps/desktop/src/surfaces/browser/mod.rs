@@ -390,7 +390,7 @@ mod native {
         pub fn default_browser_tab_for_session(&self, sid: &str) -> Option<u64> {
             self.active_browser_tab_for_session(sid)
                 .or_else(|| self.workspace_panes.browser.session_tabs.get(sid)?.iter().rev().copied().find(|&id| self.workspace_panes.browser.host.tab(id).is_some()))
-                .or_else(|| self.workspace_panes.browser.host.focused_tab_id())
+                .or_else(|| self.workspace_panes.browser.host.focused_tab_id().filter(|&id| !crate::plugin_host::native::embeds::is_embed_tab(self, id)))
         }
 
         /// The pane of the routed session's selected browser tab while the keyboard is in it: its
@@ -787,4 +787,4 @@ mod native {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::{BrowserPane, PendingDevtools};
+pub use native::{BrowserPane, PendingDevtools, claims_app_shortcut};

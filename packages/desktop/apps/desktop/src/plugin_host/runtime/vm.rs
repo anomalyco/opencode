@@ -105,6 +105,10 @@ fn start(lua: &Lua, module: &Table, vm: u64, kind: Kind) -> mlua::Result<()> {
 fn around(state: &mut dyn Any, mut tx: Option<&mut Tx>, run: &mut dyn FnMut(Option<&mut Tx>), half: &Rc<Half>) {
     let Some(app) = state.downcast_mut::<App>() else { return run(tx) };
     cx::enter(app, || run(tx.as_deref_mut()));
+    if crate::plugin_host::aux_windows::is_aux(app) {
+        crate::plugin_host::aux_windows::forward_requests(app);
+        return;
+    }
     if half.made.borrow().is_some() {
         super::lifecycle::adopt_card_reload(app, half, tx.as_deref_mut());
     }

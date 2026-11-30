@@ -100,6 +100,8 @@ string_enum! {
         OfficeSheet = "officeSheet",
         /// An interactive UI outline, from a ```` ```ui ```` code block.
         GenUi = "genUi",
+        /// An isolated embedded web surface created by `Embeds:CreateAsync`, usable in panels, dialogs, slots and auxiliary windows.
+        Embed = "embed",
     }
 }
 
@@ -123,7 +125,7 @@ impl NodeKind {
             Self::Box | Self::Row | Self::Col | Self::Frame | Self::Spacer | Self::Divider | Self::Listbox | Self::Option => NodeCategory::Layout,
             Self::Text | Self::Icon | Self::Image | Self::Video | Self::Surface | Self::Metric | Self::Shimmer | Self::Keybind | Self::ProgressCircle => NodeCategory::Content,
             Self::Button | Self::IconButton | Self::Switch | Self::Checkbox | Self::Radio | Self::Field | Self::Select | Self::Segmented | Self::Loader | Self::ServerIndicator | Self::Pill | Self::Badge | Self::SettingsRow | Self::SettingsList | Self::FlyoutRow | Self::DialogHeader | Self::Tooltip => NodeCategory::Control,
-            Self::Markdown | Self::VirtualList | Self::TerminalSurface | Self::TerminalTabLabel | Self::BrowserSurface | Self::CodeView | Self::DiffView | Self::FileTree | Self::PanelSidebar | Self::OpenInButton | Self::OfficePages | Self::OfficeSheet | Self::GenUi => NodeCategory::Native,
+            Self::Markdown | Self::VirtualList | Self::TerminalSurface | Self::TerminalTabLabel | Self::BrowserSurface | Self::CodeView | Self::DiffView | Self::FileTree | Self::PanelSidebar | Self::OpenInButton | Self::OfficePages | Self::OfficeSheet | Self::GenUi | Self::Embed => NodeCategory::Native,
         }
     }
 
@@ -179,6 +181,7 @@ impl NodeKind {
             Self::OfficePages => &UI_OFFICE_PAGES_PROPS,
             Self::OfficeSheet => &UI_OFFICE_SHEET_PROPS,
             Self::GenUi => &UI_GEN_UI_PROPS,
+            Self::Embed => &UI_EMBED_PROPS,
         }
     }
 }
@@ -288,6 +291,13 @@ pub static UI_DIFF_VIEW_PROPS: PropsSpec = PropsSpec::new("UiDiffViewProps", Som
 pub static UI_DIVIDER_PROPS: PropsSpec = PropsSpec::new("UiDividerProps", Some(&UI_LAYOUT_PROPS), &[
     PropSpec::new("vertical", PropType::Bool, false),
     PropSpec::new("color", PropType::Color, false),
+]);
+
+/// `UiEmbedProps`.
+pub static UI_EMBED_PROPS: PropsSpec = PropsSpec::new("UiEmbedProps", Some(&UI_LAYOUT_PROPS), &[
+    PropSpec::new("embed", PropType::String, true),
+    PropSpec::new("radius", PropType::Number, false),
+    PropSpec::new("label", PropType::String, false),
 ]);
 
 /// `UiFieldProps`.

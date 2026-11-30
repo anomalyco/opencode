@@ -128,6 +128,9 @@ impl TabScope {
     /// Whether the caller may access tab `id` (`mutate = true` for actions/CDP/cookies/viewport/
     /// downloads/navigation/close; `false` for passive metadata reads).
     pub(super) fn check_tab(&self, app: &App, id: u64, mutate: bool) -> Result<(), String> {
+        if super::super::embeds::is_embed_tab(app, id) {
+            return Err(format!("Browser tab {id} is not accessible via the Browser service."));
+        }
         self.check_local_mcp_allowed(app)?;
         // Third-party plugins may NEVER script, navigate, or attach DevTools to preview/artifact tabs
         // (`notes/review-rd281.md` PR 2 Blocker #1).

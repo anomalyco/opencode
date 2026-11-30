@@ -68,7 +68,7 @@ What a plugin half's setup function receives.
 | `CreateSignal` | `<T...>() -> ScriptSignal<T...>` | A signal this plugin fires itself. |
 | `CreateEditor` | `(initial: string?) -> Editor` | A host-owned text field's content. The n-th editor a setup creates is the same field after a hot reload. |
 | `BindHotState` | `(save: () -> any, load: (state: any) -> ()) -> ()` | Carries plain data across a hot reload: the host calls `save` on the old code and `load` on the new. |
-| `GetService` | `(name) -> <Name>Service` | One of: [`Sessions`](#sessions), [`Models`](#models), [`Server`](#server), [`Servers`](#servers), [`Http`](#http), [`Process`](#process), [`Store`](#store), [`Contracts`](#contracts), [`Console`](#console), [`Toast`](#toast), [`Popover`](#popover), [`Dialog`](#dialog), [`Tabs`](#tabs), [`Menu`](#menu), [`Layout`](#layout), [`Links`](#links), [`Commands`](#commands), [`Theme`](#theme), [`App`](#app), [`System`](#system), [`Notifications`](#notifications), [`Workspace`](#workspace), [`Diff`](#diff), [`Terminal`](#terminal), [`Browser`](#browser), [`Composer`](#composer), [`Office`](#office), [`Updater`](#updater), [`Diagnostics`](#diagnostics), [`Power`](#power), [`Qr`](#qr), [`Images`](#images), [`Video`](#video), [`Audio`](#audio), [`I18n`](#i18n), [`WebSocket`](#websocket), [`Plugins`](#plugins). |
+| `GetService` | `(name) -> <Name>Service` | One of: [`Sessions`](#sessions), [`Models`](#models), [`Server`](#server), [`Servers`](#servers), [`Http`](#http), [`Process`](#process), [`Store`](#store), [`Contracts`](#contracts), [`Console`](#console), [`Toast`](#toast), [`Popover`](#popover), [`Dialog`](#dialog), [`Tabs`](#tabs), [`Menu`](#menu), [`Layout`](#layout), [`Links`](#links), [`Commands`](#commands), [`Theme`](#theme), [`App`](#app), [`System`](#system), [`Notifications`](#notifications), [`Workspace`](#workspace), [`Diff`](#diff), [`Terminal`](#terminal), [`Browser`](#browser), [`Composer`](#composer), [`Office`](#office), [`Updater`](#updater), [`Diagnostics`](#diagnostics), [`Power`](#power), [`Qr`](#qr), [`Images`](#images), [`Video`](#video), [`Audio`](#audio), [`I18n`](#i18n), [`WebSocket`](#websocket), [`Plugins`](#plugins), [`Embeds`](#embeds), [`Windows`](#windows). |
 | `AddCommand` | `(spec: CommandSpec) -> Contribution` | Adds a command to the palette, its keybind and its slash command. |
 | `AddPanel` | `(spec: PanelSpec) -> Contribution` | Adds a panel: tabs in the session's side region. |
 | `AddSetting` | `(spec: SettingSpec) -> Contribution` | Adds a row to Settings › Plugins. |
@@ -86,6 +86,7 @@ What a plugin half's setup function receives.
 | `AddDialog` | `(spec: DialogSpec) -> Contribution` | Adds a modal dialog, opened with `Dialog:Open`. |
 | `AddPopover` | `(spec: PopoverSpec) -> Contribution` | Adds popover content, opened with `Popover:Open` or `ui.flyoutRow`. |
 | `AddMcpTool` | `(spec: McpToolSpec) -> Contribution` | Adds a tool to the app's client MCP server. |
+| `AddWindow` | `(spec: WindowSpec) -> Contribution` | Adds a floating or auxiliary Rune window, opened and managed through the `Windows` service. |
 | `Disposing` | `Signal<()>` | Fires as the half goes away: the plugin turns off, reloads, or its window closes. The host disconnects every connection afterwards. |
 | `FocusChanged` | `Signal<boolean>` | Fires as the window gains or loses focus. |
 
@@ -128,6 +129,7 @@ Every `Add*` method returns a handle the host withdraws with the plugin half. Ca
 | `dialog` | `AddDialog` | window | [`DialogSpec`](#dialogspec) | — |
 | `popover` | `AddPopover` | window | [`PopoverSpec`](#popoverspec) | — |
 | `mcpTool` | `AddMcpTool` | window, app | [`McpToolSpec`](#mcptoolspec) | McpTool |
+| `window` | `AddWindow` | window | [`WindowSpec`](#windowspec) | — Since 1.14. |
 
 ## Services
 
@@ -620,6 +622,38 @@ Server plugin inventory and package update administration. Halves: window, app. 
 | `:CheckUpdatesAsync` | `(target: string?) -> { ServerPluginInfo }` | Checks one or all package plugins for available updates. Returns an empty list if unsupported, offline, or failed. Yields. Since 1.14. |
 | `:UpdateAsync` | `(targets: { string }) -> boolean` | Installs updates for the given package targets and reloads affected locations. Returns false when `targets` is empty, unsupported, offline, or failed. Yields. Since 1.14. |
 
+### Embeds
+
+Isolated live web surfaces owned by this plugin (parity with Desktop's `ctx.embeds.View`). Each embed runs in a private context with no access to user cookies, history, extensions or workspace files, and is closed automatically on plugin dispose or reload. Halves: window. Since 1.14.
+
+| Member | Type | Description |
+|---|---|---|
+| `:Available` | `() -> boolean` | Whether the host's web embed engine is available on this build and platform. |
+| `:CreateAsync` | `(opts: EmbedCreateOptions?) -> string` | Creates an isolated embedded web surface and returns its opaque embed id. Yields. |
+| `:Navigate` | `(id: string, url: string) -> ()` | Navigates embed `id` to `url` after enforcing URL policy (`https://`, loopback `http://`, `about:blank`, or `data:text/html`). |
+| `:Reload` | `(id: string) -> ()` | Reloads embed `id`. |
+| `:Back` | `(id: string) -> ()` | Navigates embed `id` back in its own history. |
+| `:Forward` | `(id: string) -> ()` | Navigates embed `id` forward in its own history. |
+| `:Close` | `(id: string) -> ()` | Closes embed `id` and frees its backing web surface. |
+| `:State` | `(id: string) -> EmbedState` | Current status, URL, title, loading, history and error state of embed `id`. |
+| `:EvalAsync` | `(id: string, js: string) -> any` | Evaluates JavaScript inside this plugin's own embed `id` and returns the JSON-serializable result. Yields. |
+| `.Changed` | `Signal<string>` | Fires with an embed's id when its status, URL, title, loading state or error changes. |
+
+### Windows
+
+Floating and auxiliary Rune windows contributed by this plugin through `ctx:AddWindow`. Halves: window. Since 1.14.
+
+| Member | Type | Description |
+|---|---|---|
+| `:Open` | `(id: string, opts: WindowOpenOptions?) -> ()` | Opens (or focuses and updates) this plugin's contributed window `id`. |
+| `:Close` | `(id: string) -> ()` | Closes this plugin's auxiliary window `id`. |
+| `:IsOpen` | `(id: string) -> boolean` | Whether this plugin's auxiliary window `id` is currently open. |
+| `:SetTitle` | `(id: string, title: string) -> ()` | Updates the title of this plugin's auxiliary window `id`. |
+| `:SetAlwaysOnTop` | `(id: string, alwaysOnTop: boolean) -> ()` | Updates whether this plugin's auxiliary window `id` stays above normal windows. |
+| `:Focus` | `(id: string) -> ()` | Brings this plugin's open auxiliary window `id` to the front. |
+| `:List` | `() -> { WindowInfo }` | Every window contributed by this plugin, with its current title, open state and focus state. |
+| `.Changed` | `Signal<string>` | Fires with a window's id when its open, title, always-on-top or focus state changes. |
+
 ## UI nodes
 
 `ui.*` constructors build host elements straight into the frame's arena. Wrap subtrees in `view:Memo` so unchanged frames call no Luau at all.
@@ -673,6 +707,7 @@ Server plugin inventory and package update administration. Halves: window, app. 
 | `ui.officePages(props: UiOfficePagesProps) -> UiNode` | native | [`UiOfficePagesProps`](#uiofficepagesprops) | A Word document's pages or a deck's slides, fit to the pane's width, with zoom controls. |
 | `ui.officeSheet(props: UiOfficeSheetProps) -> UiNode` | native | [`UiOfficeSheetProps`](#uiofficesheetprops) | A workbook's sheet: its headers and the cells under the scroll position. |
 | `ui.genUi(props: UiGenUiProps) -> UiNode` | native | [`UiGenUiProps`](#uigenuiprops) | An interactive UI outline, from a ```` ```ui ```` code block. |
+| `ui.embed(props: UiEmbedProps) -> UiNode` | native | [`UiEmbedProps`](#uiembedprops) | An isolated embedded web surface created by `Embeds:CreateAsync`, usable in panels, dialogs, slots and auxiliary windows. Since 1.14. |
 
 ### Native nodes
 
@@ -693,6 +728,7 @@ Heavy engines stay native in the host. Luau composes them as opaque nodes and dr
 | `ui.officePages` | Office engines and a GPU vector renderer | Layout, the page column, scenes drawn at the display's scale, near-viewport loading, zoom | Opening the file, its binary placeholder, the words |
 | `ui.officeSheet` | Office engines and a GPU vector renderer | Frames of the sheet drawn as it scrolls, headers, the selection (click, Shift-click, drag, header and corner presses, Excel's keys), copying cells as tab-separated text and an HTML table, and the cell text screen readers read | Opening the file, the sheet tabs, the words |
 | `ui.genUi` | UI outline renderer | Outline parsing, widget primitives and their motion | Which blocks render, through `AddCodeBlock` |
+| `ui.embed` | Embedded browser engine | Out-of-process isolated private web surface, GPU texture sharing, URL policy enforcement and input forwarding | Panel, dialog, slot or floating window composition and embed lifecycle orchestration |
 
 ## Semantic tokens
 
@@ -4247,6 +4283,99 @@ One server plugin entry returned by `Plugins:ListAsync` or `Plugins:CheckUpdates
 | `state` | `string` | Runtime status (`active`, `failed`, or server-provided status). Since 1.14. |
 | `error` | `string?` | Failure description when `state` is `failed`. Since 1.14. |
 | `features` | `ServerPluginFeatures` | Capabilities declared by the plugin. Since 1.14. |
+
+### EmbedCreateOptions
+
+Options for `Embeds:CreateAsync`.
+
+| Field | Type | Description |
+|---|---|---|
+| `url` | `string?` | Initial URL (`https://`, loopback `http://127.0.0.1` / `http://localhost`, `about:blank`, or `data:text/html`). |
+| `html` | `string?` | Inline HTML document rendered inside an isolated private context. |
+| `title` | `string?` | Initial title shown before the document sets one. |
+| `width` | `number?` | Initial logical viewport width in points. |
+| `height` | `number?` | Initial logical viewport height in points. |
+
+### EmbedState
+
+Current state of an embedded web surface returned by `Embeds:State`.
+
+| Field | Type | Description |
+|---|---|---|
+| `status` | `"loading" \| "ready" \| "error" \| "unavailable" \| "closed"` | Embed lifecycle phase. |
+| `url` | `string` | Current document URL. |
+| `title` | `string` | Current document title. |
+| `loading` | `boolean` | Whether a navigation or reload is currently in progress. |
+| `canGoBack` | `boolean` | Whether back history navigation is available. |
+| `canGoForward` | `boolean` | Whether forward history navigation is available. |
+| `error` | `string?` | Last policy refusal or page load error, when present. |
+
+### UiEmbedProps
+
+`ui.embed` props. Renders a plugin-owned isolated web surface inside any panel, dialog, slot or auxiliary window.
+
+Also takes every field of [`UiLayoutProps`](#uilayoutprops).
+
+| Field | Type | Description |
+|---|---|---|
+| `embed` | `string` | Opaque embed id returned by `Embeds:CreateAsync`. |
+| `radius` | `number?` | Corner radius in points. |
+| `label` | `string?` | Accessible name for the embedded web surface. |
+
+### WindowProps
+
+Props passed to a contributed window's `render(view, props)` callback.
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` | Window contribution id. |
+| `title` | `string` | Current window title. |
+| `focused` | `boolean` | Whether this auxiliary window currently holds OS focus. |
+| `width` | `number` | Current logical content width in points. |
+| `height` | `number` | Current logical content height in points. |
+
+### WindowSpec
+
+A floating or auxiliary Rune window contributed with `ctx:AddWindow`.
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` | Window id within the plugin. |
+| `title` | `string` | Initial window title and accessible name. |
+| `width` | `number` | Initial logical content width in points. |
+| `height` | `number` | Initial logical content height in points. |
+| `minWidth` | `number?` | Minimum logical content width in points. |
+| `minHeight` | `number?` | Minimum logical content height in points. |
+| `resizable` | `boolean?` | Whether the user can resize the window. Defaults to `true`. |
+| `alwaysOnTop` | `boolean?` | Keep the window above normal windows. Defaults to `false`. |
+| `frameless` | `boolean?` | Borderless window without OS titlebar chrome. Defaults to `false`. |
+| `transparent` | `boolean?` | Transparent window background for HUDs and floating islands. Defaults to `false`. |
+| `render` | `(view: View, props: WindowProps) -> UiNode?` | Draws the auxiliary window's content. |
+| `onClose` | `(() -> ())?` | Runs when the auxiliary window closes. |
+
+### WindowOpenOptions
+
+Optional placement and chrome overrides for `Windows:Open`.
+
+| Field | Type | Description |
+|---|---|---|
+| `title` | `string?` | Overrides the window title when opening. |
+| `x` | `number?` | Outer X position in logical desktop points. |
+| `y` | `number?` | Outer Y position in logical desktop points. |
+| `width` | `number?` | Initial logical content width in points. |
+| `height` | `number?` | Initial logical content height in points. |
+| `alwaysOnTop` | `boolean?` | Overrides always-on-top state when opening. |
+
+### WindowInfo
+
+Status entry for one contributed window returned by `Windows:List`.
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` | Window contribution id. |
+| `title` | `string` | Current window title. |
+| `open` | `boolean` | Whether the window is currently open. |
+| `focused` | `boolean` | Whether the window currently holds OS focus. |
 
 ## plugin.toml
 

@@ -78,7 +78,7 @@ pub fn build(lua: &Lua, vmx: &std::rc::Rc<Vmx>, t: &Table) -> mlua::Result<()> {
             };
             Ok(match scoped {
                 Some(sid) => app.workspace_panes.browser.session_tabs.get(&sid).map(|ids| ids.iter().copied().filter(|&id| app.workspace_panes.browser.host.tab(id).is_some()).collect()).unwrap_or_default(),
-                None => app.workspace_panes.browser.host.tabs().iter().map(|t| t.id).collect(),
+                None => app.workspace_panes.browser.host.tabs().iter().filter(|t| !super::embeds::is_embed_tab(app, t.id)).map(|t| t.id).collect(),
             })
         })?;
         let out = lua.create_table()?;
@@ -92,7 +92,9 @@ pub fn build(lua: &Lua, vmx: &std::rc::Rc<Vmx>, t: &Table) -> mlua::Result<()> {
         let scope = scope::TabScope::capture(lua);
         let found = with_app("Browser:Get", |app| {
             Ok(id.parse::<u64>().ok().filter(|&id| {
-                app.workspace_panes.browser.host.tab(id).is_some() && scope.check_tab(app, id, false).is_ok()
+                !super::embeds::is_embed_tab(app, id)
+                    && app.workspace_panes.browser.host.tab(id).is_some()
+                    && scope.check_tab(app, id, false).is_ok()
             }))
         })?;
         match found {
@@ -613,7 +615,7 @@ pub fn version(app: &App) -> u64 {
     app.workspace_panes.browser.app_icons.finished().hash(&mut h);
     app.workspace_panes.browser.app_icons.sources.generation().hash(&mut h);
     app.workspace_panes.browser.cookies.counted().hash(&mut h);
-    for t in app.workspace_panes.browser.host.tabs() {
+    for t in app.workspace_panes.browser.host.tabs().iter().filter(|t| !super::embeds::is_embed_tab(app, t.id)) {
         if let Some(d) = &t.device { (&d.preset, d.width, d.height, d.scale.map(f32::to_bits)).hash(&mut h); }
         (t.id, &t.url, &t.title, t.loading, t.can_go_back, t.can_go_forward, t.zoom.to_bits(), t.inspecting, &t.load_error, &t.favicon, &t.refusal, t.rejected).hash(&mut h);
         (t.cursor as u8).hash(&mut h);
@@ -623,7 +625,7 @@ pub fn version(app: &App) -> u64 {
         // A download's step or end: `BrowserTab:Files` reads them.
         t.files.iter().for_each(|f| (&f.id, f.bytes, f.state as u8, &f.error).hash(&mut h));
     }
-    app.workspace_panes.browser.host.focused_tab_id().hash(&mut h);
+    app.workspace_panes.browser.host.focused_tab_id().filter(|&id| !super::embeds::is_embed_tab(app, id)).hash(&mut h);
     app.workspace_panes.browser.overlay.hash_state(&mut h);
     app.workspace_panes.browser.openers.unnamed_ids_sorted().hash(&mut h);
     {
@@ -655,7 +657,7 @@ pub fn pages(app: &App, include_find: bool) -> Vec<(String, u64)> {
         .host
         .tabs()
         .iter()
-        .filter(|t| include_find || scope::tab_visible_to_third_party(app, t.id))
+        .filter(|t| !super::embeds::is_embed_tab(app, t.id) && (include_find || scope::tab_visible_to_third_party(app, t.id)))
         .map(|t| {
             let mut h = std::hash::DefaultHasher::new();
             (&t.url, &t.title, t.loading, t.preview.map(|p| p as u8), &t.refusal, t.rejected, &t.favicon, app.browser_tab_unnamed(t.id)).hash(&mut h);

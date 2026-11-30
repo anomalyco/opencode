@@ -169,12 +169,12 @@ const FONT_FILES: &[&str] = &[
     "CommitMono-700-Italic.otf",
 ];
 #[cfg(bundle_assets)]
-fn fonts() -> &'static [&'static [u8]] {
+pub(crate) fn fonts() -> &'static [&'static [u8]] {
     static MAPPED: std::sync::OnceLock<Vec<&'static [u8]>> = std::sync::OnceLock::new();
     MAPPED.get_or_init(|| FONT_FILES.iter().filter_map(|file| crate::bundle::map(&format!("fonts/{file}"))).collect())
 }
 #[cfg(not(bundle_assets))]
-fn fonts() -> &'static [&'static [u8]] {
+pub(crate) fn fonts() -> &'static [&'static [u8]] {
     FONTS
 }
 /// In a browser, only the fonts the default appearance draws in: the page fetches OpenMono's italic
@@ -473,6 +473,8 @@ pub fn run_native() {
             motion_log.frame(rt);
         })
         .on_close(|s, _| {
+            plugin_host::aux_windows::close_all(s);
+            plugin_host::native::embeds::close_all(s);
             let scheduler = s.kernel.scheduler.clone();
             scheduler.run_close(s);
             s.save_on_close();

@@ -81,7 +81,24 @@ fn contribution(lua: &Lua, vmx: &Rc<Vmx>, kind: ContributionKind, id: String) ->
     t.raw_set(
         "Withdraw",
         lua.create_function(move |_, _: Value| {
+            let on_close = (kind == ContributionKind::Window).then(|| {
+                v.with_contribs(|c: &mut Contribs| {
+                    c.windows
+                        .iter()
+                        .find(|w| w.spec.id == gone)
+                        .and_then(|w| w.f("onClose").cloned())
+                })
+            }).flatten();
             v.with_contribs(|c: &mut Contribs| c.withdraw(kind, &gone));
+            if kind == ContributionKind::Window {
+                super::cx::ask(
+                    &v.half.id,
+                    super::cx::Request::Window(crate::plugin_host::aux_windows::WindowAction::Withdraw {
+                        id: gone.clone(),
+                        on_close,
+                    }),
+                );
+            }
             v.half.epoch.set(v.half.epoch.get() + 1);
             crate::plugin_host::bump();
             Ok(())

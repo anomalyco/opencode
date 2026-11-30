@@ -446,3 +446,31 @@ pub struct McpToolSpec {
     pub input_schema: BTreeMap<String, Value>,
 }
 impl_record!(McpToolSpec, ["name", "description", "inputSchema"], ["call"], []);
+
+/// A floating or auxiliary Rune window contributed with `ctx:AddWindow`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct WindowSpec {
+    /// Window id within the plugin.
+    pub id: String,
+    /// Initial window title and accessible name.
+    pub title: String,
+    /// Initial logical content width in points.
+    pub width: f64,
+    /// Initial logical content height in points.
+    pub height: f64,
+    /// Minimum logical content width in points.
+    pub min_width: Option<f64>,
+    /// Minimum logical content height in points.
+    pub min_height: Option<f64>,
+    /// Whether the user can resize the window. Defaults to `true`.
+    pub resizable: Option<bool>,
+    /// Keep the window above normal windows. Defaults to `false`.
+    pub always_on_top: Option<bool>,
+    /// Borderless window without OS titlebar chrome. Defaults to `false`.
+    pub frameless: Option<bool>,
+    /// Transparent window background for HUDs and floating islands. Defaults to `false`.
+    pub transparent: Option<bool>,
+}
+impl_record!(WindowSpec, ["id", "title", "width", "height", "minWidth", "minHeight", "resizable", "alwaysOnTop", "frameless", "transparent"], ["render", "onClose"], []);

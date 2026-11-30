@@ -295,12 +295,16 @@ fn window(mut w: Window, frame: Option<Frame>, diagnostics: &crate::diagnostics:
             // Before the state is saved: the engine's download has that long to leave its write.
             #[cfg(not(target_arch = "wasm32"))]
             browser_pane::installer::quit();
+            crate::plugin_host::aux_windows::close_all(s);
+            crate::plugin_host::native::embeds::close_all(s);
             s.plugins.restarts.cancel_all();
             let scheduler = s.kernel.scheduler.clone();
             scheduler.run_close(s);
             s.save_on_quit();
         })
         .on_close(|s, _| {
+            crate::plugin_host::aux_windows::close_all(s);
+            crate::plugin_host::native::embeds::close_all(s);
             s.plugins.restarts.cancel_all();
             let scheduler = s.kernel.scheduler.clone();
             scheduler.run_close(s);

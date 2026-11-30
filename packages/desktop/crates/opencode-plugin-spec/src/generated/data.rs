@@ -1430,3 +1430,41 @@ pub struct PickDirectoryOptions {
     pub title: Option<String>,
 }
 impl_record!(PickDirectoryOptions, ["title"], [], []);
+
+/// Options for `Embeds:CreateAsync`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct EmbedCreateOptions {
+    /// Initial URL (`https://`, loopback `http://127.0.0.1` / `http://localhost`, `about:blank`, or `data:text/html`).
+    pub url: Option<String>,
+    /// Inline HTML document rendered inside an isolated private context.
+    pub html: Option<String>,
+    /// Initial title shown before the document sets one.
+    pub title: Option<String>,
+    /// Initial logical viewport width in points.
+    pub width: Option<f64>,
+    /// Initial logical viewport height in points.
+    pub height: Option<f64>,
+}
+impl_record!(EmbedCreateOptions, ["url", "html", "title", "width", "height"], [], []);
+
+/// Optional placement and chrome overrides for `Windows:Open`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct WindowOpenOptions {
+    /// Overrides the window title when opening.
+    pub title: Option<String>,
+    /// Outer X position in logical desktop points.
+    pub x: Option<f64>,
+    /// Outer Y position in logical desktop points.
+    pub y: Option<f64>,
+    /// Initial logical content width in points.
+    pub width: Option<f64>,
+    /// Initial logical content height in points.
+    pub height: Option<f64>,
+    /// Overrides always-on-top state when opening.
+    pub always_on_top: Option<bool>,
+}
+impl_record!(WindowOpenOptions, ["title", "x", "y", "width", "height", "alwaysOnTop"], [], []);
