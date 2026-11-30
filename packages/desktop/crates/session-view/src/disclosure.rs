@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 
 use rune::machine::Effects;
-use rune::{Edge, El, Reveal, Spring, SpringPair, Transition, Tx};
+use rune::{El, Spring, Transition, Tx};
 use rune_knobs::{Group, Knob, Knobs};
 
 use crate::TimelineHost;
@@ -182,16 +182,11 @@ pub fn fold(k: &Knobs) -> Spring {
     Spring::new(k.get(&FOLD_SPEED), 0.0)
 }
 
-/// What a disclosure shows open (a tool's output, a thought), on the fold's spring: it wipes in
-/// from its top while the rows below slide down on the same spring ([`set`], [`toggle`]), and
-/// shutting, wipes back up as its slot closes. `content` needs a key that holds from build to
-/// build.
-pub fn reveal(k: &Knobs, content: El) -> El {
-    let spring = fold(k);
-    let mut t = Transition::reveal(Edge::Top).springs(SpringPair::new(spring, spring)).hold_layout();
-    let wipe = Some(Reveal { edge: Edge::Top, feather: k.get(&FOLD_FEATHER) });
-    (t.insertion.reveal, t.removal.reveal) = (wipe, wipe);
-    content.transition(t)
+/// What a disclosure shows open (a tool's output, a thought, an event list, a question's
+/// answers): mounted and unmounted directly without a reveal transition, so toggling large
+/// sections never animates or scrolls the timeline.
+pub fn reveal(_k: &Knobs, content: El) -> El {
+    content.transition(Transition::none())
 }
 
 /// How long a shut tool group keeps its steps mounted, for the row to fold shut over them:
@@ -222,27 +217,20 @@ pub fn set_open<S: TimelineHost>(s: &mut S, key: &str, open: bool) {
     s.expanded_mut().step(key, if open { Event::Open } else { Event::Shut { default_open: true } });
 }
 
-/// A press handler that opens or shuts `key`, as [`toggle`] flips it, for a disclosure with a
-/// default (`open`: whether it shows open now).
+/// A press handler that opens or shuts `key` immediately without layout or growth motion, as
+/// [`toggle`] flips it, for a disclosure with a default (`open`: whether it shows open now).
 pub fn set<S: TimelineHost>(key: String, open: bool, hold: String) -> impl Fn(&mut S, &mut Tx) + 'static {
     move |s: &mut S, tx: &mut Tx| {
-        tx.motion(fold(s.knobs()));
+        tx.instant();
         set_open(s, &key, !open);
         anchor(s, tx, !open, &hold, &hold);
     }
 }
 
 /// A press handler that opens or shuts `key` without layout or growth motion, keeping `hold` in
-/// place when scrolled up: for a file diff (`packages/session-ui/src/timeline-next/tools/patch.tsx`
-/// `FileAccordionItem`, `packages/ui/src/data-display/accordion/accordion.css`), whose content
-/// mounts and unmounts directly under its header instead of re-running its parent group's fold
-/// glide.
+/// place when scrolled up.
 pub fn set_instant<S: TimelineHost>(key: String, open: bool, hold: String) -> impl Fn(&mut S, &mut Tx) + 'static {
-    move |s: &mut S, tx: &mut Tx| {
-        tx.instant();
-        set_open(s, &key, !open);
-        anchor(s, tx, !open, &hold, &hold);
-    }
+    set(key, open, hold)
 }
 
 /// Steps the open session's follow state with a disclosure opening or shutting, `row` the
@@ -264,12 +252,11 @@ pub fn is_shutting<S: TimelineHost>(s: &S, key: &str) -> bool {
     matches!(s.expanded().get(key), Some(Disclosure::Shutting { until }) if s.clock() < until)
 }
 
-/// A press handler that flips `key`: what it shows folds open or shut ([`reveal`]), the rows
-/// below moving with it on the fold's spring. `hold`, the pressed trigger, holds as [`anchor`]
-/// says.
+/// A press handler that flips `key` immediately without layout or growth motion. `hold`, the
+/// pressed trigger, holds as [`anchor`] says.
 pub fn toggle<S: TimelineHost>(key: String, hold: String) -> impl Fn(&mut S, &mut Tx) + 'static {
     move |s: &mut S, tx: &mut Tx| {
-        tx.motion(fold(s.knobs()));
+        tx.instant();
         let opening = toggle_expanded(s, &key);
         anchor(s, tx, opening, &hold, &hold);
     }

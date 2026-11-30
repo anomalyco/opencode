@@ -111,6 +111,7 @@ fn quote<S: TimelineHost>(s: &S, p: &Pal, id: &str, i: usize, q: &Quote, pending
         .hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
         .instant_changes()
         .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+            tx.instant();
             crate::disclosure::toggle_expanded(s, &key);
             tx.keep_on_screen(row_key.clone());
         })

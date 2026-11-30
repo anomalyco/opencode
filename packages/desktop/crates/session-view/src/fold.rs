@@ -2,7 +2,7 @@
 //! 12 lines shows its first 8, its last lines fading out into a Read more / Show less toggle.
 //! The text is laid out whole and clipped, so copy and select-all still get all of it.
 //!
-//! Opening grows the row downward on the timeline's growth spring with its top held where it
+//! Opening expands the row immediately without layout or growth motion, with its top held where it
 //! is, so a timeline pinned to its end doesn't scroll the prompt's start away. Closing a prompt
 //! whose top is scrolled above the timeline holds the toggle where it was pressed instead.
 
@@ -128,9 +128,10 @@ fn toggle<S: TimelineHost>(p: &Pal, id: &str, open: bool, past: bool) -> El {
         .child(icon(&ic::CHEVRON_DOWN, 16.0).color(p.icon_muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).rotate_motion(rune::Anim::INSTANT))
 }
 
-/// Opens or closes prompt `id`'s fold. The height change rides the growth spring; what holds
+/// Opens or closes prompt `id`'s fold immediately without layout or growth motion; what holds
 /// still is its top, or, closing one whose top is above the timeline, the toggle.
 pub fn flip<S: TimelineHost>(s: &mut S, id: &str, past: bool, tx: &mut Tx) {
+    tx.instant();
     let k = key(id);
     let opening = crate::disclosure::toggle_expanded(s, &k);
     let row = format!("u-{id}");
