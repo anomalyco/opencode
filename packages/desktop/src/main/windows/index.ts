@@ -157,6 +157,22 @@ export const mainWindows = Effect.fn("Window.make")(function* (input: {
       openExternal: (url) => runFork(openExternalURL(url)),
     }).map((step) => create(step.id, step.kind === "adopt" ? step.entry : undefined))
 
+  const cleaned = new Set<string>()
+
+  // A prepared window never joins the window list, so its storage and state file are cleaned when it closes too,
+  // instead of only on the registered window path below.
+  const cleanWindowState = (id: string) => {
+    if (cleaned.has(id)) return
+
+    cleaned.add(id)
+    runFork(
+      Effect.gen(function* () {
+        yield* Effect.try(() => storage.state.clear(windowDataFile(id)))
+        yield* fs.remove(path.join(app.getPath("userData"), windowStateFile(id)), { force: true })
+      }).pipe(Effect.catch((error) => scoped("window", Effect.logError("failed to clean window state", { id, error })))),
+    )
+  }
+
   const create = (id: string = randomUUID(), early?: EarlyWindow, options?: CreateWindowOptions) => {
     const stateFile = path.join(app.getPath("userData"), windowStateFile(id))
     const saved = early?.state ?? resolveWindowState(readWindowState(stateFile), { width: 1280, height: 800 }, displays)
@@ -250,6 +266,9 @@ export const mainWindows = Effect.fn("Window.make")(function* (input: {
       revealDrivers.delete(win)
     })
 
+    // A prepared window is not registered yet, so nothing else cleans up after a cancelled drag.
+    if (options?.persist === false) win.once("closed", () => cleanWindowState(id))
+
     return win
   }
 
@@ -264,14 +283,8 @@ export const mainWindows = Effect.fn("Window.make")(function* (input: {
     win.on("session-end", input.sessionEnding)
     win.on("closed", () => {
       if (!registry.closed(id, isQuitting(input.appState()))) return
-      runFork(
-        Effect.gen(function* () {
-          yield* Effect.try(() => storage.state.clear(windowDataFile(id)))
-          yield* fs.remove(path.join(app.getPath("userData"), windowStateFile(id)), { force: true })
-        }).pipe(
-          Effect.catch((error) => scoped("window", Effect.logError("failed to clean window state", { id, error }))),
-        ),
-      )
+
+      cleanWindowState(id)
     })
     opened.forEach((listener) => listener(win, id))
   }

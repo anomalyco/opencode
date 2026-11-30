@@ -45,7 +45,7 @@ import {
   type StartupEvent,
 } from "./startup/machine"
 import { LoadingSplash } from "./startup/splash"
-import { acceptedLastActiveUrl, getLastActiveUrl } from "./window/route-storage"
+import { acceptedLastActiveUrl, getLastActiveUrl, hasLastActiveUrl } from "./window/route-storage"
 import { DesktopMemoryRouter } from "./window/router"
 
 const offline = { url: "http://127.0.0.1:0" }
@@ -54,10 +54,12 @@ const MigrationStatus = lazy(() => import("./migration-status").then((module) =>
 
 export function DesktopApp(props: { api: ElectronAPI; version: string }) {
   const windowState = { id: props.api.getWindowID(), version: props.version }
+  const bootstrap = props.api.getWindowBootstrap()
 
-  const initialUrl = acceptedLastActiveUrl(
-    props.api.getWindowBootstrap().initialUrl ?? getLastActiveUrl(windowState.id),
-  )
+  // The route a torn-off window was opened with is only its first route: a reload returns to wherever it was.
+  const initialUrl = hasLastActiveUrl(windowState.id)
+    ? getLastActiveUrl(windowState.id)
+    : acceptedLastActiveUrl(bootstrap.initialUrl ?? "/")
 
   const url = new URL(initialUrl, "http://localhost")
   const platform = createDesktopPlatform(props.api, windowState)
@@ -69,7 +71,7 @@ export function DesktopApp(props: { api: ElectronAPI; version: string }) {
     route: currentRoute(url.pathname, url.search),
     // The window was created with the answers the shell gate needs; only a fresh install, which has no
     // onboarding decision yet, asks over IPC and waits for the port.
-    firstLaunch: props.api.getWindowBootstrap().firstLaunchPending,
+    firstLaunch: bootstrap.firstLaunchPending,
   })
 
   const router = (routerProps: BaseRouterProps) => (
