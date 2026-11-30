@@ -517,6 +517,8 @@
     gap: var(--timeline-gap-s);
     padding: 0;
     line-height: var(--line-height-base);
+    -webkit-user-select: text;
+    user-select: text;
 
     [data-slot="question-answer-item"] {
       gap: 4px;
@@ -525,6 +527,8 @@
     [data-slot="question-text"],
     [data-slot="answer-text"] {
       text-box: trim-both text;
+      -webkit-user-select: text;
+      user-select: text;
     }
   }
 
