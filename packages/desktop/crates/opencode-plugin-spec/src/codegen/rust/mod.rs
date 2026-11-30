@@ -15,12 +15,15 @@ pub fn files(c: &Contract) -> Result<Vec<(String, String)>, String> {
     let specs = spec_records(c);
     let (spec_types, data_types): (Vec<&TypeDef>, Vec<&TypeDef>) =
         c.types.iter().filter(|t| t.rust && t.kind == TypeKind::Record).partition(|t| specs.contains(t.name.as_str()));
+    let mid = data_types.len().div_ceil(2);
+    let (data_a, data_b) = data_types.split_at(mid);
     Ok(vec![
         ("mod.rs".to_owned(), module()),
         ("tokens.rs".to_owned(), tokens(c)),
         ("enums.rs".to_owned(), enums(c)),
         ("specs.rs".to_owned(), records(c, "Contribution specs and the records nested in them.", &spec_types)?),
-        ("data.rs".to_owned(), records(c, "Data the host and plugins pass each other.", &data_types)?),
+        ("data.rs".to_owned(), records(c, "Data the host and plugins pass each other (part 1).", data_a)?),
+        ("data_ext.rs".to_owned(), records(c, "Data the host and plugins pass each other (part 2).", data_b)?),
         ("nodes.rs".to_owned(), nodes(c)),
         ("registry.rs".to_owned(), registry(c)),
         ("manifest.rs".to_owned(), manifest(c)?),
@@ -36,11 +39,11 @@ fn head(o: &mut Out, doc: &str) {
 fn module() -> String {
     let mut o = Out::default();
     head(&mut o, "The contract's generated Rust types.");
-    for m in ["data", "enums", "manifest", "nodes", "registry", "specs", "tokens"] {
+    for m in ["data", "data_ext", "enums", "manifest", "nodes", "registry", "specs", "tokens"] {
         o.line(&format!("mod {m};"));
     }
     o.blank();
-    for m in ["data", "enums", "manifest", "nodes", "registry", "specs", "tokens"] {
+    for m in ["data", "data_ext", "enums", "manifest", "nodes", "registry", "specs", "tokens"] {
         o.line(&format!("pub use {m}::*;"));
     }
     o.finish()

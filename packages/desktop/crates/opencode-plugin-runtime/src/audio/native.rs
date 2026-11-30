@@ -14,6 +14,153 @@ use super::AudioSource;
 
 /// Maximum OS voice name length.
 const MAX_VOICE_LEN: usize = 128;
+/// Maximum OS TTS voices returned by `Audio:VoicesAsync`.
+const MAX_VOICES: usize = 512;
+
+/// One installed OS TTS voice returned by `Audio:VoicesAsync`.
+#[derive(Clone, Debug)]
+pub(super) struct VoiceInfo {
+    pub id: String,
+    pub name: String,
+    pub locale: String,
+}
+
+/// Lists installed OS text-to-speech voices on the current platform.
+#[cfg(target_os = "macos")]
+pub(super) fn list_os_voices() -> Vec<VoiceInfo> {
+    let Ok(out) = std::process::Command::new("say").args(["-v", "?"]).output() else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut voices = Vec::new();
+    for line in text.lines() {
+        if voices.len() >= MAX_VOICES {
+            break;
+        }
+        let head = line.split('#').next().unwrap_or("").trim();
+        if head.is_empty() {
+            continue;
+        }
+        let Some(split_at) = head.rfind(char::is_whitespace) else { continue };
+        let name = head[..split_at].trim();
+        let locale = head[split_at..].trim();
+        if name.is_empty() || locale.is_empty() {
+            continue;
+        }
+        voices.push(VoiceInfo {
+            id: name.to_owned(),
+            name: name.to_owned(),
+            locale: locale.to_owned(),
+        });
+    }
+    voices
+}
+
+/// Lists installed OS text-to-speech voices on Windows via `System.Speech`.
+#[cfg(target_os = "windows")]
+pub(super) fn list_os_voices() -> Vec<VoiceInfo> {
+    use std::os::windows::process::CommandExt as _;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let sys_root = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let exe = sys_root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let mut cmd = std::process::Command::new(exe);
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-WindowStyle",
+        "Hidden",
+        "-Command",
+        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8;          Add-Type -AssemblyName System.Speech;          $s = New-Object System.Speech.Synthesis.SpeechSynthesizer;          $s.GetInstalledVoices() | Where-Object { $_.Enabled } | ForEach-Object {            $v = $_.VoiceInfo;            Write-Output ($v.Name + [char]9 + $v.Name + [char]9 + $v.Culture.Name)          }",
+    ]);
+    let Ok(out) = cmd.output() else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut voices = Vec::new();
+    for line in text.lines() {
+        if voices.len() >= MAX_VOICES {
+            break;
+        }
+        let mut cols = line.split('\t');
+        let Some(id) = cols.next().map(str::trim).filter(|s| !s.is_empty()) else { continue };
+        let name = cols.next().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(id);
+        let locale = cols.next().map(str::trim).unwrap_or("");
+        voices.push(VoiceInfo { id: id.to_owned(), name: name.to_owned(), locale: locale.to_owned() });
+    }
+    voices
+}
+
+/// Lists installed OS text-to-speech voices on Linux, matching `run_os_tts` priority
+/// (`spd-say -L` first, then `espeak-ng --voices`, then `espeak --voices`).
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub(super) fn list_os_voices() -> Vec<VoiceInfo> {
+    if let Ok(out) = std::process::Command::new("spd-say").arg("-L").output()
+        && out.status.success()
+    {
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut voices = Vec::new();
+        for line in text.lines().skip(1) {
+            if voices.len() >= MAX_VOICES {
+                break;
+            }
+            // `spd-say -L` prints fixed columns: NAME, LANGUAGE, VARIANT (names may contain spaces).
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let cols: Vec<&str> = trimmed.split_whitespace().collect();
+            if cols.len() >= 3 {
+                let locale = cols[cols.len() - 2];
+                let name = cols[..cols.len() - 2].join(" ");
+                voices.push(VoiceInfo { id: name.clone(), name, locale: locale.to_owned() });
+            } else if cols.len() == 2 {
+                voices.push(VoiceInfo {
+                    id: cols[0].to_owned(),
+                    name: cols[0].to_owned(),
+                    locale: cols[1].to_owned(),
+                });
+            }
+        }
+        if !voices.is_empty() {
+            return voices;
+        }
+    }
+    for bin in ["espeak-ng", "espeak"] {
+        if let Ok(out) = std::process::Command::new(bin).arg("--voices").output()
+            && out.status.success()
+        {
+            let text = String::from_utf8_lossy(&out.stdout);
+            let mut voices = Vec::new();
+            for line in text.lines().skip(1) {
+                if voices.len() >= MAX_VOICES {
+                    break;
+                }
+                let cols: Vec<&str> = line.split_whitespace().collect();
+                if cols.len() >= 4 {
+                    let locale = cols[1];
+                    // Columns: Pty Language Age/Gender VoiceName... File
+                    let name_end = if cols.len() >= 5 { cols.len() - 1 } else { cols.len() };
+                    let name = cols[3..name_end].join(" ");
+                    let id = if cols.len() >= 5 { cols[cols.len() - 1].to_owned() } else { name.clone() };
+                    voices.push(VoiceInfo { id, name, locale: locale.to_owned() });
+                }
+            }
+            if !voices.is_empty() {
+                return voices;
+            }
+        }
+    }
+    Vec::new()
+}
 
 /// Shared cancellation handle for a supervised native subprocess (TTS or Linux audio player).
 /// Keeps `Child` inside the mutex for its entire lifetime so `cancel()` kills and reaps it
@@ -234,6 +381,11 @@ pub(super) fn run_linux_audio(source: AudioSource, volume: f32, cancel: &ProcCan
         AudioSource::File(p) => {
             _temp = None;
             p.to_string_lossy().into_owned()
+        }
+        AudioSource::TempFile(t) => {
+            let Some(s) = t.path_str().map(str::to_owned) else { return false };
+            _temp = Some(t);
+            s
         }
         AudioSource::AuthServer { server, path, ext } => match server.download_audio_temp(&path, &ext) {
             Ok(t) => {

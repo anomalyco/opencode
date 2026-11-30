@@ -180,23 +180,110 @@ fn open_menu(s: &mut App, tx: &mut Tx) {
 const PLUGIN: &str = "app-menu-plugin-";
 
 /// The menu as it stands: a command's item is disabled while the command can't run. Plugins'
-/// items follow each submenu's own, after a separator.
+/// items honor optional `after` placement hints or follow each submenu's own after a separator.
 fn menu(s: &App) -> Menu {
-    let plugin_items = crate::plugin_host::menubar_items();
+    let plugin_items = crate::plugin_host::menubar_items_in(Some(s));
     let menus = MENUS.iter().enumerate().map(|(m, (name, title, rows))| {
         let title = opencode_i18n::I18N.text(*title);
-        let sub = rows.iter().enumerate().fold(Menu::new(title), |menu, (r, row)| match row {
-            None => menu.separator(),
-            Some((title, act, keys)) => menu.item(Item::new(id(m, r), opencode_i18n::I18N.text(*title)).shortcut(label(*keys)).enabled(enabled(s, *act))),
-        });
-        let theirs: Vec<_> = plugin_items.iter().filter(|(menu, _, _, _)| menu.eq_ignore_ascii_case(name)).collect();
-        let sub = if theirs.is_empty() { sub } else { sub.separator() };
-        let sub = theirs.into_iter().fold(sub, |menu, (_, key, title, is_enabled)| menu.item(Item::new(format!("{PLUGIN}{key}"), title.clone()).enabled(*is_enabled)));
+        let theirs: Vec<_> = plugin_items.iter().filter(|e| e.menu.eq_ignore_ascii_case(name)).collect();
+        let mut placed = vec![false; theirs.len()];
+        let make_plugin_item = |e: &crate::plugin_host::contrib::MenubarEntry| {
+            let mut item = Item::new(format!("{PLUGIN}{}", e.key), e.title.clone()).enabled(e.enabled);
+            if let Some(bind) = e.bind.as_deref()
+                && let Ok(kb) = bind.parse::<rune::Keybind>()
+                && let Some(chord) = kb.chords().first().copied()
+            {
+                item = item.shortcut(crate::keymap::label(chord));
+            }
+            item
+        };
+        let place_after_plugin = |sub: &mut Menu, target_key: &str, placed: &mut [bool]| {
+            let mut queue = vec![target_key.to_owned()];
+            while let Some(cur) = queue.pop() {
+                for (idx, entry) in theirs.iter().enumerate() {
+                    if !placed[idx]
+                        && let Some(after) = entry.after.as_deref()
+                        && (after.eq_ignore_ascii_case(&cur)
+                            || cur.rsplit_once('.').is_some_and(|(_, short)| after.eq_ignore_ascii_case(short)))
+                    {
+                        placed[idx] = true;
+                        *sub = std::mem::replace(sub, Menu::new("")).item(make_plugin_item(entry));
+                        queue.push(entry.key.to_owned());
+                    }
+                }
+            }
+        };
+        let mut sub = Menu::new(title);
+        for (r, row) in rows.iter().enumerate() {
+            match row {
+                None => sub = sub.separator(),
+                Some((row_title, act, keys)) => {
+                    sub = sub.item(Item::new(id(m, r), opencode_i18n::I18N.text(*row_title)).shortcut(label(*keys)).enabled(enabled(s, *act)));
+                    let slug = act_slug(*act);
+                    for (idx, entry) in theirs.iter().enumerate() {
+                        if !placed[idx]
+                            && let Some(after) = entry.after.as_deref()
+                            && after.eq_ignore_ascii_case(slug)
+                        {
+                            placed[idx] = true;
+                            sub = sub.item(make_plugin_item(entry));
+                            place_after_plugin(&mut sub, entry.key, &mut placed);
+                        }
+                    }
+                }
+            }
+        }
+        let mut trailing_started = false;
+        for (idx, entry) in theirs.iter().enumerate() {
+            if !placed[idx] {
+                if !trailing_started {
+                    sub = sub.separator();
+                    trailing_started = true;
+                }
+                placed[idx] = true;
+                sub = sub.item(make_plugin_item(entry));
+                place_after_plugin(&mut sub, entry.key, &mut placed);
+            }
+        }
         (m, title, sub)
     });
     menus.fold(Menu::new(opencode_i18n::t!("desktop.menu.app")).standard(W).remembers_focus().group(opencode_i18n::t!("desktop.menu.app")), |menu, (m, title, sub)| {
         menu.submenu(format!("app-menu-{m}"), title, sub)
     })
+}
+
+fn act_slug(act: Act) -> &'static str {
+    match act {
+        Act::NewSession => "new-session",
+        Act::Settings => "settings",
+        Act::NewWindow => "new-window",
+        Act::CloseTab => "close-tab",
+        Act::CloseWindow => "close-window",
+        Act::CloseAll => "close-all",
+        Act::Edit(EditKey::Undo) => "undo",
+        Act::Edit(EditKey::Redo) => "redo",
+        Act::Edit(EditKey::Cut) => "cut",
+        Act::Edit(EditKey::Copy) => "copy",
+        Act::Edit(EditKey::Paste) => "paste",
+        Act::Edit(EditKey::Delete) => "delete",
+        Act::Edit(EditKey::SelectAll) => "select-all",
+        Act::ToggleSidebar => "toggle-sidebar",
+        Act::ToggleTerminal => "toggle-terminal",
+        Act::Reload => "reload",
+        Act::DevTools => "toggle-developer-tools",
+        Act::ActualSize => "actual-size",
+        Act::ZoomIn => "zoom-in",
+        Act::ZoomOut => "zoom-out",
+        Act::FullScreen => "toggle-full-screen",
+        Act::Back => "back",
+        Act::Forward => "forward",
+        Act::PreviousSession => "previous-session",
+        Act::NextSession => "next-session",
+        Act::Minimize => "minimize",
+        Act::Maximize => "maximize",
+        Act::ExportLogs => "export-logs",
+        Act::Open(_) => "open",
+    }
 }
 
 fn id(m: usize, r: usize) -> String {

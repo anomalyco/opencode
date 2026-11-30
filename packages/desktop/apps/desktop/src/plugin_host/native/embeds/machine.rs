@@ -1,7 +1,7 @@
 //! Explicit state machine, strict URL policy, and kernel-slot storage for plugin-owned
 //! embedded web surfaces (`Embeds` service and `ui.embed`).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
@@ -682,9 +682,15 @@ pub struct EmbedEntry {
     pub plugin_id: Rc<str>,
     pub vm_id: Option<u64>,
     pub phase: EmbedPhase,
+    pub background_color: Option<opencode_plugin_spec::ColorSpec>,
+    pub injected_css: BTreeMap<String, String>,
+    pub pending_messages: Vec<String>,
+    pub synced_ready: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub next_msg_poll: Option<Instant>,
 }
 
-/// One in-flight `Embeds:EvalAsync` or inline HTML injection CDP request.
+/// One in-flight `Embeds:EvalAsync`, `CaptureAsync`, HTML injection, or message-drain CDP request.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub struct PendingEmbedCdp {
     pub embed_id: String,
@@ -697,15 +703,24 @@ pub struct PendingEmbedCdp {
 pub enum PendingEmbedCdpKind {
     Eval(Completer),
     HtmlInject,
+    Capture { plugin_id: Rc<str>, vm_id: Option<u64>, done: Completer },
+    DrainMessages,
 }
+
+/// One inbound `Embeds.Message` payload queued for delivery: `(plugin_id, vm_id, embed_id, payload)`.
+pub type InboundEmbedMessage = (Rc<str>, Option<u64>, String, Data);
 
 /// Kernel slot holding every plugin-owned embed for one window (zero fields on `struct App`).
 #[derive(Default)]
 pub struct PluginEmbeds {
     pub next_id: u64,
+    pub next_css_id: Cell<u64>,
     pub entries: BTreeMap<String, EmbedEntry>,
     pub tab_to_embed: HashMap<u64, String>,
     pub pending_cdp: HashMap<u64, PendingEmbedCdp>,
+    pub inbound_messages: Vec<InboundEmbedMessage>,
+    /// Active `Embeds.Message` listener counts per `(plugin_id, vm_id)` (zero when disconnected).
+    pub message_listeners: RefCell<HashMap<(Rc<str>, u64), usize>>,
     /// Embed `tab_id`s rendered by each plugin surface (`"{plugin}:{surface}" -> tab_ids`),
     /// updated only when the render script executes (not on memo hits).
     pub surface_embeds: RefCell<HashMap<(Rc<str>, String), Vec<u64>>>,
@@ -718,6 +733,12 @@ impl PluginEmbeds {
     pub fn alloc_id(&mut self) -> String {
         self.next_id += 1;
         format!("embed-{}", self.next_id)
+    }
+
+    pub fn alloc_css_key(&self) -> String {
+        let next = self.next_css_id.get().wrapping_add(1).max(1);
+        self.next_css_id.set(next);
+        format!("css-{next}")
     }
 
     pub fn is_embed_tab(&self, tab_id: u64) -> bool {

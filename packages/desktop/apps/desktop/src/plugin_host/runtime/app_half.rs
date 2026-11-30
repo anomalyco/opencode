@@ -22,11 +22,13 @@ pub struct AppHalf {
 }
 
 thread_local! {
-    static HALVES: RefCell<Vec<AppHalf>> = const { RefCell::new(Vec::new()) };
+    static HALVES: RefCell<Vec<Rc<AppHalf>>> = const { RefCell::new(Vec::new()) };
     /// The frame clock of the last poll: a second window polling in the same tick skips.
     static POLLED: Cell<f64> = const { Cell::new(f64::NAN) };
     /// Hash of all app halves' menubar items after the last refresh.
     static MENUBAR_SIG: Cell<u64> = const { Cell::new(0) };
+    /// Snapshot of (halves_len, host_epoch, updater_rev) at the last menubar check.
+    static MENUBAR_EPOCH: Cell<Option<(usize, u64, u64)>> = const { Cell::new(None) };
 }
 
 /// Starts plugin `manifest`'s app half from `entry`, unless it runs already.
@@ -45,7 +47,7 @@ pub fn ensure(app: &App, tier: Tier, manifest: &Manifest, files: &[(String, Stri
         console::push(&manifest.id, rune_luau::LogLevel::Error, &format!("app.luau: {}", e.message));
     }
     half.adopt(script.vm_id());
-    HALVES.with_borrow_mut(|h| h.push(AppHalf { script, half, updater_rev: Cell::new(0) }));
+    HALVES.with_borrow_mut(|h| h.push(Rc::new(AppHalf { script, half, updater_rev: Cell::new(0) })));
 }
 
 /// Whether plugin `id`'s app half runs.
@@ -58,6 +60,7 @@ pub fn stop(id: &str) {
     let gone = HALVES.with_borrow_mut(|h| h.iter().position(|a| &*a.half.id == id).map(|i| h.remove(i)));
     if let Some(a) = gone {
         services::reap(&a.half, None);
+        services::notifications::reap_app(id);
         services::store::withdraw_owner(id, Kind::App, None);
     }
 }
@@ -128,30 +131,45 @@ pub fn poll(app: &App, now: f64, tx: &mut Tx) -> bool {
             changed || before != a.half.epoch.get() || (!a.half.owns_redraw && ran)
         })
     });
-    let sig = menubar_sig();
-    if MENUBAR_SIG.get() != sig {
-        MENUBAR_SIG.set(sig);
-        crate::menubar::refresh();
+    let halves_len = HALVES.with_borrow(Vec::len);
+    let epoch = (halves_len, crate::plugin_host::epoch(), updater_rev);
+    if changed || MENUBAR_EPOCH.get() != Some(epoch) {
+        MENUBAR_EPOCH.set(Some(epoch));
+        let sig = menubar_sig(app);
+        if MENUBAR_SIG.get() != sig {
+            MENUBAR_SIG.set(sig);
+            crate::menubar::refresh();
+        }
     }
     changed
 }
 
-fn menubar_sig() -> u64 {
+fn menubar_sig(app: &App) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::hash::DefaultHasher::new();
-    HALVES.with_borrow(|halves| {
-        for a in halves {
-            for item in &a.half.contribs.borrow().menubar_items {
-                item.key.hash(&mut h);
-                item.spec.label.hash(&mut h);
-                item.spec.enabled.hash(&mut h);
-            }
+    let updater_on = crate::updater::shared_enabled();
+    let halves: Vec<Rc<AppHalf>> = HALVES.with_borrow(|hs| hs.clone());
+    for a in &halves {
+        for item in &a.half.contribs.borrow().menubar_items {
+            item.key.hash(&mut h);
+            item.spec.label.hash(&mut h);
+            item.spec.order.hash(&mut h);
+            item.spec.after.hash(&mut h);
+            item.spec.bind.hash(&mut h);
+            let enabled = crate::plugin_host::commands::eval_menubar_enabled(Some(app), &a.script, item, updater_on);
+            enabled.hash(&mut h);
         }
-    });
+    }
     h.finish()
+}
+
+/// Finds a running app half by plugin id without holding the `HALVES` borrow across callbacks.
+pub fn find(id: &str) -> Option<Rc<AppHalf>> {
+    HALVES.with_borrow(|h| h.iter().find(|a| &*a.half.id == id).cloned())
 }
 
 /// Runs `f` on every running app half.
 pub fn each<R>(mut f: impl FnMut(&AppHalf) -> Option<R>) -> Vec<R> {
-    HALVES.with_borrow(|h| h.iter().filter_map(&mut f).collect())
+    let halves: Vec<Rc<AppHalf>> = HALVES.with_borrow(|h| h.clone());
+    halves.iter().filter_map(|a| f(a)).collect()
 }

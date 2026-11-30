@@ -96,8 +96,8 @@ pub enum Request {
     CopyText(String),
     /// Reads an image from the OS/browser clipboard into the plugin's `Images` store (`Audio:ClipboardImageAsync`).
     ReadClipboardImage { done: rune_luau::Completer },
-    /// `session`: the notification's session, which a mute silences.
-    Notify { title: String, body: String, session: Option<String> },
+    /// Actionable deduplicated OS notification (`Notifications:Notify`).
+    Notify(crate::plugin_host::services::notifications::NotifyRequest),
     Menu { anchor: crate::popup::PopupAnchor, menu: crate::popup::Menu, done: rune_luau::Completer },
     /// Native file picker (`Workspace:PickFileAsync`).
     PickFile { options: rune::FileDialogOptions, multiple: bool, done: rune_luau::Completer },

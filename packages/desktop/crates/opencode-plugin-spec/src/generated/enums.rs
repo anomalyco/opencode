@@ -1010,3 +1010,23 @@ string_enum! {
         Renamed = "renamed",
     }
 }
+
+string_enum! {
+    /// Output encoding returned by `AudioCaptureHandle:StopAsync`.
+    pub enum AudioCaptureFormat {
+        /// RIFF/WAVE 16-bit signed PCM container.
+        Wav = "wav",
+        /// Raw little-endian 16-bit signed PCM samples.
+        Pcm16 = "pcm16",
+    }
+}
+
+string_enum! {
+    /// Which notification preference and sound category a plugin notification follows.
+    pub enum NotificationVariant {
+        /// Follows the user's Agent notification and sound preferences.
+        Default = "default",
+        /// Follows the user's Errors notification and sound preferences.
+        Error = "error",
+    }
+}

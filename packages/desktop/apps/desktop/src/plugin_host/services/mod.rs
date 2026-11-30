@@ -18,6 +18,7 @@ pub mod diag;
 mod i18n;
 pub mod images;
 mod net;
+pub mod notifications;
 mod plugins;
 pub mod power;
 #[cfg(feature = "office")]

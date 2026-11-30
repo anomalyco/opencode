@@ -27,6 +27,10 @@ const MAX_SURFACE_BYTES: usize = 64 << 20;
 const MAX_PLUGIN_SURFACES: usize = 64;
 /// Maximum combined RGBA surface bytes held concurrently by one plugin (128 MiB).
 const MAX_PLUGIN_SURFACE_BYTES: usize = 128 << 20;
+/// Maximum VM-scoped encoded images (e.g. `Embeds:CaptureAsync` screenshots) kept per plugin.
+const MAX_PLUGIN_VM_IMAGES: usize = 32;
+/// Maximum combined encoded/decoded bytes for VM-scoped images per plugin (128 MiB).
+const MAX_PLUGIN_VM_IMAGE_BYTES: usize = 128 << 20;
 
 type ReadPool = Arc<Mutex<(VecDeque<(u32, Source)>, usize)>>;
 
@@ -94,6 +98,12 @@ impl Images {
 
     /// Plugin `plugin`'s image from `bytes`: encoded when `width` is 0, else RGBA8. 0 when refused.
     pub fn add(&mut self, plugin: &str, bytes: &[u8], width: u32, height: u32) -> u32 {
+        self.add_with_vm(plugin, None, bytes, width, height)
+    }
+
+    /// Inserts encoded or RGBA image bytes tagged with `vm` so hot reloads reclaim them automatically.
+    /// Enforces a per-plugin entry and byte budget (evicting least-recently-used VM-scoped images).
+    pub fn add_with_vm(&mut self, plugin: &str, vm: Option<u64>, bytes: &[u8], width: u32, height: u32) -> u32 {
         let Some(cache) = self.cache().cloned() else { return 0 };
         if bytes.is_empty() {
             return 0;
@@ -104,9 +114,44 @@ impl Images {
                 return 0;
             }
         }
+        if vm.is_some() {
+            self.evict_vm_images(plugin, bytes.len());
+        }
         let bytes: Arc<[u8]> = bytes.into();
         let image = if width == 0 { cache.load(bytes.clone()) } else { cache.rgba(width, height, bytes.clone()) };
-        self.insert(plugin, None, Load::Decoding { image, bytes }, None)
+        self.insert(plugin, vm, Load::Decoding { image, bytes }, None)
+    }
+
+    fn evict_vm_images(&mut self, plugin: &str, incoming_bytes: usize) {
+        let mut owned: Vec<(u32, u64, usize)> = self
+            .map
+            .iter()
+            .filter(|(_, e)| e.plugin == plugin && e.vm.is_some() && e.source_key.is_none() && !matches!(e.load, Load::Surface { .. }))
+            .map(|(&id, e)| {
+                let sz = match &e.load {
+                    Load::Loaded { size: [w, h], bytes, .. } => {
+                        (*w as usize).saturating_mul(*h as usize).saturating_mul(4).max(bytes.len())
+                    }
+                    Load::Decoding { bytes, .. } => bytes.len(),
+                    _ => 0,
+                };
+                (id, e.last_used.get(), sz)
+            })
+            .collect();
+        let mut total_bytes: usize = owned.iter().map(|(_, _, sz)| *sz).sum();
+        let mut count = owned.len();
+        if count < MAX_PLUGIN_VM_IMAGES && total_bytes.saturating_add(incoming_bytes) <= MAX_PLUGIN_VM_IMAGE_BYTES {
+            return;
+        }
+        owned.sort_by_key(|(_, tick, _)| *tick);
+        for (id, _, sz) in owned {
+            if count < MAX_PLUGIN_VM_IMAGES && total_bytes.saturating_add(incoming_bytes) <= MAX_PLUGIN_VM_IMAGE_BYTES {
+                break;
+            }
+            self.map.remove(&id);
+            count = count.saturating_sub(1);
+            total_bytes = total_bytes.saturating_sub(sz);
+        }
     }
 
     /// Plugin `plugin`'s SVG image, rasterized at twice its own size.

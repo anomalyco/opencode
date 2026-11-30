@@ -8,8 +8,10 @@
 #[allow(unused_imports)]
 pub use opencode_feature_notifications::{
     Ask, CAP, Choice, Coordinator, Kind, Kinds, Note, NotificationReply, NotificationsHost,
-    Notifier, Outcome, Sink, actions, answered, clear_all_extensions, clear_extension, extension_notifications_allowed,
-    host, notify_event, notify_plugin, on_action, poll, post_extension, quitting, seen, take_extension_evicted,
+    Notifier, Outcome, PLUGIN_CAP, PluginNotice, Sink, actions, answered, claim_plugin_notice,
+    clear_all_extensions, clear_extension, clear_plugin_notifications, extension_notifications_allowed,
+    host, notify_event, on_action, poll, post_extension, post_plugin_os, quitting,
+    seen, take_extension_evicted,
 };
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -151,6 +153,11 @@ impl NotificationsHost for App {
     }
 
     fn open_session_from_notification(&mut self, server: &ServerKey, session_id: &str, tx: &mut Tx) {
+        let known = *server == ServerKey::sidecar()
+            || crate::servers::runtime::listed().iter().any(|s| s.key == *server);
+        if !known || crate::servers::runtime::signed_out(server) {
+            return;
+        }
         self.close_settings();
         crate::servers::runtime::switch(self, server);
         self.open(session_id, tx);
@@ -165,10 +172,6 @@ impl NotificationsHost for App {
         }
     }
 
-    fn show_plugin_notification(&mut self, title: String, body: String, _session_id: Option<&str>) {
-        crate::status_toast::say(self, title, body);
-    }
-
     fn on_extension_notification_clicked(&mut self, ext_id: &str, notif_id: &str) {
         self.workspace_panes.browser.host.send_extension_notification_event(
             ext_id.to_owned(),
@@ -176,6 +179,10 @@ impl NotificationsHost for App {
             true,
             true,
         );
+    }
+
+    fn on_plugin_notification_clicked(&mut self, plugin_id: &str, callback_id: &str, tx: &mut Tx) {
+        crate::plugin_host::services::notifications::on_clicked(self, plugin_id, callback_id, tx);
     }
 
     fn takes_extension_clicks(&self) -> bool {

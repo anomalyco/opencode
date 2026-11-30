@@ -229,12 +229,14 @@ pub struct MenubarItemSpec {
     pub label: String,
     /// Ascending order.
     pub order: Option<i64>,
+    /// Optional sibling item id placement hint within the submenu.
+    pub after: Option<String>,
     /// Its accelerator, such as `"mod+,"`.
     pub bind: Option<String>,
-    /// False shows it disabled.
+    /// False shows it disabled. A function makes it dynamic: the host calls it when refreshing or opening the menu.
     pub enabled: Option<bool>,
 }
-impl_record!(MenubarItemSpec, ["menu", "id", "label", "order", "bind", "enabled"], ["run"], []);
+impl_record!(MenubarItemSpec, ["menu", "id", "label", "order", "after", "bind", "enabled"], ["enabled", "run"], []);
 
 /// Opens local links it matches. The matching handler with the highest priority wins.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

@@ -212,6 +212,7 @@ fn busy(app: &App, i: usize, id: &str) -> bool {
         Overlay::Closed => false,
     };
     half.procs.is_busy() || half.sockets.is_busy() || half.watchers.is_busy() || !half.held.borrow().is_empty()
+        || app.plugins.shared.audio.borrow().is_busy_for(id)
         || app.plugins.dialog.as_ref().is_some_and(|d| &*d.plugin == id) || overlay
         || super::app_half::each(|a| {
             (&*a.half.id == id).then(|| {

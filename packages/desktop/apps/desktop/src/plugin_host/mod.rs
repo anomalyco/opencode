@@ -47,7 +47,7 @@ use rune_luau::{Data, Script};
 pub use catalogs::Catalogs;
 pub use commands::{commands, key, run_command, run_slash, slash_commands};
 pub use contrib::{
-    code_block_actions, mcp_call, mcp_tools, mcp_tools_generation, menubar_items, open_link, run_menu_item,
+    code_block_actions, mcp_call, mcp_tools, mcp_tools_generation, menubar_items, menubar_items_in, open_link, run_menu_item,
     run_menubar, server_menu_items, settings_search,
 };
 pub use flyout::{Flyout, FlyoutEvent, Overlay};
@@ -654,6 +654,7 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
     }
 
     fn register(&self, builder: &mut opencode_kernel::KernelBuilder<App>) {
+        builder.register_slot(&services::notifications::PLUGIN_NOTIFICATIONS);
         builder.register_slot(&ui::tooltip::TOOLTIP);
         builder.register_slot(&ui::dnd::DRAG);
         builder.register_slot(&ui::split_pane::SPLIT_PANE);

@@ -26,6 +26,7 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
     let radius = a.number("radius").map(|n| n.max(0.0) as f32).unwrap_or(0.0);
     let label = a.string("label").map(str::to_owned);
     let plugin = cx::rendering().ok_or("ui.embed draws only in a plugin render")?;
+    let dark = a.dark();
     let pal = p(a);
     cx::read(Dep::Embed(plugin.clone(), embed_id.clone()));
     cx::read(Dep::EmbedEngine);
@@ -38,8 +39,13 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
                 label.as_deref().unwrap_or("Web Embed"),
                 "Embed closed or unavailable.",
                 radius,
+                pal.bg_base,
             ));
         };
+        let bg = entry
+            .background_color
+            .map(|c| super::bridge::resolve_bg_color(c, dark))
+            .unwrap_or(pal.bg_base);
         let heading = label
             .as_deref()
             .filter(|s| !s.is_empty())
@@ -93,7 +99,7 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
                     .grow(1.0)
                     .min_h(0.0)
                     .w_full()
-                    .fill(pal.bg_base);
+                    .fill(bg);
                 if let Some(lbl) = label {
                     frame = frame.label(lbl);
                 }
@@ -111,7 +117,7 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
                     browser_pane::EngineStatus::Failed(_) => "Browser engine failed to start.",
                     _ => UNAVAILABLE_MSG,
                 };
-                return Ok(fallback_frame(&pal, &embed_id, heading, detail, radius));
+                return Ok(fallback_frame(&pal, &embed_id, heading, detail, radius, bg));
             }
         }
         let detail = entry.phase.error().unwrap_or(match entry.phase {
@@ -120,7 +126,7 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
             EmbedPhase::Loading { .. } => "Loading embedded surface…",
             _ => "Embedded web surface unavailable.",
         });
-        Ok(fallback_frame(&pal, &embed_id, heading, detail, radius))
+        Ok(fallback_frame(&pal, &embed_id, heading, detail, radius, bg))
     })
     .ok_or_else(|| "ui.embed draws only in a render".to_owned())?
 }
@@ -262,7 +268,7 @@ fn aux_embed_surface(
 }
 
 /// Clean fallback status frame when the web embed engine is unavailable, closed, or refused.
-fn fallback_frame(pal: &Pal, embed_id: &str, heading: &str, detail: &str, radius: f32) -> El {
+fn fallback_frame(pal: &Pal, embed_id: &str, heading: &str, detail: &str, radius: f32, bg: rune::Color) -> El {
     let mut box_el = col()
         .key(format!("plugin-embed-fallback-{embed_id}"))
         .grow(1.0)
@@ -271,7 +277,7 @@ fn fallback_frame(pal: &Pal, embed_id: &str, heading: &str, detail: &str, radius
         .center()
         .padding(20.0)
         .gap(8.0)
-        .fill(pal.bg_base)
+        .fill(bg)
         .border(1.0, pal.border)
         .child(icon(&ic::GLOBE, 20.0).color(pal.icon_muted))
         .child(text(heading.to_owned()).font(UI_MED).color(pal.text).truncate())

@@ -67,6 +67,23 @@ impl TempMediaFile {
         self.0.as_ref().to_str()
     }
 
+    /// Writes in-memory audio bytes (up to 32 MiB) into a private owner-only temporary file
+    /// with an allow-listed audio extension (`wav`, `mp3`, `ogg`, `m4a`, `aac`, `flac`,
+    /// `opus`, `aiff`, `weba`). Dropping the returned handle deletes the file automatically.
+    pub fn from_audio_bytes(bytes: &[u8], ext: &str) -> Result<Self, String> {
+        const MAX_AUDIO_BYTES: usize = 32 * 1024 * 1024;
+        if bytes.is_empty() || bytes.len() > MAX_AUDIO_BYTES {
+            return Err("audio bytes empty or exceed 32 MiB limit".to_owned());
+        }
+        let lower = ext.trim_start_matches('.').to_ascii_lowercase();
+        let safe_ext = ALLOWED_AUDIO_EXTS
+            .iter()
+            .copied()
+            .find(|&e| e == lower)
+            .ok_or_else(|| "unsupported audio extension".to_owned())?;
+        Self::write(bytes, safe_ext)
+    }
+
     pub(crate) fn write(bytes: &[u8], safe_ext: &str) -> Result<Self, String> {
         let dir = private_media_dir()?;
         let mut file = tempfile::Builder::new()

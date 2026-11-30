@@ -284,6 +284,12 @@ export type CommentSide = "old" | "new"
 --- File change status for entries passed to `Diff:FromFiles`.
 export type CustomDiffFileStatus = "added" | "modified" | "deleted" | "renamed"
 
+--- Output encoding returned by `AudioCaptureHandle:StopAsync`.
+export type AudioCaptureFormat = "wav" | "pcm16"
+
+--- Which notification preference and sound category a plugin notification follows.
+export type NotificationVariant = "default" | "error"
+
 -- Opaque host types -------------------------------------------------------------------------------
 
 --- A literal color from `ui.hex("#RRGGBB")` or `ui.hex("#RRGGBBAA")`. Prefer a `SemanticToken`: a literal color does not follow the theme.
@@ -5274,14 +5280,22 @@ export type Link = {
 
 --- A system notification. It follows the user's notification settings.
 export type NotificationSpec = {
+    --- Optional deduplication key. Reusing an id deduplicates repeats and cross-window alerts.
+    id: string?,
     --- The title.
     title: string,
     --- The text under it.
     body: string?,
     --- Clicking it opens this session.
     sessionId: string?,
+    --- Optional server key paired with `sessionId` when clicking the notification.
+    server: string?,
+    --- Follows the user's Agent (`default`) or Errors (`error`) notification preference.
+    variant: NotificationVariant?,
     --- Plays the user's notification sound.
     sound: boolean?,
+    --- Called when the user clicks the OS notification. Cleared automatically on plugin reload or stop.
+    onClick: (() -> ())?,
 }
 
 --- The window's theme.
@@ -5770,10 +5784,56 @@ export type AudioSpeakOptions = {
     rate: number?,
 }
 
---- Options for `Audio:PlayFileAsync`.
+--- Options for `Audio:PlayFileAsync` and `Audio:PlayBytesAsync`.
 export type AudioPlayOptions = {
     --- Audio gain in `[0, 1]`. Defaults to 1.
     volume: number?,
+}
+
+--- An installed OS text-to-speech voice returned by `Audio:VoicesAsync`.
+export type AudioVoice = {
+    --- Platform voice identifier accepted by `Audio:SpeakAsync`.
+    id: string,
+    --- Human-readable voice name.
+    name: string,
+    --- Voice locale tag, such as `en-US` or `en_US`.
+    locale: string,
+}
+
+--- An audio capture device returned by `Audio:ListInputDevicesAsync`.
+export type AudioInputDevice = {
+    --- Device identifier accepted by `Audio:StartCaptureAsync`.
+    id: string,
+    --- Human-readable microphone name.
+    name: string,
+    --- Whether this is the system default input device.
+    isDefault: boolean,
+}
+
+--- Options for `Audio:StartCaptureAsync`.
+export type AudioCaptureOptions = {
+    --- Optional input device id from `Audio:ListInputDevicesAsync`. Defaults to the system default microphone.
+    deviceId: string?,
+    --- Target sample rate in Hz (clamped to 8000..48000). Defaults to 16000.
+    sampleRate: number?,
+    --- Target channel count (1 mono or 2 stereo). Defaults to 1.
+    channels: number?,
+    --- Output buffer encoding (`wav` or `pcm16`). Defaults to `wav`.
+    format: AudioCaptureFormat?,
+    --- Maximum recording duration in seconds (clamped to 1..600). Defaults to 120.
+    maxSeconds: number?,
+}
+
+--- An active microphone capture supervised by the host. Stopped and reaped automatically when the owning plugin reloads or stops.
+export type AudioCaptureHandle = {
+    --- Stops capturing and returns the recorded audio bytes in the requested format (`wav` or `pcm16`). Yields: call it from a handler, a task or a signal callback.
+    StopAsync: (self: AudioCaptureHandle) -> buffer,
+    --- Cancels capturing immediately and discards recorded samples.
+    Cancel: (self: AudioCaptureHandle) -> (),
+    --- Whether the microphone is actively recording.
+    Recording: (self: AudioCaptureHandle) -> boolean,
+    --- Live normalized RMS input level in `[0, 1]`, throttled for VU meters.
+    Level: Signal<number>,
 }
 
 --- An image read from the system clipboard into the plugin's `Images` store.
@@ -6140,10 +6200,12 @@ export type MenubarItemSpec = {
     label: string,
     --- Ascending order.
     order: number?,
+    --- Optional sibling item id placement hint within the submenu.
+    after: string?,
     --- Its accelerator, such as `"mod+,"`.
     bind: string?,
-    --- False shows it disabled.
-    enabled: boolean?,
+    --- False shows it disabled. A function makes it dynamic: the host calls it when refreshing or opening the menu.
+    enabled: (boolean | (() -> boolean))?,
     --- Runs it.
     run: () -> (),
 }
@@ -6888,6 +6950,10 @@ export type EmbedCreateOptions = {
     width: number?,
     --- Initial logical viewport height in points.
     height: number?,
+    --- Optional background color (semantic token or hex) painted behind the embed surface before first load.
+    backgroundColor: Color?,
+    --- Optional initial CSS injected into the embed once its document loads.
+    css: string?,
 }
 
 --- Current state of an embedded web surface returned by `Embeds:State`.
@@ -7748,16 +7814,28 @@ export type VideoService = {
     Changed: Signal<VideoId>,
 }
 
---- Audio clip playback and cross-platform system text-to-speech synthesis. The window half only: `ctx:GetService("Audio")`.
+--- Bidirectional audio: clip and in-memory buffer playback, cross-platform system TTS, and supervised microphone capture. The window half only: `ctx:GetService("Audio")`.
 export type AudioService = {
     --- Speaks `text` using the OS speech synthesizer (macOS `say`, Windows `System.Speech`, Linux `spd-say`/`espeak-ng`). Cancels any prior utterance. Returns true if speech completed, false if cancelled or unavailable. Yields: call it from a handler, a task or a signal callback.
     SpeakAsync: (self: AudioService, text: string, opts: AudioSpeakOptions?) -> boolean,
     --- Immediately stops any in-progress speech utterance started by this plugin.
     StopSpeaking: (self: AudioService) -> (),
+    --- Lists installed OS text-to-speech voices (empty on web builds). Yields: call it from a handler, a task or a signal callback.
+    VoicesAsync: (self: AudioService) -> { AudioVoice },
     --- Plays an audio clip from an `http:`/`https:` URL, server path, plugin-relative file, or workspace-confined file until it ends or is stopped. Returns true if playback completed. Yields: call it from a handler, a task or a signal callback.
     PlayFileAsync: (self: AudioService, src: string, opts: AudioPlayOptions?) -> boolean,
+    --- Plays in-memory audio bytes (WAV, MP3, OGG, M4A, FLAC, or raw PCM16; up to 32 MiB) without writing to the workspace. Returns true if playback completed. Yields: call it from a handler, a task or a signal callback.
+    PlayBytesAsync: (self: AudioService, bytes: buffer | string, mime: string, opts: AudioPlayOptions?) -> boolean,
+    --- Pauses active audio clip playback started by this plugin.
+    Pause: (self: AudioService) -> (),
+    --- Resumes paused audio clip playback started by this plugin.
+    Resume: (self: AudioService) -> (),
     --- Immediately stops any active audio clip playback started by this plugin.
     Stop: (self: AudioService) -> (),
+    --- Lists available microphone input devices (empty on web builds). Yields: call it from a handler, a task or a signal callback.
+    ListInputDevicesAsync: (self: AudioService) -> { AudioInputDevice },
+    --- Starts supervised microphone capture and returns a capture handle, or nil when unavailable. Yields: call it from a handler, a task or a signal callback.
+    StartCaptureAsync: (self: AudioService, opts: AudioCaptureOptions?) -> AudioCaptureHandle?,
 }
 
 --- The plugin's own messages in the interface language, and numbers, dates and lists written the way the app writes them. A plugin's catalogs are `locales/<id>.json` in its folder: flat objects of message keys, the app's format. Both halves: `ctx:GetService("I18n")`.
@@ -7822,8 +7900,18 @@ export type EmbedsService = {
     State: (self: EmbedsService, id: string) -> EmbedState,
     --- Evaluates JavaScript inside this plugin's own embed `id` and returns the JSON-serializable result. Yields: call it from a handler, a task or a signal callback.
     EvalAsync: (self: EmbedsService, id: string, js: string) -> any,
+    --- Injects a scoped stylesheet into this plugin's own embed `id` and returns an opaque `cssKey` for `RemoveCss` (or nil if unavailable).
+    InsertCss: (self: EmbedsService, id: string, css: string) -> string?,
+    --- Removes a previously injected stylesheet identified by `cssKey` from embed `id`.
+    RemoveCss: (self: EmbedsService, id: string, cssKey: string) -> (),
+    --- Dispatches a JSON-serializable message into this plugin's own embed `id` as an `opencode:message` CustomEvent.
+    PostMessage: (self: EmbedsService, id: string, payload: any) -> boolean,
+    --- Captures a screenshot of this plugin's own embed `id` into the plugin's `Images` store and returns its `ImageId`, or nil if unavailable. Yields: call it from a handler, a task or a signal callback.
+    CaptureAsync: (self: EmbedsService, id: string) -> ImageId?,
     --- Fires with an embed's id when its status, URL, title, loading state or error changes.
     Changed: Signal<string>,
+    --- Fires with `(embedId, payload)` when the page inside this plugin's own embed posts a message via `window.opencode.postMessage(payload)`.
+    Message: Signal<string, any>,
 }
 
 --- Floating and auxiliary Rune windows contributed by this plugin through `ctx:AddWindow`. The window half only: `ctx:GetService("Windows")`.

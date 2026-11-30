@@ -515,6 +515,14 @@
       { "value": "modified", "since": "1.15", "doc": "Modified existing file." },
       { "value": "deleted", "since": "1.15", "doc": "Removed file." },
       { "value": "renamed", "since": "1.15", "doc": "Renamed file." }
+    ] },
+    { "name": "AudioCaptureFormat", "rust": true, "doc": "Output encoding returned by `AudioCaptureHandle:StopAsync`.", "values": [
+      { "value": "wav", "since": "1.15", "doc": "RIFF/WAVE 16-bit signed PCM container." },
+      { "value": "pcm16", "since": "1.15", "doc": "Raw little-endian 16-bit signed PCM samples." }
+    ] },
+    { "name": "NotificationVariant", "rust": true, "doc": "Which notification preference and sound category a plugin notification follows.", "values": [
+      { "value": "default", "since": "1.15", "doc": "Follows the user's Agent notification and sound preferences." },
+      { "value": "error", "since": "1.15", "doc": "Follows the user's Errors notification and sound preferences." }
     ] }
   ],
   "types": [
@@ -1374,10 +1382,14 @@
       { "name": "sessionId", "type": "string?", "doc": "The session the link belongs to." }
     ] },
     { "name": "NotificationSpec", "kind": "record", "rust": true, "doc": "A system notification. It follows the user's notification settings.", "fields": [
+      { "name": "id", "type": "string?", "since": "1.15", "doc": "Optional deduplication key. Reusing an id deduplicates repeats and cross-window alerts." },
       { "name": "title", "type": "string", "doc": "The title." },
       { "name": "body", "type": "string?", "doc": "The text under it." },
       { "name": "sessionId", "type": "string?", "doc": "Clicking it opens this session." },
-      { "name": "sound", "type": "boolean?", "doc": "Plays the user's notification sound." }
+      { "name": "server", "type": "string?", "since": "1.15", "doc": "Optional server key paired with `sessionId` when clicking the notification." },
+      { "name": "variant", "type": "NotificationVariant?", "since": "1.15", "doc": "Follows the user's Agent (`default`) or Errors (`error`) notification preference." },
+      { "name": "sound", "type": "boolean?", "doc": "Plays the user's notification sound." },
+      { "name": "onClick", "type": "(() -> ())?", "since": "1.15", "doc": "Called when the user clicks the OS notification. Cleared automatically on plugin reload or stop." }
     ] },
     { "name": "ThemeInfo", "kind": "record", "rust": true, "doc": "The window's theme.", "fields": [
       { "name": "id", "type": "string", "doc": "The theme's key." },
@@ -1622,8 +1634,31 @@
       { "name": "voice", "type": "string?", "since": "1.14", "doc": "Optional platform voice name." },
       { "name": "rate", "type": "number?", "since": "1.14", "doc": "Speech rate multiplier (1.0 is normal speed)." }
     ] },
-    { "name": "AudioPlayOptions", "kind": "record", "doc": "Options for `Audio:PlayFileAsync`.", "fields": [
+    { "name": "AudioPlayOptions", "kind": "record", "doc": "Options for `Audio:PlayFileAsync` and `Audio:PlayBytesAsync`.", "fields": [
       { "name": "volume", "type": "number?", "since": "1.14", "doc": "Audio gain in `[0, 1]`. Defaults to 1." }
+    ] },
+    { "name": "AudioVoice", "kind": "record", "doc": "An installed OS text-to-speech voice returned by `Audio:VoicesAsync`.", "fields": [
+      { "name": "id", "type": "string", "since": "1.15", "doc": "Platform voice identifier accepted by `Audio:SpeakAsync`." },
+      { "name": "name", "type": "string", "since": "1.15", "doc": "Human-readable voice name." },
+      { "name": "locale", "type": "string", "since": "1.15", "doc": "Voice locale tag, such as `en-US` or `en_US`." }
+    ] },
+    { "name": "AudioInputDevice", "kind": "record", "doc": "An audio capture device returned by `Audio:ListInputDevicesAsync`.", "fields": [
+      { "name": "id", "type": "string", "since": "1.15", "doc": "Device identifier accepted by `Audio:StartCaptureAsync`." },
+      { "name": "name", "type": "string", "since": "1.15", "doc": "Human-readable microphone name." },
+      { "name": "isDefault", "type": "boolean", "since": "1.15", "doc": "Whether this is the system default input device." }
+    ] },
+    { "name": "AudioCaptureOptions", "kind": "record", "rust": true, "doc": "Options for `Audio:StartCaptureAsync`.", "fields": [
+      { "name": "deviceId", "type": "string?", "since": "1.15", "doc": "Optional input device id from `Audio:ListInputDevicesAsync`. Defaults to the system default microphone." },
+      { "name": "sampleRate", "type": "integer?", "since": "1.15", "doc": "Target sample rate in Hz (clamped to 8000..48000). Defaults to 16000." },
+      { "name": "channels", "type": "integer?", "since": "1.15", "doc": "Target channel count (1 mono or 2 stereo). Defaults to 1." },
+      { "name": "format", "type": "AudioCaptureFormat?", "since": "1.15", "doc": "Output buffer encoding (`wav` or `pcm16`). Defaults to `wav`." },
+      { "name": "maxSeconds", "type": "integer?", "since": "1.15", "doc": "Maximum recording duration in seconds (clamped to 1..600). Defaults to 120." }
+    ] },
+    { "name": "AudioCaptureHandle", "kind": "object", "doc": "An active microphone capture supervised by the host. Stopped and reaped automatically when the owning plugin reloads or stops.", "members": [
+      { "name": "StopAsync", "kind": "method", "sig": "() -> buffer", "yields": true, "since": "1.15", "doc": "Stops capturing and returns the recorded audio bytes in the requested format (`wav` or `pcm16`)." },
+      { "name": "Cancel", "kind": "method", "sig": "() -> ()", "since": "1.15", "doc": "Cancels capturing immediately and discards recorded samples." },
+      { "name": "Recording", "kind": "method", "sig": "() -> boolean", "since": "1.15", "doc": "Whether the microphone is actively recording." },
+      { "name": "Level", "kind": "signal", "payload": "number", "since": "1.15", "doc": "Live normalized RMS input level in `[0, 1]`, throttled for VU meters." }
     ] },
     { "name": "ClipboardImageResult", "kind": "record", "doc": "An image read from the system clipboard into the plugin's `Images` store.", "fields": [
       { "name": "image", "type": "ImageId", "doc": "Handle in the plugin's `Images` store." },
@@ -1808,8 +1843,9 @@
       { "name": "id", "type": "string", "doc": "Its id within the plugin." },
       { "name": "label", "type": "string", "doc": "Its label." },
       { "name": "order", "type": "integer?", "doc": "Ascending order." },
+      { "name": "after", "type": "string?", "since": "1.15", "doc": "Optional sibling item id placement hint within the submenu." },
       { "name": "bind", "type": "string?", "doc": "Its accelerator, such as `\"mod+,\"`." },
-      { "name": "enabled", "type": "boolean?", "doc": "False shows it disabled." },
+      { "name": "enabled", "type": "(boolean | (() -> boolean))?", "doc": "False shows it disabled. A function makes it dynamic: the host calls it when refreshing or opening the menu." },
       { "name": "run", "type": "() -> ()", "doc": "Runs it." }
     ] },
     { "name": "LinkHandlerSpec", "kind": "record", "rust": true, "official": "LinkHandler", "doc": "Opens local links it matches. The matching handler with the highest priority wins.", "fields": [
@@ -2181,7 +2217,9 @@
       { "name": "html", "type": "string?", "doc": "Inline HTML document rendered inside an isolated private context." },
       { "name": "title", "type": "string?", "doc": "Initial title shown before the document sets one." },
       { "name": "width", "type": "number?", "doc": "Initial logical viewport width in points." },
-      { "name": "height", "type": "number?", "doc": "Initial logical viewport height in points." }
+      { "name": "height", "type": "number?", "doc": "Initial logical viewport height in points." },
+      { "name": "backgroundColor", "type": "Color?", "since": "1.15", "doc": "Optional background color (semantic token or hex) painted behind the embed surface before first load." },
+      { "name": "css", "type": "string?", "since": "1.15", "doc": "Optional initial CSS injected into the embed once its document loads." }
     ] },
     { "name": "EmbedState", "kind": "record", "doc": "Current state of an embedded web surface returned by `Embeds:State`.", "fields": [
       { "name": "status", "type": "\"loading\" | \"ready\" | \"error\" | \"unavailable\" | \"closed\"", "doc": "Embed lifecycle phase." },
@@ -2614,11 +2652,17 @@
       { "name": "Release", "kind": "method", "since": "1.14", "sig": "(video: VideoId) -> ()", "doc": "Stops and releases a video handle immediately." },
       { "name": "Changed", "kind": "signal", "since": "1.14", "payload": "VideoId", "doc": "Fires with the handle ID whenever an open video's playback state or metadata changes." }
     ] },
-    { "name": "Audio", "halves": ["window"], "since": "1.14", "doc": "Audio clip playback and cross-platform system text-to-speech synthesis.", "members": [
+    { "name": "Audio", "halves": ["window"], "since": "1.14", "doc": "Bidirectional audio: clip and in-memory buffer playback, cross-platform system TTS, and supervised microphone capture.", "members": [
       { "name": "SpeakAsync", "kind": "method", "since": "1.14", "yields": true, "sig": "(text: string, opts: AudioSpeakOptions?) -> boolean", "doc": "Speaks `text` using the OS speech synthesizer (macOS `say`, Windows `System.Speech`, Linux `spd-say`/`espeak-ng`). Cancels any prior utterance. Returns true if speech completed, false if cancelled or unavailable." },
       { "name": "StopSpeaking", "kind": "method", "since": "1.14", "sig": "() -> ()", "doc": "Immediately stops any in-progress speech utterance started by this plugin." },
+      { "name": "VoicesAsync", "kind": "method", "since": "1.15", "yields": true, "sig": "() -> { AudioVoice }", "doc": "Lists installed OS text-to-speech voices (empty on web builds)." },
       { "name": "PlayFileAsync", "kind": "method", "since": "1.14", "yields": true, "sig": "(src: string, opts: AudioPlayOptions?) -> boolean", "doc": "Plays an audio clip from an `http:`/`https:` URL, server path, plugin-relative file, or workspace-confined file until it ends or is stopped. Returns true if playback completed." },
-      { "name": "Stop", "kind": "method", "since": "1.14", "sig": "() -> ()", "doc": "Immediately stops any active audio clip playback started by this plugin." }
+      { "name": "PlayBytesAsync", "kind": "method", "since": "1.15", "yields": true, "sig": "(bytes: buffer | string, mime: string, opts: AudioPlayOptions?) -> boolean", "doc": "Plays in-memory audio bytes (WAV, MP3, OGG, M4A, FLAC, or raw PCM16; up to 32 MiB) without writing to the workspace. Returns true if playback completed." },
+      { "name": "Pause", "kind": "method", "since": "1.15", "sig": "() -> ()", "doc": "Pauses active audio clip playback started by this plugin." },
+      { "name": "Resume", "kind": "method", "since": "1.15", "sig": "() -> ()", "doc": "Resumes paused audio clip playback started by this plugin." },
+      { "name": "Stop", "kind": "method", "since": "1.14", "sig": "() -> ()", "doc": "Immediately stops any active audio clip playback started by this plugin." },
+      { "name": "ListInputDevicesAsync", "kind": "method", "since": "1.15", "yields": true, "sig": "() -> { AudioInputDevice }", "doc": "Lists available microphone input devices (empty on web builds)." },
+      { "name": "StartCaptureAsync", "kind": "method", "since": "1.15", "yields": true, "sig": "(opts: AudioCaptureOptions?) -> AudioCaptureHandle?", "doc": "Starts supervised microphone capture and returns a capture handle, or nil when unavailable." }
     ] },
     { "name": "I18n", "halves": ["window", "app"], "doc": "The plugin's own messages in the interface language, and numbers, dates and lists written the way the app writes them. A plugin's catalogs are `locales/<id>.json` in its folder: flat objects of message keys, the app's format.", "members": [
       { "name": "T", "kind": "method", "sig": "(key: string, args: { [string]: any }?) -> string", "doc": "Message `key` in the interface language, else in `locales/en.json`, else the key itself. `{{name}}` placeholders take `args`, and a missing one reads empty. With a number `args.count`, the form `key.<category>` for the count's plural category is used when the catalog has it, else `key.other`, else `key`." },
@@ -2651,7 +2695,12 @@
       { "name": "Close", "kind": "method", "sig": "(id: string) -> ()", "doc": "Closes embed `id` and frees its backing web surface." },
       { "name": "State", "kind": "method", "sig": "(id: string) -> EmbedState", "doc": "Current status, URL, title, loading, history and error state of embed `id`." },
       { "name": "EvalAsync", "kind": "method", "sig": "(id: string, js: string) -> any", "yields": true, "doc": "Evaluates JavaScript inside this plugin's own embed `id` and returns the JSON-serializable result." },
-      { "name": "Changed", "kind": "signal", "payload": "string", "doc": "Fires with an embed's id when its status, URL, title, loading state or error changes." }
+      { "name": "InsertCss", "kind": "method", "since": "1.15", "sig": "(id: string, css: string) -> string?", "doc": "Injects a scoped stylesheet into this plugin's own embed `id` and returns an opaque `cssKey` for `RemoveCss` (or nil if unavailable)." },
+      { "name": "RemoveCss", "kind": "method", "since": "1.15", "sig": "(id: string, cssKey: string) -> ()", "doc": "Removes a previously injected stylesheet identified by `cssKey` from embed `id`." },
+      { "name": "PostMessage", "kind": "method", "since": "1.15", "sig": "(id: string, payload: any) -> boolean", "doc": "Dispatches a JSON-serializable message into this plugin's own embed `id` as an `opencode:message` CustomEvent." },
+      { "name": "CaptureAsync", "kind": "method", "since": "1.15", "sig": "(id: string) -> ImageId?", "yields": true, "doc": "Captures a screenshot of this plugin's own embed `id` into the plugin's `Images` store and returns its `ImageId`, or nil if unavailable." },
+      { "name": "Changed", "kind": "signal", "payload": "string", "doc": "Fires with an embed's id when its status, URL, title, loading state or error changes." },
+      { "name": "Message", "kind": "signal", "since": "1.15", "payload": "string, any", "doc": "Fires with `(embedId, payload)` when the page inside this plugin's own embed posts a message via `window.opencode.postMessage(payload)`." }
     ] },
     { "name": "Windows", "halves": ["window"], "since": "1.14", "doc": "Floating and auxiliary Rune windows contributed by this plugin through `ctx:AddWindow`.", "members": [
       { "name": "Open", "kind": "method", "sig": "(id: string, opts: WindowOpenOptions?) -> ()", "doc": "Opens (or focuses and updates) this plugin's contributed window `id`." },

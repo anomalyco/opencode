@@ -14,6 +14,7 @@
 
 pub mod actions;
 pub mod host;
+pub mod plugin;
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -24,6 +25,7 @@ use serde_json::Value;
 
 pub use actions::{Ask, Choice, Outcome};
 pub use host::{NotificationReply, NotificationsHost};
+pub use plugin::{PLUGIN_CAP, PluginNotice, claim_plugin_notice, clear_plugin_notifications, post_plugin_os};
 pub use opencode_runtime::{NotifyKind, NotifyKind as Kind, NotifyKinds, NotifyKinds as Kinds};
 
 /// Desktop's `MAX_ACTIVE_NOTIFICATIONS`.
@@ -132,6 +134,12 @@ pub struct Coordinator {
     ext_shown: VecDeque<(String, String, String, String)>,
     /// Extension toasts the cap pushed out, (window, extension id, notification id), until that window's poll.
     ext_evicted: Vec<(String, String, String)>,
+    /// Plugin OS notifications, oldest first: `(os_id, plugin_id, window_id)`.
+    pub(crate) plugin_shown: VecDeque<(String, String, String)>,
+    /// Deduplication keys claimed by `Notifications:Notify({ id = ... })` across windows/repeats.
+    pub(crate) plugin_claimed: VecDeque<String>,
+    /// Sequence counter for plugin notifications without an explicit `id`.
+    pub(crate) plugin_seq: u64,
 }
 
 /// Browser-extension toasts the app keeps in the system's list at once, across all extensions.
@@ -204,10 +212,11 @@ impl Notifier {
             return;
         };
         COORDINATOR.with_borrow_mut(|c| {
-            let before = c.shown.len() + c.ext_shown.len();
+            let before = c.shown.len() + c.ext_shown.len() + c.plugin_shown.len();
             c.shown.retain(|(shown, _)| shown != id);
             c.ext_shown.retain(|(shown, ..)| shown != id);
-            if c.shown.len() + c.ext_shown.len() != before {
+            c.plugin_shown.retain(|(shown, ..)| shown != id);
+            if c.shown.len() + c.ext_shown.len() + c.plugin_shown.len() != before {
                 sink.remove(id);
             }
         });
@@ -301,6 +310,9 @@ pub fn quitting(host: &mut dyn NotificationsHost) {
             !ends
         });
         for (id, ..) in c.ext_shown.drain(..) {
+            sink.remove(&id);
+        }
+        for (id, ..) in c.plugin_shown.drain(..) {
             sink.remove(&id);
         }
     });
@@ -459,19 +471,6 @@ pub fn notify_event(host: &mut dyn NotificationsHost, ty: &str, data: &Value, si
     true
 }
 
-/// Delivers a plugin's notification (`Notifications:Notify`): skipped when `session` is muted
-/// (itself or through its root), otherwise handed to [`NotificationsHost::show_plugin_notification`].
-/// Returns `true` when shown.
-pub fn notify_plugin(host: &mut dyn NotificationsHost, title: String, body: String, session: Option<&str>) -> bool {
-    if let Some(id) = session
-        && host.is_session_silenced(id)
-    {
-        return false;
-    }
-    host.show_plugin_notification(title, body, session);
-    true
-}
-
 /// Answers an actionable toast click (`permission` decision or `question` reply) against `host`.
 pub fn on_action(host: &mut dyn NotificationsHost, click: &mut rune_notify::Click) -> actions::Outcome {
     actions::act(host, click)
@@ -488,6 +487,26 @@ pub fn poll(host: &mut dyn NotificationsHost, tx: &mut Tx) -> bool {
     }
     let mut opened = false;
     for mut click in actions::take(host) {
+        if click.get("kind") == Some("plugin") {
+            let plugin_id = click.get("plugin_id").unwrap_or("").to_owned();
+            let callback_id = click.get("callback_id").unwrap_or("").to_owned();
+            let session = click.get("session").unwrap_or("").to_owned();
+            let from = click.get("server").unwrap_or("").to_owned();
+            if host.is_live() {
+                host.activate_window(click.activation_token());
+            }
+            host.notifier_mut().take_out(&click.id);
+            if !session.is_empty() {
+                let own_base = host.own_server_base();
+                let server = click_server(own_base.as_deref(), &from);
+                host.open_session_from_notification(&server, &session, tx);
+            }
+            if !plugin_id.is_empty() && !callback_id.is_empty() {
+                host.on_plugin_notification_clicked(&plugin_id, &callback_id, tx);
+            }
+            opened = true;
+            continue;
+        }
         if click.get("kind") == Some("extension") {
             let ext_id = click.get("ext_id").unwrap_or("").to_owned();
             let notif_id = click.get("ext_notif_id").unwrap_or("").to_owned();

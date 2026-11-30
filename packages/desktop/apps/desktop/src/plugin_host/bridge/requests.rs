@@ -337,9 +337,7 @@ fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, tx: &mut Tx
                 done.complete(result);
             });
         }
-        // A muted session, or one under a muted root, shows nothing (`host-apis.tsx`'s notify).
-        Request::Notify { session: Some(id), .. } if crate::session_menu::preferences::silenced(app, crate::servers::runtime::active(app), &id) => {}
-        Request::Notify { title, body, .. } => app.toast_say(title, body),
+        Request::Notify(req) => crate::plugin_host::services::notifications::deliver(app, plugin, req),
         Request::Menu { anchor, menu, done } => {
             let done = RefCell::new(Some(done));
             crate::popup::open(app, menu, anchor, tx, move |_: &mut App, picked: Option<&str>, _: &mut Tx| {
