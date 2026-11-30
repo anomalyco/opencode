@@ -5,6 +5,7 @@ pub use opencode_feature_workspace_tools::home_search::*;
 
 use opencode_kit::client::Server;
 use opencode_kit::model::{Project, SessionInfo};
+use opencode_kit::servers::ServerKey;
 use rune::{El, Key, KeyEvent, Play, TextEdit, Tx, col};
 use session_view::palette::Pal;
 
@@ -48,6 +49,10 @@ impl HomeSearchHost for App {
             Source::Live { server, .. } => Some(server.clone()),
             Source::Fixture => None,
         }
+    }
+
+    fn home_server(&self) -> ServerKey {
+        crate::projects::home::server(self)
     }
 
     fn home_search_scope(&self) -> (String, bool) {
@@ -189,6 +194,92 @@ impl App {
 
     pub fn poll_home_search(&mut self, tx: &mut Tx) -> bool {
         opencode_feature_workspace_tools::home_search::poll_home_search(self, tx)
+    }
+
+    /// Removes `ids` locally from Home's selected-project cache and exact-id lookup for `server`
+    /// without starting a refetch (used during optimistic delete hide and archive).
+    pub(crate) fn hide_home_project_sessions(&mut self, server: &ServerKey, ids: &[String]) -> bool {
+        if ids.is_empty() {
+            return false;
+        }
+        let hs = self.kernel.slots.untracked(&HOME_SEARCH);
+        let has_exact = hs.search.exact().is_some_and(|s| ids.iter().any(|id| id == &s.id))
+            || hs.loaded.iter().any(|s| ids.iter().any(|id| id == &s.id))
+            || matches!(&hs.search.status, Status::LookingUp { id, .. } if ids.iter().any(|g| g == id));
+        if !hs.project_sessions.affects(server) && !has_exact {
+            return false;
+        }
+        let hs = self.kernel.slots.get_mut(&HOME_SEARCH);
+        hs.project_sessions.remove(server, ids) | hs.forget_exact(ids)
+    }
+
+    /// Marks Home's selected-project session cache for `server` stale so the next Home poll
+    /// refetches (`projectSessionsQuery` invalidation).
+    pub(crate) fn invalidate_home_project_sessions(&mut self, server: &ServerKey) {
+        if self.kernel.slots.untracked(&HOME_SEARCH).project_sessions.affects(server) {
+            self.kernel.slots.get_mut(&HOME_SEARCH).project_sessions.invalidate(server);
+        }
+    }
+
+    /// Updates a renamed session's title inside Home's selected-project cache for `server`.
+    pub(crate) fn rename_home_project_session(&mut self, server: &ServerKey, id: &str, title: &str) -> bool {
+        if !self.kernel.slots.untracked(&HOME_SEARCH).project_sessions.affects(server) {
+            return false;
+        }
+        self.kernel.slots.get_mut(&HOME_SEARCH).project_sessions.rename(server, id, title)
+    }
+
+    /// Keeps Home's selected-project session cache aligned with server SSE session lifecycle
+    /// events (`session.deleted`, `session.archived`, `session.unarchived`, `session.created`,
+    /// `session.renamed`, `session.moved`).
+    pub(crate) fn sync_home_project_sessions_event(
+        &mut self,
+        server: &ServerKey,
+        ty: &str,
+        data: &serde_json::Value,
+        deleted: &[String],
+    ) -> bool {
+        let sid = data["sessionID"].as_str().unwrap_or("");
+        match ty {
+            "session.deleted" => {
+                let single = (!sid.is_empty()).then(|| [sid.to_owned()]);
+                let ids: &[String] = if !deleted.is_empty() {
+                    deleted
+                } else if let Some(one) = single.as_ref() {
+                    one
+                } else {
+                    &[]
+                };
+                let changed = self.hide_home_project_sessions(server, ids);
+                self.invalidate_home_project_sessions(server);
+                changed
+            }
+            "session.archived" => {
+                let changed = if sid.is_empty() {
+                    false
+                } else {
+                    self.hide_home_project_sessions(server, &[sid.to_owned()])
+                };
+                self.invalidate_home_project_sessions(server);
+                changed
+            }
+            "session.unarchived" | "session.moved" => {
+                self.invalidate_home_project_sessions(server);
+                false
+            }
+            "session.created" if data["parentID"].is_null() => {
+                self.invalidate_home_project_sessions(server);
+                false
+            }
+            "session.renamed" if !sid.is_empty() => {
+                if let Some(title) = data["title"].as_str() {
+                    self.rename_home_project_session(server, sid, title)
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        }
     }
 }
 

@@ -9,6 +9,7 @@ use std::collections::HashMap;
 
 use opencode_kit::client::Server;
 use opencode_kit::model::{self, Project, SessionInfo};
+use opencode_kit::servers::ServerKey;
 use opencode_search::query::{Highlight, cycle};
 use rune::machine::{Attempt, Effects, Seq};
 use rune::{Key, KeyEvent, Latest, TextEdit, Tx, Waker};
@@ -64,6 +65,10 @@ pub trait HomeSearchHost: opencode_kernel::AppEnv {
     }
     fn live_server(&self) -> Option<Server>;
 
+    /// Server currently focused by Home.
+    fn home_server(&self) -> ServerKey {
+        ServerKey::sidecar()
+    }
     /// Current Home search scope key (`"<server>\0<directory>"`) and whether the focused server is
     /// live and healthy.
     fn home_search_scope(&self) -> (String, bool);
@@ -146,6 +151,8 @@ pub enum Event<'a> {
     Resolved { attempt: Attempt, session: Option<Box<SessionInfo>> },
     /// `lookup.timed-out` once the clock reaches `now`.
     Tick { now: f64 },
+    /// One or more sessions were deleted, hidden, or archived: drop a matching exact lookup.
+    Forget { ids: &'a [String] },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -214,6 +221,17 @@ impl Search {
                 self.status = Status::Idle;
                 Effects::one(Effect::Abort)
             }
+            Event::Forget { ids } => match &self.status {
+                Status::Found(session) if ids.iter().any(|id| id == &session.id) => {
+                    self.status = Status::Idle;
+                    Effects::none()
+                }
+                Status::LookingUp { id, .. } if ids.iter().any(|gone| gone == id) => {
+                    self.status = Status::Idle;
+                    Effects::one(Effect::Abort)
+                }
+                _ => Effects::none(),
+            },
         }
     }
 
@@ -318,6 +336,19 @@ impl HomeSearch {
     /// The query changed: the first result lights (search-machine.ts:87).
     pub fn query_changed(&mut self) {
         self.active.clear();
+    }
+
+    /// Drops any exact-id search match (or in-flight lookup) matching `ids`.
+    pub fn forget_exact(&mut self, ids: &[String]) -> bool {
+        let before = self.search.mark();
+        for effect in self.search.step(Event::Forget { ids }) {
+            if matches!(effect, Effect::Abort) {
+                self.lookup.cancel();
+            }
+        }
+        let prev_len = self.loaded.len();
+        self.loaded = self.search.exact().cloned().into_iter().collect();
+        self.search.mark() != before || self.loaded.len() != prev_len
     }
 }
 
@@ -447,7 +478,7 @@ pub fn home_roots<'a>(host: &'a dyn HomeSearchHost, selected: Option<&Project>) 
     let selected = selected.cloned();
     host.merged_roots_with(extra)
         .into_iter()
-        .filter(move |ses| selected.as_ref().is_none_or(|proj| host.session_in_project(ses, proj)))
+        .filter(move |ses| ses.archived.is_none() && selected.as_ref().is_none_or(|proj| host.session_in_project(ses, proj)))
 }
 
 /// Opens result `id`, closing the search; a session only its messages matched opens with Find
@@ -583,6 +614,7 @@ pub fn poll_home_search(host: &mut dyn HomeSearchHost, tx: &mut Tx) -> bool {
     }
     let (scope, connected) = host.home_search_scope();
     let project_target = host.home_selected().map(|proj| crate::home_project_sessions::Target {
+        server: host.home_server(),
         scope: scope.clone(),
         directories: host.project_directories(proj),
     });

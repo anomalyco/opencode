@@ -279,6 +279,8 @@ pub fn delete(s: &mut App, uids: &[String]) {
             }
             let hidden: Vec<_> = s.sessions.iter().filter(|x| tree.contains(&x.id)).cloned().collect();
             s.sessions.retain(|x| !tree.contains(&x.id));
+            s.hide_home_project_sessions(&server, &tree);
+            s.session_search.invalidate();
             hidden
         });
         gone.push((server, id, hidden.unwrap_or_default()));

@@ -201,6 +201,8 @@ pub struct Done {
     pub transcript: bool,
     pub renamed: bool,
     pub project: bool,
+    /// Session and descendant IDs removed by `session.deleted`.
+    pub deleted: Vec<String>,
 }
 
 /// A session-scoped live event that changes what the open timeline shows, its tail included: a
@@ -366,6 +368,10 @@ impl App {
         }
         done.selected = self.apply_selected(ty, data, &sid);
         done.info = done.selected.is_some() | self.apply_created(ty, data, &sid, now) | self.apply_archive(ty, data, &sid);
+        if ty == "session.deleted" && !sid.is_empty() {
+            let (removed, deleted) = self.apply_deleted(&sid);
+            (done.info, done.deleted) = (done.info | removed, deleted);
+        }
         if ty == "session.usage.updated" {
             done.info |= self.usage_updated(&sid, data["cost"].as_f64());
         }
@@ -581,7 +587,10 @@ impl App {
         changed |= done.info;
         // What the tab saved of its session (its folder) follows the move.
         if ty == "session.moved" && done.info { self.note_tab_titles(); }
-        if matches!(ty, "session.archived" | "session.unarchived") { self.session_search.invalidate(); }
+        if matches!(ty, "session.archived" | "session.unarchived" | "session.deleted") { self.session_search.invalidate(); }
+        if matches!(ty, "session.deleted" | "session.archived" | "session.unarchived" | "session.created" | "session.renamed" | "session.moved") {
+            changed |= self.sync_home_project_sessions_event(&crate::servers::runtime::active(self).clone(), ty, data, &done.deleted);
+        }
         if ty == "session.text.delta" && self.shows_transcript(&sid) {
             crate::telemetry::streamed(&self.window.id, &sid, data);
         }

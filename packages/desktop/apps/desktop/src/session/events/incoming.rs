@@ -39,21 +39,36 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 if matches!(e.ty.as_str(), "session.deleted" | "session.archived") {
                     s.record_inbox_shown();
                 }
-                let gone = e.ty == "session.deleted" && e.data["sessionID"].as_str().is_some_and(|id| s.route == Route::here(id.to_owned()));
+                let open_deleted = (e.ty == "session.deleted")
+                    .then(|| {
+                        let Route::Session { id: open, server } = &*s.route else { return None };
+                        if *server != crate::servers::runtime::current() {
+                            return None;
+                        }
+                        let sid = e.data["sessionID"].as_str()?;
+                        (open == sid || e.done.deleted.iter().any(|d| d == open)).then(|| open.clone())
+                    })
+                    .flatten();
+                let gone = open_deleted.is_some();
                 let reacted = s.react_live(e, tx);
                 let mut moved = false;
                 if e.ty == "session.deleted" && let Some(id) = e.data["sessionID"].as_str() {
                     let server = crate::servers::runtime::active(s).clone();
+                    if let Some(archive) = s.sidebar_inbox.archives.get_mut(&server) {
+                        archive.list.retain(|a| a.id != id && !e.done.deleted.iter().any(|d| d == &a.id));
+                    }
                     s.close_browser_tabs_for_session(id);
                     crate::session_menu::unread::set(s, &server, id, false);
                     crate::session_menu::preferences::forget(s, &server, id);
                     crate::pickers::saved::forget(s, id);
-                    moved = s.on_server_inbox_removed(&server, id, false, tx);
+                    moved = s.on_server_inbox_removed(&server, id, &e.done.deleted, false, tx);
                 } else if e.ty == "session.archived" && let Some(id) = e.data["sessionID"].as_str() {
                     let server = crate::servers::runtime::active(s).clone();
-                    moved = s.on_server_inbox_removed(&server, id, true, tx);
+                    moved = s.on_server_inbox_removed(&server, id, &[], true, tx);
                 }
-                if gone && !moved && let Some(id) = e.data["sessionID"].as_str() && s.route == Route::here(id.to_owned()) { crate::session_state::missing(s, id, tx); }
+                if let Some(open_id) = open_deleted && !moved && s.route == Route::here(open_id.clone()) {
+                    crate::session_state::missing(s, &open_id, tx);
+                }
                 reacted | gone | moved
             }
             crate::events::Heard::Message(m) => message(s, (**m).clone(), tx),
@@ -410,6 +425,29 @@ fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
         }
     }
     true
+}
+
+impl App {
+    /// Removes `sid` and any descendant subagents from the server's shared session data when
+    /// `session.deleted` arrives over SSE. Returns `(removed_any, deleted_ids)` where
+    /// `deleted_ids` always begins with `sid` plus any descendants found in `self.sessions`.
+    pub(super) fn apply_deleted(&mut self, sid: &str) -> (bool, Vec<String>) {
+        let mut gone = vec![sid.to_owned()];
+        let mut at = 0;
+        while at < gone.len() {
+            let parent = gone[at].clone();
+            gone.extend(self.sessions.iter().filter(|s| s.parent.as_deref() == Some(parent.as_str())).map(|s| s.id.clone()));
+            at += 1;
+        }
+        let before = self.sessions.len();
+        self.sessions.retain(|s| !gone.contains(&s.id));
+        let mut removed = self.sessions.len() != before;
+        for id in &gone {
+            removed |= self.running.remove(id);
+            removed |= self.inboxes.remove(id).is_some();
+        }
+        (removed, gone)
+    }
 }
 
 /// Applies one successful `/permission` (`is_form = false`) or `/form` (`is_form = true`) snapshot

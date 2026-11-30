@@ -360,9 +360,9 @@ impl App {
     /// next read, and the inbox keeps listing it (`inbox-model.ts` `move`).
     pub(crate) fn inbox_file(&mut self, info: SessionInfo) {
         let here = crate::servers::runtime::active(self).clone();
+        self.hide_home_project_sessions(&here, std::slice::from_ref(&info.id));
         let filed = &mut self.sidebar_inbox.archives.entry(here).or_default().list;
-        filed.retain(|a| a.id != info.id);
-        filed.insert(0, info);
+        filed.retain(|a| a.id != info.id); filed.insert(0, info);
     }
 
     /// Unarchive (`inbox.unarchive`): beyond Desktop, which waits for the server, it comes back
@@ -386,6 +386,7 @@ impl App {
             Some(info) => info.archived = None,
             None => self.sessions.extend(filed.map(|info| SessionInfo { archived: None, ..info })),
         }
+        self.invalidate_home_project_sessions(&here);
     }
 }
 

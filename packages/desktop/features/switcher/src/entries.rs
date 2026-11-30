@@ -212,8 +212,10 @@ pub fn project_label(host: &dyn SwitcherHost, s: &SessionInfo) -> String {
 /// Loaded root sessions and `extra` server matches, newest metadata winning, newest first.
 pub fn merged_roots<'a>(sessions: &'a [SessionInfo], extra: &'a [SessionInfo]) -> Vec<&'a SessionInfo> {
     let mut by_id: HashMap<&str, &SessionInfo> = HashMap::new();
+    // Strictly newer wins so live-updated `sessions` records win equal-timestamp ties over
+    // cached `extra` snapshots (such as Home's selected-project cache).
     for s in sessions.iter().filter(|s| s.parent.is_none()).chain(extra) {
-        if by_id.get(s.id.as_str()).is_none_or(|old| s.updated >= old.updated) {
+        if by_id.get(s.id.as_str()).is_none_or(|old| s.updated > old.updated) {
             by_id.insert(&s.id, s);
         }
     }

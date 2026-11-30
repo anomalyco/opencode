@@ -297,7 +297,25 @@ impl SessionMenuHost for App {
         App::record_inbox_shown(self);
     }
 
+    fn on_sessions_hidden(&mut self, server: &ServerKey, ids: &[String]) {
+        self.hide_home_project_sessions(server, ids);
+        self.session_search.invalidate();
+    }
+
+    fn on_sessions_unhidden(&mut self, server: &ServerKey) {
+        self.invalidate_home_project_sessions(server);
+        self.session_search.invalidate();
+    }
+
+    fn on_session_renamed(&mut self, server: &ServerKey, id: &str, title: &str) {
+        self.rename_home_project_session(server, id, title);
+        self.session_search.invalidate();
+    }
+
     fn on_sessions_removed(&mut self, server: &ServerKey, gone: &[String], tx: &mut Tx) {
+        self.hide_home_project_sessions(server, gone);
+        self.invalidate_home_project_sessions(server);
+        self.session_search.invalidate();
         for sid in gone {
             self.close_browser_tabs_for_session(sid);
         }

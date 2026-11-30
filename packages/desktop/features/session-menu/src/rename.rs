@@ -219,8 +219,9 @@ pub(crate) fn dispatch(host: &mut dyn SessionMenuHost, event: Event<'_>, why: Wh
                         if let Some(sessions) = h.sessions_mut()
                             && let Some(info) = sessions.iter_mut().find(|s| s.id == session)
                         {
-                            info.title = title;
+                            info.title = title.clone();
                         }
+                        h.on_session_renamed(&server, &session, &title);
                         h.save_tabs();
                     }
                 });
@@ -285,6 +286,8 @@ pub fn rename_session(host: &mut dyn SessionMenuHost, id: &str, title: &str) -> 
     {
         info.title = title.to_owned();
     }
+    let server = host.active_server();
+    host.on_session_renamed(&server, id, title);
     host.save_tabs();
     host.write_server(Write::Rename { session: id.to_owned(), title: title.to_owned() });
     true

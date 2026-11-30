@@ -210,13 +210,13 @@ impl App {
     /// if the removed session is currently open, opens its inbox successor before dropping its tab
     /// (`packages/app/src/shell/tabs/tabs.tsx:739-810`, `inbox.tsx:226-248`, `opencode#66558`).
     /// Returns `true` when this handler took over navigation for the removed session.
-    pub(crate) fn on_server_inbox_removed(&mut self, server: &ServerKey, id: &str, archived: bool, tx: &mut rune::Tx) -> bool {
+    pub(crate) fn on_server_inbox_removed(&mut self, server: &ServerKey, id: &str, deleted: &[String], archived: bool, tx: &mut rune::Tx) -> bool {
         if self.tab_layout() != crate::layout_state::TabLayout::Inbox {
             return false;
         }
         let open_gone = matches!(
             &*self.route,
-            crate::Route::Session { id: open, server: on } if on == server && (open == id || self.root_of(open) == id)
+            crate::Route::Session { id: open, server: on } if on == server && (open == id || deleted.iter().any(|d| d == open) || self.root_of(open) == id)
         );
         let tab = self.tabs.iter().find(|t| t.is(server, id) && !t.is_draft()).map(crate::tabs::Tab::uid);
         if !open_gone {
@@ -225,8 +225,9 @@ impl App {
             }
             return false;
         }
-        let gone = [id.to_owned()];
-        if let Some(next) = self.pick_inbox_successor(server, &gone) {
+        let single = [id.to_owned()];
+        let gone = if deleted.is_empty() { &single[..] } else { deleted };
+        if let Some(next) = self.pick_inbox_successor(server, gone) {
             self.open_inbox_session(&next, tx);
             if let Some(uid) = tab {
                 self.close_tab(&uid, tx);

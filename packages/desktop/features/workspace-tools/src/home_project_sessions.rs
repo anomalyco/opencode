@@ -5,6 +5,7 @@
 
 use opencode_kit::client::Server;
 use opencode_kit::model::{self, SessionInfo};
+use opencode_kit::servers::ServerKey;
 use opencode_search::query::percent_encode;
 use rune::machine::{Attempt, Effects, Seq};
 use rune::{Latest, Waker};
@@ -14,6 +15,7 @@ use crate::home_search::HOME_SESSION_LIMIT;
 /// Cache key identifying one server + selected project checkout set.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Target {
+    pub server: ServerKey,
     pub scope: String,
     pub directories: Vec<String>,
 }
@@ -48,10 +50,18 @@ pub enum State {
     },
 }
 
-pub enum Event {
+pub enum Event<'a> {
     LeftHome,
     Synced { target: Option<Target>, connected: bool },
     Resolved { attempt: Attempt, sessions: Option<Vec<SessionInfo>> },
+    /// Locally removes `ids` from cached sessions on `server` without starting a refetch
+    /// (used for optimistic delete hide before the server receives `DELETE`).
+    Remove { server: &'a ServerKey, ids: &'a [String] },
+    /// Updates a cached session's title in place on `server`.
+    Renamed { server: &'a ServerKey, id: &'a str, title: &'a str },
+    /// Marks cached sessions for `server` stale (cancelling any stale in-flight fetch) so the
+    /// next Home poll refetches from the server (`projectSessionsQuery` invalidation).
+    Invalidate { server: &'a ServerKey },
 }
 
 pub enum Effect {
@@ -60,7 +70,7 @@ pub enum Effect {
 }
 
 impl State {
-    pub fn step(&mut self, seq: &mut Seq, event: Event) -> Effects<Effect> {
+    pub fn step(&mut self, seq: &mut Seq, event: Event<'_>) -> Effects<Effect> {
         match event {
             Event::LeftHome => match std::mem::take(self) {
                 State::Loaded { target, sessions } | State::Stale { target, sessions } => {
@@ -154,6 +164,60 @@ impl State {
                     Effects::none()
                 }
             },
+            Event::Remove { server, ids } => {
+                if !ids.is_empty() {
+                    match self {
+                        State::Loaded { target, sessions }
+                        | State::Stale { target, sessions }
+                        | State::Refreshing { target, sessions, .. }
+                            if target.server == *server =>
+                        {
+                            sessions.retain(|s| !ids.iter().any(|id| id == &s.id));
+                        }
+                        _ => {}
+                    }
+                }
+                Effects::none()
+            }
+            Event::Renamed { server, id, title } => {
+                match self {
+                    State::Loaded { target, sessions }
+                    | State::Stale { target, sessions }
+                    | State::Refreshing { target, sessions, .. }
+                        if target.server == *server =>
+                    {
+                        if let Some(s) = sessions.iter_mut().find(|s| s.id == id)
+                            && s.title != title
+                        {
+                            s.title = title.to_owned();
+                        }
+                    }
+                    _ => {}
+                }
+                Effects::none()
+            }
+            Event::Invalidate { server } => match std::mem::take(self) {
+                State::Loaded { target, sessions } if target.server == *server => {
+                    *self = State::Stale { target, sessions };
+                    Effects::none()
+                }
+                State::Refreshing { target, sessions, .. } if target.server == *server => {
+                    *self = State::Stale { target, sessions };
+                    Effects::one(Effect::Cancel)
+                }
+                State::Loading { target, .. } if target.server == *server => {
+                    *self = State::Idle;
+                    Effects::one(Effect::Cancel)
+                }
+                State::Failed { target } if target.server == *server => {
+                    *self = State::Idle;
+                    Effects::none()
+                }
+                other => {
+                    *self = other;
+                    Effects::none()
+                }
+            },
         }
     }
 
@@ -204,6 +268,11 @@ impl ProjectSessions {
         self.state.sessions_for(scope)
     }
 
+    /// Whether this cache currently tracks or holds sessions for `server`.
+    pub fn affects(&self, server: &ServerKey) -> bool {
+        self.state.target().is_some_and(|t| t.server == *server)
+    }
+
     pub fn session(&self, id: &str) -> Option<&SessionInfo> {
         match &self.state {
             State::Loaded { sessions, .. } | State::Stale { sessions, .. } | State::Refreshing { sessions, .. } => {
@@ -216,6 +285,31 @@ impl ProjectSessions {
     /// Cancels in-flight work and marks cached sessions stale when leaving Home (`refetchOnMount`).
     pub fn leave_home(&mut self) {
         for effect in self.state.step(&mut self.seq, Event::LeftHome) {
+            if matches!(effect, Effect::Cancel) {
+                self.fetch.cancel();
+            }
+        }
+    }
+
+    /// Removes `ids` locally from `server`'s cached project sessions without starting a refetch.
+    /// Returns `true` when at least one cached row was removed.
+    pub fn remove(&mut self, server: &ServerKey, ids: &[String]) -> bool {
+        let before = self.current_len();
+        self.state.step(&mut self.seq, Event::Remove { server, ids });
+        self.current_len() != before
+    }
+
+    /// Updates a cached session's title in place on `server`. Returns `true` if it changed.
+    pub fn rename(&mut self, server: &ServerKey, id: &str, title: &str) -> bool {
+        let changed = self.session(id).is_some_and(|s| s.title != title);
+        self.state.step(&mut self.seq, Event::Renamed { server, id, title });
+        changed && self.session(id).is_some_and(|s| s.title == title)
+    }
+
+    /// Marks `server`'s cached project sessions stale and cancels any stale in-flight fetch so
+    /// the next Home poll refetches from the server (`projectSessionsQuery` invalidation).
+    pub fn invalidate(&mut self, server: &ServerKey) {
+        for effect in self.state.step(&mut self.seq, Event::Invalidate { server }) {
             if matches!(effect, Effect::Cancel) {
                 self.fetch.cancel();
             }
