@@ -9,7 +9,7 @@ use opencode_ui::palette::{Pal, kit};
 
 use super::{current, input, provider_id, step_text};
 use crate::machine::{self as conn, Event as Input, State as Conn};
-use crate::ui::{self, BODY, LABEL};
+use crate::ui::{self, BODY, BODY_MED, LABEL};
 use crate::{AuthHost, ConnectHost};
 
 const MONO: TextStyle = TextStyle::new(12.0, 440.0).mono().lh(18.0);
@@ -163,8 +163,18 @@ fn build_copy_field_layout(
         .children(description.map(|d| text(d.to_owned()).font(BODY).color(p.muted).wrap()))
 }
 
-/// A labelled secret field, its error and Continue (`ApiAuthView`, `OAuthCodeView`).
-fn entry_form<H: ConnectHost + 'static>(s: &H, p: &Pal, label: String, placeholder: &str, error: Option<String>, submitting: bool, console: bool) -> El {
+/// A labelled secret field, its error and Continue (`ApiAuthView`, `ConsoleKeyView`, `OAuthCodeView`).
+#[allow(clippy::too_many_arguments)]
+fn entry_form<H: ConnectHost + 'static>(
+    s: &H,
+    p: &Pal,
+    label: String,
+    placeholder: &str,
+    error: Option<String>,
+    submitting: bool,
+    console: bool,
+    leading_action: Option<El>,
+) -> El {
     let Some(open) = s.connect().dialog() else { return col() };
     let field = TextInput::new(&open.entry)
         .large()
@@ -188,11 +198,10 @@ fn entry_form<H: ConnectHost + 'static>(s: &H, p: &Pal, label: String, placehold
     if console {
         cont = cont.px(12.0);
     }
-    let browser_btn = matches!(conn::signin(current(s)), Some(conn::Signin::Code { .. })).then(|| open_browser::<H>(p));
-    build_entry_form_layout(p, label, field, error, browser_btn, cont)
+    build_entry_form_layout(p, label, field, error, leading_action, cont)
 }
 
-fn build_entry_form_layout(p: &Pal, label: String, field: El, error: Option<String>, browser_btn: Option<El>, cont: El) -> El {
+fn build_entry_form_layout(p: &Pal, label: String, field: El, error: Option<String>, leading_action: Option<El>, cont: El) -> El {
     let mut form = col()
         .key("connect-entry-form")
         .w_full()
@@ -201,23 +210,17 @@ fn build_entry_form_layout(p: &Pal, label: String, field: El, error: Option<Stri
     if let Some(e) = error {
         form = form.child(text(e).key("connect-entry-error").role("alert").font(BODY).color(p.danger).mt(-16.0));
     }
-    form.child(row().w_full().center_y().gap(8.0).child(spacer()).children(browser_btn).child(cont))
+    form.child(row().w_full().center_y().gap(8.0).child(spacer()).children(leading_action).child(cont))
 }
 
-pub(super) fn key<H: ConnectHost + 'static>(s: &H, p: &Pal, console: bool) -> El {
+pub(super) fn key<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
     let c = current(s);
     let name = crate::provider_name(s, &provider_id(s));
-    let about = if console {
-        opencode_i18n::t!("provider.connect.console.serviceKeyDescription").to_owned()
-    } else {
-        opencode_i18n::t!("provider.connect.apiKey.description", provider = name)
-    };
     col()
         .key("connect-key")
         .px(8.0)
         .gap(20.0)
-        .pb(if console { 4.0 } else { 0.0 })
-        .child(step_text(p, about))
+        .child(step_text(p, opencode_i18n::t!("provider.connect.apiKey.description", provider = name)))
         .child(entry_form(
             s,
             p,
@@ -225,7 +228,62 @@ pub(super) fn key<H: ConnectHost + 'static>(s: &H, p: &Pal, console: bool) -> El
             opencode_i18n::t!("provider.connect.apiKey.placeholder"),
             entry_error(c, false),
             conn::submitting(c),
-            console,
+            false,
+            None,
+        ))
+}
+
+/// OpenCode API key step (`ConsoleKeyView` in `packages/app/src/providers/connect/dialog.tsx:1025-1071`,
+/// `opencode#66850`): links to OpenCode Console and offers a ghost button back to account sign-in.
+pub(super) fn console_key<H: ConnectHost + 'static>(s: &H, p: &Pal, sign_in: Option<usize>) -> El {
+    let c = current(s);
+    let submitting = conn::submitting(c);
+    let console_link = row()
+        .key("console-open-console")
+        .role("link")
+        .label_static(opencode_i18n::t!("provider.connect.console.key.console"))
+        .gap(2.0)
+        .center_y()
+        .radius(4.0)
+        .hover_group()
+        .focus_inset(p)
+        .on_press_tx(|s: &mut H, tx: &mut Tx| { let _ = s.open_external(super::CONSOLE_URL, tx); })
+        .child(
+            text(opencode_i18n::t!("provider.connect.console.key.console"))
+                .font(BODY_MED)
+                .color(p.text)
+                .group_color(p.muted),
+        )
+        .child(icon(&ic::ARROW_UP_RIGHT, 14.0).color(p.icon_muted));
+    let about = row()
+        .w_full()
+        .gap(4.0)
+        .center_y()
+        .wrap()
+        .child(text(opencode_i18n::t!("provider.connect.console.serviceKeyDescription")).font(BODY).color(p.muted).wrap())
+        .child(console_link);
+    let sign_in_btn = sign_in.map(|idx| {
+        ui::button(opencode_i18n::t!("provider.connect.console.key.signIn"), ButtonVariant::Ghost)
+            .disabled(submitting)
+            .on_press_tx(move |s: &mut H, tx: &mut Tx| input(s, Input::MethodSelected(idx), tx))
+            .build(kit(p))
+            .key("console-sign-in")
+    });
+    col()
+        .key("connect-console-key")
+        .px(8.0)
+        .gap(20.0)
+        .pb(4.0)
+        .child(about)
+        .child(entry_form(
+            s,
+            p,
+            opencode_i18n::t!("provider.connect.console.key.label").into(),
+            opencode_i18n::t!("provider.connect.apiKey.placeholder"),
+            entry_error(c, false),
+            submitting,
+            true,
+            sign_in_btn,
         ))
 }
 
@@ -233,6 +291,7 @@ pub(super) fn code<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
     let c = current(s);
     let name = crate::provider_name(s, &provider_id(s));
     let method = conn::method(c).map(|m| m.title()).unwrap_or_default();
+    let browser_btn = matches!(conn::signin(c), Some(conn::Signin::Code { .. })).then(|| open_browser::<H>(p));
     col()
         .key("connect-code")
         .px(8.0)
@@ -246,6 +305,7 @@ pub(super) fn code<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
             entry_error(c, true),
             conn::submitting(c),
             false,
+            browser_btn,
         ))
 }
 

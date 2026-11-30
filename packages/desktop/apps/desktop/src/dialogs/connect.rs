@@ -426,6 +426,50 @@ mod scenes {
             let error = "ECONNREFUSED: Unable to connect. Is the computer able to access the url?".to_owned();
             super::preview_step(s, "github-copilot", connect(State::Failed(sel(oauth("device", "Login with GitHub Copilot")), error, Retry::Start)));
         }),
+        ("connect-console-start", |s| {
+            let catalog = Rc::new(Catalog {
+                integration: None,
+                methods: vec![
+                    oauth("device", "Sign in with OpenCode"),
+                    Method { id: Some("api".into()), kind: MethodKind::Key, label: Some("API key".into()), form: vec![] },
+                ],
+            });
+            super::preview_step(s, "opencode", connect(State::Choosing { attempt: 1, catalog }));
+        }),
+        ("connect-console-key", |s| {
+            let key = Method { id: Some("api".into()), kind: MethodKind::Key, label: Some("API key".into()), form: vec![] };
+            let catalog = Rc::new(Catalog {
+                integration: None,
+                methods: vec![oauth("device", "Sign in with OpenCode"), key.clone()],
+            });
+            let sel = Sel { attempt: 1, catalog, method: 1, answer: None };
+            super::preview_step(s, "opencode", connect(State::Entering(sel, Signin::Key(key), None)));
+        }),
+        ("connect-console-signin", |s| {
+            let method = oauth("device", "Sign in with OpenCode");
+            let catalog = Rc::new(Catalog {
+                integration: None,
+                methods: vec![
+                    method.clone(),
+                    Method { id: Some("api".into()), kind: MethodKind::Key, label: Some("API key".into()), form: vec![] },
+                ],
+            });
+            let sel = Sel { attempt: 1, catalog, method: 0, answer: None };
+            let auth = Authorization {
+                attempt: "con_console".into(),
+                url: "https://opencode.ai/console/device?user_code=ABCD-1234".into(),
+                instructions: "Confirm this code in your browser: ABCD-1234".into(),
+                code: false,
+                paste: false,
+                created: 0,
+                expires: 0,
+            };
+            super::preview_step(
+                s,
+                "opencode",
+                connect(State::Waiting(sel, Signin::Browser { method, auth, failed: false, paste: Paste::Unsupported })),
+            );
+        }),
         ("connect-browser", |s| {
             let method = oauth("poe", "Login with Poe (browser)");
             let auth = Authorization {
