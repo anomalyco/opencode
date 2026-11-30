@@ -647,6 +647,74 @@ fn a_reply_shows_the_videos_it_names_and_the_viewer_lists_them() {
     assert!(screen.contains("clip.mp4"), "{screen}");
 }
 
+/// The PiP is a third of the width within 24 to 48 cells and at least two video rows, and wherever it is dragged, it
+/// stays on a screen it fits on.
+#[test]
+fn the_pip_stays_on_screen_wherever_it_is_dragged() {
+    use opencode_tui::media::pip::{place, size};
+    let mut rng = Rng::new(19);
+    for _ in 0..20_000 {
+        let screen = (1 + rng.below(240) as u16, 1 + rng.below(90) as u16);
+        let aspect = *rng.pick(&[16.0 / 9.0, 4.0 / 3.0, 1.0, 9.0 / 16.0, 21.0 / 9.0]);
+        let (width, rows) = size(screen, aspect, *rng.pick(&[2.0, 2.2, 1.8]));
+        assert!(width <= screen.0.max(1) && (width >= screen.0.min(24)) && width <= 48, "{width} in {screen:?}");
+        assert!(rows >= 2 && rows <= (screen.1 / 2).max(2), "{rows} in {screen:?}");
+        let moved = (rng.below(3) > 0).then(|| (rng.below(600) as i32 - 300, rng.below(200) as i32 - 100));
+        let (left, top) = place(screen, (width, rows), moved);
+        if width <= screen.0 {
+            assert!(left + width <= screen.0, "{left}+{width} past {screen:?}");
+        }
+        if rows + 2 <= screen.1 {
+            assert!(top + rows + 2 <= screen.1, "{top}+{rows} past {screen:?}");
+        }
+        if let Some((x, y)) = moved {
+            let inside = |value: i32, low: i32, high: i32| low <= value && value <= high;
+            if inside(x, 0, i32::from(screen.0) - i32::from(width)) {
+                assert_eq!(i32::from(left), x, "a drag inside the screen moves it there");
+            }
+            if inside(y, 0, i32::from(screen.1) - i32::from(rows) - 2) {
+                assert_eq!(i32::from(top), y, "a drag inside the screen moves it there");
+            }
+        }
+    }
+}
+
+/// A video moved from the viewer to the PiP and back keeps its sound and loop settings, and the viewer and the PiP
+/// are never both open.
+#[test]
+fn a_video_keeps_its_settings_through_the_pip() {
+    let (h, _home) = open(
+        100,
+        40,
+        user("msg_1", 1000, "Clip"),
+        vec![tool("call_1", vec![file("clip.mp4", "video/mp4", &fixture("video-only.mp4"))])],
+        rich(),
+    );
+    h.wait_for("▶ 0:0");
+    let mut rng = Rng::new(23);
+    for _ in 0..4 {
+        h.dispatch("session.media.view");
+        h.wait_for("1 of 1");
+        let (muted, looping) = (rng.below(2) == 0, rng.below(2) == 0);
+        if muted {
+            h.app.press("m");
+        }
+        if looping {
+            h.app.press("l");
+        }
+        h.app.press("p");
+        assert!(h.app.wait_until(support::WAIT, || h.tui.media.pip_open() && !h.tui.media.viewer_open()));
+        h.wait_for("⠿ clip.mp4");
+        h.dispatch("media.pip.expand");
+        assert!(h.app.wait_until(support::WAIT, || h.tui.media.viewer_open() && !h.tui.media.pip_open()));
+        h.wait_for("1 of 1");
+        let settings = h.tui.media.viewer_settings().unwrap();
+        assert_eq!(settings, (muted, looping), "after the PiP");
+        h.app.press("escape");
+        assert!(h.app.wait_until(support::WAIT, || !h.tui.media.viewer_open()));
+    }
+}
+
 fn file(name: &str, mime: &str, data: &str) -> Value {
     json!({ "type": "file", "uri": format!("data:{mime};base64,{data}"), "mime": mime, "name": name })
 }

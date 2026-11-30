@@ -117,6 +117,7 @@ pub fn open(tui: &Rc<Tui>, items: Vec<MediaItem>, index: usize, playback: Playba
     let viewer = Viewer::new(tui, items, index, playback);
     *tui.media.viewer.borrow_mut() = Some(viewer.clone());
     viewer.show(tui);
+    super::pip::covered(tui, true);
     super::invalidate(tui);
 }
 
@@ -138,13 +139,19 @@ pub fn close(tui: &Tui) {
     if let Some(widget) = focused.filter(|_| !tui.dialogs.is_open() && tui.app.focused().is_none()) {
         tui.app.focus(&widget);
     }
+    super::pip::covered(tui, false);
     super::invalidate(tui);
     tui.app.request_redraw();
 }
 
-/// Another mode, such as a question form mounting behind the viewer, takes the keys: the viewer closes.
+/// Another mode, such as a question form mounting behind the viewer, takes the keys: a playing video moves to the PiP,
+/// and the viewer closes.
 pub fn yield_keys(tui: &Tui) {
-    close(tui);
+    let viewer = tui.media.viewer.borrow().clone();
+    match (viewer, tui.weak().upgrade()) {
+        (Some(viewer), Some(tui)) if viewer.transport.borrow().playing() => viewer.pip(&tui),
+        _ => close(tui),
+    }
 }
 
 /// Runs `run` on the open viewer.
@@ -339,6 +346,7 @@ impl Viewer {
                 viewer.show_info(tui, open);
             }),
             command("c", "Copy path", |viewer, tui| viewer.copy(tui)),
+            command("p", "Picture-in-picture", |viewer, tui| viewer.pip(tui)),
             command("?,shift+?,shift+/", "Keys", |viewer, tui| {
                 viewer.key_scroll.set(0);
                 let open = viewer.keys.borrow().is_none();
@@ -418,6 +426,24 @@ impl Viewer {
         self.seek_to(target, Some(if frames > 0 { "Next frame" } else { "Previous frame" }));
     }
 
+    /// Hands a playable video to the PiP, where it left off.
+    fn pip(&self, tui: &Rc<Tui>) {
+        if !self.playable() {
+            return;
+        }
+        let transport = self.transport.borrow().clone();
+        let playback = Playback {
+            time: Some(transport.position()),
+            playing: Some(transport.player().is_some_and(|video| video.is_playing())),
+            muted: self.muted.get(),
+            volume: self.volume.get(),
+            looping: self.looping.get(),
+        };
+        let item = self.current().clone();
+        close(tui);
+        super::pip::open(tui, item, playback);
+    }
+
     fn toggle_mute(&self) {
         self.muted.set(!self.muted.get());
         if let Some(video) = &*self.video.borrow() {
@@ -442,6 +468,11 @@ impl Viewer {
             mute.set("♪", !self.muted.get(), self.muted.get());
             repeat.set("↻", self.looping.get(), false);
         }
+    }
+
+    /// Whether it is muted, and whether it loops.
+    pub fn settings(&self) -> (bool, bool) {
+        (self.muted.get(), self.looping.get())
     }
 
     pub fn current(&self) -> &MediaItem {

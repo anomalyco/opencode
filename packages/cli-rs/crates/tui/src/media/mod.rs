@@ -3,6 +3,7 @@
 pub mod checks;
 pub mod files;
 pub mod model;
+pub mod pip;
 pub mod seek;
 pub mod tile;
 pub mod viewer;
@@ -44,6 +45,7 @@ pub struct Media {
     /// Whether the files replies name exist, by server path.
     pub(crate) checks: RefCell<HashMap<String, checks::Check>>,
     pub(crate) viewer: RefCell<Option<Rc<viewer::Viewer>>>,
+    pub(crate) pip: RefCell<Option<Rc<pip::Pip>>>,
 }
 
 struct Tracked {
@@ -66,6 +68,7 @@ impl Media {
             durations: RefCell::default(),
             checks: RefCell::default(),
             viewer: RefCell::default(),
+            pip: RefCell::default(),
         }
     }
 
@@ -95,6 +98,16 @@ impl Media {
     #[doc(hidden)]
     pub fn poster_players(&self) -> usize {
         self.players.borrow().len()
+    }
+
+    /// The open viewer's sound and loop: whether it is muted, and whether it loops.
+    #[doc(hidden)]
+    pub fn viewer_settings(&self) -> Option<(bool, bool)> {
+        self.viewer.borrow().as_ref().map(|viewer| viewer.settings())
+    }
+
+    pub fn pip_open(&self) -> bool {
+        self.pip.borrow().is_some()
     }
 
     pub fn viewer_open(&self) -> bool {
