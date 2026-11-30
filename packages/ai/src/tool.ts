@@ -96,7 +96,6 @@ export interface Tool<Input extends ToolInput = any, Success extends ToolSchema<
   readonly success: Success
   readonly execute?: ToolExecute<Input, Success>
   readonly toModelOutput?: ToolToModelOutput<Input, Success>
-  readonly toStructuredOutput?: (output: Success["Encoded"]) => unknown
   /** @internal */
   readonly _decode: (input: unknown) => Effect.Effect<ToolInputType<Input>, Schema.SchemaError>
   // Method syntax keeps these parameters bivariant, so a concrete tool stays assignable to `ExecutableTool`.
@@ -141,7 +140,6 @@ export type ToolOptions<
   readonly freeform?: FreeformOption<Input>
   readonly execute?: Execute
   readonly toModelOutput?: ToolToModelOutput<Input, Success>
-  readonly toStructuredOutput?: (output: Success["Encoded"]) => unknown
 } & (Input extends ToolSchema<any> ? { readonly success?: Success } : { readonly outputSchema?: JsonSchema.JsonSchema })
 
 /**
@@ -190,9 +188,8 @@ export function build(
     description: config.description,
     execute,
     toModelOutput: config.toModelOutput,
-    toStructuredOutput: config.toStructuredOutput,
     _project: (input: unknown, id: ToolCallPart["id"], output: unknown) =>
-      project(config.toModelOutput, config.toStructuredOutput, input, id, output),
+      project(config.toModelOutput, input, id, output),
   }
   const input = config.input
   if (!Schema.isSchema(input))
@@ -202,7 +199,7 @@ export function build(
       success: Schema.Unknown,
       _decode: Effect.succeed,
       _encode: Effect.succeed,
-      _legacyResult: config.toModelOutput === undefined && config.toStructuredOutput === undefined,
+      _legacyResult: config.toModelOutput === undefined,
       _definition: definition({
         name: config.name,
         description: config.description,
@@ -268,13 +265,12 @@ const toJsonSchema = (schema: Schema.Top): JsonSchema.JsonSchema => {
 
 const project = (
   toModelOutput: ((input: ToolModelOutputInput<any, any>) => ReadonlyArray<Content>) | undefined,
-  toStructuredOutput: ((output: unknown) => unknown) | undefined,
   input: unknown,
   id: ToolCallPart["id"],
   output: unknown,
 ): ToolOutputType =>
   ToolOutput.make(
-    toStructuredOutput?.(output) ?? output,
+    output,
     toModelOutput?.({ id, input, output }) ?? (typeof output === "string" ? [{ type: "text", text: output }] : []),
   )
 

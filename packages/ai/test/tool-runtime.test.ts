@@ -272,7 +272,7 @@ describe("LLMClient tools", () => {
     }),
   )
 
-  it.effect("can retain model media while redacting duplicated structured payloads", () =>
+  it.effect("sends model media while keeping the encoded result", () =>
     Effect.gen(function* () {
       const image = tool({
         name: "image",
@@ -280,7 +280,6 @@ describe("LLMClient tools", () => {
         input: Schema.Struct({}),
         success: Schema.Struct({ mime: Schema.String, data: Schema.String }),
         execute: () => Effect.succeed({ mime: "image/png", data: "AAECAw==" }),
-        toStructuredOutput: (output) => ({ mime: output.mime }),
         toModelOutput: ({ output }) => [
           { type: "file", uri: `data:${output.mime};base64,${output.data}`, mime: output.mime },
         ],
@@ -292,7 +291,7 @@ describe("LLMClient tools", () => {
       )
 
       expect(dispatched.output).toEqual({
-        structured: { mime: "image/png" },
+        structured: { mime: "image/png", data: "AAECAw==" },
         content: [{ type: "file", uri: "data:image/png;base64,AAECAw==", mime: "image/png" }],
       })
     }),
