@@ -307,6 +307,34 @@ pub struct ModelBadge {
 }
 impl_record!(ModelBadge, ["providerId", "modelId", "label", "critical"], [], []);
 
+/// One OpenCode Go allowance window (`rolling`, `weekly`, or `monthly`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct GoUsageWindow {
+    /// Percentage of the window used (0..100).
+    pub percent: f64,
+    /// Whether requests are currently rate-limited by this window.
+    pub limited: bool,
+    /// Unix timestamp in milliseconds when the window resets.
+    pub resets_at: i64,
+}
+impl_record!(GoUsageWindow, ["percent", "limited", "resetsAt"], [], []);
+
+/// OpenCode Go allowance windows published to the model picker header (`Models:SetGoUsage`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct GoUsage {
+    /// The 5-hour rolling window.
+    pub rolling: GoUsageWindow,
+    /// The weekly window.
+    pub weekly: GoUsageWindow,
+    /// The monthly window.
+    pub monthly: GoUsageWindow,
+}
+impl_record!(GoUsage, ["rolling", "weekly", "monthly"], [], []);
+
 /// The model selected in the composer.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -845,19 +873,3 @@ pub struct DiffTotals {
     pub removed: i64,
 }
 impl_record!(DiffTotals, ["files", "added", "removed"], [], []);
-
-/// One changed file.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[non_exhaustive]
-pub struct DiffFile {
-    /// Its path.
-    pub path: String,
-    /// `added`, `modified`, `deleted` or `renamed`.
-    pub status: String,
-    /// Added lines.
-    pub added: i64,
-    /// Removed lines.
-    pub removed: i64,
-}
-impl_record!(DiffFile, ["path", "status", "added", "removed"], [], []);

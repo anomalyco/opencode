@@ -467,6 +467,30 @@ fn models(lua: &Lua, vmx: &Rc<Vmx>, t: &Table) -> mlua::Result<()> {
         cx::ask(&v.half.id, cx::Request::SetModelBadges { vm: v.vm.get(), badges: map });
         Ok(())
     })?;
+    let v = vmx.clone();
+    method(lua, t, "SetGoUsage", move |_, go: Option<Table>| {
+        if !window {
+            return Err(mlua::Error::runtime("Models:SetGoUsage is only available in the window half"));
+        }
+        let window_of = |tbl: &Table, name: &str| -> mlua::Result<session_view::pickers::GoWindow> {
+            let w: Table = tbl.raw_get(name)?;
+            Ok(session_view::pickers::GoWindow {
+                percent: w.raw_get("percent")?,
+                limited: w.raw_get("limited")?,
+                resets_at: w.raw_get::<f64>("resetsAt")?.floor() as i64,
+            })
+        };
+        let parsed = match go {
+            Some(tbl) => Some(session_view::pickers::GoUsage {
+                rolling: window_of(&tbl, "rolling")?,
+                weekly: window_of(&tbl, "weekly")?,
+                monthly: window_of(&tbl, "monthly")?,
+            }),
+            None => None,
+        };
+        cx::ask(&v.half.id, cx::Request::SetGoUsage { vm: v.vm.get(), go: parsed });
+        Ok(())
+    })?;
     lazy_signals(lua, vmx, t, "Models", &["Changed"])
 }
 

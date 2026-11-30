@@ -157,6 +157,7 @@ The server's model catalog. Halves: window, app.
 | `:Get` | `(providerId: string, modelId: string) -> ModelInfo` | How the catalog names a model. |
 | `:List` | `() -> { ModelEntry }` | Every model currently in the host's catalog. Since 1.5. |
 | `:SetBadges` | `(badges: { ModelBadge }) -> ()` | Replaces this plugin's inline model-picker badges. Pass an empty list to clear them. Window halves only. Since 1.5. |
+| `:SetGoUsage` | `(go: GoUsage?) -> ()` | Replaces this plugin's OpenCode Go usage meter in the model picker header. Pass nil to clear it. Window halves only. Since 1.15. |
 | `.Changed` | `Signal<()>` | Fires when the catalog changes. |
 
 ### Server
@@ -2903,6 +2904,26 @@ A short inline annotation a plugin attaches to a model row in the model picker (
 | `modelId` | `string` | The model id. |
 | `label` | `string` | Short text shown beside the model name and in its effort flyout. |
 | `critical` | `boolean?` | Emphasizes the annotation in danger ink (for example, a reached limit or blocked model). |
+
+### GoUsageWindow
+
+One OpenCode Go allowance window (`rolling`, `weekly`, or `monthly`).
+
+| Field | Type | Description |
+|---|---|---|
+| `percent` | `number` | Percentage of the window used (0..100). |
+| `limited` | `boolean` | Whether requests are currently rate-limited by this window. |
+| `resetsAt` | `number` | Unix timestamp in milliseconds when the window resets. |
+
+### GoUsage
+
+OpenCode Go allowance windows published to the model picker header (`Models:SetGoUsage`).
+
+| Field | Type | Description |
+|---|---|---|
+| `rolling` | `GoUsageWindow` | The 5-hour rolling window. |
+| `weekly` | `GoUsageWindow` | The weekly window. |
+| `monthly` | `GoUsageWindow` | The monthly window. |
 
 ### ComposerModel
 

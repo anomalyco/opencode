@@ -234,6 +234,16 @@ impl App {
         open(self, provider, from_settings, tx);
     }
 
+    /// Opens `provider` at its accounts step when it has accounts (`DialogConnectProvider` `accounts: true`, `opencode#66848`).
+    pub fn open_connect_accounts(&mut self, provider: &str, from_settings: bool, tx: &mut Tx) {
+        open_accounts(self, provider, from_settings, tx);
+    }
+
+    /// Switches a provider's active credential from outside the Connect dialog (`opencode#66848`).
+    pub fn activate_provider_account(&mut self, provider_name: &str, account_id: &str, account_label: &str) {
+        activate_account(self, provider_name, account_id, account_label);
+    }
+
     pub fn close_connect(&mut self, tx: &mut Tx) {
         close(self, tx);
     }

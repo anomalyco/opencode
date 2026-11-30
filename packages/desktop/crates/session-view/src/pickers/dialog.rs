@@ -13,7 +13,7 @@ use opencode_kit::model::capitalize;
 use rune::{El, Icon, Span, Spring, Transition, Tx, col, el, icon, rich, row, text};
 use rune_theme_opencode::icons as ic;
 
-use super::{FAVORITES, FREE, Item, Kind, ModelAction, PickerHost, flyout, hover};
+use super::{FAVORITES, FREE, Item, Kind, ModelAction, PickerHost, WorkspaceRole, flyout, hover, workspace};
 use crate::palette::{Elevate as _, Pal};
 use crate::popover::{self as pop, LIST};
 use crate::style::UI;
@@ -61,12 +61,17 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
         // flyout's watch (`hover::watch`) and the flyout drawn after it.
         .modal_tx(true, |s: &mut S, tx: &mut Tx| {
             tx.instant();
-            s.close_picker(true);
+            if s.pickers().header_menu.is_open() {
+                workspace::dispatch_header_menu(s, workspace::HeaderMenuEvent::Close, tx);
+            } else {
+                s.close_picker(true);
+            }
         })
         // The size's box holds the fitting dialog at its top; the room under it is the scrim's.
         .child(col().key("picker-model-box").w_full().max_w(SIZE.width(f32::INFINITY)).h(SIZE.height(f32::INFINITY)).shrink().min_h(0.0).child(dialog(s, p)));
     let mut out = vec![hover::watch::<S>(scrim)];
     out.extend(flyout::view(s, p));
+    out.extend(workspace::header_menu_layer(s, p));
     out
 }
 
@@ -97,6 +102,7 @@ fn dialog<S: PickerHost>(s: &S, p: &Pal) -> El {
         .instant_changes()
         // Presses on its own space stay in it, off the scrim.
         .on_press(|_: &mut S| {})
+        .on_key(|s: &mut S, ev, tx| workspace::header_menu_key(s, ev, tx))
         .child(pop::search_row(p, "picker-search-row", field, trailing))
         .child(list(s, p))
 }
@@ -108,11 +114,23 @@ fn list<S: PickerHost>(s: &S, p: &Pal) -> El {
     let active = s.picker_active();
     let selected = s.picker_current(Kind::Model);
     let mut list = pop::List::new("picker-options", LIST).stuck_headers(p);
+    let ws_header = s.picker_workspace_header();
     let mut group = "";
     for item in &items {
         if item.group != group {
             let heading = if item.heading.is_empty() { item.group.as_str() } else { item.heading.as_str() };
-            list.header(p, format!("group-{}", item.group), heading);
+            let key = format!("group-{}", item.group);
+            if item.workspace == Some(WorkspaceRole::Lead)
+                && let Some(info) = ws_header.as_ref()
+            {
+                let first_row_key = Some(format!("option-{}", item.key));
+                let h = workspace::lead_header_height(item);
+                list.custom_header(p, key, workspace::lead_header(s, p, info, item, first_row_key), h);
+            } else if let Some(ws) = item.workspace_badge.as_deref() {
+                list.custom_header(p, key, workspace::badged_header(p, heading, ws), pop::HEADER_H);
+            } else {
+                list.header(p, key, heading);
+            }
             group = &item.group;
         }
         let lit = active.as_deref() == Some(item.key.as_str());

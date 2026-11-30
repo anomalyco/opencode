@@ -373,6 +373,13 @@ impl List {
     /// A group's title, the look's `head` below the search row's hairline, or that plus the row
     /// gap below the group above.
     pub fn header(&mut self, p: &Pal, key: impl Into<String>, label: &str) {
+        let content = text(label.to_owned()).font(HEADER).color(p.faint).shrink().truncate();
+        self.custom_header(p, key, content, HEADER_H);
+    }
+
+    /// A group header with custom content (`content_h` tall below `top`), keeping the same
+    /// sticky band, opacity fade, and gradient shade as [`List::header`].
+    pub fn custom_header(&mut self, _p: &Pal, key: impl Into<String>, content: El, content_h: f32) {
         let top = if self.rows.is_empty() { (self.look.head - self.top).max(0.0) } else { self.look.head };
         let e = match &self.stuck {
             // Across the list's inset so rows scroll under an opaque band, its words where the
@@ -384,18 +391,18 @@ impl List {
             Some(stuck) => {
                 let inset = self.look.inset;
                 let band = rune::Shadow { inset: true, spread: 1.0e4, color: stuck.fill, ..Default::default() };
-                row().key(key).transition(Transition::none()).h(top + HEADER_H).mx(-inset).pl(inset + self.look.pad_l + SLOT + self.look.gap).pr(inset).pt(top).pb(2.0)
-                    .stuck_shadow(band).sticky_top(0.0).stuck_fade(top + HEADER_H - 2.0 - self.look.head, 16.0)
+                row().key(key).transition(Transition::none()).h(top + content_h).mx(-inset).pl(inset + self.look.pad_l + SLOT + self.look.gap).pr(inset).pt(top).pb(2.0)
+                    .stuck_shadow(band).sticky_top(0.0).stuck_fade(top + content_h - 2.0 - self.look.head, 16.0)
                     .child(row().key("label").grow(1.0).shrink().min_w(0.0).h_full().center_y().fill(stuck.fill)
-                        .child(text(label.to_owned()).font(HEADER).color(p.faint).shrink().truncate()))
+                        .child(content))
                     // `::after`: the home page's 16 pt eased fade under the stuck header, faded in by
                     // how far rows have scrolled beneath it, whole at 16 (`select-dialog.tsx:817`).
-                    .child(rune::el().key("shade").absolute(0.0, top + HEADER_H).w_full().h(16.0)
+                    .child(rune::el().key("shade").absolute(0.0, top + content_h).w_full().h(16.0)
                         .linear_gradient(std::f32::consts::PI, crate::style::eased_fade(stuck.fill)).stuck_reveal(16.0))
             }
-            None => group_header(p, self.look, key, label, top),
+            None => row().key(key).transition(Transition::none()).h(top + content_h).w_full().pl(self.look.label_x()).pr(self.look.pad_r).pt(top).pb(2.0).child(content),
         };
-        self.push(e, top + HEADER_H);
+        self.push(e, top + content_h);
     }
 
     /// The model dialog's list (`select-dialog.css:98-187`): no room above its first header,

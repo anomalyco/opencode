@@ -27,6 +27,8 @@ return plugin.defineWindow(function(ctx)
     local changed = ctx:CreateSignal()
     local cache: { [string]: limits.Info } = {}
     local badgesPublished = false
+    local goPublished = false
+    local modelPickerOpen = false
     local openState: machine.OpenState? = nil
     local timeoutThread: thread? = nil
     local tickThread: thread? = nil
@@ -42,6 +44,10 @@ return plugin.defineWindow(function(ctx)
             if badgesPublished then
                 badgesPublished = false
                 Models:SetBadges({})
+            end
+            if goPublished then
+                goPublished = false
+                Models:SetGoUsage(nil)
             end
             return
         end
@@ -68,6 +74,11 @@ return plugin.defineWindow(function(ctx)
         if #badges > 0 or badgesPublished then
             badgesPublished = #badges > 0
             Models:SetBadges(badges)
+        end
+        local go = info.go
+        if go ~= nil or goPublished then
+            goPublished = go ~= nil
+            Models:SetGoUsage(go)
         end
     end
 
@@ -367,12 +378,18 @@ return plugin.defineWindow(function(ctx)
         publishBadges()
     end)
     Composer.PickerChanged:Connect(function(kind)
-        if kind == "model" then
+        modelPickerOpen = (kind == "model")
+        if modelPickerOpen then
             publishBadges()
             refreshForPicker()
         end
     end)
-    Models.Changed:Connect(publishBadges)
+    Models.Changed:Connect(function()
+        publishBadges()
+        if modelPickerOpen then
+            refreshForPicker()
+        end
+    end)
     Sessions.RoutedChanged:Connect(function()
         publishBadges()
     end)

@@ -4885,6 +4885,26 @@ export type ModelBadge = {
     critical: boolean?,
 }
 
+--- One OpenCode Go allowance window (`rolling`, `weekly`, or `monthly`).
+export type GoUsageWindow = {
+    --- Percentage of the window used (0..100).
+    percent: number,
+    --- Whether requests are currently rate-limited by this window.
+    limited: boolean,
+    --- Unix timestamp in milliseconds when the window resets.
+    resetsAt: number,
+}
+
+--- OpenCode Go allowance windows published to the model picker header (`Models:SetGoUsage`).
+export type GoUsage = {
+    --- The 5-hour rolling window.
+    rolling: GoUsageWindow,
+    --- The weekly window.
+    weekly: GoUsageWindow,
+    --- The monthly window.
+    monthly: GoUsageWindow,
+}
+
 --- The model selected in the composer.
 export type ComposerModel = {
     --- The provider id.
@@ -7337,6 +7357,8 @@ export type ModelsService = {
     List: (self: ModelsService) -> { ModelEntry },
     --- Replaces this plugin's inline model-picker badges. Pass an empty list to clear them. Window halves only.
     SetBadges: (self: ModelsService, badges: { ModelBadge }) -> (),
+    --- Replaces this plugin's OpenCode Go usage meter in the model picker header. Pass nil to clear it. Window halves only.
+    SetGoUsage: (self: ModelsService, go: GoUsage?) -> (),
     --- Fires when the catalog changes.
     Changed: Signal<()>,
 }

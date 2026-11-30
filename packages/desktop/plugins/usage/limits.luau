@@ -108,6 +108,10 @@ export type GoRow = {
     meter: Meter,
 }
 
+export type GoMeter =
+    { kind: "used", percent: number }
+    | { kind: "limited", resetsAt: number }
+
 export type UsageView = {
     workspace: string?,
     callout: Callout?,
@@ -425,14 +429,7 @@ function limits.view(info: Info, model: CurrentModel?, credits: boolean): UsageV
         })
     end
 
-    local goRows: { GoRow }? = nil
-    if info.go ~= nil then
-        goRows = {
-            { window = "rolling", meter = info.go.rolling },
-            { window = "weekly", meter = info.go.weekly },
-            { window = "monthly", meter = info.go.monthly },
-        }
-    end
+    local goRows: { GoRow }? = if info.go ~= nil then limits.goRows(info.go) else nil
 
     local footer: Footer
     if #info.budgets == 0 then
@@ -452,6 +449,37 @@ function limits.view(info: Info, model: CurrentModel?, credits: boolean): UsageV
         action = if callout == nil and reachedModels ~= nil then budgetAction(reachedModels) else nil,
         footer = footer,
     }
+end
+
+-- `goRows` (`packages/app/src/usage/limits.ts`, `opencode#66849`): shortest window first.
+function limits.goRows(go: Go): { GoRow }
+    return {
+        { window = "rolling", meter = go.rolling },
+        { window = "weekly", meter = go.weekly },
+        { window = "monthly", meter = go.monthly },
+    }
+end
+
+-- `goMeter` (`packages/app/src/usage/limits.ts`, `opencode#66849`): highest window percent, or
+-- the latest reset among rate-limited windows.
+function limits.goMeter(go: Go): GoMeter
+    local rows = limits.goRows(go)
+    local latestReset: number? = nil
+    local maxPercent = 0
+    for _, row in rows do
+        if row.meter.limited then
+            if latestReset == nil or row.meter.resetsAt > latestReset then
+                latestReset = row.meter.resetsAt
+            end
+        end
+        if row.meter.percent > maxPercent then
+            maxPercent = row.meter.percent
+        end
+    end
+    if latestReset ~= nil then
+        return { kind = "limited", resetsAt = latestReset }
+    end
+    return { kind = "used", percent = maxPercent }
 end
 
 return limits

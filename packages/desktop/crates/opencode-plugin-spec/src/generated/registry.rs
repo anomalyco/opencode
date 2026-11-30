@@ -275,7 +275,7 @@ impl ServiceName {
     pub fn members(self) -> &'static [&'static str] {
         match self {
             Self::Sessions => &["Get", "List", "Routed", "Open", "Changed", "RoutedChanged"],
-            Self::Models => &["Get", "List", "SetBadges", "Changed"],
+            Self::Models => &["Get", "List", "SetBadges", "SetGoUsage", "Changed"],
             Self::Server => &["RequestAsync", "Resource", "Invalidate", "OnEvent", "EncodeUri", "Version", "IsLocal", "IsLive", "CanWrite", "PairAsync", "RpcAsync", "Connected"],
             Self::Servers => &["List", "Current", "Health", "Connect", "Endpoint", "Changed"],
             Self::Http => &["FetchAsync"],

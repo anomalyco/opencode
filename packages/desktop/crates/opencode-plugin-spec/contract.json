@@ -1197,6 +1197,16 @@
       { "name": "label", "type": "string", "doc": "Short text shown beside the model name and in its effort flyout." },
       { "name": "critical", "type": "boolean?", "doc": "Emphasizes the annotation in danger ink (for example, a reached limit or blocked model)." }
     ] },
+    { "name": "GoUsageWindow", "kind": "record", "rust": true, "doc": "One OpenCode Go allowance window (`rolling`, `weekly`, or `monthly`).", "fields": [
+      { "name": "percent", "type": "number", "doc": "Percentage of the window used (0..100)." },
+      { "name": "limited", "type": "boolean", "doc": "Whether requests are currently rate-limited by this window." },
+      { "name": "resetsAt", "type": "integer", "doc": "Unix timestamp in milliseconds when the window resets." }
+    ] },
+    { "name": "GoUsage", "kind": "record", "rust": true, "doc": "OpenCode Go allowance windows published to the model picker header (`Models:SetGoUsage`).", "fields": [
+      { "name": "rolling", "type": "GoUsageWindow", "doc": "The 5-hour rolling window." },
+      { "name": "weekly", "type": "GoUsageWindow", "doc": "The weekly window." },
+      { "name": "monthly", "type": "GoUsageWindow", "doc": "The monthly window." }
+    ] },
     { "name": "ComposerModel", "kind": "record", "rust": true, "doc": "The model selected in the composer.", "fields": [
       { "name": "providerId", "type": "string", "doc": "The provider id." },
       { "name": "modelId", "type": "string", "doc": "The model id." },
@@ -2426,6 +2436,7 @@
       { "name": "Get", "kind": "method", "sig": "(providerId: string, modelId: string) -> ModelInfo", "doc": "How the catalog names a model." },
       { "name": "List", "kind": "method", "sig": "() -> { ModelEntry }", "since": "1.5", "doc": "Every model currently in the host's catalog." },
       { "name": "SetBadges", "kind": "method", "sig": "(badges: { ModelBadge }) -> ()", "since": "1.5", "doc": "Replaces this plugin's inline model-picker badges. Pass an empty list to clear them. Window halves only." },
+      { "name": "SetGoUsage", "kind": "method", "sig": "(go: GoUsage?) -> ()", "since": "1.15", "doc": "Replaces this plugin's OpenCode Go usage meter in the model picker header. Pass nil to clear it. Window halves only." },
       { "name": "Changed", "kind": "signal", "payload": "()", "doc": "Fires when the catalog changes." }
     ] },
     { "name": "Server", "halves": ["window", "app"], "doc": "The OpenCode server this window works with: the server of the session or draft it shows, so a panel in a tab from another server talks to that server. A path that starts with `local:` goes to the app's own server. In the app half, the app's own server.", "members": [

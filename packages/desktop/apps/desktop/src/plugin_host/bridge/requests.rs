@@ -419,6 +419,10 @@ fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, tx: &mut Tx
             app.plugins.set_model_badges(plugin, vm, badges);
             tx.instant();
         }
+        Request::SetGoUsage { vm, go } => {
+            app.plugins.set_go_usage(plugin, vm, go);
+            tx.instant();
+        }
         Request::OpenTab { server, session_id, draft_id, directory, focus } => {
             services::tabs::apply_open(app, server, session_id, draft_id, directory, focus, tx);
         }

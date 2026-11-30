@@ -207,6 +207,8 @@ pub struct PluginHost {
     /// Per-plugin model-picker row annotations (`Models:SetBadges`), keyed by plugin id and tagged
     /// with the VM id that set them so reload/stop drops stale entries.
     pub(crate) model_badges: BTreeMap<String, (u64, ModelBadgeMap)>,
+    /// Per-plugin OpenCode Go usage windows for the model picker header (`Models:SetGoUsage`).
+    pub(crate) go_usage: BTreeMap<String, (u64, session_view::pickers::GoUsage)>,
     pub overlay: Overlay,
     pub dialog: Option<OpenDialog>,
     /// The titlebar item the pointer is over, whose pill opens to show its label.
@@ -294,10 +296,26 @@ impl PluginHost {
         }
     }
 
-    /// Drops `plugin`'s model badges unless they were written by `keep_vm`.
+    /// Active OpenCode Go usage windows published for the model picker header (`Models:SetGoUsage`).
+    pub fn go_usage(&self) -> Option<session_view::pickers::GoUsage> {
+        self.go_usage.values().next().map(|(_, go)| *go)
+    }
+
+    /// Replaces `plugin`'s OpenCode Go usage windows (`None` clears them).
+    pub fn set_go_usage(&mut self, plugin: &str, vm: u64, go: Option<session_view::pickers::GoUsage>) {
+        match go {
+            Some(go) => { self.go_usage.insert(plugin.to_owned(), (vm, go)); }
+            None => { self.go_usage.remove(plugin); }
+        }
+    }
+
+    /// Drops `plugin`'s model badges and Go usage unless they were written by `keep_vm`.
     pub fn clear_model_badges(&mut self, plugin: &str, keep_vm: Option<u64>) {
         if self.model_badges.get(plugin).is_some_and(|(vm, _)| Some(*vm) != keep_vm) {
             self.model_badges.remove(plugin);
+        }
+        if self.go_usage.get(plugin).is_some_and(|(vm, _)| Some(*vm) != keep_vm) {
+            self.go_usage.remove(plugin);
         }
     }
 

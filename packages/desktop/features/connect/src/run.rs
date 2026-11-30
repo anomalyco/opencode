@@ -417,9 +417,34 @@ pub(crate) fn run_effect(host: &mut dyn ConnectHost, effect: Effect, scope: Opti
     }
 }
 
+/// Activates a stored credential outside an open Connect dialog (`opencode#66848`).
+pub(crate) fn activate_account(host: &mut dyn ConnectHost, provider_name: &str, account_id: &str, account_label: &str) {
+    let provider_name = provider_name.to_owned();
+    let account_label = account_label.to_owned();
+    let account = account_id.to_owned();
+    if !host.can_write() {
+        host.toast_fail(opencode_i18n::t!("common.requestFailed").to_owned(), read_only());
+        return;
+    }
+    host.spawn_job(ConnectJob::Server {
+        delay: Duration::ZERO,
+        request: ConnectRequest::AccountActivate { session: 0, attempt: 0, provider_name, account_label, account },
+    });
+}
+
 fn settle_account(host: &mut dyn ConnectHost, session: u32, attempt: u32) {
-    let dir = crate::connect_dir(host).map(str::to_owned);
-    catalog::sync_catalogs_with(host, dir, SyncAfter::AccountSettled { session, attempt });
+    let dir = crate::connect_dir(host)
+        .map(str::to_owned)
+        .or_else(|| {
+            let d = host.active_directory();
+            (!d.is_empty()).then_some(d)
+        });
+    let after = if session == 0 {
+        SyncAfter::None
+    } else {
+        SyncAfter::AccountSettled { session, attempt }
+    };
+    catalog::sync_catalogs_with(host, dir, after);
 }
 
 fn run_sign_in(host: &mut dyn ConnectHost, session: u32, provider: String, effect: SignIn, tx: &mut Tx) {

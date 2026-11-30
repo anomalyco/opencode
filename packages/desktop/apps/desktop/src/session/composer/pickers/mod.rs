@@ -58,6 +58,13 @@ impl PickerHost for App {
     }
     fn picker_model_opening(&mut self, tx: &mut Tx) {
         crate::plugin_host::notify_picker_opening(self, Kind::Model, tx);
+        let dir = match &*self.route {
+            Route::Session { id, .. } => self.session(id).map(|s| s.directory.clone()).filter(|d| !d.is_empty()),
+            _ => Some(self.draft_dir().to_owned()).filter(|d| !d.is_empty()),
+        };
+        if self.live() && self.integrations(dir.as_deref()).is_none() {
+            self.sync_catalogs(dir);
+        }
         // A valid list can still be incomplete while a provider starts. Opening the picker is
         // a chance to ask again, without polling a genuinely empty server at rest.
         let selected = self.selection().model;
@@ -72,6 +79,53 @@ impl PickerHost for App {
     /// `+` connects an integration (`select-dialog.tsx:1010-1034`), then the sliders.
     fn model_budget(&self, key: &str) -> Option<(String, bool)> {
         self.plugins.model_badge(key)
+    }
+    fn picker_workspace_header(&self) -> Option<WorkspaceHeaderInfo> {
+        let group = session_view::pickers::workspace::console_provider_group(&self.composer_ext.pickers)?;
+        let dir = match &*self.route {
+            Route::Session { id, .. } => self.session(id).map(|s| s.directory.as_str()).filter(|d| !d.is_empty()),
+            _ => Some(self.draft_dir()).filter(|d| !d.is_empty()),
+        };
+        let accounts = self
+            .integrations(dir)
+            .and_then(|list| list.iter().find(|i| i.id == CONSOLE_INTEGRATION))
+            .map(|i| {
+                let creds = i.accounts();
+                if creds.first().is_some_and(|c| c.method == "oauth") {
+                    creds
+                        .into_iter()
+                        .filter(|c| c.method == "oauth")
+                        .map(|c| WorkspaceAccount { id: c.id.clone(), label: c.label.clone() })
+                        .collect()
+                } else {
+                    Vec::new()
+                }
+            })
+            .unwrap_or_default();
+        Some(WorkspaceHeaderInfo {
+            workspace: group.workspace.clone(),
+            accounts,
+            has_go: group.has_go(),
+            go_usage: self.plugins.go_usage(),
+        })
+    }
+    fn picker_activate_account(&mut self, account_id: &str, label: &str, _tx: &mut Tx) {
+        self.activate_provider_account(opencode_i18n::t!("provider.connect.opencode.name"), account_id, label);
+    }
+    fn picker_connect_opencode(&mut self, accounts: bool, tx: &mut Tx) {
+        self.close_picker(false);
+        if accounts {
+            self.open_connect_accounts(CONSOLE_INTEGRATION, false, tx);
+        } else {
+            self.open_connect(Some(CONSOLE_INTEGRATION), false, tx);
+        }
+    }
+    fn picker_view_usage(&mut self, tx: &mut Tx) {
+        self.close_picker(false);
+        crate::plugin_host::run_command(self, "usage.view", tx);
+    }
+    fn picker_now_ms(&self) -> i64 {
+        *self.now_ms
     }
 
     fn picker_model_actions(&self) -> Vec<ModelAction> {

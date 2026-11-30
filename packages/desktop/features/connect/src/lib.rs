@@ -409,6 +409,16 @@ pub(crate) fn apply_modal(host: &mut dyn ConnectHost, event: ModalEvent, tx: &mu
 /// Opens the dialog on its list, or on `provider`'s sign-in. From Settings it signs in at the
 /// server's default location; from the composer, in the composer's folder.
 pub fn open(host: &mut dyn ConnectHost, provider: Option<&str>, from_settings: bool, tx: &mut Tx) {
+    open_with(host, provider, from_settings, false, tx);
+}
+
+/// Opens the dialog directly on `provider`'s accounts step when it has any, as picking it from
+/// the provider list does (`DialogConnectProvider` `accounts: true`, `opencode#66848`).
+pub fn open_accounts(host: &mut dyn ConnectHost, provider: &str, from_settings: bool, tx: &mut Tx) {
+    open_with(host, Some(provider), from_settings, true, tx);
+}
+
+fn open_with(host: &mut dyn ConnectHost, provider: Option<&str>, from_settings: bool, accounts_step: bool, tx: &mut Tx) {
     tx.instant();
     host.before_dialog_open();
     let dir = (!from_settings).then(|| host.active_directory()).filter(|d| !d.is_empty());
@@ -434,8 +444,15 @@ pub fn open(host: &mut dyn ConnectHost, provider: Option<&str>, from_settings: b
     catalog::sync_catalogs(host, dir);
     if let Some(id) = provider {
         let accounts = accounts_of(host, id);
-        connect_event(host, Event::Selected { provider: id.to_owned(), from_picker: false, accounts }, tx);
+        connect_event(host, Event::Selected { provider: id.to_owned(), from_picker: accounts_step, accounts }, tx);
     }
+}
+
+/// Activates a stored credential directly from outside the Connect dialog (for example, the
+/// model picker's OpenCode account menu, `opencode#66848`), showing the switched toast and
+/// refreshing catalogs and models for the active composer directory.
+pub fn activate_account(host: &mut dyn ConnectHost, provider_name: &str, account_id: &str, account_label: &str) {
+    run::activate_account(host, provider_name, account_id, account_label);
 }
 
 /// Closes the Connect dialog, notifies `OverlayStack`, and opens the ChatGPT plan welcome when

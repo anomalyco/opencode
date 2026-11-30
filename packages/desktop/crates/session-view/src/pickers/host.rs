@@ -15,6 +15,18 @@ use crate::popover::{self as pop, Nav, cycle, nav};
 pub trait PickerHost: ComposerHost {
     /// The host's localized budget label and whether the model has reached its cap.
     fn model_budget(&self, _key: &str) -> Option<(String, bool)> { None }
+    /// OpenCode workspace header data (active sign-in accounts, Go badge, Go usage meter) for the
+    /// model picker (`opencode#66848`, `opencode#66849`).
+    fn picker_workspace_header(&self) -> Option<super::WorkspaceHeaderInfo> { None }
+    /// Switches the active OpenCode account from the model picker's account menu (`opencode#66848`).
+    fn picker_activate_account(&mut self, _account_id: &str, _label: &str, _tx: &mut Tx) {}
+    /// Opens Connect for OpenCode from the model picker (`accounts == false`: Add account;
+    /// `accounts == true`: Manage accounts, `opencode#66848`).
+    fn picker_connect_opencode(&mut self, _accounts: bool, _tx: &mut Tx) {}
+    /// Opens the Usage dialog from the Go usage meter popover (`opencode#66849`).
+    fn picker_view_usage(&mut self, _tx: &mut Tx) {}
+    /// Current wall-clock timestamp in Unix milliseconds (for formatting Go usage reset countdowns).
+    fn picker_now_ms(&self) -> i64 { super::wall_ms() }
     fn pickers(&self) -> &Pickers;
     fn pickers_mut(&mut self) -> &mut Pickers;
 
@@ -285,6 +297,7 @@ pub trait PickerHost: ComposerHost {
         pk.search.focused = false;
         pk.staged.clear();
         pk.hover = hover::Hover::fresh();
+        pk.header_menu.close();
         if pk.open() == Some(Kind::Model) {
             pk.active.clear();
         }
@@ -305,6 +318,7 @@ pub trait PickerHost: ComposerHost {
         let pk = self.pickers_mut();
         let eff = menu::step(&mut pk.menu, menu::Event::Close(reason));
         pk.hover = hover::Hover::fresh();
+        pk.header_menu.close();
         pk.search.focused = false;
         pk.search.cancel_composition();
         pk.search.break_history_group();
@@ -496,9 +510,17 @@ fn group_by_provider<'a>(models: Vec<&'a Model>) -> Vec<(String, Vec<&'a Model>)
 /// order (`select-dialog.tsx:85-98`, `:496`): its popular ones first, then the rest by name.
 fn model_items(pk: &Pickers) -> Vec<Item> {
     // Rows are grouped by the provider's id; the header says its name.
+    let console = super::workspace::console_provider_group(pk);
+    let note_name = |m: &Model| -> String {
+        match &console {
+            Some(g) if g.provider_ids.contains(&m.provider) => g.short_name(&m.group).to_owned(),
+            _ => m.group.clone(),
+        }
+    };
     let item = |m: &Model, group: &str, heading: &str, note: bool| Item {
         key: m.key.clone(), label: m.name.clone(), group: group.to_owned(), heading: heading.to_owned(),
-        note: if note { m.group.clone() } else { String::new() }, free: m.free, latest: m.latest,
+        note: if note { note_name(m) } else { String::new() }, free: m.free, latest: m.latest,
+        workspace: None, workspace_badge: None,
     };
     let searching = !pk.search.text.trim().is_empty();
     let (favorites, recent, raw_groups) = if searching {
@@ -560,7 +582,7 @@ fn model_items(pk: &Pickers) -> Vec<Item> {
             out.push(item(m, FREE, heading, false));
         }
     }
-    out
+    super::workspace::apply_workspace_grouping(pk, out)
 }
 
 /// Desktop's `popularProviders` (`providers/catalog/order.ts`), which lead the list in this order.
@@ -577,6 +599,7 @@ pub(super) fn provider_rank(m: &Model) -> (usize, String) {
 
 fn picker_keys<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if let Some(open) = s.pickers().open() {
+        if open == Kind::Model && super::workspace::header_menu_key(s, ev, tx) { return true; }
         if open == Kind::Model && flyout_key(s, ev, tx) { return true; }
         let is_space = matches!(&ev.key, Key::Text(t) if t == " ") && ev.mods == Default::default();
         match nav(ev) {

@@ -11,6 +11,22 @@ use serde_json::Value;
 use super::*;
 use crate::{ColorSpec, impl_record};
 
+/// One changed file.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct DiffFile {
+    /// Its path.
+    pub path: String,
+    /// `added`, `modified`, `deleted` or `renamed`.
+    pub status: String,
+    /// Added lines.
+    pub added: i64,
+    /// Removed lines.
+    pub removed: i64,
+}
+impl_record!(DiffFile, ["path", "status", "added", "removed"], [], []);
+
 /// Which changes to open.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

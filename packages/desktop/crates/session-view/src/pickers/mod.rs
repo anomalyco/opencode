@@ -14,6 +14,7 @@ pub mod dialog;
 pub mod drawer;
 pub mod effort;
 pub mod flyout;
+pub mod go_meter;
 mod host;
 pub mod hover;
 pub mod manage;
@@ -23,6 +24,7 @@ pub mod prefs;
 pub mod speed;
 pub use opencode_search::model_search as search;
 pub mod view;
+pub mod workspace;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -37,9 +39,11 @@ use crate::popover::Highlight;
 pub use choices::{Choice, DRAFT};
 pub use effort::Effort;
 pub use flyout::EffortFlyout;
+pub use go_meter::{GoMeterStatus, GoRow, GoUsage, GoWindow, GoWindowKind};
 pub use host::PickerHost;
 pub use hover::ModelHover;
 pub use prefs::ModelPrefs;
+pub use workspace::{CONSOLE_INTEGRATION, WorkspaceAccount, WorkspaceHeaderInfo, WorkspaceRole};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind { Agent, Model, Effort, Speed, Project }
@@ -139,6 +143,10 @@ pub struct Item {
     pub note: String,
     pub free: bool,
     pub latest: bool,
+    /// Whether this row's section heads or follows inside the Console OpenCode group (`opencode#66848`).
+    pub workspace: Option<WorkspaceRole>,
+    /// Optional workspace disambiguation badge when a managed provider is also connected directly.
+    pub workspace_badge: Option<String>,
 }
 
 impl Item {
@@ -163,6 +171,8 @@ pub struct Pickers {
     /// Each provider's `integrationID` from `/api/provider`, used to group Console workspace
     /// providers together (`providers/catalog/console.ts` `consoleProviderGroup`).
     pub provider_integrations: HashMap<String, String>,
+    /// Open popover menu from the model picker's OpenCode header (Account switcher or Go usage).
+    pub header_menu: workspace::HeaderMenu,
     /// The `model` the config names (`/api/config`, `configured.ts`).
     pub configured: Option<ModelRef>,
     /// Context windows in tokens by `provider:id`, from the fixture or the server's `/api/model`.
