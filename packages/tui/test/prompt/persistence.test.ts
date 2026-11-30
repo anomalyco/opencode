@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test"
 import path from "path"
-import { mkdir, mkdtemp, rm, stat } from "fs/promises"
+import { mkdir, mkdtemp, readdir, rm } from "fs/promises"
 import { tmpdir } from "os"
+import FastCheck from "fast-check"
 import { appendText, readJson, readText, writeJsonAtomic, writeText } from "../../src/util/persistence"
 
 test("persistence creates parent directories and supports text, append, and JSON", async () => {
@@ -22,21 +23,44 @@ test("persistence creates parent directories and supports text, append, and JSON
   }
 })
 
-test("a rewrite replaces the file, and writes to it run in call order, also after one fails", async () => {
+// A blocked file is a directory with an entry, which a rewrite fails to rename over after writing its temporary file
+// and an append fails to open. Windows retries a refused rename for about 200ms, so there no file is blocked.
+const block = FastCheck.constantFrom(false, false, process.platform !== "win32")
+const call = FastCheck.tuple(FastCheck.nat(2), FastCheck.boolean(), FastCheck.string({ maxLength: 4 }))
+const batch = FastCheck.tuple(FastCheck.tuple(block, block, block), FastCheck.array(call, { maxLength: 12 }))
+
+test("concurrent writes and appends to a file land in call order, and one that fails leaves no partial file", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "opencode-tui-persistence-"))
   try {
-    const file = path.join(root, "prompt-stash.jsonl")
-    // A directory with an entry cannot be renamed over.
-    await mkdir(path.join(file, "entry"), { recursive: true })
-    await expect(writeText(file, "A\n")).rejects.toThrow()
-    await rm(file, { recursive: true })
-    await writeText(file, "A\n")
-    const replaced = (await stat(file)).ino
-    // An append made during a rewrite would otherwise go to the file the rename replaces.
-    await Promise.all([writeText(file, ""), appendText(file, "B\n")])
-    expect(await readText(file)).toBe("B\n")
-    // So a reader sees the old or the new text, never part of it.
-    expect((await stat(file)).ino).not.toBe(replaced)
+    await FastCheck.assert(
+      FastCheck.asyncProperty(FastCheck.array(batch, { minLength: 1, maxLength: 4 }), async (batches) => {
+        const directory = await mkdtemp(path.join(root, "run-"))
+        const files = [0, 1, 2].map((index) => path.join(directory, `${index}.jsonl`))
+        // Each file's text with its calls run one at a time, or undefined while it does not exist.
+        const model = files.map((): string | undefined => undefined)
+        let blocked = [false, false, false]
+        for (const [next, calls] of batches) {
+          for (const [index, file] of files.entries()) {
+            if (next[index] === blocked[index]) continue
+            model[index] = undefined
+            await rm(file, { recursive: true, force: true })
+            if (next[index]) await mkdir(path.join(file, "entry"), { recursive: true })
+          }
+          blocked = next
+          const settled = await Promise.allSettled(
+            calls.map(([index, append, text]) => (append ? appendText : writeText)(files[index]!, text)),
+          )
+          for (const [index, append, text] of calls)
+            if (!blocked[index]) model[index] = (append ? (model[index] ?? "") : "") + text
+          expect([
+            settled.map((result) => result.status),
+            await Promise.all(files.map((file) => readText(file).catch(() => undefined))),
+            (await readdir(directory, { recursive: true })).filter((name) => name.endsWith(".tmp")),
+          ]).toEqual([calls.map(([index]) => (blocked[index] ? "rejected" : "fulfilled")), model, []])
+        }
+      }),
+      { numRuns: 100 },
+    )
   } finally {
     await rm(root, { recursive: true, force: true })
   }
