@@ -5,7 +5,7 @@
   "upstream_head": "88b03b914af94d951336b98446011de893892b75",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "73f5c564f4",
+  "rune_desktop_head": "f6182db0c6",
   "post_1114_commit_count": 954,
   "post_1114_in_ledger": 351,
   "post_1114_skipped": 603,
@@ -20,11 +20,11 @@
   "pre_1114_carryover_rows": 15,
   "total_ledger_rows": 372,
   "status_counts": {
-    "have it": 274,
+    "have it": 275,
     "not applicable": 95,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 1
+    "missing": 0
   },
   "rows": [
     {
@@ -9289,17 +9289,24 @@
       ],
       "summary": "Displays a Free or remaining-budget badge (neutral or danger when low) next to the selected model name in the composer model trigger based on model pricing and usage limits.",
       "size": "S",
-      "status": "missing",
+      "status": "have it",
       "rune_files": [
+        "crates/session-view/src/pickers/mod.rs",
+        "crates/session-view/src/pickers/host.rs",
+        "crates/session-view/src/pickers/view.rs",
         "apps/desktop/src/shell/view/composer.rs",
-        "apps/desktop/src/session/composer/",
-        "features/usage/"
+        "apps/desktop/src/session/composer/pickers/mod.rs",
+        "apps/desktop/src/plugin_host/mod.rs",
+        "apps/desktop/src/plugin_host/bridge/cx.rs",
+        "apps/desktop/src/plugin_host/services/session.rs",
+        "plugins/usage/init.luau",
+        "plugins/usage/view.luau",
+        "crates/opencode-plugin-spec/contract.json"
       ],
-      "status_evidence": "Not yet ported: composer model trigger does not yet render the Free or remaining-budget badge derived from model pricing and usage limits.",
+      "status_evidence": "Merged in #1820 (dev f6182db0c6, head a3d7e17e38, CI run 46400028390 green across guardrails + macOS/Win x64/Win arm64/Linux x64; Linux arm64 skipped): stores default-tier input_costs, computes model_trigger_badge (Free / low neutral / under-1-request danger / hidden when plenty or reached) with <$0.01 sliver formatting, renders model-trigger-badge inside model_trigger and toolbar folds, adds optional ModelBadge.left in opencode-plugin-spec, auto-loads Console usage limits on active Console model and reloads on session.execution.succeeded in plugins/usage, and adds --scene composer-badge-{free,low,out}. Verified headless on Windows x64 PR build (run 46397122104, 3/3 exit 0, peak <= 0.51 GiB): zero-click composer-badge-low renders neutral $2.50 left and composer-badge-out renders danger $0.50 left beside Claude Opus 5. Not run: real window, macOS, Linux.",
       "depends_on": "none",
       "risks": "none",
-      "workstream": "UPSTREAM",
-      "open_pr": "#1820"
+      "workstream": "UPSTREAM"
     },
     {
       "id": "UP-349",
