@@ -1,5 +1,6 @@
 import {
   CliRenderEvents,
+  LayoutEvents,
   resolveImageRenderProtocol,
   ScrollBoxRenderable,
   type Renderable,
@@ -90,8 +91,10 @@ function init(directory: string) {
   let boxes = new Set<ScrollBoxRenderable>()
   // The tiles keeping a player, each with when it dropped out of the ranking; Infinity while it ranks.
   let players = new Map<string, number>()
-  // The tiles a hidden ancestor hid at the last placement.
-  let hidden = new Set<string>()
+  // Where each tile was at the last placement, and whether a layout change could have moved one since.
+  let placed: Placed[] = []
+  let relaid = false
+  const relayout = () => (relaid = true)
   let measuring = false
   let expiry: TimerHandle | undefined
   const invalidate = () => {
@@ -105,15 +108,12 @@ function init(directory: string) {
     box.viewport[method]("resize", invalidate)
     box.content[method]("resize", invalidate)
   }
-  // Hiding or showing an ancestor moves nothing and fires no event, so each frame looks for a tile with a player, or
-  // one hidden at the last placement, whose ancestors changed. Without such a tile it does nothing.
+  // Hiding or showing an ancestor fires none of those events, and nor does a tile moving in a scroll box whose content
+  // keeps its size, as when it is shorter than the box. So a frame after the layout changed looks for a tile that moved,
+  // hid or showed; other frames only test the flag.
   const check = () => {
-    if (measuring || (players.size === 0 && hidden.size === 0)) return
-    const changed = (key: string) => {
-      const element = tracked.get(key)
-      return element !== undefined && underHidden(element) !== hidden.has(key)
-    }
-    if ([...players.keys()].some(changed) || [...hidden].some(changed)) place()
+    if (relaid && !measuring && placed.some(moved)) place()
+    relaid = false
   }
   const place = () => {
     measuring = false
@@ -121,7 +121,12 @@ function init(directory: string) {
     const seen = new Set<ScrollBoxRenderable>()
     const tiles = [...tracked].map(([key, element]) => ({ key, ...measure(element, renderer, seen) }))
     const near = tiles.filter((tile) => tile.near)
-    hidden = new Set(tiles.filter((tile) => tile.hidden).map((tile) => tile.key))
+    placed = [...tracked.values()].map((element) => ({
+      element,
+      x: element.x,
+      y: element.y,
+      hidden: underHidden(element),
+    }))
     // Fully visible tiles rank first, then those showing more of themselves. Tiles under the viewer do not rank. Each
     // new player blocks its frame for about 100 ms on a 1080p clip, so one opens per frame, the best ranked first.
     const best = viewer() ? [] : near.toSorted((a, b) => b.share - a.share).slice(0, POSTER_LIMIT)
@@ -168,6 +173,7 @@ function init(directory: string) {
     renderer.off(CliRenderEvents.FRAME, place)
     renderer.off(CliRenderEvents.FRAME, check)
     renderer.off(CliRenderEvents.RESIZE, invalidate)
+    renderer.root.off(LayoutEvents.LAYOUT_CHANGED, relayout)
     for (const box of boxes) watch(box, "off")
     if (expiry) renderer.clock.clearTimeout(expiry)
   })
@@ -209,6 +215,7 @@ function init(directory: string) {
       if (tracked.size === 0) {
         renderer.on(CliRenderEvents.RESIZE, invalidate)
         renderer.on(CliRenderEvents.FRAME, check)
+        renderer.root.on(LayoutEvents.LAYOUT_CHANGED, relayout)
       }
       tracked.set(key, element)
       invalidate()
@@ -217,6 +224,7 @@ function init(directory: string) {
         if (tracked.size === 0) {
           renderer.off(CliRenderEvents.RESIZE, invalidate)
           renderer.off(CliRenderEvents.FRAME, check)
+          renderer.root.off(LayoutEvents.LAYOUT_CHANGED, relayout)
         }
         invalidate()
       }
@@ -255,10 +263,10 @@ export function useMedia() {
 
 /**
  * The share of the tile inside the screen and every scroll box around it, whether it is within half a scroll box of
- * them, and whether a hidden ancestor hides it. Adds those scroll boxes to `boxes`.
+ * them. Adds those scroll boxes to `boxes`.
  */
 function measure(element: Renderable, screen: { width: number; height: number }, boxes: Set<ScrollBoxRenderable>) {
-  if (underHidden(element)) return { share: 0, near: false, hidden: true }
+  if (underHidden(element)) return { share: 0, near: false }
   const clips = [{ x: 0, y: 0, width: screen.width, height: screen.height }]
   for (let node: Renderable | null = element.parent; node; node = node.parent) {
     if (!(node instanceof ScrollBoxRenderable)) continue
@@ -274,7 +282,13 @@ function measure(element: Renderable, screen: { width: number; height: number },
     const bottom = Math.min(rect.y + rect.height, ...clips.map((clip) => clip.y + clip.height * (1 + grow)))
     return Math.max(0, right - left) * Math.max(0, bottom - top)
   }
-  return { share: area(0) / (rect.width * rect.height || 1), near: area(0.5) > 0, hidden: false }
+  return { share: area(0) / (rect.width * rect.height || 1), near: area(0.5) > 0 }
+}
+
+type Placed = Readonly<{ element: Renderable; x: number; y: number; hidden: boolean }>
+
+function moved(tile: Placed) {
+  return tile.element.x !== tile.x || tile.element.y !== tile.y || underHidden(tile.element) !== tile.hidden
 }
 
 function underHidden(element: Renderable) {
