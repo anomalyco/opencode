@@ -24,9 +24,9 @@ import {
 import { OAuthMetadataSchema, OpenIdProviderDiscoveryMetadataSchema } from "@modelcontextprotocol/core"
 import { Cause, Clock, Data, Deferred, Duration, Effect, Exit, Option, Schema } from "effect"
 import { FetchHttpClient } from "effect/http"
-import type { ServerResponse } from "node:http"
-import type { AddressInfo } from "node:net"
+import type { IncomingMessage, ServerResponse } from "node:http"
 import { Credential } from "../credential.js"
+import { OauthLoopback } from "../oauth/loopback.js"
 import { OauthCallbackPage } from "../oauth/page.js"
 import { OauthRedirect } from "../oauth/redirect.js"
 import type { Integration } from "../integration.js"
@@ -504,9 +504,7 @@ export const authorize = (input: {
     const redirectPath = redirect?.pathname ?? "/callback"
     const state = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url")
 
-    // Lazy so runtimes without a loopback listener (workerd) never evaluate node:http.
-    const { createServer } = yield* Effect.promise(() => import("node:http"))
-    const server = createServer((request, response) => {
+    const handler = (request: IncomingMessage, response: ServerResponse) => {
       const url = new URL(request.url ?? "/", "http://127.0.0.1")
       if (url.pathname !== redirectPath) {
         response.writeHead(404).end("Not found")
@@ -546,25 +544,19 @@ export const authorize = (input: {
         )
       )
         response.writeHead(409).end("OAuth callback already received")
-    })
+    }
 
     // callback_port, else the port pinned by redirect_uri, else the port the earlier login's client was registered
     // with, else ephemeral; a mismatch strands the browser.
     const redirectPort = Number(redirect?.port) || undefined
-    const listen = (port: number) =>
-      Effect.callback<number, Error>((resume) => {
-        server.once("error", (error) => resume(Effect.fail(error)))
-        server.listen(port, "127.0.0.1", () => {
-          resume(Effect.succeed((server.address() as AddressInfo).port))
-        })
-      })
     const pinned = oauth?.callback_port ?? redirectPort
     const reusable = pinned === undefined ? registeredPort(registeredClient, redirectPath) : undefined
     // A reused port another process holds now falls back to an ephemeral one and a new registration.
-    const port = yield* listen(pinned ?? reusable ?? 0).pipe(
-      Effect.catch((error) => (pinned === undefined && reusable !== undefined ? listen(0) : Effect.fail(error))),
-    )
-    yield* Effect.addFinalizer(() => Effect.sync(() => server.close()))
+    const { port } = yield* OauthLoopback.listenLoopback({
+      port: pinned ?? reusable ?? 0,
+      fallbackPort: pinned === undefined && reusable !== undefined ? 0 : undefined,
+      handler,
+    })
 
     // The server's 401 names where its resource metadata lives and which scopes it wants; without it
     // discovery can only guess the well-known path, which not every server layout answers.
@@ -671,16 +663,7 @@ export const authorize = (input: {
     yield* Deferred.await(code).pipe(
       Effect.flatMap((value) => {
         if (value.host === `localhost:${port}`) reached = "localhost"
-        const respond = (error?: string) =>
-          Effect.sync(() =>
-            value.response
-              ?.writeHead(error ? 400 : 200, { "Content-Type": "text/html" })
-              .end(
-                error
-                  ? OauthCallbackPage.error(error, { provider: input.name })
-                  : OauthCallbackPage.success({ provider: input.name }),
-              ),
-          )
+        const respond = (error?: string) => OauthLoopback.answer(value.response, input.name, error)
         return Effect.tryPromise({
           try: () =>
             auth(oauthProvider, {
