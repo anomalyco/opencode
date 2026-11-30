@@ -58,6 +58,6 @@ export default {
   "preview.unavailable": "无法在浏览器面板中打开此工作区文件。请检查浏览器插件后重试。",
   "preview.outside": "此 HTML 文件位于当前会话的工作区之外，无法在浏览器面板中打开。",
   "comment.send": "发送批注",
-  "comment.steer": "立即用批注引导智能体",
+  "comment.steer": "用批注引导",
   "comment.queue": "将批注加入队列",
 }

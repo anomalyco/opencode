@@ -62,7 +62,7 @@ export default {
   "comment.submit": "添加批注",
   "comment.attach": "添加到会话",
   "comment.send": "发送批注",
-  "comment.steer": "立即用批注引导智能体",
+  "comment.steer": "用批注引导",
   "comment.queue": "将批注加入队列",
   "site.local": "本地地址",
   "site.local.description": "此页面来自运行 OpenCode 服务器的计算机，未通过互联网加载。",
