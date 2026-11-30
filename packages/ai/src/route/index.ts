@@ -20,6 +20,7 @@ export { MediaProtocol } from "./media-protocol.js"
 export { Framing } from "./framing.js"
 export { Protocol } from "./protocol.js"
 export { HttpTransport, WebSocketTransport } from "./transport/index.js"
+export * as Transport from "./transport/index.js"
 export { ProviderShared } from "../protocols/shared.js"
 export { classifyProviderFailure } from "../provider-error.js"
 export { mergeTransport } from "../schema/index.js"
@@ -33,4 +34,5 @@ export type {
   WebSocketChannelExecution,
   WebSocketChannelExecutor,
   WebSocketConnector,
+  WebSocketRequest,
 } from "./transport/index.js"
