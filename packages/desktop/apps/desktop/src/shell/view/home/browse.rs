@@ -344,7 +344,22 @@ fn target(s: &App) -> Start<'_> {
     let view = home.servers.iter().find(|v| v.key == *server);
     if view.is_some_and(|v| v.failed() || v.sign_in_required()) { return Start::Reconnect; }
     let preferred = home.last_project.as_ref().filter(|(key, _)| key == server);
-    if let Some(p) = preferred.and_then(|(_, dir)| s.used_projects().into_iter().find(|p| p.directory == *dir)).or_else(|| s.home_selected()).or_else(|| s.last_used_project()).or_else(|| s.used_projects().into_iter().next()) {
+    if let Some(p) = preferred
+        .and_then(|(_, dir)| {
+            let key = opencode_servers::home::same_directory_key(dir);
+            s.used_projects()
+                .into_iter()
+                .find(|p| opencode_servers::home::same_directory_key(&p.directory) == key)
+                .or_else(|| {
+                    crate::projects::unique_projects(s)
+                        .into_iter()
+                        .find(|p| opencode_servers::home::same_directory_key(&p.directory) == key)
+                })
+        })
+        .or_else(|| s.home_selected())
+        .or_else(|| s.last_used_project())
+        .or_else(|| s.used_projects().into_iter().next())
+    {
         return Start::New(p);
     }
     if s.live() && !view.is_some_and(|v| v.loaded) { Start::Loading } else { Start::Add }

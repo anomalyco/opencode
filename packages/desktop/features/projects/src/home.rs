@@ -27,7 +27,7 @@ use rune::{TextEdit, Tx};
 use serde_json::{Map, Value, json};
 
 use crate::host::{ListedServer, ProjectsHost, on_server, storage_update_host};
-use crate::{open_project_dir, organized_projects, project_for_session, remote_picker, used_projects};
+use crate::{open_project_dir, organized_projects, project_for_session, remote_picker, unique_projects, used_projects};
 
 /// One server as Home's projects column shows it.
 #[derive(Clone, Debug)]
@@ -371,14 +371,22 @@ pub fn server(host: &dyn ProjectsHost) -> ServerKey {
     selection(host).server.unwrap_or_else(ServerKey::sidecar)
 }
 
-/// Home's selected project, on the server the window works against (`packages/app/src/home/model.ts:132-135`).
+/// Home's selected project, on the server the window works against.
+///
+/// Intentional divergence from `packages/app/src/home/model.ts:132-135`: checks `used_projects`
+/// first and falls back to all server projects (`unique_projects`) so a selected project outside
+/// this client's `usedProjectIDs` resolves instead of returning `None` and redirecting New
+/// session to the last used folder.
 pub fn selected(host: &dyn ProjectsHost) -> Option<&Project> {
     let sel = selection(host);
     if sel.server.as_ref() != Some(&host.active_server()) {
         return None;
     }
     let dir = machine::same_directory_key(sel.directory.as_deref()?);
-    used_projects(host).into_iter().find(|p| machine::same_directory_key(&p.directory) == dir)
+    used_projects(host)
+        .into_iter()
+        .find(|p| machine::same_directory_key(&p.directory) == dir)
+        .or_else(|| unique_projects(host).into_iter().find(|p| machine::same_directory_key(&p.directory) == dir))
 }
 
 /// Its id.
@@ -454,6 +462,7 @@ fn sync(host: &mut dyn ProjectsHost) {
     ensure_hydrated_host(host);
     let entries = visible_servers(host);
     let mut servers = Vec::with_capacity(entries.len());
+    let mut all_by_server = Vec::with_capacity(entries.len());
     for e in entries {
         let key = e.key();
         let read = |h: &mut dyn ProjectsHost| {
@@ -473,9 +482,14 @@ fn sync(host: &mut dyn ProjectsHost) {
                 rows.sort_by_key(|(ms, ..)| std::cmp::Reverse(*ms));
                 sessions.insert(p.id.clone(), rows.into_iter().map(|(_, id, title)| (id, title)).collect());
             }
-            (used_projects(hr).into_iter().cloned().collect::<Vec<_>>(), sessions, loaded(hr, &key))
+            let used = used_projects(hr).into_iter().cloned().collect::<Vec<_>>();
+            let all = unique_projects(hr)
+                .into_iter()
+                .map(|p| machine::Project { id: p.id.clone(), worktree: p.directory.clone() })
+                .collect::<Vec<_>>();
+            (used, all, sessions, loaded(hr, &key))
         };
-        let (projects, sessions, is_loaded) = on_server(host, &key, read).unwrap_or_default();
+        let (projects, all_projects, sessions, is_loaded) = on_server(host, &key, read).unwrap_or_default();
         servers.push(ServerView {
             label: host.server_label(&e.conn),
             health: host.server_health(&key),
@@ -485,6 +499,7 @@ fn sync(host: &mut dyn ProjectsHost) {
             sessions,
             loaded: is_loaded,
         });
+        all_by_server.push(all_projects);
     }
     let (stored, version) = STORE.with_borrow(|st| (st.selection.clone(), st.version));
     let env = machine::Env {
@@ -492,12 +507,14 @@ fn sync(host: &mut dyn ProjectsHost) {
         stored,
         servers: servers
             .iter()
-            .map(|v| machine::ServerSnapshot {
+            .zip(all_by_server)
+            .map(|(v, all_projects)| machine::ServerSnapshot {
                 key: v.key.clone(),
                 failed: v.failed(),
                 connected: v.loaded && !v.failed(),
                 projects_ready: v.loaded,
                 used_projects: v.projects.iter().map(|p| machine::Project { id: p.id.clone(), worktree: p.directory.clone() }).collect(),
+                all_projects,
             })
             .collect(),
     };
@@ -547,13 +564,13 @@ fn run(host: &mut dyn ProjectsHost, fx: Effects<machine::Effect>, tx: &mut Tx) {
 /// A project add Home waits for landed: its project is selected.
 fn added(host: &mut dyn ProjectsHost) {
     let Adding::Waiting { attempt, server, directory } = host.home_state().adding.clone() else { return };
-    let dir = machine::comparable_path(&directory);
+    let dir = machine::same_directory_key(&directory);
     let Some(project) = host
         .home_state()
         .servers
         .iter()
         .find(|v| v.key == server)
-        .and_then(|v| v.projects.iter().find(|p| machine::comparable_path(&p.directory) == dir))
+        .and_then(|v| v.projects.iter().find(|p| machine::same_directory_key(&p.directory) == dir))
         .map(|p| machine::Project { id: p.id.clone(), worktree: p.directory.clone() })
     else {
         return;

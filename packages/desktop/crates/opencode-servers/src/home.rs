@@ -26,7 +26,9 @@ impl Selection {
 
     /// `toggleHomeProjectSelection` (`shell/layout/helpers.ts:15-23`).
     pub fn toggle(&self, server: &ServerKey, directory: &str) -> Selection {
-        if self.server.as_ref() == Some(server) && self.directory.as_deref() == Some(directory) {
+        if self.server.as_ref() == Some(server)
+            && self.directory.as_deref().is_some_and(|d| same_directory_key(d) == same_directory_key(directory))
+        {
             return Selection::server(server.clone());
         }
         Selection { server: Some(server.clone()), directory: Some(directory.to_owned()) }
@@ -49,6 +51,10 @@ pub struct ServerSnapshot {
     /// Its project list loaded, and an older build's directories for it are migrated.
     pub projects_ready: bool,
     pub used_projects: Vec<Project>,
+    /// All projects known on the server (deduplicated by directory), checked as a fallback after
+    /// `used_projects` so selecting or restoring a project outside `usedProjectIDs` is never
+    /// silently dropped to "All projects".
+    pub all_projects: Vec<Project>,
 }
 
 /// `HomeEnvSnapshot` (`:20-27`).
@@ -323,9 +329,18 @@ fn worktree_target(state: &State) -> Option<(ServerKey, String)> {
 }
 
 /// `findProject` (`:333-337`): matched by `sameDirectory` (`packages/util/src/path.ts:60-72`).
+///
+/// Intentional divergence from `packages/app/src/home/machine.ts:333-337`: checks
+/// `used_projects` first and falls back to `all_projects` so a known server project outside
+/// `usedProjectIDs` stays selected instead of being silently cleared (which caused New session
+/// to open in the wrong folder).
 fn find_project<'a>(server: &'a ServerSnapshot, directory: &str) -> Option<&'a Project> {
     let key = same_directory_key(directory);
-    server.used_projects.iter().find(|p| same_directory_key(&p.worktree) == key)
+    server
+        .used_projects
+        .iter()
+        .chain(server.all_projects.iter())
+        .find(|p| same_directory_key(&p.worktree) == key)
 }
 
 /// `comparablePath` (`packages/util/src/path.ts:51-57`): forward slashes for Windows paths, no
