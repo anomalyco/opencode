@@ -117,9 +117,12 @@ function ComposerModelControl(props: {
     const value = props.badge
 
     if (!value) return
-    if (value.kind === "free") return language.t("model.tag.free")
+    if (value.kind === "free") return { label: language.t("model.tag.free"), danger: false }
 
-    return language.t("usage.budget.left", { amount: format.money(value.left, "auto") })
+    return {
+      label: language.t("usage.budget.left", { amount: format.money(value.left, "auto") }),
+      danger: value.danger,
+    }
   }
 
   const open = (detail: number) => {
@@ -188,7 +191,13 @@ function ComposerModelControl(props: {
         </Show>
         <bdi class="min-w-0 truncate">{props.label.model}</bdi>
       </span>
-      <Show when={badge()}>{(label) => <Badge class="shrink-0">{label()}</Badge>}</Show>
+      <Show when={badge()}>
+        {(item) => (
+          <Badge class="shrink-0" variant={item().danger ? "danger" : "neutral"}>
+            {item().label}
+          </Badge>
+        )}
+      </Show>
       <span class="-ml-0.5 -mr-1 flex shrink-0">
         <Icon name="chevron-down" />
       </span>

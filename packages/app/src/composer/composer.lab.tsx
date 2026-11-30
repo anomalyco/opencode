@@ -430,7 +430,9 @@ export const PromptHistory = {
 
 export const FreeModel = { args: { badge: { kind: "free" } } }
 
-export const LowBudget = { args: { badge: { kind: "left", left: 2.5 } } }
+export const LowBudget = { args: { badge: { kind: "left", left: 2.5, danger: false } } }
+
+export const AlmostOut = { args: { badge: { kind: "left", left: 0.5, danger: true } } }
 
 export const TextDraft = { args: { prompt: text("Explain this change") } }
 

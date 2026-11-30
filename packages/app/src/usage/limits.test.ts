@@ -165,10 +165,12 @@ describe("modelBadge", () => {
     expect(modelBadge(opusModel, { free: false, info: info(budget({ id: "all", spent: 98 })) })).toEqual({
       kind: "left",
       left: 2,
+      danger: false,
     })
     expect(modelBadge(opusModel, { free: false, info: info(budget({ id: "all", spent: 99.5 })) })).toEqual({
       kind: "left",
       left: 0.5,
+      danger: true,
     })
     // A reached budget shows no badge.
     expect(modelBadge(opusModel, { free: false, info: info(budget({ id: "all", spent: 100 })) })).toBeUndefined()

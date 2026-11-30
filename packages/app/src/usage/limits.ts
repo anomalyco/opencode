@@ -177,7 +177,9 @@ export function usageLevel(usage: ModelUsage, model: LimitedModel): UsageLevel {
 }
 
 /** What the composer's model trigger says about the model's limits: nothing while there's plenty left. */
-export type ModelBadge = { readonly kind: "free" } | { readonly kind: "left"; readonly left: number }
+export type ModelBadge =
+  | { readonly kind: "free" }
+  | { readonly kind: "left"; readonly left: number; readonly danger: boolean }
 
 /** A reached budget shows no badge. */
 export function modelBadge(
@@ -189,7 +191,7 @@ export function modelBadge(
   const usage = context.info ? modelUsage(context.info, model) : undefined
   if (!usage) return undefined
   const level = usageLevel(usage, model)
-  return level === "low" || level === "out" ? { kind: "left", left: usage.left } : undefined
+  return level === "low" || level === "out" ? { kind: "left", left: usage.left, danger: level === "out" } : undefined
 }
 
 /** The spend a budget's cap compares against: a per-model budget's counter for the current model, when it covers it. */
