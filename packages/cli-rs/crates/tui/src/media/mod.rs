@@ -18,7 +18,7 @@ use opentui::widget::WeakWidget;
 
 use opencode_api::generated::LocationRef;
 
-use self::model::{MediaItem, media_path};
+use self::model::MediaItem;
 use crate::prelude::*;
 
 /// Each poster player holds a decoder of about 86 MB and a dozen threads.
@@ -317,9 +317,10 @@ fn measure(view: &View, screen: Clip, scrolls: &[(u32, WeakWidget)]) -> (f64, bo
     (area(0.0) / if size > 0.0 { size } else { 1.0 }, area(0.5) > 0.0)
 }
 
-/// A file however its URL is encoded, or a hash of other URIs, so a data URI of many megabytes is not kept as a key.
+/// A file however its URL is encoded and its drive letter cased, or a hash of other URIs, so a data URI of many
+/// megabytes is not kept as a key.
 fn duration_key(item: &MediaItem) -> String {
-    media_path(item).unwrap_or_else(|| opencode_util::hash::sha256_hex(item.uri.as_bytes()))
+    model::media_file_key(item).unwrap_or_else(|| opencode_util::hash::sha256_hex(item.uri.as_bytes()))
 }
 
 /// Opens the viewer over the media of `session` at `item`: each file once, the session's media in transcript order.

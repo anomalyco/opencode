@@ -253,11 +253,6 @@ pub fn oversized_video(text: &str, windows: bool) -> Option<String> {
     None
 }
 
-/// The type of an attachable file by its extension: images, PDFs and videos.
-pub fn mime_of(path: &str) -> Option<&'static str> {
-    mime(path).or_else(|| video_mime(path))
-}
-
 /// The video types a prompt attaches by extension.
 fn video_mime(path: &str) -> Option<&'static str> {
     let extension = Path::new(path).extension()?.to_string_lossy().to_lowercase();

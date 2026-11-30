@@ -12,7 +12,7 @@ use opencode_api::generated::{LocationRef, SessionMessageInfo};
 use opencode_local::cli_config::Info;
 use opencode_tui::media::model::{self as media, MediaItem, MediaKind};
 use opencode_tui::media::seek::{Throttle, head, time_at};
-use opencode_tui::media::tile::fitting;
+use opencode_tui::media::tile::strip_tiles;
 use opencode_tui::{Deps, Route};
 use opencode_util::temp::TempDir;
 use opentui::testing::TestApp;
@@ -122,6 +122,7 @@ fn the_media_model_matches_typescript() {
         ("playable", &(|item: &MediaItem| json!(media::is_playable_video(item))) as &dyn Fn(&MediaItem) -> Value),
         ("name", &|item: &MediaItem| json!(media::media_name(item))),
         ("path", &|item: &MediaItem| json!(media::media_path(item))),
+        ("key", &|item: &MediaItem| json!(media::media_file_key(item))),
     ] {
         let expected = typescript(kind, &values).unwrap();
         for ((item, value), expected) in items.iter().zip(expected) {
@@ -411,34 +412,36 @@ fn listing(dir: &TempDir) -> Vec<String> {
     names
 }
 
-/// A strip shows the most tiles that fit beside the "+N more" tile, and at least one.
+/// A strip shows TypeScript's tiles at TypeScript's widths: all of them when they fit, else as many as fit beside
+/// "+N more", and at least one.
 #[test]
-fn a_strip_fits_as_many_tiles_as_the_width_holds() {
+fn strip_tiles_match_typescript() {
     let mut rng = Rng::new(3);
-    for _ in 0..2000 {
-        let items: Vec<MediaItem> = (0..1 + rng.below(9))
-            .map(|id| MediaItem {
-                kind: if rng.below(2) == 0 { MediaKind::Video } else { MediaKind::Image },
-                ..item(&mut rng, id).0
-            })
-            .collect();
-        let (width, height) = (rng.below(160) as u16, 4 + rng.below(5) as u16);
-        let count = fitting(&items, width, height);
-        let tile = |item: &MediaItem| {
-            let ratio = if item.kind == MediaKind::Video { 32.0 / 9.0 } else { 2.0 };
-            (f64::from(height) * ratio).round() as i32
-        };
-        let reserve = format!("+{} more", items.len()).len() as i32 + 3;
-        let used = |count: usize| items[..count].iter().map(|item| tile(item) + 1).sum::<i32>() - 1;
-        let needs = |count: usize| used(count) + if count < items.len() { reserve } else { 0 };
-        assert!((1..=items.len()).contains(&count), "{count} of {}", items.len());
-        assert!(count == 1 || needs(count) <= i32::from(width), "{count} tiles overflow {width}");
-        if count < items.len() {
-            assert!(
-                needs(count + 1) > i32::from(width) || count + 1 == items.len() && used(count + 1) > i32::from(width),
-                "one more tile fits in {width}"
-            );
-        }
+    // Items as Rust and TypeScript hold them, a width and a height.
+    type Case = (Vec<(MediaItem, Value)>, u16, u16);
+    let cases: Vec<Case> = (0..2000)
+        .map(|_| {
+            let items = (0..1 + rng.below(9))
+                .map(|id| {
+                    let (mut item, mut value) = item(&mut rng, id);
+                    item.kind = if rng.below(2) == 0 { MediaKind::Video } else { MediaKind::Image };
+                    value["kind"] = json!(kind_name(item.kind));
+                    (item, value)
+                })
+                .collect();
+            (items, rng.below(160) as u16, 4 + rng.below(5) as u16)
+        })
+        .collect();
+    let values: Vec<Value> = cases
+        .iter()
+        .map(|(items, width, height)| {
+            json!({ "items": items.iter().map(|(_, value)| value).collect::<Vec<_>>(), "width": width, "height": height })
+        })
+        .collect();
+    let Some(expected) = typescript("strip", &values) else { return };
+    for ((items, width, height), expected) in cases.iter().zip(expected) {
+        let items: Vec<MediaItem> = items.iter().map(|(item, _)| item.clone()).collect();
+        assert_eq!(json!(strip_tiles(&items, *width, *height)), expected, "{width}x{height}");
     }
 }
 
@@ -679,6 +682,24 @@ fn the_pip_stays_on_screen_wherever_it_is_dragged() {
     }
 }
 
+/// A press on a PiP control is its click: dragging from it moves no window.
+#[test]
+fn a_press_on_a_pip_control_drags_nothing() {
+    let video = file("clip.mp4", "video/mp4", &fixture("video-only.mp4"));
+    let (h, _home) = open(100, 40, user("msg_1", 1000, "Clip"), vec![tool("call_1", vec![video])], rich());
+    h.wait_for("▶ 0:0");
+    let item = opencode_tui::media::gallery(&h.tui, &opencode_api::generated::SessionID(ID.into()));
+    let playback = opencode_tui::media::viewer::Playback { playing: Some(false), ..Default::default() };
+    opencode_tui::media::pip::open(&h.tui, item[0].clone(), playback);
+    for control in ["⤢", "✕"] {
+        let (grip, _) = h.find("⠿");
+        let (x, y) = h.find(control);
+        h.app.drag((x, y), (x.saturating_sub(30), y.saturating_sub(10)));
+        h.app.render();
+        assert_eq!(h.find("⠿").0, grip, "a press on {control} dragged the PiP");
+    }
+}
+
 /// A video moved from the viewer to the PiP and back keeps its sound and loop settings, and the viewer and the PiP
 /// are never both open.
 #[test]
@@ -841,13 +862,13 @@ fn kept_attachments_match_typescript() {
             file
         })
         .collect();
-    for local in [true, false] {
-        let Some(expected) = typescript("keep", &[json!({ "files": files, "local": local, "server": server })]) else {
-            return;
-        };
+    // Without rich media there is no server to compare with, and a recalled server file goes as it is.
+    for (local, server) in [(true, Some(server)), (false, Some(server)), (true, None), (false, None)] {
+        let case = json!({ "files": files, "local": local, "server": server });
+        let Some(expected) = typescript("keep", &[case]) else { return };
         for (file, kept) in files.iter().zip(expected[0].as_array().unwrap()) {
             let (_, dropped) = opencode_tui::prompt::media::sendable(&json!({ "files": [file] }), local, server);
-            assert_eq!(json!(!dropped.is_empty()), *kept, "{file} local {local}");
+            assert_eq!(json!(!dropped.is_empty()), *kept, "{file} local {local} server {server:?}");
         }
     }
 }
