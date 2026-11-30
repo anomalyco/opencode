@@ -488,9 +488,12 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
           },
         }),
         Spec.make("delete", {
-          description: "Delete a session and its child sessions",
+          description: "Delete one or more sessions and their child sessions",
           params: {
-            sessionID: Argument.String("sessionID").pipe(Argument.withDescription("Session ID to delete")),
+            sessionID: Argument.String("sessionID").pipe(
+              Argument.withDescription("Session IDs to delete"),
+              Argument.variadic({ min: 1 }),
+            ),
           },
         }),
         Spec.make("export", {

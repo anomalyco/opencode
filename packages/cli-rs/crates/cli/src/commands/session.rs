@@ -115,13 +115,25 @@ fn table(sessions: &[Value]) -> String {
 }
 
 fn delete(context: &Context, args: &SessionDeleteArgs) -> error::Result<()> {
-    block_on(async {
+    let failed = block_on(async {
         let server = connect(context).await?;
-        Ok::<_, error::Error>(
-            server.client.session_remove(&SessionRemoveInput { session_id: args.session_id.clone().into() }).await?,
-        )
+        // Delete every session even when one fails
+        let mut failed = false;
+        for session_id in &args.session_id {
+            match server.client.session_remove(&SessionRemoveInput { session_id: session_id.clone().into() }).await {
+                Ok(_) => print(&format!("Session {session_id} deleted\n"))?,
+                Err(error) => {
+                    eprintln!("{}", opencode_ui::terminal_text(&message(&error.into())));
+                    failed = true;
+                }
+            }
+        }
+        Ok::<_, error::Error>(failed)
     })??;
-    print(&format!("Session {} deleted\n", args.session_id))
+    if failed {
+        return Err(Exit(1).into());
+    }
+    Ok(())
 }
 
 fn export(context: &Context, args: &SessionExportArgs) -> error::Result<()> {

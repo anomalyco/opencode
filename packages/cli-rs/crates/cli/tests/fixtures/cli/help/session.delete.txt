@@ -1,11 +1,11 @@
 [1mDESCRIPTION[0m
-  Delete a session and its child sessions
+  Delete one or more sessions and their child sessions
 
 [1mUSAGE[0m
-  [36mopencode session delete [flags] <sessionID>[0m
+  [36mopencode session delete [flags] <sessionID...>[0m
 
 [1mARGUMENTS[0m
-  [32msessionID[0m [2mstring[0m    Session ID to delete
+  [32msessionID...[0m [2mstring[0m    Session IDs to delete
 
 [1mGLOBAL FLAGS[0m
   [32m--help[0m, [32m-h[0m                                                          Show help information

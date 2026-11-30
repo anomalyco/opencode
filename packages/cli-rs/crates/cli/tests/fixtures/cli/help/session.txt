@@ -16,6 +16,6 @@
 
 [1mSUBCOMMANDS[0m
   [36mlist[0m      List top-level sessions in the current project, newest first
-  [36mdelete[0m    Delete a session and its child sessions
+  [36mdelete[0m    Delete one or more sessions and their child sessions
   [36mexport[0m    Export session data as JSON
   [36mimport[0m    Import session data from a JSON file or URL

@@ -12,11 +12,21 @@ const handler = Effect.fn("cli.session.delete")(function* (
 ) {
   const server = yield* ServerConnection.resolve()
   const client = OpenCode.make({ baseUrl: server.endpoint.url, headers: Service.headers(server.endpoint) })
-  yield* Effect.tryPromise({
-    try: (signal) => client.session.remove({ sessionID: input.sessionID }, { signal }),
-    catch: (cause) => cause,
-  })
-  process.stdout.write(`Session ${input.sessionID} deleted${EOL}`)
+  // Delete every session even when one fails
+  for (const sessionID of input.sessionID) {
+    yield* Effect.tryPromise({
+      try: (signal) => client.session.remove({ sessionID }, { signal }),
+      catch: (cause) => cause,
+    }).pipe(
+      Effect.tap(() => Effect.sync(() => process.stdout.write(`Session ${sessionID} deleted${EOL}`))),
+      Effect.catch((cause) =>
+        Effect.sync(() => {
+          process.stderr.write(errorMessage(cause) + EOL)
+          process.exitCode = 1
+        }),
+      ),
+    )
+  }
 })
 
 export default Runtime.handler(Commands.commands.session.commands.delete, (input) =>

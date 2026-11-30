@@ -466,8 +466,8 @@ pub static ROOT: Spec = Spec::new("opencode", "OpenCode command line interface")
                         .count(Count::Default(Default::Text("table"))),
                 ),
             ]),
-            Spec::new("delete", "Delete a session and its child sessions")
-                .params(&[Param::Arg(arg("sessionID", "Session ID to delete"))]),
+            Spec::new("delete", "Delete one or more sessions and their child sessions")
+                .params(&[Param::Arg(variadic("sessionID", "Session IDs to delete", 1, None))]),
             Spec::new("export", "Export session data as JSON").params(&[
                 Param::Arg(optional("session", "Session ID to export")),
                 Param::Flag(boolean("sanitize", "Redact sensitive transcript and file data")),
@@ -870,7 +870,7 @@ pub struct SessionListArgs {
 
 #[derive(Debug)]
 pub struct SessionDeleteArgs {
-    pub session_id: String,
+    pub session_id: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -1105,7 +1105,7 @@ fn command(path: &[&str], v: &mut Values) -> Option<Command> {
                     max_count: v.int("max-count").map(saturate),
                     format: SessionListFormat::from_choice(&v.text("format")),
                 })),
-                ["delete"] => Some(SessionCommand::Delete(SessionDeleteArgs { session_id: v.text("sessionID") })),
+                ["delete"] => Some(SessionCommand::Delete(SessionDeleteArgs { session_id: v.list("sessionID") })),
                 ["export"] => Some(SessionCommand::Export(SessionExportArgs {
                     session: v.string("session"),
                     sanitize: v.flag("sanitize"),
