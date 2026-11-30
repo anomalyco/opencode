@@ -221,7 +221,7 @@ function mentionPath(mention: string, flavor: typeof path.posix, home?: string) 
 function fileURLPath(mention: string) {
   const url = URL.parse(mention)
   // A fragment, as in `README.md#.mp4`, is not part of the file's name.
-  if (url?.protocol !== "file:" || url.hash || (url.host !== "" && url.host !== "localhost")) return undefined
+  if (url?.protocol !== "file:" || url.hash || url.host) return undefined
   return decode(url.pathname)?.replace(/^\/(?=[a-z]:\/)/i, "")
 }
 
@@ -290,5 +290,5 @@ function mediaSource(item: MediaItem) {
 
 function item(id: string, mime: string, uri: string, name?: string, source?: string): MediaItem[] {
   const kind = mediaKind(mime, name)
-  return kind === "other" ? [] : [{ id, kind, mime, uri, name, ...(source && { source }) }]
+  return kind === "other" ? [] : [{ id, kind, mime, uri, name, source }]
 }

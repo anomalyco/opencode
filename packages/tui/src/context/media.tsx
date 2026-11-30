@@ -197,9 +197,8 @@ function init(directory: string) {
     viewer,
     /** Opens the viewer over a gallery at `index`; inline tiles stop playing. */
     openViewer(items: readonly MediaItem[], index: number, playback?: MediaPlayback) {
-      if (items.length === 0) return
       setActiveTile(undefined)
-      setViewer({ items, index: Math.max(0, Math.min(items.length - 1, index)), ...playback })
+      setViewer({ items, index, ...playback })
     },
     closeViewer: () => setViewer(undefined),
     /** The key of the one inline tile allowed to play. */
