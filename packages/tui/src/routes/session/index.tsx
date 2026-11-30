@@ -2592,7 +2592,7 @@ function CompactionMessage(props: { message: Extract<SessionMessageInfo, { type:
       <Show when={content() && (expanded() || ctx.find.pattern())}>
         <CompactionBody
           messageID={props.message.id}
-          content={plugins.preprocessMarkdown(content(), { streaming: status() === "running" })}
+          content={plugins.preprocessMarkdown(content(), { streaming: status() === "running", sessionID: ctx.sessionID })}
           streaming={status() === "running"}
           visible={expanded()}
         />

@@ -9,7 +9,7 @@ import {
 import { createTestRenderer } from "@opentui/core/testing"
 import { render } from "@opentui/solid"
 import { createRoot, createSignal } from "solid-js"
-import { createMarkdownPreprocessor, createMarkdownRenderer } from "../src/plugin/markdown"
+import { createMarkdownPreprocessor, createMarkdownRenderer, type MarkdownPreprocessorSource } from "../src/plugin/markdown"
 import type { MarkdownPreprocessor } from "@opencode/plugin/tui/context"
 
 test("unrelated plugin toggles preserve mounted Markdown blocks", async () => {
@@ -131,9 +131,15 @@ test("markdown preprocessors chain in order, ignore undefined, and stay resilien
       const second: MarkdownPreprocessor = (text, input) =>
         input.streaming ? text : text.replace(/\\pi/g, "π")
 
-      const [sources, setSources] = createSignal<ReadonlyArray<ReadonlyArray<MarkdownPreprocessor>>>([
-        [first, noop],
-        [throwing, second],
+      const [sources, setSources] = createSignal<ReadonlyArray<ReadonlyArray<MarkdownPreprocessorSource>>>([
+        [
+          { id: "acme", preprocess: first },
+          { id: "acme", preprocess: noop },
+        ],
+        [
+          { id: "broken", preprocess: throwing },
+          { id: "acme", preprocess: second },
+        ],
       ])
       const preprocess = createMarkdownPreprocessor(sources)
 
@@ -148,11 +154,42 @@ test("markdown preprocessors chain in order, ignore undefined, and stay resilien
   })
 })
 
+test("a throwing markdown preprocessor is reported once and skipped", () => {
+  createRoot((dispose) => {
+    try {
+      const throwing: MarkdownPreprocessor = () => {
+        throw new Error("boom")
+      }
+      const after: MarkdownPreprocessor = (text) => `${text}!`
+      const reported: Array<[string, unknown]> = []
+      const preprocess = createMarkdownPreprocessor(
+        () => [
+          [
+            { id: "broken", preprocess: throwing },
+            { id: "acme", preprocess: after },
+          ],
+        ],
+        (id, error) => reported.push([id, error]),
+      )
+
+      expect(preprocess("Hello", { streaming: false })).toBe("Hello!")
+      expect(preprocess("Hello", { streaming: false })).toBe("Hello!")
+      expect(reported).toHaveLength(1)
+      expect(reported[0]?.[0]).toBe("broken")
+      expect((reported[0]?.[1] as Error).message).toBe("boom")
+    } finally {
+      dispose()
+    }
+  })
+})
+
 test("markdown preprocessors transform inline math before TUI rendering", async () => {
   const output = await createTestRenderer({ width: 80, height: 12, remote: true })
   const mathPreprocessor: MarkdownPreprocessor = (text) =>
     text.replace(/\\\((.*?)\\\)/g, (_, inner) => inner.trim().replace(/\\pi/g, "π"))
-  const [sources, setSources] = createSignal<ReadonlyArray<ReadonlyArray<MarkdownPreprocessor>>>([[mathPreprocessor]])
+  const [sources, setSources] = createSignal<ReadonlyArray<ReadonlyArray<MarkdownPreprocessorSource>>>([
+    [{ id: "math", preprocess: mathPreprocessor }],
+  ])
 
   await render(() => {
     const preprocess = createMarkdownPreprocessor(sources)
