@@ -1,9 +1,9 @@
 # Upstream Sync Ledger: `anomalyco/opencode` -> `anomalyco/opencode-rune`
 
 - **Updated:** 2026-11-30
-- **Upstream `origin/dev` audited:** `f6e0c2d083` -> `88b03b914a` (**954** post-14 Nov commits: **351** in ledger + **603** skipped) plus **15** pre-14 Nov carry-over rows (`3751be8138..f6e0c2d083`) and 6 owner-split sub-rows of `UP-095`.
-- **`opencode-rune` `origin/dev` checked:** `f6182db0c6`.
-- **Total ledger rows:** **372** - **275** have it, **95** not applicable, **1** differs on purpose, **1** partly, **0** missing.
+- **Upstream `origin/dev` audited:** `f6e0c2d083` -> `e19c80c505` (**955** post-14 Nov commits: **352** in ledger + **603** skipped) plus **15** pre-14 Nov carry-over rows (`3751be8138..f6e0c2d083`) and 6 owner-split sub-rows of `UP-095`.
+- **`opencode-rune` `origin/dev` checked:** `d63aa71a4c`.
+- **Total ledger rows:** **373** - **275** have it, **95** not applicable, **1** differs on purpose, **1** partly, **1** missing.
 - **Machine-readable twin:** `docs/upstream-sync/ledger.json` (generated together; identical rows).
 - **Status vs. Reviewed:** a row is **have it** only when its code is merged on `dev`; security-review tracking for browser rows lives in the separate **Reviewed** column.
 - **Open PR note column:** informational only (lists unmerged open PRs on `anomalyco/opencode-rune` that touch the same upstream PR; does not change row status).
@@ -28,7 +28,7 @@
 | **SCREENS-B** | 0 | 0 | 0 | _done_ |
 | **UPDATER** | 0 | 0 | 0 | _done_ |
 | **UPSTREAM** | 0 | 0 | 0 | |
-| **Total** | **0** | **1** | **1** | |
+| **Total** | **1** | **1** | **2** | |
 
 ## Browser Security Review Status (Tracked Separately in `Reviewed` Column)
 
@@ -418,3 +418,4 @@
 | UP-349 | #66847 (`4c8f882613`)<br>feat(app): group free models last in the model picker | 2026-11-30 | **app**<br>`packages/app/src/providers/models/{picker-sections.ts,provider-group.tsx,select-dialog.tsx,manage.tsx}`, `packages/app/src/settings/models/models.tsx`, `packages/app/src/runtime/i18n/en.ts` | Splits free models into a dedicated trailing Free group in model picker, Manage Models, and Settings Models. | M | **have it** | `crates/opencode-kit/src/model/catalog.rs`, `crates/session-view/src/pickers/*`, `features/settings/src/pages/models.rs`, `crates/opencode-i18n/locales/official/en.json` | Merged in #1823 (dev dd4226a216, CI run 46392521495 green; Linux arm64 skipped): splits free models into a trailing Free group in model picker, Manage Models, and Settings Models, preserving Console provider grouping and collapse key; includes 3 proof scenes. | none | none | UPSTREAM | #1823 |
 | UP-350 | #66848 (`b17bceec97`)<br>feat(app): switch OpenCode accounts from the model picker | 2026-11-30 | **app**<br>`packages/app/src/providers/models/{picker-header.tsx,picker-sections.ts,select-dialog.tsx,select-dialog.css}`, `packages/app/src/providers/connect/{controller.ts,dialog.tsx}`, `packages/app/src/runtime/i18n/en.ts` | Adds an OpenCode account switcher header inside the model picker dialog to switch or add Console accounts directly from the picker. | M | **have it** | `crates/session-view/src/pickers/{workspace.rs,dialog.rs,host.rs}`, `apps/desktop/src/session/composer/pickers/mod.rs`, `features/connect/src/{lib.rs,run.rs}`, `crates/opencode-i18n/locales/official/en.json` | Merged in #1824 (dev ca9104fa1f, CI run 46396197981 green; Linux arm64 skipped): adds OpenCode workspace account switcher header in model picker; verified headless on Windows x64 PR build (5/5 PASS). | UP-349 | none | UPSTREAM | #1824 |
 | UP-351 | #66849 (`9268e29823`)<br>feat(app): show Go usage in the model picker | 2026-11-30 | **app**<br>`packages/app/src/usage/{go-meter.tsx,go-meter.css,limits.ts,format.ts,dialog.tsx}`, `packages/app/src/providers/models/{picker-header.tsx,select-dialog.tsx}`, `packages/app/src/runtime/i18n/en.ts` | Adds a compact Go usage meter inside the model picker header and shares it with the usage dialog. | M | **have it** | `crates/session-view/src/pickers/{go_meter.rs,workspace.rs,dialog.rs}`, `plugins/usage/{init.luau,limits.luau}`, `crates/opencode-plugin-spec/contract.json`, `crates/opencode-i18n/locales/official/en.json` | Merged in #1824 (dev ca9104fa1f, CI run 46396197981 green; Linux arm64 skipped): adds compact Go usage meter in model picker header via Models:SetGoUsage; verified headless on Windows x64 PR build (5/5 PASS). | UP-350 | none | UPSTREAM | #1824 |
+| UP-352 | #67280 (`e19c80c505`)<br>fix(app): peek the selected archived session under collapsed Archived | 2026-11-30 | **app**<br>`packages/app/src/shell/titlebar/inbox.tsx` | Keeps a selected archived session peeking under the collapsed Archived toggle instead of lifting it into the top current slot. | XS | **missing** | `apps/desktop/src/session/inbox/{model.rs,order.rs}`, `apps/desktop/src/shell/view/inbox.rs` | Port open in #1840: peeks selected archived session under collapsed Archived. | none | none | UPSTREAM | #1840 |

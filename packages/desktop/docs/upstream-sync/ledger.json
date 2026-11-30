@@ -2,12 +2,12 @@
   "generated_at": "2026-11-30",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "88b03b914af94d951336b98446011de893892b75",
+  "upstream_head": "e19c80c5053951a84c59457fbf60726a4bd83335",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "f6182db0c6",
-  "post_1114_commit_count": 954,
-  "post_1114_in_ledger": 351,
+  "rune_desktop_head": "d63aa71a4c",
+  "post_1114_commit_count": 955,
+  "post_1114_in_ledger": 352,
   "post_1114_skipped": 603,
   "post_1114_skipped_breakdown": {
     "test-only": 45,
@@ -18,13 +18,13 @@
     "server-core-ai-codemode-internal": 363
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 372,
+  "total_ledger_rows": 373,
   "status_counts": {
     "have it": 275,
     "not applicable": 95,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 0
+    "missing": 1
   },
   "rows": [
     {
@@ -9419,6 +9419,33 @@
       "depends_on": "UP-350",
       "risks": "none",
       "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-352",
+      "window": "post-1120",
+      "pr": 67280,
+      "sha": "e19c80c505",
+      "title": "fix(app): peek the selected archived session under collapsed Archived",
+      "merged": "2026-11-30",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/shell/titlebar/inbox.tsx"
+      ],
+      "summary": "Keeps a selected archived session peeking under the collapsed Archived toggle instead of lifting it into the top current slot, matching collapsed Working peek behavior.",
+      "size": "XS",
+      "status": "missing",
+      "rune_files": [
+        "apps/desktop/src/session/inbox/model.rs",
+        "apps/desktop/src/session/inbox/order.rs",
+        "apps/desktop/src/shell/view/inbox.rs"
+      ],
+      "status_evidence": "Port open in #1840: peeks the selected archived session under collapsed Archived via Sections::selected_archived and Order::selected_archived.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM",
+      "open_pr": "#1840"
     }
   ],
   "browser_security_review": {
