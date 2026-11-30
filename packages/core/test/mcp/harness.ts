@@ -13,6 +13,7 @@ import { Environment } from "@opencode/core/environment/index"
 import { Flag } from "@opencode/core/flag"
 import { Form } from "@opencode/core/form"
 import { Integration } from "@opencode/core/integration"
+import { KV } from "@opencode/core/kv"
 import { Location } from "@opencode/core/location"
 import { Mcp } from "@opencode/core/mcp/index"
 import { McpPool } from "@opencode/core/mcp/pool"
@@ -164,6 +165,8 @@ export interface Open extends Configuration {
   readonly integration?: Layer.Layer<Integration.Service>
   /** Where local servers run; the host by default. */
   readonly environment?: Layer.Layer<Environment.Service>
+  /** Wraps the Location's KV service, for ordering and failure probes. */
+  readonly kv?: (real: KV.Interface) => KV.Interface
 }
 
 /**
@@ -185,11 +188,12 @@ const makeWorld = (options?: { readonly database?: string }) =>
         )
       : TestDatabase.replacement
     const shared = yield* Layer.build(
-      AppNodeBuilder.build(LayerNode.group([Bus.node, Credential.node, McpPool.node]), [database]),
+      AppNodeBuilder.build(LayerNode.group([Bus.node, Credential.node, McpPool.node, KV.node]), [database]),
     )
     const bus = Context.get(shared, Bus.Service)
     const credentials = Context.get(shared, Credential.Service)
     const pool = Context.get(shared, McpPool.Service)
+    const kv = Context.get(shared, KV.Service)
 
     const open = Effect.fnUntraced(function* (input: Open = {}) {
       const directory = AbsolutePath.make(input.directory ?? DIRECTORIES[0])
@@ -209,6 +213,7 @@ const makeWorld = (options?: { readonly database?: string }) =>
         AppNodeBuilder.build(
           LayerNode.group([
             Mcp.node,
+            KV.node,
             Form.node,
             Skill.node,
             Command.node,
@@ -219,6 +224,7 @@ const makeWorld = (options?: { readonly database?: string }) =>
           ]),
           [
             database,
+            KV.node.replace(Layer.succeed(KV.Service, input.kv ? input.kv(kv) : kv)),
             Permission.node.replace(input.permission ?? permissionLayer()),
             Image.node.replace(imagePassthrough),
             Global.node.replace(Global.layerWith({ data: (yield* tmpdirScoped()).path })),
@@ -249,6 +255,7 @@ const makeWorld = (options?: { readonly database?: string }) =>
       return {
         directory,
         mcp,
+        kv: Context.get(context, KV.Service),
         forms: Context.get(context, Form.Service),
         skills: Context.get(context, Skill.Service),
         commands: Context.get(context, Command.Service),

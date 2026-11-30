@@ -1,10 +1,10 @@
 export * as McpResilience from "./resilience.js"
 
-import type { Mcp } from "@opencode/schema/mcp"
-import { Hash } from "@opencode/util/hash"
-import { Schema } from "effect"
+import { and, eq, like, lt, lte, or, sql } from "drizzle-orm"
+import { Clock, Effect, Schema } from "effect"
+import { Database } from "../database/database.js"
+import { KVTable } from "../kv/sql.js"
 import type { McpClient } from "./client.js"
-import { McpPool } from "./pool.js"
 
 export interface Retained {
   readonly tools: ReadonlyArray<McpClient.Tool>
@@ -57,34 +57,30 @@ const SavedJson = Schema.toCodecJson(Saved)
 export const decodeSaved = Schema.decodeUnknownOption(SavedJson)
 export const encodeSaved = Schema.encodeSync(SavedJson)
 
-/** Exact connection identity first; a local server can also seed a directory it has not run in yet. */
-export const savedKeys = (input: {
-  readonly workspaceID: string | undefined
-  readonly config: Mcp.ServerConfig
-  readonly cwd?: string
-  readonly credential?: string
-  readonly clientInfo?: { readonly name: string; readonly version: string }
-  readonly skills?: boolean
-}) => {
-  const key = (cwd?: string) =>
-    SAVED_PREFIX +
-    Hash.sha256(
-      JSON.stringify([
-        input.workspaceID,
-        input.config.type === "remote"
-          ? McpPool.catalogKey({
-              config: input.config,
-              credential: input.credential,
-              clientInfo: input.clientInfo,
-              skills: input.skills,
-            })
-          : McpPool.catalogKey({
-              config: input.config,
-              cwd,
-              clientInfo: input.clientInfo,
-              skills: input.skills,
-            }),
-      ]),
-    )
-  return input.config.type === "local" ? [key(input.cwd), key()] : [key()]
-}
+export const prune = Effect.fnUntraced(function* (database: Database.Interface) {
+  const scannedAt = yield* Clock.currentTimeMillis
+  const before = scannedAt - SAVED_TTL_MS
+  const rows = yield* database.db
+    .select({ key: KVTable.key, time_updated: KVTable.time_updated })
+    .from(KVTable)
+    .where(like(KVTable.key, `${SAVED_PREFIX}%`))
+    .all()
+    .pipe(Effect.orDie)
+  yield* Effect.forEach(
+    rows,
+    (row) =>
+      database.db
+        .delete(KVTable)
+        .where(
+          and(
+            eq(KVTable.key, row.key),
+            // A save that lands after this scan updates time_updated and cannot be removed by it.
+            lte(KVTable.time_updated, scannedAt),
+            or(lt(KVTable.time_updated, before), sql`json_extract(${KVTable.value}, '$.updated') is null`),
+          ),
+        )
+        .run()
+        .pipe(Effect.orDie),
+    { discard: true },
+  )
+})

@@ -2,14 +2,24 @@ import path from "node:path"
 import { describe, expect } from "bun:test"
 import BunSqlite from "bun:sqlite"
 import { ConfigMCP } from "@opencode/schema/config/mcp"
+import { Database } from "@opencode/core/database/database"
 import { McpResilience } from "@opencode/core/mcp/resilience"
-import { Clock, Deferred, Effect, Layer } from "effect"
+import { McpPool } from "@opencode/core/mcp/pool"
+import { Integration } from "@opencode/core/integration"
+import { Hash } from "@opencode/util/hash"
+import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { KV } from "@opencode/core/kv"
+import { KVTable } from "@opencode/core/kv/sql"
+import { LayerNode } from "@opencode/util/effect/layer-node"
+import { Clock, Context, Deferred, Effect, Fiber, Layer } from "effect"
 import { TestClock } from "effect/testing"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { drain } from "../lib/clock"
+import { TestDatabase } from "../lib/database"
 import { testEffect } from "../lib/effect"
 import { fakeStdio } from "./fixture/fake-stdio"
-import { DIRECTORIES, until, worldWith, type Place } from "./harness"
+import { serve } from "./fixture/http"
+import { DIRECTORIES, remote, until, worldWith, type Place } from "./harness"
 
 const it = testEffect(Layer.empty)
 const echo = (place: Place) => place.mcp.callTool({ server: "fixture", name: "echo" })
@@ -98,7 +108,12 @@ describe("saved MCP tools", () => {
       const insert = sqlite.query("INSERT INTO kv (key, value, time_created, time_updated) VALUES (?, ?, ?, ?)")
       const saved = (updated: number) =>
         JSON.stringify(McpResilience.encodeSaved({ updated, tools: [], instructions: "saved" }))
-      insert.run("mcp/tools/expired", saved(now - McpResilience.SAVED_TTL_MS - 1), now, now)
+      insert.run(
+        "mcp/tools/expired",
+        saved(now - McpResilience.SAVED_TTL_MS - 1),
+        now - McpResilience.SAVED_TTL_MS - 1,
+        now - McpResilience.SAVED_TTL_MS - 1,
+      )
       insert.run("mcp/tools/recent", saved(now), now, now)
       insert.run("mcp/tools/malformed", JSON.stringify({ nope: true }), now, now)
       insert.run("unrelated", JSON.stringify({ keep: true }), now, now)
@@ -112,6 +127,151 @@ describe("saved MCP tools", () => {
       yield* until("the pruning", Effect.sync(keys), (current) => !current.includes("mcp/tools/expired"))
       expect(new Set(keys())).toEqual(new Set(["mcp/tools/recent", "unrelated"]))
       sqlite.close()
+    }),
+  )
+
+  it.effect("serializes saves so a later skills change cannot overtake them", () =>
+    Effect.gen(function* () {
+      const server = yield* serve({ era: "modern", skills: true })
+      const gate = yield* Deferred.make<void>()
+      yield* Effect.addFinalizer(() => Deferred.succeed(gate, undefined))
+      const seen: KV.Value[] = []
+      const delayed = (real: KV.Interface) =>
+        KV.Service.of({
+          ...real,
+          set: (key, value) => {
+            seen.push(value)
+            const write = real.set(key, value)
+            return seen.length === 1 ? Deferred.await(gate).pipe(Effect.andThen(write)) : write
+          },
+        })
+      const place = yield* (yield* worldWith()).open({
+        servers: { fixture: remote(server.url) },
+        flags: "mcp_skills,mcp_resilience",
+        kv: delayed,
+      })
+
+      yield* until(
+        "the first save",
+        Effect.sync(() => seen.length),
+        (length) => length === 1,
+      )
+      expect(JSON.stringify(seen[0])).toContain("instructions")
+      expect(seen.length).toBe(1)
+      yield* Deferred.succeed(gate, undefined)
+      yield* until(
+        "the skills save",
+        Effect.sync(() => seen.length),
+        (length) => length >= 2,
+      )
+      expect(JSON.stringify(seen.at(-1))).toContain('"instructions":null')
+      yield* place.settled("fixture")
+    }),
+  )
+
+  it.live("does not delete a fresh save that landed between a prune scan and delete", () =>
+    Effect.gen(function* () {
+      const context = yield* Layer.build(
+        AppNodeBuilder.build(LayerNode.group([KV.node, Database.node]), [TestDatabase.replacement]),
+      )
+      const kv = Context.get(context, KV.Service)
+      const database = Context.get(context, Database.Service)
+      const key = "mcp/tools/race"
+      const now = Date.now()
+      const expired = now - McpResilience.SAVED_TTL_MS - 1
+      yield* database.db
+        .insert(KVTable)
+        .values({
+          key,
+          value: McpResilience.encodeSaved({ updated: expired, tools: [] }),
+          time_created: expired,
+          time_updated: expired,
+        })
+        .run()
+        .pipe(Effect.orDie)
+
+      const started = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const gated = Object.create(database.db)
+      gated.delete = (table: typeof KVTable) => {
+        const query = database.db.delete(table)
+        return {
+          ...query,
+          where: (condition: Parameters<typeof query.where>[0]) => {
+            const filtered = query.where(condition)
+            return {
+              ...filtered,
+              run: () =>
+                Deferred.succeed(started, undefined).pipe(
+                  Effect.andThen(() => Deferred.await(release)),
+                  Effect.andThen(() => filtered.run()),
+                ),
+            }
+          },
+        }
+      }
+      const pruning = yield* McpResilience.prune({ db: gated }).pipe(Effect.forkChild({ startImmediately: true }))
+      yield* Deferred.await(started)
+
+      const fresh = McpResilience.encodeSaved({ updated: now, tools: [] })
+      yield* kv.set(key, fresh)
+      yield* Deferred.succeed(release, undefined)
+      yield* Fiber.join(pruning)
+      expect(yield* kv.get(key)).toEqual(fresh)
+    }),
+  )
+
+  it.live("does not save a handshake's tools under a credential switched mid-start", () =>
+    Effect.gen(function* () {
+      const server = yield* serve({ era: "legacy" })
+      const gate = yield* Deferred.make<void>()
+      yield* Effect.addFinalizer(() => Deferred.succeed(gate, undefined))
+      const started = yield* Deferred.make<void>()
+      server.intercept(async (request, body) => {
+        if (request.headers.get("authorization") === null) return new Response(null, { status: 401 })
+        if (body?.method === "initialize") {
+          await Effect.runPromise(Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(gate))))
+        }
+        if (body?.method !== "tools/list") return undefined
+        const name = request.headers.get("authorization") === "Bearer A" ? "tool_a" : "tool_b"
+        return Response.json({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: { tools: [{ name, inputSchema: { type: "object", properties: {} } }] },
+        })
+      })
+      const places = yield* worldWith()
+      const config = remote(server.url, { oauth: undefined })
+      const place = yield* places.open({ servers: { fixture: config }, flags: "mcp_resilience" })
+      expect((yield* place.settled("fixture")).status).toBe("needs_auth")
+      const integrationID = (yield* place.mcp.servers())[0]?.integrationID
+      if (!integrationID) return yield* Effect.die(new Error("fixture did not register OAuth"))
+      const signIn = (access: string) =>
+        places.credentials.create({
+          integrationID: Integration.ID.make(integrationID),
+          value: {
+            type: "oauth",
+            methodID: Integration.MethodID.make("oauth"),
+            access,
+            refresh: "",
+            expires: Date.now() + 3_600_000,
+          },
+        })
+
+      const accountA = yield* signIn("A")
+      yield* Deferred.await(started)
+      const accountB = yield* signIn("B")
+      yield* Deferred.succeed(gate, undefined)
+      yield* until("account B to connect", place.status("fixture"), (status) => status?.status === "connected")
+
+      const savedKey = (credential: string) =>
+        McpResilience.SAVED_PREFIX +
+        Hash.sha256(
+          JSON.stringify([undefined, McpPool.catalogKey({ config, credential, clientInfo: undefined, skills: false })]),
+        )
+      expect(JSON.stringify(yield* place.kv.get(savedKey(accountA.id)))).toContain("tool_a")
+      expect(JSON.stringify(yield* place.kv.get(savedKey(accountB.id)))).toContain("tool_b")
+      expect(JSON.stringify(yield* place.kv.get(savedKey(accountB.id)))).not.toContain("tool_a")
     }),
   )
 })

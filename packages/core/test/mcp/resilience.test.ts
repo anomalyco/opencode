@@ -1,12 +1,15 @@
+import path from "node:path"
+import fs from "node:fs/promises"
 import { describe, expect } from "bun:test"
 import { ConfigMCP } from "@opencode/schema/config/mcp"
 import { Deferred, Effect, Fiber, Layer } from "effect"
 import { TestClock } from "effect/testing"
 import { fakeStdio } from "./fixture/fake-stdio"
+import { tmpdirScoped } from "../fixture/tmpdir"
 import { drain } from "../lib/clock"
 import { testEffect } from "../lib/effect"
 import { serve } from "./fixture/http"
-import { remote, until, world, type Place } from "./harness"
+import { DIRECTORIES, remote, stdio, until, world, type Place } from "./harness"
 
 const it = testEffect(Layer.empty)
 const config = new ConfigMCP.Local({ type: "local", command: ["fake-mcp"], protocol: "legacy" })
@@ -186,6 +189,75 @@ describe("MCP reconnect", () => {
       yield* echo(place).pipe(Effect.flip)
       expect((yield* place.status("fixture"))?.status).toBe("failed")
       expect(yield* place.mcp.instructions()).toEqual([])
+    }),
+  )
+
+  it.effect("recovers a private pooled connection after session expiry", () =>
+    Effect.gen(function* () {
+      const server = yield* serve({ era: "legacy" })
+      const place = yield* (yield* world).open({
+        servers: { fixture: remote(server.url, { pool: true }) },
+        flags: "mcp_resilience",
+      })
+      yield* place.settled("fixture")
+
+      yield* server.restart()
+      expect((yield* echo(place)).isError).toBe(false)
+      expect(yield* place.status("fixture")).toEqual({ status: "connected" })
+      expect((yield* place.mcp.tools()).length).toBeGreaterThan(0)
+    }),
+  )
+
+  it.live("retains tools and instructions from a shared pool snapshot", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const config = stdio({ era: "modern" }, { pool: true, pids: path.join(tmp.path, "pids"), cwd: DIRECTORIES[0] })
+      const places = yield* world
+      const a = yield* places.open({ directory: DIRECTORIES[0], servers: { fixture: config }, flags: "mcp_resilience" })
+      const b = yield* places.open({ directory: DIRECTORIES[1], servers: { fixture: config }, flags: "mcp_resilience" })
+      for (const place of [a, b]) yield* place.settled("fixture")
+      const instructions = yield* a.mcp.instructions()
+      expect(instructions.length).toBeGreaterThan(0)
+      const started = yield* Effect.promise(() => fs.readFile(path.join(tmp.path, "pids"), "utf8"))
+      expect(started.trim().split("\n")).toHaveLength(1)
+
+      // Do not prime either Location's tagged tool cache before killing the shared process.
+      for (const pid of started.trim().split("\n").map(Number)) process.kill(pid, "SIGKILL")
+      for (const place of [a, b])
+        yield* until("the pooled drop", place.status("fixture"), (status) => status?.status === "failed")
+      for (const place of [a, b]) {
+        expect((yield* place.mcp.tools()).length).toBeGreaterThan(0)
+        expect(yield* place.mcp.instructions()).toEqual(instructions)
+      }
+    }),
+  )
+
+  it.effect("settles an interrupted on-demand reconnect instead of staying pending", () =>
+    Effect.gen(function* () {
+      const fake = fakeStdio()
+      const place = yield* open(fake)
+      yield* place.settled("fixture")
+      fake.state.exit(1)
+      yield* until("the dropped connection", place.status("fixture"), (status) => status?.status === "failed")
+
+      fake.state.broken = "still down"
+      const gate = yield* Deferred.make<void>()
+      yield* Effect.addFinalizer(() => Deferred.succeed(gate, undefined))
+      fake.state.gate = gate
+      const call = yield* echo(place).pipe(Effect.forkChild({ startImmediately: true }))
+      yield* until(
+        "the reconnect",
+        Effect.sync(() => fake.state.spawns),
+        (spawns) => spawns === 2,
+      )
+      const interrupting = yield* Fiber.interrupt(call).pipe(Effect.forkChild({ startImmediately: true }))
+      yield* Deferred.succeed(gate, undefined)
+      yield* Fiber.join(interrupting)
+
+      yield* until("the interrupted reconnect to settle", place.status("fixture"), (status) => status?.status === "failed")
+      fake.state.broken = undefined
+      yield* TestClock.adjust("1 second")
+      expect((yield* echo(place)).isError).toBe(false)
     }),
   )
 })

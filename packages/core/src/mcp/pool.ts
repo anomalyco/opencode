@@ -23,12 +23,14 @@ import {
 import { FetchHttpClient } from "effect/http"
 import { ChildProcessSpawner } from "effect/process/ChildProcessSpawner"
 import { KeyedMutex } from "../effect/keyed-mutex.js"
+import { Database } from "../database/database.js"
 import { EnvironmentHost } from "../environment/host.js"
 import { Environment } from "../environment/index.js"
 import { SharedCache } from "../shared-cache.js"
 import { canonicalJson } from "../util/canonical-json.js"
 import type { McpClient } from "./client.js"
 import { McpConnection } from "./connection.js"
+import { McpResilience } from "./resilience.js"
 import { McpTarget } from "./target.js"
 
 export interface Input extends Omit<McpConnection.Input, "endpointLoads" | "shared"> {
@@ -54,6 +56,8 @@ export interface Interface {
    * and every later start for that key skips straight to that.
    */
   readonly connection: (input: Input) => McpConnection.Connection
+  /** Prunes expired saved tool listings once for this pool. The caller decides whether resilience is enabled. */
+  readonly maintenance: Effect.Effect<void>
   /** Serializes unshared remote endpoint handshakes across Locations on the same host. */
   readonly endpointLoads: KeyedMutex.KeyedMutex<string>
 }
@@ -146,7 +150,7 @@ function fingerprint(secret: string | Readonly<Record<string, string>> | undefin
 interface Holder {
   readonly authProvider: Effect.Effect<AuthProvider | undefined>
   readonly elicitation: McpClient.ElicitationHandler["create"]
-  readonly closed: (failure: McpConnection.Failure) => void
+  readonly closed: (failure: McpConnection.Failure, snapshot: McpConnection.Snapshot) => void
   readonly changed: (kind: McpConnection.Kind) => void
 }
 
@@ -184,6 +188,8 @@ export const layer = Layer.effect(
     const spawner = yield* ChildProcessSpawner
     const host = hostCapability.available ? Environment.local(spawner) : Environment.bare(spawner)
     const fetch = yield* FetchHttpClient.Fetch
+    const database = yield* Database.Service
+    const maintenance = Effect.flatten(Effect.cached(McpResilience.prune(database)))
     const slots = new Map<string, Slot>()
     const endpointLoads = KeyedMutex.makeUnsafe<string>()
     // Keys whose server refused the pooled handshake or negotiated legacy. Kept for the life of the process.
@@ -257,8 +263,13 @@ export const layer = Layer.effect(
                 detach(key, slot)
                 const holders = Array.from(slot.holders)
                 slot.holders.clear()
+                const snapshot = {
+                  tools: slot.connection.tools,
+                  instructions: slot.connection.client?.instructions,
+                  skills: slot.connection.skills,
+                }
                 yield* slot.connection.stop
-                for (const holder of holders) holder.closed(failure)
+                for (const holder of holders) holder.closed(failure, snapshot)
               }),
             changed: (kind) =>
               Effect.sync(() => {
@@ -372,7 +383,7 @@ export const layer = Layer.effect(
           const holder: Holder = {
             authProvider: selected.authProvider,
             elicitation: elicit,
-            closed: (failure) => current(holder, () => input.events.closed(failure)),
+            closed: (failure, snapshot) => current(holder, () => input.events.closed(failure, snapshot)),
             changed: (kind) => current(holder, () => input.events.changed(kind)),
           }
           mode = { _tag: "Joining", claim, holder }
@@ -459,7 +470,9 @@ export const layer = Layer.effect(
         recovering: (client, request) => {
           if (mode._tag === "Shared") {
             const released = mode.released
-            return mode.connection.recovering(unwrap(client), (client) => request(bind(client, released)))
+            return (input.events.expired ?? Effect.void).pipe(
+              Effect.andThen(mode.connection.recovering(unwrap(client), (client) => request(bind(client, released)))),
+            )
           }
           if (mode._tag === "Private") return mode.connection.recovering(client, request)
           return request(client)
@@ -468,12 +481,12 @@ export const layer = Layer.effect(
       }
     }
 
-    return Service.of({ connection, endpointLoads })
+    return Service.of({ connection, endpointLoads, maintenance })
   }),
 )
 
 export const node = makeGlobalNode({
   service: Service,
   layer,
-  deps: [EnvironmentHost.node, CrossSpawnSpawner.node, httpFetch],
+  deps: [EnvironmentHost.node, CrossSpawnSpawner.node, httpFetch, Database.node],
 })
