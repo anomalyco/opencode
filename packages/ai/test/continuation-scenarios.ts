@@ -49,7 +49,6 @@ export const continuationTool = ToolDefinition.make({
 })
 
 export function continuationRequest(input: {
-  readonly id: string
   readonly model: LanguageModel
   readonly features: ReadonlyArray<ContinuationFeature>
   readonly image?: string
@@ -100,7 +99,6 @@ export function continuationRequest(input: {
     messages.push(Message.user("Continue from this conversation in one short sentence."))
 
   return ai.request({
-    id: input.id,
     model: input.model,
     system: features.has("system") ? "You are concise. Continue from the provided history." : undefined,
     messages,

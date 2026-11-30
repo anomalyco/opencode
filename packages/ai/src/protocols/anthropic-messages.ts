@@ -16,7 +16,7 @@ import {
   mergeJsonRecords,
   Usage,
   type CacheHint,
-  type FinishReasonDetails,
+  type FinishDetails,
   type FinishReason,
   type MediaPart,
   type ProviderMetadata,
@@ -526,10 +526,7 @@ interface ParserState {
   readonly tools: ToolStream.State<number>
   readonly reasoningSignatures: Readonly<Record<number, string>>
   readonly usage?: Usage
-  readonly pendingFinish?: {
-    readonly reason: FinishReasonDetails
-    readonly providerMetadata?: ProviderMetadata
-  }
+  readonly pendingFinish?: FinishDetails & { readonly providerMetadata?: ProviderMetadata }
   readonly lifecycle: Lifecycle.State
 }
 
@@ -1413,13 +1410,11 @@ const onMessageDelta = (
         : providerMetadata(state.providerMetadataKey, { stopSequence })
     const category = event.delta?.stop_details?.category
     const explanation = event.delta?.stop_details?.explanation
+    const detail = explanation && category ? `${explanation} (${category})` : explanation || category
     return {
-      reason: {
-        normalized: mapFinishReason(stopReason),
-        raw: stopReason,
-        ...(category ? { category } : {}),
-        ...(explanation ? { explanation } : {}),
-      },
+      reason: mapFinishReason(stopReason),
+      raw: stopReason,
+      ...(detail ? { detail } : {}),
       providerMetadata: finishMetadata,
     }
   })()
@@ -1451,12 +1446,8 @@ const onMessageStop = Effect.fnUntraced(function* (state: ParserState) {
     lifecycle,
   )
   const finished = Lifecycle.finish(closed, events, {
-    reason: state.pendingFinish?.reason ?? {
-      normalized: "unknown",
-      raw: undefined,
-    },
+    ...(state.pendingFinish ?? { reason: "unknown" }),
     usage: state.usage,
-    providerMetadata: state.pendingFinish?.providerMetadata,
   })
   return [{ ...state, lifecycle: finished, tools: result.tools }, events] satisfies StepResult
 })
@@ -1602,7 +1593,7 @@ export const transport = <
     prepare: (input: Parameters<typeof http.prepare>[0]) => {
       const requiredBetas = requiredBetaHeaders(input.body)
       if (requiredBetas.length === 0) return http.prepare(input)
-      const headers = Headers.fromInput(input.request.headers)
+      const headers = Headers.fromInput(input.request.http?.headers)
       const existingBetas = (headers["anthropic-beta"] ?? "")
         .split(",")
         .map((item) => item.trim())
@@ -1610,7 +1601,10 @@ export const transport = <
       const betas = new Set([...existingBetas, ...requiredBetas])
       return http.prepare({
         ...input,
-        request: { ...input.request, headers: { ...headers, "anthropic-beta": [...betas].join(",") } },
+        request: {
+          ...input.request,
+          http: { ...input.request.http, headers: { ...headers, "anthropic-beta": [...betas].join(",") } },
+        },
       })
     },
   }

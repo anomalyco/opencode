@@ -295,16 +295,14 @@ test("the free usage limit opens the Go dialog once, swaps the composer for the 
   await expect(view.editor).toHaveCount(0)
   await expect(page.getByText("Free usage limit reached.")).toHaveCount(0)
 
-  // Subscribe -> OpenCode sign-in -> the workspace's Go model -> Continue switches the model in the current session
+  // Subscribe -> OpenCode sign-in -> choosing the workspace's Go model switches the model in the current session
   // without opening a new draft tab.
   await upsell.getByRole("button", { name: "Subscribe", exact: true }).click()
   const connect = page.getByRole("dialog", { name: "Connect OpenCode", exact: true })
-  await connect.getByRole("button", { name: "OpenCode account", exact: true }).click()
+  await connect.getByRole("button", { name: "Sign in with OpenCode", exact: true }).click()
   const connected = page.getByRole("dialog", { name: "Connected to OpenCode" })
-  const go = connected.getByRole("radio", { name: "GLM-5 Go", exact: true })
-  await go.click()
-  await expect(go).toHaveAttribute("aria-checked", "true")
-  await connected.getByRole("button", { name: "Continue", exact: true }).click()
+  await connected.getByRole("combobox", { name: "Search OpenCode models", exact: true }).fill("glm")
+  await connected.getByRole("option", { name: "GLM-5 Go", exact: true }).click()
   await expect(page.getByRole("dialog")).toHaveCount(0)
   await expectPath(page, sessionHref(sessionID))
   await expect(page.locator("[data-titlebar-tab-slot]")).toHaveCount(1)
@@ -561,7 +559,7 @@ test("a catalog refresh cannot replace an existing session's model", async ({ pa
   })
 
   const control = page.locator('[data-action="composer-model"]')
-  await expect(control).toHaveText("Alpha")
+  await expect(control).toHaveText("AlphaFree")
   await view.editor.fill("Keep my selected model")
 
   catalog.current = provider(beta)
@@ -591,7 +589,7 @@ test("a catalog refresh cannot replace an existing session's model", async ({ pa
       data: {},
     },
   ])
-  await expect(control).toHaveText("Alpha")
+  await expect(control).toHaveText("AlphaFree")
   await expect(page.getByRole("button", { name: "Choose model variant", exact: true })).toHaveText("high")
   await view.editor.press("Enter")
   await expect.poll(() => prompts.length).toBe(1)
@@ -614,7 +612,7 @@ test("a catalog refresh cannot replace an existing session's model", async ({ pa
     .getByRole("dialog", { name: "Select model" })
     .getByRole("button", { name: "Beta Free", exact: true })
     .click()
-  await expect(control).toHaveText("Beta")
+  await expect(control).toHaveText("BetaFree")
   await view.editor.fill("Use the replacement I chose")
   await view.editor.press("Enter")
   await expect.poll(() => prompts.length).toBe(2)
@@ -666,8 +664,8 @@ test("an existing session's model never shows a fallback while its agent loads",
   const agentLoaded = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/agent")
   agents.resolve()
   await agentLoaded
-  await expect(control).toHaveText("Alpha")
-  expect(await page.evaluate(() => [...(window.__chipTexts ?? [])])).toEqual(["Alpha"])
+  await expect(control).toHaveText("AlphaFree")
+  expect(await page.evaluate(() => [...(window.__chipTexts ?? [])])).toEqual(["AlphaFree"])
 })
 
 test("a send pressed while the Location's plugins activate waits, Esc cancels it, and it sends once catalogs load", async ({
@@ -738,7 +736,7 @@ test("an opened session in another Location names its model from a loaded catalo
 
   const control = page.locator('[data-action="composer-model"]')
   await page.goto(sessionHref("ses_warm_here"))
-  await expect(control).toHaveText("Alpha")
+  await expect(control).toHaveText("AlphaFree")
 
   const held = await holdRoute(
     page,
@@ -749,7 +747,7 @@ test("an opened session in another Location names its model from a loaded catalo
   try {
     await page.locator(`[data-slot="vertical-tabs"] a[href="${sessionHref("ses_warm_there", SERVER)}"]`).click()
     await held.arrived
-    await expect(control).toHaveText("Beta")
+    await expect(control).toHaveText("BetaFree")
     await expect(page.getByRole("button", { name: "Choose model variant" })).toHaveText("high")
     const painted = await control.elementHandle()
 
@@ -774,7 +772,7 @@ test("an opened session in another Location names its model from a loaded catalo
     await Promise.all(loaded)
     await expect(page.getByRole("dialog")).toBeVisible()
     // The loaded selection keeps the same chip instead of replacing it.
-    await expect(control).toHaveText("Beta")
+    await expect(control).toHaveText("BetaFree")
     expect(await painted?.evaluate((element) => element.isConnected)).toBe(true)
   } finally {
     held.release()
@@ -1394,6 +1392,7 @@ test("lists slash commands in their built-in order", async ({ page }) => {
   await expect(page.locator('[data-component="composer-suggestions"] [data-suggestion-id] bdi')).toHaveText([
     "/init",
     "/review",
+    "/rename",
     "/new",
     "/undo",
     "/compact",
@@ -1590,7 +1589,10 @@ test("a sent shell command returns the composer to prompt mode, and ! enters she
 })
 
 test("marks a Console provider with its workspace only when it is also connected directly", async ({ page }) => {
-  const model = (id: string, name: string) => ({ [id]: { id, name, limit: { context: 200_000 } } })
+  // Paid, so the workspace's own OpenCode model is not listed with the free models.
+  const model = (id: string, name: string) => ({
+    [id]: { id, name, cost: { input: 1, output: 1 }, limit: { context: 200_000 } },
+  })
 
   const managed = (id: string, canonical: string, name: string, models: ReturnType<typeof model>) => ({
     id,
@@ -1637,7 +1639,8 @@ test("marks a Console provider with its workspace only when it is also connected
   await expect(headings.filter({ hasText: /^GoogleAnomaly$/ })).toHaveCount(1)
   await expect(headings.filter({ hasText: /^Google$/ })).toHaveCount(1)
   await expect(headings.filter({ hasText: /^OpenAI$/ })).toHaveCount(1)
-  await expect(headings.filter({ hasText: /^OpenCode$/ })).toHaveCount(1)
+  // The OpenCode group's header names the workspace, which lists no account to switch to.
+  await expect(headings.filter({ hasText: /^OpenCodeAnomaly$/ })).toHaveCount(1)
   await expect(menu.getByText(/Anomaly \//)).toHaveCount(0)
 })
 

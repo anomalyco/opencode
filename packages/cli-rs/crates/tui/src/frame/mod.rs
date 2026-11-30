@@ -19,6 +19,7 @@ use resize::{PaneResize, Rules};
 pub struct Frame {
     body: View,
     pub(crate) rail: Custom<rail::Rail>,
+    pub(crate) rail_tooltip: Custom<rail::Tooltip>,
     rail_handle: Custom<resize::Handle>,
     pub(crate) strip: Custom<strip::Strip>,
     main: View,
@@ -41,6 +42,7 @@ impl Frame {
         let routes = View::new(app).column().grow(1.0).min_height(0).child(&strip).child(&main);
         let column = View::new(app).column().grow(1.0).min_width(0).min_height(0).child(&routes);
         let rail = rail::new(app, tui.clone());
+        let rail_tooltip = rail::tooltip(app, tui.clone());
         let tabs_resize = PaneResize::new(tabs_rules());
         let pane_resize = PaneResize::new(pane_rules());
         let rail_handle = resize::handle(app, tui, tabs_resize.clone(), false);
@@ -51,7 +53,8 @@ impl Frame {
             .min_height(0)
             .child(&rail)
             .child(&column)
-            .child(&rail_handle);
+            .child(&rail_handle)
+            .child(&rail_tooltip);
         let strip_hover = strip.clone();
         strip.on_hover(move |cx, hovered| {
             if !hovered {
@@ -59,14 +62,16 @@ impl Frame {
             }
         });
         let rail_hover = rail.clone();
+        let tooltip_hover = rail_tooltip.clone();
         rail.on_hover(move |cx, hovered| {
             if !hovered {
-                rail::leave(cx.app(), &rail_hover);
+                rail::leave(cx.app(), &rail_hover, &tooltip_hover);
             }
         });
         Self {
             body,
             rail,
+            rail_tooltip,
             rail_handle,
             strip,
             main,
@@ -155,7 +160,7 @@ pub fn mount_app(tui: &Tui, remount: bool) {
         old.detach();
     }
     let holder = View::new(&tui.app).column().shrink(0.0);
-    let slot = crate::plugins::host::slot(tui, &holder, slot::APP, &SlotInput::default(), |_| {});
+    let slot = crate::plugins::host::slot(tui, &holder, slot::APP, &SlotInput::default());
     tui.frame.column.add(&holder);
     *tui.frame.app.borrow_mut() = Some((holder, Rc::new(slot)));
     sync_app(tui, &opencode_store::Changes::everything(&tui.data));
@@ -256,7 +261,9 @@ pub fn refresh(tui: &Tui) {
         strip::forget(&frame.strip);
     }
     if !visible || !vertical {
-        rail::forget(&frame.rail);
+        rail::forget(&tui.app, &frame.rail, &frame.rail_tooltip);
+    } else {
+        rail::sync_tooltip(tui);
     }
     tui.app.request_redraw();
 }

@@ -18,7 +18,7 @@ it.effect("Venice owns its endpoint, environment auth, aliases, and SDK-compatib
   Effect.gen(function* () {
     expect(Venice.provider.model).toBe(Venice.provider.chat)
     const selected = Venice.chat("qwen3-6-27b")
-    const request = ai.request({ model: selected, prompt: "Hello", promptCacheKey: "session-123" })
+    const request = ai.request({ model: selected, prompt: "Hello", affinity: "session-123" })
     const compiled = yield* compileRequest(request)
     const url = Endpoint.render(selected.route.endpoint, { request, body: compiled.body }).toString()
     expect(url).toBe("https://api.venice.ai/api/v1/chat/completions")
@@ -104,7 +104,7 @@ it.effect("Venice lowers typed options, model defaults, and explicit reasoning o
       )).body.reasoning,
     ).toEqual({ enabled: false })
     expect(
-      (yield* compileRequest(ai.request({ model, prompt: "Hello", cache: "none", promptCacheKey: "session-123" }))).body
+      (yield* compileRequest(ai.request({ model, prompt: "Hello", cache: "none", affinity: "session-123" }))).body
         .prompt_cache_key,
     ).toBeUndefined()
   }),

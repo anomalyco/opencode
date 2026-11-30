@@ -134,7 +134,7 @@ function prepareOptions(model: RuntimeInfo, pkg: string, outbound: Fetch) {
   }
 
   const customFetch = settings.fetch
-  const timeouts = Provider.timeouts(settings)
+  const timeouts = Provider.timeouts(settings, model.family)
   const tls = Provider.tls(settings)
   options.fetch = async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
     const opts = { ...(init ?? {}) }
@@ -397,8 +397,7 @@ function modelFromLanguage(info: RuntimeInfo, language: LanguageModelV3) {
       execute: () => Effect.succeed({ frames: Stream.empty }),
     },
     options: {
-      headers: info.headers,
-      http: projected.body === undefined ? undefined : { body: { ...projected.body } },
+      http: { headers: info.headers, body: projected.body === undefined ? undefined : { ...projected.body } },
       providerOptions: projected.settings,
     },
     body: {
@@ -501,7 +500,7 @@ function callOptions(
     seed: request.seed,
     tools: ProviderShared.flattenTools(flat.tools).map(tool),
     toolChoice: toolChoice(flat.toolChoice),
-    headers: request.headers,
+    headers: request.http?.headers,
     providerOptions: requestProviderOptions(request.providerOptions, packageName, modelID, optionKey),
   }
 }
@@ -842,7 +841,8 @@ function streamPartEvents(
       ])
     case "finish": {
       const finish = {
-        reason: { normalized: finishReason(event.finishReason), raw: event.finishReason.raw },
+        reason: finishReason(event.finishReason),
+        raw: event.finishReason.raw,
         usage: usage(event.usage),
         providerMetadata: providerMetadata(event.providerMetadata),
       }
@@ -907,7 +907,9 @@ function jsonObject(input: Record<string, unknown>) {
 function jsonValue(input: unknown): JSONValue {
   try {
     const encoded = JSON.stringify(input)
-    return encoded === undefined ? null : (JSON.parse(encoded) as JSONValue)
+    return encoded === undefined
+      ? null
+      : (Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json))(encoded) as JSONValue)
   } catch {
     return stringify(input)
   }

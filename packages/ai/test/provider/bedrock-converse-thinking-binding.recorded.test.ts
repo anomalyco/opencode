@@ -27,7 +27,6 @@ const model = (blockBinding?: { readonly prefix_mismatch_behavior: string }) =>
 const question = "How many positive integers below 5000 have exactly 12 positive divisors? Reply with the number only."
 
 const first = ai.request({
-  id: "recorded_bedrock_thinking_binding_first",
   model: model(),
   system: "You are a concise assistant.",
   prompt: question,
@@ -47,7 +46,6 @@ describe("Bedrock Converse thinking binding recorded", () => {
     Effect.gen(function* () {
       const response = yield* LLMClient.generate(
         ai.request({
-          id: "recorded_bedrock_thinking_binding_default",
           model: AmazonBedrock.model(modelID, {
             apiKey: process.env.AWS_BEARER_TOKEN_BEDROCK ?? "fixture",
             region: RECORDING_REGION,
@@ -59,7 +57,7 @@ describe("Bedrock Converse thinking binding recorded", () => {
         }),
       )
 
-      expect(response.finishReason?.normalized).toBe("stop")
+      expect(response.finish?.reason).toBe("stop")
       expect(response.text).toMatch(/hello/i)
     }),
   )
@@ -76,7 +74,6 @@ describe("Bedrock Converse thinking binding recorded", () => {
         // Replay the assistant turn under a different system prompt, as a prompt rebuild or compaction would.
         const next = {
           ...first,
-          id: "recorded_bedrock_thinking_binding_next",
           system: [{ type: "text", text: "You are a concise assistant. Today is Monday." }],
           messages: [
             ...first.messages,
@@ -86,14 +83,13 @@ describe("Bedrock Converse thinking binding recorded", () => {
         }
 
         const bound = yield* LLMClient.generate(next)
-        expect(bound.finishReason?.normalized).toBe("stop")
+        expect(bound.finish?.reason).toBe("stop")
         expect(bound.text).toMatch(/\d/)
 
         // The same replay is rejected when the caller asks for the default `error` behavior, proving the check is
         // enforced and that the default `drop_block` is what let the request above through.
         const rejected = yield* LLMClient.generate({
           ...next,
-          id: "recorded_bedrock_thinking_binding_error",
           model: model({ prefix_mismatch_behavior: "error" }),
         }).pipe(Effect.flip)
         expect(rejected.message).toContain("bound to a different conversation")

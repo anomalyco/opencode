@@ -65,8 +65,9 @@ calls, which may be cut off. A forced `toolChoice` applies to the first step onl
 a plain `async` execute; a throw or rejection goes back to the model as an error result, and `signal` aborts when the
 loop is interrupted.
 `input` is an Effect Schema that decodes and types the arguments, or a raw JSON Schema object, such as an MCP tool's,
-whose arguments arrive as `unknown` (pair it with an optional JSON Schema `outputSchema`). `tool` from
-`@opencode/ai/effect` takes the same options (including an optional `success` schema) with an Effect execute:
+whose arguments arrive as `unknown`. An optional `output` describes the result with the same kind of schema as `input`;
+an Effect Schema `output` also validates it. `tool` from `@opencode/ai/effect` takes the same options with an Effect
+execute:
 
 ```ts
 import { readFile } from "node:fs/promises"
@@ -91,10 +92,12 @@ for await (const event of events) {
 }
 ```
 
-The terminal `finish` carries the final assistant `message` and `usage`. To skip the events, `ai.collect` folds a
+The terminal `finish` carries the final assistant `message`, `usage`, and why the model stopped: `reason` (`stop`,
+`length`, `tool-calls`, `content-filter`, `error` or `unknown`), an optional human-readable `detail` such as why a
+content filter blocked the response, and the provider's `raw` finish reason. To skip the events, `ai.collect` folds a
 stream from `stream` or `loop` into one result: `text` of the final step, `steps` (one `LLMResponse` per call),
 `messages` (each step's assistant message and its tool results, ready to append to the next request), the total
-`usage`, `finishReason`, and `object` with `schema`.
+`usage`, `finish` (`{ reason, detail?, raw? }`), and `object` with `schema`.
 
 ```ts
 const result = await ai.collect(ai.loop({ model, prompt: "Summarize package.json.", tools: { read_file } }))
@@ -301,7 +304,7 @@ Venice's added system prompt is disabled by default, matching the previous OpenC
 
 Replay complete `response.message` values to retain signed/encrypted reasoning and Gemini thought
 signatures, including per-tool signatures. Venice's encrypted scalar trailers are excluded from visible
-reasoning but retained in provider metadata for replay. Cache affinity uses `promptCacheKey`, and cache-write
+reasoning but retained in provider metadata for replay. Cache affinity uses `affinity`, and cache-write
 usage reads Venice's `cache_creation_input_tokens` field.
 
 The native package entrypoints are `@opencode/ai/providers/venice` and `@opencode/ai/providers/venice/responses`.
@@ -1584,7 +1587,7 @@ providerOptions: {
 - The trigger is optional (provider default: 150,000 tokens), with a minimum of 50,000.
 - Custom instructions replace Anthropic's default summarization instructions.
 - The route adds `compact-2026-01-12` to existing beta headers, including when replaying a checkpoint without enabling new compactions.
-- A pause is exposed as `response.finishReason.raw === "compaction"`. It occurs only if the threshold triggers compaction: `pauseAfterCompaction` does not mean "compact now". The caller explicitly issues the next request; the package never automatically resumes.
+- A pause is exposed as `response.finish.raw === "compaction"`. It occurs only if the threshold triggers compaction: `pauseAfterCompaction` does not mean "compact now". The caller explicitly issues the next request; the package never automatically resumes.
 - Anthropic can return a compaction block with `content: null` when summarization fails. This becomes a compaction part with `text: null`, which is **not** a successful replacement for prior history. The package never prunes history automatically.
 - `Usage` totals include all reported Anthropic `usage.iterations`, including compaction. `contextTokens` separately reports the final message iteration's inclusive input size, when available. A compaction-only pause does not report a post-compaction context size. Raw iteration usage remains in `providerMetadata`.
 
@@ -1778,9 +1781,9 @@ Additional provider entrypoints include:
 Request options in order of stability:
 
 1. **Portable knobs** — `maxTokens`, `temperature`, `topP`, `topK`, `frequencyPenalty`, `presencePenalty`, `seed` and `stop`, at the top level of a text request. `GENERATION_KEYS` lists them.
-2. **`promptCacheKey`** — stable cache affinity lowered by every protocol that supports it.
+2. **`affinity`** — stable cache affinity, lowered by each protocol to its provider's field (OpenAI `prompt_cache_key`, xAI `x-grok-conv-id`, …).
 3. **`providerOptions: { ... }`** — flat options inferred from the selected model (OpenAI `store`, Anthropic `thinking`, Gemini `thinkingConfig`, OpenRouter routing).
-4. **`http: { body, headers, query }`** — last-resort serializable overlays merged into the final HTTP request. Reach for this only when a stable typed path doesn't yet exist.
+4. **`http: { headers, timeout, fetch, query, body, encoding, tls }`** — per-request HTTP settings. `headers` merge over the provider's, `timeout` is milliseconds, `false` or `{ total, headers, chunk }`, and `fetch` (requests only) sends the call through your own `fetch`. `query` and `body` are last-resort serializable overlays merged into the final HTTP request; reach for `body` only when a stable typed path doesn't yet exist. Models and routes take the same `http` under their options, without `fetch`.
 
 Route/provider defaults are overridden by request-level values for each axis.
 

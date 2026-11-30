@@ -108,8 +108,8 @@ describe("Google Interactions", () => {
       )
 
       expect(withToolCall.toolCalls).toMatchObject([{ id: "call_1", name: "lookup", input: { query: "weather" } }])
-      expect(withToolCall.finishReason).toEqual({ normalized: "tool-calls", raw: "completed" })
-      expect(textOnly.finishReason).toEqual({ normalized: "stop", raw: "completed" })
+      expect(withToolCall.finish).toEqual({ reason: "tool-calls", raw: "completed" })
+      expect(textOnly.finish).toEqual({ reason: "stop", raw: "completed" })
     }),
   )
 
@@ -249,6 +249,42 @@ describe("Google Interactions", () => {
       }
     }),
   )
+
+  it.effect("ignores text_annotation_delta on model_output while rejecting unknown delta modalities", () =>
+    Effect.gen(function* () {
+      const response = yield* generate(
+        { event_type: "step.start", index: 0, step: { type: "model_output", content: [] } },
+        { event_type: "step.delta", index: 0, delta: { type: "text", text: "Hello " } },
+        {
+          event_type: "step.delta",
+          index: 0,
+          delta: {
+            type: "text_annotation_delta",
+            annotations: [
+              { type: "url_citation", url: "https://example.com", title: "Example", start_index: 0, end_index: 5 },
+            ],
+          },
+        },
+        { event_type: "step.delta", index: 0, delta: { type: "text", text: "world." } },
+        { event_type: "step.stop", index: 0 },
+        { event_type: "interaction.completed", interaction: { id: "int_ann", status: "completed" } },
+      )
+
+      expect(response.text).toBe("Hello world.")
+      expect(response.finish).toEqual({ reason: "stop", raw: "completed" })
+
+      const unknown = yield* generate(
+        { event_type: "step.start", index: 0, step: { type: "model_output", content: [] } },
+        { event_type: "step.delta", index: 0, delta: { type: "image", mime_type: "image/png", data: "AA==" } },
+      ).pipe(Effect.flip)
+
+      expect(unknown.reason).toMatchObject({
+        _tag: "InvalidProviderOutput",
+        route: "google-interactions",
+        message: "Unsupported Interactions delta: image",
+      })
+    }),
+  )
 })
 
 describe("Google Interactions response continuation", () => {
@@ -373,7 +409,7 @@ describe("Google Interactions response continuation", () => {
       ])
       expect(result.events.filter((event) => event.type === "finish")).toHaveLength(1)
       expect(result.events.filter((event) => event.type === "step-start")).toHaveLength(1)
-      expect(result.finishReason).toEqual({ normalized: "tool-calls", raw: "completed" })
+      expect(result.finish).toEqual({ reason: "tool-calls", raw: "completed" })
       expect(result.events.find((event) => event.type === "finish")).toMatchObject({
         providerMetadata: { google: { interactionId: "final-hop" } },
       })
@@ -572,7 +608,7 @@ describe("Google Interactions response continuation", () => {
         "new",
         "new",
       ])
-      expect(result.finishReason.normalized).toBe("stop")
+      expect(result.finish.reason).toBe("stop")
     }),
   )
 

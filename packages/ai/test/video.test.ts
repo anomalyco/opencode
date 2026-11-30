@@ -36,8 +36,7 @@ describe("ai.video.start / xAI", () => {
           resolution: "720p",
           sound: false,
           providerOptions: { future_option: true },
-          headers: { "x-request": "yes" },
-          http: { query: { trace: "1" } },
+          http: { headers: { "x-request": "yes" }, query: { trace: "1" } },
         })
         .pipe(
           Effect.provide(

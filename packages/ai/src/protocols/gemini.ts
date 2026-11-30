@@ -589,11 +589,8 @@ const finish = (state: ParserState): ReadonlyArray<LLMEvent> => {
       signatureMetadata(state.providerMetadataKey, state.textSignature),
     )
   Lifecycle.finish(lifecycle, events, {
-    reason: {
-      normalized:
-        promptBlockReason === undefined ? mapFinishReason(finishReason, state.hasToolCalls) : "content-filter",
-      raw: finishReason,
-    },
+    reason: promptBlockReason === undefined ? mapFinishReason(finishReason, state.hasToolCalls) : "content-filter",
+    raw: finishReason,
     usage:
       state.continuedUsage === undefined
         ? mapUsage(state.usage, state.providerMetadataKey)

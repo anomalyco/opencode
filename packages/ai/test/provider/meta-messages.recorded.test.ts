@@ -43,7 +43,7 @@ for (const mode of ["adaptive", "enabled"] as const) {
         if (mode === "enabled") expect(compiled.body.thinking.budget_tokens).toBe(1024)
         const response = yield* LLMClient.generate(request)
         expect(response.text.replaceAll(",", "").trim()).toBe("37887")
-        expect(response.finishReason.normalized).toBe("stop")
+        expect(response.finish.reason).toBe("stop")
         expect(response.events.some(LLMEvent.is.textDelta)).toBe(true)
         expect(response.events.filter(LLMEvent.is.finish)).toHaveLength(1)
         expect(
@@ -83,7 +83,7 @@ recorded.effect.with(
       const compiled = yield* compileRequest(request)
       expect(compiled.body.tool_choice).toEqual({ type: "auto" })
       const first = yield* LLMClient.generate(request)
-      expect(first.finishReason.normalized).toBe("tool-calls")
+      expect(first.finish.reason).toBe("tool-calls")
       expect(first.toolCalls).toHaveLength(1)
       expect(first.toolCalls[0]).toMatchObject({ name: "lookup_weather", input: { city: "Paris" } })
       expect(first.events.some(LLMEvent.is.toolInputDelta)).toBe(true)
@@ -115,7 +115,7 @@ recorded.effect.with(
       const second = yield* LLMClient.generate(next)
       expect(second.text.toLowerCase()).toContain("sunny")
       expect(second.toolCalls).toHaveLength(0)
-      expect(second.finishReason.normalized).toBe("stop")
+      expect(second.finish.reason).toBe("stop")
     }),
   90_000,
 )

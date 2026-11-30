@@ -370,7 +370,8 @@ describe("Open Responses basic-item lifecycles", () => {
       expect(events.filter(LLMEvent.is.finish)).toEqual([
         {
           type: "finish",
-          reason: { normalized: "tool-calls", raw: undefined },
+          reason: "tool-calls",
+          raw: undefined,
           providerMetadata: { "openai-compatible": { responseId: "resp_1", serviceTier: undefined } },
         },
       ])
@@ -458,7 +459,7 @@ describe("Open Responses basic-item lifecycles", () => {
         },
       )
       expect(events.filter(LLMEvent.is.toolCall)).toEqual([])
-      expect(events.filter(LLMEvent.is.finish).map((event) => event.reason.normalized)).toEqual(["stop"])
+      expect(events.filter(LLMEvent.is.finish).map((event) => event.reason)).toEqual(["stop"])
     }),
   )
 
@@ -517,7 +518,8 @@ describe("Open Responses basic-item lifecycles", () => {
       expect(events.filter(LLMEvent.is.finish)).toEqual([
         {
           type: "finish",
-          reason: { normalized: "length", raw: "max_output_tokens" },
+          reason: "length",
+          raw: "max_output_tokens",
           providerMetadata: { "openai-compatible": { responseId: "resp_1", serviceTier: undefined } },
         },
       ])

@@ -1,4 +1,4 @@
-import { LLMEvent, type FinishReasonDetails, type ProviderMetadata, type Usage } from "../../schema/index.js"
+import { LLMEvent, type FinishDetails, type ProviderMetadata, type Usage } from "../../schema/index.js"
 
 export interface State {
   readonly stepStarted: boolean
@@ -98,8 +98,7 @@ const closeOpenBlocks = (state: State, events: LLMEvent[]): State => {
 export const finish = (
   state: State,
   events: LLMEvent[],
-  input: {
-    readonly reason: FinishReasonDetails
+  input: FinishDetails & {
     readonly usage?: Usage
     readonly providerMetadata?: ProviderMetadata
   },
@@ -107,10 +106,8 @@ export const finish = (
   const stepped = closeOpenBlocks(stepStart(state, events), events)
   events.push(
     LLMEvent.stepFinish({
+      ...input,
       index: 0,
-      reason: input.reason,
-      usage: input.usage,
-      providerMetadata: input.providerMetadata,
     }),
     LLMEvent.finish(input),
   )

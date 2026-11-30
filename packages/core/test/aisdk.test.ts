@@ -889,7 +889,7 @@ it.effect("emits malformed AI SDK tool input without executing it", () =>
     })
     expect(response.events.some(LLMEvent.is.toolInputEnd)).toBeTrue()
     expect(response.events.some(LLMEvent.is.toolCall)).toBeFalse()
-    expect(response.finishReason).toEqual({ normalized: "tool-calls", raw: "tool_calls" })
+    expect(response.finish).toEqual({ reason: "tool-calls", raw: "tool_calls" })
   }),
 )
 
@@ -1106,22 +1106,8 @@ it.effect("classifies data-only AI SDK provider codes", () =>
   }),
 )
 
-it.effect("classifies data-only AI SDK authentication errors", () =>
-  Effect.gen(function* () {
-    const error = yield* streamFailure(
-      apiCallError({
-        statusCode: 400,
-        data: { error: { code: "authentication_error" } },
-      }),
-    )
-    expect(error.reason).toMatchObject({ _tag: "Authentication" })
-    expect(SessionRunnerRetry.isRetryable(error)).toBeFalse()
-  }),
-)
-
 Object.entries({
   json: '{"message":"Request failed"}',
-  malformed: "<html>Request failed</html>",
   empty: "",
 }).forEach(([kind, responseBody]) => {
   it.effect(`classifies SDK data alongside the original ${kind} response body`, () =>

@@ -43,7 +43,7 @@ for (const api of ["chat", "messages", "responses"] as const) {
             const response = yield* LLMClient.generate(request)
             expect(response.text.replaceAll(",", "")).toContain("37887")
             expect(response.reasoning.length > 0).toBe(enabled)
-            expect(response.finishReason.normalized).toBe("stop")
+            expect(response.finish.reason).toBe("stop")
             expect(response.usage?.inputTokens).toBeGreaterThan(0)
             expect(response.usage?.outputTokens).toBeGreaterThan(0)
           }),
@@ -72,7 +72,7 @@ for (const api of ["chat", "messages", "responses"] as const) {
             }),
           )
           expect(response.text.toLowerCase()).toContain("jiggling restroom prison")
-          expect(response.finishReason.normalized).toBe("stop")
+          expect(response.finish.reason).toBe("stop")
         }),
       120_000,
     )
@@ -102,8 +102,8 @@ for (const api of ["chat", "messages", "responses"] as const) {
             }),
           )
           expect(response.toolCalls).toMatchObject([{ name: "get_weather", input: { city: "Paris" } }])
-          expect(response.finishReason.normalized).toBe(api === "messages" ? "stop" : "tool-calls")
-          if (api === "messages") expect(response.finishReason.raw).toBe("end_turn")
+          expect(response.finish.reason).toBe(api === "messages" ? "stop" : "tool-calls")
+          if (api === "messages") expect(response.finish.raw).toBe("end_turn")
         }),
       120_000,
     )
@@ -124,7 +124,7 @@ record("chat").effect.with(
         }),
       )
       expect(JSON.parse(response.text)).toEqual({ city: "Paris" })
-      expect(response.finishReason.normalized).toBe("stop")
+      expect(response.finish.reason).toBe("stop")
     }),
   120_000,
 )
@@ -156,7 +156,7 @@ record("messages").effect.with(
         }),
       )
       expect(JSON.parse(response.text)).toEqual({ city: "Paris" })
-      expect(response.finishReason.normalized).toBe("stop")
+      expect(response.finish.reason).toBe("stop")
     }),
   120_000,
 )
@@ -187,7 +187,7 @@ responses.effect.with(
         }),
       )
       expect(second.text.toLowerCase()).toContain("apricot")
-      expect(second.finishReason.normalized).toBe("stop")
+      expect(second.finish.reason).toBe("stop")
     }),
   120_000,
 )

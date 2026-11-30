@@ -13,9 +13,13 @@ import {
   ToolRegistry,
   type ToolProps,
 } from "../../tools/tool-renderer"
+import { ToolResultImages, type ToolImage } from "../../tools/tool-result-images"
+import { CODEMODE_LLM_TOOL, CODEMODE_SEARCH_TOOL, repeatCountOf, splitToolNamespace } from "../codemode"
+import { CodeModeLlmTool, CodeModeSearchTool, McpTool, RepeatBadge, RepeatedReadTool } from "./codemode-tools"
 import { ErrorCard } from "./error-card"
 import { GlobTool, GrepTool, ListTool, WebFetchTool, WebSearchTool } from "./explore"
 import { PatchTool } from "./patch"
+import { ScriptTool } from "./script"
 import { ShellTool } from "./shell"
 
 /** The tools the New timeline draws its own way. Every other tool draws as it does in the current timeline. */
@@ -27,13 +31,24 @@ const tools = new Map<string, Component<ToolProps>>([
   ["websearch", WebSearchTool],
   ["shell", ShellTool],
   ["patch", PatchTool],
+  ["execute", ScriptTool],
+  [CODEMODE_SEARCH_TOOL, CodeModeSearchTool],
+  [CODEMODE_LLM_TOOL, CodeModeLlmTool],
 ])
 
 /**
  * One call. A call that failed shows as an error card. One the user stopped (`stopped`, from the rules) shows as one
  * that ran does, a shell saying it was stopped on its row. `tool` is the tool's current name, from the rules.
  */
-export function ToolDisplay(props: ToolProps & { id: string; error?: string; stopped?: boolean }) {
+export function ToolDisplay(
+  props: ToolProps & {
+    id: string
+    error?: string
+    stopped?: boolean
+    /** Images the call returned. A group of calls shows its calls' images itself. */
+    images?: readonly ToolImage[]
+  },
+) {
   const data = useData()
   const i18n = useI18n()
 
@@ -55,9 +70,22 @@ export function ToolDisplay(props: ToolProps & { id: string; error?: string; sto
   })
 
   const errorSubtitle = createMemo(() => toolErrorSubtitle(props, i18n))
-  const error = createMemo(() => toolDisplayError(props))
+  const scriptError = () => props.tool === "execute" && props.metadata.scriptError === true
+  const error = createMemo(() => (scriptError() ? props.error : toolDisplayError(props)))
+  const repeat = createMemo(() => repeatCountOf(props.metadata))
   const stopped = createMemo(() => stoppedShell({ ...props, metadata: toolMetadata(props.metadata) }))
-  const render = createMemo(() => tools.get(props.tool) ?? ToolRegistry.render(props.tool) ?? GenericTool)
+
+  const ownsRepeat = () =>
+    tools.has(props.tool) || splitToolNamespace(props.tool) !== undefined || (props.tool === "read" && !!repeat())
+
+  const render = createMemo(
+    () =>
+      (props.tool === "read" && repeat() ? RepeatedReadTool : undefined) ??
+      tools.get(props.tool) ??
+      (splitToolNamespace(props.tool) ? McpTool : undefined) ??
+      ToolRegistry.render(props.tool) ??
+      GenericTool,
+  )
 
   return (
     <Show when={!hideQuestion()}>
@@ -89,7 +117,9 @@ export function ToolDisplay(props: ToolProps & { id: string; error?: string; sto
               return (
                 <ErrorCard
                   tool={props.tool}
+                  title={scriptError() ? i18n.t("ui.timeline.script.title") : undefined}
                   error={error()}
+                  count={repeat()}
                   defaultOpen={props.defaultOpen}
                   open={props.open}
                   onOpenChange={props.onOpenChange}
@@ -109,10 +139,17 @@ export function ToolDisplay(props: ToolProps & { id: string; error?: string; sto
               )
             }}
           </Match>
+          <Match when={repeat() && !ownsRepeat()}>
+            <div data-slot="codemode-repeated-row">
+              <Dynamic component={render()} {...props} />
+              <RepeatBadge count={repeat()} />
+            </div>
+          </Match>
           <Match when={true}>
             <Dynamic component={render()} {...props} />
           </Match>
         </Switch>
+        <ToolResultImages images={props.images ?? []} onContentRendered={props.onContentRendered} />
       </div>
     </Show>
   )

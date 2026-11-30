@@ -14,6 +14,8 @@ describe.skipIf(isServer)("New timeline placement reactivity", () => {
         createNextTimelineProjection({ sessionMessages: messages, status, timelineDetail: () => detail }).rows,
     )
 
-    expect(runs).toEqual({ streamed: 0, moved: 1, changed: [1, 1], scripted: 1 })
+    // The running execute script transitions once from 0 calls (Script) to its first flattened call;
+    // subsequent identical calls collapse via ×N without rebuilding rows.
+    expect(runs).toEqual({ streamed: 1, moved: 1, changed: [1, 1], scripted: 1 })
   })
 })

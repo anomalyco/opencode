@@ -1,6 +1,6 @@
 import { expect } from "bun:test"
 import { Effect, Schema } from "effect"
-import { ai, LLMEvent, toDefinitions } from "../../src/effect.js"
+import { ai, LanguageModel, LLMEvent, toDefinitions } from "../../src/effect.js"
 import { DigitalOcean, OpenRouter, Venice } from "../../src/providers.js"
 import { LLMClient } from "../../src/route.js"
 import { tool } from "../../src/tool.js"
@@ -12,7 +12,7 @@ const run = toDefinitions([
     name: "run",
     description: "Run a Python snippet.",
     input: Schema.Struct({ code: Schema.String }),
-    success: Schema.String,
+    output: Schema.String,
     freeform: { type: "text" },
   }),
 ])
@@ -53,7 +53,7 @@ for (const item of [
       )
       expect(response.text.trim()).toMatch(/^OK\.?$/)
       expect(response.events.some(LLMEvent.is.textDelta)).toBe(true)
-      expect(response.finishReason.normalized).toBe("stop")
+      expect(response.finish.reason).toBe("stop")
       expect(response.usage.outputTokens).toBeGreaterThan(0)
     }),
   )
@@ -62,7 +62,6 @@ for (const item of [
     Effect.gen(function* () {
       const events = yield* runWeatherToolLoop(
         weatherToolLoopRequest({
-          id: `${item.provider}-responses-tool-loop`,
           model: item.model,
           maxTokens: 256,
           temperature: false,
@@ -76,7 +75,7 @@ for (const item of [
     Effect.gen(function* () {
       const response = yield* LLMClient.generate(
         ai.request({
-          model: item.model,
+          model: LanguageModel.update(item.model, { capabilities: { tools: { freeform: ["text"] } } }),
           prompt: "Use the run tool to execute exactly this code: print(1)",
           tools: run,
           toolChoice: "required",
@@ -85,7 +84,7 @@ for (const item of [
       )
       expect(response.toolCalls).toMatchObject([{ name: "run", input: { code: expect.stringContaining("print(1)") } }])
       expect(response.toolCalls[0]?.providerMetadata).toMatchObject({ [item.provider]: { custom: true } })
-      expect(response.finishReason.normalized).toBe("tool-calls")
+      expect(response.finish.reason).toBe("tool-calls")
     }),
   )
 }

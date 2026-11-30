@@ -73,7 +73,7 @@ recordedTests({
         },
       })
       const first = yield* LLMClient.generate(request)
-      expect(first.finishReason.raw).toBe("compaction")
+      expect(first.finish.raw).toBe("compaction")
       expect(first.message.content.some((part) => part.type === "compaction")).toBe(true)
       const result = yield* LLMClient.generate({
         ...request,

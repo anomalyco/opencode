@@ -33,6 +33,8 @@ export function createProviderDialogController(options: {
   /** The Location a sign-in belongs to, fixed when the dialog opens. */
   directory: string | undefined
   standalone: boolean
+  /** The caller's selected provider opens at its accounts when it has any. */
+  accounts?: boolean
   /** The caller's selected provider; the dialog follows it and writes its own selection back. */
   selected: () => string | undefined
   onSelect: (provider: string | undefined) => void
@@ -117,11 +119,7 @@ export function createProviderDialogController(options: {
     provider() === CONSOLE_INTEGRATION ? consoleProviderGroup(connectionProviders()) : undefined,
   )
 
-  const firstModel = () => {
-    const model = connectionGroups()[0]?.models[0]
-
-    return model ? modelKey(model) : undefined
-  }
+  const hasModels = () => connectionGroups().length > 0
 
   const settler = createConsoleCatalogSettler({
     isLoaded: () => consoleCatalogLoaded(connectionProviders()),
@@ -228,7 +226,7 @@ export function createProviderDialogController(options: {
             session: effect.session,
             check: effect.check,
             hasProblem: accountsOf(CLAUDE_AGENT_INTEGRATION).problem,
-            firstModel: firstModel(),
+            hasModels: hasModels(),
           }),
         )
 
@@ -277,7 +275,7 @@ export function createProviderDialogController(options: {
     const integrationID = input.provider
     const isConsole = integrationID === CONSOLE_INTEGRATION
 
-    const result = (event: ProviderConnectEvent, catalog?: { pending: boolean; firstModel: string | undefined }) =>
+    const result = (event: ProviderConnectEvent, catalog?: { pending: boolean; hasModels: boolean }) =>
       dispatch({ type: "connect.result", session: input.session, provider: integrationID, event, catalog })
 
     if (effect.type === "load") {
@@ -545,15 +543,12 @@ export function createProviderDialogController(options: {
   const refresh = async (
     effect: Extract<ProviderConnectEffect, { type: "refresh" }>,
     integrationID: string,
-    result: (event: ProviderConnectEvent, catalog?: { pending: boolean; firstModel: string | undefined }) => void,
+    result: (event: ProviderConnectEvent, catalog?: { pending: boolean; hasModels: boolean }) => void,
   ) => {
     const refreshed = await sync()
 
     if (integrationID !== CONSOLE_INTEGRATION)
-      return result(
-        { type: "refresh.succeeded", attempt: effect.attempt },
-        { pending: false, firstModel: firstModel() },
-      )
+      return result({ type: "refresh.succeeded", attempt: effect.attempt }, { pending: false, hasModels: hasModels() })
 
     if (!refreshed)
       return result({
@@ -568,7 +563,7 @@ export function createProviderDialogController(options: {
     if (outcome === "cancelled") return
     result(
       { type: "refresh.succeeded", attempt: effect.attempt },
-      { pending: outcome === "timed-out", firstModel: firstModel() },
+      { pending: outcome === "timed-out", hasModels: hasModels() },
     )
   }
 
@@ -584,7 +579,12 @@ export function createProviderDialogController(options: {
   const initial = untrack(options.selected)
 
   if (initial)
-    dispatch({ type: "provider.selected", provider: initial, fromPicker: false, accounts: accountsOf(initial) })
+    dispatch({
+      type: "provider.selected",
+      provider: initial,
+      fromPicker: !!options.accounts,
+      accounts: accountsOf(initial),
+    })
 
   createEffect(
     on(
@@ -608,12 +608,9 @@ export function createProviderDialogController(options: {
   })
 
   createEffect(
-    on(
-      [claudePhase, () => !!claudeProblem(), () => connectionGroups().length > 0],
-      ([phase, hasProblem, hasModels]) => {
-        if (phase) dispatch({ type: "claude.status.changed", hasProblem, hasModels })
-      },
-    ),
+    on([claudePhase, () => !!claudeProblem(), hasModels], ([phase, hasProblem, hasModels]) => {
+      if (phase) dispatch({ type: "claude.status.changed", hasProblem, hasModels })
+    }),
   )
 
   onCleanup(() => dispatch({ type: "disposed" }))

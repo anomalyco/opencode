@@ -9,7 +9,7 @@ import {
   Usage,
   type CacheHint,
   type FinishReason,
-  type FinishReasonDetails,
+  type FinishDetails,
   type LLMRequest,
   type LanguageModel,
   type ProviderMetadata,
@@ -695,7 +695,7 @@ interface ParserState {
   // Bedrock splits the finish into `messageStop` (carries `stopReason`) and
   // `metadata` (carries usage). Hold both in state so `onHalt` can emit exactly
   // one finish after both chunks have had a chance to arrive.
-  readonly finishReason: FinishReasonDetails | undefined
+  readonly finish: FinishDetails | undefined
   readonly usage: Usage | undefined
   readonly hasToolCalls: boolean
   readonly lifecycle: Lifecycle.State
@@ -869,8 +869,8 @@ const step = (state: ParserState, event: BedrockEvent) =>
       return [
         {
           ...state,
-          finishReason: {
-            normalized: mapFinishReason(event.messageStop.stopReason),
+          finish: {
+            reason: mapFinishReason(event.messageStop.stopReason),
             raw: event.messageStop.stopReason,
           },
         },
@@ -908,11 +908,8 @@ const step = (state: ParserState, event: BedrockEvent) =>
 const framing = BedrockEventStream.framing(ADAPTER)
 
 const onHalt = (state: ParserState): ReadonlyArray<LLMEvent> => {
-  if (!state.finishReason) return []
-  const normalized = (() => {
-    if (state.finishReason.normalized === "stop" && state.hasToolCalls) return "tool-calls"
-    return state.finishReason.normalized
-  })()
+  if (!state.finish) return []
+  const reason = state.finish.reason === "stop" && state.hasToolCalls ? "tool-calls" : state.finish.reason
   const events: LLMEvent[] = []
   const lifecycle = Object.entries(state.reasoningRedactedContent).reduce((current, [index, chunks]) => {
     const signature = state.reasoningSignatures[Number(index)]
@@ -927,10 +924,8 @@ const onHalt = (state: ParserState): ReadonlyArray<LLMEvent> => {
     )
   }, state.lifecycle)
   Lifecycle.finish(lifecycle, events, {
-    reason: {
-      ...state.finishReason,
-      normalized,
-    },
+    ...state.finish,
+    reason,
     usage: state.usage,
   })
   return events
@@ -954,7 +949,7 @@ export const protocol = Protocol.make({
     initial: (request) => ({
       providerMetadataKey: request.model.route.providerMetadataKey ?? request.model.provider,
       tools: ToolStream.empty<number>(),
-      finishReason: undefined,
+      finish: undefined,
       usage: undefined,
       hasToolCalls: false,
       lifecycle: Lifecycle.initial(),

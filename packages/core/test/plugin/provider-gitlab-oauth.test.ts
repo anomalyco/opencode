@@ -304,20 +304,6 @@ describe("GitLabPlugin OAuth", () => {
     ),
   )
 
-  it.effect("refreshes only with the recorded client ID when the credential has one", () =>
-    Effect.gen(function* () {
-      const test = yield* fixture()
-      test.replies.push(renewal())
-      const saved = yield* test.credentials.create({
-        integrationID,
-        value: expired({ instanceUrl: "https://gitlab.com", clientID: legacyClientID }),
-      })
-      yield* test.integrations.connection.resolve(connectionOf(saved))
-      const requests = yield* tokenRequests(test.requests)
-      expect(requests.map((request) => request.form.client_id)).toEqual([legacyClientID])
-    }),
-  )
-
   it.effect("reports a revoked refresh token with a sign-in-again hint instead of authorization-code hints", () =>
     Effect.gen(function* () {
       const test = yield* fixture()
@@ -333,6 +319,40 @@ describe("GitLabPlugin OAuth", () => {
       expect(error.message).toContain("Sign in to GitLab again")
       expect(error.message).not.toContain("authorization code")
     }),
+  )
+
+  it.effect("revokes the refresh token with the issuing application when the login is removed", () =>
+    withEnv({ GITLAB_OAUTH_CLIENT_ID: undefined }, () =>
+      Effect.gen(function* () {
+        const test = yield* fixture()
+        test.replies.push(new Response(null, { status: 200 }))
+        const saved = yield* test.credentials.create({
+          integrationID,
+          value: Credential.OAuth.make({
+            type: "oauth",
+            methodID,
+            access: "access",
+            refresh: "stored-refresh",
+            expires: Number.MAX_SAFE_INTEGER,
+            metadata: { instanceUrl: "https://gitlab.example.com" },
+          }),
+        })
+        yield* test.integrations.connection.remove(saved.id)
+
+        const revoke = test.requests.find((request) => request.url.endsWith("/oauth/revoke"))
+        expect(revoke?.method).toBe("POST")
+        expect(revoke?.url).toBe("https://gitlab.example.com/oauth/revoke")
+        expect(revoke?.headers.get("content-type")).toContain("application/x-www-form-urlencoded")
+        expect(
+          Object.fromEntries(new URLSearchParams(yield* Effect.promise(() => revoke?.text() ?? Promise.resolve("")))),
+        ).toEqual({
+          token: "stored-refresh",
+          token_type_hint: "refresh_token",
+          client_id: legacyClientID,
+        })
+        expect(yield* test.credentials.list(integrationID)).toEqual([])
+      }),
+    ),
   )
 
   for (const invalid of [

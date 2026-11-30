@@ -52,7 +52,6 @@ export type PromptOrMessages =
 interface TextRequestFields<Model extends LanguageModel>
   extends BaseRequest<Model, NoInfer<LanguageModelProviderOptions<Model>>>,
     GenerationOptionsFields {
-  readonly id?: string
   readonly system?: string | SystemPart | ReadonlyArray<SystemPart>
   /**
    * Sent in array order. Pass `tool(...)` values or wire entries such as hosted provider tools. The same as a
@@ -62,7 +61,7 @@ interface TextRequestFields<Model extends LanguageModel>
   readonly toolChoice?: ToolChoice.Input
   readonly cache?: CachePolicy
   /** Stable cache affinity for protocols that support provider-managed prompt caching. */
-  readonly promptCacheKey?: string
+  readonly affinity?: string
   /** Emit a `raw` event with each provider frame before the events parsed from it. */
   readonly includeRaw?: boolean
 }
@@ -307,7 +306,7 @@ const decodeObject = (output: Tool, response: LLMResponse) => {
   const invalid = (message: string, cause?: unknown) =>
     new AIError({ reason: new InvalidProviderOutputError({ message, cause }), partial: response })
   // A cut-off call arrives with truncated or empty input, so its decode error would hide the real cause.
-  if (response.finishReason.normalized === "length")
+  if (response.finish.reason === "length")
     return Effect.fail(invalid("output hit the token limit before the forced tool call completed"))
   if (call)
     return output
@@ -323,7 +322,6 @@ export const request = <const Model extends LanguageModel>(input: LLMRequestInpu
       reason: new InvalidRequestError({ message: "Pass exactly one of `prompt` or `messages`, not both or neither" }),
     })
   return {
-    id: input.id,
     model: input.model,
     system: SystemPart.content(input.system),
     messages: input.prompt === undefined ? (input.messages ?? []).map(Message.make) : [Message.user(input.prompt)],
@@ -331,12 +329,9 @@ export const request = <const Model extends LanguageModel>(input: LLMRequestInpu
     toolChoice: input.toolChoice ? ToolChoice.make(input.toolChoice) : undefined,
     ...mergeGeneration(input),
     providerOptions: input.providerOptions,
-    headers: input.headers,
-    fetch: input.fetch,
-    timeout: input.timeout,
     http: input.http,
     cache: input.cache,
-    promptCacheKey: input.promptCacheKey,
+    affinity: input.affinity,
     includeRaw: input.includeRaw,
   }
 }

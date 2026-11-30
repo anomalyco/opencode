@@ -35,7 +35,6 @@ const model = OpenAIChat.route
   .model({ id: "gpt-4o-mini" })
 
 const request = ai.request({
-  id: "req_1",
   model,
   system: "You are concise.",
   prompt: "Say hello.",
@@ -407,9 +406,9 @@ describe("OpenAI Chat route", () => {
         ai.request({
           model: OpenAIChat.route
             .with({ endpoint: { baseURL: "https://api.compatible.test/v1" }, auth: Auth.bearer("test") })
-            .model({ id: "compatible-model", capabilities: { promptCacheKey: true } }),
+            .model({ id: "compatible-model", capabilities: { cache: { affinity: true } } }),
           prompt: "Hello",
-          promptCacheKey: "session_123",
+          affinity: "session_123",
         }),
       )
 
@@ -442,7 +441,7 @@ describe("OpenAI Chat route", () => {
             apiKey: "test",
           }).model("compatible-model"),
           prompt: "Hello",
-          promptCacheKey: "session_123",
+          affinity: "session_123",
         }),
       )
 
@@ -456,7 +455,7 @@ describe("OpenAI Chat route", () => {
         ai.request({
           model,
           prompt: "Hello",
-          promptCacheKey: "session_123",
+          affinity: "session_123",
           cache: "none",
         }),
       )
@@ -470,7 +469,7 @@ describe("OpenAI Chat route", () => {
       ai.request({
         model: XAI.configure({ apiKey: "test", baseURL: "https://api.x.ai/v1" }).chat("grok-4.5"),
         prompt: "Hello",
-        promptCacheKey: "session_123",
+        affinity: "session_123",
       }),
     ).pipe(
       Effect.provide(
@@ -531,7 +530,7 @@ describe("OpenAI Chat route", () => {
       model: Azure.configure({
         baseURL: "https://opencode-test.openai.azure.com/openai/",
         apiKey: "azure-key",
-        headers: { authorization: "Bearer stale" },
+        http: { headers: { authorization: "Bearer stale" } },
       }).chat("gpt-4o-mini"),
     }).pipe(
       Effect.provide(
@@ -554,10 +553,13 @@ describe("OpenAI Chat route", () => {
     LLMClient.generate({
       ...request,
       model: model.route
-        .with({ auth: Auth.bearer("fresh-key"), headers: { authorization: "Bearer stale" } })
+        .with({ auth: Auth.bearer("fresh-key"), http: { headers: { authorization: "Bearer stale" } } })
         .model({ id: model.id }),
-      headers: { authorization: "Bearer request", "x-custom": "yes" },
-      http: { body: { metadata: { source: "test" } }, query: { debug: "1" } },
+      http: {
+        headers: { authorization: "Bearer request", "x-custom": "yes" },
+        body: { metadata: { source: "test" } },
+        query: { debug: "1" },
+      },
     }).pipe(
       Effect.provide(
         dynamicResponse((input) =>
@@ -584,7 +586,6 @@ describe("OpenAI Chat route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_tool_result",
           model,
           messages: [
             Message.user("What is the weather?"),
@@ -1064,7 +1065,6 @@ describe("OpenAI Chat route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_media",
           model,
           messages: [
             Message.user([
@@ -1091,7 +1091,6 @@ describe("OpenAI Chat route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_reasoning",
           model,
           messages: [Message.assistant({ type: "reasoning", text: "hidden" })],
         }),
@@ -1145,13 +1144,15 @@ describe("OpenAI Chat route", () => {
         {
           type: "step-finish",
           index: 0,
-          reason: { normalized: "stop", raw: "stop" },
+          reason: "stop",
+          raw: "stop",
           usage,
           providerMetadata: undefined,
         },
         {
           type: "finish",
-          reason: { normalized: "stop", raw: "stop" },
+          reason: "stop",
+          raw: "stop",
           usage,
         },
       ])
@@ -1195,7 +1196,7 @@ describe("OpenAI Chat route", () => {
       )
 
       expect(response.text).toBe("I can't help with that.")
-      expect(response.finishReason).toEqual({ normalized: "stop", raw: "stop" })
+      expect(response.finish).toEqual({ reason: "stop", raw: "stop" })
       expect(response.message.content).toEqual([{ type: "text", text: "I can't help with that." }])
 
       const replay = yield* compileRequest(ai.request({ model, messages: [response.message] }))
@@ -2105,11 +2106,12 @@ describe("OpenAI Chat route", () => {
         {
           type: "step-finish",
           index: 0,
-          reason: { normalized: "tool-calls", raw: "tool_calls" },
+          reason: "tool-calls",
+          raw: "tool_calls",
           usage: undefined,
           providerMetadata: undefined,
         },
-        { type: "finish", reason: { normalized: "tool-calls", raw: "tool_calls" }, usage: undefined },
+        { type: "finish", reason: "tool-calls", raw: "tool_calls", usage: undefined },
       ])
     }),
   )
@@ -2216,11 +2218,12 @@ describe("OpenAI Chat route", () => {
         {
           type: "step-finish",
           index: 0,
-          reason: { normalized: "content-filter", raw: "content_filter" },
+          reason: "content-filter",
+          raw: "content_filter",
           usage: undefined,
           providerMetadata: undefined,
         },
-        { type: "finish", reason: { normalized: "content-filter", raw: "content_filter" }, usage: undefined },
+        { type: "finish", reason: "content-filter", raw: "content_filter", usage: undefined },
       ])
       expect(response.toolCalls).toEqual([])
 
@@ -2234,7 +2237,7 @@ describe("OpenAI Chat route", () => {
           ),
         ),
       )
-      expect(missingIdentity.finishReason).toEqual({ normalized: "content-filter", raw: "content_filter" })
+      expect(missingIdentity.finish).toEqual({ reason: "content-filter", raw: "content_filter" })
       expect(missingIdentity.toolCalls).toEqual([])
     }),
   )
@@ -2271,11 +2274,12 @@ describe("OpenAI Chat route", () => {
         {
           type: "step-finish",
           index: 0,
-          reason: { normalized: "length", raw: "length" },
+          reason: "length",
+          raw: "length",
           usage: undefined,
           providerMetadata: undefined,
         },
-        { type: "finish", reason: { normalized: "length", raw: "length" }, usage: undefined },
+        { type: "finish", reason: "length", raw: "length", usage: undefined },
       ])
       expect(response.toolCalls).toEqual([])
 
@@ -2289,7 +2293,7 @@ describe("OpenAI Chat route", () => {
           ),
         ),
       )
-      expect(missingIdentity.finishReason).toEqual({ normalized: "length", raw: "length" })
+      expect(missingIdentity.finish).toEqual({ reason: "length", raw: "length" })
       expect(missingIdentity.toolCalls).toEqual([])
     }),
   )
@@ -2301,7 +2305,7 @@ describe("OpenAI Chat route", () => {
       )
 
       expect(response.text).toBe("Hello")
-      expect(response.finishReason).toEqual({ normalized: "unknown", raw: "future_reason" })
+      expect(response.finish).toEqual({ reason: "unknown", raw: "future_reason" })
     }),
   )
 
@@ -2407,11 +2411,11 @@ describe("OpenAI Chat route", () => {
         {
           type: "step-finish",
           index: 0,
-          reason: { normalized: "tool-calls" },
+          reason: "tool-calls",
           usage: undefined,
           providerMetadata: undefined,
         },
-        { type: "finish", reason: { normalized: "tool-calls" }, usage: undefined },
+        { type: "finish", reason: "tool-calls", usage: undefined },
       ])
     }),
   )

@@ -37,7 +37,7 @@ for (const item of [
             model,
             system: LARGE_CACHEABLE_SYSTEM,
             prompt: "Reply exactly: OK",
-            promptCacheKey: `digitalocean-recorded-${item.id}`,
+            affinity: `digitalocean-recorded-${item.id}`,
             maxTokens: item.maxTokens,
           })
           const first = yield* LLMClient.generate(request)
@@ -64,7 +64,6 @@ for (const item of [
       () =>
         Effect.gen(function* () {
           const request = goldenWeatherToolLoopRequest({
-            id: `digitalocean-${item.id}-tool-loop`,
             model,
             maxTokens: item.maxTokens,
             temperature: false,
