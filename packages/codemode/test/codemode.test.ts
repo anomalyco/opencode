@@ -1497,3 +1497,29 @@ describe("CodeMode public contract", () => {
     expect(elapsedMs).toBeLessThan(3_000)
   })
 })
+
+describe("CodeMode syntax validation", () => {
+  const diagnostic = (code: string) => {
+    const found = CodeMode.validate(code)
+    if (found === undefined) throw new Error("expected invalid code")
+    return found
+  }
+
+  test("accepts a program without running it", () => {
+    expect(CodeMode.validate(`throw new Error("not run")`)).toBeUndefined()
+  })
+
+  test("matches the diagnostic execute returns for code that cannot start", async () => {
+    for (const code of [
+      "const value: string = 'x'",
+      "const value = 'x' as const",
+      "@decorator class Value {}",
+      "return (",
+      "  \n ",
+    ]) {
+      const result = await Effect.runPromise(CodeMode.execute({ code }))
+      if (result.ok) throw new Error(`expected ${JSON.stringify(code)} to fail`)
+      expect(diagnostic(code)).toStrictEqual(result.error)
+    }
+  })
+})

@@ -4,10 +4,12 @@ import { Agent } from "@opencode/core/agent"
 import { CodeModeJob } from "@opencode/core/codemode/job"
 import { CodeModeTool } from "@opencode/core/codemode/tool"
 import { Database } from "@opencode/core/database/database"
+import { Location } from "@opencode/core/location"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Flag } from "@opencode/core/flag"
 import { Job } from "@opencode/core/job"
 import type { Permission } from "@opencode/core/permission"
+import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionMessage } from "@opencode/core/session/message"
 import { Tool } from "@opencode/core/tool"
@@ -17,12 +19,18 @@ import { Global } from "@opencode/util/global"
 import { Context, DateTime, Deferred, Effect, Fiber, Layer, Schema, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import { testEffect } from "./lib/effect"
-import { noToolCalls } from "./lib/tool"
+import { executeTool, noToolCalls } from "./lib/tool"
 
+const flags = Flag.testLayer([], { overrides: "full_codemode" })
+
+// Tool.node is built with the same Flag service, so its snapshots see full_codemode and the test body can use it.
 const it = testEffect(
   Layer.mergeAll(
-    AppNodeBuilder.build(LayerNode.group([Job.node, Database.node, Global.node])),
-    Flag.testLayer([], { overrides: "full_codemode" }),
+    AppNodeBuilder.build(LayerNode.group([Job.node, Database.node, Global.node, Tool.node]), [
+      Flag.node.replace(flags),
+      Location.node.replace(Location.boundNode({ directory: AbsolutePath.make("/project") })),
+    ]),
+    flags,
     Layer.mock(ToolOutput.Service, { truncate: (result) => Effect.succeed(result) }),
   ),
 )
@@ -72,7 +80,7 @@ const harness = Effect.gen(function* () {
     yield* Scope.make(),
   )
   if (!run) throw new Error("no job runner")
-  return { jobs, run, notices, notified, blocking }
+  return { jobs, run, notices, notified, blocking, tools: yield* Tool.Service }
 })
 
 describe("execute timeout and background", () => {
@@ -138,6 +146,84 @@ describe("execute timeout and background", () => {
       expect(h.notices[0]?.text).toContain("done")
     }),
   )
+  const execute = (h: Effect.Success<typeof harness>, input: Record<string, unknown>) =>
+    executeTool(
+      h.tools,
+      {
+        sessionID: Session.ID.make("ses_bg_syntax"),
+        agent: Agent.ID.make("build"),
+        messageID: SessionMessage.ID.create(),
+        call: { type: "tool-call", id: "call-execute", name: "execute", input },
+      },
+      { services: Context.empty() as never },
+    )
+
+  const executeBackground = (h: Effect.Success<typeof harness>, input: Record<string, unknown>) =>
+    execute(h, input).pipe(Effect.provideService(CodeModeJob.Current, h.run))
+
+  it.effect("a background script that cannot start fails on this call and starts no job", () =>
+    Effect.gen(function* () {
+      const h = yield* harness
+      for (const code of [
+        "const value: string = 1",
+        "const value = 1 as const",
+        "@decorator class Value {}",
+        "return (",
+        "   ",
+      ]) {
+        const foreground = yield* execute(h, { code })
+        const result = yield* executeBackground(h, { code, background: true })
+        expect(result.status).toBe("completed")
+        expect(result.metadata).toMatchObject({ error: true, toolCalls: [] })
+        expect(result.metadata?.jobID).toBeUndefined()
+        expect(result.content).toEqual(foreground.content)
+        expect(result.output).toEqual(foreground.output)
+      }
+      expect(yield* h.jobs.pendingBackground).toEqual([])
+      expect(h.notices).toEqual([])
+    }),
+  )
+
+  it.effect("a background call with invalid input returns the same tool error and starts no job", () =>
+    Effect.gen(function* () {
+      const h = yield* harness
+      for (const input of [
+        { code: "return 1", timeout: -1, background: true },
+        { background: true },
+      ]) {
+        const foreground = yield* execute(h, input)
+        const result = yield* executeBackground(h, input)
+        expect(foreground.status).toBe("error")
+        expect(result).toEqual(foreground)
+      }
+      expect(yield* h.jobs.pendingBackground).toEqual([])
+      expect(h.notices).toEqual([])
+    }),
+  )
+
+  it.live("a valid background script still detaches at once and notifies", () =>
+    Effect.gen(function* () {
+      const h = yield* harness
+      const release = yield* Deferred.make<void>()
+      yield* h.tools.transform((editor) =>
+        editor.add({
+          name: "hold",
+          description: "Wait for release",
+          input: Schema.Struct({}),
+          execute: () => Deferred.await(release).pipe(Effect.as({ content: "done" })),
+        }),
+      )
+      const result = yield* executeBackground(h, { code: "return await tools.hold({})", background: true })
+      expect(result.status).toBe("completed")
+      expect(result.metadata?.jobID).toBeDefined()
+      expect((yield* h.jobs.get(String(result.metadata?.jobID)))?.status).toBe("running")
+      yield* Deferred.succeed(release, undefined)
+      yield* Deferred.await(h.notified)
+      expect(h.notices[0]?.metadata).toMatchObject({ jobID: result.metadata?.jobID, state: "completed" })
+      expect(h.notices[0]?.text).toContain("done")
+    }),
+  )
+
   it.live("a foreground script's output is bounded once, for both its result and its job", () =>
     Effect.gen(function* () {
       const jobs = yield* Job.Service

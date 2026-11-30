@@ -3,7 +3,7 @@ export { CallID, Content, Error, FileContent, TextContent } from "@opencode/sche
 export type { Calls, Context, Info, Metadata, Namespace, Options, Result } from "@opencode/schema/tool"
 
 import { ToolDefinition, type ToolCall } from "@opencode/ai/effect"
-import type { CodeMode } from "@opencode/codemode"
+import { CodeMode } from "@opencode/codemode"
 import { Tool } from "@opencode/schema/tool"
 import { Identifier } from "@opencode/schema/identifier"
 import { isRecord } from "@opencode/util/record"
@@ -448,9 +448,13 @@ const layer = Layer.effect(
                     ? executeTool(found.registration, found.id, event.input, { ...ctx, codemode: true }, reachable)
                     : executeTool(codemode.tool, name, event.input, ctx, reachable)
                 const background = yield* CodeModeJob.Current
-                return yield* background
-                  ? background(context, run, full && !found ? executeOptions(event.input) : undefined)
-                  : run(context)
+                const options = full && !found ? executeOptions(event.input) : undefined
+                // A background call starts its job before the script runs. Check its input and syntax first, so a
+                // broken one takes the foreground path and fails on this call instead of in a later notification.
+                if (background && options?.background && !(yield* canStartBackground(event.input))) {
+                  return yield* run(context)
+                }
+                return yield* background ? background(context, run, options) : run(context)
               }
               const tool = direct.get(name)
               if (tool) return yield* executeTool(tool, name, event.input, context, reachable)
@@ -621,6 +625,16 @@ export const node = makeLocationNode({
   layer,
   deps: [PluginHooks.node, Image.node, Permission.node, Flag.node],
 })
+
+// The full execute input must decode and the script must parse before a background job starts. A failure here is
+// not the error itself: the foreground path returns the same result or Tool.Error the call would have without `background`.
+const canStartBackground = (input: unknown) =>
+  Schema.decodeUnknownEffect(CodeModeTool.FullInput)(input).pipe(
+    Effect.match({
+      onFailure: () => false,
+      onSuccess: (value) => CodeMode.validate(value.code) === undefined,
+    }),
+  )
 
 // Only read once the input has the shape the full_codemode schema accepts; the tool still validates it when it runs.
 const executeOptions = (input: unknown): CodeModeJob.Options | undefined => {
