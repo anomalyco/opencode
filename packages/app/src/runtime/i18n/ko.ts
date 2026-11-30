@@ -866,7 +866,7 @@ export const dict = {
   "session.location.moving": "세션 이동 중…",
   "session.location.moveFailed": "세션을 이동하지 못했습니다",
   "server.thisComputer": "이 컴퓨터",
-  "command.provider.connect.description": "OpenCode Go, OpenCode Console 또는 다른 모델 프로바이더에 로그인",
+  "command.provider.connect.description": "OpenCode에 로그인하거나 다른 모델 프로바이더 연결",
   "command.config.reload": "설정 다시 불러오기",
   "command.config.reload.description": "설정에서 에이전트, 명령어, 스킬, MCP 서버 및 플러그인을 다시 불러오기",
   "command.config.reload.pending": "설정 다시 불러오는 중…",
