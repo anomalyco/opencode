@@ -1,18 +1,18 @@
 {
-  "generated_at": "2026-11-30",
+  "generated_at": "2026-12-01",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "259e7cbb8048ac24677274fa7521cfc7ffbb92e3",
+  "upstream_head": "acf5839986899fa95fd96565664e64c136dbe2bf",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "553dc972c9",
-  "post_1114_commit_count": 963,
+  "rune_desktop_head": "17492cc017",
+  "post_1114_commit_count": 964,
   "post_1114_in_ledger": 355,
-  "post_1114_skipped": 608,
+  "post_1114_skipped": 609,
   "post_1114_skipped_breakdown": {
     "test-only": 45,
     "ci-bench-deps": 36,
-    "docs-site-data": 105,
+    "docs-site-data": 106,
     "tui-only": 36,
     "cli-acp-only": 22,
     "server-core-ai-codemode-internal": 364
@@ -9535,7 +9535,7 @@
         "crates/session-view/src/run_state.rs",
         "apps/desktop/src/stories/timeline/tool_group.rs"
       ],
-      "status_evidence": "Merged in #1863 (dev 553dc972c9, head a520d6c587, CI run 46449470550 green across guardrails + macOS/Win x64/Win arm64/Linux x64; Linux arm64 skipped): adds is_waiting_shell in crates/session-view/src/run_state.rs scanning all parts of the current assistant step for running/pending shell or running execute with a running inner shell call, plus --scene codemode-waiting-shell.",
+      "status_evidence": "Merged in #1863 (dev 553dc972c9, head a520d6c587, CI run 46449470550 green across guardrails + macOS/Win x64/Win arm64/Linux x64; Linux arm64 skipped): adds is_waiting_shell in crates/session-view/src/run_state.rs scanning all parts of the current assistant step for running/pending shell or running execute with a running inner shell call, plus --scene codemode-waiting-shell. Verified headless on Windows x64 PR build (run 46449470550, 2/2 exit 0, peak <= 0.48 GiB, 0 refusals): --scene codemode-waiting-shell renders Waiting for shell below Ran 1 command · 2 reads, and --scene tools-running keeps Waiting for shell + Move to background CTRL B. Not run: real window, macOS, Linux.",
       "depends_on": "UP-354",
       "risks": "none",
       "workstream": "UPSTREAM"
