@@ -18,7 +18,7 @@ export interface Retry {
 }
 
 const BACKOFF_MS = 1_000
-const MAX_BACKOFF_MS = 30_000
+const MAX_BACKOFF_MS = 10_000
 
 export const nextRetry = (previous: Retry | undefined, now: number): Retry => {
   const failures = (previous?.failures ?? 0) + 1

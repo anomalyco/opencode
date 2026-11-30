@@ -2,6 +2,7 @@ import path from "node:path"
 import fs from "node:fs/promises"
 import { describe, expect } from "bun:test"
 import { ConfigMCP } from "@opencode/schema/config/mcp"
+import { McpResilience } from "@opencode/core/mcp/resilience"
 import { Deferred, Effect, Fiber, Layer } from "effect"
 import { TestClock } from "effect/testing"
 import { fakeStdio } from "./fixture/fake-stdio"
@@ -21,6 +22,22 @@ const open = (fake: ReturnType<typeof fakeStdio>, flags = "mcp_resilience") =>
 const echo = (place: Place) => place.mcp.callTool({ server: "fixture", name: "echo" })
 
 describe("MCP reconnect", () => {
+  it.effect("caps reconnect backoff at ten seconds without limiting attempts", () =>
+    Effect.sync(() => {
+      const retry = Array.from({ length: 8 }, (_, index) => index).reduce<McpResilience.Retry | undefined>(
+        (previous, index) => {
+          const current = McpResilience.nextRetry(previous, index * 100_000)
+          expect(current.retryAt - index * 100_000).toBe(
+            [1_000, 2_000, 4_000, 8_000, 10_000, 10_000, 10_000, 10_000][index],
+          )
+          return current
+        },
+        undefined,
+      )
+      expect(retry?.failures).toBe(8)
+    }),
+  )
+
   it.effect("keeps a dropped server's tools and shares the next call's reconnect", () =>
     Effect.gen(function* () {
       const fake = fakeStdio()
