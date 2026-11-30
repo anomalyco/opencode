@@ -83,6 +83,7 @@ pub const DEFINITIONS: &[Definition] = &[
     Definition { name: "session.tab.reopen", default: "\"ctrl+shift+t\"", description: "Reopen last closed session tab" },
     Definition { name: "session.timeline", default: "\"<leader>g\"", description: "Show session timeline" },
     Definition { name: "session.find", default: "\"<leader>f,super+f\"", description: "Find in session" },
+    Definition { name: "session.media.view", default: "\"<leader>v\"", description: "View session media" },
     Definition { name: "session.fork", default: "\"none\"", description: "Fork session from message" },
     Definition { name: "session.rename", default: "\"ctrl+r\"", description: "Rename session" },
     Definition { name: "session.delete", default: "\"ctrl+d\"", description: "Delete session" },
@@ -261,4 +262,7 @@ pub const DEFINITIONS: &[Definition] = &[
     Definition { name: "which-key.page.down", default: "\"ctrl+alt+pagedown\"", description: "Page which-key down" },
     Definition { name: "which-key.home", default: "\"ctrl+alt+home\"", description: "Jump to first which-key binding" },
     Definition { name: "which-key.end", default: "\"ctrl+alt+end\"", description: "Jump to last which-key binding" },
+    Definition { name: "media.pip.toggle", default: "\"<leader>p\"", description: "Play or pause the picture-in-picture video" },
+    Definition { name: "media.pip.expand", default: "\"<leader>o\"", description: "Open the picture-in-picture video in the media viewer" },
+    Definition { name: "media.pip.close", default: "\"none\"", description: "Close the picture-in-picture video" },
 ];
