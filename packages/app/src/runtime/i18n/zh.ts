@@ -287,6 +287,7 @@ export const dict = {
   "deepLink.open.title": "将“{{name}}”作为项目打开？",
   "deepLink.open.description": "有链接请求 OpenCode 打开此文件夹。",
   "deepLink.open.folder": "文件夹",
+  "deepLink.open.prompt": "提示词",
   "deepLink.open.warning": "打开文件夹会运行其中的插件并应用其设置。请仅打开你信任的文件夹。",
   "deepLink.open.button": "打开项目",
   "dialog.project.edit.title": "编辑项目",

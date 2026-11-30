@@ -273,6 +273,7 @@ export const dict = {
   "deepLink.open.title": "要將「{{name}}」開啟為專案嗎？",
   "deepLink.open.description": "有連結要求 OpenCode 開啟這個資料夾。",
   "deepLink.open.folder": "資料夾",
+  "deepLink.open.prompt": "提示詞",
   "deepLink.open.warning": "開啟資料夾會執行其中的外掛程式並套用其設定。請只開啟你信任的資料夾。",
   "deepLink.open.button": "開啟專案",
   "dialog.project.edit.title": "編輯專案",
