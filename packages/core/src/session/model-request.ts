@@ -286,12 +286,11 @@ export const boundImages = (messages: LLMRequest["messages"]) => {
 // Keeps only the newest video, and only if it fits: Bedrock accepts one video per request, and a rejected request
 // would repeat on every later step.
 export const boundVideos = (messages: LLMRequest["messages"]) => {
-  const sizes = mediaSizes(messages, "video/")
-  if (sizes.length === 0 || (sizes.length === 1 && sizes[0]! <= VIDEO_BYTES_MAX)) return messages
+  const count = mediaSizes(messages, "video/").length
   let index = 0
   return replaceMedia(messages, (media) => {
     if (!media.mime.toLowerCase().startsWith("video/")) return
-    if (++index < sizes.length) return VIDEO_REMOVED
+    if (++index < count) return VIDEO_REMOVED
     return media.bytes() > VIDEO_BYTES_MAX ? VIDEO_TOO_LARGE : undefined
   })
 }
