@@ -301,8 +301,8 @@ impl App {
         queue_settled(self, session, attempt, result);
     }
 
-    pub(crate) fn queue_timers(&mut self, tx: &mut Tx) {
-        poll_timers(self, tx);
+    pub(crate) fn queue_timers(&mut self, tx: &mut Tx) -> bool {
+        poll_timers(self, tx)
     }
 
     pub fn apply_inbox(&mut self, ty: &str, data: &serde_json::Value, sid: &str) -> bool {

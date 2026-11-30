@@ -444,7 +444,7 @@ pub fn queue_settled(host: &mut dyn QueueHost, session: &str, attempt: u32, resu
 }
 
 /// Each frame: confirmed rows' hiding expires and a change past its bound ends as it got.
-pub fn poll_timers(host: &mut dyn QueueHost, tx: &mut Tx) {
+pub fn poll_timers(host: &mut dyn QueueHost, tx: &mut Tx) -> bool {
     let now = host.clock();
     let due: Vec<String> = host
         .queue_ops()
@@ -452,6 +452,7 @@ pub fn poll_timers(host: &mut dyn QueueHost, tx: &mut Tx) {
         .filter(|(_, q)| q.due().is_some_and(|d| now + 1e-9 >= d))
         .map(|(s, _)| s.clone())
         .collect();
+    let changed = !due.is_empty();
     for session in due {
         let (stage, hidden) = match host.queue_ops().get(&session).and_then(|q| q.running()) {
             // An undo's cancel goes out at once, so it waits for its answer (`committed`).
@@ -464,6 +465,7 @@ pub fn poll_timers(host: &mut dyn QueueHost, tx: &mut Tx) {
     if let Some(next) = host.queue_ops().values().filter_map(machine::Queue::due).reduce(f64::min) {
         tx.wake_after(std::time::Duration::from_secs_f64((next - now).max(0.0)));
     }
+    changed
 }
 
 /// `session.inbox.*` in the server's copy (`App::apply_shared`): a delivered prompt joins
@@ -540,8 +542,13 @@ pub fn inbox_landed(host: &mut dyn QueueHost, ty: &str, data: &serde_json::Value
         ("session.inbox.delivered", Some(sf)) => send_failed::accept_send(sf, id),
         _ => false,
     };
-    sync_queue(host, sid);
-    admitted
+    let queued_now = !id.is_empty()
+        && ((ty == "session.inbox.delivery.changed" && Delivery::parse(&data["delivery"]) == Some(Delivery::Queue))
+            || (ty == "session.inbox.enqueued"
+                && data["item"]["type"] == "user"
+                && Delivery::parse(&data["item"]["delivery"]) == Some(Delivery::Queue)));
+    sync_queue(host, sid, queued_now.then(|| id.to_owned()));
+    admitted || queued_now
 }
 
 /// Replaces `sid`'s inbox with a freshly listed server snapshot and reconciles pending sends.
@@ -568,15 +575,15 @@ pub fn inbox_listed(host: &mut dyn QueueHost, sid: &str, rows: &[serde_json::Val
         send_failed::judge_sends_by_inbox(sf, sid, &ids);
         send_failed::check_sends(sf);
     }
-    sync_queue(host, sid);
+    sync_queue(host, sid, None);
 }
 
-fn sync_queue(host: &mut dyn QueueHost, sid: &str) {
+fn sync_queue(host: &mut dyn QueueHost, sid: &str, show: Option<String>) {
     // The queue hears the server's queued prompts whenever they change (`inbox.synced`).
     if let Some(queue) = host.queue_ops().get(sid) {
         let ids = host.inboxes().get(sid).map(|i| i.queued().map(|i| i.id.clone()).collect()).unwrap_or_default();
         let delivered = queue.doubted().is_some_and(|d| host.transcripts().get(sid).is_some_and(|t| t.messages.iter().any(|m| m.id() == d)));
-        step_queue(host, sid, Event::Synced { ids, delivered });
+        step_queue(host, sid, Event::Synced { ids, delivered, show });
     }
     host.on_inbox_changed(sid);
 }

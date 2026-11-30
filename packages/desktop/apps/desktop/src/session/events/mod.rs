@@ -275,7 +275,7 @@ impl App {
             // odometers / subagent chips) — each snaps on `Commit::Unprompted` otherwise.
             let smooth = session_view::TimelineHost::smooth_timeline(self);
             let item = &e.data["item"];
-            let queue_open = ty == "session.inbox.enqueued" && e.done.inbox && !e.done.transcript && item["type"] == "user" && item["delivery"] == "queue";
+            let queue_open = e.done.inbox && !e.done.transcript && ((ty == "session.inbox.enqueued" && item["type"] == "user" && item["delivery"] == "queue") || (ty == "session.inbox.delivery.changed" && e.data["delivery"] == "queue"));
             let animate = smooth
                 && (queue_open
                     || e.done.queued_delivery

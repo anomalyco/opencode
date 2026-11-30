@@ -112,8 +112,8 @@ impl Operation {
     /// Leaves the composer free, so a row can be edited while it runs (`isConcurrent`).
     fn concurrent(&self) -> bool { !matches!(self, Operation::Undo { .. } | Operation::First { .. } | Operation::Reorder { .. }) }
 
-    /// Has a time bound (`bounded`).
-    fn bounded(&self) -> bool { matches!(self, Operation::Undo { .. } | Operation::First { .. } | Operation::Reorder { .. } | Operation::Edit(_)) }
+    /// Has a time bound (`bounded`): every server-backed change, whose reply can be lost.
+    fn bounded(&self) -> bool { true }
 
     fn moved(&self) -> &[(String, String)] {
         match self {
@@ -185,8 +185,8 @@ pub struct Undone {
 
 pub enum Event {
     /// The server's queued prompts, in order (`inbox.synced`); `delivered`: the doubted undo's
-    /// prompt reached the transcript.
-    Synced { ids: Vec<String>, delivered: bool },
+    /// prompt reached the transcript; `show`: a prompt the server just confirmed queued.
+    Synced { ids: Vec<String>, delivered: bool, show: Option<String> },
     EditStart { id: String, reverted: bool, draft: Draft, loaded: Draft },
     EditCancel,
     /// `ids`: fresh ids, one per queued prompt, for the replacements an edit admits.
@@ -381,8 +381,8 @@ impl Queue {
 
     pub fn step(&mut self, event: Event, rows: &[Row], base_rows: &[Row]) -> Effects<Effect> {
         match event {
-            Event::Synced { ids, delivered } => {
-                let mut effects = self.synced(&ids);
+            Event::Synced { ids, delivered, show } => {
+                let mut effects = self.synced(&ids, show.as_deref());
                 // A doubted undo's prompt left the queue without being delivered: the cancel went
                 // through, so its words come back.
                 if let Some(d) = self.doubt.take_if(|d| !ids.contains(&d.id))
@@ -465,8 +465,8 @@ impl Queue {
         }
     }
 
-    fn synced(&mut self, ids: &[String]) -> Effects<Effect> {
-        self.gone.retain(|(g, _)| ids.contains(g));
+    fn synced(&mut self, ids: &[String], show: Option<&str>) -> Effects<Effect> {
+        self.gone.retain(|(g, _)| ids.contains(g) && show != Some(g.as_str()));
         // A replacement in flight can continue a finished one's chain.
         let chains = self.moved();
         let reaches = |start: &str| {
@@ -598,9 +598,8 @@ impl Queue {
         // Pending steers (Requeue, Delete) have no row in the strip; a row already changing
         // ignores another press.
         let strip = matches!(operation, Operation::Steer { .. } | Operation::Remove { .. });
-        if (strip && !rows.iter().any(|r| r.id == operation.id() && !r.pending))
+        if (strip && (!rows.iter().any(|r| r.id == operation.id() && !r.pending) || self.gone.iter().any(|(g, _)| g == operation.id())))
             || self.acting(operation.id())
-            || self.gone.iter().any(|(g, _)| g == operation.id())
         {
             return Effects::none();
         }
@@ -651,9 +650,11 @@ impl Queue {
     fn succeeded(&mut self, attempt: Attempt, base_rows: &[Row], now: f64) -> Effects<Effect> {
         let Some(active) = self.active().filter(|a| a.attempt == attempt).cloned() else { return Effects::none() };
         let confirmed: Vec<String> = match &active.operation {
+            Operation::Steer { id } | Operation::Remove { id } | Operation::Undo { id, .. } => vec![id.clone()],
             Operation::Edit(e) => e.moved.iter().map(|(o, _)| o.clone()).collect(),
             Operation::Reorder { moved, .. } => moved.iter().map(|(o, _)| o.clone()).collect(),
-            other => vec![other.id().to_owned()],
+            Operation::Requeue { id } => { self.gone.retain(|(g, _)| g != id); Vec::new() }
+            Operation::Delete { .. } | Operation::First { .. } => Vec::new(),
         };
         self.hide(confirmed, now);
         let moved = active.operation.moved().to_vec();
