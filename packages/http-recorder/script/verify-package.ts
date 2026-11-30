@@ -2,6 +2,7 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
+import workspace from "../../../package.json"
 import { withPackedArchive } from "./pack.js"
 
 const run = async (command: ReadonlyArray<string>, cwd: string) => {
@@ -75,7 +76,6 @@ if (JSON.stringify(namespace) !== JSON.stringify(["hasCassetteSync", "layer", "l
           moduleResolution: "NodeNext",
           strict: true,
           noEmit: true,
-          // Required by effect@4.0.0-beta.83: its declarations currently contain unresolved internal symbols.
           skipLibCheck: true,
           lib: ["ES2022", "DOM", "ESNext.Disposable"],
         },
@@ -93,8 +93,8 @@ if (JSON.stringify(namespace) !== JSON.stringify(["hasCassetteSync", "layer", "l
         "--package-lock=false",
         archive,
         "typescript@5.8.2",
-        "effect@4.0.0-beta.83",
-        "@effect/platform-node@4.0.0-beta.83",
+        `effect@${workspace.workspaces.catalog.effect}`,
+        `@effect/platform-node@${workspace.workspaces.catalog["@effect/platform-node"]}`,
       ],
       directory,
     )

@@ -10,6 +10,7 @@ export const pack = async () => {
   const original = await Bun.file("package.json").text()
   // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion -- package.json is validated by the package schema and build checks.
   const pkg = JSON.parse(original) as {
+    readonly name: string
     readonly version: string
     exports: Record<string, string | { readonly types: string; readonly import: string }>
   }
@@ -21,8 +22,9 @@ export const pack = async () => {
   }
   await Bun.write("package.json", JSON.stringify(pkg, null, 2))
   try {
-    await $`bun pm pack`
-    return fileURLToPath(new URL(`../opencode-ai-http-recorder-${pkg.version}.tgz`, import.meta.url))
+    const archive = `${pkg.name.replace(/^@/, "").replace("/", "-")}-${pkg.version}.tgz`
+    await $`bun pm pack --filename ${archive}`
+    return fileURLToPath(new URL(`../${archive}`, import.meta.url))
   } finally {
     await Bun.write("package.json", original)
   }
