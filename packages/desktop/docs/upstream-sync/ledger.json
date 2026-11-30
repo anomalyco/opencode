@@ -5,7 +5,7 @@
   "upstream_head": "8e9826e837d498e49b725e7c35b9eefd201f1d7f",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "0460b448c6",
+  "rune_desktop_head": "70cda2b0df",
   "post_1114_commit_count": 957,
   "post_1114_in_ledger": 353,
   "post_1114_skipped": 604,
@@ -20,11 +20,11 @@
   "pre_1114_carryover_rows": 15,
   "total_ledger_rows": 374,
   "status_counts": {
-    "have it": 275,
+    "have it": 276,
     "not applicable": 96,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 1
+    "missing": 0
   },
   "rows": [
     {
@@ -9435,17 +9435,16 @@
       ],
       "summary": "Keeps a selected archived session peeking under the collapsed Archived toggle instead of lifting it into the top current slot, matching collapsed Working peek behavior.",
       "size": "XS",
-      "status": "missing",
+      "status": "have it",
       "rune_files": [
         "apps/desktop/src/session/inbox/model.rs",
         "apps/desktop/src/session/inbox/order.rs",
         "apps/desktop/src/shell/view/inbox.rs"
       ],
-      "status_evidence": "Port open in #1840: peeks the selected archived session under collapsed Archived via Sections::selected_archived and Order::selected_archived.",
+      "status_evidence": "Merged in #1840 (dev 70cda2b0df, head 45f48445b8, CI run 46413755516 green across guardrails + macOS/Win x64/Win arm64/Linux x64; Linux arm64 skipped): adds Sections::selected_archived, peek_slice, Order::selected_archived, Order::shows(Group::Archived, folds) peeking the selected archived session under collapsed Archived instead of lifting it to the top, and --scene archived-peek.",
       "depends_on": "none",
       "risks": "none",
-      "workstream": "UPSTREAM",
-      "open_pr": "#1840"
+      "workstream": "UPSTREAM"
     },
     {
       "id": "UP-353",
