@@ -62,7 +62,7 @@ impl Document {
         Ok(match kind {
             Kind::Document => Document::Word(Box::new(docx::Docx::open(bytes, packs)?)),
             Kind::Presentation => Document::PowerPoint(Box::new(pptx::Pptx::open(bytes, packs)?)),
-            Kind::Spreadsheet => Document::Excel(Box::new(xlsx::Xlsx::open(bytes, now_serial)?)),
+            Kind::Spreadsheet => Document::Excel(Box::new(xlsx::Xlsx::open(bytes, packs, now_serial)?)),
         })
     }
 
@@ -97,7 +97,7 @@ impl Document {
         match self {
             Document::Word(d) => d.wants_cjk,
             Document::PowerPoint(p) => p.wants_cjk,
-            Document::Excel(_) => false,
+            Document::Excel(x) => x.wants_cjk,
         }
     }
 }

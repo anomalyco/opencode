@@ -11,11 +11,11 @@ use vello::kurbo::{Affine, BezPath, Cap, Line, Rect, Stroke};
 use vello::peniko::{Blob, Color, Extend, Fill, ImageAlphaType, ImageBrush, ImageData, ImageFormat, ImageQuality};
 use xlsx_render::{Align, DisplayList, DrawCmd, GeometryPathCommand, PatternType, Rect as DisplayRect, border_dash};
 
-use super::text::{PreparedText, cell_face, measure_text};
+use super::text::{PreparedText, SheetFonts, measure_text};
 use crate::shared::{PageScene, Skipped, strict_color, with_clip_layers, with_dashes};
 
 /// `ratio`: device pixels per px, which bordered lines snap to as Desktop's canvas snaps them.
-pub fn translate_sheet(display_list: &DisplayList, ratio: f32) -> Result<PageScene> {
+pub fn translate_sheet(display_list: &DisplayList, ratio: f32, fonts: &SheetFonts) -> Result<PageScene> {
     let width = frame_dimension(display_list.width, "width")?;
     let height = frame_dimension(display_list.height, "height")?;
     let mut scene = Scene::new();
@@ -23,7 +23,7 @@ pub fn translate_sheet(display_list: &DisplayList, ratio: f32) -> Result<PageSce
     let mut skipped = Skipped::default();
     let mut tiles = PatternTiles::default();
     for command in &display_list.commands {
-        if let Err(reason) = translate_command(&mut scene, command, &mut tiles, ratio) {
+        if let Err(reason) = translate_command(&mut scene, command, &mut tiles, ratio, fonts) {
             skipped.record(command_kind(command), reason);
         }
     }
@@ -71,6 +71,7 @@ fn translate_command(
     command: &DrawCmd,
     tiles: &mut PatternTiles,
     ratio: f32,
+    fonts: &SheetFonts,
 ) -> Result<(), String> {
     match command {
         DrawCmd::PatternFill {
@@ -180,10 +181,14 @@ fn translate_command(
             if let Some(degrees) = rotation_deg {
                 return Err(format!("text rotated {degrees} degrees is not translated"));
             }
-            let face = cell_face(font_family.as_deref(), *bold, *italic).ok_or("no face draws the cell's family")?;
+            let chain = fonts.chain(font_family.as_deref(), *bold, *italic, text);
+            if chain.is_empty() {
+                return Err("no face draws the cell's family".to_owned());
+            }
             let prepare = |x: f32, y: f32, text: &str, align: Align| {
                 PreparedText::new(
-                    face,
+                    &chain,
+                    fonts,
                     x,
                     y,
                     text,
@@ -204,13 +209,13 @@ fn translate_command(
                     text,
                     layout,
                     *align,
-                    |literal| measure_text(face, literal, *font_size),
+                    |literal| measure_text(&chain, fonts, literal, *font_size),
                     |literal, x| runs.push(prepare(x, *y, literal, Align::Left)),
                 );
                 runs.into_iter().collect::<Result<Vec<_>, _>>()?
             } else if let Some(wrap) = wrap {
                 let lines = xlsx_render::wrap::wrap_lines(text, wrap.width, |line| {
-                    measure_text(face, line, *font_size)
+                    measure_text(&chain, fonts, line, *font_size)
                 });
                 lines
                     .iter()

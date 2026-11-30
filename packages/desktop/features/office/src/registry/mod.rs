@@ -405,10 +405,37 @@ fn step_doc(id: u64, doc: &mut Doc, resp: Response, payload: Vec<u8>) {
             open.pages = opened.pages;
             open.sheets = opened.sheets;
             open.bitmaps.clear();
-            open.sheet.frame = None;
-            open.sheet.asked = None;
             if doc.kind == Kind::Spreadsheet && !open.sheets.is_empty() {
-                engine::send(Request::Layout { doc_id: id, sheet: open.sheet.index }, Vec::new());
+                if open.sheet.index >= open.sheets.len() {
+                    open.sheet.index = 0;
+                    open.sheet.layout = None;
+                }
+                if open.sheet.layout.is_none() {
+                    engine::send(Request::Layout { doc_id: id, sheet: open.sheet.index }, Vec::new());
+                }
+                if let Some(viewport) = open.sheet.asked {
+                    open.sheet.ticket += 1;
+                    let ratio = if open.sheet.ratio > 0.0 { open.sheet.ratio } else { 1.0 };
+                    let pw = (viewport[2] * ratio).round().max(1.0) as u32;
+                    let ph = (viewport[3] * ratio).round().max(1.0) as u32;
+                    engine::send(
+                        Request::RenderFrame {
+                            doc_id: id,
+                            sheet: open.sheet.index,
+                            viewport,
+                            ratio,
+                            pixel_width: pw,
+                            pixel_height: ph,
+                            ticket: open.sheet.ticket,
+                        },
+                        Vec::new(),
+                    );
+                } else {
+                    open.sheet.frame = None;
+                }
+            } else {
+                open.sheet.frame = None;
+                open.sheet.asked = None;
             }
         }
         (State::Open(_), Response::Failed { error, .. }) => {
@@ -644,9 +671,7 @@ pub fn reopen_all() {
     REGISTRY.with_borrow_mut(|r| {
         let cjk_dir = super::cjk::pack_dir().map(|p| p.to_string_lossy().into_owned());
         for (id, doc) in &r.docs {
-            // Excel (`Xlsx::open`) does not take `FontPacks`, so reopening a workbook on CJK arrival
-            // would only blank its active viewport and reset selection to A1.
-            if doc.kind != Kind::Spreadsheet && matches!(doc.state, State::Open(_)) {
+            if matches!(doc.state, State::Open(_)) {
                 engine::send(Request::Reopen { doc_id: *id, cjk_dir: cjk_dir.clone(), now_serial: now_serial() }, Vec::new());
             }
         }

@@ -8,9 +8,10 @@ mod scene;
 mod text;
 
 use anyhow::{Context, Result};
-use betteroffice_xlsx::{CalculationOptions, CellRef, SheetId, Viewport, Workbook};
+use betteroffice_xlsx::{CalculationOptions, CellRef, CellValue, SheetId, Viewport, Workbook};
 use betteroffice_xlsx::{RangeAddress, RangeTarget, ReadRequest, XlsxAnchor, XlsxExportOptions, XlsxExportScope};
 
+use crate::fonts::{FontPacks, cjk_text};
 use crate::shared::PageScene;
 
 pub use betteroffice_xlsx::GridMeta;
@@ -18,7 +19,10 @@ pub use links::{HyperlinkRegion, link_location, link_url};
 
 pub struct Xlsx {
     workbook: Workbook,
+    fonts: text::SheetFonts,
     pub sheets: Vec<String>,
+    /// The workbook holds Chinese, Japanese or Korean text.
+    pub wants_cjk: bool,
 }
 
 /// A range of cells, zero-based and inclusive: top, left, bottom, right (`CellRange`).
@@ -60,10 +64,12 @@ impl Xlsx {
     /// Opens `bytes` and calculates its formulas as Desktop's engine does at open
     /// (`Session::open`), so formulas the file stored no result for show one; `now_serial` is the
     /// local time as a 1900-system serial, for `NOW()` and `TODAY()`.
-    pub fn open(bytes: &[u8], now_serial: Option<f64>) -> Result<Xlsx> {
+    pub fn open(bytes: &[u8], packs: &FontPacks, now_serial: Option<f64>) -> Result<Xlsx> {
         let workbook = Workbook::open_recalculated(bytes, CalculationOptions { now_serial })?;
         let sheets = (0..workbook.sheet_count()).map(|i| workbook.sheet(SheetId(i as u32)).map(|s| s.name.clone()).unwrap_or_default()).collect();
-        Ok(Xlsx { workbook, sheets })
+        let wants_cjk = has_cjk_content(&workbook);
+        let fonts = text::SheetFonts::new(packs.clone());
+        Ok(Xlsx { workbook, fonts, sheets, wants_cjk })
     }
 
     pub fn layout(&mut self, sheet: usize) -> Result<SheetLayout> {
@@ -122,8 +128,32 @@ impl Xlsx {
     pub fn frame(&self, sheet: usize, x: f64, y: f64, width: f64, height: f64, ratio: f64) -> Result<SheetFrame> {
         let viewport = Viewport { x: x.max(0.0) as f32, y: y.max(0.0) as f32, width: width.max(1.0) as f32, height: height.max(1.0) as f32 };
         let list = self.workbook.display_list_for(SheetId(u32::try_from(sheet).context("sheet index")?), &viewport)?;
-        Ok(SheetFrame { page: scene::translate_sheet(&list, ratio as f32)?, grid: list.grid, links: list.hyperlinks })
+        Ok(SheetFrame { page: scene::translate_sheet(&list, ratio as f32, &self.fonts)?, grid: list.grid, links: list.hyperlinks })
     }
+}
+
+/// Whether the workbook contains any Chinese, Japanese or Korean text in shared strings, sheet
+/// names, custom number formats, cell values (including formula results), or chart XML.
+fn has_cjk_content(workbook: &Workbook) -> bool {
+    let model = workbook.model();
+    if model.shared_strings.iter().any(|s| cjk_text(s)) {
+        return true;
+    }
+    if model.sheets.iter().any(|s| cjk_text(&s.name)) {
+        return true;
+    }
+    if model.styles.num_fmts.iter().any(|(_, code)| cjk_text(code)) {
+        return true;
+    }
+    for sheet in &model.sheets {
+        if sheet.iter_cells().any(|(_, cell)| matches!(&cell.value, CellValue::Text { value } if cjk_text(value))) {
+            return true;
+        }
+        if sheet.charts.iter().any(|chart| chart.raw_xml.as_deref().is_some_and(cjk_text)) {
+            return true;
+        }
+    }
+    false
 }
 
 /// The sheet's last cell, zero-based: row 1,048,576 in column XFD (`lastCell`).
