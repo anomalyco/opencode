@@ -57,6 +57,26 @@ OpenAI API 키 대신 ChatGPT Plus 또는 Pro 요금제를 사용할 수 있습�
 }
 ```
 
+## Claude Agent
+
+Claude 요금제나 다른 Claude Code 계정을 사용할 수 있습니다. Claude Agent는 사용자의 컴퓨터에서 Claude Code를 실행하므로,
+Claude Code 2.1.248 이상을 설치하고 먼저 로그인하세요.
+
+```bash
+claude auth login
+```
+
+그다음 **Claude Agent**를 연결하고 모델을 선택하세요. 모델 목록은 Claude Code에서 가져옵니다. 추론 강도는
+`claude-agent/opus#high`처럼 변형으로 지정합니다.
+
+```text
+/connect
+# Select Claude Agent.
+/models
+```
+
+자세한 내용은 [Claude Agent](/claude-agent)를 참고하세요.
+
 ## 커스텀
 
 API가 아직 카탈로그에 없는 제공자를 추가하세요. 다음 OpenAI 호환 예제는 자격 증명, 런타임 패키지, 엔드포인트, 첫
@@ -642,6 +662,9 @@ OpenAI 호환 API를 제공하지만 별도의 모델 목록을 사용하는 게
 | Bedrock이 나타나지 않음 | 프로필을 설정하거나 AWS 자격 증명 체인이 지원하는 다른 인증 정보를 제공하세요. `AWS_REGION`은 리전만 지정합니다. |
 | Ollama에 모델이 없음 | 서버가 `/api/tags`와 `/api/show`를 `baseURL`에서 유도한 경로로 노출하고 `/api/show`가 `completion` 기능을 보고하는지 확인하세요. |
 | Copilot에 모델이 없음 | 활성 OAuth 계정에 Copilot Chat 접근 권한이 있는지 확인하세요. 모델 동기화 실패는 `failed to sync GitHub Copilot models`로 기록됩니다. |
+| `Claude Code is not installed` | Claude Code를 설치하거나 `OPENCODE_CLAUDE_PATH`를 해당 경로로 설정하세요. |
+| `Claude Code is not logged in` | `claude auth login`을 실행한 뒤 Claude Agent를 다시 연결하세요. `configDir`을 사용한다면 오류에 표시된 해당 폴더용 명령을 실행하세요. |
+| `Claude Code ... is too old` | `claude update`를 실행하세요. |
 
 V2는 더 이상 지원하지 않는 제공자 ID를 거부하고 대신 사용할 ID를 알려 줍니다. `azure/<model>`을 `azure-cognitive-services/<model>`
 대신, `google-vertex/<model>`을 `google-vertex-anthropic/<model>` 대신 사용하세요.
