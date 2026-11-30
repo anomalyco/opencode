@@ -36,7 +36,7 @@ export const goModels: GoModel[] = [
   { id: "deepseek-v4-pro", name: "DeepSeek V4 Pro", requests: 1050, allowance: 15 },
   { id: "kimi-k2.7-code", name: "Kimi K2.7 Code", requests: 1350, allowance: 60 },
   { id: "hy4", name: "Hy4", requests: 2710, allowance: 60 },
-  { id: "hy4-flash", name: "Hy4 Flash", requests: 60700, allowance: 100, featured: true, fresh: true },
+  { id: "hy4-flash", name: "Hy4 flash", requests: 60700, allowance: 100, featured: true, fresh: true },
   { id: "hy4-preview", name: "Hy4 preview", requests: 1350, allowance: 30 },
   { id: "gpt-5.6-luna", name: "GPT 5.6 Luna", requests: 2050, allowance: 15 },
   { id: "minimax-m3", name: "MiniMax M3", requests: 3200, allowance: 60 },
