@@ -1,6 +1,6 @@
 import { DateTime, Option, Schema, SchemaGetter } from "effect"
 
-export const PositiveInt = Schema.Int.check(Schema.isGreaterThan(0))
+export const PositiveInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
 export const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 
 export const RelativePath = Schema.String.pipe(
@@ -39,3 +39,4 @@ export const DateTimeUtcFromMillis = Schema.Finite.pipe(
     encode: SchemaGetter.transform((value) => DateTime.toEpochMillis(value)),
   }),
 )
+
