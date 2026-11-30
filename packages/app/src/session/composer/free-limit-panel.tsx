@@ -9,6 +9,7 @@ import { Persistence } from "@/runtime/persistence/schema"
 import { useWorkspaceLocation } from "@/workspaces/location"
 import type { ModelSelection } from "@/providers/models/selection"
 import { limitResetAt } from "../usage-exceeded-dialogs"
+import { createFreeLimitTracker } from "./free-limit-tracker"
 
 const GO_URL = "https://opencode.ai/go"
 
@@ -23,9 +24,14 @@ export function useFreeLimit(paid: () => boolean) {
   const location = useWorkspaceLocation()
   const [state, setState] = persisted(Persist.global("free-limit"), FreeLimitState, { resetAt: null })
   const [now, setNow] = createSignal(Date.now())
+  const tracker = createFreeLimitTracker(() => setState("resetAt", null))
+
+  onCleanup(location().event.on("session.step.started", tracker.started))
 
   onCleanup(
     location().event.on("session.step.failed", (event) => {
+      tracker.failed(event)
+
       if (event.data.error.type !== "provider.free-limit") return
       setState(
         "resetAt",
@@ -33,6 +39,8 @@ export function useFreeLimit(paid: () => boolean) {
       )
     }),
   )
+
+  onCleanup(location().event.on("session.step.ended", tracker.ended))
 
   const resetAt = () => state.resetAt
 
