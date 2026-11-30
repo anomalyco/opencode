@@ -2,6 +2,9 @@
 //! `settingsRow`, `settingsList`, `flyoutRow`, `dialogHeader`, `markdown`, `genUi`, `image`,
 //! `video`). `App`-independent UI primitives live in `opencode_plugin_runtime::ui_nodes`.
 
+use std::cell::RefCell;
+use std::collections::HashSet;
+
 use opencode_plugin_runtime::ui_nodes::{self, dir, named_icon, text_style};
 use opencode_ui::popup::MenuButton as _;
 use rune::{El, TextStyle, Tx, el, row, text};
@@ -125,33 +128,54 @@ fn switch(a: &mut NodeArgs) -> Result<El, String> {
     Ok(a.on_press_with(s, "onChange", vec![("checked", Data::Bool(!checked))]))
 }
 
+thread_local! {
+    static WARNED_AUX_FIELD: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+}
+
+fn warn_aux_field_once(plugin: &str) {
+    WARNED_AUX_FIELD.with(|seen| {
+        if seen.borrow_mut().insert(plugin.to_owned()) {
+            crate::plugin_host::console::push(
+                plugin,
+                rune_luau::LogLevel::Warn,
+                "ui.field is read-only inside auxiliary plugin windows",
+            );
+        }
+    });
+}
+
 /// Desktop's `TextInput` over the plugin's editor (`ctx:CreateEditor`). Enter fires the
 /// editor's `Submitted` signal.
 fn field(a: &mut NodeArgs) -> Result<El, String> {
     let editor = a.data("editor").ok_or("ui.field needs an editor from ctx:CreateEditor")?;
     let (Some(plugin), Some(index)) = (editor.get("plugin").as_str().map(str::to_owned), editor.get("id").as_i64()) else { return Err("ui.field needs an editor from ctx:CreateEditor".into()) };
     let index = index as usize;
+    let in_aux = crate::plugin_host::aux_windows::aux_render_context().is_some();
+    if in_aux {
+        warn_aux_field_once(&plugin);
+    }
     // The field draws its editor's text, caret and focus: the render runs again as they change.
     cx::read(cx::Dep::Editor(plugin.as_str().into(), index));
     cx::with_app(|app| {
         let editors = app.plugins.editors.borrow();
         let Some(edit) = editors.get(&(plugin.clone(), index)) else { return Ok(el()) };
         if a.string("variant") == Some("filter") {
-            return Ok(filter_field(a, edit, plugin, index));
+            return Ok(filter_field(a, edit, plugin, index, in_aux));
         }
         if a.string("variant") == Some("bare") {
-            return Ok(bare_field(a, edit, plugin, index));
+            return Ok(bare_field(a, edit, plugin, index, in_aux));
         }
         if a.flag("multiline") || a.flag("lineNumbers") {
             return Ok(super::code_field::build(a, edit, plugin, index, handed_keys(a)));
         }
+        let read_only = a.flag("readOnly") || in_aux;
         let edit_plugin = plugin.clone();
         let mut input = rune_kit::TextInput::new(edit)
             .placeholder(a.string("placeholder").unwrap_or_default().to_owned())
             .invalid(a.flag("invalid"))
             .disabled(a.flag("disabled"));
         // A read-only field draws as usual and takes no edit.
-        if !a.flag("readOnly") {
+        if !read_only {
             input = input.on_edit(move |app: &mut App| {
                 super::editors::note_side_field(app, &edit_plugin);
                 super::editors::get_mut(app, &edit_plugin, index)
@@ -176,7 +200,7 @@ fn field(a: &mut NodeArgs) -> Result<El, String> {
         }
         // Desktop's `showClearButton`: the button empties the field, and the editor's watch
         // reports the change to the plugin.
-        if a.flag("clearable") && !a.flag("disabled") && !a.flag("readOnly") {
+        if a.flag("clearable") && !a.flag("disabled") && !read_only {
             let clear_plugin = plugin.clone();
             input = input.clear_button().on_action(move |app: &mut App, tx: &mut Tx| {
                 tx.instant();
@@ -186,7 +210,7 @@ fn field(a: &mut NodeArgs) -> Result<El, String> {
         }
         let handed = handed_keys(a);
         let focus_down = a.string("focusDown").map(str::to_owned);
-        if !handed.is_empty() || focus_down.is_some() {
+        if !in_aux && (!handed.is_empty() || focus_down.is_some()) {
             let key_plugin = plugin.clone();
             input = input.on_key(move |app: &mut App, ev: &rune::KeyEvent, tx: &mut Tx| {
                 // Keys during IME composition belong to the candidate window.
@@ -224,7 +248,9 @@ fn field(a: &mut NodeArgs) -> Result<El, String> {
         // A plugin's field reads the way its text does unless it says otherwise (`dir="auto"`); a
         // secret reads left to right.
         input = input.dir(dir(a).unwrap_or(if a.flag("secure") { rune::Direction::Ltr } else { rune::Direction::Auto }));
-        input = input.on_submit(move |app: &mut App, tx: &mut Tx| submitted(app, &plugin, index, tx));
+        if !in_aux {
+            input = input.on_submit(move |app: &mut App, tx: &mut Tx| submitted(app, &plugin, index, tx));
+        }
         Ok(input.build(kit(&p(a))))
     })
     .ok_or_else(|| "ui.field draws only in a render".to_owned())?
@@ -233,7 +259,7 @@ fn field(a: &mut NodeArgs) -> Result<El, String> {
 /// The `bare` variant: the text, caret and selection alone at 13 / 440 (tracking -0.04), on no
 /// box of its own (the browser's address input, `bar.css`). The keys `keys` names go to the
 /// editor's `KeyPressed`.
-fn bare_field(a: &NodeArgs, edit: &rune::TextEdit, plugin: String, index: usize) -> El {
+fn bare_field(a: &NodeArgs, edit: &rune::TextEdit, plugin: String, index: usize, in_aux: bool) -> El {
     let pal = p(a);
     let handed = handed_keys(a);
     let (on_edit, on_change, on_submit, on_key) = (plugin.clone(), plugin.clone(), plugin.clone(), plugin);
@@ -247,19 +273,23 @@ fn bare_field(a: &NodeArgs, edit: &rune::TextEdit, plugin: String, index: usize)
         .placeholder(a.string("placeholder").unwrap_or_default().to_owned(), pal.faint)
         .selection_style(pal.field_selection)
         .color(pal.text)
+        .read_only(in_aux || a.flag("readOnly"))
         .grow(1.0)
         .shrink()
-        .min_w(0.0)
-        .on_edit(move |app: &mut App| {
-            super::editors::note_side_field(app, &on_edit);
-            super::editors::get_mut(app, &on_edit, index)
-        })
-        .on_input_change(move |app: &mut App, tx: &mut Tx| input_changed(app, &on_change, index, tx))
-        .on_submit(move |app: &mut App, tx: &mut Tx| submitted(app, &on_submit, index, tx));
+        .min_w(0.0);
+    if !in_aux {
+        input = input
+            .on_edit(move |app: &mut App| {
+                super::editors::note_side_field(app, &on_edit);
+                super::editors::get_mut(app, &on_edit, index)
+            })
+            .on_input_change(move |app: &mut App, tx: &mut Tx| input_changed(app, &on_change, index, tx))
+            .on_submit(move |app: &mut App, tx: &mut Tx| submitted(app, &on_submit, index, tx));
+    }
     // A plugin's field reads the way its text does unless it says otherwise (`dir="auto"`); a
     // secret reads left to right.
     input = input.dir(dir(a).unwrap_or(if a.flag("secure") { rune::Direction::Ltr } else { rune::Direction::Auto }));
-    if !handed.is_empty() {
+    if !in_aux && !handed.is_empty() {
         input = input.on_input_key(move |app: &mut App, ev: &rune::KeyEvent, tx: &mut Tx| {
             // Keys during IME composition belong to the candidate window (`panel.tsx:1084`).
             if super::editors::is_composing(app, &on_key, index) {
@@ -328,10 +358,18 @@ fn clear_filter_highlight(app: &mut App, field_key: &str) {
 /// The `filter` variant: a panel sidebar's filter (`review::chrome::filter_field`). Escape clears
 /// it and keeps the keyboard; Up/Down move the filtered list highlight (`file/list.tsx:25-50`,
 /// `review/panel.tsx:424-430`); Enter opens/selects the highlighted match.
-fn filter_field(a: &NodeArgs, edit: &rune::TextEdit, plugin: String, index: usize) -> El {
+fn filter_field(a: &NodeArgs, edit: &rune::TextEdit, plugin: String, index: usize, in_aux: bool) -> El {
     let pal = p(a);
     let placeholder = a.string("placeholder").unwrap_or(opencode_i18n::t!("ui.sessionReviewV2.filterFiles")).to_owned();
     let key = a.string("key").unwrap_or("filter").to_owned();
+    if in_aux {
+        return rune_kit::TextInput::new(edit)
+            .placeholder(placeholder)
+            .width(None)
+            .height(28.0)
+            .build(kit(&pal))
+            .key(key);
+    }
     let (key_sub, key_clear, key_k) = (key.clone(), key.clone(), key.clone());
     let (on_edit, on_submit, on_key, on_clear) = (plugin.clone(), plugin.clone(), plugin.clone(), plugin);
     crate::review::chrome::filter_field(

@@ -216,7 +216,7 @@ fn contents_region(s: &App, p: &Pal, top: f32, surface: f32, peek_shown: bool) -
         format!("{:?}", chrome()),
         opencode_i18n::locale().id(),
         crate::plugin_host::surfaces_version(s),
-        crate::plugin_host::ui::tooltip::slot_version(s, "slot:sidebar.section:"),
+        crate::plugin_host::ui::tooltip::slot_version_any(s, &["slot:sidebar.section:", "titlebar:"]),
         crate::keymap::overrides::version(),
         surface.to_bits(),
         peek_shown,

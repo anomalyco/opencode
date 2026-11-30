@@ -7,7 +7,7 @@
 //! recovers from overlay memo misses by rebuilding only the owning surface.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
@@ -174,6 +174,7 @@ pub(crate) struct TooltipRuntime {
     state: TooltipState,
     pending: RefCell<HashMap<String, PendingTooltip>>,
     deferred: RefCell<Vec<TooltipEvent>>,
+    dismissed_forced: RefCell<HashSet<String>>,
     redraw_for_pending: Cell<bool>,
     deposit_seq: Cell<u64>,
     last_route_ver: Cell<u64>,
@@ -266,6 +267,7 @@ pub(crate) fn node(a: &mut NodeArgs) -> Result<El, String> {
     cx::with_app(|app| {
         let rt = app.kernel.slots.untracked(&TOOLTIP);
         if disabled {
+            rt.dismissed_forced.borrow_mut().remove(&anchor_key);
             if rt.state.key() == Some(anchor_key.as_str()) {
                 rt.deferred.borrow_mut().push(TooltipEvent::Dismiss);
                 rt.redraw_for_pending.set(true);
@@ -275,6 +277,10 @@ pub(crate) fn node(a: &mut NodeArgs) -> Result<El, String> {
         }
         let active = rt.state.key() == Some(anchor_key.as_str());
         if force_open {
+            if rt.dismissed_forced.borrow().contains(&anchor_key) {
+                rt.pending.borrow_mut().remove(&anchor_key);
+                return;
+            }
             if !active {
                 rt.deferred.borrow_mut().push(TooltipEvent::ForceOpen {
                     plugin: plugin.clone(),
@@ -293,6 +299,7 @@ pub(crate) fn node(a: &mut NodeArgs) -> Result<El, String> {
             rt.redraw_for_pending.set(true);
             return;
         }
+        rt.dismissed_forced.borrow_mut().remove(&anchor_key);
         if matches!(&rt.state, TooltipState::Opening { key, source: TooltipSource::Forced, .. } | TooltipState::Shown { key, source: TooltipSource::Forced, .. } if *key == anchor_key) {
             rt.deferred.borrow_mut().push(TooltipEvent::ForceClose(anchor_key.clone()));
             rt.pending.borrow_mut().remove(&anchor_key);
@@ -351,13 +358,25 @@ pub(crate) fn node(a: &mut NodeArgs) -> Result<El, String> {
     })
 }
 
+fn forced_key(state: &TooltipState) -> Option<String> {
+    match state {
+        TooltipState::Opening { key, source: TooltipSource::Forced, .. }
+        | TooltipState::Shown { key, source: TooltipSource::Forced, .. } => Some(key.clone()),
+        _ => None,
+    }
+}
+
 /// Hides any open rich plugin tooltip on Escape without consuming the key for layers below.
 pub(crate) fn on_key(app: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     if ev.key != rune::Key::Escape || matches!(app.kernel.slots.untracked(&TOOLTIP).state, TooltipState::Closed) {
         return false;
     }
     let rt = app.kernel.slots.get_mut(&TOOLTIP);
+    let dismissed_key = forced_key(&rt.state);
     if step(&mut rt.state, TooltipEvent::Dismiss) {
+        if let Some(key) = dismissed_key {
+            rt.dismissed_forced.borrow_mut().insert(key);
+        }
         rt.pending.borrow_mut().clear();
         tx.instant();
     }
@@ -366,6 +385,13 @@ pub(crate) fn on_key(app: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
 
 /// Clears any tooltip owned by plugin `id` when that plugin stops or swaps VMs.
 pub(crate) fn clear_plugin(app: &mut App, id: &str) {
+    let prefix = format!("plugin-tip-{id}-");
+    app.kernel
+        .slots
+        .untracked(&TOOLTIP)
+        .dismissed_forced
+        .borrow_mut()
+        .retain(|k| !k.starts_with(&prefix));
     let matches_plugin = app.kernel.slots.untracked(&TOOLTIP).state.plugin() == Some(id);
     if !matches_plugin {
         return;
@@ -404,10 +430,16 @@ pub(crate) fn poll(app: &mut App, tx: &mut Tx) -> bool {
                 }
             }
         }
-        if route_changed && step(&mut rt.state, TooltipEvent::ClearForced) {
-            rt.pending.borrow_mut().clear();
-            changed = true;
-            visual_changed = true;
+        if route_changed {
+            let dismissed_key = forced_key(&rt.state);
+            if step(&mut rt.state, TooltipEvent::ClearForced) {
+                if let Some(key) = dismissed_key {
+                    rt.dismissed_forced.borrow_mut().insert(key);
+                }
+                rt.pending.borrow_mut().clear();
+                changed = true;
+                visual_changed = true;
+            }
         }
     }
     if visual_changed {
@@ -420,7 +452,7 @@ pub(crate) fn poll(app: &mut App, tx: &mut Tx) -> bool {
 
 /// Memo dependency version for one rich tooltip `anchor_key`: `generation` while open, `0` while closed.
 pub(crate) fn dep_version(app: &App, key: &str) -> u64 {
-    let rt = app.kernel.slots.untracked(&TOOLTIP);
+    let rt = app.kernel.slots.get(&TOOLTIP);
     if rt.state.key() == Some(key) { rt.state.generation() } else { 0 }
 }
 
@@ -428,8 +460,14 @@ pub(crate) fn dep_version(app: &App, key: &str) -> u64 {
 /// `"slot:session.message.footer:"`). Returns `0` whenever no tooltip in that slot is active,
 /// avoiding global region invalidation across unrelated chrome.
 pub(crate) fn slot_version(app: &App, surface_prefix: &str) -> u64 {
-    let rt = app.kernel.slots.get(&TOOLTIP);
-    if rt.state.surface().is_some_and(|s| s.starts_with(surface_prefix)) {
+    slot_version_any(app, &[surface_prefix])
+}
+
+/// Scoped tooltip version across any matching surface prefix, reading `TOOLTIP` untracked so
+/// unrelated `region_with` callers do not take a blanket `Tracked` dependency on every tooltip.
+pub(crate) fn slot_version_any(app: &App, prefixes: &[&str]) -> u64 {
+    let rt = app.kernel.slots.untracked(&TOOLTIP);
+    if rt.state.surface().is_some_and(|s| prefixes.iter().any(|p| s.starts_with(p))) {
         rt.state.generation()
     } else {
         0

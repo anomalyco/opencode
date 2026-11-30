@@ -706,6 +706,9 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
                 .above("plugin.tooltip"),
         );
         builder.add_rest("plugin_host.rest", |s, keep| {
+            if !s.popup.is_open() {
+                crate::popup::context::clear_message_menu_snapshot(s);
+            }
             s.plugins.shared.images.borrow_mut().rest();
             s.plugins.last_usage.borrow_mut().retain(|id, _| keep(id));
             s.plugins.panel_listed.borrow_mut().retain(|(_, _, sid), _| sid.is_empty() || keep(sid));
@@ -739,9 +742,13 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
                 }
                 drop(failed);
                 let mut empty = p.half.empty.borrow_mut();
+                let before = empty.len();
                 empty.retain(|key| keep_surface(key));
                 if empty.len() > 256 {
                     empty.retain(|key| !key.starts_with("slot:session.message."));
+                }
+                if empty.len() != before {
+                    p.half.epoch.set(p.half.epoch.get() + 1);
                 }
             }
             if s.tabs.is_empty() && matches!(&*s.route, crate::Route::Home) {

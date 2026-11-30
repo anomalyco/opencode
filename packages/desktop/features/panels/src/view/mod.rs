@@ -117,6 +117,7 @@ pub fn side_region<H: PanelsHost + 'static>(
         laid_w.to_bits(),
         bottom_reserve.to_bits(),
         host.plugin_surfaces_version(),
+        host.plugin_tooltip_version(),
         host.composer_focused(),
         main.map(f32::to_bits),
         scale.to_bits(),

@@ -127,6 +127,7 @@ impl EmbedPhase {
         }
     }
 
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub fn pending_html(&self) -> Option<(u64, &str)> {
         match self {
             Self::Loading { tab_id, pending_html: Some(html), html_injected: false, .. } => {
@@ -165,8 +166,12 @@ impl EmbedPhase {
                     && title_same(t)
                     && (is_inline || u == url)
             }
-            Self::Error { title: t, error: cur_err, .. } => {
-                title_same(t) && (error == Some(cur_err.as_str()) || loading || url.eq_ignore_ascii_case("about:blank"))
+            Self::Error { url: cur_url, title: t, error: cur_err, .. } => {
+                title_same(t)
+                    && (error == Some(cur_err.as_str())
+                        || loading
+                        || url.eq_ignore_ascii_case("about:blank")
+                        || cur_url == url)
             }
             Self::Unavailable { .. } | Self::Closed => true,
         }
@@ -221,9 +226,13 @@ pub enum EmbedEvent {
     Reload,
     Back,
     Forward,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     HtmlInjectionDispatched,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     HtmlInjected,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     HtmlInjectFailed(String),
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     EngineSync {
         url: String,
         title: String,
@@ -233,6 +242,7 @@ pub enum EmbedEvent {
         error: Option<String>,
     },
     Close,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     EngineClosed,
 }
 
@@ -305,6 +315,9 @@ pub fn step(phase: &mut EmbedPhase, event: EmbedEvent) -> Vec<EmbedEffect> {
                 can_go_back: back,
                 can_go_forward: fwd,
             };
+            if let Some(tab_id) = tab_id {
+                effects.push(EmbedEffect::NavigateTab { tab_id, url: "about:blank".to_owned() });
+            }
             effects.push(EmbedEffect::EmitChanged);
         }
         EmbedEvent::Reload => match phase {
@@ -399,7 +412,8 @@ pub fn step(phase: &mut EmbedPhase, event: EmbedEvent) -> Vec<EmbedEffect> {
                 phase,
                 EmbedPhase::Loading { pending_html: Some(_), .. } | EmbedPhase::Ready { inline_html: Some(_), .. }
             ) && url.eq_ignore_ascii_case("about:blank");
-            if !is_inline_blank && !url.is_empty() && !url.eq_ignore_ascii_case("about:blank") {
+            let already_errored_url = matches!(phase, EmbedPhase::Error { url: cur_url, .. } if *cur_url == url);
+            if !already_errored_url && !is_inline_blank && !url.is_empty() && !url.eq_ignore_ascii_case("about:blank") {
                 let disallowed = match validate_embed_url(&url) {
                     Ok(EmbedTarget::Url(_)) => None,
                     Ok(EmbedTarget::Html { .. }) => Some("Embedded page cannot redirect to data: URLs.".to_owned()),
@@ -503,8 +517,8 @@ pub fn step(phase: &mut EmbedPhase, event: EmbedEvent) -> Vec<EmbedEffect> {
                         *f = can_go_forward;
                     }
                 }
-                EmbedPhase::Error { tab_id: Some(tid), title: cur_title, .. } => {
-                    if error.is_none() && !loading && !url.eq_ignore_ascii_case("about:blank") {
+                EmbedPhase::Error { tab_id: Some(tid), url: cur_url, title: cur_title, .. } => {
+                    if error.is_none() && !loading && !url.eq_ignore_ascii_case("about:blank") && *cur_url != url {
                         *phase = EmbedPhase::Ready {
                             tab_id: *tid,
                             url,
@@ -679,6 +693,7 @@ pub struct PendingEmbedCdp {
     pub kind: PendingEmbedCdpKind,
 }
 
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub enum PendingEmbedCdpKind {
     Eval(Completer),
     HtmlInject,

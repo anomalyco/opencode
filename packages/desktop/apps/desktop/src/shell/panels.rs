@@ -131,6 +131,10 @@ impl PanelsHost for App {
         crate::plugin_host::surfaces_version(self)
     }
 
+    fn plugin_tooltip_version(&self) -> u64 {
+        crate::plugin_host::ui::tooltip::slot_version_any(self, &["panel:", "slot:session.panel."])
+    }
+
     fn panel_tabs_stamp(&self) -> u64 {
         use rune::Tracked;
         let slots = &self.kernel.slots;

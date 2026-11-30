@@ -205,7 +205,6 @@ fn stop(app: &mut App, i: usize, script: Script) {
     app.plugins.shared.images.borrow_mut().forget(&half.id);
     app.plugins.shared.videos.borrow_mut().forget(&half.id);
     app.plugins.shared.audio.borrow_mut().forget(&half.id);
-    app.plugins.shared.surface_sizes.borrow_mut().retain(|(p, _), _| p != &*half.id);
     crate::plugin_host::icons::clear_plugin(&half.id);
     app.plugins.overlay.close_for(&half.id);
     crate::plugin_host::ui::tooltip::clear_plugin(app, &half.id);

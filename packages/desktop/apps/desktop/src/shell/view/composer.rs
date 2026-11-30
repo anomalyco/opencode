@@ -32,6 +32,7 @@ pub(super) fn composer_dock(s: &App, p: &Pal) -> El {
         crate::keymap::overrides::version(),
         crate::speech::listening(s),
         crate::plugin_host::surfaces_version(s),
+        crate::plugin_host::ui::tooltip::slot_version_any(s, &["pill:"]),
         (session_ver, is_child),
         rune::Tracked::untracked(&s.composer),
     );

@@ -223,6 +223,7 @@ pub(super) fn step_phase(phase: VideoPhase, event: VideoEvent) -> (VideoPhase, V
 /// Excludes continuous playback time so playing videos never cause 4 Hz VM redraw storms.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct VideoSnapshot {
+    pub has_player: bool,
     pub status: VideoStatus,
     pub playing: bool,
     pub muted: bool,

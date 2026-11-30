@@ -111,7 +111,9 @@ impl AuxWindowPhase {
 pub enum AuxWindowEvent {
     Open(OpenRequest),
     Created { mailbox_key: u64 },
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     FocusChanged { mailbox_key: u64, focused: bool },
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     Resized { mailbox_key: u64, width: f32, height: f32 },
     SetTitle(String),
     SetAlwaysOnTop(bool),
@@ -320,7 +322,6 @@ pub fn step(phase: &mut AuxWindowPhase, event: AuxWindowEvent) -> Vec<AuxWindowE
             }
             AuxWindowPhase::Closing { mailbox_key: cur, reopen } if *cur == mailbox_key => {
                 let next_req = reopen.take();
-                effects.push(AuxWindowEffect::FireOnClose { mailbox_key });
                 if let Some(req) = next_req {
                     let new_key = alloc_mailbox_key();
                     *phase = AuxWindowPhase::Opening {
@@ -336,6 +337,7 @@ pub fn step(phase: &mut AuxWindowPhase, event: AuxWindowEvent) -> Vec<AuxWindowE
                 } else {
                     *phase = AuxWindowPhase::Closed;
                 }
+                effects.push(AuxWindowEffect::FireOnClose { mailbox_key });
                 effects.push(AuxWindowEffect::EmitChanged);
             }
             _ => {}

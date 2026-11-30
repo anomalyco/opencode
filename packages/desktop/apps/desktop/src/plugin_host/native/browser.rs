@@ -683,6 +683,9 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
     cx::with_app(|app| {
         cx::read(Dep::Browser);
         let id = handle_field(a, "tab", "Id").and_then(|s| s.parse::<u64>().ok()).ok_or("ui.browserSurface needs a page from the Browser service")?;
+        if super::embeds::is_embed_tab(app, id) {
+            return Err("ui.browserSurface cannot display plugin embed tabs".into());
+        }
         let pal = p(a);
         let surface = crate::browser::view::surface(app, &pal, id, app.plugins.panel_scale.get()).unwrap_or_else(|| col().key("browser-no-page").grow(1.0).w_full());
         let surface = viewport::frame(a, app, id, surface);

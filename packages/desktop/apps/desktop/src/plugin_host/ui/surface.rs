@@ -238,12 +238,8 @@ pub fn node(a: &mut NodeArgs) -> Result<El, String> {
         let on_key_up = a.press_later("onKeyUp");
         let explicit_focusable = a.flag("focusable");
         let focusable = explicit_focusable || on_key_down.is_some() || on_key_up.is_some();
-        let node_key = a.string("key").map(str::to_owned);
 
         let mut out = el().role("img");
-        if let Some(k) = &node_key {
-            out = out.key(k.clone());
-        }
         if let Some(label) = a.string("label") {
             out = out.label(label.to_owned());
         }
@@ -329,26 +325,12 @@ pub fn node(a: &mut NodeArgs) -> Result<El, String> {
         }
 
         if let Some(scroll_cb) = on_scroll {
-            let size_key = (
-                plugin.to_string(),
-                node_key.unwrap_or_else(|| format!("img:{}", id.unwrap_or(0))),
-            );
-            let layout_key = size_key.clone();
+            let drawn = rune::Live::new([0.0_f32; 4]);
             out = out
-                .on_layout_tx(move |app: &mut App, [_, _, w, h], tx: &mut Tx| {
-                    app.plugins.shared.surface_sizes.borrow_mut().insert(layout_key.clone(), [w, h]);
-                    tx.live_only();
-                })
+                .drawn_rect_into(&drawn)
                 .on_wheel(move |app: &mut App, ev: WheelEvent, tx: &mut Tx| {
-                    let size = app
-                        .plugins
-                        .shared
-                        .surface_sizes
-                        .borrow()
-                        .get(&size_key)
-                        .copied()
-                        .unwrap_or([0.0, 0.0]);
-                    scroll_cb.run(app, tx, scroll_fields(ev, size, image_size, fit_mode));
+                    let [_, _, w, h] = drawn.get();
+                    scroll_cb.run(app, tx, scroll_fields(ev, [w, h], image_size, fit_mode));
                     true
                 });
         }

@@ -272,10 +272,14 @@ fn window(mut w: Window, frame: Option<Frame>, diagnostics: &crate::diagnostics:
         })
         // Back on screen (the Dock icon, the Window menu): no longer the hidden last window.
         .on_focus(|s, focused, _| {
+            let was_hidden = s.window.hidden;
             s.window.hidden &= !focused;
             s.window.focused = focused;
             super::set_focused(&s.window.id, focused);
             if focused {
+                if was_hidden {
+                    crate::plugin_host::aux_windows::show_all(s);
+                }
                 s.taskbar_focused();
             }
         })

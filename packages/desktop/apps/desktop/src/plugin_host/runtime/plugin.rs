@@ -111,6 +111,7 @@ impl Half {
                 self.resources.borrow_mut().values_mut().for_each(|r| r.value = None);
                 self.reads.borrow_mut().clear();
                 self.failed.borrow_mut().clear();
+                self.empty.borrow_mut().clear();
                 self.epoch.set(self.epoch.get() + 1);
                 true
             }

@@ -123,6 +123,10 @@ pub trait PanelsHost: opencode_kernel::AppEnv {
     fn plugin_surfaces_version(&self) -> u64 {
         0
     }
+    /// Scoped version of rich plugin tooltips active inside panels or panel slots.
+    fn plugin_tooltip_version(&self) -> u64 {
+        0
+    }
     /// Stamp of host inputs that can affect stored-tab rekeying or transient tab pruning
     /// (active session, plugin surfaces, side state, native panels, sessions, projects, debug).
     fn panel_tabs_stamp(&self) -> u64 {

@@ -1,7 +1,8 @@
 //! Auxiliary-window Luau callback trampoline: routes UI event handlers (`onPress`, `onChange`,
-//! `onHover`, `onMiddlePress`, `onSubmit`, `onScroll`, and virtualized `renderRow`) from a
-//! floating auxiliary window back onto the owning parent window's `App` via `parent.update(...)`
-//! + `cx::enter(parent_app)`, with zero overhead on main-window renders.
+//! `onHover`, `onMiddlePress`, `onSubmit`, `onScroll`, `onKey`, `onSelect`, `onContextMenu`,
+//! `onVisibleRows`, pointer/key surface handlers, and virtualized `renderRow`) from a floating
+//! auxiliary window back onto the owning parent window's `App` via `parent.update(...)` +
+//! `cx::enter(parent_app)`, with zero overhead on main-window renders.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -13,6 +14,9 @@ use rune::{AppHandle, Tx};
 use crate::App;
 use crate::plugin_host::{cx, requests};
 
+type WindowKey = (Rc<str>, String);
+type UiEntries = Rc<Vec<(String, Value)>>;
+
 struct DispatchedCall {
     plugin_id: Rc<str>,
     vm_id: u64,
@@ -21,22 +25,54 @@ struct DispatchedCall {
 }
 
 thread_local! {
-    /// UI-thread queue of auxiliary-window Luau callbacks waiting to execute on the parent `App`.
-    static DISPATCH_QUEUE: RefCell<HashMap<u64, Vec<DispatchedCall>>> = RefCell::new(HashMap::new());
+    /// UI-thread queue of auxiliary-window Luau callbacks waiting to execute on the parent `App`,
+    /// keyed by `(plugin_id, window_id)` so cached `view:Memo`/`ui.each` callbacks survive reopen.
+    static DISPATCH_QUEUE: RefCell<HashMap<WindowKey, Vec<DispatchedCall>>> = RefCell::new(HashMap::new());
+    /// Active `@rune/ui` wrap nesting depth per Luau VM id (no Lua refs stored across frames).
+    static WRAP_DEPTH: RefCell<HashMap<u64, usize>> = RefCell::new(HashMap::new());
 }
 
-/// Drops any queued callbacks for a closed or superseded auxiliary window generation.
-pub(super) fn clear_dispatched(mailbox_key: u64) {
+fn inc_depth(vm_id: u64) -> usize {
+    WRAP_DEPTH.with(|m| {
+        let mut map = m.borrow_mut();
+        let entry = map.entry(vm_id).or_insert(0);
+        let prev = *entry;
+        *entry = prev + 1;
+        prev
+    })
+}
+
+fn dec_depth(vm_id: u64) -> usize {
+    WRAP_DEPTH.with(|m| {
+        let mut map = m.borrow_mut();
+        let next = map.get_mut(&vm_id).map_or(0, |d| {
+            *d = d.saturating_sub(1);
+            *d
+        });
+        if next == 0 {
+            map.remove(&vm_id);
+        }
+        next
+    })
+}
+
+/// Drops any queued callbacks for a closed, reopened, or reaped auxiliary window.
+pub(super) fn clear_dispatched(plugin_id: &str, window_id: &str) {
+    let key = (Rc::<str>::from(plugin_id), window_id.to_owned());
     DISPATCH_QUEUE.with(|q| {
-        q.borrow_mut().remove(&mailbox_key);
+        q.borrow_mut().remove(&key);
     });
 }
 
-/// Luau helper that swaps `@rune/ui` constructors in-place during an auxiliary-window render
-/// so every callback prop routes through `dispatch(mailbox_key, fn, ...)`, and restores the
-/// raw C constructors immediately afterwards (zero overhead on main-window renders).
-const WRAP_UI_LUA: &str = r#"
-local ui, dispatch, mailbox_key = ...
+/// Luau helper that constructs wrapped `@rune/ui` constructors routing every callback prop
+/// through `dispatch(fn, ...)` and every `renderRow` through the Rust depth-guarded `wrap_row`.
+/// Skips non-node helpers (`each`, `hex`) and preserves 4+ positional arguments.
+const WRAP_UI_LUA: &str = r##"
+local ui, dispatch, wrap_row = ...
+local SKIP_KEYS = {
+    each = true,
+    hex = true,
+}
 local CB_KEYS = {
     onPress = true,
     onMiddlePress = true,
@@ -44,31 +80,17 @@ local CB_KEYS = {
     onChange = true,
     onSubmit = true,
     onScroll = true,
+    onKey = true,
+    onSelect = true,
+    onContextMenu = true,
+    onVisibleRows = true,
+    onPointerDown = true,
+    onPointerMove = true,
+    onPointerUp = true,
+    onKeyDown = true,
+    onKeyUp = true,
 }
-local saved = {}
-local wrap_props
-local function enter_wrap()
-    for k, orig in pairs(saved) do
-        ui[k] = function(a, b, c)
-            local na = if type(a) == "table" then wrap_props(a) else a
-            local nb = if type(b) == "table" then wrap_props(b) else b
-            local nc = if type(c) == "table" then wrap_props(c) else c
-            if c ~= nil then
-                return orig(na, nb, nc)
-            elseif b ~= nil then
-                return orig(na, nb)
-            else
-                return orig(na)
-            end
-        end
-    end
-end
-local function leave_wrap()
-    for k, orig in pairs(saved) do
-        ui[k] = orig
-    end
-end
-wrap_props = function(tbl)
+local function wrap_props(tbl)
     local needs = false
     for k, v in pairs(tbl) do
         if (CB_KEYS[k] or k == "renderRow") and type(v) == "function" then
@@ -84,114 +106,214 @@ wrap_props = function(tbl)
         if CB_KEYS[k] and type(v) == "function" then
             local orig_cb = v
             copy[k] = function(...)
-                dispatch(mailbox_key, orig_cb, ...)
+                dispatch(orig_cb, ...)
             end
         elseif k == "renderRow" and type(v) == "function" then
-            local orig_row = v
-            copy[k] = function(...)
-                enter_wrap()
-                local ok, res = pcall(orig_row, ...)
-                leave_wrap()
-                if not ok then
-                    error(res, 0)
-                end
-                return res
-            end
+            copy[k] = wrap_row(v)
         else
             copy[k] = v
         end
     end
     return copy
 end
-for k, v in pairs(ui) do
-    if type(v) == "function" then
-        saved[k] = v
+local wrapped = {}
+for k, orig in pairs(ui) do
+    if type(orig) == "function" and not SKIP_KEYS[k] then
+        wrapped[k] = function(...)
+            local n = select("#", ...)
+            if n == 0 then
+                return orig()
+            elseif n == 1 then
+                local a = ...
+                return orig(if type(a) == "table" then wrap_props(a) else a)
+            elseif n == 2 then
+                local a, b = ...
+                return orig(
+                    if type(a) == "table" then wrap_props(a) else a,
+                    if type(b) == "table" then wrap_props(b) else b
+                )
+            elseif n == 3 then
+                local a, b, c = ...
+                return orig(
+                    if type(a) == "table" then wrap_props(a) else a,
+                    if type(b) == "table" then wrap_props(b) else b,
+                    if type(c) == "table" then wrap_props(c) else c
+                )
+            elseif n == 4 then
+                local a, b, c, d = ...
+                return orig(
+                    if type(a) == "table" then wrap_props(a) else a,
+                    if type(b) == "table" then wrap_props(b) else b,
+                    if type(c) == "table" then wrap_props(c) else c,
+                    if type(d) == "table" then wrap_props(d) else d
+                )
+            else
+                local args = table.pack(...)
+                for i = 1, n do
+                    if type(args[i]) == "table" then
+                        args[i] = wrap_props(args[i])
+                    end
+                end
+                return orig(table.unpack(args, 1, n))
+            end
+        end
     end
 end
-enter_wrap()
-return leave_wrap
-"#;
+return wrapped
+"##;
+
+fn restore_ui_entries(ui: &Table, saved: &[(String, Value)]) {
+    for (k, orig) in saved {
+        drop(ui.raw_set(k.as_str(), orig.clone()));
+    }
+}
 
 /// Executes `f` while temporarily wrapping `@rune/ui` in `script` so all callback props built
 /// during an auxiliary window render dispatch onto `parent_app` instead of the aux display shell.
 pub(super) fn with_ui_trampoline<R>(
     script: &rune_luau::Script,
     plugin_id: Rc<str>,
+    window_id: String,
     vm_id: u64,
-    mailbox_key: u64,
     parent_app: Option<AppHandle<App>>,
     f: impl FnOnce() -> R,
 ) -> R {
     let Some(parent) = parent_app else {
         return f();
     };
-    let restore: Option<Function> = script
-        .with_lua(|lua: &Lua| -> mlua::Result<Option<Function>> {
-            let reg: Table = lua.named_registry_value("_REGISTEREDMODULES")?;
-            let Ok(ui) = reg.raw_get::<Table>("@rune/ui") else {
-                return Ok(None);
-            };
-            let p_id = plugin_id.clone();
-            let dispatch = lua.create_function(move |_, mut args: MultiValue| {
-                let Some(Value::Integer(k)) = args.pop_front() else {
-                    return Ok(());
+    let prev_depth = inc_depth(vm_id);
+    let saved: Option<UiEntries> = if prev_depth == 0 {
+        script
+            .with_lua(|lua: &Lua| -> mlua::Result<Option<UiEntries>> {
+                let reg: Table = lua.named_registry_value("_REGISTEREDMODULES")?;
+                let Ok(ui) = reg.raw_get::<Table>("@rune/ui") else {
+                    return Ok(None);
                 };
-                let key = k as u64;
-                let Some(Value::Function(func)) = args.pop_front() else {
-                    return Ok(());
-                };
-                let rest: Vec<Value> = args.into_iter().collect();
-                DISPATCH_QUEUE.with(|q| {
-                    q.borrow_mut().entry(key).or_default().push(DispatchedCall {
-                        plugin_id: p_id.clone(),
-                        vm_id,
-                        func,
-                        args: rest,
+                let mut orig_entries = Vec::new();
+                for pair in ui.pairs::<String, Value>() {
+                    let (k, v) = pair?;
+                    if matches!(v, Value::Function(_)) && !matches!(k.as_str(), "each" | "hex") {
+                        orig_entries.push((k, v));
+                    }
+                }
+                let saved = Rc::new(orig_entries);
+                let wrapped_entries: Rc<RefCell<Vec<(String, Value)>>> = Rc::new(RefCell::new(Vec::new()));
+
+                let p_id = plugin_id.clone();
+                let w_id = window_id.clone();
+                let dispatch = lua.create_function(move |_, mut args: MultiValue| {
+                    let Some(Value::Function(func)) = args.pop_front() else {
+                        return Ok(());
+                    };
+                    let rest: Vec<Value> = args.into_iter().collect();
+                    let queue_key = (p_id.clone(), w_id.clone());
+                    DISPATCH_QUEUE.with(|q| {
+                        q.borrow_mut().entry(queue_key).or_default().push(DispatchedCall {
+                            plugin_id: p_id.clone(),
+                            vm_id,
+                            func,
+                            args: rest,
+                        });
                     });
-                });
-                let p = parent.clone();
-                p.update(move |parent_app: &mut App, tx: &mut Tx| {
-                    drain_dispatched(parent_app, key, tx);
-                });
-                Ok(())
-            })?;
-            let leave: Function = opencode_plugin_runtime::chunk::load(lua, WRAP_UI_LUA)
-                .set_name("=aux_windows.trampoline")
-                .call((ui, dispatch, mailbox_key as i64))?;
-            Ok(Some(leave))
-        })
-        .and_then(Result::ok)
-        .flatten();
-    struct Restore<'a>(&'a rune_luau::Script, Option<Function>);
+                    let p = parent.clone();
+                    let drain_p = p_id.to_string();
+                    let drain_w = w_id.clone();
+                    p.update(move |parent_app: &mut App, tx: &mut Tx| {
+                        drain_dispatched(parent_app, &drain_p, &drain_w, tx);
+                    });
+                    Ok(())
+                })?;
+
+                let row_ui = ui.clone();
+                let row_saved = saved.clone();
+                let row_wrapped = wrapped_entries.clone();
+                let wrap_row = lua.create_function(move |lua, orig_row: Function| {
+                    let ui = row_ui.clone();
+                    let saved = row_saved.clone();
+                    let wrapped = row_wrapped.clone();
+                    lua.create_function(move |_, args: MultiValue| {
+                        struct RowGuard {
+                            vm_id: u64,
+                            ui: Table,
+                            saved: UiEntries,
+                        }
+                        impl Drop for RowGuard {
+                            fn drop(&mut self) {
+                                if dec_depth(self.vm_id) == 0 {
+                                    restore_ui_entries(&self.ui, &self.saved);
+                                }
+                            }
+                        }
+                        if inc_depth(vm_id) == 0 {
+                            for (k, w) in wrapped.borrow().iter() {
+                                drop(ui.raw_set(k.as_str(), w.clone()));
+                            }
+                        }
+                        let _guard = RowGuard { vm_id, ui: ui.clone(), saved: saved.clone() };
+                        orig_row.call::<MultiValue>(args)
+                    })
+                })?;
+
+                let wrapped_tbl: Table = opencode_plugin_runtime::chunk::load(lua, WRAP_UI_LUA)
+                    .set_name("=aux_windows.trampoline")
+                    .call((ui.clone(), dispatch, wrap_row))?;
+                let mut built = Vec::new();
+                for pair in wrapped_tbl.pairs::<String, Value>() {
+                    let (k, w) = pair?;
+                    ui.raw_set(k.as_str(), w.clone())?;
+                    built.push((k, w));
+                }
+                *wrapped_entries.borrow_mut() = built;
+                Ok(Some(saved))
+            })
+            .and_then(Result::ok)
+            .flatten()
+    } else {
+        None
+    };
+
+    struct Restore<'a> {
+        script: &'a rune_luau::Script,
+        vm_id: u64,
+        saved: Option<UiEntries>,
+    }
     impl Drop for Restore<'_> {
         fn drop(&mut self) {
-            if let Some(leave) = self.1.take() {
-                let _ = self.0.with_lua(|_| leave.call::<()>(()));
+            let next = dec_depth(self.vm_id);
+            if next == 0
+                && let Some(saved) = self.saved.take()
+            {
+                let _ = self.script.with_lua(|lua: &Lua| -> mlua::Result<()> {
+                    let reg: Table = lua.named_registry_value("_REGISTEREDMODULES")?;
+                    if let Ok(ui) = reg.raw_get::<Table>("@rune/ui") {
+                        restore_ui_entries(&ui, &saved);
+                    }
+                    Ok(())
+                });
             }
         }
     }
-    let _guard = Restore(script, restore);
+    let _guard = Restore { script, vm_id, saved };
     f()
 }
 
 /// Executes queued auxiliary-window Luau callbacks against the owning parent `App`.
-pub(super) fn drain_dispatched(app: &mut App, mailbox_key: u64, tx: &mut Tx) {
-    let calls = DISPATCH_QUEUE.with(|q| q.borrow_mut().remove(&mailbox_key).unwrap_or_default());
+pub(super) fn drain_dispatched(app: &mut App, plugin_id: &str, window_id: &str, tx: &mut Tx) {
+    let key = (Rc::<str>::from(plugin_id), window_id.to_owned());
+    let calls = DISPATCH_QUEUE.with(|q| q.borrow_mut().remove(&key).unwrap_or_default());
     if calls.is_empty() {
         return;
     }
     let mut ran = false;
     for call in calls {
-        // Verify the auxiliary window generation is still live and owned by this plugin + VM.
+        // Verify the auxiliary window is still open and owned by this plugin + VM.
         let live_window = app
             .kernel
             .slots
             .get(&super::AUX_MANAGER)
             .entries
-            .iter()
-            .any(|((p, _), e)| {
-                *p == call.plugin_id && e.vm_id == Some(call.vm_id) && e.phase.mailbox_key() == Some(mailbox_key) && e.phase.is_open()
-            });
+            .get(&key)
+            .is_some_and(|e| e.vm_id == Some(call.vm_id) && e.phase.is_open());
         if !live_window {
             continue;
         }
@@ -209,7 +331,7 @@ pub(super) fn drain_dispatched(app: &mut App, mailbox_key: u64, tx: &mut Tx) {
         for v in call.args {
             mv.push_back(v);
         }
-        let _ = cx::enter(app, || script.spawn_fn(&call.func, mv, None));
+        drop(cx::enter(app, || script.spawn_fn(&call.func, mv, Some(&mut *tx))));
         ran = true;
     }
     if ran {

@@ -1,6 +1,7 @@
 //! Native OS subprocess helpers for plugin TTS (`say`, PowerShell `System.Speech`,
 //! `spd-say`/`espeak-ng`) and Linux audio clip playback (`pw-play`, `paplay`, `ffplay`, `aplay`).
 
+#[cfg(target_os = "windows")]
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};

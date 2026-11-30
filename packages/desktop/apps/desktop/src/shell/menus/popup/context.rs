@@ -45,6 +45,13 @@ pub(crate) fn snapshot_message_menu(s: &mut App, session: &str, message_id: &str
     *s.kernel.slots.get_mut(&MESSAGE_MENU_SNAPSHOT) = snap;
 }
 
+/// Clears any snapshotted message menu payload once the popup closes.
+pub(crate) fn clear_message_menu_snapshot(s: &mut App) {
+    if s.kernel.slots.untracked(&MESSAGE_MENU_SNAPSHOT).is_some() {
+        *s.kernel.slots.get_mut(&MESSAGE_MENU_SNAPSHOT) = None;
+    }
+}
+
 /// Resolves `(role, text)` for message `message_id` in `session` (transcript or pending inbox).
 pub(crate) fn message_role_and_text(s: &App, session: &str, message_id: &str) -> Option<(&'static str, String)> {
     if let Some(t) = s.transcripts.get(session) {
@@ -161,11 +168,12 @@ pub fn show(s: &mut App, at: MenuAt, anchor: PopupAnchor, drawn: bool, tx: &mut 
     let selected = at.message.as_deref().and_then(|m| crate::quote::selected_in(s, m));
     let tagged = menu.tag_str().is_some_and(|t| t.starts_with("session.message\0"));
     let use_drawn = drawn || (tagged && crate::plugin_host::has_slot(s, opencode_plugin_spec::SlotName::SessionMessageMenu));
-    if tagged && let (Some(sid), Some(mid)) = (at.session.as_deref(), at.message.as_deref()) {
+    if use_drawn && tagged && let (Some(sid), Some(mid)) = (at.session.as_deref(), at.message.as_deref()) {
         snapshot_message_menu(s, sid, mid);
     }
     tx.instant();
     let pick: Pick = Box::new(move |s: &mut App, picked: Option<&str>, tx: &mut Tx| {
+        clear_message_menu_snapshot(s);
         let Some(id) = picked else { return };
         match id {
             COPY_SELECTION => {

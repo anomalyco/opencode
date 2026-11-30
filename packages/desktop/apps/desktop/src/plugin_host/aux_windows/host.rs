@@ -22,6 +22,7 @@ pub struct AuxHostSlot {
     pub config: Option<AuxHostConfig>,
 }
 
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub struct AuxHostConfig {
     pub mailbox_key: u64,
     pub parent_app: AppHandle<App>,
@@ -70,7 +71,6 @@ pub(super) fn clear_mailbox(mailbox_key: u64) {
     PENDING_FORWARD.with(|q| {
         q.borrow_mut().remove(&mailbox_key);
     });
-    super::dispatch::clear_dispatched(mailbox_key);
 }
 
 /// Runs `f` with `(parent, aux_waker)` marked as the active auxiliary-window render context.
@@ -90,7 +90,6 @@ pub(super) fn with_aux_render_context<R>(
 }
 
 /// Active `(parent_app, aux_waker)` when the current Luau render is building an auxiliary window.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn aux_render_context() -> Option<(AppHandle<App>, Option<rune::Waker>)> {
     AUX_RENDER_CTX.with(|cell| cell.borrow().clone())
 }
@@ -342,7 +341,7 @@ pub(super) fn spawn_os_window(params: SpawnParams) -> (WindowHandle, AppHandle<A
     let mut rune_app = rune::App::new(app_spec)
         .gpu_backend(rune::GpuBackend::Metal)
         .init(move || {
-            let mut app = App::default();
+            let mut app = App { kernel: crate::kernel::build(), ..App::default() };
             *app.window = crate::windows::Window::unsaved();
             app.settings.theme = init_theme;
             app.settings.scheme = scheme;

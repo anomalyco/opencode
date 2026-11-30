@@ -53,8 +53,9 @@ pub(super) fn build(
     let p = *pal(a.dark());
     let mono = a.flag("mono") || a.flag("lineNumbers");
     let line_numbers = a.flag("lineNumbers");
+    let in_aux = crate::plugin_host::aux_windows::aux_render_context().is_some();
     let disabled = a.flag("disabled");
-    let read_only = a.flag("readOnly");
+    let read_only = a.flag("readOnly") || in_aux;
     let invalid = a.flag("invalid");
     let line_height = 20.0;
     let mut font = TextStyle::new(13.0, 440.0).lh(line_height);
@@ -82,7 +83,7 @@ pub(super) fn build(
     let gutter_key = format!("code-field-gutter-{plugin}-{index}");
     let scroll_key = format!("code-field-scroll-{plugin}-{index}");
 
-    if !disabled {
+    if !disabled && !in_aux {
         let edit_plugin = plugin.clone();
         let change_plugin = plugin.clone();
         let submit_plugin = plugin.clone();
@@ -95,7 +96,7 @@ pub(super) fn build(
             .on_submit(move |app: &mut App, tx: &mut Tx| submitted(app, &submit_plugin, index, tx));
     }
 
-    if !handed.is_empty() && !disabled {
+    if !handed.is_empty() && !disabled && !in_aux {
         let key_plugin = plugin;
         input = input.on_input_key(move |app: &mut App, ev: &rune::KeyEvent, tx: &mut Tx| {
             if super::editors::is_composing(app, &key_plugin, index) {

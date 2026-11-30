@@ -17,9 +17,8 @@ pub fn carry_out(app: &mut App, tx: &mut Tx) {
     if asked.is_empty() {
         return;
     }
-    let mut dismiss_msg_popup = false;
-    for (plugin, request) in asked {
-        if matches!(
+    let dismiss_msg_popup = asked.iter().any(|(_, request)| {
+        matches!(
             request,
             Request::ClosePopover
                 | Request::CopyText(_)
@@ -29,6 +28,8 @@ pub fn carry_out(app: &mut App, tx: &mut Tx) {
                 | Request::Toast { .. }
                 | Request::OpenDialog { .. }
                 | Request::OpenPopover { .. }
+                | Request::PromptDialog(_)
+                | Request::OpenIn { .. }
                 | Request::RunCommand { .. }
                 | Request::OpenPanel { .. }
                 | Request::TogglePanel { .. }
@@ -36,15 +37,15 @@ pub fn carry_out(app: &mut App, tx: &mut Tx) {
                 | Request::Reveal(_)
                 | Request::OpenLink { .. }
                 | Request::OpenSettings(_)
-        ) {
-            dismiss_msg_popup = true;
-        }
-        apply(app, &plugin, request, tx);
-    }
+        )
+    });
     if dismiss_msg_popup
         && app.popup.tag_str().is_some_and(|t| t.starts_with("session.message\0"))
     {
         crate::popup::dismiss(app, tx);
+    }
+    for (plugin, request) in asked {
+        apply(app, &plugin, request, tx);
     }
     bump();
 }

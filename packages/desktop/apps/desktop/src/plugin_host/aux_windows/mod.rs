@@ -16,8 +16,8 @@ use rune::{AppHandle, Tx, WindowHandle};
 use rune_luau::Data;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use host::{aux_live_scale, aux_render_context, set_aux_focused_embed};
-pub use host::{AUX_HOST, forward_requests, is_aux, parent_app};
+pub use host::{aux_live_scale, set_aux_focused_embed};
+pub use host::{AUX_HOST, aux_render_context, forward_requests, is_aux, parent_app};
 pub use machine::{AuxWindowEffect, AuxWindowEvent, AuxWindowPhase, OpenRequest};
 use crate::App;
 use crate::palette::pal;
@@ -310,6 +310,7 @@ fn run_effects(app: &mut App, plugin: &str, id: &str, effects: Vec<AuxWindowEffe
             AuxWindowEffect::CloseOsWindow { mailbox_key } => {
                 clear_embed_aux_wakers(app, plugin, id);
                 host::clear_mailbox(mailbox_key);
+                dispatch::clear_dispatched(plugin, id);
                 let handles = app
                     .kernel
                     .slots
@@ -328,23 +329,34 @@ fn run_effects(app: &mut App, plugin: &str, id: &str, effects: Vec<AuxWindowEffe
                 }
             }
             AuxWindowEffect::FireOnClose { mailbox_key } => {
-                clear_embed_aux_wakers(app, plugin, id);
                 host::clear_mailbox(mailbox_key);
-                let (captured_cb, should_remove) = app
+                let (captured_cb, is_closed) = app
                     .kernel
                     .slots
                     .get_mut(&AUX_MANAGER)
                     .entries
                     .get_mut(&key)
                     .map(|e| {
-                        if e.phase.mailbox_key() != Some(mailbox_key) {
+                        let closed = matches!(e.phase, AuxWindowPhase::Closed);
+                        if closed {
                             e.os_handle = None;
                             e.app_handle = None;
                         }
-                        (e.pending_on_close.take(), e.withdrawn && matches!(e.phase, AuxWindowPhase::Closed))
+                        (e.pending_on_close.take(), closed)
                     })
-                    .unwrap_or((None, false));
+                    .unwrap_or((None, true));
+                if is_closed {
+                    clear_embed_aux_wakers(app, plugin, id);
+                    dispatch::clear_dispatched(plugin, id);
+                }
                 fire_on_close(app, plugin, id, captured_cb, tx);
+                let should_remove = app
+                    .kernel
+                    .slots
+                    .get(&AUX_MANAGER)
+                    .entries
+                    .get(&key)
+                    .is_some_and(|e| e.withdrawn && matches!(e.phase, AuxWindowPhase::Closed));
                 if should_remove {
                     app.kernel.slots.get_mut(&AUX_MANAGER).entries.remove(&key);
                 }
@@ -389,10 +401,21 @@ fn spawn_for_entry(
     req: OpenRequest,
     tx: &mut Tx,
 ) {
+    let key = (Rc::<str>::from(plugin), id.to_owned());
+    let matches_opening = app
+        .kernel
+        .slots
+        .get(&AUX_MANAGER)
+        .entries
+        .get(&key)
+        .is_some_and(|e| matches!(e.phase, AuxWindowPhase::Opening { mailbox_key: cur, .. } if cur == mailbox_key));
+    if !matches_opening {
+        return;
+    }
     let Some((_, _, spec)) = find_window_spec(app, plugin, id) else {
         return;
     };
-    let key = (Rc::<str>::from(plugin), id.to_owned());
+    dispatch::clear_dispatched(plugin, id);
     #[cfg(not(target_arch = "wasm32"))]
     {
         if !crate::headless()
@@ -577,7 +600,7 @@ fn render_entry(app: &mut App, plugin: &str, id: &str, force: bool) -> bool {
         let Some(script) = app.plugins.list[i].adopted_script() else {
             return rune::el();
         };
-        dispatch::with_ui_trampoline(script, Rc::from(plugin), vm_id, mailbox_key, parent_handle, || {
+        dispatch::with_ui_trampoline(script, Rc::from(plugin), id.to_owned(), vm_id, parent_handle, || {
             surfaces::render(app, &p, i, &surface_key, &render_fn, props)
         })
     });
@@ -681,6 +704,7 @@ pub fn reap_plugin(app: &mut App, plugin_id: &str, keep_vm: Option<u64>) {
     }
     for key in gone {
         clear_embed_aux_wakers(app, &key.0, &key.1);
+        dispatch::clear_dispatched(&key.0, &key.1);
         if let Some(mut entry) = app.kernel.slots.get_mut(&AUX_MANAGER).entries.remove(&key) {
             if let Some(mkey) = entry.phase.mailbox_key() {
                 host::clear_mailbox(mkey);
@@ -700,6 +724,7 @@ pub fn close_all(app: &mut App) {
     let entries = std::mem::take(&mut app.kernel.slots.get_mut(&AUX_MANAGER).entries);
     for ((plugin, id), mut entry) in entries {
         clear_embed_aux_wakers(app, &plugin, &id);
+        dispatch::clear_dispatched(&plugin, &id);
         if let Some(mkey) = entry.phase.mailbox_key() {
             host::clear_mailbox(mkey);
         }

@@ -58,6 +58,7 @@ pub(super) fn header(s: &App, p: &Pal, info: Option<&SessionInfo>, t: Option<&Tr
             (i.id.clone(), i.parent.clone(), i.title.clone(), dir.to_owned(), i.project.clone(), trail, crate::plugin_host::services::session_version(s, &i.id), generating)
         }),
         crate::plugin_host::surfaces_version(s),
+        crate::plugin_host::ui::tooltip::slot_version_any(s, &["slot:session.header:"]),
     );
     rune::region_with("session-header", inputs, || header_in(s, p, info, t, ""))
 }

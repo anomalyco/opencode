@@ -37,6 +37,7 @@ impl Entry {
         match &self.phase {
             #[cfg(not(target_arch = "wasm32"))]
             VideoPhase::Downloading { .. } => VideoSnapshot {
+                has_player: false,
                 status: VideoStatus::Loading,
                 playing: self.intent.playing,
                 muted: self.intent.muted,
@@ -46,6 +47,7 @@ impl Entry {
                 size: (0, 0),
             },
             VideoPhase::Failed { error, .. } => VideoSnapshot {
+                has_player: false,
                 status: VideoStatus::Failed(error.clone()),
                 playing: false,
                 muted: self.intent.muted,
@@ -57,6 +59,7 @@ impl Entry {
             VideoPhase::Active { player, status, .. } => {
                 let duration = player.duration().filter(|d| d.is_finite() && *d >= 0.0).unwrap_or(0.0);
                 VideoSnapshot {
+                    has_player: true,
                     status: status.clone(),
                     playing: player.is_playing(),
                     muted: player.muted(),
@@ -209,19 +212,25 @@ impl Videos {
     ) -> Option<u32> {
         let key = (plugin.to_owned(), src_key.to_owned());
         if let Some(&id) = self.by_src.get(&key)
-            && let Some(existing) = self.map.get(&id)
+            && let Some(existing) = self.map.get_mut(&id)
         {
             if !existing.is_transient_failure() {
                 return Some(id);
             }
+            let source = make_source();
+            if let VideoSource::Invalid(error) = source {
+                existing.phase = VideoPhase::Failed { error, transient: true };
+                existing.last_snapshot = existing.snapshot();
+                return Some(id);
+            }
             self.release(plugin, id);
+            let new_id = self.open_inner(plugin, vm, Some(src_key.to_owned()), source, intent)?;
+            self.by_src.insert(key, new_id);
+            return Some(new_id);
         }
         let source = make_source();
-        let is_invalid = matches!(source, VideoSource::Invalid(_));
-        let id = self.open_inner(plugin, vm, (!is_invalid).then(|| src_key.to_owned()), source, intent)?;
-        if !is_invalid {
-            self.by_src.insert(key, id);
-        }
+        let id = self.open_inner(plugin, vm, Some(src_key.to_owned()), source, intent)?;
+        self.by_src.insert(key, id);
         Some(id)
     }
 
@@ -296,6 +305,7 @@ impl Videos {
             controls_tick: 0,
             phase,
             last_snapshot: VideoSnapshot {
+                has_player: false,
                 status: VideoStatus::Loading,
                 playing: false,
                 muted: false,
@@ -595,7 +605,8 @@ impl Videos {
                         entry.apply_intent();
                     }
                     if effect != VideoEffect::None {
-                        changed |= self.record_if_changed(id);
+                        self.record_if_changed(id);
+                        changed = true;
                     }
                 }
             }

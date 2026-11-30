@@ -243,6 +243,7 @@ fn shell(s: &App, cx: &mut Cx<App>) -> El {
         s.can_tear(),
         crate::tab_hints::shown(s),
         crate::plugin_host::surfaces_version(s),
+        crate::plugin_host::ui::tooltip::slot_version_any(s, &["titlebar:"]),
     );
     let band = (chrome().row_h > 0.0)
         .then(|| rune::region_with("titlebar", bar_inputs, || titlebar::titlebar(s, p, cx).unwrap_or_else(el)))
@@ -431,6 +432,7 @@ fn sidebar_region(s: &App, p: &Pal) -> El {
         format!("{:?}", chrome()),
         opencode_i18n::locale().id(),
         crate::plugin_host::surfaces_version(s),
+        crate::plugin_host::ui::tooltip::slot_version_any(s, &["slot:sidebar.section:", "titlebar:"]),
         crate::keymap::overrides::version(),
     );
     rune::region_with("sidebar", inputs, || sidebar(s, p))
