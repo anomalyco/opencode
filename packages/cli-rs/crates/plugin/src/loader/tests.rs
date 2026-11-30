@@ -27,8 +27,6 @@ pub(crate) struct TestHost {
     pub attention: RefCell<Vec<abi::Attention>>,
     /// The event handlers of [`Host::on_event`], which [`TestHost::emit`] calls.
     pub events: Rc<RefCell<Vec<Handler>>>,
-    /// The registry nested slots mount from.
-    pub registry: RefCell<std::rc::Weak<crate::Registry>>,
     pub routes: RefCell<Vec<(String, String)>>,
     pub remounts: Cell<usize>,
     /// The mode it reports, whatever the theme's background.
@@ -243,10 +241,6 @@ impl Host for TestHost {
         }))
     }
 
-    fn slot(&self, parent: &View, path: &str, input: &crate::SlotInput) -> Option<crate::SlotMount> {
-        Some(self.registry.borrow().upgrade()?.mount(self, parent, path, input, |_| {}))
-    }
-
     fn open_route(&self, id: &str, name: &str) {
         self.routes.borrow_mut().push((id.to_owned(), name.to_owned()));
     }
@@ -345,7 +339,6 @@ pub(crate) fn host() -> Rc<TestHost> {
         toasts: RefCell::default(),
         attention: RefCell::default(),
         events: Rc::default(),
-        registry: RefCell::default(),
         routes: RefCell::default(),
         remounts: Cell::new(0),
         mode: Cell::new(ThemeMode::Dark),
