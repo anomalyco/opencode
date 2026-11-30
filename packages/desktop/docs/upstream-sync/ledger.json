@@ -2,12 +2,12 @@
   "generated_at": "2026-11-30",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "f11fa553a9642617353fca0a46d1b1f3aea0ebc4",
+  "upstream_head": "4c8f882613b7f4c173549ff8db68db3e0de13050",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "1c07da20db",
-  "post_1114_commit_count": 946,
-  "post_1114_in_ledger": 345,
+  "rune_desktop_head": "a17a4bfc0b",
+  "post_1114_commit_count": 950,
+  "post_1114_in_ledger": 349,
   "post_1114_skipped": 601,
   "post_1114_skipped_breakdown": {
     "test-only": 44,
@@ -18,13 +18,13 @@
     "server-core-ai-codemode-internal": 363
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 366,
+  "total_ledger_rows": 370,
   "status_counts": {
-    "have it": 269,
+    "have it": 270,
     "not applicable": 95,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 0
+    "missing": 3
   },
   "rows": [
     {
@@ -9207,6 +9207,126 @@
       "size": "XS",
       "status": "not applicable",
       "status_evidence": "Not applicable to Rune desktop: server-side packages/core/src/{models-dev,plugin/models-dev,plugin/provider/openai-subscription-models}.ts, packages/schema/src/config/flag.ts, and regenerated OpenAPI/CLI/TS SDK types only (0 app/ui/session-ui/gui-plugins/desktop hunks); Rune desktop has 0 recommended_api flag references and renders whatever model metadata the server returns.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-346",
+      "window": "post-1120",
+      "pr": 67285,
+      "sha": "e3d248298c",
+      "title": "fix(ui): keep floating surfaces clickable over desktop drag regions",
+      "merged": "2026-11-30",
+      "packages": [
+        "ui"
+      ],
+      "main_files": [
+        "packages/ui/src/styles/base.css"
+      ],
+      "summary": "Adds app-region: no-drag to [data-popper-positioner] and [data-floating-overlay] so menus and popovers portalled over desktop drag regions stay clickable in Chromium/Electron.",
+      "size": "XS",
+      "status": "have it",
+      "rune_files": [
+        "crates/opencode-ui/src/popover/mod.rs",
+        "crates/opencode-ui/src/popup/view.rs",
+        "crates/opencode-ui/src/popup/standard.rs",
+        "crates/opencode-ui/src/sheet.rs"
+      ],
+      "status_evidence": "Already satisfied by construction in Rune: unlike Electron CSS app-region:drag (intercepted by the OS before DOM hit-testing), Rune disables AppKit mouseDownCanMoveWindow (mac::own_window_dragging) and never returns Win32 HTCAPTION for .window_drag() elements, instead resolving .window_drag() in client paint-order hit-testing (top_target -> bare_drag_region). Every floating surface and scrim in crates/opencode-ui (popover::surface, popup::standard::surface, popup::view::scrim, sheet, anchored pickers/modals) takes primary hits above .window_drag().",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-347",
+      "window": "post-1120",
+      "pr": 66850,
+      "sha": "30fd5027db",
+      "title": "feat(app): sign in first when connecting OpenCode",
+      "merged": "2026-11-30",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/providers/connect/console.tsx",
+        "packages/app/src/providers/connect/dialog-machine.ts",
+        "packages/app/src/providers/connect/dialog.tsx",
+        "packages/app/src/runtime/i18n/en.ts"
+      ],
+      "summary": "Starts OpenCode provider connection on an account sign-in screen with an API-key fallback link (and back-to-sign-in link on the API key form) plus an Open browser again button on the device-code waiting screen.",
+      "size": "S",
+      "status": "missing",
+      "rune_files": [
+        "features/connect/src/machine.rs",
+        "features/connect/src/steps/method.rs",
+        "features/connect/src/steps/key.rs",
+        "features/connect/src/steps/console.rs",
+        "crates/opencode-i18n/locales/official/en.json"
+      ],
+      "status_evidence": "Not yet ported: features/connect still opens OpenCode on the generic method chooser and lacks console-start / console-key views and the Open browser again action on the Console device-code screen.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-348",
+      "window": "post-1120",
+      "pr": 66845,
+      "sha": "c496a4d6bd",
+      "title": "feat(app): show usage badge in the model trigger",
+      "merged": "2026-11-30",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/composer/adapter.ts",
+        "packages/app/src/composer/composer.tsx",
+        "packages/app/src/composer/selection.ts",
+        "packages/app/src/usage/format.ts",
+        "packages/app/src/usage/limits.ts",
+        "packages/app/src/usage/model.tsx"
+      ],
+      "summary": "Displays a Free or remaining-budget badge (neutral or danger when low) next to the selected model name in the composer model trigger based on model pricing and usage limits.",
+      "size": "S",
+      "status": "missing",
+      "rune_files": [
+        "apps/desktop/src/shell/view/composer.rs",
+        "apps/desktop/src/session/composer/",
+        "features/usage/"
+      ],
+      "status_evidence": "Not yet ported: composer model trigger does not yet render the Free or remaining-budget badge derived from model pricing and usage limits.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-349",
+      "window": "post-1120",
+      "pr": 66847,
+      "sha": "4c8f882613",
+      "title": "feat(app): group free models last in the model picker",
+      "merged": "2026-11-30",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/providers/models/picker-sections.ts",
+        "packages/app/src/providers/models/provider-group.tsx",
+        "packages/app/src/providers/models/select-dialog.tsx",
+        "packages/app/src/providers/models/manage.tsx",
+        "packages/app/src/settings/models/models.tsx",
+        "packages/app/src/runtime/i18n/en.ts"
+      ],
+      "summary": "Splits free models into a dedicated Free group listed last in the model picker, Manage Models dialog, and Settings Models page, keeping Console workspace providers grouped together and preserving OpenCode's collapse key when only free models exist.",
+      "size": "M",
+      "status": "missing",
+      "rune_files": [
+        "crates/session-view/src/pickers/",
+        "features/settings/src/pages/models.rs",
+        "crates/opencode-i18n/locales/official/en.json"
+      ],
+      "status_evidence": "Not yet ported: model picker, Manage Models dialog, and Settings Models page do not yet separate free models into a trailing Free group.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
