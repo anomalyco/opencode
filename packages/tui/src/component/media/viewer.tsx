@@ -105,7 +105,6 @@ export function MediaViewer(props: { request: MediaViewerRequest }) {
   // The request's time and playing state apply to the item it opened at.
   let start: Partial<MediaViewerRequest> = props.request
   const transport = createMemo(on(index, () => createTransport(start)))
-  let stageBox: BoxRenderable | undefined
   const [keyListHeight, setKeyListHeight] = createSignal(0)
   const [keyScroll, setKeyScroll] = createSignal(0)
   // The rows of the keys list that a short terminal cuts off: the panel fits the terminal less a row above and below,
@@ -123,7 +122,7 @@ export function MediaViewer(props: { request: MediaViewerRequest }) {
   const geometry = createMemo(() => {
     const source = facts()
     if (!source?.width || !source.height || stage().width < 1 || stage().height < 1) return undefined
-    return { source: { width: source.width, height: source.height }, stage: stage(), cellAspect: media.cellAspect() }
+    return { source, stage: stage(), cellAspect: media.cellAspect() }
   })
   const layout = createMemo(() => {
     const value = geometry()
@@ -132,7 +131,6 @@ export function MediaViewer(props: { request: MediaViewerRequest }) {
   const zoomed = () => (layout()?.view.zoom ?? 1) > 1
   const percent = () => `${Math.round(layout()!.scale * media.cellPixels() * 100)}%`
   const fps = () => metadata()?.fps || 30
-  const length = () => metadata()?.duration ?? 0
   const roomy = () => dimensions().height >= 22
 
   // The viewer takes the keys: whatever takes focus while it is open, such as a dialog closing behind it giving focus
@@ -154,12 +152,12 @@ export function MediaViewer(props: { request: MediaViewerRequest }) {
   })
   onCleanup(keymap.mode.push("modal"))
 
-  const [osd, setOsd] = createSignal<() => string>()
+  const [osd, setOsd] = createSignal<string>()
   let osdTimer: TimerHandle | undefined
-  function flash(message: () => string) {
+  function flash(message: string) {
     if (osdTimer) renderer.clock.clearTimeout(osdTimer)
     osdTimer = renderer.clock.setTimeout(() => setOsd(undefined), OSD_MS)
-    setOsd(() => message)
+    setOsd(message)
   }
   onCleanup(() => osdTimer && renderer.clock.clearTimeout(osdTimer))
 
@@ -178,7 +176,7 @@ export function MediaViewer(props: { request: MediaViewerRequest }) {
   function seek(target: number, message?: string) {
     if (!video()) return
     transport().seek(target)
-    if (message) flash(() => message)
+    if (message) flash(message)
   }
 
   function step(frames: number) {
@@ -192,24 +190,21 @@ export function MediaViewer(props: { request: MediaViewerRequest }) {
     const value = geometry()
     if (!value) return
     setView(next(value, layout()!.view))
-    flash(() => label ?? (zoomed() ? `Zoom ${percent()}` : "Fit"))
+    flash(label ?? (zoomed() ? `Zoom ${percent()}` : "Fit"))
   }
 
   function arrow(dx: number, dy: number) {
     if (keys() && dy !== 0) return scrollKeys(dy)
     if (current().kind === "image" && !zoomed()) return dx === 0 ? undefined : go(index() + dx)
     const area = stage()
-    if (current().kind === "image") {
-      const value = geometry()
-      return (
-        value &&
-        setView(panBy(value, layout()!.view, -dx * Math.ceil(area.width / 8), -dy * Math.ceil(area.height / 8)))
+    if (current().kind === "image")
+      return setView(
+        panBy(geometry()!, layout()!.view, -dx * Math.ceil(area.width / 8), -dy * Math.ceil(area.height / 8)),
       )
-    }
     if (dx !== 0) return seek(transport().position() + dx * 5, dx > 0 ? "+5s" : "−5s")
     if (!video()) return
     setVolume((value) => Math.round(Math.max(0, Math.min(1, value - dy * 0.1)) * 10) / 10)
-    flash(() => `Volume ${Math.round(volume() * 100)}%`)
+    flash(`Volume ${Math.round(volume() * 100)}%`)
   }
 
   function pip() {
@@ -243,11 +238,11 @@ export function MediaViewer(props: { request: MediaViewerRequest }) {
 
   const toggleMute = () => {
     setMuted((value) => !value)
-    flash(() => (muted() ? "Muted" : `Volume ${Math.round(volume() * 100)}%`))
+    flash(muted() ? "Muted" : `Volume ${Math.round(volume() * 100)}%`)
   }
   const toggleLoop = () => {
     setLoop((value) => !value)
-    flash(() => (loop() ? "Loop on" : "Loop off"))
+    flash(loop() ? "Loop on" : "Loop off")
   }
   const command = (bind: string, title: string, run: () => void) => ({ bind, title, group: "Media", run })
   Keymap.createLayer(() => ({
@@ -269,13 +264,13 @@ export function MediaViewer(props: { request: MediaViewerRequest }) {
       command("space", "Play or pause", () => video() && transport().toggle()),
       command(".", "Next frame", () => step(1)),
       ...Array.from({ length: 10 }, (_, digit) =>
-        command(String(digit), `Go to ${digit * 10}%`, () => seek((length() * digit) / 10)),
+        command(String(digit), `Go to ${digit * 10}%`, () => seek(((metadata()?.duration ?? 0) * digit) / 10)),
       ),
       command("m", "Mute", toggleMute),
       command("l", "Loop", toggleLoop),
       command("+,=", "Zoom in", () => zoom((value, view) => zoomAt(value, view, 1.5))),
       command("-", "Zoom out", () => zoom((value, view) => zoomAt(value, view, 1 / 1.5))),
-      command("r", "Reset zoom", () => zoom(() => initialView(geometry()!.source), "Fit")),
+      command("r", "Reset zoom", () => zoom((value) => initialView(value.source), "Fit")),
       command("f", "Cycle fit, fill and actual size", () => {
         const value = geometry()
         if (!value) return
@@ -285,7 +280,7 @@ export function MediaViewer(props: { request: MediaViewerRequest }) {
         zoom((_, view) => ({ ...view, zoom: target }), target === 1 ? "Fit" : target === fill ? "Fill" : "Actual size")
       }),
       command("i", "Media details", () => setInfo((value) => !value)),
-      command("c", "Copy path", () => (mediaPath(current()) ? fileActions.copy() : flash(() => "No file to copy"))),
+      command("c", "Copy path", () => (mediaPath(current()) ? fileActions.copy() : flash("No file to copy"))),
       command("?,shift+?,shift+/", "Keys", () => {
         setKeyScroll(0)
         setKeys((value) => !value)
@@ -429,14 +424,7 @@ export function MediaViewer(props: { request: MediaViewerRequest }) {
       flexDirection="column"
     >
       {/* The image preview dialog's header, whose esc ignores the release of a drag or selection over it. */}
-      <box
-        marginTop={roomy() ? 1 : 0}
-        paddingLeft={2}
-        paddingRight={2}
-        flexDirection="row"
-        justifyContent="space-between"
-        gap={2}
-      >
+      <box marginTop={roomy() ? 1 : 0} paddingX={2} flexDirection="row" justifyContent="space-between" gap={2}>
         <text
           attributes={
             (newDesigns() ? TextAttributes.NONE : TextAttributes.BOLD) |
@@ -464,7 +452,6 @@ export function MediaViewer(props: { request: MediaViewerRequest }) {
       </box>
       <box
         id="media-viewer-stage"
-        ref={(element: BoxRenderable) => (stageBox = element)}
         flexGrow={1}
         minHeight={1}
         marginTop={roomy() ? 1 : 0}
@@ -487,11 +474,11 @@ export function MediaViewer(props: { request: MediaViewerRequest }) {
           drag = undefined
           if (event.button === 0 && pressed && !pressed.moved && video()) transport().toggle()
         }}
-        onMouseScroll={(event: MouseEvent) => {
+        onMouseScroll={function (this: BoxRenderable, event: MouseEvent) {
           const direction = event.scroll?.direction
           if (!geometry() || (direction !== "up" && direction !== "down")) return
           event.stopPropagation()
-          const point = { x: event.x - (stageBox?.x ?? 0), y: event.y - (stageBox?.y ?? 0) }
+          const point = { x: event.x - this.x, y: event.y - this.y }
           zoom((value, view) => zoomAt(value, view, direction === "up" ? 1.25 : 0.8, point))
         }}
       >
@@ -520,10 +507,8 @@ export function MediaViewer(props: { request: MediaViewerRequest }) {
                 border
                 borderStyle="rounded"
                 borderColor={theme.border.base}
-                paddingLeft={2}
-                paddingRight={2}
-                paddingTop={1}
-                paddingBottom={1}
+                paddingX={2}
+                paddingY={1}
                 flexDirection="column"
                 gap={1}
               >
@@ -540,23 +525,10 @@ export function MediaViewer(props: { request: MediaViewerRequest }) {
         </Show>
         <Show when={osd()}>
           {(message) => (
-            <box
-              position="absolute"
-              top={1}
-              left={0}
-              width="100%"
-              zIndex={6}
-              flexDirection="row"
-              justifyContent="center"
-            >
-              <box
-                id="media-viewer-osd"
-                paddingLeft={2}
-                paddingRight={2}
-                backgroundColor={theme.background.raised.high}
-              >
+            <box position="absolute" top={1} left={0} width="100%" zIndex={6} alignItems="center">
+              <box id="media-viewer-osd" paddingX={2} backgroundColor={theme.background.raised.high}>
                 <text fg={theme.text.base} wrapMode="none" selectable={false}>
-                  {message()()}
+                  {message()}
                 </text>
               </box>
             </box>
@@ -577,8 +549,7 @@ export function MediaViewer(props: { request: MediaViewerRequest }) {
             borderColor={theme.border.base}
             title=" Details "
             titleColor={theme.text.base}
-            paddingLeft={1}
-            paddingRight={1}
+            paddingX={1}
             flexDirection="column"
             backgroundColor={theme.background.raised.base}
           >
@@ -595,8 +566,8 @@ export function MediaViewer(props: { request: MediaViewerRequest }) {
       </box>
       <box id="media-viewer-controls" flexShrink={0} paddingBottom={roomy() ? 1 : 0}>
         <Show when={playable()}>
-          <box height={1} marginTop={roomy() ? 1 : 0} paddingLeft={2} paddingRight={2}>
-            <Show when={transport().metadata()}>
+          <box height={1} marginTop={roomy() ? 1 : 0} paddingX={2}>
+            <Show when={metadata()}>
               <TransportControls transport={transport()} gap={2} preview>
                 <Show when={metadata()?.hasAudio && !remote}>
                   <Control on={!muted()} struck={muted()} run={toggleMute}>
@@ -655,8 +626,7 @@ export function MediaViewer(props: { request: MediaViewerRequest }) {
             title=" Keys "
             titleColor={theme.text.base}
             backgroundColor={theme.background.raised.base}
-            paddingLeft={2}
-            paddingRight={2}
+            paddingX={2}
             paddingTop={roomy() ? 1 : 0}
           >
             {/* A short terminal scrolls the list with the up and down keys or the wheel. */}

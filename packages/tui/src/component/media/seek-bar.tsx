@@ -33,7 +33,6 @@ export function createTransport(start: MediaPlayback) {
   return {
     player,
     metadata,
-    time,
     playing,
     /** Where playback is headed: the dragged seek bar's time, a pending seek's target, or the current time. */
     position: () => scrubTime() ?? seeker.pending() ?? time(),
