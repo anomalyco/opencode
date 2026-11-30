@@ -23,6 +23,26 @@ const CLOSING = 2
 /** Whether an endpoint may send `code`: one RFC 6455 defines, but not reserved or report-only, or a private one. */
 const sendable = (code: number) =>
   (code >= 1000 && code <= 1014 && code !== 1004 && code !== 1005 && code !== 1006) || (code >= 3000 && code <= 4999)
+
+const closeQuietly = (socket: Sender, code: number) => {
+  try {
+    socket.close(code)
+  } catch {}
+}
+
+const clearAttachment = (socket: HibernatableSocket) => {
+  try {
+    socket.serializeAttachment(null)
+  } catch {}
+}
+
+const readAttachment = (socket: HibernatableSocket) => {
+  try {
+    return socket.deserializeAttachment()
+  } catch {
+    return null
+  }
+}
 /** How often the timer that holds a busy Durable Object awake fires. It does nothing: being pending is the point. */
 const KEEPALIVE = 25_000
 
@@ -167,7 +187,7 @@ export const make = (options: Options = {}, fixed: Link.Fixed = {}) =>
             inboxes.delete(socket)
             hold(socket, false)
             // Before the close, so a socket workerd still lists while it closes is never resumed.
-            socket.serializeAttachment(null)
+            clearAttachment(socket)
             held.end(CLOSE)
           }),
       )
@@ -177,12 +197,12 @@ export const make = (options: Options = {}, fixed: Link.Fixed = {}) =>
       if (claims.has(socket)) continue
       // Closing already: marking its machine online would only be undone.
       if (socket.readyState !== OPEN) {
-        socket.serializeAttachment(null)
+        clearAttachment(socket)
         continue
       }
       yield* Effect.gen(function* () {
         const held = yield* hibernating(socket)
-        const saved = decodeAttachment(socket.deserializeAttachment())
+        const saved = decodeAttachment(readAttachment(socket))
         if (Option.isNone(saved)) return
         // Online before anything else this wake runs, as nothing is sent to resume it. Only a link upgraded with
         // machines on was ever saved; should they be off now, the socket is closed once that is known.
@@ -207,7 +227,7 @@ export const make = (options: Options = {}, fixed: Link.Fixed = {}) =>
         )
         const machines = yield* Machines.Service
         yield* machines.connect(link.machine, { ...link.connection, busy: held.keeper.busy })
-      }).pipe(Effect.ignore, Effect.scoped)
+      }).pipe(Effect.ensuring(release), Effect.ignore, Effect.scoped)
     }
     const upgrade = Effect.fn("WorkerdMachineLink.upgrade")(function* (Pair: PairConstructor) {
       if (!(yield* enabled)) return new Response(null, { status: 404 })
@@ -221,8 +241,12 @@ export const make = (options: Options = {}, fixed: Link.Fixed = {}) =>
             released.value = true
             return handshakes.release(1)
           })
-          const pair = new Pair()
+          const attempt: { pair?: { readonly 0: PairSocket; readonly 1: PairSocket }; handedOff: boolean } = {
+            handedOff: false,
+          }
           return yield* Effect.gen(function* () {
+            const pair = new Pair()
+            attempt.pair = pair
             // Not a `ResponseInit` anywhere but workerd, which alone allows a 101.
             const init = { status: 101, webSocket: pair[0] }
             const response = new Response(null, init)
@@ -232,13 +256,15 @@ export const make = (options: Options = {}, fixed: Link.Fixed = {}) =>
               Effect.provide(services),
               Effect.forkIn(scope, { startImmediately: true }),
             )
+            attempt.handedOff = scope.state._tag !== "Closed"
             return response
           }).pipe(
             Effect.onError(() =>
               Effect.sync(() => {
-                if (pair[1].readyState === OPEN) pair[1].close(CLOSE)
-              }).pipe(Effect.andThen(release)),
+                if (attempt.pair && attempt.pair[1].readyState === OPEN) closeQuietly(attempt.pair[1], CLOSE)
+              }),
             ),
+            Effect.ensuring(Effect.suspend(() => (attempt.handedOff ? Effect.void : release))),
           )
         }),
       )
@@ -246,7 +272,7 @@ export const make = (options: Options = {}, fixed: Link.Fixed = {}) =>
     const holding = (socket: HibernatableSocket) => {
       const found = inboxes.get(socket)
       // A socket another `make` over the same state holds is that one's to close.
-      if (!found && !claims.has(socket) && socket.readyState === OPEN) socket.close(CLOSE)
+      if (!found && !claims.has(socket) && socket.readyState === OPEN) closeQuietly(socket, CLOSE)
       return found
     }
     const hibernation: Hibernation = {
@@ -254,7 +280,7 @@ export const make = (options: Options = {}, fixed: Link.Fixed = {}) =>
       webSocketClose: (socket, code) => {
         inboxes.get(socket)?.end(CLOSE)
         // workerd leaves a hibernatable socket's closing handshake to the object: without an answer the peer sees 1006.
-        if (socket.readyState === CLOSING) socket.close(sendable(code) ? code : 1000)
+        if (socket.readyState === CLOSING) closeQuietly(socket, sendable(code) ? code : 1000)
       },
       webSocketError: (socket) => holding(socket)?.end(CLOSE),
     }
@@ -300,13 +326,13 @@ const keeper = (socket: HibernatableSocket, hold: (socket: HibernatableSocket, b
  * attachment holds at most 2,048 bytes. Should it still not fit, the attachment is cleared and a wake closes the socket.
  */
 const attach = (socket: HibernatableSocket, state: Link.Resumable | undefined) => {
-  if (!state) return socket.serializeAttachment(null)
+  if (!state) return clearAttachment(socket)
   const hello = { ...Struct.omit(state.hello, ["processes", "links"]), processes: [] }
   const value = encodeAttachment({ v: 1, ...state, hello })
   try {
     socket.serializeAttachment(value)
   } catch {
-    socket.serializeAttachment(null)
+    clearAttachment(socket)
   }
 }
 
@@ -316,11 +342,19 @@ const attach = (socket: HibernatableSocket, state: Link.Resumable | undefined) =
  * it the socket, the same quiet way.
  */
 export const serve = (socket: Socket, release: Effect.Effect<unknown>, fixed: Link.Fixed = {}) =>
-  Effect.gen(function* () {
-    const link = yield* Link.serve(yield* carrier(socket), fixed).pipe(Effect.ensuring(release))
-    const machines = yield* Machines.Service
-    yield* machines.connect(link.machine, link.connection)
-  }).pipe(Effect.ignore, Effect.scoped)
+  Effect.suspend(() => {
+    const released = { value: false }
+    const once = Effect.suspend(() => {
+      if (released.value) return Effect.void
+      released.value = true
+      return release
+    })
+    return Effect.gen(function* () {
+      const link = yield* Link.serve(yield* carrier(socket), fixed).pipe(Effect.ensuring(once))
+      const machines = yield* Machines.Service
+      yield* machines.connect(link.machine, link.connection)
+    }).pipe(Effect.ensuring(once), Effect.ignore, Effect.scoped)
+  })
 
 /**
  * An accepted workerd socket as the link's carrier, for the scope: closing the scope closes the socket with `CLOSE`.
@@ -355,7 +389,7 @@ const inbox = Effect.fnUntraced(function* (socket: Sender) {
   const end = (code: number) => {
     // The socket first: ending the queue resumes the reader at once, and the link it fails closes the socket too. A
     // peer's close workerd answers itself, which leaves the socket closed.
-    if (socket.readyState === OPEN) socket.close(code)
+    if (socket.readyState === OPEN) closeQuietly(socket, code)
     Queue.endUnsafe(inbound)
   }
   const message = (data: unknown) => {

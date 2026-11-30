@@ -1,5 +1,7 @@
 import { NodeHttpServerRequest } from "@effect/platform-node"
 import { type WebSocket, WebSocketServer } from "@effect/platform-node-shared/NodeWS"
+import { App } from "@opencode/core/app"
+import { Config } from "@opencode/core/config"
 import { Environment } from "@opencode/core/environment/index"
 import { Flag } from "@opencode/core/flag"
 import { Location } from "@opencode/core/location"
@@ -14,8 +16,9 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { ConflictError, ForbiddenError, InvalidRequestError, MachineNotFoundError } from "@opencode/protocol/errors"
 import { isWebSocketUpgrade } from "@opencode/protocol/groups/machine"
 import type { Machine } from "@opencode/schema/machine"
+import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Global } from "@opencode/util/global"
-import { Context, Effect, Latch, Option, Scope, Semaphore } from "effect"
+import { Context, Effect, Latch, Layer, Option, Scope, Semaphore } from "effect"
 import { HttpMiddleware, type HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiSchema } from "effect/http-api"
 import { Socket } from "effect/socket"
@@ -24,9 +27,9 @@ import { IncomingMessage } from "node:http"
 /** Handshakes in progress across the server: what strangers can hold open at once, each for at most ten seconds. */
 export const MAX_HANDSHAKES = 32
 /** Noise's largest message, so nothing longer is ever a frame. */
-export const MAX_FRAME = 65_535
+export const MAX_FRAME = Frames.MAX_FRAME
 /** Noise's authentication tag, which every frame ends with, so nothing shorter is ever a frame. */
-export const MIN_FRAME = 16
+export const MIN_FRAME = Frames.MIN_FRAME
 /**
  * The most that may wait unread. The link holds at most the one message it is reassembling, so a message's worth
  * waiting behind that means the socket is not holding the peer back, and the carrier ends rather than keep it.
@@ -54,14 +57,62 @@ export const Watch = Context.Reference<(sockets: WebSocketServer) => void>("@ope
   defaultValue: () => () => {},
 })
 
-/** Whether the `machines` flag is on in the server's base configuration, where the video routes read theirs. */
-export const machinesEnabled = Effect.gen(function* () {
+const baseConfigMachinesEnabled = Effect.gen(function* () {
   const global = yield* Global.Service
   const locations = yield* LocationServiceMap.Service
   return Flag.enabled("machines").pipe(
     Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(global.config) }))),
     Effect.orElseSucceed(() => false),
   )
+})
+
+/**
+ * Server-level `machines` flag provider. Defaults to reading `Flag.enabled("machines")` from the server's base
+ * configuration Location; workerd replaces it with `MachinesFlag.inline` so waking a Durable Object with hibernated
+ * machine sockets never boots a Location or arms `LocationActivity`'s sweep timer.
+ */
+export namespace MachinesFlag {
+  export interface Interface {
+    readonly enabled: Effect.Effect<boolean>
+  }
+
+  export class Service extends Context.Service<Service, Interface>()("@opencode/MachineLink/MachinesFlag") {}
+
+  export const node = makeGlobalNode({
+    service: Service,
+    layer: Layer.effect(
+      Service,
+      Effect.map(baseConfigMachinesEnabled, (enabled) => Service.of({ enabled })),
+    ),
+    deps: [Global.node, LocationServiceMap.node],
+  })
+
+  export const inline = (content?: string) =>
+    makeGlobalNode({
+      service: Service,
+      layer: Layer.effect(
+        Service,
+        Effect.gen(function* () {
+          const app = yield* App.Service
+          const document = content !== undefined ? Config.parseInline(content) : Option.none()
+          const entries = Option.isSome(document) ? [document.value] : []
+          return Service.of({
+            enabled: Effect.map(
+              Flag.Overrides,
+              (overrides) => Flag.resolve({ entries, channel: app.channel, overrides }).machines.enabled,
+            ),
+          })
+        }),
+      ),
+      deps: [App.node],
+    })
+}
+
+/** Whether the `machines` flag is on in the server's base configuration, where the video routes read theirs. */
+export const machinesEnabled = Effect.gen(function* () {
+  const flag = Option.getOrUndefined(yield* Effect.serviceOption(MachinesFlag.Service))
+  if (flag) return flag.enabled
+  return yield* baseConfigMachinesEnabled
 })
 
 /** Sends the close and drops the connection at once, without the time a machine has to answer it. */
