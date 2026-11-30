@@ -2,6 +2,7 @@ import { describe, expect } from "bun:test"
 import { Agent } from "@opencode/core/agent"
 import { CodeModeApi } from "@opencode/core/codemode/api"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { Watcher } from "@opencode/core/filesystem/watcher"
 import { Environment } from "@opencode/core/environment/index"
 import { FileMutation } from "@opencode/core/file-mutation"
 import { FileWrite } from "@opencode/core/file-write"
@@ -54,6 +55,7 @@ const makeLayer = (sandbox: boolean) =>
           ]
         : []),
       CodeModeApi.node.replace(api),
+      Watcher.node.replace(Watcher.configured({ enabled: false })),
       Flag.node.replace(Flag.testLayer([], { app: { channel: "local" } })),
       Mcp.node.replace(
         Layer.mock(Mcp.Service, {

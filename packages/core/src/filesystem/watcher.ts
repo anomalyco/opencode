@@ -260,28 +260,39 @@ function subscribeDirectory(
       Effect.as(undefined),
     )
   }
-  const callback: ParcelWatcher.SubscribeCallback = (error, updates) => {
-    if (error) runFork(Effect.logError("watcher callback failed", { error }))
-    for (const update of updates) publish(update)
-  }
-  // Copy `ignore`: it aliases the RcMap key, whose structural hash is cached,
-  // so the array handed to native code must never be the mutable original.
-  const pending = native.subscribe(directory, callback, { ignore: [...ignore], backend })
-  return Effect.promise(() => pending).pipe(
-    Effect.map((subscription) => ({ unsubscribe: () => subscription.unsubscribe(), backend })),
-    // Interruption (including the timeout below) abandons the pending native
-    // subscription, so close it once it eventually resolves.
-    Effect.onInterrupt(() =>
-      Effect.sync(() => {
-        pending.then((subscription) => subscription.unsubscribe()).catch(() => {})
-      }),
-    ),
-    Effect.timeout(SUBSCRIBE_TIMEOUT_MS),
-    Effect.catchCause((cause) =>
-      Effect.logError("failed to subscribe", {
-        directory,
-        cause: Cause.pretty(cause),
-      }).pipe(Effect.as(undefined)),
-    ),
-  )
+  return Effect.suspend(() => {
+    let closed = false
+    let closing: Promise<void> | undefined
+    const close = (subscription: ParcelWatcher.AsyncSubscription) => {
+      closed = true
+      closing ??= subscription.unsubscribe()
+      return closing
+    }
+    const callback: ParcelWatcher.SubscribeCallback = (error, updates) => {
+      if (closed) return
+      if (error) runFork(Effect.logError("watcher callback failed", { error }))
+      for (const update of updates) publish(update)
+    }
+    // Copy `ignore`: it aliases the RcMap key, whose structural hash is cached,
+    // so the array handed to native code must never be the mutable original.
+    const pending = native.subscribe(directory, callback, { ignore: [...ignore], backend })
+    return Effect.promise(() => pending).pipe(
+      Effect.map((subscription) => ({ unsubscribe: () => close(subscription), backend })),
+      // Interruption (including the timeout below) abandons the pending native
+      // subscription, so close it once it eventually resolves.
+      Effect.onInterrupt(() =>
+        Effect.sync(() => {
+          closed = true
+          pending.then(close).catch(() => {})
+        }),
+      ),
+      Effect.timeout(SUBSCRIBE_TIMEOUT_MS),
+      Effect.catchCause((cause) =>
+        Effect.logError("failed to subscribe", {
+          directory,
+          cause: Cause.pretty(cause),
+        }).pipe(Effect.as(undefined)),
+      ),
+    )
+  })
 }

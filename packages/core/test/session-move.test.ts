@@ -9,6 +9,7 @@ import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { Watcher } from "@opencode/core/filesystem/watcher"
 import { Instance } from "@opencode/core/instance"
 import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
@@ -35,7 +36,12 @@ import { globalProjectNode } from "./lib/project"
 const it = testEffect(
   AppNodeBuilder.build(
     LayerNode.group([Database.node, Bus.node, SessionProjector.node, SessionStore.node, Session.node]),
-    [Project.node.replace(globalProjectNode), SessionExecution.node.replace(SessionExecution.noopLayer), offlineModels],
+    [
+      Project.node.replace(globalProjectNode),
+      Watcher.node.replace(Watcher.configured({ enabled: false })),
+      SessionExecution.node.replace(SessionExecution.noopLayer),
+      offlineModels,
+    ],
   ),
 )
 const itWithActiveExecution = testEffect(
@@ -90,6 +96,7 @@ const itWithUnavailableDestination = testEffect(
 const itWithExecution = testEffect(
   AppNodeBuilder.build(LayerNode.group([Session.node, SessionExecution.node]), [
     Global.node.replace(tempGlobalLayer),
+    Watcher.node.replace(Watcher.configured({ enabled: false })),
     offlineModels,
   ]),
 )
@@ -107,6 +114,7 @@ const sourceProbe = (options: { execution?: boolean } = {}) =>
     const context = yield* Layer.build(
       AppNodeBuilder.build(LayerNode.group([Session.node, Bus.node, SessionExecution.node]), [
         Global.node.replace(tempGlobalLayer),
+        Watcher.node.replace(Watcher.configured({ enabled: false })),
         ...(options.execution ? [] : [SessionExecution.node.replace(SessionExecution.noopLayer)]),
         offlineModels,
         Instance.node.replace(
@@ -152,6 +160,7 @@ describe("Session.move", () => {
       const context = yield* Layer.build(
         AppNodeBuilder.build(LayerNode.group([SessionMove.node, SessionStore.node, Bus.node, Project.node]), [
           Global.node.replace(tempGlobalLayer),
+          Watcher.node.replace(Watcher.configured({ enabled: false })),
           Project.node.replace(globalProjectNode),
           SessionExecution.node.replace(SessionExecution.noopLayer),
           offlineModels,
@@ -277,6 +286,7 @@ describe("Session.move", () => {
           const selectedID = Session.ID.create()
           const replacements: LayerNode.Replacements = [
             Global.node.replace(tempGlobalLayer),
+            Watcher.node.replace(Watcher.configured({ enabled: false })),
             SessionExecution.node.replace(SessionExecution.noopLayer),
             offlineModels,
             Instance.node.replace(
@@ -648,6 +658,7 @@ describe("Session.move home expansion", () => {
               }),
             ),
             Project.node.replace(globalProjectNode),
+            Watcher.node.replace(Watcher.configured({ enabled: false })),
             SessionExecution.node.replace(SessionExecution.noopLayer),
             offlineModels,
           ]),

@@ -7,6 +7,7 @@ import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Global } from "@opencode/util/global"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
+import { Watcher } from "@opencode/core/filesystem/watcher"
 import { Location } from "@opencode/core/location"
 import { Job } from "@opencode/core/job"
 import { LocationActivity } from "@opencode/core/location-activity"
@@ -43,6 +44,7 @@ const it = testEffect(
     LayerNode.group([Database.node, Bus.node, Session.node, LocationServiceMap.node, LocationActivity.node]),
     [
       Global.node.replace(tempGlobalLayer),
+      Watcher.node.replace(Watcher.configured({ enabled: false })),
       offlineModels,
       LocationActivity.node.replace(
         makeGlobalNode({

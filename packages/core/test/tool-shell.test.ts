@@ -19,6 +19,7 @@ import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 import { Location } from "@opencode/core/location"
 import { FileAccess } from "@opencode/core/file-access"
+import { Watcher } from "@opencode/core/filesystem/watcher"
 import { Flag } from "@opencode/core/flag"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Model } from "@opencode/core/model"
@@ -174,6 +175,7 @@ const daemonReplacements = [
   SessionExecution.node.replace(executionNode),
   Permission.node.replace(permission),
   Global.node.replace(tempGlobalLayer),
+  Watcher.node.replace(Watcher.configured({ enabled: false })),
   offlineModels,
 ] satisfies LayerNode.Replacements
 // Most suites spawn commands from the server, so CI starts no daemon for them; `parity` runs a subset on both.
@@ -224,6 +226,7 @@ const permissionIt = testEffect(
   AppNodeBuilder.build(LayerNode.group([nodes, PermissionSaved.node]), [
     SessionExecution.node.replace(executionNode),
     Global.node.replace(tempGlobalLayer),
+    Watcher.node.replace(Watcher.configured({ enabled: false })),
     PluginSupervisor.node.replace(shellPluginSupervisor),
     PersistentPty.node.replace(disabledPersistentPtyLayer),
     offlineModels,

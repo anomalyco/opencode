@@ -168,6 +168,7 @@ export const makePluginTestLayer = (
       Mcp.node.replace(emptyMcpLayer),
       Generate.node.replace(generate),
       Permission.node.replace(permission),
+      Watcher.node.replace(Watcher.configured({ enabled: false })),
       offlineModels,
       ...replacements,
     ],

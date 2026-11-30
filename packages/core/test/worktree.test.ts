@@ -5,6 +5,7 @@ import path from "path"
 import { and, eq, isNull } from "drizzle-orm"
 import { Context, Effect, Exit, Fiber, Layer, Queue, Scope, Stream } from "effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { Watcher } from "@opencode/core/filesystem/watcher"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Git } from "@opencode/core/git"
@@ -65,6 +66,7 @@ function worktreeLayer(
       Database.node.replace(Layer.succeed(Database.Service, database)),
       Bus.node.replace(Layer.succeed(Bus.Service, bus)),
       Global.node.replace(Global.layerWith({ data })),
+      Watcher.node.replace(Watcher.configured({ enabled: false })),
       Location.node.replace(
         Layer.succeed(
           Location.Service,
@@ -951,6 +953,7 @@ describe("Worktree", () => {
       const layer = AppNodeBuilder.build(Worktree.node, [
         Database.node.replace(Layer.succeed(Database.Service, database)),
         Bus.node.replace(Layer.succeed(Bus.Service, bus)),
+        Watcher.node.replace(Watcher.configured({ enabled: false })),
         EnvironmentHost.node.replace(EnvironmentHost.unavailableLayer),
       ])
 

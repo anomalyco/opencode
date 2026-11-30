@@ -6,6 +6,7 @@ import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Environment } from "@opencode/core/environment/index"
 import { Location } from "@opencode/core/location"
 import { FileAccess } from "@opencode/core/file-access"
+import { Watcher } from "@opencode/core/filesystem/watcher"
 import { Permission } from "@opencode/core/permission"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Global } from "@opencode/util/global"
@@ -26,6 +27,7 @@ function provide(directory: string, projectDirectory = directory, environment?: 
             ]
           : []),
         Permission.node.replace(permissionLayer()),
+        Watcher.node.replace(Watcher.configured({ enabled: false })),
         Location.node.replace(
           Layer.succeed(
             Location.Service,

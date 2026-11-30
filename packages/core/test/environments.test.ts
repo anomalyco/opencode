@@ -11,6 +11,7 @@ import { Environment, makeMemoryDriver } from "@opencode/core/environment/index"
 import { WorkspaceConnector } from "@opencode/core/environment/workspace-connector"
 import { EnvironmentPath } from "@opencode/core/environment/path"
 import { FileAccess } from "@opencode/core/file-access"
+import { Watcher } from "@opencode/core/filesystem/watcher"
 import { Flag } from "@opencode/core/flag"
 import { InstructionDiscovery } from "@opencode/core/instruction-discovery"
 import { Location } from "@opencode/core/location"
@@ -132,6 +133,7 @@ const buildLayer = (options: {
         }),
       ),
       PersistentPty.node.replace(disabledPersistentPtyLayer),
+      Watcher.node.replace(Watcher.configured({ enabled: false })),
       Flag.node.replace(Flag.testLayer([], { overrides: options.machinesFlag === false ? "-machines" : "machines" })),
       InstructionDiscovery.node.replace(
         Layer.mock(InstructionDiscovery.Service, { project: true, global: true, claude: true }),

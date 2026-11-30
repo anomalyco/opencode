@@ -17,6 +17,7 @@ import type { StreamOptions } from "@opencode/ai/route"
 import { Agent } from "@opencode/core/agent"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { Watcher } from "@opencode/core/filesystem/watcher"
 import { llmClient } from "@opencode/core/effect/app-node-platform"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Bus } from "@opencode/core/bus"
@@ -177,6 +178,7 @@ const it = testEffect(
       ReferenceInstructions.node.replace(references),
       McpInstructions.node.replace(mcp),
       PluginSupervisor.node.replace(Layer.empty),
+      Watcher.node.replace(Watcher.configured({ enabled: false })),
       Tool.node.replace(tools),
       Location.node.replace(Location.boundNode({ directory: AbsolutePath.make("/project") })),
     ],

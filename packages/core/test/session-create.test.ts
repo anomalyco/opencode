@@ -11,6 +11,7 @@ import { Agent } from "@opencode/core/agent"
 import { and, asc, eq } from "drizzle-orm"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { Watcher } from "@opencode/core/filesystem/watcher"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Hash } from "@opencode/util/hash"
 import { Bus } from "@opencode/core/bus"
@@ -102,6 +103,7 @@ const liveIt = testEffect(
     ]),
     [
       Bus.node.replace(Bus.configured({ persist: true })),
+      Watcher.node.replace(Watcher.configured({ enabled: false })),
       SessionExecution.node.replace(SessionExecution.noopLayer),
       offlineModels,
     ],
@@ -212,6 +214,7 @@ describe("Session.create", () => {
           ]),
           [
             Bus.node.replace(Bus.configured({ persist: true })),
+            Watcher.node.replace(Watcher.configured({ enabled: false })),
             SessionExecution.node.replace(SessionExecution.noopLayer),
             offlineModels,
             counter.node,

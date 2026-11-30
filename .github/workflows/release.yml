@@ -84,10 +84,9 @@ jobs:
   # ---- Gate: the full check suite, before anything is published ------------------------------------------------
 
   # release.yml does not wait for the check-test push run on the same commit, so a stable release would publish
-  # whatever that run later says. This gate runs the suite — the compiled builds on both OSes, and the unit tests and
-  # browser suites on Linux — before the release is tagged or anything is published. Windows unit tests are left
-  # out while Bun crashes in the file watcher on Windows runners; pushes still run them. Dev and beta builds skip
-  # the gate: check-test already runs on pushes to those branches.
+  # whatever that run later says. This gate runs the whole suite — unit tests on both OSes, the compiled builds and
+  # the Linux browser suites — before the release is tagged or anything is published. Dev and beta builds skip it:
+  # check-test already runs on pushes to those branches.
   verify:
     needs: plan
     if: needs.plan.outputs.channel == 'latest'

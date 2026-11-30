@@ -5,6 +5,7 @@ import { Duration, Effect, Layer, Stream } from "effect"
 import { App } from "@opencode/core/app"
 import { ConfigPluginSource } from "@opencode/core/config/plugin/source"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { Watcher } from "@opencode/core/filesystem/watcher"
 import { Flag } from "@opencode/core/flag"
 import { Instance } from "@opencode/core/instance"
 import { Location } from "@opencode/core/location"
@@ -41,6 +42,7 @@ const instances = makeGlobalNode({
       const bindings: LayerNode.Replacements = [
         App.node.replace(App.configured({ channel: "dev" })),
         Global.node.replace(Layer.succeed(Global.Service, global)),
+        Watcher.node.replace(Watcher.configured({ enabled: false })),
         offlineModels,
         ConfigPluginSource.node.replace(
           Layer.succeed(

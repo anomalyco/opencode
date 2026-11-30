@@ -1,5 +1,6 @@
 import { Environment } from "@opencode/core/environment/index"
 import { FileAccess } from "@opencode/core/file-access"
+import { Watcher } from "@opencode/core/filesystem/watcher"
 import { Location } from "@opencode/core/location"
 import { Permission } from "@opencode/core/permission"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -35,6 +36,7 @@ export const elsewhere = (
     Location.node.replace(
       Layer.succeed(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make(directory) }))),
     ),
+    Watcher.node.replace(Watcher.configured({ enabled: false })),
   ]
   // Resolves and authorizes exactly as the session does, then places each target in the other environment, on that
   // machine as a resolved machine path is.

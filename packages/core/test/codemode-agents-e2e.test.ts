@@ -13,6 +13,7 @@ import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNodePlatform } from "@opencode/core/effect/app-node-platform"
 import { Environment } from "@opencode/core/environment/index"
 import { FileAccess } from "@opencode/core/file-access"
+import { Watcher } from "@opencode/core/filesystem/watcher"
 import { Flag } from "@opencode/core/flag"
 import { Job } from "@opencode/core/job"
 import { KV } from "@opencode/core/kv"
@@ -131,6 +132,7 @@ const harness = Effect.fnUntraced(function* () {
     AppNodeBuilder.build(nodes, [
       Database.node.replace(Database.configured({ path: ":memory:" })),
       Global.node.replace(Layer.succeedContext(global)),
+      Watcher.node.replace(Watcher.configured({ enabled: false })),
       offlineModels,
       PluginSupervisor.node.replace(pluginSupervisor),
       LayerNodePlatform.llmClient.replace(Layer.succeedContext(llmContext as Context.Context<LLMClientService>)),
