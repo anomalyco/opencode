@@ -60,14 +60,12 @@ impl Strip {
         }
         let Some(tui) = self.tui.upgrade() else { return };
         let theme = tui.page();
-        let count = fitting(items, width, height);
-        let reserve = format!("+{} more", items.len()).chars().count() as u16 + 3;
-        // A lone tile that does not fit shrinks to the space beside the "+N more" tile.
-        let room = width.saturating_sub(if count < items.len() { reserve } else { 0 }).max(4);
+        let widths = strip_tiles(items, width, height);
+        let count = widths.len();
         let mut tiles = self.tiles.borrow_mut();
         let mut kept: Vec<Tile> = Vec::new();
-        for (index, item) in items.iter().take(count).enumerate() {
-            let size = (room.min(tile_width(item, height)), height);
+        for ((index, item), tile_width) in items.iter().enumerate().zip(widths) {
+            let size = (tile_width, height);
             let reuse = tiles.iter().position(|tile| tile.item() == *item);
             let tile = match reuse {
                 Some(at) => tiles.remove(at),
@@ -109,22 +107,28 @@ impl Strip {
     }
 }
 
-/// Square images and 16:9 videos, with cells twice as tall as wide.
-fn tile_width(item: &MediaItem, height: u16) -> u16 {
-    let ratio = if item.kind == MediaKind::Video { 32.0 / 9.0 } else { 2.0 };
-    (f64::from(height) * ratio).round() as u16
-}
-
-/// How many tiles fit: each takes its width and a one-cell gap, and all but the last item leave room for the "+N
-/// more" tile.
-pub fn fitting(items: &[MediaItem], width: u16, height: u16) -> usize {
-    let reserve = format!("+{} more", items.len()).chars().count() as i32 + 3;
-    let mut used = -1;
-    let end = items.iter().enumerate().position(|(index, item)| {
-        used += i32::from(tile_width(item, height)) + 1;
-        used + if index < items.len() - 1 { reserve } else { 0 } > i32::from(width)
-    });
-    end.map_or(items.len(), |end| end.max(1))
+/// `stripTiles`: the widths of the tiles a strip shows in `width` cells: all that fit, beside "+N more" while some
+/// are hidden. Square images and 16:9 videos, with cells twice as tall as wide, each followed by a one-cell gap.
+pub fn strip_tiles(items: &[MediaItem], width: u16, height: u16) -> Vec<u16> {
+    let ratio = |item: &MediaItem| if item.kind == MediaKind::Video { 32.0 / 9.0 } else { 2.0 };
+    let widths: Vec<i64> = items.iter().map(|item| (f64::from(height) * ratio(item)).round() as i64).collect();
+    let ends: Vec<i64> = widths
+        .iter()
+        .scan(-1, |used, tile| {
+            *used += tile + 1;
+            Some(*used)
+        })
+        .collect();
+    let width = i64::from(width);
+    if ends.last().is_none_or(|used| *used <= width) {
+        return widths.iter().map(|tile| *tile as u16).collect();
+    }
+    let reserve = format!("+{} more", items.len()).chars().count() as i64 + 3;
+    let hidden = ends.iter().position(|end| end + reserve > width).unwrap_or(0);
+    // At least one shows; a lone tile that does not fit shrinks to the space beside the "+N more" tile.
+    let count = hidden.max(1);
+    let room = (width - if count < items.len() { reserve } else { 0 }).max(4);
+    widths[..count].iter().map(|tile| (*tile).min(room) as u16).collect()
 }
 
 /// Calls `run` on a left press and release over `view`. A release that ends a text selection reaches copy-on-select

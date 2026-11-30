@@ -32,6 +32,8 @@ pub struct Pip {
     drag: Cell<Option<(u16, u16, i32, i32)>>,
     stage: View,
     toggles: RefCell<Option<Toggles>>,
+    /// The title's expand and close controls.
+    buttons: RefCell<Vec<Text>>,
     layers: RefCell<Vec<Disposer>>,
     resize: Cell<Option<opentui::app::HandlerId>>,
 }
@@ -121,6 +123,7 @@ impl Pip {
             drag: Cell::new(None),
             stage,
             toggles: RefCell::default(),
+            buttons: RefCell::default(),
             layers: RefCell::default(),
             resize: Cell::new(None),
         })
@@ -140,6 +143,7 @@ impl Pip {
             .selectable(false);
         let expand_button = Control::new(tui, "⤢", false, expand);
         let close_button = Control::new(tui, "✕", false, |tui| close(tui));
+        *self.buttons.borrow_mut() = vec![expand_button.text.clone(), close_button.text.clone()];
         let title = View::new(app)
             .height(1)
             .row()
@@ -155,7 +159,8 @@ impl Pip {
         title.on_mouse(move |cx, event| {
             let Some(pip) = weak.upgrade() else { return };
             match event.kind {
-                MouseEventKind::Down(MouseButton::Left) => {
+                // A control's press is its click: dragging the control along would release over it and click it.
+                MouseEventKind::Down(MouseButton::Left) if !pip.on_control(event.x, event.y) => {
                     cx.stop_propagation();
                     let rect = pip.root.element().rect();
                     pip.drag.set(Some((event.x, event.y, rect.screen_x as i32, rect.screen_y as i32)));
@@ -218,10 +223,8 @@ impl Pip {
         let command = |id: &str, title: &str, run: fn(&Rc<Tui>)| {
             let weak = tui.weak();
             TuiCommand::new(id, move |_, _| {
-                let Some(tui) = weak.upgrade() else { return };
-                run(&tui);
-                if tui.dialogs.is_open() {
-                    tui.dialogs.clear();
+                if let Some(tui) = weak.upgrade() {
+                    run(&tui);
                 }
             })
             .title(format!("Picture-in-picture: {title}"))
@@ -247,6 +250,16 @@ impl Pip {
                 Err(error) => log::error!("picture-in-picture keymap layer: {error}"),
             }
         }
+    }
+
+    /// Whether a cell is on the expand or close control.
+    fn on_control(&self, x: u16, y: u16) -> bool {
+        let (x, y) = (f64::from(x), f64::from(y));
+        self.buttons.borrow().iter().any(|button| {
+            let rect = button.element().rect();
+            let across = x >= rect.screen_x && x < rect.screen_x + f64::from(rect.width);
+            across && y >= rect.screen_y && y < rect.screen_y + f64::from(rect.height)
+        })
     }
 
     fn paint_toggles(&self) {
