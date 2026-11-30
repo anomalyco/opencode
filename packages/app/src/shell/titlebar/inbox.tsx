@@ -55,6 +55,7 @@ const InboxState = Persistence.struct({
   recentExpanded: Schema.Boolean,
   archivedExpanded: Schema.Boolean,
   workingPlacement: Schema.Literals(["shelf", "inline"]),
+  needsAttentionPlacement: Schema.Literals(["separate", "recent"]),
 })
 
 const InboxNavigation = createContext<Accessor<string | undefined>>()
@@ -75,6 +76,7 @@ export function SidebarInbox() {
     recentExpanded: false,
     archivedExpanded: false,
     workingPlacement: "shelf",
+    needsAttentionPlacement: "separate",
   })
 
   const shelf = () => state.workingPlacement === "shelf"
@@ -139,15 +141,20 @@ export function SidebarInbox() {
 
     const rest = list.filter((entry) => !order.has(entry.key))
 
-    // An archived session that asks for something joins Needs attention until it's answered, then goes back to Archived.
-    const needs = rest.filter(inboxWaiting).toSorted((a, b) => (a.since ?? Infinity) - (b.since ?? Infinity))
+    const separateNeeds = state.needsAttentionPlacement === "separate"
+
+    // An archived session that asks for something joins Needs attention (or Recent) until it's answered, then goes back to Archived.
+    const waiting = rest.filter(inboxWaiting)
+
+    const needs = separateNeeds ? waiting.toSorted((a, b) => (a.since ?? Infinity) - (b.since ?? Infinity)) : []
 
     const active = rest.filter((entry) => !inboxArchived(entry))
 
     // Unread results stay in Recent at their own place, so reading one doesn't move it.
-    const settled = active
-      .filter((entry) => entry.status === "done" || entry.status === "failed" || entry.status === "ready")
-      .toSorted((a, b) => (b.since ?? 0) - (a.since ?? 0))
+    const settled = [
+      ...(separateNeeds ? [] : waiting),
+      ...active.filter((entry) => entry.status === "done" || entry.status === "failed" || entry.status === "ready"),
+    ].toSorted((a, b) => (b.since ?? 0) - (a.since ?? 0))
 
     const recent = [...top, ...(state.recentExpanded ? settled : settled.slice(0, RECENT_LIMIT))]
 
@@ -494,26 +501,48 @@ export function SidebarInbox() {
         onToggle: () => setState("workingExpanded", !state.workingExpanded),
       }}
       menu={() => (
-        <Menu.Sub gutter={4} overflowPadding={16} overlap>
-          <Menu.SubTrigger class="[&_[data-slot=menu-v2-item-chevron]]:text-v2-icon-icon-muted">
-            <span>{language.t("sidebar.inbox.working.placement")}</span>
-          </Menu.SubTrigger>
-          <Menu.Portal>
-            <Menu.SubContent>
-              <Menu.RadioGroup
-                value={state.workingPlacement}
-                onChange={(value) => setState("workingPlacement", value === "inline" ? "inline" : "shelf")}
-              >
-                <Menu.RadioItem value="shelf" closeOnSelect>
-                  {language.t("sidebar.inbox.working.shelf")}
-                </Menu.RadioItem>
-                <Menu.RadioItem value="inline" closeOnSelect>
-                  {language.t("sidebar.inbox.working.inline")}
-                </Menu.RadioItem>
-              </Menu.RadioGroup>
-            </Menu.SubContent>
-          </Menu.Portal>
-        </Menu.Sub>
+        <>
+          <Menu.Sub gutter={4} overflowPadding={16} overlap>
+            <Menu.SubTrigger class="[&_[data-slot=menu-v2-item-chevron]]:text-v2-icon-icon-muted">
+              <span>{language.t("sidebar.inbox.needsAttention.placement")}</span>
+            </Menu.SubTrigger>
+            <Menu.Portal>
+              <Menu.SubContent>
+                <Menu.RadioGroup
+                  value={state.needsAttentionPlacement}
+                  onChange={(value) => setState("needsAttentionPlacement", value === "recent" ? "recent" : "separate")}
+                >
+                  <Menu.RadioItem value="separate" closeOnSelect>
+                    {language.t("sidebar.inbox.needsAttention.separate")}
+                  </Menu.RadioItem>
+                  <Menu.RadioItem value="recent" closeOnSelect>
+                    {language.t("sidebar.inbox.needsAttention.recent")}
+                  </Menu.RadioItem>
+                </Menu.RadioGroup>
+              </Menu.SubContent>
+            </Menu.Portal>
+          </Menu.Sub>
+          <Menu.Sub gutter={4} overflowPadding={16} overlap>
+            <Menu.SubTrigger class="[&_[data-slot=menu-v2-item-chevron]]:text-v2-icon-icon-muted">
+              <span>{language.t("sidebar.inbox.working.placement")}</span>
+            </Menu.SubTrigger>
+            <Menu.Portal>
+              <Menu.SubContent>
+                <Menu.RadioGroup
+                  value={state.workingPlacement}
+                  onChange={(value) => setState("workingPlacement", value === "inline" ? "inline" : "shelf")}
+                >
+                  <Menu.RadioItem value="shelf" closeOnSelect>
+                    {language.t("sidebar.inbox.working.shelf")}
+                  </Menu.RadioItem>
+                  <Menu.RadioItem value="inline" closeOnSelect>
+                    {language.t("sidebar.inbox.working.inline")}
+                  </Menu.RadioItem>
+                </Menu.RadioGroup>
+              </Menu.SubContent>
+            </Menu.Portal>
+          </Menu.Sub>
+        </>
       )}
     />
   )
