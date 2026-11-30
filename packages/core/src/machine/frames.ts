@@ -16,8 +16,12 @@ import type { Noise } from "./noise.js"
 
 const FINAL = 0
 const MORE = 1
+/** Noise's authentication tag, which every frame ends with, so nothing shorter is ever a frame. */
+export const MIN_FRAME = 16
+/** Noise's largest message, so nothing longer is ever a frame. */
+export const MAX_FRAME = 65_535
 /** Noise's largest message, 65,535 bytes, less its 16-byte tag and the frame's tag byte. */
-const PIECE = 65_535 - 16 - 1
+const PIECE = MAX_FRAME - MIN_FRAME - 1
 /**
  * The largest message either side sends or accepts, in bytes of JSON. The largest file the home reads whole is
  * video-generate's 100 MiB input (`MAX_INPUT_BYTES`), which base64 turns into about 133.4 MiB; the rest is headroom for
@@ -33,6 +37,9 @@ export interface Codec<In, Out> {
   readonly encode: (message: Out) => Effect.Effect<Uint8Array, unknown>
 }
 
+/** Whether a frame's plaintext is a piece the next frame continues, so its message is still half across. */
+export const continues = (frame: Uint8Array) => frame[0] === MORE
+
 /** The next message's bytes, reassembled from its frames, failing on a bad frame or a message over `MAX_MESSAGE`. */
 export const read = (carrier: Carrier, cipher: Ciphers["receive"]) =>
   Effect.gen(function* () {
@@ -46,7 +53,7 @@ export const read = (carrier: Carrier, cipher: Ciphers["receive"]) =>
       size += frame.length - 1
       if (size > MAX_MESSAGE) return yield* Effect.fail("TooLong" as const)
       pieces.push(frame.subarray(1))
-      if (tag === FINAL) return new Uint8Array(Buffer.concat(pieces))
+      if (tag === FINAL) return pieces.length === 1 ? pieces[0] : new Uint8Array(Buffer.concat(pieces))
     }
   })
 
@@ -110,10 +117,11 @@ export const open = <In, Out>(carrier: Carrier, ciphers: Ciphers, codec: Codec<I
 
 // Each direction rekeys itself after every `interval`th transport message it carries, the welcome included: the sender
 // once it has encrypted that message and the receiver once it has decrypted it. Both sides count the same messages, so
-// nothing on the wire says when.
-export const rekeying = (transport: Noise.Transport, interval: number) => {
-  let sent = 0
-  let received = 0
+// nothing on the wire says when. A transport restored from a snapshot counts on from its nonces: each direction's count
+// is the nonce of its next message, since both start at zero and step once per message.
+export const rekeying = (transport: Noise.Transport, interval: number, counted = { sent: 0, received: 0 }) => {
+  let sent = counted.sent
+  let received = counted.received
   return {
     send: {
       encrypt: (plaintext: Uint8Array) =>

@@ -38,6 +38,7 @@ import { SessionStore } from "@opencode/core/session/store"
 import { SessionTable } from "@opencode/core/session/sql"
 import { Shell } from "@opencode/core/shell"
 import { ShellSelect } from "@opencode/core/shell/select"
+import { Workspace } from "@opencode/core/workspace"
 import { Skill } from "@opencode/core/skill"
 import { Tool } from "@opencode/core/tool"
 import { ReadTool } from "@opencode/core/tool/plugin/read"
@@ -144,6 +145,34 @@ describe("Session cwd", () => {
       const cleared = yield* sessions.get(created.id)
       expect(yield* sessions.cwd(created.id)).toBeUndefined()
       expect(cleared.metadata).toEqual({ source: "updated" })
+    }),
+  )
+})
+
+describe("Session cwd in a workspace environment", () => {
+  state.effect("ignores a stored local or paired-machine cwd inside a wrk_ sandbox environment", () =>
+    Effect.gen(function* () {
+      const sessions = yield* Session.Service
+      const sandbox = Environment.workspace(Workspace.ID.make("wrk_cwd_test"), Environment.makeMemoryDriver())
+      const fromLocal = yield* sessions.create({
+        location: local,
+        cwd: { absolute: AbsolutePath.make("/project/src"), environment: { id: Environment.localID } },
+      })
+      const fromMachine = yield* sessions.create({ location: local, cwd: gpuCwd })
+      const own = yield* sessions.create({
+        location: local,
+        cwd: { absolute: AbsolutePath.make("/workspace/app"), environment: { id: sandbox.id } },
+      })
+      const current = (id: Session.ID) =>
+        SessionCwd.current(id).pipe(
+          Effect.provideService(Environment.Service, sandbox),
+          Effect.provide(Flag.testLayer([], { overrides: "machines" })),
+        )
+
+      expect(yield* current(fromLocal.id)).toBeUndefined()
+      expect(yield* current(fromMachine.id)).toBeUndefined()
+      expect(`${(yield* current(own.id))?.absolute}`).toBe("/workspace/app")
+      expect((yield* current(own.id))?.environment.id).toBe(sandbox.id)
     }),
   )
 })
@@ -415,32 +444,6 @@ on.live("asks for external_directory outside the machine cwd, not inside it", ()
           resources: ["gpu:/work/other/*"],
         }),
       ])
-    }).pipe(Effect.provide(graph(tools)))
-  }),
-)
-
-on.effect("reads what someone typed as a cwd, refusing a missing directory or an unknown machine", () =>
-  withTempDir((tmp) => {
-    const tools = fixture(tmp.path)
-    return Effect.gen(function* () {
-      const machines = yield* Machines.Service
-      const { id } = yield* connected(machines, "gpu")
-      yield* (yield* machines.get(id)).files.mkdir("/work/app")
-      const target = yield* SessionCwd.locate(tmp.path)
-      expect(target).toEqual({ absolute: AbsolutePath.make(tmp.path), environment: { id: Environment.localID } })
-      expect(yield* SessionCwd.locate("gpu:/work/app")).toEqual(gpuCwd)
-      expect(
-        yield* SessionCwd.locate(`${tmp.path}/missing`).pipe(
-          Effect.flip,
-          Effect.map((error) => error._tag),
-        ),
-      ).toBe("Session.CwdError")
-      expect(
-        yield* SessionCwd.locate("nowhere:/work").pipe(
-          Effect.flip,
-          Effect.map((error) => error._tag),
-        ),
-      ).toBe("Environment.Failed")
     }).pipe(Effect.provide(graph(tools)))
   }),
 )

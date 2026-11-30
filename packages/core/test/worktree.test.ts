@@ -17,14 +17,13 @@ import { WorktreeStrategies } from "@opencode/core/worktree/strategies"
 import { WorktreeDirectory } from "@opencode/core/worktree/directory"
 import { WorktreeTable } from "@opencode/core/worktree/sql"
 import { WorktreeGit } from "@opencode/core/worktree/git"
-import { EnvironmentUnavailable } from "@opencode/core/environment/unavailable"
+import { EnvironmentHost } from "@opencode/core/environment/host"
 import { Location } from "@opencode/core/location"
-import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { Global } from "@opencode/util/global"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Config } from "@opencode/core/config"
-import { ConfigWorktreePlugin } from "@opencode/core/config/plugin/worktree"
 import { ConfigNormalize } from "@opencode/core/config/normalize"
+import { ConfigObservers } from "@opencode/core/config/plugin/observers"
 import { Document, Event, Info } from "@opencode/schema/config"
 import { EventManifest } from "@opencode/schema/event-manifest"
 import { Workspace } from "@opencode/schema/workspace"
@@ -283,7 +282,7 @@ describe("Worktree", () => {
           info: new Info({ worktree: { directory: ".lane/trees" } }),
         }),
       ])
-      yield* ConfigWorktreePlugin.Plugin.effect(host()).pipe(Effect.provide(context))
+      yield* ConfigObservers.worktree.effect(host()).pipe(Effect.provide(context))
       yield* projects.update({
         projectID: initial.id,
         commands: {
@@ -861,7 +860,7 @@ describe("Worktree", () => {
       yield* config.setEntries(documents)
       const git = yield* WorktreeGit.make
       yield* worktrees.transform((editor) => editor.add({ ...git, id: Worktree.StrategyID.make("custom") }))
-      yield* ConfigWorktreePlugin.Plugin.effect(
+      yield* ConfigObservers.worktree.effect(
         host({ event: { subscribe: () => bus.subscribe().pipe(Stream.filter(EventManifest.isServer)) } }),
       ).pipe(
         Effect.provideService(WorktreeStrategies.Service, {
@@ -909,7 +908,7 @@ describe("Worktree", () => {
             info: new Info({ worktree: { directory } }),
           }),
         ])
-        yield* ConfigWorktreePlugin.Plugin.effect(host()).pipe(
+        yield* ConfigObservers.worktree.effect(host()).pipe(
           Effect.provideService(Location.Service, { directory: nested, project }),
           Effect.provideService(Global.Service, { ...global, home }),
         )
@@ -952,7 +951,7 @@ describe("Worktree", () => {
       const layer = AppNodeBuilder.build(Worktree.node, [
         Database.node.replace(Layer.succeed(Database.Service, database)),
         Bus.node.replace(Layer.succeed(Bus.Service, bus)),
-        CrossSpawnSpawner.node.replace(EnvironmentUnavailable.layer),
+        EnvironmentHost.node.replace(EnvironmentHost.unavailableLayer),
       ])
 
       yield* Effect.gen(function* () {

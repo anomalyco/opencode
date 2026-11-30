@@ -23,6 +23,7 @@ import { location } from "./fixture/location"
 import { tmpdir } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 import { permissionService } from "./lib/permission"
+import { noToolCalls } from "./lib/tool"
 
 const context = {
   sessionID: Session.ID.make("ses_execute"),
@@ -30,6 +31,7 @@ const context = {
   messageID: SessionMessage.ID.make("msg_execute"),
   id: Tool.CallID.make("call_execute"),
   progress: () => Effect.void,
+  tool: noToolCalls,
 }
 
 const allowAll = permissionService({ assert: () => Effect.void })
@@ -66,6 +68,11 @@ test("execute takes raw code as freeform text, and Code Mode calls freeform tool
   )
   expect(JSON.parse(calls.output.output)).toEqual(["first", "second"])
   expect(calls.output.toolCalls.map((call) => call.input)).toEqual([{ text: "first" }, { text: "second" }])
+
+  const failed = await Effect.runPromise(
+    codeMode.execute({ code: 'await tools.send("first"); await tools.echo({ text: "" })' }, context),
+  )
+  expect(failed.output.output).toContain('Failed call: echo({"text":""})\nOther calls completed: 1.')
 })
 
 test("execute rows cap long input strings, and cut them to a preview once a script's rows hold 1M chars", async () => {

@@ -7,16 +7,16 @@ import { SessionMessage } from "@opencode/core/session/message"
 import { SessionSchema } from "@opencode/core/session/schema"
 import { CallID } from "@opencode/schema/tool"
 import { Effect, Result } from "effect"
+import { noToolCalls } from "../lib/tool"
 
 const runtime = CodeMode.make({ tools: {}, extensions: [CodeModeAgents.extension] })
 
-// No session: the arguments are checked before agent() or llm() look for one.
-const execute = (code: string) =>
+const executeWith = (implementation: CodeModeAgents.Implementation | undefined, code: string) =>
   Effect.runPromise(
     runtime.execute(code).pipe(
       Effect.provideService(
         CodeModeAgents.Service,
-        CodeModeAgents.Service.of({ register: () => Effect.void, current: Effect.succeed(undefined) }),
+        CodeModeAgents.Service.of({ register: () => Effect.void, current: Effect.succeed(implementation) }),
       ),
       Effect.provideService(CodeModeExecution.Service, {
         sessionID: SessionSchema.ID.make("ses_test"),
@@ -24,10 +24,14 @@ const execute = (code: string) =>
         messageID: SessionMessage.ID.make("msg_test"),
         id: CallID.make("call_test"),
         progress: () => Effect.void,
+        tool: noToolCalls,
         signal: new AbortController().signal,
       }),
     ),
   )
+
+// No session: the arguments are checked before agent() or llm() look for one.
+const execute = (code: string) => executeWith(undefined, code)
 
 const output = (schema: unknown) => {
   const result = CodeModeAgents.output(schema)
@@ -109,5 +113,89 @@ describe("agent() and llm() arguments", () => {
     )
     expect(await failure(`await llm("x", { schema: "string" })`)).toContain("schema must be a JSON Schema object")
     expect(await failure(`await llm("x", { effort: "turbo" })`)).toContain("valid options:")
+  })
+})
+
+describe("agent() and llm() runs", () => {
+  const barrier = (size: number) => {
+    let entered = 0
+    const release = Promise.withResolvers<void>()
+    return () => {
+      entered++
+      if (entered === size) release.resolve()
+      return release.promise
+    }
+  }
+
+  const implementation = (overrides: Partial<CodeModeAgents.Implementation>): CodeModeAgents.Implementation => ({
+    agent: () => Effect.succeed("done"),
+    llm: () => Effect.succeed("done"),
+    ...overrides,
+  })
+
+  test("runs more than 16 agents at once", async () => {
+    const enter = barrier(20)
+    const calls = Array.from({ length: 20 }, (_, index) => `agent("task ${index}")`)
+    const result = await executeWith(
+      implementation({ agent: () => Effect.promise(enter) }),
+      `return (await Promise.all([${calls.join(", ")}])).length`,
+    )
+    expect(result).toMatchObject({ ok: true, value: 20 })
+  })
+
+  test("runs more than 32 llm() calls at once", async () => {
+    const enter = barrier(40)
+    const calls = Array.from({ length: 40 }, (_, index) => `llm("task ${index}")`)
+    const result = await executeWith(
+      implementation({ llm: () => Effect.promise(enter) }),
+      `return (await Promise.all([${calls.join(", ")}])).length`,
+    )
+    expect(result).toMatchObject({ ok: true, value: 40 })
+  })
+
+  test("has no total call cap", async () => {
+    const result = await executeWith(
+      implementation({}),
+      ["let count = 0", ...Array.from({ length: 101 }, () => `await agent("task")\ncount++`), "return count"].join(
+        "\n",
+      ),
+    )
+    expect(result).toMatchObject({ ok: true, value: 101 })
+  })
+
+  test("stops starting calls after a usage or rate limit", async () => {
+    let calls = 0
+    const result = await executeWith(
+      implementation({
+        agent: () =>
+          Effect.suspend(() => {
+            calls++
+            return Effect.fail(new CodeModeAgents.CallError({ message: "rate limited", limit: true }))
+          }),
+      }),
+      `try { await agent("first", { retries: 3 }) } catch (error) {}\ntry { await agent("second") } catch (error) { return error.message }`,
+    )
+    expect(calls).toBe(1)
+    expect(result).toMatchObject({
+      ok: true,
+      value: "agent() was not started: an earlier call hit a limit (rate limited).",
+    })
+  })
+
+  test("retries failures that are not limits", async () => {
+    let calls = 0
+    const result = await executeWith(
+      implementation({
+        llm: () =>
+          Effect.suspend(() => {
+            calls++
+            if (calls < 3) return Effect.fail(new CodeModeAgents.CallError({ message: "temporary", limit: false }))
+            return Effect.succeed("recovered")
+          }),
+      }),
+      `return await llm("task", { retries: 2 })`,
+    )
+    expect(calls).toBe(3)
+    expect(result).toMatchObject({ ok: true, value: "recovered" })
   })
 })

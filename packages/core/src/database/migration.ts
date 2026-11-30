@@ -13,10 +13,28 @@ import { Global } from "@opencode/util/global"
 type Database = EffectDrizzleSqlite.EffectSQLiteDatabase & { readonly $client?: SqlClient.SqlClient }
 type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0]
 
-export type Migration = {
+type Declarative = {
+  id: string
+  foreignKeys?: boolean
+  statements: ReadonlyArray<string>
+}
+
+export type Imperative = {
   id: string
   foreignKeys?: boolean
   up: (tx: Transaction) => Effect.Effect<void, unknown, Global.Service>
+}
+
+export type Migration = Declarative | Imperative
+
+// Pure SQL migrations run their statements in order; imperative ones own their
+// Effect. Both share the same transaction and foreign-key handling below.
+export function execute(migration: Migration, tx: Transaction) {
+  if ("statements" in migration)
+    return Effect.gen(function* () {
+      for (const statement of migration.statements) yield* tx.run(statement)
+    })
+  return migration.up(tx)
 }
 
 // Not serialized here: the Database layer holds a lock scoped to the database
@@ -36,7 +54,7 @@ export function apply(db: Database, options = { legacyCredentials: true }) {
     yield* db.transaction((tx) =>
       Effect.gen(function* () {
         yield* schema.up(tx)
-        if (options.legacyCredentials) yield* legacyCredentials.up(tx)
+        if (options.legacyCredentials) yield* execute(legacyCredentials, tx)
         yield* tx.run(
           sql`CREATE TABLE ${sql.identifier("migration")} (id TEXT PRIMARY KEY, time_completed INTEGER NOT NULL)`,
         )
@@ -113,7 +131,7 @@ export function applyOnly(db: Database, input: Migration[]) {
       yield* Effect.logInfo("database migration started", { migration: migration.id })
       const apply = db.transaction((tx) =>
         Effect.gen(function* () {
-          yield* migration.up(tx)
+          yield* execute(migration, tx)
           yield* tx.run(
             sql`INSERT INTO ${sql.identifier("migration")} (id, time_completed) VALUES (${migration.id}, ${Date.now()})`,
           )
