@@ -315,7 +315,8 @@ impl Viewer {
         };
         let mut commands = vec![
             command("escape,q,ctrl+c", "Close keys, details or viewer", |viewer, tui| {
-                if viewer.keys.borrow().is_some() || viewer.info.borrow().is_some() {
+                let panels = viewer.keys.borrow().is_some() || viewer.info.borrow().is_some();
+                if panels {
                     viewer.show_keys(tui, false);
                     return viewer.show_info(tui, false);
                 }
@@ -333,11 +334,15 @@ impl Viewer {
             command(".", "Next frame", |viewer, _| viewer.step(1)),
             command("m", "Mute", |viewer, _| viewer.toggle_mute()),
             command("l", "Loop", |viewer, _| viewer.toggle_loop()),
-            command("i", "Media details", |viewer, tui| viewer.show_info(tui, viewer.info.borrow().is_none())),
+            command("i", "Media details", |viewer, tui| {
+                let open = viewer.info.borrow().is_none();
+                viewer.show_info(tui, open);
+            }),
             command("c", "Copy path", |viewer, tui| viewer.copy(tui)),
             command("?,shift+?,shift+/", "Keys", |viewer, tui| {
                 viewer.key_scroll.set(0);
-                viewer.show_keys(tui, viewer.keys.borrow().is_none());
+                let open = viewer.keys.borrow().is_none();
+                viewer.show_keys(tui, open);
             }),
         ];
         commands.extend((0..10).map(|digit| {
@@ -811,12 +816,15 @@ impl Viewer {
         });
         let weak = self.this.clone();
         list.on_resize(move |_, rect| {
-            if let Some(viewer) = weak.upgrade()
-                && let Some((_, list, height)) = viewer.keys.borrow_mut().as_mut()
-            {
-                *height = rect.height as usize;
-                list.margin_edge(Edge::Top, -(viewer.key_offset() as i32));
-            }
+            let Some(viewer) = weak.upgrade() else { return };
+            let list = match viewer.keys.borrow_mut().as_mut() {
+                Some((_, list, height)) => {
+                    *height = rect.height as usize;
+                    list.clone()
+                }
+                None => return,
+            };
+            list.margin_edge(Edge::Top, -(viewer.key_offset() as i32));
         });
         let overlay = View::new(&tui.app)
             .absolute()
