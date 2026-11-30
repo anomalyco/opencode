@@ -7,6 +7,40 @@ use opencode_i18n::date::{self, Moment, Style, Unit, Width};
 use opencode_i18n::{list, t};
 use opencode_kit::model::{AutomationInfo, AutomationOutcome, AutomationStatus, AutomationTrigger};
 
+/// Splits a schedule label into `(before, time, after)` so the wall-clock time can show the
+/// timezone in a tooltip (`packages/app/src/automations/format.ts:11-26`, `opencode#67373`).
+/// Intervals (`Every`) and event triggers have no wall-clock time and return `None`.
+pub fn trigger_time_span(row: &AutomationInfo, label: &str) -> Option<(String, String, String)> {
+    match &row.trigger {
+        AutomationTrigger::Event { .. } | AutomationTrigger::Every { .. } => return None,
+        AutomationTrigger::At { .. } => return Some((String::new(), label.to_owned(), String::new())),
+        AutomationTrigger::Cron { .. } => {}
+    }
+    let bytes = label.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b':' && i + 2 < bytes.len() && bytes[i + 1].is_ascii_digit() && bytes[i + 2].is_ascii_digit() {
+            let mut start = i;
+            if start >= 1 && bytes[start - 1].is_ascii_digit() {
+                start -= 1;
+                if start >= 1 && bytes[start - 1].is_ascii_digit() {
+                    start -= 1;
+                }
+            }
+            let mut end = i + 3;
+            let rest = &label[end..];
+            let trimmed = rest.strip_prefix(' ').unwrap_or(rest);
+            let lead = rest.len() - trimmed.len();
+            if trimmed.len() >= 2 && matches!(trimmed.as_bytes()[0].to_ascii_uppercase(), b'A' | b'P') && trimmed.as_bytes()[1].to_ascii_uppercase() == b'M' {
+                end += lead + 2;
+            }
+            return Some((label[..start].to_owned(), label[start..end].to_owned(), label[end..].to_owned()));
+        }
+        i += 1;
+    }
+    Some((String::new(), label.to_owned(), String::new()))
+}
+
 /// Human-readable description of row.trigger (format.ts:triggerLabel).
 pub fn trigger_label(row: &AutomationInfo) -> String {
     match &row.trigger {

@@ -17,6 +17,7 @@ const VARIANTS: &[(&str, usize)] = &[
     ("Delete confirm", 2),
     ("Long prompt", 3),
     ("Long prompt open", 4),
+    ("Failed", 5),
 ];
 
 const KEYS: &[Trigger] = &[
@@ -230,6 +231,7 @@ fn open(s: &mut App, _play: &mut rune::Play<'_, App>) {
         }
         3 => setup_long(s),
         4 => setup_long_open(s),
+        5 => setup_failed(s),
         _ => setup_default(s),
     }
 }
@@ -252,4 +254,13 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("automations-empty", setup_empty),
     ("automations-long-prompt", setup_long),
     ("automations-long-prompt-open", setup_long_open),
+    ("automations-failed", setup_failed),
 ]);
+
+/// Selects the paused-after-failure automation to show the failure alert card and Fix in session.
+fn setup_failed(s: &mut App) {
+    setup_default(s);
+    if let Some(entry) = source::entries(s).into_iter().find(|e| e.row.last_outcome == Some(AutomationOutcome::Failed)) {
+        s.kernel.slots.get_mut(&super::AUTOMATIONS).selected = Some(entry.key);
+    }
+}
