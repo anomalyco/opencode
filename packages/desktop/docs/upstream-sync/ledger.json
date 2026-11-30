@@ -5,7 +5,7 @@
   "upstream_head": "ca4c03d777acf2a9a6eef21f96059130f9bdfdcf",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "2bc20ca93a",
+  "rune_desktop_head": "465ed0c5af",
   "post_1114_commit_count": 953,
   "post_1114_in_ledger": 351,
   "post_1114_skipped": 602,
@@ -20,11 +20,11 @@
   "pre_1114_carryover_rows": 15,
   "total_ledger_rows": 372,
   "status_counts": {
-    "have it": 272,
+    "have it": 274,
     "not applicable": 95,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 3
+    "missing": 1
   },
   "rows": [
     {
@@ -9359,17 +9359,21 @@
       ],
       "summary": "Adds an OpenCode account switcher header inside the model picker dialog so users with multiple Console accounts/workspaces can switch or add accounts directly from the picker.",
       "size": "M",
-      "status": "missing",
+      "status": "have it",
       "rune_files": [
-        "crates/session-view/src/pickers/",
-        "features/connect/src/",
+        "crates/session-view/src/pickers/workspace.rs",
+        "crates/session-view/src/pickers/dialog.rs",
+        "crates/session-view/src/pickers/host.rs",
+        "apps/desktop/src/session/composer/pickers/mod.rs",
+        "features/connect/src/lib.rs",
+        "features/connect/src/run.rs",
+        "apps/desktop/src/dialogs/connect.rs",
         "crates/opencode-i18n/locales/official/en.json"
       ],
-      "status_evidence": "Not yet ported: model picker dialog does not yet show the OpenCode account switcher header or account-switch wiring.",
+      "status_evidence": "Merged in #1824 (dev ca9104fa1f, head 45c7ac7b92, CI run 46396197981 green across guardrails + macOS/Win x64/Win arm64/Linux x64; Linux arm64 skipped): adds OpenCode workspace account switcher header in the model picker dialog with account switching, Add account, and Manage accounts actions. Verified headless on Windows x64 PR build (run 46396197981, 5/5 PASS).",
       "depends_on": "UP-349",
       "risks": "none",
-      "workstream": "UPSTREAM",
-      "open_pr": "#1824"
+      "workstream": "UPSTREAM"
     },
     {
       "id": "UP-351",
@@ -9393,17 +9397,21 @@
       ],
       "summary": "Adds a compact Go usage meter (5-hour/weekly/monthly bars and reset copy) inside the model picker header alongside the account switcher and shares it with the usage dialog.",
       "size": "M",
-      "status": "missing",
+      "status": "have it",
       "rune_files": [
-        "crates/session-view/src/pickers/",
-        "features/usage/",
+        "crates/session-view/src/pickers/go_meter.rs",
+        "crates/session-view/src/pickers/workspace.rs",
+        "crates/session-view/src/pickers/dialog.rs",
+        "plugins/usage/init.luau",
+        "plugins/usage/limits.luau",
+        "crates/opencode-plugin-spec/contract.json",
+        "apps/desktop/src/plugin_host/services/session.rs",
         "crates/opencode-i18n/locales/official/en.json"
       ],
-      "status_evidence": "Not yet ported: model picker header does not yet render the Go usage meter or share the compact Go meter layout with usage details.",
+      "status_evidence": "Merged in #1824 (dev ca9104fa1f, head 45c7ac7b92, CI run 46396197981 green across guardrails + macOS/Win x64/Win arm64/Linux x64; Linux arm64 skipped): adds Go usage meter (5h/weekly/monthly bars and reset copy) in the model picker workspace header via Models:SetGoUsage from plugins/usage. Verified headless on Windows x64 PR build (run 46396197981, 5/5 PASS).",
       "depends_on": "UP-350",
       "risks": "none",
-      "workstream": "UPSTREAM",
-      "open_pr": "#1824"
+      "workstream": "UPSTREAM"
     }
   ],
   "browser_security_review": {
