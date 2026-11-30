@@ -78,6 +78,41 @@ function inlineValuePreview(value: unknown): { text: string; truncated: boolean 
   return { text: String(value), truncated: false }
 }
 
+const overflowListeners = new WeakMap<Element, (overflows: boolean) => void>()
+
+let sharedOverflowObserver: ResizeObserver | undefined
+
+function overflowObserver() {
+  if (sharedOverflowObserver || typeof ResizeObserver === "undefined") return sharedOverflowObserver
+  sharedOverflowObserver = new ResizeObserver((entries) => {
+    // Batch all layout reads before notifying listeners so one row's update never forces another row to reflow.
+    const updates = entries.flatMap((entry) => {
+      const listener = overflowListeners.get(entry.target)
+
+      if (!listener) return []
+
+      return [[listener, entry.target.scrollWidth > entry.target.clientWidth + 1] as const]
+    })
+
+    updates.forEach(([listener, value]) => listener(value))
+  })
+
+  return sharedOverflowObserver
+}
+
+function observeInlineOverflow(el: Element, listener: (overflows: boolean) => void) {
+  const observer = overflowObserver()
+
+  if (!observer) return () => {}
+  overflowListeners.set(el, listener)
+  observer.observe(el)
+
+  return () => {
+    overflowListeners.delete(el)
+    observer.unobserve(el)
+  }
+}
+
 function isPrimitiveArray(value: unknown): value is (string | number | boolean)[] {
   return (
     Array.isArray(value) &&
@@ -116,13 +151,8 @@ export function McpTool(props: ToolProps) {
     const el = argsRef()
 
     if (!el || dataHidden() || inlineEntries().length === 0) return
-    const measure = () => setOverflows(el.scrollWidth > el.clientWidth + 1)
-    measure()
-
-    if (typeof ResizeObserver === "undefined") return
-    const observer = new ResizeObserver(measure)
-    observer.observe(el)
-    onCleanup(() => observer.disconnect())
+    const stop = observeInlineOverflow(el, setOverflows)
+    onCleanup(stop)
   })
 
   const expandable = createMemo(() => entries().length > 0 && (dataHidden() || overflows()))
