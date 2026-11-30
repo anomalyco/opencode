@@ -27,6 +27,7 @@ const plansURL = "https://one.google.com/ai"
 const clientID = "680186431664-n77kagmc2shlutibutg718vdv027dpl1.apps.googleusercontent.com"
 const clientSecret = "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"
 const tokenURL = "https://oauth2.googleapis.com/token"
+const revokeURL = "https://oauth2.googleapis.com/revoke"
 const quotaScope = "https://www.googleapis.com/auth/generative-language.peruserquota"
 const baseURL = "https://generativelanguage.googleapis.com/v1beta"
 const modelPackage = "@opencode/ai/providers/google/interactions"
@@ -92,6 +93,7 @@ export const GoogleAIPlanPlugin = define({
         label: (value) => Option.getOrUndefined(decodeMetadata(value.metadata))?.email,
         refresh: (value) => refresh(http, value),
         authorize: () => authorize(http, ctx.storage),
+        revoke: (value) => revoke(http, value),
       })
       // Google's naming: the API-key option is "Gemini API key", kept apart from plan sign-in.
       const google = Integration.ID.make("google")
@@ -359,6 +361,17 @@ const refresh = (http: HttpClient.HttpClient, value: Credential.OAuth) =>
       metadata: { ...metadata, dpopNonce: result.nonce ?? first.nonce ?? metadata.dpopNonce },
     })
   })
+
+// Disconnect Google Account: Google's /revoke takes the refresh token without a DPoP proof. OpenCode deletes the local
+// credential even when this fails.
+const revoke = (http: HttpClient.HttpClient, value: Credential.OAuth) =>
+  http
+    .execute(HttpClientRequest.post(revokeURL).pipe(HttpClientRequest.bodyUrlParams({ token: value.refresh })))
+    .pipe(
+      Effect.flatMap((response) =>
+        response.status === 200 ? Effect.void : Effect.fail(new Error(`Google revoke failed: HTTP ${response.status}`)),
+      ),
+    )
 
 const post = (
   http: HttpClient.HttpClient,

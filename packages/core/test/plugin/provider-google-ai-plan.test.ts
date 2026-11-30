@@ -157,6 +157,36 @@ it.live("signs in with a DPoP-bound code exchange and an immediate refresh that 
   }),
 )
 
+it.effect("revokes the refresh token at Google on removal, and removes it locally when that fails", () =>
+  Effect.gen(function* () {
+    const test = yield* fixture
+    const create = (refresh: string) =>
+      test.credentials.create({
+        integrationID,
+        value: Credential.OAuth.make({ type: "oauth", methodID, access: "access", refresh, expires: 1 }),
+      })
+    const revoked = yield* create("refresh-1")
+    const failed = yield* create("refresh-2")
+    test.replies.push(new Response(null, { status: 200 }), new Response(null, { status: 503 }))
+
+    yield* test.integrations.connection.remove(revoked.id)
+    yield* test.integrations.connection.remove(failed.id)
+
+    const forms = yield* Effect.forEach(test.requests, (request) =>
+      Effect.promise(async () => ({
+        url: request.url,
+        dpop: request.headers.get("dpop"),
+        form: Object.fromEntries(new URLSearchParams(await request.text())),
+      })),
+    )
+    expect(forms).toEqual([
+      { url: "https://oauth2.googleapis.com/revoke", dpop: null, form: { token: "refresh-1" } },
+      { url: "https://oauth2.googleapis.com/revoke", dpop: null, form: { token: "refresh-2" } },
+    ])
+    expect(yield* test.credentials.list(integrationID)).toHaveLength(0)
+  }),
+)
+
 it.live("rejects a sign-in that didn't grant the plan scope", () =>
   Effect.gen(function* () {
     const test = yield* fixture
