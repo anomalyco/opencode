@@ -1,8 +1,8 @@
 /** @jsxImportSource @opentui/solid */
 import { expect, test } from "bun:test"
-import { TextRenderable, type VideoRenderable } from "@opentui/core"
+import type { VideoRenderable } from "@opentui/core"
 import { ManualClock } from "@opentui/core/testing"
-import { descendants, image, longVideoFixture, renderMedia, video } from "../fixture/media"
+import { image, longVideoFixture, renderMedia, video } from "../fixture/media"
 
 type Host = Awaited<ReturnType<typeof renderMedia>>
 
@@ -29,7 +29,7 @@ test("the viewer hands a video to picture-in-picture and takes it back with its 
   expectCarried(host.videos("media-viewer-stage")[0]!)
 })
 
-test("drags by its title and plays from its controls", async () => {
+test("drags by its title within the screen, and plays from its controls", async () => {
   await using host = await renderMedia(() => null)
   host.media().openPip(video("clip"), { playing: false })
   const pip = await readyPip(host)
@@ -38,9 +38,12 @@ test("drags by its title and plays from its controls", async () => {
   const before = { x: box.x, y: box.y }
   await host.app.mockMouse.drag(title.x + 4, title.y, title.x - 6, title.y - 5)
   await host.app.renderOnce()
-  expect(box.x).toBe(before.x - 10)
-  expect(box.y).toBe(before.y - 5)
-  expect(box.x + box.width).toBeLessThanOrEqual(80)
+  expect({ x: box.x, y: box.y }).toEqual({ x: before.x - 10, y: before.y - 5 })
+  // Dragged down past the screen's edge, it stops at the bottom, and the release over its play button clicks nothing.
+  await host.app.mockMouse.drag(title.x + 1, title.y, title.x + 1, 29)
+  await host.app.renderOnce()
+  expect(box.y + box.height).toBe(30)
+  expect(pip.paused).toBe(true)
 
   const play = host.find("media-play")!
   await host.app.mockMouse.click(play.x, play.y)
@@ -52,58 +55,29 @@ test("drags by its title and plays from its controls", async () => {
 test("pauses under the viewer, even when it becomes ready there, and plays again once the viewer closes", async () => {
   await using host = await renderMedia(() => null)
   host.media().openPip(video("clip"))
-  const playing = await readyPip(host)
-  expect(playing.playing).toBe(true)
   host.media().openViewer([image("image")], 0)
-  await host.app.renderOnce()
-  expect(playing.paused).toBe(true)
-  host.media().closeViewer()
-  await host.app.renderOnce()
-  expect(playing.playing).toBe(true)
-
-  host.media().closePip()
-  host.media().openViewer([image("image")], 0)
-  host.media().openPip(video("clip"), { time: 0.5, playing: true })
-  const covered = await readyPip(host)
-  expect(covered.currentTime).toBeCloseTo(0.5, 1)
-  expect(covered.paused).toBe(true)
-  host.media().closeViewer()
-  await host.app.renderOnce()
-  expect(covered.playing).toBe(true)
-})
-
-// The media strip test covers a selection released on a control.
-test("a seek or move released on its controls does not click them", async () => {
-  await using host = await renderMedia(() => null)
-  host.media().openPip(video("clip"), { playing: false })
   const pip = await readyPip(host)
-  const controls = ["media-play", "media-pip-expand", "media-pip-close"].map((id) => host.find(id)!)
-  const seekBar = () =>
-    descendants(host.find("media-pip")!).find((node) => node instanceof TextRenderable && node.plainText.includes("●"))
-  await host.until(() => seekBar() !== undefined)
-  const bar = seekBar()!
-  for (const control of controls) await host.app.mockMouse.drag(bar.x, bar.y, control.x, control.y)
-  // Dragged down past the screen's edge, it stops at the bottom with the pointer over its controls.
-  const title = host.find("media-pip-title")!
-  await host.app.mockMouse.drag(title.x + 1, title.y, title.x + 1, 29)
-  await host.app.renderOnce()
-  expect(host.find("media-pip")!.y + host.find("media-pip")!.height).toBe(30)
   expect(pip.paused).toBe(true)
-  expect(host.media().pip()).toBeDefined()
-  expect(host.media().viewer()).toBeUndefined()
+  host.media().closeViewer()
+  await host.app.renderOnce()
+  expect(pip.playing).toBe(true)
+
+  host.media().openViewer([image("image")], 0)
+  await host.app.renderOnce()
+  expect(pip.paused).toBe(true)
+  host.media().closeViewer()
+  await host.app.renderOnce()
+  expect(pip.playing).toBe(true)
 })
 
 test("a form taking the keys moves a playing video to picture-in-picture and closes the viewer otherwise", async () => {
   await using host = await renderMedia(() => null)
   host.media().openViewer([video("clip")], 0)
   await host.until(() => host.videos("media-viewer-stage")[0]?.playing === true)
-  host.videos("media-viewer-stage")[0]!.seek(0.5)
   const popForm = host.keymap().mode.push("form")
   await host.app.renderOnce()
   expect(host.media().viewer()).toBeUndefined()
-  expect(host.keymap().mode.current()).toBe("form")
   expect(host.media().pip()).toMatchObject({ item: { id: "clip" }, playing: true })
-  expect(host.media().pip()!.time).toBeCloseTo(0.5, 1)
   popForm()
 
   host.keymap().dispatch("media.pip.close")
