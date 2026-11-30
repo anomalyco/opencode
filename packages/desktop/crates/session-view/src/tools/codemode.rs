@@ -59,7 +59,8 @@ pub fn namespace_chip(p: &Pal, name: &str) -> El {
         .center_y()
         .radius(5.0)
         .fill(p.layer2)
-        .border(1.0, p.border.alpha(0.7))
+        // Multiply existing border alpha by 0.7 (`color-mix(in srgb, border-base 70%, transparent)`).
+        .border(1.0, p.border.alpha(p.border.a * 0.7))
         .child(text(name.to_owned()).font(CHIP_FONT).color(p.text))
 }
 
@@ -180,8 +181,8 @@ pub fn mcp_expandable_in(input: &Value, tool_name: &str, repeat: Option<u64>, av
     }
     inline.push(')');
     let args_w = rune::text::measure(&inline, &[], CHIP_FONT, None).0;
-    // Account for 6 pt gaps, group rail indent (14 pt), and 16 pt chevron room.
-    called_w + chip_w + 6.0 + args_w + badge_w + 36.0 > available_w
+    // Account for 6 pt gaps, group rail indent (14 pt), and 16 pt chevron + 6 pt gap room.
+    called_w + chip_w + 6.0 + args_w + badge_w + 42.0 > available_w
 }
 
 fn is_short_primitive(v: &Value) -> bool {
@@ -266,23 +267,48 @@ pub fn mcp_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
         words = words.child(namespace_chip(p, c.name));
     }
     if !entries.is_empty() && !(expandable && d.open()) {
-        let mut args_row = row().key("codemode-inline-args").dir(rune::Direction::Ltr).center_y().shrink().min_w(0.0);
-        args_row = args_row.child(text("(").font(CHIP_FONT).color(p.faint));
+        // Build the entire `(k1: v1, k2: v2, ...)` preview as one styled text run so earlier
+        // arguments stay intact and truncation/fade occurs only once at the far right edge
+        // (`codemode-tools.tsx:161-177`, `timeline-next.css:760-769`).
+        let mut buf = String::from("(");
+        let mut spans: Vec<rune::Span> = vec![rune::Span::new(0, 1).color(p.faint)];
         for (idx, (k, v)) in entries.iter().take(3).enumerate() {
             if idx > 0 {
-                args_row = args_row.child(text(", ").font(CHIP_FONT).color(p.faint));
+                let at = buf.len();
+                buf.push_str(", ");
+                spans.push(rune::Span::new(at, buf.len()).color(p.faint));
             }
+            let key_at = buf.len();
+            buf.push_str(k);
+            spans.push(rune::Span::new(key_at, buf.len()).color(p.muted));
+            let colon_at = buf.len();
+            buf.push_str(": ");
+            spans.push(rune::Span::new(colon_at, buf.len()).color(p.faint));
             let (preview, _) = inline_value_preview(v);
-            args_row = args_row
-                .child(text((*k).clone()).font(CHIP_FONT).color(p.muted))
-                .child(text(": ").font(CHIP_FONT).color(p.faint))
-                .child(readable(p, text(preview).font(CHIP_FONT).color(p.text).truncate_fade()).shrink().min_w(0.0));
+            buf.push_str(&preview);
         }
         if entries.len() > 3 {
-            args_row = args_row.child(text(", \u{2026}").font(CHIP_FONT).color(p.faint));
+            let at = buf.len();
+            buf.push_str(", \u{2026}");
+            spans.push(rune::Span::new(at, buf.len()).color(p.faint));
         }
-        args_row = args_row.child(text(")").font(CHIP_FONT).color(p.faint));
-        words = words.child(args_row);
+        let close_at = buf.len();
+        buf.push(')');
+        spans.push(rune::Span::new(close_at, buf.len()).color(p.faint));
+        words = words.child(
+            readable(
+                p,
+                text(buf)
+                    .key("codemode-inline-args")
+                    .dir(rune::Direction::Ltr)
+                    .font(CHIP_FONT)
+                    .color(p.text)
+                    .spans(spans)
+                    .truncate_fade(),
+            )
+            .shrink()
+            .min_w(0.0),
+        );
     }
     if let Some(badge) = repeat_badge(p, repeat) {
         words = words.child(badge);

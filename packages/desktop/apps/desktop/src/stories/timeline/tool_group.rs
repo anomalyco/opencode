@@ -431,6 +431,15 @@ fn codemode_script_cards_scene(s: &mut App) {
                     }
                 },
                 {
+                    "tool": "browse.wait_for",
+                    "status": "completed",
+                    "input": {
+                        "tab": 905677,
+                        "selector": "form.usertext.cloneable",
+                        "timeout": 10000
+                    }
+                },
+                {
                     "tool": "shell",
                     "status": "completed",
                     "input": { "command": "bun test packages/session-ui" }
@@ -451,7 +460,7 @@ fn codemode_script_cards_scene(s: &mut App) {
     ];
     s.timeline_fx.expanded.insert("c-call_cm_cards:call:0".into());
     s.timeline_fx.expanded.insert("tool:call_cm_cards:call:0".into());
-    s.timeline_fx.expanded.insert("tool:call_cm_cards:call:1".into());
+    s.timeline_fx.expanded.insert("tool:call_cm_cards:call:2".into());
 }
 
 fn codemode_waiting_shell_scene(s: &mut App) {
