@@ -26,6 +26,7 @@ const root = path.resolve(import.meta.dir, "..")
 // not-found page too, in any language, and for the development tools' addresses (/devices).
 const pages: {
   path: string
+  method?: string
   status?: number
   accept?: string
   location?: string
@@ -45,6 +46,10 @@ const pages: {
   { path: "/check-worker-start-404", status: 404, static: true },
   { path: "/ja/check-worker-start-404", status: 404, static: true },
   { path: "/devices", status: 404, static: true },
+  { path: "/_server", status: 410 },
+  { path: "/_server", method: "POST", status: 410 },
+  { path: "/_server?id=any", status: 410 },
+  { path: "/_server/any", status: 410 },
   { path: "/docs/", status: 200 },
   { path: "/docs/config/", status: 200, accept: "text/markdown" },
   { path: "/zh/docs/", status: 200 },
@@ -125,6 +130,7 @@ const results = await Promise.resolve()
     const answers = []
     for (const page of pages) {
       const actual = await fetch(new URL(page.path, url), {
+        method: page.method,
         headers: { accept: page.accept ?? "text/html" },
         redirect: "manual",
       })
@@ -170,7 +176,7 @@ const failures = results
   )
   .map(
     (result) =>
-      `${result.path} answered ${result.actual || "nothing"}${result.status ? `, not ${result.status}` : ""}` +
+      `${result.method ? `${result.method} ` : ""}${result.path} answered ${result.actual || "nothing"}${result.status ? `, not ${result.status}` : ""}` +
       (result.actualLocation !== result.location ? ` to ${result.actualLocation}, not ${result.location}` : "") +
       (result.actualRobots !== result.robots
         ? ` with X-Robots-Tag ${result.actualRobots ?? "absent"} in ${stage}`
@@ -182,7 +188,9 @@ if (failures.length || errors.length) {
   console.error(`check-worker-start: FAILED\n${[...errors, ...failures].map((line) => `  ${line}`).join("\n")}`)
   process.exit(1)
 }
-const answered = results.map((result) => `${result.path} ${result.actual}`).join(", ")
+const answered = results
+  .map((result) => `${result.method ? `${result.method} ` : ""}${result.path} ${result.actual}`)
+  .join(", ")
 console.log(
   `check-worker-start: ${config.name} starts in workerd; ${answered}; X-Robots-Tag ${robots ?? "absent"}; ${offline} outbound calls answered offline (${Math.round(performance.now() - started)} ms)`,
 )
