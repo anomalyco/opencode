@@ -164,7 +164,8 @@ Both fields can also be set on a model or variant when only part of a provider's
 
 ## Timeouts
 
-HTTP requests wait up to five minutes for response headers and up to fifteen minutes between streamed response chunks.
+HTTP requests wait up to five minutes for response headers (ten minutes for Gemini and DeepSeek models) and up to
+fifteen minutes between streamed response chunks.
 Set the provider's `settings.headerTimeout` or `settings.chunkTimeout` to a number of milliseconds to change a limit,
 or to `false` to disable it. `settings.timeout` additionally bounds the whole request from send until the response
 completes; it has no default. These configuration settings apply provider-wide, not per model or variant. On a
@@ -294,9 +295,9 @@ ID sent to the provider.
 | `modelID` | Model or deployment ID sent to the provider. |
 | `name` | Display name. |
 | `family` | Model family used for grouping related models. |
-| `type` | What the model produces, such as `chat`, `image` or `decision`. Defaults to `chat`; only chat models are offered for sessions. |
+| `type` | What the model produces: `chat`, `decision`, `image`, `video`, `realtime`, `embedding` or `transcription`. Defaults to `chat`; only chat models are offered for sessions. Realtime models that answer in speech are offered for voice, and set to `disabled: true` they aren't. |
 | `releaseDate` | Release date as `YYYY-MM-DD` or `YYYY-MM`. |
-| `package` | Runtime override for this model. |
+| `package` | Runtime override for this model. A transcription model names its transcription protocol, such as `@opencode/ai/protocols/openai-transcription`; a realtime model takes none, since voice sessions start through its API. |
 | `settings` | Model-level OpenCode controls and package-specific JSON settings. |
 | `headers` | Additional string-valued request headers. |
 | `body` | Additional JSON request body fields. |

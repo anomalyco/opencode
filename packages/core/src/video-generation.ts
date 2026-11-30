@@ -19,6 +19,7 @@ import { BlobStore } from "./blob-store.js"
 import { Database } from "./database/database.js"
 import { Generate } from "./generate.js"
 import { KV } from "./kv.js"
+import { LeaderLease } from "./kv/lease.js"
 import { KVTable } from "./kv/sql.js"
 import { Location } from "./location.js"
 import { LocationServiceMap } from "./location-service-map.js"
@@ -110,31 +111,10 @@ const layer = Layer.effect(
         .get(PREFIX + id)
         .pipe(Effect.map((stored) => (stored === undefined ? undefined : Option.getOrUndefined(decode(stored)))))
 
-    // Takes the lease if it's free, expired or already ours.
-    const claim = Effect.fnUntraced(function* () {
-      const now = yield* Clock.currentTimeMillis
-      const value = { owner, until: now + Duration.toMillis(TTL) }
-      const claimed = yield* db
-        .insert(KVTable)
-        .values({ key: LEADER, value, time_created: now, time_updated: now })
-        .onConflictDoUpdate({
-          target: KVTable.key,
-          set: { value, time_updated: now },
-          where: sql`json_extract(${KVTable.value}, '$.owner') = ${owner} or json_extract(${KVTable.value}, '$.until') <= ${now}`,
-        })
-        .returning({ key: KVTable.key })
-        .get()
-        .pipe(Effect.orDie)
-      return claimed !== undefined
-    })
+    const lease = yield* LeaderLease.make({ key: LEADER, owner, ttl: Duration.toMillis(TTL) })
+    const claim = Effect.flatMap(Clock.currentTimeMillis, lease.claim)
 
-    yield* Effect.addFinalizer(() =>
-      db
-        .delete(KVTable)
-        .where(and(eq(KVTable.key, LEADER), sql`json_extract(${KVTable.value}, '$.owner') = ${owner}`))
-        .run()
-        .pipe(Effect.ignore),
-    )
+    yield* Effect.addFinalizer(() => lease.release)
 
     // Writes the outcome only if the job is still running; one cancelled meanwhile, possibly by another server, keeps
     // its record and drops what this one downloaded.
@@ -272,22 +252,11 @@ const layer = Layer.effect(
       yield* generate(job.location, (service) => service.video.cancel(job.model, job.remote)).pipe(Effect.ignore)
     })
 
-    const rows = Effect.gen(function* () {
-      const found: KV.Entry[] = []
-      let after: string | undefined
-      while (true) {
-        const page = yield* kv.scan({ prefix: PREFIX, after, limit: 500 })
-        found.push(...page.entries)
-        if (!page.next) return found
-        after = page.next
-      }
-    })
-
     // Records that can't be read are removed with the expired ones. A claim that fails, such as on a busy database,
     // counts as not leading, so two servers never poll at once; losing the lease stops this server's checks.
     const tick = Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis
-      const running = (yield* Effect.forEach(yield* rows, (row) => {
+      const running = (yield* Effect.forEach(yield* KV.scanAll(kv, PREFIX, 500), (row) => {
         const id = Option.getOrUndefined(decodeID(row.key.slice(PREFIX.length)))
         const job = Option.getOrUndefined(decode(row.value))
         if (!job || expired(job, now)) return kv.remove(row.key).pipe(Effect.as([]))
@@ -295,7 +264,7 @@ const layer = Layer.effect(
       })).flat()
       const leading =
         running.length > 0 &&
-        (yield* claim().pipe(
+        (yield* claim.pipe(
           Effect.catchCause((cause) =>
             Effect.logWarning("video leader claim failed", { cause }).pipe(Effect.as(false)),
           ),
