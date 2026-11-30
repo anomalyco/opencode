@@ -21,8 +21,9 @@ case "$GITHUB_EVENT_NAME:$GITHUB_REF:$versioned" in
 esac
 
 minimum=${INPUT_MINIMUM:-}
+if [ "$minimum" = keep ]; then minimum=""; fi
 if [ -n "$minimum" ] && [ "$minimum" != set ] && [ "$minimum" != clear ]; then
-  die "Invalid minimum option: $minimum (expected set or clear)"
+  die "Invalid minimum option: $minimum (expected keep, set, or clear)"
 fi
 if [ "$minimum" = set ] && [ "$channel" != latest ]; then
   die "minimum=set is only supported on latest releases"

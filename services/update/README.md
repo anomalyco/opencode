@@ -30,8 +30,8 @@ as `GET`.
   1 write/sec/key limit on back-to-back publishes and preventing concurrent publishes from clobbering
   each other).
   - **Healing after a KV write failure:** If KV fails after D1 commits, `POST /update/api/publish`
-    returns HTTP 500 so `.github/release/lib.sh` retries up to 3×. If all retries fail (leaving D1
-    ahead of KV for that distribution), re-run the failed publish job or run
+    returns HTTP 500 so `.github/release/lib.sh` retries (up to 3 attempts total). If all attempts
+    fail (leaving D1 ahead of KV for that distribution), re-run the failed publish job or run
     `bun run kv:backfill -- --remote` to resync KV from D1.
 
 ## Desktop update feeds
@@ -55,7 +55,7 @@ Each `latest` name/distribution can mark one release as `minimum`, independently
 `active` artifact:
 
 - **On a new `latest` release:** choose `minimum: set` or `minimum: clear` in the
-  `.github/workflows/release.yml` workflow dispatch inputs (omitted preserves the existing minimum).
+  `.github/workflows/release.yml` workflow dispatch inputs (default `keep` preserves the existing minimum).
   `POST /update/api/publish` accepts `"minimum": true` (requires `channel: "latest"` and a
   comparable semver version) or `"minimum": false`.
 - **Retroactively on an existing release / single distribution:** update the `minimum` flag in D1

@@ -31,11 +31,6 @@ export type ChannelIndex = {
   entries: ChannelIndexEntry[]
 }
 
-export type KvWrite = {
-  key: string
-  value: string
-}
-
 export const selectArtifactColumns =
   "SELECT channel, name, distribution, version, metadata, active, minimum, time_created, time_updated FROM artifact"
 
@@ -52,6 +47,10 @@ export function indexKey(channel: string) {
   return `index:${channel}`
 }
 
+export function isRecord(input: unknown): input is Record<string, unknown> {
+  return typeof input === "object" && input !== null && !Array.isArray(input)
+}
+
 export function parseMetadata(input: string): unknown | undefined {
   try {
     return JSON.parse(input)
@@ -60,16 +59,12 @@ export function parseMetadata(input: string): unknown | undefined {
   }
 }
 
-export function decodeMetadata(input: string) {
-  return parseMetadata(input) ?? null
-}
-
-export function toManifestEntry(
+function toManifestEntry(
   row: Pick<ArtifactRow, "version" | "metadata" | "time_created" | "time_updated">,
 ): ManifestEntry {
   return {
     version: row.version,
-    metadata: decodeMetadata(row.metadata),
+    metadata: parseMetadata(row.metadata) ?? null,
     time_created: row.time_created,
     time_updated: row.time_updated,
   }
@@ -89,7 +84,30 @@ export function compareEntries(a: ChannelIndexEntry, b: ChannelIndexEntry) {
   return 0
 }
 
-export function buildManifestEntries(rows: ArtifactRow[]): KvWrite[] {
+// Returns the updated JSON payload for index:<channel>, or undefined if every entry is already present.
+// Merging existing KV entries with D1 transaction rows avoids KV's 1 write/sec/key limit on back-to-back
+// publishes and prevents an earlier concurrent publish from clobbering a later publish's index entry.
+export function mergeChannelIndex(existingRaw: string | null, channelRows: ChannelIndexEntry[]): string | undefined {
+  const parsed = existingRaw ? parseMetadata(existingRaw) : undefined
+  const existingEntries =
+    isRecord(parsed) && Array.isArray(parsed.entries)
+      ? parsed.entries.flatMap((entry) =>
+          isRecord(entry) && typeof entry.name === "string" && typeof entry.distribution === "string"
+            ? [{ name: entry.name, distribution: entry.distribution }]
+            : [],
+        )
+      : []
+  const present = new Set(existingEntries.map((entry) => `${entry.name}/${entry.distribution}`))
+  if (channelRows.every((entry) => present.has(`${entry.name}/${entry.distribution}`))) return
+  const merged = new Map<string, ChannelIndexEntry>()
+  for (const entry of existingEntries) merged.set(`${entry.name}/${entry.distribution}`, entry)
+  for (const entry of channelRows) {
+    merged.set(`${entry.name}/${entry.distribution}`, { name: entry.name, distribution: entry.distribution })
+  }
+  return JSON.stringify({ entries: [...merged.values()].sort(compareEntries) } satisfies ChannelIndex)
+}
+
+export function buildManifestEntries(rows: ArtifactRow[]): Array<{ key: string; value: string }> {
   const groups = new Map<string, { channel: string; name: string; distribution: string; rows: ArtifactRow[] }>()
   for (const row of rows) {
     // Retired next channel resolves to beta on lookup; never backfill under next.
@@ -106,7 +124,7 @@ export function buildManifestEntries(rows: ArtifactRow[]): KvWrite[] {
   }
 
   const byChannel = new Map<string, ChannelIndexEntry[]>()
-  const manifests: KvWrite[] = []
+  const manifests: Array<{ key: string; value: string }> = []
   const records = [...groups.values()].sort((a, b) => {
     if (a.channel !== b.channel) return a.channel < b.channel ? -1 : 1
     return compareEntries(a, b)
@@ -125,7 +143,7 @@ export function buildManifestEntries(rows: ArtifactRow[]): KvWrite[] {
   }
 
   // Emit manifests before indexes for deterministic output (wrangler kv bulk put uploads the batch unordered).
-  const indexes: KvWrite[] = [...byChannel.entries()]
+  const indexes: Array<{ key: string; value: string }> = [...byChannel.entries()]
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     .map(([channel, entries]) => ({
       key: indexKey(channel),

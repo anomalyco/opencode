@@ -3,9 +3,10 @@ import type { Pipeline } from "cloudflare:pipelines"
 import semver from "semver"
 import { stringify } from "yaml"
 import {
-  compareEntries,
   indexKey,
+  isRecord,
   manifestKey,
+  mergeChannelIndex,
   parseMetadata,
   selectArtifactColumns,
   toManifest,
@@ -120,7 +121,7 @@ async function lookupD1(db: D1Database, resolved: string, path: string[], curren
   if (path.length === 1) {
     const artifacts = selectD1Artifacts(await readD1Candidates(db, "channel = ?", [resolved]), current)
     if (!artifacts.length) return json({ error: "Channel not found" }, 404)
-    return updateResponse({ channel: resolved, artifacts })
+    return json({ channel: resolved, artifacts })
   }
   if (path.length === 2) {
     const artifacts = selectD1Artifacts(
@@ -128,7 +129,7 @@ async function lookupD1(db: D1Database, resolved: string, path: string[], curren
       current,
     )
     if (!artifacts.length) return json({ error: "Artifact not found" }, 404)
-    return updateResponse({ channel: resolved, name: path[1], artifacts })
+    return json({ channel: resolved, name: path[1], artifacts })
   }
   const artifact = selectD1Artifacts(
     await readD1Candidates(db, "channel = ? AND name = ? AND distribution = ?", [resolved, path[1], path[2]]),
@@ -177,7 +178,7 @@ async function channel(kv: KVNamespace, channel: string, current: string | undef
   if (!index?.entries.length) return json({ error: "Channel not found" }, 404)
   const artifacts = await loadArtifacts(kv, channel, index.entries, current)
   if (!artifacts.length) return json({ error: "Channel not found" }, 404)
-  return updateResponse({ channel, artifacts })
+  return json({ channel, artifacts })
 }
 
 async function artifactName(kv: KVNamespace, channel: string, name: string, current: string | undefined) {
@@ -186,7 +187,7 @@ async function artifactName(kv: KVNamespace, channel: string, name: string, curr
   if (!entries.length) return json({ error: "Artifact not found" }, 404)
   const artifacts = await loadArtifacts(kv, channel, entries, current)
   if (!artifacts.length) return json({ error: "Artifact not found" }, 404)
-  return updateResponse({ channel, name, artifacts })
+  return json({ channel, name, artifacts })
 }
 
 async function loadArtifacts(
@@ -220,7 +221,7 @@ async function artifactDistribution(
 }
 
 function respondArtifact(artifact: Artifact, file?: string) {
-  if (!file) return updateResponse(artifact)
+  if (!file) return json(artifact)
   if (artifact.name === "desktop" && /^latest(?:-mac|-linux(?:-arm64)?)?\.yml$/.test(file)) {
     const value =
       isRecord(artifact.metadata) && isRecord(artifact.metadata.manifests)
@@ -413,23 +414,8 @@ async function syncManifest(
   // Write the manifest before updating the channel index so an index never points to an unwritten manifest.
   await kv.put(mKey, JSON.stringify(manifest))
 
-  // Only write index:<channel> when an entry from this transaction is missing from KV.
-  // This avoids KV's 1 write/sec/key limit on back-to-back publishes and prevents an earlier
-  // concurrent publish from clobbering a later publish's index entry.
-  const existingRaw = await kv.get(iKey, { cacheTtl: kvCacheTtl })
-  const parsed = existingRaw ? parseMetadata(existingRaw) : undefined
-  const existingEntries =
-    isRecord(parsed) && Array.isArray(parsed.entries) ? (parsed.entries as ChannelIndexEntry[]) : []
-  const present = new Set(existingEntries.map((entry) => `${entry.name}/${entry.distribution}`))
-  if (channelRows.some((entry) => !present.has(`${entry.name}/${entry.distribution}`))) {
-    const merged = new Map<string, ChannelIndexEntry>()
-    for (const entry of existingEntries) merged.set(`${entry.name}/${entry.distribution}`, entry)
-    for (const entry of channelRows) {
-      merged.set(`${entry.name}/${entry.distribution}`, { name: entry.name, distribution: entry.distribution })
-    }
-    const nextRaw = JSON.stringify({ entries: [...merged.values()].sort(compareEntries) } satisfies ChannelIndex)
-    if (nextRaw !== existingRaw) await kv.put(iKey, nextRaw)
-  }
+  const nextIndex = mergeChannelIndex(await kv.get(iKey, { cacheTtl: kvCacheTtl }), channelRows)
+  if (nextIndex !== undefined) await kv.put(iKey, nextIndex)
 
   reads.delete(mKey)
   reads.delete(iKey)
@@ -546,14 +532,6 @@ function validIdentifier(input: unknown): input is string {
 
 function validVersion(input: unknown): input is string {
   return typeof input === "string" && version.test(input)
-}
-
-function isRecord(input: unknown): input is Record<string, unknown> {
-  return typeof input === "object" && input !== null && !Array.isArray(input)
-}
-
-function updateResponse(value: unknown) {
-  return json(value, 200, { "Cache-Control": "no-store" })
 }
 
 function json(value: unknown, status = 200, headers?: HeadersInit) {

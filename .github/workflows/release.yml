@@ -35,10 +35,11 @@ on:
         required: false
         type: string
       minimum:
-        description: "Set or clear this release as the minimum version on latest (optional)"
+        description: "Keep, set, or clear this release as the minimum version on latest"
         required: false
+        default: keep
         type: choice
-        options: [set, clear]
+        options: [keep, set, clear]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ (inputs.bump || inputs.version) && 'release' || 'build' }}

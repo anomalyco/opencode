@@ -3,7 +3,14 @@ import { afterAll, expect, setSystemTime, spyOn, test } from "bun:test"
 import { readdirSync, readFileSync } from "node:fs"
 import path from "node:path"
 import worker, { allowedChannels, applyPublish, validGitHubClaims, type GitHubClaims } from "../src/index"
-import { buildManifestEntries, indexKey, manifestKey, selectActiveAndMinimum, type ArtifactRow } from "../src/manifest"
+import {
+  buildManifestEntries,
+  indexKey,
+  manifestKey,
+  mergeChannelIndex,
+  selectActiveAndMinimum,
+  type ArtifactRow,
+} from "../src/manifest"
 
 type Env = Parameters<typeof worker.fetch>[1]
 
@@ -646,6 +653,15 @@ test("KV written by publish sequence equals buildManifestEntries over the same D
     channel: "latest",
     name: "desktop",
     distribution: "github",
+    version: "1.0.0",
+    metadata: desktop("1.0.0"),
+  })
+  const firstCreated = JSON.parse(h.kv.store.get(manifestKey("latest", "desktop", "github")) ?? "{}").active
+    .time_created
+  await pub({
+    channel: "latest",
+    name: "desktop",
+    distribution: "github",
     version: "2.0.0",
     metadata: desktop("2.0.0"),
   })
@@ -656,6 +672,10 @@ test("KV written by publish sequence equals buildManifestEntries over the same D
     version: "1.0.0",
     metadata: desktop("1.0.0"),
   })
+  const rolledBack = JSON.parse(h.kv.store.get(manifestKey("latest", "desktop", "github")) ?? "{}").active
+  expect(rolledBack.version).toBe("1.0.0")
+  expect(rolledBack.time_created).toBe(firstCreated)
+  expect(rolledBack.time_updated).toBeGreaterThan(firstCreated)
   await pub(
     { channel: "beta", name: "cli", distribution: "npm", version: "0.0.0-beta-7", metadata: {} },
     publishClaims("refs/heads/beta", "push"),
@@ -667,6 +687,36 @@ test("KV written by publish sequence equals buildManifestEntries over the same D
 
   const rebuilt = new Map(buildManifestEntries(db.activeAndMinimumRows()).map((entry) => [entry.key, entry.value]))
   expect(Object.fromEntries(h.kv.store)).toEqual(Object.fromEntries(rebuilt))
+})
+
+test("mergeChannelIndex skips writes when indexed, preserves concurrent entries, and heals malformed KV values", () => {
+  const existing = JSON.stringify({
+    entries: [
+      { name: "cli", distribution: "npm" },
+      { name: "desktop", distribution: "opencode" },
+    ],
+  })
+  expect(mergeChannelIndex(existing, [{ name: "cli", distribution: "npm" }])).toBeUndefined()
+  expect(mergeChannelIndex(null, [{ name: "cli", distribution: "npm" }])).toBe(
+    JSON.stringify({ entries: [{ name: "cli", distribution: "npm" }] }),
+  )
+  expect(mergeChannelIndex(existing, [{ name: "cli", distribution: "aur" }])).toBe(
+    JSON.stringify({
+      entries: [
+        { name: "cli", distribution: "aur" },
+        { name: "cli", distribution: "npm" },
+        { name: "desktop", distribution: "opencode" },
+      ],
+    }),
+  )
+  expect(mergeChannelIndex("{corrupt", [{ name: "cli", distribution: "npm" }])).toBe(
+    JSON.stringify({ entries: [{ name: "cli", distribution: "npm" }] }),
+  )
+  expect(
+    mergeChannelIndex(JSON.stringify({ entries: [{ name: "cli", distribution: 123 }, "bad"] }), [
+      { name: "cli", distribution: "npm" },
+    ]),
+  ).toBe(JSON.stringify({ entries: [{ name: "cli", distribution: "npm" }] }))
 })
 
 test("differential parity: MANIFEST_READS=d1 and MANIFEST_READS=kv return byte-for-byte identical responses across edge-case matrix", async () => {

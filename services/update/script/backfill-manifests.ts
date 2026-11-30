@@ -50,11 +50,16 @@ entries.forEach((entry) => console.log(`  ${entry.key} (${entry.value.length} by
 if (verify) {
   const mismatches: string[] = []
   for (const entry of entries) {
-    const actual = await wrangler(["kv", "key", "get", entry.key, ...targetArgs, locationFlag]).catch(() => undefined)
-    if (actual !== entry.value)
-      mismatches.push(
-        `${entry.key}: expected ${entry.value.length}B, got ${actual === undefined ? "missing" : actual.length + "B"}`,
-      )
+    const actual = await wrangler(["kv", "key", "get", entry.key, ...targetArgs, locationFlag]).catch(
+      (error: unknown) => (error instanceof Error ? error : new Error(String(error))),
+    )
+    if (actual instanceof Error) {
+      mismatches.push(`${entry.key}: ${actual.message.replace(/\s+/g, " ").trim()}`)
+      continue
+    }
+    if (actual !== entry.value) {
+      mismatches.push(`${entry.key}: expected ${entry.value.length}B, got ${actual.length}B`)
+    }
   }
   if (mismatches.length) {
     console.error("KV does not match D1:\n" + mismatches.map((line) => `  ${line}`).join("\n"))
