@@ -727,6 +727,11 @@
   padding: 10px 12px;
 }
 
+/* Give tool-result image strips a full row-step of breathing room below the trigger row. */
+[data-timeline="next"] [data-component="tool-result-images"] {
+  padding-top: var(--timeline-gap-s);
+}
+
 /* Give the Script row's </> code button 4px more breathing room from the row text. */
 [data-timeline="next"] [data-component="script-tool-row"] [data-slot="basic-tool-action"] {
   margin-inline-start: 4px;

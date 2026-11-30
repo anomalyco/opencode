@@ -222,12 +222,12 @@ export function ContextGroup(props: {
                           ·
                         </span>
                         <Show when={value().others.length > 0}>
-                          <span data-slot="context-tool-group-detail">{value().others.join(", ")}</span>
+                          <span data-slot="context-tool-group-detail">
+                            {value().others.join(", ")}
+                            {(value().otherChips?.length ?? 0) > 0 ? "," : ""}
+                          </span>
                         </Show>
                         <Show when={(value().otherChips?.length ?? 0) > 0}>
-                          <Show when={value().others.length > 0}>
-                            <span data-slot="context-tool-group-detail">,</span>
-                          </Show>
                           <span data-slot="context-tool-group-detail">{i18n.t("ui.timeline.activity.usedOther")}</span>
                           <For each={value().otherChips ?? []}>{(ns) => <NamespaceChip name={ns} />}</For>
                         </Show>
