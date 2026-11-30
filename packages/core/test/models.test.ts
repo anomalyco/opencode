@@ -1580,4 +1580,26 @@ describe("ModelsDev Service", () => {
       }
     }),
   )
+
+  it.effect("refresh() ignores an empty catalog and skips If-None-Match without a digest", () =>
+    Effect.gen(function* () {
+      const cache = makeCache()
+      writeCache(cache, fixture, 0)
+      const state = yield* Ref.make<MockState>({ ...initialState, body: "{}" })
+
+      yield* Effect.gen(function* () {
+        const svc = yield* ModelsDev.Service
+        yield* TestClock.adjust("6 minutes")
+        yield* svc.refresh(false)
+        expect((yield* Ref.get(state)).calls).toHaveLength(1)
+        expect(yield* svc.get()).toEqual(fixtureSnapshot)
+
+        cache.values.set(metaKey, { updatedAt: 0, etag: 'W/"orphan"' })
+        yield* Ref.update(state, (s) => ({ ...s, calls: [], body: JSON.stringify(fixture2) }))
+        yield* svc.refresh(false)
+        expect((yield* Ref.get(state)).calls.map((call) => call.ifNoneMatch)).toEqual([undefined])
+        expect(yield* svc.get()).toEqual(fixture2Snapshot)
+      }).pipe(Effect.provide(buildLayer(state, cache)))
+    }),
+  )
 })
