@@ -102,7 +102,8 @@ pub fn poll(s: &mut dyn SettingsHost, tx: &mut Tx) -> bool {
                 return false;
             }
             if !expanded {
-                let in_console = console_group(s).is_some_and(|cg| cg.ids.contains(&provider));
+                let has_paid = s.models().iter().any(|m| m.provider == provider && m.speed.is_none() && !m.free);
+                let in_console = has_paid && console_group(s).is_some_and(|cg| cg.ids.contains(&provider));
                 if in_console {
                     Folds::expand(s, &[CONSOLE_GROUP_KEY, provider.as_str()]);
                 } else {
@@ -227,9 +228,14 @@ fn toggle_model_visibility(s: &mut dyn SettingsHost, key: &str, visible: bool, t
     s.set_model_visibility(key, visible);
 }
 
-fn set_provider_visibility(s: &mut dyn SettingsHost, provider: &str, visible: bool, tx: &mut Tx) {
+fn set_provider_visibility(s: &mut dyn SettingsHost, provider: &str, visible: bool, free: bool, tx: &mut Tx) {
     tx.instant();
-    let keys: Vec<String> = s.models().iter().filter(|m| m.provider == provider && m.speed.is_none()).map(|m| m.key.clone()).collect();
+    let keys: Vec<String> = s
+        .models()
+        .iter()
+        .filter(|m| m.provider == provider && m.speed.is_none() && m.free == free)
+        .map(|m| m.key.clone())
+        .collect();
     for key in keys {
         s.set_model_visibility(&key, visible);
     }
@@ -237,10 +243,10 @@ fn set_provider_visibility(s: &mut dyn SettingsHost, provider: &str, visible: bo
 
 pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     let searching = !s.settings_pages().search.text.trim().is_empty();
-    let groups = groups(s);
+    let split = opencode_kit::model::split_free_models(groups(s));
     let managed = console_group(s);
     let mut body = col().key("settings-models").w_full().gap(12.0);
-    if groups.is_empty() {
+    if split.groups.is_empty() && split.free.is_none() {
         let status = if searching {
             tab_no_results(p, "settings-models-empty", &s.settings_pages().search.text)
         } else {
@@ -249,20 +255,29 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
         body = body.child(status);
     } else {
         let mut emitted_console = false;
-        for (provider, models) in &groups {
+        for g in &split.groups {
             if let Some(cg) = &managed
-                && cg.ids.contains(provider)
+                && cg.ids.contains(&g.category)
             {
                 if !emitted_console {
                     emitted_console = true;
-                    let nested: Vec<(&String, &Vec<&Model>)> = groups.iter().filter(|(id, _)| cg.ids.contains(id)).map(|(id, ms)| (id, ms)).collect();
+                    let nested: Vec<(&String, &Vec<&Model>)> = split
+                        .groups
+                        .iter()
+                        .filter(|x| cg.ids.contains(&x.category))
+                        .map(|x| (&x.category, &x.items))
+                        .collect();
                     let open = searching || !s.settings_pages().collapsed.get(s).contains(CONSOLE_GROUP_KEY);
                     body = body.child(console_section(s, p, cg, &nested, open, searching));
                 }
                 continue;
             }
-            let open = searching || !s.settings_pages().collapsed.get(s).contains(provider);
-            body = body.child(group(s, p, provider, models, open, searching));
+            let open = searching || !s.settings_pages().collapsed.get(s).contains(&g.category);
+            body = body.child(group(s, p, &g.category, &g.items, false, open, searching));
+        }
+        if let Some(free) = &split.free {
+            let open = searching || !s.settings_pages().collapsed.get(s).contains(&free.category);
+            body = body.child(group(s, p, &free.category, &free.items, true, open, searching));
         }
     }
     let head = col()
@@ -430,8 +445,8 @@ fn console_provider_card<H: SettingsHost + PopupHost + 'static>(
                 .item(Item::new("disable", t!("settings.models.disableAll")));
             let pid = provider_for_menu.clone();
             popup::open(s, menu, anchor_click.clone(), tx, move |s: &mut H, picked, tx| match picked {
-                Some("enable") => set_provider_visibility(s, &pid, true, tx),
-                Some("disable") => set_provider_visibility(s, &pid, false, tx),
+                Some("enable") => set_provider_visibility(s, &pid, true, false, tx),
+                Some("disable") => set_provider_visibility(s, &pid, false, false, tx),
                 _ => {}
             });
         })
@@ -468,16 +483,17 @@ fn console_provider_card<H: SettingsHost + PopupHost + 'static>(
 }
 
 /// A direct provider's section: its header folds it; its models in a catalog list with their switches.
-fn group<H: SettingsHost + 'static>(s: &H, p: &Pal, provider: &str, models: &[&Model], open: bool, searching: bool) -> El {
-    // Only the keyless catalog is free; a Zen key or Console account keeps the provider's own name (`provider-group.tsx:96-99`).
-    let name = if provider == "opencode" && models.iter().all(|m| m.free) {
+fn group<H: SettingsHost + 'static>(s: &H, p: &Pal, category: &str, models: &[&Model], free: bool, open: bool, searching: bool) -> El {
+    let provider_id = models.first().map_or(category, |m| m.provider.as_str());
+    // Free models sit in their own section labeled "OpenCode Free"; paid providers keep their own name (`provider-group.tsx:106-107`).
+    let name = if free {
         t!("provider.connect.opencode.freeName").to_owned()
     } else {
-        models.first().map_or_else(|| provider.to_owned(), |m| m.group.clone())
+        models.first().map_or_else(|| category.to_owned(), |m| m.group.clone())
     };
-    let trigger = section_header_trigger::<H>(p, &format!("settings-models-trigger-{provider}"), provider.to_owned(), widgets::provider_mark(provider, p.icon), name, None, open, searching);
+    let trigger = section_header_trigger::<H>(p, &format!("settings-models-trigger-{category}"), category.to_owned(), widgets::provider_mark(provider_id, p.icon), name, None, open, searching);
     let mut section = col()
-        .key(format!("settings-models-provider-{provider}"))
+        .key(format!("settings-models-provider-{category}"))
         .w_full()
         .gap(12.0)
         .pb(if open { 12.0 } else { 0.0 })

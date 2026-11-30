@@ -11,7 +11,7 @@
 use rune::{El, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
-use super::{FAVORITES, Item, Kind, ModelAction, PickerHost, RECENT};
+use super::{FAVORITES, FREE, Item, Kind, ModelAction, PickerHost, RECENT};
 use crate::palette::{Elevate as _, Pal};
 use crate::popover as pop;
 use crate::style::INSTANT;
@@ -90,7 +90,14 @@ fn models<S: PickerHost>(s: &S, p: &Pal) -> El {
 /// A provider's section (`settings-models-provider`): its header over a `catalog` card.
 fn provider<S: PickerHost>(s: &S, p: &Pal, items: &[Item], selected: &str) -> El {
     let first = &items[0];
-    let name = if first.heading.is_empty() { first.group.clone() } else { first.heading.clone() };
+    let mark_id = if first.group == FREE { "opencode" } else { first.group.as_str() };
+    let name = if first.group == FREE {
+        opencode_i18n::t!("provider.connect.opencode.freeName").to_owned()
+    } else if first.heading.is_empty() {
+        first.group.clone()
+    } else {
+        first.heading.clone()
+    };
     let header = row()
         .key("header")
         .h(28.0)
@@ -100,7 +107,7 @@ fn provider<S: PickerHost>(s: &S, p: &Pal, items: &[Item], selected: &str) -> El
         .gap(4.0)
         .center_y()
         .child(row().size(20.0, 20.0).center().child(icon(&ic::CHEVRON_DOWN, 14.0).color(p.icon_muted)))
-        .child(row().gap(8.0).center_y().children(s.picker_provider_mark(p, &first.group)).child(text(name).font(GROUP).color(p.text)));
+        .child(row().gap(8.0).center_y().children(s.picker_provider_mark(p, mark_id)).child(text(name).font(GROUP).color(p.text)));
     let n = items.len();
     let card = items.iter().enumerate().fold(
         col().key("card").w_full().radius(8.0).fill(p.layer1).box_shadow(Pal::ring_in(p.border_muted)),

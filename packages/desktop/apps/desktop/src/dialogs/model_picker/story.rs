@@ -121,6 +121,70 @@ fn open(s: &mut App, _: &mut Play<App>) {
     }
 }
 
+fn seed_free_group_catalog(s: &mut App) {
+    use crate::connect::catalog::ProviderInfo;
+    use opencode_kit::integration::{Connection, Integration};
+
+    crate::open_scene(s);
+    s.finish_stream();
+    let efforts = serde_json::json!([{"id": "low"}, {"id": "high"}]);
+    let paid = |id: &str, provider: &str, name: &str| {
+        serde_json::json!({"id": id, "providerID": provider, "name": name, "variants": efforts, "cost": [{"input": 3.0}]})
+    };
+    let free = |id: &str, provider: &str, name: &str| {
+        serde_json::json!({"id": id, "providerID": provider, "name": name, "variants": efforts, "cost": [{"input": 0.0}]})
+    };
+    let models = serde_json::json!([
+        paid("kimi", "opencode-go", "Kimi K2.5"),
+        free("big-pickle", "opencode", "Big Pickle"),
+        paid("claude-opus", "opencode", "Claude Opus 4.6"),
+        paid("sonnet", "anthropic", "Claude Sonnet 4.6"),
+        paid("gemini", "console-google", "Gemini 3.1 Pro"),
+    ]);
+    let providers = serde_json::json!([
+        { "id": "opencode-go", "name": "NVIDIA / OpenCode Go", "integrationID": "opencode" },
+        { "id": "opencode", "name": "NVIDIA / OpenCode", "integrationID": "opencode" },
+        { "id": "anthropic", "name": "Anthropic", "integrationID": "anthropic" },
+        { "id": "console-google", "name": "NVIDIA / Google", "integrationID": "opencode" },
+    ]);
+    s.composer_ext.pickers.load_live(&models, &serde_json::json!([{"id": "build"}]));
+    s.composer_ext.pickers.load_providers(&providers);
+    s.composer_ext.pickers.prefs = Default::default();
+    s.composer.focused = false;
+    s.seed_catalogs(
+        vec![
+            Integration {
+                id: "opencode".into(),
+                name: "OpenCode".into(),
+                connections: vec![Connection { credential: true, id: "cred-nvidia".into(), label: "NVIDIA".into(), method: "oauth".into(), status: None }],
+                ..Default::default()
+            },
+            Integration { id: "anthropic".into(), name: "Anthropic".into(), ..Default::default() },
+        ],
+        vec![
+            ProviderInfo { id: "opencode-go".into(), name: "NVIDIA / OpenCode Go".into(), integration: Some("opencode".into()) },
+            ProviderInfo { id: "opencode".into(), name: "NVIDIA / OpenCode".into(), integration: Some("opencode".into()) },
+            ProviderInfo { id: "anthropic".into(), name: "Anthropic".into(), integration: Some("anthropic".into()) },
+            ProviderInfo { id: "console-google".into(), name: "NVIDIA / Google".into(), integration: Some("opencode".into()) },
+        ],
+    );
+}
+
 rune_register::register!(crate::stories::STORY_LIST: Story = [
     Story::composer("Pickers/Model picker", KEYS).variants(VARIANTS),
+]);
+
+rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
+    ("model-picker-free-group", |s| {
+        seed_free_group_catalog(s);
+        s.open_picker(Kind::Model);
+    }),
+    ("manage-models-free-group", |s| {
+        seed_free_group_catalog(s);
+        s.composer_ext.pickers.open_manage();
+    }),
+    ("settings-models-free-group", |s| {
+        seed_free_group_catalog(s);
+        s.open_settings_at(opencode_feature_settings::pages::Page::Models);
+    }),
 ]);

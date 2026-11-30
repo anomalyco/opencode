@@ -4,7 +4,7 @@
 use opencode_kit::model::{ModelRef, capitalize};
 use rune::{El, Key, KeyEvent, TextEdit, Tx};
 
-use super::{ADD_PROJECT_KEY, Choice, Effort, FAVORITES, Item, Kind, Model, ModelAction, Pickers, RECENT, Selection, grouped, hover, menu, search, speed};
+use super::{ADD_PROJECT_KEY, Choice, Effort, FAVORITES, FREE, Item, Kind, Model, ModelAction, Pickers, RECENT, Selection, hover, menu, search, speed};
 use super::hover::ModelHover;
 use crate::composer::ComposerHost;
 use crate::palette::Pal;
@@ -470,10 +470,24 @@ pub trait PickerHost: ComposerHost {
     }
 }
 
-/// The model list, as Desktop's (`select-dialog.tsx:561-585`, `:654-665`): with no search,
-/// Favorites then Recent lead it, each only when it has a model (with their provider after the
-/// name), and their models leave their provider's group, so none is listed twice. Recent is
-/// the models picked lately, nothing more.
+/// Groups `models` by provider id in the order each provider first appears.
+fn group_by_provider<'a>(models: Vec<&'a Model>) -> Vec<(String, Vec<&'a Model>)> {
+    let mut out: Vec<(String, Vec<&'a Model>)> = Vec::new();
+    for m in models {
+        match out.iter_mut().find(|(p, _)| *p == m.provider) {
+            Some((_, list)) => list.push(m),
+            None => out.push((m.provider.clone(), vec![m])),
+        }
+    }
+    out
+}
+
+/// The model list, as Desktop's (`packages/app/src/providers/models/picker-sections.ts`
+/// `pickerSections`, `select-dialog.tsx`): with no search, Favorites then Recent lead it, each
+/// only when it has a model (with their provider after the name), and their models leave their
+/// provider's group, so none is listed twice. Console workspace providers list together at the
+/// first managed provider's position (even when a search hides the workspace root). Free models
+/// leave their provider for a group of their own, always last (both when browsing and searching).
 ///
 /// A search lists what it finds, best first and ties by name as Desktop lists them, each
 /// provider's models together: [`search::score`] finds a typo as well as a word (t1389).
@@ -486,33 +500,67 @@ fn model_items(pk: &Pickers) -> Vec<Item> {
         key: m.key.clone(), label: m.name.clone(), group: group.to_owned(), heading: heading.to_owned(),
         note: if note { m.group.clone() } else { String::new() }, free: m.free, latest: m.latest,
     };
-    if !pk.search.text.trim().is_empty() {
+    let searching = !pk.search.text.trim().is_empty();
+    let (favorites, recent, raw_groups) = if searching {
         // A model's speeds are not rows of their own (`models.tsx` `listed`).
-        let mut hits: Vec<(i64, Item)> = pk.models.iter()
+        let mut hits: Vec<(i64, &Model)> = pk.models.iter()
             .filter(|m| m.speed.is_none() && pk.visible(m))
             .filter_map(|m| {
                 let fields = [m.name.as_str(), m.group.as_str(), m.provider.as_str(), m.id.as_str()];
-                search::score(&pk.search.text, &fields).map(|score| (score, item(m, &m.provider, &m.group, false)))
+                search::score(&pk.search.text, &fields).map(|score| (score, m))
             })
             .collect();
-        hits.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| rune::text::compare_names(&a.1.label, &b.1.label)));
-        return grouped(hits.into_iter().map(|(_, item)| item).collect());
+        hits.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| rune::text::compare_names(&a.1.name, &b.1.name)));
+        (Vec::new(), Vec::new(), group_by_provider(hits.into_iter().map(|(_, m)| m).collect()))
+    } else {
+        let prefs = &pk.prefs;
+        let find = |k: &String| pk.models.iter().find(|m| &m.key == k);
+        // Saved entries may name a model at any of its speeds; the lists show each model once
+        // (`models.tsx` `recent`, `favorite`).
+        let once = |keys: &[String]| keys.iter().map(|k| pk.standard_key(k)).fold(Vec::new(), |mut out: Vec<String>, k| { if !out.contains(&k) { out.push(k); } out });
+        let (favorites, recent) = (once(&prefs.favorites), once(&prefs.recent));
+        let recent: Vec<&Model> = recent.iter().filter(|k| !favorites.contains(k)).filter_map(find).collect();
+        let favorites: Vec<&Model> = favorites.iter().filter_map(find).collect();
+        let lead = |m: &Model| favorites.iter().chain(&recent).any(|x| x.key == m.key);
+        let mut rest: Vec<&Model> = pk.models.iter().filter(|m| m.speed.is_none() && pk.visible(m) && !lead(m)).collect();
+        rest.sort_by(|a, b| provider_rank(a).cmp(&provider_rank(b)).then_with(|| rune::text::compare_names(&a.name, &b.name)));
+        (favorites, recent, group_by_provider(rest))
+    };
+
+    let split = opencode_kit::model::split_free_models(raw_groups);
+    let managed = pk.console_provider_ids();
+    let first_managed = split.groups.iter().position(|g| managed.contains(&g.category));
+
+    let mut out: Vec<Item> = Vec::new();
+    for m in &favorites {
+        out.push(item(m, FAVORITES, opencode_i18n::t!("dialog.model.favorites"), true));
     }
-    let prefs = &pk.prefs;
-    let find = |k: &String| pk.models.iter().find(|m| &m.key == k);
-    // Saved entries may name a model at any of its speeds; the lists show each model once
-    // (`models.tsx` `recent`, `favorite`).
-    let once = |keys: &[String]| keys.iter().map(|k| pk.standard_key(k)).fold(Vec::new(), |mut out: Vec<String>, k| { if !out.contains(&k) { out.push(k); } out });
-    let (favorites, recent) = (once(&prefs.favorites), once(&prefs.recent));
-    let recent: Vec<&Model> = recent.iter().filter(|k| !favorites.contains(k)).filter_map(find).collect();
-    let favorites: Vec<&Model> = favorites.iter().filter_map(find).collect();
-    let lead = |m: &Model| favorites.iter().chain(&recent).any(|x| x.key == m.key);
-    let mut rest: Vec<&Model> = pk.models.iter().filter(|m| m.speed.is_none() && pk.visible(m) && !lead(m)).collect();
-    rest.sort_by(|a, b| provider_rank(a).cmp(&provider_rank(b)).then_with(|| rune::text::compare_names(&a.name, &b.name)));
-    grouped(favorites.iter().map(|m| item(m, FAVORITES, opencode_i18n::t!("dialog.model.favorites"), true))
-        .chain(recent.iter().map(|m| item(m, RECENT, opencode_i18n::t!("dialog.model.recent"), true)))
-        .chain(rest.into_iter().map(|m| item(m, &m.provider, &m.group, false)))
-        .collect())
+    for m in &recent {
+        out.push(item(m, RECENT, opencode_i18n::t!("dialog.model.recent"), true));
+    }
+    for (idx, group) in split.groups.iter().enumerate() {
+        if !managed.contains(&group.category) {
+            for m in &group.items {
+                out.push(item(m, &m.provider, &m.group, false));
+            }
+            continue;
+        }
+        if Some(idx) != first_managed {
+            continue;
+        }
+        for mg in split.groups.iter().filter(|g| managed.contains(&g.category)) {
+            for m in &mg.items {
+                out.push(item(m, &m.provider, &m.group, false));
+            }
+        }
+    }
+    if let Some(free) = split.free {
+        let heading = opencode_i18n::t!("dialog.model.group.free");
+        for m in free.items {
+            out.push(item(m, FREE, heading, false));
+        }
+    }
+    out
 }
 
 /// Desktop's `popularProviders` (`providers/catalog/order.ts`), which lead the list in this order.

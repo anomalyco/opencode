@@ -338,6 +338,7 @@
   "dialog.model.empty": "No model results",
   "dialog.model.favorite": "Favorite",
   "dialog.model.favorites": "Favorites",
+  "dialog.model.group.free": "Free",
   "dialog.model.hint.navigate": "Navigate",
   "dialog.model.hint.select": "Select",
   "dialog.model.manage": "Manage models",

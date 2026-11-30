@@ -20,6 +20,15 @@ pub struct Manage {
     pub menu: Option<String>,
 }
 
+struct ManageSection<'a> {
+    /// Collapse/menu/element key (`provider` or `FREE_GROUP_KEY`, `picker-sections.ts`).
+    category: String,
+    /// Underlying provider id (`"opencode"` for the free section).
+    provider_id: String,
+    free: bool,
+    models: Vec<&'a Model>,
+}
+
 /// `dialog-title` and `dialog-description` as `.search-dialog` sets them (`shell/search-list.css`,
 /// `#64882`): 13 on 20 at 440 in `text-base`, the description muted.
 const TITLE: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04);
@@ -37,9 +46,10 @@ impl super::Pickers {
         self.manage = None;
     }
 
-    /// Every model the query finds by provider, name or id (`manage.tsx:48-68`), each provider's
-    /// together by name, the providers in Desktop's order.
-    fn manage_groups(&self) -> Vec<(String, Vec<&Model>)> {
+    /// Every model the query finds by provider, name or id (`manage.tsx:48-68`,
+    /// `provider-group.tsx`), grouped by provider in Desktop's order with Console workspace
+    /// providers kept together and free models split into a section of their own, last.
+    fn manage_sections(&self) -> Vec<ManageSection<'_>> {
         let query = self.manage.as_ref().map_or("", |m| m.search.text.as_str()).trim().to_owned();
         // A model's speeds are not entries of their own (`settings/models/models.tsx` `listed`).
         let mut models: Vec<&Model> = self.models.iter()
@@ -54,7 +64,42 @@ impl super::Pickers {
                 _ => groups.push((m.provider.clone(), vec![m])),
             }
         }
-        groups
+        let split = opencode_kit::model::split_free_models(groups);
+        let managed = self.console_provider_ids();
+        let first_managed = split.groups.iter().position(|g| managed.contains(&g.category));
+        let mut sections: Vec<ManageSection<'_>> = Vec::new();
+        for (idx, group) in split.groups.iter().enumerate() {
+            if !managed.contains(&group.category) {
+                sections.push(ManageSection {
+                    category: group.category.clone(),
+                    provider_id: group.items[0].provider.clone(),
+                    free: false,
+                    models: group.items.clone(),
+                });
+                continue;
+            }
+            if Some(idx) != first_managed {
+                continue;
+            }
+            for mg in split.groups.iter().filter(|g| managed.contains(&g.category)) {
+                sections.push(ManageSection {
+                    category: mg.category.clone(),
+                    provider_id: mg.items[0].provider.clone(),
+                    free: false,
+                    models: mg.items.clone(),
+                });
+            }
+        }
+        if let Some(free) = split.free {
+            let provider_id = free.items[0].provider.clone();
+            sections.push(ManageSection {
+                category: free.category,
+                provider_id,
+                free: true,
+                models: free.items,
+            });
+        }
+        sections
     }
 
     fn set_shown(&mut self, keys: Vec<String>, shown: bool) {
@@ -66,7 +111,7 @@ impl super::Pickers {
 pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
     let pk = s.pickers();
     let Some(m) = &pk.manage else { return Vec::new() };
-    let groups = pk.manage_groups();
+    let sections = pk.manage_sections();
     let searching = !m.search.text.trim().is_empty();
 
     let field = crate::style::field(&m.search, UI)
@@ -99,7 +144,7 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
         .child(rune::hairline(p.border).key("manage-models-rule").w_full().mx(-8.0));
 
     let mut body = col().key("manage-models-list").w_full().px(8.0).pb(8.0).gap(8.0);
-    if groups.is_empty() {
+    if sections.is_empty() {
         let mut status = row().key("manage-models-empty").w_full().min_h(120.0).gap(4.0).center()
             .child(text(opencode_i18n::t!("dialog.model.empty")).font(UI).color(p.muted));
         if searching {
@@ -109,18 +154,24 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
     }
     let open_menu = m.menu.clone();
     let mut menu_keys: Option<(String, Vec<String>)> = None;
-    for (provider, models) in &groups {
-        let open = searching || !m.collapsed.contains(provider);
-        let menu_here = open_menu.as_deref() == Some(provider.as_str());
+    for sec in &sections {
+        let open = searching || !m.collapsed.contains(&sec.category);
+        let menu_here = open_menu.as_deref() == Some(sec.category.as_str());
         if menu_here {
-            menu_keys = Some((provider.clone(), models.iter().map(|m| m.key.clone()).collect()));
+            // `packages/app/src/providers/models/manage.tsx:34-40`: toggling a section's visibility
+            // scopes strictly to that provider's paid (`free == false`) or free (`free == true`) models.
+            let keys: Vec<String> = pk.models.iter()
+                .filter(|x| x.speed.is_none() && x.provider == sec.provider_id && x.free == sec.free)
+                .map(|x| x.key.clone())
+                .collect();
+            menu_keys = Some((sec.category.clone(), keys));
         }
         // `provider-model-group` (`settings.css`): `bg-layer-01`, 8 pt radius, inset 0.5 pt `border-muted`.
-        let mut section = col().key(format!("manage-provider-{provider}")).w_full().radius(8.0)
+        let mut section = col().key(format!("manage-provider-{}", sec.category)).w_full().radius(8.0)
             .fill(p.layer1).box_shadow(Pal::ring_in(p.border_muted)).clip_soft(0.0);
-        section = section.child(header::<S>(p, provider, models, open, searching, menu_here));
+        section = section.child(header::<S>(p, &sec.category, &sec.models, sec.free, open, searching, menu_here));
         if open {
-            section = section.child(rows::<S>(s, p, models));
+            section = section.child(rows::<S>(s, p, &sec.models));
         }
         body = body.child(section);
     }
@@ -185,10 +236,14 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
 
 /// A provider's header (`provider-group.tsx:222-270`, `manage.css:34-60`): icon, name, chevron to
 /// the right of the name, and an `outline-dots` menu trigger pinned 16 pt from the end.
-fn header<S: PickerHost>(p: &Pal, provider: &str, models: &[&Model], open: bool, searching: bool, menu_open: bool) -> El {
-    let name = models.first().map_or(provider.to_owned(), |m| m.group.clone());
+fn header<S: PickerHost>(p: &Pal, category: &str, models: &[&Model], free: bool, open: bool, searching: bool, menu_open: bool) -> El {
+    let name = if free {
+        opencode_i18n::t!("provider.connect.opencode.freeName").to_owned()
+    } else {
+        models.first().map_or(category.to_owned(), |m| m.group.clone())
+    };
     let first = models.first().map_or(String::new(), |m| m.key.clone());
-    let fold = provider.to_owned();
+    let fold = category.to_owned();
     let mut trigger = row().key("trigger").role("button").expanded(open).label(format!("{name} models")).w_full().min_h(36.0)
         .pl(12.0).pr(40.0).center_y().radius(6.0)
         .child(row().key("label").gap(8.0).center_y().shrink().min_w(0.0)
@@ -205,9 +260,9 @@ fn header<S: PickerHost>(p: &Pal, provider: &str, models: &[&Model], open: bool,
             }
         });
     }
-    let menu_id = provider.to_owned();
+    let menu_id = category.to_owned();
     let more = el()
-        .key(format!("manage-more-{provider}"))
+        .key(format!("manage-more-{category}"))
         .role("button")
         .label_static(opencode_i18n::t!("common.moreOptions"))
         .expanded(menu_open)

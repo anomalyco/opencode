@@ -13,7 +13,7 @@ use opencode_kit::model::capitalize;
 use rune::{El, Icon, Span, Spring, Transition, Tx, col, el, icon, rich, row, text};
 use rune_theme_opencode::icons as ic;
 
-use super::{FAVORITES, Item, Kind, ModelAction, PickerHost, flyout, hover};
+use super::{FAVORITES, FREE, Item, Kind, ModelAction, PickerHost, flyout, hover};
 use crate::palette::{Elevate as _, Pal};
 use crate::popover::{self as pop, LIST};
 use crate::style::UI;
@@ -137,11 +137,13 @@ fn model_row<S: PickerHost>(s: &S, p: &Pal, item: &Item, lit: bool, selected: bo
         None => text(item.label.clone()),
     };
     let starred = item.group != FAVORITES && s.pickers().prefs.is_favorite(&key);
+    // The Free group's header already says so (`select-dialog.tsx:1136`).
+    let show_free_badge = item.free && item.group != FREE;
     let words = row().key("name").grow(1.0).shrink().min_w(0.0).gap(6.0).center_y()
         .child(name.key("label").font(UI).color(p.text).shrink().truncate())
         .children(starred.then(|| favorite_star(p)))
         .children((!item.note.is_empty()).then(|| text(item.note.clone()).key("note").font(UI).color(p.faint).shrink().truncate()))
-        .children(item.free.then(|| pop::badge(p, opencode_i18n::t!("model.tag.free"))))
+        .children(show_free_badge.then(|| pop::badge(p, opencode_i18n::t!("model.tag.free"))))
         .children(item.latest.then(|| pop::badge(p, opencode_i18n::t!("model.tag.latest"))));
     let budget = s.model_budget(&key);
     let effort_label = lit.then(|| {
@@ -162,7 +164,7 @@ fn model_row<S: PickerHost>(s: &S, p: &Pal, item: &Item, lit: bool, selected: bo
     if !item.note.is_empty() {
         desc_parts.push(&item.note);
     }
-    if item.free {
+    if show_free_badge {
         desc_parts.push(opencode_i18n::t!("model.tag.free"));
     }
     if item.latest {
