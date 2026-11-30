@@ -65,7 +65,6 @@ const discovery = Effect.gen(function* () {
       model.name = "GPT-5"
       model.limit = { context: 400_000, output: 128_000 }
     })
-    draft.models.update(Provider.ID.openrouter, Model.ID.make("openai/gpt-5-chat"), () => {})
     draft.models.update(Provider.ID.openrouter, Model.ID.make("google/imagen-4"), (model) => {
       model.type = "image"
       model.package = "@opencode/ai/providers/openrouter/images"
@@ -116,48 +115,12 @@ describe("OpenRouterPlugin", () => {
     }),
   )
 
-  it.effect("filters OpenRouter's gpt-5 chat alias", () =>
-    Effect.gen(function* () {
-      const catalog = yield* Provider.Service
-      const models = yield* Model.Service
-      yield* catalog.transform((catalog) => {
-        catalog.update(Provider.ID.openrouter, (provider) => {
-          provider.package = "@opencode/ai/providers/openrouter"
-        })
-        catalog.update(Provider.ID.openai, () => {})
-        catalog.models.update(Provider.ID.openrouter, Model.ID.make("openai/gpt-5-chat"), () => {})
-        catalog.models.update(Provider.ID.openrouter, Model.ID.make("openai/gpt-5"), () => {})
-        catalog.models.update(Provider.ID.openai, Model.ID.make("openai/gpt-5-chat"), () => {})
-      })
-      yield* addPlugin()
-
-      expect((yield* models.get(Provider.ID.openrouter, Model.ID.make("openai/gpt-5-chat")))?.enabled).toBe(false)
-      expect((yield* models.get(Provider.ID.openrouter, Model.ID.make("openai/gpt-5")))?.enabled).toBe(true)
-      expect((yield* models.get(Provider.ID.openai, Model.ID.make("openai/gpt-5-chat")))?.enabled).toBe(true)
-    }),
-  )
-
-  it.effect("does not disable gpt-5-chat-latest for non-OpenRouter providers", () =>
-    Effect.gen(function* () {
-      const catalog = yield* Provider.Service
-      const models = yield* Model.Service
-      yield* catalog.transform((catalog) => {
-        catalog.update(Provider.ID.make("custom-openrouter"), () => {})
-        catalog.models.update(Provider.ID.make("custom-openrouter"), Model.ID.make("gpt-5-chat-latest"), () => {})
-      })
-      yield* addPlugin()
-      expect(
-        (yield* models.get(Provider.ID.make("custom-openrouter"), Model.ID.make("gpt-5-chat-latest")))?.enabled,
-      ).toBe(true)
-    }),
-  )
-
   it.effect("filters OpenRouter models via /models/user while keeping catalog metadata", () =>
     withEnv({ OPENROUTER_API_KEY: undefined }, () =>
       Effect.gen(function* () {
         const fixture = yield* discovery
         fixture.remote.body = {
-          data: [{ id: "anthropic/claude-sonnet-4-6" }, { id: "openai/gpt-5-chat" }, { id: "google/imagen-4" }, { id: 42 }],
+          data: [{ id: "anthropic/claude-sonnet-4-6" }, { id: "google/imagen-4" }, { id: 42 }],
         }
         yield* keyCredential("sk-or-test")
         yield* fixture.install
@@ -175,13 +138,12 @@ describe("OpenRouterPlugin", () => {
             "user-agent": expect.any(String),
           },
         })
-        expect(yield* openrouterModelIDs).toEqual(["anthropic/claude-sonnet-4-6", "openai/gpt-5-chat"])
+        expect(yield* openrouterModelIDs).toEqual(["anthropic/claude-sonnet-4-6"])
         expect(yield* fixture.models.get(Provider.ID.openrouter, Model.ID.make("anthropic/claude-sonnet-4-6"))).toMatchObject({
           name: "Claude Sonnet 4.6",
           limit: { context: 1_000_000, output: 128_000 },
           enabled: true,
         })
-        expect((yield* fixture.models.get(Provider.ID.openrouter, Model.ID.make("openai/gpt-5-chat")))?.enabled).toBe(false)
         expect((yield* fixture.models.available(["image"])).map((model) => model.id)).toEqual([Model.ID.make("google/imagen-4")])
         expect(yield* fixture.models.get(Provider.ID.openai, Model.ID.make("gpt-5"))).toBeDefined()
       }),
@@ -267,11 +229,7 @@ describe("OpenRouterPlugin", () => {
         yield* fixture.install
         yield* drain
 
-        expect(yield* openrouterModelIDs).toEqual([
-          "anthropic/claude-sonnet-4-6",
-          "openai/gpt-5",
-          "openai/gpt-5-chat",
-        ])
+        expect(yield* openrouterModelIDs).toEqual(["anthropic/claude-sonnet-4-6", "openai/gpt-5"])
       }),
     ),
   )

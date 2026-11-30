@@ -5,7 +5,6 @@ import { App } from "../../app.js"
 import { Config } from "../../config.js"
 import { Integration } from "../../integration.js"
 import { IntegrationConnection } from "../../integration/connection.js"
-import { Model } from "../../model.js"
 import { Provider } from "../../provider.js"
 import { SharedCache } from "../../shared-cache.js"
 import type { PluginInternal } from "../internal.js"
@@ -17,9 +16,6 @@ const integrationID = Integration.ID.make("openrouter")
 const openrouterPackage = "@opencode/ai/providers/openrouter"
 const defaultBaseURL = "https://openrouter.ai/api/v1"
 const referer = { "HTTP-Referer": "https://opencode.ai/", "X-Title": "opencode" }
-// These are OpenRouter-specific OpenAI chat aliases that do not work on the generic path. Keep custom providers
-// with matching IDs untouched.
-const disabledModels = [Model.ID.make("gpt-5-chat-latest"), Model.ID.make("openai/gpt-5-chat")]
 
 const UserModelsResponse = Schema.Struct({ data: Schema.Array(Schema.Unknown) })
 const decodeUserModel = Schema.decodeUnknownOption(Schema.Struct({ id: Schema.NonEmptyString }))
@@ -83,21 +79,11 @@ export const OpenRouterPlugin = define({
 
     yield* ctx.model.transform((models) => {
       const allowed = discovered.current
-      if (allowed) {
-        // Narrowing here rather than in the provider catalog keeps every catalog model available as the base
-        // of a model the user configures explicitly; ConfigProviderPlugin reapplies those after this transform.
-        for (const model of models.provider.get(Provider.ID.openrouter)?.models.values() ?? []) {
-          if (!allowed.has(model.modelID ?? model.id)) models.remove(Provider.ID.openrouter, model.id)
-        }
-      }
-      for (const item of models.provider.list()) {
-        if (item.provider.package !== openrouterPackage) continue
-        for (const modelID of disabledModels) {
-          if (!models.get(item.provider.id, modelID)) continue
-          models.update(item.provider.id, modelID, (model) => {
-            model.enabled = false
-          })
-        }
+      if (!allowed) return
+      // Narrowing here rather than in the provider catalog keeps every catalog model available as the base
+      // of a model the user configures explicitly; ConfigProviderPlugin reapplies those after this transform.
+      for (const model of models.provider.get(Provider.ID.openrouter)?.models.values() ?? []) {
+        if (!allowed.has(model.modelID ?? model.id)) models.remove(Provider.ID.openrouter, model.id)
       }
     })
   }),
