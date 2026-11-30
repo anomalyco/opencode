@@ -130,7 +130,10 @@ pub fn reasoning_at<S: TimelineHost>(s: &S, p: &Pal, key: &str, parts: &[Thought
     if open && has_details {
         let md = |part: &ThoughtPart| {
             let style = markdown_style(p, p.muted, content_w() - 48.0).body_font(THOUGHT).heading_font(1, THOUGHT).heading_font(2, THOUGHT).heading_font(3, THOUGHT).heading_font(4, THOUGHT);
-            markdown_styled::<S, (&[Range<usize>], rune_kit::Highlight)>(p, part.body, fade, part.streaming, style, Vec::new(), Vec::new(), None, &[], None, None)
+            // Finished thoughts skip per-paragraph word reveal; only a live streaming part fades
+            // in newly arriving tokens, while the whole expanded section fades in at once below.
+            let reveal = if part.streaming { fade } else { 0.0 };
+            markdown_styled::<S, (&[Range<usize>], rune_kit::Highlight)>(p, part.body, reveal, part.streaming, style, Vec::new(), Vec::new(), None, &[], None, None)
         };
         // One thought is its words; several stand a paragraph apart, an empty one left out unless
         // the model is writing it (`thought.tsx:73-83`).
@@ -140,10 +143,15 @@ pub fn reasoning_at<S: TimelineHost>(s: &S, p: &Pal, key: &str, parts: &[Thought
                 parts.iter().enumerate().filter(|(_, part)| part.streaming || !part.body.trim().is_empty()).map(|(i, part)| col().key(format!("part-{i}")).w_full().child(md(part))),
             ),
         };
-        c = c.child(crate::disclosure::reveal(
-            s.knobs(),
-            nested_collapsible(p, NESTED_GAP, body, crate::disclosure::set::<S>(key.to_owned(), true, hold)),
-        ));
+        // Fade the whole expanded thinking section in as a single unit while layout and collapse
+        // still snap under `disclosure::set`'s `tx.instant()`.
+        let fade_in = rune::Transition::asymmetric(rune::Transition::opacity(), rune::Transition::none())
+            .springs(rune::SpringPair::new(crate::disclosure::fold(s.knobs()), rune::Spring::NONE));
+        c = c.child(
+            nested_collapsible(p, NESTED_GAP, body, crate::disclosure::set::<S>(key.to_owned(), true, hold))
+                .transition(fade_in)
+                .enter_in_instant(),
+        );
     }
     c
 }
