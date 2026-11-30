@@ -215,19 +215,14 @@ const layer = (options: Options) =>
 
       const readIdleDue = (workspaceID: ID) => Effect.map(kv.get(idleKey(workspaceID)), parseDeadline)
 
-      const listPendingIdle = (
-        after?: string,
-      ): Effect.Effect<ReadonlyArray<{ readonly id: ID; readonly dueAt: number }>> =>
-        Effect.gen(function* () {
-          const page = yield* kv.scan({ prefix: IDLE_PREFIX, after, limit: 1000 })
-          const entries = page.entries.flatMap((entry) => {
+      const listPendingIdle = () =>
+        Effect.map(KV.scanAll(kv, IDLE_PREFIX, 1000), (entries) =>
+          entries.flatMap((entry) => {
             const id = entry.key.slice(IDLE_PREFIX.length)
             const dueAt = parseDeadline(entry.value)
             return isID(id) && dueAt !== undefined ? [{ id, dueAt }] : []
-          })
-          if (!page.next) return entries
-          return [...entries, ...(yield* listPendingIdle(page.next))]
-        })
+          }),
+        )
 
       const scheduleNextIdle = (force = false) => {
         if (!options.onIdleScheduled && !options.onIdleCleared) return Effect.void

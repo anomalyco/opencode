@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto"
 import os from "node:os"
 import path from "node:path"
 import { isDeepStrictEqual } from "node:util"
-import { and, asc, eq, gt, isNotNull, isNull, lte, min, ne, or, sql } from "drizzle-orm"
+import { and, asc, eq, gt, isNotNull, isNull, lte, min, ne, or } from "drizzle-orm"
 import {
   Cause,
   Clock,
@@ -52,7 +52,7 @@ import { Config } from "./config.js"
 import { Database } from "./database/database.js"
 import { FileSystem } from "./filesystem.js"
 import { Instance } from "./instance/service.js"
-import { KVTable } from "./kv/sql.js"
+import { LeaderLease } from "./kv/lease.js"
 import { Location } from "./location.js"
 import { LocationServiceMap } from "./location-service-map.js"
 import { Permission } from "./permission.js"
@@ -652,7 +652,7 @@ const layer = Layer.effect(
       const due = row.next_due_at
       if (due === null) return
       // Claimed for each run, not once per tick: the lease may have passed to another process since the tick began.
-      if (!(yield* claimLeader(now))) return
+      if (!(yield* lease.claim(now))) return
       // A slot that only comes up late, after the automation expired (downtime, a retry), never runs.
       if (expired(row, now) && now - due >= LATE_AFTER) {
         return yield* settle(row, {
@@ -767,34 +767,16 @@ const layer = Layer.effect(
     // Claim once on startup even with nothing active: a finished automation may have left a prompt pending.
     let leadership: "unchecked" | "leader" | "follower" = "unchecked"
 
-    const claimLeader = Effect.fnUntraced(function* (now: number) {
-      const value = { owner: ownerID, until: now + LEADER_TTL }
-      const claimed = yield* db
-        .insert(KVTable)
-        .values({ key: LEADER_KEY, value, time_created: now, time_updated: now })
-        .onConflictDoUpdate({
-          target: KVTable.key,
-          set: { value, time_updated: now },
-          where: sql`json_extract(${KVTable.value}, '$.owner') = ${ownerID} or json_extract(${KVTable.value}, '$.until') <= ${now}`,
-        })
-        .returning({ key: KVTable.key })
-        .get()
-        .pipe(Effect.orDie)
-      return claimed !== undefined
-    })
+    const lease = yield* LeaderLease.make({ key: LEADER_KEY, owner: ownerID, ttl: LEADER_TTL })
 
     const releaseLeader = Effect.gen(function* () {
       yield* FiberMap.clear(watches)
       leadership = "follower"
-      yield* db
-        .delete(KVTable)
-        .where(and(eq(KVTable.key, LEADER_KEY), sql`json_extract(${KVTable.value}, '$.owner') = ${ownerID}`))
-        .run()
-        .pipe(Effect.ignore)
+      yield* lease.release
     })
 
     const heartbeat = Clock.currentTimeMillis.pipe(
-      Effect.flatMap(claimLeader),
+      Effect.flatMap(lease.claim),
       Effect.ignore,
       Effect.schedule(Schedule.spaced(LEADER_TTL / 3)),
     )
@@ -877,7 +859,7 @@ const layer = Layer.effect(
               if (update.type === "pending") return true
               const current = yield* find(id)
               const at = yield* Clock.currentTimeMillis
-              if (current.status !== "active" || !(yield* claimLeader(at))) return false
+              if (current.status !== "active" || !(yield* lease.claim(at))) return false
               if (current.expires_at !== null && at >= current.expires_at) {
                 yield* expireWatch(current, at)
                 return false
@@ -986,7 +968,7 @@ const layer = Layer.effect(
         return yield* idle
       }
       const now = yield* Clock.currentTimeMillis
-      if (!(yield* claimLeader(now))) {
+      if (!(yield* lease.claim(now))) {
         yield* FiberMap.clear(watches)
         leadership = "follower"
         return yield* idle
