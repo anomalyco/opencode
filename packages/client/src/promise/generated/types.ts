@@ -2794,6 +2794,12 @@ export type ConfigEntry =
           part_rows?: boolean
           image_generate?: boolean | { model?: string | { providerID: string; model: string; variant?: string } }
           subagent_depth?: number
+          codemode_agent_limits?: {
+            agent_concurrency?: number
+            agent_total?: number
+            llm_concurrency?: number
+            llm_total?: number
+          }
           location_idle_timeout?: string | false
           policies?: Array<{
             action:
