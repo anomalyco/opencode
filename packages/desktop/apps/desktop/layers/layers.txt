@@ -21,8 +21,5 @@
 # `base` must stay the first line: it holds the standard library and the allocator every other
 # file uses (layers/base.rs).
 base: procwatch mimalloc @third @rune
-# The office engines are a library of their own with a C interface, loaded at the first office
-# file (crates/office-library, #945): the linker keeps only what that library uses of them, where
-# a library of this file keeps every public function (78 MiB against 28). So their host crate and
-# the engines stay out of these libraries; in the exe nothing calls them and the linker drops them.
-exe: office-preview opencode-feature-office
+# BetterOffice and Vello live in the standalone lazy-downloaded opencode-office-engine sidecar.
+exe: opencode-feature-office

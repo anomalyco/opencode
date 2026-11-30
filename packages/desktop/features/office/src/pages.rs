@@ -96,7 +96,7 @@ pub fn view<H: 'static>(p: &Pal, id: u64, labels: &Labels) -> El {
 }
 
 /// One page or slide: its surface, and under a slide its Hidden badge and notes.
-fn page_row(p: &Pal, id: u64, i: usize, page: &office_preview::PageInfo, snap: &Snapshot, labels: &Labels, width: f32) -> El {
+fn page_row(p: &Pal, id: u64, i: usize, page: &office_protocol::PageInfo, snap: &Snapshot, labels: &Labels, width: f32) -> El {
     let scale = fit(width, snap.zoom, page.width);
     let (w, h) = (page.width as f32 * scale, page.height as f32 * scale);
     let label = labels.page.replace("{{number}}", &(i + 1).to_string());

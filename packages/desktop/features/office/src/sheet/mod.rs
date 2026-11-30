@@ -12,12 +12,12 @@ pub mod pointer;
 pub mod select;
 pub mod state;
 
-use office_preview::xlsx::{LAST_CELL, Range};
-use rune::{Color, Cursor, El, Family, LineCap, ScrollPos, Shape, TextStyle, canvas, col, el, memo, text};
+use office_protocol::{LAST_CELL, Range};
+use opencode_ui::palette::Pal;
+use rune::{Color, Cursor, El, Family, LineCap, ScrollPos, Shape, TextStyle, Tx, canvas, col, el, memo, row, text};
 
 use super::OfficeHost;
-use super::registry::{self, Snapshot};
-use super::worker::SheetFrame;
+use super::registry::{self, SheetFrame, Snapshot};
 pub use input::run;
 use select::{contains, cover_merges, hidden_at};
 
@@ -50,10 +50,54 @@ pub fn scroll_key(id: u64) -> String {
     format!("office-sheet-{id}")
 }
 
-pub fn view<H: OfficeHost + 'static>(id: u64, labels: Labels, focus: Color) -> El {
+pub fn view<H: OfficeHost + 'static>(p: &Pal, id: u64, labels: Labels) -> El {
     let key = scroll_key(id);
-    let grid = build_grid(id, &labels, focus, &key);
-    input::keys::<H>(input::pointer::<H>(grid, id, &key), id, labels)
+    let snap = registry::snapshot(id).unwrap_or_default();
+    let active_name = if labels.name.is_empty() {
+        snap.sheets.get(snap.active_sheet).cloned().unwrap_or_default()
+    } else {
+        labels.name.clone()
+    };
+    let grid_labels = Labels { name: active_name, ..labels.clone() };
+    let grid = build_grid(id, &grid_labels, p.v2.border_focus, &key);
+    let interactive = input::keys::<H>(input::pointer::<H>(grid, id, &key), id, grid_labels);
+    // When a workbook opened during a first-time office-engine download, Luau's document.sheets
+    // was empty at OpenAsync time; render the sheet tab strip here so every sheet is reachable.
+    if labels.name.is_empty() && snap.sheets.len() > 1 {
+        let tabs = snap.sheets.iter().enumerate().map(|(idx, name)| {
+            let selected = idx == snap.active_sheet;
+            let mut tab = row()
+                .key(format!("office-fallback-tab-{idx}"))
+                .role("tab")
+                .label(name.clone())
+                .h(28.0)
+                .px(10.0)
+                .radius(6.0)
+                .center()
+                .hover(p.hover)
+                .on_press_tx(move |_: &mut H, tx: &mut Tx| {
+                    tx.instant();
+                    registry::set_sheet(id, idx);
+                })
+                .child(text(name.clone()).font(TextStyle::new(13.0, 400.0).lh(20.0)).color(if selected { p.text } else { p.muted }));
+            if selected {
+                tab = tab.fill(p.layer2);
+            }
+            tab
+        });
+        let bar = row()
+            .key("office-fallback-tabs")
+            .w_full()
+            .h(36.0)
+            .px(8.0)
+            .gap(4.0)
+            .center_y()
+            .scroll_x()
+            .fill(p.layer1)
+            .children(tabs);
+        return col().w_full().grow(1.0).min_h(0.0).child(interactive).child(bar);
+    }
+    interactive
 }
 
 fn build_grid(id: u64, labels: &Labels, focus: Color, key: &str) -> El {
@@ -288,8 +332,8 @@ fn selection(frame: &SheetFrame, header_w: f32, range: Range, active: Range) -> 
 fn links<'a>(frame: &'a SheetFrame, header_w: f32, sheet: &'a str) -> impl Iterator<Item = El> + 'a {
     let (ox, oy) = (header_w + frame.viewport[0] as f32, HEADER_H + frame.viewport[1] as f32);
     frame.links.iter().enumerate().filter_map(move |(i, link)| {
-        let url = office_preview::xlsx::link_url(link);
-        let location = link.location.as_deref().filter(|l| office_preview::xlsx::link_location(l, sheet).is_some());
+        let url = office_protocol::link_url(link);
+        let location = link.location.as_deref().filter(|l| office_protocol::link_location(l, sheet).is_some());
         let target = url.or_else(|| location.map(str::to_owned))?;
         let [x, y, w, h] = range_rect(frame, [link.top, link.left, link.bottom, link.right])?;
         let title = match link.tooltip.as_deref() {

@@ -18,7 +18,7 @@ import { extractBalanced, gitLsFiles, stripRust } from "./rust-scan.mjs";
 const root = join(fileURLToPath(new URL("../..", import.meta.url)));
 const LIST = "scripts/cursor-allow.txt";
 // The terminal emulator's own `cursor` is the text caret of the grid, not the pointer.
-const SKIP = ["crates/terminal/", "crates/ureq-web/", "apps/browser-engine/"];
+const SKIP = ["crates/terminal/", "crates/ureq-web/", "apps/browser-engine/", "apps/office-engine/"];
 
 const found = new Map(); // "path | kind" -> { count, lines }
 const add = (file, kind, line) => {

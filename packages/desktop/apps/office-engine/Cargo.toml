@@ -1,0 +1,44 @@
+[package]
+name = "opencode-office-engine"
+version = "0.5.1"
+description = "Standalone lazy-downloaded sidecar for Word, Excel and PowerPoint previews (BetterOffice + Vello)"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "opencode-office-engine"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+anyhow = "1"
+office-preview = { path = "../../crates/office-preview" }
+office-protocol = { path = "../../crates/office-protocol" }
+pollster = "0.4"
+vello = { version = "0.11", default-features = false, features = ["wgpu", "wgpu_default"] }
+
+# BetterOffice's Word engine builds against its own yrs fork, as its workspace patches it.
+[patch.crates-io]
+yrs = { git = "https://github.com/openooxml/y-crdt.git", rev = "e785c00611ebce79ece115defa25295982cac165" }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 16
+incremental = false
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+unsafe_code = "forbid"
+
+[lints.clippy]
+await_holding_lock = "deny"
+await_holding_refcell_ref = "deny"
+dbg_macro = "deny"
+disallowed_types = "deny"
+expect_used = "warn"
+todo = "warn"
+unwrap_used = "warn"
+let_underscore_must_use = "warn"

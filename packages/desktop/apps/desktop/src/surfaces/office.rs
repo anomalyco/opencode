@@ -1,7 +1,7 @@
 //! Desktop host adapter for `opencode-feature-office` (`features/office`).
 
 pub use opencode_feature_office::{
-    OfficeCompositor, OfficeEnv, configure, pages, poll, sheet,
+    Kind, OfficeCompositor, OfficeEnv, configure, engine, pages, poll, quit, sheet, status,
 };
 
 use opencode_kernel::{Feature, KernelBuilder};
@@ -11,7 +11,7 @@ use crate::App;
 /// Desktop adapter around `opencode_feature_office::registry` that bridges `open` to
 /// `rune_luau::{Completer, Data}` so `opencode-feature-office` stays free of `rune-luau`.
 pub mod registry {
-    use office_preview::Kind;
+    use opencode_feature_office::Kind;
     pub use opencode_feature_office::registry::*;
     use rune_luau::{Completer, Data};
 
@@ -61,10 +61,8 @@ pub fn init() {
     });
 }
 
-/// `opencode-desktop --office-check [file]`: loads the office engines as a window would at its
-/// first Word, Excel or PowerPoint file (their library, when the build ships them as one) and,
-/// with a file, opens it; prints what came of it and how long it took, and exits (0: it worked).
-/// No window. `smoke-app.sh` runs it on a packaged build, and it times a first open after an install.
+/// `opencode-desktop --office-check [file]`: checks the lazy office-engine configuration (or
+/// verifies an installed sidecar handshake) and, with a file argument, opens it via the sidecar.
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(clippy::disallowed_methods)]
 pub fn check_if_asked() {
@@ -72,18 +70,20 @@ pub fn check_if_asked() {
     if args.next().as_deref() != Some("--office-check") {
         return;
     }
+    if let Some(dirs) = crate::dirs::engine() {
+        engine::set_home(dirs);
+    }
     let started = std::time::Instant::now();
     let ms = |since: std::time::Instant| since.elapsed().as_secs_f64() * 1000.0;
-    let library = match opencode_feature_office::engines_library() {
-        Ok(library) => library,
+    match engine::check_ready() {
+        Ok(summary) => println!("office: {summary} ({:.1} ms)", ms(started)),
         Err(why) => {
             println!("office: {why}");
             std::process::exit(1);
         }
-    };
-    println!("office: the engines are {} ({:.1} ms)", if library { "in their library, loaded" } else { "in the exe" }, ms(started));
+    }
     let Some(path) = args.next() else { std::process::exit(0) };
-    let (Some(kind), Ok(bytes)) = (office_preview::Kind::of(&path), std::fs::read(&path)) else {
+    let (Some(kind), Ok(bytes)) = (Kind::of(&path), std::fs::read(&path)) else {
         println!("office: {path} is not a readable .docx, .xlsx or .pptx file");
         std::process::exit(2);
     };
@@ -105,15 +105,38 @@ pub fn check_if_asked() {
     };
     match (answer.document, answer.error) {
         (Some(document), _) => {
-            println!("office: {path} opened: {} pages, {} sheets ({:.1} ms)", document.pages, document.sheets.len(), ms(opening));
-            std::process::exit(0)
+            // If engine was downloading, wait until the document actually finishes opening.
+            loop {
+                opencode_feature_office::registry::poll();
+                if let Some(snap) = opencode_feature_office::registry::snapshot(document.id) {
+                    if snap.engine_status.is_none() {
+                        if let Some(err) = snap.render_error {
+                            println!("office: {path} failed: {err} ({:.1} ms)", ms(opening));
+                            std::process::exit(1);
+                        }
+                        println!("office: {path} opened: {} pages, {} sheets ({:.1} ms)", snap.pages.len(), snap.sheets.len(), ms(opening));
+                        opencode_feature_office::quit();
+                        std::process::exit(0);
+                    }
+                    if let Some(engine::EngineStatus::Failed(fault)) = snap.engine_status {
+                        println!("office: engine failed: {fault} ({:.1} ms)", ms(opening));
+                        std::process::exit(1);
+                    }
+                }
+                if opening.elapsed() > std::time::Duration::from_secs(120) {
+                    println!("office: {path} timed out waiting for engine");
+                    std::process::exit(1);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
         }
         (None, error) => {
             println!("office: {path} did not open: {} ({:.1} ms)", error.unwrap_or_default(), ms(opening));
-            std::process::exit(1)
+            std::process::exit(1);
         }
     }
 }
+
 /// Kernel feature registration for Office document previews.
 pub struct OfficeFeature;
 

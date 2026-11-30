@@ -57,9 +57,9 @@ pub fn document_id(doc: &Table) -> mlua::Result<u64> {
 fn open(lua: &Lua, a: MultiValue, done: Completer) -> mlua::Result<()> {
     let (path, directory, kind): (String, String, String) = mlua::FromLuaMulti::from_lua_multi(a, lua)?;
     let kind = match kind.as_str() {
-        "docx" => office_preview::Kind::Document,
-        "xlsx" => office_preview::Kind::Spreadsheet,
-        "pptx" => office_preview::Kind::Presentation,
+        "docx" => crate::office::Kind::Document,
+        "xlsx" => crate::office::Kind::Spreadsheet,
+        "pptx" => crate::office::Kind::Presentation,
         other => return Err(mlua::Error::runtime(format!("unknown OfficeKind {other:?}"))),
     };
     cx::with_app(|app| {

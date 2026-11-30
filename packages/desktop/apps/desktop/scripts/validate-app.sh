@@ -48,14 +48,6 @@ if [ -e "$cli" ]; then
   codesign -d --verbose=4 "$cli" 2>&1 | grep -Fq "TeamIdentifier=$team_id" || fail "bundled opencode-cli is not signed by the app's team"
   [ -s "$bundle/Contents/Resources/opencode-cli.version" ] || fail "bundled opencode-cli.version is missing or empty"
 fi
-# The office viewer's library, when this build ships one: the hardened runtime loads it only with
-# the app's own team's signature.
-library="$bundle/Contents/Frameworks/libopencode_office.dylib"
-if [ -e "$library" ]; then
-  [ "$(lipo -archs "$library")" = "$(uname -m)" ] || fail "the office library does not match the native verify runner"
-  codesign -d --verbose=4 "$library" 2>&1 | grep -Fq "TeamIdentifier=$team_id" || fail "the office library is not signed by the app's team"
-  nm -gU "$library" | grep -q ' _opencode_office_v1$' || fail "the office library does not export opencode_office_v1"
-fi
 signature=$(codesign -d --verbose=4 "$bundle" 2>&1)
 printf '%s\n' "$signature" | grep -Fq "Identifier=$expected_id" || fail "code signature has the wrong identifier"
 printf '%s\n' "$signature" | grep -Fq "TeamIdentifier=$team_id" || fail "code signature has the wrong team"

@@ -4,7 +4,7 @@
 
 .DESCRIPTION
   Runs `opencode-desktop` with the `dev-fast` profile (no PDB, 64 codegen units),
-  skips Vello + BetterOffice + 6 MB font packs via `--no-default-features --features knobs`,
+  skips optional stories and the office feature crate via `--no-default-features --features knobs`,
   and enables Luau hot reload (`--plugin-hot`).
 
 .EXAMPLE

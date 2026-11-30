@@ -282,6 +282,8 @@ fn quit_last() {
     servers::sidecar::shutdown_on_quit(background_notice::should_stop_service_on_quit());
     // First, so its threads have left their writes by the time the process ends.
     browser_pane::installer::quit();
+    #[cfg(feature = "office")]
+    office::quit();
     rune::marks::mark("browser.engine.stopped");
     // Landed and closed: the file's lock goes before the update helper takes over.
     storage::close();
@@ -405,10 +407,12 @@ pub fn run_native() {
             .map(std::path::PathBuf::from)
             .as_deref(),
     );
-    // Where the browser engine lives follows this app's data root (no I/O until a page opens).
-    #[cfg(any(target_os = "macos", windows))]
+    // Where the browser and office engines live follows this app's data root (no I/O until opened).
     if let Some(engine) = dirs::engine() {
-        browser_pane::installer::set_home(engine);
+        #[cfg(any(target_os = "macos", windows))]
+        browser_pane::installer::set_home(engine.clone());
+        #[cfg(feature = "office")]
+        office::engine::set_home(engine);
     }
     telemetry::startup("launch.platform", rune_mac::launch);
     telemetry::startup("launch.notifications", notifications::identify);

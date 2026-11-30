@@ -20,10 +20,7 @@
 #   OPENCODE_RUNE_KEEP_SYMBOLS   (1 ships the exe with its symbol names and writes no dSYM)
 #   OPENCODE_RUNE_BUNDLE_CLI     (0 skips bundling Contents/Resources/opencode-cli + opencode-cli.version from npm;
 #                                 default 1, matching official Desktop)
-#   OPENCODE_RUNE_OFFICE_LIBRARY (1 ships the office viewer's engines as Contents/Frameworks/libopencode_office.dylib,
-#                                 loaded at the first office file, instead of in the exe; so does a pull request
-#                                 from a branch with "office-library" in its name. 0 until the release's signing
-#                                 step signs a second Mach-O file.)
+
 #   OPENCODE_RUNE_LAYERS         (1 ships part of the app's code as a library in Contents/Frameworks beside a
 #                                 smaller exe (apps/desktop/layers/layers.txt), so the first launch of a new
 #                                 build waits for the largest file and not for all the code; so does a pull
@@ -60,30 +57,13 @@ case "$OPENCODE_RUNE_VERSION" in
   *) BUILD=$(printf '%s\n' "${OPENCODE_RUNE_VERSION%%-*}" | awk -F. '{ print ($1 * 10000) + ($2 * 100) + $3 }') ;;
 esac
 
-# The office viewer's engines (Word, Excel, PowerPoint: 24 MiB of code and fonts no launch runs)
-# as a library in the bundle. At a bundle's first run macOS reads every file in it, of any kind,
-# 8 files at a time, and the launch waits for the largest one (5.5 ms per MiB on an M4, plus 250 ms
-# once for code it has never seen): what leaves the exe for a second library is no longer waited
-# for (a build never seen: 1,225 -> 1,004 ms thin, 1,057 -> 911 ms fat). One big library in place
-# of the exe changes nothing (#958). A file that is not code is read too: it is free only while a
-# larger file is read beside it.
-OFFICE_LIBRARY=${OPENCODE_RUNE_OFFICE_LIBRARY:-0}
-case "${GITHUB_HEAD_REF:-}" in *office-library*) OFFICE_LIBRARY=1 ;; esac
-office_args=()
-[ "$OFFICE_LIBRARY" != 1 ] || office_args=(-p office-library --features opencode-desktop/office-library)
 # Part of the app's code as a library beside a smaller exe (apps/desktop/layers/layers.txt says
-# which crates; the office engines are then always the library above). The first launch of a new
-# build waits for the largest file, not for all the code. Measured on the Air, dev as the dev
-# channel builds it: one exe of 119.6 MiB against exe 41.1 + library 38.0 + office 25.7 MiB:
-# first launch of a new install, click -> window on screen 1,093 -> 713 ms; the everyday launch
-# 130.4 -> 133.5 ms (exp_728bd8: dyld looks up the 2,800 names the exe takes from the library at
-# every launch). More libraries cost more at every launch: 4 of them +6 ms, 8 +17 ms.
+# which crates). The office engines live in the standalone lazy-downloaded opencode-office-engine
+# sidecar rather than in the app bundle.
 LAYERS=${OPENCODE_RUNE_LAYERS:-0}
 case "${GITHUB_HEAD_REF:-}" in *code-layers*) LAYERS=1 ;; esac
 if [ "$LAYERS" = 1 ]; then
   export OPENCODE_RUNE_LAYERS=1
-  OFFICE_LIBRARY=1
-  office_args=(-p office-library --features opencode-desktop/office-library)
 fi
 # A training build records which functions run, how often and in which order (temporal
 # instrumentation), for the release profile and the link order. It keeps its names.
@@ -160,14 +140,14 @@ if [ "${OPENCODE_RUNE_SKIP_CARGO_BUILD:-0}" != "1" ]; then
         # rustc for a dependency may run in that dependency's directory.
         export CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS="${CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS:+$CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS }-Cprofile-use=$ROOT/$profile -Cllvm-args=-no-pgo-warn-mismatch"
       fi
-      cargo build --release --locked --target "$target_triple" -p opencode-desktop ${office_args[@]+"${office_args[@]}"}
+      cargo build --release --locked --target "$target_triple" -p opencode-desktop
     )
   else
     cargo_args=(build --profile "$PROFILE" --locked -p opencode-desktop --manifest-path "$ROOT/Cargo.toml")
     if [ -n "${OPENCODE_RUNE_TARGET:-}" ] || [ "$LAYERS" = 1 ]; then
       cargo_args+=(--target "$target_triple")
     fi
-    cargo "${cargo_args[@]}" ${office_args[@]+"${office_args[@]}"}
+    cargo "${cargo_args[@]}"
   fi
 fi
 
@@ -229,19 +209,6 @@ if [ "${OPENCODE_RUNE_KEEP_SYMBOLS:-0}" != "1" ]; then
     exit 1
   }
   echo "opencode-desktop: $(stat -f %z "$BIN") -> $(stat -f %z "$APP/Contents/MacOS/opencode-desktop") bytes without symbol names; they are in $SYMBOLS/opencode-desktop.dSYM.zip" >&2
-fi
-if [ "$OFFICE_LIBRARY" = 1 ]; then
-  LIBRARY="$APP/Contents/Frameworks/libopencode_office.dylib"
-  mkdir -p "$APP/Contents/Frameworks"
-  cp "$(dirname "$BIN")/libopencode_office.dylib" "$LIBRARY"
-  # Its one exported name stays (the app looks it up); the local names go, as the exe's do.
-  strip -x "$LIBRARY" 2>&1 | grep -v 'will invalidate the code signature' >&2 || true
-  nm -gU "$LIBRARY" | grep -q ' _opencode_office_v1$' || {
-    echo "libopencode_office.dylib does not export opencode_office_v1" >&2
-    exit 1
-  }
-  codesign --force --sign - "$LIBRARY"
-  echo "office viewer: $(stat -f %z "$LIBRARY") bytes in Contents/Frameworks/libopencode_office.dylib, exe $(stat -f %z "$APP/Contents/MacOS/opencode-desktop") bytes" >&2
 fi
 if [ "$LAYERS" = 1 ]; then
   mkdir -p "$APP/Contents/Frameworks"

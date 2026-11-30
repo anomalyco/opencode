@@ -5,7 +5,7 @@
 
 use std::rc::Rc;
 
-use office_preview::xlsx::{LAST_CELL, Range, SheetLayout};
+use office_protocol::{CellText, LAST_CELL, Range, SheetLayout};
 
 use super::pointer::{Hit, Pointer, PointerEffect, PointerEvent};
 use super::select::{self, Cell, KeyMove, Limits, Selection};
@@ -20,7 +20,7 @@ pub enum Ask {
     Position { cell: Cell, ticket: u64 },
 }
 
-pub use office_preview::engine::Purpose;
+pub use office_protocol::Purpose;
 
 /// What the window does for a grid once an answer arrives.
 pub enum UiEffect {
@@ -260,7 +260,7 @@ impl Grid {
     }
 
     /// The thread read the screen readers' block.
-    pub fn cells_read(&mut self, ticket: u64, range: Range, cells: Result<Vec<Vec<office_preview::xlsx::CellText>>, String>) {
+    pub fn cells_read(&mut self, ticket: u64, range: Range, cells: Result<Vec<Vec<CellText>>, String>) {
         let Reader::Asking { ticket: asked, .. } = &self.reader else { return };
         if *asked != ticket {
             return;

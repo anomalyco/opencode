@@ -82,19 +82,13 @@ def main():
             return "third" if under(i, "vendor") else ("feature" if under(i, "features") else "app")
         if re.search(r"anomalyco/rune([?#]|$)", source):
             return "rune"
-        if re.search(r"betteroffice", source, re.I):
-            return "office"
         return "third"
 
     app = next(i for i, p in packages.items() if p["name"] == "opencode-desktop")
     graph = closure([app])
-    engines = {i for i in graph if family(i) == "office"}
-    # What only the office engines need: not reached from the app when the engines are left out.
-    office_only = closure(engines) - closure([app], stop=engines)
     tokens = {
         "@rune": [i for i in graph if family(i) == "rune"],
-        "@office": [i for i in graph if family(i) == "office"],
-        "@third": [i for i in graph if family(i) == "third" and i not in office_only],
+        "@third": [i for i in graph if family(i) == "third"],
         "@app": [i for i in graph if family(i) == "app" and i != app],
         "@features": [i for i in graph if family(i) == "feature"],
     }

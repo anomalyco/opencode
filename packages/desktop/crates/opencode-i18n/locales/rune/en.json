@@ -461,5 +461,14 @@
   "rune.web.stay.title": "Stay signed in on this device?",
   "rune.web.stay.yes": "Stay signed in",
   "session.markRead": "Mark as read",
-  "session.markUnread": "Mark as unread"
+  "session.markUnread": "Mark as unread",
+  "rune.office.engine.starting": "Starting Office viewer…",
+  "rune.office.engine.downloading": "Downloading Office viewer…",
+  "rune.office.engine.downloadingProgress": "Downloading Office viewer ({{downloaded}} / {{total}} MB)…",
+  "rune.office.engine.downloadedOnce": "Downloaded once and kept across updates.",
+  "rune.office.engine.verifying": "Verifying Office viewer…",
+  "rune.office.engine.verifyingDetail": "Checking package integrity and signature.",
+  "rune.office.engine.unavailable": "Office viewer unavailable",
+  "rune.office.engine.retry": "Retry",
+  "rune.office.engine.opening": "Opening document…"
 }

@@ -1,30 +1,41 @@
 [package]
 name = "opencode-feature-office"
 version = "0.0.1"
-description = "Word, Excel and PowerPoint previews for Rune apps: worker threads, Vello GPU compositor, page viewer and interactive spreadsheet grid"
+description = "Word, Excel and PowerPoint previews for Rune apps: lazy-downloaded office-engine sidecar, WGPU bitmap compositor, page viewer and interactive spreadsheet grid"
 edition.workspace = true
 license.workspace = true
 publish = false
 
-[features]
-# The engines in a library of their own (`crates/office-library`), loaded when the first file
-# opens, instead of in the exe. The build must then ship that library beside the app.
-library = []
-
 [dependencies]
 browser-policy = { path = "../../crates/browser-policy" }
-harness-log = { path = "../../crates/harness-log" }
 bytemuck = { version = "1", features = ["derive"] }
+harness-log = { path = "../../crates/harness-log" }
 net-trust = { path = "../../crates/net-trust" }
-office-preview = { path = "../../crates/office-preview" }
+office-protocol = { path = "../../crates/office-protocol" }
+opencode-i18n = { path = "../../crates/opencode-i18n" }
 opencode-kernel = { path = "../../crates/opencode-kernel" }
 opencode-ui = { path = "../../crates/opencode-ui" }
 rune.workspace = true
 rune-theme-opencode.workspace = true
-vello = { version = "0.11", default-features = false, features = ["wgpu"] }
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+sha2 = "0.10"
+wgpu = { version = "30", default-features = false }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-ureq = { workspace = true, features = ["rustls"] }
+ureq = { workspace = true, features = ["rustls", "platform-verifier"] }
+zstd = { version = "0.13", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+authenticode = { path = "../../crates/authenticode" }
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 ureq-web = { path = "../../crates/ureq-web" }

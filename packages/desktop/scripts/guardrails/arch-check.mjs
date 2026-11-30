@@ -82,7 +82,7 @@ const CORE_ISOLATION = {
   ]),
 };
 
-const EXCLUDED_MANIFESTS = new Set(["apps/browser-engine/Cargo.toml"]);
+const EXCLUDED_MANIFESTS = new Set(["apps/browser-engine/Cargo.toml", "apps/office-engine/Cargo.toml", "crates/office-preview/Cargo.toml"]);
 const EXCEPTIONS_FILE = "scripts/arch-check-exceptions.txt";
 
 const errors = [];

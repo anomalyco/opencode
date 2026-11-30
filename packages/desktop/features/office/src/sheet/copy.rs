@@ -1,4 +1,4 @@
-//! A copy of cells as they show: the document's thread writes it (`office_preview::xlsx::copy`).
+//! A copy of cells as they show: the `opencode-office-engine` sidecar formats TSV and HTML off the UI thread.
 
 /// The most cells one copy reads (`copyLimit`); a larger selection would hold the workbook's
 /// thread for seconds.

@@ -1,25 +1,26 @@
-//! Word, Excel and PowerPoint previews for the Microsoft Office plugin, which drives them through
-//! the `Office` service and the `ui.officePages` and `ui.officeSheet` nodes. Each open file runs
-//! on a thread of its own (`worker.rs`) under a state machine the windows share
-//! (`registry.rs`); pages draw as Vello scenes into effect slots (`compositor.rs`).
+//! Word, Excel and PowerPoint previews for the Microsoft Office plugin, driven through the
+//! `Office` service and the `ui.officePages` and `ui.officeSheet` nodes. BetterOffice and Vello
+//! live in the standalone lazy-downloaded `opencode-office-engine` sidecar (`engine/`), so the
+//! desktop binary carries none of their code or fonts; rendered RGBA8 bitmaps upload straight to
+//! WGPU textures in `compositor.rs`.
 
 #[cfg(target_arch = "wasm32")]
 extern crate ureq_web as ureq;
 
 mod cjk;
 mod compositor;
-#[cfg(feature = "library")]
-mod library;
+pub mod engine;
 pub mod pages;
 pub mod registry;
 pub mod sheet;
-mod worker;
+pub mod status;
 
 use std::path::PathBuf;
 use std::sync::Mutex;
 
 pub use compositor::OfficeCompositor;
-pub use worker::{Scene, SheetFrame};
+pub use office_protocol::Kind;
+pub use registry::{Bitmap, SheetFrame};
 
 /// Host hooks the Office viewer needs from its embedding Rune app.
 pub trait OfficeHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {}
@@ -29,8 +30,7 @@ pub trait OfficeHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {}
 pub struct OfficeEnv {
     /// Returns the base cache directory under which optional CJK font packs live (`office-fonts/`).
     pub cache_dir: fn() -> Option<PathBuf>,
-    /// Optional wall-clock milliseconds since Unix epoch (for deterministic headless captures);
-    /// falls back to `rune::time::SystemTime::now()`.
+    /// Optional wall-clock milliseconds since Unix epoch; falls back to `rune::time::SystemTime::now()`.
     pub wall_ms: Option<fn() -> i64>,
 }
 
@@ -78,17 +78,13 @@ pub(crate) fn wall_ms() -> i64 {
     rune::time::SystemTime::now().duration_since(rune::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 
-/// Whether the engines are a library of their own in this build (`library` feature), loading it
-/// now if they are: the error says what is wrong with the library. Blocking.
-pub fn engines_library() -> Result<bool, String> {
-    #[cfg(feature = "library")]
-    return library::ready().map(|()| true);
-    #[cfg(not(feature = "library"))]
-    Ok(false)
+/// Shuts down the office-engine sidecar cleanly when the app quits.
+pub fn quit() {
+    engine::quit();
 }
 
-/// Takes the file threads' and the font fetch's news, and does what a sheet's grid asked of the
-/// window (a copy, a toast, a scroll); true when a view should draw again.
+/// Takes the sidecar's and CJK font fetch's news, and runs any grid UI effects; true when a view
+/// should draw again.
 pub fn poll(app: &mut dyn OfficeHost, tx: &mut rune::Tx) -> bool {
     let changed = registry::poll() | cjk::poll();
     for effect in registry::take_ui() {

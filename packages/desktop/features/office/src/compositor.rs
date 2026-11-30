@@ -1,20 +1,17 @@
-//! Draws the window, and Office pages into their effect slots: each page's Vello scene renders on
-//! the window's GPU into a texture the size the slot shows it at on the display, so a page is as
-//! sharp at 1x, 1.5x and 2x, and at any zoom, as the rest of the window. Desktop paints the same
-//! display lists into a canvas at the device pixel ratio (`pages.tsx`). A window with no page on
-//! screen draws exactly as Rune's default frame does.
+//! Draws Office pages and sheet viewports into their Rune effect slots: each page or sheet
+//! bitmap rendered by the `opencode-office-engine` sidecar is uploaded into an `Rgba8Unorm`
+//! texture on the window's GPU and blitted with `blit.wgsl`. While zooming, the previous bitmap
+//! stays visible (smoothly scaled by the linear sampler) until the sidecar delivers a fresh
+//! crisp rasterization at the new device-pixel size.
 
 use std::collections::HashMap;
-use std::sync::mpsc::{Receiver, TryRecvError};
 
 use rune::compose::{DeviceKey, Frame};
 use rune::render::{Instance, KIND_EFFECT};
-use vello::wgpu;
 
 use super::registry;
 
-/// A page's texture holds at most this many pixels, about a 4K screen's twice over, as Desktop
-/// caps a slide's bitmap (`maxBitmapPixels`); past it the page renders at a lower density.
+/// Maximum pixels per rendered texture, matching the sidecar's ceiling.
 const MAX_PIXELS: f64 = 4096.0 * 4096.0;
 
 #[derive(Default)]
@@ -24,21 +21,13 @@ pub struct OfficeCompositor {
 
 struct Gpu {
     key: DeviceKey,
-    vello: Vello,
     blit: Blit,
     targets: HashMap<u32, Target>,
 }
 
-/// Vello compiles its shaders once per device, off the UI thread.
-enum Vello {
-    Starting(Receiver<Result<vello::Renderer, String>>),
-    Ready(Box<vello::Renderer>),
-    Failed(String),
-}
-
-/// One page's rendered texture.
+/// One page or sheet viewport's uploaded texture.
 struct Target {
-    view: wgpu::TextureView,
+    texture: wgpu::Texture,
     bind: wgpu::BindGroup,
     uniform: wgpu::Buffer,
     size: [u32; 2],
@@ -64,20 +53,24 @@ struct SlotUniform {
 }
 
 impl OfficeCompositor {
-    /// Only while a page is on screen: otherwise the window's frame is Rune's own.
+    /// Only while a page or sheet slot is on screen: otherwise the window's frame is Rune's own.
     pub fn draws_own(&self) -> bool {
         matches!(self.gpu, Some(Ok(_)))
     }
 
-    /// Renders the pages on screen into their targets before the frame records. False when no
-    /// page is on screen.
+    /// Uploads visible Office bitmaps and notifies the registry of each slot's device-pixel size.
     pub fn prepare<S>(&mut self, f: &mut Frame<'_, S>) -> bool {
         let key = f.device_key();
         self.prepare_inner(&f.rt.instances, f.device, f.queue, key)
     }
 
     fn prepare_inner(&mut self, instances: &[Instance], device: &wgpu::Device, queue: &wgpu::Queue, key: DeviceKey) -> bool {
-        let slots: Vec<(u32, [f32; 4])> = instances.iter().filter(|i| i.params[1] == KIND_EFFECT).filter(|i| registry::is_mark(mark(i))).map(|i| (mark(i), i.rect)).collect();
+        let slots: Vec<(u32, [f32; 4])> = instances
+            .iter()
+            .filter(|i| i.params[1] == KIND_EFFECT)
+            .filter(|i| registry::is_mark(mark(i)))
+            .map(|i| (mark(i), i.rect))
+            .collect();
         if slots.is_empty() {
             self.gpu = None;
             return false;
@@ -99,54 +92,67 @@ impl OfficeCompositor {
             }
             None => return false,
         };
-        gpu.poll_vello();
         gpu.targets.retain(|m, _| slots.iter().any(|(s, _)| s == m));
-        match &mut gpu.vello {
-            Vello::Starting(_) => {}
-            Vello::Failed(reason) => {
-                registry::fail_marks(&marks, reason);
-                return false;
+
+        let max_dim = device.limits().max_texture_dimension_2d;
+        let max = f64::from(max_dim);
+        let blit = &gpu.blit;
+        for (mark, rect) in &slots {
+            let (w, h) = (f64::from(rect[2]).max(1.0), f64::from(rect[3]).max(1.0));
+            let fit = (MAX_PIXELS / (w * h)).sqrt().min(max / w.max(h)).min(1.0);
+            let want = [(w * fit).round().max(1.0) as u32, (h * fit).round().max(1.0) as u32];
+            registry::need_size(*mark, want);
+
+            let Some(draw) = registry::bitmap(*mark) else { continue };
+            let bmp = draw.bitmap();
+            registry::drawn_at(*mark, f64::from(want[0]) / bmp.css_width.max(1.0));
+            let size = [bmp.pixel_width, bmp.pixel_height];
+            if size[0] == 0 || size[1] == 0 || size[0] > max_dim || size[1] > max_dim {
+                continue;
             }
-            Vello::Ready(renderer) => {
-                let max = f64::from(device.limits().max_texture_dimension_2d);
-                let blit = &gpu.blit;
-                for (mark, rect) in &slots {
-                    let Some(draw) = registry::scene(*mark) else { continue };
-                    let (w, h) = (f64::from(rect[2]).max(1.0), f64::from(rect[3]).max(1.0));
-                    let fit = (MAX_PIXELS / (w * h)).sqrt().min(max / w.max(h)).min(1.0);
-                    let size = [(w * fit).round().max(1.0) as u32, (h * fit).round().max(1.0) as u32];
-                    registry::drawn_at(*mark, f64::from(size[0]) / draw.scene().width);
-                    let version = draw.version();
-                    if gpu.targets.get(mark).is_some_and(|t| t.size == size && t.version == version) {
-                        continue;
-                    }
-                    let existing = gpu.targets.remove(mark).filter(|t| t.size == size);
-                    let rendered = catch(|| {
-                        let target = existing.unwrap_or_else(|| Target::new(device, blit, size));
-                        let page = draw.scene();
-                        let mut scene = vello::Scene::new();
-                        let transform = vello::kurbo::Affine::scale_non_uniform(f64::from(size[0]) / page.width, f64::from(size[1]) / page.height);
-                        scene.append(&page.scene, Some(transform));
-                        let params = vello::RenderParams { base_color: vello::peniko::Color::TRANSPARENT, width: size[0], height: size[1], antialiasing_method: vello::AaConfig::Area };
-                        renderer.render_to_texture(device, queue, &scene, &target.view, &params).map_err(|e| e.to_string())?;
-                        Ok(target)
-                    });
-                    match rendered {
-                        Ok(target) => {
-                            gpu.targets.insert(*mark, Target { version, ..target });
-                        }
-                        Err(reason) => {
-                            eprintln!("office: page could not be shown: {reason}");
-                            registry::fail_marks(&[*mark], &reason);
-                        }
-                    }
+            let Some(bytes_per_row) = size[0].checked_mul(4) else { continue };
+            let Some(expected_len) = (bytes_per_row as usize).checked_mul(size[1] as usize) else { continue };
+            if bmp.rgba.len() != expected_len {
+                continue;
+            }
+            let version = draw.version();
+            if gpu.targets.get(mark).is_some_and(|t| t.size == size && t.version == version) {
+                continue;
+            }
+            let existing = gpu.targets.remove(mark).filter(|t| t.size == size);
+            let uploaded = catch(|| {
+                let target = existing.unwrap_or_else(|| Target::new(device, blit, size));
+                queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &target.texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    &bmp.rgba,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(bytes_per_row),
+                        rows_per_image: Some(size[1]),
+                    },
+                    wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+                );
+                Ok(target)
+            });
+            match uploaded {
+                Ok(target) => {
+                    gpu.targets.insert(*mark, Target { version, ..target });
+                }
+                Err(reason) => {
+                    eprintln!("office: page could not be shown: {reason}");
+                    registry::fail_marks(&[*mark], &reason);
                 }
             }
         }
         true
     }
 
-    /// Draws page slot `site` into the open pass.
+    /// Draws page slot `site` into the open render pass.
     pub fn draw(&mut self, pass: &mut wgpu::RenderPass<'_>, site: &rune::render::EffectSite<'_>, queue: &wgpu::Queue, device: &wgpu::Device) {
         let Some(Ok(gpu)) = self.gpu.as_mut() else { return };
         let Some(target) = gpu.targets.get(&site.mark) else { return };
@@ -169,7 +175,6 @@ impl OfficeCompositor {
             }
         };
         queue.write_buffer(&target.uniform, 0, bytemuck::bytes_of(&uniform));
-        // Fetch again without raw-pointer dereference now that `blit.pipelines` holds `format`.
         let _ = pipeline;
         pass.set_pipeline(gpu.blit.pipeline(device, format));
         pass.set_bind_group(0, &target.bind, &[]);
@@ -177,22 +182,12 @@ impl OfficeCompositor {
     }
 
     pub fn animating(&self) -> bool {
-        matches!(&self.gpu, Some(Ok(g)) if matches!(g.vello, Vello::Starting(_)))
+        false
     }
 }
 
-/// An effect slot's tag, from the two 16-bit halves its record keeps it in (`El::effect`).
 fn mark(i: &Instance) -> u32 {
     (i.border[0] as u32 & 0xFFFF) | (i.border[1] as u32 & 0xFFFF) << 16
-}
-
-/// Rune's native Metal backend (`GpuBackend::Metal`, macOS's default unless `RUNE_GPU_BACKEND=wgpu`)
-/// does not implement `dispatch_workgroups_indirect`, which Vello's GPU `path_count` and
-/// `path_tiling` passes call when `use_cpu` is false. With `use_cpu: true`, Vello runs those
-/// stages on the CPU and still dispatches `fine` rasterization on Metal via `dispatch_workgroups`.
-#[allow(clippy::disallowed_methods)]
-fn vello_uses_cpu() -> bool {
-    cfg!(target_os = "macos") && !std::env::var("RUNE_GPU_BACKEND").is_ok_and(|v| v.eq_ignore_ascii_case("wgpu"))
 }
 
 fn panic_reason(payload: Box<dyn std::any::Any + Send>) -> String {
@@ -201,7 +196,7 @@ fn panic_reason(payload: Box<dyn std::any::Any + Send>) -> String {
     } else if let Some(s) = payload.downcast_ref::<String>() {
         s.clone()
     } else {
-        "the Office renderer panicked".to_owned()
+        "the Office compositor panicked".to_owned()
     }
 }
 
@@ -212,36 +207,7 @@ fn catch<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
 impl Gpu {
     fn new(device: &wgpu::Device, key: DeviceKey) -> Result<Gpu, String> {
         let blit = catch(|| Ok(Blit::new(device)))?;
-        let (tx, rx) = std::sync::mpsc::channel();
-        let shared = device.clone();
-        let use_cpu = vello_uses_cpu();
-        let started = std::thread::Builder::new().name("office-vello".into()).spawn(move || {
-            let res = catch(|| {
-                let options = vello::RendererOptions { use_cpu, antialiasing_support: vello::AaSupport::area_only(), num_init_threads: std::num::NonZeroUsize::new(2), pipeline_cache: None };
-                vello::Renderer::new(&shared, options).map_err(|e| e.to_string())
-            });
-            tx.send(res).ok();
-        });
-        let vello = match started {
-            Ok(_) => Vello::Starting(rx),
-            Err(e) => Vello::Failed(e.to_string()),
-        };
-        Ok(Gpu { key, vello, blit, targets: HashMap::new() })
-    }
-
-    fn poll_vello(&mut self) {
-        if let Vello::Starting(rx) = &self.vello {
-            self.vello = match rx.try_recv() {
-                Ok(Ok(renderer)) => Vello::Ready(Box::new(renderer)),
-                Ok(Err(e)) => {
-                    eprintln!("office: Vello could not start: {e}");
-                    Vello::Failed(e)
-                }
-                Err(TryRecvError::Empty) => return,
-                Err(TryRecvError::Disconnected) => Vello::Failed("the Office renderer stopped before starting".into()),
-            };
-            registry::redraw();
-        }
+        Ok(Gpu { key, blit, targets: HashMap::new() })
     }
 }
 
@@ -254,11 +220,16 @@ impl Target {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let uniform = device.create_buffer(&wgpu::BufferDescriptor { label: Some("office slot"), size: std::mem::size_of::<SlotUniform>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("office slot"),
+            size: std::mem::size_of::<SlotUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("office slot"),
             layout: &blit.layout,
@@ -268,7 +239,7 @@ impl Target {
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&blit.sampler) },
             ],
         });
-        Target { view, bind, uniform, size, version: u64::MAX }
+        Target { texture, bind, uniform, size, version: u64::MAX }
     }
 }
 
@@ -287,8 +258,17 @@ impl Blit {
                 entry(2, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
             ],
         });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("office blit"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor { label: Some("office page"), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("office blit"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("office page"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
         Blit { layout, pipelines: HashMap::new(), shader, pipeline_layout, sampler }
     }
 

@@ -4,6 +4,8 @@
 __pycache__/
 *.pyc
 /apps/browser-engine/target
+/apps/office-engine/target
+/apps/office-engine/dist
 # The macOS build's library crates (apps/desktop/scripts/layers.py writes them for a build).
 /apps/desktop/layers/gen/
 

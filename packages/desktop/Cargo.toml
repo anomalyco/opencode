@@ -42,8 +42,7 @@ members = [
     "crates/harness-log",
     "crates/hex-client",
     "crates/net-trust",
-    "crates/office-library",
-    "crates/office-preview",
+    "crates/office-protocol",
     "crates/opencode-code-view",
     "crates/opencode-i18n",
     "crates/opencode-kernel",
@@ -65,7 +64,7 @@ members = [
     "crates/ureq-web",
     "crates/win-install",
 ]
-exclude = ["apps/browser-engine"]
+exclude = ["apps/browser-engine", "apps/office-engine", "crates/office-preview"]
 
 [workspace.package]
 edition = "2024"
@@ -97,7 +96,6 @@ serde_json = { version = "1", features = ["preserve_order"] }
 ureq = { version = "3.4", default-features = false }
 url = "2"
 
-# BetterOffice's Word engine builds against its own yrs fork, as its workspace patches it.
 [patch.crates-io]
 # mimalloc with small pages committed on demand too and Linux THP disabled per-VMA via MADV_NOHUGEPAGE
 # (`vendor/libmimalloc-sys.patch`): ~11 MB less on Windows Home, ~46 MB less anon RSS on Linux THP=always
@@ -132,7 +130,6 @@ naga = { git = "https://github.com/anomalyco/rune", rev = "3592b1e33c4ffd62162c4
 # Rune's accesskit_atspi_common (0.21.1 as published plus `vendor/accesskit_atspi_common.patch`: item roles read their
 # own `size_of_set`; rune#1819). Keep the rev equal to the `rune` rev.
 accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "3592b1e33c4ffd62162c47ad71128a3109956df9" }
-yrs = { git = "https://github.com/openooxml/y-crdt.git", rev = "e785c00611ebce79ece115defa25295982cac165" }
 
 # Keep dependencies lean in dev (opt-level = 1 cuts cold build time, RAM, and target/ size
 # across Windows/macOS/Linux), while keeping full -O3 on the small set of CPU-hot crates
@@ -171,67 +168,6 @@ lto = "fat"
 codegen-units = 1
 incremental = false
 
-# The office viewer (BetterOffice's engines: 19 MiB of the macOS exe's 92 MiB of code at opt-level 3) is built for
-# size: no launch runs it, and every MiB of the exe is 5.7 ms of the first launch after an install on an M4
-# (macOS reads a new exe whole) and Defender's read on Windows. Profiles that inherit `release` take it too.
-[profile.release.package.betteroffice-base-latin]
-opt-level = "s"
-[profile.release.package.betteroffice-docx-edit]
-opt-level = "s"
-[profile.release.package.betteroffice-docx-layout]
-opt-level = "s"
-[profile.release.package.betteroffice-docx-parse]
-opt-level = "s"
-[profile.release.package.betteroffice-docx-raster]
-opt-level = "s"
-[profile.release.package.betteroffice-drawingml]
-opt-level = "s"
-[profile.release.package.betteroffice-fonts]
-opt-level = "s"
-[profile.release.package.betteroffice-fonts-intl]
-opt-level = "s"
-[profile.release.package.betteroffice-fonts-latin]
-opt-level = "s"
-[profile.release.package.betteroffice-metafile]
-opt-level = "s"
-[profile.release.package.betteroffice-ooxml-diff]
-opt-level = "s"
-[profile.release.package.betteroffice-ooxml-raster]
-opt-level = "s"
-[profile.release.package.betteroffice-ooxml-text]
-opt-level = "s"
-[profile.release.package.betteroffice-opc]
-opt-level = "s"
-[profile.release.package.betteroffice-pptx]
-opt-level = "s"
-[profile.release.package.betteroffice-pptx-edit]
-opt-level = "s"
-[profile.release.package.betteroffice-pptx-parse]
-opt-level = "s"
-[profile.release.package.betteroffice-pptx-raster]
-opt-level = "s"
-[profile.release.package.betteroffice-pptx-render]
-opt-level = "s"
-[profile.release.package.betteroffice-xlsx]
-opt-level = "s"
-[profile.release.package.betteroffice-xlsx-calc]
-opt-level = "s"
-[profile.release.package.betteroffice-xlsx-model]
-opt-level = "s"
-[profile.release.package.betteroffice-xlsx-ops]
-opt-level = "s"
-[profile.release.package.betteroffice-xlsx-parse]
-opt-level = "s"
-[profile.release.package.betteroffice-xlsx-raster]
-opt-level = "s"
-[profile.release.package.betteroffice-xlsx-render]
-opt-level = "s"
-[profile.release.package.office-library]
-opt-level = "s"
-[profile.release.package.office-preview]
-opt-level = "s"
-[profile.release.package.opencode-feature-office]
-opt-level = "s"
 
 # A release build in minutes, for iterating on something you then time with `release`: 16 codegen units,
 # no cross-crate LTO. Not incremental: an optimised build's incremental state outlived a Rune bump and

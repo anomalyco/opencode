@@ -17,8 +17,14 @@ pub fn all() -> Vec<HostNode> {
 fn pages(a: &mut NodeArgs) -> Result<El, String> {
     let id = document(a)?;
     cx::read(Dep::Office(id));
-    if let Some(reason) = office::registry::snapshot(id).and_then(|s| s.render_error) {
-        return Ok(render_failed(pal(a.dark()), &reason));
+    let p = pal(a.dark());
+    if let Some(snap) = office::registry::snapshot(id) {
+        if let Some(status) = snap.engine_status {
+            return Ok(office::status::view::<crate::App>(p, &status));
+        }
+        if let Some(reason) = snap.render_error {
+            return Ok(render_failed(p, &reason));
+        }
     }
     let labels = a.data("labels").unwrap_or(Data::Nil);
     let field = |name: &str| match &labels {
@@ -35,14 +41,20 @@ fn pages(a: &mut NodeArgs) -> Result<El, String> {
         fit: opencode_i18n::t!("ui.preview.fit").to_owned(),
         controls: opencode_i18n::t!("ui.preview.controls").to_owned(),
     };
-    Ok(office::pages::view::<crate::App>(pal(a.dark()), id, &labels))
+    Ok(office::pages::view::<crate::App>(p, id, &labels))
 }
 
 fn sheet(a: &mut NodeArgs) -> Result<El, String> {
     let id = document(a)?;
     cx::read(Dep::Office(id));
-    if let Some(reason) = office::registry::snapshot(id).and_then(|s| s.render_error) {
-        return Ok(render_failed(pal(a.dark()), &reason));
+    let p = pal(a.dark());
+    if let Some(snap) = office::registry::snapshot(id) {
+        if let Some(status) = snap.engine_status {
+            return Ok(office::status::view::<crate::App>(p, &status));
+        }
+        if let Some(reason) = snap.render_error {
+            return Ok(render_failed(p, &reason));
+        }
     }
     let labels = a.data("labels").unwrap_or(Data::Nil);
     let field = |name: &str| match &labels {
@@ -50,7 +62,7 @@ fn sheet(a: &mut NodeArgs) -> Result<El, String> {
         _ => String::new(),
     };
     let labels = office::sheet::Labels { name: field("name"), too_large: field("copyTooLarge"), failed: field("copyFailed") };
-    Ok(office::sheet::view::<crate::App>(id, labels, pal(a.dark()).v2.border_focus))
+    Ok(office::sheet::view::<crate::App>(p, id, labels))
 }
 
 fn render_failed(p: &Pal, reason: &str) -> El {

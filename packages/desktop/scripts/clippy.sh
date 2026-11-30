@@ -134,6 +134,7 @@ run_feature_pass() {
 
 if [ "$has_pkg" -eq 0 ] && [ "$has_workspace" -eq 0 ]; then
   run_pass "workspace (default features)" --workspace ${cargo_args[@]+"${cargo_args[@]}"}
+  run_pass "opencode-office-engine (standalone)" --locked --manifest-path apps/office-engine/Cargo.toml
 elif [ "$has_pkg" -eq 1 ]; then
   run_pass "selected packages (${pkgs[*]})" ${cargo_args[@]+"${cargo_args[@]}"}
 else

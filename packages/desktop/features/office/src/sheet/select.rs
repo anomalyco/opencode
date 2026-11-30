@@ -3,7 +3,7 @@
 //! merged cells it touches, moved by Excel's keys around merged cells and past hidden rows and
 //! columns. The viewer is read-only: keys that would edit do nothing.
 
-use office_preview::xlsx::{LAST_CELL, Range};
+use office_protocol::{LAST_CELL, Range};
 use rune::{Key, Mods};
 
 /// A cell: row, column, zero-based.
