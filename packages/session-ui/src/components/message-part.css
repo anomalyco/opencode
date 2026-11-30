@@ -1611,6 +1611,9 @@
 [data-component="write-content"],
 [data-component="todos"],
 [data-component="diagnostics"],
+[data-component="question-answers"],
+[data-component="question-answers"] [data-slot="question-text"],
+[data-component="question-answers"] [data-slot="answer-text"],
 .error-card {
   -webkit-user-select: text;
   user-select: text;
