@@ -1728,3 +1728,29 @@ test("pastes into the composer from the session view but not into other inputs",
   await expect(page.locator("#elsewhere")).toBeFocused()
   await expect.poll(() => editor.innerText()).toBe("pasted from the timeline")
 })
+
+test("a plugin GUI the web app's server allows adds its composer pill and menu", async ({ page }) => {
+  // The web platform has no desktop bridge: the tab lists the allowed plugin and runs its bundle itself.
+  const bundle = `
+    const { ComposerPill, Plugin } = require("@opencode/plugin/gui")
+    module.exports = {
+      default: Plugin.define({
+        setup(ctx) {
+          ctx.add(ComposerPill, {
+            id: "probe",
+            show: () => ({ label: "Web pill probe", rows: [{ id: "row", label: "Web pill row" }] }),
+          })
+        },
+      }),
+    }
+  `
+  await openSession(page, { name: "ComposerWebPluginPill", webPluginGuis: { "acme-web-pill": bundle } })
+
+  const pill = page.locator('[data-slot="session-plugin-pill"]')
+  await expect(pill).toHaveCount(1)
+  await expect(pill).toHaveText("Web pill probe")
+
+  await pill.click()
+  const menu = page.locator('[data-slot="session-plugin-pill-menu"]')
+  await expect(menu.getByRole("menuitem", { name: "Web pill row", exact: true })).toBeVisible()
+})

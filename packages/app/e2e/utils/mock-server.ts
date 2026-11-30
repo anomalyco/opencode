@@ -138,6 +138,9 @@ export interface MockServerConfig {
   // Runs on DELETE .../connect/oauth/:attemptID, which closes an OAuth attempt the dialog left.
   onIntegrationOAuthCancel?: (attemptID: string) => void
   plugins?: Resolvable<unknown[]>
+  // Plugin GUIs the web app loads, keyed by plugin id: each is listed by `/api/experimental/plugin/web` and its
+  // CommonJS `./gui-experimental` bundle served by `/api/plugin/gui`. None by default.
+  webPluginGuis?: Record<string, string>
   skills?: Resolvable<unknown[]>
   // Replaces the `/api/worktree` inventory, which defaults to the directory plus project sandboxes.
   worktrees?: Resolvable<unknown[]>
@@ -936,6 +939,23 @@ function mockHandlers(
           }),
         skill: () => Effect.sync(() => ({ location: location(config), data: resolve(config.skills ?? []) })),
         plugin: () => Effect.sync(() => ({ location: location(config), data: resolve(config.plugins ?? []) })),
+        pluginWeb: () =>
+          Effect.sync(() => ({
+            location: location(config),
+            data: Object.keys(config.webPluginGuis ?? {}).map((id) => ({
+              id,
+              features: { gui: true },
+              state: { status: "active" },
+              source: { type: "local", path: `/plugins/${id}` },
+            })),
+          })),
+        pluginGui: (ctx) => {
+          const code = config.webPluginGuis?.[ctx.query.id]
+
+          if (code === undefined) return Effect.fail(new MockNotFound({ message: `Plugin not found: ${ctx.query.id}` }))
+
+          return Effect.succeed({ location: location(config), data: { code, revision: "1", options: {} } })
+        },
         mcp: (ctx) =>
           Effect.sync(() => {
             const directory = requestDirectory(config, ctx.request)
