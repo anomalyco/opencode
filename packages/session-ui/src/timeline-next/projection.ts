@@ -576,13 +576,18 @@ function turnRows(
           const flat = flatten(entry.content)
 
           if (flat.flattened) {
+            const visibleParts = flat.parts.flatMap((part) =>
+              isVisible(part.content)
+                ? [{ messageID: message.id, messageIndex, partID: part.partID, content: part.content, script: false }]
+                : [],
+            )
+            const calls = visibleParts.filter((part) => !part.partID.endsWith(":error"))
+            const errors = visibleParts.filter((part) => part.partID.endsWith(":error"))
+
             return [
-              ...flat.parts.flatMap((part) =>
-                isVisible(part.content)
-                  ? [{ messageID: message.id, messageIndex, partID: part.partID, content: part.content, script: false }]
-                  : [],
-              ),
+              ...calls,
               ...scriptChangeItems(message.id, messageIndex, entry.content, detail, factOf),
+              ...errors,
             ]
           }
         }

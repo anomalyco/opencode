@@ -161,6 +161,7 @@ const source = {
   "ui.timeline.activity.edited": "Edited",
   "ui.timeline.activity.ran": "Ran",
   "ui.timeline.activity.used": "Used",
+  "ui.timeline.activity.usedOther": "used",
   "ui.timeline.activity.otherTool": "tool",
   "ui.timeline.activity.worked": "Worked {{duration}}",
   "ui.timeline.activity.workedUnknown": "Worked",
@@ -219,6 +220,7 @@ const source = {
   "ui.timeline.codemode.loadedTools": "Loaded {{name}} tools",
   "ui.timeline.codemode.searchedTools": "Searched tools",
   "ui.timeline.codemode.modelCall": "Model",
+  "ui.timeline.codemode.called": "Called",
   "ui.timeline.codemode.repeatCount": "×{{count}}",
 
   "ui.list.loading": "Loading",

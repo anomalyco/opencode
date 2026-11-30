@@ -2,10 +2,10 @@ import { Badge } from "@opencode/ui/badge"
 import { useI18n } from "@opencode/ui/context/i18n"
 import { TextShimmer } from "@opencode/ui/text-shimmer"
 import { Predicate } from "effect"
-import { createMemo, Show } from "solid-js"
+import { createMemo, For, Show } from "solid-js"
 import { getFilename } from "@opencode/util/path"
 import { BasicTool } from "../../components/basic-tool"
-import { toolInput, type ToolProps } from "../../tools/tool-renderer"
+import { ConsoleCopy, toolInput, type ToolProps } from "../../tools/tool-renderer"
 import { repeatCountOf, splitToolNamespace } from "../codemode"
 
 /** Compact ×N count badge for consecutive identical calls collapsed from a Code Mode loop. */
@@ -28,41 +28,165 @@ export function NamespaceChip(props: { name: string }) {
   return <code data-slot="codemode-namespace-chip">{props.name}</code>
 }
 
+function isShortPrimitive(value: unknown): value is string | number | boolean | null {
+  if (value === null || typeof value === "number" || typeof value === "boolean") return true
+
+  return typeof value === "string" && !value.includes("\n") && value.length <= 32
+}
+
+function inlineValuePreview(value: unknown): string {
+  if (value === null) return "null"
+  if (typeof value === "boolean" || typeof value === "number") return String(value)
+  if (typeof value === "string") {
+    const single = value.replace(/\s+/g, " ").trim()
+    const clipped = single.length > 32 ? `${single.slice(0, 31)}…` : single
+
+    return JSON.stringify(clipped)
+  }
+  if (Array.isArray(value)) {
+    if (value.length === 0) return "[]"
+    if (value.length <= 3 && value.every((item) => isShortPrimitive(item))) {
+      const joined = value.map((item) => (typeof item === "string" ? JSON.stringify(item) : String(item))).join(", ")
+      if (joined.length <= 30) return `[${joined}]`
+    }
+
+    return `[…${value.length}]`
+  }
+  if (typeof value === "object") {
+    const count = Object.keys(value).length
+
+    return count === 0 ? "{}" : "{…}"
+  }
+
+  return String(value)
+}
+
+function isPrimitiveArray(value: unknown): value is (string | number | boolean)[] {
+  return (
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.length <= 8 &&
+    value.every((item) => typeof item === "string" || typeof item === "number" || typeof item === "boolean")
+  )
+}
+
 /**
  * An arbitrary / MCP namespaced tool call (e.g. `figma.get_frame`, `agent-canvas.add_images`).
- * Renders the raw namespace inside a subtle mono chip with no English humanization heuristics.
+ * Shows short primitive args inline with zero chrome; expands into a structured parameter card
+ * only when args overflow, span multiple lines, or contain nested structures.
  */
 export function McpTool(props: ToolProps) {
   const i18n = useI18n()
   const pending = () => props.status === "streaming" || props.status === "running"
   const split = createMemo(() => splitToolNamespace(props.tool))
   const repeat = createMemo(() => repeatCountOf(props.metadata))
+  const entries = createMemo(() => Object.entries(props.input ?? {}))
+
+  const inlineEntries = createMemo(() =>
+    entries().map(([key, value]) => ({ key, preview: inlineValuePreview(value) })),
+  )
+
+  const expandable = createMemo(() => {
+    const list = entries()
+    if (list.length === 0) return false
+    if (list.length > 2) return true
+    if (list.some(([, value]) => !isShortPrimitive(value))) return true
+    const totalLength = list.reduce((sum, [key, value]) => sum + key.length + String(value).length + 2, 0)
+
+    return totalLength > 56
+  })
+
+  const rawJson = createMemo(() => JSON.stringify(props.input ?? {}, null, 2))
 
   return (
     <BasicTool
       {...props}
       icon="glasses"
+      rail={false}
       compact
-      hasContent={false}
-      trigger={
+      hasContent={expandable()}
+      trigger={(open) => (
         <div data-slot="basic-tool-tool-info-structured">
           <div data-slot="basic-tool-tool-info-main">
             <span data-slot="basic-tool-tool-title">
-              <TextShimmer text={i18n.t("ui.timeline.activity.used")} active={pending()} />
+              <TextShimmer text={i18n.t("ui.timeline.codemode.called")} active={pending()} />
             </span>
             <Show when={split()}>
-              {(value) => (
-                <>
-                  <NamespaceChip name={value().namespace} />
-                  <span data-slot="basic-tool-tool-subtitle">{value().method}</span>
-                </>
-              )}
+              <NamespaceChip name={props.tool} />
+            </Show>
+            <Show when={inlineEntries().length > 0 && !(expandable() && open())}>
+              <span data-slot="codemode-inline-args" dir="ltr">
+                <span data-slot="codemode-inline-arg-punct">(</span>
+                <For each={inlineEntries().slice(0, 3)}>
+                  {(entry, index) => (
+                    <>
+                      <Show when={index() > 0}>
+                        <span data-slot="codemode-inline-arg-punct">, </span>
+                      </Show>
+                      <span data-slot="codemode-inline-arg">
+                        <span data-slot="codemode-inline-arg-key">{entry.key}</span>
+                        <span data-slot="codemode-inline-arg-punct">: </span>
+                        <span data-slot="codemode-inline-arg-val">{entry.preview}</span>
+                      </span>
+                    </>
+                  )}
+                </For>
+                <Show when={inlineEntries().length > 3}>
+                  <span data-slot="codemode-inline-arg-punct">, …</span>
+                </Show>
+                <span data-slot="codemode-inline-arg-punct">)</span>
+              </span>
             </Show>
             <RepeatBadge count={repeat()} />
           </div>
         </div>
-      }
-    />
+      )}
+    >
+      <Show when={expandable()}>
+        <div data-component="codemode-params-card" dir="ltr">
+          <div data-slot="codemode-params-copy">
+            <ConsoleCopy text={rawJson()} label={i18n.t("ui.message.copy")} />
+          </div>
+          <dl data-slot="codemode-params-grid">
+            <For each={entries()}>
+              {([key, value]) => (
+                <>
+                  <dt data-slot="codemode-params-key">{key}</dt>
+                  <dd data-slot="codemode-params-val">
+                    <Show
+                      when={isPrimitiveArray(value)}
+                      fallback={
+                        <Show
+                          when={typeof value === "object" && value !== null}
+                          fallback={
+                            <span
+                              data-slot="codemode-params-scalar"
+                              data-kind={value === null ? "null" : typeof value}
+                            >
+                              {value === null ? "null" : String(value)}
+                            </span>
+                          }
+                        >
+                          <pre data-slot="codemode-params-json">
+                            <code>{JSON.stringify(value, null, 2)}</code>
+                          </pre>
+                        </Show>
+                      }
+                    >
+                      <span data-slot="codemode-params-pills">
+                        <For each={value as (string | number | boolean)[]}>
+                          {(item) => <span data-slot="codemode-params-pill">{String(item)}</span>}
+                        </For>
+                      </span>
+                    </Show>
+                  </dd>
+                </>
+              )}
+            </For>
+          </dl>
+        </div>
+      </Show>
+    </BasicTool>
   )
 }
 

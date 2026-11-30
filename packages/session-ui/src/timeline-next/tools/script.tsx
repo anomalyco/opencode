@@ -53,9 +53,10 @@ export function ScriptTool(props: ToolProps) {
     dialog.show(() => <ExecuteDetails code={code()} output={output()} error={error()} status={props.status} />)
 
   return (
-    <BasicTool
-      {...props}
-      icon="terminal"
+    <div data-component="script-tool-row">
+      <BasicTool
+        {...props}
+        icon="terminal"
       rail={false}
       compact
       hasContent={false}
@@ -86,7 +87,8 @@ export function ScriptTool(props: ToolProps) {
           </Tooltip>
         ) : undefined
       }
-    />
+      />
+    </div>
   )
 }
 

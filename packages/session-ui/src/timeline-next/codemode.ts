@@ -217,6 +217,7 @@ export function scriptRuntimeError(tool: Tool): string | undefined {
 function syntheticTool(parent: Tool, partID: string, call: CollapsedExecuteCall, errorText?: string): Tool {
   const metadata: Record<string, JsonValue> = {
     fromExecute: true,
+    sourceCallID: parent.id,
     ...(call.count > 1 ? { repeatCount: call.count } : {}),
     ...(call.tool === "subagent" && call.status === "completed" ? { status: "completed" } : {}),
   }
