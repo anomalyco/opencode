@@ -35,7 +35,6 @@ const model = OpenAIChat.route
   .model({ id: "gpt-4o-mini" })
 
 const request = ai.request({
-  id: "req_1",
   model,
   system: "You are concise.",
   prompt: "Say hello.",
@@ -584,7 +583,6 @@ describe("OpenAI Chat route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_tool_result",
           model,
           messages: [
             Message.user("What is the weather?"),
@@ -1064,7 +1062,6 @@ describe("OpenAI Chat route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_media",
           model,
           messages: [
             Message.user([
@@ -1091,7 +1088,6 @@ describe("OpenAI Chat route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_reasoning",
           model,
           messages: [Message.assistant({ type: "reasoning", text: "hidden" })],
         }),

@@ -62,7 +62,6 @@ for (const item of [
     Effect.gen(function* () {
       const events = yield* runWeatherToolLoop(
         weatherToolLoopRequest({
-          id: `${item.provider}-responses-tool-loop`,
           model: item.model,
           maxTokens: 256,
           temperature: false,

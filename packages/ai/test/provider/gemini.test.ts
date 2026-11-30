@@ -35,7 +35,6 @@ const gemini3 = Gemini.route
   .model({ id: "gemini-3-flash-preview" })
 
 const request = ai.request({
-  id: "req_1",
   model,
   system: "You are concise.",
   prompt: "Say hello.",
@@ -374,7 +373,6 @@ describe("Gemini route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_tool_result",
           model,
           tools: [
             {
@@ -804,7 +802,6 @@ describe("Gemini route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_tool_choice_none",
           model,
           prompt: "Say hello.",
           tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
@@ -824,7 +821,6 @@ describe("Gemini route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_schema_patch",
           model,
           prompt: "Use the tool.",
           tools: [
@@ -1986,7 +1982,6 @@ describe("Gemini route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_media",
           model,
           messages: [
             Message.user("Draw a cat"),

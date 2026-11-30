@@ -116,7 +116,6 @@ describe("OpenAI Responses WebSocket recorded", () => {
     Effect.gen(function* () {
       const channel = yield* makeChannel
       const request = ai.request({
-        id: "recorded_openai_responses_websocket_tool",
         model,
         system: "Call get_weather once, then reply exactly: Paris is sunny.",
         prompt: "What is the weather in Paris?",
@@ -156,7 +155,6 @@ describe("OpenAI Responses WebSocket recorded", () => {
     Effect.gen(function* () {
       const channel = yield* makeChannel
       const request = ai.request({
-        id: "recorded_openai_responses_websocket_reconnect",
         model,
         system: "Follow the user's exact reply instruction.",
         prompt: "Reply exactly: Alpha.",
@@ -187,7 +185,6 @@ describe("OpenAI Responses WebSocket recorded", () => {
     Effect.gen(function* () {
       const channel = yield* makeChannel
       const request = ai.request({
-        id: "recorded_openai_responses_websocket_rejection",
         model,
         system: "Follow the user's exact reply instruction.",
         prompt: "Reply exactly: Ready.",

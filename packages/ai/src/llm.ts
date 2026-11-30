@@ -52,7 +52,6 @@ export type PromptOrMessages =
 interface TextRequestFields<Model extends LanguageModel>
   extends BaseRequest<Model, NoInfer<LanguageModelProviderOptions<Model>>>,
     GenerationOptionsFields {
-  readonly id?: string
   readonly system?: string | SystemPart | ReadonlyArray<SystemPart>
   /**
    * Sent in array order. Pass `tool(...)` values or wire entries such as hosted provider tools. The same as a
@@ -323,7 +322,6 @@ export const request = <const Model extends LanguageModel>(input: LLMRequestInpu
       reason: new InvalidRequestError({ message: "Pass exactly one of `prompt` or `messages`, not both or neither" }),
     })
   return {
-    id: input.id,
     model: input.model,
     system: SystemPart.content(input.system),
     messages: input.prompt === undefined ? (input.messages ?? []).map(Message.make) : [Message.user(input.prompt)],

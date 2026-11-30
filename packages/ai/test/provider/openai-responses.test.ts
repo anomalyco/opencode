@@ -98,7 +98,6 @@ const checkpoint = (observation: ChannelObservation) => {
 }
 
 const request = ai.request({
-  id: "req_1",
   model,
   system: "You are concise.",
   prompt: "Say hello.",
@@ -1629,7 +1628,6 @@ describe("OpenAI Responses route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_tool_result",
           model,
           messages: [
             Message.user("What is the weather?"),
@@ -1722,7 +1720,6 @@ describe("OpenAI Responses route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_tool_result_image",
           model,
           messages: [
             Message.user("Show me the screenshot."),
@@ -1751,7 +1748,6 @@ describe("OpenAI Responses route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_tool_result_image_only",
           model,
           messages: [
             Message.assistant([ToolCallPart.make({ id: "call_1", name: "screenshot", input: {} })]),
@@ -1775,7 +1771,6 @@ describe("OpenAI Responses route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_tool_result_pdf",
           model,
           messages: [
             Message.assistant([ToolCallPart.make({ id: "call_1", name: "read", input: {} })]),
@@ -1812,7 +1807,6 @@ describe("OpenAI Responses route", () => {
       const dataUrl = `data:application/pdf;base64,${base64}`
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_tool_result_large_pdf",
           model,
           messages: [
             Message.assistant([ToolCallPart.make({ id: "call_1", name: "read", input: {} })]),
@@ -1870,7 +1864,6 @@ describe("OpenAI Responses route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_tool_result_unsupported_media",
           model,
           messages: [
             Message.assistant([ToolCallPart.make({ id: "call_1", name: "fetch", input: {} })]),
@@ -2013,7 +2006,6 @@ describe("OpenAI Responses route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         continuationRequest({
-          id: "req_native_continuation_openai",
           model,
           features: nativeOpenAIResponsesContinuation,
         }),
@@ -3598,7 +3590,6 @@ describe("OpenAI Responses route", () => {
     Effect.gen(function* () {
       const response = yield* LLMClient.generate(
         ai.request({
-          id: "req_reasoning_continue",
           model,
           messages: [
             Message.user("What changed?"),
@@ -3659,7 +3650,6 @@ describe("OpenAI Responses route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_reasoning_order",
           model,
           messages: [
             Message.assistant([
@@ -4127,7 +4117,6 @@ describe("OpenAI Responses route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_multi_summary_continuation",
           model,
           messages: [
             Message.assistant([
@@ -4165,7 +4154,6 @@ describe("OpenAI Responses route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_reasoning_without_encrypted_state",
           model,
           messages: [
             Message.user("What changed?"),
@@ -4209,7 +4197,6 @@ describe("OpenAI Responses route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_reasoning_empty_shell",
           model,
           messages: [
             Message.user("What changed?"),
@@ -5050,7 +5037,6 @@ describe("OpenAI Responses route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_media",
           model,
           messages: [
             Message.user([
@@ -5113,7 +5099,6 @@ describe("OpenAI Responses route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_media",
           model,
           messages: [Message.user({ type: "media", media: Media.base64("AAECAw==", "application/x-tar") })],
         }),

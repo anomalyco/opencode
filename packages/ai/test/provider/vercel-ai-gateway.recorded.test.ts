@@ -63,7 +63,6 @@ for (const item of [
       Effect.gen(function* () {
         const events = yield* runWeatherToolLoop({
           ...goldenWeatherToolLoopRequest({
-            id: item.name,
             model: item.model,
             maxTokens: 2048,
             temperature: false,

@@ -600,7 +600,6 @@ const compile = Effect.fn("LLM.compile")(function* (request: LLMRequest, options
 export const compileRequest = Effect.fn("LLM.compileRequest")(function* (request: LLMRequest) {
   const compiled = yield* compile(request)
   return {
-    id: compiled.request.id ?? "request",
     route: compiled.route.id,
     protocol: compiled.route.protocol,
     model: compiled.request.model,

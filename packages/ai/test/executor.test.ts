@@ -911,7 +911,6 @@ describe("WebSocket channel execution", () => {
           }),
       })
       const execution = yield* executor.execute({
-        id: "exchange_error",
         connect: { url: "wss://provider.test/responses", headers: Headers.empty },
         fallback: () => Stream.empty,
         driver: {
@@ -963,7 +962,6 @@ describe("WebSocket channel execution", () => {
           }),
       })
       const execution = yield* executor.execute({
-        id: "exchange_closed",
         connect: { url: "wss://provider.test/responses", headers: Headers.empty },
         fallback: () => Stream.empty,
         driver: {
@@ -997,7 +995,6 @@ describe("WebSocket channel execution", () => {
       const received = yield* Effect.scoped(
         Effect.gen(function* () {
           const execution = yield* webSocket.execute({
-            id: "exchange_1",
             connect: { url: "wss://api.openai.test/v1/responses", headers: Headers.empty },
             fallback: () => Stream.empty,
             driver: {
