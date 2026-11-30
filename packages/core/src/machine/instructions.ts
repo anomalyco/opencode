@@ -2,6 +2,7 @@ export * as MachineInstructions from "./instructions.js"
 
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Context, Effect, Layer, Schema } from "effect"
+import { Environment } from "../environment/index.js"
 import { Flag } from "../flag.js"
 import { Instructions } from "../instructions/index.js"
 import { Machines } from "./machines.js"
@@ -64,27 +65,31 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Ma
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
+    const environment = yield* Environment.Service
     const flags = yield* Flag.Service
     const machines = yield* Machines.Service
 
     return Service.of({
       load: Effect.fn("MachineInstructions.load")(function* () {
-        const entries = (yield* machines.list())
-          .map(
-            (machine): Entry => ({
-              name: machine.id,
-              availability:
-                machine.status.type === "unpaired" || machine.status.type === "incompatible" ? "needs-you" : "usable",
-            }),
-          )
-          .toSorted((left, right) => left.name.localeCompare(right.name))
+        const enabled = environment.id === Environment.localID && (yield* flags.enabled("machines"))
+        const entries = enabled
+          ? (yield* machines.list())
+              .map(
+                (machine): Entry => ({
+                  name: machine.id,
+                  availability:
+                    machine.status.type === "unpaired" || machine.status.type === "incompatible"
+                      ? "needs-you"
+                      : "usable",
+                }),
+              )
+              .toSorted((left, right) => left.name.localeCompare(right.name))
+          : []
         return Instructions.make<ReadonlyArray<Entry>>({
           // v2: the stored value went from names to entries, and an old one does not decode as the new.
           key: Instructions.Key.make("core/machines/v2"),
           codec: Schema.toCodecJson(Schema.Array(Entry)),
-          read: Effect.succeed(
-            (yield* flags.enabled("machines")) && entries.length > 0 ? entries : Instructions.removed,
-          ),
+          read: Effect.succeed(entries.length > 0 ? entries : Instructions.removed),
           render: {
             initial: render,
             changed: update,
@@ -96,4 +101,8 @@ const layer = Layer.effect(
   }),
 )
 
-export const node = makeLocationNode({ service: Service, layer, deps: [Flag.node, Machines.node] })
+export const node = makeLocationNode({
+  service: Service,
+  layer,
+  deps: [Environment.node, Flag.node, Machines.node],
+})

@@ -100,8 +100,8 @@ const serve = (incoming: Incoming, handshakes: Semaphore.Semaphore, admit: Effec
               paths.find((path) => path.isSelected) ??
               paths.toSorted((a, b) => Number(a.isRelay) - Number(b.isRelay) || a.rttMs - b.rttMs)[0]
             return {
-              kind: "iroh",
-              ...(path ? { path: path.isRelay ? "relayed" : "direct", rtt: path.rttMs } : {}),
+              type: "iroh",
+              ...(path ? { route: { path: path.isRelay ? "relayed" : "direct", rtt: path.rttMs } } : {}),
             }
           },
         })

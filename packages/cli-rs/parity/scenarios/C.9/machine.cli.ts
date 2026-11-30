@@ -41,14 +41,14 @@ export default defineCli({
                 type: "online",
                 os: "linux",
                 arch: "x64",
-                connection: { kind: "iroh", path: "direct", rtt: 81.6 },
+                connection: { type: "iroh", route: { path: "direct", rtt: 81.6 } },
               },
             },
             { id: "laptop", status: { type: "offline" } },
             { id: "worker", status: { type: "unpaired" } },
             {
               id: "relay",
-              status: { type: "online", os: "darwin", arch: "arm64", connection: { kind: "websocket" } },
+              status: { type: "online", os: "darwin", arch: "arm64", connection: { type: "websocket" } },
             },
             {
               id: "pro",

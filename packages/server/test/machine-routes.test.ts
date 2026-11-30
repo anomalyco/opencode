@@ -137,7 +137,7 @@ it.live("adds, invites, lists, protects paired machines, and removes machines", 
             const listed = yield* Effect.promise(() => server.api.experimental.machine.list())
             const status = listed[0].status
             if (status.type === "online") {
-              expect(status.connection).toEqual({ kind: "websocket" })
+              expect(status.connection).toEqual({ type: "websocket" })
               return
             }
             yield* Effect.sleep("10 millis")
