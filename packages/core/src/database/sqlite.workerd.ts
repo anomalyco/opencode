@@ -1,4 +1,4 @@
-import { Context, Effect, Exit, Layer, Semaphore, Stream } from "effect"
+import { Context, Deferred, Effect, Exit, Layer, Semaphore, Stream } from "effect"
 import { Reactivity } from "effect/reactivity"
 import { SqlClient, Statement } from "effect/sql"
 import type { Connection } from "effect/sql/SqlConnection"
@@ -11,8 +11,8 @@ const TypeId = "~@opencode/core/database/SqliteWorkerd" as const
 type TypeId = typeof TypeId
 
 // Durable Object SQLite only allowlists introspection pragmas; journal_mode,
-// synchronous, busy_timeout, cache_size, and wal_checkpoint all throw, and
-// foreign keys are already enforced by default (SQLITE_DEFAULT_FOREIGN_KEYS=1).
+// synchronous, busy_timeout and cache_size all throw, and foreign keys are
+// already enforced by default (SQLITE_DEFAULT_FOREIGN_KEYS=1).
 export const supportsTuningPragmas = false
 
 // Durable Object SQLite rejects `PRAGMA foreign_keys`: enforcement is always
@@ -39,6 +39,8 @@ export interface DurableObjectStorage {
   readonly sql: SqlStorage
   transaction<T>(closure: (txn: { rollback(): void }) => Promise<T>): Promise<T>
   transactionSync<T>(closure: () => T): T
+  setAlarm(scheduledTime: number | Date): Promise<void>
+  deleteAlarm?(): Promise<void>
 }
 
 interface SqliteClient extends SqlClient.SqlClient {
@@ -67,6 +69,26 @@ const transactionError = (message: string) =>
     reason: new UnknownError({ cause: new Error(message), message, operation: "transaction" }),
   })
 
+const toTransactionError = (cause: unknown) =>
+  new SqlError({
+    reason: classifySqliteError(cause, { message: "Failed transaction", operation: "transaction" }),
+  })
+
+interface TransactionHandle {
+  readonly txn: { rollback(): void }
+  readonly resolve: () => void
+  readonly reject: (cause: unknown) => void
+}
+
+const rollbackHandle = (handle: TransactionHandle) => {
+  try {
+    handle.txn.rollback()
+    handle.resolve()
+  } catch (cause) {
+    handle.reject(cause)
+  }
+}
+
 const makeWithTransaction =
   (
     storage: DurableObjectStorage,
@@ -85,37 +107,56 @@ const makeWithTransaction =
         Context.add(services, WorkerdTransaction, [connection, 0] as const),
       )
       return semaphore.withPermits(1)(
-        Effect.callback((resume) => {
-          let interrupted = false
-          const promise = storage
-            .transaction(
-              (txn) =>
-                new Promise<void>((resolve) => {
-                  if (interrupted) return resolve()
-                  resume(
-                    Effect.onExit(effectWithTxn, (exit) => {
-                      if (Exit.isFailure(exit)) txn.rollback()
-                      resolve()
-                      // wait for the transaction to complete
-                      return Effect.promise(() => promise)
+        Effect.uninterruptibleMask((restore) =>
+          Effect.gen(function* () {
+            const started = yield* Deferred.make<TransactionHandle, SqlError>()
+            const state: { cancelled: boolean; opened?: TransactionHandle } = { cancelled: false }
+            const start = () => {
+              try {
+                return storage.transaction(
+                  (txn) =>
+                    new Promise<void>((resolve, reject) => {
+                      if (state.cancelled) return resolve()
+                      state.opened = { txn, resolve, reject }
+                      Deferred.doneUnsafe(started, Exit.succeed(state.opened))
                     }),
-                  )
-                }),
+                )
+              } catch (cause) {
+                return Promise.reject(cause)
+              }
+            }
+            // Attach a single settlement handler so commit/rollback rejections never escape unhandled.
+            const settled = start().then(
+              () => undefined,
+              (cause) => {
+                const error = toTransactionError(cause)
+                Deferred.doneUnsafe(started, Exit.fail(error))
+                return error
+              },
             )
-            .catch((cause) =>
-              resume(
-                Effect.fail(
-                  new SqlError({
-                    reason: classifySqliteError(cause, { message: "Failed transaction", operation: "transaction" }),
-                  }),
-                ),
+
+            const handle = yield* restore(Deferred.await(started)).pipe(
+              Effect.onInterrupt(() =>
+                Effect.suspend(() => {
+                  state.cancelled = true
+                  if (state.opened) rollbackHandle(state.opened)
+                  return Effect.promise(() => settled)
+                }),
               ),
             )
-          return Effect.suspend(() => {
-            interrupted = true
-            return Effect.promise(() => promise)
-          })
-        }),
+
+            const exit = yield* Effect.exit(restore(effectWithTxn))
+            if (Exit.isFailure(exit)) {
+              rollbackHandle(handle)
+              yield* Effect.promise(() => settled)
+              return yield* exit
+            }
+            handle.resolve()
+            const error = yield* Effect.promise(() => settled)
+            if (error) return yield* Effect.fail(error)
+            return exit.value
+          }),
+        ),
       )
     })
 
@@ -221,3 +262,6 @@ export const sqliteLayer = (config: Config): Layer.Layer<SqlClient.SqlClient> =>
           ),
         ),
       )
+
+// Durable Object SQLite throws a plain Error without SQLite result codes.
+export const resultCode = (_cause: unknown): number | undefined => undefined

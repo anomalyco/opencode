@@ -3,6 +3,7 @@ import type { WorkspaceDefaultDestination, WorkspaceLastUsed } from "@/settings/
 import type { SessionInfo, WorktreeDirectory } from "@opencode/client/promise"
 
 type WorkspaceProject = {
+  id?: string
   worktree: string
   sandboxes?: readonly string[]
   worktrees?: readonly WorktreeDirectory[]
@@ -92,7 +93,7 @@ export function isWorkspaceDirectory(project: WorkspaceProject | undefined, dire
 }
 
 export function isProjectDirectory(project: WorkspaceProject | undefined, directory: string) {
-  if (!project) return false
+  if (!project || project.id === "global") return false
 
   return [project.worktree, ...(project.sandboxes ?? [])].some((root) => containsDirectory(root, directory))
 }
