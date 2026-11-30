@@ -1,223 +1,217 @@
 /** @jsxImportSource @opentui/solid */
-import { CliRenderEvents, type BoxRenderable, type ScrollBoxRenderable } from "@opentui/core"
+import {
+  CliRenderEvents,
+  resolveImageRenderProtocol,
+  type BoxRenderable,
+  type ScrollBoxRenderable,
+} from "@opentui/core"
 import { ManualClock, setRendererCapabilities } from "@opentui/core/testing"
 import { expect, test } from "bun:test"
-import { createSignal, For, type JSX } from "solid-js"
+import FastCheck from "fast-check"
+import { createSignal, For, onCleanup, onMount } from "solid-js"
+import { useMedia } from "../../src/context/media"
 import { image, renderMedia, video } from "../fixture/media"
 
-test("re-reads the protocol on capability reports, and the cell size when rich media turns on and after resizes", async () => {
-  const clock = new ManualClock()
-  await using host = await renderMedia(() => null, false, clock)
-  const renderer = host.app.renderer
-  const media = host.media()
-  const state = () => ({
-    protocol: media.protocol(),
-    thumbnailFps: media.thumbnailFps(),
-    cellAspect: media.cellAspect(),
-    cellPixels: media.cellPixels(),
+type Run<T> = (value: T) => Promise<void>
+type Value<A> = A extends FastCheck.Arbitrary<infer V> ? V : never
+const holds = <T,>(options: FastCheck.Parameters<[NoInfer<T>]>, input: FastCheck.Arbitrary<T>, run: Run<T>) =>
+  FastCheck.assert(FastCheck.asyncProperty(input, run), options)
+const between = (min: number, max: number) => FastCheck.integer({ min, max })
+const size = (rows: number) => FastCheck.tuple(between(20, 120), between(4, rows))
+// Items with no bytes to show, so nothing decodes.
+const missing = [image("image", { path: "/missing.png" })]
+
+test("the cell size is read on capability reports, resizes and rich media toggles, then every 250 ms for 10 s until a resolution arrives, and turning rich media off closes every player", () => {
+  // The reply to a pixel query, which the test renderer never sends, comes without an event.
+  const pixels = FastCheck.record({ width: FastCheck.nat(4_000), height: FastCheck.nat(4_000) })
+  const report = FastCheck.record({ resolution: FastCheck.option(pixels, { nil: null }) })
+  const advance = FastCheck.record({ advance: FastCheck.constantFrom<number>(100, 250, 1_000, 6_000, 12_000) })
+  const capabilities = FastCheck.record({ kitty_graphics: FastCheck.boolean(), sixel: FastCheck.boolean() })
+  const events = FastCheck.oneof(FastCheck.record({ capabilities }), FastCheck.record({ resize: size(50) }))
+  const operation = FastCheck.oneof(report, advance, advance, events, FastCheck.constantFrom("toggle", "open"))
+  const input = FastCheck.tuple(FastCheck.boolean(), FastCheck.array(operation, { maxLength: 16 }))
+  // A resolution is read at the next poll, 250 ms on, and still just before the polling stops 10 s on, but not after.
+  const reply = { resolution: { width: 1_000, height: 600 } }
+  const examples = [[], [6_000, 3_750], [6_000, 4_000]].map((waits): [Value<typeof input>] => {
+    const advances = waits.map((ms) => ({ advance: ms }))
+    return [[true, [...advances, reply, { advance: 250 }]]]
   })
-  // The test renderer sends no pixel query, so it would drop the terminal's reply; set what the reply would.
-  const report = (width: number, height: number) => Object.assign(renderer, { _resolution: { width, height } })
-  expect(state()).toEqual({ protocol: "blocks", thumbnailFps: 12, cellAspect: 2, cellPixels: 2 })
-  renderer.emit(CliRenderEvents.CAPABILITIES, setRendererCapabilities(renderer, { kitty_graphics: true }))
-  expect(state()).toEqual({ protocol: "kitty", thumbnailFps: 15, cellAspect: 2, cellPixels: 10 })
-
-  // Sixel needs the pixel resolution, which arrives without an event at startup and after every resize.
-  renderer.emit(CliRenderEvents.CAPABILITIES, setRendererCapabilities(renderer, { sixel: true }))
-  report(1600, 960)
-  await host.setRichMedia(true)
-  expect(state()).toEqual({ protocol: "sixel", thumbnailFps: 10, cellAspect: 1.6, cellPixels: 20 })
-  host.app.resize(40, 20)
-  report(800, 480)
-  clock.advance(250)
-  expect(state()).toEqual({ protocol: "sixel", thumbnailFps: 10, cellAspect: 1.2, cellPixels: 20 })
+  return holds({ numRuns: 25, examples }, input, async ([rich, operations]) => {
+    const clock = new ManualClock()
+    await using host = await renderMedia(() => null, rich, clock)
+    const media = host.media()
+    const renderer = host.app.renderer
+    // Twice as tall as wide without a pixel resolution; blocks draw two pixels a cell, and a pixel protocol without a
+    // resolution guesses 10.
+    const read = () => {
+      const pixels = renderer.resolution
+      const protocol = resolveImageRenderProtocol("auto", renderer.capabilities, pixels !== null)
+      const width = pixels && pixels.width > 0 && pixels.height > 0 ? pixels.width / renderer.width : 0
+      const cellAspect = width ? pixels!.height / renderer.height / width : 2
+      const thumbnailFps = { kitty: 15, sixel: 10, blocks: 12 }[protocol]
+      return { protocol, thumbnailFps, cellAspect, cellPixels: protocol === "blocks" ? 2 : width || 10 }
+    }
+    let last = read()
+    let poll: { start: number; reads: number } | undefined
+    const restart = () => {
+      last = read()
+      poll = renderer.resolution || !rich ? undefined : { start: clock.now(), reads: 0 }
+    }
+    restart()
+    let open = { viewer: false, pip: false, active: "" }
+    for (const operation of operations) {
+      if (operation === "toggle") {
+        await host.setRichMedia((rich = !rich))
+        restart()
+        if (!rich) open = { viewer: false, pip: false, active: "" }
+      } else if (operation === "open") {
+        media.openViewer(missing, 0)
+        media.openPip(video("video", { path: "/missing.mp4" }))
+        media.setActiveTile("tile")
+        open = { viewer: true, pip: true, active: "tile" }
+      } else if ("capabilities" in operation) {
+        renderer.emit(CliRenderEvents.CAPABILITIES, setRendererCapabilities(renderer, operation.capabilities))
+        restart()
+      } else if ("resolution" in operation) Object.assign(renderer, { _resolution: operation.resolution })
+      else if ("resize" in operation) {
+        host.app.resize(...operation.resize)
+        restart()
+      } else {
+        clock.advance(operation.advance)
+        const reads = poll && Math.min(40, Math.floor((clock.now() - poll.start) / 250))
+        if (poll && reads! > poll.reads) {
+          last = read()
+          poll = renderer.resolution || reads === 40 ? undefined : { ...poll, reads: reads! }
+        }
+      }
+      const state = { protocol: media.protocol(), thumbnailFps: media.thumbnailFps(), cellAspect: media.cellAspect() }
+      const players = { viewer: !!media.viewer(), pip: !!media.pip(), active: media.activeTile() ?? "" }
+      const actual = { ...state, cellPixels: media.cellPixels(), transport: renderer.kittyImageTransport, ...players }
+      expect(actual).toEqual({ ...last, transport: rich ? "file" : "raw", ...open })
+    }
+  })
 })
 
-test("rich media sends Kitty frames through files, and turning it off closes every player and restores the transport", async () => {
+test("a video's duration is known by its file however the item names it, or else by its data", async () => {
   await using host = await renderMedia(() => null)
   const media = host.media()
-  const renderer = host.app.renderer
-  expect(renderer.kittyImageTransport).toBe("raw")
-  await host.setRichMedia(true)
-  expect(renderer.kittyImageTransport).toBe("file")
-
-  media.openViewer([image("image"), video("video")], 1)
-  media.openPip(video("video"))
-  media.setActiveTile("tile")
-  await host.setRichMedia(false)
-  expect(media.viewer()).toBeUndefined()
-  expect(media.pip()).toBeUndefined()
-  expect(media.activeTile()).toBeUndefined()
-  expect(renderer.kittyImageTransport).toBe("raw")
+  let runs = 0
+  const TARGETS = ["/R/my clip.mp4", "/R/100%.mov", "C:\\R\\a b.mp4", "data:,AR", "data:,BR"]
+  const seconds = FastCheck.option(FastCheck.integer({ min: 1, max: 9_999 }), { nil: undefined })
+  const step = FastCheck.record({ target: FastCheck.nat(4), spelling: FastCheck.nat(3), seconds })
+  await holds({ numRuns: 100 }, FastCheck.array(step, { maxLength: 20 }), async (steps) => {
+    // Each run names files and data no earlier run noted.
+    const run = String(runs++)
+    const targets = TARGETS.map((target) => target.replaceAll("R", run))
+    const known = new Map<string, number>()
+    for (const step of steps) {
+      const target = targets[step.target]!
+      const [drive = "", ...names] = target.startsWith("/") ? ["", ...target.slice(1).split("/")] : target.split("\\")
+      const href = (letter: string) => "file:///" + (drive && letter + "/") + names.map(encodeURIComponent).join("/")
+      const [url, loose] = [href(drive), href(drive.toLowerCase()).replaceAll("%20", " ")]
+      const spellings = [{ path: target }, { uri: url }, { uri: loose }, { uri: "data:,C", source: loose }]
+      const named = target.startsWith("data:") ? { uri: target } : spellings[step.spelling]
+      const item = video("item", { path: undefined, uri: "", ...named })
+      if (step.seconds) media.noteDuration(item, step.seconds)
+      if (step.seconds) known.set(target, step.seconds)
+      expect(media.duration(item)).toBe(known.get(target))
+    }
+  })
 })
 
-test("a video's duration is known by its file, however its URL is encoded, or by its data", async () => {
-  await using host = await renderMedia(() => null)
-  const media = host.media()
-  const data = (uri: string) => video("data", { path: undefined, uri })
-  media.noteDuration(video("a", { path: undefined, uri: "file:///clips/a%20b.mp4" }), 4)
-  media.noteDuration(data("data:video/mp4;base64,AAAA"), 2)
-  expect(media.duration(video("b", { path: "/clips/a b.mp4" }))).toBe(4)
-  expect(media.duration(data("data:video/mp4;base64,AAAA"))).toBe(2)
-  expect(media.duration(data("data:video/mp4;base64,BBBB"))).toBeUndefined()
-})
+function Tile(props: { id: string }) {
+  const media = useMedia()
+  let box: BoxRenderable | undefined
+  onMount(() => onCleanup(media.trackPoster(props.id, box!)))
+  return <box ref={(element: BoxRenderable) => (box = element)} height={2} flexShrink={0} />
+}
 
-test("players go to the four tiles showing the most of themselves, one per frame, and stay two seconds with tiles that drop out", async () => {
-  const clock = new ManualClock()
-  const boxes: BoxRenderable[] = []
-  let scroll: ScrollBoxRenderable | undefined
-  // A 9-row scroll box over twelve 2-row tiles: four show whole, and the fifth shows its first row.
-  await using host = await renderMedia(
-    () => (
-      <scrollbox ref={(element: ScrollBoxRenderable) => (scroll = element)} height={9}>
-        <For each={Array.from({ length: 12 })}>
-          {() => <box ref={(element: BoxRenderable) => boxes.push(element)} height={2} flexShrink={0} />}
-        </For>
-      </scrollbox>
-    ),
-    false,
-    clock,
-  )
-  const media = host.media()
-  const keys = boxes.map((_, index) => String(index))
-  keys.forEach((key, index) => media.trackPoster(key, boxes[index]!))
-  let opened = 0
-  let open: string[] = []
-  // Renders a frame and returns the players it opened.
-  const frame = async () => {
-    await host.app.renderOnce()
-    const next = keys.filter(media.posterOpen)
-    const added = next.filter((key) => !open.includes(key))
-    opened += added.length
-    open = next
-    return added.join()
-  }
-  // Renders frames until one opens no player.
-  const settle = async () => {
-    while ((await frame()) !== "");
-  }
-  // Each player blocks its frame while it opens, so tiles that rank together get theirs one per frame, best first.
-  expect([await frame(), await frame(), await frame(), await frame(), await frame()]).toEqual(["0", "1", "2", "3", ""])
-  // Tiles within half the box's height show before they scroll in.
-  expect(keys.filter(media.posterShown).join()).toBe("0,1,2,3,4,5,6")
-
-  // Scrolled a row, tile 4 shows whole and takes a player from tile 0, now half hidden, which keeps its own for now.
-  // Scrolling back and forth over that edge opens no player again.
-  for (const top of [1, 0, 1, 0, 1]) {
-    scroll!.scrollTo(top)
-    clock.advance(500)
-    await settle()
-    expect(open.join()).toBe("0,1,2,3,4")
-  }
-  expect(opened).toBe(5)
-  // Nothing moves, so only the grace timer asks for the placement that takes tile 0's player.
-  clock.advance(2_000)
-  await settle()
-  expect(open.join()).toBe("1,2,3,4")
-
-  // Under the viewer, tiles rank no more, so they keep their players only as long.
-  media.openViewer([image("image")], 0)
-  await settle()
-  clock.advance(2_000)
-  await settle()
-  expect(open).toEqual([])
-  media.closeViewer()
-  await settle()
-  expect(open.join()).toBe("1,2,3,4")
-
-  // Scrolled past them twice in a row, at most four tiles that dropped out keep their players, the latest ones.
-  scroll!.scrollTo(9)
-  await settle()
-  expect(open.join()).toBe("1,2,3,4,5,6,7,8")
-  clock.advance(500)
-  scroll!.scrollTo(15)
-  await settle()
-  expect(open).toHaveLength(8)
-  expect(open).toEqual(expect.arrayContaining(["5", "6", "7", "8", "9", "10", "11"]))
-})
-
-test("a tile under a hidden ancestor drops its player, and gets it back when the ancestor shows again", async () => {
-  const clock = new ManualClock()
-  const [visible, setVisible] = createSignal(true)
-  let tile: BoxRenderable | undefined
-  // Like the session pane under a fullscreen panel, the box keeps its width while hidden, so nothing resizes.
-  await using host = await renderMedia(
-    () => (
-      <box position="absolute" width={40} height={20} visible={visible()}>
-        <scrollbox height={9}>
-          <box ref={(element: BoxRenderable) => (tile = element)} height={2} flexShrink={0} />
-          <box height={20} flexShrink={0} />
+test("at most four tiles have players, those showing the most of themselves, one opening a frame, and one that drops out keeps its player under two seconds while among the four latest to", () => {
+  const set = FastCheck.tuple(FastCheck.constantFrom("scroll", "unmount", "box", "spacer"), FastCheck.nat(40))
+  const advance = FastCheck.record({ advance: FastCheck.constantFrom(100, 500, 1_500, 2_000, 2_500) })
+  const toggle = FastCheck.constantFrom("mount", "hide", "hide", "viewer")
+  const operation = FastCheck.oneof(set, advance, FastCheck.record({ resize: size(30) }), toggle)
+  const operations = FastCheck.array(operation, { maxLength: 16 })
+  // Tiles move without an event in a scroll box whose content is shorter than the box, as a spacer above them grows;
+  // under the viewer none rank.
+  const examples: [Value<typeof operations>][] = [
+    [[["box", 16], { resize: [20, 4] }, ["spacer", 2]]],
+    [["viewer", { advance: 2_500 }, "mount"]],
+  ]
+  return holds({ numRuns: 20, examples }, operations, async (operations) => {
+    const clock = new ManualClock()
+    const [keys, setKeys] = createSignal(Array.from({ length: 8 }, (_, index) => "t" + index))
+    const [height, setHeight] = createSignal(9)
+    const [spacer, setSpacer] = createSignal(0)
+    const [visible, setVisible] = createSignal(true)
+    let scroll: ScrollBoxRenderable | undefined
+    // Like the session pane under a fullscreen panel, the box keeps its size while hidden.
+    const view = () => (
+      <box position="absolute" width={80} height={30} visible={visible()}>
+        <scrollbox ref={(element: ScrollBoxRenderable) => (scroll = element)} height={height()} flexShrink={0}>
+          <box height={spacer()} flexShrink={0} />
+          <For each={keys()}>{(key) => <Tile id={key} />}</For>
         </scrollbox>
       </box>
-    ),
-    false,
-    clock,
-  )
-  const media = host.media()
-  media.trackPoster("tile", tile!)
-  const state = async () => {
-    await host.app.renderOnce()
-    return { shown: media.posterShown("tile"), open: media.posterOpen("tile") }
-  }
-  expect(await state()).toEqual({ shown: true, open: true })
+    )
+    await using host = await renderMedia(view, false, clock)
+    const media = host.media()
+    let mounted = 8
+    let viewer = false
+    let open = new Set(keys().filter(media.posterOpen))
+    const since = new Map<string, number>()
+    // The tiles within half a scroll box or screen of view, and the four of them showing the most of themselves, the
+    // first mounted first when they show as much. Under the viewer none rank.
+    const ranking = () => {
+      const view = Math.min(host.app.renderer.height, height())
+      const tiles = keys().map((key, index) => {
+        const y = spacer() + 2 * index - scroll!.scrollTop
+        const overlap = (from: number, to: number) => Math.max(0, Math.min(y + 2, to) - Math.max(y, from))
+        return { key, share: overlap(0, view) / 2, near: visible() && overlap(-view / 2, view * 1.5) > 0 }
+      })
+      const near = tiles.filter((tile) => tile.near)
+      const ranked = viewer ? [] : near.toSorted((a, b) => b.share - a.share).slice(0, 4)
+      return { near: near.map((tile) => tile.key), ranked: ranked.map((tile) => tile.key) }
+    }
+    const frame = async (placed: boolean) => {
+      await host.app.renderOnce()
+      const now = clock.now()
+      const { near, ranked } = ranking()
+      for (const key of open) if (ranked.includes(key)) since.delete(key)
+      if (placed) for (const key of open) if (!ranked.includes(key) && !since.has(key)) since.set(key, now)
+      const next = new Set(keys().filter(media.posterOpen))
+      const added = [...next].filter((key) => !open.has(key))
+      const kept = [...next].filter((key) => !ranked.includes(key))
+      const closed = [...open].filter((key) => keys().includes(key) && !ranked.includes(key) && !next.has(key))
+      const later = (key: string) => kept.filter((other) => since.get(other)! >= since.get(key)!).length
+      // One opens a frame, the best ranked first; no ranked tile closes; a tile that no longer ranks stays open only
+      // under two seconds, and closes sooner only behind four that dropped out later.
+      expect({
+        opened: added.length < 2 && added.every((key) => key === ranked.find((other) => !open.has(other))),
+        ranked: ranked.filter((key) => open.has(key) && !next.has(key)),
+        kept: kept.length > 4 ? kept : kept.filter((key) => !open.has(key) || now - since.get(key)! >= 2_000),
+        closed: closed.filter((key) => now - since.get(key)! < 2_000 && later(key) < 4),
+        shown: keys().filter(media.posterShown),
+      }).toEqual({ opened: true, ranked: [], kept: [], closed: [], shown: near })
+      for (const key of since.keys()) if (!next.has(key)) since.delete(key)
+      open = next
+      return added.length
+    }
 
-  // Nothing moves; the tile keeps its player only the usual two seconds.
-  setVisible(false)
-  expect(await state()).toEqual({ shown: false, open: true })
-  clock.advance(2_000)
-  expect(await state()).toEqual({ shown: false, open: false })
-
-  setVisible(true)
-  expect(await state()).toEqual({ shown: true, open: true })
-})
-
-// Each change brings the tile from beyond half a scroll box or screen away to within it, through one event alone.
-test.each([
-  {
-    event: "the scroll box content resizes",
-    view: (grown: () => boolean, tile: () => JSX.Element) => (
-      <scrollbox height={9}>
-        <box height={grown() ? 2 : 20} flexShrink={0} />
-        {tile()}
-        <box height={10} flexShrink={0} />
-      </scrollbox>
-    ),
-  },
-  {
-    event: "the scroll box resizes",
-    view: (grown: () => boolean, tile: () => JSX.Element) => (
-      <scrollbox height={grown() ? 9 : 4}>
-        <box height={12} flexShrink={0} />
-        {tile()}
-        <box height={10} flexShrink={0} />
-      </scrollbox>
-    ),
-  },
-  {
-    event: "the terminal resizes",
-    view: (_: () => boolean, tile: () => JSX.Element) => (
-      <box>
-        <box height={26} flexShrink={0} />
-        {tile()}
-      </box>
-    ),
-  },
-])("a tile shows and opens a player when $event", async (row) => {
-  const [grown, setGrown] = createSignal(false)
-  let tile: BoxRenderable | undefined
-  await using host = await renderMedia(() =>
-    row.view(grown, () => <box ref={(element: BoxRenderable) => (tile = element)} height={2} flexShrink={0} />),
-  )
-  const media = host.media()
-  const state = async () => {
-    await host.app.renderOnce()
-    return { shown: media.posterShown("tile"), open: media.posterOpen("tile") }
-  }
-  host.app.resize(80, 16)
-  await host.app.renderOnce()
-  media.trackPoster("tile", tile!)
-  expect(await state()).toEqual({ shown: false, open: false })
-  if (row.event === "the terminal resizes") host.app.resize(80, 30)
-  else setGrown(true)
-  expect(await state()).toEqual({ shown: true, open: true })
+    await frame(true)
+    for (const operation of operations) {
+      if (operation === "mount") setKeys([...keys(), "t" + mounted++])
+      else if (operation === "hide") setVisible(!visible())
+      else if (operation === "viewer") (viewer = !viewer) ? media.openViewer(missing, 0) : media.closeViewer()
+      else if ("advance" in operation) clock.advance(operation.advance)
+      else if ("resize" in operation) host.app.resize(...operation.resize)
+      else if (operation[0] === "scroll") scroll!.scrollTo(operation[1])
+      else if (operation[0] === "box") setHeight(2 + (operation[1] % 23))
+      else if (operation[0] === "spacer") setSpacer(operation[1] % 31)
+      else setKeys(keys().filter((_, index) => index !== operation[1] % keys().length))
+      let frames = 0
+      while ((await frame(frames === 0)) > 0) expect(++frames).toBeLessThanOrEqual(4)
+      expect(ranking().ranked.filter((key) => !open.has(key))).toEqual([])
+    }
+  })
 })
