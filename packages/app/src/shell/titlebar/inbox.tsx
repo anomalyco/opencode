@@ -47,6 +47,8 @@ import { usePins } from "./pinned-area"
 import { createSessionRowNavigation } from "./tab-strip"
 import { inboxSuccessor } from "./inbox-successor"
 import { isAttachment } from "@/composer/prompt-parts"
+import { SessionDecision } from "@opencode/schema/session-decision"
+import { decisionSections } from "./decision-sections"
 
 const RECENT_LIMIT = 10
 
@@ -128,7 +130,11 @@ export function SidebarInbox() {
   const pinned = (entry: InboxEntry) => pins.pinned(pinRef(entry))
 
   const sections = createMemo(() => {
-    const list = inbox.entries()
+    // Decision inbox items lead the list, agent sessions leave it; everything else keeps the usual sections.
+    const split = decisionSections(inbox.entries(), inbox.now("done"))
+    const decisions = split.decisions.map((item) => item.row)
+    const inboxed = [...decisions, ...(split.digest ? [split.digest] : [])]
+    const list = split.rest
 
     // Pins are shared with the other sidebar layouts. They lead Recent in their own order, whatever the session's state.
     const order = new Map(pinnedRefs(pins.state).map((ref, index) => [pinKey(ref), index]))
@@ -158,11 +164,16 @@ export function SidebarInbox() {
       .filter((entry) => inboxArchived(entry) && !inboxWaiting(entry))
       .toSorted((a, b) => (b.session.time.archived ?? 0) - (a.session.time.archived ?? 0))
 
-    const shown = [...needs, ...recent, ...working, ...(state.archivedExpanded ? archived : [])]
+    const shown = [...inboxed, ...needs, ...recent, ...working, ...(state.archivedExpanded ? archived : [])]
 
-    const current = list.find((entry) => inbox.selected(entry))
+    // Includes agent sessions, so one opened from search or the overseer stays reachable while it's open.
+    const current = inbox.entries().find((entry) => inbox.selected(entry))
 
     return {
+      decisions,
+      digest: split.digest,
+      decisionsEnabled: split.enabled,
+      inboxed,
       needs,
       recent,
       more: settled.length > RECENT_LIMIT,
@@ -191,6 +202,7 @@ export function SidebarInbox() {
 
     return [
       ...visible.current,
+      ...visible.inboxed,
       ...visible.needs,
       ...visible.recent,
       ...(shelf() ? [] : working),
@@ -374,8 +386,71 @@ export function SidebarInbox() {
     </For>
   )
 
+  // An answered decision leaves the section at once; the next one opens and takes focus, as in a mail triage queue.
+  const answer = (entry: InboxEntry, index: number) => {
+    const next = inboxSuccessor(
+      sections().decisions.map((item) => item.key),
+      entry.key,
+      () => true,
+    )
+
+    void inbox.answer(entry, index)
+
+    const target = next === undefined ? undefined : inbox.byKey().get(next)
+
+    if (!target) return
+    inbox.open(target)
+    requestAnimationFrame(() => rowRefs.get(target.key)?.focus({ preventScroll: true }))
+  }
+
+  const decisionRow = (key: string) => (
+    <Show when={inbox.byKey().get(key)}>
+      {(entry) => (
+        <InboxDecisionCard
+          ref={(element) => {
+            rowRefs.set(key, element)
+            onCleanup(() => rowRefs.get(key) === element && rowRefs.delete(key))
+          }}
+          focusKey={`inbox:${key}`}
+          project={entry().ctx.projects.forSession(entry().session)}
+          directory={entry().session.location.directory}
+          title={entry().session.title}
+          info={SessionDecision.read(entry().session.metadata)}
+          selected={inbox.selected(entry())}
+          onOpen={() => inbox.open(entry())}
+          onAnswer={(index) => answer(entry(), index)}
+        />
+      )}
+    </Show>
+  )
+
   // Render slots inside InboxNavigation without recreating section objects on updates.
   const groups = [
+    {
+      id: "decisions",
+      get label() {
+        return language.t("sidebar.inbox.section.decisions")
+      },
+      get count() {
+        return sections().decisionsEnabled ? 1 : 0
+      },
+      get badge() {
+        return sections().decisions.length
+      },
+      rows: () => (
+        <>
+          <Show when={sections().decisions.length === 0}>
+            <div class="px-2 py-1 text-[13px] leading-4 text-v2-text-text-faint">
+              {language.t("sidebar.inbox.decisions.zero")}
+            </div>
+          </Show>
+          <For each={sections().decisions.map((entry) => entry.key)}>{decisionRow}</For>
+          <Show when={sections().digest?.key} keyed>
+            {decisionRow}
+          </Show>
+        </>
+      ),
+    },
     {
       id: "drafts",
       get label() {
@@ -563,6 +638,8 @@ export function InboxSessionList(props: {
     id: string
     label: string
     count: number
+    /** A count shown beside the label. */
+    badge?: number
     rows: () => JSX.Element
     more?: () => JSX.Element
     expanded?: boolean
@@ -587,7 +664,7 @@ export function InboxSessionList(props: {
       () => [
         props.loading,
         props.current.count,
-        ...props.sections.flatMap((section) => [section.count, section.expanded, section.peek]),
+        ...props.sections.flatMap((section) => [section.count, section.badge, section.expanded, section.peek]),
         props.working.count,
         props.working.expanded,
         props.working.peek,
@@ -645,9 +722,11 @@ export function InboxSessionList(props: {
                   next = rows.length - 1
                   break
                 case "ArrowUp":
+                case "k":
                   next = Math.max(0, index - 1)
                   break
                 case "ArrowDown":
+                case "j":
                   next = Math.min(rows.length - 1, index + 1)
                   break
                 default:
@@ -690,6 +769,7 @@ export function InboxSessionList(props: {
                         <SectionHeader
                           id={`${id}-${section.id}`}
                           label={section.label}
+                          badge={section.badge}
                           expanded={section.expanded}
                           shimmer={section.shimmer}
                           onToggle={section.onToggle}
@@ -763,6 +843,7 @@ export function InboxSessionList(props: {
 function SectionHeader(props: {
   id: string
   label: string
+  badge?: number
   expanded?: boolean
   shimmer?: boolean
   onToggle?: () => void
@@ -774,6 +855,13 @@ function SectionHeader(props: {
           <TextShimmer text={props.label} active />
         </Show>
       </span>
+      <Show when={props.badge}>
+        {(badge) => (
+          <span class="shrink-0 rounded-full bg-v2-overlay-simple-overlay-pressed px-1.5 text-[11px] leading-4 tabular-nums text-v2-text-text-base">
+            {badge()}
+          </span>
+        )}
+      </Show>
       <Show when={props.onToggle}>
         <Icon
           name="fill-triangle-down"
@@ -1050,5 +1138,144 @@ export function InboxSessionCard(props: {
         </Menu.Context.Content>
       </Menu.Context.Portal>
     </Menu.Context>
+  )
+}
+
+/** A decision inbox row: what needs doing, the recommendation and numbered options, or the "Done for you" digest. */
+export function InboxDecisionCard(props: {
+  ref?: (element: HTMLButtonElement) => void
+  focusKey?: string
+  project?: LocalProject
+  directory: string
+  title?: string
+  info: SessionDecision.Info | undefined
+  selected: boolean
+  onOpen: () => void
+  onAnswer: (index: number) => void
+}) {
+  const language = useLanguage()
+  const navigation = useContext(InboxNavigation)
+  const id = createUniqueId()
+
+  const decision = () => (props.info?.kind === "decision" ? props.info : undefined)
+
+  const summary = () => (props.info?.kind === "agent" ? undefined : props.info?.summary)
+
+  const links = () => (props.info?.kind === "agent" ? [] : (props.info?.links ?? []))
+
+  const title = () =>
+    props.info?.kind === "digest"
+      ? language.t("sidebar.inbox.decisions.digest")
+      : sessionTabTitle(props.title, language.t("session.tab.session"))
+
+  return (
+    <div
+      data-slot="sidebar-inbox-decision"
+      data-state={props.selected ? "active" : undefined}
+      class="flex w-full shrink-0 flex-col gap-1 rounded-[6px] pb-1.5 hover:bg-v2-overlay-simple-overlay-hover data-[state=active]:bg-v2-overlay-simple-overlay-pressed"
+    >
+      <button
+        ref={props.ref}
+        type="button"
+        id={id}
+        tabIndex={navigation ? (navigation() === id ? 0 : -1) : 0}
+        aria-current={props.selected ? "page" : undefined}
+        aria-keyshortcuts={decision()
+          ?.options?.map((_, index) => String(index + 1))
+          .join(" ")}
+        data-slot="sidebar-inbox-item"
+        data-focus-key={props.focusKey}
+        data-roving
+        data-state={props.selected ? "active" : undefined}
+        class="flex w-full flex-col gap-1 rounded-[6px] px-2 pt-2 text-start focus-visible:-outline-offset-2"
+        onPointerDown={(event) => event.stopPropagation()}
+        onClick={props.onOpen}
+        onKeyDown={(event) => {
+          if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+          const index = Number(event.key) - 1
+
+          if (!Number.isInteger(index) || index < 0 || !decision()?.options?.[index]) return
+          event.preventDefault()
+          event.stopPropagation()
+          props.onAnswer(index)
+        }}
+      >
+        <span class="flex h-4 w-full min-w-0 items-center gap-2">
+          <span class="flex size-4 shrink-0 items-center justify-center">
+            <Show
+              when={props.info?.kind === "digest"}
+              fallback={<SessionTabAvatarView project={props.project} directory={props.directory} unread={false} />}
+            >
+              <Icon name="check" class="text-v2-icon-icon-muted" />
+            </Show>
+          </span>
+          <span
+            dir="auto"
+            class="min-w-0 flex-1 truncate text-[13px] leading-4 font-medium tracking-[-0.04px] text-v2-text-text-base"
+          >
+            {title()}
+          </span>
+        </span>
+        <Show when={summary()}>
+          {(text) => (
+            <span dir="auto" class="line-clamp-2 ps-6 text-[13px] leading-4 text-v2-text-text-muted">
+              {text()}
+            </span>
+          )}
+        </Show>
+        <Show when={decision()?.recommendation}>
+          {(text) => (
+            <span dir="auto" class="line-clamp-2 ps-6 text-[12px] leading-4 text-v2-text-text-faint">
+              {language.t("sidebar.inbox.decisions.recommended", { text: text() })}
+            </span>
+          )}
+        </Show>
+      </button>
+      <Show when={decision()?.options?.length}>
+        <ol class="flex flex-col gap-0.5 ps-6 pe-2">
+          <For each={decision()?.options}>
+            {(option, index) => (
+              <li>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  aria-label={language.t("sidebar.inbox.decisions.answer", {
+                    number: index() + 1,
+                    label: option.label,
+                  })}
+                  class="flex w-full min-w-0 items-center gap-1.5 rounded-[4px] px-1 text-start text-[12px] leading-5 text-v2-text-text-base hover:bg-v2-overlay-simple-overlay-hover"
+                  onPointerDown={(event) => event.stopPropagation()}
+                  onClick={() => props.onAnswer(index())}
+                >
+                  <kbd class="shrink-0 rounded-[3px] border border-v2-border-border-muted px-1 text-[11px] leading-4 tabular-nums text-v2-text-text-muted">
+                    {index() + 1}
+                  </kbd>
+                  <span dir="auto" class="min-w-0 truncate">
+                    {option.label}
+                  </span>
+                </button>
+              </li>
+            )}
+          </For>
+        </ol>
+      </Show>
+      <Show when={links().length}>
+        <span class="flex flex-wrap gap-x-2 ps-8 pe-2 text-[12px] leading-4">
+          <For each={links()}>
+            {(link) => (
+              <a
+                href={link.url}
+                target="_blank"
+                rel="noreferrer"
+                tabIndex={-1}
+                class="truncate text-v2-text-text-muted underline hover:text-v2-text-text-base"
+              >
+                {link.label}
+              </a>
+            )}
+          </For>
+        </span>
+      </Show>
+    </div>
   )
 }

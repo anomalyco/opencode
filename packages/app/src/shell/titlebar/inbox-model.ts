@@ -1,4 +1,5 @@
 import { isSessionNotFoundError, type SessionInfo } from "@opencode/client/promise"
+import { SessionDecision } from "@opencode/schema/session-decision"
 import { useQueries, useQueryClient } from "@tanstack/solid-query"
 import { createStore } from "solid-js/store"
 import { createComputed, createEffect, createMemo, createSignal, onCleanup, startTransition, untrack } from "solid-js"
@@ -472,6 +473,25 @@ export function createSessionInbox(options: { archived?: boolean } = {}) {
     markViewed: (entry: InboxEntry) => {
       if (!entry.ctx.data.session.get(entry.session.id)) entry.ctx.data.session.remember(entry.session)
       entry.ctx.notification.session.markRead(entry.session.id)
+    },
+    // Marks the decision answered first so it leaves the Inbox section at once, then sends the pick as a reply.
+    answer: (entry: InboxEntry, index: number) => {
+      const decision = SessionDecision.read(entry.session.metadata)
+      const choice = decision?.kind === "decision" ? decision.options?.[index] : undefined
+
+      if (decision?.kind !== "decision" || !choice) return
+
+      const metadata = {
+        ...entry.session.metadata,
+        [SessionDecision.KEY]: { ...decision, status: "answered", answer: index },
+      }
+
+      entry.ctx.data.session.remember({ ...(entry.ctx.data.session.get(entry.session.id) ?? entry.session), metadata })
+
+      return entry.ctx.sdk.api.session
+        .update({ sessionID: entry.session.id, metadata })
+        .then(() => entry.ctx.data.session.prompt({ sessionID: entry.session.id, text: choice.reply ?? choice.label }))
+        .catch(requestFailed)
     },
     rename: (entry: InboxEntry, title: string) => rename(entry.server, entry.session, title),
     archive: (entry: InboxEntry) =>
