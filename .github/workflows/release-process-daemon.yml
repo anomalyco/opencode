@@ -343,7 +343,7 @@ jobs:
 
   release:
     needs: [checks, package]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/process-daemon-v')
+    if: github.repository == 'anomalyco/opencode' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/process-daemon-v')
     runs-on: ubuntu-24.04
     environment: process-daemon-release
     permissions:

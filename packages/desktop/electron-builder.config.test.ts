@@ -14,14 +14,17 @@ import { verifyPreviewBinding } from "./script/preview-binding"
 const { FileMatcher } = createRequire(import.meta.resolve("electron-builder"))("app-builder-lib/out/fileMatcher")
 
 const channels = [
-  { channel: "dev", appId: "ai.opencode.desktop.dev", feed: "dev" },
-  { channel: "beta", appId: "ai.opencode.desktop.beta", feed: "beta" },
-  { channel: "prod", appId: "ai.opencode.desktop", feed: "latest" },
+  { channel: "dev", appId: "com.walladanger.opencode.dev" },
+  { channel: "beta", appId: "com.walladanger.opencode.beta" },
+  { channel: "prod", appId: "com.walladanger.opencode" },
 ] as const
 
-function load(channel: string, target?: string): Configuration {
+function load(channel: string, target?: string, updates = false): Configuration {
   const previous = process.env.OPENCODE_CHANNEL
   const previousTarget = process.env.OPENCODE_TARGET
+  const previousUpdates = process.env.OPENCODE_FORK_UPDATES
+  delete process.env.OPENCODE_FORK_UPDATES
+  if (updates) process.env.OPENCODE_FORK_UPDATES = "1"
   process.env.OPENCODE_CHANNEL = channel
 
   if (target !== undefined) process.env.OPENCODE_TARGET = target
@@ -32,6 +35,8 @@ function load(channel: string, target?: string): Configuration {
   } finally {
     delete process.env.OPENCODE_CHANNEL
     delete process.env.OPENCODE_TARGET
+    delete process.env.OPENCODE_FORK_UPDATES
+    if (previousUpdates !== undefined) process.env.OPENCODE_FORK_UPDATES = previousUpdates
 
     if (previous !== undefined) process.env.OPENCODE_CHANNEL = previous
 
@@ -48,15 +53,21 @@ function trimFilter(dir: string, config: Configuration) {
   ]).createFilter()
 }
 
-test.each(channels)("channel identity for $channel", ({ channel, appId, feed }) => {
-  const config = load(channel)
-  expect(config.appId).toBe(appId)
-  // Every published channel updates from its own feed on the update service.
-  expect(config.publish).toEqual({
-    provider: "generic",
-    url: `https://opencode.ai/update/api/${feed}/desktop/opencode/`,
+test.each(channels)("fork updates for $channel are opt-in and use only fork releases", ({ channel }) => {
+  expect(load(channel).publish).toBeNull()
+  expect(load(channel, undefined, true).publish).toEqual({
+    provider: "github",
+    owner: "walladanger",
+    repo: "opencode",
     channel: "latest",
   })
+  expect(JSON.stringify(load(channel, undefined, true))).not.toContain("opencode.ai/update")
+})
+
+test.each(channels)("channel identity for $channel", ({ channel, appId }) => {
+  const config = load(channel)
+  expect(config.appId).toBe(appId)
+  expect(config.publish).toBeNull()
   expect(config.extraMetadata?.desktopName).toBe(`${appId}.desktop`)
   // The executable must never end in `.desktop`: libappimage resolves the
   // AppImage's desktop entry by globbing `*.desktop`, and an ELF matching
@@ -72,7 +83,7 @@ test.each(channels)("channel identity for $channel", ({ channel, appId, feed }) 
     expect(fpm).toContainEqual(expect.stringContaining(`/usr/share/metainfo/${appId}.metainfo.xml`))
     expect(
       fpm?.some((entry) => entry.endsWith("opencode-desktop.desktop=/usr/share/applications/opencode-desktop.desktop")),
-    ).toBe(channel === "prod")
+    ).toBe(false)
   }
 
   // Shared Electron binaries must not ship /usr/lib/.build-id links that collide with other Electron RPMs.
