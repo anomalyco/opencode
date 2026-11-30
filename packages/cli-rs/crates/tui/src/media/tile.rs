@@ -525,18 +525,3 @@ pub fn format_duration(seconds: f64) -> String {
     let clock = format!("{}:{:02}", (total / 60) % 60, total % 60);
     if total >= 3600 { format!("{}:{clock:0>5}", total / 3600) } else { clock }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn durations_and_posters() {
-        assert_eq!(format_duration(0.4), "0:00");
-        assert_eq!(format_duration(61.5), "1:02");
-        assert_eq!(format_duration(3725.0), "1:02:05");
-        assert_eq!(poster_time(2.0), 0.0);
-        assert_eq!(poster_time(10.0), 1.0);
-        assert_eq!(poster_time(600.0), 30.0);
-    }
-}

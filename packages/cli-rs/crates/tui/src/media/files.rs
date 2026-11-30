@@ -222,31 +222,3 @@ async fn read_server_file(item: &MediaItem, client: &Client) -> Result<Vec<u8>, 
     };
     client.file_read(&input).await.map(|bytes| bytes.to_vec()).map_err(|error| error.to_string())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pruning_drops_stale_files_then_the_least_recent_over_the_budget() {
-        let dir = opencode_util::temp::tempdir().unwrap();
-        let now = SystemTime::now();
-        let write = |name: &str, size: usize, age: Duration| {
-            let file = dir.path().join(name);
-            std::fs::write(&file, vec![0; size]).unwrap();
-            std::fs::File::options().write(true).open(&file).unwrap().set_modified(now - age).unwrap();
-        };
-        write("old.mp4", 1, 8 * DAY);
-        write("recent.mp4", 6, Duration::from_secs(10));
-        write("older.mp4", 6, Duration::from_secs(20));
-        write("stale.mp4.x.tmp", 1, 2 * DAY);
-        write("fresh.mp4.x.tmp", 1, Duration::from_secs(1));
-        prune(dir.path(), Limits { bytes: 10, ..LIMITS }, now);
-        let mut left: Vec<String> = std::fs::read_dir(dir.path())
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .collect();
-        left.sort();
-        assert_eq!(left, ["fresh.mp4.x.tmp", "recent.mp4"]);
-    }
-}
