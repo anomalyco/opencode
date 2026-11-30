@@ -143,6 +143,7 @@ const beforeEvent = (
   asSession: Session.ID = sessionID,
 ): ToolHooks["execute.before"] => ({
   tool,
+  codemode: false,
   input,
   sessionID: asSession,
   agent,
@@ -518,28 +519,32 @@ describe("doom loop plugin", () => {
     }),
   )
 
-  it.effect("counts only the unobserved layer for background shells and asks once at the 7th emission", () =>
+  it.effect("routes background shells and questions through unobserved detection with isolated permission scopes", () =>
     Effect.gen(function* () {
       const h = yield* run()
       const input = { command: "nohup long-build &" }
       const running: Tool.Result = { content: [{ type: "text", text: "running" }], metadata: { status: "running" } }
       for (let i = 1; i <= 6; i++) {
-        const exit = yield* emit(h, "shell", input, `bg_${i}`, running)
+        const exit = yield* emit(h, "shell", input, "bg", running)
         expect(Exit.isSuccess(exit)).toBe(true)
       }
-      expect(h.asserted).toEqual([])
-      const exit = yield* Effect.exit(h.before(beforeEvent("shell", input, "bg_7")))
-      expect(Exit.isSuccess(exit)).toBe(true)
-      expect(h.asserted).toHaveLength(1)
       const sig = DoomLoopDetector.signature("shell", input)
-      expect(h.asserted[0]?.resources).toEqual([`shell:${sig}:unobserved`])
-      // Decision ⑦: the save string carries the same per-signal suffix as resources, so an
-      // "always" answer on the unobserved prompt never exempts another signal's prompt.
-      expect(h.asserted[0]?.save).toEqual([`shell:${sig}:unobserved`])
-      // One-shot: further emissions pass without asking again.
-      const exit8 = yield* Effect.exit(h.before(beforeEvent("shell", input, "bg_8")))
+      // The same-message guard asks once at the 3rd emission, independently of output accounting.
+      expect(h.asserted.map((input) => input.resources)).toEqual([[`shell:${sig}:repeat`]])
+      const exit = yield* Effect.exit(h.before(beforeEvent("shell", input, "bg")))
+      expect(Exit.isSuccess(exit)).toBe(true)
+      const exit8 = yield* Effect.exit(h.before(beforeEvent("shell", input, "bg")))
       expect(Exit.isSuccess(exit8)).toBe(true)
-      expect(h.asserted).toHaveLength(1)
+      // The unobserved tier asks once at the 7th emission. Per-signal resource and save suffixes
+      // keep an "always" answer scoped to the prompt the user actually approved.
+      expect(h.asserted.map((input) => input.resources)).toEqual([
+        [`shell:${sig}:repeat`],
+        [`shell:${sig}:unobserved`],
+      ])
+      expect(h.asserted.map((input) => input.save)).toEqual([
+        [`shell:${sig}:repeat`],
+        [`shell:${sig}:unobserved`],
+      ])
       // The six background receipts fed none of A/B/C: foreground calls of the same tool with
       // identical output now feed A normally and warn at the 3rd accounting.
       const foreground = "build finished\nwith output\nin three lines"
@@ -551,25 +556,31 @@ describe("doom loop plugin", () => {
       yield* h.before(beforeEvent("shell", input, "bg_11"))
       yield* h.after(third)
       expect(appendedText(third)).toContain("byte-identical output 3 times")
-      expect(h.asserted).toHaveLength(1)
-    }),
-  )
+      expect(h.asserted).toHaveLength(2)
 
-  it.effect("asks once for the guard at the 3rd emission and once for the unobserved tier at the 7th", () =>
-    Effect.gen(function* () {
-      const h = yield* run()
-      const input = { command: "nohup build &" }
-      const running: Tool.Result = { content: [{ type: "text", text: "running" }], metadata: { status: "running" } }
-      for (let i = 1; i <= 8; i++) {
-        const exit = yield* Effect.exit(h.before(beforeEvent("shell", input, "combo")))
-        expect(Exit.isSuccess(exit)).toBe(true)
-        yield* h.after(completedEvent("shell", input, "combo", running))
+      const h3 = yield* run()
+      for (let i = 1; i <= 6; i++) {
+        const exitN = yield* emit(h3, "shell", input, `cross_${i}`, running)
+        expect(Exit.isSuccess(exitN)).toBe(true)
       }
-      const sig = DoomLoopDetector.signature("shell", input)
-      expect(h.asserted.map((input) => input.resources)).toEqual([[`shell:${sig}:repeat`], [`shell:${sig}:unobserved`]])
-      // Decision ⑦: each signal's save string carries its own suffix; allowing the guard prompt
-      // must not silently allow the unobserved prompt for the same signature.
-      expect(h.asserted.map((input) => input.save)).toEqual([[`shell:${sig}:repeat`], [`shell:${sig}:unobserved`]])
+      expect(h3.asserted).toEqual([])
+      const cross = yield* Effect.exit(h3.before(beforeEvent("shell", input, "cross_7")))
+      expect(Exit.isSuccess(cross)).toBe(true)
+      expect(h3.asserted.map((input) => input.resources)).toEqual([[`shell:${sig}:unobserved`]])
+
+      const h2 = yield* run()
+      const questionInput = { question: "Continue?" }
+      for (let i = 1; i <= 6; i++) {
+        const exitN = yield* emit(h2, "question", questionInput, `q_${i}`, text("approved"))
+        expect(Exit.isSuccess(exitN)).toBe(true)
+      }
+      expect(h2.asserted).toEqual([])
+      const questionExit = yield* Effect.exit(h2.before(beforeEvent("question", questionInput, "q_7")))
+      expect(Exit.isSuccess(questionExit)).toBe(true)
+      expect(h2.asserted).toHaveLength(1)
+      const questionSig = DoomLoopDetector.signature("question", questionInput)
+      expect(h2.asserted[0]?.resources).toEqual([`question:${questionSig}:unobserved`])
+      expect(h2.asserted[0]?.save).toEqual([`question:${questionSig}:unobserved`])
     }),
   )
 
@@ -599,7 +610,7 @@ describe("doom loop plugin", () => {
     }),
   )
 
-  it.effect("hard-stops with a Tool.Error and interrupts the session at the circuit tier", () =>
+  it.effect("asks once at the circuit tier, then interrupts and stays sticky after denial", () =>
     Effect.gen(function* () {
       const h = yield* run()
       const input = { command: "probe" }
@@ -837,12 +848,15 @@ describe("doom loop plugin", () => {
     }),
   )
 
-  it.effect("folds durable history into A on first touch and challenges the 7th identical emission", () =>
+  it.effect("folds durable history into A, strips injected warnings, and challenges the 7th emission", () =>
     Effect.gen(function* () {
       const input = { pattern: "TODO", path: "src" }
       const out = "src/a.ts:1:TODO\nsrc/b.ts:2:TODO\nsrc/c.ts:3:TODO"
-      const history = Array.from({ length: 6 }, (_, i) => foldedCall(`a_${i}`, "grep", input, out))
-      // A restarted process has done no live accounting, but the fold rebuilds the streak.
+      // A restarted process has done no live accounting. The 3rd historical call carried the
+      // injected A warning, which the fold must strip to rebuild the same streak as live hashing.
+      const history = Array.from({ length: 6 }, (_, i) =>
+        foldedCall(`a_${i}`, "grep", input, out, i === 2 ? DoomLoopDetector.copy.warnA("grep", 3) : undefined),
+      )
       const h = yield* run({ history })
       const exit = yield* Effect.exit(h.before(beforeEvent("grep", input, "fold_a_7")))
       expect(Exit.isSuccess(exit)).toBe(true)
@@ -895,23 +909,6 @@ describe("doom loop plugin", () => {
       yield* h.before(beforeEvent("edit", input, "sk_f4"))
       yield* h.after(fourth)
       expect(fourth.error.message).toContain("failed 4 times in a row")
-    }),
-  )
-
-  it.effect("strips injected warnings so the rebuilt A streak matches live accounting", () =>
-    Effect.gen(function* () {
-      const input = { pattern: "TODO", path: "src" }
-      const out = "src/a.ts:1:TODO\nsrc/b.ts:2:TODO\nsrc/c.ts:3:TODO"
-      // The 3rd identical call carried the A warning in its persisted content; live hashed the
-      // output before the prepend, so the fold must strip it to rebuild the full streak.
-      const history = Array.from({ length: 6 }, (_, i) =>
-        foldedCall(`w_${i}`, "grep", input, out, i === 2 ? DoomLoopDetector.copy.warnA("grep", 3) : undefined),
-      )
-      const h = yield* run({ history })
-      const exit = yield* Effect.exit(h.before(beforeEvent("grep", input, "w_7")))
-      expect(Exit.isSuccess(exit)).toBe(true)
-      expect(h.asserted).toHaveLength(1)
-      expect(h.asserted[0]?.resources).toEqual([`grep:${DoomLoopDetector.signature("grep", input)}`])
     }),
   )
 
@@ -1021,67 +1018,40 @@ describe("doom loop plugin", () => {
     }),
   )
 
-  it.effect("clears a persisted circuit when the session is deleted", () =>
+  it.effect("clears session counters and the persisted circuit on session.deleted", () =>
     Effect.gen(function* () {
       const storage = new Map<string, Schema.Json>()
       const h = yield* run({ storage })
-      const input = { command: "probe" }
-      const out = (i: number) => `probe ${i}\nstatic line one\nstatic line two`
-      for (let i = 1; i <= 13; i++) {
-        yield* emit(h, "shell", input, `dc_${i}`, text(out(i)))
-      }
-      h.setOutcome(() => Effect.fail(new Tool.Error({ message: "Permission denied: doom_loop" })))
-      const tripped = yield* Effect.exit(h.before(beforeEvent("shell", input, "dc_14")))
-      expect(findToolError(tripped)?.message).toContain("Stop making tool calls entirely")
-      expect(storage.has(`circuit:${sessionID}`)).toBe(true)
-      yield* h.publish(sessionDeleted(sessionID))
-      yield* settle(() => !storage.has(`circuit:${sessionID}`))
-      // Deletion dropped both the entry and the persisted breaker: the next call folds the empty
-      // history into a fresh state and passes.
-      const exit = yield* Effect.exit(h.before(beforeEvent("shell", input, "dc_15")))
-      expect(Exit.isSuccess(exit)).toBe(true)
-    }),
-  )
-
-  it.effect("forgets a session wholesale on session.deleted and restarts its counters from zero", () =>
-    Effect.gen(function* () {
-      const h = yield* run()
       const input = { pattern: "TODO", path: "src" }
       const out = "src/a.ts:1:TODO\nsrc/b.ts:2:TODO\nsrc/c.ts:3:TODO"
       for (let i = 1; i <= 6; i++) {
         yield* emit(h, "grep", input, `del_${i}`, text(out))
       }
-      yield* h.publish(sessionDeleted(sessionID))
-      // The deleted session's state is gone: the 7th identical emission is not challenged...
-      const exit = yield* Effect.exit(h.before(beforeEvent("grep", input, "del_7")))
-      expect(Exit.isSuccess(exit)).toBe(true)
-      expect(h.asserted).toEqual([])
-      // ...and counting restarts from zero: the 3rd identical accounting after deletion warns.
-      yield* emit(h, "grep", input, "del_8", text(out))
-      yield* emit(h, "grep", input, "del_9", text(out))
-      const third = completedEvent("grep", input, "del_10", text(out))
-      yield* h.before(beforeEvent("grep", input, "del_10"))
-      yield* h.after(third)
-      expect(appendedText(third)).toContain("byte-identical output 3 times")
-      expect(h.asserted).toEqual([])
-    }),
-  )
-
-  it.effect("routes the question tool through the unobserved layer and asks once at the 7th emission", () =>
-    Effect.gen(function* () {
-      const h = yield* run()
-      const input = { question: "Continue?" }
-      for (let i = 1; i <= 6; i++) {
-        const exit = yield* emit(h, "question", input, `q_${i}`, text("approved"))
-        expect(Exit.isSuccess(exit)).toBe(true)
+      // Isolate the circuit setup from B's earlier zero-gain calls without clearing A.
+      yield* h.publish(stepEnded(["src/a.ts"]))
+      const circuitInput = { command: "probe" }
+      const circuitOut = (i: number) => `probe ${i}\nstatic line one\nstatic line two`
+      for (let i = 1; i <= 13; i++) {
+        yield* emit(h, "shell", circuitInput, `dc_${i}`, text(circuitOut(i)))
       }
-      expect(h.asserted).toEqual([])
-      const exit = yield* Effect.exit(h.before(beforeEvent("question", input, "q_7")))
+      h.setOutcome(() => Effect.fail(new Tool.Error({ message: "Permission denied: doom_loop" })))
+      const tripped = yield* Effect.exit(h.before(beforeEvent("shell", circuitInput, "dc_14")))
+      expect(findToolError(tripped)?.message).toContain("Stop making tool calls entirely")
+      expect(storage.has(`circuit:${sessionID}`)).toBe(true)
+      expect(h.asserted).toHaveLength(1)
+      yield* h.publish(sessionDeleted(sessionID))
+      yield* settle(() => !storage.has(`circuit:${sessionID}`))
+      // Deletion dropped both the entry and the persisted breaker: the 7th identical emission is
+      // not challenged, and A restarts from zero so its 3rd new accounting warns again.
+      const exit = yield* emit(h, "grep", input, "del_7", text(out))
       expect(Exit.isSuccess(exit)).toBe(true)
       expect(h.asserted).toHaveLength(1)
-      const sig = DoomLoopDetector.signature("question", input)
-      expect(h.asserted[0]?.resources).toEqual([`question:${sig}:unobserved`])
-      expect(h.asserted[0]?.save).toEqual([`question:${sig}:unobserved`])
+      yield* emit(h, "grep", input, "del_8", text(out))
+      const third = completedEvent("grep", input, "del_9", text(out))
+      yield* h.before(beforeEvent("grep", input, "del_9"))
+      yield* h.after(third)
+      expect(appendedText(third)).toContain("byte-identical output 3 times")
+      expect(h.asserted).toHaveLength(1)
     }),
   )
 })

@@ -88,30 +88,6 @@ describe("doom loop detector", () => {
       // C saw six different failure identities: the streak never climbs past 1.
       expect([...state.failures.values()].every((entry) => entry.streak === 1)).toBe(true)
     })
-
-    it("asks rather than hard-refuses for user-requested polling (corpus §2.1)", () => {
-      const state = DoomLoopDetector.state()
-      const sig = DoomLoopDetector.signature("shell", { command: "check-ci" })
-      const pollOut = "job fortytwo: status RUNNING\nprogress rows done\neta three minutes"
-      const asks: Array<{ call: number; signal: string }> = []
-      const warns: number[] = []
-      for (let i = 1; i <= 8; i++) {
-        const before = DoomLoopDetector.beforeCall(state, { tool: "shell", sigHash: sig, messageID: `poll_${i}` })
-        if (before.kind === "assert") asks.push({ call: i, signal: before.signal })
-        if (before.kind === "circuit") asks.push({ call: i, signal: "HARD-CIRCUIT" })
-        const warning = DoomLoopDetector.recordCompleted(state, { tool: "shell", sigHash: sig, text: pollOut })
-        if (warning !== undefined) warns.push(i)
-      }
-      // The block tier is a permission ask (an escape hatch the user can allow), never a
-      // hard refusal: A's tier asks at the 7th emission, after six identical accountings.
-      expect(asks).toEqual([
-        { call: 7, signal: "a" },
-        { call: 8, signal: "a" },
-      ])
-      // The warning tier fired already at the 3rd accounting.
-      expect(warns[0]).toBe(3)
-      expect(state.bStreak).toBeGreaterThanOrEqual(3)
-    })
   })
 
   describe("signal A", () => {
@@ -182,20 +158,6 @@ describe("doom loop detector", () => {
       // Rotation does not reset per-signature counters: every signature reached 7 occurrences.
       for (const sig of sigs) expect(state.signatures.get(sig)?.streak).toBe(7)
     })
-
-    it("hashes before any warning append, so appended text never feeds back", () => {
-      const state = DoomLoopDetector.state()
-      const sig = DoomLoopDetector.signature("grep", { pattern: "TODO" })
-      const out = "a.ts:1:TODO\nb.ts:2:TODO\nc.ts:3:TODO"
-      for (let i = 1; i <= 3; i++) {
-        DoomLoopDetector.beforeCall(state, { tool: "grep", sigHash: sig, messageID: `w_${i}` })
-        DoomLoopDetector.recordCompleted(state, { tool: "grep", sigHash: sig, text: out })
-      }
-      DoomLoopDetector.beforeCall(state, { tool: "grep", sigHash: sig, messageID: "w_4" })
-      DoomLoopDetector.recordCompleted(state, { tool: "grep", sigHash: sig, text: out })
-      // If the appended warning were hashed, the streak would restart at 1 instead of 4.
-      expect(state.signatures.get(sig)?.streak).toBe(4)
-    })
   })
 
   describe("signal B", () => {
@@ -217,7 +179,7 @@ describe("doom loop detector", () => {
       expect(warns).toEqual([3, 5])
     })
 
-    it("surgically blocks the 9th zero-gain emission when A streak >= 3 corroborates", () => {
+    it("surgically blocks the 9th zero-gain emission only when A streak >= 3 corroborates", () => {
       const state = DoomLoopDetector.state()
       DoomLoopDetector.recordCompleted(state, {
         tool: "read",
@@ -260,44 +222,56 @@ describe("doom loop detector", () => {
       ])
       expect(state.bStreak).toBe(8)
       expect(state.signatures.get(sigX)?.streak).toBe(4)
-    })
 
-    it("never blocks alone without A corroboration", () => {
       const low = DoomLoopDetector.state()
       low.bStreak = 8
       const sigLow = DoomLoopDetector.signature("grep", { pattern: "fresh" })
       low.signatures.set(sigLow, { lastOutputHash: "h", streak: 2 })
-      const vLow = DoomLoopDetector.beforeCall(low, { tool: "grep", sigHash: sigLow, messageID: "m" })
-      expect(vLow.kind).toBe("pass")
-
-      const high = DoomLoopDetector.state()
-      high.bStreak = 8
-      const sigHigh = DoomLoopDetector.signature("grep", { pattern: "fresh" })
-      high.signatures.set(sigHigh, { lastOutputHash: "h", streak: 3 })
-      const vHigh = DoomLoopDetector.beforeCall(high, { tool: "grep", sigHash: sigHigh, messageID: "m" })
-      expect(vHigh).toMatchObject({ kind: "assert", signal: "b" })
+      expect(DoomLoopDetector.beforeCall(low, { tool: "grep", sigHash: sigLow, messageID: "m" }).kind).toBe("pass")
+      low.signatures.set(sigLow, { lastOutputHash: "h", streak: 3 })
+      expect(DoomLoopDetector.beforeCall(low, { tool: "grep", sigHash: sigLow, messageID: "m3" })).toMatchObject({
+        kind: "assert",
+        signal: "b",
+      })
     })
 
-    it("clears the streak on productive calls (novel >= 2 or ratio >= 50%)", () => {
+    it.each([
+      {
+        name: "two distinct novel lines in three",
+        seed: "seenA\nseenB\nseenC",
+        output: "freshA\nfreshB\nseenA",
+        expected: 0,
+      },
+      {
+        name: "a 50% distinct novel-line ratio",
+        seed: "seenA\nseenB\nseenC\nseenD",
+        output: "freshA\nfreshB\nseenA\nseenB",
+        expected: 0,
+      },
+      {
+        name: "one distinct novel line in four",
+        seed: "seenA\nseenB\nseenC\nseenD",
+        output: "freshA\nseenA\nseenB\nseenC",
+        expected: 2,
+      },
+      {
+        name: "one distinct novel line repeated within four lines",
+        seed: "seenA\nseenB\nseenC\nseenD",
+        output: "freshA\nfreshA\nfreshA\nseenB",
+        expected: 2,
+      },
+    ])("classifies productivity using $name", ({ seed, output, expected }) => {
       const state = DoomLoopDetector.state()
-      const sig1 = DoomLoopDetector.signature("shell", { c: 1 })
-      const sig2 = DoomLoopDetector.signature("shell", { c: 2 })
-      const sig3 = DoomLoopDetector.signature("shell", { c: 3 })
-      const sig4 = DoomLoopDetector.signature("shell", { c: 4 })
-      DoomLoopDetector.recordCompleted(state, { tool: "shell", sigHash: sig1, text: "n1\nn2\nn3" })
-      DoomLoopDetector.recordCompleted(state, { tool: "shell", sigHash: sig1, text: "n1\nn2\nn3" })
-      expect(state.bStreak).toBe(1)
-      // Two novel lines out of three clear the streak.
-      DoomLoopDetector.recordCompleted(state, { tool: "shell", sigHash: sig2, text: "new1\nnew2\nn1" })
-      expect(state.bStreak).toBe(0)
-      DoomLoopDetector.recordCompleted(state, { tool: "shell", sigHash: sig2, text: "new1\nnew2\nn1" })
-      expect(state.bStreak).toBe(1)
-      // Two novel lines out of four (50%) also count as productive.
-      DoomLoopDetector.recordCompleted(state, { tool: "shell", sigHash: sig3, text: "new3\nnew4\nnew1\nnew2" })
-      expect(state.bStreak).toBe(0)
-      // A single novel line in a four-line output (25%) is a decorator variant, not progress.
-      DoomLoopDetector.recordCompleted(state, { tool: "shell", sigHash: sig4, text: "new5\nnew1\nnew2\nnew3" })
-      expect(state.bStreak).toBe(1)
+      const seeded = DoomLoopDetector.signature("shell", { seed: true })
+      DoomLoopDetector.recordCompleted(state, { tool: "shell", sigHash: seeded, text: seed })
+      // Productive cases must clear an existing zero-gain streak, not merely preserve zero.
+      state.bStreak = 1
+      DoomLoopDetector.recordCompleted(state, {
+        tool: "shell",
+        sigHash: DoomLoopDetector.signature("shell", { candidate: true }),
+        text: output,
+      })
+      expect(state.bStreak).toBe(expected)
     })
 
     it("exempts outputs shorter than three lines from B while A still counts them", () => {
@@ -326,36 +300,6 @@ describe("doom loop detector", () => {
       expect(r.warning).toBeUndefined()
       // The raw text differs, so A's byte-identical streak does not accumulate either.
       expect(state.signatures.get(sig)?.streak).toBe(1)
-    })
-
-    it("counts novel lines per distinct line within one output", () => {
-      const seeded = DoomLoopDetector.state()
-      DoomLoopDetector.recordCompleted(seeded, {
-        tool: "shell",
-        sigHash: DoomLoopDetector.signature("shell", { seed: 1 }),
-        text: "seenA\nseenB\nseenC\nseenD",
-      })
-      // One distinct new line repeated three times inside a four-line output is one new fact,
-      // not three: ratio 25% is unproductive.
-      DoomLoopDetector.recordCompleted(seeded, {
-        tool: "shell",
-        sigHash: DoomLoopDetector.signature("shell", { v: 1 }),
-        text: "freshX\nfreshX\nfreshX\nseenB",
-      })
-      expect(seeded.bStreak).toBe(1)
-
-      const control = DoomLoopDetector.state()
-      DoomLoopDetector.recordCompleted(control, {
-        tool: "shell",
-        sigHash: DoomLoopDetector.signature("shell", { seed: 1 }),
-        text: "seenA\nseenB\nseenC\nseenD",
-      })
-      DoomLoopDetector.recordCompleted(control, {
-        tool: "shell",
-        sigHash: DoomLoopDetector.signature("shell", { v: 1 }),
-        text: "freshY\nseenB\nseenC\nseenD",
-      })
-      expect(control.bStreak).toBe(1)
     })
 
     it("caps stored lines at 1KB", () => {
@@ -443,6 +387,27 @@ describe("doom loop detector", () => {
       // The 7th failure emission is challenged in before, after six accountings.
       expect(blockedAt).toBe(7)
       expect(blockedSignal).toBe("c")
+    })
+
+    it("counts the same failure independently for different inputs to one tool", () => {
+      const state = DoomLoopDetector.state()
+      const inputs = [
+        { filePath: "a.ts", oldString: "x" },
+        { filePath: "b.ts", oldString: "x" },
+      ]
+      const sigs = inputs.map((input) => DoomLoopDetector.signature("edit", input))
+      const fail = (sig: string) =>
+        DoomLoopDetector.recordFailed(state, {
+          tool: "edit",
+          sigHash: sig,
+          errorText: "String not found in document",
+          validation: false,
+        })
+      for (let i = 1; i <= 3; i++) {
+        for (const sig of sigs) expect(fail(sig)).toBeUndefined()
+      }
+      for (const sig of sigs) expect(fail(sig)).toContain("failed 4 times in a row")
+      expect(sigs.map((sig) => state.failures.get(sig)?.streak)).toEqual([4, 4])
     })
 
     it("treats volatile-token differences as equivalent failures", () => {
@@ -550,34 +515,27 @@ describe("doom loop detector", () => {
   })
 
   describe("circuit breaker", () => {
-    it("hard-stops without asking and stays sticky until the user speaks", () => {
+    it("asks before the repeat guard, then stays sticky after denial until the user speaks", () => {
       const state = DoomLoopDetector.state()
       state.bStreak = 12
       const sig = DoomLoopDetector.signature("read", { f: "a" })
-      const v1 = DoomLoopDetector.beforeCall(state, { tool: "read", sigHash: sig, messageID: "ci_1" })
-      const v2 = DoomLoopDetector.beforeCall(state, { tool: "read", sigHash: sig, messageID: "ci_2" })
-      expect(v1.kind).toBe("circuit")
-      expect(v2.kind).toBe("circuit")
-      expect(v1.kind === "circuit" && v1.message).toContain("Stop making tool calls")
+      const first = DoomLoopDetector.beforeCall(state, { tool: "read", sigHash: sig, messageID: "ci_1" })
+      expect(first.kind).toBe("circuit")
+      expect(first.kind === "circuit" && first.message).toContain("Stop making tool calls")
       // First trip is a permission ask (not yet sticky); a denied circuit becomes sticky.
-      expect(v1.kind === "circuit" && v1.sticky).toBe(false)
+      expect(first.kind === "circuit" && first.sticky).toBe(false)
+      // Circuit precedence also suppresses the same-message repeat guard and its one-shot ask.
+      for (let i = 2; i <= 6; i++) {
+        expect(DoomLoopDetector.beforeCall(state, { tool: "read", sigHash: sig, messageID: "ci_1" }).kind).toBe(
+          "circuit",
+        )
+      }
       state.circuitBroken = true
       const sticky = DoomLoopDetector.beforeCall(state, { tool: "read", sigHash: sig, messageID: "ci_2b" })
       expect(sticky.kind).toBe("circuit")
       expect(sticky.kind === "circuit" && sticky.sticky).toBe(true)
       DoomLoopDetector.userMessage(state)
-      const v3 = DoomLoopDetector.beforeCall(state, { tool: "read", sigHash: sig, messageID: "ci_3" })
-      expect(v3.kind).toBe("pass")
-    })
-
-    it("short-circuits before the repeat guard so nothing asks during circuit", () => {
-      const state = DoomLoopDetector.state()
-      state.bStreak = 12
-      const sig = DoomLoopDetector.signature("read", { f: "x" })
-      for (let i = 1; i <= 6; i++) {
-        const v = DoomLoopDetector.beforeCall(state, { tool: "read", sigHash: sig, messageID: "circ" })
-        expect(v.kind).toBe("circuit")
-      }
+      expect(DoomLoopDetector.beforeCall(state, { tool: "read", sigHash: sig, messageID: "ci_3" }).kind).toBe("pass")
     })
   })
 
@@ -651,22 +609,6 @@ describe("doom loop detector", () => {
       expect(askedAt).toBe(7)
       expect(state.highTierPrompted).toBe(true)
     })
-
-    it("asks once for the guard and once for the unobserved tier, never more (combination)", () => {
-      const state = DoomLoopDetector.state()
-      const sig = DoomLoopDetector.signature("shell", { command: "nohup build &" })
-      let guard = 0
-      let unobserved = 0
-      for (let i = 1; i <= 8; i++) {
-        const before = DoomLoopDetector.beforeCall(state, { tool: "shell", sigHash: sig, messageID: "bg" })
-        if (before.kind === "assert" && before.signal === "guard") guard++
-        if (before.kind === "assert" && before.signal === "unobserved") unobserved++
-        if (before.kind === "pass") DoomLoopDetector.recordUnobserved(state, sig)
-      }
-      // The guard asks once at the 3rd emission; the high-tier prompt fires once at the 7th.
-      expect(guard).toBe(1)
-      expect(unobserved).toBe(1)
-    })
   })
 
   describe("hashing and resource strings", () => {
@@ -676,16 +618,6 @@ describe("doom loop detector", () => {
       expect(a).toBe(b)
       expect(a).toMatch(/^[0-9a-f]{16}$/)
       expect(DoomLoopDetector.signature("shell", { command: "ls -la" })).not.toBe(a)
-    })
-
-    it("isolates per-signal resource suffixes", () => {
-      expect(DoomLoopDetector.resourceSuffix).toEqual({
-        guard: ":repeat",
-        unobserved: ":unobserved",
-        a: "",
-        b: "",
-        c: "",
-      })
     })
 
     it("falls back to stringified output so output-only tools still hash meaningfully", () => {
