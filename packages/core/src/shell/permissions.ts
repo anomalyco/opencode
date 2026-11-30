@@ -1,5 +1,6 @@
 export * as ShellPermissions from "./permissions.js"
 
+import { Global } from "@opencode/util/global"
 import { Effect, Result, Schema } from "effect"
 import { FileAccess } from "../file-access.js"
 import { PermissionPolicy } from "../permission/policy.js"
@@ -26,7 +27,9 @@ export const requests = Effect.fnUntraced(function* <E>(
 ) {
   const scanned = yield* Effect.result(
     ShellParse.scan(input.command, input.program, input.target.absolute, {
-      home: input.target.machine === undefined ? undefined : null,
+      // The server's home is where a local `~` points, which a bare `os.homedir()` can miss.
+      home: input.target.environment.local ? Global.Path.home : null,
+      path: input.target.environment.path,
     }),
   )
   if (Result.isFailure(scanned)) {

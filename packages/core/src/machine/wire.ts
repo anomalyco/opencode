@@ -18,18 +18,20 @@ export type Instance = typeof Instance.Type
 export const Signal = Schema.Literals(["SIGTERM", "SIGKILL", "SIGINT"])
 export type Signal = typeof Signal.Type
 
-const FileInfo = Schema.Struct({ type: FileType, size: Schema.Number, mtimeMs: Schema.Number })
+const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 
-const exit = { type: Schema.Literal("exit"), id: ProcessID, bytes: Schema.Number }
+const FileInfo = Schema.Struct({ type: FileType, size: NonNegativeInt, mtimeMs: Schema.Finite })
+
+const exit = { type: Schema.Literal("exit"), id: ProcessID, bytes: NonNegativeInt }
 /** A file call and its reply carry the same `req`. */
-const fs = { type: Schema.Literal("fs"), req: Schema.Number }
+const fs = { type: Schema.Literal("fs"), req: NonNegativeInt }
 
 /** A peer link between two workers, named by the home. */
 export const PeerLink = Schema.String.pipe(Schema.brand("Machine.PeerLink"))
 export type PeerLink = typeof PeerLink.Type
 
 /** A process the worker still holds, as its hello lists it. */
-const listed = { id: ProcessID, pid: Schema.Number, bytes: Schema.Number }
+const listed = { id: ProcessID, pid: NonNegativeInt, bytes: NonNegativeInt }
 
 /**
  * The first message of every connection, reconnects included. It names no machine: which machine sent it is the link's
@@ -54,7 +56,7 @@ export const Hello = Schema.Struct({
   processes: Schema.Array(
     Schema.Union([
       Schema.Struct({ ...listed, state: Schema.Literal("running") }),
-      Schema.Struct({ ...listed, state: Schema.Literal("exited"), code: Schema.Number }),
+      Schema.Struct({ ...listed, state: Schema.Literal("exited"), code: Schema.Int }),
       Schema.Struct({ ...listed, state: Schema.Literal("exited"), code: Schema.Null, signal: Schema.String }),
     ]),
   ),
@@ -66,11 +68,11 @@ export type Hello = typeof Hello.Type
 /** The home's grant for one file or one forward on a peer link. */
 const Token = Schema.String
 const Port = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65_535 }))
-const peer = { req: Schema.Number }
+const peer = { req: NonNegativeInt }
 
 export const FromWorker = Schema.Union([
   Hello,
-  Schema.Struct({ type: Schema.Literal("started"), id: ProcessID, pid: Schema.Number }),
+  Schema.Struct({ type: Schema.Literal("started"), id: ProcessID, pid: NonNegativeInt }),
   /** A start, attach or kill that could not be done. */
   Schema.Struct({
     type: Schema.Literal("failed"),
@@ -82,19 +84,19 @@ export const FromWorker = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("output"),
     id: ProcessID,
-    offset: Schema.Number,
+    offset: NonNegativeInt,
     stream: Schema.Literals(["stdout", "stderr"]),
     data: Bytes,
   }),
-  Schema.Struct({ type: Schema.Literal("stdin"), id: ProcessID, req: Schema.Number, ok: Schema.Literal(true) }),
+  Schema.Struct({ type: Schema.Literal("stdin"), id: ProcessID, req: NonNegativeInt, ok: Schema.Literal(true) }),
   Schema.Struct({
     type: Schema.Literal("stdin"),
     id: ProcessID,
-    req: Schema.Number,
+    req: NonNegativeInt,
     ok: Schema.Literal(false),
     message: Schema.String,
   }),
-  Schema.Struct({ ...exit, code: Schema.Number }),
+  Schema.Struct({ ...exit, code: Schema.Int }),
   Schema.Struct({ ...exit, code: Schema.Null, signal: Schema.String }),
   Schema.Struct({
     ...fs,
@@ -129,7 +131,7 @@ export const FileCall = Schema.Union([
     ...fs,
     call: Schema.Literal("read"),
     path: Schema.String,
-    range: Schema.optional(Schema.Struct({ offset: Schema.Number, length: Schema.Number })),
+    range: Schema.optional(Schema.Struct({ offset: NonNegativeInt, length: NonNegativeInt })),
   }),
   Schema.Struct({ ...fs, call: Schema.Literals(["write", "append"]), path: Schema.String, bytes: Bytes }),
   Schema.Struct({ ...fs, call: Schema.Literal("move"), from: Schema.String, to: Schema.String }),
@@ -171,9 +173,9 @@ export const ToWorker = Schema.Union([
     stdin: Schema.Boolean,
   }),
   /** Acknowledged after writing to the OS pipe. Null closes it; never replayed. */
-  Schema.Struct({ type: Schema.Literal("stdin"), id: ProcessID, req: Schema.Number, data: Schema.NullOr(Bytes) }),
+  Schema.Struct({ type: Schema.Literal("stdin"), id: ProcessID, req: NonNegativeInt, data: Schema.NullOr(Bytes) }),
   /** Sends output from byte `from` on, then the exit once every byte is sent. Replaces an earlier attach. */
-  Schema.Struct({ type: Schema.Literal("attach"), id: ProcessID, from: Schema.Number }),
+  Schema.Struct({ type: Schema.Literal("attach"), id: ProcessID, from: NonNegativeInt }),
   Schema.Struct({ type: Schema.Literal("kill"), id: ProcessID, signal: Signal }),
   /** Sent once the home has the process's exit: the worker may forget the process and its output. */
   Schema.Struct({ type: Schema.Literal("release"), id: ProcessID }),

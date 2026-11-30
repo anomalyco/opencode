@@ -1293,7 +1293,7 @@ describe("ShellTool", () => {
         Effect.andThen(
           Effect.sync(() => {
             expect(assertions.map((item) => item.action)).toEqual(["external_directory", "shell"])
-            expect(assertions[0]?.resources[0]).toStartWith(os.homedir().replaceAll("\\", "/"))
+            expect(assertions[0]?.resources[0]).toStartWith(Global.Path.home.replaceAll("\\", "/"))
           }),
         ),
       )
@@ -1471,7 +1471,7 @@ describe("ShellTool", () => {
               expect(settled.content).toEqual([
                 Expected.text(
                   expect.stringMatching(
-                    /output-end[^]*\[showing the last 50 KB of line 1 \(51 KB\); full output saved to [^\]]+\]$/,
+                    /^output-start[^]*\n\n\[part of line 1 of 1 cut \(1 KB\); full output saved to [^\]]+\]\n\n[^]*output-end$/,
                   ),
                 ),
                 { type: "text", text: "Exit code: 3" },
@@ -1734,10 +1734,10 @@ describe("ShellTool", () => {
         expect(settled.metadata).toMatchObject({ exit: 0, truncated: true })
         const content = settled.content?.[0]
         if (!content || content.type !== "text") throw new Error("Expected text content")
-        expect(content.text).not.toContain("one")
         // Windows shells emit CRLF; the assertion targets line limits, not line endings.
-        expect(content.text.replaceAll("\r\n", "\n")).toStartWith("two\nthree")
-        expect(content.text).toContain("full output saved to ")
+        expect(content.text.replaceAll("\r\n", "\n")).toMatch(
+          /^one\n\n\[line 2 of 3 cut \(\d+ bytes\); full output saved to [^\]]+\]\n\nthree$/,
+        )
       })
     }),
   )
@@ -1755,45 +1755,49 @@ describe("ShellTool", () => {
       return content.text
     })
 
-  it.live("drops the partial first line so the truncation note counts only whole lines", () =>
+  it.live("keeps whole lines at both ends so the truncation note counts only whole lines", () =>
     withTempDir((tmp) => {
       reset()
       const lines = Array.from({ length: 10 }, (_, index) => `${index + 1}`.padEnd(10 * 1024, "x"))
       return truncatedText(tmp.path, lines.join("\n") + "\n", "call-long-lines").pipe(
         Effect.andThen((text) =>
           Effect.sync(() => {
-            expect(text).toStartWith(`7xxx`)
-            expect(text).toContain(`${lines[9]}\n\n[showing lines 7-10 of 10; full output saved to `)
+            expect(text).toStartWith(`${lines[0]}\n${lines[1]}\n\n[lines 3-8 of 10 cut (60 KB); full output saved to `)
+            expect(text).toEndWith(`]\n\n${lines[8]}\n${lines[9]}`)
           }),
         ),
       )
     }),
   )
 
-  it.live("says how much of a single long line is shown", () =>
+  it.live("keeps the start and end of a single long line", () =>
     withTempDir((tmp) => {
       reset()
       return truncatedText(tmp.path, "head\n" + "x".repeat(200 * 1024), "call-long-line").pipe(
         Effect.andThen((text) =>
           Effect.sync(() => {
-            expect(text).toStartWith("x".repeat(ToolOutput.MAX_BYTES) + "\n\n")
-            expect(text).toContain("[showing the last 50 KB of line 2 (200 KB); full output saved to ")
+            expect(text).toStartWith(
+              `head\n${"x".repeat(ToolOutput.MAX_BYTES / 2 - 5)}\n\n[part of line 2 of 2 cut (150 KB); `,
+            )
+            expect(text).toEndWith(`]\n\n${"x".repeat(ToolOutput.MAX_BYTES / 2)}`)
           }),
         ),
       )
     }),
   )
 
-  it.live("starts the truncated view on a whole UTF-8 character", () =>
+  it.live("cuts both ends on whole UTF-8 characters", () =>
     withTempDir((tmp) => {
       reset()
-      // The window starts on the last byte of the three-byte euro sign.
-      const contents = "a".repeat(100) + "€" + "b".repeat(ToolOutput.MAX_BYTES - 1)
+      // Each euro sign straddles a cut: the start ends on its first byte, the end starts on its last two.
+      const contents = "a".repeat(ToolOutput.MAX_BYTES / 2 - 1) + "€b€" + "c".repeat(ToolOutput.MAX_BYTES / 2 - 2)
       return truncatedText(tmp.path, contents, "call-utf8-cut").pipe(
         Effect.andThen((text) =>
           Effect.sync(() => {
-            expect(text).toStartWith("b".repeat(ToolOutput.MAX_BYTES - 1) + "\n\n")
-            expect(text).not.toContain("\uFFFD")
+            expect(text).toStartWith(
+              "a".repeat(ToolOutput.MAX_BYTES / 2 - 1) + "\n\n[part of line 1 of 1 cut (7 bytes); ",
+            )
+            expect(text).toEndWith("]\n\n" + "c".repeat(ToolOutput.MAX_BYTES / 2 - 2))
           }),
         ),
       )
@@ -1807,8 +1811,9 @@ describe("ShellTool", () => {
       return truncatedText(tmp.path, lines.join("\n") + "\n", "call-many-lines").pipe(
         Effect.andThen((text) =>
           Effect.sync(() => {
-            expect(text).toStartWith("line 501\n")
-            expect(text).toContain("line 2500\n\n[showing lines 501-2500 of 2500; full output saved to ")
+            expect(text).toStartWith("line 1\n")
+            expect(text).toContain("line 1000\n\n[lines 1001-1500 of 2500 cut (5 KB); full output saved to ")
+            expect(text).toEndWith("]\n\nline 1501\n" + lines.slice(1501).join("\n"))
           }),
         ),
       )

@@ -1,5 +1,6 @@
 export * as Machines from "./machines.js"
 
+import { Info, type InviteReach, Status } from "@opencode/schema/machine"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { createHash, randomBytes } from "node:crypto"
 import { eq } from "drizzle-orm"
@@ -23,26 +24,7 @@ export const Name = Schema.String.check(
   Schema.makeFilter((name) => name !== Environment.localID, { expected: "a name other than local" }),
 )
 
-export const Status = Schema.Union([
-  /** Added, and no worker has joined it yet. */
-  Schema.Struct({ type: Schema.Literal("unpaired") }),
-  /** Joined, and no worker is connected. */
-  Schema.Struct({ type: Schema.Literal("offline") }),
-  Schema.Struct({
-    type: Schema.Literal("online"),
-    os: Schema.String,
-    arch: Schema.String,
-    connection: Schema.optionalKey(Machine.ConnectionInfo),
-  }),
-  /** The worker's last connection was refused, and none has been served since. */
-  Schema.Struct({ type: Schema.Literal("incompatible"), reason: Machine.Refusal }),
-])
-export type Status = typeof Status.Type
-
-export class Info extends Schema.Class<Info>("Machines.Info")({
-  id: Environment.ID,
-  status: Status,
-}) {}
+export { Info, Status }
 
 export class NotFound extends Schema.TaggedError<NotFound>()("Machines.NotFound", {
   machine: Environment.ID,
@@ -90,7 +72,7 @@ export class UnknownKey extends Schema.TaggedError<UnknownKey>()("Machines.Unkno
 }
 
 export interface InviteOptions {
-  readonly reach: ReadonlyArray<Join.Reach>
+  readonly reach: ReadonlyArray<InviteReach>
   /** Pairs the machine again, replacing the key its current worker holds. */
   readonly replace?: boolean
 }
@@ -339,7 +321,7 @@ const layer = Layer.effect(
       list: Effect.fn("Machines.list")(function* () {
         return [...instances]
           .sort(([left], [right]) => left.localeCompare(right))
-          .map(([id, machine]) => new Info({ id, status: status(id, machine.status()) }))
+          .map(([id, machine]) => ({ id, status: status(id, machine.status()) }))
       }),
       get: Effect.fn("Machines.get")(function* (id) {
         const machine = instances.get(id)

@@ -273,10 +273,29 @@ export const make = Effect.gen(function* () {
       return next
     })
 
+  // Pure SQL: `recordSubagentReport` runs it inside Bus.publish's commit callback. Every column is required so the
+  // conflict update never silently skips one.
+  const upsertBackground = (values: typeof JobTable.$inferSelect) =>
+    db
+      .insert(JobTable)
+      .values(values)
+      .onConflictDoUpdate({
+        target: JobTable.notification_id,
+        set: {
+          status: values.status,
+          output: values.output,
+          error: values.error,
+          recovery: values.recovery,
+          time_updated: values.time_updated,
+        },
+      })
+      .run()
+      .pipe(Effect.orDie)
+
   const persistBackground = Effect.fnUntraced(function* (job: Active) {
     if (!job.recovery || !job.info.notificationID) return
     const now = yield* Clock.currentTimeMillis
-    const values = {
+    yield* upsertBackground({
       notification_id: job.info.notificationID,
       id: job.info.id,
       session_id: ownerSessionID(job.recovery),
@@ -289,22 +308,7 @@ export const make = Effect.gen(function* () {
       recovery: job.recovery,
       time_created: job.info.started_at,
       time_updated: now,
-    }
-    yield* db
-      .insert(JobTable)
-      .values(values)
-      .onConflictDoUpdate({
-        target: JobTable.notification_id,
-        set: {
-          status: values.status,
-          output: values.output,
-          error: values.error,
-          recovery: values.recovery,
-          time_updated: now,
-        },
-      })
-      .run()
-      .pipe(Effect.orDie)
+    })
   })
 
   const settle = Effect.fnUntraced(function* (id: string, active: Active, exit: Exit.Exit<string, unknown>) {
@@ -706,34 +710,20 @@ export const make = Effect.gen(function* () {
   const recordSubagentReport: Interface["recordSubagentReport"] = Effect.fn("Job.recordSubagentReport")(
     function* (report) {
       const now = yield* Clock.currentTimeMillis
-      yield* db
-        .insert(JobTable)
-        .values({
-          notification_id: report.notificationID,
-          id: report.recovery.childSessionID,
-          session_id: report.recovery.parentSessionID,
-          child_session_id: report.recovery.childSessionID,
-          kind: "subagent",
-          title: report.recovery.description,
-          status: report.status,
-          output: report.output ?? null,
-          error: report.error ?? null,
-          recovery: report.recovery,
-          time_created: report.startedAt ?? now,
-          time_updated: now,
-        })
-        .onConflictDoUpdate({
-          target: JobTable.notification_id,
-          set: {
-            status: report.status,
-            output: report.output ?? null,
-            error: report.error ?? null,
-            recovery: report.recovery,
-            time_updated: now,
-          },
-        })
-        .run()
-        .pipe(Effect.orDie)
+      yield* upsertBackground({
+        notification_id: report.notificationID,
+        id: report.recovery.childSessionID,
+        session_id: report.recovery.parentSessionID,
+        child_session_id: report.recovery.childSessionID,
+        kind: "subagent",
+        title: report.recovery.description,
+        status: report.status,
+        output: report.output ?? null,
+        error: report.error ?? null,
+        recovery: report.recovery,
+        time_created: report.startedAt ?? now,
+        time_updated: now,
+      })
     },
   )
 

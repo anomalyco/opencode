@@ -85,11 +85,20 @@ describe("X25519", () => {
       expect(X25519.scalarMult(new Uint8Array(randomBytes(32)), point)).toEqual(new Uint8Array(32))
   })
 
-  test("reads only the first 32 bytes of the scalar and never writes to its inputs", () => {
+  test("never writes to its inputs", () => {
     const k = new Uint8Array(randomBytes(32))
     const u = runtimePublicKey(new Uint8Array(randomBytes(32)))
     const [kCopy, uCopy] = [k.slice(), u.slice()]
     X25519.scalarMult(k, u)
     expect([k, u]).toEqual([kCopy, uCopy])
+  })
+
+  test("throws RangeError on non-32-byte keys", () => {
+    const valid = new Uint8Array(randomBytes(32))
+    for (const length of [0, 1, 16, 31, 33]) {
+      expect(() => X25519.derivePublicKey(new Uint8Array(length))).toThrow(RangeError)
+      expect(() => X25519.scalarMult(new Uint8Array(length), valid)).toThrow(RangeError)
+      expect(() => X25519.scalarMult(valid, new Uint8Array(length))).toThrow(RangeError)
+    }
   })
 })

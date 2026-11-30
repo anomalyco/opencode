@@ -267,6 +267,8 @@ export const dict = {
   "methodology.cost": "会话成本是每次 OpenCode 会话的平均成本。Token 价格为 OpenCode 模型目录中的标价。",
   "methodology.retentionLabel": "留存率",
   "methodology.retention": "某一周使用某模型的用户中，下一周再次使用该模型的用户占比。",
+  "methodology.benchmarksLabel": "基准测试",
+  "methodology.benchmarks": "来自 models.dev 目录的公开得分，每个视图统一对应单一基准版本。",
   "methodology.citeLabel": "引用",
   "methodology.cite": "引用时请注明 OpenCode Data（opencode.ai/data）以及页面顶部显示的更新时间。",
   "share.title.retention": "每周留存率",

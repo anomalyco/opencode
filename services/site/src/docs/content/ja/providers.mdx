@@ -52,6 +52,24 @@ OpenAI の API キーの代わりに、ChatGPT Plus または Pro のプラン�
 }
 ```
 
+## Claude Agent
+
+Claude のプランまたは別の Claude Code のログインを使用します。Claude Agent はお使いのマシンで Claude Code を実行するため、先に Claude Code 2.1.248 以降をインストールしてサインインしてください。
+
+```bash
+claude auth login
+```
+
+次に **Claude Agent** を接続し、モデルを選びます。モデル一覧は Claude Code から取得します。推論の強度は、`claude-agent/opus#high` のようにバリアントで指定します。
+
+```text
+/connect
+# Select Claude Agent.
+/models
+```
+
+詳細は [Claude Agent](/claude-agent)を参照してください。
+
 ## カスタム
 
 API がまだカタログにない場合はプロバイダーを追加します。次の OpenAI 互換の例では、認証情報、ランタイムパッケージ、エンドポイント、最初のモデルをまとめて定義しています。
@@ -588,6 +606,9 @@ OpenAI 互換の API を公開していても独自のモデル一覧を持つ�
 | Bedrock が表示されない | プロファイルなど、AWS の認証情報チェーンに対応した認証情報源を設定してください。`AWS_REGION` はリージョンを指定するだけです。 |
 | Ollama にモデルがない | サーバーが `baseURL` から導出したパスで `/api/tags` と `/api/show` を公開していること、`/api/show` が `completion` 機能を報告していることを確認してください。 |
 | Copilot にモデルがない | アクティブな OAuth アカウントに Copilot Chat へのアクセスがあることを確認してください。モデルの同期に失敗すると `failed to sync GitHub Copilot models` としてログに記録されます。 |
+| `Claude Code is not installed`      | Claude Code をインストールするか、`OPENCODE_CLAUDE_PATH` にそのパスを設定してください。                                          |
+| `Claude Code is not logged in`      | `claude auth login` を実行し、Claude Agent を再度接続してください。`configDir` を使用している場合は、エラーに表示されるそのフォルダ用のコマンドを実行してください。 |
+| `Claude Code ... is too old`        | `claude update` を実行してください。                                                                                              |
 
 V2 で廃止されたプロバイダー ID を指定すると、エラーに代わりの ID が表示されます。`azure-cognitive-services/<model>` の代わりに `azure/<model>`、`google-vertex-anthropic/<model>` の代わりに `google-vertex/<model>` を使用してください。
 

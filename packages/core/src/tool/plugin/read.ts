@@ -49,7 +49,6 @@ export const Plugin = {
     const permission = yield* Permission.Service
     const skills = yield* Skill.Service
     const sessionInstructions = yield* SessionInstructions.Service
-    const fs = yield* FSUtil.Service
     const environment = yield* Environment.Service
     const currentWorkingDirectory = yield* Environment.workingDirectoryResolver
     const flags = yield* Flag.Service
@@ -157,36 +156,21 @@ export const Plugin = {
                     }),
                 ),
               )
-              // After a successful read, discover nearby AGENTS.md (or CLAUDE.md) walking up to the Location
-              // root exclusive and inject them as durable synthetic instructions. For a
-              // directory listing the walk starts at the directory itself (so its own AGENTS.md
-              // is discovered); for a file it starts at the file's dirname. External reads are
-              // skipped, and discovery failures never fail the read.
-              yield* Effect.gen(function* () {
-                if (result.target.externalDirectory !== undefined) return
-                // Discovery walks this server's files, so it follows only a target on the Location's own environment.
-                // A cwd on a paired machine brings its instructions with it in a later change.
-                if (result.target.environment.id !== environment.id) return
-                const resolved = yield* fs.resolve(result.target.absolute)
-                const root = yield* fs.resolve(workingDirectory.absolute)
-                // The Location and its ancestors are already supplied by initial instructions,
-                // even when an upward walk from elsewhere in the project cannot reach root.
-                const discovered = yield* fs.up({
-                  targets: InstructionDiscovery.filenames(discovery),
-                  start: result.content.type === "directory" ? resolved : dirname(resolved),
-                  stop: root,
-                  type: "file",
+              // After a successful read, discover nearby AGENTS.md (or CLAUDE.md) walking up the
+              // target environment's ancestors and inject them as durable synthetic instructions.
+              // Discovery failures never fail the read.
+              yield* sessionInstructions
+                .discover({
+                  sessionID: context.sessionID,
+                  target: result.target,
+                  workingDirectory,
+                  isDirectory: result.content.type === "directory",
+                  names: InstructionDiscovery.filenames(discovery),
                 })
-                const candidates = (yield* Effect.forEach(
-                  InstructionDiscovery.preferAgents(discovered),
-                  fs.resolve,
-                )).filter((file) => !FSUtil.contains(dirname(file), root) && file !== resolved)
-                if (candidates.length === 0) return
-                yield* sessionInstructions.load({ sessionID: context.sessionID, paths: candidates })
-              }).pipe(
-                Effect.catch(() => Effect.void),
-                Effect.catchDefect(() => Effect.void),
-              )
+                .pipe(
+                  Effect.catch(() => Effect.void),
+                  Effect.catchDefect(() => Effect.void),
+                )
               return { output: result.content, path: result.path }
             }).pipe(
               Effect.flatMap((result) => {
@@ -372,8 +356,12 @@ const toOutput = (
 ): ReadToolFileSystem.Output => {
   if (output.type === "media") return { type: output.type, uri: output.uri, mime: output.mime, name: output.name }
   if (output.type === "directory") return output
-  const { lineCount: _, oversized: __, ...text } = output
-  return text
+  return {
+    type: output.type,
+    offset: output.offset,
+    content: output.content,
+    ...(output.next === undefined ? {} : { next: output.next }),
+  }
 }
 
 const excerptChars = ReadToolFileSystem.EXCERPT_CHARS.toLocaleString("en-US")
@@ -417,12 +405,14 @@ export const toModelContent = (
   // A page that starts before the requested offset is the file's tail, returned for an offset past the end.
   const pastEnd = offset !== undefined && start < offset
   if (output.oversized) {
-    const { line, bytes, excerpt } = output.oversized
+    const oversized = output.oversized
     const content = [
-      `Read file ${path}, line ${line}` +
-        (pastEnd ? ` (offset ${offset} is past the end; the file has ${line} ${line === 1 ? "line" : "lines"})` : ""),
-      `${line}: [line ${line} is ${size(bytes)}; only its first ${excerptChars} characters are shown below]`,
-      excerpt,
+      `Read file ${path}, line ${oversized.line}` +
+        (pastEnd
+          ? ` (offset ${offset} is past the end; the file has ${oversized.line} ${oversized.line === 1 ? "line" : "lines"})`
+          : ""),
+      `${oversized.line}: [line ${oversized.line} is ${size(oversized.bytes)}; only its first ${excerptChars} characters are shown below]`,
+      oversized.excerpt,
     ]
     if (output.next !== undefined) content.push(`[Output truncated. Continue reading with offset: ${output.next}]`)
     return content.join("\n")

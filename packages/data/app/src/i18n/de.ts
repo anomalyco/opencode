@@ -273,6 +273,8 @@ export const dict = {
   "methodology.retentionLabel": "Nutzerbindung",
   "methodology.retention":
     "Der Anteil der Nutzer eines Modells in einer Woche, die es in der folgenden Woche erneut nutzen.",
+  "methodology.benchmarksLabel": "Benchmarks",
+  "methodology.benchmarks": "Veröffentlichte Werte aus dem models.dev-Katalog, pro Ansicht auf eine einzelne Benchmark-Version abgestimmt.",
   "methodology.citeLabel": "Zitieren",
   "methodology.cite":
     "Zitiere OpenCode Data (opencode.ai/data) mit der oben auf der Seite angezeigten Aktualisierungszeit.",

@@ -9,6 +9,7 @@ import { Automation } from "@opencode/core/automation"
 import { AutomationTable } from "@opencode/core/automation/sql"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { Environment } from "@opencode/core/environment/index"
 import { Flag } from "@opencode/core/flag"
 import { Image } from "@opencode/core/image"
 import { Instance } from "@opencode/core/instance/service"
@@ -24,6 +25,7 @@ import { Project } from "@opencode/core/project"
 import { ProjectTable } from "@opencode/core/project/sql"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
+import { SessionEvent } from "@opencode/core/session/event"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionProjector } from "@opencode/core/session/projector"
 import { SessionExecution } from "@opencode/core/session/execution"
@@ -34,11 +36,13 @@ import { Tool } from "@opencode/core/tool"
 import { McpTool } from "@opencode/core/tool/mcp"
 import { AutomationTools } from "@opencode/core/tool/plugin/automation"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
+import { makeLocationServiceMap } from "./fixture/location-service-map"
 import type { LocationServices } from "@opencode/core/location-services"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Skill } from "@opencode/core/skill"
 import { Config } from "@opencode/core/config"
+import { Workspace } from "@opencode/core/workspace"
 import { Document, Info } from "@opencode/schema/config"
 import { testEffect } from "./lib/effect"
 import { imagePassthrough } from "./lib/image"
@@ -203,7 +207,7 @@ const locations = makeGlobalNode({
             .pipe(Effect.map((project) => [dir, project] as const)),
         ),
       )
-      return yield* LocationServiceMap.make(
+      return yield* makeLocationServiceMap(
         (ref: Location.Ref): Layer.Layer<LocationServices, FileSystem.DirectoryNotFoundError> => {
           const project = places.get(ref.directory)
           if (!project) throw new Error(`Unknown test location: ${ref.directory}`)
@@ -280,6 +284,12 @@ const it = testEffect(
       LocationServiceMap.node.replace(locations),
     ],
   ),
+)
+
+/** The server's own environment, which the location layers here do not build. */
+const localEnvironment = Layer.succeed(
+  Environment.Service,
+  Environment.make(Environment.localID, Environment.makeMemoryDriver(), { local: true }),
 )
 
 const sessionID = Session.ID.make("ses_automation_test")
@@ -686,6 +696,62 @@ describe("Automation", () => {
     }),
   )
 
+  it.effect("refuses every action from a session confined to a workspace environment", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const sessions = yield* Session.Service
+      const sandboxed = yield* sessions.create({
+        location: {
+          directory: AbsolutePath.make(enabledDirectory),
+          workspaceID: Workspace.ID.make("wrk_automation_create"),
+        },
+      })
+      for (const action of [prompt("ping"), { type: "shell" as const, command: "echo x" }, code("return")])
+        expect(
+          yield* Effect.flip(
+            automations.create({
+              sessionID: sandboxed.id,
+              name: "sandboxed",
+              trigger: { type: "at", at: "in 5 minutes" },
+              action,
+            }),
+          ),
+        ).toMatchObject({ reason: "Create an automation from a local session, not one in a workspace environment" })
+      expect(yield* automations.list()).toEqual([])
+    }),
+  )
+
+  it.effect("pauses a code action whose session becomes confined to a workspace environment", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const automation = yield* automations.create({
+        sessionID,
+        name: "read",
+        trigger: every("1 minute"),
+        action: code("await tools.slack.read_thread({})"),
+      })
+      const session = yield* creator
+      const bus = yield* Bus.Service
+      yield* bus.publish(SessionEvent.Moved, {
+        sessionID,
+        location: {
+          directory: AbsolutePath.make(enabledDirectory),
+          workspaceID: Workspace.ID.make("wrk_automation_run"),
+        },
+        projectID: session.projectID,
+      })
+
+      yield* TestClock.adjust("1 minute")
+      yield* automations.tick
+      expect(slack.reads).toBe(0)
+      expect(yield* automations.get(automation.id)).toMatchObject({
+        status: "paused",
+        runCount: 0,
+        lastOutput: "The session that authorized this automation's tools runs in a workspace environment",
+      })
+    }),
+  )
+
   it.effect("stops at expires", () =>
     Effect.gen(function* () {
       yield* setTime("2026-10-26T12:00:00Z")
@@ -990,7 +1056,10 @@ describe("Automation", () => {
               Effect.map((error) => error.message),
             ),
         )
-      }).pipe(Effect.provide(map.get(Location.Ref.make({ directory: AbsolutePath.make(enabledDirectory) }))))
+      }).pipe(
+        Effect.provide(map.get(Location.Ref.make({ directory: AbsolutePath.make(enabledDirectory) }))),
+        Effect.provide(localEnvironment),
+      )
 
       expect(errors).toEqual([0, 1, 2].map(() => `Automation not found: ${id}`))
     }),

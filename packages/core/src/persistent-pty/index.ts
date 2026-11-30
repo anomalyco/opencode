@@ -34,7 +34,6 @@ import {
 } from "./daemon.js"
 import { resolveBinary } from "#persistent-pty-binary"
 
-export type { Metadata, Role, Signal, StreamEvent } from "./daemon.js"
 export { Handoff } from "@opencode/schema/persistent-pty"
 export { available } from "#persistent-pty-binary"
 
@@ -141,11 +140,6 @@ export interface Interface {
       readonly rows?: number
     },
   ) => Effect.Effect<Info, InvalidCwdError | UnavailableError>
-  readonly write: (
-    id: Pty.ID,
-    data: string,
-    attachmentID?: string,
-  ) => Effect.Effect<void, NotFoundError | UnavailableError>
   readonly resize: (
     id: Pty.ID,
     cols: number,
@@ -269,42 +263,33 @@ const makeLayer = (options: Options = {}) =>
         return terminal
       })
 
-      // Sends a terminal command that answers "ok"; `select` marks the terminal as its session's current one.
-      const command = (id: Pty.ID, op: string, body: object, select: boolean) =>
+      // Sends a terminal command that answers "ok" and marks the terminal as its session's current one.
+      const command = (id: Pty.ID, op: string, body: object) =>
         Effect.gen(function* () {
           const terminal = yield* get(id)
           const response = yield* request(daemon, { op, id: fromID(id), ...body })
           if (response.type !== "ok") return yield* unexpected(response)
-          if (select) current.set(terminal.sessionID, id)
+          current.set(terminal.sessionID, id)
         })
-
-      const write = Effect.fn("PersistentPty.write")((id: Pty.ID, data: string, attachmentID?: string) =>
-        command(
-          id,
-          "write",
-          { attachment_id: attachmentID ?? null, data_base64: Buffer.from(data).toString("base64") },
-          false,
-        ),
-      )
 
       const resize = Effect.fn("PersistentPty.resize")(
         (id: Pty.ID, cols: number, rows: number, attachmentID?: string) =>
-          command(id, "resize", { attachment_id: attachmentID ?? null, cols, rows }, true),
+          command(id, "resize", { attachment_id: attachmentID ?? null, cols, rows }),
       )
 
       const control = Effect.fn("PersistentPty.control")(
         (id: Pty.ID, attachmentID: string, cols: number, rows: number) =>
-          command(id, "control", { attachment_id: attachmentID, cols, rows }, true),
+          command(id, "control", { attachment_id: attachmentID, cols, rows }),
       )
 
       const input = Effect.fn("PersistentPty.input")(
         (id: Pty.ID, attachmentID: string, cols: number, rows: number, data: Uint8Array) =>
-          command(
-            id,
-            "input",
-            { attachment_id: attachmentID, cols, rows, data_base64: Buffer.from(data).toString("base64") },
-            true,
-          ),
+          command(id, "input", {
+            attachment_id: attachmentID,
+            cols,
+            rows,
+            data_base64: Buffer.from(data).toString("base64"),
+          }),
       )
 
       const rename = Effect.fn("PersistentPty.rename")(function* (id: Pty.ID, title: string | null) {
@@ -514,7 +499,6 @@ const makeLayer = (options: Options = {}) =>
         list,
         get,
         create,
-        write,
         resize,
         control,
         input,

@@ -8,7 +8,7 @@ use opencode_api::error::Error as ApiError;
 use opencode_api::generated::{
     ConflictError, ExperimentalMachineAddInput, ExperimentalMachineRemoveInput, ForbiddenError, InvalidRequestError,
     MachineInfo, MachineInvite, MachineInviteReachItem, MachineNotFoundError, MachineReach, MachineRefusal,
-    MachineStatus, tag,
+    MachineStatus, MachineTransport, tag,
 };
 use opencode_util::time::{Zone, now_ms};
 use opencode_util::{bail, error};
@@ -192,13 +192,13 @@ fn details(status: &MachineStatus) -> Option<String> {
     match status {
         MachineStatus::Online(online) => {
             let carrier = online.connection.as_ref().map(|connection| {
-                let path = connection.path.as_ref().map(|path| path.as_str().to_string());
-                let rtt = connection.rtt.map(|rtt| format!("{}ms", js_round(rtt) as i64));
-                [Some(connection.kind.as_str().to_string()), path, rtt]
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>()
-                    .join(" ")
+                let route = match connection {
+                    MachineTransport::Iroh(iroh) => iroh.route.as_ref(),
+                    _ => None,
+                };
+                let path = route.map(|route| route.path.as_str().to_string());
+                let rtt = route.map(|route| format!("{}ms", js_round(route.rtt) as i64));
+                [Some(connection.tag().to_string()), path, rtt].into_iter().flatten().collect::<Vec<_>>().join(" ")
             });
             let platform = Some(format!("{}/{}", online.os, online.arch));
             Some([platform, carrier].into_iter().flatten().collect::<Vec<_>>().join("  "))
@@ -356,11 +356,11 @@ mod tests {
     #[test]
     fn list_says_how_an_online_machine_connects() {
         let cases = [
-            (json!({ "kind": "websocket" }), "websocket"),
-            (json!({ "kind": "iroh" }), "iroh"),
-            (json!({ "kind": "iroh", "path": "direct", "rtt": 81.6 }), "iroh direct 82ms"),
-            (json!({ "kind": "iroh", "path": "relayed", "rtt": 123 }), "iroh relayed 123ms"),
-            (json!({ "kind": "iroh", "path": "direct", "rtt": 0 }), "iroh direct 0ms"),
+            (json!({ "type": "websocket" }), "websocket"),
+            (json!({ "type": "iroh" }), "iroh"),
+            (json!({ "type": "iroh", "route": { "path": "direct", "rtt": 81.6 } }), "iroh direct 82ms"),
+            (json!({ "type": "iroh", "route": { "path": "relayed", "rtt": 123 } }), "iroh relayed 123ms"),
+            (json!({ "type": "iroh", "route": { "path": "direct", "rtt": 0 } }), "iroh direct 0ms"),
         ];
         for (connection, label) in cases {
             let online = serde_json::from_value::<MachineInfo>(json!({
