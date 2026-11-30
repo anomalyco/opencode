@@ -29042,7 +29042,7 @@
       },
       "Workspace.ID": {
         "type": "string",
-        "pattern": "^wrk"
+        "pattern": "^wrk_[A-Za-z0-9_-]+$"
       },
       "Worktree.CreateInput": {
         "type": "object",

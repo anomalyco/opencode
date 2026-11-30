@@ -5,6 +5,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { TestClock } from "effect/testing"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { Environment } from "../src/environment/index"
+import { Frames } from "../src/machine/frames"
 import { Machine } from "../src/machine/index"
 import messages from "./fixture/machine-v3.json"
 import { makeWorker } from "./fixture/machine-worker"
@@ -813,6 +814,90 @@ describe("machine wire", () => {
       expect(Schema.decodeUnknownSync(Machine.ToWorker)(JSON.parse(JSON.stringify(release)))).toEqual(release)
       expect(() => Schema.decodeUnknownSync(Machine.FromWorker)({ ...failed, request: "release" })).toThrow()
     }),
+  )
+
+  it.effect("fails oversized files.write and files.append before queuing so the machine link stays alive", () =>
+    Effect.gen(function* () {
+      const machine = Machine.make(Environment.ID.make("gpu"))
+      const worker = yield* makeWorker(machine)
+      yield* worker.restore
+      const files = machine.environment.files
+
+      const oversized = new Uint8Array(Math.floor((Frames.MAX_MESSAGE * 3) / 4) + 1)
+      const writeErr = yield* files.write("/huge.bin", oversized).pipe(Effect.flip)
+      expect(writeErr).toBeInstanceOf(Environment.Failed)
+      expect(String(writeErr.cause)).toContain("exceeds maximum message size")
+
+      const appendErr = yield* files.append("/huge.bin", oversized).pipe(Effect.flip)
+      expect(appendErr).toBeInstanceOf(Environment.Failed)
+
+      // Invalid read range fails that single RPC cleanly without tearing down the link.
+      const rangeErr = yield* files.read("/ok.txt", { offset: -1, length: 4 }).pipe(Effect.flip)
+      expect(rangeErr).toBeInstanceOf(Environment.Failed)
+
+      // The link remained online and serves subsequent RPCs normally.
+      yield* files.write("/ok.txt", bytes("still-alive"))
+      expect((yield* files.read("/ok.txt")).bytes).toEqual(bytes("still-alive"))
+    }),
+  )
+
+  it.effect(
+    "enforces integer and non-negative bounds on wire.ts numeric fields while allowing negative exit codes",
+    () =>
+      Effect.sync(() => {
+        const id = Machine.ProcessID.make("p1")
+        // Valid 0 values and negative exit codes still decode/encode cleanly.
+        expect(Schema.decodeUnknownSync(Machine.FromWorker)({ type: "exit", id, bytes: 0, code: -1 })).toEqual({
+          type: "exit",
+          id,
+          bytes: 0,
+          code: -1,
+        })
+        expect(
+          Schema.decodeUnknownSync(Machine.ToWorker)({
+            type: "fs",
+            req: 0,
+            call: "read",
+            path: "/a",
+            range: { offset: 0, length: 0 },
+          }),
+        ).toEqual({
+          type: "fs",
+          req: 0,
+          call: "read",
+          path: "/a",
+          range: { offset: 0, length: 0 },
+        })
+
+        // NaN, Infinity, floats, and negative unsigned fields fail schema validation before hitting the wire.
+        const invalidToWorker: unknown[] = [
+          { type: "fs", req: 1.5, call: "stat", path: "/a" },
+          { type: "fs", req: -1, call: "stat", path: "/a" },
+          { type: "fs", req: Number.NaN, call: "stat", path: "/a" },
+          { type: "fs", req: Number.POSITIVE_INFINITY, call: "stat", path: "/a" },
+          { type: "fs", req: 1, call: "read", path: "/a", range: { offset: -1, length: 10 } },
+          { type: "fs", req: 1, call: "read", path: "/a", range: { offset: 0, length: 1.5 } },
+          { type: "attach", id, from: -1 },
+          { type: "stdin", id, req: 1.2, data: null },
+        ]
+        for (const bad of invalidToWorker) {
+          expect(() => Schema.decodeUnknownSync(Machine.ToWorker)(bad)).toThrow()
+          expect(() => Schema.encodeSync(Machine.ToWorker)(bad as Machine.ToWorker)).toThrow()
+        }
+
+        const invalidFromWorker: unknown[] = [
+          { type: "started", id, pid: -1 },
+          { type: "started", id, pid: 1.5 },
+          { type: "output", id, offset: -1, stream: "stdout", data: "aGk=" },
+          { type: "exit", id, bytes: -1, code: 0 },
+          { type: "exit", id, bytes: 0, code: 1.5 },
+          { type: "fs", req: 1, ok: true, result: { type: "file", size: -1, mtimeMs: 0 } },
+          { type: "fs", req: 1, ok: true, result: { type: "file", size: 1, mtimeMs: Number.NaN } },
+        ]
+        for (const bad of invalidFromWorker) {
+          expect(() => Schema.decodeUnknownSync(Machine.FromWorker)(bad)).toThrow()
+        }
+      }),
   )
 })
 

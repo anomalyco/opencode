@@ -10,7 +10,6 @@ import type { ToWorker } from "./wire.js"
 
 const HELLO_DEADLINE = "10 seconds"
 const HEADER_BYTES = 4
-const MAX_FRAME = 65_535
 /** Cap unread inbound WebSocket bytes well below Cloudflare workerd's 128 MB isolate limit. */
 const MAX_WEBSOCKET_WAITING = 8 * 1024 * 1024
 const NORMAL_CLOSE = 1000
@@ -141,7 +140,12 @@ export const fromWebSocket = Effect.fn("WorkerClient.fromWebSocket")(function* (
 
   const onMessage = (event: { readonly data: unknown }) => {
     const bytes = toBytes(event.data)
-    if (!bytes || bytes.byteLength > MAX_FRAME || queuedBytes + bytes.byteLength > MAX_WEBSOCKET_WAITING) {
+    if (
+      !bytes ||
+      bytes.byteLength < Frames.MIN_FRAME ||
+      bytes.byteLength > Frames.MAX_FRAME ||
+      queuedBytes + bytes.byteLength > MAX_WEBSOCKET_WAITING
+    ) {
       close(POLICY_CLOSE)
       return
     }

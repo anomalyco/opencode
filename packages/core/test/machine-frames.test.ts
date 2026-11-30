@@ -772,3 +772,17 @@ for (const protocol of [2, 4]) {
     ),
   )
 }
+
+it.effect("returns single-piece Frames.read without copying the decrypted frame buffer", () =>
+  Effect.gen(function* () {
+    const payload = new Uint8Array([0, 10, 20, 30, 40])
+    const carrier: Link.Carrier = {
+      send: () => Effect.void,
+      receive: Effect.succeed(payload),
+    }
+    const read = yield* Frames.read(carrier, plain.receive)
+    expect(read).toEqual(new Uint8Array([10, 20, 30, 40]))
+    expect(read.buffer).toBe(payload.buffer)
+    expect(read.byteOffset).toBe(1)
+  }),
+)
