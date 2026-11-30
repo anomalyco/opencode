@@ -159,10 +159,15 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
       .flatMap((registration) => (registration.active ? [registration.inlineMath[INLINE_MATH]] : []))
       .findLast((render) => render !== undefined),
   )
-  const preprocessMarkdown = createMarkdownPreprocessor(() =>
-    Object.values(store.registrations).flatMap((registration) =>
-      registration.active ? [Object.values(registration.preprocessors)] : [],
-    ),
+  const preprocessMarkdown = createMarkdownPreprocessor(
+    () =>
+      Object.entries(store.registrations).flatMap(([id, registration]) =>
+        registration.active
+          ? [Object.values(registration.preprocessors).map((preprocess) => ({ id, preprocess }))]
+          : [],
+      ),
+    (id, error) => log.warn("a markdown preprocessor threw", { id, error: errorMessage(error) }),
+  )
   )
   const clearContributions = (id: string) => {
     setStore("registrations", id, "routes", reconcileStore({}))

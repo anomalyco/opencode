@@ -1924,6 +1924,17 @@ test("a code block's language is its filetype, registered once", () => {
   ])
 })
 
+test("a markdown preprocessor is reported as unsupported", async () => {
+  const fake = host()
+  const ctx = plugin("t.preprocess", fake)
+  const dispose = ctx.markdown.registerPreprocessor((text: string) => text)
+  expect(dispose()).toBeUndefined()
+  await turn()
+  expect(fake.warnings()).toEqual([
+    "t.preprocess: markdown.registerPreprocessor is not supported by opencode-native yet",
+  ])
+})
+
 test("a code block's renderer declines, throws, and what it cannot draw is reported", async () => {
   const fake = host()
   const ctx = plugin("t.odd", fake)

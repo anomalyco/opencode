@@ -272,6 +272,7 @@ export default Plugin.define({
                 <Answer
                   question={question}
                   answer={result.text.trim()}
+                  sessionID={sessionID}
                   markdown={plugins.markdown}
                   inlineMath={plugins.inlineMath}
                   preprocess={plugins.preprocessMarkdown}
@@ -414,9 +415,10 @@ function SideThreadPanel(props: {
 export function Answer(props: {
   question: string
   answer: string
+  sessionID: string
   markdown: ReturnType<typeof usePlugin>["markdown"]
   inlineMath: ReturnType<typeof usePlugin>["inlineMath"]
-  preprocess?: ReturnType<typeof usePlugin>["preprocessMarkdown"]
+  preprocess: ReturnType<typeof usePlugin>["preprocessMarkdown"]
 }) {
   const toast = useToast()
   const clipboard = useClipboard()
@@ -508,7 +510,7 @@ export function Answer(props: {
               }}
               syntaxStyle={syntax()}
               renderBlock={props.markdown()}
-              content={props.preprocess ? props.preprocess(props.answer, { streaming: false }) : props.answer}
+              content={props.preprocess(props.answer, { streaming: false, sessionID: props.sessionID })}
               conceal
               tableOptions={{ style: "grid", cellPaddingX: 1, borderColor: overlay.border.base }}
               fg={overlay.markdown.text}

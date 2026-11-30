@@ -18,18 +18,30 @@ export function createMarkdownRenderer(
   )
 }
 
+export interface MarkdownPreprocessorSource {
+  /** The plugin the preprocessor belongs to, so a failure can name it. */
+  readonly id: string
+  readonly preprocess: MarkdownPreprocessor
+}
+
 export function createMarkdownPreprocessor(
-  sources: () => ReadonlyArray<ReadonlyArray<MarkdownPreprocessor>>,
+  sources: () => ReadonlyArray<ReadonlyArray<MarkdownPreprocessorSource>>,
+  onError?: (id: string, error: unknown) => void,
 ) {
   const preprocessors = createMemo(() => sources().flat())
+  // A render covers every streaming chunk, so report a broken preprocessor once instead of on each frame.
+  const reported = new WeakSet<MarkdownPreprocessor>()
   return (text: string, input: MarkdownPreprocessorInput): string => {
     let current = text
-    for (const preprocess of preprocessors()) {
+    for (const { id, preprocess } of preprocessors()) {
       try {
         const next = preprocess(current, input)
         if (typeof next === "string") current = next
-      } catch {
-        // Keep TUI rendering resilient if a plugin preprocessor throws.
+      } catch (error) {
+        // Keep TUI rendering resilient: a throwing preprocessor loses its own output, not the message.
+        if (reported.has(preprocess)) continue
+        reported.add(preprocess)
+        onError?.(id, error)
       }
     }
     return current
