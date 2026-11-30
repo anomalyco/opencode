@@ -4,6 +4,7 @@ import { type Accessor, createEffect, createMemo, createSignal, onCleanup, untra
 import { type LocationContext, useServerSDK } from "@/runtime/server/client"
 import { useData, useServer } from "@/runtime/server/current"
 import {
+  canRetryMissing,
   createLocationSyncState,
   missingLocation,
   sameLocationRef,
@@ -85,14 +86,13 @@ const context = createSimpleContext({
     })
     onCleanup(() => dispatch({ type: "disposed" }))
     const missing = createMemo(() => missingLocation(syncState(), ref()))
-    const canRetryMissing = createMemo(() => connected() && syncState().status === "missing")
+    const retryable = createMemo(() => canRetryMissing(syncState()) && connected())
 
     function retryMissing() {
-      if (!canRetryMissing()) return
+      if (!retryable()) return
 
-      const location = ref()
-      data.location.invalidate(location)
-      dispatch({ type: "target.updated", location, connected: true })
+      data.location.invalidate(ref())
+      dispatch({ type: "retry.requested" })
     }
 
     createEffect(() => {
@@ -110,7 +110,7 @@ const context = createSimpleContext({
       ref: ref(),
       current: current(),
       missing: missing(),
-      canRetryMissing: canRetryMissing(),
+      canRetryMissing: retryable(),
       retryMissing,
     }))
   },
