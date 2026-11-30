@@ -5,7 +5,7 @@
   "upstream_head": "4c8f882613b7f4c173549ff8db68db3e0de13050",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "a17a4bfc0b",
+  "rune_desktop_head": "6025de4348",
   "post_1114_commit_count": 950,
   "post_1114_in_ledger": 349,
   "post_1114_skipped": 601,
@@ -9233,7 +9233,7 @@
         "crates/opencode-ui/src/popup/standard.rs",
         "crates/opencode-ui/src/sheet.rs"
       ],
-      "status_evidence": "Already satisfied by construction in Rune: unlike Electron CSS app-region:drag (intercepted by the OS before DOM hit-testing), Rune disables AppKit mouseDownCanMoveWindow (mac::own_window_dragging) and never returns Win32 HTCAPTION for .window_drag() elements, instead resolving .window_drag() in client paint-order hit-testing (top_target -> bare_drag_region). Every floating surface and scrim in crates/opencode-ui (popover::surface, popup::standard::surface, popup::view::scrim, sheet, anchored pickers/modals) takes primary hits above .window_drag().",
+      "status_evidence": "Already satisfied by construction in Rune: on Win32, WM_NCHITTEST queries window_drag_hits() (crates/rune/src/runtime/input/titlebar.rs:708-746), which returns empty while active_modal().is_some() and walks hits in reverse paint order emitting DragHit{drag:false} holes for every hit target above .window_drag(); on macOS, mac::own_window_dragging disables AppKit mouseDownCanMoveWindow and client paint-order hit-testing (top_target -> bare_drag_region) resolves .window_drag(). All Rune floating surfaces and scrims carry .on_press, .modal_tx, or .no_window_drag (crates/opencode-ui/src/{popover/mod.rs,popup/standard.rs,popup/view.rs,sheet.rs,widgets.rs} and apps/desktop/src/plugin_host/ui/surfaces.rs). [verified-hunks]",
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
