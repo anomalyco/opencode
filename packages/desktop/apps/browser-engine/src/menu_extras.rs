@@ -606,6 +606,13 @@ pub(crate) fn run_edit_cmd(t: &crate::engine::ManagedTab, cmd: &str) {
     }
 }
 
+/// Sentinel matching CEF's `CefRange::InvalidRange()` (`UINT32_MAX, UINT32_MAX`).
+///
+/// CEF's C-to-C++ wrapper for `ImeCommitText` and `ImeSetComposition` treats `replacement_range`
+/// as a required `const CefRange&` (not `optional_param`), so passing `None` (`NULL`) causes
+/// `libcef` to return immediately without forwarding the text to Blink.
+pub(crate) const INVALID_CEF_RANGE: cef::Range = cef::Range { from: u32::MAX, to: u32::MAX };
+
 /// Inserts plain text from the host clipboard into the focused widget without touching CEF's OS clipboard.
 pub(crate) fn paste_host_text(t: &crate::engine::ManagedTab, text: &str) {
     if text.is_empty() {
@@ -617,5 +624,5 @@ pub(crate) fn paste_host_text(t: &crate::engine::ManagedTab, text: &str) {
     } else {
         bounded
     };
-    t.host.ime_commit_text(Some(&CefString::from(normalized.as_str())), None, 0);
+    t.host.ime_commit_text(Some(&CefString::from(normalized.as_str())), Some(&INVALID_CEF_RANGE), 0);
 }

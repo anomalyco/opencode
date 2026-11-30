@@ -596,16 +596,22 @@ impl EngineManager {
             HostMsg::Ime { tab_id, commit, preedit } => {
                 if let Some(t) = self.tabs.get(&tab_id) {
                     if let Some(c) = commit {
-                        t.host.ime_commit_text(Some(&CefString::from(c.as_str())), None, 0);
+                        t.host.ime_commit_text(
+                            Some(&CefString::from(c.as_str())),
+                            Some(&crate::menu_extras::INVALID_CEF_RANGE),
+                            0,
+                        );
                     } else if let Some(p) = preedit {
                         if p.is_empty() {
                             t.host.ime_cancel_composition();
                         } else {
+                            let end = u32::try_from(p.encode_utf16().count()).unwrap_or(u32::MAX);
+                            let sel = cef::Range { from: end, to: end };
                             t.host.ime_set_composition(
                                 Some(&CefString::from(p.as_str())),
                                 None,
-                                None,
-                                None,
+                                Some(&crate::menu_extras::INVALID_CEF_RANGE),
+                                Some(&sel),
                             );
                         }
                     }
