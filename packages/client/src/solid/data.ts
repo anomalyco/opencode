@@ -273,16 +273,38 @@ function formRequestOptions(sessionID: string, ref?: LocationRef) {
 function createSync() {
   // `started` is false while a reload waits for the load it replaces. Invalidations that land in
   // that window are already covered, since the reload has not read anything yet.
-  type Pending = { promise: Promise<void>; invalidated: boolean; started: boolean }
+  type Replaceable = {
+    controller: AbortController
+    replaced: ReturnType<typeof Promise.withResolvers<void>>
+    replacement?: Promise<void>
+  }
+  type Pending = { promise: Promise<void>; invalidated: boolean; started: boolean; replaceable?: Replaceable }
   const state = new Map<string, true | Pending>()
-  const start = (key: string, load: () => Promise<void>, wait?: Promise<void>) => {
-    const entry: Pending = { promise: Promise.resolve(), invalidated: false, started: !wait }
+  const start = (
+    key: string,
+    load: (signal?: AbortSignal) => Promise<void>,
+    options?: { wait?: Promise<void>; replaceable?: Replaceable },
+  ) => {
+    const replaceable = options?.replaceable
+    const entry: Pending = { promise: Promise.resolve(), invalidated: false, started: !options?.wait, replaceable }
     state.set(key, entry)
     const run = () => {
+      if (replaceable?.replacement) return replaceable.replacement
       entry.started = true
-      return load()
+      return load(replaceable?.controller.signal)
     }
-    entry.promise = (wait ? wait.catch(() => undefined).then(run) : run())
+    const work = options?.wait ? options.wait.catch(() => undefined).then(run) : run()
+    // Readers already waiting for this request should follow the replacement, even if fetch stays pending.
+    const result = replaceable
+      ? Promise.race([
+          work.catch((error) => {
+            if (replaceable.replacement) return replaceable.replacement
+            throw error
+          }),
+          replaceable.replaced.promise,
+        ])
+      : work
+    entry.promise = result
       .then(() => {
         if (state.get(key) === entry && !entry.invalidated) state.set(key, true)
       })
@@ -292,12 +314,42 @@ function createSync() {
     return entry.promise
   }
   return {
-    run(key: string, load: () => Promise<void>) {
+    run(
+      request: string | { key: string; retry?: boolean; alsoReplace?: string },
+      load: (signal?: AbortSignal) => Promise<void>,
+    ) {
+      const options = typeof request === "string" ? undefined : request
+      const key = typeof request === "string" ? request : request.key
       const active = state.get(key)
+      if (options?.retry) {
+        const replacement = start(key, load, {
+          replaceable: { controller: new AbortController(), replaced: Promise.withResolvers<void>() },
+        })
+        const related = options.alsoReplace && state.get(options.alsoReplace)
+        for (const pending of [active, related]) {
+          if (!pending || pending === true || !pending.replaceable || pending.replaceable.replacement) continue
+          pending.replaceable.replacement = replacement
+          pending.replaceable.replaced.resolve(replacement)
+          pending.replaceable.controller.abort()
+        }
+
+        return replacement
+      }
       if (active === true) return Promise.resolve()
-      if (!active) return start(key, load)
+      if (!active) {
+        return start(
+          key,
+          load,
+          options && {
+            replaceable: { controller: new AbortController(), replaced: Promise.withResolvers<void>() },
+          },
+        )
+      }
       if (!active.invalidated) return active.promise
-      return start(key, load, active.promise)
+      const replaceable = active.replaceable?.replacement
+        ? { controller: new AbortController(), replaced: Promise.withResolvers<void>() }
+        : active.replaceable
+      return start(key, load, { wait: active.promise, replaceable })
     },
     complete(key: string) {
       if (state.has(key)) return
@@ -693,12 +745,13 @@ export function createData(config: CreateDataInput) {
 
   // Every direct subagent, not only the server's default first page, so a root's family cost
   // counts all of them. Pages stay newest first, the order the family index has always used.
-  async function listChildren(input: SessionListInput): Promise<SessionInfo[]> {
-    const page = await api().session.list(input)
+  async function listChildren(input: SessionListInput, signal?: AbortSignal): Promise<SessionInfo[]> {
+    signal?.throwIfAborted()
+    const page = await api().session.list(input, { signal })
 
     if (page.data.length < CHILD_PAGE || !page.cursor.next) return page.data
 
-    return [...page.data, ...(await listChildren({ cursor: page.cursor.next, limit: CHILD_PAGE }))]
+    return [...page.data, ...(await listChildren({ cursor: page.cursor.next, limit: CHILD_PAGE }, signal))]
   }
 
   // Walk parentID upward through loaded session info to the family root. When a
@@ -795,7 +848,8 @@ export function createData(config: CreateDataInput) {
     })
   }
 
-  function evictMissing(error: unknown): never {
+  function evictMissing(error: unknown, signal?: AbortSignal): never {
+    signal?.throwIfAborted()
     if (isSessionNotFoundError(error)) markDeleted(error.sessionID)
     throw error
   }
@@ -1839,13 +1893,18 @@ export function createData(config: CreateDataInput) {
             ? "steering"
             : "starting"
         },
-        sync(sessionID: string) {
-          return sync.run(`session.pending:${sessionID}`, async () => {
+        sync(sessionID: string, options?: { retry?: boolean }) {
+          const key = `session.pending:${sessionID}`
+
+          return sync.run({ key, retry: options?.retry }, async (signal) => {
             const started = deletionEpoch
             const updates = new Map<string, SessionInboxInfo | SessionInbox.Delivery | undefined>()
             pendingUpdates.set(sessionID, updates)
             try {
-              const snapshot = await api().session.inbox.list({ sessionID }).catch(evictMissing)
+              const snapshot = await api()
+                .session.inbox.list({ sessionID }, { signal })
+                .catch((error) => evictMissing(error, signal))
+              signal?.throwIfAborted()
               if ((deletedAt.get(sessionID) ?? 0) > started) return
               // Events can overtake this HTTP response on a remote connection.
               // Reconcile them before an older snapshot can resurrect delivered input.
@@ -2064,13 +2123,20 @@ export function createData(config: CreateDataInput) {
           throw error
         })
       },
-      sync(sessionID: string, options?: { children?: boolean }) {
-        return sync.run(options?.children ? `session.family:${sessionID}` : `session:${sessionID}`, async () => {
+      sync(sessionID: string, options?: { children?: boolean; retry?: boolean }) {
+        const sessionKey = `session:${sessionID}`
+        const key = options?.children ? `session.family:${sessionID}` : sessionKey
+        const alsoReplace = options?.children ? sessionKey : undefined
+
+        return sync.run({ key, retry: options?.retry, alsoReplace }, async (signal) => {
           const started = deletionEpoch
           const [info, children] = await Promise.all([
-            api().session.get({ sessionID }).catch(evictMissing),
-            options?.children ? listChildren({ parentID: sessionID, order: "desc", limit: CHILD_PAGE }) : [],
+            api()
+              .session.get({ sessionID }, { signal })
+              .catch((error) => evictMissing(error, signal)),
+            options?.children ? listChildren({ parentID: sessionID, order: "desc", limit: CHILD_PAGE }, signal) : [],
           ])
+          signal?.throwIfAborted()
           const sessions = [info, ...children].filter((session) => (deletedAt.get(session.id) ?? 0) <= started)
           batch(() => {
             setStore(
@@ -2117,8 +2183,10 @@ export function createData(config: CreateDataInput) {
             ),
           )
         },
-        sync(sessionID: string) {
-          return sync.run(`session.message:${sessionID}`, async () => {
+        sync(sessionID: string, options?: { retry?: boolean }) {
+          const key = `session.message:${sessionID}`
+
+          return sync.run({ key, retry: options?.retry }, async (signal) => {
             const started = deletionEpoch
             // The loaded messages that are where the server has them, oldest first. An input's row sits where it was
             // admitted until its delivery moves it, so it is not history.
@@ -2130,12 +2198,16 @@ export function createData(config: CreateDataInput) {
               )
             }
             const newest = await api()
-              .message.list({
-                sessionID,
-                limit: config.initialMessageLimit?.() ?? messagePageLimit,
-                order: "desc",
-              })
-              .catch(evictMissing)
+              .message.list(
+                {
+                  sessionID,
+                  limit: config.initialMessageLimit?.() ?? messagePageLimit,
+                  order: "desc",
+                },
+                { signal },
+              )
+              .catch((error) => evictMissing(error, signal))
+            signal?.throwIfAborted()
             if ((deletedAt.get(sessionID) ?? 0) > started) return
             const pages = [newest]
             const read = () => pages.flatMap((page) => page.data).toReversed()
@@ -2145,7 +2217,12 @@ export function createData(config: CreateDataInput) {
             for (const limit of bridgePageLimits) {
               const next = pages.at(-1)?.cursor.next
               if (!next || !apart(history(), read())) break
-              pages.push(await api().message.list({ sessionID, limit, cursor: next }).catch(evictMissing))
+              pages.push(
+                await api()
+                  .message.list({ sessionID, limit, cursor: next }, { signal })
+                  .catch((error) => evictMissing(error, signal)),
+              )
+              signal?.throwIfAborted()
               if ((deletedAt.get(sessionID) ?? 0) > started) return
             }
             const fetched = read().map(stored)
@@ -2155,13 +2232,14 @@ export function createData(config: CreateDataInput) {
                 await Promise.all(
                   (before(history(), fetched) ?? []).filter(unsettled).map((item) =>
                     api()
-                      .session.message.get({ sessionID, messageID: item.id })
+                      .session.message.get({ sessionID, messageID: item.id }, { signal })
                       .then(stored)
-                      .catch((error) => (isMessageNotFoundError(error) ? undefined : evictMissing(error))),
+                      .catch((error) => (isMessageNotFoundError(error) ? undefined : evictMissing(error, signal))),
                   ),
                 )
               ).flatMap((item) => (item ? [[item.id, item] as const] : [])),
             )
+            signal?.throwIfAborted()
             if ((deletedAt.get(sessionID) ?? 0) > started) return
             // Same protection as the pending sync: a re-fetch racing an
             // admission must not wipe its local transcript row.

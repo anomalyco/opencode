@@ -8,12 +8,12 @@ import {
 
 type SessionStore<T> = {
   get: (id: string) => T | undefined
-  sync: (id: string, options?: { children?: boolean }) => Promise<void>
+  sync: (id: string, options?: { children?: boolean; retry?: boolean }) => Promise<void>
   message: {
-    sync: (id: string) => Promise<void>
+    sync: (id: string, options?: { retry?: boolean }) => Promise<void>
   }
   pending: {
-    sync: (id: string) => Promise<void>
+    sync: (id: string, options?: { retry?: boolean }) => Promise<void>
   }
 }
 
@@ -57,14 +57,22 @@ export function createSessionResolution<T, P = never>(
     const id = effect.target.sessionID
 
     if (effect.type === "sync.transcript") {
-      void store.message.sync(id).catch(() => undefined)
-      void store.pending.sync(id).catch(() => undefined)
+      const retry = effect.retry ? { retry: true } : undefined
+      void store.message.sync(id, retry).catch(() => undefined)
+      void store.pending.sync(id, retry).catch(() => undefined)
 
       return
     }
 
     store
-      .sync(id, options?.children ? { children: true } : undefined)
+      .sync(
+        id,
+        effect.retry
+          ? { children: options?.children, retry: true }
+          : options?.children
+            ? { children: true }
+            : undefined,
+      )
       .then(() =>
         dispatch({
           type: "sync.settled",
@@ -137,5 +145,11 @@ export function createSessionResolution<T, P = never>(
     }),
   )
 
-  return state
+  return Object.assign(state, {
+    retry() {
+      const current = untrack(state)
+
+      if (current.status !== "idle") dispatch({ type: "retry.requested", target: current.target })
+    },
+  })
 }

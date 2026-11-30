@@ -1,5 +1,6 @@
+import { ClientError } from "@opencode/client"
 import { isFallbackTitle } from "@opencode/util/session-title-fallback"
-import { isSessionNotFoundError } from "@/runtime/server/errors"
+import { isSessionNotFoundError, isSessionTransportError } from "@/runtime/server/errors"
 import type { ServerHealth } from "@/runtime/server/health-machine"
 
 /** How long an uncached session may wait for a connection or its metadata before the route calls the server unreachable. */
@@ -24,6 +25,7 @@ export type SessionResolutionState<T, Scope, P = never> =
       readonly attempt: number
     }
   | { readonly status: "resolving"; readonly target: SessionTarget<Scope>; readonly attempt: number }
+  | { readonly status: "retrying"; readonly target: SessionTarget<Scope>; readonly attempt: number }
   | { readonly status: "unreachable"; readonly target: SessionTarget<Scope>; readonly attempt: number }
   | { readonly status: "ready"; readonly target: SessionTarget<Scope>; readonly session: T; readonly attempt: number }
   | { readonly status: "not-found"; readonly target: SessionTarget<Scope>; readonly attempt: number }
@@ -53,6 +55,7 @@ export type SessionResolutionEvent<T, Scope, P = never> =
     }
   | { readonly type: "cache.changed"; readonly target: SessionTarget<Scope>; readonly session: T | undefined }
   | { readonly type: "connected"; readonly target: SessionTarget<Scope>; readonly refresh: boolean }
+  | { readonly type: "retry.requested"; readonly target: SessionTarget<Scope> }
   | {
       readonly type: "sync.settled"
       readonly target: SessionTarget<Scope>
@@ -69,8 +72,13 @@ export type SessionResolutionEvent<T, Scope, P = never> =
   | { readonly type: "disposed" }
 
 export type SessionResolutionEffect<Scope> =
-  | { readonly type: "sync.transcript"; readonly target: SessionTarget<Scope> }
-  | { readonly type: "sync.metadata"; readonly target: SessionTarget<Scope>; readonly attempt: number }
+  | { readonly type: "sync.transcript"; readonly target: SessionTarget<Scope>; readonly retry?: true }
+  | {
+      readonly type: "sync.metadata"
+      readonly target: SessionTarget<Scope>
+      readonly attempt: number
+      readonly retry?: true
+    }
   | { readonly type: "timer.start"; readonly attempt: number; readonly delayMs: number }
   | { readonly type: "timer.clear" }
 
@@ -84,7 +92,7 @@ export type SessionRouteView<T, P = never> =
   | { readonly type: "incompatible"; readonly sessionID: string }
   | { readonly type: "preparing"; readonly sessionID: string; readonly pending: P }
   | { readonly type: "signed-out"; readonly sessionID: string }
-  | { readonly type: "unreachable"; readonly sessionID: string }
+  | { readonly type: "unreachable"; readonly sessionID: string; readonly retrying?: true }
   | { readonly type: "resolving"; readonly sessionID: string }
   | { readonly type: "ready"; readonly sessionID: string; readonly session: T }
   | { readonly type: "not-found"; readonly sessionID: string }
@@ -109,7 +117,9 @@ export function transitionSessionResolution<T, Scope, P = never>(
   if (event.type === "target.changed") return targetChanged(state, event)
 
   if (event.type === "resolve.timed-out") {
-    if (state.status !== "resolving" || state.attempt !== event.attempt) return unchanged(state)
+    if ((state.status !== "resolving" && state.status !== "retrying") || state.attempt !== event.attempt) {
+      return unchanged(state)
+    }
 
     // Same attempt: the metadata request still in flight may answer late, and its answer still decides the outcome.
     return changed(state, { status: "unreachable", target: state.target, attempt: state.attempt })
@@ -125,11 +135,28 @@ export function transitionSessionResolution<T, Scope, P = never>(
 
   if (event.type === "cache.changed") return cacheChanged(state, event.session)
 
-  if (event.type === "connected") return reconnected(state, event.refresh)
+  if (event.type === "retry.requested") {
+    if (state.status !== "unreachable" && state.status !== "resolving") return unchanged(state)
+    const attempt = state.attempt + 1
+
+    return changed(state, { status: "retrying", target: state.target, attempt }, [
+      { type: "sync.transcript", target: state.target, retry: true },
+      { type: "sync.metadata", target: state.target, attempt, retry: true },
+    ])
+  }
+
+  if (event.type === "connected") {
+    if (state.status === "retrying") return unchanged(state)
+
+    return reconnected(state, event.refresh)
+  }
 
   // Only the sync started for the current attempt answers a target that is still resolving, or that timed out
   // waiting for it: once the cache holds the session it is authoritative, and a deleted session is evicted from it.
-  if ((state.status !== "resolving" && state.status !== "unreachable") || state.attempt !== event.attempt) {
+  if (
+    (state.status !== "resolving" && state.status !== "retrying" && state.status !== "unreachable") ||
+    state.attempt !== event.attempt
+  ) {
     return unchanged(state)
   }
 
@@ -143,6 +170,10 @@ export function transitionSessionResolution<T, Scope, P = never>(
 
   if (isSessionNotFoundError(event.error, state.target.sessionID)) {
     return changed(state, { status: "not-found", target: state.target, attempt: state.attempt })
+  }
+
+  if (event.error instanceof ClientError && isSessionTransportError(event.error)) {
+    return changed(state, { status: "unreachable", target: state.target, attempt: state.attempt })
   }
 
   return changed(state, { status: "error", target: state.target, error: event.error, attempt: state.attempt })
@@ -168,6 +199,8 @@ export function sessionRouteView<T, Scope, P = never>(
 
   // Nothing is cached and a server waiting for sign-in cannot resolve the session until the user signs in.
   if (health?.type === "auth" || health?.type === "unauthorized") return { type: "signed-out", sessionID }
+
+  if (state.status === "retrying") return { type: "unreachable", sessionID, retrying: true }
 
   // Nothing is cached and an unreachable, stopped or silent server never resolves the session, so explain instead of
   // waiting blank.
@@ -313,14 +346,16 @@ function changed<T, Scope, P>(
   next: SessionResolutionState<T, Scope, P>,
   effects: readonly SessionResolutionEffect<Scope>[] = NO_EFFECTS,
 ): SessionResolutionTransition<T, Scope, P> {
-  if (next.status === "resolving") {
+  if (next.status === "resolving" || next.status === "retrying") {
     return {
       state: next,
       effects: [...effects, { type: "timer.start", attempt: next.attempt, delayMs: SESSION_RESOLUTION_TIMEOUT_MS }],
     }
   }
 
-  if (previous.status === "resolving") return { state: next, effects: [...effects, { type: "timer.clear" }] }
+  if (previous.status === "resolving" || previous.status === "retrying") {
+    return { state: next, effects: [...effects, { type: "timer.clear" }] }
+  }
 
   return { state: next, effects }
 }
