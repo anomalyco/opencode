@@ -1,7 +1,13 @@
 import { Machine } from "@opencode/schema/machine"
 import { Schema } from "effect"
 import { HttpApiEndpoint, HttpApiSchema, OpenApi } from "effect/http-api"
-import { ConflictError, ForbiddenError, InvalidRequestError, MachineNotFoundError } from "../errors.js"
+import {
+  ConflictError,
+  ForbiddenError,
+  InvalidRequestError,
+  MachineNotFoundError,
+  ServiceUnavailableError,
+} from "../errors.js"
 
 export const MACHINE_LINK_PATH = "/api/experimental/machine/link"
 
@@ -79,5 +85,17 @@ export const MachineEndpoints = [
     error: [ForbiddenError, MachineNotFoundError],
   }).annotateMerge(
     annotations("remove", "Remove a machine", "Forget a machine by name, closing any live link and revoking its key."),
+  ),
+  HttpApiEndpoint.post("machine.update", "/api/experimental/machine/:name/update", {
+    params: { name: Schema.String },
+    payload: Machine.UpdatePayload,
+    success: Schema.Struct({ data: Machine.UpdateResult }),
+    error: [InvalidRequestError, ForbiddenError, MachineNotFoundError, ConflictError, ServiceUnavailableError],
+  }).annotateMerge(
+    annotations(
+      "update",
+      "Update a machine's worker",
+      "Ask an online machine's worker to update itself to a version, fetched and verified from its own update source, and return its first answer. `drain` (the default) waits for running commands and port forwards to finish; `force` stops them. The machine lists the new version once it reconnects. An invalid version is a 400 InvalidRequestError, a worker that refuses is a 409 ConflictError, and an offline machine or one that does not answer is a 503 ServiceUnavailableError.",
+    ),
   ),
 ] as const

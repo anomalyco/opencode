@@ -1,5 +1,6 @@
 //! `machine add`, `machine list` and `machine remove`: remote machines through the experimental API of `--server`
 //! or the background service. Every failure prints one line to stderr and exits 1, as TS's `reportMachineError`.
+//! `machine update` runs in the TypeScript CLI.
 
 use std::io::IsTerminal;
 
@@ -10,6 +11,7 @@ use opencode_api::generated::{
     MachineInfo, MachineInvite, MachineInviteReachItem, MachineNotFoundError, MachineReach, MachineRefusal,
     MachineStatus, MachineTransport, tag,
 };
+use opencode_service::delegate;
 use opencode_util::time::{Zone, now_ms};
 use opencode_util::{bail, error};
 use serde::Deserialize;
@@ -41,10 +43,14 @@ struct AddedInvite {
 
 pub fn run(context: &Context, args: &MachineArgs) -> error::Result<()> {
     let Some(command) = &args.command else { return crate::help::print(&["machine"]) };
+    if matches!(command, MachineCommand::Update) {
+        crate::telemetry::flush();
+        return Err(delegate::forward().into());
+    }
     let name = match command {
         MachineCommand::Add(add) => Some(add.name.as_str()),
         MachineCommand::Remove(remove) => Some(remove.name.as_str()),
-        MachineCommand::List => None,
+        MachineCommand::List | MachineCommand::Update => None,
     };
     let Err(error) = block_on(machine(context, command)).and_then(|result| result) else { return Ok(()) };
     eprintln!("{}", message(&error, name));
@@ -77,6 +83,7 @@ async fn machine(context: &Context, command: &MachineCommand) -> error::Result<(
             client.experimental_machine_remove(&ExperimentalMachineRemoveInput { name: args.name.clone() }).await?;
             print(&format!("Removed machine {}.\n", args.name))
         }
+        MachineCommand::Update => unreachable!("machine update runs in the TypeScript CLI"),
     }
 }
 
@@ -201,7 +208,9 @@ fn details(status: &MachineStatus) -> Option<String> {
                 [Some(connection.tag().to_string()), path, rtt].into_iter().flatten().collect::<Vec<_>>().join(" ")
             });
             let platform = Some(format!("{}/{}", online.os, online.arch));
-            Some([platform, carrier].into_iter().flatten().collect::<Vec<_>>().join("  "))
+            let version =
+                online.version.as_deref().filter(|version| !version.is_empty()).map(|version| format!("v{version}"));
+            Some([platform, version, carrier].into_iter().flatten().collect::<Vec<_>>().join("  "))
         }
         MachineStatus::Incompatible(incompatible) => match &incompatible.reason {
             MachineRefusal::ProtocolMismatch(reason) => Some(format!(
@@ -370,6 +379,29 @@ mod tests {
             .unwrap();
             assert_eq!(list_text(&[online]), format!("gpu  online  linux/x64  {label}"));
         }
+    }
+
+    /// machine.test.ts "prints an online machine's worker version".
+    #[test]
+    fn list_shows_the_worker_version() {
+        let machines = serde_json::from_value::<Vec<MachineInfo>>(json!([
+            {
+                "id": "gpu",
+                "status": { "type": "online", "os": "linux", "arch": "x64", "version": "0.2.0", "connection": { "type": "websocket" } },
+            },
+            { "id": "mac", "status": { "type": "online", "os": "darwin", "arch": "arm64", "version": "0.3.0" } },
+            { "id": "old", "status": { "type": "online", "os": "linux", "arch": "x64" } },
+        ]))
+        .unwrap();
+        assert_eq!(
+            list_text(&machines),
+            [
+                "gpu  online  linux/x64  v0.2.0  websocket",
+                "mac  online  darwin/arm64  v0.3.0",
+                "old  online  linux/x64"
+            ]
+            .join("\n")
+        );
     }
 
     #[test]
