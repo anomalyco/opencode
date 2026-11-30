@@ -17,12 +17,12 @@ export const MODEL_AUTHOR_RULES = [
   { match: "muse", author: "meta" },
   { match: "nemotron", author: "nvidia" },
   { match: "qwen", author: "qwen" },
+  { match: "step-5", author: "stepfun" },
 ] as const
 export const EXCLUDED_MODELS = new Set(["alpha-gpt-next"])
 export const STEALTH_MODELS = new Set([
   "exo",
   "frantic-ferret",
-  "hungerg",
   "iceman",
   "iceman-contributor",
   "omen-alpha",
@@ -42,8 +42,11 @@ export const MODEL_NAME_ALIASES: Record<string, string> = {
   "deepseek-v4-flash-0731": "deepseek-v4-flash",
   "deepseek-v4-flash-dsv4-flash-final-rnaovd": "deepseek-v4-flash",
   "ll-alpha": "flint-40b",
-  "opencode-go/hungerg": "hungerg",
-  "opencode/hungerg": "hungerg",
+  hungerg: "step-5",
+  "opencode-go/hungerg": "step-5",
+  "opencode/hungerg": "step-5",
+  "opencode-go/hy4-flash": "hy4-flash",
+  "opencode/hy4-flash": "hy4-flash",
   "opencode-go/union-alpha": "union-alpha",
   "opencode/union-alpha": "union-alpha",
   "ox-alpha": "glm-5.3-flash",
