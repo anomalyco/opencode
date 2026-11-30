@@ -8,7 +8,7 @@ import {
 import { useRenderer } from "@opentui/solid"
 import { createContext, createEffect, createSignal, on, onCleanup, Show, useContext, type JSX } from "solid-js"
 import { createMediaFiles } from "../component/media/file"
-import { mediaPath, type MediaItem } from "../component/media/model"
+import { mediaFileKey, type MediaItem } from "../component/media/model"
 import { MediaPip } from "../component/media/pip"
 import { MediaViewer } from "../component/media/viewer"
 import { useRichMedia } from "../config"
@@ -282,9 +282,9 @@ function underHidden(element: Renderable) {
   return false
 }
 
-// A file however its URL is encoded, or a hash of other URIs, so a data: URI of many megabytes is not kept as a key.
+// A file however it is spelled, or a hash of other URIs, so a data: URI of many megabytes is not kept as a key.
 function durationKey(item: MediaItem) {
-  return mediaPath(item) ?? Bun.hash(item.uri).toString(36)
+  return mediaFileKey(item) ?? Bun.hash(item.uri).toString(36)
 }
 
 function sameKeys(a: ReadonlySet<string>, b: ReadonlySet<string>) {

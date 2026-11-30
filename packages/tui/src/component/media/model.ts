@@ -280,12 +280,15 @@ export function mediaPath(item: Pick<MediaItem, "path" | "uri" | "source">) {
   return pathname
 }
 
+/** `mediaPath` spelled one way for every spelling of the file: a Windows drive whatever its letter's case. */
+export function mediaFileKey(item: Pick<MediaItem, "path" | "uri" | "source">) {
+  return mediaPath(item)?.replace(/^[a-z]:/, (drive) => drive.toUpperCase())
+}
+
 // A file: URL, or the source a copy was read from, names a path on the session's server whatever Location or encoding it
-// came with, and a Windows drive whatever its letter's case; other URIs, such as media: refs and data: URIs, name their
-// content.
+// came with; other URIs, such as media: refs and data: URIs, name their content.
 function mediaSource(item: MediaItem) {
-  const file = mediaPath({ uri: item.uri, source: item.source })
-  return file?.replace(/^[a-z]:/, (drive) => drive.toUpperCase()) ?? item.uri
+  return mediaFileKey({ uri: item.uri, source: item.source }) ?? item.uri
 }
 
 function item(id: string, mime: string, uri: string, name?: string, source?: string): MediaItem[] {
