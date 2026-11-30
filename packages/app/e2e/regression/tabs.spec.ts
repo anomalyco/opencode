@@ -2875,6 +2875,71 @@ test("the inbox list's own menu moves Working between the bottom shelf and above
   await expect(shelf.locator('[data-slot="sidebar-inbox-item"]')).toHaveText([/Working inbox session/])
 })
 
+test("needs attention sessions can be shown in Recent or as a separate section from the inbox context menu", async ({
+  page,
+}) => {
+  await mockWorkspace(page, {
+    name: "InboxNeedsAttentionPlacement",
+    sessions: [
+      {
+        id: "ses_needs_waiting",
+        title: "Waiting inbox session",
+        time: { created: T0, updated: T0 + 30_000, busy: T0 + 30_000 },
+      },
+      {
+        id: "ses_needs_recent",
+        title: "Recent inbox session",
+        time: { created: T0, updated: T0 + 10_000, idle: T0 + 10_000, viewed: T0 + 10_000 },
+      },
+    ],
+    sessionStatus: { ses_needs_waiting: { type: "running" } },
+    sessionPermissions: {
+      ses_needs_waiting: [{ id: "perm_needs_place", sessionID: "ses_needs_waiting", action: "shell", resources: ["ls"] }],
+    },
+    seed: {
+      settings: { appearance: { tabLayout: "inbox" } },
+      tabs: [],
+    },
+  })
+  await page.goto("/")
+
+  const inbox = page.locator('[data-slot="sidebar-inbox"]')
+  const needs = inbox.getByRole("group", { name: "Needs attention", exact: true })
+  const recent = inbox.getByRole("group", { name: "Recent", exact: true })
+
+  await expect(needs.locator('[data-slot="sidebar-inbox-item"]')).toHaveText([/Waiting inbox session/])
+  await expect(recent.locator('[data-slot="sidebar-inbox-item"]')).toHaveText([/Recent inbox session/])
+
+  await inbox.getByText("Needs attention", { exact: true }).click({ button: "right" })
+  await page.getByRole("menuitem", { name: "Needs Attention", exact: true }).click()
+  await expect(page.getByRole("menuitemradio", { name: "Separate section" })).toBeChecked()
+  await page.getByRole("menuitemradio", { name: "Show in recents" }).click()
+
+  await expect(needs).toHaveCount(0)
+  await expect(recent.locator('[data-slot="sidebar-inbox-item"]')).toHaveText([
+    /Waiting inbox session/,
+    /Recent inbox session/,
+  ])
+  await expect(
+    recent.locator('[data-slot="sidebar-inbox-item"]').filter({ hasText: "Waiting inbox session" }),
+  ).toHaveAttribute("data-status", "approval")
+
+  await page.reload()
+  await expect(needs).toHaveCount(0)
+  await expect(recent.locator('[data-slot="sidebar-inbox-item"]')).toHaveText([
+    /Waiting inbox session/,
+    /Recent inbox session/,
+  ])
+
+  await inbox.getByText("Recent", { exact: true }).click({ button: "right" })
+  await page.getByRole("menuitem", { name: "Needs Attention", exact: true }).click()
+  await expect(page.getByRole("menuitemradio", { name: "Show in recents" })).toBeChecked()
+  await page.getByRole("menuitemradio", { name: "Separate section" }).click()
+
+  await expect(needs.locator('[data-slot="sidebar-inbox-item"]')).toHaveText([/Waiting inbox session/])
+  await expect(recent.locator('[data-slot="sidebar-inbox-item"]')).toHaveText([/Recent inbox session/])
+})
+
 test("a working session finishing in the inbox shelf leaves the list where it was", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 480 })
 
