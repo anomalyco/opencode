@@ -5,7 +5,7 @@
   "upstream_head": "9268e29823012e527d1b5ed98e3201cbedaafb4c",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "cc98649322",
+  "rune_desktop_head": "02e72ebd58",
   "post_1114_commit_count": 952,
   "post_1114_in_ledger": 351,
   "post_1114_skipped": 601,
@@ -9299,7 +9299,8 @@
       "status_evidence": "Not yet ported: composer model trigger does not yet render the Free or remaining-budget badge derived from model pricing and usage limits.",
       "depends_on": "none",
       "risks": "none",
-      "workstream": "UPSTREAM"
+      "workstream": "UPSTREAM",
+      "open_pr": "#1820"
     },
     {
       "id": "UP-349",
@@ -9330,7 +9331,8 @@
       "status_evidence": "Not yet ported: model picker, Manage Models dialog, and Settings Models page do not yet separate free models into a trailing Free group.",
       "depends_on": "none",
       "risks": "none",
-      "workstream": "UPSTREAM"
+      "workstream": "UPSTREAM",
+      "open_pr": "#1823"
     },
     {
       "id": "UP-350",
@@ -9362,7 +9364,8 @@
       "status_evidence": "Not yet ported: model picker dialog does not yet show the OpenCode account switcher header or account-switch wiring.",
       "depends_on": "UP-349",
       "risks": "none",
-      "workstream": "UPSTREAM"
+      "workstream": "UPSTREAM",
+      "open_pr": "#1824"
     },
     {
       "id": "UP-351",
@@ -9395,7 +9398,8 @@
       "status_evidence": "Not yet ported: model picker header does not yet render the Go usage meter or share the compact Go meter layout with usage details.",
       "depends_on": "UP-350",
       "risks": "none",
-      "workstream": "UPSTREAM"
+      "workstream": "UPSTREAM",
+      "open_pr": "#1824"
     }
   ],
   "browser_security_review": {
