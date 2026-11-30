@@ -62,16 +62,16 @@ export class Info extends Schema.Class<Info>("ConfigExperimental.Info")({
   }),
   codemode_agent_limits: Schema.Struct({
     agent_concurrency: PositiveInt.pipe(optional).annotate({
-      description: "Maximum concurrent agent() calls in one Code Mode script. Defaults to 64.",
+      description: "Maximum concurrent agent() calls in one Code Mode script. Defaults to 16.",
     }),
     agent_total: PositiveInt.pipe(optional).annotate({
-      description: "Maximum total agent() calls started by one Code Mode script. Defaults to 500.",
+      description: "Maximum total agent() calls started by one Code Mode script. Defaults to 100.",
     }),
     llm_concurrency: PositiveInt.pipe(optional).annotate({
-      description: "Maximum concurrent llm() calls in one Code Mode script. Defaults to 128.",
+      description: "Maximum concurrent llm() calls in one Code Mode script. Defaults to 32.",
     }),
     llm_total: PositiveInt.pipe(optional).annotate({
-      description: "Maximum total llm() calls started by one Code Mode script. Defaults to 2000.",
+      description: "Maximum total llm() calls started by one Code Mode script. Defaults to 500.",
     }),
   })
     .pipe(optional)

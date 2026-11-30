@@ -138,10 +138,10 @@ describe("limits", () => {
 
   test("resolves defaults, per-field overrides, and multi-layer config merges", () => {
     expect(CodeModeAgents.LIMITS).toEqual({
-      agentConcurrency: 64,
-      agentTotal: 500,
-      llmConcurrency: 128,
-      llmTotal: 2000,
+      agentConcurrency: 16,
+      agentTotal: 100,
+      llmConcurrency: 32,
+      llmTotal: 500,
     })
     expect(CodeModeAgents.resolveLimits(undefined)).toEqual(CodeModeAgents.LIMITS)
     const parse = (json: string) => Option.getOrThrow(Config.parseInline(json))
@@ -155,8 +155,8 @@ describe("limits", () => {
     expect(CodeModeAgentsPlugin.mergeLimits(entries)).toEqual({
       agentConcurrency: 128,
       agentTotal: 800,
-      llmConcurrency: 128,
-      llmTotal: 2000,
+      llmConcurrency: 32,
+      llmTotal: 500,
     })
   })
 

@@ -134,10 +134,10 @@ export const unavailable = Service.of({ register: () => Effect.void, current: Ef
 
 /** Default per-run limits; override with `experimental.codemode_agent_limits`. */
 export const LIMITS: Limits = {
-  agentConcurrency: 64,
-  agentTotal: 500,
-  llmConcurrency: 128,
-  llmTotal: 2000,
+  agentConcurrency: 16,
+  agentTotal: 100,
+  llmConcurrency: 32,
+  llmTotal: 500,
 }
 
 export const resolveLimits = (configured?: ConfiguredLimits): Limits => ({
