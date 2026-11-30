@@ -4,10 +4,11 @@
 //! bumps reuse the already-verified CEF install on disk:
 //! - macOS: `Chromium Embedded Framework.framework` is cached under `cef/<cef_build>/` and
 //!   APFS-cloned (`clonefile(2)`, instant copy-on-write, zero extra disk space; recursive-copy
-//!   fallback on non-APFS volumes) into `OpenCode Browser Engine.app/Contents/Frameworks/` after
-//!   verifying the wrapper `.app` signature, then independently verified with `codesign`. Keeping
-//!   the framework inside `OpenCode Browser Engine.app` preserves Seatbelt V2 `BUNDLE_PATH`
-//!   containment with zero external framework path overrides.
+//!   fallback on non-APFS volumes) into `OpenCode Browser Engine.app/Contents/Frameworks/`, after
+//!   which the *joined* `OpenCode Browser Engine.app` is verified with `codesign --verify --deep
+//!   --strict`. Keeping the framework inside `OpenCode Browser Engine.app` preserves Seatbelt V2
+//!   `BUNDLE_PATH` containment, while verifying after the join ensures only wrappers sealed over
+//!   the joined bundle are accepted (falling back to the combined archive otherwise).
 //! - Windows & Linux: CEF files in `cef/<cef_build>/OpenCode Browser Engine/` are hard-linked into
 //!   each version's `OpenCode Browser Engine/` folder (zero extra disk space, no symlinks or
 //!   reparse points). On Windows, `opencode-browser-engine.exe`, `chrome_elf.dll`, and
@@ -118,6 +119,35 @@ pub(crate) fn is_complete(dir: &Path) -> bool {
 pub(crate) fn is_installed(engines_root: &Path, cef: [u32; 3]) -> bool {
     let dir = cef_dir(engines_root, cef);
     is_complete(&dir) && crate::source::accepts_cef_install(&dir)
+}
+
+/// macOS: true when `app_bundle`'s sealed `Contents/_CodeSignature/CodeResources` plist records
+/// `Frameworks/Chromium Embedded Framework.framework`. A wrapper signed *without* the framework
+/// omits this entry, so cloning the framework into `Contents/Frameworks/` breaks its code
+/// signature seal and causes Gatekeeper to reject the bundle as damaged.
+#[cfg(target_os = "macos")]
+pub(crate) fn seals_framework(app_bundle: &Path) -> bool {
+    use std::io::Read;
+
+    let contents = app_bundle.join("Contents");
+    let code_sig = contents.join("_CodeSignature");
+    let path = code_sig.join("CodeResources");
+    if is_reparse_or_symlink(app_bundle)
+        || is_reparse_or_symlink(&contents)
+        || is_reparse_or_symlink(&code_sig)
+        || is_reparse_or_symlink(&path)
+    {
+        return false;
+    }
+    let Ok(file) = std::fs::File::open(&path) else {
+        return false;
+    };
+    let mut text = String::new();
+    // `CodeResources` is ~5 KiB; cap the read at 256 KiB.
+    if file.take(256 * 1024).read_to_string(&mut text).is_err() {
+        return false;
+    }
+    text.contains("<key>Frameworks/Chromium Embedded Framework.framework</key>")
 }
 
 /// macOS: clones `<cef_dir>/Chromium Embedded Framework.framework` into

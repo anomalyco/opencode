@@ -120,6 +120,10 @@ pub(crate) enum Payload {
     Split {
         cef: Artifact,
         wrapper: Artifact,
+        /// Optional combined `<TARGET>` archive from the same manifest, used as an automatic
+        /// fallback on macOS if a split wrapper does not seal `Chromium Embedded Framework.framework`
+        /// or the joined bundle fails code-signature verification.
+        fallback: Option<Artifact>,
     },
 }
 
@@ -236,9 +240,17 @@ pub(crate) fn latest() -> Result<Release, Fault> {
             parse_target_artifact(source, &release["targets"][&wrapper_key], &trust)?,
         )
     {
+        // Only keep the combined target as a fallback when it also satisfies `trust` (for example
+        // macOS/Windows `Trust::Publisher` or `Trust::Local`; Linux `Trust::Sha256` pins the
+        // wrapper hash so the combined target legitimately differs and yields `None`).
+        let fallback = if has_legacy {
+            parse_target_artifact(source, &release["targets"][TARGET], &trust).ok().flatten()
+        } else {
+            None
+        };
         return Ok(Release {
             version,
-            payload: Payload::Split { cef, wrapper },
+            payload: Payload::Split { cef, wrapper, fallback },
         });
     }
     let combined = parse_target_artifact(source, &release["targets"][TARGET], &trust)?
@@ -259,18 +271,34 @@ pub(crate) fn marker(trust: &Trust, sha256: &str) -> String {
     }
 }
 
+/// Current configured trust rule for installed engine bundles, if valid.
+#[cfg(target_os = "macos")]
+pub(crate) fn current_trust() -> Option<Trust> {
+    parse_trust(&inputs().1)
+}
+
 /// Whether this build starts the engine installed in `version_dir`: one its own rule would have
 /// installed.
 pub(crate) fn accepts_install(version_dir: &std::path::Path) -> bool {
     let Some(trust) = parse_trust(&inputs().1) else { return false };
     let marker = std::fs::read_to_string(version_dir.join(crate::installer::TRUST_MARKER)).ok();
-    match (marker.as_deref().map(str::trim), &trust) {
+    let trusted = match (marker.as_deref().map(str::trim), &trust) {
         (_, Trust::Local) => true,
         (None, Trust::Sha256(_)) => cfg!(target_os = "macos"),
         (None, Trust::Publisher(_)) => false,
         (Some(m), Trust::Sha256(allowed)) => m.strip_prefix("sha256:").is_some_and(|h| allowed.iter().any(|a| a == h)),
         (Some(m), Trust::Publisher(name)) => m.strip_prefix("publisher:") == Some(name.as_str()),
+    };
+    if !trusted {
+        return false;
     }
+    #[cfg(target_os = "macos")]
+    if matches!(trust, Trust::Publisher(_))
+        && !crate::cef_runtime::seals_framework(&version_dir.join(crate::installer::ENGINE_BUNDLE_NAME))
+    {
+        return false;
+    }
+    true
 }
 
 /// Whether this build trusts the cached CEF runtime installed in `cef_dir`.

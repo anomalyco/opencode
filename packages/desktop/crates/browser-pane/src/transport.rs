@@ -288,7 +288,7 @@ pub(crate) fn spawn_and_attach(engine: &Installed, sock: &Path, profile: &Path, 
         }
         // It ended before it listened: its exit code says whether its files are damaged.
         Ok(false) => {
-            let fault = exit_fault(&mut child);
+            let fault = exit_fault(&mut child, engine);
             let tail = link.stderr.as_ref().and_then(engine_log::StderrTail::snapshot).unwrap_or_default();
             engine_log::log(
                 Some(profile),
@@ -388,24 +388,40 @@ fn spawn_fault(err: &std::io::Error) -> Fault {
 }
 
 /// The engine closed its output before it listened: it's ending (Windows can take a moment to
-/// report it). The Windows loader's exit codes mean files of the install are missing or damaged.
-fn exit_fault(child: &mut Child) -> Fault {
-    let code = (0..40)
+/// report it). The Windows loader's exit codes, or a macOS SIGKILL against a bundle whose code
+/// signature no longer verifies (Gatekeeper / AMFI), mean files of the install are missing or
+/// damaged.
+fn exit_fault(child: &mut Child, engine: &Installed) -> Fault {
+    #[cfg(not(target_os = "macos"))]
+    let _ = engine;
+    let status = (0..40)
         .find_map(|_| match child.try_wait() {
-            Ok(Some(status)) => Some(status.code()),
+            Ok(Some(status)) => Some(Some(status)),
             Ok(None) => {
                 std::thread::sleep(Duration::from_millis(50));
                 None
             }
             Err(_) => Some(None),
         })
-        .flatten()
-        .map(|c| c as u32);
-    if code.is_none() {
+        .flatten();
+    if status.is_none() {
         child.kill().ok();
     }
+    let code = status.and_then(|s| s.code()).map(|c| c as u32);
     if let Some(code) = code {
         eprintln!("browser engine: ended while starting with exit code {code:#010x}");
+    }
+    #[cfg(target_os = "macos")]
+    if code.is_none() {
+        let sig = status
+            .and_then(|s| std::os::unix::process::ExitStatusExt::signal(&s))
+            .unwrap_or(0);
+        if sig != 0 {
+            eprintln!("browser engine: ended while starting with signal {sig}");
+        }
+        if sig == libc::SIGKILL && macos_bundle_damaged(engine) {
+            return Fault::Damaged(sig as u32);
+        }
     }
     match code {
         Some(c) if out_of_memory(c) => Fault::OutOfMemory,
@@ -415,6 +431,17 @@ fn exit_fault(child: &mut Child) -> Fault {
         Some(0xC000_0428) if cfg!(windows) => Fault::Prevented(format!("exit code {:#010x}", 0xC000_0428u32)),
         code => Fault::Exited(code),
     }
+}
+
+/// macOS: true when a managed engine version's `.app` bundle fails `codesign` verification
+/// against this build's trust rule (for example a broken split seal or a bundle moved to Bin).
+#[cfg(target_os = "macos")]
+fn macos_bundle_damaged(engine: &Installed) -> bool {
+    let Some(version) = engine.version else { return false };
+    let Some(root) = installer::try_engines_root() else { return false };
+    let bundle = root.join(version.to_string()).join(installer::ENGINE_BUNDLE_NAME);
+    let Some(trust) = crate::source::current_trust() else { return false };
+    crate::trust::verify_bundle(&trust, &bundle).is_err()
 }
 
 /// Removes a downloaded engine whose files are damaged, so Retry downloads it again (an engine
