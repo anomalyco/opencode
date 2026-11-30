@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { useI18n } from "@opencode/ui/context/i18n"
 import { Predicate } from "effect"
 import type { SessionMessageInfo } from "@opencode/client/promise"
+import { currentToolImages } from "../message/current-tool-state"
 import { storyTool } from "../storybook/current-session-scenarios"
 import { timelinePresets } from "../timeline/detail"
 import {
@@ -18,8 +19,7 @@ import { activityLabel, activityText } from "./tools/activity-label"
 
 const i18n = useI18n()
 
-const preset = (id: (typeof timelinePresets)[number]["id"]) =>
-  timelinePresets.find((item) => item.id === id)!.value
+const preset = (id: (typeof timelinePresets)[number]["id"]) => timelinePresets.find((item) => item.id === id)!.value
 
 function project(messages: SessionMessageInfo[], detail = preset("everything"), scriptDiffs = true) {
   return createNextTimelineProjection({
@@ -226,6 +226,114 @@ describe("Code Mode flattening in New timeline", () => {
     expect(label?.verb).toBe("Used")
     expect(label?.chips).toEqual(["figma", "agent-canvas", "browser"])
     expect(activityText(label)?.text).toBe("Used figma agent-canvas browser")
+  })
+
+  test("orders script runtime :error chronologically after scriptChangeItems", () => {
+    const exec = storyTool(
+      "exec_err_order",
+      "execute",
+      "completed",
+      { code: "await tools.edit(...); throw new Error('post-edit failure')" },
+      {
+        output: "Error: post-edit failure",
+        metadata: {
+          error: true,
+          toolCalls: [{ tool: "edit", status: "completed", input: { path: "/repo/app.ts" } }],
+          files: [{ file: "app.ts", status: "modified", additions: 1, deletions: 1, patch: "@@ -1 +1 @@\n-a\n+b\n" }],
+        },
+      },
+    )
+
+    const rows = project(sessionWith(exec), preset("everything"))
+      .rows()
+      .filter((row) => Predicate.isTagged(row, "AssistantPart"))
+
+    expect(rows).toHaveLength(2)
+    expect(rows[0]?.group.type).toBe("file")
+    expect(rows[1]?.group.type).toBe("part")
+
+    if (rows[1]?.group.type === "part") {
+      expect(rows[1].group.ref.partID).toBe("exec_err_order:error")
+    }
+  })
+
+  test("emits 'used [ns]' in otherChips when MCP calls accompany higher-priority work", () => {
+    const exec = storyTool(
+      "exec_mixed",
+      "execute",
+      "completed",
+      { code: "..." },
+      {
+        metadata: {
+          toolCalls: [
+            { tool: "shell", status: "completed", input: { command: "bun test" } },
+            { tool: "figma.get_frame", status: "completed", input: { id: "1:2" } },
+          ],
+        },
+      },
+    )
+
+    const messages = sessionWith(exec)
+    const parts = [0, 1]
+      .map((i) => resolveContent(messages[1], `exec_mixed:call:${i}`))
+      .filter((part) => part?.type === "tool")
+    const label = activityLabel(parts, i18n)
+
+    expect(label?.verb).toBe("Ran")
+    expect(label?.chips).toEqual([])
+    expect(label?.otherChips).toEqual(["figma"])
+    expect(label?.otherChipsVerb).toBe("used")
+    expect(activityText(label)?.text).toBe("Ran 1 command · used figma")
+  })
+
+  test("preserves Code Mode screenshot images with sourceCallID on flattened parts", () => {
+    const exec = storyTool(
+      "exec_img",
+      "execute",
+      "completed",
+      { code: "await tools.read({ path: '/repo/shot.png' })" },
+      {
+        metadata: {
+          toolCalls: [{ tool: "read", status: "completed", input: { path: "/repo/shot.png" } }],
+        },
+      },
+    )
+
+    if (exec.state.status === "completed") {
+      exec.state.content = [
+        ...(exec.state.content ?? []),
+        { type: "file", mime: "image/png", uri: "data:image/png;base64,AAAA", name: "shot.png" },
+      ]
+    }
+
+    const flat = flattenExecuteParts(exec)
+
+    expect(flat.flattened).toBe(true)
+    const images = currentToolImages(flat.parts[0]!.content)
+
+    expect(images).toHaveLength(1)
+    expect(images[0]?.callID).toBe("exec_img")
+    expect(images[0]?.mime).toBe("image/png")
+  })
+
+  test("resolveContent honors scriptDiffs=false for flattened edit calls", () => {
+    const exec = storyTool(
+      "exec_nodiff",
+      "execute",
+      "completed",
+      { code: "await tools.edit(...)" },
+      {
+        metadata: {
+          toolCalls: [{ tool: "edit", status: "completed", input: { path: "/repo/app.ts" } }],
+          files: [{ file: "app.ts", status: "modified", additions: 1, deletions: 1, patch: "@@ -1 +1 @@\n-a\n+b\n" }],
+        },
+      },
+    )
+
+    const messages = sessionWith(exec)
+
+    expect(resolveContent(messages[1], "exec_nodiff:call:0", true)).toBeUndefined()
+    expect(resolveContent(messages[1], "exec_nodiff:call:0", false)?.type).toBe("tool")
   })
 
   test("splitToolNamespace splits raw namespace and method cleanly", () => {

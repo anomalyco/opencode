@@ -5,7 +5,6 @@ import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import { TextShimmer } from "@opencode/ui/text-shimmer"
 import { Tooltip } from "@opencode/ui/tooltip"
-import { Predicate } from "effect"
 import { createMemo, Show } from "solid-js"
 import { BasicTool } from "../../components/basic-tool"
 import { executeToolCallCount } from "../../message/current-tool-state"
@@ -57,36 +56,36 @@ export function ScriptTool(props: ToolProps) {
       <BasicTool
         {...props}
         icon="terminal"
-      rail={false}
-      compact
-      hasContent={false}
-      trigger={
-        <div data-slot="basic-tool-tool-info-structured">
-          <div data-slot="basic-tool-tool-info-main">
-            <span data-slot="basic-tool-tool-title">
-              <TextShimmer text={i18n.t("ui.timeline.script.title")} active={pending()} />
-            </span>
-            <Show when={summary()}>{(text) => <span data-slot="basic-tool-tool-subtitle">{text()}</span>}</Show>
-            <Show when={error()}>
-              <Badge variant="danger">{i18n.t("ui.toolErrorCard.failed")}</Badge>
-            </Show>
+        rail={false}
+        compact
+        hasContent={false}
+        trigger={
+          <div data-slot="basic-tool-tool-info-structured">
+            <div data-slot="basic-tool-tool-info-main">
+              <span data-slot="basic-tool-tool-title">
+                <TextShimmer text={i18n.t("ui.timeline.script.title")} active={pending()} />
+              </span>
+              <Show when={summary()}>{(text) => <span data-slot="basic-tool-tool-subtitle">{text()}</span>}</Show>
+              <Show when={error()}>
+                <Badge variant="danger">{i18n.t("ui.toolErrorCard.failed")}</Badge>
+              </Show>
+            </div>
           </div>
-        </div>
-      }
-      action={
-        viewable() ? (
-          <Tooltip value={i18n.t("ui.tool.execute.viewCode")} placement="top">
-            <IconButton
-              icon={<Icon name="code" />}
-              size="normal"
-              variant="ghost"
-              aria-label={i18n.t("ui.tool.execute.viewCode")}
-              aria-haspopup="dialog"
-              onClick={openDetails}
-            />
-          </Tooltip>
-        ) : undefined
-      }
+        }
+        action={
+          viewable() ? (
+            <Tooltip value={i18n.t("ui.tool.execute.viewCode")} placement="top">
+              <IconButton
+                icon={<Icon name="code" />}
+                size="normal"
+                variant="ghost"
+                aria-label={i18n.t("ui.tool.execute.viewCode")}
+                aria-haspopup="dialog"
+                onClick={openDetails}
+              />
+            </Tooltip>
+          ) : undefined
+        }
       />
     </div>
   )
@@ -115,17 +114,39 @@ function scriptSummary(metadata: ToolProps["metadata"], status: ToolProps["statu
   collapsed.forEach((call) => {
     const n = call.count
 
-    if (call.tool === "read") reads += n
-    else if (call.tool === "glob" || call.tool === "grep" || call.tool === "list" || call.tool === CODEMODE_SEARCH_TOOL)
-      searches += n
-    else if (call.tool === "shell") commands += n
-    else if (call.tool === CODEMODE_LLM_TOOL) modelCalls += n
-    else if (call.tool === "subagent") subagents += n
-    else if (call.tool === "edit" || call.tool === "write" || call.tool === "patch") edits += n
-    else {
-      const ns = splitToolNamespace(call.tool)?.namespace
-      if (ns) namespaces.add(ns)
+    if (call.tool === "read") {
+      reads += n
+      return
     }
+
+    if (call.tool === "glob" || call.tool === "grep" || call.tool === "list" || call.tool === CODEMODE_SEARCH_TOOL) {
+      searches += n
+      return
+    }
+
+    if (call.tool === "shell") {
+      commands += n
+      return
+    }
+
+    if (call.tool === CODEMODE_LLM_TOOL) {
+      modelCalls += n
+      return
+    }
+
+    if (call.tool === "subagent") {
+      subagents += n
+      return
+    }
+
+    if (call.tool === "edit" || call.tool === "write" || call.tool === "patch") {
+      edits += n
+      return
+    }
+
+    const ns = splitToolNamespace(call.tool)?.namespace
+
+    if (ns) namespaces.add(ns)
   })
 
   const parts = [
@@ -140,5 +161,5 @@ function scriptSummary(metadata: ToolProps["metadata"], status: ToolProps["statu
 
   if (parts.length > 0) return parts.join(", ")
 
-  return Predicate.isNumber(total) && total > 0 ? i18n.plural("ui.tool.execute.calls", total) : undefined
+  return i18n.plural("ui.tool.execute.calls", total)
 }

@@ -46,6 +46,11 @@ function execPart(
     status?: "running" | "completed" | "error"
   } = {},
 ) {
+  const metadata: { [key: string]: JsonValue } = { toolCalls }
+
+  if (options.error) metadata.error = true
+  if (options.files) metadata.files = options.files
+
   return storyTool(
     id,
     "execute",
@@ -53,11 +58,7 @@ function execPart(
     { code },
     {
       output: options.output ?? "undefined",
-      metadata: {
-        toolCalls,
-        ...(options.error ? { error: true } : {}),
-        ...(options.files ? { files: options.files } : {}),
-      },
+      metadata,
     },
   )
 }
@@ -170,7 +171,15 @@ return { msgs: msgs.length, title: evalRes }`,
     [
       { tool: "anomaly_slack.slack_search_public", status: "completed", input: { query: "timeline codemode" } },
       { tool: "browser.evaluate", status: "completed", input: { tabID: "tab_1", expression: "document.title" } },
-      { tool: "agent-canvas.add_images", status: "completed", input: { fileId: "f1", sectionId: "s1" } },
+      {
+        tool: "agent-canvas.add_images",
+        status: "completed",
+        input: {
+          fileId: "f1",
+          sectionId: "s1",
+          images: [{ id: "img-1", path: "/tmp/timeline-before.png", title: "Before" }],
+        },
+      },
       { tool: "artifacts.read", status: "completed", input: { artifact: "timeline-spec" } },
     ],
     { output: '{"msgs":4,"title":"Lab"}' },
@@ -278,7 +287,11 @@ return { total: results.length }`,
 ])
 
 export const flattenedScenarios = [
-  { name: "builtins", description: "Small built-in scripts: search, read, fetch, edit, write, shell.", doc: builtinsDoc },
+  {
+    name: "builtins",
+    description: "Small built-in scripts: search, read, fetch, edit, write, shell.",
+    doc: builtinsDoc,
+  },
   {
     name: "mcp-tools",
     description: "Namespaced MCP tools: figma, anomaly_slack, browser, agent-canvas, artifacts.",

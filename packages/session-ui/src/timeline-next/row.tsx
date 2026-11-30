@@ -31,13 +31,7 @@ import { useData } from "../context"
 import { useSources } from "../context/sources"
 import { turnSources } from "../sources/sources"
 import { SessionReadToolGroup, SessionUserMessage } from "../message/current-message"
-import {
-  FileChangeRuns,
-  fileRuns,
-  runDisclosureKey,
-  ScriptChanges,
-  taskAgentName,
-} from "../tools/tool-renderer"
+import { FileChangeRuns, fileRuns, runDisclosureKey, ScriptChanges, taskAgentName } from "../tools/tool-renderer"
 import { SessionRetry } from "../components/session-retry"
 import { SessionError } from "../components/session-error"
 import type { TimelineDetail } from "../timeline/detail"
@@ -135,7 +129,11 @@ export function createNextTimelineRowRenderer(input: {
     rows.forEach((row) => {
       if (!Predicate.isTagged(row, "AssistantPart") || row.group.type !== "context") return
       row.group.refs.forEach((ref) => {
-        const content = resolveContent(input.projection.messageByID().get(ref.messageID), ref.partID)
+        const content = resolveContent(
+          input.projection.messageByID().get(ref.messageID),
+          ref.partID,
+          data.flag("full_codemode"),
+        )
 
         if (content?.type !== "tool" || toolRule(content).layout !== "file" || content.state.status === "error") return
         const part = `${ref.messageID}:${ref.partID}`

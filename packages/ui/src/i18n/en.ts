@@ -183,8 +183,6 @@ const source = {
   "ui.timeline.activity.commands.other": "{{count}} commands",
   "ui.timeline.activity.modelCalls.one": "{{count}} model call",
   "ui.timeline.activity.modelCalls.other": "{{count}} model calls",
-  "ui.timeline.activity.scripts.one": "{{count}} script",
-  "ui.timeline.activity.scripts.other": "{{count}} scripts",
   "ui.timeline.activity.subagents.one": "{{count}} subagent",
   "ui.timeline.activity.subagents.other": "{{count}} subagents",
   "ui.timeline.activity.startedShells.one": "started {{count}} shell",

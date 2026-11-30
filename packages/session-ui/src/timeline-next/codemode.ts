@@ -1,10 +1,6 @@
 import type { JsonValue, SessionMessageAssistant, SessionMessageAssistantTool } from "@opencode/client/promise"
-import { Predicate } from "effect"
-import {
-  currentToolError,
-  currentToolMetadata,
-  currentToolOutput,
-} from "../message/current-tool-state"
+import { Match, Predicate } from "effect"
+import { currentToolError, currentToolMetadata, currentToolOutput } from "../message/current-tool-state"
 import { scriptChangePaths, toolName, toolStopped } from "../timeline/facts"
 import { stripAnsi } from "../tools/ansi"
 
@@ -44,7 +40,7 @@ export function splitToolNamespace(name: string): { namespace: string; method: s
 }
 
 /** Reads the repeat count from a flattened tool's metadata, if > 1. */
-export function repeatCountOf(metadata: Record<string, unknown> | undefined): number | undefined {
+export function repeatCountOf(metadata: Readonly<Record<string, unknown>> | undefined): number | undefined {
   const value = metadata?.repeatCount
 
   return Predicate.isNumber(value) && value > 1 ? value : undefined
@@ -56,7 +52,7 @@ export function collapseExecuteCalls(tool: Tool): CollapsedExecuteCall[] {
 }
 
 /** Collapses consecutive identical calls directly from an execute tool's metadata object. */
-export function collapseExecuteCallsFromMetadata(metadata: Record<string, unknown>): CollapsedExecuteCall[] {
+export function collapseExecuteCallsFromMetadata(metadata: Readonly<Record<string, unknown>>): CollapsedExecuteCall[] {
   const raw = metadata.toolCalls
 
   if (!Array.isArray(raw) || raw.length === 0) return []
@@ -121,15 +117,16 @@ export function flattenExecuteParts(tool: Tool, scriptDiffs = true): FlattenedEx
     })
   })
 
-  // Attach any image outputs from the execute call onto the last emitted flattened part so they still render.
-  if (images.length > 0 && parts.length > 0) {
-    const last = parts.at(-1)!
-    if (last.content.state.status === "completed") {
-      last.content = {
-        ...last.content,
+  // Attach any image outputs from the execute call onto the last completed flattened part so they still render.
+  if (images.length > 0) {
+    const target = parts.findLast((part) => part.content.state.status === "completed")
+
+    if (target && target.content.state.status === "completed") {
+      target.content = {
+        ...target.content,
         state: {
-          ...last.content.state,
-          content: [...(last.content.state.content ?? []), ...images],
+          ...target.content.state,
+          content: [...(target.content.state.content ?? []), ...images],
         },
       }
     }
@@ -138,6 +135,7 @@ export function flattenExecuteParts(tool: Tool, scriptDiffs = true): FlattenedEx
   // If the script failed outside any call (or threw after a caught error), surface a script error card.
   if (errorText && !lastCallFailed) {
     const partID = `${tool.id}:error`
+
     parts.push({
       partID,
       content: {
@@ -161,27 +159,17 @@ export function flattenExecuteParts(tool: Tool, scriptDiffs = true): FlattenedEx
 const executeCallPattern = /^(.*?):call:(\d+)$/
 const executeErrorSuffix = ":error"
 
-/** Whether a partID refers to a synthetic flattened call or script error emitted from an execute part. */
-export function isExecuteFlattenedPartID(partID: string): boolean {
-  return executeCallPattern.test(partID) || partID.endsWith(executeErrorSuffix)
-}
-
 /** Resolves a synthetic flattened call or script error partID back to its synthetic tool part. */
 export function resolveExecutePart(content: readonly Content[], partID: string, scriptDiffs = true): Tool | undefined {
-  if (partID.endsWith(executeErrorSuffix)) {
-    const scriptID = partID.slice(0, -executeErrorSuffix.length)
-    const tool = content.find((item): item is Tool => item.type === "tool" && item.id === scriptID && item.name === "execute")
+  const scriptID = partID.endsWith(executeErrorSuffix)
+    ? partID.slice(0, -executeErrorSuffix.length)
+    : executeCallPattern.exec(partID)?.[1]
 
-    if (!tool) return undefined
+  if (!scriptID) return undefined
 
-    return flattenExecuteParts(tool, scriptDiffs).parts.find((part) => part.partID === partID)?.content
-  }
-
-  const match = executeCallPattern.exec(partID)
-
-  if (!match) return undefined
-  const scriptID = match[1]
-  const tool = content.find((item): item is Tool => item.type === "tool" && item.id === scriptID && item.name === "execute")
+  const tool = content.find(
+    (item): item is Tool => item.type === "tool" && item.id === scriptID && item.name === "execute",
+  )
 
   if (!tool) return undefined
 
@@ -209,35 +197,40 @@ export function scriptRuntimeError(tool: Tool): string | undefined {
   if (tool.state.status !== "error" && metadata.error !== true) return undefined
 
   const raw = (tool.state.status === "error" ? currentToolError(tool) : undefined) || currentToolOutput(tool)
-  const text = raw ? stripAnsi(raw).replace(/^Error:\s*/, "").trim() : ""
+  const text = raw
+    ? stripAnsi(raw)
+        .replace(/^Error:\s*/, "")
+        .trim()
+    : ""
 
   return text || undefined
 }
 
 function syntheticTool(parent: Tool, partID: string, call: CollapsedExecuteCall, errorText?: string): Tool {
-  const metadata: Record<string, JsonValue> = {
+  const metadata: { [key: string]: JsonValue } = {
     fromExecute: true,
     sourceCallID: parent.id,
-    ...(call.count > 1 ? { repeatCount: call.count } : {}),
-    ...(call.tool === "subagent" && call.status === "completed" ? { status: "completed" } : {}),
   }
 
-  const state: Tool["state"] =
-    call.status === "running"
-      ? { status: "running", input: call.input, metadata }
-      : call.status === "error"
-        ? {
-            status: "error",
-            input: call.input,
-            error: { type: "ToolExecutionError", message: errorText ?? `${call.tool} failed` },
-            metadata,
-          }
-        : {
-            status: "completed",
-            input: call.input,
-            content: [{ type: "text", text: "" }],
-            metadata,
-          }
+  if (call.count > 1) metadata.repeatCount = call.count
+  if (call.tool === "subagent" && call.status === "completed") metadata.status = "completed"
+
+  const state = Match.value(call.status).pipe(
+    Match.when("running", (): Tool["state"] => ({ status: "running", input: call.input, metadata })),
+    Match.when("error", (): Tool["state"] => ({
+      status: "error",
+      input: call.input,
+      error: { type: "ToolExecutionError", message: errorText ?? `${call.tool} failed` },
+      metadata,
+    })),
+    Match.when("completed", (): Tool["state"] => ({
+      status: "completed",
+      input: call.input,
+      content: [{ type: "text", text: "" }],
+      metadata,
+    })),
+    Match.exhaustive,
+  )
 
   return {
     type: "tool",
@@ -248,14 +241,14 @@ function syntheticTool(parent: Tool, partID: string, call: CollapsedExecuteCall,
   }
 }
 
-function normalizeExecuteCall(raw: unknown): Omit<CollapsedExecuteCall, "count"> | undefined {
-  if (!Predicate.isObject(raw) || !Predicate.isString(raw.tool)) return undefined
+function normalizeExecuteCall(raw: JsonValue): Omit<CollapsedExecuteCall, "count"> | undefined {
+  if (!isJsonObject(raw) || !Predicate.isString(raw.tool)) return undefined
 
   const status = raw.status
 
   if (status !== "running" && status !== "completed" && status !== "error") return undefined
 
-  const input = toJsonObject(raw.input)
+  const input = isJsonObject(raw.input) ? raw.input : {}
 
   if (raw.tool === "Bun") {
     const method = Predicate.isString(input.method) ? input.method : undefined
@@ -281,14 +274,14 @@ function normalizeExecuteCall(raw: unknown): Omit<CollapsedExecuteCall, "count">
     const label = Predicate.isString(input.label) && input.label.trim() ? input.label.trim() : undefined
     const prompt = Predicate.isString(input.prompt) && input.prompt.trim() ? firstLine(input.prompt) : undefined
     const description = label ?? prompt
+    const agentInput = { ...input }
+
+    if (description) agentInput.description = description
 
     return {
       tool: "subagent",
       status,
-      input: {
-        ...input,
-        ...(description ? { description } : {}),
-      },
+      input: agentInput,
     }
   }
 
@@ -313,29 +306,30 @@ function firstLine(text: string): string {
   return line.length > 120 ? `${line.slice(0, 119)}…` : line
 }
 
-function toJsonObject(value: unknown): Record<string, JsonValue> {
-  if (!Predicate.isObject(value)) return {}
-
-  return value as Record<string, JsonValue>
+function isJsonObject(value: JsonValue | undefined): value is Record<string, JsonValue> {
+  return Predicate.isObject(value) && !Array.isArray(value)
 }
 
-function pickJson(input: Record<string, JsonValue>, keys: readonly string[]): Record<string, JsonValue> {
-  const out: Record<string, JsonValue> = {}
+function pickJson(input: Record<string, JsonValue>, keys: readonly string[]) {
+  const out: { [key: string]: JsonValue } = {}
 
   for (const key of keys) {
     const value = input[key]
+
     if (value !== undefined) out[key] = value
   }
 
   return out
 }
 
-function stableJson(value: unknown): string {
-  if (value === null || typeof value !== "object") return JSON.stringify(value)
+function stableJson(value: JsonValue | undefined): string {
+  if (value === undefined) return "undefined"
 
   if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`
 
+  if (!isJsonObject(value)) return JSON.stringify(value)
+
   const keys = Object.keys(value).sort()
 
-  return `{${keys.map((key) => `${JSON.stringify(key)}:${stableJson((value as Record<string, unknown>)[key])}`).join(",")}}`
+  return `{${keys.map((key) => `${JSON.stringify(key)}:${stableJson(value[key])}`).join(",")}}`
 }

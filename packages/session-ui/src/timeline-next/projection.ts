@@ -176,12 +176,15 @@ export function createNextTimelineProjection(input: {
     },
   )
 
-  const executeByTool = createMemo(() => new Map<Extract<Content, { type: "tool" }>, Accessor<FlattenedExecuteResult>>(executeParts()))
+  const executeByTool = createMemo(
+    () => new Map<Extract<Content, { type: "tool" }>, Accessor<FlattenedExecuteResult>>(executeParts()),
+  )
 
   const projection = createMemo(() => {
     const detail = input.timelineDetail()
     const place = placer(detail, "next", factOf)
     const diffs = input.scriptDiffs?.() ?? true
+
     const flatten = (tool: Extract<Content, { type: "tool" }>) =>
       executeByTool().get(tool)?.() ?? flattenExecuteParts(tool, diffs)
 
@@ -285,12 +288,16 @@ export function workedDuration(user: SessionMessageUser | undefined, steps: read
 }
 
 /** A part of an assistant message by its ID: a tool's own ID, a flattened execute call, or `<message>:<text|reasoning>:<n>`. */
-export function resolveContent(message: SessionMessageInfo | undefined, partID: string): Content | undefined {
+export function resolveContent(
+  message: SessionMessageInfo | undefined,
+  partID: string,
+  scriptDiffs = true,
+): Content | undefined {
   if (message?.type !== "assistant") return undefined
 
   return (
     contentEntries(message).find((entry) => entry.id === partID)?.content ??
-    resolveExecutePart(message.content, partID)
+    resolveExecutePart(message.content, partID, scriptDiffs)
   )
 }
 
@@ -584,11 +591,7 @@ function turnRows(
             const calls = visibleParts.filter((part) => !part.partID.endsWith(":error"))
             const errors = visibleParts.filter((part) => part.partID.endsWith(":error"))
 
-            return [
-              ...calls,
-              ...scriptChangeItems(message.id, messageIndex, entry.content, detail, factOf),
-              ...errors,
-            ]
+            return [...calls, ...scriptChangeItems(message.id, messageIndex, entry.content, detail, factOf), ...errors]
           }
         }
 

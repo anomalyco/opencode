@@ -74,8 +74,10 @@ export function ToolDisplay(
   const error = createMemo(() => (scriptError() ? props.error : toolDisplayError(props)))
   const repeat = createMemo(() => repeatCountOf(props.metadata))
   const stopped = createMemo(() => stoppedShell({ ...props, metadata: toolMetadata(props.metadata) }))
+
   const ownsRepeat = () =>
     tools.has(props.tool) || splitToolNamespace(props.tool) !== undefined || (props.tool === "read" && !!repeat())
+
   const render = createMemo(
     () =>
       (props.tool === "read" && repeat() ? RepeatedReadTool : undefined) ??

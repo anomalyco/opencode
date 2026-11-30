@@ -7,7 +7,11 @@ story.describe("New timeline flattened Code Mode", () => {
     })
 
     // Switch to Everything preset via URL
-    await root.page().goto(`${new URL(root.page().url()).origin}/?id=codemode-flattened-scenarios--scenarios&scenario=builtins&preset=everything`)
+    await root
+      .page()
+      .goto(
+        `${new URL(root.page().url()).origin}/?id=codemode-flattened-scenarios--scenarios&scenario=builtins&preset=everything`,
+      )
     await root.page().waitForSelector('[data-component="session-timeline"]')
 
     const timeline = root.page().locator('[data-component="session-timeline"]')
@@ -36,7 +40,9 @@ story.describe("New timeline flattened Code Mode", () => {
 
     // Expand group to reveal individual MCP tool calls
     await timeline
-      .locator('[data-component="collapsed-tool-group"] > [data-component="collapsible"] > [data-slot="collapsible-trigger"]')
+      .locator(
+        '[data-component="collapsed-tool-group"] > [data-component="collapsible"] > [data-slot="collapsible-trigger"]',
+      )
       .click()
     await expect(timeline).toContainText("get_frame")
     await expect(timeline).toContainText("add_images")
@@ -45,26 +51,43 @@ story.describe("New timeline flattened Code Mode", () => {
     await root.page().goto(`${origin}/?id=codemode-flattened-scenarios--scenarios&scenario=mcp-tools&preset=everything`)
     await root.page().waitForSelector('[data-component="session-timeline"]')
     await expect(timeline.locator('[data-component="collapsed-tool-group"]')).toHaveCount(0)
-    await expect(timeline).toContainText("get_frame")
-    await expect(timeline).toContainText("get_styles")
+    await expect(timeline).toContainText("Called")
+    await expect(timeline).toContainText("figma.get_frame")
+    await expect(timeline).toContainText('(fileKey: "abc", nodeId: "12:34")')
+    await expect(timeline).toContainText("figma.get_styles")
+
+    // Nested/overflowing MCP args expand into the V2 structured parameter card on click
+    await expect(timeline.locator('[data-component="codemode-params-card"]')).toHaveCount(0)
+    await timeline.locator('[data-slot="basic-tool-tool-info-main"]', { hasText: "agent-canvas.add_images" }).click()
+    const card = timeline.locator('[data-component="codemode-params-card"]')
+    await expect(card).toHaveCount(1)
+    await expect(card).toContainText("fileId")
+    await expect(card).toContainText("timeline-before.png")
   })
 
-  story("collapses polling loops with ×N badges and keeps pure JS & fan-out loops as Script rows", async ({ mount }) => {
-    const root = await mount("codemode-flattened-scenarios--scenarios")
-    const origin = new URL(root.page().url()).origin
+  story(
+    "collapses polling loops with ×N badges and keeps pure JS & fan-out loops as Script rows",
+    async ({ mount }) => {
+      const root = await mount("codemode-flattened-scenarios--scenarios")
+      const origin = new URL(root.page().url()).origin
 
-    await root.page().goto(`${origin}/?id=codemode-flattened-scenarios--scenarios&scenario=polling-loop&preset=everything`)
-    await root.page().waitForSelector('[data-component="session-timeline"]')
-    const timeline = root.page().locator('[data-component="session-timeline"]')
-    await expect(timeline.locator('[data-slot="codemode-repeat-badge"]')).toHaveText(["×100", "×5"])
+      await root
+        .page()
+        .goto(`${origin}/?id=codemode-flattened-scenarios--scenarios&scenario=polling-loop&preset=everything`)
+      await root.page().waitForSelector('[data-component="session-timeline"]')
+      const timeline = root.page().locator('[data-component="session-timeline"]')
+      await expect(timeline.locator('[data-slot="codemode-repeat-badge"]')).toHaveText(["×100", "×5"])
 
-    await root.page().goto(`${origin}/?id=codemode-flattened-scenarios--scenarios&scenario=fanout-and-pure-js&preset=everything`)
-    await root.page().waitForSelector('[data-component="session-timeline"]')
-    await expect(timeline).toContainText("Script")
-    await expect(timeline).toContainText("Explore Agent")
-    await expect(timeline).toContainText("Locate timeline row consumers")
-    await expect(timeline).toContainText("Model")
-    await expect(timeline).toContainText("Classify diff risk")
-    await expect(timeline).toContainText("18 reads, 18 model calls")
-  })
+      await root
+        .page()
+        .goto(`${origin}/?id=codemode-flattened-scenarios--scenarios&scenario=fanout-and-pure-js&preset=everything`)
+      await root.page().waitForSelector('[data-component="session-timeline"]')
+      await expect(timeline).toContainText("Script")
+      await expect(timeline).toContainText("Explore Agent")
+      await expect(timeline).toContainText("Locate timeline row consumers")
+      await expect(timeline).toContainText("Model")
+      await expect(timeline).toContainText("Classify diff risk")
+      await expect(timeline).toContainText("18 reads, 18 model calls")
+    },
+  )
 })

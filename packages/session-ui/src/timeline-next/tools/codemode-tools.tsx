@@ -1,9 +1,9 @@
 import { Badge } from "@opencode/ui/badge"
 import { useI18n } from "@opencode/ui/context/i18n"
 import { TextShimmer } from "@opencode/ui/text-shimmer"
+import { getFilename } from "@opencode/util/path"
 import { Predicate } from "effect"
 import { createMemo, For, Show } from "solid-js"
-import { getFilename } from "@opencode/util/path"
 import { BasicTool } from "../../components/basic-tool"
 import { ConsoleCopy, toolInput, type ToolProps } from "../../tools/tool-renderer"
 import { repeatCountOf, splitToolNamespace } from "../codemode"
@@ -29,30 +29,46 @@ export function NamespaceChip(props: { name: string }) {
 }
 
 function isShortPrimitive(value: unknown): value is string | number | boolean | null {
-  if (value === null || typeof value === "number" || typeof value === "boolean") return true
+  if (value === null || Predicate.isNumber(value) || Predicate.isBoolean(value)) return true
 
-  return typeof value === "string" && !value.includes("\n") && value.length <= 32
+  return Predicate.isString(value) && !value.includes("\n") && value.length <= 32
+}
+
+function scalarKind(value: unknown): "null" | "boolean" | "number" | "string" {
+  if (value === null) return "null"
+
+  if (Predicate.isBoolean(value)) return "boolean"
+
+  if (Predicate.isNumber(value)) return "number"
+
+  return "string"
 }
 
 function inlineValuePreview(value: unknown): string {
   if (value === null) return "null"
-  if (typeof value === "boolean" || typeof value === "number") return String(value)
-  if (typeof value === "string") {
+
+  if (Predicate.isBoolean(value) || Predicate.isNumber(value)) return String(value)
+
+  if (Predicate.isString(value)) {
     const single = value.replace(/\s+/g, " ").trim()
     const clipped = single.length > 32 ? `${single.slice(0, 31)}…` : single
 
     return JSON.stringify(clipped)
   }
+
   if (Array.isArray(value)) {
     if (value.length === 0) return "[]"
+
     if (value.length <= 3 && value.every((item) => isShortPrimitive(item))) {
-      const joined = value.map((item) => (typeof item === "string" ? JSON.stringify(item) : String(item))).join(", ")
+      const joined = value.map((item) => (Predicate.isString(item) ? JSON.stringify(item) : String(item))).join(", ")
+
       if (joined.length <= 30) return `[${joined}]`
     }
 
     return `[…${value.length}]`
   }
-  if (typeof value === "object") {
+
+  if (Predicate.isObject(value)) {
     const count = Object.keys(value).length
 
     return count === 0 ? "{}" : "{…}"
@@ -66,7 +82,7 @@ function isPrimitiveArray(value: unknown): value is (string | number | boolean)[
     Array.isArray(value) &&
     value.length > 0 &&
     value.length <= 8 &&
-    value.every((item) => typeof item === "string" || typeof item === "number" || typeof item === "boolean")
+    value.every((item) => Predicate.isString(item) || Predicate.isNumber(item) || Predicate.isBoolean(item))
   )
 }
 
@@ -82,15 +98,17 @@ export function McpTool(props: ToolProps) {
   const repeat = createMemo(() => repeatCountOf(props.metadata))
   const entries = createMemo(() => Object.entries(props.input ?? {}))
 
-  const inlineEntries = createMemo(() =>
-    entries().map(([key, value]) => ({ key, preview: inlineValuePreview(value) })),
-  )
+  const inlineEntries = createMemo(() => entries().map(([key, value]) => ({ key, preview: inlineValuePreview(value) })))
 
   const expandable = createMemo(() => {
     const list = entries()
+
     if (list.length === 0) return false
+
     if (list.length > 2) return true
+
     if (list.some(([, value]) => !isShortPrimitive(value))) return true
+
     const totalLength = list.reduce((sum, [key, value]) => sum + key.length + String(value).length + 2, 0)
 
     return totalLength > 56
@@ -154,15 +172,12 @@ export function McpTool(props: ToolProps) {
                   <dt data-slot="codemode-params-key">{key}</dt>
                   <dd data-slot="codemode-params-val">
                     <Show
-                      when={isPrimitiveArray(value)}
+                      when={isPrimitiveArray(value) ? value : undefined}
                       fallback={
                         <Show
-                          when={typeof value === "object" && value !== null}
+                          when={Array.isArray(value) || Predicate.isObject(value)}
                           fallback={
-                            <span
-                              data-slot="codemode-params-scalar"
-                              data-kind={value === null ? "null" : typeof value}
-                            >
+                            <span data-slot="codemode-params-scalar" data-kind={scalarKind(value)}>
                               {value === null ? "null" : String(value)}
                             </span>
                           }
@@ -173,11 +188,13 @@ export function McpTool(props: ToolProps) {
                         </Show>
                       }
                     >
-                      <span data-slot="codemode-params-pills">
-                        <For each={value as (string | number | boolean)[]}>
-                          {(item) => <span data-slot="codemode-params-pill">{String(item)}</span>}
-                        </For>
-                      </span>
+                      {(items) => (
+                        <span data-slot="codemode-params-pills">
+                          <For each={items()}>
+                            {(item) => <span data-slot="codemode-params-pill">{String(item)}</span>}
+                          </For>
+                        </span>
+                      )}
                     </Show>
                   </dd>
                 </>
@@ -301,9 +318,7 @@ export function CodeModeLlmTool(props: ToolProps) {
             <span data-slot="basic-tool-tool-title">
               <TextShimmer text={i18n.t("ui.timeline.codemode.modelCall")} active={pending()} />
             </span>
-            <Show when={subtitle()}>
-              {(value) => <span data-slot="basic-tool-tool-subtitle">{value()}</span>}
-            </Show>
+            <Show when={subtitle()}>{(value) => <span data-slot="basic-tool-tool-subtitle">{value()}</span>}</Show>
             <RepeatBadge count={repeat()} />
           </div>
         </div>
@@ -321,7 +336,9 @@ export function RepeatedReadTool(props: ToolProps) {
 
   const args = createMemo(() => {
     const result: string[] = []
+
     if (input().offset !== undefined) result.push(`offset=${input().offset}`)
+
     if (input().limit !== undefined) result.push(`limit=${input().limit}`)
 
     return result
@@ -342,9 +359,7 @@ export function RepeatedReadTool(props: ToolProps) {
             <Show when={input().path}>
               {(path) => <span data-slot="basic-tool-tool-subtitle">{getFilename(path())}</span>}
             </Show>
-            {args().map((arg) => (
-              <span data-slot="basic-tool-tool-arg">{arg}</span>
-            ))}
+            <For each={args()}>{(arg) => <span data-slot="basic-tool-tool-arg">{arg}</span>}</For>
             <RepeatBadge count={repeat()} />
           </div>
         </div>

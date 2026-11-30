@@ -145,6 +145,8 @@ export function activityLabel(parts: readonly ActivityGroupPart[], i18n: UiI18n,
     chips: mode === "tool" ? directNamespaces : [],
     others: [...modePriority.filter((item) => item !== mode).flatMap((item) => others[item]), ...launched],
     otherChips: mode !== "tool" ? directNamespaces : [],
+    otherChipsVerb:
+      mode !== "tool" && directNamespaces.length > 0 ? i18n.t("ui.timeline.activity.usedOther") : undefined,
   }
 }
 
@@ -153,7 +155,10 @@ export function activityText(value: ReturnType<typeof activityLabel>) {
   if (!value) return
 
   const head = [value.verb, ...(value.chips ?? []), value.main].filter(Boolean).join(" ")
-  const tail = [...value.others, ...(value.otherChips ?? [])].filter(Boolean).join(", ")
+  const otherChips = value.otherChips?.length
+    ? [[value.otherChipsVerb, ...value.otherChips].filter(Boolean).join(" ")]
+    : []
+  const tail = [...value.others, ...otherChips].filter(Boolean).join(", ")
 
   return {
     text: [head, tail].filter(Boolean).join(" · "),

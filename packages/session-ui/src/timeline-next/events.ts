@@ -60,7 +60,7 @@ export function toolEvent(tool: SessionMessageAssistantTool): TimelineEvent | un
     agent: kind === "subagent" ? Option.getOrUndefined(decodeText(input.agent ?? input.subagent_type)) : undefined,
     sessionID: kind === "subagent" ? (Option.getOrUndefined(decodeText(metadata.sessionID)) ?? followUp) : undefined,
     shellID: kind === "shell" ? Option.getOrUndefined(decodeText(metadata.shellID)) : undefined,
-    ...(count ? { count } : {}),
+    count,
   } as const
 
   if (state.status === "running") return { ...item, verb: followUp ? "updated" : "started", failed: false }
