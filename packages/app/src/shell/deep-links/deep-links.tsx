@@ -1,4 +1,4 @@
-import { createEffect, createMemo, onCleanup, untrack } from "solid-js"
+import { Show, createEffect, createMemo, onCleanup, untrack } from "solid-js"
 import { Button } from "@opencode/ui/button"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { Dialog, DialogFooter, DialogHeader, DialogTitleGroup } from "@opencode/ui/dialog"
@@ -15,6 +15,7 @@ import {
   type DeepLinkEffect,
   type DeepLinkEvent,
 } from "./machine"
+import { promptPreview } from "./prompt-preview"
 
 /** Opens the `opencode://` links the desktop app receives, for as long as the shell lives. */
 export function useDeepLinks() {
@@ -97,6 +98,7 @@ export function useDeepLinks() {
 function DialogOpenDeepLink(props: { link: DeepLink; onOpen: () => void }) {
   const dialog = useDialog()
   const language = useLanguage()
+  const prompt = createMemo(() => promptPreview(props.link))
 
   const accept = () => {
     props.onOpen()
@@ -120,6 +122,19 @@ function DialogOpenDeepLink(props: { link: DeepLink; onOpen: () => void }) {
                   {props.link.directory}
                 </code>
               </div>
+              <Show when={prompt()}>
+                {(text) => (
+                  <div class="flex flex-col gap-1">
+                    <span class="text-11-regular text-v2-text-text-faint">{language.t("deepLink.open.prompt")}</span>
+                    <div
+                      dir="auto"
+                      class="line-clamp-4 w-full whitespace-pre-wrap break-words rounded-[4px] bg-[color-mix(in_oklch,var(--v2-text-text-base)_8%,transparent)] px-2 py-1 text-v2-text-text-base"
+                    >
+                      {text()}
+                    </div>
+                  </div>
+                )}
+              </Show>
               <div>{language.t("deepLink.open.warning")}</div>
             </div>
           }

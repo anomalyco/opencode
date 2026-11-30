@@ -77,7 +77,7 @@ async fn execute(
     if args.worktree.is_some() && (args.continue_ || args.session.is_some()) {
         return Err("--worktree starts a new session and cannot be combined with --continue or --session".into());
     }
-    let root = opencode_local::paths::start_directory()?;
+    let root = opencode_local::paths::current_dir()?;
     let directory = root.to_string_lossy().into_owned();
     let argument = Some(args.message.join(" ")).filter(|message| !message.is_empty());
     // With a message argument, stdin is extra context: a shell pipe is read in full, but the open, silent

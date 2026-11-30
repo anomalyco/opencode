@@ -249,6 +249,42 @@ describe("Google Interactions", () => {
       }
     }),
   )
+
+  it.effect("ignores text_annotation_delta on model_output while rejecting unknown delta modalities", () =>
+    Effect.gen(function* () {
+      const response = yield* generate(
+        { event_type: "step.start", index: 0, step: { type: "model_output", content: [] } },
+        { event_type: "step.delta", index: 0, delta: { type: "text", text: "Hello " } },
+        {
+          event_type: "step.delta",
+          index: 0,
+          delta: {
+            type: "text_annotation_delta",
+            annotations: [
+              { type: "url_citation", url: "https://example.com", title: "Example", start_index: 0, end_index: 5 },
+            ],
+          },
+        },
+        { event_type: "step.delta", index: 0, delta: { type: "text", text: "world." } },
+        { event_type: "step.stop", index: 0 },
+        { event_type: "interaction.completed", interaction: { id: "int_ann", status: "completed" } },
+      )
+
+      expect(response.text).toBe("Hello world.")
+      expect(response.finishReason).toEqual({ normalized: "stop", raw: "completed" })
+
+      const unknown = yield* generate(
+        { event_type: "step.start", index: 0, step: { type: "model_output", content: [] } },
+        { event_type: "step.delta", index: 0, delta: { type: "image", mime_type: "image/png", data: "AA==" } },
+      ).pipe(Effect.flip)
+
+      expect(unknown.reason).toMatchObject({
+        _tag: "InvalidProviderOutput",
+        route: "google-interactions",
+        message: "Unsupported Interactions delta: image",
+      })
+    }),
+  )
 })
 
 describe("Google Interactions response continuation", () => {

@@ -36,6 +36,7 @@ import { LayerNode } from "@opencode/util/effect/layer-node"
 import { location } from "./fixture/location"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
+import { noToolCalls } from "./lib/tool"
 
 const it = testEffect(Layer.empty)
 
@@ -45,6 +46,7 @@ const makeContext = (sessionID: SessionSchema.ID) => ({
   messageID: SessionMessage.ID.make("msg_cd"),
   id: ToolSchema.CallID.make("call_cd"),
   progress: () => Effect.void,
+  tool: noToolCalls,
 })
 
 const makeSandboxDriver = (calls: string[], memory = makeMemoryDriver()) =>
@@ -346,9 +348,8 @@ describe("CdTool", () => {
       // On a sandboxed workspace Location, a sandbox path matching a host worktree path must still prompt.
       const sandboxAssertions: Permission.AssertInput[] = []
       const memory = makeMemoryDriver()
-      // A sandboxed Location resolves plain paths with the host's path rules (`D:\outside-wt` on Windows), so create
-      // the directory where that resolution lands for the memory driver to find it.
-      const sandboxWorktreePath = AbsolutePath.make(path.resolve("/outside-wt"))
+      // A sandboxed Location resolves plain paths with its own path rules (POSIX for the memory driver), never host node:path.
+      const sandboxWorktreePath = AbsolutePath.make("/outside-wt")
       yield* memory.overrides!.mkdir!(sandboxWorktreePath)
       const wrkID = Workspace.ID.make("wrk_wt_test")
       const sandboxLayer = buildLayer({

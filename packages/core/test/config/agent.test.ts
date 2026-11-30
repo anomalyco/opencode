@@ -542,7 +542,7 @@ Use native v2 fields.`,
           yield* Effect.promise(async () => {
             await fs.mkdir(path.join(tmp.path, "agents"), { recursive: true })
             await fs.writeFile(
-              path.join(tmp.path, "agents", "named.md"),
+              path.join(tmp.path, "agents", "reviewer.md"),
               `---
 name: named
 description: Named reviewer
