@@ -704,3 +704,42 @@ fn compact_rail_tooltip_hides_while_dragging_and_on_leave() {
     h.app.hover(10, 3);
     assert!(!h.app.render().text().contains("Fix the parser"), "tooltip stayed after leave:\n{}", h.app.text());
 }
+
+#[test]
+fn compact_rail_tooltip_follows_scroll() {
+    let h = mount(120, json!({ "tabs": { "layout": "vertical" } }));
+    h.open("ses_b");
+    h.wait_for("Write the docs");
+    h.app.drag((41, 10), (3, 10));
+    assert!(h.app.wait_until(WAIT, || h.tui.frame.rail_width(&h.tui) == 5), "no compact rail");
+    h.app.render();
+
+    h.app.hover(2, 3);
+    assert!(
+        h.app.render().text().lines().nth(3).is_some_and(|line| line.contains("Fix the parser")),
+        "tooltip missing on hover:\n{}",
+        h.app.text()
+    );
+
+    // One step puts the gap under the pointer; a second puts the next tab under it.
+    h.app.mouse(opentui::input::MouseEventKind::ScrollDown, 2, 3);
+    assert!(
+        h.app.render().text().lines().nth(3).is_some_and(|line| !line.contains("Fix the parser")),
+        "tooltip stayed over the gap:\n{}",
+        h.app.text()
+    );
+    h.app.mouse(opentui::input::MouseEventKind::ScrollDown, 2, 3);
+    assert!(
+        h.app.render().text().lines().nth(3).is_some_and(|line| line.contains("Write the docs")),
+        "tooltip did not move to the next tab:\n{}",
+        h.app.text()
+    );
+
+    // Scrolling past the active tab's clamp keeps the tooltip on the tab still under the pointer.
+    h.app.mouse(opentui::input::MouseEventKind::ScrollDown, 2, 3);
+    assert!(
+        h.app.render().text().lines().nth(3).is_some_and(|line| line.contains("Write the docs")),
+        "tooltip left the tab when scroll clamped:\n{}",
+        h.app.text()
+    );
+}
