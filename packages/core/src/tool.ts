@@ -22,10 +22,13 @@ import { SessionMessage } from "./session/message.js"
 import { SessionSchema } from "./session/schema.js"
 import { State } from "./state.js"
 import {
+  decodeInput,
   defaultCodeMode,
   definition,
   effectiveName,
   execute,
+  executePrepared,
+  finalizeResult,
   normalizedName,
   normalizeContent,
 } from "./tool/runtime.js"
@@ -176,11 +179,12 @@ const layer = Layer.effect(
         input,
       })
 
-    const executeTool = Effect.fn("Tool.execute")(function* (
+    const runTool = Effect.fn("Tool.execute")(function* (
       tool: Tool.Info,
       name: string,
       input: unknown,
       context: Call,
+      run: (context: Tool.Context) => Effect.Effect<NormalizedResult, Tool.Error>,
       reachable: ReadonlyMap<string, Tool.Info>,
     ) {
       yield* Effect.annotateCurrentSpan({
@@ -189,7 +193,7 @@ const layer = Layer.effect(
         "session.id": context.sessionID,
         "gen_ai.agent.name": context.agent,
       })
-      const execution = yield* execute(tool, input, { ...context, tool: calls(reachable, context) }).pipe(
+      const execution = yield* run({ ...context, tool: calls(reachable, context) }).pipe(
         Effect.map((value) => ({ value })),
         Effect.catchTag("Tool.Error", (failure) => Effect.succeed({ failure })),
       )
@@ -229,6 +233,14 @@ const layer = Layer.effect(
         ...(afterEvent.result.metadata === undefined ? {} : { metadata: afterEvent.result.metadata }),
       }
     })
+
+    const executeTool = (
+      tool: Tool.Info,
+      name: string,
+      input: unknown,
+      context: Call,
+      reachable: ReadonlyMap<string, Tool.Info>,
+    ) => runTool(tool, name, input, context, (ctx) => execute(tool, input, ctx), reachable)
 
     // A plugin may rename a call in a Code Mode program, as it may a direct call, to another of the program's tools.
     const run = Effect.fnUntraced(function* (
@@ -441,20 +453,64 @@ const layer = Layer.effect(
                 (!input.definitions || Array.from(input.definitions.values()).some((item) => item.name === "execute"))
                   ? CodeModeTool.find(codemode.inventory, name)
                   : undefined
-              if (codemode && (name === "execute" || found)) {
+              if (codemode && found) {
                 // Like an execute program, it moves to the background when it runs long.
                 const run = (ctx: Tool.Context) =>
-                  found
-                    ? executeTool(found.registration, found.id, event.input, { ...ctx, codemode: true }, reachable)
-                    : executeTool(codemode.tool, name, event.input, ctx, reachable)
+                  executeTool(found.registration, found.id, event.input, { ...ctx, codemode: true }, reachable)
                 const background = yield* CodeModeJob.Current
-                const options = full && !found ? executeOptions(event.input) : undefined
-                // A background call starts its job before the script runs. Check its input and syntax first, so a
-                // broken one takes the foreground path and fails on this call instead of in a later notification.
-                if (background && options?.background && !(yield* canStartBackground(event.input))) {
-                  return yield* run(context)
+                return yield* background ? background(context, run) : run(context)
+              }
+              if (codemode && name === "execute") {
+                const decoded = yield* Effect.result(
+                  full
+                    ? decodeInput(codemode.tool, CodeModeTool.FullInput, event.input).pipe(
+                        Effect.map((value) => ({
+                          code: value.code,
+                          options:
+                            value.timeout !== undefined || value.background !== undefined
+                              ? {
+                                  ...(value.timeout === undefined ? {} : { timeout: value.timeout }),
+                                  ...(value.background === undefined ? {} : { background: value.background }),
+                                }
+                              : undefined,
+                        })),
+                      )
+                    : decodeInput(codemode.tool, CodeMode.Input, event.input).pipe(
+                        Effect.map((value) => ({ code: value.code, options: undefined })),
+                      ),
+                )
+                if (Result.isFailure(decoded)) {
+                  return yield* runTool(
+                    codemode.tool,
+                    name,
+                    event.input,
+                    context,
+                    () => Effect.fail(decoded.failure),
+                    reachable,
+                  )
                 }
-                return yield* background ? background(context, run, options) : run(context)
+                const parsed = CodeMode.parse(decoded.success.code)
+                if (Result.isFailure(parsed)) {
+                  return yield* runTool(
+                    codemode.tool,
+                    name,
+                    event.input,
+                    context,
+                    () => finalizeResult(codemode.tool, CodeModeTool.failure(parsed.failure)),
+                    reachable,
+                  )
+                }
+                const run = (ctx: Tool.Context) =>
+                  runTool(
+                    codemode.tool,
+                    name,
+                    event.input,
+                    ctx,
+                    (inner) => executePrepared(codemode.tool, (c) => codemode.tool.run(parsed.success, c), inner),
+                    reachable,
+                  )
+                const background = yield* CodeModeJob.Current
+                return yield* background ? background(context, run, decoded.success.options) : run(context)
               }
               const tool = direct.get(name)
               if (tool) return yield* executeTool(tool, name, event.input, context, reachable)
@@ -625,23 +681,3 @@ export const node = makeLocationNode({
   layer,
   deps: [PluginHooks.node, Image.node, Permission.node, Flag.node],
 })
-
-// The full execute input must decode and the script must parse before a background job starts. A failure here is
-// not the error itself: the foreground path returns the same result or Tool.Error the call would have without `background`.
-const canStartBackground = (input: unknown) =>
-  Schema.decodeUnknownEffect(CodeModeTool.FullInput)(input).pipe(
-    Effect.match({
-      onFailure: () => false,
-      onSuccess: (value) => CodeMode.validate(value.code) === undefined,
-    }),
-  )
-
-// Only read once the input has the shape the full_codemode schema accepts; the tool still validates it when it runs.
-const executeOptions = (input: unknown): CodeModeJob.Options | undefined => {
-  if (typeof input !== "object" || input === null) return undefined
-  const { timeout, background } = input as Record<string, unknown>
-  return {
-    ...(typeof timeout === "number" && Number.isInteger(timeout) && timeout > 0 ? { timeout } : {}),
-    ...(background === true ? { background } : {}),
-  }
-}

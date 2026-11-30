@@ -11,6 +11,7 @@ export {
   toBytes,
   toolExpression,
   type Outcome,
+  type Parsed,
   type Program,
   type ProgramOptions,
   type RunOptions,

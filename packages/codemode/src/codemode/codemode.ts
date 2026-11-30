@@ -1,5 +1,6 @@
 import { Effect, Schema } from "effect"
 import { type Extension, isAsync, isConstructible } from "./extension.js"
+import { parse, type Parsed, source } from "./parse.js"
 import { scanProgram, scanTools } from "./scan.js"
 import { hooked, type Services, type ToolDescription, ToolRuntime } from "./tool-runtime.js"
 import type { Tools } from "./tools.js"
@@ -8,7 +9,6 @@ import {
   globalNames,
   Host,
   // Code Mode exports its own Runtime type.
-  parseProgram,
   Runtime as Language,
   type Snapshot,
   SnapshotError,
@@ -18,8 +18,8 @@ import {
 
 export const SuspendError: typeof Language.SuspendError = Language.SuspendError
 export type SuspendError = Language.SuspendError
-export { fromBytes, scanProgram, scanTools, SnapshotError, toBytes }
-export type { Snapshot, SnapshotHeader }
+export { fromBytes, parse, scanProgram, scanTools, SnapshotError, toBytes }
+export type { Parsed, Snapshot, SnapshotHeader }
 
 /** A tool call admitted during an execution. */
 export type {
@@ -99,8 +99,8 @@ export type ExecuteOptions<
   Provided extends Record<string, unknown> = {},
   Extensions extends ReadonlyArray<Extension> = [],
 > = Options<Provided, Extensions> & {
-  /** Source for one program in the supported JavaScript subset. */
-  code: string
+  /** Source for one program in the supported JavaScript subset, or one already parsed with `parse`. */
+  code: string | Parsed
   /** Read-only JSON values bound in the program's outer global scope (shadowable by top-level declarations). */
   bindings?: Readonly<Record<string, DataValue>>
 }
@@ -177,13 +177,13 @@ export type Outcome = Result | Suspended
 export type Runtime<R = never> = {
   readonly catalog: ReadonlyArray<ToolDescription>
   readonly execute: (
-    code: string,
+    code: string | Parsed,
     bindings?: Readonly<Record<string, DataValue>>,
     options?: RunOptions,
   ) => Effect.Effect<Result, never, R>
   /** A program ready to run once; nothing runs until `program.run()`. */
   readonly program: (
-    code: string,
+    code: string | Parsed,
     bindings?: Readonly<Record<string, DataValue>>,
     options?: ProgramOptions,
   ) => Program<R>
@@ -221,16 +221,6 @@ const validateLimit = (name: string, value: number | undefined, minimum: number)
     throw new RangeError(`${name} must be a safe integer greater than or equal to ${minimum}.`)
   }
   return value
-}
-
-/**
- * The diagnostic that keeps a program from starting, or undefined when it can: empty code and syntax errors give the
- * same one `execute` returns. A program that parses can still fail later, when it runs.
- */
-export const validate = (code: string): Diagnostic | undefined => {
-  if (code.trim().length === 0) return { kind: "ParseError", message: "Code cannot be empty." }
-  const parsed = parseProgram(code)
-  return parsed.ok ? undefined : (parsed.error as Diagnostic)
 }
 
 /** Executes one Effect-native CodeMode program without constructing a reusable runtime. */
@@ -294,8 +284,12 @@ export function make<
     runtimes.set(key, made)
     return made
   }
-  const program = (code: string, bindings?: Readonly<Record<string, DataValue>>, programOptions?: ProgramOptions) =>
-    reported(runtimeFor(programOptions?.extensions).program(code, { bindings, runId: programOptions?.runId }))
+  const program = (
+    code: string | Parsed,
+    bindings?: Readonly<Record<string, DataValue>>,
+    programOptions?: ProgramOptions,
+  ) =>
+    reported(runtimeFor(programOptions?.extensions).program(source(code), { bindings, runId: programOptions?.runId }))
   return {
     get catalog() {
       return prepared.catalog

@@ -9,6 +9,7 @@ import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Flag } from "@opencode/core/flag"
 import { Job } from "@opencode/core/job"
 import type { Permission } from "@opencode/core/permission"
+import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionMessage } from "@opencode/core/session/message"
@@ -26,7 +27,7 @@ const flags = Flag.testLayer([], { overrides: "full_codemode" })
 // Tool.node is built with the same Flag service, so its snapshots see full_codemode and the test body can use it.
 const it = testEffect(
   Layer.mergeAll(
-    AppNodeBuilder.build(LayerNode.group([Job.node, Database.node, Global.node, Tool.node]), [
+    AppNodeBuilder.build(LayerNode.group([Job.node, Database.node, Global.node, Tool.node, PluginHooks.node]), [
       Flag.node.replace(flags),
       Location.node.replace(Location.boundNode({ directory: AbsolutePath.make("/project") })),
     ]),
@@ -80,7 +81,7 @@ const harness = Effect.gen(function* () {
     yield* Scope.make(),
   )
   if (!run) throw new Error("no job runner")
-  return { jobs, run, notices, notified, blocking, tools: yield* Tool.Service }
+  return { jobs, run, notices, notified, blocking, tools: yield* Tool.Service, hooks: yield* PluginHooks.Service }
 })
 
 describe("execute timeout and background", () => {
@@ -190,6 +191,7 @@ describe("execute timeout and background", () => {
       for (const input of [
         { code: "return 1", timeout: -1, background: true },
         { background: true },
+        { code: "return 1", background: "yes" },
       ]) {
         const foreground = yield* execute(h, input)
         const result = yield* executeBackground(h, input)
@@ -201,26 +203,76 @@ describe("execute timeout and background", () => {
     }),
   )
 
+  it.effect(
+    "tool.execute.after fires with error on invalid input and completed with error metadata on syntax error",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* harness
+        const events: Array<PluginHooks.Domains["tool"]["execute.after"]> = []
+        const registration = yield* h.hooks.register("tool", "execute.after", (event) =>
+          Effect.sync(() => {
+            events.push(event)
+          }),
+        )
+        yield* Effect.ensuring(
+          Effect.gen(function* () {
+            const invalid = yield* executeBackground(h, { code: "return 1", timeout: -1, background: true })
+            expect(invalid.status).toBe("error")
+
+            const syntax = yield* executeBackground(h, { code: "return (", background: true })
+            expect(syntax.status).toBe("completed")
+
+            expect(events).toHaveLength(2)
+            expect(events[0]).toMatchObject({ tool: "execute", status: "error" })
+            expect(events[1]).toMatchObject({
+              tool: "execute",
+              status: "completed",
+              result: { metadata: { error: true, toolCalls: [] } },
+            })
+            expect(yield* h.jobs.pendingBackground).toEqual([])
+          }),
+          registration.dispose,
+        )
+      }),
+  )
+
   it.live("a valid background script still detaches at once and notifies", () =>
     Effect.gen(function* () {
       const h = yield* harness
-      const release = yield* Deferred.make<void>()
-      yield* h.tools.transform((editor) =>
-        editor.add({
-          name: "hold",
-          description: "Wait for release",
-          input: Schema.Struct({}),
-          execute: () => Deferred.await(release).pipe(Effect.as({ content: "done" })),
-        }),
+      const afterEvents: Array<PluginHooks.Domains["tool"]["execute.after"]> = []
+      const afterDone = yield* Deferred.make<void>()
+      const registration = yield* h.hooks.register("tool", "execute.after", (event) =>
+        Effect.sync(() => {
+          if (event.tool === "execute") afterEvents.push(event)
+        }).pipe(Effect.andThen(event.tool === "execute" ? Deferred.succeed(afterDone, undefined) : Effect.void)),
       )
-      const result = yield* executeBackground(h, { code: "return await tools.hold({})", background: true })
-      expect(result.status).toBe("completed")
-      expect(result.metadata?.jobID).toBeDefined()
-      expect((yield* h.jobs.get(String(result.metadata?.jobID)))?.status).toBe("running")
-      yield* Deferred.succeed(release, undefined)
-      yield* Deferred.await(h.notified)
-      expect(h.notices[0]?.metadata).toMatchObject({ jobID: result.metadata?.jobID, state: "completed" })
-      expect(h.notices[0]?.text).toContain("done")
+      yield* Effect.ensuring(
+        Effect.gen(function* () {
+          const release = yield* Deferred.make<void>()
+          yield* h.tools.transform((editor) =>
+            editor.add({
+              name: "hold",
+              description: "Wait for release",
+              input: Schema.Struct({}),
+              execute: () => Deferred.await(release).pipe(Effect.as({ content: "done" })),
+            }),
+          )
+          const result = yield* executeBackground(h, { code: "return await tools.hold({})", background: true })
+          expect(result.status).toBe("completed")
+          expect(result.metadata?.jobID).toBeDefined()
+          expect((yield* h.jobs.get(String(result.metadata?.jobID)))?.status).toBe("running")
+          // execute.after must fire when the background script finishes, not on the detach receipt.
+          expect(afterEvents).toEqual([])
+          yield* Deferred.succeed(release, undefined)
+          yield* Deferred.await(h.notified)
+          yield* Deferred.await(afterDone)
+          expect(afterEvents).toHaveLength(1)
+          expect(afterEvents[0]).toMatchObject({ tool: "execute", status: "completed" })
+          expect(h.notices[0]?.metadata).toMatchObject({ jobID: result.metadata?.jobID, state: "completed" })
+          expect(h.notices[0]?.text).toContain("done")
+        }),
+        registration.dispose,
+      )
     }),
   )
 

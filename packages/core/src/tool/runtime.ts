@@ -41,12 +41,21 @@ export const execute = (tool: Tool.Info<any, any>, input: unknown, context: Tool
   Effect.gen(function* () {
     const overrides = codemodeOverrides(tool, context.codemode === true)
     const decoded = yield* decodeInput(tool, overrides?.input ?? tool.input, input)
+    return yield* executePrepared(tool, (ctx) => tool.execute(decoded, ctx), context)
+  })
+
+export const executePrepared = (
+  tool: Tool.Info<any, any>,
+  run: (context: Tool.Context) => Effect.Effect<Tool.Result<any>, unknown>,
+  context: Tool.Context,
+) =>
+  Effect.gen(function* () {
     // Tool implementations declare `Tool.Error` but plugins can fail with anything at
     // runtime. A foreign typed failure would slip past every `catchTag("Tool.Error")`
     // downstream and leave its call permanently unsettled, so the declared contract is
     // enforced here at the untrusted boundary. Declines tunnel through as defects and
     // interrupts are not errors; neither is touched.
-    const result = yield* tool.execute(decoded, context).pipe(
+    const result = yield* run(context).pipe(
       Effect.mapError((error: unknown) =>
         error instanceof Tool.Error
           ? error
@@ -55,9 +64,15 @@ export const execute = (tool: Tool.Info<any, any>, input: unknown, context: Tool
             }),
       ),
     )
-    const outputSchema = overrides?.output ?? tool.output
+    return yield* finalizeResult(tool, result, context.codemode === true)
+  })
+
+export const finalizeResult = (tool: Tool.Info<any, any>, result: Tool.Result<any>, codemode = false) =>
+  Effect.gen(function* () {
+    const outputSchema = codemodeOverrides(tool, codemode)?.output ?? tool.output
     if (outputSchema === undefined) {
-      if ("output" in result) return yield* Effect.die(new Error("Tool result declared output without an output schema"))
+      if ("output" in result)
+        return yield* Effect.die(new Error("Tool result declared output without an output schema"))
       return {
         output: undefined,
         content: normalizeContent(result.content),
@@ -73,12 +88,16 @@ export const execute = (tool: Tool.Info<any, any>, input: unknown, context: Tool
     }
   })
 
-const decodeInput = (tool: Pick<Tool.Info, "name" | "options">, schema: Tool.ValueSchema<any>, value: unknown) =>
+export const decodeInput = <A>(
+  tool: Pick<Tool.Info, "name" | "options">,
+  schema: Tool.ValueSchema<A>,
+  value: unknown,
+): Effect.Effect<A, Tool.Error> =>
   Effect.gen(function* () {
     const result = yield* validateInput(schema, value)
     if (result.issues)
       return yield* new Tool.Error({ message: formatInputIssues(effectiveName(tool), result.issues, value) })
-    return result.value
+    return result.value as A
   })
 
 const validateInput = (

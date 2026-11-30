@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Cause, Effect, Schema } from "effect"
+import { Cause, Effect, Result, Schema } from "effect"
 import { CodeMode, Extension, Tool, toolError } from "../src/index.js"
 
 const run = (tool: Tool.Tool<never>) =>
@@ -1498,15 +1498,23 @@ describe("CodeMode public contract", () => {
   })
 })
 
-describe("CodeMode syntax validation", () => {
-  const diagnostic = (code: string) => {
-    const found = CodeMode.validate(code)
-    if (found === undefined) throw new Error("expected invalid code")
-    return found
-  }
+describe("CodeMode program parsing", () => {
+  test("parses a program without running it and executes the parsed result", async () => {
+    const parsedThrow = CodeMode.parse(`throw new Error("not run")`)
+    expect(Result.isSuccess(parsedThrow)).toBe(true)
 
-  test("accepts a program without running it", () => {
-    expect(CodeMode.validate(`throw new Error("not run")`)).toBeUndefined()
+    const parsed = CodeMode.parse("return 20 + 22")
+    if (Result.isFailure(parsed)) throw new Error("expected valid program")
+
+    const direct = await Effect.runPromise(CodeMode.execute({ code: parsed.success }))
+    expect(direct).toStrictEqual({ ok: true, value: 42, toolCalls: [] })
+
+    const runtime = CodeMode.make()
+    const executed = await Effect.runPromise(runtime.execute(parsed.success))
+    expect(executed).toStrictEqual({ ok: true, value: 42, toolCalls: [] })
+
+    const programmed = await Effect.runPromise(runtime.program(parsed.success).run())
+    expect(programmed).toStrictEqual({ ok: true, value: 42, toolCalls: [] })
   })
 
   test("matches the diagnostic execute returns for code that cannot start", async () => {
@@ -1517,9 +1525,12 @@ describe("CodeMode syntax validation", () => {
       "return (",
       "  \n ",
     ]) {
+      const parsed = CodeMode.parse(code)
+      expect(Result.isFailure(parsed)).toBe(true)
       const result = await Effect.runPromise(CodeMode.execute({ code }))
       if (result.ok) throw new Error(`expected ${JSON.stringify(code)} to fail`)
-      expect(diagnostic(code)).toStrictEqual(result.error)
+      if (Result.isSuccess(parsed)) throw new Error(`expected ${JSON.stringify(code)} to fail parsing`)
+      expect(parsed.failure).toStrictEqual(result.error)
     }
   })
 })
