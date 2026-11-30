@@ -384,6 +384,17 @@ pub fn poll(app: &mut App, fresh: bool, tx: &mut Tx) -> bool {
         for (signal, args) in services::process::drain(&half, vm) {
             ran |= fire_value(app, i, signal, args);
         }
+        let (watch_events, watch_more) = services::workspace::drain(&half, vm);
+        for (signal, args) in watch_events {
+            ran |= fire_value(app, i, signal, args);
+        }
+        let (ws_events, ws_more) = services::websocket::drain(&half, vm);
+        for (signal, payload) in ws_events {
+            ran |= fire_ws(app, i, signal, payload);
+        }
+        if (watch_more || ws_more) && let Some(w) = &app.plugins.waker {
+            w();
+        }
         // Taken only when there is some: a write to the host rebuilds every region showing it.
         let caught = if app.plugins.dormant.catch_up.contains_key(&*half.id) {
             app.plugins.dormant.catch_up.remove(&*half.id).unwrap_or_default()
@@ -458,6 +469,25 @@ fn fire_value(app: &App, i: usize, signal: mlua::Value, args: Data) -> bool {
             values.extend(items);
         }
         script.spawn_fn(&fire, values, None).is_ok()
+    })
+}
+
+/// Fires a WebSocket signal on plugin `i`, converting binary frames directly into Luau `buffer`.
+fn fire_ws(app: &App, i: usize, signal: mlua::Value, payload: opencode_plugin_runtime::websocket::WsPayload) -> bool {
+    let p = &app.plugins.list[i];
+    let (Some(script), Some(vm)) = (p.script(), p.script().and_then(Script::vm_id)) else { return false };
+    let Some(fire) = p.half.fire.borrow().get(&vm).cloned() else { return false };
+    cx::enter(app, || {
+        let converted = script.with_lua(|lua| {
+            let mut values = mlua::MultiValue::new();
+            values.push_back(signal.clone());
+            values.extend(payload.into_lua_args(lua)?);
+            Ok::<_, mlua::Error>(values)
+        });
+        match converted {
+            Some(Ok(values)) => script.spawn_fn(&fire, values, None).is_ok(),
+            _ => false,
+        }
     })
 }
 

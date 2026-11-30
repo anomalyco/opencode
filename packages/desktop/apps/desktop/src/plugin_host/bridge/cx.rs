@@ -87,6 +87,12 @@ pub enum Request {
     /// `session`: the notification's session, which a mute silences.
     Notify { title: String, body: String, session: Option<String> },
     Menu { anchor: String, menu: crate::popup::Menu, done: rune_luau::Completer },
+    /// Native file picker (`Workspace:PickFileAsync`).
+    PickFile { options: rune::FileDialogOptions, multiple: bool, done: rune_luau::Completer },
+    /// Native folder picker (`Workspace:PickDirectoryAsync`).
+    PickDirectory { options: rune::FileDialogOptions, done: rune_luau::Completer },
+    /// Programmatic editor mutation (`Insert`, `Undo`, `Redo`) that changed text.
+    EditorChanged(usize),
     /// A developer tool (`Diagnostics:Set`).
     Dev { name: String, value: rune_luau::Data },
     /// A server source's list changed: the app checks the health of servers that came up.

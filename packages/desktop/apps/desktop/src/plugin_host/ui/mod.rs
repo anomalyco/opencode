@@ -1,5 +1,6 @@
 //! Plugin UI: Luau surfaces, host nodes, editors, panels, widgets, and settings view.
 
+mod code_field;
 pub(crate) mod editors;
 pub(crate) mod nodes;
 #[cfg(feature = "office")]

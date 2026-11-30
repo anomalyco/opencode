@@ -68,7 +68,7 @@ What a plugin half's setup function receives.
 | `CreateSignal` | `<T...>() -> ScriptSignal<T...>` | A signal this plugin fires itself. |
 | `CreateEditor` | `(initial: string?) -> Editor` | A host-owned text field's content. The n-th editor a setup creates is the same field after a hot reload. |
 | `BindHotState` | `(save: () -> any, load: (state: any) -> ()) -> ()` | Carries plain data across a hot reload: the host calls `save` on the old code and `load` on the new. |
-| `GetService` | `(name) -> <Name>Service` | One of: [`Sessions`](#sessions), [`Models`](#models), [`Server`](#server), [`Servers`](#servers), [`Http`](#http), [`Process`](#process), [`Store`](#store), [`Contracts`](#contracts), [`Console`](#console), [`Toast`](#toast), [`Popover`](#popover), [`Dialog`](#dialog), [`Tabs`](#tabs), [`Menu`](#menu), [`Layout`](#layout), [`Links`](#links), [`Commands`](#commands), [`Theme`](#theme), [`App`](#app), [`System`](#system), [`Notifications`](#notifications), [`Workspace`](#workspace), [`Diff`](#diff), [`Terminal`](#terminal), [`Browser`](#browser), [`Composer`](#composer), [`Office`](#office), [`Updater`](#updater), [`Diagnostics`](#diagnostics), [`Power`](#power), [`Qr`](#qr), [`Images`](#images), [`I18n`](#i18n). |
+| `GetService` | `(name) -> <Name>Service` | One of: [`Sessions`](#sessions), [`Models`](#models), [`Server`](#server), [`Servers`](#servers), [`Http`](#http), [`Process`](#process), [`Store`](#store), [`Contracts`](#contracts), [`Console`](#console), [`Toast`](#toast), [`Popover`](#popover), [`Dialog`](#dialog), [`Tabs`](#tabs), [`Menu`](#menu), [`Layout`](#layout), [`Links`](#links), [`Commands`](#commands), [`Theme`](#theme), [`App`](#app), [`System`](#system), [`Notifications`](#notifications), [`Workspace`](#workspace), [`Diff`](#diff), [`Terminal`](#terminal), [`Browser`](#browser), [`Composer`](#composer), [`Office`](#office), [`Updater`](#updater), [`Diagnostics`](#diagnostics), [`Power`](#power), [`Qr`](#qr), [`Images`](#images), [`I18n`](#i18n), [`WebSocket`](#websocket), [`Plugins`](#plugins). |
 | `AddCommand` | `(spec: CommandSpec) -> Contribution` | Adds a command to the palette, its keybind and its slash command. |
 | `AddPanel` | `(spec: PanelSpec) -> Contribution` | Adds a panel: tabs in the session's side region. |
 | `AddSetting` | `(spec: SettingSpec) -> Contribution` | Adds a row to Settings › Plugins. |
@@ -98,7 +98,7 @@ What a plugin half's setup function receives.
 | `contract` | `string` | The contract version the host implements, such as `"1.0"`. |
 | `CreateSignal` | `<T...>() -> ScriptSignal<T...>` | A signal this plugin fires itself. |
 | `BindHotState` | `(save: () -> any, load: (state: any) -> ()) -> ()` | Carries plain data across a hot reload: the host calls `save` on the old code and `load` on the new. |
-| `GetService` | `(name) -> <Name>Service` | One of: [`Sessions`](#sessions), [`Models`](#models), [`Server`](#server), [`Servers`](#servers), [`Http`](#http), [`Process`](#process), [`Store`](#store), [`Contracts`](#contracts), [`Console`](#console), [`Toast`](#toast), [`Theme`](#theme), [`App`](#app), [`System`](#system), [`Notifications`](#notifications), [`Workspace`](#workspace), [`Terminal`](#terminal), [`Updater`](#updater), [`Diagnostics`](#diagnostics), [`Power`](#power), [`Qr`](#qr), [`Askpass`](#askpass), [`I18n`](#i18n). |
+| `GetService` | `(name) -> <Name>Service` | One of: [`Sessions`](#sessions), [`Models`](#models), [`Server`](#server), [`Servers`](#servers), [`Http`](#http), [`Process`](#process), [`Store`](#store), [`Contracts`](#contracts), [`Console`](#console), [`Toast`](#toast), [`Theme`](#theme), [`App`](#app), [`System`](#system), [`Notifications`](#notifications), [`Workspace`](#workspace), [`Terminal`](#terminal), [`Updater`](#updater), [`Diagnostics`](#diagnostics), [`Power`](#power), [`Qr`](#qr), [`Askpass`](#askpass), [`I18n`](#i18n), [`WebSocket`](#websocket), [`Plugins`](#plugins). |
 | `AddMenubarItem` | `(spec: MenubarItemSpec) -> Contribution` | Adds an item to the app menu bar. |
 | `AddServerSource` | `(spec: ServerSourceSpec) -> ServerSource` | Adds a source of servers. Add it in the app half so every window shares one list. |
 | `AddMcpTool` | `(spec: McpToolSpec) -> Contribution` | Adds a tool to the app's client MCP server. |
@@ -399,6 +399,13 @@ Files in the workspace and the apps that open them. Halves: window, app.
 | `:OpenIn` | `(appId: string, path: string) -> ()` | Opens a path in one of those apps. |
 | `:Relative` | `(path: string, directory: string) -> string?` | A path inside a workspace folder, relative to it with `/` between parts; nil for a path outside it. A relative path stays as it is. |
 | `:OpenFile` | `(sessionId: string, path: string, options: OpenFileOptions?) -> ()` | Opens workspace file `path` in a tab of the session's side region, leaving the keyboard where it was. |
+| `:WriteFileAsync` | `(path: string, content: string \| buffer, opts: WriteFileOptions?) -> WriteFileResult` | Atomically writes text or binary content to a path confined within the active workspace. Yields. Since 1.14. |
+| `:ListDirAsync` | `(path: string?) -> { DirEntry }` | Lists entries in a directory confined within the active workspace (defaults to the workspace root). Yields. Since 1.14. |
+| `:StatAsync` | `(path: string) -> StatResult` | Returns file metadata for a path confined within the active workspace. Yields. Since 1.14. |
+| `:SearchFilesAsync` | `(query: string, opts: SearchFilesOptions?) -> { string }` | Searches files in the active workspace using the host file index. Yields. Since 1.14. |
+| `:PickFileAsync` | `(opts: PickFileOptions?) -> { string }?` | Opens the native file picker and returns chosen path(s), or nil if cancelled. Yields. Since 1.14. |
+| `:PickDirectoryAsync` | `(opts: PickDirectoryOptions?) -> string?` | Opens the native folder picker and returns the chosen directory path, or nil if cancelled. Yields. Since 1.14. |
+| `:WatchPath` | `(path: string) -> WatchHandle` | Watches a file or directory confined within the active workspace for on-disk changes. Since 1.14. |
 | `.FileChanged` | `Signal<string>` | Fires with a workspace path after it changes on disk. |
 
 ### Diff
@@ -561,6 +568,24 @@ The plugin's own messages in the interface language, and numbers, dates and list
 | `:RelativeDay` | `(days: number) -> string?` | "today", "yesterday" or "tomorrow" for 0, -1 and 1 days from today, in the language. Nil for other days. |
 | `:List` | `(items: { string }) -> string` | Items joined as the language's long conjunction: "a, b, and c". |
 | `.Changed` | `Signal<LocaleInfo>` | Fires as the interface language changes. Everything drawn redraws on its own; connect for state you keep. |
+
+### WebSocket
+
+Client WebSocket connections off the UI thread. Halves: window, app. Since 1.14.
+
+| Member | Type | Description |
+|---|---|---|
+| `:Connect` | `(url: string, opts: WsConnectOptions?) -> WebSocketHandle` | Opens a WebSocket connection to a `ws://` or `wss://` URL. Since 1.14. |
+
+### Plugins
+
+Server plugin inventory and package update administration. Halves: window, app. Since 1.14.
+
+| Member | Type | Description |
+|---|---|---|
+| `:ListAsync` | `(dir: string?) -> { ServerPluginInfo }` | Lists plugins loaded by the active server (optionally scoped to `dir`). Returns an empty list if unsupported, offline, or failed. Yields. Since 1.14. |
+| `:CheckUpdatesAsync` | `(target: string?) -> { ServerPluginInfo }` | Checks one or all package plugins for available updates. Returns an empty list if unsupported, offline, or failed. Yields. Since 1.14. |
+| `:UpdateAsync` | `(targets: { string }) -> boolean` | Installs updates for the given package targets and reloads affected locations. Returns false when `targets` is empty, unsupported, offline, or failed. Yields. Since 1.14. |
 
 ## UI nodes
 
@@ -1376,6 +1401,17 @@ Whether a window tab holds a session or a new-session draft.
 | `"session"` | A session tab. Since 1.14. |
 | `"draft"` | A new-session draft tab. Since 1.14. |
 
+### WsState
+
+Where a plugin WebSocket connection stands.
+
+| Value | Meaning |
+|---|---|
+| `"connecting"` | Dialing the server and performing the WebSocket handshake. Since 1.14. |
+| `"open"` | Connected and ready to send and receive frames. Since 1.14. |
+| `"closing"` | Close handshake in flight. Since 1.14. |
+| `"closed"` | Disconnected. Since 1.14. |
+
 ## Types
 
 ### HexColor
@@ -1524,6 +1560,11 @@ A host-owned text field's content: typing, IME, selection and undo stay in the h
 | `:Blur` | `() -> ()` | Takes keyboard focus from the field. |
 | `:SelectAll` | `() -> ()` | Selects the whole text. |
 | `:Focused` | `() -> boolean` | The field has keyboard focus. |
+| `:Selection` | `() -> EditorSelection` | The current selection range in 0-based UTF-8 byte offsets. Since 1.14. |
+| `:SetSelection` | `(start: number, stop: number) -> ()` | Sets the selection range (or caret when start == stop) in 0-based UTF-8 byte offsets. Since 1.14. |
+| `:Insert` | `(text: string) -> ()` | Inserts text at the current caret or replaces the active selection, recording an undo step. Since 1.14. |
+| `:Undo` | `() -> ()` | Undoes the most recent edit. Since 1.14. |
+| `:Redo` | `() -> ()` | Redoes the most recently undone edit. Since 1.14. |
 | `.Changed` | `Signal<string>` | Fires with the new text after each edit. |
 | `.Submitted` | `Signal<string>` | Fires with the text when the user presses Enter. |
 | `.FocusChanged` | `Signal<boolean>` | Fires as the field takes keyboard focus (true) or loses it (false). |
@@ -1834,6 +1875,8 @@ Also takes every field of [`UiLayoutProps`](#uilayoutprops).
 | `disabled` | `boolean?` | Takes no typing. |
 | `readOnly` | `boolean?` | Takes no typing but looks as usual, such as while what was typed is sent. |
 | `multiline` | `boolean?` | Grows to more lines. Enter inserts a line break; Mod+Enter submits. |
+| `mono` | `boolean?` | Uses the monospace code font. Since 1.14. |
+| `lineNumbers` | `boolean?` | Shows a synchronized line-number gutter beside a multiline code field. Since 1.14. |
 | `variant` | `FieldVariant?` | The look. Defaults to `default`. |
 | `icon` | `IconName?` | An icon in the box before the text, as Desktop's `TextInput` `leadingIcon`: a search field's magnifying glass. The `default` variant only. Since 1.7. |
 | `clearable` | `boolean?` | A Clear button at the box's end that empties the field, as Desktop's `TextInput` `showClearButton`: set it while the field has text. The `default` variant only. Since 1.7. |
@@ -3779,6 +3822,168 @@ Read-only summary of a session's workspace changes.
 | `added` | `number` | Total added lines. Since 1.14. |
 | `removed` | `number` | Total removed lines. Since 1.14. |
 | `dirty` | `boolean` | Whether any changed files exist. Since 1.14. |
+
+### EditorSelection
+
+An editor's active selection range in 0-based UTF-8 byte offsets.
+
+| Field | Type | Description |
+|---|---|---|
+| `start` | `number` | 0-based start UTF-8 byte offset (inclusive). Since 1.14. |
+| `stop` | `number` | 0-based end UTF-8 byte offset (exclusive). Since 1.14. |
+
+### WsConnectOptions
+
+Options for `WebSocket:Connect`.
+
+| Field | Type | Description |
+|---|---|---|
+| `headers` | `{ [string]: string }?` | Additional HTTP headers sent on the upgrade handshake. Since 1.14. |
+| `protocols` | `{ string }?` | WebSocket subprotocols requested via `Sec-WebSocket-Protocol`. Since 1.14. |
+
+### WsMessage
+
+A frame received on a `WebSocketHandle`.
+
+| Field | Type | Description |
+|---|---|---|
+| `text` | `string?` | UTF-8 payload when `binary` is false. Since 1.14. |
+| `bytes` | `buffer?` | Raw payload bytes when `binary` is true. Since 1.14. |
+| `binary` | `boolean` | True for a binary frame, false for a text frame. Since 1.14. |
+
+### WsClosed
+
+Close details fired by `WebSocketHandle.Closed`.
+
+| Field | Type | Description |
+|---|---|---|
+| `code` | `number` | WebSocket close status code (e.g. 1000 for normal closure, 1006 for abnormal close). Since 1.14. |
+| `reason` | `string` | Close reason text, if any. Since 1.14. |
+
+### WsError
+
+Error details fired by `WebSocketHandle.Error`.
+
+| Field | Type | Description |
+|---|---|---|
+| `message` | `string` | Human-readable error description. Since 1.14. |
+
+### WebSocketHandle
+
+A live client WebSocket connection supervised by the host. Automatically closed when the owning plugin half reloads or stops.
+
+| Member | Type | Description |
+|---|---|---|
+| `:Send` | `(data: string \| buffer) -> boolean` | Queues a text frame (for a string) or binary frame (for a buffer). Returns false when closing, closed, or full. Since 1.14. |
+| `:Close` | `(code: number?, reason: string?) -> ()` | Initiates a clean WebSocket close handshake (defaults to code 1000). Since 1.14. |
+| `:State` | `() -> WsState` | The connection's current lifecycle phase. Since 1.14. |
+| `.Opened` | `Signal<()>` | Fires once when the WebSocket handshake completes. Since 1.14. |
+| `.Message` | `Signal<WsMessage>` | Fires for each incoming text or binary frame. Since 1.14. |
+| `.Closed` | `Signal<WsClosed>` | Fires once when the connection closes. Since 1.14. |
+| `.Error` | `Signal<WsError>` | Fires when a connection or transport error occurs. Since 1.14. |
+
+### WriteFileOptions
+
+Options for `Workspace:WriteFileAsync`.
+
+| Field | Type | Description |
+|---|---|---|
+| `createDirs` | `boolean?` | Create missing parent directories inside the workspace before writing. Since 1.14. |
+
+### WriteFileResult
+
+Outcome of `Workspace:WriteFileAsync`.
+
+| Field | Type | Description |
+|---|---|---|
+| `ok` | `boolean` | True when the file was written atomically. Since 1.14. |
+| `error` | `string?` | Why the write failed or was refused. Since 1.14. |
+
+### DirEntry
+
+One directory entry returned by `Workspace:ListDirAsync`.
+
+| Field | Type | Description |
+|---|---|---|
+| `name` | `string` | File or directory name. Since 1.14. |
+| `path` | `string` | Workspace-relative path using `/` separators. Since 1.14. |
+| `isDir` | `boolean` | True when the entry is a directory. Since 1.14. |
+| `size` | `number` | File size in bytes (0 for directories). Since 1.14. |
+| `modified` | `number` | Last modified timestamp in milliseconds since Unix epoch. Since 1.14. |
+
+### StatResult
+
+Metadata returned by `Workspace:StatAsync`.
+
+| Field | Type | Description |
+|---|---|---|
+| `exists` | `boolean` | True when the path exists inside the active workspace. Since 1.14. |
+| `isDir` | `boolean` | True when the path is a directory. Since 1.14. |
+| `size` | `number` | File size in bytes. Since 1.14. |
+| `modified` | `number` | Last modified timestamp in milliseconds since Unix epoch. Since 1.14. |
+
+### SearchFilesOptions
+
+Options for `Workspace:SearchFilesAsync`.
+
+| Field | Type | Description |
+|---|---|---|
+| `limit` | `number?` | Maximum number of matching paths to return (defaults to 100). Since 1.14. |
+
+### PickFileOptions
+
+Options for `Workspace:PickFileAsync`.
+
+| Field | Type | Description |
+|---|---|---|
+| `title` | `string?` | Native dialog title. Since 1.14. |
+| `multiple` | `boolean?` | Allow choosing multiple files. Since 1.14. |
+| `extensions` | `{ string }?` | Allowed file extensions without leading dots (e.g. `{ "json", "txt" }`). Since 1.14. |
+
+### PickDirectoryOptions
+
+Options for `Workspace:PickDirectoryAsync`.
+
+| Field | Type | Description |
+|---|---|---|
+| `title` | `string?` | Native dialog title. Since 1.14. |
+
+### WatchHandle
+
+An active filesystem watcher confined to the active workspace. Automatically closed when the owning plugin half reloads or stops.
+
+| Member | Type | Description |
+|---|---|---|
+| `:Close` | `() -> ()` | Stops watching the path and releases OS resources. Since 1.14. |
+| `.Changed` | `Signal<string>` | Fires with the workspace-relative path when a change is observed on disk. Since 1.14. |
+
+### ServerPluginFeatures
+
+Capabilities declared by a server-managed plugin.
+
+| Field | Type | Description |
+|---|---|---|
+| `server` | `boolean` | Runs server-side hooks or tools. Since 1.14. |
+| `tui` | `boolean` | Contributes TUI surfaces. Since 1.14. |
+| `rpc` | `boolean` | Exposes RPC endpoints. Since 1.14. |
+| `gui` | `boolean` | Contributes desktop/web GUI plugins. Since 1.14. |
+
+### ServerPluginInfo
+
+One server plugin entry returned by `Plugins:ListAsync` or `Plugins:CheckUpdatesAsync`.
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` | Plugin identifier. Since 1.14. |
+| `label` | `string` | Display label. Since 1.14. |
+| `source` | `string` | Origin kind (`builtin`, `package`, `local`, `sdk`, or server-provided kind). Since 1.14. |
+| `target` | `string?` | Package target specifier to pass to `Plugins:UpdateAsync`, when sourced from a package. Since 1.14. |
+| `version` | `string?` | Installed package version, when sourced from a package. Since 1.14. |
+| `outdated` | `boolean` | True when a newer package version is available. Since 1.14. |
+| `updating` | `boolean?` | True while the server is updating this package. Since 1.14. |
+| `state` | `string` | Runtime status (`active`, `failed`, or server-provided status). Since 1.14. |
+| `error` | `string?` | Failure description when `state` is `failed`. Since 1.14. |
+| `features` | `ServerPluginFeatures` | Capabilities declared by the plugin. Since 1.14. |
 
 ## plugin.toml
 

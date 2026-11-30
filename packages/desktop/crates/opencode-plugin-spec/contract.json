@@ -437,6 +437,12 @@
     { "name": "TabKind", "rust": true, "doc": "Whether a window tab holds a session or a new-session draft.", "values": [
       { "value": "session", "since": "1.14", "doc": "A session tab." },
       { "value": "draft", "since": "1.14", "doc": "A new-session draft tab." }
+    ] },
+    { "name": "WsState", "rust": true, "doc": "Where a plugin WebSocket connection stands.", "values": [
+      { "value": "connecting", "since": "1.14", "doc": "Dialing the server and performing the WebSocket handshake." },
+      { "value": "open", "since": "1.14", "doc": "Connected and ready to send and receive frames." },
+      { "value": "closing", "since": "1.14", "doc": "Close handshake in flight." },
+      { "value": "closed", "since": "1.14", "doc": "Disconnected." }
     ] }
   ],
   "types": [
@@ -503,6 +509,11 @@
       { "name": "Blur", "kind": "method", "sig": "() -> ()", "doc": "Takes keyboard focus from the field." },
       { "name": "SelectAll", "kind": "method", "sig": "() -> ()", "doc": "Selects the whole text." },
       { "name": "Focused", "kind": "method", "sig": "() -> boolean", "doc": "The field has keyboard focus." },
+      { "name": "Selection", "kind": "method", "sig": "() -> EditorSelection", "since": "1.14", "doc": "The current selection range in 0-based UTF-8 byte offsets." },
+      { "name": "SetSelection", "kind": "method", "sig": "(start: integer, stop: integer) -> ()", "since": "1.14", "doc": "Sets the selection range (or caret when start == stop) in 0-based UTF-8 byte offsets." },
+      { "name": "Insert", "kind": "method", "sig": "(text: string) -> ()", "since": "1.14", "doc": "Inserts text at the current caret or replaces the active selection, recording an undo step." },
+      { "name": "Undo", "kind": "method", "sig": "() -> ()", "since": "1.14", "doc": "Undoes the most recent edit." },
+      { "name": "Redo", "kind": "method", "sig": "() -> ()", "since": "1.14", "doc": "Redoes the most recently undone edit." },
       { "name": "Changed", "kind": "signal", "payload": "string", "doc": "Fires with the new text after each edit." },
       { "name": "Submitted", "kind": "signal", "payload": "string", "doc": "Fires with the text when the user presses Enter." },
       { "name": "FocusChanged", "kind": "signal", "payload": "boolean", "doc": "Fires as the field takes keyboard focus (true) or loses it (false)." },
@@ -701,6 +712,8 @@
       { "name": "disabled", "type": "boolean?", "doc": "Takes no typing." },
       { "name": "readOnly", "type": "boolean?", "doc": "Takes no typing but looks as usual, such as while what was typed is sent." },
       { "name": "multiline", "type": "boolean?", "doc": "Grows to more lines. Enter inserts a line break; Mod+Enter submits." },
+      { "name": "mono", "type": "boolean?", "since": "1.14", "doc": "Uses the monospace code font." },
+      { "name": "lineNumbers", "type": "boolean?", "since": "1.14", "doc": "Shows a synchronized line-number gutter beside a multiline code field." },
       { "name": "variant", "type": "FieldVariant?", "doc": "The look. Defaults to `default`." },
       { "name": "icon", "type": "IconName?", "since": "1.7", "doc": "An icon in the box before the text, as Desktop's `TextInput` `leadingIcon`: a search field's magnifying glass. The `default` variant only." },
       { "name": "clearable", "type": "boolean?", "since": "1.7", "doc": "A Clear button at the box's end that empties the field, as Desktop's `TextInput` `showClearButton`: set it while the field has text. The `default` variant only." },
@@ -1811,6 +1824,88 @@
       { "name": "added", "type": "integer", "since": "1.14", "doc": "Total added lines." },
       { "name": "removed", "type": "integer", "since": "1.14", "doc": "Total removed lines." },
       { "name": "dirty", "type": "boolean", "since": "1.14", "doc": "Whether any changed files exist." }
+    ] },
+    { "name": "EditorSelection", "kind": "record", "doc": "An editor's active selection range in 0-based UTF-8 byte offsets.", "fields": [
+      { "name": "start", "type": "integer", "since": "1.14", "doc": "0-based start UTF-8 byte offset (inclusive)." },
+      { "name": "stop", "type": "integer", "since": "1.14", "doc": "0-based end UTF-8 byte offset (exclusive)." }
+    ] },
+    { "name": "WsConnectOptions", "kind": "record", "rust": true, "doc": "Options for `WebSocket:Connect`.", "fields": [
+      { "name": "headers", "type": "{ [string]: string }?", "since": "1.14", "doc": "Additional HTTP headers sent on the upgrade handshake." },
+      { "name": "protocols", "type": "{ string }?", "since": "1.14", "doc": "WebSocket subprotocols requested via `Sec-WebSocket-Protocol`." }
+    ] },
+    { "name": "WsMessage", "kind": "record", "doc": "A frame received on a `WebSocketHandle`.", "fields": [
+      { "name": "text", "type": "string?", "since": "1.14", "doc": "UTF-8 payload when `binary` is false." },
+      { "name": "bytes", "type": "buffer?", "since": "1.14", "doc": "Raw payload bytes when `binary` is true." },
+      { "name": "binary", "type": "boolean", "since": "1.14", "doc": "True for a binary frame, false for a text frame." }
+    ] },
+    { "name": "WsClosed", "kind": "record", "doc": "Close details fired by `WebSocketHandle.Closed`.", "fields": [
+      { "name": "code", "type": "integer", "since": "1.14", "doc": "WebSocket close status code (e.g. 1000 for normal closure, 1006 for abnormal close)." },
+      { "name": "reason", "type": "string", "since": "1.14", "doc": "Close reason text, if any." }
+    ] },
+    { "name": "WsError", "kind": "record", "doc": "Error details fired by `WebSocketHandle.Error`.", "fields": [
+      { "name": "message", "type": "string", "since": "1.14", "doc": "Human-readable error description." }
+    ] },
+    { "name": "WebSocketHandle", "kind": "object", "doc": "A live client WebSocket connection supervised by the host. Automatically closed when the owning plugin half reloads or stops.", "members": [
+      { "name": "Send", "kind": "method", "sig": "(data: string | buffer) -> boolean", "since": "1.14", "doc": "Queues a text frame (for a string) or binary frame (for a buffer). Returns false when closing, closed, or full." },
+      { "name": "Close", "kind": "method", "sig": "(code: integer?, reason: string?) -> ()", "since": "1.14", "doc": "Initiates a clean WebSocket close handshake (defaults to code 1000)." },
+      { "name": "State", "kind": "method", "sig": "() -> WsState", "since": "1.14", "doc": "The connection's current lifecycle phase." },
+      { "name": "Opened", "kind": "signal", "payload": "()", "since": "1.14", "doc": "Fires once when the WebSocket handshake completes." },
+      { "name": "Message", "kind": "signal", "payload": "WsMessage", "since": "1.14", "doc": "Fires for each incoming text or binary frame." },
+      { "name": "Closed", "kind": "signal", "payload": "WsClosed", "since": "1.14", "doc": "Fires once when the connection closes." },
+      { "name": "Error", "kind": "signal", "payload": "WsError", "since": "1.14", "doc": "Fires when a connection or transport error occurs." }
+    ] },
+    { "name": "WriteFileOptions", "kind": "record", "rust": true, "doc": "Options for `Workspace:WriteFileAsync`.", "fields": [
+      { "name": "createDirs", "type": "boolean?", "since": "1.14", "doc": "Create missing parent directories inside the workspace before writing." }
+    ] },
+    { "name": "WriteFileResult", "kind": "record", "doc": "Outcome of `Workspace:WriteFileAsync`.", "fields": [
+      { "name": "ok", "type": "boolean", "since": "1.14", "doc": "True when the file was written atomically." },
+      { "name": "error", "type": "string?", "since": "1.14", "doc": "Why the write failed or was refused." }
+    ] },
+    { "name": "DirEntry", "kind": "record", "doc": "One directory entry returned by `Workspace:ListDirAsync`.", "fields": [
+      { "name": "name", "type": "string", "since": "1.14", "doc": "File or directory name." },
+      { "name": "path", "type": "string", "since": "1.14", "doc": "Workspace-relative path using `/` separators." },
+      { "name": "isDir", "type": "boolean", "since": "1.14", "doc": "True when the entry is a directory." },
+      { "name": "size", "type": "number", "since": "1.14", "doc": "File size in bytes (0 for directories)." },
+      { "name": "modified", "type": "number", "since": "1.14", "doc": "Last modified timestamp in milliseconds since Unix epoch." }
+    ] },
+    { "name": "StatResult", "kind": "record", "doc": "Metadata returned by `Workspace:StatAsync`.", "fields": [
+      { "name": "exists", "type": "boolean", "since": "1.14", "doc": "True when the path exists inside the active workspace." },
+      { "name": "isDir", "type": "boolean", "since": "1.14", "doc": "True when the path is a directory." },
+      { "name": "size", "type": "number", "since": "1.14", "doc": "File size in bytes." },
+      { "name": "modified", "type": "number", "since": "1.14", "doc": "Last modified timestamp in milliseconds since Unix epoch." }
+    ] },
+    { "name": "SearchFilesOptions", "kind": "record", "rust": true, "doc": "Options for `Workspace:SearchFilesAsync`.", "fields": [
+      { "name": "limit", "type": "integer?", "since": "1.14", "doc": "Maximum number of matching paths to return (defaults to 100)." }
+    ] },
+    { "name": "PickFileOptions", "kind": "record", "rust": true, "doc": "Options for `Workspace:PickFileAsync`.", "fields": [
+      { "name": "title", "type": "string?", "since": "1.14", "doc": "Native dialog title." },
+      { "name": "multiple", "type": "boolean?", "since": "1.14", "doc": "Allow choosing multiple files." },
+      { "name": "extensions", "type": "{ string }?", "since": "1.14", "doc": "Allowed file extensions without leading dots (e.g. `{ \"json\", \"txt\" }`)." }
+    ] },
+    { "name": "PickDirectoryOptions", "kind": "record", "rust": true, "doc": "Options for `Workspace:PickDirectoryAsync`.", "fields": [
+      { "name": "title", "type": "string?", "since": "1.14", "doc": "Native dialog title." }
+    ] },
+    { "name": "WatchHandle", "kind": "object", "doc": "An active filesystem watcher confined to the active workspace. Automatically closed when the owning plugin half reloads or stops.", "members": [
+      { "name": "Close", "kind": "method", "sig": "() -> ()", "since": "1.14", "doc": "Stops watching the path and releases OS resources." },
+      { "name": "Changed", "kind": "signal", "payload": "string", "since": "1.14", "doc": "Fires with the workspace-relative path when a change is observed on disk." }
+    ] },
+    { "name": "ServerPluginFeatures", "kind": "record", "doc": "Capabilities declared by a server-managed plugin.", "fields": [
+      { "name": "server", "type": "boolean", "since": "1.14", "doc": "Runs server-side hooks or tools." },
+      { "name": "tui", "type": "boolean", "since": "1.14", "doc": "Contributes TUI surfaces." },
+      { "name": "rpc", "type": "boolean", "since": "1.14", "doc": "Exposes RPC endpoints." },
+      { "name": "gui", "type": "boolean", "since": "1.14", "doc": "Contributes desktop/web GUI plugins." }
+    ] },
+    { "name": "ServerPluginInfo", "kind": "record", "doc": "One server plugin entry returned by `Plugins:ListAsync` or `Plugins:CheckUpdatesAsync`.", "fields": [
+      { "name": "id", "type": "string", "since": "1.14", "doc": "Plugin identifier." },
+      { "name": "label", "type": "string", "since": "1.14", "doc": "Display label." },
+      { "name": "source", "type": "string", "since": "1.14", "doc": "Origin kind (`builtin`, `package`, `local`, `sdk`, or server-provided kind)." },
+      { "name": "target", "type": "string?", "since": "1.14", "doc": "Package target specifier to pass to `Plugins:UpdateAsync`, when sourced from a package." },
+      { "name": "version", "type": "string?", "since": "1.14", "doc": "Installed package version, when sourced from a package." },
+      { "name": "outdated", "type": "boolean", "since": "1.14", "doc": "True when a newer package version is available." },
+      { "name": "updating", "type": "boolean?", "since": "1.14", "doc": "True while the server is updating this package." },
+      { "name": "state", "type": "string", "since": "1.14", "doc": "Runtime status (`active`, `failed`, or server-provided status)." },
+      { "name": "error", "type": "string?", "since": "1.14", "doc": "Failure description when `state` is `failed`." },
+      { "name": "features", "type": "ServerPluginFeatures", "since": "1.14", "doc": "Capabilities declared by the plugin." }
     ] }
   ],
   "context": {
@@ -2001,6 +2096,13 @@
       { "name": "OpenIn", "kind": "method", "sig": "(appId: string, path: string) -> ()", "doc": "Opens a path in one of those apps." },
       { "name": "Relative", "kind": "method", "sig": "(path: string, directory: string) -> string?", "doc": "A path inside a workspace folder, relative to it with `/` between parts; nil for a path outside it. A relative path stays as it is." },
       { "name": "OpenFile", "kind": "method", "sig": "(sessionId: string, path: string, options: OpenFileOptions?) -> ()", "doc": "Opens workspace file `path` in a tab of the session's side region, leaving the keyboard where it was." },
+      { "name": "WriteFileAsync", "kind": "method", "sig": "(path: string, content: string | buffer, opts: WriteFileOptions?) -> WriteFileResult", "yields": true, "since": "1.14", "doc": "Atomically writes text or binary content to a path confined within the active workspace." },
+      { "name": "ListDirAsync", "kind": "method", "sig": "(path: string?) -> { DirEntry }", "yields": true, "since": "1.14", "doc": "Lists entries in a directory confined within the active workspace (defaults to the workspace root)." },
+      { "name": "StatAsync", "kind": "method", "sig": "(path: string) -> StatResult", "yields": true, "since": "1.14", "doc": "Returns file metadata for a path confined within the active workspace." },
+      { "name": "SearchFilesAsync", "kind": "method", "sig": "(query: string, opts: SearchFilesOptions?) -> { string }", "yields": true, "since": "1.14", "doc": "Searches files in the active workspace using the host file index." },
+      { "name": "PickFileAsync", "kind": "method", "sig": "(opts: PickFileOptions?) -> { string }?", "yields": true, "since": "1.14", "doc": "Opens the native file picker and returns chosen path(s), or nil if cancelled." },
+      { "name": "PickDirectoryAsync", "kind": "method", "sig": "(opts: PickDirectoryOptions?) -> string?", "yields": true, "since": "1.14", "doc": "Opens the native folder picker and returns the chosen directory path, or nil if cancelled." },
+      { "name": "WatchPath", "kind": "method", "sig": "(path: string) -> WatchHandle", "since": "1.14", "doc": "Watches a file or directory confined within the active workspace for on-disk changes." },
       { "name": "FileChanged", "kind": "signal", "payload": "string", "doc": "Fires with a workspace path after it changes on disk." }
     ] },
     { "name": "Diff", "halves": ["window"], "doc": "Session changes for `ui.diffView` and read-only workspace change summaries.", "members": [
@@ -2103,6 +2205,14 @@
       { "name": "RelativeDay", "kind": "method", "sig": "(days: number) -> string?", "doc": "\"today\", \"yesterday\" or \"tomorrow\" for 0, -1 and 1 days from today, in the language. Nil for other days." },
       { "name": "List", "kind": "method", "sig": "(items: { string }) -> string", "doc": "Items joined as the language's long conjunction: \"a, b, and c\"." },
       { "name": "Changed", "kind": "signal", "payload": "LocaleInfo", "doc": "Fires as the interface language changes. Everything drawn redraws on its own; connect for state you keep." }
+    ] },
+    { "name": "WebSocket", "halves": ["window", "app"], "since": "1.14", "doc": "Client WebSocket connections off the UI thread.", "members": [
+      { "name": "Connect", "kind": "method", "sig": "(url: string, opts: WsConnectOptions?) -> WebSocketHandle", "since": "1.14", "doc": "Opens a WebSocket connection to a `ws://` or `wss://` URL." }
+    ] },
+    { "name": "Plugins", "halves": ["window", "app"], "since": "1.14", "doc": "Server plugin inventory and package update administration.", "members": [
+      { "name": "ListAsync", "kind": "method", "sig": "(dir: string?) -> { ServerPluginInfo }", "yields": true, "since": "1.14", "doc": "Lists plugins loaded by the active server (optionally scoped to `dir`). Returns an empty list if unsupported, offline, or failed." },
+      { "name": "CheckUpdatesAsync", "kind": "method", "sig": "(target: string?) -> { ServerPluginInfo }", "yields": true, "since": "1.14", "doc": "Checks one or all package plugins for available updates. Returns an empty list if unsupported, offline, or failed." },
+      { "name": "UpdateAsync", "kind": "method", "sig": "(targets: { string }) -> boolean", "yields": true, "since": "1.14", "doc": "Installs updates for the given package targets and reloads affected locations. Returns false when `targets` is empty, unsupported, offline, or failed." }
     ] }
   ],
   "events": [

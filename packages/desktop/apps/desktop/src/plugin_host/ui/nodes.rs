@@ -140,6 +140,9 @@ fn field(a: &mut NodeArgs) -> Result<El, String> {
         if a.string("variant") == Some("bare") {
             return Ok(bare_field(a, edit, plugin, index));
         }
+        if a.flag("multiline") || a.flag("lineNumbers") {
+            return Ok(super::code_field::build(a, edit, plugin, index, handed_keys(a)));
+        }
         let edit_plugin = plugin.clone();
         let mut input = rune_kit::TextInput::new(edit)
             .placeholder(a.string("placeholder").unwrap_or_default().to_owned())
@@ -159,6 +162,9 @@ fn field(a: &mut NodeArgs) -> Result<El, String> {
             input = input.large();
         } else if a.string("size") == Some("small") {
             input = input.height(24.0);
+        }
+        if a.flag("mono") {
+            input = input.text_style(TextStyle::new(13.0, 440.0).mono().lh(20.0));
         }
         if a.flag("secure") {
             input = input.secure();
@@ -229,7 +235,11 @@ fn bare_field(a: &NodeArgs, edit: &rune::TextEdit, plugin: String, index: usize)
     let pal = p(a);
     let handed = handed_keys(a);
     let (on_edit, on_change, on_submit, on_key) = (plugin.clone(), plugin.clone(), plugin.clone(), plugin);
-    let font = TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04);
+    let font = if a.flag("mono") {
+        TextStyle::new(13.0, 440.0).mono().lh(16.0)
+    } else {
+        TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04)
+    };
     let mut input = session_view::style::field(edit, font)
         .spellcheck(false)
         .placeholder(a.string("placeholder").unwrap_or_default().to_owned(), pal.faint)

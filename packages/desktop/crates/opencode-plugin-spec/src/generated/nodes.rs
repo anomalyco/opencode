@@ -294,6 +294,8 @@ pub static UI_FIELD_PROPS: PropsSpec = PropsSpec::new("UiFieldProps", Some(&UI_L
     PropSpec::new("disabled", PropType::Bool, false),
     PropSpec::new("readOnly", PropType::Bool, false),
     PropSpec::new("multiline", PropType::Bool, false),
+    PropSpec::new("mono", PropType::Bool, false),
+    PropSpec::new("lineNumbers", PropType::Bool, false),
     PropSpec::new("variant", PropType::Enum("FieldVariant"), false),
     PropSpec::new("icon", PropType::String, false),
     PropSpec::new("clearable", PropType::Bool, false),

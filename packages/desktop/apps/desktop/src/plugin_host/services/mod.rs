@@ -15,6 +15,7 @@ pub mod diag;
 mod i18n;
 pub mod images;
 mod net;
+mod plugins;
 pub mod power;
 #[cfg(feature = "office")]
 mod office;
@@ -27,6 +28,8 @@ pub(crate) mod tabs;
 mod ui;
 mod updater;
 mod watch;
+pub mod websocket;
+pub mod workspace;
 
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
@@ -65,6 +68,8 @@ pub use opencode_plugin_runtime::contribs::Held;
 /// and prompt endpoints (the half turned off, failed or reloaded).
 pub fn reap(half: &Half, keep_vm: Option<u64>) {
     process::reap(half, keep_vm);
+    websocket::reap(half, keep_vm);
+    workspace::reap(half, keep_vm);
     let gone: Vec<Held> = {
         let mut held = half.held.borrow_mut();
         let (keep, gone): (Vec<_>, Vec<_>) = held.drain(..).partition(|(vm, _)| Some(*vm) == keep_vm);
@@ -104,8 +109,11 @@ pub fn get(lua: &Lua, vmx: &Rc<Vmx>, name: &str) -> mlua::Result<Value> {
         "Http" => net::build(lua, vmx, name, &t)?,
         "Workspace" => {
             net::build(lua, vmx, name, &t)?;
+            workspace::build(lua, vmx, &t)?;
             super::native::build(lua, vmx, name, &t)?;
         }
+        "WebSocket" => websocket::build(lua, vmx, &t)?,
+        "Plugins" => plugins::build(lua, vmx, &t)?,
         "Process" => process::build(lua, vmx, &t)?,
         "Store" | "Contracts" | "Console" => store::build(lua, vmx, name, &t)?,
         "Diagnostics" => diag::build(lua, vmx, &t)?,
@@ -133,6 +141,8 @@ pub fn get(lua: &Lua, vmx: &Rc<Vmx>, name: &str) -> mlua::Result<Value> {
 /// The host's async functions, made with the VM (they need its `Host`).
 pub fn asyncs(host: &Host<'_>, t: &Table, half: &Rc<Half>) -> mlua::Result<()> {
     net::asyncs(host, t, half)?;
+    workspace::asyncs(host, t, half)?;
+    plugins::asyncs(host, t, half)?;
     process::asyncs(host, t, half)?;
     diag::asyncs(host, t, half)?;
     #[cfg(feature = "office")]
@@ -243,6 +253,45 @@ pub fn editor(lua: &Lua, vmx: &Rc<Vmx>, initial: Option<String>) -> mlua::Result
     method(lua, &methods, "Focused", move |_, ()| {
         cx::read(Dep::Editor(p.clone(), index));
         Ok(super::editors::focused(&p, index))
+    })?;
+    let p = id.clone();
+    method(lua, &methods, "Selection", move |lua, ()| {
+        cx::read(Dep::Editor(p.clone(), index));
+        let (start, stop) = super::editors::selection(&p, index);
+        let sel = lua.create_table()?;
+        sel.raw_set("start", start as i64)?;
+        sel.raw_set("stop", stop as i64)?;
+        Ok(sel)
+    })?;
+    let p = id.clone();
+    method(lua, &methods, "SetSelection", move |_, (start, stop): (i64, i64)| {
+        let a = usize::try_from(start.max(0)).unwrap_or(usize::MAX);
+        let b = usize::try_from(stop.max(0)).unwrap_or(usize::MAX);
+        if super::editors::set_selection(&p, index, a, b) {
+            cx::ask(&p, cx::Request::Redraw);
+        }
+        Ok(())
+    })?;
+    let p = id.clone();
+    method(lua, &methods, "Insert", move |_, text: String| {
+        if super::editors::insert(&p, index, &text) {
+            cx::ask(&p, cx::Request::EditorChanged(index));
+        }
+        Ok(())
+    })?;
+    let p = id.clone();
+    method(lua, &methods, "Undo", move |_, ()| {
+        if super::editors::undo(&p, index) {
+            cx::ask(&p, cx::Request::EditorChanged(index));
+        }
+        Ok(())
+    })?;
+    let p = id.clone();
+    method(lua, &methods, "Redo", move |_, ()| {
+        if super::editors::redo(&p, index) {
+            cx::ask(&p, cx::Request::EditorChanged(index));
+        }
+        Ok(())
     })?;
     methods.raw_set("Changed", signal(lua, vmx, &format!("editor.{index}.Changed"))?)?;
     methods.raw_set("Submitted", signal(lua, vmx, &format!("editor.{index}.Submitted"))?)?;

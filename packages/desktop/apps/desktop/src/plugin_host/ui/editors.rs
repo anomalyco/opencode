@@ -100,13 +100,73 @@ pub fn select_all(plugin: &str, index: usize) {
     });
 }
 
-pub fn set_selection(plugin: &str, index: usize, anchor: usize, focus: usize) {
-    with(|e| {
-        if let Some(edit) = e.borrow_mut().get_mut(&(plugin.to_owned(), index)) {
-            edit.set_selection(anchor, focus);
-        }
-    });
-    bump();
+pub fn selection(plugin: &str, index: usize) -> (usize, usize) {
+    with(|e| e.borrow().get(&(plugin.to_owned(), index)).map(TextEdit::range))
+        .flatten()
+        .unwrap_or((0, 0))
+}
+
+pub fn set_selection(plugin: &str, index: usize, anchor: usize, focus: usize) -> bool {
+    let changed = with(|e| {
+        let mut editors = e.borrow_mut();
+        let Some(edit) = editors.get_mut(&(plugin.to_owned(), index)) else { return false };
+        let before = (edit.anchor, edit.focus);
+        edit.set_selection(anchor, focus);
+        before != (edit.anchor, edit.focus)
+    })
+    .unwrap_or(false);
+    if changed {
+        bump();
+    }
+    changed
+}
+
+pub fn insert(plugin: &str, index: usize, text: &str) -> bool {
+    let changed = with(|e| {
+        let mut editors = e.borrow_mut();
+        let Some(edit) = editors.get_mut(&(plugin.to_owned(), index)) else { return false };
+        let before_text = edit.text.clone();
+        let before_sel = (edit.anchor, edit.focus);
+        edit.insert(text);
+        before_text != edit.text || before_sel != (edit.anchor, edit.focus)
+    })
+    .unwrap_or(false);
+    if changed {
+        bump();
+    }
+    changed
+}
+
+pub fn undo(plugin: &str, index: usize) -> bool {
+    let changed = with(|e| {
+        let mut editors = e.borrow_mut();
+        let Some(edit) = editors.get_mut(&(plugin.to_owned(), index)) else { return false };
+        let before_text = edit.text.clone();
+        let before_sel = (edit.anchor, edit.focus);
+        edit.undo();
+        before_text != edit.text || before_sel != (edit.anchor, edit.focus)
+    })
+    .unwrap_or(false);
+    if changed {
+        bump();
+    }
+    changed
+}
+
+pub fn redo(plugin: &str, index: usize) -> bool {
+    let changed = with(|e| {
+        let mut editors = e.borrow_mut();
+        let Some(edit) = editors.get_mut(&(plugin.to_owned(), index)) else { return false };
+        let before_text = edit.text.clone();
+        let before_sel = (edit.anchor, edit.focus);
+        edit.redo();
+        before_text != edit.text || before_sel != (edit.anchor, edit.focus)
+    })
+    .unwrap_or(false);
+    if changed {
+        bump();
+    }
+    changed
 }
 
 /// Returns `(start, end, len, composing, focused)` in UTF-8 bytes for `plugin`'s editor `index`.

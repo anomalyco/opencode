@@ -227,6 +227,45 @@ fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, tx: &mut Tx
                 }
             });
         }
+        Request::PickFile { options, multiple, done } => {
+            let done = RefCell::new(Some(done));
+            if multiple {
+                tx.open_files(options, move |_: &mut App, res, _: &mut Tx| {
+                    if let Some(done) = done.borrow_mut().take() {
+                        let out = match res {
+                            Ok(Some(paths)) if !paths.is_empty() => Data::List(
+                                paths.into_iter().map(|p| Data::String(p.to_string_lossy().into_owned())).collect(),
+                            ),
+                            _ => Data::Nil,
+                        };
+                        done.complete(out);
+                    }
+                });
+            } else {
+                tx.open_file(options, move |_: &mut App, res, _: &mut Tx| {
+                    if let Some(done) = done.borrow_mut().take() {
+                        let out = match res {
+                            Ok(Some(path)) => Data::List(vec![Data::String(path.to_string_lossy().into_owned())]),
+                            _ => Data::Nil,
+                        };
+                        done.complete(out);
+                    }
+                });
+            }
+        }
+        Request::PickDirectory { options, done } => {
+            let done = RefCell::new(Some(done));
+            tx.open_folder(options, move |_: &mut App, res, _: &mut Tx| {
+                if let Some(done) = done.borrow_mut().take() {
+                    let out = match res {
+                        Ok(Some(path)) => Data::String(path.to_string_lossy().into_owned()),
+                        _ => Data::Nil,
+                    };
+                    done.complete(out);
+                }
+            });
+        }
+        Request::EditorChanged(index) => crate::plugin_host::input_changed(app, plugin, index, tx),
         Request::Dev { name, value } => services::diag::apply(app, &name, value, tx),
         Request::ServersChanged => crate::plugin_host::servers_changed(app, tx),
         Request::SetModelBadges { vm, badges } => {

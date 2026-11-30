@@ -32,5 +32,7 @@ pub mod svg;
 pub mod tasks;
 pub mod theme;
 pub mod ui_nodes;
+pub mod watcher;
+pub mod websocket;
 
 pub use contribs::Kind;

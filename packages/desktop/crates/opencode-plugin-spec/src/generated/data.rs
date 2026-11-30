@@ -1344,3 +1344,61 @@ pub struct DiffSummary {
     pub dirty: bool,
 }
 impl_record!(DiffSummary, ["sessionId", "status", "source", "files", "added", "removed", "dirty"], [], []);
+
+/// Options for `WebSocket:Connect`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct WsConnectOptions {
+    /// Additional HTTP headers sent on the upgrade handshake.
+    pub headers: Option<BTreeMap<String, String>>,
+    /// WebSocket subprotocols requested via `Sec-WebSocket-Protocol`.
+    #[serde(default, deserialize_with = "crate::lenient::opt_seq")]
+    pub protocols: Option<Vec<String>>,
+}
+impl_record!(WsConnectOptions, ["headers", "protocols"], [], []);
+
+/// Options for `Workspace:WriteFileAsync`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct WriteFileOptions {
+    /// Create missing parent directories inside the workspace before writing.
+    pub create_dirs: Option<bool>,
+}
+impl_record!(WriteFileOptions, ["createDirs"], [], []);
+
+/// Options for `Workspace:SearchFilesAsync`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct SearchFilesOptions {
+    /// Maximum number of matching paths to return (defaults to 100).
+    pub limit: Option<i64>,
+}
+impl_record!(SearchFilesOptions, ["limit"], [], []);
+
+/// Options for `Workspace:PickFileAsync`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct PickFileOptions {
+    /// Native dialog title.
+    pub title: Option<String>,
+    /// Allow choosing multiple files.
+    pub multiple: Option<bool>,
+    /// Allowed file extensions without leading dots (e.g. `{ "json", "txt" }`).
+    #[serde(default, deserialize_with = "crate::lenient::opt_seq")]
+    pub extensions: Option<Vec<String>>,
+}
+impl_record!(PickFileOptions, ["title", "multiple", "extensions"], [], []);
+
+/// Options for `Workspace:PickDirectoryAsync`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct PickDirectoryOptions {
+    /// Native dialog title.
+    pub title: Option<String>,
+}
+impl_record!(PickDirectoryOptions, ["title"], [], []);

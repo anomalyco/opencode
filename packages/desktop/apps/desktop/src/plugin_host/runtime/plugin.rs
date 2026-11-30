@@ -42,6 +42,10 @@ pub struct Half {
     pub catalogs: Rc<RefCell<crate::plugin_host::Catalogs>>,
     /// Supervised processes (`Process:Spawn` and `Process:RunAsync`) owned by this half.
     pub procs: Rc<opencode_plugin_runtime::process::service::Procs>,
+    /// Live client WebSockets (`WebSocket:Connect`) owned by this half.
+    pub sockets: Rc<opencode_plugin_runtime::websocket::WebSockets>,
+    /// Workspace-confined filesystem watchers (`Workspace:WatchPath`) owned by this half.
+    pub watchers: Rc<opencode_plugin_runtime::watcher::Watchers>,
     /// What the half holds of the host's process-wide services (display locks, prompt
     /// listeners), by VM, let go with the half.
     pub held: RefCell<Vec<(u64, crate::plugin_host::services::Held)>>,
@@ -74,6 +78,8 @@ impl Half {
             reads: RefCell::default(),
             catalogs: Rc::default(),
             procs: Rc::default(),
+            sockets: Rc::default(),
+            watchers: Rc::default(),
             held: RefCell::default(),
             epoch: Cell::new(0),
             seen: RefCell::default(),

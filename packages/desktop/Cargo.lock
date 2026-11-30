@@ -3646,6 +3646,7 @@ dependencies = [
  "harness-log",
  "libc",
  "mlua",
+ "net-trust",
  "notify",
  "opencode-i18n",
  "opencode-kit",
@@ -3661,6 +3662,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "toml_edit",
+ "tungstenite",
  "windows-sys 0.61.2",
 ]
 

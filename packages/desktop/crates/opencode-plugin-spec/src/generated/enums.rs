@@ -858,3 +858,17 @@ string_enum! {
         Draft = "draft",
     }
 }
+
+string_enum! {
+    /// Where a plugin WebSocket connection stands.
+    pub enum WsState {
+        /// Dialing the server and performing the WebSocket handshake.
+        Connecting = "connecting",
+        /// Connected and ready to send and receive frames.
+        Open = "open",
+        /// Close handshake in flight.
+        Closing = "closing",
+        /// Disconnected.
+        Closed = "closed",
+    }
+}
