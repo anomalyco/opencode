@@ -289,7 +289,8 @@ export const OpenAIPlugin = define({
         // ChatGPT-plan tokens only authorize codex-eligible models, and the
         // subscription covers usage, so hide the rest and zero the cost.
         models.update(model.providerID, model.id, (draft) => {
-          if (!chatgpt) return
+          // Voice never uses a ChatGPT token, so leave realtime models enabled and priced for an OpenAI API key.
+          if (!chatgpt || draft.type === "realtime") return
           if (plan.current) {
             if (plan.current.has(draft.id)) draft.cost = []
             else draft.enabled = false

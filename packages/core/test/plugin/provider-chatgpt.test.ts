@@ -897,6 +897,16 @@ describe("ChatGPTPlugin", () => {
         })
         for (const id of ["gpt-5.5", "gpt-6-sol", "gpt-7"])
           catalog.models.update(Provider.ID.openai, Model.ID.make(id), () => {})
+        catalog.models.update(Provider.ID.openai, Model.ID.make("gpt-live-1.1"), (model) => {
+          model.type = "realtime"
+          model.cost = [
+            {
+              input: Money.USDPerMillionTokens.make(4),
+              output: Money.USDPerMillionTokens.make(16),
+              cache: { read: Money.USDPerMillionTokens.zero, write: Money.USDPerMillionTokens.zero },
+            },
+          ]
+        })
       })
       yield* credentials.create({
         integrationID: Integration.ID.make("openai"),
@@ -920,6 +930,11 @@ describe("ChatGPTPlugin", () => {
           .map((model) => model.id)
           .sort(),
       ).toEqual([Model.ID.make("gpt-6-sol"), Model.ID.make("gpt-7")])
+      const realtime = (yield* models.available(["realtime"])).filter(
+        (model) => model.providerID === Provider.ID.openai,
+      )
+      expect(realtime.map((model) => model.id)).toEqual([Model.ID.make("gpt-live-1.1")])
+      expect(realtime[0]?.cost[0]?.input).toBe(Money.USDPerMillionTokens.make(4))
     }),
   )
 

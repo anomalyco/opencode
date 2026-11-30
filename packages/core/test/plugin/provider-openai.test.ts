@@ -159,6 +159,16 @@ describe("OpenAIPlugin", () => {
             },
           ]
         })
+        catalog.models.update(Provider.ID.openai, Model.ID.make("gpt-live-1.1"), (model) => {
+          model.type = "realtime"
+          model.cost = [
+            {
+              input: Money.USDPerMillionTokens.make(4),
+              output: Money.USDPerMillionTokens.make(16),
+              cache: { read: Money.USDPerMillionTokens.zero, write: Money.USDPerMillionTokens.zero },
+            },
+          ]
+        })
       })
       yield* credentials.create({
         integrationID: Integration.ID.make("openai"),
@@ -220,6 +230,11 @@ describe("OpenAIPlugin", () => {
       const images = (yield* models.available(["image"])).filter((model) => model.providerID === Provider.ID.openai)
       expect(images.map((model) => model.id)).toEqual([Model.ID.make("gpt-image-2")])
       expect(images[0]?.cost).toEqual([])
+      const realtime = (yield* models.available(["realtime"])).filter(
+        (model) => model.providerID === Provider.ID.openai,
+      )
+      expect(realtime.map((model) => model.id)).toEqual([Model.ID.make("gpt-live-1.1")])
+      expect(realtime[0]?.cost[0]?.input).toBe(Money.USDPerMillionTokens.make(4))
     }),
   )
 
@@ -237,6 +252,16 @@ describe("OpenAIPlugin", () => {
           catalog.models.update(Provider.ID.openai, Model.ID.make(id), () => {})
         catalog.models.update(Provider.ID.openai, Model.ID.make("gpt-image-2"), (model) => {
           model.type = "image"
+        })
+        catalog.models.update(Provider.ID.openai, Model.ID.make("gpt-live-1.1"), (model) => {
+          model.type = "realtime"
+          model.cost = [
+            {
+              input: Money.USDPerMillionTokens.make(4),
+              output: Money.USDPerMillionTokens.make(16),
+              cache: { read: Money.USDPerMillionTokens.zero, write: Money.USDPerMillionTokens.zero },
+            },
+          ]
         })
       })
       yield* credentials.create({
@@ -264,6 +289,11 @@ describe("OpenAIPlugin", () => {
       expect(yield* enabled("gpt-7")).toBe(false)
       const images = (yield* models.available(["image"])).filter((model) => model.providerID === Provider.ID.openai)
       expect(images.map((model) => model.id)).toEqual([Model.ID.make("gpt-image-2")])
+      const realtime = (yield* models.available(["realtime"])).filter(
+        (model) => model.providerID === Provider.ID.openai,
+      )
+      expect(realtime.map((model) => model.id)).toEqual([Model.ID.make("gpt-live-1.1")])
+      expect(realtime[0]?.cost[0]?.input).toBe(Money.USDPerMillionTokens.make(4))
       expect(required(yield* models.get(Provider.ID.openai, Model.ID.make("gpt-6-sol"))).cost).toEqual([])
 
       lists.current = { "openai-codex": ["gpt-7"] }

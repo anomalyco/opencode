@@ -4,12 +4,19 @@ import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
 import { Model } from "@opencode/core/model"
 import { ModelsDev } from "@opencode/core/models-dev"
+import { Plugin } from "@opencode/core/plugin"
+import { PluginHost } from "@opencode/core/plugin/host"
+import { ModelsDevPlugin } from "@opencode/core/plugin/models-dev"
+import { OpenAIPlugin } from "@opencode/core/plugin/provider/openai"
 import { Provider } from "@opencode/core/provider"
 import { Voice } from "@opencode/core/voice"
 import { Effect, Layer } from "effect"
 import { HttpClient, type HttpClientRequest, HttpClientResponse } from "effect/http"
 import { TestClock } from "effect/testing"
+import { withEnv } from "./fixture/env"
+import { drain } from "./lib/clock"
 import { testEffect } from "./lib/effect"
+import { PluginTestLayer } from "./plugin/fixture"
 
 const it = testEffect(Layer.empty)
 
@@ -389,4 +396,98 @@ it.effect("offers hosted GPT-Live only while its config leaves it on, at the URL
     yield* start("gpt-live-1", opencode, requests, [...others, dev])
     expect(requests.map((req) => req.url)).toEqual(["https://console.dev.example/inference/openai/v1/live/sessions"])
   }),
+)
+
+testEffect(PluginTestLayer).effect(
+  "offers OpenAI voice models and uses the API key while Codex OAuth is active",
+  () =>
+    withEnv({ OPENAI_API_KEY: "sk-env" }, () =>
+      Effect.gen(function* () {
+        const plugin = yield* Plugin.Service
+        const credentials = yield* Credential.Service
+        const requests: HttpClientRequest.HttpClientRequest[] = []
+        const voices = [voice("gpt-live-1.1", "GPT-Live 1.1", "live", "2026-11-19")]
+        const catalog = ModelsDev.Service.of({
+          get: () =>
+            Effect.succeed([
+              {
+                info: {
+                  id: Provider.ID.openai,
+                  name: "OpenAI",
+                  activation: "auto",
+                  package: "@opencode/ai/providers/openai",
+                  settings: { baseURL: "https://api.openai.com/v1" },
+                },
+                models: [
+                  Model.Info.default(Provider.ID.openai, Model.ID.make("gpt-5.6-sol")),
+                  { ...Model.Info.default(Provider.ID.openai, Model.ID.make("gpt-live-1.1")), type: "realtime" as const },
+                ],
+                voices,
+                environment: ["OPENAI_API_KEY"],
+                subscriptions: { "openai-codex": ["gpt-5.6-sol"] },
+              },
+            ]),
+          refresh: () => Effect.void,
+        })
+        const provideCatalog = Effect.provideService(ModelsDev.Service, catalog)
+        yield* ModelsDevPlugin.effect(yield* PluginHost.make(plugin, ModelsDevPlugin.id)).pipe(provideCatalog)
+        yield* OpenAIPlugin.effect(yield* PluginHost.make(plugin, OpenAIPlugin.id)).pipe(provideCatalog)
+
+        const executor = RequestExecutor.Service.of({
+          execute: (req) =>
+            Effect.sync(() => {
+              requests.push(req)
+              return HttpClientResponse.fromWeb(req, Response.json({ transport: { sdp: "v=0\r\no=answer\r\n" } }))
+            }),
+        })
+        const voiceService = yield* Voice.Service.pipe(
+          Effect.provide(
+            Voice.layer.pipe(
+              Layer.provide(
+                Layer.merge(
+                  Layer.succeed(ModelsDev.Service, catalog),
+                  Layer.succeed(RequestExecutor.Service, executor),
+                ),
+              ),
+            ),
+          ),
+        )
+
+        // Expired token: resolving it triggers refresh and fails if Voice ever tries to use OAuth.
+        const codex = yield* credentials.create({
+          integrationID: Integration.ID.make("openai"),
+          value: Credential.OAuth.make({
+            type: "oauth",
+            methodID: Integration.MethodID.make("chatgpt-browser"),
+            access: "codex-token",
+            refresh: "refresh",
+            expires: 1,
+            metadata: { accountID: "acct_123" },
+          }),
+        })
+        yield* credentials.activate(codex.id)
+        yield* drain
+
+        const listed = yield* voiceService.models()
+        expect(listed.models).toEqual([
+          {
+            model: "gpt-live-1.1",
+            name: "gpt-live-1.1",
+            engine: "openai-live",
+            provider: "openai",
+            transports: ["webrtc"],
+            available: true,
+          },
+        ])
+
+        yield* voiceService.session({ model: "gpt-live-1.1", transport: { type: "webrtc", sdp: "v=0" } })
+        expect(
+          requests.map((req): (string | undefined)[] => [
+            req.url,
+            req.headers.authorization,
+            req.headers["chatgpt-account-id"],
+          ]),
+        ).toEqual([["https://api.openai.com/v1/live/sessions", "Bearer sk-env", undefined]])
+      }),
+    ),
 )
