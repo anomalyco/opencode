@@ -34,6 +34,8 @@ export interface Events {
    * owner decides how to stop.
    */
   readonly closed: (failure: Failure) => Effect.Effect<void>
+  /** A request found the session expired. Return true when the owner already recovered it. */
+  readonly expired?: Effect.Effect<boolean>
   /** A catalog changed: the server said so, or the connection was torn down and every catalog emptied. */
   readonly changed: (kind: Kind) => Effect.Effect<void>
   /**
@@ -202,6 +204,7 @@ export function make(input: Input): Connection {
     Effect.gen(function* () {
       if (current()?.client !== client) return
       yield* Effect.logInfo("mcp session expired, reconnecting", { server: input.spec.name })
+      if (input.events.expired && (yield* input.events.expired)) return
       yield* stop
       yield* start
     }).pipe(input.lock)

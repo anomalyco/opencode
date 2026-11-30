@@ -5,7 +5,21 @@ import type { Mcp } from "@opencode/schema/mcp"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { httpFetch } from "@opencode/util/effect/app-node-platform"
-import { Cause, Context, Deferred, Effect, Exit, Fiber, FiberSet, Latch, Layer, Schema, Scope, Semaphore, Stream } from "effect"
+import {
+  Cause,
+  Context,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  FiberSet,
+  Latch,
+  Layer,
+  Schema,
+  Scope,
+  Semaphore,
+  Stream,
+} from "effect"
 import { FetchHttpClient } from "effect/http"
 import { ChildProcessSpawner } from "effect/process/ChildProcessSpawner"
 import { KeyedMutex } from "../effect/keyed-mutex.js"
@@ -52,21 +66,22 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Mc
  * Each mapping below names every field of what it keys, so a new field fails to compile until it is
  * keyed or left out on purpose with `null`.
  */
-export const key = (
-  input: Omit<McpConnection.Spec, "name" | "directory" | "target"> &
-    (
-      | {
-          readonly config: Mcp.RemoteConfig
-          /** The active OAuth credential's ID, which a token refresh keeps and a sign-in replaces. */
-          readonly credential: string | undefined
-        }
-      | {
-          readonly config: Mcp.LocalConfig
-          /** The directory the server runs in, as `McpStdio.resolveCwd` resolves it for the spawn. */
-          readonly cwd: string
-        }
-    ),
-) => {
+type RemoteKey = Omit<McpConnection.Spec, "name" | "directory" | "target"> & {
+  readonly config: Mcp.RemoteConfig
+  /** The active OAuth credential's ID, which a token refresh keeps and a sign-in replaces. */
+  readonly credential: string | undefined
+}
+
+type LocalKey = Omit<McpConnection.Spec, "name" | "directory" | "target"> & {
+  readonly config: Mcp.LocalConfig
+  /** The directory the server runs in, as `McpStdio.resolveCwd` resolves it for the spawn. */
+  readonly cwd: string
+}
+
+export const key = (input: RemoteKey | LocalKey) => catalogKey(input)
+
+/** A saved catalog may use a local server's tools from another directory as a fallback until its first listing. */
+export const catalogKey = (input: RemoteKey | (Omit<LocalKey, "cwd"> & { readonly cwd?: string })) => {
   const spec = {
     clientInfo: input.clientInfo ?? null,
     skills: input.skills ?? false,
@@ -114,7 +129,7 @@ export const key = (
     plane: "host",
     command: input.config.command,
     // Where the configured `cwd` resolves to, so equal paths written differently still match.
-    cwd: input.cwd,
+    cwd: input.cwd ?? null,
     environment: fingerprint(input.config.environment),
     // Decides how this Location exposes the tools, not how the connection behaves.
     codemode: null,
