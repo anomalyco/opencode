@@ -5,9 +5,10 @@
 //! low-similarity modified file), or `Symlink`, compresses all patch/replace payloads in one Zstd
 //! frame, and writes the final self-verifying `.ocpatch` file.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use crate::format::{self, DEFAULT_FILE_MODE, DIFF_WINDOW_LOG, Entry, FORMAT_NAME, MAGIC, PatchManifest};
@@ -16,10 +17,42 @@ const IO_BUF_BYTES: usize = 64 * 1024;
 const DEFAULT_ZSTD_LEVEL: i32 = 19;
 const DEFAULT_MIN_PATCH_BYTES: u64 = 4096;
 const DEFAULT_SCAN_CHUNK_BYTES: usize = 4 * 1024 * 1024;
+/// Minimum length of an identical span skipped past `bidiff` suffix sorting.
+/// Large enough to avoid fragmenting code sections while skipping unchanged runtime bodies
+/// (e.g. the ~260–300 MiB `opencode-cli` binary), including shifted regions preceding trailing
+/// Authenticode or Mach-O code signatures.
+const MIN_SKIP_SPAN_BYTES: usize = 1024 * 1024;
+const EXPAND_BLOCK_BYTES: usize = 64 * 1024;
+/// 16-bit Gear mask triggers an average of one content-defined anchor per 64 KiB, invariant to
+/// arbitrary byte shifts.
+const GEAR_ANCHOR_MASK: u64 = (1u64 << 16) - 1;
+const ANCHOR_FINGERPRINT_LEN: usize = 64;
+/// Chunk size for emitting zero-diff identical `Match` records so skipped spans do not force
+/// `bidiff::Translator` to allocate a single buffer as large as the entire skipped region.
+const IDENTICAL_MATCH_CHUNK_BYTES: usize = 1024 * 1024;
+const MIN_BIDIFF_SEGMENT_BYTES: usize = 64;
+
+const fn make_gear_table() -> [u64; 256] {
+    let mut table = [0u64; 256];
+    let mut state: u64 = 0x243f_6a88_85a3_08d3;
+    let mut i = 0usize;
+    while i < 256 {
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        table[i] = z ^ (z >> 31);
+        i += 1;
+    }
+    table
+}
+
+const GEAR: [u64; 256] = make_gear_table();
 
 #[derive(Clone, Debug)]
 pub struct DiffOptions {
     pub zstd_level: i32,
+    pub zstd_threads: Option<u32>,
     pub sort_partitions: usize,
     pub scan_chunk_size: Option<usize>,
     pub min_patch_bytes: u64,
@@ -31,6 +64,7 @@ impl Default for DiffOptions {
     fn default() -> Self {
         Self {
             zstd_level: DEFAULT_ZSTD_LEVEL,
+            zstd_threads: None,
             sort_partitions: 1,
             scan_chunk_size: Some(DEFAULT_SCAN_CHUNK_BYTES),
             min_patch_bytes: DEFAULT_MIN_PATCH_BYTES,
@@ -198,9 +232,21 @@ fn build_patch_files(
     encoder
         .window_log(DIFF_WINDOW_LOG)
         .map_err(|e| format!("could not set zstd window_log: {e}"))?;
-    if let Ok(threads) = std::thread::available_parallelism() {
-        let workers = u32::try_from(threads.get().min(8)).unwrap_or(1);
-        encoder.multithread(workers).ok();
+    match opts.zstd_threads {
+        Some(workers) if workers > 1 => {
+            encoder
+                .multithread(workers)
+                .map_err(|e| format!("could not enable {workers} zstd threads: {e}"))?;
+        }
+        Some(_) => {}
+        None => {
+            let workers = std::thread::available_parallelism()
+                .map(|n| u32::try_from(n.get().min(8)).unwrap_or(1))
+                .unwrap_or(1);
+            if workers > 1 {
+                encoder.multithread(workers).ok();
+            }
+        }
     }
 
     let mut entries = Vec::with_capacity(new_tree.entries.len());
@@ -246,8 +292,8 @@ fn build_patch_files(
                         .map_err(|e| format!("could not read {}: {e}", old_same.full.display()))?;
                     let new_bytes = fs::read(&new_file.full)
                         .map_err(|e| format!("could not read {}: {e}", new_file.full.display()))?;
-                    let mut raw_patch = Vec::new();
-                    bidiff::simple_diff_with_params(&old_bytes, &new_bytes, &mut raw_patch, diff_params)
+                    let mut raw_patch = Vec::with_capacity(new_bytes.len().saturating_add(4096));
+                    diff_file_bytes(&old_bytes, &new_bytes, &mut raw_patch, diff_params)
                         .map_err(|e| format!("bidiff failed for {rel}: {e}"))?;
                     let payload_size = raw_patch.len() as u64;
                     if patch_is_worthwhile(&raw_patch, new_file.size) {
@@ -319,6 +365,314 @@ fn build_patch_files(
     stats.patch_file_bytes = patch_bytes;
     stats.patch_sha256 = patch_sha;
     Ok(stats)
+}
+
+#[derive(Clone, Copy, Debug)]
+struct IdenticalSpan {
+    old_start: usize,
+    new_start: usize,
+    len: usize,
+}
+
+/// Computes a standard `bidiff` stream while skipping large unchanged spans (>= 1 MiB, aligned
+/// or byte-shifted) so `divsufsort` and `BsdiffIterator` only index and scan changed regions.
+fn diff_file_bytes(
+    old_bytes: &[u8],
+    new_bytes: &[u8],
+    out: &mut Vec<u8>,
+    diff_params: &bidiff::DiffParams,
+) -> io::Result<()> {
+    let spans = find_identical_spans(old_bytes, new_bytes);
+    if spans.is_empty() {
+        return bidiff::simple_diff_with_params(old_bytes, new_bytes, out, diff_params);
+    }
+
+    let mut writer = bidiff::enc::Writer::new(out)?;
+    let mut translator = bidiff::Translator::new(old_bytes, new_bytes, |control| writer.write(control));
+    let mut emitted_any = false;
+    let mut old_cursor = 0usize;
+    let mut new_cursor = 0usize;
+
+    for span in spans {
+        emit_diff_segment(
+            &mut translator,
+            &mut emitted_any,
+            old_bytes,
+            new_bytes,
+            old_cursor..span.old_start,
+            new_cursor..span.new_start,
+            diff_params,
+        )?;
+        emit_identical_span(&mut translator, &mut emitted_any, span.old_start, span.new_start, span.len)?;
+        old_cursor = span.old_start + span.len;
+        new_cursor = span.new_start + span.len;
+    }
+    emit_diff_segment(
+        &mut translator,
+        &mut emitted_any,
+        old_bytes,
+        new_bytes,
+        old_cursor..old_bytes.len(),
+        new_cursor..new_bytes.len(),
+        diff_params,
+    )?;
+    translator.close()?;
+    Ok(())
+}
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+/// Locates a maximal-coverage monotone sequence of non-overlapping identical spans (>= 1 MiB)
+/// using content-defined 64-byte Gear anchors (~1 per 64 KiB). Shift-invariant so unchanged
+/// bodies remain skipped even when an earlier section grows/shrinks and a fresh Authenticode or
+/// Mach-O signature is written at EOF.
+fn find_identical_spans(old: &[u8], new: &[u8]) -> Vec<IdenticalSpan> {
+    if old.len() < MIN_SKIP_SPAN_BYTES || new.len() < MIN_SKIP_SPAN_BYTES {
+        return Vec::new();
+    }
+
+    let est_anchors = (old.len() >> 16).saturating_add(64);
+    let mut old_anchors: HashMap<u64, Option<usize>> = HashMap::with_capacity(est_anchors);
+    let mut fp: u64 = 0;
+    let mut last_hash: Option<u64> = None;
+    for (i, &b) in old.iter().enumerate() {
+        fp = (fp << 1).wrapping_add(GEAR[usize::from(b)]);
+        if i + 1 >= ANCHOR_FINGERPRINT_LEN && (fp & GEAR_ANCHOR_MASK) == 0 {
+            let start = i + 1 - ANCHOR_FINGERPRINT_LEN;
+            let h = fnv1a_64(&old[start..start + ANCHOR_FINGERPRINT_LEN]);
+            if last_hash == Some(h) {
+                old_anchors.insert(h, None);
+                continue;
+            }
+            last_hash = Some(h);
+            old_anchors
+                .entry(h)
+                .and_modify(|slot| *slot = None)
+                .or_insert(Some(start));
+        }
+    }
+
+    let mut candidates: Vec<IdenticalSpan> = Vec::new();
+    let mut new_min = 0usize;
+    let mut j = 0usize;
+    let mut warm_until = ANCHOR_FINGERPRINT_LEN - 1;
+    fp = 0;
+
+    while j < new.len() {
+        fp = (fp << 1).wrapping_add(GEAR[usize::from(new[j])]);
+        if j >= warm_until && (fp & GEAR_ANCHOR_MASK) == 0 {
+            let new_anchor = j + 1 - ANCHOR_FINGERPRINT_LEN;
+            let h = fnv1a_64(&new[new_anchor..new_anchor + ANCHOR_FINGERPRINT_LEN]);
+            if let Some(&Some(old_anchor)) = old_anchors.get(&h)
+                && old[old_anchor..old_anchor + ANCHOR_FINGERPRINT_LEN]
+                    == new[new_anchor..new_anchor + ANCHOR_FINGERPRINT_LEN]
+            {
+                let (old_start, new_start) = expand_backward(old, new, old_anchor, new_anchor, new_min);
+                let (old_end, new_end) = expand_forward(
+                    old,
+                    new,
+                    old_anchor + ANCHOR_FINGERPRINT_LEN,
+                    new_anchor + ANCHOR_FINGERPRINT_LEN,
+                );
+                let len = new_end - new_start;
+                if len >= MIN_SKIP_SPAN_BYTES {
+                    candidates.push(IdenticalSpan { old_start, new_start, len });
+                    new_min = new_end;
+                }
+                let _ = old_end;
+                j = new_end;
+                fp = 0;
+                warm_until = j.saturating_add(ANCHOR_FINGERPRINT_LEN - 1);
+                continue;
+            }
+        }
+        j += 1;
+    }
+
+    select_monotone_spans(candidates)
+}
+
+fn expand_backward(old: &[u8], new: &[u8], mut old_pos: usize, mut new_pos: usize, new_floor: usize) -> (usize, usize) {
+    while old_pos >= EXPAND_BLOCK_BYTES
+        && new_pos >= new_floor + EXPAND_BLOCK_BYTES
+        && old[old_pos - EXPAND_BLOCK_BYTES..old_pos] == new[new_pos - EXPAND_BLOCK_BYTES..new_pos]
+    {
+        old_pos -= EXPAND_BLOCK_BYTES;
+        new_pos -= EXPAND_BLOCK_BYTES;
+    }
+    while old_pos > 0 && new_pos > new_floor && old[old_pos - 1] == new[new_pos - 1] {
+        old_pos -= 1;
+        new_pos -= 1;
+    }
+    (old_pos, new_pos)
+}
+
+fn expand_forward(old: &[u8], new: &[u8], mut old_pos: usize, mut new_pos: usize) -> (usize, usize) {
+    while old_pos + EXPAND_BLOCK_BYTES <= old.len()
+        && new_pos + EXPAND_BLOCK_BYTES <= new.len()
+        && old[old_pos..old_pos + EXPAND_BLOCK_BYTES] == new[new_pos..new_pos + EXPAND_BLOCK_BYTES]
+    {
+        old_pos += EXPAND_BLOCK_BYTES;
+        new_pos += EXPAND_BLOCK_BYTES;
+    }
+    while old_pos < old.len() && new_pos < new.len() && old[old_pos] == new[new_pos] {
+        old_pos += 1;
+        new_pos += 1;
+    }
+    (old_pos, new_pos)
+}
+
+/// Selects the highest-total-length subsequence of candidate spans (already disjoint and sorted
+/// by `new_start`) that is also strictly non-overlapping and monotone in `old_start`.
+fn select_monotone_spans(candidates: Vec<IdenticalSpan>) -> Vec<IdenticalSpan> {
+    let n = candidates.len();
+    if n <= 1 {
+        return candidates;
+    }
+    let mut best_weight = vec![0usize; n];
+    let mut prev: Vec<Option<usize>> = vec![None; n];
+    let mut best_end = 0usize;
+    for i in 0..n {
+        let mut w = candidates[i].len;
+        let mut p = None;
+        for j in 0..i {
+            if candidates[j].old_start + candidates[j].len <= candidates[i].old_start {
+                let cand_w = best_weight[j].saturating_add(candidates[i].len);
+                if cand_w > w {
+                    w = cand_w;
+                    p = Some(j);
+                }
+            }
+        }
+        best_weight[i] = w;
+        prev[i] = p;
+        if w > best_weight[best_end] {
+            best_end = i;
+        }
+    }
+    let mut chosen = Vec::new();
+    let mut cur = Some(best_end);
+    while let Some(idx) = cur {
+        chosen.push(candidates[idx]);
+        cur = prev[idx];
+    }
+    chosen.reverse();
+    chosen
+}
+
+fn ensure_zero_anchor<F>(
+    translator: &mut bidiff::Translator<'_, F, io::Error>,
+    emitted_any: &mut bool,
+    first_old_start: usize,
+) -> io::Result<()>
+where
+    F: FnMut(&bidiff::Control<'_>) -> io::Result<()>,
+{
+    if !*emitted_any && first_old_start > 0 {
+        // bidiff::Translator assumes the first Match begins at old offset 0; anchor at 0 so it
+        // emits a seek of +first_old_start before reading from old[first_old_start..].
+        translator.translate(bidiff::Match {
+            add_old_start: 0,
+            add_new_start: 0,
+            add_length: 0,
+            copy_end: 0,
+        })?;
+        *emitted_any = true;
+    }
+    Ok(())
+}
+
+fn emit_identical_span<F>(
+    translator: &mut bidiff::Translator<'_, F, io::Error>,
+    emitted_any: &mut bool,
+    old_start: usize,
+    new_start: usize,
+    len: usize,
+) -> io::Result<()>
+where
+    F: FnMut(&bidiff::Control<'_>) -> io::Result<()>,
+{
+    if len == 0 {
+        return Ok(());
+    }
+    ensure_zero_anchor(translator, emitted_any, old_start)?;
+    let mut off = 0usize;
+    while off < len {
+        let chunk = (len - off).min(IDENTICAL_MATCH_CHUNK_BYTES);
+        translator.translate(bidiff::Match {
+            add_old_start: old_start + off,
+            add_new_start: new_start + off,
+            add_length: chunk,
+            copy_end: new_start + off + chunk,
+        })?;
+        *emitted_any = true;
+        off += chunk;
+    }
+    Ok(())
+}
+
+fn emit_diff_segment<F>(
+    translator: &mut bidiff::Translator<'_, F, io::Error>,
+    emitted_any: &mut bool,
+    old_bytes: &[u8],
+    new_bytes: &[u8],
+    old_range: Range<usize>,
+    new_range: Range<usize>,
+    diff_params: &bidiff::DiffParams,
+) -> io::Result<()>
+where
+    F: FnMut(&bidiff::Control<'_>) -> io::Result<()>,
+{
+    if new_range.is_empty() {
+        return Ok(());
+    }
+    ensure_zero_anchor(translator, emitted_any, old_range.start)?;
+    if old_range.is_empty() {
+        *emitted_any = true;
+        return translator.translate(bidiff::Match {
+            add_old_start: old_range.start,
+            add_new_start: new_range.start,
+            add_length: 0,
+            copy_end: new_range.end,
+        });
+    }
+    if old_range.len() == new_range.len() && new_range.len() < MIN_BIDIFF_SEGMENT_BYTES {
+        *emitted_any = true;
+        return translator.translate(bidiff::Match {
+            add_old_start: old_range.start,
+            add_new_start: new_range.start,
+            add_length: new_range.len(),
+            copy_end: new_range.end,
+        });
+    }
+    if old_range.len() < MIN_BIDIFF_SEGMENT_BYTES || new_range.len() < MIN_BIDIFF_SEGMENT_BYTES {
+        *emitted_any = true;
+        return translator.translate(bidiff::Match {
+            add_old_start: old_range.start,
+            add_new_start: new_range.start,
+            add_length: 0,
+            copy_end: new_range.end,
+        });
+    }
+    bidiff::diff(
+        &old_bytes[old_range.clone()],
+        &new_bytes[new_range.clone()],
+        diff_params,
+        |mut m| {
+            m.add_old_start += old_range.start;
+            m.add_new_start += new_range.start;
+            m.copy_end += new_range.start;
+            *emitted_any = true;
+            translator.translate(m)
+        },
+    )
 }
 
 /// Uncompressed `bidiff` streams contain `add` byte deltas (`new - old`) whose length is roughly
