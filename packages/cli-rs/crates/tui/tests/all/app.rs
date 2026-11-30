@@ -188,13 +188,20 @@ fn run(recording: &Recording) -> (bool, String) {
                 app.mouse(MouseEventKind::Down(MouseButton::Right), *x, *y);
                 app.mouse(MouseEventKind::Up(MouseButton::Right), *x, *y);
             }
+            Step::Hover { hover: [x, y] } => {
+                app.render();
+                app.hover(*x, *y);
+            }
             Step::Event { event } => memory.emit(event),
             Step::Release { release } => memory.release(release),
             Step::Wait { wait } => {
                 app.wait_until(Duration::from_millis(*wait), || false);
                 app.advance(Duration::from_millis(*wait));
             }
-            Step::Drag { drag: [from, to] } => app.drag((from[0], from[1]), (to[0], to[1])),
+            Step::Drag { drag: [from, to] } => {
+                app.render();
+                app.drag((from[0], from[1]), (to[0], to[1]));
+            }
             Step::Ide { ide: message } => {
                 let ide = ide.as_ref().expect("an ide step needs `ide` in the scenario");
                 app.wait_until(UNTIL, || ide.initialized());

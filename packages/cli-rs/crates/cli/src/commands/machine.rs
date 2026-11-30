@@ -383,6 +383,14 @@ mod tests {
                 "id": "pro",
                 "status": { "type": "incompatible", "reason": { "type": "protocol-mismatch", "worker": 2, "server": 3 } },
             },
+            {
+                "id": "newer",
+                "status": { "type": "incompatible", "reason": { "type": "protocol-mismatch", "worker": 4, "server": 3 } },
+            },
+            {
+                "id": "bad",
+                "status": { "type": "incompatible", "reason": { "type": "protocol-error" } },
+            },
         ]))
         .unwrap();
         assert_eq!(
@@ -392,6 +400,8 @@ mod tests {
                 "laptop  offline",
                 "worker  unpaired",
                 "pro     incompatible  worker speaks protocol 2, this server needs 3; update opencode-worker on that machine",
+                "newer   incompatible  worker speaks protocol 4, this server needs 3; update OpenCode on this server",
+                "bad     incompatible  worker sent a first message this server can't read; update opencode-worker on that machine",
             ]
             .join("\n")
         );
