@@ -38,13 +38,12 @@ export function MediaStrip(props: {
   const more = () => `+${props.items.length - count()} more`
   const reserve = () => `+${props.items.length} more`.length + 3
   const count = createMemo(() => {
-    // Each tile takes its width plus a one-cell gap; all but the last item leave room for the "+N more" tile.
+    // Each tile takes its width plus a one-cell gap. When not all fit, those shown leave room for the "+N more" tile.
     let used = -1
-    const end = props.items.findIndex((item, index) => {
-      used += tileWidth(item) + 1
-      return used + (index < props.items.length - 1 ? reserve() : 0) > props.width
-    })
-    return end === -1 ? props.items.length : Math.max(1, end)
+    const ends = props.items.map((item) => (used += tileWidth(item) + 1))
+    if (used <= props.width) return props.items.length
+    const hidden = ends.findIndex((end) => end + reserve() > props.width)
+    return Math.max(1, hidden)
   })
   // A lone tile that does not fit shrinks to the space beside the "+N more" tile.
   const room = () => Math.max(4, props.width - (count() < props.items.length ? reserve() : 0))
