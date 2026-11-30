@@ -1,11 +1,12 @@
 //! Assistant text and streaming Markdown.
 
-use opencode_api::generated::{SessionMessageAssistant, SessionMessageAssistantText};
+use opencode_api::generated::{AbsolutePath, LocationRef, SessionMessageAssistant, SessionMessageAssistantText};
 use opentui::widget::Markdown;
 
 use super::super::find::FindPartId;
 use super::super::find_view::FindMarkdown;
-use super::list::Context;
+use super::images::Images;
+use super::list::{Context, RowEvent};
 use crate::features::session_links::{self, Links};
 use crate::prelude::*;
 
@@ -17,14 +18,40 @@ pub struct TextPart {
     _links: Rc<Links>,
     find: FindMarkdown,
     streaming: Cell<bool>,
+    /// The videos the text names, under it, while the transcript shows media.
+    images: Images,
+    /// The files whose existence this part asked about.
+    asked: RefCell<std::collections::HashSet<String>>,
+    /// Renders the part's row again once a check finds a file it names.
+    found: Rc<dyn Fn(&Tui)>,
+    key: Rc<Cell<Option<opencode_store::MessageKey>>>,
 }
 
 impl TextPart {
     pub fn new(cx: &Context<'_>) -> Self {
         let markdown = opencode_ui::markdown::view(cx.app, cx.theme, cx.syntax, cx.renderers, cx.conceal, true);
         let links = session_links::attach(cx.tui, &markdown, cx.renderers);
-        let root = View::new(cx.app).padding_edge(Edge::Left, 3).shrink(0.0).child(&markdown);
-        Self { root, markdown, _links: links, find: FindMarkdown::default(), streaming: Cell::new(true) }
+        let body = View::new(cx.app).padding_edge(Edge::Left, 3).shrink(0.0).child(&markdown);
+        let images = Images::new(cx, 3);
+        let root = View::new(cx.app).column().shrink(0.0).child(&body).child(images.root());
+        let (key, events) = (Rc::new(Cell::new(None)), cx.events.clone());
+        let row = key.clone();
+        let found: Rc<dyn Fn(&Tui)> = Rc::new(move |_: &Tui| {
+            if let Some(key) = row.get() {
+                events.send(RowEvent::Switched(key));
+            }
+        });
+        Self {
+            root,
+            markdown,
+            _links: links,
+            find: FindMarkdown::default(),
+            streaming: Cell::new(true),
+            images,
+            asked: RefCell::default(),
+            found,
+            key,
+        }
     }
 
     pub fn root(&self) -> &View {
@@ -91,6 +118,31 @@ impl TextPart {
         }
         if !text.is_empty() {
             self.find.sync(cx, &self.markdown, &self._links, &message.id.0, FindPartId::Text(ordinal), text);
+        }
+        self.show_media(cx, message, ordinal);
+    }
+
+    /// The existing videos this text names, once the reply has finished (`SessionMedia` under `TextPart`).
+    fn show_media(&self, cx: &Context<'_>, message: &SessionMessageAssistant, ordinal: usize) {
+        self.key.set(cx.lookup.key(&message.id.0));
+        let items = match cx.directory.filter(|_| cx.rich_media && message.time.completed.is_some()) {
+            Some(directory) => {
+                let location = LocationRef { directory: AbsolutePath(directory.to_owned()), workspace_id: None };
+                let exists = |file: &str, location: &LocationRef| {
+                    crate::media::checks::exists(cx.tui, file, location, &self.asked, &self.found)
+                };
+                let prefix = format!("{}:text:{ordinal}:", message.id.0);
+                crate::media::model::reply_media(message, &location, &crate::media::mentioned(cx.tui, &exists))
+                    .into_iter()
+                    .filter(|item| item.id.starts_with(&prefix))
+                    .collect()
+            }
+            None => Vec::new(),
+        };
+        if cx.rich_media {
+            self.images.update_media(cx, items);
+        } else {
+            self.images.root().visible(false);
         }
     }
 }

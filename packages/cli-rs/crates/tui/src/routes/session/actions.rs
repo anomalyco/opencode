@@ -94,6 +94,13 @@ impl Inner {
                     && prompt_available()
             }))
         };
+        let media = {
+            let session = self.session.clone();
+            Condition::when(bind!(tui, |tui| {
+                matches!(&*tui.route(), Route::Session { id } if *id == session)
+                    && crate::media::has_media(&tui, &session)
+            }))
+        };
         let commands = vec![
             command("session.rename", "Rename session", Inner::rename).palette().slash(slash("rename", true)),
             command("session.timeline", "Jump to message", Inner::timeline).palette().slash(slash("timeline", false)),
@@ -114,6 +121,7 @@ impl Inner {
                 .palette()
                 .slash(slash("export", false)),
             command("session.parent", "Go to parent session", Inner::parent).enabled(child),
+            command("session.media.view", "View media", Inner::media).palette().enabled(media),
         ];
         let bindings: Vec<String> = commands.iter().filter_map(|command| command.id.clone()).collect();
         for layer in [KeymapLayer::global(commands), KeymapLayer::default().bindings(bindings)] {
@@ -122,6 +130,15 @@ impl Inner {
                 Err(error) => log::error!("session actions keymap layer: {error}"),
             }
         }
+    }
+
+    /// `session.media.view`: the viewer over the session's media, each file once, at the last.
+    fn media(&self, tui: &Tui, _: Option<&str>) {
+        let Some(tui) = tui.weak().upgrade() else { return };
+        tui.dialogs.clear();
+        let gallery = crate::media::gallery(&tui, &self.session);
+        let (items, index) = crate::media::model::viewer_media(&gallery, None);
+        crate::media::viewer::open(&tui, items, index, Default::default());
     }
 
     /// `session.rename`: the dialog from the palette or a key; `/rename <title>` renames at once, and a bare

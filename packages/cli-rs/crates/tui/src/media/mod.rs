@@ -1,5 +1,6 @@
 //! Rich media (`packages/tui/src/component/media`, `context/media.tsx`), behind the `rich_media` feature flag.
 
+pub mod checks;
 pub mod files;
 pub mod model;
 pub mod seek;
@@ -40,6 +41,8 @@ pub struct Media {
     /// The scroll boxes tiles may sit in, by widget id: a tile's share counts only what they show.
     scrolls: RefCell<Vec<(u32, WeakWidget)>>,
     durations: RefCell<HashMap<String, Duration>>,
+    /// Whether the files replies name exist, by server path.
+    pub(crate) checks: RefCell<HashMap<String, checks::Check>>,
     pub(crate) viewer: RefCell<Option<Rc<viewer::Viewer>>>,
 }
 
@@ -61,6 +64,7 @@ impl Media {
             expiry: Cell::new(None),
             scrolls: RefCell::default(),
             durations: RefCell::default(),
+            checks: RefCell::default(),
             viewer: RefCell::default(),
         }
     }
@@ -315,6 +319,16 @@ pub fn open_gallery(tui: &Rc<Tui>, session: &SessionID, item: Option<&MediaItem>
 /// Every image and video of the session's loaded transcript, in order, without the reverted and queued messages it
 /// hides.
 pub fn gallery(tui: &Tui, session: &SessionID) -> Vec<MediaItem> {
+    collect(tui, session, usize::MAX)
+}
+
+/// Whether the session shows any media: what `session.media.view` needs. It stops at the first message with some.
+pub fn has_media(tui: &Tui, session: &SessionID) -> bool {
+    tui.rich_media() && !collect(tui, session, 1).is_empty()
+}
+
+/// The gallery up to its first `limit` messages with media.
+fn collect(tui: &Tui, session: &SessionID, limit: usize) -> Vec<MediaItem> {
     let local = tui.startup.args.local;
     tui.data.read(|state| {
         let info = state.session(session);
@@ -328,9 +342,29 @@ pub fn gallery(tui: &Tui, session: &SessionID) -> Vec<MediaItem> {
                 let id = message.id();
                 !queued.contains(id) && boundary.as_ref().is_none_or(|boundary| id < boundary.as_str())
             })
-            .flat_map(|message| model::message_media(message, location.as_ref(), local))
+            .map(|message| {
+                let mut items = model::message_media(message, location.as_ref(), local);
+                if let (SessionMessageInfo::Assistant(reply), Some(location)) = (message, location.as_ref()) {
+                    items.extend(model::reply_media(
+                        reply,
+                        location,
+                        &mentioned(tui, &|file, _| checks::found(tui, file)),
+                    ));
+                }
+                items
+            })
+            .filter(|items| !items.is_empty())
+            .take(limit)
+            .flatten()
             .collect()
     })
+}
+
+/// The mentions of this TUI: `~/` paths name this machine's home while the server runs here.
+pub fn mentioned<'a>(tui: &Tui, exists: &'a dyn Fn(&str, &LocationRef) -> bool) -> model::Mentioned<'a> {
+    static HOME: std::sync::LazyLock<String> = std::sync::LazyLock::new(opencode_local::paths::home);
+    let home = (tui.startup.args.local && !HOME.is_empty()).then_some(HOME.as_str());
+    model::Mentioned { home, exists }
 }
 
 /// `useRichMedia`: the `rich_media` flag, from the TUI's own config, its channel (`OPENCODE_TUI_CHANNEL`, else

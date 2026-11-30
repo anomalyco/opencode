@@ -228,6 +228,134 @@ fn collected_media_matches_typescript() {
     }
 }
 
+const TOKENS: &[&str] = &[
+    "see",
+    "out.mp4",
+    "./clips/a.MOV",
+    "/abs/b.m4v",
+    "~/c.mp4",
+    "C:\\v\\d.mp4",
+    "file:///tmp/e%20f.mp4",
+    "file://host/g.mp4",
+    "file:///README.md#.mp4",
+    "FILE:///C:/x/y.mp4",
+    "https://x.com/h.mp4",
+    "*.mp4",
+    "a?.mp4",
+    "demo(1).mp4",
+    "(i.mp4)",
+    "**j.mp4**",
+    "k.mp4.",
+    "--output=l.mp4",
+    "\\\\server\\share\\m.mp4",
+    "media:n.mp4",
+    "n.webm",
+    "it's",
+    "o.mp4,",
+    "’p.mp4",
+    "é.mp4",
+    "q.mov。",
+    "r.mp4…",
+    "bad%ZZ.mp4",
+    "s t.mp4",
+    "-i",
+    "x\\y.mp4",
+    "//proto/rel.mp4",
+    "a=b=c.mp4",
+];
+
+/// A generated line of a reply: tokens, some in backticks, quotes or links.
+fn reply_line(rng: &mut Rng) -> String {
+    let words: Vec<String> = (0..1 + rng.below(7))
+        .map(|_| {
+            let token = *rng.pick(TOKENS);
+            match rng.below(9) {
+                0 => format!("`{token} {}`", rng.pick(TOKENS)),
+                1 => format!("\"{token}\""),
+                2 => format!("'{token}'"),
+                3 => format!("[label]({token})"),
+                4 => format!("[label](<{token} {}>)", rng.pick(TOKENS)),
+                5 => format!("[l]({token} \"title\")"),
+                6 => format!("x\"{token}"),
+                _ => token.to_owned(),
+            }
+        })
+        .collect();
+    words.join(*rng.pick(&[" ", "  ", "\t", ", "]))
+}
+
+/// The videos a reply names are exactly TypeScript's, in its order, for POSIX, Windows and UNC sessions.
+#[test]
+fn reply_mentions_match_typescript() {
+    let mut rng = Rng::new(13);
+    let cases: Vec<(String, &str, Option<&str>)> = (0..600)
+        .map(|_| {
+            let text = (0..1 + rng.below(3)).map(|_| reply_line(&mut rng)).collect::<Vec<_>>().join("\n");
+            let directory = *rng.pick(&["/work", "C:\\work", "\\\\wsl.localhost\\Ubuntu\\home"]);
+            (text, directory, (rng.below(2) == 0).then_some("/home/me"))
+        })
+        .collect();
+    let values: Vec<Value> = cases
+        .iter()
+        .map(|(text, directory, home)| json!({ "text": text, "directory": directory, "home": home }))
+        .collect();
+    let Some(expected) = typescript("mentions", &values) else { return };
+    // The generator must reach the parser's branches: most replies name some video, and many name several.
+    let named = expected.iter().filter(|videos| videos.as_array().unwrap().len() > 1).count();
+    assert!(named > cases.len() / 3, "only {named} generated replies name several videos");
+    for ((text, directory, home), expected) in cases.iter().zip(expected) {
+        let actual: Vec<Value> = media::mentioned_videos(text, directory, *home)
+            .into_iter()
+            .map(|(file, mime)| json!([file, mime]))
+            .collect();
+        assert_eq!(Value::Array(actual), expected, "{text:?} in {directory}");
+    }
+}
+
+/// A finished reply shows the existing videos its text parts name, each file once, numbered as TypeScript numbers
+/// them; a reply still running shows none.
+#[test]
+fn reply_media_matches_typescript() {
+    let mut rng = Rng::new(17);
+    let location = json!({ "directory": "/work" });
+    let existing =
+        ["/work/out.mp4", "/abs/b.m4v", "/work/clips/a.MOV", "/home/me/c.mp4", "/work/demo(1).mp4", "/work/s t.mp4"];
+    let cases: Vec<Value> = (0..300)
+        .map(|index| {
+            let parts: Vec<Value> = (0..1 + rng.below(3))
+                .map(|_| json!({ "type": "text", "id": "p", "text": reply_line(&mut rng) }))
+                .collect();
+            let mut time = json!({ "created": 2000 });
+            if rng.below(4) > 0 {
+                time["completed"] = json!(3000);
+            }
+            let message = json!({
+                "id": format!("msg_{index}"), "type": "assistant", "agent": "build", "model": { "id": "m", "providerID": "p" },
+                "time": time, "content": parts,
+                "tokens": { "input": 1, "output": 1, "reasoning": 0, "cache": { "read": 0, "write": 0 } }, "cost": 0,
+            });
+            json!({ "messages": [message], "location": location, "home": "/home/me", "existing": existing })
+        })
+        .collect();
+    let Some(expected) = typescript("replies", &cases) else { return };
+    let shown = expected.iter().filter(|items| !items.as_array().unwrap().is_empty()).count();
+    assert!(shown > cases.len() / 4, "only {shown} generated replies show a video");
+    let location: LocationRef = serde_json::from_value(location).unwrap();
+    let exists = |file: &str, _: &LocationRef| existing.contains(&file);
+    let mentioned = media::Mentioned { home: Some("/home/me"), exists: &exists };
+    for (case, expected) in cases.iter().zip(expected) {
+        let SessionMessageInfo::Assistant(message) = serde_json::from_value(case["messages"][0].clone()).unwrap()
+        else {
+            unreachable!()
+        };
+        let actual: Vec<Value> = media::reply_media(&message, &location, &mentioned)
+            .iter()
+            .map(|item| json!({ "id": item.id, "mime": item.mime, "uri": item.uri, "name": item.name }))
+            .collect();
+        assert_eq!(Value::Array(actual), expected, "{}", case["messages"][0]);
+    }
+}
+
 /// Durations and poster times are TypeScript's, from zero to past an hour.
 #[test]
 fn durations_and_posters_match_typescript() {
@@ -475,6 +603,47 @@ fn a_tile_opens_the_viewer_over_the_session_media() {
     let (x, y) = h.find("▶ 0:0");
     h.app.click(x, y);
     let screen = h.wait_for("2 of 3");
+    assert!(screen.contains("clip.mp4"), "{screen}");
+}
+
+/// A finished reply's text shows the server videos it names, once a listing finds them, and `session.media.view` opens
+/// the viewer over the session's media at its last item.
+#[test]
+fn a_reply_shows_the_videos_it_names_and_the_viewer_lists_them() {
+    let reply = json!({
+        "id": "msg_2", "type": "assistant", "agent": "build", "model": { "id": "m", "providerID": "p" },
+        "time": { "created": 2000, "completed": 3000 }, "finish": "stop",
+        "tokens": { "input": 1, "output": 1, "reasoning": 0, "cache": { "read": 0, "write": 0 } }, "cost": 0,
+        "content": [{ "type": "text", "id": "t", "text": "Rendered `out/clip.mp4` and out/missing.mp4." }],
+    });
+    let messages = [user("msg_1", 1000, "Render it"), reply];
+    let fake = Fake::new(move |seen| {
+        let path = format!("/api/session/{ID}");
+        match (seen.method.as_str(), seen.path.as_str()) {
+            ("GET", "/api/session") => (200, json!({ "data": [], "cursor": {} })),
+            ("GET", p) if p == path => (200, json!({ "data": support::session(ID, "Media") })),
+            ("GET", p) if p == format!("{path}/message") => {
+                (200, json!({ "data": messages.iter().rev().cloned().collect::<Vec<_>>(), "cursor": {} }))
+            }
+            ("GET", "/api/fs/list") => (
+                200,
+                json!({ "location": { "directory": "/work" }, "data": [{ "path": "out/clip.mp4", "type": "file" }] }),
+            ),
+            _ => support::base(seen, "/work"),
+        }
+    });
+    let home = opencode_util::temp::tempdir().unwrap();
+    let deps = Deps {
+        config: support::config(Info { animations: Some(false), ..rich() }),
+        route: Route::Session { id: opencode_api::generated::SessionID(ID.into()) },
+        roots: support::roots(support::paths(home.path()), "test"),
+        ..support::deps(Arc::new(fake))
+    };
+    let h = support::mount(100, 30, deps);
+    let screen = h.wait_for("video · clip.mp4");
+    assert!(!screen.contains("missing.mp4 ") && screen.contains("Rendered"), "{screen}");
+    h.dispatch("session.media.view");
+    let screen = h.wait_for("1 of 1");
     assert!(screen.contains("clip.mp4"), "{screen}");
 }
 

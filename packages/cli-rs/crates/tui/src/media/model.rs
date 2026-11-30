@@ -237,6 +237,309 @@ fn item(id: String, mime: &str, uri: String, name: Option<String>, source: Optio
     })
 }
 
+/// `MentionedFiles`: what checks the videos a finished reply names.
+pub struct Mentioned<'a> {
+    /// This machine's home directory, for `~/` paths, when the server runs here.
+    pub home: Option<&'a str>,
+    /// Whether a server file exists. Asking may start a check.
+    pub exists: &'a dyn Fn(&str, &LocationRef) -> bool,
+}
+
+/// The existing videos a finished reply's text parts name, each file once at its first mention, with ids
+/// `<message>:text:<part>:<mention>`.
+pub fn reply_media(
+    message: &opencode_api::generated::SessionMessageAssistant,
+    location: &LocationRef,
+    mentioned: &Mentioned<'_>,
+) -> Vec<MediaItem> {
+    if message.time.completed.is_none() {
+        return Vec::new();
+    }
+    let mut named = std::collections::HashSet::new();
+    let texts = message.content.iter().filter_map(|part| match part {
+        SessionMessageAssistantContentItem::Text(text) => Some(text),
+        _ => None,
+    });
+    texts
+        .enumerate()
+        .flat_map(|(part, text)| {
+            let videos = mentioned_videos(&text.text, &location.directory.0, mentioned.home);
+            let mut items = Vec::new();
+            for (index, (file, mime)) in videos.into_iter().enumerate() {
+                if !named.insert(file.clone()) || !(mentioned.exists)(&file, location) {
+                    continue;
+                }
+                items.push(MediaItem {
+                    id: format!("{}:text:{part}:{index}", message.id.0),
+                    kind: MediaKind::Video,
+                    mime: mime.to_owned(),
+                    uri: file_url(&file),
+                    name: Some(Flavor::of(&file).basename(&file).to_owned()),
+                    path: None,
+                    source: None,
+                    location: Some(location.clone()),
+                });
+            }
+            items
+        })
+        .collect()
+}
+
+/// `mentionedVideos`: the playable videos `text` names, deduplicated with the first mention first, as server paths in
+/// the flavor of `directory`: absolute paths, `file://` URLs, `~/` paths given `home`, and paths relative to
+/// `directory`. Most replies name no video, and only the lines that do are scanned.
+pub fn mentioned_videos(text: &str, directory: &str, home: Option<&str>) -> Vec<(String, &'static str)> {
+    let flavor = Flavor::of(directory);
+    let mut files: Vec<String> = Vec::new();
+    for line in text.split('\n').filter(|line| names_video(line)) {
+        for mention in mentions(line) {
+            if let Some(file) = mention_path(&mention, flavor, home) {
+                let file = flavor.resolve(&[directory, &file]);
+                if !files.contains(&file) {
+                    files.push(file);
+                }
+            }
+        }
+    }
+    // A UNC path, as in a session under `\\\\wsl.localhost`, has no file URL this terminal reads.
+    files
+        .into_iter()
+        .filter_map(|file| {
+            let mime = media_mime(&file, flavor).filter(|mime| PLAYABLE.contains(mime))?;
+            (!file.starts_with("\\\\")).then_some((file, mime))
+        })
+        .collect()
+}
+
+/// `PLAYABLE_EXTENSION`: `.mp4`, `.mov` or `.m4v` anywhere in the line, in any case.
+fn names_video(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    [".mp4", ".mov", ".m4v"].iter().any(|extension| lower.contains(extension))
+}
+
+/// JavaScript's `\s` under the `u` flag.
+fn js_space(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}')
+        || matches!(c, '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}')
+}
+
+/// `[\p{L}\p{N}_]`.
+fn word_char(c: char) -> bool {
+    static WORD: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^[\p{L}\p{N}_]$").expect("a valid class"));
+    c == '_' || c.is_ascii_alphanumeric() || (!c.is_ascii() && WORD.is_match(c.encode_utf8(&mut [0; 4])))
+}
+
+/// A word's delimiters: whitespace, quotes, backticks, parens, brackets and angle brackets.
+fn delimiter(c: char) -> bool {
+    js_space(c) || matches!(c, '`' | '"' | '\'' | '(' | ')' | '[' | ']' | '<' | '>')
+}
+
+/// `MENTION` at `at`: a backtick span, a quoted span, a link's target, or a word. Returns the match's end and the
+/// mention: `Ok` for a span or word, `Err` for a link target, with its title stripped unless in angle brackets.
+fn mention_at(chars: &[char], at: usize) -> Option<(usize, Result<String, String>)> {
+    let text = |from: usize, to: usize| chars[from..to].iter().collect::<String>();
+    let line_end = |from: usize, stop: &dyn Fn(char) -> bool| {
+        chars[from..].iter().position(|c| stop(*c) || *c == '\n').map(|n| from + n)
+    };
+    let c = chars[at];
+    if c == '`'
+        && let Some(close) =
+            line_end(at + 1, &|c| c == '`').filter(|close| chars.get(*close) == Some(&'`') && *close > at + 1)
+    {
+        return Some((close + 1, Ok(text(at + 1, close))));
+    }
+    for quote in ['"', '\''] {
+        if c == quote && (at == 0 || !word_char(chars[at - 1])) {
+            let close =
+                line_end(at + 1, &|c| c == quote).filter(|close| chars.get(*close) == Some(&quote) && *close > at + 1);
+            if let Some(close) = close.filter(|close| chars.get(close + 1).is_none_or(|next| !word_char(*next))) {
+                return Some((close + 1, Ok(text(at + 1, close))));
+            }
+        }
+    }
+    if c == '['
+        && let Some(close) = line_end(at + 1, &|c| c == '[' || c == ']').filter(|close| chars.get(*close) == Some(&']'))
+        && chars.get(close + 1) == Some(&'(')
+        && let Some((end, target, angle)) = link_target(chars, close + 2)
+    {
+        let target = if angle { target } else { strip_title(&target).to_owned() };
+        return Some((end, Err(target)));
+    }
+    word_at(chars, at).map(|(end, word)| (end, Ok(word)))
+}
+
+/// A link's target after its `(`: `<target>)`, else a target with single-level parens, then `)`; whether it was in angle
+/// brackets.
+fn link_target(chars: &[char], from: usize) -> Option<(usize, String, bool)> {
+    if chars.get(from) == Some(&'<') {
+        let close = chars[from + 1..].iter().position(|c| matches!(c, '<' | '>' | '\n')).map(|n| from + 1 + n);
+        if let Some(close) = close.filter(|close| chars.get(*close) == Some(&'>') && *close > from + 1)
+            && chars.get(close + 1) == Some(&')')
+        {
+            return Some((close + 2, chars[from + 1..close].iter().collect(), true));
+        }
+    }
+    let mut index = from;
+    loop {
+        match chars.get(index)? {
+            ')' => return Some((index + 1, chars[from..index].iter().collect(), false)),
+            '\n' => return None,
+            '(' => {
+                let close =
+                    chars[index + 1..].iter().position(|c| matches!(c, '(' | ')' | '\n')).map(|n| index + 1 + n)?;
+                if chars[close] != ')' {
+                    return None;
+                }
+                index = close + 1;
+            }
+            _ => index += 1,
+        }
+    }
+}
+
+/// `WORD` at `at`: an optional `(`, then non-delimiters and paren groups such as `(1)`, then an optional `)`;
+/// the word leaves out the outer parens.
+fn word_at(chars: &[char], at: usize) -> Option<(usize, String)> {
+    let body = |start: usize| -> Option<usize> {
+        let mut index = start;
+        loop {
+            match chars.get(index) {
+                Some(c) if !delimiter(*c) => index += 1,
+                Some('(') => {
+                    let close = chars[index + 1..].iter().position(|c| delimiter(*c)).map(|n| index + 1 + n);
+                    match close {
+                        Some(close) if chars[close] == ')' => index = close + 1,
+                        _ => break,
+                    }
+                }
+                _ => break,
+            }
+        }
+        (index > start).then_some(index)
+    };
+    let (start, end) = match (chars[at] == '(').then(|| body(at + 1)).flatten() {
+        Some(end) => (at + 1, end),
+        None => (at, body(at)?),
+    };
+    let word = chars[start..end].iter().collect();
+    let end = if chars.get(end) == Some(&')') { end + 1 } else { end };
+    Some((end, word))
+}
+
+/// The paths a line's link targets, words and spans may be. A span with spaces may hold several, as in `ffmpeg -i
+/// in.mov out.mp4`, so its words count too, and only as words: nothing in a span is decoded or read as a link.
+fn mentions(line: &str) -> Vec<String> {
+    let chars: Vec<char> = line.chars().collect();
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < chars.len() {
+        let Some((end, mention)) = mention_at(&chars, at) else {
+            at += 1;
+            continue;
+        };
+        at = end.max(at + 1);
+        match mention {
+            Err(target) => {
+                // A link target is one URL: a title may follow it, and a path in it may be %-escaped.
+                let target = target.trim_matches(js_space).to_owned();
+                let file = target.get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:"));
+                found.push(if file { target } else { percent_decode(&target).unwrap_or(target) });
+            }
+            Ok(span) => {
+                let span = span.trim_matches(js_space).to_owned();
+                if !span.chars().any(js_space) {
+                    found.push(word(&span));
+                    continue;
+                }
+                let words: Vec<char> = span.chars().collect();
+                let mut index = 0;
+                let mut parts = vec![span.clone()];
+                while index < words.len() {
+                    match word_at(&words, index) {
+                        Some((end, part)) => {
+                            parts.push(word(&part));
+                            index = end.max(index + 1);
+                        }
+                        None => index += 1,
+                    }
+                }
+                found.extend(parts);
+            }
+        }
+    }
+    found
+}
+
+/// A target's title: `path "title"` at its end.
+fn strip_title(target: &str) -> &str {
+    let Some(rest) = target.strip_suffix('"') else { return target };
+    let Some(open) = rest.rfind('"') else { return target };
+    let before = &rest[..open];
+    match before.chars().last() {
+        Some(c) if js_space(c) && !rest[open + 1..].contains('\n') => &before[..before.len() - c.len_utf8()],
+        _ => target,
+    }
+}
+
+/// `word`: a word ends before a sentence's punctuation, may be wrapped in `*` emphasis, and names the value of a
+/// `key=value` flag such as `--output=out.mp4`. A lone `*` stays, so a glob is still one.
+fn word(text: &str) -> String {
+    const PUNCTUATION: &[char] = &['.', ',', ';', ':', '!', '?', '。', '、', '，', '．', '；', '：', '！', '？', '…'];
+    let bare = text.trim_end_matches(PUNCTUATION);
+    let bare = bare.trim_end_matches('*');
+    let stars = bare.len() - bare.trim_start_matches('*').len();
+    let bare = match bare[stars..].chars().next() {
+        Some(next) if stars > 0 && !matches!(next, '*' | '/' | '.' | '\\') => &bare[stars..],
+        _ => bare,
+    };
+    let key = bare.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').count();
+    if key > 0 && bare[key..].starts_with('=') { bare[key + 1..].to_owned() } else { bare.to_owned() }
+}
+
+/// `mentionPath`: the server path a mention names, if any.
+fn mention_path(mention: &str, flavor: Flavor, home: Option<&str>) -> Option<String> {
+    // A glob, or a URL's query, names no one file.
+    if mention.contains(['*', '?']) {
+        return None;
+    }
+    let file = if has_file_scheme(mention) { file_url_path(mention)? } else { mention.to_owned() };
+    let bytes = file.as_bytes();
+    // A UNC path or a protocol-relative URL names another host, which a check would contact.
+    if file.is_empty() || (bytes.len() >= 2 && matches!(bytes[0], b'\\' | b'/') && matches!(bytes[1], b'\\' | b'/')) {
+        return None;
+    }
+    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/') {
+        return (flavor == Flavor::Windows).then_some(file);
+    }
+    // Other schemes, such as http:, data:, and media:, name no server file.
+    let scheme = bytes.iter().position(|byte| !(byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'.' | b'-')));
+    if bytes[0].is_ascii_alphabetic() && scheme.is_some_and(|end| end > 0 && bytes[end] == b':') {
+        return None;
+    }
+    if bytes.len() >= 2 && bytes[0] == b'~' && matches!(bytes[1], b'\\' | b'/') {
+        return home.map(|home| flavor.join(&[home, &file[2..]]));
+    }
+    Some(file)
+}
+
+/// `fileURLPath`: a local `file:` URL's path, without a fragment or another host.
+fn file_url_path(mention: &str) -> Option<String> {
+    let url = opencode_api::js::parse_url(mention).ok()?;
+    let host = url.host_str().unwrap_or_default();
+    if url.scheme() != "file"
+        || url.fragment().is_some_and(|fragment| !fragment.is_empty())
+        || !matches!(host, "" | "localhost")
+    {
+        return None;
+    }
+    let path = percent_decode(url.path())?;
+    let bytes = path.as_bytes();
+    let drive =
+        bytes.len() >= 4 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':' && bytes[3] == b'/';
+    Some(if drive { path[1..].to_owned() } else { path })
+}
+
 /// The blob hash of a `media:<hash>` ref.
 pub fn media_hash(uri: &str) -> Option<&str> {
     let hash = uri.strip_prefix("media:")?;
