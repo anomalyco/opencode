@@ -16,7 +16,9 @@
 use std::collections::HashMap;
 
 mod fade;
+mod heading;
 pub use fade::{Fade, Fades, WordMorph};
+pub use heading::{HeadingReveal, heading_row, reasoning_heading};
 
 use rune::color::{hex, srgb_decode, srgb_encode};
 use rune::{Color, Easing, El, LoopSpec, TextStyle, el, text};
@@ -71,12 +73,13 @@ struct HoldSeen<'a> {
     now: f64,
 }
 
-/// The hold after `seen`, and the words the line shows: a drop from Waiting for shell or
-/// Thinking back to Working holds the old words for [`HOLD`], so a shell, a thought and the
-/// next shell read as one change each, never with Working flashing between them.
+/// The hold after `seen`, and the words the line shows: a drop from Waiting for shell back to
+/// Working holds the old words for [`HOLD`], so shells back to back read as one steady state
+/// rather than flashing Working between them. Thinking has its own live row, so it never holds
+/// in the status lane.
 fn hold_step(hold: &Hold, seen: HoldSeen) -> (Hold, Option<&'static str>) {
     let working = opencode_i18n::t!("session.timeline.status.working");
-    let held = [opencode_i18n::t!("session.timeline.status.waitingShell"), opencode_i18n::t!("ui.sessionTurn.status.thinking")];
+    let held = [opencode_i18n::t!("session.timeline.status.waitingShell")];
     match (hold, seen.raw) {
         (_, None) => (Hold::Steady, None),
         (Hold::Holding { session, words, until }, Some((id, now))) if session == id && now == working && seen.now < *until => (hold.clone(), Some(*words)),
@@ -170,7 +173,12 @@ pub fn sync<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx) -> bool {
     // words as they were, no finishing pass over and no fade out, nothing below changes, so
     // the state isn't written (a write marks it changed for every view that reads it).
     let clock = s.clock();
-    let raw = s.active_session_id().filter(|id| s.is_session_live(id)).map(|id| (id, words_of(s, s.run_state(id))));
+    let raw = s.active_session_id().filter(|id| s.is_session_live(id)).and_then(|id| {
+        let run = s.run_state(id);
+        // While the turn ends in thoughts, the live thought row stands in for the status lane, so
+        // the status line never shows or holds "Thinking".
+        (run.activity() != Some(LiveActivity::Thinking)).then(|| (id, words_of(s, run)))
+    });
     let w = s.working_state();
     let (hold, held) = hold_step(&w.hold, HoldSeen { raw, shown: w.shown.as_ref().map(|(id, x)| (id.as_str(), *x)), now: clock });
     let words = raw.zip(held).map(|((id, _), words)| (id, words));

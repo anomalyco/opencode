@@ -155,10 +155,10 @@ pub fn turn_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, run_key: &str,
     let copy_y = footer_top(last_text, false);
     let chip_y = footer_top(last_text, true);
     let footer = lane_footer(last_text, has_text, interrupted, sources.is_some());
-    // Thinking takes the status line where thoughts group (`turns::thinking_in_slot`); where they
-    // stand apart, the thought's own row stands in for it. A wait ("Waiting for approval")
-    // always shows, so the user sees what to act on (`message-timeline.tsx:491-496`).
-    let working = tail_state.status(crate::turns::thinking_in_slot(&s.timeline_detail())).is_some();
+    // While the turn ends in visible thoughts, the live thought row stands in for the status
+    // line. A wait ("Waiting for approval") or retry always shows so the user sees what to act on
+    // (`message-timeline.tsx:491-520`).
+    let working = tail_state.status().is_some();
     let words = crate::working::status(s, session, run);
     // A retry the server waits on counts down beside the status line, in the lane's room: no row
     // comes for it or goes when the step starts again.

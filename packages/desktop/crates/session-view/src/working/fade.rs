@@ -27,6 +27,8 @@ pub struct Fades {
     pub footer: Fade,
     /// Working's words as they change ("Working" to "Waiting for shell").
     pub words: WordMorph,
+    /// Streaming thought-summary headings beside "Thinking".
+    pub heading: super::heading::HeadingReveal,
 }
 
 impl Fades {
@@ -36,12 +38,17 @@ impl Fades {
     }
     /// When the first fade still leaving finishes, on the app clock.
     pub fn leaving_until(&self) -> Option<f64> {
-        [&self.working, &self.interrupted, &self.footer].into_iter().filter_map(|f| f.leaving_until()).chain(self.words.leaving_until()).reduce(f64::min)
+        [&self.working, &self.interrupted, &self.footer]
+            .into_iter()
+            .filter_map(|f| f.leaving_until())
+            .chain(self.words.leaving_until())
+            .chain(self.heading.leaving_until())
+            .reduce(f64::min)
     }
     /// Ends the fades that are out by `now`, and clears finished rollover layers. True
     /// when one did, so the lane builds again.
     pub fn settle(&mut self, now: f64) -> bool {
-        self.working.settle(now) | self.interrupted.settle(now) | self.footer.settle(now) | self.words.settle(now)
+        self.working.settle(now) | self.interrupted.settle(now) | self.footer.settle(now) | self.words.settle(now) | self.heading.settle(now)
     }
 }
 

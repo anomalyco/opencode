@@ -56,14 +56,32 @@ pub fn reasoning_at<S: TimelineHost>(s: &S, p: &Pal, key: &str, parts: &[Thought
     // `hideDetails={props.parts.every((part) => !part.text.trim())}` (`thought.tsx:50`).
     let has_details = parts.iter().any(|part| !part.body.trim().is_empty());
     let title = if streaming { crate::working::shimmer(s, p, opencode_i18n::t!("ui.sessionTurn.status.thinking"), UI, 0.0) } else { text(opencode_i18n::t!("ui.message.thought")).font(UI).color(p.muted) };
-    let subtitle = match (streaming, secs) {
-        (false, Some(secs)) => Some(crate::turns::elapsed(secs * 1000)),
-        _ => None,
+    // While streaming, extract the latest completed thought summary heading from the active
+    // thoughts (`message-content.tsx:917`, `reasoningHeading`), shown beside "Thinking" while
+    // shut (`streaming && !open`) and kept primed while open or before the first heading arrives.
+    let latest_heading = streaming
+        .then(|| parts.iter().rev().find_map(|part| crate::working::reasoning_heading(part.body)))
+        .flatten();
+    if streaming && (open || latest_heading.is_none()) {
+        let _ = s.working_state().fades.heading.show(
+            key,
+            latest_heading.as_deref().unwrap_or(""),
+            s.clock(),
+            open || s.reduced_motion(),
+        );
+    }
+    let heading = (!open).then_some(latest_heading).flatten();
+    let duration = (!streaming).then_some(secs).flatten().map(|secs| crate::turns::elapsed(secs * 1000));
+    let label = match (streaming, heading.as_deref(), duration.as_deref()) {
+        (true, Some(head), _) => format!("{} {head}", opencode_i18n::t!("ui.sessionTurn.status.thinking")),
+        (true, None, _) => opencode_i18n::t!("ui.sessionTurn.status.thinking").to_string(),
+        (false, _, Some(took)) => format!("{} {took}", opencode_i18n::t!("ui.message.thought")),
+        (false, _, None) => opencode_i18n::t!("ui.message.thought").to_string(),
     };
-    let label = match (streaming, &subtitle) {
-        (true, _) => opencode_i18n::t!("ui.sessionTurn.status.thinking").to_string(),
-        (false, Some(took)) => format!("{} {took}", opencode_i18n::t!("ui.message.thought")),
-        (false, None) => opencode_i18n::t!("ui.message.thought").to_string(),
+    let subtitle = match (heading.as_deref(), duration) {
+        (Some(head), _) => Some(crate::working::heading_row(s, p, key, head)),
+        (None, Some(took)) => Some(text(took).key("subtitle").font(UI.features("'tnum' 1")).color(p.muted).shrink().min_w(0.0).truncate_fade()),
+        (None, None) => None,
     };
     let trigger = row()
         .key("trigger")
@@ -72,6 +90,7 @@ pub fn reasoning_at<S: TimelineHost>(s: &S, p: &Pal, key: &str, parts: &[Thought
         .label(label)
         .busy(streaming)
         .w_full()
+        .min_w(0.0)
         .h(28.0)
         .gap(6.0)
         .center_y()
@@ -79,7 +98,7 @@ pub fn reasoning_at<S: TimelineHost>(s: &S, p: &Pal, key: &str, parts: &[Thought
         // "Thinking" crossfades to "Thought" while the triangle slides over.
         .animate_layout()
         .child(title.key(if streaming { "thinking" } else { "thought" }))
-        .children(subtitle.map(|t| text(t).key("subtitle").font(UI.features("'tnum' 1")).color(p.muted).shrink().min_w(0.0).truncate_fade()));
+        .children(subtitle);
     // A row whose thoughts are all empty is neither expandable nor clickable (`hideDetails`).
     let hold = format!("{key}/head");
     let trigger = if has_details {

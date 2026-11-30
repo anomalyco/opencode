@@ -29,9 +29,9 @@ pub enum LiveActivity {
     /// The host's words while it starts the session ("Creating worktree", Desktop's
     /// `PreparingSession` status line).
     Preparing(&'static str),
-    /// The turn ends in the thoughts the model is writing (`working::thinking`): Thinking in the
-    /// status line where thoughts group, or the thought's own row standing in for the line where
-    /// thoughts stand apart.
+    /// The turn ends in the thoughts the model is writing (`working::thinking`): the live
+    /// thought row stands at the end of the turn in place of the status line wherever thinking
+    /// shows (`turns::live_thinking_shows`).
     Thinking,
     /// The step's last call is a running shell command.
     WaitingShell,
@@ -99,11 +99,11 @@ impl TurnTailState {
         }
         if aborted(message) || run.stopped() { TurnTailState::Interrupted } else { TurnTailState::Completed }
     }
-    /// The status line's activity while it shows: not while a thought's own row stands in for
-    /// it (`in_slot` false, thoughts placed apart), where Thinking takes the line otherwise.
-    pub fn status(self, in_slot: bool) -> Option<LiveActivity> {
+    /// The status line's activity while it shows: `None` while a live thought row stands in for
+    /// it (`LiveActivity::Thinking` is only produced when thinking isn't hidden).
+    pub fn status(self) -> Option<LiveActivity> {
         match self {
-            TurnTailState::Live(LiveActivity::Thinking) if !in_slot => None,
+            TurnTailState::Live(LiveActivity::Thinking) => None,
             TurnTailState::Live(a) => Some(a),
             _ => None,
         }

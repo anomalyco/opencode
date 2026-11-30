@@ -186,11 +186,12 @@ fn take_tail<'a>(out: &mut Vec<Block<'a>>, group: &mut Vec<Step<'a>>, at: &mut V
     (tail, kept)
 }
 
-/// Whether the thoughts a running turn ends on read as Thinking in its tail's status line rather
-/// than on a row of their own: where thoughts fold into the activity group, shut. Nothing mounts
-/// for them then, and they join the group with whatever follows them, in the commit it arrives.
-pub fn thinking_in_slot(detail: &Detail) -> bool {
-    detail.placement(Category::Thinking) == Placement::Grouped && !detail.expanded(Category::Thinking)
+/// Whether a live thought row stands at the end of a running turn in place of the status line
+/// (`timeline-next/rules.ts`'s `liveThinkingShows`): wherever thinking isn't hidden, so the user
+/// sees the streaming thought summary and can open the thought live even when settled thoughts
+/// fold into the activity group.
+pub fn live_thinking_shows(detail: &Detail) -> bool {
+    detail.placement(Category::Thinking) != Placement::Hidden
 }
 
 /// Whether the turn `messages` end on ends in thoughts: its last part that shows is a thought,
@@ -254,8 +255,6 @@ pub fn fold_with<'a>(entries: &[Entry<'a>], live: bool, detail: &Detail) -> Vec<
 /// script's file changes neither show nor count.
 pub fn fold_with_flags<'a>(entries: &[Entry<'a>], live: bool, detail: &Detail, script_diffs: bool) -> Vec<Block<'a>> {
     let commentary = commentary(entries, !live);
-    // The thoughts a running turn ends on read as Thinking in its tail (`thinking_in_slot`).
-    let in_slot = thinking_in_slot(detail);
     let mut out: Vec<Block<'a>> = Vec::new();
     let mut group: Vec<Step<'a>> = Vec::new();
     let mut at: Vec<Loc> = Vec::new();
@@ -366,10 +365,6 @@ pub fn fold_with_flags<'a>(entries: &[Entry<'a>], live: bool, detail: &Detail, s
                         if grouped && group.is_empty() && key.is_none() {
                             key = Some(format!("c-{}-{n}", a.id));
                         }
-                        // Read as Thinking in the tail: no row comes and goes for it.
-                        if in_slot {
-                            continue;
-                        }
                         let (mut steps, kept) = take_tail(&mut out, &mut group, &mut at, &mut key);
                         flush(&mut out, &mut group, &mut at, &mut key);
                         steps.push(step);
@@ -471,10 +466,9 @@ pub fn fold_with_flags<'a>(entries: &[Entry<'a>], live: bool, detail: &Detail, s
     }
     // While the turn runs, the thoughts it ends on read as Thinking until something else shows,
     // since the model may think again in its next step (`projection.ts:499-503`, `:525-530`).
-    // Read in the tail's status line (`in_slot`), they wait out of the rows for what follows them.
     let (tail, kept) = if live { take_tail(&mut out, &mut group, &mut at, &mut key) } else { (Vec::new(), None) };
     flush(&mut out, &mut group, &mut at, &mut key);
-    if !tail.is_empty() && !in_slot {
+    if !tail.is_empty() {
         // Grouped, the trailing thoughts keep the group's key: a call that follows joins that
         // group rather than replacing the row they stand on.
         let key = if detail.placement(Category::Thinking) == Placement::Grouped { kept.unwrap_or_else(|| thought_row_key(&tail)) } else { thought_row_key(&tail) };
