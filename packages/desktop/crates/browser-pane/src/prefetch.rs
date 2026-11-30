@@ -19,7 +19,7 @@
 //! and the download goes on from the partial file: at once the first time, and at once for a page
 //! that began to wait meanwhile, with the backoff after that.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
@@ -28,10 +28,11 @@ use rune::time::Instant;
 use rune::Waker;
 
 use crate::background;
+use crate::cef_runtime;
 use crate::download::{Body, Cut, Pace};
-use crate::installer::{self, ENGINE_BUNDLE_NAME, EngineStatus, Failure, Fault, err_write};
+use crate::installer::{self, ENGINE_BUNDLE_NAME, EngineStatus, Failure, Fault, Version, err_write};
 use crate::machine::{EngineEffect, EngineEvent, SharedEngine};
-use crate::source::{self, Release};
+use crate::source::{self, Artifact, Payload, Release};
 use crate::trust::Verifier;
 use crate::unpack;
 
@@ -407,6 +408,9 @@ impl Job {
         let mut unlisted = false;
         // What the partial file held at the last failed try, and the silent connections since it
         // last grew: a download that still gets somewhere starts its tries and its backoff anew.
+        // Tracked per active partial path so switching from the CEF phase to the wrapper phase
+        // starts its progress and retry counters fresh.
+        let mut reached_partial: Option<PathBuf> = None;
         let mut reached = 0;
         let mut stalls = 0;
         loop {
@@ -472,13 +476,17 @@ impl Job {
                 Mode::Launch => log(&format!("browser engine: downloading {} in the background", release.version)),
                 Mode::Urgent => {}
             }
-            let partial = root.join(format!(".{}-{}.part", release.version, &release.sha256[..16]));
             let started = Instant::now();
-            let err = match self.install(root, &release, &partial, &low) {
+            let mut active: Option<(PathBuf, u64)> = None;
+            let err = match self.install_release(root, &release, &mut active, &low) {
                 Ok(()) => {
                     rune::marks::mark("browser.engine.installed");
                     log(&format!("browser engine {} installed in {} µs", release.version, started.elapsed().as_micros()));
-                    installer::remove_old(root, release.version);
+                    // During Mode::Update the older engine may still be actively running; defer
+                    // old-version/CEF removal until sidecar.rs spawns the new version.
+                    if mode != Mode::Update {
+                        installer::remove_old(root, release.version);
+                    }
                     installer::sweep_partials(root);
                     // A page that waits starts the engine itself, now. Else its files load once
                     // here, so the first page doesn't pay their first load.
@@ -492,10 +500,18 @@ impl Job {
                     break;
                 }
                 Err(Cut::Stopped) => continue,
-                // Another app downloads it into the same file: never twice.
-                Err(Cut::Failed(Fault::Busy)) if self.follow(&partial, &release) => continue,
                 Err(cut) => {
-                    let have = std::fs::metadata(&partial).map_or(0, |m| m.len()).min(release.size);
+                    if let Some((ref partial, _)) = active
+                        && reached_partial.as_ref() != Some(partial)
+                    {
+                        reached_partial = Some(partial.clone());
+                        reached = 0;
+                        attempts = 0;
+                        stalls = 0;
+                    }
+                    let (have, total) = active.as_ref().map_or((0, 0), |(partial, size)| {
+                        (std::fs::metadata(partial).map_or(0, |m| m.len()).min(*size), *size)
+                    });
                     if have > std::mem::replace(&mut reached, have) {
                         attempts = 0;
                         stalls = 0;
@@ -505,14 +521,14 @@ impl Job {
                     let joined = mode != Mode::Urgent && self.ctl.mode() == Some(Mode::Urgent);
                     match cut {
                         Cut::Stalled => {
-                            log(&format!("browser engine: the download went silent at {} of {} MB; connecting again", have / 1_000_000, release.size.div_ceil(1_000_000)));
+                            log(&format!("browser engine: the download went silent at {} of {} MB; connecting again", have / 1_000_000, total.div_ceil(1_000_000)));
                             stalls += 1;
                             // Once at once; a source that goes silent again without a new byte
                             // is a failed try, with its backoff.
                             if joined || stalls == 1 {
                                 continue;
                             }
-                            Fault::Interrupted { have, total: release.size }
+                            Fault::Interrupted { have, total }
                         }
                         Cut::Failed(err) if joined && network_fault(&err) => {
                             log(&format!("browser engine: {err}"));
@@ -605,21 +621,18 @@ impl Job {
         false
     }
 
-    /// Another app holds the partial file: a second copy of this app, or another build beside it,
-    /// downloads the same archive. This job doesn't download it again. A page that waits shows
-    /// that download's progress, read from the file's size, until the other app lets go of the
-    /// file: it finished (the next try finds the engine, or the whole archive to check), or it
-    /// quit (the next try goes on from what it left).
-    ///
-    /// False when the file hasn't grown for `FOLLOW_STALLED` and is still held (a holder that
-    /// hangs, or a disk whose files can't be locked at all): the try failed as `Fault::Busy`.
-    fn follow(&self, partial: &Path, release: &Release) -> bool {
+    /// Another app holds `partial`: follow its progress until the lock releases (returns `true`)
+    /// or `FOLLOW_STALLED` elapses without growth (returns `false`).
+    fn follow(&self, partial: &Path, size: u64, progress_base: u64, progress_total: u64) -> bool {
         log("browser engine: another app is downloading it; following that download");
         let mut grew = (Instant::now(), 0);
         loop {
             let Some(mode) = self.ctl.mode() else { return true };
-            let have = std::fs::metadata(partial).map_or(0, |m| m.len()).min(release.size);
-            self.ctl.report(EngineStatus::Downloading { downloaded_bytes: have, total_bytes: Some(release.size) });
+            let have = std::fs::metadata(partial).map_or(0, |m| m.len()).min(size);
+            self.ctl.report(EngineStatus::Downloading {
+                downloaded_bytes: progress_base.saturating_add(have),
+                total_bytes: Some(progress_total),
+            });
             if unlocked(partial) {
                 return true;
             }
@@ -636,68 +649,237 @@ impl Job {
         }
     }
 
-    /// One try: the rest of the archive, unpacked as it arrives into a staging folder, checked,
-    /// and moved into place as `<root>\<version>`.
-    fn install(&self, root: &Path, release: &Release, partial: &Path, low: &Arc<AtomicBool>) -> Result<(), Cut> {
+    /// Installs `release` into `root`: for a split release, reuses an already-verified CEF
+    /// runtime under `<root>/cef/<cef_build>/` and downloads only the lightweight wrapper (~1.8–3.4 MB).
+    fn install_release(
+        &self,
+        root: &Path,
+        release: &Release,
+        active: &mut Option<(PathBuf, u64)>,
+        low: &Arc<AtomicBool>,
+    ) -> Result<(), Cut> {
+        match &release.payload {
+            Payload::Combined(artifact) => {
+                self.install_engine(root, release.version, artifact, None, (0, artifact.size), active, low)
+            }
+            Payload::Split { cef, wrapper } => {
+                let mut progress_base = 0u64;
+                let mut progress_total = wrapper.size;
+                if !cef_runtime::is_installed(root, release.version.cef) {
+                    progress_total = cef.size.saturating_add(wrapper.size);
+                    self.install_cef(root, release.version.cef, cef, (0, progress_total), active, low)?;
+                    progress_base = cef.size;
+                } else {
+                    log(&format!(
+                        "browser engine: reusing installed CEF {} (downloading {} KB wrapper)",
+                        cef_runtime::format_cef(release.version.cef),
+                        wrapper.size.div_ceil(1_000),
+                    ));
+                }
+                self.install_engine(root, release.version, wrapper, Some(&cef.trust), (progress_base, progress_total), active, low)
+            }
+        }
+    }
+
+    /// Downloads, verifies, and moves CEF `cef_build` into `<root>/cef/<cef_build>`.
+    fn install_cef(
+        &self,
+        root: &Path,
+        cef_build: [u32; 3],
+        artifact: &Artifact,
+        progress: (u64, u64),
+        active: &mut Option<(PathBuf, u64)>,
+        low: &Arc<AtomicBool>,
+    ) -> Result<(), Cut> {
+        let cef_root = cef_runtime::cef_root(root);
+        std::fs::create_dir_all(&cef_root).map_err(|e| Cut::Failed(err_write(&e)))?;
+        cef_runtime::sweep_unpacking(&cef_root);
+        let dest = cef_runtime::cef_dir(root, cef_build);
+        if cef_runtime::is_complete(&dest) && source::accepts_cef_install(&dest) {
+            return Ok(());
+        }
+        let name = cef_runtime::format_cef(cef_build);
+        let partial = cef_root.join(format!(".{name}-{}.part", &artifact.sha256[..16]));
+        *active = Some((partial.clone(), artifact.size));
+        let staging = cef_root.join(format!(".{name}.staging-{}-{}", std::process::id(), STAGING_SEQ.fetch_add(1, Ordering::Relaxed)));
+        self.install_stage(
+            &cef_root,
+            &dest,
+            &partial,
+            &staging,
+            cef_runtime::CEF_BUNDLE_NAME,
+            artifact,
+            progress,
+            low,
+            || cef_runtime::is_complete(&dest) && source::accepts_cef_install(&dest),
+            || cef_runtime::discard(root, cef_build),
+            |stage| {
+                if !cef_runtime::is_complete(stage) {
+                    return Err(Cut::Rejected(Fault::Corrupt));
+                }
+                #[cfg(windows)]
+                unpack::grant_sandbox_rx(&stage.join(cef_runtime::CEF_BUNDLE_NAME))
+                    .map_err(|e| Cut::Failed(Fault::Write(format!("sandbox permissions: {e}"))))?;
+                Ok(())
+            },
+        )
+    }
+
+    /// Downloads, verifies, pairs with cached CEF (APFS clone + independent codesign check on
+    /// macOS; hard links on Windows/Linux), and moves `version` into `<root>/<version>`.
+    #[allow(clippy::too_many_arguments)]
+    fn install_engine(
+        &self,
+        root: &Path,
+        version: Version,
+        artifact: &Artifact,
+        split_cef_trust: Option<&source::Trust>,
+        progress: (u64, u64),
+        active: &mut Option<(PathBuf, u64)>,
+        low: &Arc<AtomicBool>,
+    ) -> Result<(), Cut> {
         std::fs::create_dir_all(root).map_err(|e| Cut::Failed(err_write(&e)))?;
         installer::sweep_unpacking(root);
-        let dest = root.join(release.version.to_string());
-        // Another app installed it since this job looked.
+        let dest = root.join(version.to_string());
         if installer::is_complete(&dest) && source::accepts_install(&dest) {
             return Ok(());
         }
-        // Before a byte comes: the rest of the archive and what it unpacks to (under three times
-        // its size) must fit, and a launch's fetch leaves room beside it.
-        let have = std::fs::metadata(partial).map_or(0, |m| m.len()).min(release.size);
-        let need = (release.size - have).saturating_add(release.size.saturating_mul(3));
+        let partial = root.join(format!(".{version}-{}.part", &artifact.sha256[..16]));
+        *active = Some((partial.clone(), artifact.size));
+        let staging = root.join(format!(".{version}.staging-{}-{}", std::process::id(), STAGING_SEQ.fetch_add(1, Ordering::Relaxed)));
+        self.install_stage(
+            root,
+            &dest,
+            &partial,
+            &staging,
+            ENGINE_BUNDLE_NAME,
+            artifact,
+            progress,
+            low,
+            || installer::is_complete(&dest) && source::accepts_install(&dest),
+            || installer::discard(root, version),
+            |stage| {
+                if let Some(cef_trust) = split_cef_trust {
+                    let cef_dir = cef_runtime::cef_dir(root, version.cef);
+                    #[cfg(target_os = "macos")]
+                    {
+                        let cloned = cef_runtime::clone_into_bundle(&cef_dir, &stage.join(ENGINE_BUNDLE_NAME))
+                            .map_err(|err| {
+                                if matches!(err, Fault::Corrupt) {
+                                    cef_runtime::discard(root, version.cef);
+                                }
+                                Cut::Failed(err)
+                            })?;
+                        if let Err(err) = crate::trust::verify_bundle(cef_trust, &cloned) {
+                            cef_runtime::discard(root, version.cef);
+                            return Err(Cut::Failed(err));
+                        }
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        let _ = cef_trust;
+                        cef_runtime::link_into_bundle(&cef_dir, &stage.join(ENGINE_BUNDLE_NAME))
+                            .map_err(|err| {
+                                if matches!(err, Fault::Corrupt) {
+                                    cef_runtime::discard(root, version.cef);
+                                }
+                                Cut::Failed(err)
+                            })?;
+                    }
+                }
+                if !installer::is_complete(stage) {
+                    return Err(Cut::Rejected(Fault::Corrupt));
+                }
+                #[cfg(windows)]
+                unpack::grant_sandbox_rx(&stage.join(ENGINE_BUNDLE_NAME))
+                    .map_err(|e| Cut::Failed(Fault::Write(format!("sandbox permissions: {e}"))))?;
+                #[cfg(target_os = "linux")]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let bin = installer::bin_in(stage);
+                    for program in [bin.with_file_name("opencode-browser-engine-helper"), bin] {
+                        let executable = program.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o100 != 0);
+                        if !executable {
+                            return Err(Cut::Rejected(Fault::Corrupt));
+                        }
+                    }
+                }
+                Ok(())
+            },
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn install_stage(
+        &self,
+        parent: &Path,
+        dest: &Path,
+        partial: &Path,
+        staging: &Path,
+        bundle_name: &str,
+        artifact: &Artifact,
+        progress: (u64, u64),
+        low: &Arc<AtomicBool>,
+        already_installed: impl Fn() -> bool,
+        discard_existing: impl FnOnce(),
+        finalize: impl FnOnce(&Path) -> Result<(), Cut>,
+    ) -> Result<(), Cut> {
+        let have = std::fs::metadata(partial).map_or(0, |m| m.len()).min(artifact.size);
+        let need = (artifact.size - have).saturating_add(artifact.size.saturating_mul(3));
         let headroom = if self.ctl.mode() == Some(Mode::Launch) { LAUNCH_HEADROOM } else { 0 };
-        if let Some(free) = background::free_space(root).filter(|&free| free < need.saturating_add(headroom)) {
+        if let Some(free) = background::free_space(parent).filter(|&free| free < need.saturating_add(headroom)) {
             return Err(Cut::Failed(Fault::NoSpace { need, free }));
         }
-        let staging = root.join(format!(".{}.staging-{}-{}", release.version, std::process::id(), STAGING_SEQ.fetch_add(1, Ordering::Relaxed)));
-        std::fs::remove_dir_all(&staging).ok();
-        std::fs::create_dir_all(&staging).map_err(|e| Cut::Failed(err_write(&e)))?;
+        std::fs::remove_dir_all(staging).ok();
+        std::fs::create_dir_all(staging).map_err(|e| Cut::Failed(err_write(&e)))?;
         self.ctl.files(Files::Open);
-        let result = self.fetch_into(release, partial, &staging, low);
-        // `fetch_into` has dropped its reader and its unpacker: nothing the try wrote is open.
+        let result = self.fetch_artifact(artifact, partial, staging, bundle_name, progress, low, finalize);
         self.ctl.files(Files::Closed);
+        if matches!(result, Err(Cut::Failed(Fault::Busy))) && self.follow(partial, artifact.size, progress.0, progress.1) {
+            std::fs::remove_dir_all(staging).ok();
+            return Err(Cut::Stopped);
+        }
         if matches!(result, Err(Cut::Rejected(_))) {
-            // Bytes that don't check out never resume: the next try starts over.
             std::fs::remove_file(partial).ok();
         }
         let done = result.and_then(|()| {
-            // A half-installed folder (missing executable/DLL or unaccepted trust marker), or a
-            // stray file at `dest`, makes way for this verified install — never following links/junctions.
-            if std::fs::symlink_metadata(&dest).is_ok()
-                && (!source::accepts_install(&dest) || !installer::is_complete(&dest))
-            {
-                if installer::is_reparse_or_symlink(&dest) {
+            if std::fs::symlink_metadata(dest).is_ok() && !already_installed() {
+                if installer::is_reparse_or_symlink(dest) {
                     return Err(Cut::Failed(Fault::Write("refusing to replace a link at the engine install path".into())));
                 }
-                installer::discard(root, release.version);
+                discard_existing();
             }
-            match std::fs::rename(&staging, &dest) {
+            match std::fs::rename(staging, dest) {
                 Ok(()) => Ok(()),
-                // Another app installed the same version meanwhile.
-                Err(_) if installer::is_complete(&dest) && source::accepts_install(&dest) => Ok(()),
+                Err(_) if already_installed() => Ok(()),
                 Err(e) => Err(Cut::Failed(err_write(&e))),
             }
         });
         if done.is_ok() {
             std::fs::remove_file(partial).ok();
         }
-        // The app quits (the job was stopped and is no longer running): what the try unpacked stays,
-        // closed, for the next start's `sweep_unpacking`. Removing a half-written 200 MB file takes
-        // hundreds of ms inside one call, and the process can't end while a thread is in it.
         if !(matches!(done, Err(Cut::Stopped)) && self.ctl.mode().is_none()) {
-            std::fs::remove_dir_all(&staging).ok();
+            std::fs::remove_dir_all(staging).ok();
         }
         done
     }
 
-    fn fetch_into(&self, release: &Release, partial: &Path, staging: &Path, low: &Arc<AtomicBool>) -> Result<(), Cut> {
-        let mut progress = |downloaded_bytes: u64, total: u64| {
-            self.ctl.report(EngineStatus::Downloading { downloaded_bytes, total_bytes: Some(total) });
+    #[allow(clippy::too_many_arguments)]
+    fn fetch_artifact(
+        &self,
+        artifact: &Artifact,
+        partial: &Path,
+        staging: &Path,
+        bundle_name: &str,
+        (progress_base, progress_total): (u64, u64),
+        low: &Arc<AtomicBool>,
+        finalize: impl FnOnce(&Path) -> Result<(), Cut>,
+    ) -> Result<(), Cut> {
+        let mut progress = |downloaded_bytes: u64, _total: u64| {
+            self.ctl.report(EngineStatus::Downloading {
+                downloaded_bytes: progress_base.saturating_add(downloaded_bytes),
+                total_bytes: Some(progress_total),
+            });
         };
         let mut checked = Instant::now();
         let mut pace = || {
@@ -714,30 +896,31 @@ impl Job {
             }
             if mode == Mode::Update { Pace::Limit(BACKGROUND_RATE) } else { Pace::Quiet }
         };
-        let verifier = Verifier::new(&release.trust);
-        // Each unpacked file: a page that began to wait meanwhile gets a normal-priority thread
-        // for the rest.
+        let verifier = Verifier::new(&artifact.trust);
         let mut unpacked = |file: &Path| {
             self.keep_pace(low);
             verifier.file(file);
         };
-        let tar_zst = release.url.split('?').next().is_some_and(|u| u.ends_with(".tar.zst"));
+        let tar_zst = artifact.url.split('?').next().is_some_and(|u| u.ends_with(".tar.zst"));
         #[cfg(not(target_os = "macos"))]
         if !tar_zst {
             return Err(Cut::Rejected(Fault::Corrupt));
         }
-        let mut body = Body::open(&release.url, partial, release.size, &mut progress, &mut pace, low).map_err(Cut::Failed)?;
-        // A first try unpacks as the bytes arrive. A resumed one downloads the rest first and
-        // unpacks the whole file once, rather than unpacking the bytes it already has again on
-        // every try.
+        let mut body = Body::open(&artifact.url, partial, artifact.size, &mut progress, &mut pace, low).map_err(Cut::Failed)?;
         let stream_unpack = tar_zst && body.resumed_at() == 0;
         if body.resumed_at() > 0 {
-            log(&format!("browser engine: the download goes on from {} of {} MB", body.resumed_at() / 1_000_000, release.size.div_ceil(1_000_000)));
+            log(&format!(
+                "browser engine: the download goes on from {} of {} MB",
+                body.resumed_at() / 1_000_000,
+                artifact.size.div_ceil(1_000_000),
+            ));
         }
         let streamed = if stream_unpack {
             unpack::tar_zst(&mut body, staging, &mut unpacked).map_err(unpack::UnpackError::cut)
         } else {
-            std::io::copy(&mut body, &mut std::io::sink()).map(|_| ()).map_err(|_| Cut::Failed(Fault::Interrupted { have: 0, total: release.size }))
+            std::io::copy(&mut body, &mut std::io::sink())
+                .map(|_| ())
+                .map_err(|_| Cut::Failed(Fault::Interrupted { have: 0, total: artifact.size }))
         };
         if let Err(cut) = streamed {
             return Err(body.cut().cloned().unwrap_or(cut));
@@ -746,7 +929,7 @@ impl Job {
 
         rune::marks::mark("browser.engine.downloaded");
         self.ctl.report(EngineStatus::Verifying);
-        if sha256 != release.sha256 {
+        if sha256 != artifact.sha256 {
             return Err(Cut::Rejected(Fault::Corrupt));
         }
         self.keep_pace(low);
@@ -759,32 +942,11 @@ impl Job {
             unzip(partial, staging)?;
         }
         self.keep_pace(low);
-        verifier.finish(&staging.join(ENGINE_BUNDLE_NAME)).map_err(Cut::Rejected)?;
+        verifier.finish(&staging.join(bundle_name)).map_err(Cut::Rejected)?;
         rune::marks::mark("browser.engine.verified");
-        if !installer::bin_in(staging).is_file() {
-            return Err(Cut::Rejected(Fault::Corrupt));
-        }
-        #[cfg(windows)]
-        {
-            if !installer::bin_in(staging).with_file_name("opencode-browser-engine.dll").is_file() {
-                return Err(Cut::Rejected(Fault::Corrupt));
-            }
-            unpack::grant_sandbox_rx(&staging.join(ENGINE_BUNDLE_NAME))
-                .map_err(|e| Cut::Failed(Fault::Write(format!("sandbox permissions: {e}"))))?;
-        }
-        // Which rule accepted it: a later build starts it only if it accepts that rule too.
-        std::fs::write(staging.join(installer::TRUST_MARKER), source::marker(&release.trust, &release.sha256)).map_err(|e| Cut::Failed(err_write(&e)))?;
-        #[cfg(target_os = "linux")]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let bin = installer::bin_in(staging);
-            for program in [bin.with_file_name("opencode-browser-engine-helper"), bin] {
-                let executable = program.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o100 != 0);
-                if !executable {
-                    return Err(Cut::Rejected(Fault::Corrupt));
-                }
-            }
-        }
+        finalize(staging)?;
+        std::fs::write(staging.join(installer::TRUST_MARKER), source::marker(&artifact.trust, &artifact.sha256))
+            .map_err(|e| Cut::Failed(err_write(&e)))?;
         Ok(())
     }
 

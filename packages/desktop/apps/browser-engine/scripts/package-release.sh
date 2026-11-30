@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Builds, trims, Developer ID signs (hardened runtime + secure timestamp), notarizes and staples
-# `OpenCode Browser Engine.app` (arm64 or x64) when credentials are present, and writes:
-#   <out-dir>/OpenCode-Browser-Engine-<version>-macos-<arch>.zip
-#   <out-dir>/SHA256SUMS
+# macOS browser engine artifacts (arm64 or x64):
+#   --component combined (default): OpenCode Browser Engine.app (wrapper + CEF framework)
+#   --component cef:                Chromium Embedded Framework.framework (no Cargo build)
+#   --component wrapper:            OpenCode Browser Engine.app (main binary + 5 helper .apps, no CEF framework)
 #
 # Modes:
-#   package-release.sh [--arch arm64|x64] <out-dir>                      build + sign + notarize in one step
-#   package-release.sh [--arch arm64|x64] --assemble-only <unsigned.zip> build & assemble unsigned bundle zip on a worker
-#   package-release.sh [--arch arm64|x64] --sign-zip <unsigned.zip> <out-dir> sign, notarize, staple & package release zip
+#   package-release.sh [--arch arm64|x64] [--component combined|cef|wrapper] <out-dir>
+#   package-release.sh [--arch arm64|x64] [--component combined|cef|wrapper] --assemble-only <unsigned.zip>
+#   package-release.sh [--arch arm64|x64] [--component combined|cef|wrapper] --sign-zip <unsigned.zip> <out-dir>
 #
 # CEF is Spotify's prebuilt minimal distribution, fetched once and checked against the SHA-256
 # pinned below; cef-dll-sys in Cargo.lock must name the same CEF build.
@@ -15,8 +16,6 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENGINE_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-# The engine's version: the CEF build cef-dll-sys names in Cargo.lock, then the engine revision the
-# app accepts (ENGINE_REVISION), as package-windows.ps1 has it.
 CEF_BUILD="$(grep -A1 '^name = "cef-dll-sys"$' "$ENGINE_DIR/Cargo.lock" | sed -n 's/^version = ".*+\(.*\)"$/\1/p')"
 ENGINE_REVISION="$(sed -n 's/^pub const ENGINE_REVISION: u32 = \([0-9]*\);$/\1/p' "$ENGINE_DIR/../../crates/browser-pane/src/installer.rs")"
 [[ -n "$CEF_BUILD" && -n "$ENGINE_REVISION" ]] || { echo "CEF build or ENGINE_REVISION not found" >&2; exit 1; }
@@ -31,6 +30,7 @@ if [ "$CEF_BUILD" != "${CEF_FULL_VERSION%%+*}" ]; then
 fi
 
 ARCH="arm64"
+COMPONENT="combined"
 MODE="all"
 ARGS=()
 while [ $# -gt 0 ]; do
@@ -42,6 +42,15 @@ while [ $# -gt 0 ]; do
       ;;
     --arch=*)
       ARCH="${1#--arch=}"
+      shift
+      ;;
+    --component)
+      [ $# -ge 2 ] || { echo "--component requires a value (combined, cef, or wrapper)" >&2; exit 1; }
+      COMPONENT="$2"
+      shift 2
+      ;;
+    --component=*)
+      COMPONENT="${1#--component=}"
       shift
       ;;
     --assemble-only)
@@ -70,6 +79,14 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+case "$COMPONENT" in
+  combined | cef | wrapper) ;;
+  *)
+    echo "Unsupported component '$COMPONENT' (expected combined, cef, or wrapper)" >&2
+    exit 1
+    ;;
+esac
+
 case "$ARCH" in
   arm64 | aarch64)
     ARCH="arm64"
@@ -91,9 +108,6 @@ case "$ARCH" in
     ;;
 esac
 
-# Prepare CEF as cef-dll-sys expects it under CEF_PATH (<build>/<dir>, with archive.json),
-# checking the downloaded minimal tarball against the pinned SHA-256. Prints the resolved CEF dir
-# so cross-builds never need to execute the built target binary.
 prepare_cef() {
   local archive_name="cef_binary_${CEF_FULL_VERSION}_${CEF_PLATFORM}_minimal.tar.bz2"
   local versioned_dir="$CEF_PATH/$CEF_BUILD"
@@ -146,8 +160,31 @@ prepare_cef() {
   printf '%s\n' "$cef_dir"
 }
 
+trim_cef_framework() {
+  local src_cef_dir="$1"
+  local fw_dest="$2"
+  [ -d "$src_cef_dir/Chromium Embedded Framework.framework" ] || {
+    echo "Chromium Embedded Framework.framework not found in $src_cef_dir" >&2
+    exit 1
+  }
+  ditto "$src_cef_dir/Chromium Embedded Framework.framework" "$fw_dest"
+  # Strip software Vulkan fallback (macOS uses Metal) and unused locale dirs (~41 MiB saved).
+  rm -f "$fw_dest/Libraries/libvk_swiftshader.dylib" "$fw_dest/Libraries/vk_swiftshader_icd.json" "$fw_dest/Libraries/libvulkan.dylib"
+  find "$fw_dest/Resources" -maxdepth 1 -name '*.lproj' ! -name 'en.lproj' -exec rm -rf {} +
+}
+
+assemble_cef() {
+  local fw="$1"
+  export CEF_PATH="${CEF_PATH:-$HOME/.local/share/cef}"
+  mkdir -p "$CEF_PATH"
+  local cef_dir
+  cef_dir="$(prepare_cef)"
+  trim_cef_framework "$cef_dir" "$fw"
+}
+
 assemble_app() {
   local app="$1"
+  local include_cef="$2"
   export CEF_PATH="${CEF_PATH:-$HOME/.local/share/cef}"
   mkdir -p "$CEF_PATH"
   local cef_dir
@@ -169,10 +206,6 @@ assemble_app() {
       cef_dir="$printed_cef_dir"
     fi
   fi
-  [ -d "$cef_dir/Chromium Embedded Framework.framework" ] || {
-    echo "Chromium Embedded Framework.framework not found in $cef_dir" >&2
-    exit 1
-  }
 
   mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks" "$app/Contents/Resources"
   cp "$main_bin" "$app/Contents/MacOS/opencode-browser-engine"
@@ -200,11 +233,9 @@ assemble_app() {
 PLIST
   /usr/bin/plutil -convert xml1 "$app/Contents/Info.plist"
 
-  local fw="$app/Contents/Frameworks/Chromium Embedded Framework.framework"
-  ditto "$cef_dir/Chromium Embedded Framework.framework" "$fw"
-  # Strip software Vulkan fallback (macOS uses Metal) and unused locale dirs (~41 MiB saved).
-  rm -f "$fw/Libraries/libvk_swiftshader.dylib" "$fw/Libraries/vk_swiftshader_icd.json" "$fw/Libraries/libvulkan.dylib"
-  find "$fw/Resources" -maxdepth 1 -name '*.lproj' ! -name 'en.lproj' -exec rm -rf {} +
+  if [ "$include_cef" = "true" ]; then
+    trim_cef_framework "$cef_dir" "$app/Contents/Frameworks/Chromium Embedded Framework.framework"
+  fi
 
   for suffix in "Helper" "Helper (GPU)" "Helper (Renderer)" "Helper (Plugin)" "Helper (Alerts)"; do
     local hname="opencode-browser-engine $suffix"
@@ -235,19 +266,15 @@ PLIST
   done
 }
 
-sign_and_notarize() {
-  local app="$1"
-  local out_dir="$2"
-  local work="$3"
-
-  local sign_id="${MAC_APP_SIGN:?Set MAC_APP_SIGN to a Developer ID Application identity}"
+resolve_notary_creds() {
+  local sign_id="$1"
   local providers_json="$HOME/.config/app-store-connect/providers.json"
-  local notary_key_id="${NOTARY_KEY_ID:-}"
-  local notary_issuer="${NOTARY_ISSUER:-}"
-  if [ -z "$notary_key_id" ] && [ -f "$providers_json" ]; then
+  NOTARY_KEY_ID="${NOTARY_KEY_ID:-}"
+  NOTARY_ISSUER="${NOTARY_ISSUER:-}"
+  if [ -z "$NOTARY_KEY_ID" ] && [ -f "$providers_json" ]; then
     local team_id
     team_id="$(echo "$sign_id" | sed -n 's/.*(\([A-Z0-9]*\)).*/\1/p')"
-    read -r notary_key_id notary_issuer < <(python3 - "$providers_json" "$team_id" <<'PY'
+    read -r NOTARY_KEY_ID NOTARY_ISSUER < <(python3 - "$providers_json" "$team_id" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
 tid = sys.argv[2] or d.get("defaultTeamId", "")
@@ -256,26 +283,94 @@ print(p.get("keyId", ""), p.get("issuerId", ""))
 PY
     ) || true
   fi
-  local notary_key="${NOTARY_KEY:-$HOME/.appstoreconnect/private_keys/AuthKey_${notary_key_id:-none}.p8}"
+  NOTARY_KEY="${NOTARY_KEY:-$HOME/.appstoreconnect/private_keys/AuthKey_${NOTARY_KEY_ID:-none}.p8}"
+}
+
+sign_cef_and_notarize() {
+  local fw="$1"
+  local out_dir="$2"
+  local work="$3"
+  local sign_id="${MAC_APP_SIGN:?Set MAC_APP_SIGN to a Developer ID Application identity}"
+  resolve_notary_creds "$sign_id"
 
   sign_macho() {
     codesign --force --timestamp --options runtime --sign "$sign_id" "$@"
   }
 
-  local fw="$app/Contents/Frameworks/Chromium Embedded Framework.framework"
   echo "Signing nested CEF Mach-O binaries inside-out..."
   while IFS= read -r -d '' f; do
     [ "$(basename "$f")" = "Chromium Embedded Framework" ] && continue
     if file -b "$f" | grep -q "Mach-O"; then
-      if file -b "$f" | grep -q "executable"; then
-        sign_macho --entitlements "$ENTITLEMENTS" "$f"
-      else
-        sign_macho "$f"
-      fi
+      sign_macho "$f"
     fi
   done < <(find "$fw" -type f -print0)
 
   sign_macho "$fw"
+  codesign --verify --deep --strict --verbose=2 "$fw"
+
+  mkdir -p "$out_dir"
+  out_dir="$(cd "$out_dir" && pwd)"
+  local zip_name="OpenCode-Browser-CEF-$CEF_BUILD-macos-$ARCH.zip"
+  local zip_path="$out_dir/$zip_name"
+  rm -f "$zip_path" "$out_dir/SHA256SUMS"
+  /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$fw" "$zip_path"
+
+  if [ -n "$NOTARY_KEY_ID" ] && [ -n "$NOTARY_ISSUER" ] && [ -f "$NOTARY_KEY" ]; then
+    echo "Submitting CEF framework to Apple Notary Service..."
+    local notary_json="$work/notary-cef.json"
+    xcrun notarytool submit "$zip_path" \
+      --key "$NOTARY_KEY" \
+      --key-id "$NOTARY_KEY_ID" \
+      --issuer "$NOTARY_ISSUER" \
+      --wait \
+      --timeout 30m \
+      --output-format json > "$notary_json"
+    local notary_id notary_status
+    notary_id="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("id",""))' "$notary_json")"
+    notary_status="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("status",""))' "$notary_json")"
+    if [ "$notary_status" != "Accepted" ]; then
+      echo "Apple notarization failed for $zip_path (status='$notary_status', id='$notary_id')" >&2
+      [ -n "$notary_id" ] && xcrun notarytool log "$notary_id" --key "$NOTARY_KEY" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" >&2 || true
+      exit 1
+    fi
+  else
+    echo "No notary credentials found; framework is Developer ID signed without notarization."
+  fi
+
+  (cd "$out_dir" && shasum -a 256 "$zip_name" > SHA256SUMS)
+  cat "$out_dir/SHA256SUMS"
+  stat -f '%z %N' "$zip_path"
+  ls -lh "$zip_path"
+}
+
+sign_and_notarize() {
+  local app="$1"
+  local out_dir="$2"
+  local work="$3"
+  local include_cef="$4"
+
+  local sign_id="${MAC_APP_SIGN:?Set MAC_APP_SIGN to a Developer ID Application identity}"
+  resolve_notary_creds "$sign_id"
+
+  sign_macho() {
+    codesign --force --timestamp --options runtime --sign "$sign_id" "$@"
+  }
+
+  if [ "$include_cef" = "true" ]; then
+    local fw="$app/Contents/Frameworks/Chromium Embedded Framework.framework"
+    echo "Signing nested CEF Mach-O binaries inside-out..."
+    while IFS= read -r -d '' f; do
+      [ "$(basename "$f")" = "Chromium Embedded Framework" ] && continue
+      if file -b "$f" | grep -q "Mach-O"; then
+        if file -b "$f" | grep -q "executable"; then
+          sign_macho --entitlements "$ENTITLEMENTS" "$f"
+        else
+          sign_macho "$f"
+        fi
+      fi
+    done < <(find "$fw" -type f -print0)
+    sign_macho "$fw"
+  fi
 
   for suffix in "Helper" "Helper (GPU)" "Helper (Renderer)" "Helper (Plugin)" "Helper (Alerts)"; do
     sign_macho --entitlements "$ENTITLEMENTS" "$app/Contents/Frameworks/opencode-browser-engine $suffix.app"
@@ -284,15 +379,25 @@ PY
   sign_macho --entitlements "$ENTITLEMENTS" "$app"
   codesign --verify --deep --strict --verbose=2 "$app"
 
-  if [ -n "$notary_key_id" ] && [ -n "$notary_issuer" ] && [ -f "$notary_key" ]; then
+  if [ -n "$NOTARY_KEY_ID" ] && [ -n "$NOTARY_ISSUER" ] && [ -f "$NOTARY_KEY" ]; then
     echo "Submitting to Apple Notary Service..."
     /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$app" "$work/notarize.zip"
+    local notary_json="$work/notary-app.json"
     xcrun notarytool submit "$work/notarize.zip" \
-      --key "$notary_key" \
-      --key-id "$notary_key_id" \
-      --issuer "$notary_issuer" \
+      --key "$NOTARY_KEY" \
+      --key-id "$NOTARY_KEY_ID" \
+      --issuer "$NOTARY_ISSUER" \
       --wait \
-      --timeout 30m
+      --timeout 30m \
+      --output-format json > "$notary_json"
+    local notary_id notary_status
+    notary_id="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("id",""))' "$notary_json")"
+    notary_status="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("status",""))' "$notary_json")"
+    if [ "$notary_status" != "Accepted" ]; then
+      echo "Apple notarization failed for $app (status='$notary_status', id='$notary_id')" >&2
+      [ -n "$notary_id" ] && xcrun notarytool log "$notary_id" --key "$NOTARY_KEY" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" >&2 || true
+      exit 1
+    fi
     xcrun stapler staple "$app"
     xcrun stapler validate "$app"
     spctl -a -vvv -t exec "$app"
@@ -302,7 +407,12 @@ PY
 
   mkdir -p "$out_dir"
   out_dir="$(cd "$out_dir" && pwd)"
-  local zip_name="OpenCode-Browser-Engine-$ENGINE_VERSION-macos-$ARCH.zip"
+  local zip_name
+  if [ "$include_cef" = "true" ]; then
+    zip_name="OpenCode-Browser-Engine-$ENGINE_VERSION-macos-$ARCH.zip"
+  else
+    zip_name="OpenCode-Browser-Engine-Wrapper-$ENGINE_VERSION-macos-$ARCH.zip"
+  fi
   local zip_path="$out_dir/$zip_name"
   rm -f "$zip_path" "$out_dir/SHA256SUMS"
   /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$app" "$zip_path"
@@ -316,28 +426,45 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
 if [ "$MODE" = "assemble-only" ]; then
-  [ "${#ARGS[@]}" -eq 1 ] || { echo "Usage: package-release.sh [--arch arm64|x64] --assemble-only <unsigned.zip>" >&2; exit 1; }
+  [ "${#ARGS[@]}" -eq 1 ] || { echo "Usage: package-release.sh [--arch arm64|x64] [--component combined|cef|wrapper] --assemble-only <unsigned.zip>" >&2; exit 1; }
   UNSIGNED_ZIP="${ARGS[0]}"
   mkdir -p "$(dirname "$UNSIGNED_ZIP")"
-  APP="$WORK/OpenCode Browser Engine.app"
-  assemble_app "$APP"
   rm -f "$UNSIGNED_ZIP"
-  /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$APP" "$UNSIGNED_ZIP"
+  if [ "$COMPONENT" = "cef" ]; then
+    FW="$WORK/Chromium Embedded Framework.framework"
+    assemble_cef "$FW"
+    /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$FW" "$UNSIGNED_ZIP"
+  else
+    APP="$WORK/OpenCode Browser Engine.app"
+    assemble_app "$APP" "$([ "$COMPONENT" = "combined" ] && echo true || echo false)"
+    /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$APP" "$UNSIGNED_ZIP"
+  fi
   ls -lh "$UNSIGNED_ZIP"
   exit 0
 fi
 
 if [ "$MODE" = "sign-zip" ]; then
-  [ "${#ARGS[@]}" -eq 2 ] || { echo "Usage: package-release.sh [--arch arm64|x64] --sign-zip <unsigned.zip> <out-dir>" >&2; exit 1; }
+  [ "${#ARGS[@]}" -eq 2 ] || { echo "Usage: package-release.sh [--arch arm64|x64] [--component combined|cef|wrapper] --sign-zip <unsigned.zip> <out-dir>" >&2; exit 1; }
   UNSIGNED_ZIP="${ARGS[0]}"
   OUT_DIR="${ARGS[1]}"
   /usr/bin/ditto -x -k "$UNSIGNED_ZIP" "$WORK/unpacked"
-  sign_and_notarize "$WORK/unpacked/OpenCode Browser Engine.app" "$OUT_DIR" "$WORK"
+  if [ "$COMPONENT" = "cef" ]; then
+    sign_cef_and_notarize "$WORK/unpacked/Chromium Embedded Framework.framework" "$OUT_DIR" "$WORK"
+  else
+    sign_and_notarize "$WORK/unpacked/OpenCode Browser Engine.app" "$OUT_DIR" "$WORK" "$([ "$COMPONENT" = "combined" ] && echo true || echo false)"
+  fi
   exit 0
 fi
 
-[ "${#ARGS[@]}" -eq 1 ] || { echo "Usage: package-release.sh [--arch arm64|x64] <out-dir>" >&2; exit 1; }
+[ "${#ARGS[@]}" -eq 1 ] || { echo "Usage: package-release.sh [--arch arm64|x64] [--component combined|cef|wrapper] <out-dir>" >&2; exit 1; }
 OUT_DIR="${ARGS[0]}"
-APP="$WORK/OpenCode Browser Engine.app"
-assemble_app "$APP"
-sign_and_notarize "$APP" "$OUT_DIR" "$WORK"
+if [ "$COMPONENT" = "cef" ]; then
+  FW="$WORK/Chromium Embedded Framework.framework"
+  assemble_cef "$FW"
+  sign_cef_and_notarize "$FW" "$OUT_DIR" "$WORK"
+else
+  APP="$WORK/OpenCode Browser Engine.app"
+  INCLUDE_CEF="$( [ "$COMPONENT" = "combined" ] && echo true || echo false )"
+  assemble_app "$APP" "$INCLUDE_CEF"
+  sign_and_notarize "$APP" "$OUT_DIR" "$WORK" "$INCLUDE_CEF"
+fi

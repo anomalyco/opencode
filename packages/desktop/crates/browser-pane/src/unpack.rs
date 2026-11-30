@@ -337,9 +337,12 @@ pub(crate) fn grant_sandbox_rx(dir: &Path) -> std::io::Result<()> {
     // Fast path: open `dir` with `FILE_FLAG_OPEN_REPARSE_POINT` BEFORE inspecting any child,
     // so a planted junction at `dir` is rejected before any path resolution under it.
     let (ro_handle, _) = open_no_reparse(dir, READ_CONTROL.0, Some(true))?;
-    // Guardrail: never touch a folder that isn't an engine bundle directory.
-    let _ = open_no_reparse(&dir.join("opencode-browser-engine.exe"), READ_CONTROL.0, Some(false))?;
+    // Guardrail: never touch a folder that isn't an engine bundle or CEF runtime directory
+    // (full bundle has `libcef.dll` + `opencode-browser-engine.exe`; CEF-only cache has `libcef.dll` + `dxcompiler.dll`).
     let _ = open_no_reparse(&dir.join("libcef.dll"), READ_CONTROL.0, Some(false))?;
+    if open_no_reparse(&dir.join("opencode-browser-engine.exe"), READ_CONTROL.0, Some(false)).is_err() {
+        let _ = open_no_reparse(&dir.join("dxcompiler.dll"), READ_CONTROL.0, Some(false))?;
+    }
     let mut fs_flags = 0u32;
     // SAFETY: `ro_handle.0` is an open directory handle.
     unsafe { GetVolumeInformationByHandleW(ro_handle.0, None, None, None, Some(&mut fs_flags), None) }
@@ -509,9 +512,22 @@ pub(crate) fn grant_sandbox_rx(dir: &Path) -> std::io::Result<()> {
                 format!("engine directory nesting exceeds limit at {}", cur.display()),
             ));
         }
-        let (handle, is_dir) = open_no_reparse(&cur, (READ_CONTROL | WRITE_DAC).0, (depth == 0).then_some(true))?;
-        grant_on_handle(handle.0, is_dir)?;
-        drop(handle);
+        let is_dir = if depth > 0 {
+            let (ro, is_dir) = open_no_reparse(&cur, READ_CONTROL.0, None)?;
+            let needs_grant = !missing_sids(ro.0, is_dir)?.is_empty();
+            drop(ro);
+            if needs_grant {
+                let (handle, is_dir) = open_no_reparse(&cur, (READ_CONTROL | WRITE_DAC).0, Some(is_dir))?;
+                grant_on_handle(handle.0, is_dir)?;
+                drop(handle);
+            }
+            is_dir
+        } else {
+            let (handle, is_dir) = open_no_reparse(&cur, (READ_CONTROL | WRITE_DAC).0, Some(true))?;
+            grant_on_handle(handle.0, is_dir)?;
+            drop(handle);
+            is_dir
+        };
         if is_dir {
             for entry in std::fs::read_dir(&cur)? {
                 let entry = entry?;

@@ -1,10 +1,12 @@
-//! Where a new engine comes from and which engines this build accepts: the two inputs a release
-//! sets, [`SOURCE`] and [`TRUST`], and the release this platform picks from the source's index.
+//! Where a new engine comes from and which engines this build accepts: the inputs a release
+//! sets (`SOURCE`, `TRUST`, `CEF_TRUST`), and the release this platform picks from the index.
 //!
-//! The index has the release service's manifest shape (`apps/browser-engine/scripts/
-//! package-windows.ps1` writes one): `release.version`, and per platform
-//! `release.targets.<os>-<arch>` with the archive's `url` (relative to the index, or absolute),
-//! `size` and `sha256`.
+//! The single index (`browser-engine/stable.json`) carries `release.version` and per-platform
+//! targets under `release.targets`:
+//! - Split release (preferred): `<os>-<arch>-cef` (CEF runtime, cached once under
+//!   `browser-engine/cef/<cef>/`) and `<os>-<arch>-wrapper` (lightweight ~1.8–3.4 MB wrapper),
+//!   published atomically in the same manifest.
+//! - Legacy combined fallback: `<os>-<arch>` when `*-cef` / `*-wrapper` are absent.
 
 use std::io::Read;
 use std::path::PathBuf;
@@ -20,7 +22,7 @@ pub const SOURCE: &str = match option_env!("OPENCODE_BROWSER_ENGINE_SOURCE") {
     Some(s) => s,
     None => DEV_SOURCE,
 };
-/// Which archives install (`OPENCODE_BROWSER_ENGINE_TRUST`, set when the app is built):
+/// Which engine archives install (`OPENCODE_BROWSER_ENGINE_TRUST`, set when the app is built):
 /// - `publisher:<name>`: every program and library in it is signed by `<name>` (Windows: a
 ///   trusted Authenticode signature whose certificate names it; macOS: the Developer ID team).
 /// - `sha256:<hex>[,<hex>...]`: the archive is one of these.
@@ -31,15 +33,18 @@ pub const TRUST: &str = match option_env!("OPENCODE_BROWSER_ENGINE_TRUST") {
     None => DEV_TRUST,
 };
 
+/// Optional separate trust rule for the CEF runtime archive (`OPENCODE_BROWSER_CEF_TRUST`).
+/// When empty, `Publisher` and `Local` trust rules inherit `TRUST`; Linux `sha256:` builds
+/// pin the CEF archive's hash here explicitly so wrapper and CEF hashes stay distinct.
+pub const CEF_TRUST: &str = match option_env!("OPENCODE_BROWSER_CEF_TRUST") {
+    Some(t) => t,
+    None => "",
+};
+
 #[cfg(any(all(windows, not(debug_assertions)), target_os = "macos", all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
 const RELEASE_SOURCE: &str = "https://anoma.ly/release/opencode-rune/browser-engine/stable.json";
 
 /// Windows, a debug build: `bun apps/browser-engine/scripts/serve.ts` serves a local package here.
-/// Not 47963, which published builds up to `b22a2521` read: a development engine served for a test
-/// must never be one an installed app on the same computer could take.
-/// A release build never reads it: on a user's computer nothing serves it (every download failed
-/// as "check your connection"), and the `local` rule would install whatever another program on
-/// that computer served there.
 #[cfg(all(windows, debug_assertions))]
 const DEV_SOURCE: &str = "http://127.0.0.1:47981/index.json";
 #[cfg(all(windows, debug_assertions))]
@@ -56,13 +61,13 @@ const DEV_SOURCE: &str = RELEASE_SOURCE;
 #[cfg(target_os = "macos")]
 const DEV_TRUST: &str = "publisher:5NZ4Q7NXJ4";
 /// Linux x86_64 archives are unsigned; the release workflow pins `OPENCODE_BROWSER_ENGINE_TRUST`
-/// to `sha256:<hex>` at build time, and a build without it fails closed as `Fault::NotPublished`.
+/// (and `OPENCODE_BROWSER_CEF_TRUST` for split installs) to `sha256:<hex>` at build time.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 const DEV_SOURCE: &str = RELEASE_SOURCE;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 const DEV_TRUST: &str = "";
 /// Linux aarch64 archives are unsigned; the release workflow pins `OPENCODE_BROWSER_ENGINE_TRUST`
-/// to `sha256:<hex>` at build time, and a build without it fails closed as `Fault::NotPublished`.
+/// (and `OPENCODE_BROWSER_CEF_TRUST` for split installs) to `sha256:<hex>` at build time.
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 const DEV_SOURCE: &str = RELEASE_SOURCE;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
@@ -98,30 +103,64 @@ pub(crate) enum Trust {
     Publisher(String),
 }
 
-/// The release the index offers this platform.
+/// One downloadable, verifiable archive entry from the index.
 #[derive(Clone, Debug)]
-pub(crate) struct Release {
-    pub version: Version,
+pub(crate) struct Artifact {
     pub url: String,
     pub size: u64,
     pub sha256: String,
     pub trust: Trust,
 }
 
-/// The source and trust rule in force: the build's, or in a development build
-/// `OPENCODE_BROWSER_ENGINE_SOURCE` and `OPENCODE_BROWSER_ENGINE_TRUST` from the environment (a
-/// harness's stand-in on another port).
+/// Whether the release delivers a legacy combined archive or a split CEF + wrapper pair from
+/// the same atomic manifest.
+#[derive(Clone, Debug)]
+pub(crate) enum Payload {
+    Combined(Artifact),
+    Split {
+        cef: Artifact,
+        wrapper: Artifact,
+    },
+}
+
+/// The release the index offers this platform.
+#[derive(Clone, Debug)]
+pub(crate) struct Release {
+    pub version: Version,
+    pub payload: Payload,
+}
+
+fn runtime_override(name: &str) -> Option<String> {
+    cfg!(debug_assertions)
+        .then(|| std::env::var_os(name))
+        .flatten()
+        .and_then(|v| v.into_string().ok())
+}
+
+/// The engine source and trust rule in force: the build's, or in a development build
+/// `OPENCODE_BROWSER_ENGINE_SOURCE` and `OPENCODE_BROWSER_ENGINE_TRUST` from the environment.
 fn inputs() -> (String, String) {
-    let runtime = |name: &str| cfg!(debug_assertions).then(|| std::env::var_os(name)).flatten().and_then(|v| v.into_string().ok());
     (
-        runtime("OPENCODE_BROWSER_ENGINE_SOURCE").unwrap_or_else(|| SOURCE.to_owned()),
-        runtime("OPENCODE_BROWSER_ENGINE_TRUST").unwrap_or_else(|| TRUST.to_owned()),
+        runtime_override("OPENCODE_BROWSER_ENGINE_SOURCE").unwrap_or_else(|| SOURCE.to_owned()),
+        runtime_override("OPENCODE_BROWSER_ENGINE_TRUST").unwrap_or_else(|| TRUST.to_owned()),
     )
 }
 
+/// The resolved trust rule for CEF runtime archives, if split CEF installs are configured.
+fn cef_trust() -> Option<Trust> {
+    let explicit = runtime_override("OPENCODE_BROWSER_CEF_TRUST").unwrap_or_else(|| CEF_TRUST.to_owned());
+    if !explicit.trim().is_empty() {
+        return parse_trust(&explicit);
+    }
+    match parse_trust(&inputs().1)? {
+        t @ (Trust::Publisher(_) | Trust::Local) => Some(t),
+        // Linux SHA-256 builds must pin CEF explicitly via `OPENCODE_BROWSER_CEF_TRUST`.
+        Trust::Sha256(_) => None,
+    }
+}
+
 /// Whether this build has both a source and a trust rule to download an engine (else the pane
-/// says the browser isn't available). A platform no engine is built for (`TARGET`
-/// "unsupported") has none.
+/// says the browser isn't available).
 pub(crate) fn configured() -> bool {
     let (source, trust) = inputs();
     TARGET != "unsupported" && !source.trim().is_empty() && !trust.trim().is_empty()
@@ -137,8 +176,35 @@ pub(crate) fn has_trust() -> bool {
     TARGET != "unsupported" && parse_trust(&inputs().1).is_some()
 }
 
-/// Reads the index and picks this platform's release: one the build accepts (its engine
-/// revision) from a source its trust rule allows.
+fn parse_target_artifact(source: &str, target: &Value, trust: &Trust) -> Result<Option<Artifact>, Fault> {
+    let (Some(url), Some(size), Some(sha256)) = (
+        target["url"].as_str(),
+        target["size"].as_u64(),
+        target["sha256"].as_str(),
+    ) else {
+        return Ok(None);
+    };
+    let sha256 = sha256.to_ascii_lowercase();
+    // Also used in the on-disk partial filename. Validate before treating it as a path component.
+    if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(Fault::Untrusted(Distrust::Rule));
+    }
+    if let Trust::Sha256(allowed) = trust
+        && !allowed.contains(&sha256)
+    {
+        return Err(Fault::Untrusted(Distrust::Rule));
+    }
+    Ok(Some(Artifact {
+        url: resolve(source, url),
+        size,
+        sha256,
+        trust: trust.clone(),
+    }))
+}
+
+/// Reads the index and picks this platform's release: preferring the atomic split pair
+/// (`<TARGET>-cef` + `<TARGET>-wrapper`) when configured and present, with clean fallback to the
+/// legacy combined `<TARGET>` target.
 pub(crate) fn latest() -> Result<Release, Fault> {
     let (source, trust) = inputs();
     let source = source.trim();
@@ -149,29 +215,38 @@ pub(crate) fn latest() -> Result<Release, Fault> {
     if trust == Trust::Local && !is_local(source) {
         return Err(Fault::Untrusted(Distrust::Rule));
     }
-    // Not JSON: something between here and the source answered in its place (a network's
-    // sign-in page, a filter).
-    let index: Value = serde_json::from_slice(&fetch_small(source)?).map_err(|_| Fault::Unexpected { host: Fault::host(source) })?;
+    let index: Value = serde_json::from_slice(&fetch_small(source)?)
+        .map_err(|_| Fault::Unexpected { host: Fault::host(source) })?;
     let release = &index["release"];
     let version = release["version"].as_str().and_then(Version::parse).ok_or(Fault::NotPublished)?;
-    let target = &release["targets"][TARGET];
-    let (Some(url), Some(size), Some(sha256)) = (target["url"].as_str(), target["size"].as_u64(), target["sha256"].as_str()) else {
+    let wrapper_key = format!("{TARGET}-wrapper");
+    let cef_key = format!("{TARGET}-cef");
+    let has_split = release["targets"][&wrapper_key].is_object() && release["targets"][&cef_key].is_object();
+    let has_legacy = release["targets"][TARGET].is_object();
+    if !has_split && !has_legacy {
         return Err(Fault::NotPublished);
-    };
+    }
     if !version.accepted() {
         return Err(Fault::Incompatible { expected: crate::installer::ENGINE_REVISION, served: version });
     }
-    let sha256 = sha256.to_ascii_lowercase();
-    // Also used in the on-disk partial filename. Validate before treating it as a path component.
-    if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(Fault::Untrusted(Distrust::Rule));
-    }
-    if let Trust::Sha256(allowed) = &trust
-        && !allowed.contains(&sha256)
+    if has_split
+        && let Some(cef_trust) = cef_trust()
+        && let (Some(cef), Some(wrapper)) = (
+            parse_target_artifact(source, &release["targets"][&cef_key], &cef_trust)?,
+            parse_target_artifact(source, &release["targets"][&wrapper_key], &trust)?,
+        )
     {
-        return Err(Fault::Untrusted(Distrust::Rule));
+        return Ok(Release {
+            version,
+            payload: Payload::Split { cef, wrapper },
+        });
     }
-    Ok(Release { version, url: resolve(source, url), size, sha256, trust })
+    let combined = parse_target_artifact(source, &release["targets"][TARGET], &trust)?
+        .ok_or(Fault::NotPublished)?;
+    Ok(Release {
+        version,
+        payload: Payload::Combined(combined),
+    })
 }
 
 /// What an install records of the rule that accepted it (`installer::TRUST_MARKER`): the
@@ -185,9 +260,7 @@ pub(crate) fn marker(trust: &Trust, sha256: &str) -> String {
 }
 
 /// Whether this build starts the engine installed in `version_dir`: one its own rule would have
-/// installed. A development build (rule `local`) starts what it finds. An install without a
-/// record came from a build before records: on macOS every such build pinned the published
-/// archive's hash, elsewhere it was the loopback stand-in, which a release build never trusts.
+/// installed.
 pub(crate) fn accepts_install(version_dir: &std::path::Path) -> bool {
     let Some(trust) = parse_trust(&inputs().1) else { return false };
     let marker = std::fs::read_to_string(version_dir.join(crate::installer::TRUST_MARKER)).ok();
@@ -195,6 +268,18 @@ pub(crate) fn accepts_install(version_dir: &std::path::Path) -> bool {
         (_, Trust::Local) => true,
         (None, Trust::Sha256(_)) => cfg!(target_os = "macos"),
         (None, Trust::Publisher(_)) => false,
+        (Some(m), Trust::Sha256(allowed)) => m.strip_prefix("sha256:").is_some_and(|h| allowed.iter().any(|a| a == h)),
+        (Some(m), Trust::Publisher(name)) => m.strip_prefix("publisher:") == Some(name.as_str()),
+    }
+}
+
+/// Whether this build trusts the cached CEF runtime installed in `cef_dir`.
+pub(crate) fn accepts_cef_install(cef_dir: &std::path::Path) -> bool {
+    let Some(trust) = cef_trust() else { return false };
+    let marker = std::fs::read_to_string(cef_dir.join(crate::installer::TRUST_MARKER)).ok();
+    match (marker.as_deref().map(str::trim), &trust) {
+        (_, Trust::Local) => true,
+        (None, _) => false,
         (Some(m), Trust::Sha256(allowed)) => m.strip_prefix("sha256:").is_some_and(|h| allowed.iter().any(|a| a == h)),
         (Some(m), Trust::Publisher(name)) => m.strip_prefix("publisher:") == Some(name.as_str()),
     }

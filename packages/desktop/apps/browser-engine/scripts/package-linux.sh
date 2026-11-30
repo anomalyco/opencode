@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
 # Build the Linux sidecar (x64 or arm64) and an index the pane can install from file: or HTTP.
 #
-#   package-linux.sh [--arch x64|arm64] [<out-dir>]
+#   package-linux.sh [--arch x64|arm64] [--component combined|cef|wrapper] [<out-dir>]
+#
+# Components:
+#   combined (default): OpenCode-Browser-Engine-<cef>.<rev>-linux-<arch>.tar.zst (target linux-<arch>)
+#   cef:                OpenCode-Browser-CEF-<cef>-linux-<arch>.tar.zst (target linux-<arch>-cef; no Cargo build)
+#   wrapper:            OpenCode-Browser-Engine-Wrapper-<cef>.<rev>-linux-<arch>.tar.zst (target linux-<arch>-wrapper)
 #
 # CEF is Spotify's prebuilt minimal distribution, fetched once and checked against the SHA-256
 # pinned below; cef-dll-sys in Cargo.lock must name the same CEF build.
@@ -9,6 +14,7 @@ set -euo pipefail
 
 engine=$(cd "$(dirname "$0")/.." && pwd)
 arch=""
+component="combined"
 out=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -19,6 +25,15 @@ while [ $# -gt 0 ]; do
       ;;
     --arch=*)
       arch="${1#--arch=}"
+      shift
+      ;;
+    --component)
+      [ $# -ge 2 ] || { echo "--component requires a value (combined, cef, or wrapper)" >&2; exit 1; }
+      component="$2"
+      shift 2
+      ;;
+    --component=*)
+      component="${1#--component=}"
       shift
       ;;
     --)
@@ -40,6 +55,11 @@ while [ $# -gt 0 ]; do
       ;;
   esac
 done
+
+case "$component" in
+  combined | cef | wrapper) ;;
+  *) echo "Unsupported component '$component' (expected combined, cef, or wrapper)" >&2; exit 1 ;;
+esac
 
 out=${out:-"$engine/dist"}
 mkdir -p "$out"
@@ -133,38 +153,74 @@ elif [ ! -f "$cef_dir/archive.json" ] || [ ! -f "$cef_dir/libcef.so" ]; then
   rm -rf "$unpack" "$download"
 fi
 
-cargo build --locked --release --bins
-bin=$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)/release
-cef=$("$bin/opencode-browser-engine" --print-cef-dir)
+bin=""
+cef="$cef_dir"
+if [ "$component" != "cef" ]; then
+  cargo build --locked --release --bins
+  bin=$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)/release
+  cef=$("$bin/opencode-browser-engine" --print-cef-dir)
+fi
+
 version=$(sed -n 's/^#define CEF_VERSION "\([0-9.]*\)+.*"/\1/p' "$cef/include/cef_version.h")
 revision=$(sed -n 's/^pub const ENGINE_REVISION: u32 = \([0-9]*\);/\1/p' ../../crates/browser-pane/src/installer.rs)
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $revision =~ ^[0-9]+$ ]]
+
 work=$(mktemp -d "$out/.linux.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 bundle='OpenCode Browser Engine'
 app="$work/$bundle"
-mkdir -p "$app/locales"
-install -m755 "$bin/opencode-browser-engine" "$bin/opencode-browser-engine-helper" "$app/"
-# The distribution carries debug symbols in libcef.so. Only its dynamic symbols ship.
-strip --strip-unneeded -o "$app/libcef.so" "$cef/libcef.so"
-install -m644 "$cef"/{chrome_100_percent.pak,chrome_200_percent.pak,icudtl.dat,resources.pak,v8_context_snapshot.bin,CREDITS.html} "$app/"
-install -m644 "$cef/libvulkan.so.1" "$app/"
-if [[ -f "$cef/LICENSE.txt" ]]; then
-  install -m644 "$cef/LICENSE.txt" "$app/"
-else
-  # download-cef's flattened runtime omits the root license; its original tarball is adjacent.
-  archive=$(jq -er .name "$cef/archive.json")
-  tar -xOjf "$(dirname "$cef")/$archive" "${archive%.tar.bz2}/LICENSE.txt" > "$app/LICENSE.txt"
+mkdir -p "$app"
+
+if [ "$component" != "cef" ]; then
+  install -m755 "$bin/opencode-browser-engine" "$bin/opencode-browser-engine-helper" "$app/"
 fi
-for locale in $(jq -r '.locales[].id' ../../crates/opencode-i18n/locales/locales.json); do
-  case $locale in en) locale=en-US;; zh) locale=zh-CN;; zht) locale=zh-TW;; no) locale=nb;; esac
-  if [[ -f "$cef/locales/$locale.pak" ]]; then install -m644 "$cef/locales/$locale.pak" "$app/locales/"; fi
-done
-name="OpenCode-Browser-Engine-$version.$revision-$target_key.tar.zst"
+
+if [ "$component" != "wrapper" ]; then
+  mkdir -p "$app/locales"
+  # The distribution carries debug symbols in libcef.so. Only its dynamic symbols ship.
+  strip --strip-unneeded -o "$app/libcef.so" "$cef/libcef.so"
+  install -m644 "$cef"/{chrome_100_percent.pak,chrome_200_percent.pak,icudtl.dat,resources.pak,v8_context_snapshot.bin,CREDITS.html} "$app/"
+  install -m644 "$cef/libvulkan.so.1" "$app/"
+  if [[ -f "$cef/LICENSE.txt" ]]; then
+    install -m644 "$cef/LICENSE.txt" "$app/"
+  else
+    archive=$(jq -er .name "$cef/archive.json")
+    tar -xOjf "$(dirname "$cef")/$archive" "${archive%.tar.bz2}/LICENSE.txt" > "$app/LICENSE.txt"
+  fi
+  for locale in $(jq -r '.locales[].id' ../../crates/opencode-i18n/locales/locales.json); do
+    case $locale in en) locale=en-US;; zh) locale=zh-CN;; zht) locale=zh-TW;; no) locale=nb;; esac
+    if [[ -f "$cef/locales/$locale.pak" ]]; then install -m644 "$cef/locales/$locale.pak" "$app/locales/"; fi
+  done
+fi
+
+case "$component" in
+  combined)
+    name="OpenCode-Browser-Engine-$version.$revision-$target_key.tar.zst"
+    index_name="index.json"
+    artifact="browser-engine"
+    index_version="$version-$revision"
+    index_target="$target_key"
+    ;;
+  cef)
+    name="OpenCode-Browser-CEF-$version-$target_key.tar.zst"
+    index_name="index.json"
+    artifact="browser-engine"
+    index_version="$version-$revision"
+    index_target="$target_key-cef"
+    ;;
+  wrapper)
+    name="OpenCode-Browser-Engine-Wrapper-$version.$revision-$target_key.tar.zst"
+    index_name="index.json"
+    artifact="browser-engine"
+    index_version="$version-$revision"
+    index_target="$target_key-wrapper"
+    ;;
+esac
+
 tar --format=ustar --sort=name --mtime=@0 --owner=0 --group=0 -C "$work" -cf - "$bundle" | zstd -T2 -10 -o "$work/$name"
 size=$(stat -c %s "$work/$name")
 sha=$(sha256sum "$work/$name" | cut -d' ' -f1)
-jq -n --arg version "$version-$revision" --arg target "$target_key" --arg name "$name" --arg sha "$sha" --argjson size "$size" \
-  '{schema:1,artifact:"browser-engine",release:{version:$version,targets:{($target):{url:$name,size:$size,sha256:$sha}}}}' > "$work/index.json"
-mv "$work/$name" "$work/index.json" "$out/"
+jq -n --arg artifact "$artifact" --arg version "$index_version" --arg target "$index_target" --arg name "$name" --arg sha "$sha" --argjson size "$size" \
+  '{schema:1,artifact:$artifact,release:{version:$version,targets:{($target):{url:$name,size:$size,sha256:$sha}}}}' > "$work/$index_name"
+mv "$work/$name" "$work/$index_name" "$out/"
 printf '%s (%s bytes)\nsha256 %s\n' "$out/$name" "$size" "$sha"

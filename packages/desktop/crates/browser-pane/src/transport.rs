@@ -418,10 +418,14 @@ fn exit_fault(child: &mut Child) -> Fault {
 }
 
 /// Removes a downloaded engine whose files are damaged, so Retry downloads it again (an engine
-/// named by the environment is left alone).
+/// named by the environment is left alone). Also unconditionally discards the cached CEF runtime
+/// for that build (`cef/<cef>/` is an install cache — existing installs keep their own hard-linked
+/// inodes or APFS clones, so clearing the cache never breaks another running version and ensures
+/// Retry re-downloads undamaged CEF files).
 fn discard(engine: &Installed) {
     if let (Some(version), Some(root)) = (engine.version, installer::try_engines_root()) {
         installer::discard(&root, version);
+        crate::cef_runtime::discard(&root, version.cef);
     }
 }
 

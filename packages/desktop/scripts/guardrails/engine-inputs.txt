@@ -1,15 +1,14 @@
 # Written by scripts/guardrails/engine-revision.mjs --write: the engine's inputs at this ENGINE_REVISION.
 # Inputs: apps/browser-engine, crates/browser-policy, crates/browser-pane/src/device.rs
-# same-revision: browser-policy adds app-side broad-workspace and hidden-path classification helpers only; browser-engine behavior is unchanged
-revision 30
+revision 31
 0a006ceedcb72b86a2aa4d7497ff9a21fddfd428 apps/browser-engine/Cargo.lock
 931b2a947cc75a343a0577a9e903596a6c147ee0 apps/browser-engine/Cargo.toml
 528bfc2bc7bfcd5183505505f91f9750e57e325b apps/browser-engine/build.rs
 a3defc5f8cfad8908ac2e1962ed06586ca21e7ae apps/browser-engine/entitlements.plist
 14ff2ede1bb95b85db561a65b1e15ee44ea28e04 apps/browser-engine/scripts/install-local.sh
-38bf80f2ca20f1bdf98c8af91bfdff1957df498e apps/browser-engine/scripts/package-linux.sh
-ee3c9aaf5f25413d41fb9a110f1bd7a884cb8478 apps/browser-engine/scripts/package-release.sh
-b046beaab8b13b8ad19201043e39e7a645bdad33 apps/browser-engine/scripts/package-windows.ps1
+f5d2afb268d1a670534e7a882fe4c451bb1cdccb apps/browser-engine/scripts/package-linux.sh
+9742dc6c9418ec0c1ee23475555d9411994f9c80 apps/browser-engine/scripts/package-release.sh
+fd9a0a95d5d7b327f9bda08cbbab4a0bb2366264 apps/browser-engine/scripts/package-windows.ps1
 8aece42a321c1111250fd4792fe938853f8cca63 apps/browser-engine/scripts/serve.ts
 ca1eb1771d3fa17ab0fdf8c400ea1ac0abd3c81a apps/browser-engine/src/agent.rs
 dd3064014c9a9eddda7f7f3faaa7ced684ace92e apps/browser-engine/src/bin/opencode_browser_engine_helper.rs

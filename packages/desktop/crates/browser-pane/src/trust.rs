@@ -71,6 +71,16 @@ fn signed_by(_file: &Path, _name: &str) -> Result<(), Fault> {
     Err(Fault::Untrusted(Distrust::Rule))
 }
 
+/// Independently verifies a macOS bundle (such as an APFS-cloned `Chromium Embedded Framework.framework`)
+/// against `trust`.
+#[cfg(target_os = "macos")]
+pub(crate) fn verify_bundle(trust: &Trust, bundle: &Path) -> Result<(), Fault> {
+    match trust {
+        Trust::Publisher(team) => developer_id(bundle, team),
+        Trust::Local | Trust::Sha256(_) => Ok(()),
+    }
+}
+
 /// macOS: the bundle and everything in it is signed by Developer ID team `team`, unaltered.
 fn developer_id(bundle: &Path, team: &str) -> Result<(), Fault> {
     let requirement = format!("=anchor apple generic and certificate leaf[subject.OU] = \"{team}\"");
@@ -80,5 +90,8 @@ fn developer_id(bundle: &Path, team: &str) -> Result<(), Fault> {
         .arg(bundle)
         .status()
         .is_ok_and(|s| s.success());
-    if ok { Ok(()) } else { Err(Fault::Untrusted(Distrust::Unsigned { file: crate::installer::ENGINE_BUNDLE_NAME.to_owned() })) }
+    let name = bundle
+        .file_name()
+        .map_or_else(|| crate::installer::ENGINE_BUNDLE_NAME.to_owned(), |n| n.to_string_lossy().into_owned());
+    if ok { Ok(()) } else { Err(Fault::Untrusted(Distrust::Unsigned { file: name })) }
 }

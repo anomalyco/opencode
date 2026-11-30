@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 /// revision (`156.0.26.1`). Bump it when the app needs an engine built from newer engine code (a
 /// protocol change); a release of a newer CEF with the same revision is an update for every app
 /// that accepts it.
-pub const ENGINE_REVISION: u32 = 30;
+pub const ENGINE_REVISION: u32 = 31;
 #[cfg(not(any(windows, target_os = "linux")))]
 pub const ENGINE_BUNDLE_NAME: &str = "OpenCode Browser Engine.app";
 #[cfg(not(any(windows, target_os = "linux")))]
@@ -426,11 +426,12 @@ pub fn installed() -> Option<Installed> {
         .map(|version| Installed { version: Some(version), bin: bin_in(&root.join(version.to_string())) })
 }
 
-/// True when `version_dir` is a non-link directory holding every platform entry binary required
-/// for a complete install (`#617` half-installed recovery + Windows `bootstrap.exe` + client DLL).
+/// True when `version_dir` is a non-link directory holding every platform entry binary and
+/// paired CEF runtime file required for a complete install.
 #[cfg(feature = "engine")]
 pub(crate) fn is_complete(version_dir: &Path) -> bool {
-    if is_reparse_or_symlink(version_dir) || is_reparse_or_symlink(&version_dir.join(ENGINE_BUNDLE_NAME)) {
+    let bundle = version_dir.join(ENGINE_BUNDLE_NAME);
+    if is_reparse_or_symlink(version_dir) || is_reparse_or_symlink(&bundle) {
         return false;
     }
     let bin = bin_in(version_dir);
@@ -439,16 +440,32 @@ pub(crate) fn is_complete(version_dir: &Path) -> bool {
     }
     #[cfg(windows)]
     {
-        let dll = bin.with_file_name("opencode-browser-engine.dll");
-        if is_reparse_or_symlink(&dll) || !dll.is_file() {
-            return false;
+        for name in ["opencode-browser-engine.dll", "chrome_elf.dll", "libcef.dll"] {
+            let file = bin.with_file_name(name);
+            if is_reparse_or_symlink(&file) || !file.is_file() {
+                return false;
+            }
         }
     }
     #[cfg(target_os = "linux")]
     {
-        let helper = bin.with_file_name("opencode-browser-engine-helper");
-        if is_reparse_or_symlink(&helper) || !helper.is_file() {
-            return false;
+        for name in ["opencode-browser-engine-helper", "libcef.so"] {
+            let file = bin.with_file_name(name);
+            if is_reparse_or_symlink(&file) || !file.is_file() {
+                return false;
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        for rel in [
+            "Contents/Frameworks/Chromium Embedded Framework.framework/Chromium Embedded Framework",
+            "Contents/Frameworks/Chromium Embedded Framework.framework/Libraries/libcef_sandbox.dylib",
+        ] {
+            let file = bundle.join(rel);
+            if is_reparse_or_symlink(&file) || !file.is_file() {
+                return false;
+            }
         }
     }
     true
@@ -507,6 +524,29 @@ pub(crate) fn remove_old(root: &Path, keep: Version) {
         }
     }
     sweep_unpacking(root);
+    let mut keep_cefs: Vec<[u32; 3]> = installed_versions(root).into_iter().map(|v| v.cef).collect();
+    if !keep_cefs.contains(&keep.cef) {
+        keep_cefs.push(keep.cef);
+    }
+    // Also protect CEF versions referenced by any in-flight staging directory or partial download.
+    if let Ok(entries) = std::fs::read_dir(root) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let in_flight = name.strip_prefix('.').and_then(|n| {
+                n.split_once(".staging-")
+                    .map(|(v, _)| v)
+                    .or_else(|| n.strip_suffix(".part")?.rsplit_once('-').map(|(v, _)| v))
+                    .and_then(Version::parse)
+            });
+            if let Some(v) = in_flight
+                && !keep_cefs.contains(&v.cef)
+            {
+                keep_cefs.push(v.cef);
+            }
+        }
+    }
+    crate::cef_runtime::remove_unused(root, keep.cef, &keep_cefs);
 }
 
 /// Removes the unpacking and removal folders a process left behind when it quit (or was killed)
