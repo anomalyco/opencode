@@ -385,7 +385,7 @@ impl RowSpec {
                     }),
                     _ => None,
                 });
-                files.and_then(|f| crate::images::gallery(s, p, &format!("tool-images-{tool}"), f, false, 0.0, None)).unwrap_or_else(col).pt(8.0)
+                files.and_then(|f| crate::images::gallery(s, p, &format!("tool-images-{tool}"), f, false, 0.0, None)).unwrap_or_else(col).pt(16.0)
             }
             RowContent::TurnText { message, part, live, pt } => match &t.messages[*message] {
                 Message::Assistant(a) => match &a.parts[*part] {
@@ -732,11 +732,12 @@ pub fn turn_rows(out: &mut Vec<RowSpec>, steps: &[Entry], start: usize, end: usi
                 out.push(RowSpec { streaming: false, content, key, under: 0.0, divider: None });
                 // An image a tool returned shows even while its group is closed.
                 for st in &steps {
-                    if let Step::Tool { id, files, .. } = st
-                        && crate::images::shows(files)
+                    if let Some(t) = st.tool_ref()
+                        && crate::images::shows(t.files)
                     {
-                        let content = RowContent::ToolImages { start, end, tool: id.to_string() };
-                        out.push(RowSpec { key: format!("ti-{id}"), content, streaming: false, under: 0.0, divider: None });
+                        let call_id = t.metadata["sourceCallID"].as_str().filter(|s| !s.is_empty()).unwrap_or(t.id);
+                        let content = RowContent::ToolImages { start, end, tool: call_id.to_owned() };
+                        out.push(RowSpec { key: format!("ti-{}", t.id), content, streaming: false, under: 0.0, divider: None });
                     }
                 }
             }

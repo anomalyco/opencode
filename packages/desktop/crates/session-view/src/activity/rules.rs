@@ -66,6 +66,7 @@ pub fn rule(name: &str, input: &Value) -> Rule {
         "webfetch" => explore("webfetch"),
         "websearch" => explore("websearch"),
         "skill" => explore("skill"),
+        "codemode_search" => explore("codemode_search"),
         "edit" => file("edit"),
         "write" => file("write"),
         "patch" => file("patch"),

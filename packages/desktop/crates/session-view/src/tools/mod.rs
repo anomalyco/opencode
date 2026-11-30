@@ -14,6 +14,7 @@
 //! console's text, a diff's lines and their colours are worked out once per change, not once
 //! per commit.
 
+pub mod codemode;
 mod console;
 mod details;
 mod diff;
@@ -168,9 +169,11 @@ pub fn shows_body<S: TimelineHost>(s: &S, cx: Ctx, c: &Call) -> bool {
 pub fn shows_body_with<S: TimelineHost>(s: &S, cx: Ctx, c: &Call, after_changes: bool) -> bool {
     let cx = if opencode_kit::model::shell_message(c.metadata) { Ctx { live: true, ..cx } } else { cx };
     let stopped_shell = matches!(c.name, "shell" | "bash") && crate::activity::rules::stopped(c.status, c.metadata);
-    if *c.status == ToolStatus::Error && c.name != "execute" && !stopped_shell {
+    let script_error = c.name == "execute" && c.metadata["scriptError"].as_bool() == Some(true);
+    if *c.status == ToolStatus::Error && (script_error || c.name != "execute") && !stopped_shell {
         return crate::disclosure::is_open(s, &key(c.id), default_open(s, c));
     }
+    let _ = after_changes;
     match c.name {
         "shell" if opencode_kit::model::shell_message(c.metadata) => {
             let has_err = matches!(c.metadata["status"].as_str(), Some("timeout" | "killed"))
@@ -178,17 +181,15 @@ pub fn shows_body_with<S: TimelineHost>(s: &S, cx: Ctx, c: &Call, after_changes:
             has_err || matches!(log::Excerpt::new(console::current_output(s, c)), log::Excerpt::Ends { .. }) || Display::of(s, cx, c, true).open()
         }
         "shell" | "bash" => matches!(log::Excerpt::new(console::current_output(s, c)), log::Excerpt::Ends { .. }) || Display::of(s, cx, c, true).open(),
-        "execute" => {
-            let flat = s.full_codemode(cx.session);
-            let opens = execute::has_calls(c.metadata)
-                || execute::has_error(c)
-                || (!(flat && after_changes) && !execute::script_output_text(c).is_empty());
-            if flat { opens } else { Display::of(s, cx, c, opens).open() }
-        }
+        "execute" => false,
         "edit" | "multiedit" | "write" | "patch" | "apply_patch" => files::draws_card(c),
         "websearch" => {
             let out = output(c);
             let opens = !busy(c.status, cx.live) && (out.len() > 8192 || !plain::urls(out).is_empty());
+            Display::of(s, cx, c, opens).open()
+        }
+        name if crate::turns::codemode::split_tool_namespace(name).is_some() => {
+            let opens = codemode::mcp_expandable(c.input);
             Display::of(s, cx, c, opens).open()
         }
         _ => false,
@@ -212,19 +213,25 @@ pub fn view_with<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, after_chang
         // A command the user stopped shows as one that ran, its row saying it was stopped
         // (`ToolDisplay`'s `stopped`).
         let stopped_shell = matches!(c.name, "shell" | "bash") && crate::activity::rules::stopped(c.status, c.metadata);
-        if *c.status == ToolStatus::Error && c.name != "execute" && !stopped_shell {
+        let script_error = c.name == "execute" && c.metadata["scriptError"].as_bool() == Some(true);
+        if *c.status == ToolStatus::Error && (script_error || c.name != "execute") && !stopped_shell {
             return error::card(s, p, cx.session, c);
         }
+        let _ = after_changes;
         match c.name {
             "shell" if opencode_kit::model::shell_message(c.metadata) => shell_message(s, p, cx, c),
             "shell" | "bash" => console::shell(s, p, cx, c),
-            "execute" => execute::execute(s, p, cx, c, after_changes),
+            "execute" => codemode::script_tool(s, p, cx, c),
+            crate::turns::codemode::CODEMODE_SEARCH_TOOL => codemode::codemode_search_tool(s, p, cx, c),
+            crate::turns::codemode::CODEMODE_LLM_TOOL => codemode::codemode_llm_tool(s, p, cx, c),
             "edit" | "multiedit" | "write" | "patch" | "apply_patch" => files::group(s, p, cx, &[*c]),
+            "read" if crate::turns::codemode::repeat_count_of(c.metadata).is_some() => codemode::repeated_read_tool(s, p, cx, c),
             "read" => lists::read(s, p, cx, c),
             "list" | "glob" | "grep" => lists::search(s, p, cx, c),
             "webfetch" => lists::webfetch(s, p, cx, c),
             "websearch" => lists::websearch(s, p, cx, c),
             "skill" => lists::skill_group(s, p, cx, &[*c]),
+            name if crate::turns::codemode::split_tool_namespace(name).is_some() => codemode::mcp_tool(s, p, cx, c),
             _ => lists::generic(s, p, cx, c),
         }
     };
@@ -440,6 +447,9 @@ pub fn trigger<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, d: Display, t
     }
     if let Some((label, danger)) = t.tag {
         words = words.child(crate::activity::tag(p, &label, danger));
+    }
+    if let Some(badge) = codemode::repeat_badge(p, crate::turns::codemode::repeat_count_of(c.metadata)) {
+        words = words.child(badge);
     }
     let mut button = row().key(id.clone()).h(28.0).gap(if t.compact { 6.0 } else { 0.0 }).center_y().shrink().min_w(0.0).child(words);
     if let Press::Toggle(k) = press {

@@ -10,28 +10,48 @@ use super::events::{self, Event, Kind, Verb};
 use super::rules::{self, Layout, Mode};
 use crate::turns::Step;
 
-/// The label's words: the verb in muted ink, what it touched in base ink, and the rest after
-/// a dot.
+/// The label's words: the verb in muted ink, optional namespace chips, what it touched in base
+/// ink, and the rest (plus optional `used <chips>`) after a dot (`activity-label.ts`, `opencode#67341`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Activity {
     pub verb: String,
+    pub chips: Vec<String>,
     pub main: String,
     pub others: Vec<String>,
+    pub other_chips: Vec<String>,
+    pub other_chips_verb: Option<String>,
 }
 
 impl Activity {
     /// The whole label, as its button names it.
     pub fn text(&self) -> String {
-        let head = [self.verb.as_str(), self.main.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" ");
-        if self.others.is_empty() { head } else { format!("{head} · {}", self.others.join(", ")) }
+        let mut head_parts: Vec<&str> = Vec::new();
+        if !self.verb.is_empty() { head_parts.push(&self.verb); }
+        for c in &self.chips { head_parts.push(c); }
+        if !self.main.is_empty() { head_parts.push(&self.main); }
+        let head = head_parts.join(" ");
+        let mut tail = self.others.clone();
+        if !self.other_chips.is_empty() {
+            let joined = self.other_chips.join(" ");
+            if let Some(v) = &self.other_chips_verb {
+                tail.push(format!("{v} {joined}"));
+            } else {
+                tail.push(joined);
+            }
+        }
+        if tail.is_empty() { head } else { format!("{head} · {}", tail.join(", ")) }
     }
 }
 
 /// The event a step is, where it is one: a subagent or background shell call, or a notice of
 /// one reporting back.
 pub fn step_event(st: &Step) -> Option<Event> {
+    if let Some(t) = st.tool_ref() {
+        return (rules::rule(t.name, t.input).layout == Layout::Event)
+            .then(|| events::tool_event(t.name, t.title, t.status, t.input, t.metadata))
+            .flatten();
+    }
     match st {
-        Step::Tool { name, title, status, input, metadata, .. } if rules::rule(name, input).layout == Layout::Event => events::tool_event(name, title, status, input, metadata),
         Step::Notice(n) => events::notice_event(n),
         _ => None,
     }
@@ -40,16 +60,13 @@ pub fn step_event(st: &Step) -> Option<Event> {
 /// What each background shell in a group did (`workEvents`): one that reports back in the group
 /// that started it counts once, as how it ended.
 pub fn work_events(steps: &[Step]) -> Vec<Event> {
-    let launch = |st: &Step| match st {
-        Step::Tool { .. } => step_event(st),
-        _ => None,
-    };
+    let launch = |st: &Step| st.tool_ref().and_then(|_| step_event(st));
     let launched: HashSet<(Kind, String)> = steps.iter().filter_map(launch).filter_map(|e| events::work_key(&e).map(|(k, id)| (k, id.to_owned()))).collect();
     let reports: HashMap<(Kind, String), Event> = steps.iter().filter(|st| matches!(st, Step::Notice(_))).filter_map(step_event)
         .filter_map(|e| events::work_key(&e).map(|(k, id)| ((k, id.to_owned()), e.clone()))).collect();
     steps.iter().filter_map(|st| match st {
         Step::Notice(_) => step_event(st).filter(|e| events::work_key(e).is_none_or(|(k, id)| !launched.contains(&(k, id.to_owned())))),
-        Step::Tool { .. } => {
+        _ if st.tool_ref().is_some() => {
             let e = launch(st)?;
             let outcome = events::work_key(&e).and_then(|(k, id)| reports.get(&(k, id.to_owned())));
             Some(match outcome {
@@ -81,6 +98,9 @@ struct Counts<'s> {
     pages: usize,
     skills: usize,
     runs: usize,
+    model_calls: usize,
+    direct_namespaces: Vec<String>,
+    seen_namespaces: HashSet<String>,
     used: Vec<&'s str>,
     seen_used: HashSet<&'s str>,
     unknown_tool: bool,
@@ -123,11 +143,19 @@ impl<'s> Counts<'s> {
             Mode::Tool => {
                 self.has_tool = true;
                 let name = rules::current_name(raw_name);
-                let title = crate::turns::tool_title(name);
-                if script_steps && title == name {
-                    self.unknown_tool = true;
-                } else if self.seen_used.insert(title) {
-                    self.used.push(title);
+                if name == crate::turns::codemode::CODEMODE_LLM_TOOL {
+                    self.model_calls += 1;
+                } else if !from_script && let Some((ns, _)) = crate::turns::codemode::split_tool_namespace(name) {
+                    if self.seen_namespaces.insert(ns.to_owned()) {
+                        self.direct_namespaces.push(ns.to_owned());
+                    }
+                } else {
+                    let title = crate::turns::tool_title(name);
+                    if script_steps && title == name {
+                        self.unknown_tool = true;
+                    } else if self.seen_used.insert(title) {
+                        self.used.push(title);
+                    }
                 }
             }
             Mode::Explore => {
@@ -140,7 +168,7 @@ impl<'s> Counts<'s> {
                     self.reads.insert(p);
                 }
             }
-            "glob" | "grep" | "list" => self.searches += 1,
+            "glob" | "grep" | "list" | "codemode_search" => self.searches += 1,
             "websearch" => self.web_searches += 1,
             "webfetch" => self.pages += 1,
             "skill" => self.skills += 1,
@@ -208,15 +236,15 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
     use opencode_i18n::{plural, t};
     let mut counts = Counts::default();
     for st in steps {
-        let Step::Tool { name, input, metadata, .. } = st else { continue };
-        let rule = rules::rule(name, input);
+        let Some(t) = st.tool_ref() else { continue };
+        let rule = rules::rule(t.name, t.input);
         if rule.layout == Layout::Event {
             continue;
         }
-        if script_steps && rule.name == "execute" && counts.record_script_calls(metadata) {
+        if script_steps && rule.name == "execute" && counts.record_script_calls(t.metadata) {
             continue;
         }
-        counts.record(name, input, metadata, rule, false, script_steps);
+        counts.record(t.name, t.input, t.metadata, rule, false, script_steps);
     }
     let (buckets, _) = events::summarize_shells(work);
     let launched: Vec<String> = buckets.iter().map(|b| events::launch_count(b.verb, b.count)).collect();
@@ -241,8 +269,11 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
         let first = buckets.first()?;
         return Some(Activity {
             verb: events::verb_word(first.verb).to_owned(),
+            chips: Vec::new(),
             main: opencode_i18n::plural!("ui.timeline.event.shells", first.count),
             others: launched[1..].to_vec(),
+            other_chips: Vec::new(),
+            other_chips_verb: None,
         });
     };
     let files = &counts.files;
@@ -260,13 +291,17 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
     };
     // Commands are counted, never quoted: a command can be any length.
     let commands: Vec<String> = (counts.runs > 0).then(|| plural!("ui.timeline.activity.commands", counts.runs)).into_iter().collect();
-    // Counting a script's steps, tools the timeline doesn't know read as one "tool", after the
-    // ones it does (`packages/session-ui/src/timeline-next/tools/activity-label.ts:87-95`, `opencode#66853`).
-    let mut used = counts.used;
+    let mut used: Vec<String> = Vec::new();
+    if counts.model_calls > 0 {
+        used.push(plural!("ui.timeline.activity.modelCalls", counts.model_calls));
+    }
+    for u in counts.used {
+        used.push(u.to_owned());
+    }
     if counts.unknown_tool {
         let other = t!("ui.timeline.activity.otherTool");
         if counts.seen_used.insert(other) {
-            used.push(other);
+            used.push(other.to_owned());
         }
     }
     let others_of = |m: Mode| -> Vec<String> {
@@ -275,10 +310,9 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
             Mode::Edit if !files.is_empty() => vec![plural!("ui.timeline.activity.editedFiles", files.len())],
             Mode::Edit => Vec::new(),
             Mode::Run => commands.clone(),
-            Mode::Tool => used.iter().map(|s| (*s).to_owned()).collect(),
+            Mode::Tool => used.clone(),
         }
     };
-    // A few files read better by name; past that, the count says more than a list that truncates.
     let main = match mode {
         Mode::Edit if files.len() <= 2 => files.iter().map(|p| crate::tools::file_name(p)).collect::<Vec<_>>().join(", "),
         Mode::Edit => plural!("ui.timeline.activity.files", files.len()),
@@ -293,5 +327,8 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
         Mode::Tool => t!("ui.timeline.activity.used"),
     };
     let others = PRIORITY.into_iter().filter(|m| *m != mode).flat_map(others_of).chain(launched).collect();
-    Some(Activity { verb: verb.to_owned(), main, others })
+    let chips = if mode == Mode::Tool { counts.direct_namespaces.clone() } else { Vec::new() };
+    let other_chips = if mode != Mode::Tool { counts.direct_namespaces } else { Vec::new() };
+    let other_chips_verb = (!other_chips.is_empty()).then(|| t!("ui.timeline.activity.usedOther").to_owned());
+    Some(Activity { verb: verb.to_owned(), chips, main, others, other_chips, other_chips_verb })
 }

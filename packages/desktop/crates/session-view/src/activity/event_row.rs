@@ -92,6 +92,7 @@ fn item<S: TimelineHost>(_s: &S, p: &Pal, _session: &str, k: usize, e: &Event) -
     row().key(format!("item-{k}")).h(28.0).gap(6.0).center_y().shrink().min_w(0.0).role("group").label(said).help(command)
         .child(text(shell).key("name").font(UI).color(p.muted))
         .child(readable(p, line).shrink().min_w(0.0))
+        .children(crate::tools::codemode::repeat_badge(p, e.count))
         .children(e.failed.then(|| mark(p, Mark::Failed, failed)))
 }
 
@@ -220,7 +221,8 @@ pub fn subagent<S: TimelineHost>(s: &S, p: &Pal, session: &str, e: &Event) -> El
     let line = row().key("subagent").h(28.0).gap(8.0).center_y().shrink().min_w(0.0).label(said)
         .child(badge)
         .child(text(name.clone()).key("subagent-agent").font(UI).color(p.muted))
-        .children((!shown_title.is_empty()).then(|| text(shown_title).key("title").dir(rune::Direction::Auto).font(UI).color(p.text).truncate_fade().shrink().min_w(0.0)));
+        .children((!shown_title.is_empty()).then(|| text(shown_title).key("title").dir(rune::Direction::Auto).font(UI).color(p.text).truncate_fade().shrink().min_w(0.0)))
+        .children(crate::tools::codemode::repeat_badge(p, e.count));
     let Some(child) = child else { return row().w_full().child(line.role("group")) };
     let (parent, agent) = (session.to_owned(), e.agent.clone().unwrap_or_default());
     let line = line.role("link").radius(4.0).focus_default(p)

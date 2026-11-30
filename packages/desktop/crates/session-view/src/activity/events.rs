@@ -32,6 +32,7 @@ pub struct Event {
     pub agent: Option<String>,
     pub session: Option<String>,
     pub shell: Option<String>,
+    pub count: Option<u64>,
 }
 
 fn text(v: &Value) -> Option<String> {
@@ -56,6 +57,7 @@ pub fn tool_event(name: &str, title: &str, status: &ToolStatus, input: &Value, m
         agent: if subagent { text(&input["agent"]).or_else(|| text(&input["subagent_type"])) } else { None },
         session: if subagent { opencode_kit::model::subagent_session(input, metadata).map(str::to_owned) } else { None },
         shell: if subagent { None } else { text(&metadata["shellID"]) },
+        count: crate::turns::codemode::repeat_count_of(metadata),
     };
     if *status == ToolStatus::Running {
         return Some(item(if follow_up { Verb::Updated } else { Verb::Started }, false));
@@ -90,6 +92,7 @@ pub fn notice_event(n: &Notice) -> Option<Event> {
         agent: f.agent.clone(),
         session: f.child.clone(),
         shell: f.shell.clone(),
+        count: None,
     })
 }
 

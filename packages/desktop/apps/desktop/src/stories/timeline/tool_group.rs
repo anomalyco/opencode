@@ -343,4 +343,55 @@ rune_register::register!(crate::stories::scenes::SCENE_LIST: crate::stories::sce
     ("tools-running", tour_running),
     ("tools-shell-link", shell_link),
     ("tools-long-summary", long_summary_scene),
+    ("codemode-flattened", codemode_flattened_scene),
 ]);
+
+fn codemode_flattened_scene(s: &mut App) {
+    use opencode_kit::model::{Assistant, Message, Part, ToolStatus};
+    use serde_json::json;
+    let sid = crate::stories::fixture_ids::TOUR;
+    tour(s, None, &[]);
+    let Some(t) = s.transcripts.get_mut(sid) else { return };
+    let flat_exec = Part::Tool {
+        id: "call_cm_flat".into(),
+        name: "execute".into(),
+        title: String::new(),
+        status: ToolStatus::Error,
+        input: json!({ "code": "await search({ namespace: \"figma\" }); await tools.figma.get_frame({ id: \"1:2\" });" }),
+        files: vec![],
+        metadata: json!({
+            "opencode-kit.error": "ReferenceError: frame is not defined",
+            "toolCalls": [
+                { "tool": "search", "status": "completed", "input": { "namespace": "figma" } },
+                { "tool": "figma.get_frame", "status": "completed", "input": { "id": "1:2", "depth": 2 } },
+                { "tool": "Bun", "status": "completed", "input": { "method": "file", "path": "src/app.ts" } },
+                { "tool": "Bun", "status": "completed", "input": { "method": "file", "path": "src/app.ts" } },
+                { "tool": "Bun", "status": "completed", "input": { "method": "file", "path": "src/app.ts" } },
+                { "tool": "Bun", "status": "completed", "input": { "method": "file", "path": "src/app.ts" } },
+                { "tool": "llm", "status": "completed", "input": { "label": "Summarize frame layout" } }
+            ]
+        }),
+    };
+    let fanout_calls: Vec<_> = (1..=12)
+        .map(|i| json!({ "tool": "read", "status": "completed", "input": { "path": format!("src/file_{i}.rs") } }))
+        .collect();
+    let fanout_exec = Part::Tool {
+        id: "call_cm_fanout".into(),
+        name: "execute".into(),
+        title: String::new(),
+        status: ToolStatus::Completed,
+        input: json!({ "code": "for (const f of files) await tools.read({ path: f })" }),
+        files: vec![],
+        metadata: json!({ "toolCalls": fanout_calls }),
+    };
+    t.messages = vec![
+        Message::User { id: "msg_cm_u1".into(), text: "Inspect Figma frame and scan 12 files.".into() },
+        Message::Assistant(Assistant { id: "msg_cm_a1".into(), completed: Some(1), parts: vec![flat_exec], ..Default::default() }),
+        Message::Assistant(Assistant { id: "msg_cm_a2".into(), completed: Some(2), parts: vec![Part::Text { text: "Flattened Code Mode calls above.".into() }], ..Default::default() }),
+        Message::User { id: "msg_cm_u2".into(), text: "Scan all 12 files in a fan-out loop.".into() },
+        Message::Assistant(Assistant { id: "msg_cm_a3".into(), completed: Some(3), parts: vec![fanout_exec], ..Default::default() }),
+        Message::Assistant(Assistant { id: "msg_cm_a4".into(), completed: Some(4), parts: vec![Part::Text { text: "Unflattened fan-out Script row above.".into() }], ..Default::default() }),
+    ];
+    s.timeline_fx.expanded.insert("c-call_cm_flat:call:0".into());
+    s.timeline_fx.expanded.insert("c-call_cm_fanout".into());
+}

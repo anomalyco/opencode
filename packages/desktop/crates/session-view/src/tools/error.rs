@@ -43,6 +43,9 @@ pub fn card_with<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call, defau
         let first = t.lines().next().unwrap_or("").to_owned();
         words = words.child(readable(p, text(first).key("subtitle").font(sub_font).color(p.text).truncate_fade()).shrink().min_w(0.0));
     }
+    if let Some(badge) = super::codemode::repeat_badge(p, crate::turns::codemode::repeat_count_of(c.metadata)) {
+        words = words.child(badge);
+    }
     words = words.child(crate::activity::tag(p, opencode_i18n::t!("ui.toolErrorCard.failed"), true).key("failed"));
     let button = row()
         .key(id.clone())
@@ -126,6 +129,9 @@ pub fn shut_width<S: TimelineHost>(s: &S, session: &str, c: &Call) -> f32 {
 
 /// The tool's name, as its trigger says it.
 fn name(c: &Call) -> String {
+    if c.name == "execute" && c.metadata["scriptError"].as_bool() == Some(true) {
+        return opencode_i18n::t!("ui.timeline.script.title").to_owned();
+    }
     match c.name {
         // Named by what they did rather than the provider (`error-card.tsx`'s `titles`).
         "websearch" => opencode_i18n::t!("ui.tool.searchWeb").to_owned(),

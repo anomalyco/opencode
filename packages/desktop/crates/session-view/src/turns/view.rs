@@ -179,7 +179,7 @@ pub fn group<S: TimelineHost>(
                 let (i, n) = items[j];
                 let built = s.with_transcript(&session, |t| {
                     let messages = t.messages.get(span.clone())?;
-                    let steps: Vec<Step> = at.get(i..i + n)?.iter().map(|l| l.step(messages)).collect::<Option<_>>()?;
+                    let steps: Vec<Step> = at.get(i..i + n)?.iter().map(|l| l.step(messages, flat)).collect::<Option<_>>()?;
                     let cx = crate::tools::Ctx { session: &session, live, sticky: top + 28.0 + HEADER_PAD };
                     Some(step_item(s, &p, cx, &group_key, &steps, live, fade, &after_ids, &output_after))
                 }).flatten().unwrap_or_else(col);
@@ -201,43 +201,56 @@ pub fn group<S: TimelineHost>(
 fn activity_words<S: TimelineHost>(s: &S, p: &Pal, key: &str, a: &activity::Activity) -> El {
     let mut r = row().key("words").gap(6.0).center_y().shrink().min_w(0.0)
         .child(text(a.verb.clone()).key("verb").font(UI).color(p.muted));
-    // A count ("3 commands") rolls its digits as the group grows, its other details after it.
-    if let Some(count) = rolling_count(s, p, key, "main", &a.main) {
-        r = r.child(count);
+    for ns in &a.chips {
+        r = r.child(crate::tools::codemode::namespace_chip(p, ns));
+    }
+    let has_tail = !a.others.is_empty() || !a.other_chips.is_empty();
+    let append_tail = |mut r: El| -> El {
+        if !has_tail {
+            return r;
+        }
+        r = r.child(text("\u{00b7}").key("sep").font(UI).color(p.muted));
         if !a.others.is_empty() {
-            r = r.child(text("\u{00b7}").key("sep").font(UI).color(p.muted))
-                .child(text(a.others.join(", ")).key("others").font(UI).color(p.text).shrink().min_w(0.0).truncate_fade());
+            let mut text_others = a.others.join(", ");
+            if !a.other_chips.is_empty() {
+                text_others.push(',');
+            }
+            r = r.child(text(text_others).key("others").font(UI).color(p.text).shrink().min_w(0.0).truncate_fade());
         }
-        return r;
+        if !a.other_chips.is_empty() {
+            if let Some(verb) = &a.other_chips_verb {
+                r = r.child(text(verb.clone()).key("other-chips-verb").font(UI).color(p.text));
+            }
+            for ns in &a.other_chips {
+                r = r.child(crate::tools::codemode::namespace_chip(p, ns));
+            }
+        }
+        r
+    };
+    if a.chips.is_empty() && let Some(count) = rolling_count(s, p, key, "main", &a.main) {
+        return append_tail(r.child(count));
     }
-    match (a.main.is_empty(), a.others.is_empty()) {
-        (true, true) => {}
-        (false, true) => {
-            r = r.child(text(a.main.clone()).key("detail").font(UI).color(p.text).shrink().min_w(0.0).truncate_fade());
-        }
-        (true, false) => {
-            r = r.child(text("\u{00b7}").key("sep").font(UI).color(p.muted))
-                .child(text(a.others.join(", ")).key("detail").font(UI).color(p.text).shrink().min_w(0.0).truncate_fade());
-        }
-        (false, false) => {
-            let mut body = a.main.clone();
-            let sep_start = body.len();
-            body.push_str("  \u{00b7}  ");
-            let sep_end = body.len();
-            body.push_str(&a.others.join(", "));
-            r = r.child(
-                text(body)
-                    .key("detail")
-                    .font(UI)
-                    .color(p.text)
-                    .spans(vec![Span::new(sep_start, sep_end).color(p.muted)])
-                    .shrink()
-                    .min_w(0.0)
-                    .truncate_fade(),
-            );
-        }
+    if !a.main.is_empty() && a.other_chips.is_empty() && !a.others.is_empty() {
+        let mut body = a.main.clone();
+        let sep_start = body.len();
+        body.push_str("  \u{00b7}  ");
+        let sep_end = body.len();
+        body.push_str(&a.others.join(", "));
+        return r.child(
+            text(body)
+                .key("detail")
+                .font(UI)
+                .color(p.text)
+                .spans(vec![Span::new(sep_start, sep_end).color(p.muted)])
+                .shrink()
+                .min_w(0.0)
+                .truncate_fade(),
+        );
     }
-    r
+    if !a.main.is_empty() {
+        r = r.child(text(a.main.clone()).key("detail").font(UI).color(p.text).shrink().min_w(0.0).truncate_fade());
+    }
+    append_tail(r)
 }
 
 /// A group's count, as an odometer (`odometer::odometer`) keyed by the group's `key` and
@@ -280,9 +293,9 @@ fn plan(steps: &[Step]) -> Vec<(usize, usize)> {
         let n = match &steps[i] {
             st if is_work(st) => run(is_work),
             Step::Thought { .. } => run(|st| matches!(st, Step::Thought { .. })),
-            st @ Step::Tool { .. } if grouped_read(st) => run(grouped_read),
+            st if grouped_read(st) => run(grouped_read),
             st if file_like(st) => run(file_like),
-            st @ Step::Tool { .. } if named_skill(st) => run(named_skill),
+            st if named_skill(st) => run(named_skill),
             _ => 1,
         };
         out.push((i, n));
@@ -303,11 +316,12 @@ fn item_key(steps: &[Step], at: &[Loc], i: usize) -> String {
             Some(l) => format!("text-{}-{}", l.entry, l.part),
             None => format!("text-{i}"),
         },
-        st @ Step::Tool { id, .. } if grouped_read(st) => format!("reads-{id}"),
+        st if grouped_read(st) => format!("reads-{}", st.tool_ref().map_or("", |t| t.id)),
         st if file_like(st) => format!("files-{}", file_key(st)),
-        st @ Step::Tool { id, .. } if named_skill(st) => format!("skills-{id}"),
-        Step::Tool { id, .. } => format!("step-{id}"),
+        st if named_skill(st) => format!("skills-{}", st.tool_ref().map_or("", |t| t.id)),
+        st if st.tool_ref().is_some() => format!("step-{}", st.tool_ref().map_or("", |t| t.id)),
         Step::Change { .. } => format!("files-{}", file_key(&steps[i])),
+        _ => format!("step-{i}"),
     }
 }
 
@@ -329,7 +343,7 @@ fn run_events(steps: &[Step]) -> Vec<events::Event> {
 fn file_step_is_card(st: &Step) -> bool {
     match st {
         Step::Change { file, .. } => crate::tools::script::is_card(file),
-        Step::Tool { .. } => call(st).is_some_and(|c| crate::tools::file_draws_card(&c)),
+        st if st.tool_ref().is_some() => call(st).is_some_and(|c| crate::tools::file_draws_card(&c)),
         _ => false,
     }
 }
@@ -400,10 +414,11 @@ fn step_head(steps: &[Step]) -> f32 {
         st if is_work(st) => TRIGGER_INSET,
         Step::Thought { .. } | Step::Notice(_) => TRIGGER_INSET,
         Step::Text { body } => crate::timeline::rhythm::prose_top_inset(body),
-        st @ Step::Tool { .. } if grouped_read(st) || named_skill(st) => TRIGGER_INSET,
+        st if grouped_read(st) || named_skill(st) => TRIGGER_INSET,
         _ if file_like(first) => if file_run_head_is_card(steps) { 0.0 } else { TRIGGER_INSET },
-        Step::Tool { .. } => TRIGGER_INSET,
+        st if st.tool_ref().is_some() => TRIGGER_INSET,
         Step::Change { .. } => if file_step_is_card(first) { 0.0 } else { TRIGGER_INSET },
+        _ => TRIGGER_INSET,
     }
 }
 
@@ -424,13 +439,15 @@ fn step_foot<S: TimelineHost>(
         Step::Thought { .. } => thought_foot(s, live, false, steps),
         Step::Notice(_) => TRIGGER_INSET,
         Step::Text { body } => crate::timeline::rhythm::prose_bottom_trim(body),
-        st @ Step::Tool { .. } if grouped_read(st) || named_skill(st) => TRIGGER_INSET,
+        st if grouped_read(st) || named_skill(st) => TRIGGER_INSET,
         _ if file_like(first) => if file_run_foot_is_flush(steps, output_after) { 0.0 } else { TRIGGER_INSET },
-        st @ Step::Tool { id, .. } => {
+        st if st.tool_ref().is_some() => {
+            let id = st.tool_ref().map_or("", |t| t.id);
             let cx = crate::tools::Ctx { session, live, sticky: 0.0 };
-            if call(st).is_some_and(|c| crate::tools::shows_body_with(s, cx, &c, after_ids.contains(*id))) { 0.0 } else { TRIGGER_INSET }
+            if call(st).is_some_and(|c| crate::tools::shows_body_with(s, cx, &c, after_ids.contains(id))) { 0.0 } else { TRIGGER_INSET }
         }
         Step::Change { .. } => if file_run_foot_is_flush(steps, output_after) { 0.0 } else { TRIGGER_INSET },
+        _ => TRIGGER_INSET,
     }
 }
 
@@ -449,7 +466,7 @@ fn calls_foot<S: TimelineHost>(
         Calls::Files => if file_run_foot_is_flush(steps, output_after) { 0.0 } else { TRIGGER_INSET },
         Calls::One => {
             let Some(first) = steps.first() else { return TRIGGER_INSET };
-            let has_images = matches!(first, Step::Tool { files, .. } if !files.is_empty());
+            let has_images = first.tool_ref().is_some_and(|t| !t.files.is_empty());
             if has_images {
                 return 0.0;
             }
@@ -495,23 +512,23 @@ fn step_item<S: TimelineHost>(
         Step::Notice(n) => col().key(format!("notice-{}", n.id)).w_full().py(4.0).child(crate::turn_errors::notice(s, p, n, crate::compaction::Run::default())),
         // Commentary is keyed by its place among the group's steps, as it has no id.
         Step::Text { body } => col().w_full().child(crate::timeline::markdown_view::<S>(p, body, fade, false)),
-        st @ Step::Tool { .. } if grouped_read(st) => {
+        st if grouped_read(st) => {
             let calls: Vec<crate::tools::Call> = steps.iter().filter_map(call).collect();
             crate::tools::cached(s, p, cx, &calls, || crate::tools::read_group(s, p, cx, &calls)).key(format!("reads-{}", calls[0].id))
         }
         st if file_like(st) => file_runs_owned(s, p, cx, steps, output_after),
-        st @ Step::Tool { .. } if named_skill(st) => {
+        st if named_skill(st) => {
             let calls: Vec<crate::tools::Call> = steps.iter().filter_map(call).collect();
             col().key(format!("skills-{}", calls[0].id)).w_full().child(crate::tools::cached(s, p, cx, &calls, || crate::tools::skill_group(s, p, cx, &calls)))
         }
-        Step::Tool { id, name, status, input, metadata, .. } => {
-            // A group shows its calls' images once under the group (`RowContent::ToolImages`),
-            // not duplicated inside each grouped step (`tool-display.tsx:42`, `context-group.tsx:350`).
-            let c = crate::tools::Call { id, name, status, input, metadata };
-            let after_changes = after_ids.contains(*id);
-            col().key(format!("step-{id}")).w_full().child(crate::tools::view_with(s, p, cx, &c, after_changes))
+        st if st.tool_ref().is_some() => {
+            let t = st.tool_ref().unwrap();
+            let c = crate::tools::Call { id: t.id, name: t.name, status: t.status, input: t.input, metadata: t.metadata };
+            let after_changes = after_ids.contains(t.id);
+            col().key(format!("step-{}", t.id)).w_full().child(crate::tools::view_with(s, p, cx, &c, after_changes))
         }
         Step::Change { .. } => file_runs_owned(s, p, cx, steps, output_after),
+        _ => col(),
     }
 }
 
@@ -599,7 +616,7 @@ pub fn block_row<S: TimelineHost>(
         }
         Some(super::Block::Calls { kind, steps, .. }) => {
             let after = *kind == Calls::One
-                && matches!(steps.first(), Some(Step::Tool { id, .. }) if placement.after_changes.contains(*id));
+                && steps.first().and_then(Step::tool_ref).is_some_and(|t| placement.after_changes.contains(t.id));
             let foot = calls_foot(s, session, live, *kind, steps, after, &placement.output_after);
             calls(s, p, session, *kind, steps, live, after, &placement.output_after).pt(pt).pb((TRIGGER_INSET - foot).max(0.0))
         }
@@ -630,12 +647,9 @@ pub fn calls<S: TimelineHost>(
         Calls::Reads => crate::tools::cached(s, p, cx, &calls, || crate::tools::read_group(s, p, cx, &calls)).key(format!("reads-{}", first.id)),
         Calls::Files => col(),
         Calls::One => {
-            let files = match &steps[0] {
-                Step::Tool { files, .. } => *files,
-                _ => &[],
-            };
+            let files = steps[0].tool_ref().map_or(&[][..], |t| t.files);
             col().key(format!("step-{}", first.id)).w_full().child(crate::tools::view_with(s, p, cx, first, after_changes))
-                .children(crate::images::gallery(s, p, &format!("step-images-{}", first.id), files, false, 22.0, None).map(|g| g.pl(22.0)))
+                .children(crate::images::gallery(s, p, &format!("step-images-{}", first.id), files, false, 22.0, None).map(|g| g.pl(22.0).pt(SCRIPT_CHANGE_GAP)))
         }
     }
 }
@@ -650,7 +664,7 @@ pub fn subagent<S: TimelineHost>(s: &S, p: &Pal, session: &str, step: &Step) -> 
 fn file_key(st: &Step) -> String {
     match st {
         Step::Change { msg, script, index, .. } => crate::tools::script::change_id(msg, script, *index),
-        Step::Tool { id, .. } => (*id).to_owned(),
+        st if st.tool_ref().is_some() => st.tool_ref().map_or_else(String::new, |t| t.id.to_owned()),
         _ => String::new(),
     }
 }
