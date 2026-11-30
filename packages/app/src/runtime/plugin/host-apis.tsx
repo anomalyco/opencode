@@ -127,6 +127,7 @@ type Attached = {
   matches: (command: string, event: KeyboardEvent) => boolean
   servers: Accessor<readonly string[]>
   server: (id: string) => ServerRef | undefined
+  serverUnreachable: (id: string) => boolean
 }
 
 /**
@@ -382,6 +383,7 @@ export function createHostApis() {
       list: () => current()?.servers() ?? [],
       get: (id) => current()?.server(id),
     }),
+    serverUnreachable: () => (id) => current()?.serverUnreachable(id) ?? false,
     workspaces: (_plugin, _owner, _context, register) => ({
       on(_event, handler) {
         removed.add(handler)
@@ -1202,6 +1204,15 @@ export function createPluginAttachment(apis: HostApis) {
     matches: command.matches,
     servers: () => global.servers.list().map(ServerConnection.key),
     server,
+    serverUnreachable: (id) => {
+      const key = ServerConnection.Key.make(id)
+
+      return (
+        global.servers.health[key]?.type === "unreachable" &&
+        !global.serverSignedOut(key) &&
+        global.serverCtx(key)?.sdk.connection.status() !== "connected"
+      )
+    },
     // SAFETY: a plugin names a page it contributed through `SettingsPage`, which settings lists as a plugin tab.
     settings: (page) => surface.open(page as Parameters<typeof surface.open>[0]),
     layout: {

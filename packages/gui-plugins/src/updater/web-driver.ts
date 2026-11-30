@@ -7,6 +7,8 @@ const CHECK_INTERVAL_MS = 10 * 60_000
 /** The channel the app's windows share to reload together after a reset. */
 const RESET_CHANNEL = "opencode.updater.reset"
 
+const REFRESH_RESET = "opencode.updater.refresh-reset"
+
 /** How long `applying` waits for the new worker to take over before reloading anyway. */
 const APPLY_TIMEOUT_MS = 10_000
 
@@ -37,6 +39,7 @@ export type WebUpdaterOptions = {
  */
 export function startWebUpdater(options: WebUpdaterOptions) {
   const container = "serviceWorker" in navigator ? navigator.serviceWorker : undefined
+  const refreshReset = takeRefreshReset()
 
   // The app's windows share one saved copy, so a reset in one tells the others to reload.
   const channel = container && "BroadcastChannel" in window ? new BroadcastChannel(RESET_CHANNEL) : undefined
@@ -133,6 +136,9 @@ export function startWebUpdater(options: WebUpdaterOptions) {
       if (current.state.status === "disposed") return
 
       current.registration = registration
+
+      if (controlled && refreshReset && registration.waiting) return dispatch({ type: "reset.requested" })
+
       listen(registration, "updatefound", () => {
         dispatch({ type: "worker.installing" })
         track(registration.installing)
@@ -162,6 +168,14 @@ export function startWebUpdater(options: WebUpdaterOptions) {
 
   return {
     state: () => current.state,
+    /** Record whether this tab should reload from the server on its next browser refresh. */
+    rememberRefreshReset(ready: boolean) {
+      try {
+        if (ready && container?.controller) return sessionStorage.setItem(REFRESH_RESET, "1")
+
+        sessionStorage.removeItem(REFRESH_RESET)
+      } catch {}
+    },
     /** Asks the server for a newer build now and reports what it found. */
     check: () => check(true),
     /** Moves every window to the downloaded build. */
@@ -174,6 +188,19 @@ export function startWebUpdater(options: WebUpdaterOptions) {
       clearTimeout(current.timers.apply)
       cleanup.splice(0).forEach((run) => run())
     },
+  }
+}
+
+function takeRefreshReset() {
+  try {
+    const marked = sessionStorage.getItem(REFRESH_RESET) !== null
+    // Consume before resetting so the updater's own reload cannot repeat it.
+    sessionStorage.removeItem(REFRESH_RESET)
+    const navigation = performance.getEntriesByType("navigation")[0]
+
+    return marked && navigation instanceof PerformanceNavigationTiming && navigation.type === "reload"
+  } catch {
+    return false
   }
 }
 

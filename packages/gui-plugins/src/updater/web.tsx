@@ -2,7 +2,7 @@ import { Icon } from "@opencode/ui/icon"
 import { showToast, toaster } from "@opencode/ui/toast"
 import { createSignal, lazy, onCleanup, Suspense } from "solid-js"
 import { Command, createKeyed, SettingsPage, TitlebarItem, type SetupContext } from "@opencode/plugin/gui"
-import { onIdle } from "@opencode/plugin/gui/builtin"
+import { builtinContext, onIdle } from "@opencode/plugin/gui/builtin"
 import { startWebUpdater } from "./web-driver"
 import { initialWebUpdate, webUpdateAction, webUpdatePending, type WebUpdateState } from "./web-machine"
 import type definition from "./index"
@@ -47,6 +47,14 @@ export function webUpdates(ctx: SetupContext<typeof definition>) {
   })
 
   onCleanup(updater.dispose)
+
+  const base = new URL(import.meta.env.BASE_URL ?? "/", location.origin).href.replace(/\/$/, "")
+  const app = builtinContext(ctx)
+  createKeyed(
+    () => (state().status === "ready" && app.serverUnreachable(base) ? "ready" : "idle"),
+    (status) => updater.rememberRefreshReset(status === "ready"),
+  )
+  onCleanup(() => updater.rememberRefreshReset(false))
 
   const run = () => {
     const next = webUpdateAction(state()).run
