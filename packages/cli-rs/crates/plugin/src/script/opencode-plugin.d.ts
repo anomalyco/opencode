@@ -2410,6 +2410,7 @@ declare module "opencode:plugin" {
     type: "online"
     os: string
     arch: string
+    version?: string
     connection?: MachineTransport
   } | {
     type: "incompatible"

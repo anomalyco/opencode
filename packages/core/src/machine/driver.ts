@@ -9,6 +9,9 @@ import { Frames } from "./frames.js"
 import {
   ProcessID,
   Signal,
+  UpdateState,
+  Version,
+  WORKER_VERSION,
   type FileCall,
   type FromWorker,
   type Hello,
@@ -16,10 +19,13 @@ import {
   type PeerCall,
   type PeerLink,
   type ToWorker,
+  type UpdateMode,
 } from "./wire.js"
 
 /** How long a start whose connection was lost waits for the worker to come back before it is reported unknown. */
 const START_GRACE = "15 seconds"
+/** How long an update waits for the worker's first answer. */
+const UPDATE_DEADLINE = "30 seconds"
 /** The worker refuses a stdin write larger than 64 KiB. */
 const MAX_STDIN_CHUNK_SIZE = 64 * 1024
 const utf8 = new TextEncoder()
@@ -100,6 +106,51 @@ export class PeerFailed extends Schema.TaggedError<PeerFailed>()("Machine.PeerFa
   }
 }
 
+/** A worker version that is not `major.minor.patch`. */
+export class InvalidVersion extends Schema.TaggedError<InvalidVersion>()("Machine.InvalidVersion", {
+  version: Schema.String,
+}) {
+  override get message() {
+    return `${JSON.stringify(this.version)} is not a worker version. Use major.minor.patch, such as ${WORKER_VERSION}.`
+  }
+}
+
+/** A worker refused an update, for the `reason` it gave. */
+export class UpdateFailed extends Schema.TaggedError<UpdateFailed>()("Machine.UpdateFailed", {
+  machine: Environment.ID,
+  reason: Schema.String,
+  detail: Schema.optionalKey(Schema.String),
+}) {
+  override get message() {
+    return `${this.machine}'s worker did not update: ${this.detail ?? this.reason}`
+  }
+}
+
+/** A worker gave no answer to an update in time. */
+export class UpdateTimeout extends Schema.TaggedError<UpdateTimeout>()("Machine.UpdateTimeout", {
+  machine: Environment.ID,
+}) {
+  override get message() {
+    return `${this.machine}'s worker did not answer the update within ${UPDATE_DEADLINE}.`
+  }
+}
+
+/** What a worker answered an update with: where the update is, and the work in progress it waits for. */
+export const UpdateResult = Schema.Struct({
+  version: Version,
+  state: UpdateState,
+  runningProcesses: Schema.optionalKey(Schema.Int),
+  activeForwards: Schema.optionalKey(Schema.Int),
+})
+export type UpdateResult = typeof UpdateResult.Type
+
+export interface UpdateOptions {
+  /** The version to run; when absent, updates to `WORKER_VERSION` unless the worker already runs it or newer. */
+  readonly version?: string
+  /** `drain` when absent. */
+  readonly mode?: UpdateMode
+}
+
 /** The path rules and shell of the machine that sent `hello`: Node names Windows `win32`. None is a POSIX `sh`. */
 export const rules = (hello: Partial<Pick<Hello, "os" | "shell">>) => ({
   path: hello.os === "win32" ? win32 : posix,
@@ -122,7 +173,7 @@ export interface Connection {
   readonly messages: Stream.Stream<Exclude<FromWorker, Hello>>
   /**
    * Told once when the connection is served, then on every change while it is current, whether the machine has work in
-   * flight on it: a process, a file call, stdin write or peer request not yet answered, or a peer link up. Work in
+   * flight on it: a process, a file call, stdin write, peer request or update not yet answered, or a peer link up. Work in
    * flight lives in this home's memory alone, so an endpoint that can lose that memory with the connection still open
    * (a hibernating Durable Object) must not resume the connection without it.
    */
@@ -156,10 +207,20 @@ export interface Interface {
   readonly peer: (request: PeerRequest) => Effect.Effect<void, PeerFailed | NotSent | Unknown>
   /** The peer links that are up, as the current connection's hello and messages since report them. */
   readonly links: () => ReadonlySet<PeerLink>
+  /**
+   * Asks the worker on the current connection to update itself, and waits for its first answer. When `options.version`
+   * is absent and the worker already reports `WORKER_VERSION` or newer, returns `up-to-date` at once without sending
+   * an update. Progress after the first answer (draining, restarting) is only logged: a worker that restarts on the
+   * new version connects again with a new hello.
+   */
+  readonly update: (
+    options?: UpdateOptions,
+  ) => Effect.Effect<UpdateResult, InvalidVersion | UpdateFailed | UpdateTimeout | NotSent | Unknown>
 }
 
 type Reply = Extract<FromWorker, { type: "fs" }>
 type PeerReply = Extract<FromWorker, { type: "peer" }>
+type UpdateReply = Extract<FromWorker, { type: "update" }>
 
 interface Link {
   readonly describe: Connection["describe"]
@@ -172,6 +233,8 @@ interface Link {
   readonly inputs: Map<number, { id: ProcessID; reply: Deferred.Deferred<void, Error> }>
   /** Peer requests sent on this connection and not yet answered. */
   readonly peers: Map<number, Deferred.Deferred<PeerReply, Unknown>>
+  /** Updates sent on this connection and not yet answered. */
+  readonly updates: Map<number, Deferred.Deferred<UpdateReply, Unknown>>
   readonly links: Set<PeerLink>
   /** What `busy` was last told, so it hears only of changes. */
   told?: boolean
@@ -212,6 +275,7 @@ export const make = (id: Environment.ID): Interface => {
       current.calls.size > 0 ||
       current.inputs.size > 0 ||
       current.peers.size > 0 ||
+      current.updates.size > 0 ||
       current.links.size > 0
     if (current.told === busy) return
     current.told = busy
@@ -245,6 +309,7 @@ export const make = (id: Environment.ID): Interface => {
     current.inputs.forEach((input) => Deferred.doneUnsafe(input.reply, Effect.fail(new Unknown({ machine: id }))))
     current.inputs.clear()
     current.peers.forEach((reply) => Deferred.doneUnsafe(reply, Effect.fail(new Unknown({ machine: id }))))
+    current.updates.forEach((reply) => Deferred.doneUnsafe(reply, Effect.fail(new Unknown({ machine: id }))))
     current.links.clear()
   }
 
@@ -278,6 +343,7 @@ export const make = (id: Environment.ID): Interface => {
         calls: new Watched(report),
         inputs: new Watched(report),
         peers: new Watched(report),
+        updates: new Watched(report),
         links: new WatchedSet(report, connection.hello.links),
       }
       const restarted = connection.hello.instance !== instance
@@ -317,12 +383,34 @@ export const make = (id: Environment.ID): Interface => {
       next = Deferred.makeUnsafe()
       return connection.messages.pipe(
         Stream.interruptWhen(Deferred.await(current.lost)),
-        Stream.runForEach((message) => Effect.sync(() => receive(current, message))),
+        Stream.runForEach((message) =>
+          message.type === "update" ? updated(current, message) : Effect.sync(() => receive(current, message)),
+        ),
         Effect.ensuring(Effect.sync(() => lose(current))),
       )
     })
 
-  const receive = (current: Link, message: Exclude<FromWorker, Hello>) => {
+  // The first answer to an update settles its request; what follows with the same `req`, or with none, is progress.
+  const updated = (current: Link, message: UpdateReply) =>
+    Effect.suspend(() => {
+      if (link() !== current) return Effect.void
+      if (message.req !== undefined) {
+        const reply = current.updates.get(message.req)
+        // Removed here, not when the waiter resumes, so a frame read before then with the same `req` counts as progress.
+        if (reply) {
+          current.updates.delete(message.req)
+          Deferred.doneUnsafe(reply, Effect.succeed(message))
+          return Effect.void
+        }
+      }
+      if (!message.ok)
+        return Effect.logWarning(
+          `${id}'s worker update failed: ${message.message ?? message.reason ?? "no reason given"}`,
+        )
+      return Effect.logInfo(`${id}'s worker update is ${message.state ?? "under way"}`)
+    })
+
+  const receive = (current: Link, message: Exclude<FromWorker, Hello | UpdateReply>) => {
     if (link() !== current) return
     if (message.type === "stdin") {
       const input = current.inputs.get(message.req)
@@ -649,10 +737,55 @@ export const make = (id: Environment.ID): Interface => {
       )
     })
 
+  const update = (options: UpdateOptions = {}) =>
+    Effect.suspend(
+      (): Effect.Effect<UpdateResult, InvalidVersion | UpdateFailed | UpdateTimeout | NotSent | Unknown> => {
+        const version = options.version ?? WORKER_VERSION
+        if (!Schema.is(Version)(version)) return Effect.fail(new InvalidVersion({ version }))
+        const current = link()
+        if (!current) return Effect.fail(notSent())
+        if (
+          options.version === undefined &&
+          current.hello.version !== undefined &&
+          atLeast(current.hello.version, WORKER_VERSION)
+        )
+          return Effect.succeed({ version: current.hello.version, state: "up-to-date" })
+        const updateID = ++req
+        const reply = Deferred.makeUnsafe<UpdateReply, Unknown>()
+        current.updates.set(updateID, reply)
+        current.send({ type: "update", req: updateID, version, mode: options.mode ?? "drain" })
+        return Deferred.await(reply).pipe(
+          Effect.timeoutOrElse({
+            duration: UPDATE_DEADLINE,
+            orElse: () => Effect.fail(new UpdateTimeout({ machine: id })),
+          }),
+          Effect.flatMap((answer) => {
+            if (!answer.ok)
+              return Effect.fail(
+                new UpdateFailed({
+                  machine: id,
+                  reason: answer.reason ?? "refused",
+                  ...(answer.message === undefined ? {} : { detail: answer.message }),
+                }),
+              )
+            return Effect.succeed({
+              version,
+              // Every update the worker takes on starts by fetching the new version.
+              state: answer.state ?? "downloading",
+              ...(answer.runningProcesses === undefined ? {} : { runningProcesses: answer.runningProcesses }),
+              ...(answer.activeForwards === undefined ? {} : { activeForwards: answer.activeForwards }),
+            })
+          }),
+          Effect.ensuring(Effect.sync(() => current.updates.delete(updateID))),
+        )
+      },
+    )
+
   return {
     connect,
     close,
     peer,
+    update,
     refuse: (reason) => {
       if (state._tag !== "Connected") state = { _tag: "Refused", reason }
     },
@@ -743,6 +876,21 @@ class WatchedSet<T> extends Set<T> {
     super.clear()
     this.changed()
   }
+}
+
+const parseVersion = (version: string) => {
+  if (!Schema.is(Version)(version)) return undefined
+  const parts = version.split(".").map(Number)
+  return parts.every(Number.isSafeInteger) ? (parts as [number, number, number]) : undefined
+}
+
+const atLeast = (version: string, minimum: string) => {
+  const left = parseVersion(version)
+  const right = parseVersion(minimum)
+  if (!left || !right) return false
+  if (left[0] !== right[0]) return left[0] > right[0]
+  if (left[1] !== right[1]) return left[1] > right[1]
+  return left[2] >= right[2]
 }
 
 const reveal = (value: string | Redacted.Redacted<string>) =>
