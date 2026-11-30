@@ -45,7 +45,13 @@ export type PickerSection<M> = {
 const modelKey = (model: Model) => `${model.provider.id}:${model.id}`
 
 // Within the workspace's group, OpenCode's own models come first and Go's next; the rest keep their order.
-const rank = (providerID: string) => (providerID === "opencode" ? 0 : providerID === "opencode-go" ? 1 : 2)
+function rank(providerID: string) {
+  if (providerID === "opencode") return 0
+
+  if (providerID === "opencode-go") return 1
+
+  return 2
+}
 
 /**
  * The model picker's sections in display order. Favorites and Recent lead until a search narrows the list, and their
