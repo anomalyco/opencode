@@ -4,8 +4,8 @@ import type { MediaItem } from "./model"
 import { createMediaClick, MediaTile } from "./tile"
 
 /**
- * `next` with each item that shows the same file as the previous item with its id replaced by that item, or `previous`
- * when nothing changed, so a strip keeps its mounted tiles when its items are collected again.
+ * `next`, reusing the item in `previous` with the same id and file for each, or `previous` itself when nothing changed,
+ * so a strip keeps its mounted tiles when its items are collected again.
  */
 export function keepMediaItems(previous: readonly MediaItem[], next: readonly MediaItem[]) {
   const ids = new Map(previous.map((item) => [item.id, item]))
