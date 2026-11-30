@@ -106,11 +106,11 @@ type KeptFile = { uri: string; path?: string; name?: string; server?: string }
  * Whether sending reads `file` here: a `file://` file with a local path, which a draft, history, or the stash kept. A
  * remote server gets a `file://` uri history or the stash recalled without a path only when it is the `server` the uri
  * came from: one from another server, or from an entry that did not record it, may name a file on another machine, so
- * there that file is left out.
+ * there that file is left out. Without rich media, `server` is undefined and such a uri is sent as it is.
  */
-export function isKeptAttachment(file: KeptFile, localServer: boolean, server: string) {
+export function isKeptAttachment(file: KeptFile, localServer: boolean, server: string | undefined) {
   if (!file.uri.startsWith("file:")) return false
-  return !!file.path || (!localServer && file.server !== undefined && file.server !== server)
+  return !!file.path || (!localServer && server !== undefined && file.server !== undefined && file.server !== server)
 }
 
 // Reads again the files a draft, history, or the stash kept as local paths. `unreadable` names the ones left out.
@@ -118,7 +118,7 @@ export function isKeptAttachment(file: KeptFile, localServer: boolean, server: s
 export async function readKeptAttachments<T extends KeptFile>(
   files: readonly T[],
   localServer: boolean,
-  server: string,
+  server: string | undefined,
 ) {
   const read = await Promise.all(
     files.map(async (file) => {
