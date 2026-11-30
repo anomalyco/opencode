@@ -1,9 +1,13 @@
 import { describe, expect, test } from "bun:test"
+import { createHash, createHmac } from "node:crypto"
+import { gunzipSync, zstdDecompressSync } from "node:zlib"
+import * as AmazonBedrock from "@opencode/ai/providers/amazon-bedrock"
 import {
   AIError,
   CompactionPart,
   CompactionCheckpointResponse,
   HttpContext,
+  LLMClient,
   LLMEvent,
   type LLMRequest,
   Message,
@@ -18,9 +22,9 @@ import {
   type UserMessage,
 } from "@opencode/ai/effect"
 import { OpenAIChat } from "@opencode/ai/protocols/openai-chat"
-import { AnthropicMessages, OpenAIResponses } from "@opencode/ai/protocols"
+import { AnthropicMessages, Gemini, GoogleInteractions, OpenAIResponses } from "@opencode/ai/protocols"
 import { TestLLM, compileRequest } from "@opencode/ai/testing"
-import { RequestExecutor } from "@opencode/ai/route"
+import { type StreamOptions, RequestExecutor } from "@opencode/ai/route"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
 import { Database } from "@opencode/core/database/database"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
@@ -99,6 +103,7 @@ import {
   Stream,
   Tracer,
 } from "effect"
+import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { TestClock } from "effect/testing"
 import { and, asc, desc, eq, sql } from "drizzle-orm"
 import { testEffect } from "./lib/effect"
@@ -118,10 +123,12 @@ type ToolBarrier = {
   maxActive: number
 }
 class LLMRequests extends Context.Service<LLMRequests, LLMRequest[]>()("test/LLMRequests") {}
+class WireOptions extends Context.Service<WireOptions, StreamOptions[]>()("test/WireOptions") {}
 const testLLM = Layer.unwrap(
   Effect.sync(() => {
     const requests: LLMRequest[] = []
-    return TestLLM.testLayer({
+    const options: StreamOptions[] = []
+    const script = TestLLM.testLayer({
       fallback: [],
       transformRequest: (request) => {
         const transformed = {
@@ -135,7 +142,23 @@ const testLLM = Layer.unwrap(
         requests.push(transformed)
         return transformed
       },
-    }).pipe(Layer.merge(Layer.succeed(LLMRequests, requests)))
+    })
+    return Layer.effect(
+      LLMClient.Service,
+      TestLLM.Test.use((fake) =>
+        Effect.succeed({
+          ...fake,
+          stream: (request: LLMRequest, opt?: StreamOptions) => {
+            options.push(opt ?? {})
+            return fake.stream(request, opt)
+          },
+        }),
+      ),
+    ).pipe(
+      Layer.provideMerge(script),
+      Layer.merge(Layer.succeed(LLMRequests, requests)),
+      Layer.merge(Layer.succeed(WireOptions, options)),
+    )
   }),
 )
 type ModelLimit = { readonly context: number; readonly input?: number; readonly output: number }
@@ -241,6 +264,8 @@ const makeRunnerState = (compaction?: SessionRunnerModel.Resolved["compaction"])
     }).pipe(Effect.andThen(Deferred.succeed(barrier.release, undefined)), Effect.asVoid)
   return {
     currentModel: model,
+    wireFrames: [] as string[],
+    useSocket: false,
     compaction,
     modelResolveHook: resolvesModel,
     systemBaseline: "Initial context",
@@ -307,14 +332,33 @@ const transformTools = (registry: Tool.Interface, tools: Readonly<Record<string,
   )
 const layer = Layer.unwrap(
   Effect.map(RunnerState, (state) => {
-    const modelTransport = Layer.succeed(
+    const socket = SessionModelTransport.makeLayer({
+      open: () =>
+        Effect.gen(function* () {
+          const inbound = yield* Queue.unbounded<string>()
+          return {
+            messages: Stream.fromQueue(inbound),
+            close: Effect.void,
+            sendText: (frame) =>
+              Effect.sync(() => {
+                state.wireFrames.push(frame)
+                Queue.offerUnsafe(inbound, JSON.stringify({ type: "error", error: { message: "end of fixture" } }))
+              }),
+          }
+        }),
+    })
+    const modelTransport = Layer.effect(
       SessionModelTransport.Service,
-      SessionModelTransport.Service.of({
-        bind: () => ({ execute: () => Effect.die("Unexpected WebSocket execution") }),
-        close: (sessionID) => Effect.sync(() => state.closedTransports.push(sessionID)),
-        closeAll: Effect.void,
-      }),
-    )
+      SessionModelTransport.Service.use((real) =>
+        Effect.succeed(
+          SessionModelTransport.Service.of({
+            bind: real.bind,
+            close: (sessionID) => Effect.sync(() => state.closedTransports.push(sessionID)),
+            closeAll: real.closeAll,
+          }),
+        ),
+      ),
+    ).pipe(Layer.provide(socket))
     const echo = Layer.effectDiscard(
       Tool.Service.use((registry) =>
         transformTools(
@@ -372,6 +416,7 @@ const layer = Layer.unwrap(
               limit: modelLimits.get(String(selected.id)) ?? defaultModelLimit,
               variant: session.model?.variant,
               compaction: state.compaction,
+              transport: state.useSocket ? "websocket" : undefined,
             })
           }),
         ),
@@ -6606,10 +6651,463 @@ describe("SessionRunnerLLM", () => {
     expect(s.requests).toHaveLength(2)
   })
 
+  const heading = "# Review\n"
+  const partialAnswer = heading + "3. First finding."
+  const textFrames = (...chunks: string[]) => [
+    LLMEvent.textStart({ id: "answer" }),
+    ...chunks.map((text) => LLMEvent.textDelta({ id: "answer", text })),
+    LLMEvent.textEnd({ id: "answer" }),
+  ]
+  const truncatedAnswer = TestLLM.complete({ reason: { normalized: "length" } }, ...textFrames(partialAnswer))
+
+  scenario("bounded continuation leaves ordinary streamed text intact", function* (s) {
+    yield* s.llm.push(TestLLM.stop(...textFrames("A", "A", "B")))
+    yield* s.runPrompt("Question")
+    expect(s.requests).toHaveLength(1)
+    expect((yield* s.context).at(-1)).toMatchObject(Expected.assistant({ finish: "stop" }, [Expected.text("AAB")]))
+  })
+
+  scenario("bounded continuation refuses a full measured context before another request", function* (s) {
+    s.currentModel = testModel("full-local-context", { context: 32768, output: 4096 })
+    const compaction = yield* SessionCompaction.Service
+    yield* compaction.transform((editor) => editor.configure({ auto: false }))
+    yield* s.llm.push(
+      TestLLM.complete(
+        {
+          reason: { normalized: "length" },
+          usage: { inputTokens: 32699, nonCachedInputTokens: 32699, outputTokens: 69 },
+        },
+        ...textFrames(partialAnswer),
+      ),
+    )
+    expect(yield* s.runPrompt("Review").pipe(Effect.flip)).toMatchObject({ error: { type: "output-limit" } })
+    expect(s.requests).toHaveLength(1)
+    expect((yield* s.context)[1]).toMatchObject(
+      Expected.assistant({ finish: "length" }, [Expected.text(partialAnswer)]),
+    )
+  })
+
+  for (const repeat of [heading, partialAnswer]) {
+    scenario(`bounded continuation removes a streamed repeated opening of length ${repeat.length}`, function* (s) {
+      yield* s.llm.push(truncatedAnswer, TestLLM.stop(...textFrames("# Re", repeat.slice(4), "4. ", "Done.")))
+      yield* s.runPrompt("Review")
+      expect(s.requests).toHaveLength(2)
+      expect(s.requests[1]?.maxTokens).toBe(2048)
+      const history = yield* s.context
+      expect(history[1]).toMatchObject(Expected.assistant({ finish: "length" }, [Expected.text(partialAnswer)]))
+      expect(history.at(-1)).toMatchObject(Expected.assistant({ finish: "stop" }, [Expected.text("4. Done.")]))
+    })
+  }
+
+  for (const [second, expected] of [
+    ["view\nNext.", "Next."],
+    ["cipe\nNext.", "# Recipe\nNext."],
+  ]) {
+    scenario("bounded continuation resolves separate text blocks " + second, function* (s) {
+      const deltas: string[] = []
+      yield* s.bus.subscribe(SessionEvent.Text.Delta).pipe(
+        Stream.runForEach((event) =>
+          Effect.sync(() => {
+            deltas.push(event.data.delta)
+          }),
+        ),
+        Effect.forkScoped({ startImmediately: true }),
+      )
+      yield* s.llm.push(
+        truncatedAnswer,
+        TestLLM.stop(
+          ...textFrames("# Re"),
+          LLMEvent.textStart({ id: "next" }),
+          LLMEvent.textDelta({ id: "next", text: second }),
+          LLMEvent.textEnd({ id: "next", text: second }),
+        ),
+      )
+      yield* s.runPrompt("Review")
+      const history = yield* s.context
+      const displayed = history
+        .flatMap((message) =>
+          message.type === "assistant"
+            ? message.content.flatMap((part) => (part.type === "text" ? [part.text] : []))
+            : [],
+        )
+        .join("")
+      expect(displayed).toBe(partialAnswer + expected)
+      expect(deltas.join("")).toBe(displayed)
+    })
+  }
+
+  for (const [prior, delta, final, expected] of [
+    ["Summary.", "Colour", "Color: blue.", "Color: blue."],
+    ["Intro\nAlpha\nBeta\n", "Alpha\nBeta\nNext.", undefined, "Next."],
+    ["# Review\nDetails", "# Review\nDe", undefined, "De"],
+  ] as const) {
+    scenario("bounded continuation reconciles displayed and stored text " + prior, function* (s) {
+      const shown: string[] = []
+      yield* s.bus.subscribe(SessionEvent.Text.Delta).pipe(
+        Stream.runForEach((event) =>
+          Effect.sync(() => {
+            shown.push(event.data.delta)
+          }),
+        ),
+        Effect.forkScoped({ startImmediately: true }),
+      )
+      const start = textFrames(delta).slice(0, -1)
+      const interrupted = expected === "De"
+      yield* s.llm.push(
+        TestLLM.complete({ reason: { normalized: "length" } }, ...textFrames(prior)),
+        interrupted
+          ? TestLLM.failAfter(streamDisconnected(), ...start)
+          : TestLLM.stop(...start, LLMEvent.textEnd({ id: "answer", text: final })),
+      )
+      if (interrupted) yield* s.runPrompt("Review").pipe(Effect.flip)
+      else yield* s.runPrompt("Review")
+      const saved = (yield* s.context)
+        .flatMap((m) => (m.type === "assistant" ? m.content.flatMap((p) => (p.type === "text" ? [p.text] : [])) : []))
+        .join("")
+      expect(saved).toBe(prior + expected)
+      expect(shown.join("")).toBe(saved)
+    })
+  }
+  for (const reply of ["", partialAnswer]) {
+    scenario(`bounded continuation rejects no progress of length ${reply.length}`, function* (s) {
+      yield* s.llm.push(truncatedAnswer, TestLLM.stop(...textFrames(reply)))
+      expect(yield* s.runPrompt("Review").pipe(Effect.flip)).toMatchObject({ error: { type: "output-limit" } })
+      expect(s.requests).toHaveLength(2)
+      const history = yield* s.context
+      expect(history[1]).toMatchObject(Expected.assistant({ finish: "length" }, [Expected.text(partialAnswer)]))
+      expect(history.at(-1)).toMatchObject({ error: { message: expect.stringContaining("Incomplete response") } })
+    })
+  }
+
+  scenario("bounded continuation drops a replay of the last line split across deltas", function* (s) {
+    yield* s.llm.push(truncatedAnswer, TestLLM.stop(...textFrames("3. First", " finding.", " Next.")))
+    yield* s.runPrompt("Review")
+    const history = yield* s.context
+    expect(history[1]).toMatchObject(Expected.assistant({ finish: "length" }, [Expected.text(partialAnswer)]))
+    expect(history.at(-1)).toMatchObject(Expected.assistant({ finish: "stop" }, [Expected.text(" Next.")]))
+  })
+
+  scenario("bounded continuation reconciles live deltas with a cumulative final frame", function* (s) {
+    const deltas: string[] = []
+    yield* s.bus.subscribe(SessionEvent.Text.Delta).pipe(
+      Stream.runForEach((event) =>
+        Effect.sync(() => {
+          deltas.push(event.data.delta)
+        }),
+      ),
+      Effect.forkScoped({ startImmediately: true }),
+    )
+    yield* s.llm.push(
+      truncatedAnswer,
+      TestLLM.stop(
+        LLMEvent.textStart({ id: "answer" }),
+        LLMEvent.textDelta({ id: "answer", text: "# Re" }),
+        LLMEvent.textDelta({ id: "answer", text: "view\nFinal " }),
+        LLMEvent.textEnd({ id: "answer", text: heading + "Final detail." }),
+      ),
+    )
+    yield* s.runPrompt("Review")
+    expect(deltas.join("")).toBe(partialAnswer + "Final detail.")
+    expect((yield* s.context).at(-1)).toMatchObject(
+      Expected.assistant({ finish: "stop" }, [Expected.text("Final detail.")]),
+    )
+  })
+
+  scenario("bounded continuation stops after two productive but truncated attempts", function* (s) {
+    const more = (text: string) => TestLLM.complete({ reason: { normalized: "length" } }, ...textFrames(text))
+    yield* s.llm.push(truncatedAnswer, more("More."), more("Still more."))
+    expect(yield* s.runPrompt("Review").pipe(Effect.flip)).toMatchObject({
+      error: { message: expect.stringContaining("Incomplete response") },
+    })
+    expect(s.requests).toHaveLength(3)
+    expect(s.requests.slice(1).map((request) => request.maxTokens)).toEqual([2048, 2048])
+    const history = yield* s.context
+    expect(history[1]).toMatchObject(Expected.assistant({ finish: "length" }, [Expected.text(partialAnswer)]))
+    expect(history[3]).toMatchObject(Expected.assistant({ finish: "length" }, [Expected.text("More.")]))
+    expect(history[5]).toMatchObject(Expected.assistant({ finish: "length" }, [Expected.text("Still more.")]))
+  })
+
+  scenario("bounded continuation keeps both prior segments when the second one repeats", function* (s) {
+    yield* s.llm.push(
+      truncatedAnswer,
+      TestLLM.complete({ reason: { normalized: "length" } }, ...textFrames("Next.")),
+      TestLLM.text("Next.", "repeated"),
+    )
+    expect(yield* s.runPrompt("Review").pipe(Effect.flip)).toMatchObject({ error: { type: "output-limit" } })
+    expect(s.requests).toHaveLength(3)
+    expect(s.requests.slice(1).map((request) => request.maxTokens)).toEqual([2048, 2048])
+    const history = yield* s.context
+    expect(history[1]).toMatchObject(Expected.assistant({ finish: "length" }, [Expected.text(partialAnswer)]))
+    expect(history[3]).toMatchObject(Expected.assistant({ finish: "length" }, [Expected.text("Next.")]))
+    expect(history.at(-1)).toMatchObject({ finish: "error" })
+  })
+
+  scenario("bounded continuation caps a configured HTTP body output limit", function* (s) {
+    s.currentModel = LanguageModel.update(model, { options: { http: { body: { max_tokens: 4096 } } } })
+    yield* s.llm.push(truncatedAnswer, TestLLM.text("Done.", "ending"))
+    yield* s.runPrompt("Review")
+    expect(s.requests[0]?.model.options?.http?.body).toMatchObject({ max_tokens: 4096 })
+    expect(s.requests[1]?.http?.body).toMatchObject({ max_tokens: 2048 })
+    expect((yield* compileRequest(s.requests[1]!)).body).toMatchObject({ max_completion_tokens: 2048 })
+  })
+
+  for (const [before, chunks, expected] of [
+    ["and", ["in", "stall it"], "install it"],
+    ["Steps\nin", ["in", "stall it"], "install it"],
+    ["Header\nDone.\n", ["Do", "ne.\nNext."], "Next."],
+    ["Header\nDone.\n", ["Done.", "\n", "Next."], "Next."],
+    ["Heading\nexamples", ["ex", "amine"], "examine"],
+  ] as const) {
+    scenario("bounded continuation preserves ambiguous chunks " + JSON.stringify([before, chunks]), function* (s) {
+      yield* s.llm.push(
+        TestLLM.complete({ reason: { normalized: "length" } }, ...textFrames(before)),
+        TestLLM.stop(...textFrames(...chunks)),
+      )
+      yield* s.runPrompt("Review")
+      const history = yield* s.context
+      expect(history[1]).toMatchObject(Expected.assistant({ finish: "length" }, [Expected.text(before)]))
+      expect(history.at(-1)).toMatchObject(Expected.assistant({ finish: "stop" }, [Expected.text(expected)]))
+    })
+  }
+  for (const [mode, prior] of [
+    ["error", "examples"],
+    ["cancel", "examples"],
+    ["error", "ex"],
+    ["cancel", "ex"],
+    ["closed-block-error", "examples"],
+    ["closed-block-cancel", "examples"],
+  ] as const) {
+    scenario("bounded continuation flushes undecided ex after " + prior + " on " + mode, function* (s) {
+      const delta = mode.startsWith("closed-block") ? textFrames("ex") : textFrames("ex").slice(0, -1)
+      yield* s.llm.push(
+        TestLLM.complete({ reason: { normalized: "length" } }, ...textFrames(prior)),
+        mode.endsWith("error") ? TestLLM.failAfter(streamDisconnected(), ...delta) : TestLLM.hangAfter(...delta),
+      )
+      yield* s.admit("Review")
+      if (mode.endsWith("error")) yield* s.resume.pipe(Effect.flip)
+      else {
+        const run = yield* s.resume.pipe(Effect.forkChild)
+        yield* s.llm.wait(2)
+        yield* TestClock.adjust("100 millis")
+        yield* s.session.interrupt(sessionID)
+        yield* Fiber.await(run)
+      }
+      expect((yield* s.context).at(-1)).toMatchObject(Expected.assistant({ finish: "error" }, [Expected.text("ex")]))
+    })
+  }
+  for (const wire of ["chat", "gemini", "interactions", "websocket", "unfinished-tool", "invalid-websocket"] as const) {
+    scenario("bounded continuation enforces both final wire limits " + wire, function* (s) {
+      const options = yield* WireOptions
+      const hooks = yield* PluginHooks.Service
+      s.useSocket = wire.endsWith("websocket")
+      s.currentModel = LanguageModel.make({
+        id: "wire",
+        provider: "fake",
+        route: s.useSocket
+          ? OpenAIResponses.route
+          : wire === "gemini"
+            ? Gemini.route
+            : wire === "interactions"
+              ? GoogleInteractions.route
+              : OpenAIChat.route,
+      })
+      const rewrite = (raw: string) => {
+        const body = JSON.parse(raw)
+        if (wire === "interactions") body.generation_config.max_output_tokens = 8192
+        if (wire === "gemini" || s.useSocket)
+          body.generationConfig = { ...body.generationConfig, maxOutputTokens: 8192 }
+        if (s.useSocket) {
+          body.max_output_tokens = 8192
+          body.maxTokens = wire === "invalid-websocket" ? -1 : 8192
+        }
+        if (wire === "chat" || wire === "unfinished-tool") body.max_completion_tokens = 8192
+        return JSON.stringify(body)
+      }
+      yield* hooks.register("session", "experimental.ws.send", (e) =>
+        Effect.sync(() => {
+          e.frame = rewrite(e.frame)
+        }),
+      )
+      yield* hooks.register("session", "http.request", (e) =>
+        Effect.promise(async () => {
+          e.request = new Request(e.request, { body: rewrite(await e.request.clone().text()) })
+        }),
+      )
+      const cut = (str: string) =>
+        TestLLM.complete(
+          { reason: { normalized: "length" } },
+          ...(wire === "unfinished-tool"
+            ? [
+                LLMEvent.toolInputStart({ id: "incomplete", name: "echo" }),
+                LLMEvent.toolInputDelta({ id: "incomplete", name: "echo", text: "{" }),
+              ]
+            : []),
+          ...textFrames(str),
+        )
+      yield* s.llm.push(cut("First"), cut("Second"), TestLLM.text("Third", "final"))
+      yield* s.runPrompt("Review")
+      expect(s.requests.slice(1).map((r) => r.maxTokens)).toEqual([2048, 2048])
+      const sent: string[] = []
+      const fake = HttpClient.make((req) =>
+        Effect.gen(function* () {
+          const web = yield* HttpClientRequest.toWeb(req).pipe(Effect.orDie)
+          sent.push(yield* Effect.promise(() => web.text()))
+          return HttpClientResponse.fromWeb(req, new Response("", { status: 400 }))
+        }),
+      )
+      for (const i of [1, 2]) {
+        const result = yield* LLMClient.stream(s.requests[i]!, options[i]).pipe(
+          Stream.runDrain,
+          Effect.exit,
+          Effect.provide(LLMClient.layer),
+          Effect.provide(RequestExecutor.layer),
+          Effect.provideService(HttpClient.HttpClient, fake),
+        )
+        if (wire === "invalid-websocket") expect(Exit.isFailure(result)).toBeTrue()
+      }
+      if (wire === "invalid-websocket") {
+        expect(s.wireFrames).toEqual([])
+        expect(sent).toEqual([])
+        return
+      }
+      const bodies = (s.useSocket ? s.wireFrames : sent).map((raw) => JSON.parse(raw))
+      expect(bodies).toHaveLength(2)
+      if (s.useSocket)
+        expect(bodies.map((b) => [b.max_output_tokens, b.maxTokens, b.generationConfig.maxOutputTokens])).toEqual([
+          [2048, 2048, 2048],
+          [2048, 2048, 2048],
+        ])
+      else
+        expect(
+          bodies.map((b) =>
+            wire === "gemini"
+              ? b.generationConfig.maxOutputTokens
+              : wire === "interactions"
+                ? b.generation_config.max_output_tokens
+                : b.max_completion_tokens,
+          ),
+        ).toEqual([2048, 2048])
+    })
+  }
+
+  for (const variant of ["none", "gzip", "zstd", "tampered", "tampered-gzip"] as const) {
+    scenario("bounded continuation verifies signed Bedrock wire bytes " + variant, function* (s) {
+      const encoding = variant === "tampered" ? "none" : variant === "tampered-gzip" ? "gzip" : variant
+      const options = yield* WireOptions
+      const hooks = yield* PluginHooks.Service
+      s.currentModel = AmazonBedrock.configure({
+        auth: "sigv4",
+        baseURL: "https://bedrock.invalid",
+        credentials: { region: "us-east-1", accessKeyId: "fixture", secretAccessKey: "fixture-secret" },
+        http: { encoding, body: { inferenceConfig: { maxTokens: 8192 } } },
+      }).model("fixture-model")
+      if (variant.startsWith("tampered")) {
+        yield* hooks.register("session", "http.request", (e) =>
+          Effect.promise(async () => {
+            if (variant === "tampered-gzip") {
+              // Change gzip mtime, keeping every decoded JSON byte identical.
+              const bytes = new Uint8Array(await e.request.clone().arrayBuffer())
+              bytes[4] ^= 1
+              e.request = new Request(e.request, { body: bytes })
+              return
+            }
+            // A whitespace-only change preserves both valid JSON and the token limit.
+            e.request = new Request(e.request, { body: (await e.request.clone().text()) + " " })
+          }),
+        )
+      }
+      yield* s.llm.push(
+        truncatedAnswer,
+        TestLLM.complete({ reason: { normalized: "length" } }, ...textFrames("Second")),
+        TestLLM.text("Third", "final"),
+      )
+      yield* s.runPrompt("Review")
+      const sent: { web: Request; bytes: Buffer }[] = []
+      const fake = HttpClient.make((req) =>
+        Effect.gen(function* () {
+          const web = yield* HttpClientRequest.toWeb(req).pipe(Effect.orDie)
+          sent.push({ web, bytes: Buffer.from(yield* Effect.promise(() => web.arrayBuffer())) })
+          return HttpClientResponse.fromWeb(req, new Response("", { status: 400 }))
+        }),
+      )
+      expect(s.requests.slice(1).map((request) => request.maxTokens)).toEqual([2048, 2048])
+      for (const i of [1, 2]) {
+        const result = yield* LLMClient.stream(s.requests[i]!, options[i]).pipe(
+          Stream.runDrain,
+          Effect.exit,
+          Effect.provide(LLMClient.layer),
+          Effect.provide(RequestExecutor.layer),
+          Effect.provideService(HttpClient.HttpClient, fake),
+        )
+        if (variant.startsWith("tampered")) {
+          expect(Exit.isFailure(result) && Cause.pretty(result.cause)).toContain(
+            "Signed HTTP request changed after signing",
+          )
+        }
+      }
+      if (variant.startsWith("tampered")) {
+        expect(sent).toHaveLength(0)
+        return
+      }
+      expect(sent).toHaveLength(2)
+      const limits = sent.map(({ web, bytes }) => {
+        expect(web.headers.get("content-encoding")).toBe(encoding === "none" ? null : encoding)
+        // Independently verify the SigV4 HMAC over the exact bytes received by the HTTP client.
+        const url = new URL(web.url)
+        const auth = web.headers.get("authorization")!
+        const names = /SignedHeaders=([^,]+)/.exec(auth)![1]!
+        const headers = names
+          .split(";")
+          .map((key) => key + ":" + (key === "host" ? url.host : web.headers.get(key)))
+          .join("\n")
+        const digest = (value: string | Buffer) => createHash("sha256").update(value).digest("hex")
+        const canonical = [web.method, url.pathname, "", headers + "\n", names, digest(bytes)].join("\n")
+        const date = web.headers.get("x-amz-date")!
+        const scope = [date.slice(0, 8), "us-east-1", "bedrock", "aws4_request"]
+        const key = scope.reduce(
+          (key, part) => createHmac("sha256", key).update(part).digest(),
+          Buffer.from("AWS4fixture-secret"),
+        )
+        const signature = createHmac("sha256", key)
+          .update(["AWS4-HMAC-SHA256", date, scope.join("/"), digest(canonical)].join("\n"))
+          .digest("hex")
+        expect(auth).toBe(
+          `AWS4-HMAC-SHA256 Credential=fixture/${scope.join("/")}, SignedHeaders=${names}, Signature=${signature}`,
+        )
+        const plain = encoding === "gzip" ? gunzipSync(bytes) : encoding === "zstd" ? zstdDecompressSync(bytes) : bytes
+        return JSON.parse(plain.toString()).inferenceConfig.maxTokens
+      })
+      expect(limits).toEqual([2048, 2048])
+    })
+  }
+
+  scenario("bounded continuation retains text after a transport error", function* (s) {
+    yield* s.llm.push(truncatedAnswer, TestLLM.failAfter(streamDisconnected(), ...textFrames("New detail")))
+    yield* s.runPrompt("Review").pipe(Effect.flip)
+    expect(s.requests).toHaveLength(2)
+    const history = yield* s.context
+    expect(history[1]).toMatchObject(Expected.assistant({ finish: "length" }, [Expected.text(partialAnswer)]))
+    expect(history.at(-1)).toMatchObject(Expected.assistant({ finish: "error" }, [Expected.text("New detail")]))
+  })
+
+  scenario("bounded continuation retains the partial response on cancellation", function* (s) {
+    yield* s.llm.push(truncatedAnswer, Stream.never)
+    yield* s.admit("Review")
+    const run = yield* s.resume.pipe(Effect.forkChild)
+    yield* s.llm.wait(2)
+    yield* s.session.interrupt(sessionID)
+    const exit = yield* Fiber.await(run)
+    expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBeTrue()
+    expect(s.requests).toHaveLength(2)
+    expect((yield* s.context)[1]).toMatchObject(
+      Expected.assistant({ finish: "length" }, [Expected.text(partialAnswer)]),
+    )
+  })
+
   for (const type of ["text", "reasoning"] as const) {
     scenario(`continues ${type} after an output token limit`, function* (s) {
       const nudge =
-        "Your last response hit the output token limit (stop reason: length). Do not apologize, recap, or repeat yourself. Break the remaining work into smaller pieces."
+        "Your last response hit the output token limit (stop reason: length). Continue exactly after the last visible text. Return only the missing part, without a heading or recap."
       const partial =
         type === "text"
           ? [
@@ -6653,7 +7151,7 @@ describe("SessionRunnerLLM", () => {
   scenario("compacts when the provider cuts an oversized prompt to its window and replies with nothing", function* (s) {
     // Xiaomi MiMo answers an oversized prompt with HTTP 200, finish "length", no output, and a prompt count that fills
     // the window instead of rejecting it.
-    s.currentModel = recoveryModel
+    s.currentModel = testModel("compacted-continuation", { context: 200_000, output: 8192 })
     yield* s.llm.push(
       TestLLM.complete({
         reason: { normalized: "length" },
@@ -6666,6 +7164,7 @@ describe("SessionRunnerLLM", () => {
     yield* s.runPrompt("Large prompt")
 
     expect(s.requests).toHaveLength(3)
+    expect(s.requests[2]?.maxTokens).toBe(2048)
     expect(userTexts(s.requests[1]).at(-1)).toContain("Summarize only what the user and the assistant said and did")
     expect((yield* s.messages).filter((message) => message.type === "compaction")).toMatchObject([
       { status: "completed" },
@@ -6706,6 +7205,7 @@ describe("SessionRunnerLLM", () => {
 
       expect(yield* s.runPrompt("Keep going").pipe(Effect.flip)).toMatchObject({ error: { type: "output-limit" } })
       expect(s.requests).toHaveLength(3)
+      expect(s.requests.slice(1, 3).map((r) => r.maxTokens)).toEqual([2048, 2048])
       expect(yield* syntheticCount).toBe(expectedNudges(2))
       expect(s.executions).toEqual([])
 

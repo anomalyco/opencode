@@ -57,7 +57,7 @@ export const defaultChain = (options: DefaultChainOptions): Effect.Effect<Creden
 
 const signRequest = (input: {
   readonly url: string
-  readonly body: string
+  readonly body: string | ArrayBuffer
   readonly headers: Headers.Headers
   readonly credentials: Credentials
   readonly service: string
@@ -65,10 +65,16 @@ const signRequest = (input: {
 }) =>
   Effect.tryPromise({
     try: async () => {
+      const headers = new globalThis.Headers(Object.entries(input.headers))
+      if (headers.has("x-amz-content-sha256")) {
+        const bytes = typeof input.body === "string" ? new TextEncoder().encode(input.body) : input.body
+        const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))
+        headers.set("x-amz-content-sha256", Array.from(hash, (byte) => byte.toString(16).padStart(2, "0")).join(""))
+      }
       const signed = await new AwsV4Signer({
         url: input.url,
         method: "POST",
-        headers: Object.entries(input.headers),
+        headers,
         body: input.body,
         region: input.credentials.region,
         accessKeyId: input.credentials.accessKeyId,
@@ -84,7 +90,7 @@ const signRequest = (input: {
       ),
   })
 
-/** Sign the exact JSON bytes with SigV4 using credentials configured on the route. */
+/** Sign the exact payload bytes with SigV4 using credentials configured on the route. */
 export const sigV4 = (
   source: CredentialSource | undefined,
   options: { readonly service?: string; readonly name?: string } = {},
@@ -100,7 +106,7 @@ export const sigV4 = (
       const headersForSigning = Headers.set(input.headers, "content-type", "application/json")
       const signed = yield* signRequest({
         url: input.url,
-        body: input.body,
+        body: input.wireBody ? new Uint8Array(input.wireBody).buffer : input.body,
         headers: headersForSigning,
         credentials,
         service: options.service ?? "bedrock",

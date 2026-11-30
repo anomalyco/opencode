@@ -41,6 +41,7 @@ export type Outcome = Data.TaggedEnum<{
 export const Outcome = Data.taggedEnum<Outcome>()
 
 interface Input {
+  readonly previousText?: readonly string[]
   readonly isLocationClosed: () => boolean
   /** Why the execution is being interrupted, once it is: `"user"` when someone stopped it. */
   readonly interruption?: () => "user" | "shutdown" | undefined
@@ -96,6 +97,7 @@ export const make = Effect.gen(function* () {
       assistantMessageID: input.assistantMessageID,
       agent: input.agent,
       model: input.model.ref,
+      previousText: input.previousText,
       providerMetadataKey: input.model.model.route.providerMetadataKey ?? input.model.model.provider,
       pendingSnapshot: Fiber.join(pendingStartSnapshot),
       started,
@@ -292,6 +294,16 @@ export const make = Effect.gen(function* () {
           yield* publisher.failIncompleteTools()
         }
 
+        if (
+          input.previousText !== undefined &&
+          !publisher.madeProgress() &&
+          publisher.record().finish &&
+          !publisher.record().failure
+        )
+          yield* publisher.failAssistant({
+            type: "output-limit",
+            message: "Incomplete response: continuation supplied no new text. The partial answer is preserved.",
+          })
         const record = publisher.record()
         if (record.finish || record.failure) {
           const startSnapshot = yield* Fiber.join(pendingStartSnapshot)

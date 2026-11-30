@@ -22,6 +22,8 @@ export interface AuthInput {
   readonly method: "POST" | "GET" | "PUT" | "DELETE"
   readonly url: string
   readonly body: string
+  /** Final encoded payload when authorizing a prepared HTTP request. */
+  readonly wireBody?: Uint8Array
   readonly headers: Headers.Headers
 }
 

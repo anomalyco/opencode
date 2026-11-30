@@ -19,6 +19,7 @@ import { LiveToolMetadata } from "./live-tool-metadata.js"
 import { stringify } from "../../tool/runtime.js"
 
 type Input = {
+  readonly previousText?: readonly string[]
   readonly sessionID: SessionSchema.ID
   readonly agent: Agent.ID
   readonly model: Model.Ref
@@ -105,6 +106,38 @@ const hostedContent = (result: ToolResultValue): NonEmptyContent => {
  */
 export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, input: Input) => {
   const deltaBatchInterval = 100
+  let visible = false
+  const parts = input.previousText ?? []
+  const previous = parts.join("")
+  // A replay can start at any nonempty line of the prior response.
+  const suffixes = Array.from(previous.matchAll(/^.+/gm), (match) => previous.slice(match.index))
+  let openings = [...new Set([...parts, ...suffixes])].filter(Boolean)
+  let buffered = ""
+  // Withhold only an ambiguous opening. Once it diverges, subsequent deltas
+  // follow the ordinary live path. A final frame can also carry all the text.
+  function continuationDelta(chunk: string, final: boolean) {
+    if (!openings.length) return chunk
+    buffered += chunk
+    if (!final && openings.some((prefix) => prefix.startsWith(buffered))) return ""
+    const cut = Math.max(
+      ...openings.map((prefix) => {
+        let overlap = 0
+        while (overlap < buffered.length && buffered[overlap] === prefix[overlap]) overlap++
+        if (
+          overlap === prefix.length &&
+          (overlap === buffered.length ||
+            !/[\p{L}\p{N}_]/u.test(prefix.at(-1)!) ||
+            !/[\p{L}\p{N}_]/u.test(buffered[overlap]!))
+        )
+          return overlap
+        return buffered.slice(0, overlap).lastIndexOf("\n") + 1
+      }),
+    )
+    const fresh = buffered.slice(cut)
+    buffered = ""
+    openings = []
+    return fresh
+  }
   type ToolState = {
     readonly name: string
     called: boolean
@@ -171,18 +204,24 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
       readonly ordinal: number
       readonly values: string[]
       pending: string
+      raw?: string[]
       timer?: Fiber.Fiber<void>
       native?: SessionMessage.Native
     }
     const chunks = new Map<string, Fragment>()
+    const continuing = name === "text" && input.previousText !== undefined
+    let deferredEnd: string | undefined
     let nextOrdinal = 0
     const start = (id: string, native?: SessionMessage.Native) =>
-      Effect.suspend(() => {
-        if (chunks.has(id)) return Effect.die(new Error(`Duplicate ${name} start: ${id}`))
-        if (single && chunks.size > 0) return Effect.die(new Error(`${name} start before end: ${id}`))
+      Effect.gen(function* () {
+        // The provider may split one replayed heading across distinct text blocks.
+        // Transfer undecided bytes to the next block without rendering them twice.
+        if (deferredEnd !== undefined) yield* close(deferredEnd)
+        if (chunks.has(id)) return yield* Effect.die(new Error(`Duplicate ${name} start: ${id}`))
+        if (single && chunks.size > 0) return yield* Effect.die(new Error(`${name} start before end: ${id}`))
         const ordinal = nextOrdinal++
-        chunks.set(id, { ordinal, values: [], pending: "", native })
-        return Effect.succeed(ordinal)
+        chunks.set(id, { ordinal, values: [], pending: "", native, raw: continuing ? [] : undefined })
+        return ordinal
       })
     const publishDelta = Effect.fnUntraced(function* (id: string) {
       if (!delta) return undefined
@@ -198,6 +237,12 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
     const append = Effect.fnUntraced(function* (id: string, value: string, native?: SessionMessage.Native) {
       const current = chunks.get(id)
       if (!current) return yield* Effect.die(new Error(`${name} delta before start: ${id}`))
+      if (deferredEnd === id) return yield* Effect.die(new Error(`Delta after ${name} end: ${id}`))
+      if (current.raw) {
+        current.raw.push(value)
+        if (native !== undefined) current.native = { ...current.native, ...native }
+        return current.ordinal
+      }
       current.values.push(value)
       if (delta) current.pending += value
       if (native !== undefined) current.native = { ...current.native, ...native }
@@ -219,22 +264,49 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
       }
       return current.ordinal
     })
-    const end = Effect.fnUntraced(function* (id: string, native?: SessionMessage.Native, value?: string) {
-      const current = chunks.get(id)
-      if (!current) return yield* Effect.die(new Error(`${name} end before start: ${id}`))
+    const close = Effect.fnUntraced(function* (id: string, value?: string) {
+      const current = chunks.get(id)!
       if (current.timer) yield* Fiber.interrupt(current.timer)
       yield* publishDelta(id)
-      yield* ended(
-        id,
-        value ?? current.values.join(""),
-        current.ordinal,
-        native === undefined ? current.native : { ...current.native, ...native },
-      )
+      const content = value ?? current.values.join("")
+      if (continuing && content.trim()) visible = true
+      yield* ended(id, content, current.ordinal, current.native)
       chunks.delete(id)
-      return undefined
+      deferredEnd = undefined
     })
-    const flush = Effect.fnUntraced(function* () {
-      for (const id of Array.from(chunks.keys())) yield* end(id)
+    const end = Effect.fnUntraced(function* (id: string, native?: SessionMessage.Native, value?: string) {
+      const current = chunks.get(id)
+      if (!current || deferredEnd === id) return yield* Effect.die(new Error(`${name} end without open block: ${id}`))
+      if (native !== undefined) current.native = { ...current.native, ...native }
+      if (!continuing) return yield* close(id, value)
+      // Append-only display events cannot retract a provisional spelling.
+      // Resolve continuation blocks when their authoritative snapshot arrives.
+      const fresh = continuationDelta(value ?? current.raw!.join(""), false)
+      current.raw = undefined
+      current.values.push(fresh)
+      current.pending += fresh
+      if (buffered) {
+        deferredEnd = id
+        return
+      }
+      yield* close(id)
+    })
+    const flush = Effect.fnUntraced(function* (interrupted = false) {
+      for (const [id, current] of chunks) {
+        if (current.raw) {
+          const fresh = continuationDelta(current.raw.join(""), false)
+          current.values.push(fresh)
+          current.pending += fresh
+        }
+        if (continuing && buffered) {
+          const fresh = interrupted ? buffered.slice(buffered.lastIndexOf("\n") + 1) : continuationDelta("", true)
+          buffered = ""
+          openings = []
+          current.values.push(fresh)
+          current.pending += fresh
+        }
+        yield* close(id)
+      }
     })
     /** Publish batched deltas now, keeping every fragment open. */
     const publishPending = Effect.fnUntraced(function* () {
@@ -243,7 +315,8 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
         yield* publishDelta(id)
       }
     })
-    return { start, append, end, flush, publishPending, has: (id: string) => chunks.has(id) }
+    const finishDeferred = () => (deferredEnd === undefined ? Effect.void : flush())
+    return { start, append, end, flush, finishDeferred, publishPending, has: (id: string) => chunks.has(id) }
   }
 
   const contentFragments = (name: string, events: typeof SessionEvent.Text | typeof SessionEvent.Reasoning) =>
@@ -294,8 +367,8 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
     yield* reasoning.publishPending()
   })
 
-  const flushFragments = Effect.fnUntraced(function* () {
-    yield* text.flush()
+  const flushFragments = Effect.fnUntraced(function* (interrupted = false) {
+    yield* text.flush(interrupted)
     yield* reasoning.flush()
     yield* toolInput.flush()
   })
@@ -357,7 +430,7 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
     failTool(id, inputFailure(tool.input, stepSettlement?.finish === "length" ? "length" : reason))
 
   const flush = Effect.fn("SessionRunner.flush")(function* () {
-    yield* flushFragments()
+    yield* flushFragments(true)
     // The finish reason distinguishes invalid JSON from arguments cut off by the output limit.
     for (const [id, tool] of tools) {
       if (!tool.malformed || tool.settled) continue
@@ -432,7 +505,10 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
   )
 
   const publish = Effect.fnUntraced(function* (event: LLMEvent) {
-    if (beginsOutput(event)) yield* firstToken()
+    if (beginsOutput(event)) {
+      if (event.type !== "text-start") yield* text.finishDeferred()
+      yield* firstToken()
+    }
     switch (event.type) {
       case "step-start":
         yield* startAssistant()
@@ -602,6 +678,7 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
 
   return {
     publish: (event: LLMEvent): Effect.Effect<void> => publish(event),
+    madeProgress: () => visible || tools.size > 0,
     progress,
     toolExecution,
     flush,
