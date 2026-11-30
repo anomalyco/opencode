@@ -13,9 +13,12 @@ export const FREE_GROUP_KEY = "free:opencode"
  * models listed, the group keeps OpenCode's own key, so its collapsed state and a reveal of OpenCode still find it.
  */
 export function splitFreeModels<M extends Parameters<typeof isFreeModel>[0]>(groups: readonly Group<M>[]) {
-  const paid = groups
-    .map((group) => ({ ...group, items: group.items.filter((item) => !isFreeModel(item)) }))
-    .filter((group) => group.items.length > 0)
+  const paid = groups.flatMap((group) => {
+    const items = group.items.filter((item) => !isFreeModel(item))
+
+    return items.length > 0 ? [{ ...group, items }] : []
+  })
+
   const items = groups.flatMap((group) => group.items.filter(isFreeModel))
 
   return {
@@ -50,14 +53,17 @@ export function pickerSections<M extends Model>(input: {
   const favored = new Set(favorites.map(modelKey))
   const recent = input.searching ? [] : input.recent.filter((item) => !favored.has(modelKey(item)))
   const listed = new Set([...favored, ...recent.map(modelKey)])
+
   const split = splitFreeModels(
     input.groups.map((group) => ({ ...group, items: group.items.filter((item) => !listed.has(modelKey(item))) })),
   )
+
   const managed = new Set(
     consoleProviderGroup([
       ...new Map(input.all.map((item) => [item.provider.id, item.provider])).values(),
     ])?.providers.map((provider) => provider.id),
   )
+
   const first = split.groups.findIndex((group) => managed.has(group.category))
 
   return [
