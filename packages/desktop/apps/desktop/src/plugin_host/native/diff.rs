@@ -13,7 +13,7 @@ use rune_kit::diff::{DiffMode, FileStatus};
 use rune_luau::{Data, NodeArgs};
 
 use super::super::cx::{self, Dep};
-use super::super::services::{map, method, signal, with_app};
+use super::super::services::{lazy_signals, map, method, signal, with_app};
 use super::super::vm::Vmx;
 use super::{handle_field, object, p};
 use crate::App;
@@ -120,7 +120,66 @@ pub fn build(lua: &Lua, vmx: &Rc<Vmx>, t: &Table) -> mlua::Result<()> {
             }));
             Ok(())
         })
-    })
+    })?;
+    method(lua, t, "Summary", |lua, session_id: Option<String>| {
+        if session_id.is_none() {
+            cx::read(Dep::Routed);
+        }
+        let data = with_app("Diff:Summary", |app| {
+            let sid = session_id.as_deref().or_else(|| app.active_session_id()).unwrap_or_default();
+            if !sid.is_empty() {
+                cx::read(Dep::DiffTotals(sid.to_owned()));
+                cx::read(Dep::DiffMeta(sid.to_owned()));
+                ensure_loaded_for_summary(app, sid);
+            }
+            let sr = (!sid.is_empty())
+                .then(|| app.kernel.slots.get(&crate::review::REVIEW).sessions.get(sid))
+                .flatten();
+            let (count, added, removed) = sr.map_or((0, 0, 0), |r| {
+                let (a, d) = r.totals();
+                (r.root_count, a, d)
+            });
+            let st = if sid.is_empty() { "ready" } else { status(sr) };
+            let src = sr.map_or(ChangeMode::Git, |r| r.mode).name();
+            Ok(map([
+                ("sessionId", (!sid.is_empty()).then(|| Data::String(sid.to_owned())).unwrap_or(Data::Nil)),
+                ("status", Data::String(st.into())),
+                ("source", Data::String(src.into())),
+                ("files", Data::Integer(count as i64)),
+                ("added", Data::Integer(i64::from(added))),
+                ("removed", Data::Integer(i64::from(removed))),
+                ("dirty", Data::Bool(count > 0)),
+            ]))
+        })?;
+        lua_data(lua, data)
+    })?;
+    method(lua, t, "Files", |lua, session_id: Option<String>| {
+        if session_id.is_none() {
+            cx::read(Dep::Routed);
+        }
+        let list = with_app("Diff:Files", |app| {
+            let sid = session_id.as_deref().or_else(|| app.active_session_id()).unwrap_or_default();
+            if sid.is_empty() {
+                return Ok(Vec::new());
+            }
+            cx::read(Dep::Diff(sid.to_owned()));
+            ensure_loaded_for_summary(app, sid);
+            Ok(app.kernel.slots.get(&crate::review::REVIEW).sessions.get(sid).map_or_else(Vec::new, files))
+        })?;
+        lua_data(lua, Data::List(list))
+    })?;
+    lazy_signals(lua, vmx, t, "Diff", &["Changed"])
+}
+
+fn ensure_loaded_for_summary(app: &App, sid: &str) {
+    if app.session(sid).is_some()
+        && !app.kernel.slots.get(&crate::review::REVIEW).sessions.contains_key(sid)
+    {
+        let id = sid.to_owned();
+        app.later(Box::new(move |s: &mut App, _: &mut Tx| {
+            s.ensure_session_review(&id);
+        }));
+    }
 }
 
 fn read_diff<R>(sid: &str, what: &str, f: impl FnOnce(&App) -> mlua::Result<R>) -> mlua::Result<R> {

@@ -17,6 +17,11 @@ thread_local! {
     /// Each store value's version, by plugin then key: what memos and `Changed` follow. A session
     /// value's write also moves its store's (the bare name's), which `Version` and `Changed` read.
     static VERSIONS: RefCell<HashMap<String, HashMap<String, u64>>> = RefCell::default();
+    /// Ephemeral process-memory store values (`Store:Memory`), keyed by `(plugin, name)`: survives
+    /// plugin hot reload, never touches SQLite, and resets on app restart.
+    static MEMORY: RefCell<HashMap<(String, String), Data>> = RefCell::default();
+    /// Dedicated version counters for `Store:Memory`, isolated from persistent `VERSIONS`.
+    static MEMORY_VERSIONS: RefCell<HashMap<(String, String), u64>> = RefCell::default();
 }
 
 pub fn build(lua: &Lua, vmx: &Rc<Vmx>, name: &str, t: &Table) -> mlua::Result<()> {
@@ -90,12 +95,68 @@ pub fn store_changed(plugin: &str, key: &str) {
     crate::plugin_host::bump();
 }
 
+/// The version of ephemeral `Store:Memory` `name` for `plugin`.
+pub fn memory_version(plugin: &str, name: &str) -> u64 {
+    MEMORY_VERSIONS.with_borrow(|v| v.get(&(plugin.to_owned(), name.to_owned())).copied().unwrap_or(0))
+}
+
+fn memory_changed(plugin: &str, name: &str) {
+    MEMORY_VERSIONS.with_borrow_mut(|v| {
+        let entry = v.entry((plugin.to_owned(), name.to_owned())).or_insert(0);
+        *entry += 1;
+    });
+    crate::plugin_host::bump();
+}
+
+/// Reads the current value of an ephemeral `Store:Memory` entry for `watch.rs` signal payloads.
+pub(super) fn memory_value(plugin: &str, name: &str) -> Option<Data> {
+    MEMORY.with_borrow(|m| m.get(&(plugin.to_owned(), name.to_owned())).cloned())
+}
+
 fn store(lua: &Lua, vmx: &Rc<Vmx>, t: &Table) -> mlua::Result<()> {
     for (name, per_session) in [("Value", false), ("SessionValue", true)] {
         let v = vmx.clone();
         method(lua, t, name, move |lua, (key, default): (String, Value)| value(lua, &v, key, default, per_session))?;
     }
+    let v = vmx.clone();
+    method(lua, t, "Memory", move |lua, (key, initial): (String, Value)| memory_store(lua, &v, key, initial))?;
     Ok(())
+}
+
+fn memory_store(lua: &Lua, vmx: &Rc<Vmx>, name: String, initial: Value) -> mlua::Result<Table> {
+    let plugin = vmx.half.id.clone();
+    let default = Data::from_lua(initial, lua)?;
+    let o = lua.create_table()?;
+    let name: Rc<str> = name.into();
+    let (p, n, def) = (plugin.clone(), name.clone(), default.clone());
+    method(lua, &o, "Get", move |lua, ()| {
+        cx::read(Dep::MemoryStore(p.clone(), n.clone()));
+        let val = MEMORY.with_borrow(|m| m.get(&(p.to_string(), n.to_string())).cloned()).unwrap_or_else(|| def.clone());
+        val.into_lua(lua)
+    })?;
+    let (p, n, def) = (plugin.clone(), name.clone(), default);
+    method(lua, &o, "Set", move |lua, val: Value| {
+        let data = Data::from_lua(val, lua)?;
+        let changed = MEMORY.with_borrow_mut(|m| {
+            let entry_key = (p.to_string(), n.to_string());
+            if m.get(&entry_key).unwrap_or(&def) == &data {
+                return false;
+            }
+            m.insert(entry_key, data);
+            true
+        });
+        if changed {
+            memory_changed(&p, &n);
+        }
+        Ok(())
+    })?;
+    let (p, n) = (plugin.clone(), name.clone());
+    method(lua, &o, "Version", move |_, ()| {
+        cx::read(Dep::MemoryStore(p.clone(), n.clone()));
+        Ok(memory_version(&p, &n) as f64)
+    })?;
+    o.raw_set("Changed", signal(lua, vmx, &format!("MemoryStore.{name}.Changed"))?)?;
+    Ok(o)
 }
 
 fn value(lua: &Lua, vmx: &Rc<Vmx>, name: String, default: Value, per_session: bool) -> mlua::Result<Table> {

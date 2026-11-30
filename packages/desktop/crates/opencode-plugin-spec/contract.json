@@ -1,6 +1,6 @@
 {
   "$comment": "The OpenCode plugin contract: the single source of truth for plugin types, the plugin.toml schema, the selene std, the API docs and the host's Rust decoders. Edit this file, then run `cargo run -p opencode-plugin-spec -- --write`. Type strings use Luau syntax; `integer` is a whole number (Luau `number`).",
-  "contract": "1.13",
+  "contract": "1.14",
   "versioning": {
     "format": "MAJOR.MINOR",
     "rules": [
@@ -433,6 +433,10 @@
     { "name": "NumberNotation", "rust": true, "doc": "How a number is written.", "values": [
       { "value": "standard", "doc": "Every digit: `12,345`." },
       { "value": "compact", "doc": "Short, with a unit, lowercased: `12k`, `3m`." }
+    ] },
+    { "name": "TabKind", "rust": true, "doc": "Whether a window tab holds a session or a new-session draft.", "values": [
+      { "value": "session", "since": "1.14", "doc": "A session tab." },
+      { "value": "draft", "since": "1.14", "doc": "A new-session draft tab." }
     ] }
   ],
   "types": [
@@ -960,7 +964,8 @@
     { "name": "ComposerModel", "kind": "record", "rust": true, "doc": "The model selected in the composer.", "fields": [
       { "name": "providerId", "type": "string", "doc": "The provider id." },
       { "name": "modelId", "type": "string", "doc": "The model id." },
-      { "name": "name", "type": "string", "doc": "Its display name." }
+      { "name": "name", "type": "string", "doc": "Its display name." },
+      { "name": "variant", "type": "string?", "since": "1.14", "doc": "The selected model variant, such as `high`, or nil for the model's default." }
     ] },
     { "name": "Resource", "kind": "record", "rust": true, "doc": "A cached server read.", "fields": [
       { "name": "status", "type": "ResourceStatus", "doc": "Its state." },
@@ -1731,6 +1736,81 @@
     { "name": "McpCallContext", "kind": "record", "rust": true, "doc": "Where an MCP tool call comes from.", "fields": [
       { "name": "sessionId", "type": "string", "doc": "The session whose agent called it." },
       { "name": "directory", "type": "string", "doc": "That session's workspace folder." }
+    ] },
+    { "name": "TabInfo", "kind": "record", "rust": true, "doc": "A window tab (session or draft).", "fields": [
+      { "name": "id", "type": "string", "since": "1.14", "doc": "The tab's unique id in this window." },
+      { "name": "kind", "type": "TabKind", "since": "1.14", "doc": "Whether the tab holds a session or a draft." },
+      { "name": "title", "type": "string", "since": "1.14", "doc": "Its display title." },
+      { "name": "server", "type": "string", "since": "1.14", "doc": "The server key (`ServerInfo.key`, `local` for the app's own server)." },
+      { "name": "directory", "type": "string", "since": "1.14", "doc": "Its workspace folder." },
+      { "name": "sessionId", "type": "string?", "since": "1.14", "doc": "The session id, or nil for a draft tab." },
+      { "name": "active", "type": "boolean", "since": "1.14", "doc": "Whether this tab is currently active in the window." }
+    ] },
+    { "name": "TabOpenSpec", "kind": "record", "rust": true, "doc": "Which session or draft tab to open with `Tabs:Open`.", "fields": [
+      { "name": "server", "type": "string?", "since": "1.14", "doc": "Target server key (`ServerInfo.key`, `local` for the app's own server). Defaults to the window's current server." },
+      { "name": "sessionId", "type": "string?", "since": "1.14", "doc": "Session id to open or focus. When omitted, opens a new draft tab." },
+      { "name": "directory", "type": "string?", "since": "1.14", "doc": "Workspace folder for a new draft tab." },
+      { "name": "focus", "type": "boolean?", "since": "1.14", "doc": "Whether to focus the opened tab. Defaults to true." }
+    ] },
+    { "name": "ServerRequestOptions", "kind": "record", "rust": true, "doc": "Options for `Server:RequestAsync`.", "fields": [
+      { "name": "server", "type": "string?", "since": "1.14", "doc": "Target server key (`ServerInfo.key`, `local` for the app's own server). Defaults to the window's active server." }
+    ] },
+    { "name": "ServerResourceOptions", "kind": "record", "rust": true, "doc": "Options for `Server:Resource`.", "fields": [
+      { "name": "server", "type": "string?", "since": "1.14", "doc": "Target server key (`ServerInfo.key`, `local` for the app's own server). Defaults to the window's active server." }
+    ] },
+    { "name": "ServerEventOptions", "kind": "record", "rust": true, "doc": "Options for `Server:OnEvent`.", "fields": [
+      { "name": "server", "type": "string?", "since": "1.14", "doc": "Filter events to this server key (`ServerInfo.key`, `local` for the app's own server, or `*` for all connected servers). When omitted, only events from the window's active server fire." }
+    ] },
+    { "name": "SessionListOptions", "kind": "record", "rust": true, "doc": "Options for `Sessions:List`.", "fields": [
+      { "name": "server", "type": "string?", "since": "1.14", "doc": "Filter to sessions on this server key (`ServerInfo.key`, `local` for the app's own server, or `*` for all connected servers). Defaults to the active server." },
+      { "name": "directory", "type": "string?", "since": "1.14", "doc": "Filter to sessions in this workspace folder." }
+    ] },
+    { "name": "ComposerQuoteSpec", "kind": "record", "rust": true, "doc": "A quote card attached to the active composer with `Composer:AttachQuote`.", "fields": [
+      { "name": "text", "type": "string", "since": "1.14", "doc": "The quoted text." },
+      { "name": "label", "type": "string?", "since": "1.14", "doc": "Optional label shown on the quote card." },
+      { "name": "source", "type": "string?", "since": "1.14", "doc": "Optional source name read by the model." },
+      { "name": "messageId", "type": "string?", "since": "1.14", "doc": "Optional source message id." },
+      { "name": "focus", "type": "boolean?", "since": "1.14", "doc": "Whether to focus the composer after attaching. Defaults to true." }
+    ] },
+    { "name": "DialogConfirmSpec", "kind": "record", "rust": true, "doc": "Options for `Dialog:ConfirmAsync`.", "fields": [
+      { "name": "title", "type": "string", "since": "1.14", "doc": "The dialog heading." },
+      { "name": "body", "type": "string?", "since": "1.14", "doc": "Optional body text." },
+      { "name": "confirmLabel", "type": "string?", "since": "1.14", "doc": "Label for the confirm button. Defaults to Confirm." },
+      { "name": "cancelLabel", "type": "string?", "since": "1.14", "doc": "Label for the cancel button. Defaults to Cancel." },
+      { "name": "destructive", "type": "boolean?", "since": "1.14", "doc": "Styles the confirm button as destructive." }
+    ] },
+    { "name": "DialogAlertSpec", "kind": "record", "rust": true, "doc": "Options for `Dialog:AlertAsync`.", "fields": [
+      { "name": "title", "type": "string", "since": "1.14", "doc": "The dialog heading." },
+      { "name": "body", "type": "string?", "since": "1.14", "doc": "Optional body text." },
+      { "name": "okLabel", "type": "string?", "since": "1.14", "doc": "Label for the acknowledgement button. Defaults to OK." }
+    ] },
+    { "name": "DialogPromptSpec", "kind": "record", "rust": true, "doc": "Options for `Dialog:PromptAsync`.", "fields": [
+      { "name": "title", "type": "string", "since": "1.14", "doc": "The dialog heading." },
+      { "name": "body", "type": "string?", "since": "1.14", "doc": "Optional body text." },
+      { "name": "initial", "type": "string?", "since": "1.14", "doc": "Initial text in the input field." },
+      { "name": "placeholder", "type": "string?", "since": "1.14", "doc": "Placeholder text when the field is empty." },
+      { "name": "confirmLabel", "type": "string?", "since": "1.14", "doc": "Label for the confirm button. Defaults to OK." },
+      { "name": "cancelLabel", "type": "string?", "since": "1.14", "doc": "Label for the cancel button. Defaults to Cancel." }
+    ] },
+    { "name": "DialogSelectOption", "kind": "record", "rust": true, "doc": "One choice in `Dialog:SelectAsync`.", "fields": [
+      { "name": "value", "type": "string", "since": "1.14", "doc": "The value returned when picked." },
+      { "name": "label", "type": "string", "since": "1.14", "doc": "The primary label." },
+      { "name": "description", "type": "string?", "since": "1.14", "doc": "Optional secondary description." }
+    ] },
+    { "name": "DialogSelectSpec", "kind": "record", "rust": true, "doc": "Options for `Dialog:SelectAsync`.", "fields": [
+      { "name": "title", "type": "string", "since": "1.14", "doc": "The dialog heading." },
+      { "name": "body", "type": "string?", "since": "1.14", "doc": "Optional body text." },
+      { "name": "options", "type": "{ DialogSelectOption }", "since": "1.14", "doc": "The choices to present." },
+      { "name": "value", "type": "string?", "since": "1.14", "doc": "Initially selected option value." }
+    ] },
+    { "name": "DiffSummary", "kind": "record", "rust": true, "doc": "Read-only summary of a session's workspace changes.", "fields": [
+      { "name": "sessionId", "type": "string?", "since": "1.14", "doc": "The session whose changes are reported, or nil when no session is active." },
+      { "name": "status", "type": "DiffStatus", "since": "1.14", "doc": "How the change read stands." },
+      { "name": "source", "type": "DiffSource", "since": "1.14", "doc": "What the diff compares." },
+      { "name": "files", "type": "integer", "since": "1.14", "doc": "Number of changed files." },
+      { "name": "added", "type": "integer", "since": "1.14", "doc": "Total added lines." },
+      { "name": "removed", "type": "integer", "since": "1.14", "doc": "Total removed lines." },
+      { "name": "dirty", "type": "boolean", "since": "1.14", "doc": "Whether any changed files exist." }
     ] }
   ],
   "context": {
@@ -1766,7 +1846,8 @@
   ],
   "services": [
     { "name": "Sessions", "halves": ["window", "app"], "doc": "The sessions the app holds.", "members": [
-      { "name": "Get", "kind": "method", "sig": "(sessionId: string) -> Session?", "doc": "A session by id." },
+      { "name": "Get", "kind": "method", "sig": "(sessionId: string, server: string?) -> Session?", "doc": "A session by id. Since 1.14, pass `server` (`ServerInfo.key`, `local` for the app's own server) to read from another connected server." },
+      { "name": "List", "kind": "method", "sig": "(options: SessionListOptions?) -> { Session }", "since": "1.14", "doc": "Known sessions, optionally filtered by server (`*` for all connected servers) and directory." },
       { "name": "Routed", "kind": "method", "sig": "() -> Session?", "doc": "The session this window shows. Always nil in the app half." },
       { "name": "Open", "kind": "method", "sig": "() -> { Session }", "doc": "The sessions of open tabs." },
       { "name": "Changed", "kind": "signal", "payload": "Session", "doc": "Fires with a session after it changes." },
@@ -1779,10 +1860,10 @@
       { "name": "Changed", "kind": "signal", "payload": "()", "doc": "Fires when the catalog changes." }
     ] },
     { "name": "Server", "halves": ["window", "app"], "doc": "The OpenCode server this window works with: the server of the session or draft it shows, so a panel in a tab from another server talks to that server. A path that starts with `local:` goes to the app's own server. In the app half, the app's own server.", "members": [
-      { "name": "RequestAsync", "kind": "method", "sig": "(method: HttpMethod, path: string, body: any?) -> ServerResponse", "yields": true, "doc": "Sends a request with a JSON body, off the UI thread." },
-      { "name": "Resource", "kind": "method", "sig": "(path: string, version: MemoVersion, items: boolean?) -> Resource", "doc": "A GET of `path`, cached until `version` changes. Safe in a render: it never yields, and the window redraws when the answer lands. With `items`, a list's answer comes split into `items` off the UI thread instead of decoded into `json`." },
+      { "name": "RequestAsync", "kind": "method", "sig": "(method: HttpMethod, path: string, body: any?, options: ServerRequestOptions?) -> ServerResponse", "yields": true, "doc": "Sends a request with a JSON body, off the UI thread. Pass `options.server` to target any connected server." },
+      { "name": "Resource", "kind": "method", "sig": "(path: string, version: MemoVersion, items: boolean?, options: ServerResourceOptions?) -> Resource", "doc": "A GET of `path`, cached until `version` changes. Safe in a render: it never yields, and the window redraws when the answer lands. With `items`, a list's answer comes split into `items` off the UI thread instead of decoded into `json`. Since 1.14, pass `options` (or an options table as the 3rd argument) with `server` to target any connected server." },
       { "name": "Invalidate", "kind": "method", "sig": "(prefix: string) -> ()", "doc": "Drops this plugin's cached reads whose path starts with `prefix`." },
-      { "name": "OnEvent", "kind": "method", "sig": "(prefix: string) -> Signal<ServerEvent>", "doc": "A signal for the server's events whose type starts with `prefix`." },
+      { "name": "OnEvent", "kind": "method", "sig": "(prefix: string, options: ServerEventOptions?) -> Signal<ServerEvent>", "doc": "A signal for server events whose type starts with `prefix`. Fires for the window's active server by default; since 1.14, pass `options.server` for a specific connected server or `*` for all connected servers." },
       { "name": "EncodeUri", "kind": "method", "sig": "(text: string) -> string", "doc": "Percent-encodes text for a path or query." },
       { "name": "Version", "kind": "method", "sig": "() -> string?", "doc": "The version it reported." },
       { "name": "IsLocal", "kind": "method", "sig": "() -> boolean", "doc": "It runs on this machine." },
@@ -1806,7 +1887,8 @@
     ] },
     { "name": "Store", "halves": ["window", "app"], "doc": "Values the host saves for this plugin in the app's database. Both halves and every window share one copy. Every value is in memory before the plugin's setup runs, so a read never waits and has the saved value. A `Set` changes the value at once; it reaches the disk within 250 ms, and always when a window hides or closes and when the app quits. Names starting `rune.` are the host's own.", "members": [
       { "name": "Value", "kind": "method", "generics": "T", "sig": "(name: string, default: T) -> StoreValue<T>", "doc": "A global value." },
-      { "name": "SessionValue", "kind": "method", "generics": "T", "sig": "(name: string, default: T) -> SessionStoreValue<T>", "doc": "A value per session, kept apart for each server." }
+      { "name": "SessionValue", "kind": "method", "generics": "T", "sig": "(name: string, default: T) -> SessionStoreValue<T>", "doc": "A value per session, kept apart for each server." },
+      { "name": "Memory", "kind": "method", "generics": "T", "sig": "(name: string, initial: T) -> StoreValue<T>", "since": "1.14", "doc": "An ephemeral in-memory value that survives plugin hot reloads, is never written to SQLite, and resets on app restart." }
     ] },
     { "name": "Contracts", "halves": ["window", "app"], "doc": "Typed values plugins share. A plugin may provide only ids under its own id.", "members": [
       { "name": "Provide", "kind": "method", "sig": "(id: string, value: any) -> Contribution", "doc": "Provides `value` under `id` (`<plugin>` or `<plugin>.<name>`). From the app half, for the whole process; from a window half, for that window." },
@@ -1833,10 +1915,22 @@
       { "name": "Close", "kind": "method", "sig": "() -> ()", "doc": "Closes this plugin's open popover." },
       { "name": "IsOpen", "kind": "method", "sig": "(id: string) -> boolean", "doc": "Whether a popover is open." }
     ] },
-    { "name": "Dialog", "halves": ["window"], "doc": "This plugin's modal dialogs.", "members": [
+    { "name": "Dialog", "halves": ["window"], "doc": "This plugin's modal dialogs and host prompt helpers.", "members": [
       { "name": "Open", "kind": "method", "sig": "(id: string, data: { [string]: any }?) -> ()", "doc": "Opens a dialog, closing any other of this plugin's." },
       { "name": "Close", "kind": "method", "sig": "() -> ()", "doc": "Closes this plugin's open dialog." },
-      { "name": "IsOpen", "kind": "method", "sig": "(id: string) -> boolean", "doc": "Whether a dialog is open." }
+      { "name": "IsOpen", "kind": "method", "sig": "(id: string) -> boolean", "doc": "Whether a dialog is open." },
+      { "name": "ConfirmAsync", "kind": "method", "sig": "(opts: DialogConfirmSpec) -> boolean", "yields": true, "since": "1.14", "doc": "Opens a confirmation dialog and yields until the user confirms (true) or cancels/dismisses (false)." },
+      { "name": "AlertAsync", "kind": "method", "sig": "(opts: DialogAlertSpec) -> ()", "yields": true, "since": "1.14", "doc": "Opens an alert dialog and yields until dismissed." },
+      { "name": "PromptAsync", "kind": "method", "sig": "(opts: DialogPromptSpec) -> string?", "yields": true, "since": "1.14", "doc": "Opens a text prompt dialog and yields until submitted (the entered text) or cancelled (nil)." },
+      { "name": "SelectAsync", "kind": "method", "sig": "(opts: DialogSelectSpec) -> string?", "yields": true, "since": "1.14", "doc": "Opens a selection dialog and yields until an option is chosen (its value) or cancelled (nil)." }
+    ] },
+    { "name": "Tabs", "halves": ["window"], "since": "1.14", "doc": "This window's open session and draft tabs across all connected servers.", "members": [
+      { "name": "List", "kind": "method", "sig": "() -> { TabInfo }", "since": "1.14", "doc": "All open tabs in strip order." },
+      { "name": "Open", "kind": "method", "sig": "(spec: TabOpenSpec) -> string?", "since": "1.14", "doc": "Opens or focuses a session or draft tab on any connected server, returning its tab id or nil." },
+      { "name": "Focus", "kind": "method", "sig": "(tabId: string) -> ()", "since": "1.14", "doc": "Focuses the tab with `tabId`." },
+      { "name": "Close", "kind": "method", "sig": "(tabId: string) -> ()", "since": "1.14", "doc": "Closes the tab with `tabId`." },
+      { "name": "Move", "kind": "method", "sig": "(tabId: string, index: integer) -> ()", "since": "1.14", "doc": "Moves the tab with `tabId` to position `index`, from 1." },
+      { "name": "Changed", "kind": "signal", "payload": "()", "since": "1.14", "doc": "Fires when the tab list, order, titles, or active tab changes." }
     ] },
     { "name": "Menu", "halves": ["window"], "doc": "The app's own menus.", "members": [
       { "name": "OpenAsync", "kind": "method", "sig": "(spec: MenuOpenSpec) -> string?", "yields": true, "doc": "Opens a menu beside an element and yields until it closes. Returns the picked item's id, or nil." }
@@ -1909,10 +2003,13 @@
       { "name": "OpenFile", "kind": "method", "sig": "(sessionId: string, path: string, options: OpenFileOptions?) -> ()", "doc": "Opens workspace file `path` in a tab of the session's side region, leaving the keyboard where it was." },
       { "name": "FileChanged", "kind": "signal", "payload": "string", "doc": "Fires with a workspace path after it changes on disk." }
     ] },
-    { "name": "Diff", "halves": ["window"], "doc": "Session changes for `ui.diffView`.", "members": [
+    { "name": "Diff", "halves": ["window"], "doc": "Session changes for `ui.diffView` and read-only workspace change summaries.", "members": [
       { "name": "Open", "kind": "method", "sig": "(spec: DiffOpenSpec) -> DiffDocument", "doc": "Opens a set of changes." },
       { "name": "Mode", "kind": "method", "sig": "() -> DiffMode", "doc": "The mode diffs draw in now. A `SetMode` or `ui.diffView` `mode` change lands with a later frame, so what sizes around the diff reads this to change with it." },
-      { "name": "SetMode", "kind": "method", "sig": "(mode: DiffMode) -> ()", "doc": "Draws every diff in `mode`." }
+      { "name": "SetMode", "kind": "method", "sig": "(mode: DiffMode) -> ()", "doc": "Draws every diff in `mode`." },
+      { "name": "Summary", "kind": "method", "sig": "(sessionId: string?) -> DiffSummary", "since": "1.14", "doc": "Read-only summary of the active session's (or `sessionId`'s) changed file count, line totals, status, and dirty flag." },
+      { "name": "Files", "kind": "method", "sig": "(sessionId: string?) -> { DiffFile }", "since": "1.14", "doc": "Read-only list of changed files for the active session (or `sessionId`)." },
+      { "name": "Changed", "kind": "signal", "payload": "()", "since": "1.14", "doc": "Fires when the active session's workspace changes, file list, or totals change." }
     ] },
     { "name": "Terminal", "halves": ["window", "app"], "doc": "Terminal sessions on the server, for `ui.terminalSurface`.", "members": [
       { "name": "Create", "kind": "method", "sig": "(spec: TerminalSpec) -> PtySession", "doc": "Starts a terminal session." },
@@ -1945,7 +2042,15 @@
       { "name": "Directory", "kind": "method", "sig": "() -> string", "since": "1.5", "doc": "The composer's workspace folder (the active session's, or the draft's)." },
       { "name": "Model", "kind": "method", "sig": "() -> ComposerModel?", "since": "1.5", "doc": "The model currently selected in the composer, when listed in the model catalog." },
       { "name": "Picker", "kind": "method", "sig": "() -> ComposerPicker?", "since": "1.5", "doc": "Which composer picker overlay is currently open, or nil when none is open." },
-      { "name": "PickerChanged", "kind": "signal", "payload": "ComposerPicker?", "since": "1.5", "doc": "Fires when a composer picker opens or closes, with the open picker kind or nil." }
+      { "name": "PickerChanged", "kind": "signal", "payload": "ComposerPicker?", "since": "1.5", "doc": "Fires when a composer picker opens or closes, with the open picker kind or nil." },
+      { "name": "Text", "kind": "method", "sig": "() -> string", "since": "1.14", "doc": "Reads the active session or draft composer's text." },
+      { "name": "SetText", "kind": "method", "sig": "(text: string) -> ()", "since": "1.14", "doc": "Replaces the active composer's text." },
+      { "name": "InsertText", "kind": "method", "sig": "(text: string) -> ()", "since": "1.14", "doc": "Inserts text at the current caret in the active composer." },
+      { "name": "Focus", "kind": "method", "sig": "() -> ()", "since": "1.14", "doc": "Focuses the active composer input." },
+      { "name": "SetModel", "kind": "method", "sig": "(providerId: string, modelId: string, variant: string?) -> ()", "since": "1.14", "doc": "Switches the active composer's selected model and optional variant." },
+      { "name": "Quotable", "kind": "method", "sig": "() -> boolean", "since": "1.14", "doc": "Whether the active composer can currently accept a quote card." },
+      { "name": "AttachQuote", "kind": "method", "sig": "(spec: ComposerQuoteSpec) -> ()", "since": "1.14", "doc": "Attaches a quote card to the active composer." },
+      { "name": "TextChanged", "kind": "signal", "payload": "string", "since": "1.14", "doc": "Fires with the new text when the active composer's text changes." }
     ] },
     { "name": "Office", "halves": ["window"], "doc": "Office documents laid out and drawn by the host, each on a thread of its own.", "members": [
       { "name": "OpenAsync", "kind": "method", "sig": "(path: string, directory: string, kind: OfficeKind) -> OfficeFile", "yields": true, "doc": "Reads a file of the session's folder `directory` through the server and, when its bytes are a zip archive, opens and lays it out as `kind`." },

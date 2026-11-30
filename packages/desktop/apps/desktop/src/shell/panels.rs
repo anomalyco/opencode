@@ -631,6 +631,7 @@ fn plugin_watched_stamp(app: &App) -> u64 {
         stamp(Tracked::id(&app.context_windows), Tracked::version(&app.context_windows)),
         stamp(Tracked::id(&app.transcripts), Tracked::version(&app.transcripts)),
         stamp(Tracked::id(&app.route), Tracked::version(&app.route)),
+        stamp(Tracked::id(&app.tabs), Tracked::version(&app.tabs)),
         stamp(Tracked::id(&app.workspace_panes.browser), Tracked::version(&app.workspace_panes.browser)),
         stamp(slots.cell_id(&crate::review::REVIEW), slots.version(&crate::review::REVIEW)),
         stamp(Tracked::id(&app.services.server_links), Tracked::version(&app.services.server_links)),
@@ -667,8 +668,19 @@ fn plugin_watched_stamp(app: &App) -> u64 {
     // Lazily created signals (`Store`, `Contracts`, `editor`, `Browser.Changed`) register via
     // `RefCell` without bumping `epoch()`; hashing each plugin's signal count ensures
     // `fire_watched` baselines new signals before their first real mutation arrives.
+    let mut watches_composer_text = false;
     for p in &app.plugins.list {
-        (p.half.id.as_ref(), p.half.signals.borrow().len()).hash(&mut h);
+        let signals = p.half.signals.borrow();
+        (p.half.id.as_ref(), signals.len()).hash(&mut h);
+        if !watches_composer_text
+            && let Some(vm) = p.script().and_then(rune_luau::Script::vm_id)
+            && signals.contains_key(&(vm, "Composer.TextChanged".to_owned()))
+        {
+            watches_composer_text = true;
+        }
+    }
+    if watches_composer_text {
+        stamp(Tracked::id(&app.composer), Tracked::version(&app.composer)).hash(&mut h);
     }
     h.finish()
 }

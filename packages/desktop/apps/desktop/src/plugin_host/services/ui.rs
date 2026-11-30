@@ -68,7 +68,11 @@ pub fn build(lua: &Lua, vmx: &Rc<Vmx>, name: &str, t: &Table) -> mlua::Result<()
             method(lua, t, "IsOpen", move |_, id: String| {
                 cx::read(Dep::Dialog(p.clone(), id.clone()));
                 with_app("Dialog:IsOpen", |app| Ok(app.plugins.dialog.as_ref().is_some_and(|o| o.plugin == p && o.id == id)))
-            })
+            })?;
+            async_method(lua, vmx, t, "ConfirmAsync", "Dialog.ConfirmAsync")?;
+            async_method(lua, vmx, t, "AlertAsync", "Dialog.AlertAsync")?;
+            async_method(lua, vmx, t, "PromptAsync", "Dialog.PromptAsync")?;
+            async_method(lua, vmx, t, "SelectAsync", "Dialog.SelectAsync")
         }
         "Menu" => async_method(lua, vmx, t, "OpenAsync", "Menu.OpenAsync"),
         "Layout" => layout(lua, &p, t),
@@ -312,7 +316,94 @@ pub fn narrow(app: &App) -> bool {
 
 pub fn asyncs(host: &Host<'_>, t: &Table, half: &Rc<Half>) -> mlua::Result<()> {
     let p = half.id.clone();
-    t.raw_set("Menu.OpenAsync", host.async_function("Menu:OpenAsync", move |lua, a: MultiValue, done: Completer| open_menu(lua, &p, a, done))?)
+    t.raw_set("Menu.OpenAsync", host.async_function("Menu:OpenAsync", move |lua, a: MultiValue, done: Completer| open_menu(lua, &p, a, done))?)?;
+    let p = half.id.clone();
+    t.raw_set("Dialog.ConfirmAsync", host.async_function("Dialog:ConfirmAsync", move |lua, a: MultiValue, done: Completer| dialog_confirm(lua, &p, a, done))?)?;
+    let p = half.id.clone();
+    t.raw_set("Dialog.AlertAsync", host.async_function("Dialog:AlertAsync", move |lua, a: MultiValue, done: Completer| dialog_alert(lua, &p, a, done))?)?;
+    let p = half.id.clone();
+    t.raw_set("Dialog.PromptAsync", host.async_function("Dialog:PromptAsync", move |lua, a: MultiValue, done: Completer| dialog_prompt(lua, &p, a, done))?)?;
+    let p = half.id.clone();
+    t.raw_set("Dialog.SelectAsync", host.async_function("Dialog:SelectAsync", move |lua, a: MultiValue, done: Completer| dialog_select(lua, &p, a, done))?)
+}
+
+fn dialog_confirm(lua: &Lua, p: &Rc<str>, a: MultiValue, done: Completer) -> mlua::Result<()> {
+    let (spec_val,): (Value,) = mlua::FromLuaMulti::from_lua_multi(a, lua)?;
+    let s: spec::DialogConfirmSpec = decode(lua, spec_val, "DialogConfirmSpec")?;
+    cx::ask(
+        p,
+        Request::PromptDialog(crate::plugin_host::ui::prompt_dialog::PromptDialogRequest::Confirm {
+            plugin: p.clone(),
+            title: s.title,
+            body: s.body,
+            confirm_label: s.confirm_label.unwrap_or_else(|| opencode_i18n::t!("ui.common.confirm").to_owned()),
+            cancel_label: s.cancel_label.unwrap_or_else(|| opencode_i18n::t!("common.cancel").to_owned()),
+            destructive: s.destructive == Some(true),
+            done,
+        }),
+    );
+    Ok(())
+}
+
+fn dialog_alert(lua: &Lua, p: &Rc<str>, a: MultiValue, done: Completer) -> mlua::Result<()> {
+    let (spec_val,): (Value,) = mlua::FromLuaMulti::from_lua_multi(a, lua)?;
+    let s: spec::DialogAlertSpec = decode(lua, spec_val, "DialogAlertSpec")?;
+    cx::ask(
+        p,
+        Request::PromptDialog(crate::plugin_host::ui::prompt_dialog::PromptDialogRequest::Alert {
+            plugin: p.clone(),
+            title: s.title,
+            body: s.body,
+            ok_label: s.ok_label.unwrap_or_else(|| opencode_i18n::t!("common.ok").to_owned()),
+            done,
+        }),
+    );
+    Ok(())
+}
+
+fn dialog_prompt(lua: &Lua, p: &Rc<str>, a: MultiValue, done: Completer) -> mlua::Result<()> {
+    let (spec_val,): (Value,) = mlua::FromLuaMulti::from_lua_multi(a, lua)?;
+    let s: spec::DialogPromptSpec = decode(lua, spec_val, "DialogPromptSpec")?;
+    cx::ask(
+        p,
+        Request::PromptDialog(crate::plugin_host::ui::prompt_dialog::PromptDialogRequest::Prompt {
+            plugin: p.clone(),
+            title: s.title,
+            body: s.body,
+            initial: s.initial.unwrap_or_default(),
+            placeholder: s.placeholder.unwrap_or_default(),
+            confirm_label: s.confirm_label.unwrap_or_else(|| opencode_i18n::t!("common.ok").to_owned()),
+            cancel_label: s.cancel_label.unwrap_or_else(|| opencode_i18n::t!("common.cancel").to_owned()),
+            done,
+        }),
+    );
+    Ok(())
+}
+
+fn dialog_select(lua: &Lua, p: &Rc<str>, a: MultiValue, done: Completer) -> mlua::Result<()> {
+    let (spec_val,): (Value,) = mlua::FromLuaMulti::from_lua_multi(a, lua)?;
+    let s: spec::DialogSelectSpec = decode(lua, spec_val, "DialogSelectSpec")?;
+    let options = s
+        .options
+        .into_iter()
+        .map(|o| crate::plugin_host::ui::prompt_dialog::SelectOption {
+            value: o.value,
+            label: o.label,
+            description: o.description,
+        })
+        .collect();
+    cx::ask(
+        p,
+        Request::PromptDialog(crate::plugin_host::ui::prompt_dialog::PromptDialogRequest::Select {
+            plugin: p.clone(),
+            title: s.title,
+            body: s.body,
+            options,
+            initial_value: s.value,
+            done,
+        }),
+    );
+    Ok(())
 }
 
 fn open_menu(lua: &Lua, p: &Rc<str>, a: MultiValue, done: Completer) -> mlua::Result<()> {

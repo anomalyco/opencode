@@ -225,8 +225,8 @@ pub struct PluginHost {
     pub(crate) mcp_calls: RefCell<HashMap<u64, (opencode_kit::client_mcp::McpCall, rune::time::Instant)>>,
     /// Next MCP tool call id for this window.
     pub(crate) next_mcp_call: Cell<u64>,
-    /// Server events plugins listen for, waiting for the next poll.
-    events: RefCell<Vec<(String, serde_json::Value)>>,
+    /// Server events plugins listen for, waiting for the next poll: `(server_id, ty, data)`.
+    events: RefCell<Vec<(String, String, serde_json::Value)>>,
     watcher: Option<runtime::hot::Watcher>,
     /// Surface renders that ran a script, and those a memo answered, for the metrics.
     pub renders: Cell<u64>,
@@ -393,15 +393,33 @@ fn notify_picker_inner(app: &mut App, kind: crate::pickers::Kind, only_new: bool
 
 /// Queues a server event for the plugins listening for its type, delivered on the next poll.
 pub fn server_event(app: &mut App, ty: &str, data: &serde_json::Value) {
-    if dormant::listens(app, ty) {
-        dormant::buffer_event(app, ty, data);
+    let dormant_hit = dormant::listens(app, ty);
+    let has_prefix_listener = app.plugins.running().any(|(_, p)| {
+        p.half.events.borrow().iter().any(|(_, prefix, _, _)| ty.starts_with(prefix.as_str()))
+    });
+    if !dormant_hit && !has_prefix_listener {
+        return;
     }
-    let host = &app.plugins;
-    let wanted = host
-        .running()
-        .any(|(_, p)| p.half.events.borrow().iter().any(|(_, prefix, _)| ty.starts_with(prefix.as_str())));
+    let srv = services::session::server_id(crate::servers::runtime::active(app));
+    if dormant_hit {
+        dormant::buffer_event(app, &srv, ty, data);
+    }
+    if !has_prefix_listener {
+        return;
+    }
+    let window_srv = services::session::server_id(&crate::servers::runtime::desired(app));
+    let wanted = app.plugins.running().any(|(_, p)| {
+        p.half.events.borrow().iter().any(|(_, prefix, server, _)| {
+            ty.starts_with(prefix.as_str())
+                && match server.as_deref() {
+                    Some("*") => true,
+                    Some(f) => f == srv,
+                    None => srv == window_srv,
+                }
+        })
+    });
     if wanted {
-        host.events.borrow_mut().push((ty.to_owned(), data.clone()));
+        app.plugins.events.borrow_mut().push((srv, ty.to_owned(), data.clone()));
     }
 }
 
@@ -618,6 +636,7 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
     }
 
     fn register(&self, builder: &mut opencode_kernel::KernelBuilder<App>) {
+        builder.register_slot(&ui::prompt_dialog::PROMPT_DIALOG);
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("plugin.popover")
                 .with_render(crate::overlays::layer::PLUGIN_TOP, |s, cx| {
@@ -642,7 +661,18 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
                 })
                 .above("dialog.move_recovery")
                 .with_key(dialog_key)
+                .after_key(ui::prompt_dialog::OVERLAY_ID)
                 .with_dismiss(requests::dismiss_dialog),
+        );
+        builder.register_overlay(
+            opencode_kernel::OverlayRegistration::<App>::new(ui::prompt_dialog::OVERLAY_ID)
+                .with_render(crate::overlays::layer::ELEVATED_DIALOG, |s, cx| {
+                    let p = crate::palette::pal(s.dark(cx));
+                    ui::prompt_dialog::view(s, p, cx)
+                })
+                .above("plugin.dialog")
+                .with_key(ui::prompt_dialog::key)
+                .with_dismiss(ui::prompt_dialog::dismiss),
         );
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("plugin.trust")

@@ -68,17 +68,40 @@ fn args<T: mlua::FromLuaMulti>(lua: &Lua, args: MultiValue) -> mlua::Result<T> {
     T::from_lua_multi(args, lua)
 }
 
-/// `Server:RequestAsync(method, path, body?)`: on the server the window works with now, the
-/// routed tab's (`local:`, and every request of the app half, asks the app's own); resumes with a
-/// `ServerResponse`.
+/// `Server:RequestAsync(method, path, body?, options?)`: on the server `options.server` names,
+/// else the server the window works with now (`local:`, and every untargeted request of the app
+/// half, asks the app's own); resumes with a `ServerResponse`.
 fn request(lua: &Lua, a: MultiValue, done: Completer, app_half: bool) -> mlua::Result<()> {
-    let (method, path, body): (String, String, Value) = args(lua, a)?;
-    let path = if app_half && !path.starts_with("local:") { format!("local:{path}") } else { path };
+    let (method, path, body, options): (String, String, Value, Option<Value>) = args(lua, a)?;
+    let opts: spec::ServerRequestOptions = match options {
+        Some(v) if !v.is_nil() => Data::from_lua(v, lua)?.decode().map_err(|e| mlua::Error::runtime(format!("ServerRequestOptions: {e}")))?,
+        _ => Default::default(),
+    };
+    let explicit_server = opts.server.filter(|s| !s.is_empty());
+    let path = if explicit_server.is_none() && app_half && !path.starts_with("local:") { format!("local:{path}") } else { path };
     let body = match body {
         Value::Nil => None,
         other => Some(Data::from_lua(other, lua)?.to_json()),
     };
     cx::with_app(|app| {
+        if let Some(target) = explicit_server {
+            let key = super::session::resolve_server_key(&target);
+            let clean = path.strip_prefix("local:").map_or_else(|| path.clone(), str::to_owned);
+            match super::session::live_server(app, &key) {
+                Some(srv) => {
+                    crate::plugin_host::tasks::run(move || finish_server_request(&srv, &method, &clean, body, done));
+                }
+                None => {
+                    done.complete(map([
+                        ("ok", Data::Bool(false)),
+                        ("status", Data::Integer(0)),
+                        ("text", Data::String(String::new())),
+                        ("error", Data::String(format!("Server {target:?} is not connected"))),
+                    ]));
+                }
+            }
+            return;
+        }
         // A window without a server (a fixture) runs no jobs: answer at once rather than never. A
         // `local:` request goes to the app's own server, and without one it would wait on those jobs.
         let local = path.starts_with("local:");
@@ -87,35 +110,15 @@ fn request(lua: &Lua, a: MultiValue, done: Completer, app_half: bool) -> mlua::R
             done.complete(map([("ok", Data::Bool(false)), ("status", Data::Integer(0)), ("text", Data::String(String::new())), ("error", Data::String(error.into()))]));
             return;
         }
-        let send = move |srv: &opencode_kit::client::Server, path: &str| {
-            let answer = if method.eq_ignore_ascii_case("GET") {
-                srv.get_text_ready(path).map(|text| (serde_json::from_str(&text).ok(), text)).map_err(|e| e.to_string())
-            } else {
-                let method = match method.to_ascii_uppercase().as_str() {
-                    "PATCH" => "PATCH",
-                    "PUT" => "PUT",
-                    "DELETE" => "DELETE",
-                    _ => "POST",
-                };
-                srv.call_within(method, path, body, Duration::from_secs(600)).map(|v| {
-                    let text = v.to_string();
-                    (Some(v), text)
-                })
-            };
-            done.complete(match answer {
-                Ok((json, text)) => map([("ok", Data::Bool(true)), ("status", Data::Integer(200)), ("json", json.as_ref().map_or(Data::Nil, json_to_data)), ("text", Data::String(text))]),
-                Err(e) => map([("ok", Data::Bool(false)), ("status", Data::Integer(0)), ("text", Data::String(String::new())), ("error", Data::String(e))]),
-            });
-        };
         match (path.strip_prefix("local:"), crate::servers::runtime::own_server()) {
             (Some(local), Some(own)) => {
                 let local = local.to_owned();
-                crate::plugin_host::tasks::run(move || send(&own, &local));
+                crate::plugin_host::tasks::run(move || finish_server_request(&own, &method, &local, body, done));
             }
             (local, _) => {
                 let path = local.map_or(path.clone(), str::to_owned);
                 app.job(move |srv| {
-                    send(srv, &path);
+                    finish_server_request(srv, &method, &path, body, done);
                     Box::new(|_: &mut App, _: &mut rune::Tx| {}) as crate::jobs::Apply
                 });
             }
@@ -123,6 +126,43 @@ fn request(lua: &Lua, a: MultiValue, done: Completer, app_half: bool) -> mlua::R
     })
     .ok_or_else(|| mlua::Error::runtime("Server:RequestAsync needs a window"))?;
     Ok(())
+}
+
+fn finish_server_request(
+    srv: &opencode_kit::client::Server,
+    method: &str,
+    path: &str,
+    body: Option<serde_json::Value>,
+    done: Completer,
+) {
+    let answer = if method.eq_ignore_ascii_case("GET") {
+        srv.get_text_ready(path).map(|text| (serde_json::from_str(&text).ok(), text)).map_err(|e| e.to_string())
+    } else {
+        let method = match method.to_ascii_uppercase().as_str() {
+            "PATCH" => "PATCH",
+            "PUT" => "PUT",
+            "DELETE" => "DELETE",
+            _ => "POST",
+        };
+        srv.call_within(method, path, body, Duration::from_secs(600)).map(|v| {
+            let text = v.to_string();
+            (Some(v), text)
+        })
+    };
+    done.complete(match answer {
+        Ok((json, text)) => map([
+            ("ok", Data::Bool(true)),
+            ("status", Data::Integer(200)),
+            ("json", json.as_ref().map_or(Data::Nil, json_to_data)),
+            ("text", Data::String(text)),
+        ]),
+        Err(e) => map([
+            ("ok", Data::Bool(false)),
+            ("status", Data::Integer(0)),
+            ("text", Data::String(String::new())),
+            ("error", Data::String(e)),
+        ]),
+    });
 }
 
 /// `Http:FetchAsync(request)`: any URL, off the UI thread; resumes with an `HttpResponse`.

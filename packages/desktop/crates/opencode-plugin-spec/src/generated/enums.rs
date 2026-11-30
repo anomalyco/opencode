@@ -848,3 +848,13 @@ string_enum! {
         Compact = "compact",
     }
 }
+
+string_enum! {
+    /// Whether a window tab holds a session or a new-session draft.
+    pub enum TabKind {
+        /// A session tab.
+        Session = "session",
+        /// A new-session draft tab.
+        Draft = "draft",
+    }
+}

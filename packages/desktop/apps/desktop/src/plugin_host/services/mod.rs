@@ -20,8 +20,10 @@ pub mod power;
 mod office;
 pub mod process;
 mod qr;
-mod session;
+pub(crate) mod session;
+pub(crate) mod session_peer;
 pub mod store;
+pub(crate) mod tabs;
 mod ui;
 mod updater;
 mod watch;
@@ -52,7 +54,7 @@ pub(crate) use watch::SessionInputs;
 const PENDING: &[(&str, &str)] = &[];
 
 /// Window-half-only services.
-const WINDOW_ONLY: &[&str] = &["Popover", "Dialog", "Menu", "Layout", "Links", "Commands", "Diff", "Office", "Browser", "Composer", "Images"];
+const WINDOW_ONLY: &[&str] = &["Popover", "Dialog", "Menu", "Layout", "Links", "Commands", "Diff", "Office", "Browser", "Composer", "Images", "Tabs"];
 
 /// App-half-only services.
 const APP_ONLY: &[&str] = &["Askpass"];
@@ -111,6 +113,7 @@ pub fn get(lua: &Lua, vmx: &Rc<Vmx>, name: &str) -> mlua::Result<Value> {
         "Qr" => qr::build(lua, vmx, &t)?,
         "Askpass" => askpass::build(lua, vmx, &t)?,
         "Toast" | "Popover" | "Dialog" | "Menu" | "Layout" | "Links" | "Commands" | "Notifications" => ui::build(lua, vmx, name, &t)?,
+        "Tabs" => tabs::build(lua, vmx, &t)?,
         "App" | "System" => app::build(lua, vmx, name, &t)?,
         "I18n" => i18n::build(lua, vmx, &t)?,
         "Updater" => updater::build(lua, vmx, &t)?,
@@ -268,6 +271,7 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
         Dep::Models => session::models_version(app).hash(&mut h),
         Dep::Resource(plugin, path) => app.plugins.half(plugin).and_then(|half| half.resources.borrow().get(path).map(|r| r.ticket.generation())).hash(&mut h),
         Dep::Store(plugin, key) => store_version(plugin, key).hash(&mut h),
+        Dep::MemoryStore(plugin, key) => store::memory_version(plugin, key).hash(&mut h),
         Dep::Editor(plugin, index) => super::editors::version_in(app, plugin, *index).hash(&mut h),
         Dep::Popover(plugin, id) => app.plugins.overlay.popover_open(plugin, id).hash(&mut h),
         Dep::Flyout(plugin) => app.plugins.overlay.flyout_row(plugin).hash(&mut h),
@@ -311,10 +315,24 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
                 app.composer_directory(),
                 sel.model.provider,
                 sel.model.id,
+                sel.model.variant,
                 app.composer_ext.pickers.models.len(),
                 app.composer_ext.pickers.open().map(crate::pickers::Kind::key),
+                crate::quote::QuoteHost::quote_session(app).is_some(),
             )
                 .hash(&mut h);
+        }
+        Dep::ComposerText => {
+            app.composer.text.hash(&mut h);
+        }
+        Dep::Tabs => {
+            tabs::tabs_version(app).hash(&mut h);
+        }
+        Dep::PeerSessions(key) => {
+            session_peer::peer_sessions_version(app, key).hash(&mut h);
+        }
+        Dep::AllSessions => {
+            session_peer::all_sessions_version(app).hash(&mut h);
         }
     }
     h.finish()

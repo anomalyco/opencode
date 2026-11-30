@@ -5,6 +5,7 @@ pub(crate) mod nodes;
 #[cfg(feature = "office")]
 mod office_nodes;
 pub mod panels;
+pub(crate) mod prompt_dialog;
 pub mod surfaces;
 pub mod titlebar_pill;
 pub(crate) mod view;

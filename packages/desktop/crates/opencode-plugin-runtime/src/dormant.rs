@@ -76,7 +76,7 @@ pub struct Asleep {
     /// In a cell: keeping an event for a sleeping plugin shows nothing, so it must not write the
     /// host's tracked state (every region showing a plugin surface would build again for each
     /// text piece of a streaming reply).
-    pub events: std::cell::RefCell<VecDeque<(String, serde_json::Value)>>,
+    pub events: std::cell::RefCell<VecDeque<(String, String, serde_json::Value)>>,
     pub wait: Wait,
 }
 

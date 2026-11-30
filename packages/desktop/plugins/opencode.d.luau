@@ -1,4 +1,4 @@
--- OpenCode plugin contract 1.13: global types for luau-lsp.
+-- OpenCode plugin contract 1.14: global types for luau-lsp.
 -- Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit.
 -- Load it with `luau-lsp analyze --definitions=@opencode=plugins/opencode.d.luau`.
 
@@ -242,6 +242,9 @@ export type NumberStyle = "decimal" | "percent" | "currency"
 
 --- How a number is written.
 export type NumberNotation = "standard" | "compact"
+
+--- Whether a window tab holds a session or a new-session draft.
+export type TabKind = "session" | "draft"
 
 -- Opaque host types -------------------------------------------------------------------------------
 
@@ -4186,6 +4189,8 @@ export type ComposerModel = {
     modelId: string,
     --- Its display name.
     name: string,
+    --- The selected model variant, such as `high`, or nil for the model's default.
+    variant: string?,
 }
 
 --- A cached server read.
@@ -5726,12 +5731,164 @@ export type McpCallContext = {
     directory: string,
 }
 
+--- A window tab (session or draft).
+export type TabInfo = {
+    --- The tab's unique id in this window.
+    id: string,
+    --- Whether the tab holds a session or a draft.
+    kind: TabKind,
+    --- Its display title.
+    title: string,
+    --- The server key (`ServerInfo.key`, `local` for the app's own server).
+    server: string,
+    --- Its workspace folder.
+    directory: string,
+    --- The session id, or nil for a draft tab.
+    sessionId: string?,
+    --- Whether this tab is currently active in the window.
+    active: boolean,
+}
+
+--- Which session or draft tab to open with `Tabs:Open`.
+export type TabOpenSpec = {
+    --- Target server key (`ServerInfo.key`, `local` for the app's own server). Defaults to the window's current server.
+    server: string?,
+    --- Session id to open or focus. When omitted, opens a new draft tab.
+    sessionId: string?,
+    --- Workspace folder for a new draft tab.
+    directory: string?,
+    --- Whether to focus the opened tab. Defaults to true.
+    focus: boolean?,
+}
+
+--- Options for `Server:RequestAsync`.
+export type ServerRequestOptions = {
+    --- Target server key (`ServerInfo.key`, `local` for the app's own server). Defaults to the window's active server.
+    server: string?,
+}
+
+--- Options for `Server:Resource`.
+export type ServerResourceOptions = {
+    --- Target server key (`ServerInfo.key`, `local` for the app's own server). Defaults to the window's active server.
+    server: string?,
+}
+
+--- Options for `Server:OnEvent`.
+export type ServerEventOptions = {
+    --- Filter events to this server key (`ServerInfo.key`, `local` for the app's own server, or `*` for all connected servers). When omitted, only events from the window's active server fire.
+    server: string?,
+}
+
+--- Options for `Sessions:List`.
+export type SessionListOptions = {
+    --- Filter to sessions on this server key (`ServerInfo.key`, `local` for the app's own server, or `*` for all connected servers). Defaults to the active server.
+    server: string?,
+    --- Filter to sessions in this workspace folder.
+    directory: string?,
+}
+
+--- A quote card attached to the active composer with `Composer:AttachQuote`.
+export type ComposerQuoteSpec = {
+    --- The quoted text.
+    text: string,
+    --- Optional label shown on the quote card.
+    label: string?,
+    --- Optional source name read by the model.
+    source: string?,
+    --- Optional source message id.
+    messageId: string?,
+    --- Whether to focus the composer after attaching. Defaults to true.
+    focus: boolean?,
+}
+
+--- Options for `Dialog:ConfirmAsync`.
+export type DialogConfirmSpec = {
+    --- The dialog heading.
+    title: string,
+    --- Optional body text.
+    body: string?,
+    --- Label for the confirm button. Defaults to Confirm.
+    confirmLabel: string?,
+    --- Label for the cancel button. Defaults to Cancel.
+    cancelLabel: string?,
+    --- Styles the confirm button as destructive.
+    destructive: boolean?,
+}
+
+--- Options for `Dialog:AlertAsync`.
+export type DialogAlertSpec = {
+    --- The dialog heading.
+    title: string,
+    --- Optional body text.
+    body: string?,
+    --- Label for the acknowledgement button. Defaults to OK.
+    okLabel: string?,
+}
+
+--- Options for `Dialog:PromptAsync`.
+export type DialogPromptSpec = {
+    --- The dialog heading.
+    title: string,
+    --- Optional body text.
+    body: string?,
+    --- Initial text in the input field.
+    initial: string?,
+    --- Placeholder text when the field is empty.
+    placeholder: string?,
+    --- Label for the confirm button. Defaults to OK.
+    confirmLabel: string?,
+    --- Label for the cancel button. Defaults to Cancel.
+    cancelLabel: string?,
+}
+
+--- One choice in `Dialog:SelectAsync`.
+export type DialogSelectOption = {
+    --- The value returned when picked.
+    value: string,
+    --- The primary label.
+    label: string,
+    --- Optional secondary description.
+    description: string?,
+}
+
+--- Options for `Dialog:SelectAsync`.
+export type DialogSelectSpec = {
+    --- The dialog heading.
+    title: string,
+    --- Optional body text.
+    body: string?,
+    --- The choices to present.
+    options: { DialogSelectOption },
+    --- Initially selected option value.
+    value: string?,
+}
+
+--- Read-only summary of a session's workspace changes.
+export type DiffSummary = {
+    --- The session whose changes are reported, or nil when no session is active.
+    sessionId: string?,
+    --- How the change read stands.
+    status: DiffStatus,
+    --- What the diff compares.
+    source: DiffSource,
+    --- Number of changed files.
+    files: number,
+    --- Total added lines.
+    added: number,
+    --- Total removed lines.
+    removed: number,
+    --- Whether any changed files exist.
+    dirty: boolean,
+}
+
 -- Services ----------------------------------------------------------------------------------------
 
 --- The sessions the app holds. Both halves: `ctx:GetService("Sessions")`.
 export type SessionsService = {
-    --- A session by id.
-    Get: (self: SessionsService, sessionId: string) -> Session?,
+    --- A session by id. Since 1.14, pass `server` (`ServerInfo.key`, `local` for the app's own server) to read from another connected server.
+    Get: (self: SessionsService, sessionId: string, server: string?) -> Session?,
+    --- Known sessions, optionally filtered by server (`*` for all connected servers) and directory.
+    List: (self: SessionsService, options: SessionListOptions?) -> { Session },
     --- The session this window shows. Always nil in the app half.
     Routed: (self: SessionsService) -> Session?,
     --- The sessions of open tabs.
@@ -5756,14 +5913,14 @@ export type ModelsService = {
 
 --- The OpenCode server this window works with: the server of the session or draft it shows, so a panel in a tab from another server talks to that server. A path that starts with `local:` goes to the app's own server. In the app half, the app's own server. Both halves: `ctx:GetService("Server")`.
 export type ServerService = {
-    --- Sends a request with a JSON body, off the UI thread. Yields: call it from a handler, a task or a signal callback.
-    RequestAsync: (self: ServerService, method: HttpMethod, path: string, body: any?) -> ServerResponse,
-    --- A GET of `path`, cached until `version` changes. Safe in a render: it never yields, and the window redraws when the answer lands. With `items`, a list's answer comes split into `items` off the UI thread instead of decoded into `json`.
-    Resource: (self: ServerService, path: string, version: MemoVersion, items: boolean?) -> Resource,
+    --- Sends a request with a JSON body, off the UI thread. Pass `options.server` to target any connected server. Yields: call it from a handler, a task or a signal callback.
+    RequestAsync: (self: ServerService, method: HttpMethod, path: string, body: any?, options: ServerRequestOptions?) -> ServerResponse,
+    --- A GET of `path`, cached until `version` changes. Safe in a render: it never yields, and the window redraws when the answer lands. With `items`, a list's answer comes split into `items` off the UI thread instead of decoded into `json`. Since 1.14, pass `options` (or an options table as the 3rd argument) with `server` to target any connected server.
+    Resource: (self: ServerService, path: string, version: MemoVersion, items: boolean?, options: ServerResourceOptions?) -> Resource,
     --- Drops this plugin's cached reads whose path starts with `prefix`.
     Invalidate: (self: ServerService, prefix: string) -> (),
-    --- A signal for the server's events whose type starts with `prefix`.
-    OnEvent: (self: ServerService, prefix: string) -> Signal<ServerEvent>,
+    --- A signal for server events whose type starts with `prefix`. Fires for the window's active server by default; since 1.14, pass `options.server` for a specific connected server or `*` for all connected servers.
+    OnEvent: (self: ServerService, prefix: string, options: ServerEventOptions?) -> Signal<ServerEvent>,
     --- Percent-encodes text for a path or query.
     EncodeUri: (self: ServerService, text: string) -> string,
     --- The version it reported.
@@ -5812,6 +5969,8 @@ export type StoreService = {
     Value: <T>(self: StoreService, name: string, default: T) -> StoreValue<T>,
     --- A value per session, kept apart for each server.
     SessionValue: <T>(self: StoreService, name: string, default: T) -> SessionStoreValue<T>,
+    --- An ephemeral in-memory value that survives plugin hot reloads, is never written to SQLite, and resets on app restart.
+    Memory: <T>(self: StoreService, name: string, initial: T) -> StoreValue<T>,
 }
 
 --- Typed values plugins share. A plugin may provide only ids under its own id. Both halves: `ctx:GetService("Contracts")`.
@@ -5864,7 +6023,7 @@ export type PopoverService = {
     IsOpen: (self: PopoverService, id: string) -> boolean,
 }
 
---- This plugin's modal dialogs. The window half only: `ctx:GetService("Dialog")`.
+--- This plugin's modal dialogs and host prompt helpers. The window half only: `ctx:GetService("Dialog")`.
 export type DialogService = {
     --- Opens a dialog, closing any other of this plugin's.
     Open: (self: DialogService, id: string, data: { [string]: any }?) -> (),
@@ -5872,6 +6031,30 @@ export type DialogService = {
     Close: (self: DialogService) -> (),
     --- Whether a dialog is open.
     IsOpen: (self: DialogService, id: string) -> boolean,
+    --- Opens a confirmation dialog and yields until the user confirms (true) or cancels/dismisses (false). Yields: call it from a handler, a task or a signal callback.
+    ConfirmAsync: (self: DialogService, opts: DialogConfirmSpec) -> boolean,
+    --- Opens an alert dialog and yields until dismissed. Yields: call it from a handler, a task or a signal callback.
+    AlertAsync: (self: DialogService, opts: DialogAlertSpec) -> (),
+    --- Opens a text prompt dialog and yields until submitted (the entered text) or cancelled (nil). Yields: call it from a handler, a task or a signal callback.
+    PromptAsync: (self: DialogService, opts: DialogPromptSpec) -> string?,
+    --- Opens a selection dialog and yields until an option is chosen (its value) or cancelled (nil). Yields: call it from a handler, a task or a signal callback.
+    SelectAsync: (self: DialogService, opts: DialogSelectSpec) -> string?,
+}
+
+--- This window's open session and draft tabs across all connected servers. The window half only: `ctx:GetService("Tabs")`.
+export type TabsService = {
+    --- All open tabs in strip order.
+    List: (self: TabsService) -> { TabInfo },
+    --- Opens or focuses a session or draft tab on any connected server, returning its tab id or nil.
+    Open: (self: TabsService, spec: TabOpenSpec) -> string?,
+    --- Focuses the tab with `tabId`.
+    Focus: (self: TabsService, tabId: string) -> (),
+    --- Closes the tab with `tabId`.
+    Close: (self: TabsService, tabId: string) -> (),
+    --- Moves the tab with `tabId` to position `index`, from 1.
+    Move: (self: TabsService, tabId: string, index: number) -> (),
+    --- Fires when the tab list, order, titles, or active tab changes.
+    Changed: Signal<()>,
 }
 
 --- The app's own menus. The window half only: `ctx:GetService("Menu")`.
@@ -6016,7 +6199,7 @@ export type WorkspaceService = {
     FileChanged: Signal<string>,
 }
 
---- Session changes for `ui.diffView`. The window half only: `ctx:GetService("Diff")`.
+--- Session changes for `ui.diffView` and read-only workspace change summaries. The window half only: `ctx:GetService("Diff")`.
 export type DiffService = {
     --- Opens a set of changes.
     Open: (self: DiffService, spec: DiffOpenSpec) -> DiffDocument,
@@ -6024,6 +6207,12 @@ export type DiffService = {
     Mode: (self: DiffService) -> DiffMode,
     --- Draws every diff in `mode`.
     SetMode: (self: DiffService, mode: DiffMode) -> (),
+    --- Read-only summary of the active session's (or `sessionId`'s) changed file count, line totals, status, and dirty flag.
+    Summary: (self: DiffService, sessionId: string?) -> DiffSummary,
+    --- Read-only list of changed files for the active session (or `sessionId`).
+    Files: (self: DiffService, sessionId: string?) -> { DiffFile },
+    --- Fires when the active session's workspace changes, file list, or totals change.
+    Changed: Signal<()>,
 }
 
 --- Terminal sessions on the server, for `ui.terminalSurface`. Both halves: `ctx:GetService("Terminal")`.
@@ -6090,6 +6279,22 @@ export type ComposerService = {
     Picker: (self: ComposerService) -> ComposerPicker?,
     --- Fires when a composer picker opens or closes, with the open picker kind or nil.
     PickerChanged: Signal<ComposerPicker?>,
+    --- Reads the active session or draft composer's text.
+    Text: (self: ComposerService) -> string,
+    --- Replaces the active composer's text.
+    SetText: (self: ComposerService, text: string) -> (),
+    --- Inserts text at the current caret in the active composer.
+    InsertText: (self: ComposerService, text: string) -> (),
+    --- Focuses the active composer input.
+    Focus: (self: ComposerService) -> (),
+    --- Switches the active composer's selected model and optional variant.
+    SetModel: (self: ComposerService, providerId: string, modelId: string, variant: string?) -> (),
+    --- Whether the active composer can currently accept a quote card.
+    Quotable: (self: ComposerService) -> boolean,
+    --- Attaches a quote card to the active composer.
+    AttachQuote: (self: ComposerService, spec: ComposerQuoteSpec) -> (),
+    --- Fires with the new text when the active composer's text changes.
+    TextChanged: Signal<string>,
 }
 
 --- Office documents laid out and drawn by the host, each on a thread of its own. The window half only: `ctx:GetService("Office")`.
@@ -6239,6 +6444,8 @@ declare extern type WindowContext with
     --- Returns a host service by name; each overload narrows the type. The app half alone has: Askpass.
     function GetService(self, name: "Dialog"): DialogService
     --- Returns a host service by name; each overload narrows the type. The app half alone has: Askpass.
+    function GetService(self, name: "Tabs"): TabsService
+    --- Returns a host service by name; each overload narrows the type. The app half alone has: Askpass.
     function GetService(self, name: "Menu"): MenuService
     --- Returns a host service by name; each overload narrows the type. The app half alone has: Askpass.
     function GetService(self, name: "Layout"): LayoutService
@@ -6332,49 +6539,49 @@ declare extern type AppContext with
     CreateSignal: AppContextCreateSignal
     --- Carries plain data across a hot reload: the host calls `save` on the old code and `load` on the new.
     function BindHotState(self, save: () -> any, load: (state: any) -> ()): ()
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
     function GetService(self, name: "Sessions"): SessionsService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
     function GetService(self, name: "Models"): ModelsService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
     function GetService(self, name: "Server"): ServerService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
     function GetService(self, name: "Servers"): ServersService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
     function GetService(self, name: "Http"): HttpService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
     function GetService(self, name: "Process"): ProcessService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
     function GetService(self, name: "Store"): StoreService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
     function GetService(self, name: "Contracts"): ContractsService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
     function GetService(self, name: "Console"): ConsoleService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
     function GetService(self, name: "Toast"): ToastService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
     function GetService(self, name: "Theme"): ThemeService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
     function GetService(self, name: "App"): AppService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
     function GetService(self, name: "System"): SystemService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
     function GetService(self, name: "Notifications"): NotificationsService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
     function GetService(self, name: "Workspace"): WorkspaceService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
     function GetService(self, name: "Terminal"): TerminalService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
     function GetService(self, name: "Updater"): UpdaterService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
     function GetService(self, name: "Diagnostics"): DiagnosticsService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
     function GetService(self, name: "Power"): PowerService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
     function GetService(self, name: "Qr"): QrService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
     function GetService(self, name: "Askpass"): AskpassService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
     function GetService(self, name: "I18n"): I18nService
     --- Adds an item to the app menu bar.
     function AddMenubarItem(self, spec: MenubarItemSpec): Contribution

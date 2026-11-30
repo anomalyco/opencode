@@ -202,6 +202,8 @@ fn stop(app: &mut App, i: usize, script: Script) {
         app.plugins.dialog = None;
         opencode_kernel::AppOverlays::on_overlay_closed(app, "plugin.dialog");
     }
+    cx::cancel_plugin_requests(app, &half.id, false);
+    crate::plugin_host::ui::prompt_dialog::cancel_plugin(app, &half.id, None);
 }
 
 /// Reloads plugin `i` from its files now (`prepared`, when the watcher compiled them), keeping
@@ -262,7 +264,7 @@ pub fn reload(app: &mut App, i: usize, prepared: Option<hot::Prepared>) {
     let outcome = match result {
         Ok(report) => {
             half.adopt(vm);
-            finish_adopted(app, i, vm);
+            finish_adopted(app, i, vm, None);
             console::reloaded(&id, report);
             Ok(())
         }
@@ -275,13 +277,15 @@ pub fn reload(app: &mut App, i: usize, prepared: Option<hot::Prepared>) {
 }
 
 /// Completes host-side cleanup after `half.adopt(vm)` installed a new VM's contributions.
-fn finish_adopted(app: &mut App, i: usize, vm: Option<u64>) {
+fn finish_adopted(app: &mut App, i: usize, vm: Option<u64>, tx: Option<&mut Tx>) {
     let id = app.plugins.list[i].manifest.id.clone();
     let half = app.plugins.list[i].half.clone();
     services::reap(&half, vm);
     services::store::withdraw_owner(&id, plugin::Kind::Window, vm);
     services::browser_contract::revoke_half(&half.token, vm);
     app.plugins.clear_model_badges(&id, vm);
+    cx::cancel_plugin_requests(app, &half.id, true);
+    crate::plugin_host::ui::prompt_dialog::cancel_plugin(app, &half.id, tx);
     if app.plugins.dialog.as_ref().is_some_and(|d| {
         *d.plugin == *id && !half.contribs.borrow().dialogs.iter().any(|c| c.spec.id == d.id)
     }) {
@@ -294,7 +298,7 @@ fn finish_adopted(app: &mut App, i: usize, vm: Option<u64>) {
 /// runs inside `ScriptOptions::around` instead of `lifecycle::reload`. Without this adoption,
 /// `half.contribs` keeps the previous VM's `mlua::Function` handles and the next render passes
 /// the new VM's values into them, panicking inside `mlua`.
-pub(super) fn adopt_card_reload(app: &mut App, half: &std::rc::Rc<plugin::Half>, tx: Option<&mut Tx>) {
+pub(super) fn adopt_card_reload(app: &mut App, half: &std::rc::Rc<plugin::Half>, mut tx: Option<&mut Tx>) {
     let Some(i) = app.plugins.list.iter().position(|p| std::rc::Rc::ptr_eq(&p.half, half)) else {
         half.made.borrow_mut().take();
         return;
@@ -303,7 +307,7 @@ pub(super) fn adopt_card_reload(app: &mut App, half: &std::rc::Rc<plugin::Half>,
     if !half.adopt(vm) {
         return;
     }
-    finish_adopted(app, i, vm);
+    finish_adopted(app, i, vm, tx.as_deref_mut());
     bump();
     rune::Tracked::touch(&app.plugins);
     crate::plugin_host::contrib::sync(app);
@@ -386,19 +390,29 @@ pub fn poll(app: &mut App, fresh: bool, tx: &mut Tx) -> bool {
         } else {
             Vec::new()
         };
-        for (ty, data) in caught.iter().chain(&events) {
+        let active_srv = (!caught.is_empty() || !events.is_empty())
+            .then(|| services::session::server_id(crate::servers::runtime::active(app)));
+        for (srv, ty, data) in caught.iter().chain(&events) {
             let listeners: Vec<mlua::Value> = half
                 .events
                 .borrow()
                 .iter()
-                .filter(|(v, prefix, _)| *v == vm && ty.starts_with(prefix.as_str()))
-                .map(|(_, _, s)| s.clone())
+                .filter(|(v, prefix, server, _)| {
+                    *v == vm
+                        && ty.starts_with(prefix.as_str())
+                        && match server.as_deref() {
+                            Some("*") => true,
+                            Some(f) => f == srv,
+                            None => active_srv.as_deref() == Some(srv.as_str()),
+                        }
+                })
+                .map(|(_, _, _, s)| s.clone())
                 .collect();
             for signal in listeners {
                 let event = services::map([
                     ("type", Data::String(ty.clone())),
                     ("data", services::json_to_data(data)),
-                    ("serverId", Data::String(app.server_key().unwrap_or_else(|| "local".into()))),
+                    ("serverId", Data::String(srv.clone())),
                 ]);
                 ran |= fire_value(app, i, signal, Data::List(vec![event]));
             }

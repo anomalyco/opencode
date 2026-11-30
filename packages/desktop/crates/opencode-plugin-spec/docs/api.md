@@ -1,4 +1,4 @@
-# OpenCode plugin API reference (contract 1.13)
+# OpenCode plugin API reference (contract 1.14)
 
 > Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit. For a walkthrough, read [Writing a plugin](writing-a-plugin.md).
 
@@ -6,7 +6,7 @@ Contents: [Versioning](#versioning) · [Modules and globals](#modules-and-global
 
 ## Versioning
 
-Contract versions are `MAJOR.MINOR`. This is contract `1.13`.
+Contract versions are `MAJOR.MINOR`. This is contract `1.14`.
 
 - A plugin names the contract it targets in plugin.toml: `contract = "1.0"`.
 - Minor versions (1.1, 1.2, …) only add: new optional properties on `ui.*` nodes and specs, new semantic tokens (each with a 1.0 fallback token), new services, methods, signals, contribution kinds and enum values. A plugin that targets 1.0 runs unchanged on every 1.x host.
@@ -68,7 +68,7 @@ What a plugin half's setup function receives.
 | `CreateSignal` | `<T...>() -> ScriptSignal<T...>` | A signal this plugin fires itself. |
 | `CreateEditor` | `(initial: string?) -> Editor` | A host-owned text field's content. The n-th editor a setup creates is the same field after a hot reload. |
 | `BindHotState` | `(save: () -> any, load: (state: any) -> ()) -> ()` | Carries plain data across a hot reload: the host calls `save` on the old code and `load` on the new. |
-| `GetService` | `(name) -> <Name>Service` | One of: [`Sessions`](#sessions), [`Models`](#models), [`Server`](#server), [`Servers`](#servers), [`Http`](#http), [`Process`](#process), [`Store`](#store), [`Contracts`](#contracts), [`Console`](#console), [`Toast`](#toast), [`Popover`](#popover), [`Dialog`](#dialog), [`Menu`](#menu), [`Layout`](#layout), [`Links`](#links), [`Commands`](#commands), [`Theme`](#theme), [`App`](#app), [`System`](#system), [`Notifications`](#notifications), [`Workspace`](#workspace), [`Diff`](#diff), [`Terminal`](#terminal), [`Browser`](#browser), [`Composer`](#composer), [`Office`](#office), [`Updater`](#updater), [`Diagnostics`](#diagnostics), [`Power`](#power), [`Qr`](#qr), [`Images`](#images), [`I18n`](#i18n). |
+| `GetService` | `(name) -> <Name>Service` | One of: [`Sessions`](#sessions), [`Models`](#models), [`Server`](#server), [`Servers`](#servers), [`Http`](#http), [`Process`](#process), [`Store`](#store), [`Contracts`](#contracts), [`Console`](#console), [`Toast`](#toast), [`Popover`](#popover), [`Dialog`](#dialog), [`Tabs`](#tabs), [`Menu`](#menu), [`Layout`](#layout), [`Links`](#links), [`Commands`](#commands), [`Theme`](#theme), [`App`](#app), [`System`](#system), [`Notifications`](#notifications), [`Workspace`](#workspace), [`Diff`](#diff), [`Terminal`](#terminal), [`Browser`](#browser), [`Composer`](#composer), [`Office`](#office), [`Updater`](#updater), [`Diagnostics`](#diagnostics), [`Power`](#power), [`Qr`](#qr), [`Images`](#images), [`I18n`](#i18n). |
 | `AddCommand` | `(spec: CommandSpec) -> Contribution` | Adds a command to the palette, its keybind and its slash command. |
 | `AddPanel` | `(spec: PanelSpec) -> Contribution` | Adds a panel: tabs in the session's side region. |
 | `AddSetting` | `(spec: SettingSpec) -> Contribution` | Adds a row to Settings › Plugins. |
@@ -139,7 +139,8 @@ The sessions the app holds. Halves: window, app.
 
 | Member | Type | Description |
 |---|---|---|
-| `:Get` | `(sessionId: string) -> Session?` | A session by id. |
+| `:Get` | `(sessionId: string, server: string?) -> Session?` | A session by id. Since 1.14, pass `server` (`ServerInfo.key`, `local` for the app's own server) to read from another connected server. |
+| `:List` | `(options: SessionListOptions?) -> { Session }` | Known sessions, optionally filtered by server (`*` for all connected servers) and directory. Since 1.14. |
 | `:Routed` | `() -> Session?` | The session this window shows. Always nil in the app half. |
 | `:Open` | `() -> { Session }` | The sessions of open tabs. |
 | `.Changed` | `Signal<Session>` | Fires with a session after it changes. |
@@ -162,10 +163,10 @@ The OpenCode server this window works with: the server of the session or draft i
 
 | Member | Type | Description |
 |---|---|---|
-| `:RequestAsync` | `(method: HttpMethod, path: string, body: any?) -> ServerResponse` | Sends a request with a JSON body, off the UI thread. Yields. |
-| `:Resource` | `(path: string, version: MemoVersion, items: boolean?) -> Resource` | A GET of `path`, cached until `version` changes. Safe in a render: it never yields, and the window redraws when the answer lands. With `items`, a list's answer comes split into `items` off the UI thread instead of decoded into `json`. |
+| `:RequestAsync` | `(method: HttpMethod, path: string, body: any?, options: ServerRequestOptions?) -> ServerResponse` | Sends a request with a JSON body, off the UI thread. Pass `options.server` to target any connected server. Yields. |
+| `:Resource` | `(path: string, version: MemoVersion, items: boolean?, options: ServerResourceOptions?) -> Resource` | A GET of `path`, cached until `version` changes. Safe in a render: it never yields, and the window redraws when the answer lands. With `items`, a list's answer comes split into `items` off the UI thread instead of decoded into `json`. Since 1.14, pass `options` (or an options table as the 3rd argument) with `server` to target any connected server. |
 | `:Invalidate` | `(prefix: string) -> ()` | Drops this plugin's cached reads whose path starts with `prefix`. |
-| `:OnEvent` | `(prefix: string) -> Signal<ServerEvent>` | A signal for the server's events whose type starts with `prefix`. |
+| `:OnEvent` | `(prefix: string, options: ServerEventOptions?) -> Signal<ServerEvent>` | A signal for server events whose type starts with `prefix`. Fires for the window's active server by default; since 1.14, pass `options.server` for a specific connected server or `*` for all connected servers. |
 | `:EncodeUri` | `(text: string) -> string` | Percent-encodes text for a path or query. |
 | `:Version` | `() -> string?` | The version it reported. |
 | `:IsLocal` | `() -> boolean` | It runs on this machine. |
@@ -210,6 +211,7 @@ Values the host saves for this plugin in the app's database. Both halves and eve
 |---|---|---|
 | `:Value` | `<T>(name: string, default: T) -> StoreValue<T>` | A global value. |
 | `:SessionValue` | `<T>(name: string, default: T) -> SessionStoreValue<T>` | A value per session, kept apart for each server. |
+| `:Memory` | `<T>(name: string, initial: T) -> StoreValue<T>` | An ephemeral in-memory value that survives plugin hot reloads, is never written to SQLite, and resets on app restart. Since 1.14. |
 
 ### Contracts
 
@@ -258,13 +260,30 @@ This plugin's popovers. The host places them, moves focus and closes them. Halve
 
 ### Dialog
 
-This plugin's modal dialogs. Halves: window.
+This plugin's modal dialogs and host prompt helpers. Halves: window.
 
 | Member | Type | Description |
 |---|---|---|
 | `:Open` | `(id: string, data: { [string]: any }?) -> ()` | Opens a dialog, closing any other of this plugin's. |
 | `:Close` | `() -> ()` | Closes this plugin's open dialog. |
 | `:IsOpen` | `(id: string) -> boolean` | Whether a dialog is open. |
+| `:ConfirmAsync` | `(opts: DialogConfirmSpec) -> boolean` | Opens a confirmation dialog and yields until the user confirms (true) or cancels/dismisses (false). Yields. Since 1.14. |
+| `:AlertAsync` | `(opts: DialogAlertSpec) -> ()` | Opens an alert dialog and yields until dismissed. Yields. Since 1.14. |
+| `:PromptAsync` | `(opts: DialogPromptSpec) -> string?` | Opens a text prompt dialog and yields until submitted (the entered text) or cancelled (nil). Yields. Since 1.14. |
+| `:SelectAsync` | `(opts: DialogSelectSpec) -> string?` | Opens a selection dialog and yields until an option is chosen (its value) or cancelled (nil). Yields. Since 1.14. |
+
+### Tabs
+
+This window's open session and draft tabs across all connected servers. Halves: window. Since 1.14.
+
+| Member | Type | Description |
+|---|---|---|
+| `:List` | `() -> { TabInfo }` | All open tabs in strip order. Since 1.14. |
+| `:Open` | `(spec: TabOpenSpec) -> string?` | Opens or focuses a session or draft tab on any connected server, returning its tab id or nil. Since 1.14. |
+| `:Focus` | `(tabId: string) -> ()` | Focuses the tab with `tabId`. Since 1.14. |
+| `:Close` | `(tabId: string) -> ()` | Closes the tab with `tabId`. Since 1.14. |
+| `:Move` | `(tabId: string, index: number) -> ()` | Moves the tab with `tabId` to position `index`, from 1. Since 1.14. |
+| `.Changed` | `Signal<()>` | Fires when the tab list, order, titles, or active tab changes. Since 1.14. |
 
 ### Menu
 
@@ -384,13 +403,16 @@ Files in the workspace and the apps that open them. Halves: window, app.
 
 ### Diff
 
-Session changes for `ui.diffView`. Halves: window.
+Session changes for `ui.diffView` and read-only workspace change summaries. Halves: window.
 
 | Member | Type | Description |
 |---|---|---|
 | `:Open` | `(spec: DiffOpenSpec) -> DiffDocument` | Opens a set of changes. |
 | `:Mode` | `() -> DiffMode` | The mode diffs draw in now. A `SetMode` or `ui.diffView` `mode` change lands with a later frame, so what sizes around the diff reads this to change with it. |
 | `:SetMode` | `(mode: DiffMode) -> ()` | Draws every diff in `mode`. |
+| `:Summary` | `(sessionId: string?) -> DiffSummary` | Read-only summary of the active session's (or `sessionId`'s) changed file count, line totals, status, and dirty flag. Since 1.14. |
+| `:Files` | `(sessionId: string?) -> { DiffFile }` | Read-only list of changed files for the active session (or `sessionId`). Since 1.14. |
+| `.Changed` | `Signal<()>` | Fires when the active session's workspace changes, file list, or totals change. Since 1.14. |
 
 ### Terminal
 
@@ -439,6 +461,14 @@ The active session's or draft's composer. Halves: window.
 | `:Model` | `() -> ComposerModel?` | The model currently selected in the composer, when listed in the model catalog. Since 1.5. |
 | `:Picker` | `() -> ComposerPicker?` | Which composer picker overlay is currently open, or nil when none is open. Since 1.5. |
 | `.PickerChanged` | `Signal<ComposerPicker?>` | Fires when a composer picker opens or closes, with the open picker kind or nil. Since 1.5. |
+| `:Text` | `() -> string` | Reads the active session or draft composer's text. Since 1.14. |
+| `:SetText` | `(text: string) -> ()` | Replaces the active composer's text. Since 1.14. |
+| `:InsertText` | `(text: string) -> ()` | Inserts text at the current caret in the active composer. Since 1.14. |
+| `:Focus` | `() -> ()` | Focuses the active composer input. Since 1.14. |
+| `:SetModel` | `(providerId: string, modelId: string, variant: string?) -> ()` | Switches the active composer's selected model and optional variant. Since 1.14. |
+| `:Quotable` | `() -> boolean` | Whether the active composer can currently accept a quote card. Since 1.14. |
+| `:AttachQuote` | `(spec: ComposerQuoteSpec) -> ()` | Attaches a quote card to the active composer. Since 1.14. |
+| `.TextChanged` | `Signal<string>` | Fires with the new text when the active composer's text changes. Since 1.14. |
 
 ### Office
 
@@ -1336,6 +1366,15 @@ How a number is written.
 |---|---|
 | `"standard"` | Every digit: `12,345`. |
 | `"compact"` | Short, with a unit, lowercased: `12k`, `3m`. |
+
+### TabKind
+
+Whether a window tab holds a session or a new-session draft.
+
+| Value | Meaning |
+|---|---|
+| `"session"` | A session tab. Since 1.14. |
+| `"draft"` | A new-session draft tab. Since 1.14. |
 
 ## Types
 
@@ -2305,6 +2344,7 @@ The model selected in the composer.
 | `providerId` | `string` | The provider id. |
 | `modelId` | `string` | The model id. |
 | `name` | `string` | Its display name. |
+| `variant` | `string?` | The selected model variant, such as `high`, or nil for the model's default. Since 1.14. |
 
 ### Resource
 
@@ -3599,6 +3639,146 @@ Where an MCP tool call comes from.
 |---|---|---|
 | `sessionId` | `string` | The session whose agent called it. |
 | `directory` | `string` | That session's workspace folder. |
+
+### TabInfo
+
+A window tab (session or draft).
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` | The tab's unique id in this window. Since 1.14. |
+| `kind` | `TabKind` | Whether the tab holds a session or a draft. Since 1.14. |
+| `title` | `string` | Its display title. Since 1.14. |
+| `server` | `string` | The server key (`ServerInfo.key`, `local` for the app's own server). Since 1.14. |
+| `directory` | `string` | Its workspace folder. Since 1.14. |
+| `sessionId` | `string?` | The session id, or nil for a draft tab. Since 1.14. |
+| `active` | `boolean` | Whether this tab is currently active in the window. Since 1.14. |
+
+### TabOpenSpec
+
+Which session or draft tab to open with `Tabs:Open`.
+
+| Field | Type | Description |
+|---|---|---|
+| `server` | `string?` | Target server key (`ServerInfo.key`, `local` for the app's own server). Defaults to the window's current server. Since 1.14. |
+| `sessionId` | `string?` | Session id to open or focus. When omitted, opens a new draft tab. Since 1.14. |
+| `directory` | `string?` | Workspace folder for a new draft tab. Since 1.14. |
+| `focus` | `boolean?` | Whether to focus the opened tab. Defaults to true. Since 1.14. |
+
+### ServerRequestOptions
+
+Options for `Server:RequestAsync`.
+
+| Field | Type | Description |
+|---|---|---|
+| `server` | `string?` | Target server key (`ServerInfo.key`, `local` for the app's own server). Defaults to the window's active server. Since 1.14. |
+
+### ServerResourceOptions
+
+Options for `Server:Resource`.
+
+| Field | Type | Description |
+|---|---|---|
+| `server` | `string?` | Target server key (`ServerInfo.key`, `local` for the app's own server). Defaults to the window's active server. Since 1.14. |
+
+### ServerEventOptions
+
+Options for `Server:OnEvent`.
+
+| Field | Type | Description |
+|---|---|---|
+| `server` | `string?` | Filter events to this server key (`ServerInfo.key`, `local` for the app's own server, or `*` for all connected servers). When omitted, only events from the window's active server fire. Since 1.14. |
+
+### SessionListOptions
+
+Options for `Sessions:List`.
+
+| Field | Type | Description |
+|---|---|---|
+| `server` | `string?` | Filter to sessions on this server key (`ServerInfo.key`, `local` for the app's own server, or `*` for all connected servers). Defaults to the active server. Since 1.14. |
+| `directory` | `string?` | Filter to sessions in this workspace folder. Since 1.14. |
+
+### ComposerQuoteSpec
+
+A quote card attached to the active composer with `Composer:AttachQuote`.
+
+| Field | Type | Description |
+|---|---|---|
+| `text` | `string` | The quoted text. Since 1.14. |
+| `label` | `string?` | Optional label shown on the quote card. Since 1.14. |
+| `source` | `string?` | Optional source name read by the model. Since 1.14. |
+| `messageId` | `string?` | Optional source message id. Since 1.14. |
+| `focus` | `boolean?` | Whether to focus the composer after attaching. Defaults to true. Since 1.14. |
+
+### DialogConfirmSpec
+
+Options for `Dialog:ConfirmAsync`.
+
+| Field | Type | Description |
+|---|---|---|
+| `title` | `string` | The dialog heading. Since 1.14. |
+| `body` | `string?` | Optional body text. Since 1.14. |
+| `confirmLabel` | `string?` | Label for the confirm button. Defaults to Confirm. Since 1.14. |
+| `cancelLabel` | `string?` | Label for the cancel button. Defaults to Cancel. Since 1.14. |
+| `destructive` | `boolean?` | Styles the confirm button as destructive. Since 1.14. |
+
+### DialogAlertSpec
+
+Options for `Dialog:AlertAsync`.
+
+| Field | Type | Description |
+|---|---|---|
+| `title` | `string` | The dialog heading. Since 1.14. |
+| `body` | `string?` | Optional body text. Since 1.14. |
+| `okLabel` | `string?` | Label for the acknowledgement button. Defaults to OK. Since 1.14. |
+
+### DialogPromptSpec
+
+Options for `Dialog:PromptAsync`.
+
+| Field | Type | Description |
+|---|---|---|
+| `title` | `string` | The dialog heading. Since 1.14. |
+| `body` | `string?` | Optional body text. Since 1.14. |
+| `initial` | `string?` | Initial text in the input field. Since 1.14. |
+| `placeholder` | `string?` | Placeholder text when the field is empty. Since 1.14. |
+| `confirmLabel` | `string?` | Label for the confirm button. Defaults to OK. Since 1.14. |
+| `cancelLabel` | `string?` | Label for the cancel button. Defaults to Cancel. Since 1.14. |
+
+### DialogSelectOption
+
+One choice in `Dialog:SelectAsync`.
+
+| Field | Type | Description |
+|---|---|---|
+| `value` | `string` | The value returned when picked. Since 1.14. |
+| `label` | `string` | The primary label. Since 1.14. |
+| `description` | `string?` | Optional secondary description. Since 1.14. |
+
+### DialogSelectSpec
+
+Options for `Dialog:SelectAsync`.
+
+| Field | Type | Description |
+|---|---|---|
+| `title` | `string` | The dialog heading. Since 1.14. |
+| `body` | `string?` | Optional body text. Since 1.14. |
+| `options` | `{ DialogSelectOption }` | The choices to present. Since 1.14. |
+| `value` | `string?` | Initially selected option value. Since 1.14. |
+
+### DiffSummary
+
+Read-only summary of a session's workspace changes.
+
+| Field | Type | Description |
+|---|---|---|
+| `sessionId` | `string?` | The session whose changes are reported, or nil when no session is active. Since 1.14. |
+| `status` | `DiffStatus` | How the change read stands. Since 1.14. |
+| `source` | `DiffSource` | What the diff compares. Since 1.14. |
+| `files` | `number` | Number of changed files. Since 1.14. |
+| `added` | `number` | Total added lines. Since 1.14. |
+| `removed` | `number` | Total removed lines. Since 1.14. |
+| `dirty` | `boolean` | Whether any changed files exist. Since 1.14. |
 
 ## plugin.toml
 

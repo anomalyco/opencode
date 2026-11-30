@@ -4,9 +4,13 @@
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
-use mlua::{Lua, Table, Value};
+use mlua::{FromLua, Lua, Table, Value};
+use opencode_plugin_spec as spec;
 use rune::Tx;
+use rune_luau::Data;
 
+pub(crate) use super::session_peer::{live_server, resolve_server_key};
+use super::session_peer::{peer_session_value, push_peer_sessions};
 use super::{lazy_signals, method, record, snapshot, with_app};
 use crate::App;
 use crate::plugin_host::cx::{self, Dep};
@@ -26,9 +30,78 @@ pub fn build(lua: &Lua, vmx: &Rc<Vmx>, name: &str, t: &Table) -> mlua::Result<()
 }
 
 fn sessions(lua: &Lua, vmx: &Rc<Vmx>, t: &Table) -> mlua::Result<()> {
-    method(lua, t, "Get", |lua, id: String| {
-        cx::read(Dep::Session(id.clone()));
-        with_app("Sessions:Get", |app| session_value(lua, app, &id))
+    method(lua, t, "Get", |lua, (id, server): (String, Option<String>)| {
+        with_app("Sessions:Get", |app| match server.as_deref().filter(|s| !s.is_empty()) {
+            Some(srv) => {
+                let key = resolve_server_key(srv);
+                if key == *crate::servers::runtime::active(app) {
+                    cx::read(Dep::Session(id.clone()));
+                    session_value(lua, app, &id)
+                } else {
+                    cx::read(Dep::Servers);
+                    cx::read(Dep::PeerSessions(key.clone()));
+                    peer_session_value(lua, app, &key, &id)
+                }
+            }
+            None => {
+                cx::read(Dep::Session(id.clone()));
+                session_value(lua, app, &id)
+            }
+        })
+    })?;
+    method(lua, t, "List", |lua, opts: Option<Value>| {
+        let opts: spec::SessionListOptions = match opts {
+            Some(v) if !v.is_nil() => Data::from_lua(v, lua)?
+                .decode()
+                .map_err(|e| mlua::Error::runtime(format!("SessionListOptions: {e}")))?,
+            _ => Default::default(),
+        };
+        with_app("Sessions:List", |app| {
+            let list = lua.create_table()?;
+            let dir_filter = opts.directory.as_deref().filter(|d| !d.is_empty());
+            let active = crate::servers::runtime::active(app).clone();
+            let push_active = |list: &Table| -> mlua::Result<()> {
+                for s in app.sessions.iter() {
+                    if dir_filter.is_some_and(|d| s.directory != d) {
+                        continue;
+                    }
+                    let v = session_value(lua, app, &s.id)?;
+                    if v != Value::Nil {
+                        list.raw_push(v)?;
+                    }
+                }
+                Ok(())
+            };
+            match opts.server.as_deref().filter(|s| !s.is_empty()) {
+                None => {
+                    cx::read(Dep::Sessions);
+                    push_active(&list)?;
+                }
+                Some("*") => {
+                    cx::read(Dep::Sessions);
+                    cx::read(Dep::Servers);
+                    cx::read(Dep::AllSessions);
+                    push_active(&list)?;
+                    for listed in crate::servers::runtime::listed() {
+                        if !listed.signed_out && listed.key != active {
+                            push_peer_sessions(lua, &list, &listed.key, dir_filter)?;
+                        }
+                    }
+                }
+                Some(srv) => {
+                    let key = resolve_server_key(srv);
+                    if key == active {
+                        cx::read(Dep::Sessions);
+                        push_active(&list)?;
+                    } else {
+                        cx::read(Dep::Servers);
+                        cx::read(Dep::PeerSessions(key.clone()));
+                        push_peer_sessions(lua, &list, &key, dir_filter)?;
+                    }
+                }
+            }
+            Ok(list)
+        })
     })?;
     let window = vmx.half.kind == crate::plugin_host::plugin::Kind::Window;
     method(lua, t, "Routed", move |lua, ()| {
@@ -201,7 +274,7 @@ pub fn server_id(key: &opencode_kit::servers::ServerKey) -> String {
 
 /// Tab `tab`'s session on a server the window isn't working with: its saved title and folder,
 /// busy while its mark says so.
-fn other_server_session(lua: &Lua, app: &App, tab: &crate::tabs::Tab) -> mlua::Result<Value> {
+pub(super) fn other_server_session(lua: &Lua, app: &App, tab: &crate::tabs::Tab) -> mlua::Result<Value> {
     let busy = app.checkout.snap(&tab.server, &tab.id) == Some(crate::TabStatus::Busy);
     let mut h = std::hash::DefaultHasher::new();
     (&tab.title, &tab.directory, busy).hash(&mut h);
@@ -383,12 +456,31 @@ fn models(lua: &Lua, vmx: &Rc<Vmx>, t: &Table) -> mlua::Result<()> {
 fn server(lua: &Lua, vmx: &Rc<Vmx>, t: &Table) -> mlua::Result<()> {
     let plugin = vmx.half.id.clone();
     let half = vmx.half.clone();
-    method(lua, t, "Resource", move |lua, (path, version, items): (String, Value, Option<bool>)| {
-        let items = items == Some(true);
+    method(lua, t, "Resource", move |lua, (path, version, items_arg, opts_arg): (String, Value, Value, Option<Value>)| {
+        let (items, opts_val) = match (&items_arg, opts_arg) {
+            (Value::Boolean(b), o) => (*b, o),
+            (Value::Table(_), None) => (false, Some(items_arg)),
+            (_, o) => (false, o),
+        };
+        let opts: spec::ServerResourceOptions = match opts_val {
+            Some(v) if !v.is_nil() => Data::from_lua(v, lua)?
+                .decode()
+                .map_err(|e| mlua::Error::runtime(format!("ServerResourceOptions: {e}")))?,
+            _ => Default::default(),
+        };
+        let explicit_server = opts.server.filter(|s| !s.is_empty());
         with_app("Server:Resource", |app| {
             // Each server's reads are cached apart: a panel in a tab from another server reads that
-            // server's answer, never this one's.
-            let key = resource_key(crate::servers::runtime::active(app), &path);
+            // server's answer, never this one's. Strip any `local:` prefix when an explicit server
+            // is named, matching `Server:RequestAsync`.
+            let (target, path) = match explicit_server.as_deref() {
+                Some(srv) => (
+                    resolve_server_key(srv),
+                    path.strip_prefix("local:").map_or_else(|| path.clone(), str::to_owned),
+                ),
+                None => (crate::servers::runtime::active(app).clone(), path.clone()),
+            };
+            let key = resource_key(&target, &path);
             cx::read(Dep::Resource(plugin.clone(), key.clone()));
             let version = version_hash(&version);
             let mut map = half.resources.borrow_mut();
@@ -397,17 +489,38 @@ fn server(lua: &Lua, vmx: &Rc<Vmx>, t: &Table) -> mlua::Result<()> {
             r.ticket = ticket;
             for TicketEffect::Fetch(asked) in effects {
                 let (plugin, path, key) = (plugin.to_string(), path.clone(), key.clone());
-                app.job(move |srv| {
+                let fetch_from = move |srv: &opencode_kit::client::Server| {
                     // A server still loading its plugins answers `/api/skill` with 503 for a while.
-                    let answer = srv.get_text_ready(&path).map(|text| {
-                        // Split off the UI thread: a long list's JSON is too much to decode in a frame.
-                        // Drop the duplicate raw body once split so neither Rust nor Luau holds two copies.
-                        let items = if items { split_items(&text) } else { None };
-                        let text = if items.is_some() { String::new() } else { text };
-                        Fetched { text, items }
-                    }).map_err(|e| e.to_string());
-                    Box::new(move |s: &mut App, tx: &mut Tx| land(s, &plugin, &key, asked, answer, tx)) as crate::jobs::Apply
-                });
+                    srv.get_text_ready(&path)
+                        .map(|text| {
+                            // Split off the UI thread: a long list's JSON is too much to decode in a frame.
+                            // Drop the duplicate raw body once split so neither Rust nor Luau holds two copies.
+                            let items = if items { split_items(&text) } else { None };
+                            let text = if items.is_some() { String::new() } else { text };
+                            Fetched { text, items }
+                        })
+                        .map_err(|e| e.to_string())
+                };
+                if let Some(target_label) = explicit_server.clone() {
+                    match live_server(app, &target) {
+                        Some(srv) => {
+                            let deliver = app.deliverer();
+                            crate::plugin_host::tasks::run(move || {
+                                let answer = fetch_from(&srv);
+                                deliver(Box::new(move |s: &mut App, tx: &mut Tx| land(s, &plugin, &key, asked, answer, tx)));
+                            });
+                        }
+                        None => {
+                            let err = format!("Server {target_label:?} is not connected");
+                            app.later(Box::new(move |s: &mut App, tx: &mut Tx| land(s, &plugin, &key, asked, Err(err), tx)));
+                        }
+                    }
+                } else {
+                    app.job(move |srv| {
+                        let answer = fetch_from(srv);
+                        Box::new(move |s: &mut App, tx: &mut Tx| land(s, &plugin, &key, asked, answer, tx)) as crate::jobs::Apply
+                    });
+                }
             }
             resource_value(lua, r)
         })
@@ -423,10 +536,16 @@ fn server(lua: &Lua, vmx: &Rc<Vmx>, t: &Table) -> mlua::Result<()> {
         Ok(())
     })?;
     let v = vmx.clone();
-    method(lua, t, "OnEvent", move |lua, prefix: String| {
+    method(lua, t, "OnEvent", move |lua, (prefix, opts): (String, Option<Value>)| {
+        let opts: spec::ServerEventOptions = match opts {
+            Some(val) if !val.is_nil() => Data::from_lua(val, lua)?
+                .decode()
+                .map_err(|e| mlua::Error::runtime(format!("ServerEventOptions: {e}")))?,
+            _ => Default::default(),
+        };
+        let server_filter = opts.server.filter(|s| !s.is_empty());
         let s: Value = v.script_signal.call(())?;
-        v.half.events.borrow_mut().push((v.vm.get(), prefix, s.clone()));
-        let _ = lua;
+        v.half.events.borrow_mut().push((v.vm.get(), prefix, server_filter, s.clone()));
         Ok(s)
     })?;
     method(lua, t, "EncodeUri", |_, text: String| Ok(encode_uri(&text)))?;

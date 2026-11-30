@@ -4,9 +4,9 @@
 use crate::{Half, string_enum};
 
 /// The contract version this crate describes.
-pub const CONTRACT: &str = "1.13";
+pub const CONTRACT: &str = "1.14";
 pub const CONTRACT_MAJOR: u16 = 1;
-pub const CONTRACT_MINOR: u16 = 13;
+pub const CONTRACT_MINOR: u16 = 14;
 
 string_enum! {
     /// A contribution kind, by its contract name.
@@ -149,8 +149,10 @@ string_enum! {
         Toast = "Toast",
         /// This plugin's popovers. The host places them, moves focus and closes them.
         Popover = "Popover",
-        /// This plugin's modal dialogs.
+        /// This plugin's modal dialogs and host prompt helpers.
         Dialog = "Dialog",
+        /// This window's open session and draft tabs across all connected servers.
+        Tabs = "Tabs",
         /// The app's own menus.
         Menu = "Menu",
         /// Panels, settings and drafts in this window.
@@ -169,7 +171,7 @@ string_enum! {
         Notifications = "Notifications",
         /// Files in the workspace and the apps that open them.
         Workspace = "Workspace",
-        /// Session changes for `ui.diffView`.
+        /// Session changes for `ui.diffView` and read-only workspace change summaries.
         Diff = "Diff",
         /// Terminal sessions on the server, for `ui.terminalSurface`.
         Terminal = "Terminal",
@@ -212,6 +214,7 @@ impl ServiceName {
             Self::Toast => &[Half::Window, Half::App],
             Self::Popover => &[Half::Window],
             Self::Dialog => &[Half::Window],
+            Self::Tabs => &[Half::Window],
             Self::Menu => &[Half::Window],
             Self::Layout => &[Half::Window],
             Self::Links => &[Half::Window],
@@ -239,18 +242,19 @@ impl ServiceName {
     /// Its methods, signals and fields, by name.
     pub fn members(self) -> &'static [&'static str] {
         match self {
-            Self::Sessions => &["Get", "Routed", "Open", "Changed", "RoutedChanged"],
+            Self::Sessions => &["Get", "List", "Routed", "Open", "Changed", "RoutedChanged"],
             Self::Models => &["Get", "List", "SetBadges", "Changed"],
             Self::Server => &["RequestAsync", "Resource", "Invalidate", "OnEvent", "EncodeUri", "Version", "IsLocal", "IsLive", "CanWrite", "Connected"],
             Self::Servers => &["List", "Current", "Health", "Connect", "Changed"],
             Self::Http => &["FetchAsync"],
             Self::Process => &["Spawn", "RunAsync"],
-            Self::Store => &["Value", "SessionValue"],
+            Self::Store => &["Value", "SessionValue", "Memory"],
             Self::Contracts => &["Provide", "Use", "Summary"],
             Self::Console => &["Log", "Warn", "Error", "Lines", "Clear", "Eval"],
             Self::Toast => &["Show", "Info", "Success", "Error"],
             Self::Popover => &["Open", "Toggle", "Close", "IsOpen"],
-            Self::Dialog => &["Open", "Close", "IsOpen"],
+            Self::Dialog => &["Open", "Close", "IsOpen", "ConfirmAsync", "AlertAsync", "PromptAsync", "SelectAsync"],
+            Self::Tabs => &["List", "Open", "Focus", "Close", "Move", "Changed"],
             Self::Menu => &["OpenAsync"],
             Self::Layout => &["OpenPanel", "TogglePanel", "ClosePanel", "PanelState", "OpenSettings", "NewDraft", "OpenDraft", "OpenProject", "Narrow", "PanelSidebar", "TogglePanelSidebar", "MovePanelSidebar", "OpenDrawerView", "RegionOpen", "RegionFocused", "Focus"],
             Self::Links => &["Open", "Exists"],
@@ -260,10 +264,10 @@ impl ServiceName {
             Self::System => &["CopyText", "OpenExternal", "Reveal", "Now", "UtcOffset", "FreePort", "RandomId"],
             Self::Notifications => &["Notify"],
             Self::Workspace => &["ReadFileAsync", "SaveDownloadAsync", "OpenDocument", "OpenTree", "OpenInApps", "OpenIn", "Relative", "OpenFile", "FileChanged"],
-            Self::Diff => &["Open", "Mode", "SetMode"],
+            Self::Diff => &["Open", "Mode", "SetMode", "Summary", "Files", "Changed"],
             Self::Terminal => &["Create", "Attach", "List", "Available", "New", "Toggle", "Select", "OpenAsync"],
             Self::Browser => &["OpenAsync", "Tabs", "Get", "List", "Active", "Selected", "Focused", "Available", "Engine", "NormalizeUrl", "Prepare", "Changed", "Picked"],
-            Self::Composer => &["InsertPill", "Active", "Directory", "Model", "Picker", "PickerChanged"],
+            Self::Composer => &["InsertPill", "Active", "Directory", "Model", "Picker", "PickerChanged", "Text", "SetText", "InsertText", "Focus", "SetModel", "Quotable", "AttachQuote", "TextChanged"],
             Self::Office => &["OpenAsync", "Version", "SetSheet", "Sheet", "Close"],
             Self::Updater => &["State", "CheckAsync", "InstallAsync", "StateChanged"],
             Self::Diagnostics => &["Memory", "Metrics", "Plugins", "Get", "Set", "HeapSnapshotAsync"],

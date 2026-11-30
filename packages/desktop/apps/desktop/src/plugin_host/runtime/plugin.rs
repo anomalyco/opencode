@@ -29,8 +29,8 @@ pub struct Half {
     pub contribs: RefCell<Contribs>,
     /// Host signals by VM and name (`Sessions.Changed`), made as a field is first read.
     pub signals: RefCell<HashMap<(u64, String), Value>>,
-    /// `Server:OnEvent(prefix)` signals, by VM.
-    pub events: RefCell<Vec<(u64, String, Value)>>,
+    /// `Server:OnEvent(prefix, options?)` signals, by VM: `(vm_id, prefix, server_filter, signal)`.
+    pub events: RefCell<Vec<(u64, String, Option<String>, Value)>>,
     /// Fires a script signal, by VM: `function(s, ...) s:Fire(...) end`.
     pub fire: RefCell<HashMap<u64, Function>>,
     /// The editors the running setup made, by creation order: the n-th is the window's n-th
@@ -97,7 +97,7 @@ impl Half {
                 self.adopted_vm.set(Some(vm));
                 *self.contribs.borrow_mut() = contribs;
                 self.signals.borrow_mut().retain(|(v, _), _| *v == vm);
-                self.events.borrow_mut().retain(|(v, _, _)| *v == vm);
+                self.events.borrow_mut().retain(|(v, _, _, _)| *v == vm);
                 self.fire.borrow_mut().retain(|v, _| *v == vm);
                 self.resources.borrow_mut().values_mut().for_each(|r| r.value = None);
                 self.reads.borrow_mut().clear();
