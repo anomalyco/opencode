@@ -51,7 +51,7 @@ fn failure(registry: &Registry, id: &str) -> Option<String> {
 /// What a plugin's `home.footer` claims draw.
 fn footer(host: &Rc<TestHost>, registry: &Registry) -> String {
     let parent = View::new(host.app());
-    let _mounted = registry.mount(&**host, &parent, slot::HOME_FOOTER, &SlotInput::default(), |_| {});
+    parent.add(&registry.mount(&**host, slot::HOME_FOOTER, &SlotInput::default()));
     host.app().root().clear();
     host.app().root().add(&parent);
     host.app.render();
@@ -2594,10 +2594,9 @@ fn a_parked_tasks_mount_input_is_its_own() {
         end)
         "#,
     );
-    let parent = View::new(host.app());
     let input = |id: &str| SlotInput { session_id: Some(id.to_owned()), ..SlotInput::default() };
-    let _first = registry.mount(&*host, &parent, slot::HOME_FOOTER, &input("ses_a"), |_| {});
-    let _second = registry.mount(&*host, &parent, slot::HOME_FOOTER, &input("ses_b"), |_| {});
+    let _first = registry.mount(&*host, slot::HOME_FOOTER, &input("ses_a"));
+    let _second = registry.mount(&*host, slot::HOME_FOOTER, &input("ses_b"));
     host.app.advance(Duration::from_millis(1));
     host.reply();
     host.app.advance(Duration::from_millis(1));

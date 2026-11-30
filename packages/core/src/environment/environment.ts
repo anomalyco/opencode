@@ -3,10 +3,11 @@ import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Global } from "@opencode/util/global"
 import { Context, Effect, Layer, Schema } from "effect"
 import { ChildProcessSpawner } from "effect/process"
-import { posix, type PlatformPath } from "node:path"
+import path from "node:path"
 import { type Driver, EnvironmentDriver } from "./driver.js"
 import type { Files } from "./files.js"
 import { makeFiles } from "./exec-defaults.js"
+import { EnvironmentHost } from "./host.js"
 import { makeLocalDriver } from "./local.js"
 import { EnvironmentUnavailable } from "./unavailable.js"
 import { Location } from "../location.js"
@@ -18,7 +19,10 @@ import { WorkspaceConnector } from "./workspace-connector.js"
 export const ID = Schema.String.pipe(Schema.brand("Environment.ID"))
 export type ID = typeof ID.Type
 
-/** The server's own machine. */
+/**
+ * The server's own Location/environment name. Unlike `environment.local`, this still matches on runtimes without a
+ * local host OS (such as workerd) so bare server Locations remain distinct from sandboxed workspace Locations.
+ */
 export const localID = ID.make("local")
 
 /** Where a file or a directory is: an absolute path in an environment. */
@@ -36,12 +40,14 @@ export interface Options {
    * formatters and worktree strategies reach its files.
    */
   readonly local?: boolean
+  /** False when this environment has no execution plane (such as a bare workerd Location or a removed machine). */
+  readonly available?: boolean
   /** The path rules of its files, when they are not the server's. */
-  readonly path?: PlatformPath
+  readonly path?: path.PlatformPath
   /** The shell every command there runs under, when it is not the configured one. */
   readonly shell?: string
   /** Resolves `~` in this environment when available (host homedir locally, `hello.home` on paired machines). */
-  readonly home?: Effect.Effect<string, unknown>
+  readonly home?: Effect.Effect<string | undefined, unknown>
   /**
    * Ripgrep command to spawn in this environment (`undefined` means search is unavailable).
    * Local environments (`local: true`) use the bundled `RipgrepBinary` when `rg` is set.
@@ -51,7 +57,12 @@ export interface Options {
 
 export interface Interface extends Options {
   readonly id: ID
+  /** True only when commands and files live on the server's own OS process (false on workerd and all remotes). */
   readonly local: boolean
+  /** False when this environment has no execution plane (such as a bare workerd Location or a removed machine). */
+  readonly available: boolean
+  /** The path rules of its files (host `node:path` locally, POSIX on remotes and workspaces). */
+  readonly path: path.PlatformPath
   readonly files: Files
   readonly spawner: ChildProcessSpawner.ChildProcessSpawner["Service"]
 }
@@ -62,31 +73,33 @@ export const make = (id: ID, driver: Driver, options?: Options): Interface => ({
   ...driver.options,
   ...options,
   id,
-  // `local` is owned exclusively by the explicit `options` argument so a remote driver can never claim host privileges.
+  // `local` and `available` are owned exclusively by the explicit `options` argument so a remote driver can never claim host privileges.
   local: options?.local === true,
+  available: options?.available !== false,
+  path: options?.path ?? driver.options?.path ?? path,
   files: makeFiles(driver),
   spawner: driver.spawner,
 })
 
-/**
- * The computer the server runs on. Runtimes without local execution (such as workerd) have neither local
- * process spawning nor a local host filesystem, so they fall back to the unavailable spawner without node:fs.
- */
-export const local = (spawner: ChildProcessSpawner.ChildProcessSpawner["Service"]) =>
-  spawner === EnvironmentUnavailable.spawner
-    ? make(localID, { spawner }, { path: posix })
-    : make(localID, makeLocalDriver(spawner), {
-        local: true,
-        home: Effect.sync(() => Global.Path.home),
-        rg: Effect.succeed("rg"),
-      })
+/** Bare server Location handle for hosts without a local execution plane (such as workerd). */
+export const bare = (spawner: ChildProcessSpawner.ChildProcessSpawner["Service"] = EnvironmentUnavailable.spawner) =>
+  make(localID, { spawner }, { path: path.posix, available: false })
 
-/** A workspace sandbox environment; runs ripgrep through its own spawner and uses POSIX path rules. */
+/** The computer the server runs on. Runtimes without local execution (such as workerd) construct a bare handle via `bare(...)` instead. */
+export const local = (spawner: ChildProcessSpawner.ChildProcessSpawner["Service"]) =>
+  make(localID, makeLocalDriver(spawner), {
+    local: true,
+    home: Effect.sync(() => Global.Path.home),
+    rg: Effect.succeed("rg"),
+  })
+
+/** A workspace sandbox environment; runs ripgrep through its own spawner and uses POSIX path rules and `sh`. */
 export const workspace = (id: Workspace.ID, driver: Driver) =>
   make(ID.make(id), driver, {
-    path: posix,
+    shell: "sh",
     rg: Effect.succeed("rg"),
     ...driver.options,
+    path: driver.options?.path ?? path.posix,
     local: false,
   })
 
@@ -101,7 +114,7 @@ export const unavailable = (id: ID, cause: Error): Interface =>
       module: "Environment",
       spawnDescription: cause.message,
     }),
-    { path: posix, shell: "sh" },
+    { path: path.posix, shell: "sh", available: false },
   )
 
 /**
@@ -123,10 +136,11 @@ export const workingDirectoryResolver = Effect.gen(function* () {
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
+    const host = yield* EnvironmentHost.Service
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
     const location = yield* Location.Service
     const connector = yield* WorkspaceConnector.Service
-    if (!location.workspaceID) return Service.of(local(spawner))
+    if (!location.workspaceID) return Service.of(host.available ? local(spawner) : bare(spawner))
     // An unknown or destroyed placement surfaces on each operation, not here.
     return Service.of(workspace(location.workspaceID, yield* connector.connect(location.workspaceID)))
   }),
@@ -135,7 +149,7 @@ const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [CrossSpawnSpawner.node, Location.node, WorkspaceConnector.node],
+  deps: [EnvironmentHost.node, CrossSpawnSpawner.node, Location.node, WorkspaceConnector.node],
 })
 
 export * as EnvironmentService from "./environment.js"

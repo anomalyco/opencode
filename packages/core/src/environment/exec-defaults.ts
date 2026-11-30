@@ -207,7 +207,7 @@ const methods = Object.values({
   append: "append",
 } satisfies { readonly [Method in keyof FilesImpl]: Method })
 
-const isComplete = (overrides: Partial<FilesImpl> | undefined): overrides is FilesImpl =>
+const isComplete = (overrides: Partial<Files> | undefined): overrides is Files =>
   overrides !== undefined && methods.every((method) => overrides[method] !== undefined)
 
 export * as EnvironmentExecDefaults from "./exec-defaults.js"

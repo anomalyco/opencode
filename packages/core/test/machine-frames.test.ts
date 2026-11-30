@@ -274,9 +274,7 @@ it.effect("runs a command and reads a file through the link, with only ciphertex
       yield* tunnel.files.mkdir(`/work/${MARKER}`)
       yield* environment.files.write(`/work/${MARKER}/note`, text(`${MARKER}\n`))
       expect((yield* environment.files.read(`/work/${MARKER}/note`)).bytes).toEqual(text(`${MARKER}\n`))
-      expect((yield* machines.list()).map((machine) => [machine.id, machine.online, machine.paired])).toEqual([
-        [id, true, true],
-      ])
+      expect((yield* machines.list()).map((machine) => [machine.id, machine.status.type])).toEqual([[id, "online"]])
 
       const sent = tunnel.carriers.flatMap((carrier) => [...carrier.sent.byHome, ...carrier.sent.byWorker])
       // The handshake and the welcome, then the hello, started, output, exit and two fs replies up, and the start,
@@ -303,9 +301,9 @@ it.effect("serves a worker as the machine it paired as, whatever its hello says"
       expect(link.machine).toBe(box.id)
       expect(link.connection.hello).toEqual(HELLO)
       yield* Effect.forkChild(box.machines.connect(link.machine, link.connection), { startImmediately: true })
-      expect((yield* box.machines.list()).map((machine) => [machine.id, machine.online])).toEqual([
-        [box.id, true],
-        [gpu.id, false],
+      expect((yield* box.machines.list()).map((machine) => [machine.id, machine.status.type])).toEqual([
+        [box.id, "online"],
+        [gpu.id, "offline"],
       ])
     }),
   ),
@@ -759,10 +757,32 @@ for (const protocol of [2, 4]) {
         const worker = yield* raw(carrier, { home: paired.home, identity: paired.worker })
         yield* worker.frame(concat(Uint8Array.of(0), text(JSON.stringify({ ...HELLO, protocol }))))
         expect(yield* Fiber.join(serving).pipe(Effect.flip)).toEqual(new Link.Refused())
-        expect(JSON.stringify(logs)).toContain(`uses protocol ${protocol}`)
-        expect(JSON.stringify(logs)).toContain("requires protocol 3")
-        expect(JSON.stringify(logs)).toContain("The worker and the home must be the same version")
+        const update = protocol < 3 ? "update opencode-worker on that machine" : "update OpenCode on this server"
+        expect(JSON.stringify(logs)).toContain(
+          `Refused machine version-test: worker speaks protocol ${protocol}, this server needs 3; ${update}`,
+        )
+        expect((yield* paired.machines.list()).map((machine) => machine.status)).toEqual([
+          { type: "incompatible", reason: { type: "protocol-mismatch", worker: protocol, server: 3 } },
+        ])
+        const offline = yield* paired.machines.home(paired.id).pipe(Effect.flip)
+        expect(offline.message).toBe(
+          `version-test is offline, command not sent: worker speaks protocol ${protocol}, this server needs 3; ${update}`,
+        )
       }),
     ),
   )
 }
+
+it.effect("returns single-piece Frames.read without copying the decrypted frame buffer", () =>
+  Effect.gen(function* () {
+    const payload = new Uint8Array([0, 10, 20, 30, 40])
+    const carrier: Link.Carrier = {
+      send: () => Effect.void,
+      receive: Effect.succeed(payload),
+    }
+    const read = yield* Frames.read(carrier, plain.receive)
+    expect(read).toEqual(new Uint8Array([10, 20, 30, 40]))
+    expect(read.buffer).toBe(payload.buffer)
+    expect(read.byteOffset).toBe(1)
+  }),
+)

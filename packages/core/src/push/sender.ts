@@ -294,17 +294,10 @@ const layer = Layer.effect(
     })
 
     const clearSession = Effect.fn("PushSender.clearSession")(function* (sessionID: string, time: number) {
-      const ids: string[] = []
-      let after: string | undefined
-      while (true) {
-        const page = yield* kv.scan({ prefix: sentPrefix, after, limit: 1000 })
-        for (const entry of page.entries) {
-          const sent = decodeSent(entry.value)
-          if (Option.isSome(sent) && sent.value.sessionID === sessionID) ids.push(entry.key.slice(sentPrefix.length))
-        }
-        if (!page.next) break
-        after = page.next
-      }
+      const ids = (yield* KV.scanAll(kv, sentPrefix, 1000)).flatMap((entry) => {
+        const sent = decodeSent(entry.value)
+        return Option.isSome(sent) && sent.value.sessionID === sessionID ? [entry.key.slice(sentPrefix.length)] : []
+      })
       yield* clear(ids, time)
     })
 

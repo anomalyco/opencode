@@ -5,7 +5,6 @@ import { Deferred, Effect, Fiber, Layer, Schema, Stream } from "effect"
 import { Config } from "@opencode/core/config"
 import { Directory, Document, type Entry, Event, Info } from "@opencode/schema/config"
 import { ConfigSkillPlugin } from "@opencode/core/config/plugin/skill"
-import { ConfigCompatibilityPlugin } from "@opencode/core/config/plugin/compatibility"
 import { SkillFile } from "@opencode/core/config/plugin/skill-file"
 import { SkillScan } from "@opencode/core/config/plugin/skill-scan"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -63,7 +62,7 @@ const startEntries = Effect.fnUntraced(function* (
       reload: service.reload,
     },
   })
-  yield* ConfigCompatibilityPlugin.Plugin.effect(pluginHost).pipe(
+  yield* ConfigSkillPlugin.CompatibilityPlugin.effect(pluginHost).pipe(
     Effect.provide(Config.testLayer(entries, compatibility)),
   )
   yield* ConfigSkillPlugin.Plugin.effect(
@@ -560,7 +559,7 @@ describe("ConfigSkillPlugin.Plugin", () => {
           const service = yield* Skill.Service
           const configTest = yield* Config.Test
           let reloads = 0
-          yield* ConfigCompatibilityPlugin.Plugin.effect(
+          yield* ConfigSkillPlugin.CompatibilityPlugin.effect(
             host({
               skill: {
                 list: () => Effect.die("unused skill.list"),

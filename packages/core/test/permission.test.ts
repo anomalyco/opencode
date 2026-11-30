@@ -171,7 +171,7 @@ describe("Permission.isActionDenied", () => {
     }
   })
 
-  test("composes override, restrict, and fallback with sound algebraic laws", () => {
+  test("composes override and fallback with sound algebraic laws", () => {
     const base = Permission.Policy.fromRules([
       rule("read", "*", "ask"),
       rule("read", ".env", "deny"),
@@ -207,12 +207,6 @@ describe("Permission.isActionDenied", () => {
     expect(Permission.Policy.isUniversalPattern("* *")).toBe(true)
     expect(Permission.Policy.isUniversalPattern(" *")).toBe(false)
     expect(Permission.Policy.isUniversalPattern("* **")).toBe(false)
-    expect(
-      Permission.Policy.isActionDenied(
-        Permission.Policy.restrict(Permission.Policy.empty, [{ action: "*", resource: "**" }]),
-        "read",
-      ),
-    ).toBe(true)
     expect(Permission.Policy.scopedRules(Permission.Policy.fromRules([rule("read", "**", "ask")]), "read")).toEqual([])
 
     // hasDeny ignores overridden denies and unreachable fallback branches
@@ -231,21 +225,6 @@ describe("Permission.isActionDenied", () => {
         "shell",
       ),
     ).toBe(false)
-
-    // restrict is immutable (copies caller array) and monotone under both override and fallback
-    const denies = [{ action: "skill", resource: "browser" }]
-    const restricted = Permission.Policy.override(
-      Permission.Policy.fallback(
-        Permission.Policy.restrict(Permission.Policy.fromRules([rule("skill", "*", "allow")]), denies),
-        Permission.Policy.fromRules([rule("skill", "*", "allow")]),
-      ),
-      [rule("skill", "*", "allow")],
-    )
-    denies.push({ action: "*", resource: "*" })
-    expect(Permission.Policy.evaluate(restricted, "skill", "browser").effect).toBe("deny")
-    expect(Permission.Policy.evaluate(restricted, "skill", "other").effect).toBe("allow")
-    expect(Permission.Policy.isActionDenied(restricted, "skill")).toBe(false)
-    expect(Permission.Policy.hasDeny(restricted, "skill")).toBe(true)
 
     // relevant does not put fallback.secondary after base, and scopedRules drops dead overridden scoped rules
     const fallbackWithDeny = Permission.Policy.fallback(
@@ -405,6 +384,32 @@ describe("Permission", () => {
     )
     expect(Wildcard.match(".OPENCODE/x", ".opencode/*", true)).toBe(true)
     expect(Wildcard.match(".OPENCODE/x", ".opencode/*")).toBe(process.platform === "win32")
+  })
+
+  test("matches a Windows machine's file rules without case on any server", () => {
+    const rules: Permission.Ruleset = [
+      { action: "*", resource: "*", effect: "allow" },
+      { action: "read", resource: "win:C:/Windows/*", effect: "deny" },
+      { action: "read", resource: "win://server/share/*", effect: "deny" },
+      { action: "read", resource: "gpu:/work/*", effect: "deny" },
+    ]
+    expect(Permission.evaluate("read", "win:c:/windows/win.ini", rules).effect).toBe("deny")
+    expect(Permission.evaluate("read", "win://SERVER/Share/x", rules).effect).toBe("deny")
+    expect(Permission.evaluate("read", "win:\\\\SERVER\\Share\\x", rules).effect).toBe("deny")
+    // Local Windows paths match case-insensitively on any server platform.
+    const localWinRules: Permission.Ruleset = [
+      { action: "*", resource: "*", effect: "allow" },
+      { action: "read", resource: "C:/Users/Alice/*", effect: "deny" },
+      { action: "read", resource: "//server/share/*", effect: "deny" },
+    ]
+    expect(Permission.evaluate("read", "c:/users/alice/secret.txt", localWinRules).effect).toBe("deny")
+    expect(Permission.evaluate("read", "C:\\USERS\\ALICE\\secret.txt", localWinRules).effect).toBe("deny")
+    expect(Permission.evaluate("read", "//SERVER/Share/x", localWinRules).effect).toBe("deny")
+    expect(Permission.evaluate("read", "\\\\SERVER\\Share\\x", localWinRules).effect).toBe("deny")
+    // A POSIX machine's paths keep their case where this server's files do.
+    expect(Permission.evaluate("read", "gpu:/WORK/a", rules).effect).toBe(
+      process.platform === "darwin" || process.platform === "win32" ? "deny" : "allow",
+    )
   })
 
   for (const action of ["read", "edit", "external_directory"]) {
@@ -640,6 +645,22 @@ describe("Permission", () => {
       yield* ask("per_after")
       expect((yield* service.get(Permission.ID.create("per_nested")))?.source).toEqual({ ...source, id: "call_parent" })
       expect((yield* service.get(Permission.ID.create("per_after")))?.source).toEqual(source)
+    }),
+  )
+
+  it.effect("shows a call nested two deep on the outermost call's row", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const service = yield* Permission.Service
+      const source = { type: "tool" as const, messageID: "msg_test", id: "call_grandchild" }
+      yield* service
+        .nested(Tool.CallID.make("call_child"), Tool.CallID.make("call_parent"))
+        .pipe(
+          Effect.andThen(service.nested(Tool.CallID.make("call_grandchild"), Tool.CallID.make("call_child"))),
+          Effect.andThen(service.ask(assertion({ id: Permission.ID.create("per_deep"), source }))),
+          Effect.scoped,
+        )
+      expect((yield* service.get(Permission.ID.create("per_deep")))?.source).toEqual({ ...source, id: "call_parent" })
     }),
   )
 

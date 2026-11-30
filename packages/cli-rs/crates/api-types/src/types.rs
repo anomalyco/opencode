@@ -5324,6 +5324,8 @@ pub struct ModelCompatibility {
     pub supports_thinking_block_binding: Option<bool>,
     #[serde(rename = "supportsEffortUpdates", default, skip_serializing_if = "Option::is_none")]
     pub supports_effort_updates: Option<bool>,
+    #[serde(rename = "supportsSystemUpdates", default, skip_serializing_if = "Option::is_none")]
+    pub supports_system_updates: Option<bool>,
     #[serde(rename = "mediaInput", default, skip_serializing_if = "Option::is_none")]
     pub media_input: Option<ModelMediaInput>,
 }
@@ -11322,40 +11324,190 @@ pub struct ExperimentalJobCancelInput {
     pub id: String,
 }
 
-literal_enum! {
-MachineInfoConnectionKind {
-    Websocket => "websocket",
-    Iroh => "iroh",
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct MachineStatusUnpaired {
+    pub r#type: tag::Unpaired,
 }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct MachineStatusOffline {
+    pub r#type: tag::Offline,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct MachineTransportWebsocket {
+    pub r#type: tag::Websocket,
 }
 
 literal_enum! {
-MachineInfoConnectionPath {
+MachineTransportIrohRoutePath {
     Direct => "direct",
     Relayed => "relayed",
 }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct MachineInfoConnection {
-    pub kind: MachineInfoConnectionKind,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub path: Option<MachineInfoConnectionPath>,
-    #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
-    pub rtt: Option<f64>,
+pub struct MachineTransportIrohRoute {
+    pub path: MachineTransportIrohRoutePath,
+    #[serde(serialize_with = "crate::ser::number")]
+    pub rtt: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct MachineTransportIroh {
+    pub r#type: tag::Iroh,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<MachineTransportIrohRoute>,
+}
+
+/// `Machine.Transport`, tagged by `type`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum MachineTransport {
+    Websocket(MachineTransportWebsocket),
+    Iroh(MachineTransportIroh),
+    /// A member this client does not know, kept as it arrived.
+    Unknown(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for MachineTransport {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::de::union(deserializer, Self::from_raw)
+    }
+}
+
+impl MachineTransport {
+    pub fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
+        match raw.field("type").as_str() {
+            Some("websocket") => raw.variant().map(Self::Websocket),
+            Some("iroh") => raw.variant().map(Self::Iroh),
+            _ => raw.unknown().map(Self::Unknown),
+        }
+    }
+}
+
+impl MachineTransport {
+    /// The `type` tag, also of an unknown member.
+    pub fn tag(&self) -> &str {
+        match self {
+            Self::Websocket(value) => value.r#type.as_str(),
+            Self::Iroh(value) => value.r#type.as_str(),
+            Self::Unknown(value) => value.get("type").and_then(serde_json::Value::as_str).unwrap_or_default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct MachineStatusOnline {
+    pub r#type: tag::Online,
+    pub os: String,
+    pub arch: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection: Option<MachineTransport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct MachineRefusalProtocolMismatch {
+    pub r#type: tag::ProtocolMismatch,
+    pub worker: i64,
+    pub server: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct MachineRefusalProtocolError {
+    pub r#type: tag::ProtocolError,
+}
+
+/// `Machine.Refusal`, tagged by `type`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum MachineRefusal {
+    ProtocolMismatch(MachineRefusalProtocolMismatch),
+    ProtocolError(MachineRefusalProtocolError),
+    /// A member this client does not know, kept as it arrived.
+    Unknown(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for MachineRefusal {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::de::union(deserializer, Self::from_raw)
+    }
+}
+
+impl MachineRefusal {
+    pub fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
+        match raw.field("type").as_str() {
+            Some("protocol-mismatch") => raw.variant().map(Self::ProtocolMismatch),
+            Some("protocol-error") => raw.variant().map(Self::ProtocolError),
+            _ => raw.unknown().map(Self::Unknown),
+        }
+    }
+}
+
+impl MachineRefusal {
+    /// The `type` tag, also of an unknown member.
+    pub fn tag(&self) -> &str {
+        match self {
+            Self::ProtocolMismatch(value) => value.r#type.as_str(),
+            Self::ProtocolError(value) => value.r#type.as_str(),
+            Self::Unknown(value) => value.get("type").and_then(serde_json::Value::as_str).unwrap_or_default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MachineStatusIncompatible {
+    pub r#type: tag::Incompatible,
+    pub reason: MachineRefusal,
+}
+
+/// `Machine.Status`, tagged by `type`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum MachineStatus {
+    Unpaired(MachineStatusUnpaired),
+    Offline(MachineStatusOffline),
+    Online(MachineStatusOnline),
+    Incompatible(MachineStatusIncompatible),
+    /// A member this client does not know, kept as it arrived.
+    Unknown(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for MachineStatus {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::de::union(deserializer, Self::from_raw)
+    }
+}
+
+impl MachineStatus {
+    pub fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
+        match raw.field("type").as_str() {
+            Some("unpaired") => raw.variant().map(Self::Unpaired),
+            Some("offline") => raw.variant().map(Self::Offline),
+            Some("online") => raw.variant().map(Self::Online),
+            Some("incompatible") => raw.variant().map(Self::Incompatible),
+            _ => raw.unknown().map(Self::Unknown),
+        }
+    }
+}
+
+impl MachineStatus {
+    /// The `type` tag, also of an unknown member.
+    pub fn tag(&self) -> &str {
+        match self {
+            Self::Unpaired(value) => value.r#type.as_str(),
+            Self::Offline(value) => value.r#type.as_str(),
+            Self::Online(value) => value.r#type.as_str(),
+            Self::Incompatible(value) => value.r#type.as_str(),
+            Self::Unknown(value) => value.get("type").and_then(serde_json::Value::as_str).unwrap_or_default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MachineInfo {
     pub id: String,
-    pub online: bool,
-    pub paired: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub os: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub arch: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub connection: Option<MachineInfoConnection>,
+    pub status: MachineStatus,
 }
 
 /// Output of `Client::experimental_machine_list`.
@@ -11586,6 +11738,7 @@ pub type ExperimentalPushSettingsSetOutput = PushSettings;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct SpaceChange {
+    pub space: SpaceName,
     pub key: SpaceKey,
     #[serde(default)]
     pub value: Option<SpaceValue>,
@@ -11594,23 +11747,34 @@ pub struct SpaceChange {
 /// Input of `Client::experimental_space_write`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExperimentalSpaceWriteInput {
-    pub space: SpaceName,
     pub changes: Vec<SpaceChange>,
 }
 
 string_type!(SpaceCursor, "`Space.Cursor`");
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct ExperimentalSpaceWriteOutput {
+pub struct ExperimentalSpaceWriteOutputSpacesItem {
+    pub space: SpaceName,
     pub revision: SpaceRevision,
     pub cursor: SpaceCursor,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExperimentalSpaceWriteOutput {
+    pub spaces: Vec<ExperimentalSpaceWriteOutputSpacesItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExperimentalSpaceSyncInputSpacesItem {
+    pub space: SpaceName,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<SpaceCursor>,
 }
 
 /// Input of `Client::experimental_space_sync`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExperimentalSpaceSyncInput {
-    pub space: SpaceName,
-    pub cursor: Option<SpaceCursor>,
+    pub spaces: Vec<ExperimentalSpaceSyncInputSpacesItem>,
 }
 
 string_type!(SpaceEpoch, "`Space.Epoch`");
@@ -11737,8 +11901,10 @@ impl SpacePage {
     }
 }
 
-/// Output of `Client::experimental_space_sync`.
-pub type ExperimentalSpaceSyncOutput = SpacePage;
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExperimentalSpaceSyncOutput {
+    pub pages: Vec<SpacePage>,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ExperimentalSpaceSubscribeInputSpacesItem {
@@ -13143,7 +13309,7 @@ pub struct ConfigEntryDocumentInfoExperimental {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub console_watches: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub recommended_api: Option<bool>,
+    pub model_speeds: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full_codemode: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -14127,20 +14293,22 @@ pub mod tag {
         ExperimentalSpaceUpdated = "experimental.space.updated", Expired = "expired", External = "external",
         Failed = "failed", File = "file", FilesystemChanged = "filesystem.changed", FormCancelled = "form.cancelled",
         FormCreated = "form.created", FormReplied = "form.replied", Git = "git", Idle = "idle", Image = "image",
-        Inline = "inline", InstallationUpdateAvailable = "installation.update-available",
+        Incompatible = "incompatible", Inline = "inline", InstallationUpdateAvailable = "installation.update-available",
         InstallationUpdated = "installation.updated", Integer = "integer", IntegrationUpdated = "integration.updated",
         Iroh = "iroh", Json = "json", Key = "key", Local = "local", LocationShutdown = "location.shutdown",
         LocationSwitched = "location-switched", LogSynced = "log.synced", McpResourcesChanged = "mcp.resources.changed",
         McpStatusChanged = "mcp.status.changed", ModelSwitched = "model-switched", ModelUpdated = "model.updated",
         ModelsDevRefreshed = "models-dev.refreshed", Move = "move", Multiselect = "multiselect", Native = "native",
-        NeedsAuth = "needs_auth", None = "none", Number = "number", Oauth = "oauth", Package = "package",
-        Pending = "pending", PermissionAsked = "permission.asked", PermissionReplied = "permission.replied",
-        PersistentPtyAdded = "persistent-pty.added", PersistentPtyRemoved = "persistent-pty.removed",
-        PersistentPtyUpdated = "persistent-pty.updated", PluginUpdated = "plugin.updated", Predicate = "predicate",
-        ProjectUpdated = "project.updated", Prompt = "prompt", ProviderUpdated = "provider.updated",
-        PtyCreated = "pty.created", PtyDeleted = "pty.deleted", PtyExited = "pty.exited", PtyUpdated = "pty.updated",
-        Reasoning = "reasoning", ReferenceUpdated = "reference.updated", Remote = "remote", Retry = "retry",
-        Running = "running", Score = "score", Sdk = "sdk", ServerConnected = "server.connected",
+        NeedsAuth = "needs_auth", None = "none", Number = "number", Oauth = "oauth", Offline = "offline",
+        Online = "online", Package = "package", Pending = "pending", PermissionAsked = "permission.asked",
+        PermissionReplied = "permission.replied", PersistentPtyAdded = "persistent-pty.added",
+        PersistentPtyRemoved = "persistent-pty.removed", PersistentPtyUpdated = "persistent-pty.updated",
+        PluginUpdated = "plugin.updated", Predicate = "predicate", ProjectUpdated = "project.updated",
+        Prompt = "prompt", ProtocolError = "protocol-error", ProtocolMismatch = "protocol-mismatch",
+        ProviderUpdated = "provider.updated", PtyCreated = "pty.created", PtyDeleted = "pty.deleted",
+        PtyExited = "pty.exited", PtyUpdated = "pty.updated", Reasoning = "reasoning",
+        ReferenceUpdated = "reference.updated", Remote = "remote", Retry = "retry", Running = "running",
+        Score = "score", Sdk = "sdk", ServerConnected = "server.connected",
         SessionAgentSelected = "session.agent.selected", SessionArchived = "session.archived",
         SessionCompactionDelta = "session.compaction.delta", SessionCompactionEnded = "session.compaction.ended",
         SessionCompactionFailed = "session.compaction.failed", SessionCompactionStarted = "session.compaction.started",
@@ -14177,8 +14345,8 @@ pub mod tag {
         Subagent = "subagent", Summary = "summary", Synthetic = "synthetic", System = "system", Text = "text",
         Through = "through", Tool = "tool", TuiCommandExecute = "tui.command.execute",
         TuiPromptAppend = "tui.prompt.append", TuiSessionSelect = "tui.session.select", TuiToastShow = "tui.toast.show",
-        Uri = "uri", Url = "url", User = "user", VcsBranchUpdated = "vcs.branch.updated", Video = "video",
-        Webrtc = "webrtc", WebsearchUpdated = "websearch.updated", Websocket = "websocket",
+        Unpaired = "unpaired", Uri = "uri", Url = "url", User = "user", VcsBranchUpdated = "vcs.branch.updated",
+        Video = "video", Webrtc = "webrtc", WebsearchUpdated = "websearch.updated", Websocket = "websocket",
         WorktreeResolved = "worktree.resolved", WorktreeUpdated = "worktree.updated",
     }
 }

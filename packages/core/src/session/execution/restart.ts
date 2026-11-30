@@ -15,6 +15,7 @@ import { CodeModeAgents } from "../../codemode/agents.js"
 import { CodeModeJob } from "../../codemode/job.js"
 import { Session } from "../../session.js"
 import { Shell } from "../../shell.js"
+import { ImageGenerateTool } from "../../tool/plugin/image-generate.js"
 import { ShellTool } from "../../tool/plugin/shell.js"
 import { VideoGenerateTool } from "../../tool/plugin/video-generate.js"
 import { VideoGeneration } from "../../video-generation.js"
@@ -23,7 +24,6 @@ import { SessionExecution } from "../execution.js"
 import { SessionHistory } from "../history.js"
 import { SessionSchema } from "../schema.js"
 import { SessionStore } from "../store.js"
-import { ImageNotice } from "../../image/notice.js"
 import { ShellResult } from "../../shell/result.js"
 import { SubagentCompletion } from "../subagent-completion.js"
 import { SubagentJob } from "../subagent-job.js"
@@ -171,7 +171,7 @@ export const layer = (options?: Options) =>
                 : `Image request for ${recovery.path} was cancelled.`
         return {
           description: "Image generation",
-          text: ImageNotice.text({ id: background.id, state, body }),
+          text: ImageGenerateTool.notice({ id: background.id, state, body }),
           metadata: {
             source: "generate_image",
             jobID: background.id,

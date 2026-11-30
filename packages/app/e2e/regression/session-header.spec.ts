@@ -215,6 +215,15 @@ for (const direction of ["ltr", "rtl"] as const) {
     await expect(area).toBeHidden()
     await header.getByRole("textbox").press("Escape")
     await expect(area).toBeVisible()
+
+    // A menu open over a drag region cuts a hole in it, or the OS takes the press on its items as a window drag.
+    await options.click()
+    const menu = page.getByRole("menu").filter({ has: page.getByRole("menuitem", { name: "Rename", exact: true }) })
+    await expect(menu).toBeVisible()
+    await expect(page.locator("[data-popper-positioner]", { has: menu })).toHaveCSS("app-region", "no-drag")
+    await page.keyboard.press("Escape")
+    await expect(menu).toBeHidden()
+    await expect(area).toHaveCSS("app-region", "drag")
   })
 }
 
