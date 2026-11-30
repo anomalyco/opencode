@@ -36,16 +36,12 @@ export async function writeJsonAtomic(filePath: string, value: unknown) {
 
 const writes = new Map<string, Promise<void>>()
 
-// Writes to one file run one at a time, in call order. An append made during a rewrite would otherwise go to the file
+// Writes to one path run one at a time, in call order. An append made during a rewrite would otherwise go to the file
 // the rename replaces, and be lost.
 function serialized(filePath: string, write: () => Promise<void>) {
-  const key = path.resolve(filePath)
-  const result = (writes.get(key) ?? Promise.resolve()).then(write)
+  const result = (writes.get(filePath) ?? Promise.resolve()).then(write)
   const tail = result.catch(() => undefined)
-  writes.set(key, tail)
-  void tail.then(() => {
-    if (writes.get(key) === tail) writes.delete(key)
-  })
+  writes.set(filePath, tail)
   return result
 }
 
