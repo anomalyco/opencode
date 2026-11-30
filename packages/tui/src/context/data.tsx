@@ -21,16 +21,16 @@ export const { use: useData, provider: DataProvider, context: DataContext } = cr
       event: client.event,
       connection: client.connection,
       directory: props.directory,
-      // Live tool events carry screenshots as inline base64, which open tabs would otherwise hold for the whole run, so
-      // they are kept only while the transcript shows them. Read per event, so a change applies without a restart.
+      // Live tool events carry screenshots as inline base64, which open tabs would otherwise hold for the whole run.
+      // Read per event, so toggling previews applies to new results without a restart.
       omitToolFileData: () => !transcriptMedia(),
     })
-    // Showing them again brings back the files dropped while they were hidden.
+    // Turning previews on brings back the screenshots dropped while they were off.
     createEffect(
       on(
         transcriptMedia,
-        (shown) => {
-          if (shown) void data.session.message.restoreFiles()
+        (preview) => {
+          if (preview) void data.session.message.restoreFiles()
         },
         { defer: true },
       ),

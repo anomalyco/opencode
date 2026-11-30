@@ -21,13 +21,13 @@ const RETRY_MAX_MS = 60_000
 
 /**
  * The media of `messages`, in order. Each message has its own memo, so a change to one message, such as a streaming
- * part, collects only that message's media again. Kept items keep their strips' tiles. Given `files`, finished replies
- * add the existing videos their text names.
+ * part, collects only that message's media again. Kept items keep their strips' tiles. Finished replies add the existing
+ * videos their text names.
  */
 export function createSessionGallery(
   messages: Accessor<readonly SessionMessageInfo[]>,
   location: Accessor<LocationRef | undefined>,
-  files?: ServerFiles,
+  files: ServerFiles,
 ) {
   // One check per file at a time. A file found stays found. A reply asks about each file it names once while it is
   // shown and the client is connected, and again when its check failed without an answer: after a delay, and once the
@@ -45,7 +45,7 @@ export function createSessionGallery(
     }
   >()
   const schedule =
-    files?.schedule ??
+    files.schedule ??
     ((retry: () => void, delay: number) => {
       const timer = setTimeout(retry, delay)
       return () => clearTimeout(timer)
@@ -54,7 +54,7 @@ export function createSessionGallery(
   onCleanup(() => cancels.forEach((cancel) => cancel()))
   const media = mapArray(messages, (message) => {
     const asked = new Set<string>()
-    const mentioned: MentionedFiles | undefined = files && {
+    const mentioned: MentionedFiles = {
       home: files.home,
       exists(file, location) {
         const check = checks.get(file) ?? {
@@ -90,7 +90,7 @@ export function createSessionGallery(
         return found()
       },
     }
-    return createMemo(() => collectSessionMedia([message], location(), mentioned, files?.localServer))
+    return createMemo(() => collectSessionMedia([message], location(), mentioned, files.localServer))
   })
   const items = () => media().flatMap((memo) => memo())
   return createMemo<readonly MediaItem[]>((previous) => keepMediaItems(previous, items()), [])

@@ -200,15 +200,12 @@ function ActivityGroup(props: GroupProps) {
   const entries = createMemo(() => descendants(props.node))
   const summary = createMemo(() => summarizeActivity(props.node, props.message, props.pending, props.completed))
   const richMedia = useRichMedia()
-  // A collapsed summary shows its tools' media; once expanded, each tool shows its own. The same parts keep the tiles.
-  const tools = createMemo(
-    () =>
-      toolRefs(
-        entries().flatMap((entry) => (entry.type === "part" && !isPending(entry, props.pending) ? [entry.ref] : [])),
-        props.message,
-      ),
-    [],
-    { equals: (a, b) => a.length === b.length && a.every((tool, index) => tool.part === b[index]?.part) },
+  // A collapsed summary shows its tools' media; once expanded, each tool shows its own.
+  const tools = createMemo(() =>
+    toolRefs(
+      entries().flatMap((entry) => (entry.type === "part" && !isPending(entry, props.pending) ? [entry.ref] : [])),
+      props.message,
+    ),
   )
   return (
     <GroupAnchor groupID={disclosure.id()} active={summary().label !== ""}>
