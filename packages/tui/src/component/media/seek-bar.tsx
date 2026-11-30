@@ -8,8 +8,8 @@ import {
   type VideoRenderable,
 } from "@opentui/core"
 import { useRenderer } from "@opentui/solid"
-import { createEffect, createMemo, createSignal, Index, onCleanup, Show, type JSX } from "solid-js"
-import { useMedia, type MediaPlayback } from "../../context/media"
+import { createMemo, createSignal, Index, onCleanup, Show, type JSX } from "solid-js"
+import type { MediaPlayback } from "../../context/media"
 import { useTheme } from "../../context/theme"
 import { createMediaClick, formatDuration } from "./tile"
 
@@ -81,12 +81,7 @@ export function createTransport(start: MediaPlayback) {
  * A transport row: the play button, the elapsed time, the seek bar, the total time, and `children` such as toggles. The
  * total time goes before the seek bar would shrink below 10 cells.
  */
-export function TransportControls(props: {
-  transport: Transport
-  gap: number
-  preview?: boolean
-  children?: JSX.Element
-}) {
+export function TransportControls(props: { transport: Transport; gap: number; children?: JSX.Element }) {
   const theme = useTheme()
   const [barWidth, setBarWidth] = createSignal(0)
   const total = () => formatDuration(props.transport.metadata()?.duration ?? 0)
@@ -99,7 +94,7 @@ export function TransportControls(props: {
       <text fg={theme.text.base} wrapMode="none" flexShrink={0} selectable={false}>
         {formatTimecode(props.transport.position())}
       </text>
-      <SeekBar transport={props.transport} preview={props.preview} onWidth={setBarWidth} />
+      <SeekBar transport={props.transport} onWidth={setBarWidth} />
       <Show when={showTotal()}>
         <text fg={theme.text.muted} wrapMode="none" flexShrink={0} selectable={false}>
           {total()}
@@ -143,28 +138,17 @@ export function Control(props: {
   )
 }
 
-/** Scrubbing and the hover preview seek at most this often, or less often when seeks are slow. */
+/** Scrubbing and keys seek at most this often, or less often when seeks are slow. */
 const SEEK_INTERVAL_MS = 120
-/** The hover preview opens, and then seeks, once the pointer has rested this long. */
-const PREVIEW_REST_MS = 80
 
 /**
- * A one-row slider over the video: the elapsed part fills up to the playhead, a click seeks, and a drag scrubs with
- * playback paused. With `preview`, hovering shows the frame at the pointer and its timecode above the bar.
+ * A one-row slider over the video: the elapsed part fills up to the playhead, hovering marks the column a click seeks
+ * to, a click seeks, and a drag scrubs with playback paused.
  */
-function SeekBar(props: { transport: Transport; preview?: boolean; onWidth: (width: number) => void }) {
+function SeekBar(props: { transport: Transport; onWidth: (width: number) => void }) {
   const theme = useTheme()
   const [width, setWidth] = createSignal(0)
   const [hover, setHover] = createSignal<number>()
-  // Opening the preview's player blocks for 50 ms or more, so it opens once the pointer rests, as a hovered tile plays.
-  const [rested, setRested] = createSignal(false)
-  const clock = useRenderer().clock
-  createEffect(() => {
-    if (!props.preview || hover() === undefined) return setRested(false)
-    if (rested()) return
-    const timer = clock.setTimeout(() => setRested(true), PREVIEW_REST_MS)
-    onCleanup(() => clock.clearTimeout(timer))
-  })
   const scrubbing = () => props.transport.scrubTime() !== undefined
   const duration = () => props.transport.metadata()?.duration ?? 0
   let bar: BoxRenderable | undefined
@@ -238,98 +222,6 @@ function SeekBar(props: { transport: Transport; preview?: boolean; onWidth: (wid
       <text wrapMode="none" selectable={false}>
         <Index each={runs()}>{(run) => <span style={{ fg: run().fg }}>{run().text}</span>}</Index>
       </text>
-      <Show
-        when={props.preview && props.transport.player()?.source && duration() > 0 && hover() !== undefined && rested()}
-      >
-        <SeekPreview
-          source={props.transport.player()!.source!}
-          time={timeAt(hover()!)}
-          column={hover()!}
-          barWidth={width()}
-          scrubbing={scrubbing()}
-          aspect={(props.transport.metadata()?.width ?? 16) / (props.transport.metadata()?.height || 9)}
-        />
-      </Show>
-    </box>
-  )
-}
-
-/**
- * The frame and timecode at the hovered time, in a second silent, paused player of the same file. While scrubbing,
- * the main player shows the frame, so the preview hides and does not seek.
- */
-function SeekPreview(props: {
-  source: string
-  time: number
-  column: number
-  barWidth: number
-  aspect: number
-  scrubbing: boolean
-}) {
-  const media = useMedia()
-  const theme = useTheme()
-  let player: VideoRenderable | undefined
-  // Each open, of a new source or the same one again, shows its first frame, so it seeks again even to the last time.
-  const [ready, setReady] = createSignal(false, { equals: false })
-  const [failed, setFailed] = createSignal(false)
-  const width = () => Math.max(12, Math.min(28, props.barWidth))
-  const height = () => Math.max(3, Math.min(10, Math.round((width() - 2) / (props.aspect * media.cellAspect()))))
-  // After a scrub, its frame is from before the scrub until it catches up with where the scrub ended.
-  const [behind, setBehind] = createSignal(false)
-  const seek = createSeekThrottle(
-    useRenderer().clock,
-    (time) => {
-      player?.seek(time)
-      setBehind(false)
-    },
-    PREVIEW_REST_MS,
-  )
-  createEffect(() => {
-    if (!ready()) return
-    if (props.scrubbing) {
-      setBehind(true)
-      return seek.cancel()
-    }
-    if (props.time === seek.last()) setBehind(false)
-    seek.push(props.time)
-  })
-
-  return (
-    <box
-      id="media-seek-preview"
-      position="absolute"
-      bottom={1}
-      left={Math.max(0, Math.min(props.barWidth - width(), props.column - Math.floor(width() / 2)))}
-      width={width()}
-      zIndex={10}
-      visible={!props.scrubbing && !behind()}
-      flexDirection="column"
-      alignItems="center"
-      border
-      borderStyle="rounded"
-      borderColor={theme.border.base}
-      backgroundColor={theme.background.raised.base}
-    >
-      <Show when={!failed()} fallback={<text fg={theme.text.muted}>no preview</text>}>
-        <video
-          ref={(element: VideoRenderable) => (player = element)}
-          audio={false}
-          source={props.source}
-          fit="fit"
-          width="100%"
-          height={height()}
-          onReady={() => {
-            seek.reset()
-            // The pointer rested before it opened, so it seeks at once.
-            if (!props.scrubbing) seek.flush(props.time)
-            setReady(true)
-          }}
-          onError={() => setFailed(true)}
-        />
-      </Show>
-      <text fg={theme.text.base} wrapMode="none" selectable={false}>
-        {formatTimecode(props.time)}
-      </text>
     </box>
   )
 }
@@ -340,11 +232,10 @@ function formatTimecode(seconds: number) {
 }
 
 /**
- * Calls `run` with the latest value `rest` ms after the last push, and at most once per interval: SEEK_INTERVAL_MS, or
- * twice the time the last call took. A paused seek decodes on the JS thread, so slow seeks keep it at least half free.
+ * Calls `run` with the latest value at most once per interval: SEEK_INTERVAL_MS, or twice the time the last call took. A paused seek decodes on the JS thread, so slow seeks keep it at least half free.
  * It never calls `run` twice in a row with the same time, since OpenTUI decodes even an unchanged seek again.
  */
-export function createSeekThrottle(clock: Clock, run: (time: number) => void, rest = 0) {
+export function createSeekThrottle(clock: Clock, run: (time: number) => void) {
   let timer: TimerHandle | undefined
   const [pending, setPending] = createSignal<number>()
   let last: number | undefined
@@ -367,18 +258,15 @@ export function createSeekThrottle(clock: Clock, run: (time: number) => void, re
   return {
     /** The time of the call waiting for its turn. */
     pending,
-    last: () => last,
     push(time: number) {
       setPending(time)
-      // Without a rest, a scheduled call keeps its time; with one, each push restarts the wait.
-      if (timer && !rest) return
-      if (timer) clock.clearTimeout(timer)
-      const wait = Math.max(rest, next - clock.now())
+      // A scheduled call runs with the latest time pushed before it.
+      if (timer) return
+      const wait = next - clock.now()
       if (wait <= 0) return flush(time)
       timer = clock.setTimeout(() => flush(pending()!), wait)
     },
     flush,
-    cancel,
     /** Forgets the last time, once something else may have moved the player. */
     reset() {
       last = undefined
