@@ -8,10 +8,55 @@ use crate::palette::Pal;
 use crate::panels::SessionPane;
 use crate::stories::{Story, Trigger, replay, stage};
 
+const HTML_REPORT_PATH: &str = "reports/summary.html";
+const HTML_REPORT_BODY: &str = r#"<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Build &amp; Benchmark Summary</title>
+  <link rel="stylesheet" href="report.css">
+  <style>
+    body { background: #0f1115; color: #e6e8ec; font-family: system-ui, sans-serif; }
+    table { width: 100%; border-collapse: collapse; }
+  </style>
+</head>
+<body>
+  <h1>Build &amp; Benchmark Summary</h1>
+  <p>Generated for branch <code>dev</code>. See <a href="https://example.com/runs/1042">CI run #1042</a> for raw artifacts.</p>
+  <p style="display: none">Hidden diagnostic note that must not appear inline.</p>
+  <p style="visibility: hidden">Visibility-hidden text <span style="visibility: visible">except an explicitly visible span</span>.</p>
+  <h2>Highlights</h2>
+  <ul>
+    <li><strong>Cold launch:</strong> 142 ms median across 5 alternating runs.</li>
+    <li><strong>Checks:</strong>
+      <ol>
+        <li>Guardrails 11/11</li>
+        <li>Workspace clippy clean</li>
+      </ol>
+    </li>
+  </ul>
+  <blockquote><p>Note: headless numbers exclude GPU texture upload and presentation.</p></blockquote>
+  <h2>Crate timings</h2>
+  <table>
+    <thead>
+      <tr><th>Crate</th><th>Median</th><th>Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td><code>opencode-feature-files</code></td><td>1.4 ms</td><td>Pass</td></tr>
+      <tr><td><code>opencode-ui</code></td><td>2.1 ms</td><td>Pass</td></tr>
+    </tbody>
+  </table>
+  <hr>
+  <pre><code>cargo check -p opencode-feature-files</code></pre>
+  <script>window.__shouldNeverRun = true;</script>
+</body>
+</html>"#;
+
 const FILES_VARIANTS: &[(&str, usize)] = &[
     ("Open file", 0),
     ("In-file search", 1),
     ("Open file launcher", 2),
+    ("HTML report", 3),
 ];
 
 const PALETTE_VARIANTS: &[(&str, usize)] = &[
@@ -54,9 +99,13 @@ pub fn init_files(s: &mut App) {
                 doc.sync_find_query();
             }
         }
-        _ => {
+        2 => {
             s.ensure_workspace_files(&sid);
             s.open_side_tab(OPEN_TAB_KEY, Some(SessionPane::Side), true, false, &mut tx);
+        }
+        _ => {
+            s.fixture_run.fixture["file_contents"][HTML_REPORT_PATH] = serde_json::json!(HTML_REPORT_BODY);
+            s.open_workspace_file_viewer(&sid, HTML_REPORT_PATH, false, None, true, &mut tx);
         }
     }
 }

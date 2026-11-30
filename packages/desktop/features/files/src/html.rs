@@ -1,20 +1,28 @@
-//! A static HTML document, not a browser tab. Only decoded text runs and bounded layout
-//! values reach Rune. The document has no network, filesystem, script or app bridge.
-//! Leave files requiring unsupported layout in the source viewer rather than pretending
-//! that their markup or hidden text was displayed. Find consumes the exact painted runs.
-//! The web build compiles this crate too, so its parser (`scraper`) is a dependency of
-//! `features/files`.
+//! A static, inert HTML preview — not a browser tab. Only decoded text runs and bounded
+//! layout structures reach Rune. The document has no script execution, network, filesystem,
+//! CSS cascade or app bridge: stylesheets, scripts, embedded media and form controls are
+//! skipped so agent-generated HTML reports remain readable inline even when the browser pane
+//! is unavailable. Find consumes the exact painted runs in reading order (including table
+//! cells). The web build compiles this crate too, so its parser (`scraper`) is a dependency
+//! of `features/files`.
+
+mod parse;
+mod style;
 
 use std::sync::Arc;
 
 use opencode_search::{SlabFind, SlabMatch};
-use rune::{Color, El, Family, ScrollSpec, Span, TextHighlight, TextStyle, Tx, col, text};
-use scraper::{ElementRef, Html, Selector};
+use opencode_ui::palette::Pal;
+use rune::{Color, El, ScrollSpec, Span, TextHighlight, TextStyle, Tx, col, el, row, text};
+use rune_kit::ScrollBar;
 
 use super::label_find::LabelDoc;
 
+const READ_MAX_W: f32 = 820.0;
+
 pub struct Page {
     runs: Vec<Run>,
+    items: Vec<Item>,
     slab: SlabFind,
 }
 
@@ -22,36 +30,65 @@ impl std::fmt::Debug for Page {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HtmlPage")
             .field("runs", &self.runs.len())
+            .field("items", &self.items.len())
             .finish()
     }
 }
 
-struct Run {
-    words: String,
-    spans: Vec<Span>,
-    top: f32,
-    font: TextStyle,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RunKind {
+    Normal,
+    Muted,
+    Quote { depth: u8 },
+    CodeBlock,
+    TableCell,
 }
 
-const BODY: TextStyle =
-    TextStyle::new(16.0, 400.0).family(Family::Named("Times New Roman, Times, serif"));
-
-#[derive(Clone, Copy, Default)]
-struct Inline {
+#[derive(Clone, Copy, Debug)]
+struct SpanMark {
+    start: usize,
+    end: usize,
     bold: bool,
     italic: bool,
     mono: bool,
-    pre: bool,
+    link: bool,
+    underline: bool,
+    mark: bool,
 }
 
-struct Flow {
-    runs: Vec<Run>,
-    current: String,
-    spans: Vec<Span>,
+struct Run {
+    words: String,
+    marks: Vec<SpanMark>,
+    top: f32,
     font: TextStyle,
-    gap: f32,
-    space: bool,
-    visited: usize,
+    indent: f32,
+    kind: RunKind,
+}
+
+struct TableCell {
+    run: Option<usize>,
+    span: usize,
+    header: bool,
+}
+
+struct TableRow {
+    header: bool,
+    cells: Vec<TableCell>,
+}
+
+enum Item {
+    Run(usize),
+    Rule {
+        top: f32,
+        indent: f32,
+    },
+    Table {
+        id: usize,
+        top: f32,
+        indent: f32,
+        col_weights: Vec<f32>,
+        rows: Vec<TableRow>,
+    },
 }
 
 impl Page {
@@ -62,184 +99,15 @@ impl Page {
         {
             return None;
         }
-        let dom = Html::parse_document(source);
-        // A stylesheet can hide, reorder or generate content. Don't ignore its cascade.
-        if dom
-            .select(&Selector::parse("style, link[rel~=stylesheet]").ok()?)
-            .next()
-            .is_some()
-        {
+        let (runs, items) = parse::parse_document(source)?;
+        if runs.is_empty() {
             return None;
         }
-        let body = dom.select(&Selector::parse("body").ok()?).next()?;
-        let mut flow = Flow {
-            runs: vec![],
-            current: String::new(),
-            spans: vec![],
-            font: BODY,
-            gap: 0.0,
-            space: false,
-            visited: 0,
-        };
-        flow.visit(body, Inline::default(), 0)?;
-        flow.flush();
         let mut slab = SlabFind::default();
-        for run in &flow.runs {
+        for run in &runs {
             slab.push(&run.words);
         }
-        Some(Arc::new(Page {
-            runs: flow.runs,
-            slab,
-        }))
-    }
-}
-
-impl Flow {
-    fn flush(&mut self) {
-        if !self.current.is_empty() {
-            self.runs.push(Run {
-                words: std::mem::take(&mut self.current),
-                spans: std::mem::take(&mut self.spans),
-                top: self.gap,
-                font: self.font,
-            });
-            self.gap = 0.0;
-        }
-        self.space = false;
-    }
-
-    fn words(&mut self, value: &str, i: Inline) {
-        let start = self.current.len();
-        if i.pre {
-            self.current.push_str(value)
-        } else {
-            for c in value.chars() {
-                if matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{000c}') {
-                    self.space = true;
-                    continue;
-                }
-                if self.space && !self.current.is_empty() && !self.current.ends_with('\n') {
-                    self.current.push(' ')
-                }
-                self.space = false;
-                self.current.push(c);
-            }
-        }
-        if start < self.current.len() && (i.bold || i.italic || i.mono) {
-            let mut span = Span::new(start, self.current.len());
-            if i.bold {
-                span = span.bold()
-            }
-            if i.italic {
-                span = span.italic()
-            }
-            if i.mono {
-                span = span.mono()
-            }
-            self.spans.push(span);
-        }
-    }
-
-    fn visit(&mut self, e: ElementRef<'_>, mut i: Inline, depth: usize) -> Option<()> {
-        self.visited += 1;
-        if depth > 96 || self.visited > 8192 || self.runs.len() > 2048 {
-            return None;
-        }
-        let v = e.value();
-        let tag = v.name();
-        if v.attr("hidden").is_some()
-            || matches!(
-                tag,
-                "script" | "template" | "head" | "title" | "meta" | "link" | "base"
-            )
-        {
-            return Some(());
-        }
-        let (mut top, mut bottom) = (0.0_f32, 0.0_f32);
-        let block = match tag {
-            "body" | "div" | "section" | "article" | "main" | "header" | "footer" | "nav"
-            | "aside" | "address" | "figure" | "figcaption" => true,
-            "p" | "pre" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
-                top = 16.0;
-                bottom = 16.0;
-                true
-            }
-            "span" | "em" | "strong" | "b" | "i" | "code" | "samp" | "kbd" | "br" => false,
-            _ => return None,
-        };
-        for declaration in v
-            .attr("style")
-            .unwrap_or("")
-            .split(';')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            let (key, value) = declaration.split_once(':')?;
-            let key = key.trim().to_ascii_lowercase();
-            let value = value.trim().to_ascii_lowercase();
-            match (key.as_str(), value.as_str()) {
-                ("display", "none") => return Some(()),
-                ("margin-top" | "margin-bottom", val) if block => {
-                    let px: f32 = if val == "0" {
-                        0.0
-                    } else {
-                        val.strip_suffix("px")?.trim().parse().ok()?
-                    };
-                    if !(0.0..=32768.0).contains(&px) {
-                        return None;
-                    }
-                    if key == "margin-top" {
-                        top = px
-                    } else {
-                        bottom = px
-                    }
-                }
-                _ => return None,
-            }
-        }
-        let previous = self.font;
-        if block {
-            self.flush();
-            self.gap = self.gap.max(top)
-        }
-        match tag {
-            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
-                self.font.size = match tag {
-                    "h1" => 32.0,
-                    "h2" => 24.0,
-                    "h3" => 18.72,
-                    "h4" => 16.0,
-                    "h5" => 13.28,
-                    _ => 10.72,
-                };
-                self.font.weight = 700.0
-            }
-            "pre" => {
-                i.pre = true;
-                i.mono = true
-            }
-            "samp" | "code" | "kbd" => i.mono = true,
-            "em" | "i" | "address" => i.italic = true,
-            "strong" | "b" => i.bold = true,
-            "br" => {
-                self.space = false;
-                self.current.push('\n')
-            }
-            _ => {}
-        }
-        for child in e.children() {
-            if let Some(el) = ElementRef::wrap(child) {
-                self.visit(el, i, depth + 1)?
-            } else if let Some(t) = child.value().as_text() {
-                self.words(t, i)
-            }
-        }
-        if block {
-            self.flush();
-            self.gap = self.gap.max(bottom);
-            self.font = previous
-        }
-        Some(())
+        Some(Arc::new(Page { runs, items, slab }))
     }
 }
 
@@ -266,43 +134,185 @@ impl LabelDoc for Page {
     }
 }
 
+fn resolve_spans(marks: &[SpanMark], p: &Pal, code_block: bool) -> Vec<Span> {
+    marks
+        .iter()
+        .map(|m| {
+            let mut span = Span::new(m.start, m.end);
+            if m.bold {
+                span = span.bold();
+            }
+            if m.italic {
+                span = span.italic();
+            }
+            if m.mono && !code_block {
+                span = span.mono().bg(p.inline_code_bg, 3.0);
+            }
+            if m.link {
+                span = span.color(p.accent).underline(p.accent);
+            } else if m.underline {
+                span = span.underline(p.text);
+            }
+            if m.mark {
+                span = span.bg(p.search_bg, 2.0);
+            }
+            span
+        })
+        .collect()
+}
+
+fn paint_run(
+    p: &Pal,
+    doc: &Arc<Page>,
+    n: usize,
+    marks: &impl Fn(&Arc<Page>, usize) -> Vec<TextHighlight>,
+) -> El {
+    let run = &doc.runs[n];
+    let code_block = run.kind == RunKind::CodeBlock;
+    let ink = match run.kind {
+        RunKind::Muted | RunKind::Quote { .. } => p.muted,
+        RunKind::Normal | RunKind::CodeBlock | RunKind::TableCell => p.text,
+    };
+    text(run.words.clone())
+        .key(key(n))
+        .w_full()
+        .font(run.font)
+        .color(ink)
+        .spans(resolve_spans(&run.marks, p, code_block))
+        .wrap()
+        .wrap_anywhere()
+        .selectable(true)
+        .text_highlights(marks(doc, n))
+}
+
+fn paint_item(
+    p: &Pal,
+    doc: &Arc<Page>,
+    item: &Item,
+    marks: &impl Fn(&Arc<Page>, usize) -> Vec<TextHighlight>,
+) -> El {
+    match item {
+        Item::Run(n) => {
+            let run = &doc.runs[*n];
+            let content = paint_run(p, doc, *n, marks);
+            match run.kind {
+                RunKind::CodeBlock => el().w_full().mt(run.top).pl(run.indent).child(
+                    el().w_full()
+                        .radius(6.0)
+                        .fill(p.layer1)
+                        .border(0.5, p.border_muted)
+                        .px(12.0)
+                        .py(10.0)
+                        .child(content),
+                ),
+                RunKind::Quote { depth } => {
+                    let quote_pad = f32::from(depth.saturating_sub(1)) * 12.0;
+                    row()
+                        .w_full()
+                        .mt(run.top)
+                        .pl(run.indent + quote_pad)
+                        .gap(10.0)
+                        .child(el().w(3.0).radius(1.5).fill(p.border))
+                        .child(el().grow(1.0).min_w(0.0).child(content))
+                }
+                RunKind::Normal | RunKind::Muted | RunKind::TableCell => {
+                    if run.indent > 0.0 {
+                        el().w_full().mt(run.top).pl(run.indent).child(content)
+                    } else {
+                        content.mt(run.top)
+                    }
+                }
+            }
+        }
+        Item::Rule { top, indent } => el()
+            .w_full()
+            .mt(*top)
+            .pl(*indent)
+            .child(el().w_full().h(1.0).fill(p.border_muted)),
+        Item::Table { id, top, indent, col_weights, rows } => {
+            let total_w: f32 = col_weights.iter().sum::<f32>().max(1.0);
+            let col_count = col_weights.len();
+            let mut grid = col()
+                .role("table")
+                .w_full()
+                .radius(6.0)
+                .border(0.5, p.border_muted)
+                .clip_rounded(6.0);
+            if col_count > 4 {
+                grid = grid.min_w((col_count as f32 * 100.0).min(1400.0));
+            }
+            for (r_idx, r) in rows.iter().enumerate() {
+                if r_idx > 0 {
+                    grid = grid.child(el().w_full().h(0.5).fill(p.border_muted));
+                }
+                let mut line = row()
+                    .role("row")
+                    .w_full()
+                    .fill(if r.header { p.layer1 } else { Color::TRANSPARENT });
+                let mut c_idx = 0usize;
+                for cell in &r.cells {
+                    let end = (c_idx + cell.span).min(col_count);
+                    let weight: f32 = col_weights[c_idx..end].iter().sum::<f32>().max(1.0);
+                    let mut box_el = col()
+                        .role(if cell.header { "columnheader" } else { "cell" })
+                        .w_frac(weight / total_w)
+                        .shrink()
+                        .min_w(0.0)
+                        .px(10.0)
+                        .py(7.0);
+                    if let Some(run_idx) = cell.run {
+                        box_el = box_el.child(paint_run(p, doc, run_idx, marks));
+                    }
+                    line = line.child(box_el);
+                    c_idx = end;
+                }
+                if c_idx < col_count {
+                    let rem: f32 = col_weights[c_idx..].iter().sum::<f32>().max(1.0);
+                    line = line.child(el().w_frac(rem / total_w).shrink().min_w(0.0));
+                }
+                grid = grid.child(line);
+            }
+            let wrapped = if col_count > 4 {
+                el().key(format!("html-table-{id}")).w_full().scroll_x().child(grid)
+            } else {
+                grid
+            };
+            el().w_full().mt(*top).pl(*indent).child(wrapped)
+        }
+    }
+}
+
 pub(crate) fn view(
     sid: &str,
     path: &str,
+    p: &Pal,
     doc: &Arc<Page>,
     marks: impl Fn(&Arc<Page>, usize) -> Vec<TextHighlight>,
 ) -> El {
-    let body = doc.runs.iter().enumerate().fold(
+    let body = doc.items.iter().fold(
         col()
             .key("html-document")
             .role("document")
             .label(path.to_owned())
             .w_full()
-            .px(8.0)
-            .pb(8.0),
-        |body, (n, run)| {
-            body.child(
-                text(run.words.clone())
-                    .key(key(n))
-                    .mt(run.top)
-                    .w_full()
-                    .font(run.font)
-                    .color(Color::BLACK)
-                    .spans(run.spans.clone())
-                    .wrap()
-                    .selectable(true)
-                    .text_highlights(marks(doc, n)),
-            )
-        },
+            .max_w(READ_MAX_W),
+        |body, item| body.child(paint_item(p, doc, item, &marks)),
     );
     col()
         .key(scope(sid, path))
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .fill(Color::WHITE)
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        })
-        .child(body)
+        .fill(p.bg_base)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .child(
+            col()
+                .w_full()
+                .items_center()
+                .px(24.0)
+                .pt(16.0)
+                .pb(40.0)
+                .child(body),
+        )
+        .scroll_bar_styled(opencode_ui::scroller::native_bar(p))
 }

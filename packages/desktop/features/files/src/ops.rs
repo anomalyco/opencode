@@ -58,9 +58,15 @@ pub fn ensure_workspace_files(host: &mut dyn FilesHost, session_id: &str) {
         ws.expanded_dirs.insert("src".into());
         ws.expanded_dirs.insert("src/net".into());
         for (path, text) in contents {
-            ws.docs
-                .entry(path.clone())
-                .or_insert_with(|| wrap.doc(&path, &text));
+            if !ws.docs.contains_key(&path) {
+                if let Some(table) = delimited::Table::parse(&path, &text) {
+                    ws.tables.insert(path.clone(), table.into());
+                }
+                if let Some(page) = html::Page::parse(&path, &text) {
+                    ws.html.insert(path.clone(), page);
+                }
+                ws.docs.insert(path.clone(), wrap.doc(&path, &text));
+            }
         }
         ws.tree_load.step(TreeLoadEvent::Loaded);
         ws.rebuild_tree();

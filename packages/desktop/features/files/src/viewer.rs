@@ -310,7 +310,7 @@ pub fn code_area<H: FilesHost + PopupHost + 'static>(
         } else {
             &label_find::LabelFind::Closed
         };
-        return out.child(over(html::view(session_id, path, page, find.painter(p)), bar));
+        return out.child(over(html::view(session_id, path, p, page, find.painter(p)), bar));
     }
     if let Some(table) = ws.shown_table(path) {
         let painter = if doc.is_some_and(|d| d.find_open()) {
