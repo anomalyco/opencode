@@ -25,7 +25,6 @@ import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { makeGlobalNode, makeLocationNode } from "@opencode/util/effect/app-node"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
-import { TextBoundary } from "@opencode/util/text-boundary"
 import type { ShellCreateBefore } from "@opencode/plugin/effect/shell"
 import { Bus } from "./bus.js"
 import { Config } from "./config.js"
@@ -56,7 +55,6 @@ const SPAN_COMMAND_LIMIT = 200
 const STOP_GRACE = Duration.seconds(3)
 // Bounds the reads a result needs when the daemon did not report the line count, so stopping a call stays quick.
 const COUNT_NEWLINES_LIMIT = 16 * 1024 * 1024
-const LINE_START_SCAN_LIMIT = 1024 * 1024
 
 type Info = Shell.Info
 export type StopReason = "timeout" | "killed"
@@ -573,7 +571,6 @@ export const daemonNode = makeGlobalNode({
             size: () => ShellCapture.localFileSize(info.outputPath),
             read: (start, length) => ShellCapture.readLocalRange(info.outputPath, start, length),
             newlines: () => lines,
-            lineStarts: () => undefined,
             error: () => err,
             ensureFile: () => Effect.void,
             removeFile: () => ShellCapture.removeLocalFile(info.outputPath),
@@ -772,54 +769,44 @@ const layer = () =>
           const maxBytes = limits?.max_bytes ?? ToolOutput.MAX_BYTES
           const run = (yield* locateRun(info.id)).run
           const store = run.process.output
-          const size = yield* store.size()
-          const start = Math.max(0, size - maxBytes)
-          // Read the byte before the window too, to tell whether the window starts on a line boundary.
-          const before = Math.max(0, start - 1)
-          const window = yield* store.read(before, size - before)
-          const page = TextBoundary.utf8Tail(window, size - start)
-          const partial = start > 0 && window[0] !== 10
-          const endsWithNewline = page.endsWith("\n")
-          const lines = page.split("\n")
-          if (endsWithNewline) lines.pop()
-          const newlines = store.newlines() ?? (yield* countNewlines(store, size))
-          const total = newlines === undefined ? undefined : newlines + (endsWithNewline ? 0 : 1)
-          // Ensure the target output file exists whenever the returned notice or caller references info.file.
-          if ((partial && lines.length === 1) || start > 0 || lines.length > maxLines || options?.wait !== undefined)
-            yield* store.ensureFile()
-          const suffix = `full output saved to ${info.file}]`
+          const written = yield* store.size()
+          // Output within the byte limit is read once; longer output only at its two ends.
+          const all = written <= maxBytes + 3 ? yield* store.read(0, written) : undefined
+          // A running command can stop mid-character; the rest of it is still to come, so leave it out.
+          const ending = all ?? (yield* store.read(Math.max(0, written - 4), Math.min(written, 4)))
+          const size =
+            written -
+            ending.length +
+            (splitCharacter(ending, ending.length, run.info.status === "running")?.start ?? ending.length)
+          const whole = all && size <= maxBytes ? all.subarray(0, size) : undefined
           const outputError = store.error()
           const stoppedEarly = outputError ? `\n\n[output file ${info.file} stopped early: ${outputError}]` : ""
           const killed = run.killed ? { killed: run.killed } : {}
-          if (partial && lines.length === 1) {
-            const lineStarts = store.lineStarts() ?? (yield* lineStartsOf(store, size))
-            const lineStart = endsWithNewline ? lineStarts[0] : lineStarts[1]
-            const end = size - (endsWithNewline ? 1 : 0)
-            const lineSize =
-              lineStart === undefined
-                ? `over ${formatSize(Math.min(end, LINE_START_SCAN_LIMIT))}`
-                : formatSize(end - lineStart)
-            const line = total === undefined ? "the last line" : `line ${total}`
-            return {
-              output: `${lines[0]}\n\n[showing the last ${formatSize(Buffer.byteLength(lines[0]))} of ${line} (${lineSize}); ${suffix}${stoppedEarly}`,
-              truncated: true,
-              ...killed,
-            }
+          if (whole && newlinesIn(whole) + (whole.at(-1) === 10 || whole.length === 0 ? 0 : 1) <= maxLines) {
+            // Ensure the output file exists whenever the caller references info.file.
+            if (options?.wait !== undefined) yield* store.ensureFile()
+            const text = whole.toString("utf8")
+            // One blank line before the notice, whether or not the output ended with a newline.
+            const shown = stoppedEarly && text.endsWith("\n") ? text.slice(0, -1) : text
+            return { output: `${shown || "(no output)"}${stoppedEarly}`, truncated: false, ...killed }
           }
-          if (start > 0 || lines.length > maxLines) {
-            // A window that starts mid-line drops that partial line so the line numbers stay exact.
-            const kept = lines.slice(-Math.min(maxLines, lines.length - (partial ? 1 : 0)))
-            return {
-              output:
-                total === undefined
-                  ? `${kept.join("\n")}\n\n[showing the last ${kept.length} lines; ${suffix}${stoppedEarly}`
-                  : `${kept.join("\n")}\n\n[showing lines ${total - kept.length + 1}-${total} of ${total}; ${suffix}${stoppedEarly}`,
-              truncated: true,
-              ...killed,
-            }
+          yield* store.ensureFile()
+          const newlines = store.newlines() ?? (whole ? newlinesIn(whole) : yield* countNewlines(store, size))
+          // Each end is read with up to 3 bytes more, to cut on whole characters and see the line breaks next to the cut.
+          const tailFrom = Math.max(0, size - Math.floor(maxBytes / 2) - 3)
+          const head = whole ?? (yield* store.read(0, Math.min(size, Math.ceil(maxBytes / 2) + 3)))
+          const tail = whole ? whole.subarray(tailFrom) : yield* store.read(tailFrom, size - tailFrom)
+          const ends = keepEnds(head, tail, tailFrom, size, maxBytes, maxLines)
+          const total = newlines === undefined ? undefined : newlines + (tail.at(-1) === 10 ? 0 : 1)
+          return {
+            output:
+              [ends.start.toString(), cutNote(ends, total, info.file), ends.end.toString()]
+                .filter((part) => part !== "")
+                .map((part) => part.replace(/\r?\n$/, ""))
+                .join("\n\n") + stoppedEarly,
+            truncated: true,
+            ...killed,
           }
-          const shown = stoppedEarly && page.endsWith("\n") ? page.slice(0, -1) : page
-          return { output: `${shown || "(no output)"}${stoppedEarly}`, truncated: false, ...killed }
         }).pipe(Effect.catchTag("Shell.NotFoundError", () => Effect.succeed(undefined)))
         return { info, capture }
       })
@@ -1050,21 +1037,6 @@ const countNewlines = Effect.fnUntraced(function* (store: ShellCapture.OutputSto
   return count
 })
 
-const lineStartsOf = Effect.fnUntraced(function* (store: ShellCapture.OutputStore, size: number) {
-  const starts: number[] = []
-  let end = size
-  const floor = Math.max(0, size - LINE_START_SCAN_LIMIT)
-  while (end > floor && starts.length < 2) {
-    const from = Math.max(floor, end - 65536)
-    const chunk = yield* store.read(from, end - from)
-    for (let index = chunk.length - 1; index >= 0 && starts.length < 2; index--)
-      if (chunk[index] === 10) starts.push(from + index + 1)
-    end = from
-  }
-  const unknown = floor > 0 ? undefined : 0
-  return [starts[1] ?? unknown, starts[0] ?? unknown] as [number | undefined, number | undefined]
-})
-
 // Find a character crossing this byte offset. A valid prefix at a live EOF has no end yet.
 function splitCharacter(bytes: Buffer, cut: number, running: boolean) {
   for (let start = cut - 1; start >= Math.max(0, cut - 3); start--) {
@@ -1100,7 +1072,78 @@ function annotate(info: Info) {
 
 function formatSize(bytes: number) {
   const kb = bytes / 1024
+  if (kb < 1) return bytes === 1 ? "1 byte" : `${bytes} bytes`
   return kb > 1024 ? `${(kb / 1024).toFixed(1)} MB` : `${Math.round(kb)} KB`
+}
+
+// The start and end of an output too long for the limits, each up to half of both. `head` holds its first bytes and
+// `tail` its last ones from `tailFrom`.
+function keepEnds(head: Buffer, tail: Buffer, tailFrom: number, size: number, maxBytes: number, maxLines: number) {
+  const headSize = Math.min(size, Math.ceil(maxBytes / 2))
+  const tailStart = Math.max(0, size - Math.floor(maxBytes / 2))
+  const start = head.subarray(0, startEnd(head, headSize, Math.ceil(maxLines / 2), headSize === size, tailStart))
+  const from = endStart(tail, tailStart - tailFrom, Math.floor(maxLines / 2))
+  const end = tail.subarray(from)
+  // Whether the end starts inside a line, part of which was cut.
+  const endCutsLine = end.length > 0 && tailFrom + from > 0 && tail[from - 1] !== 10
+  return { start, end, endCutsLine, cut: tailFrom + from - start.length }
+}
+
+// "[lines 1001-2000 of 3000 cut (10 KB); …]", "part of …" when a cut falls inside a line, or only the size when the
+// line count is unknown.
+function cutNote(ends: ReturnType<typeof keepEnds>, total: number | undefined, file: string) {
+  const size = formatSize(ends.cut)
+  if (total === undefined) return `[${size} cut; full output saved to ${file}]`
+  const first = newlinesIn(ends.start) + 1
+  const endLines = newlinesIn(ends.end) + (ends.end.length > 0 && ends.end.at(-1) !== 10 ? 1 : 0)
+  const last = total - endLines + (ends.endCutsLine ? 1 : 0)
+  const partly = (ends.start.length > 0 && ends.start.at(-1) !== 10) || ends.endCutsLine
+  const range = first === last ? `line ${first}` : `lines ${first}-${last}`
+  return `[${partly ? "part of " : ""}${range} of ${total} cut (${size}); full output saved to ${file}]`
+}
+
+// Where the kept start of an output ends: after its first `count` lines, within `limit` bytes of `bytes`. A longer start
+// ends after a line break, or a whole character when that would drop more than half of it. `tailStart` is where the
+// kept end can start, so a line break just past the limit can join the start without overlapping it.
+function startEnd(bytes: Buffer, limit: number, count: number, whole: boolean, tailStart: number) {
+  let end = 0
+  for (let line = 0; line < count; line++) {
+    const next = bytes.indexOf(10, end)
+    if (next === -1 || next >= limit) {
+      if (whole) return limit
+      if (bytes[limit] === 10 && limit + 1 < tailStart) return limit + 1
+      const lineEnd = bytes.lastIndexOf(10, limit - 1) + 1
+      if (lineEnd > limit / 2) return lineEnd
+      if (bytes[limit - 1] === 13 && bytes[limit] === 10) return limit - 1
+      return splitCharacter(bytes, limit, false)?.start ?? limit
+    }
+    end = next + 1
+  }
+  return end
+}
+
+// Where the kept end of an output starts, at `from` or later in `bytes`: before its last `count` lines. A longer end
+// starts after a line break, or a whole character when that would drop more than half of it.
+function endStart(bytes: Buffer, from: number, count: number) {
+  if (count === 0) return bytes.length
+  let start = bytes.length - (bytes.at(-1) === 10 ? 1 : 0)
+  for (let line = 0; line < count; line++) {
+    const previous = start > 0 ? bytes.lastIndexOf(10, start - 1) : -1
+    if (previous < from - 1) {
+      if (from === 0 || bytes[from - 1] === 10) return from
+      const lineStart = bytes.indexOf(10, from) + 1
+      if (lineStart > 0 && lineStart < bytes.length && lineStart - from < (bytes.length - from) / 2) return lineStart
+      return splitCharacter(bytes, from, false)?.end ?? from
+    }
+    start = previous
+  }
+  return start + 1
+}
+
+function newlinesIn(bytes: Buffer) {
+  let count = 0
+  for (let index = bytes.indexOf(10); index !== -1; index = bytes.indexOf(10, index + 1)) count++
+  return count
 }
 
 export const node = makeLocationNode({

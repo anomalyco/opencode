@@ -279,7 +279,7 @@ describe("Shell unified lifecycle and remote output capture", () => {
           expect(res.info.status).toBe("exited")
           expect(res.info.exit).toBe(0)
           expect(res.capture?.truncated).toBe(true)
-          expect(res.capture?.output).toContain(`of 640; full output saved to ${info.file}]`)
+          expect(res.capture?.output).toContain(`\n\n[lines 26-615 of 640 cut (590 KB); full output saved to ${info.file}]\n\n`)
 
           // Streaming used chunked write + append (bounded chunks, never buffering the whole 640 KiB before writing).
           const writeOps = writes.filter((w) => w.op === "write")

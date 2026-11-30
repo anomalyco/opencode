@@ -18,7 +18,6 @@ export type OutputStore = {
   readonly size: () => Effect.Effect<number>
   readonly read: (start: number, length: number) => Effect.Effect<Buffer>
   readonly newlines: () => number | undefined
-  readonly lineStarts: () => [number, number] | undefined
   readonly error: () => string | undefined
   readonly ensureFile: () => Effect.Effect<void>
   readonly removeFile: () => Effect.Effect<void>
@@ -123,14 +122,9 @@ export const createCapture = Effect.fnUntraced(function* (
 ) {
   let size = 0
   let newlines = 0
-  const lineStarts: [number, number] = [0, 0]
   let outputError: string | undefined
   const scan = (chunk: Uint8Array) => {
-    for (let index = chunk.indexOf(10); index !== -1; index = chunk.indexOf(10, index + 1)) {
-      newlines++
-      lineStarts[0] = lineStarts[1]
-      lineStarts[1] = size + index + 1
-    }
+    for (let index = chunk.indexOf(10); index !== -1; index = chunk.indexOf(10, index + 1)) newlines++
     size += chunk.length
   }
   if (target.local) {
@@ -167,7 +161,6 @@ export const createCapture = Effect.fnUntraced(function* (
     return {
       size: () => (outputError === undefined ? Effect.succeed(size) : localFileSize(storagePath)),
       newlines: () => (outputError === undefined ? newlines : undefined),
-      lineStarts: () => (outputError === undefined ? lineStarts : undefined),
       error: () => outputError,
       read: (start: number, length: number) => readLocalRange(storagePath, start, length),
       ensureFile: () => Effect.void,
@@ -276,7 +269,6 @@ export const createCapture = Effect.fnUntraced(function* (
   return {
     size: () => Effect.succeed(size),
     newlines: () => newlines,
-    lineStarts: () => lineStarts,
     error: () => outputError,
     read: (start: number, length: number) =>
       Effect.gen(function* () {
