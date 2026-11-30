@@ -7,6 +7,9 @@
   gap: 4px;
   height: 16px;
   padding: 0 4px;
+  /* A tag is one line of fixed height: never wrap its label or let a flex row squeeze it narrower than its text. */
+  flex-shrink: 0;
+  white-space: nowrap;
   user-select: none;
 
   border-radius: 2px;
