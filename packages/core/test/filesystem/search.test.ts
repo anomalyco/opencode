@@ -16,6 +16,7 @@ import { Ripgrep } from "@opencode/core/ripgrep"
 import { AbsolutePath, RelativePath } from "@opencode/core/schema"
 import { Workspace } from "@opencode/core/workspace"
 import { location } from "../fixture/location"
+import { initGit } from "../fixture/git"
 import { tmpdir } from "../fixture/tmpdir"
 import { it } from "../lib/effect"
 
@@ -417,6 +418,73 @@ describe("FileSystemSearch", () => {
         expect(prepare).toHaveBeenCalledTimes(2)
         expect(cleanup).toHaveBeenCalledTimes(3)
       }).pipe(Effect.provide(layer))
+    }),
+  )
+
+  it.live("selects bounded ripgrep instead of persistent fff for a git-ignored location", () =>
+    Effect.gen(function* () {
+      const root = (yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-search-ignored-")))).path
+      const repo = path.join(root, "outer", "repo")
+      const ignored = path.join(repo, "ignored", "sub")
+      const active = path.join(repo, "active")
+      yield* Effect.promise(() => mkdir(ignored, { recursive: true }))
+      yield* Effect.promise(() => mkdir(active, { recursive: true }))
+      yield* Effect.promise(() => Bun.write(path.join(root, "outer", ".gitignore"), "**/**\n"))
+      yield* Effect.promise(() => Bun.write(path.join(repo, ".gitignore"), "/ignored/\n"))
+      yield* Effect.promise(() => Bun.write(path.join(ignored, "kept.ts"), "ignored"))
+      yield* Effect.promise(() => Bun.write(path.join(active, "visible.ts"), "active"))
+      yield* Effect.promise(() => initGit(repo))
+
+      let observedIgnored: Ripgrep.FindInput | undefined
+      const ignoredLayer = AppNodeBuilder.build(FileSystemSearch.node, [
+        Location.node.replace(
+          Layer.succeed(
+            Location.Service,
+            Location.Service.of(
+              location(
+                { directory: AbsolutePath.make(ignored) },
+                {
+                  projectDirectory: AbsolutePath.make(repo),
+                  vcs: { type: "git", store: AbsolutePath.make(path.join(repo, ".git")) },
+                },
+              ),
+            ),
+          ),
+        ),
+        Ripgrep.node.replace(ripgrepStub("kept.ts", (input) => (observedIgnored = input))),
+      ])
+      yield* Effect.gen(function* () {
+        const search = yield* FileSystemSearch.Service
+        const entries = yield* search.find({ query: "kept", type: "file" })
+        expect(observedIgnored?.cwd).toBe(ignored)
+        expect(observedIgnored?.limit).toBe(100_000)
+        expect(entries.map((entry) => entry.path)).toEqual([RelativePath.make("kept.ts")])
+      }).pipe(Effect.provide(ignoredLayer))
+
+      let observedActive: Ripgrep.FindInput | undefined
+      const activeLayer = AppNodeBuilder.build(FileSystemSearch.node, [
+        Location.node.replace(
+          Layer.succeed(
+            Location.Service,
+            Location.Service.of(
+              location(
+                { directory: AbsolutePath.make(active) },
+                {
+                  projectDirectory: AbsolutePath.make(repo),
+                  vcs: { type: "git", store: AbsolutePath.make(path.join(repo, ".git")) },
+                },
+              ),
+            ),
+          ),
+        ),
+        Ripgrep.node.replace(ripgrepStub("never.ts", (input) => (observedActive = input))),
+      ])
+      yield* Effect.gen(function* () {
+        const search = yield* FileSystemSearch.Service
+        const entries = yield* search.find({ query: "visible", type: "file" })
+        expect(observedActive).toBeUndefined()
+        expect(entries.map((entry) => entry.path)).toEqual([RelativePath.make("visible.ts")])
+      }).pipe(Effect.provide(activeLayer))
     }),
   )
 })
