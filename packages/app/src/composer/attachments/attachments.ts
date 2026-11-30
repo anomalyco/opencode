@@ -72,7 +72,8 @@ export function createComposerAttachments(
     const sourcePath = input.getPathForFile?.(file) || undefined
 
     if (native(mime, destination.input) && file.size <= MAX_INLINE_BYTES) {
-      if (destination.local && sourcePath) return addPath(target, { filename: file.name, mime, path: sourcePath })
+      if (destination.local && sourcePath) return addPath(target, { filename: file.name, mime, path: sourcePath, media: "file" })
+
       return addInline(file, mime, target, clipboard)
     }
 
@@ -118,7 +119,7 @@ export function createComposerAttachments(
 
   const addPath = (
     target: NonNullable<ReturnType<typeof capture>>,
-    attachment: Pick<PathAttachmentPart, "filename" | "mime" | "path">,
+    attachment: Pick<PathAttachmentPart, "filename" | "mime" | "path" | "media">,
   ) => {
     if (target.prompt.current().some((part) => part.type === "path" && part.path === attachment.path)) {
       input.duplicate()

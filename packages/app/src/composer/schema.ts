@@ -121,6 +121,8 @@ export const PathAttachmentPart = Persistence.struct({
   filename: Schema.String,
   mime: Schema.String,
   path: Schema.String,
+  /** Set when created as a local native attachment eligible to be sent as a file:// URI. */
+  media: Persistence.optional(Schema.Literal("file")),
 })
 
 export type PathAttachmentPart = typeof PathAttachmentPart.Type

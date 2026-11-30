@@ -49,6 +49,8 @@ type BuildPromptRequestInput = {
   sessionDirectory: string
   // Comment mentions that name an existing file; when given, the others stay text and are not attached.
   existingMentions?: ReadonlySet<string>
+  // When provided, a marked local native attachment is only sent as file:// if the model accepts that media type.
+  modelInput?: { image?: boolean; pdf?: boolean }
 }
 
 const absolute = (directory: string, path: string) => {
@@ -215,8 +217,18 @@ export function buildPromptRequest(input: BuildPromptRequestInput): PromptReques
   }))
 
   const pathAttachments = input.prompt.filter(isPathAttachment)
-  const mediaPaths = pathAttachments.filter((part) => nativeImageMimes.has(part.mime))
-  const filePaths = pathAttachments.filter((part) => !nativeImageMimes.has(part.mime))
+
+  const mediaPaths = pathAttachments.filter((part) => {
+    if (part.media !== "file") return false
+
+    if (!nativeImageMimes.has(part.mime)) return false
+
+    if (part.mime === "application/pdf") return input.modelInput?.pdf !== false
+
+    return input.modelInput?.image !== false
+  })
+
+  const filePaths = pathAttachments.filter((part) => !mediaPaths.includes(part))
 
   const mediaFiles = mediaPaths.map((part) => ({
     uri: `file://${encodeFilePath(absolute(input.sessionDirectory, part.path))}`,
