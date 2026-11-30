@@ -898,8 +898,8 @@ describe("Shell unified lifecycle and remote output capture", () => {
         const hostEnv = yield* Environment.Service
         const info = yield* Effect.provideService(
           shell.create({
-            shell: "/bin/sh",
-            command: "printf local-ok",
+            ...(process.platform === "win32" ? {} : { shell: "/bin/sh" }),
+            command: process.platform === "win32" ? "echo local-ok" : "printf local-ok",
             environment: hostEnv,
           }),
           Environment.CurrentWorkingDirectory,
@@ -909,7 +909,7 @@ describe("Shell unified lifecycle and remote output capture", () => {
         const parsed = EnvironmentPath.parse(info.file)
         expect(parsed?.environment).toBe(Environment.localID)
         const res = yield* shell.result(info)
-        expect(res.capture?.output).toBe("local-ok")
+        expect(res.capture?.output.trim()).toBe("local-ok")
         // Underlying local file exists at the raw (unprefixed) path with owner-only permissions on POSIX.
         expect(yield* Environment.exists(hostEnv.files, parsed!.path)).toBe(true)
         if (process.platform !== "win32") {
