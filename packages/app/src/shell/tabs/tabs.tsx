@@ -550,15 +550,32 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
 
         return tab
       },
+      takeDraftSelection(draftID: string) {
+        const tab = store.find((item) => item.type === "draft" && item.draftID === draftID)
+
+        if (!tab) return
+        const box = memory.get<{ range?: { start: number; end: number } }>(tabKey(tab), "initial-selection")
+        const range = box?.range
+
+        if (box) box.range = undefined
+
+        return range
+      },
       /** Opens a draft tab; pass `draftID` to know it before the draft opens. */
       async newDraft(
         draft: Omit<DraftTab, "type" | "draftID"> & { draftID?: string },
         prompt?: string,
         model?: PromptModel,
+        options?: { selection?: { start: number; end: number } },
       ) {
         const draftID = draft.draftID ?? uuid()
         const tab = { ...draft, type: "draft" as const, draftID }
         memory.ensure(tabKey(tab), "prompt", () => createDraftComposerState(draftID, { prompt, model }))
+
+        if (options?.selection) {
+          memory.ensure(tabKey(tab), "initial-selection", () => ({ range: options.selection }))
+        }
+
         await startTransition(() => {
           preview.clear()
           setStore(
