@@ -344,6 +344,7 @@ rune_register::register!(crate::stories::scenes::SCENE_LIST: crate::stories::sce
     ("tools-shell-link", shell_link),
     ("tools-long-summary", long_summary_scene),
     ("codemode-flattened", codemode_flattened_scene),
+    ("codemode-waiting-shell", codemode_waiting_shell_scene),
 ]);
 
 fn codemode_flattened_scene(s: &mut App) {
@@ -394,4 +395,41 @@ fn codemode_flattened_scene(s: &mut App) {
     ];
     s.timeline_fx.expanded.insert("c-call_cm_flat:call:0".into());
     s.timeline_fx.expanded.insert("c-call_cm_fanout".into());
+}
+
+fn codemode_waiting_shell_scene(s: &mut App) {
+    use opencode_kit::model::{Assistant, Message, Part, ToolStatus};
+    use serde_json::json;
+    let sid = crate::stories::fixture_ids::TOUR;
+    tour(s, None, &[]);
+    let Some(t) = s.transcripts.get_mut(sid) else { return };
+    let exec = Part::Tool {
+        id: "call_cm_wait_shell".into(),
+        name: "execute".into(),
+        title: String::new(),
+        status: ToolStatus::Running,
+        input: json!({ "code": "await tools.shell({ command: \"bun test\" })" }),
+        files: vec![],
+        metadata: json!({
+            "toolCalls": [
+                { "tool": "read", "status": "completed", "input": { "path": "src/a.ts" } },
+                { "tool": "shell", "status": "running", "input": { "command": "bun test" } }
+            ]
+        }),
+    };
+    let trailing_read = Part::Tool {
+        id: "call_cm_read_done".into(),
+        name: "read".into(),
+        title: String::new(),
+        status: ToolStatus::Completed,
+        input: json!({ "path": "src/c.ts" }),
+        files: vec![],
+        metadata: json!({}),
+    };
+    t.messages = vec![
+        Message::User { id: "msg_cmws_u1".into(), text: "Run the test suite via Code Mode.".into() },
+        Message::Assistant(Assistant { id: "msg_cmws_a1".into(), completed: None, parts: vec![exec, trailing_read], ..Default::default() }),
+    ];
+    s.running.insert(sid.into());
+    s.timeline_fx.expanded.insert("c-call_cm_wait_shell:call:0".into());
 }

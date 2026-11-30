@@ -167,6 +167,11 @@ fn activity<S: TimelineHost>(s: &S, session: &str) -> LiveActivity {
     let step = s.with_transcript(session, |t| {
         let visible = &t.messages[..t.visible_len(revert)];
         let Some(Message::Assistant(a)) = visible.iter().rev().find(|m| matches!(m, Message::Assistant(_))) else { return None };
+        // Match `timelineStatus` (`packages/session-ui/src/timeline-next/status.ts:31-38`, `opencode#67350`):
+        // report `WaitingShell` if any active tool part is a shell or a running `execute` with an active inner shell.
+        if a.parts.iter().any(is_waiting_shell) {
+            return Some((Call::Shell, 0));
+        }
         let last = a.parts.last().and_then(running)?;
         let subagents = a.parts.iter().filter(|p| matches!(running(p), Some(Call::Subagent))).count();
         Some((last, subagents))
@@ -189,6 +194,22 @@ enum Call {
     Script,
     Subagent,
     Other,
+}
+
+/// Matches `isWaitingShell` (`packages/session-ui/src/timeline-next/status.ts:10-16`, `opencode#67350`).
+fn is_waiting_shell(p: &Part) -> bool {
+    let Part::Tool { name, status, metadata, .. } = p else { return false };
+    if !matches!(status, ToolStatus::Running | ToolStatus::Pending) {
+        return false;
+    }
+    if crate::activity::rules::current_name(name) == "shell" {
+        return true;
+    }
+    name == "execute"
+        && *status == ToolStatus::Running
+        && crate::turns::codemode::collapse_execute_calls(metadata)
+            .iter()
+            .any(|c| c.tool == "shell" && c.status == ToolStatus::Running)
 }
 
 fn running(p: &Part) -> Option<Call> {
