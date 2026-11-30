@@ -157,10 +157,22 @@ export function createAutomationsController() {
       tabs.rememberSessionRoute(tab, sessionId)
       void startTransition(() => tabs.select(tab))
     },
-    openNewAutomation(prompt = "/automation ") {
+    openNewAutomation(prompt?: string) {
       const target = draftTarget()
 
-      if (target) void tabs.newDraft({ ...target, worktree: target.directory }, prompt)
+      if (!target) return
+      const prefix = "/automation "
+      const placeholder = prompt ?? language.t("automations.placeholder")
+      const text = placeholder.startsWith(prefix) ? placeholder : `${prefix}${placeholder}`
+      const start = prefix.length
+      const selection = text.length > start ? { start, end: text.length } : undefined
+      void tabs.newDraft({ ...target, worktree: target.directory }, text, undefined, { selection })
+    },
+    fixInSession(entry: AutomationEntry) {
+      const row = entry.row
+      const details = row.lastOutput ? `\n\nError:\n${row.lastOutput}` : ""
+      const prompt = `Fix the failing automation "${row.name}" (${row.id}).${details}`
+      void tabs.newDraft({ server: entry.server, directory: row.directory, worktree: row.directory }, prompt)
     },
   }
 }
