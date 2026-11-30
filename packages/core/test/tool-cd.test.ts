@@ -348,9 +348,8 @@ describe("CdTool", () => {
       // On a sandboxed workspace Location, a sandbox path matching a host worktree path must still prompt.
       const sandboxAssertions: Permission.AssertInput[] = []
       const memory = makeMemoryDriver()
-      // A sandboxed Location resolves plain paths with the host's path rules (`D:\outside-wt` on Windows), so create
-      // the directory where that resolution lands for the memory driver to find it.
-      const sandboxWorktreePath = AbsolutePath.make(path.resolve("/outside-wt"))
+      // A sandboxed Location resolves plain paths with its own path rules (POSIX for the memory driver), never host node:path.
+      const sandboxWorktreePath = AbsolutePath.make("/outside-wt")
       yield* memory.overrides!.mkdir!(sandboxWorktreePath)
       const wrkID = Workspace.ID.make("wrk_wt_test")
       const sandboxLayer = buildLayer({

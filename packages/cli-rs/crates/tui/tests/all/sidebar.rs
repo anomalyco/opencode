@@ -191,8 +191,8 @@ fn the_sections_let_go_of_their_settings_listeners() {
     let mounts = |count: usize| {
         for _ in 0..count {
             let parent = View::new(&h.app);
-            let content = opencode_tui::plugins::host::slot(&h.tui, &parent, slot::SIDEBAR_CONTENT, &input, |_| {});
-            let footer = opencode_tui::plugins::host::slot(&h.tui, &parent, slot::SIDEBAR_FOOTER, &input, |_| {});
+            let content = opencode_tui::plugins::host::slot(&h.tui, &parent, slot::SIDEBAR_CONTENT, &input);
+            let footer = opencode_tui::plugins::host::slot(&h.tui, &parent, slot::SIDEBAR_FOOTER, &input);
             assert!(!content.is_empty() && !footer.is_empty());
         }
         h.app.render();

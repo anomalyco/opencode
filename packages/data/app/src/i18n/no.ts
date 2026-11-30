@@ -271,6 +271,8 @@ export const dict = {
     "Øktkostnad er gjennomsnittlig kostnad per OpenCode-økt. Tokenpriser er listepriser fra OpenCode-modellkatalogen.",
   "methodology.retentionLabel": "Retensjon",
   "methodology.retention": "Andelen av en modells brukere i én uke som bruker den igjen uken etter.",
+  "methodology.benchmarksLabel": "Benchmarks",
+  "methodology.benchmarks": "Publiserte poengsummer fra models.dev-katalogen, matchet mot én benchmark-versjon per visning.",
   "methodology.citeLabel": "Kildehenvisning",
   "methodology.cite":
     "Oppgi OpenCode Data (opencode.ai/data) som kilde sammen med oppdateringstidspunktet som vises øverst på siden.",

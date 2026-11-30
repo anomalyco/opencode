@@ -2,7 +2,6 @@ export * as Machine from "./index.js"
 
 export {
   type Connection,
-  ConnectionInfo,
   describeRefusal,
   type Interface,
   make,

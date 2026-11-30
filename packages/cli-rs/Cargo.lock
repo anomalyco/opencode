@@ -1056,9 +1056,9 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "opentui"
-version = "0.9.9"
+version = "0.9.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "44a0fb0f8c8246ad017da6db97faf849bef85bf1b281bec08fa697d90674e0c4"
+checksum = "c0639cb15e27f4a882c99e765b8d0e6679c7fc39c3f48059c6703de075c48fa6"
 dependencies = [
  "libc",
  "opentui-sys",
@@ -1074,9 +1074,9 @@ dependencies = [
 
 [[package]]
 name = "opentui-sys"
-version = "0.9.9"
+version = "0.9.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1ae1820d84f1cca457f0fad84053dfa763f7416a1893e2ffd22691c816043a48"
+checksum = "b1a154f45fe14981c4462bad360546834c69dc3bd02cb5e592e99d5825791d28"
 
 [[package]]
 name = "parking_lot"

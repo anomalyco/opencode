@@ -1,11 +1,11 @@
 import { describe, expect } from "bun:test"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
-import { ConfigImagePlugin } from "@opencode/core/config/plugin/image"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Image } from "@opencode/core/image"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
+import { ConfigObservers } from "@opencode/core/config/plugin/observers"
 import { Document, Event, Info, type Entry } from "@opencode/schema/config"
 import { bytesToBase64 } from "@opencode/util/base64"
 import { Effect, Layer, Schema } from "effect"
@@ -100,7 +100,7 @@ describe("Image.configured", () => {
         const bus = yield* Bus.Service
         const config = yield* Config.Test
         const plugins = yield* Plugin.Service
-        yield* ConfigImagePlugin.Plugin.effect(yield* PluginHost.make(plugins, "test"))
+        yield* ConfigObservers.image.effect(yield* PluginHost.make(plugins, "test"))
 
         yield* image.normalize("photo.png", sample)
         expect(seenLimits).toEqual({

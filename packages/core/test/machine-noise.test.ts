@@ -487,4 +487,27 @@ describe("Noise", () => {
     )
     expect(sides.responder.snapshot()).toEqual(Result.fail("WrongStep"))
   })
+
+  test("a transport whose nonce reaches MAX_NONCE refuses snapshot so restoreTransport never sees BadNonce", () => {
+    const valid = ok(transport().initiator.snapshot())
+    const lastNonce = 2n ** 64n - 2n
+    const sender = ok(
+      Noise.restoreTransport({
+        send: { ...valid.send, nonce: lastNonce },
+        receive: { ...valid.receive, nonce: 0n },
+      }),
+    )
+    const receiver = ok(
+      Noise.restoreTransport({
+        send: { ...valid.receive, nonce: 0n },
+        receive: { ...valid.send, nonce: lastNonce },
+      }),
+    )
+    const sealed = ok(sender.send.encrypt(text("final")))
+    expect(sender.snapshot()).toEqual(Result.fail("WrongStep"))
+    expect(sender.send.encrypt(text("too-late"))).toEqual(Result.fail("WrongStep"))
+
+    expect(ok(receiver.receive.decrypt(sealed))).toEqual(text("final"))
+    expect(receiver.snapshot()).toEqual(Result.fail("WrongStep"))
+  })
 })

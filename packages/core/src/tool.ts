@@ -210,7 +210,7 @@ const layer = Layer.effect(
           error: execution.failure,
         }
         yield* hooks.trigger("tool", "execute.after", afterEvent)
-        return yield* afterEvent.error
+        return yield* normalizeToolError(afterEvent.error)
       }
       const afterEvent: PluginHooks.Domains["tool"]["execute.after"] = {
         ...base,
@@ -503,6 +503,19 @@ const layer = Layer.effect(
     })
   }),
 )
+
+// Hooks can replace event.error with a plain Error or object spread, which is not a yieldable Tool.Error.
+function normalizeToolError(error: unknown): Tool.Error {
+  if (error instanceof Tool.Error) return error
+  if (isRecord(error) && typeof error.message === "string") {
+    return new Tool.Error({
+      message: error.message,
+      ...(error.error === undefined ? {} : { error: error.error }),
+      ...(isRecord(error.metadata) ? { metadata: error.metadata } : {}),
+    })
+  }
+  return new Tool.Error({ message: error instanceof globalThis.Error ? error.message : String(error) })
+}
 
 const cloneOptions = (options: Tool.Options | undefined): Tool.Options | undefined =>
   options && {

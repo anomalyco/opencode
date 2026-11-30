@@ -175,33 +175,37 @@ const layer = Layer.effect(
           : undefined
       const from = base ?? workingDirectory
       const id = parsed?.environment ?? from.environment.id
-      if (id === environment.id) {
-        const written = parsed?.path ?? text
-        const origin = parsed ? location.directory : from.absolute
+      const sameEnvironment = id === environment.id
+      const written = parsed?.path ?? text
+      const origin = sameEnvironment && parsed ? location.directory : from.absolute
+      if (sameEnvironment && environment.local) {
         return {
           absolute: AbsolutePath.make(resolvePath(origin, written)),
           environment: { id },
         } satisfies Environment.Place
       }
-      // Another environment's paths follow its own path rules (falling back to POSIX when unknown). Only `~` and `~/`,
-      // and `~\` on Windows, are expanded when the target environment exposes `home` (e.g. a paired machine's hello or a
-      // sandbox with home). With the flag off no home is asked for, so a base on another machine refuses every `~`.
-      const written = parsed?.path ?? text
+      // Non-local Locations (e.g. a workspace sandbox or bare workerd) and other environments follow their own path
+      // rules (falling back to POSIX when unknown), never host Global.Path.home or host node:path. Only `~` and `~/`,
+      // and `~\` on Windows, are expanded when the target environment exposes `home` (e.g. a paired machine's hello or
+      // a sandbox with home). With the flag off no cross-environment home is asked for, so a base on another machine
+      // refuses every `~`.
       const isHome = written === "~" || written.startsWith("~/") || written.startsWith("~\\")
-      const target = crossEnvironment
-        ? yield* environments
-            .lookup(id)
-            .pipe(
-              Effect.catch((cause) =>
-                isHome ? Effect.fail(new Environment.Failed({ path: text, cause })) : Effect.undefined,
-              ),
-            )
-        : undefined
-      if (target) yield* reachable(id, text)
+      const target = sameEnvironment
+        ? environment
+        : crossEnvironment
+          ? yield* environments
+              .lookup(id)
+              .pipe(
+                Effect.catch((cause) =>
+                  isHome ? Effect.fail(new Environment.Failed({ path: text, cause })) : Effect.undefined,
+                ),
+              )
+          : undefined
+      if (!sameEnvironment && target) yield* reachable(id, text)
       const rules = target ? target.path : path.posix
       const windows = rules === path.win32
       const home =
-        crossEnvironment && isHome && target?.home && (windows || !written.startsWith("~\\"))
+        (sameEnvironment || crossEnvironment) && isHome && target?.home && (windows || !written.startsWith("~\\"))
           ? yield* target.home.pipe(Effect.mapError((cause) => new Environment.Failed({ path: text, cause })))
           : undefined
       const rooted = home !== undefined ? rules.join(home, written.slice(1)) : written
@@ -219,7 +223,7 @@ const layer = Layer.effect(
       // A relative text is relative to the directory it was written in, which is the base when there is one and
       // otherwise the working directory itself: a session cwd in another environment is still a directory there.
       return {
-        absolute: AbsolutePath.make(rules.resolve(from.absolute, rooted)),
+        absolute: AbsolutePath.make(rules.resolve(origin, rooted)),
         environment: { id },
       } satisfies Environment.Place
     })
@@ -247,22 +251,25 @@ const layer = Layer.effect(
           !rules.isAbsolute(relative)
         return yield* machineTarget(located, input.kind, inside)
       }
+      const rules = environment.path
+      const format = (value: string) => (rules === path.win32 ? slash(value) : value)
       const absolute = located.absolute
-      const worktree = path.resolve(location.project.directory)
+      const worktree = rules.resolve(location.project.directory)
       // A path that is textually under a cwd on another machine is still this server's own.
       const internal =
         (located.environment.id === workingDirectory.environment.id &&
-          FSUtil.contains(workingDirectory.absolute, absolute)) ||
-        (worktree !== path.parse(worktree).root && FSUtil.contains(worktree, absolute))
+          FSUtil.contains(workingDirectory.absolute, absolute, rules)) ||
+        (worktree !== rules.parse(worktree).root && FSUtil.contains(worktree, absolute, rules))
       if (internal) {
         // The resource stays relative to the directory the path was written in; a cwd on another machine cannot name one.
         const base =
           located.environment.id === workingDirectory.environment.id ? workingDirectory.absolute : location.directory
-        const relative = slash(path.relative(base, absolute) || ".")
+        const relative = format(rules.relative(base, absolute) || ".")
         return {
           absolute,
-          // With cross-environment prefixes on, a local folder can be named like an environment path, so keep it local.
-          resource: enabled && isServerLocation ? EnvironmentPath.local(relative) : relative,
+          // Keep local folders named like environment paths distinct from cross-environment resources; reserved prefixes
+          // (`local:`, `wrk_...:`) stay escaped even with `machines` off so saved rules never collide if it turns on.
+          resource: EnvironmentPath.local(relative, { reservedOnly: !enabled }),
           environment,
         } satisfies Target
       }
@@ -271,15 +278,15 @@ const layer = Layer.effect(
         (yield* Environment.typeFollowing(environment.files, absolute).pipe(
           Effect.catchTag("Environment.NotFound", () => Effect.undefined),
         ))
-      const directory = AbsolutePath.make(type === "directory" ? absolute : path.dirname(absolute))
+      const directory = AbsolutePath.make(type === "directory" ? absolute : rules.dirname(absolute))
       return {
         absolute,
-        resource: slash(absolute),
+        resource: format(absolute),
         externalDirectory: {
           action: "external_directory",
           directory,
-          resource: slash(path.join(directory, "*")),
-          save: slash(path.join((yield* Project.root({ exists }, directory)) ?? directory, "*")),
+          resource: format(rules.join(directory, "*")),
+          save: format(rules.join((yield* Project.root({ exists }, directory, undefined, rules)) ?? directory, "*")),
         },
         environment,
       } satisfies Target
@@ -299,9 +306,13 @@ const layer = Layer.effect(
       const rules = targetEnvironment.path
       // Never wake a cold/lazy sandbox just to stat the approval boundary before permission is granted.
       const ready = yield* reachable(place.environment.id, place.absolute)
-      // A Windows machine's resources use forward slashes, as this server's own do on Windows.
+      // A Windows machine's drive resources use forward slashes, as this server's own do on Windows;
+      // UNC shares keep backslashes so they stay round-trippable through EnvironmentPath.parse (which rejects `://`).
       const resource = (value: string) =>
-        EnvironmentPath.format(place.environment.id, rules === path.win32 ? slash(value) : value)
+        EnvironmentPath.format(
+          place.environment.id,
+          rules === path.win32 && /^[A-Za-z]:[\\/]/.test(value) ? slash(value) : value,
+        )
       const type =
         kind ??
         (ready

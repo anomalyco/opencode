@@ -195,8 +195,8 @@ pub struct Env<'a> {
     pub host: &'a dyn Host,
     pub theme: &'a Theme,
     pub act: &'a Act,
-    /// Mounts a nested slot into the parent; `None` for a path the claim may not show.
-    pub slot: &'a dyn Fn(&View, &str) -> Option<SlotMount>,
+    /// Mounts a nested slot; `None` for a path the claim may not show.
+    pub slot: &'a dyn Fn(&str) -> Option<SlotMount>,
     /// The text of a source; `None` when the host has none yet, which draws empty.
     pub source: &'a dyn Fn(&Source) -> Option<Rc<str>>,
     /// What a source's text costs the host: its bytes, and its lines and hunks when it is within one node's text
@@ -232,8 +232,6 @@ pub struct Tree {
     theme: Option<Theme>,
     /// Every id the tree holds.
     ids: HashMap<String, Held>,
-    /// Slots mounted or dropped by the last apply.
-    slots_changed: bool,
     /// The plugin its nodes are charged to, and how many.
     charged: Option<(Rc<str>, u64)>,
     /// What the last apply put placeholders in place of, for [`Tree::admitted`].
@@ -282,7 +280,7 @@ pub(crate) struct Mounted {
     /// The node as it was adopted; a box's and a scroll's children are in `children`, not here, and a list's items
     /// in its [`List`].
     pub node: Node,
-    /// The widget it put in its parent; `None` for a slot, whose claims go into the parent itself.
+    /// The widget it put in its parent.
     pub widget: Option<AnyWidget>,
     pub children: Vec<Mounted>,
     pub extra: Extra,
@@ -427,7 +425,6 @@ struct Pass<'a, 'b> {
     pool: HashMap<String, Mounted>,
     doomed: Vec<Mounted>,
     restyle: bool,
-    slots_changed: bool,
     syntax: std::cell::OnceCell<Arc<SyntaxTheme>>,
     /// The widget that took over from a focused one built again.
     refocus: Option<AnyWidget>,
@@ -456,7 +453,6 @@ impl Tree {
             pool: HashMap::new(),
             doomed: Vec::new(),
             restyle,
-            slots_changed: false,
             syntax: std::cell::OnceCell::new(),
             refocus: None,
             over: plan.over.clone(),
@@ -468,17 +464,16 @@ impl Tree {
         self.nodes = pass.children(parent, old, nodes);
         debug_assert!(pass.pool.is_empty(), "every subtree held again is placed");
         for doomed in pass.doomed.drain(..) {
-            drop_mounted(doomed, &mut pass.slots_changed);
+            drop_mounted(doomed);
         }
-        // A parent with a slot is cleared and its held subtrees attached again, which takes the focus from them
-        // (OpenTUI's `subtree_removed`): it comes back, or goes to the widget that took over from a focused one.
+        // A box built again takes the focus from the subtrees it held (OpenTUI's `subtree_removed`): it comes back, or
+        // goes to the widget that took over from a focused one.
         if app.focused().is_none()
             && let Some(widget) = pass.refocus.take().or(focused.filter(|widget| attached(app, widget)))
         {
             app.focus(&widget);
         }
         self.theme = Some(env.theme.clone());
-        self.slots_changed = pass.slots_changed;
         self.ids.clear();
         collect_ids(&self.nodes, None, &mut self.ids);
         (self.over, self.admitted) = (plan.over, plan.admitted);
@@ -541,17 +536,12 @@ impl Tree {
 
     /// Removes every widget of the tree from `parent`.
     pub fn clear(&mut self, parent: &View) {
-        let mut changed = false;
         if !self.nodes.is_empty() {
             parent.clear();
         }
-        for node in self.nodes.drain(..) {
-            count_removed(&node);
-            changed |= has_slot(&node);
-        }
+        self.nodes.drain(..).for_each(|node| count_removed(&node));
         self.ids.clear();
         self.admitted = Admitted::default();
-        self.slots_changed = changed;
         self.uncharge();
     }
 
@@ -580,11 +570,6 @@ impl Tree {
     /// Whether the tree's widgets are painted in `theme`: true for an empty tree, which paints nothing.
     pub fn styled_in(&self, theme: &Theme) -> bool {
         self.nodes.is_empty() || self.theme.as_ref() == Some(theme)
-    }
-
-    /// Whether the last apply or clear mounted or dropped a nested slot.
-    pub fn slots_changed(&self) -> bool {
-        self.slots_changed
     }
 
     /// Calls `f` with each nested slot the tree mounts, in the items of its lists too.
@@ -1473,19 +1458,6 @@ impl Pass<'_, '_> {
                 None => Some((node, None)),
             })
             .unzip();
-        let slots = old.iter().any(|node| matches!(node.node, Node::Slot { .. }))
-            || new.iter().any(|node| matches!(node, Node::Slot { .. }));
-        if slots && !self.stays(&old, &new) {
-            // A nested slot puts its claims straight into the parent, where nothing else can place them: build all
-            // of the parent's children again. The old slots go first, so a claim hears it unmounts before it mounts
-            // again; the other old widgets go once the subtrees under them that are held again have moved.
-            parent.clear();
-            for mut node in old {
-                self.release_slots(&mut node);
-                self.doom(node);
-            }
-            return new.iter().zip(&stood).map(|(node, stood)| stands_for(self.placed(parent, node), *stood)).collect();
-        }
         // The widgets as they are in `parent`, when they are there: the children of a box built again are in the
         // old one.
         let here = old
@@ -1519,23 +1491,6 @@ impl Pass<'_, '_> {
         }
         place(parent, &out, &reused);
         out
-    }
-
-    /// Whether `new` keeps every child of `old` where it is, with its widget: a parent with a slot can be
-    /// reconciled in place only then. A child with an id may come from anywhere, so it does not.
-    fn stays(&self, old: &[Mounted], new: &[&Node]) -> bool {
-        old.len() == new.len()
-            && old.iter().zip(new).all(|(old, new)| {
-                let node = &old.node;
-                new.id().is_none()
-                    && same_kind(node, new)
-                    && match (node, new) {
-                        (Node::Box { .. }, Node::Box { .. }) => !matches!(box_change(node, new), Change::Replace),
-                        (Node::Text { .. }, Node::Text { .. }) => !matches!(text_change(node, new), Change::Replace),
-                        (Node::Slot { path }, Node::Slot { path: next }) => path == next,
-                        _ => true,
-                    }
-            })
     }
 
     /// `old` reconciled with `node`, and whether it kept its widget; a replaced one is dropped.
@@ -1606,7 +1561,7 @@ impl Pass<'_, '_> {
                         }
                         let Extra::Box { view, split, .. } = &built.extra else { unreachable!() };
                         let (view, split) = (view.clone(), split.clone());
-                        let olds = self.movable(std::mem::take(&mut old.children));
+                        let olds = std::mem::take(&mut old.children);
                         built.children = self.children(&view, olds, children);
                         built.dynamic = built.children.iter().any(|child| child.dynamic);
                         if let Some(split) = split {
@@ -1642,7 +1597,7 @@ impl Pass<'_, '_> {
                         self.refocus = Some(next.as_any());
                     }
                     let content = next.content_view().clone();
-                    let olds = self.movable(std::mem::take(&mut old.children));
+                    let olds = std::mem::take(&mut old.children);
                     built.children = self.children(&content, olds, children);
                     built.dynamic = built.children.iter().any(|child| child.dynamic);
                     return Err(Box::new((old, built)));
@@ -1930,7 +1885,10 @@ impl Pass<'_, '_> {
             }
             (Node::Slot { path: was }, Node::Slot { path }) => {
                 // A slot's claims restyle as they render; a slot of another path is built where it is.
-                debug_assert_eq!(was, path, "a parent with a slot changes only in place");
+                if was != path {
+                    let built = self.build(new);
+                    return Err(Box::new((old, built)));
+                }
                 Ok(old)
             }
             _ => unreachable!("same_kind matched the kinds"),
@@ -2097,32 +2055,27 @@ impl Pass<'_, '_> {
         self.syntax.get_or_init(|| opencode_ui::code::syntax_theme(self.env.theme)).clone()
     }
 
-    /// `node` built and added to `parent`.
-    fn placed(&mut self, parent: &View, node: &Node) -> Mounted {
-        if let Node::Slot { path } = node {
-            let slot = (self.env.slot)(parent, path);
-            self.slots_changed = true;
-            return Mounted {
-                node: node.clone(),
-                widget: None,
-                children: Vec::new(),
-                extra: Extra::Slot(slot),
-                dynamic: false,
-                stood: None,
-            };
-        }
-        let mounted = self.build(node);
-        if let Some(widget) = &mounted.widget {
-            parent.add(widget);
-        }
-        mounted
-    }
-
-    /// `node` built, not yet in a parent; or, for an id the tree before held, that subtree reconciled. A slot needs
-    /// its parent and is never built here: a parent with a slot is built through [`Pass::placed`].
+    /// `node` built, not yet in a parent; or, for an id the tree before held, that subtree reconciled.
     fn build(&mut self, node: &Node) -> Mounted {
         if let Some(held) = node.id().and_then(|id| self.pool.remove(id)) {
             return self.adopt(held, node).0;
+        }
+        if let Node::Slot { path } = node {
+            // A slot the claim may not show is an empty fragment in its place.
+            let slot = (self.env.slot)(path);
+            let widget = match &slot {
+                Some(slot) => slot.as_any(),
+                None => opentui::widget::Fragment::new(self.env.host.app()).as_any(),
+            };
+            let extra = Extra::Slot(slot);
+            return Mounted {
+                node: node.clone(),
+                widget: Some(widget),
+                children: Vec::new(),
+                extra,
+                dynamic: false,
+                stood: None,
+            };
         }
         let mut mounted = self.shell(node);
         let mut listed = false;
@@ -2368,37 +2321,9 @@ impl Pass<'_, '_> {
                 }
                 (view.as_any(), Extra::Fence(view))
             }
-            Node::Slot { .. } | Node::Keep { .. } => unreachable!("a slot is placed, and a keep is held"),
+            Node::Slot { .. } | Node::Keep { .. } => unreachable!("a slot is built, and a keep is held"),
         };
         Mounted { node: shell(node), widget: Some(widget), children: Vec::new(), extra, dynamic: false, stood: None }
-    }
-
-    /// Drops the nested slots of `node` now, outside the subtrees held again.
-    fn release_slots(&mut self, node: &mut Mounted) {
-        match &mut node.extra {
-            Extra::Taken => return,
-            Extra::Slot(slot) => {
-                if slot.take().is_some() {
-                    self.slots_changed = true;
-                }
-            }
-            _ => {}
-        }
-        node.children.iter_mut().for_each(|child| self.release_slots(child));
-    }
-
-    /// The children of a widget built again, to move into the new one: none when one is a slot, whose claims sit in
-    /// the old widget and nothing can move, so all of them are built again there, the slots first going (as
-    /// [`Self::children`] does for a slot that does not stay).
-    fn movable(&mut self, old: Vec<Mounted>) -> Vec<Mounted> {
-        if !old.iter().any(|node| matches!(node.node, Node::Slot { .. })) {
-            return old;
-        }
-        for mut node in old {
-            self.release_slots(&mut node);
-            self.doom(node);
-        }
-        Vec::new()
     }
 
     /// Drops `node` once every subtree held again has moved out of it. A placeholder of one drops nothing.
@@ -2507,11 +2432,10 @@ fn diff_view(view: DiffView) -> opentui::widget::DiffView {
 }
 
 /// Drops `node` and its widgets, counting them; a slot's claims go with it.
-fn drop_mounted(node: Mounted, slots_changed: &mut bool) {
+fn drop_mounted(node: Mounted) {
     if let Some(widget) = &node.widget {
         widget.detach();
     }
-    *slots_changed |= has_slot(&node);
     count_removed(&node);
 }
 
@@ -2526,12 +2450,6 @@ fn count_removed(node: &Mounted) {
         list.count_removed();
     }
     node.children.iter().for_each(count_removed);
-}
-
-fn has_slot(node: &Mounted) -> bool {
-    let mut found = false;
-    each(std::slice::from_ref(node), &mut |node| found |= matches!(node.extra, Extra::Slot(_)));
-    found
 }
 
 fn same_kind(old: &Node, new: &Node) -> bool {

@@ -59,6 +59,26 @@ Das Präfix `-` schaltet ein integriertes Plugin aus. Alle anderen Plugins bleib
 }
 ```
 
+## Claude Agent
+
+Nutze deinen Claude-Tarif oder eine andere Claude Code-Anmeldung. Claude Agent führt Claude Code auf deiner Maschine aus,
+installiere also Claude Code 2.1.248 oder neuer und melde dich zuerst an.
+
+```bash
+claude auth login
+```
+
+Verbinde dann **Claude Agent** und wähle ein Modell. Die Modellliste stammt von Claude Code. Effort-Stufen sind Varianten,
+etwa `claude-agent/opus#high`.
+
+```text
+/connect
+# Select Claude Agent.
+/models
+```
+
+Siehe [Claude Agent](/claude-agent) für Details.
+
 ## Eigene Anbieter
 
 Füge einen Anbieter hinzu, wenn seine API noch nicht im Katalog steht. Dieses Beispiel für einen OpenAI-kompatiblen
@@ -659,6 +679,9 @@ Prüfe die Umgebung des Serverprozesses und die genaue Modell-ID, bevor du Paket
 | Bedrock erscheint nicht | Gib ein Profil an oder stelle AWS-Zugangsdaten auf einem anderen unterstützten Weg bereit. `AWS_REGION` legt nur die Region fest. |
 | Ollama hat keine Modelle | Bestätige, dass der Server `/api/tags` und `/api/show` am aus `baseURL` abgeleiteten Pfad bereitstellt und dass `/api/show` die Fähigkeit `completion` meldet. |
 | Copilot hat keine Modelle | Bestätige, dass das aktive OAuth-Konto Copilot Chat-Zugriff hat. Eine fehlgeschlagene Modellsynchronisierung wird als `failed to sync GitHub Copilot models` protokolliert. |
+| `Claude Code is not installed` | Installiere Claude Code oder setze `OPENCODE_CLAUDE_PATH` auf seinen Pfad. |
+| `Claude Code is not logged in` | Führe `claude auth login` aus und verbinde Claude Agent dann erneut. Mit `configDir` führe den Befehl aus, den der Fehler für diesen Ordner zeigt. |
+| `Claude Code ... is too old` | Führe `claude update` aus. |
 
 V2 lehnt die alten Anbieter-IDs ab und nennt den jeweiligen Ersatz. Nutze `azure/<model>` statt
 `azure-cognitive-services/<model>` und `google-vertex/<model>` statt `google-vertex-anthropic/<model>`.

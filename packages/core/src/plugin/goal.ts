@@ -7,6 +7,7 @@ import { Goal } from "@opencode/schema/goal"
 import { Session } from "@opencode/schema/session"
 import { isExactRootFallback } from "@opencode/util/session-title-fallback"
 import { Cause, Clock, DateTime, Duration, Effect, FiberMap, Option, Schema, Stream } from "effect"
+import { KV } from "../kv.js"
 import CONTINUATION from "./goal/continuation.txt"
 import JUDGE from "./goal/judge.txt"
 import KICKOFF from "./goal/kickoff.txt"
@@ -324,25 +325,21 @@ export const Plugin = define({
     // while no instance listened are dropped. This assumes one server process per database: a second one would pause
     // the first one's live goals.
     yield* Effect.gen(function* () {
-      let after: string | undefined
-      do {
-        const page = yield* ctx.storage.scan({ prefix: PREFIX, after, limit: 100 })
-        yield* Effect.forEach(
-          page.entries,
-          (entry) =>
-            Effect.gen(function* () {
-              const session = yield* ctx.session
-                .get({ sessionID: Session.ID.make(entry.key.slice(PREFIX.length)) })
-                .pipe(Effect.option)
-              if (Option.isNone(session)) return yield* ctx.storage.remove(entry.key)
-              const goal = Option.getOrUndefined(decodeState(entry.value))
-              if (goal?.status !== "active" || goal.boot === boot()) return
-              yield* settle(session.value.id, goal, "paused", "The server restarted while the goal was active")
-            }),
-          { discard: true },
-        )
-        after = page.next
-      } while (after !== undefined)
+      const stored = yield* KV.scanAll(ctx.storage, PREFIX, 100)
+      yield* Effect.forEach(
+        stored,
+        (entry) =>
+          Effect.gen(function* () {
+            const session = yield* ctx.session
+              .get({ sessionID: Session.ID.make(entry.key.slice(PREFIX.length)) })
+              .pipe(Effect.option)
+            if (Option.isNone(session)) return yield* ctx.storage.remove(entry.key)
+            const goal = Option.getOrUndefined(decodeState(entry.value))
+            if (goal?.status !== "active" || goal.boot === boot()) return
+            yield* settle(session.value.id, goal, "paused", "The server restarted while the goal was active")
+          }),
+        { discard: true },
+      )
     }).pipe(
       Effect.catchCause((cause) => Effect.logWarning("failed to pause goals left by an earlier process", { cause })),
       Effect.forkScoped({ startImmediately: true }),

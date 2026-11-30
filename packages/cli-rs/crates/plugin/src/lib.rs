@@ -31,7 +31,6 @@ pub mod slot;
 pub mod storage;
 pub mod surface;
 
-use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
@@ -140,10 +139,6 @@ pub trait Host: 'static {
     /// Calls `run` with each server event, after the host has applied it, until the disposer is dropped. `run` gets at
     /// least the events whose type is in `kinds`, and may get others.
     fn on_event(&self, _kinds: EventKinds, _run: Rc<dyn Fn(&abi::types::V2Event)>) -> Option<Disposer> {
-        None
-    }
-    /// Mounts slot `path` with `input` into `parent`, for a claim's [`abi::Node::Slot`].
-    fn slot(&self, _parent: &View, _path: &str, _input: &SlotInput) -> Option<SlotMount> {
         None
     }
     /// Opens the route plugin `id` registered as `name`.
@@ -297,6 +292,10 @@ pub(crate) trait Claimed {
     fn restyle(&self, _host: &dyn Host) -> bool {
         false
     }
+    /// Takes a new input of its slot in place; false when the claim must render again instead.
+    fn set_input(&self, _input: &SlotInput) -> bool {
+        false
+    }
     /// What tells a dialog surface's handler that its dialog closed, as the plugin's call: it outlives the mount.
     fn closing(&self) -> Option<Effect> {
         None
@@ -319,8 +318,6 @@ impl Claimed for View {
     }
 }
 
-type ClaimRender = Rc<dyn Fn(&dyn Host, &SlotInput) -> Box<dyn Claimed>>;
-type Claim = Box<dyn Claimed>;
 type RouteRender = Rc<dyn Fn(&dyn Host) -> Box<dyn Claimed>>;
 type PanelRender = Rc<dyn Fn(&dyn Host, &View) -> Box<dyn Claimed>>;
 /// Mounts a dialog surface into the dialog's body under a key.
@@ -2099,14 +2096,23 @@ fn next_effect() -> Option<Queued> {
 pub(crate) struct Setup<'a> {
     host: &'a Rc<dyn Host>,
     id: &'a str,
+    slots: &'a Rc<Slots>,
     registration: Registration,
     /// Times the plugin's calls.
     pub(crate) monitor: &'a Rc<contain::Monitor>,
     /// The external build it is, if it is one: its target and digest.
     artifact: Option<(&'a str, &'a str)>,
+    /// The first registration error (such as a malformed slot path), which fails the activation.
+    error: Option<String>,
 }
 
 impl Setup<'_> {
+    /// The first error recorded by a registration call, if one failed.
+    #[cfg(feature = "ts")]
+    pub(crate) fn take_error(&mut self) -> Option<String> {
+        self.error.take()
+    }
+
     /// The host; closures keep a [`std::rc::Weak`] of it.
     pub(crate) fn host(&self) -> &Rc<dyn Host> {
         self.host
@@ -2150,9 +2156,18 @@ impl Setup<'_> {
     pub(crate) fn slot(
         &mut self,
         placement: Placement,
-        render: impl Fn(&dyn Host, &SlotInput) -> Box<dyn Claimed> + 'static,
+        render: impl Fn(&dyn Host, &SlotInput, WeakSlot) -> Box<dyn Claimed> + 'static,
     ) {
-        self.registration.claims.push((placement, Rc::new(render)));
+        let host = Rc::downgrade(self.host);
+        let owner = self.registration.slots.get_or_insert_with(|| self.slots.owner(self.id));
+        match owner.claim(placement, move |_, input, slot| {
+            render(&*host.upgrade().expect("the host owns the registry and its slot tree"), input, slot)
+        }) {
+            Ok(claim) => self.registration.claims.push(claim),
+            Err(error) => {
+                self.error.get_or_insert_with(|| error.to_string());
+            }
+        }
     }
 
     /// Claims a place in the slot tree with a render of the one API, on either path; `activation` renders its mounts
@@ -2169,9 +2184,10 @@ impl Setup<'_> {
         let path = placement.target.clone();
         let activation = activation.clone();
         let charge = self.charge();
-        self.slot(placement, move |host, input| {
+        self.slot(placement, move |host, input, within| {
             let (render, mount, charge) = (render.clone(), mount.clone(), charge.clone());
-            let mount = node::Mount::new(host, owner.clone(), &path, input, render, mount, sized, charge);
+            let slot = (input, Some(within));
+            let mount = node::Mount::new(host, owner.clone(), &path, slot, render, mount, sized, charge);
             activation.track(Rc::downgrade(&mount) as Weak<dyn Drawn>);
             Box::new(mount)
         });
@@ -2224,7 +2240,7 @@ impl Setup<'_> {
         // One mount of the surface, whose input owner `hold` places before the activation owns it.
         let mount = move |host: &dyn Host,
                           keys: (&str, &str),
-                          slot_input: &SlotInput,
+                          slot: (&SlotInput, Option<WeakSlot>),
                           alive,
                           hold: &dyn Fn(&interact::Owner)| {
             let mounted = surface::Surface::new(
@@ -2233,7 +2249,7 @@ impl Setup<'_> {
                 plugin.clone(),
                 &surface,
                 keys,
-                slot_input,
+                slot,
                 alive,
                 viewer.clone(),
                 fail.clone(),
@@ -2255,7 +2271,8 @@ impl Setup<'_> {
                     // What the commands ask for ends with the mount; their layer is there before its first view.
                     let alive = Rc::new(());
                     let layer = route::layer(host, commands(&Rc::downgrade(&alive)));
-                    let mounted = mount(host, (&key, ""), &SlotInput::default(), alive, &interact::Owner::hold_route);
+                    let mounted =
+                        mount(host, (&key, ""), (&SlotInput::default(), None), alive, &interact::Owner::hold_route);
                     Box::new(route::View::fill(host, Box::new(mounted), layer))
                 });
             }
@@ -2263,9 +2280,9 @@ impl Setup<'_> {
                 let path = at.path.clone();
                 self.slot(
                     slot::placement(&abi::SlotClaim { kind: at.kind, path: at.path, mount: false, size: false }),
-                    move |host, slot_input| {
+                    move |host, slot_input, within| {
                         let hold = interact::Owner::hold_root;
-                        Box::new(mount(host, (&path, &path), slot_input, Rc::new(()), &hold))
+                        Box::new(mount(host, (&path, &path), (slot_input, Some(within)), Rc::new(()), &hold))
                     },
                 );
             }
@@ -2273,7 +2290,7 @@ impl Setup<'_> {
                 let key = name.clone();
                 let panel: PanelRender = Rc::new(move |host: &dyn Host, parent: &View| {
                     let hold = |holder: &interact::Owner| holder.hold_in(parent.clone());
-                    let mounted = mount(host, (&key, ""), &SlotInput::default(), Rc::new(()), &hold);
+                    let mounted = mount(host, (&key, ""), (&SlotInput::default(), None), Rc::new(()), &hold);
                     parent.add(&mounted.root());
                     Box::new(mounted) as Box<dyn Claimed>
                 });
@@ -2283,7 +2300,7 @@ impl Setup<'_> {
             abi::v2::Place::Dialog(name) => {
                 let dialog: DialogRender = Rc::new(move |host: &dyn Host, body: &View, key: &str| {
                     let hold = |holder: &interact::Owner| holder.hold_dialog(body.clone());
-                    let mounted = mount(host, (key, ""), &SlotInput::default(), Rc::new(()), &hold);
+                    let mounted = mount(host, (key, ""), (&SlotInput::default(), None), Rc::new(()), &hold);
                     body.add(&mounted.root());
                     Box::new(mounted) as Box<dyn Claimed>
                 });
@@ -2293,7 +2310,7 @@ impl Setup<'_> {
             abi::v2::Place::Overlay(name) => {
                 let open: OverlayFn = Rc::new(move |host: &dyn Host, frame: &View| {
                     let hold = |holder: &interact::Owner| holder.hold_in(frame.clone());
-                    let mounted = mount(host, (&overlay_key, ""), &SlotInput::default(), Rc::new(()), &hold);
+                    let mounted = mount(host, (&overlay_key, ""), (&SlotInput::default(), None), Rc::new(()), &hold);
                     frame.add(&mounted.root());
                     Some(Box::new(mounted) as Box<dyn Claimed>)
                 });
@@ -2356,7 +2373,9 @@ struct Registration {
     continues: Option<u64>,
     /// A call of the activation that panicked, if one did.
     failure: Option<ErrorFn>,
-    claims: Vec<(Placement, ClaimRender)>,
+    /// The plugin's owner in the slot tree, once it claims, and its claims there.
+    slots: Option<opentui::slot::Owner<SlotInput, Box<dyn Claimed>>>,
+    claims: Vec<opentui::slot::ClaimId>,
     routes: Vec<(String, RouteRender)>,
     /// The panel surfaces, each mounting into the panel the host shows.
     panels: Vec<(String, PanelRender)>,
@@ -2381,6 +2400,11 @@ impl Registration {
     }
 
     fn dispose(self) {
+        if let Some(owner) = &self.slots {
+            for claim in &self.claims {
+                owner.unclaim(*claim);
+            }
+        }
         self.disposers.into_iter().rev().for_each(Disposer::dispose);
         self.cleanups.into_iter().rev().for_each(|cleanup| cleanup());
     }
@@ -2509,8 +2533,8 @@ pub struct Registry {
     activations: Cell<u64>,
     /// The last activation's generation ([`Registry::live`]).
     generations: Cell<u64>,
-    /// The slot paths mounted now, which claims resolve against.
-    live: Rc<slot::Live>,
+    /// The slot tree: an owner per plugin, with the claims of its running activation.
+    slots: Rc<Slots>,
     monitor: Rc<contain::Monitor>,
     /// What names a target that is not loaded in place of its path: its package's name.
     labels: RefCell<HashMap<String, String>>,
@@ -2548,7 +2572,7 @@ impl Registry {
             directives: RefCell::new(directives),
             activations: Cell::new(0),
             generations: Cell::new(0),
-            live: Rc::default(),
+            slots: Slots::new(),
             monitor: Rc::new(contain::Monitor::new(contain::Limits::from_env())),
             labels: RefCell::default(),
         }
@@ -2926,65 +2950,32 @@ impl Registry {
         active.chain(unloaded).collect()
     }
 
-    /// Mounts slot `path` into `parent`: the claims before it, prepended to it, `content` (the host's own,
-    /// unless a claim replaces it), the claims appended to it, and after it. TS's `<Slot>` is a fragment, so
-    /// every part goes straight into `parent`. Claims resolve against the slots mounted now: a claim on a slot inside
-    /// this one that is not mounted is appended here until that slot mounts, and moves as soon as it does.
-    pub fn mount(
-        &self,
-        host: &dyn Host,
-        parent: &View,
-        path: &str,
-        input: &SlotInput,
-        content: impl FnOnce(&View),
-    ) -> SlotMount {
-        let mounted = self.live.mount(path);
-        // The claims that degraded onto an ancestor while this slot was missing leave it before they show here.
-        settle(host, &self.live);
-        let mut slot = SlotMount { claims: Vec::new(), mounted: Some(mounted), nested: None };
-        let snapshot = Rc::new(self.claims());
-        let (claims, renders) = &*snapshot;
-        let placed = resolve(&self.live, claims).placed.remove(path).unwrap_or_default();
-        let mut render = |indices: &[usize]| {
-            for &index in indices {
-                let claim = renders[index](host, input);
-                parent.add(&claim.root());
-                slot.claims.push(claim);
+    /// Mounts slot `path`, which shows the claims before it, prepended to it, [`SlotMount::content`] (the host's own,
+    /// unless a claim replaces it), the claims appended to it, and after it. The host puts it in a parent; it has no
+    /// box, as TS's `<Slot>` is a fragment.
+    pub fn mount(&self, host: &dyn Host, path: &str, input: &SlotInput) -> SlotMount {
+        // A plugin that panicked draws empty; its claims show nowhere again.
+        for plugin in self.plugins.borrow().iter() {
+            if plugin.active.as_ref().is_some_and(|(_, registration)| registration.panicked()) {
+                self.slots.owner(&plugin.definition.id).reset();
             }
-        };
-        render(&placed.before);
-        if let Some(index) = placed.replace {
-            render(&[index]);
-            render(&placed.after);
-            return slot;
         }
-        render(&placed.prepend);
-        content(parent);
-        // The claims appended here change only when a claim targets a slot inside this one.
-        if !claims.iter().any(|claim| claim.kind != Kind::Replace && slot::contains(path, &claim.target)) {
-            render(&placed.append);
-            render(&placed.after);
-            return slot;
-        }
-        let marker = View::new(host.app()).visible(false);
-        parent.add(&marker);
-        let after = placed.after.clone();
-        let nested = Rc::new(Nested {
-            parent: parent.clone(),
-            marker,
-            path: path.to_owned(),
-            live: self.live.clone(),
-            input: input.clone(),
-            claims: snapshot.clone(),
-            appended: RefCell::default(),
-            seen: Cell::new(0),
-            busy: Cell::new(false),
-        });
-        self.live.follow(Rc::downgrade(&nested) as Weak<dyn Any>);
-        settle(host, &self.live);
-        render(&after);
-        slot.nested = Some(nested);
-        slot
+        SlotMount(self.slots.mount(host.app(), path, input.clone()))
+    }
+
+    /// Runs `f`, which mounts slots, and settles once when it ends: a parent mounts before the slots inside it
+    /// without showing their claims on the way.
+    pub fn batch<T>(&self, f: impl FnOnce() -> T) -> T {
+        self.slots.batch(f)
+    }
+
+    /// Puts the plugins' owners in the slot tree in activation order.
+    fn order_slots(&self) {
+        let plugins = self.plugins.borrow();
+        let mut active: Vec<_> =
+            plugins.iter().filter_map(|plugin| Some((plugin.active.as_ref()?.0, plugin))).collect();
+        active.sort_by_key(|(order, _)| *order);
+        self.slots.order(&active.iter().map(|(_, plugin)| plugin.definition.id.as_str()).collect::<Vec<_>>());
     }
 
     /// Whether activation `generation` of plugin `id` is the one that runs, and has not failed: what it asked the host
@@ -3137,6 +3128,7 @@ impl Registry {
             Ok(active) => (plugin.place, plugin.active, plugin.failed) = (Some(active.0), Some(active), None),
             Err(error) => plugin.failed = Some(error),
         });
+        self.order_slots();
         error
     }
 
@@ -3153,8 +3145,10 @@ impl Registry {
         self.generations.set(generation);
         let registration = Registration { generation, ..Registration::default() };
         let artifact = definition.target().zip(definition.digest.as_deref());
-        let mut setup = Setup { host, id: &definition.id, registration, monitor: &self.monitor, artifact };
-        if let Err(error) = (definition.setup)(&mut setup) {
+        let (id, slots) = (&definition.id, &self.slots);
+        let mut setup = Setup { host, id, slots, registration, monitor: &self.monitor, artifact, error: None };
+        let result = (definition.setup)(&mut setup).and_then(|()| setup.error.take().map_or(Ok(()), Err));
+        if let Err(error) = result {
             setup.registration.dispose();
             return Err(error);
         }
@@ -3182,11 +3176,6 @@ impl Registry {
     fn with_plugin<T>(&self, id: &str, f: impl FnOnce(&mut Plugin) -> T) -> Option<T> {
         let mut plugins = self.plugins.borrow_mut();
         plugins.iter_mut().find(|plugin| plugin.definition.id == id).map(f)
-    }
-
-    /// Every active claim in activation order, and its renders.
-    fn claims(&self) -> (Vec<Placement>, Vec<ClaimRender>) {
-        self.by_activation(|registration| &registration.claims).into_iter().unzip()
     }
 
     /// The `part` of every active registration in activation order, cloned so no borrow outlives the call.
@@ -3251,134 +3240,66 @@ impl RouteMount {
     }
 }
 
-/// A mounted slot's claims. The owner of the slot syncs it with each change batch.
-#[derive(Default)]
-pub struct SlotMount {
-    claims: Vec<Box<dyn Claimed>>,
-    mounted: Option<slot::Mounted>,
-    /// The claims appended to a slot that others may degrade onto, kept in step with the mounted slots.
-    nested: Option<Rc<Nested>>,
+type Slots = opentui::slot::Tree<SlotInput, Box<dyn Claimed>>;
+/// The slot a claim renders into, which its mount keeps to nest slots inside it.
+pub(crate) type WeakSlot = opentui::slot::WeakSlot<SlotInput, Box<dyn Claimed>>;
+
+impl opentui::slot::Mount<SlotInput> for Box<dyn Claimed> {
+    fn root(&self) -> AnyWidget {
+        Claimed::root(&**self).as_any()
+    }
+
+    fn set_input(&self, input: &SlotInput) -> bool {
+        Claimed::set_input(&**self, input)
+    }
+}
+
+/// A mounted slot: a widget with no box of its own. The owner of the slot puts it in a parent and syncs it with each
+/// change batch; its path stays mounted while the widget lives.
+#[derive(Clone)]
+pub struct SlotMount(opentui::slot::Slot<SlotInput, Box<dyn Claimed>>);
+
+impl Widget for SlotMount {
+    fn element(&self) -> &opentui::widget::Element {
+        self.0.element()
+    }
 }
 
 impl SlotMount {
-    /// Draws what `changed` changed, `None` when a change batch changed nothing, and settles the claims that moved.
-    pub fn sync(&self, host: &dyn Host, changed: Option<&abi::Changed>) {
-        if let Some(changed) = changed {
-            self.claims.iter().for_each(|claim| claim.sync(host, changed));
-            if let Some(nested) = &self.nested {
-                let busy = nested.busy.replace(true);
-                nested.appended.borrow().iter().for_each(|(_, claim)| claim.sync(host, changed));
-                nested.busy.set(busy);
-            }
-        }
-        if let Some(live) = self.live() {
-            settle(host, live);
-        }
+    /// The host's own widgets, which a claim that replaces the slot takes the place of.
+    pub fn content(&self) -> &opentui::widget::Fragment {
+        self.0.content()
     }
 
-    /// The mounted slots this one counts in, if it is mounted.
-    pub(crate) fn live(&self) -> Option<&Rc<slot::Live>> {
-        self.mounted.as_ref().map(slot::Mounted::live)
+    /// Mounts slot `path` inside this one, whose path it extends.
+    pub fn mount(&self, path: &str, input: &SlotInput) -> Result<SlotMount, opentui::slot::MountError> {
+        self.0.mount(path, input.clone()).map(SlotMount)
+    }
+
+    /// Gives every claim `input`, unless it is the input the slot has.
+    pub fn set_input(&self, input: &SlotInput) {
+        self.0.set_input(input.clone());
+    }
+
+    /// Draws what `changed` changed; `None` when a change batch changed nothing.
+    pub fn sync(&self, host: &dyn Host, changed: Option<&abi::Changed>) {
+        if let Some(changed) = changed {
+            self.0.each(|claim| claim.sync(host, changed));
+        }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.claims.is_empty() && self.nested.as_ref().is_none_or(|nested| nested.appended.borrow().is_empty())
+        self.0.is_empty()
     }
 
     /// Takes the host's theme in place: each claim keeps its widgets, its mount and their state. False when a claim
     /// cannot, so the owner mounts the slot again.
     pub fn restyle(&self, host: &dyn Host) -> bool {
         // Every claim restyles, also after one that cannot: a count, not `all`, which would stop there.
-        let mut failed = self.claims.iter().filter(|claim| !claim.restyle(host)).count();
-        if let Some(nested) = &self.nested {
-            failed += nested.appended.borrow().iter().filter(|(_, claim)| !claim.restyle(host)).count();
-        }
-        let done = failed == 0;
-        if let Some(live) = self.live() {
-            settle(host, live);
-        }
-        done
+        let mut failed = 0;
+        self.0.each(|claim| failed += usize::from(!claim.restyle(host)));
+        failed == 0
     }
-}
-
-/// The claims appended to a mounted slot, in claim order after a hidden marker that follows its content. A claim on a
-/// slot inside it shows here while that slot is not mounted.
-struct Nested {
-    parent: View,
-    marker: View,
-    path: String,
-    live: Rc<slot::Live>,
-    input: SlotInput,
-    /// The claims and their renders as of the mount, which a change of plugins mounts again.
-    claims: Rc<(Vec<Placement>, Vec<ClaimRender>)>,
-    /// The mounted ones, by claim index.
-    appended: RefCell<Vec<(usize, Claim)>>,
-    /// The [`slot::Live::version`] the appended claims follow.
-    seen: Cell<u64>,
-    /// A refresh or a sync of the appended claims runs; it settles them once it is done.
-    busy: Cell<bool>,
-}
-
-impl Nested {
-    /// Mounts the claims appended here that are not, and drops the ones that are no longer, one at a time in claim
-    /// order: a claim that mounts a slot inside this one takes the claims on that slot along before they show here.
-    fn refresh(&self, host: &dyn Host) {
-        if self.busy.get() || self.seen.get() == self.live.version() {
-            return;
-        }
-        self.busy.set(true);
-        // Each pass mounts one claim at most; the bound only guards against claims that keep mounting and dropping
-        // each other's slots.
-        for _ in 0..=self.claims.0.len() {
-            let version = self.live.version();
-            let wanted = resolve(&self.live, &self.claims.0).placed.remove(&self.path).unwrap_or_default().append;
-            let dropped: Vec<_> =
-                self.appended.borrow_mut().extract_if(.., |(index, _)| !wanted.contains(index)).collect();
-            dropped.iter().for_each(|(_, claim)| claim.root().detach());
-            // A dropped claim may take slots along.
-            drop(dropped);
-            if self.live.version() != version {
-                continue;
-            }
-            let appended = self.appended.borrow();
-            let Some(&index) = wanted.iter().find(|index| !appended.iter().any(|(known, _)| known == *index)) else {
-                self.seen.set(version);
-                break;
-            };
-            let at = appended.partition_point(|(known, _)| *known < index);
-            drop(appended);
-            let claim = self.claims.1[index](host, &self.input);
-            let marker = self.parent.children().iter().position(|child| child.is(&self.marker)).unwrap_or(0);
-            self.parent.insert(marker + 1 + at, &claim.root());
-            self.appended.borrow_mut().insert(at, (index, claim));
-        }
-        self.busy.set(false);
-    }
-}
-
-/// Moves the claims that degrade onto a mounted slot as the slots mounted now say, until they agree. A slot that
-/// mounts or goes calls it, as does a claim that drew again and so may have mounted or dropped the slots it nests.
-pub(crate) fn settle(host: &dyn Host, live: &slot::Live) {
-    for _ in 0..=slot::PATHS.len() {
-        let version = live.version();
-        // Only one behind the live paths has anything to do.
-        let behind = |follower: &dyn Any| follower.downcast_ref::<Nested>().is_some_and(|it| it.seen.get() != version);
-        for follower in live.followers(behind) {
-            if let Ok(nested) = follower.downcast::<Nested>() {
-                nested.refresh(host);
-            }
-        }
-        if live.version() == version {
-            return;
-        }
-    }
-}
-
-/// Resolves `claims` against the slots mounted now.
-fn resolve(live: &slot::Live, claims: &[Placement]) -> slot::Resolution {
-    let paths = live.paths();
-    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
-    slot::resolve(&paths, claims)
 }
 
 /// The `plugins` targets that name no plugin, in order: TypeScript plugins, or native builds for the loader.

@@ -31,19 +31,10 @@ import { useData } from "../context"
 import { useSources } from "../context/sources"
 import { turnSources } from "../sources/sources"
 import { SessionReadToolGroup, SessionUserMessage } from "../message/current-message"
-import {
-  FileChangeRuns,
-  fileRuns,
-  runDisclosureKey,
-  ScriptChanges,
-  ScriptOutputProvider,
-  taskAgentName,
-  type ScriptOutputPlacement,
-} from "../tools/tool-renderer"
+import { FileChangeRuns, fileRuns, runDisclosureKey, ScriptChanges, taskAgentName } from "../tools/tool-renderer"
 import { SessionRetry } from "../components/session-retry"
 import { SessionError } from "../components/session-error"
 import type { TimelineDetail } from "../timeline/detail"
-import { scriptOutputLayout } from "../timeline/script-output"
 import { TimelineRow, type PartRef } from "../timeline/timeline-row"
 import { userMessageRuns, userRunSpring } from "../timeline/user-runs"
 import { IDLE_TURN_PHASE, sameRef, viewTurnPhase } from "../timeline/turn-phase-machine"
@@ -338,6 +329,16 @@ export function createNextTimelineRowRenderer(input: {
       }
 
       result.set(ref.messageID, contents)
+    })
+
+    // Also resolve synthetic flattened execute calls and script errors referenced in this group.
+    refs.forEach((ref) => {
+      const contents = result.get(ref.messageID)
+
+      if (!contents || contents.has(ref.partID)) return
+      const resolved = resolveContent(input.projection.messageByID().get(ref.messageID), ref.partID)
+
+      if (resolved) contents.set(ref.partID, resolved)
     })
 
     return result
@@ -1620,23 +1621,11 @@ export function createNextTimelineRowRenderer(input: {
     )
   }
 
-  // Where each script's Output row goes, from the rows: after its changes when they are drawn right after it.
-  const scriptOutput = createMemo(() =>
-    scriptOutputLayout(input.projection.rows(), input.projection.messageByID(), data.flag("full_codemode")),
-  )
-
-  const scriptPlacement: ScriptOutputPlacement = {
-    afterChanges: (partID) => scriptOutput().afterChanges.has(partID),
-    outputAfter: (fileID) => scriptOutput().outputAfter.get(fileID),
-  }
-
   function Row(props: { row: Accessor<TimelineRow.TimelineRow>; onSizeChange?: () => void }) {
     return (
-      <ScriptOutputProvider value={scriptPlacement}>
-        <Show when={TimelineRow.key(props.row())} keyed>
-          {(_key) => render(props.row, props.onSizeChange)}
-        </Show>
-      </ScriptOutputProvider>
+      <Show when={TimelineRow.key(props.row())} keyed>
+        {(_key) => render(props.row, props.onSizeChange)}
+      </Show>
     )
   }
 
