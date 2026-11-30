@@ -1,0 +1,54 @@
+---
+title: "Remote machines"
+description: "Invite a worker to an OpenCode server, check its connection, or remove its pairing."
+---
+
+A remote machine lets OpenCode use files and processes on a worker, for example
+`gpu:/work/train.py`. Enable the experimental `machines` flag on the server
+that will own the pairing:
+
+```jsonc title="opencode.jsonc"
+{
+  "experimental": { "machines": true }
+}
+```
+
+## Invite a worker
+
+Use a running server, such as the background service. Create an invitation
+with a name for the worker:
+
+```bash
+opencode machine add gpu
+```
+
+Give the one-time join string to the worker before it expires. The command
+shows which addresses the worker can use. If it only lists loopback addresses,
+supply a server URL the worker can reach:
+
+```bash
+opencode machine add gpu --url https://dev.example.com
+```
+
+## Check the connection
+
+List machines and their connection status on the same server:
+
+```bash
+opencode machine list
+```
+
+## Replace or remove a worker
+
+To move an existing name to a different worker, issue a replacement invitation.
+The old worker loses access when the new worker joins:
+
+```bash
+opencode machine add gpu --replace
+```
+
+To remove the pairing:
+
+```bash
+opencode machine remove gpu
+```

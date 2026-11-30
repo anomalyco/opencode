@@ -91,6 +91,7 @@ export const docsSections: DocsSection[] = [
           { title: "TUI", slug: "cli/tui" },
           { title: "Settings", slug: "cli/config" },
           { title: "Web", slug: "cli/web" },
+          { title: "Remote machines", slug: "cli/machines" },
           { title: "Providers", slug: "cli/providers" },
           { title: "Commands", slug: "cli/commands" },
           { title: "ACP", slug: "cli/acp" },
