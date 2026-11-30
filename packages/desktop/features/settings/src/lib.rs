@@ -579,8 +579,10 @@ pub fn set_notify(host: &mut dyn SettingsHost, kind: NotifyKind, on: bool) {
     change_settings(host, |s| s.notify.set(kind, on));
 }
 
-pub fn set_scheme(host: &mut dyn SettingsHost, scheme: Scheme) {
+pub fn set_scheme(host: &mut dyn SettingsHost, scheme: Scheme, tx: &mut Tx) {
+    tx.instant();
     change_settings(host, |s| s.scheme = scheme);
+    tx.set_color_scheme(scheme.color_scheme());
 }
 
 pub fn set_terminal_placement(host: &mut dyn SettingsHost, placement: DockPlacement, tx: &mut Tx) {

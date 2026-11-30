@@ -200,6 +200,10 @@ impl SettingsHost for App {
         App::set_pinch_zoom(self, on, tx);
     }
 
+    fn set_scheme(&mut self, scheme: Scheme, tx: &mut Tx) {
+        App::set_scheme(self, scheme, tx);
+    }
+
     fn set_theme(&mut self, id: &str, tx: &mut Tx) {
         App::set_theme(self, id, tx);
     }

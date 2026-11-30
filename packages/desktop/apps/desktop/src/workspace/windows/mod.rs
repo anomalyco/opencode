@@ -332,6 +332,29 @@ pub fn wake_all_windows() {
     }
 }
 
+/// Syncs `settings.scheme` and the native window color scheme across every other open host window.
+pub fn sync_color_scheme(exclude_id: &str, scheme: crate::settings::Scheme) {
+    let color_scheme = scheme.color_scheme();
+    let others: Vec<AppHandle<App>> = OPEN.with(|o| {
+        o.borrow()
+            .iter()
+            .filter(|w| w.id != exclude_id && w.life != life::Life::Kept)
+            .map(|w| w.app.clone())
+            .collect()
+    });
+    for app in others {
+        app.update_if(move |s, tx| {
+            if s.settings.scheme == scheme {
+                return false;
+            }
+            s.settings.scheme = scheme;
+            tx.set_color_scheme(color_scheme);
+            tx.instant();
+            true
+        });
+    }
+}
+
 /// Window `id`'s native handle, while it's open (a kept window has closed: its frame was saved
 /// as it did).
 pub fn handle(id: &str) -> Option<WindowHandle> {

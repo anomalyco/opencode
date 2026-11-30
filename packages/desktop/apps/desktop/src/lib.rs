@@ -221,7 +221,7 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
 /// The app as it runs: its history, its storybook (⌘⇧D), its window chrome, and Rune's native
 /// Metal backend (`RUNE_GPU_BACKEND=wgpu` draws with wgpu again, no rebuild).
 pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
-    let app = rune::App::new(spec);
+    let app = rune::App::new(spec).color_scheme(appearance::launch_color_scheme());
     // Office pages draw their Vello scenes into effect slots, and the new-session Easter egg its
     // pins and lodger; a window without one draws as Rune's default frame does.
     let app = app.compositor(compositor::AppCompositor::default());

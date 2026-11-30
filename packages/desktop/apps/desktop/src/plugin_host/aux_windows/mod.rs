@@ -583,6 +583,7 @@ fn render_entry(app: &mut App, plugin: &str, id: &str, force: bool) -> bool {
         p.theme,
         p.generation,
         p.dark,
+        app.settings.scheme,
         cx::stamp(app, &reads),
         &title,
         focused,
@@ -631,6 +632,7 @@ fn render_entry(app: &mut App, plugin: &str, id: &str, force: bool) -> bool {
         app_h.update(move |aux: &mut App, tx: &mut Tx| {
             aux.settings.theme = theme;
             aux.settings.scheme = scheme;
+            tx.set_color_scheme(scheme.color_scheme());
             if let Some(cfg) = aux.kernel.slots.try_get_mut(&AUX_HOST).and_then(|s| s.config.as_mut()) {
                 cfg.generation = generation;
             }

@@ -254,6 +254,13 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
         self.settings_mut().pinch_zoom = on;
         crate::persist_settings_diff(self.persists(), &before, self.settings());
     }
+    fn set_scheme(&mut self, scheme: crate::types::Scheme, tx: &mut Tx) {
+        tx.instant();
+        let before = self.settings().to_json();
+        self.settings_mut().scheme = scheme;
+        crate::persist_settings_diff(self.persists(), &before, self.settings());
+        tx.set_color_scheme(scheme.color_scheme());
+    }
     fn set_theme(&mut self, id: &str, tx: &mut Tx) {
         tx.instant();
         let all = opencode_ui::themes::all();

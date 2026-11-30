@@ -69,6 +69,24 @@ pub fn launch_families() -> (&'static str, &'static str) {
     (Box::leak(sans.into_boxed_str()), Box::leak(mono.into_boxed_str()))
 }
 
+/// The native window color scheme a window opens with: saved settings (or the default `System`
+/// for fixture, demo, and non-live headless runs), with `--scheme` applied as [`apply_args`]
+/// applies it.
+pub fn launch_color_scheme() -> rune::ColorScheme {
+    crate::init_features();
+    let scheme = if let Some(name) = crate::arg("--scheme") {
+        crate::settings::Scheme::parse(&name)
+    } else if crate::arg("--fixture").is_some()
+        || crate::demo::requested()
+        || (crate::headless() && !crate::flag("--live") && !crate::launch::deferred())
+    {
+        crate::settings::Scheme::default()
+    } else {
+        crate::settings::load().scheme
+    };
+    scheme.color_scheme()
+}
+
 /// `--ui-font <name>` and `--code-font <name>` pick a row's font by name ("SF Pro").
 fn apply_font_args(settings: &mut crate::settings::Settings) {
     if let Some(name) = crate::arg("--ui-font") {

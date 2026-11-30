@@ -38,6 +38,16 @@ impl Scheme {
     pub fn parse(name: &str) -> Scheme {
         Self::ALL.into_iter().find(|s| s.name() == name).unwrap_or_default()
     }
+
+    /// Maps this preference to Rune's native window color scheme (`App::color_scheme`,
+    /// `Tx::set_color_scheme`).
+    pub const fn color_scheme(self) -> rune::ColorScheme {
+        match self {
+            Self::System => rune::ColorScheme::System,
+            Self::Light => rune::ColorScheme::Light,
+            Self::Dark => rune::ColorScheme::Dark,
+        }
+    }
 }
 
 /// Where the tabs live (`settings.json`'s `"tabLayout"`).
