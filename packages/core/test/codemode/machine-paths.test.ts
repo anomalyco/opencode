@@ -43,11 +43,14 @@ const run = async (
   return JSON.parse(result.output)
 }
 
-/** In-memory files under Windows paths: the memory driver keys its nodes with POSIX separators. */
+/**
+ * In-memory files under Windows paths: the memory driver keys its nodes with POSIX separators. A rooted path without a
+ * drive (`\repo`) sits on the current drive, so on a Windows host `/repo` and `C:\repo` name the same file.
+ */
 const windowsDriver = (): Environment.Driver => {
   const memory = Environment.makeMemoryDriver()
   const files = Environment.makeFiles(memory)
-  const at = (value: string) => win32.normalize(value).replaceAll("\\", "/")
+  const at = (value: string) => win32.resolve(value).replaceAll("\\", "/")
   return {
     spawner: memory.spawner,
     overrides: {

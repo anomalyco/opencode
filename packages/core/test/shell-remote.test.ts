@@ -897,11 +897,16 @@ describe("Shell unified lifecycle and remote output capture", () => {
         const shell = yield* Shell.Service
         const hostEnv = yield* Environment.Service
         const info = yield* Effect.provideService(
-          shell.create({
-            shell: "/bin/sh",
-            command: "printf local-ok",
-            environment: hostEnv,
-          }),
+          // A real local shell: Windows has no `/bin/sh`, so run PowerShell there.
+          shell.create(
+            process.platform === "win32"
+              ? {
+                  shell: Bun.which("pwsh") ?? "powershell.exe",
+                  command: "[Console]::Out.Write('local-ok')",
+                  environment: hostEnv,
+                }
+              : { shell: "/bin/sh", command: "printf local-ok", environment: hostEnv },
+          ),
           Environment.CurrentWorkingDirectory,
           { absolute: AbsolutePath.make("/remote/repo"), environment: remoteEnv },
         )
