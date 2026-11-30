@@ -715,6 +715,187 @@ fn a_video_keeps_its_settings_through_the_pip() {
     }
 }
 
+/// Replaces `dir` in every string of `value` with `<state>`, so two runs in their own directories compare.
+fn normalized(value: &Value, dir: &std::path::Path) -> Value {
+    let text = value.to_string().replace(&dir.to_string_lossy().into_owned(), "<state>");
+    serde_json::from_str(&text).unwrap()
+}
+
+/// History and the stash keep a prompt's videos as files under the state directory, named for their content, and a
+/// server's file with its origin, as TypeScript does.
+#[test]
+fn kept_prompts_match_typescript() {
+    if support::ts_root().is_none() {
+        return;
+    }
+    let mut rng = Rng::new(29);
+    let videos = ["AAAA", "AAEC", "ZGF0YQ=="];
+    for _ in 0..40 {
+        let files: Vec<Value> = (0..1 + rng.below(4))
+            .map(|_| match rng.below(6) {
+                0 => {
+                    let mut file = json!({ "uri": "file:///srv/a.mp4", "mime": "video/mp4" });
+                    match rng.below(3) {
+                        0 => file["server"] = json!("http://old:1"),
+                        1 => file["server"] = Value::Null,
+                        _ => {}
+                    }
+                    file
+                }
+                1 => json!({ "uri": "file:///srv/b.mp4", "mime": "video/mp4", "mention": { "text": "@b" } }),
+                2 => {
+                    let mime = *rng.pick(&["video/mp4", "video/quicktime", "video/x-odd+1", "VIDEO/MP4"]);
+                    let mut file = json!({ "uri": format!("data:{mime};base64,{}", rng.pick(&videos)), "mime": mime });
+                    match rng.below(3) {
+                        0 => file["path"] = json!("/home/me/clip.mp4"),
+                        1 => file["path"] = json!(""),
+                        _ => {}
+                    }
+                    file
+                }
+                3 => json!({ "uri": "data:image/png;base64,iVBO", "mime": "image/png" }),
+                4 => {
+                    json!({ "uri": "file:///home/me/kept.mov", "path": "/home/me/kept.mov", "mime": "video/quicktime" })
+                }
+                _ => json!({ "uri": "data:video/mp4,notbase64", "mime": "video/mp4" }),
+            })
+            .collect();
+        let prompt = json!({ "text": "x", "pasted": [], "files": files });
+        let (rust, ts) = (opencode_util::temp::tempdir().unwrap(), opencode_util::temp::tempdir().unwrap());
+        let server = "http://127.0.0.1:4096";
+        let actual = opencode_tui::prompt::media::persistable(&prompt, rust.path(), server);
+        let expected =
+            &typescript("persist", &[json!({ "prompt": prompt, "state": ts.path(), "server": server })]).unwrap()[0];
+        assert_eq!(normalized(&actual, rust.path()), normalized(&expected["prompt"], ts.path()), "{prompt}");
+        let names = |dir: &TempDir| -> Value {
+            let mut names: Vec<String> = std::fs::read_dir(dir.path().join("prompt-media"))
+                .map(|entries| entries.map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect())
+                .unwrap_or_default();
+            names.sort();
+            json!(names)
+        };
+        assert_eq!(names(&rust), expected["files"], "{prompt}");
+    }
+}
+
+/// Pruning kept videos leaves exactly what TypeScript's leaves: the ones history or the stash names, and the young.
+#[test]
+fn prompt_media_pruning_matches_typescript() {
+    if support::ts_root().is_none() {
+        return;
+    }
+    let mut rng = Rng::new(31);
+    for _ in 0..20 {
+        let (rust, ts) = (opencode_util::temp::tempdir().unwrap(), opencode_util::temp::tempdir().unwrap());
+        let now = std::time::SystemTime::now();
+        let names: Vec<String> = (0..rng.below(6)).map(|index| format!("{index:064}.mp4")).collect();
+        let named: Vec<&String> = names.iter().filter(|_| rng.below(2) == 0).collect();
+        let history = named.iter().map(|name| format!("{{\"text\":\"{name}\",\"pasted\":[]}}\n")).collect::<String>();
+        let stash_file = rng.below(3);
+        for dir in [&rust, &ts] {
+            let media = dir.path().join("prompt-media");
+            std::fs::create_dir_all(&media).unwrap();
+            for (index, name) in names.iter().enumerate() {
+                let file = media.join(name);
+                std::fs::write(&file, b"v").unwrap();
+                let age = if index % 2 == 0 { Duration::from_secs(2 * 86400) } else { Duration::from_secs(3600) };
+                std::fs::File::options().write(true).open(&file).unwrap().set_modified(now - age).unwrap();
+            }
+            std::fs::write(dir.path().join("prompt-history.jsonl"), &history).unwrap();
+            match stash_file {
+                0 => std::fs::write(dir.path().join("prompt-stash.jsonl"), "").unwrap(),
+                1 => std::fs::create_dir(dir.path().join("prompt-stash.jsonl")).unwrap(),
+                _ => {}
+            }
+        }
+        opencode_tui::prompt::media::prune_prompt_media(rust.path(), now);
+        let expected = typescript("prompts", &[json!({ "state": ts.path() })]).unwrap();
+        let mut left: Vec<String> = std::fs::read_dir(rust.path().join("prompt-media"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(json!(left), expected[0], "names {names:?}, history names {named:?}, stash {stash_file}");
+    }
+}
+
+/// A submit leaves out exactly the files TypeScript reads again from a local path, or drops as another server's.
+#[test]
+fn kept_attachments_match_typescript() {
+    let mut rng = Rng::new(37);
+    let server = "http://127.0.0.1:4096";
+    let files: Vec<Value> = (0..300)
+        .map(|_| {
+            let mut file = json!({ "uri": rng.pick(&["file:///a.mp4", "data:video/mp4;base64,AA", "file:///b.png"]) });
+            match rng.below(3) {
+                0 => file["path"] = json!("/p/a.mp4"),
+                1 => file["path"] = json!(""),
+                _ => {}
+            }
+            match rng.below(4) {
+                0 => file["server"] = json!(server),
+                1 => file["server"] = json!("http://other:1"),
+                2 => file["server"] = json!(""),
+                _ => {}
+            }
+            file
+        })
+        .collect();
+    for local in [true, false] {
+        let Some(expected) = typescript("keep", &[json!({ "files": files, "local": local, "server": server })]) else {
+            return;
+        };
+        for (file, kept) in files.iter().zip(expected[0].as_array().unwrap()) {
+            let (_, dropped) = opencode_tui::prompt::media::sendable(&json!({ "files": [file] }), local, server);
+            assert_eq!(json!(!dropped.is_empty()), *kept, "{file} local {local}");
+        }
+    }
+}
+
+/// A paste of attachable files that a video takes over the limit stays text and names that video, as TypeScript's.
+#[test]
+fn oversized_pastes_match_typescript() {
+    if support::ts_root().is_none() {
+        return;
+    }
+    let dir = opencode_util::temp::tempdir().unwrap();
+    let sizes = [
+        ("small.mp4", 1u64 << 20),
+        ("big.mp4", 14 << 20),
+        ("huge.png", 19 << 20),
+        ("a.png", 2 << 20),
+        ("b.MOV", 6 << 20),
+        ("notes.txt", 10),
+    ];
+    for (name, size) in sizes {
+        std::fs::File::create(dir.path().join(name)).unwrap().set_len(size).unwrap();
+    }
+    let path = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+    let mut rng = Rng::new(41);
+    let names = ["small.mp4", "big.mp4", "huge.png", "a.png", "b.MOV", "notes.txt", "missing.mp4"];
+    let pastes: Vec<String> = (0..120)
+        .map(|_| {
+            (0..1 + rng.below(4))
+                .map(|_| {
+                    let file = path(rng.pick(&names));
+                    match rng.below(3) {
+                        0 => format!("'{file}'"),
+                        1 => format!("file://{file}"),
+                        _ => file,
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect();
+    let cases: Vec<Value> = pastes.iter().map(|text| json!({ "text": text })).collect();
+    let expected = typescript("oversized", &cases).unwrap();
+    for (text, expected) in pastes.iter().zip(expected) {
+        let actual = opencode_ui::prompt_input::attach::oversized_video(text, cfg!(windows));
+        assert_eq!(json!(actual), expected, "{text}");
+    }
+}
+
 fn file(name: &str, mime: &str, data: &str) -> Value {
     json!({ "type": "file", "uri": format!("data:{mime};base64,{data}"), "mime": mime, "name": name })
 }

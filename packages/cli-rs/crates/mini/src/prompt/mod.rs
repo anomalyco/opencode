@@ -1300,7 +1300,7 @@ impl Inner {
     fn paste_text(self: &Rc<Self>, text: String) {
         let normalized = strip_ansi_sequences(&text).replace("\r\n", "\n").replace('\r', "\n");
         let windows = cfg!(windows);
-        if self.state.borrow().shell || !attach::may_attach(normalized.trim(), windows) {
+        if self.state.borrow().shell || !attach::may_attach(normalized.trim(), windows, false) {
             self.state.borrow_mut().pasting = false;
             self.textarea.insert(&normalized);
             self.pasted();
@@ -1309,7 +1309,7 @@ impl Inner {
         let input = normalized.clone();
         let before = self.textarea.text();
         self.app.spawn(
-            async move { tokio::task::spawn_blocking(move || attach::resolve(&input, windows)).await.ok().flatten() },
+            async move { tokio::task::spawn_blocking(move || attach::resolve(&input, windows, false)).await.ok().flatten() },
             bind!(self, |inner, _, resolved| {
                 inner.state.borrow_mut().pasting = false;
                 if inner.textarea.text() != before {
