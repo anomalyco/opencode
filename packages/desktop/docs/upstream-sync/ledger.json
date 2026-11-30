@@ -5,7 +5,7 @@
   "upstream_head": "45577dc99fcddb4a0b8bf351f8b945b75b03fe27",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "59d619ddb5",
+  "rune_desktop_head": "b6802cf379",
   "post_1114_commit_count": 956,
   "post_1114_in_ledger": 353,
   "post_1114_skipped": 603,
@@ -9463,7 +9463,7 @@
       "summary": "Adds typeof window === undefined SSR guards to retainOpenGesture and releaseOpenGesture in packages/ui/src/context/overlay-focus.tsx so Console site prerendering mounts selects and menus without throwing.",
       "size": "XS",
       "status": "not applicable",
-      "status_evidence": "Not applicable to Rune desktop: adds two SSR guards (if (typeof window === 'undefined') return) in packages/ui/src/context/overlay-focus.tsx:36,44 (+ unit test) for SolidJS server-side rendering of the Console site; zero desktop runtime change.",
+      "status_evidence": "Not applicable to Rune desktop: adds two SSR guards (if (typeof window === 'undefined') return) in packages/ui/src/context/overlay-focus.tsx:36,44 (+ unit test) for SolidJS server-side rendering of the Console site; zero desktop runtime change. [verified-hunks]",
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
