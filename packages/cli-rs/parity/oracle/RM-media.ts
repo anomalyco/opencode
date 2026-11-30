@@ -12,11 +12,19 @@
 //     mentions    [{text, directory, home?}]       mentionedVideos, as [[file, mime]]
 //     replies     [{messages, location, home?, existing}]  collectSessionMedia with the files in existing, as collect
 //     prune       [{directory, bytes}]             pruneMediaFiles with that byte budget and the default ages
+//     persist     [{prompt, state, server}]        persistablePrompt, then the names under <state>/prompt-media
+//     keep        [{files, local, server}]         which files isKeptAttachment marks
+//     oversized   [{text}]                         oversizedPastedVideo on this platform
+//     prompts     [{state}]                        prunePromptMedia, then the names left
 const root = process.argv[2]
 const model = await import(`${root}/packages/tui/src/component/media/model.ts`)
 const tile = await import(`${root}/packages/tui/src/component/media/tile.tsx`)
 const file = await import(`${root}/packages/tui/src/component/media/file.ts`)
+const history = await import(`${root}/packages/tui/src/prompt/history.tsx`)
+const attachment = await import(`${root}/packages/tui/src/component/prompt/local-attachment.ts`)
 const input = (await Bun.stdin.json()) as { kind: string; cases: any[] }
+const names = async (directory: string) =>
+  (await Array.fromAsync(new Bun.Glob("*").scan({ cwd: directory, onlyFiles: true })).catch(() => [])).sort()
 
 const run: Record<string, (value: any) => unknown> = {
   kind: (value) => model.mediaKind(value.mime, value.name ?? undefined),
@@ -50,6 +58,17 @@ const run: Record<string, (value: any) => unknown> = {
         exists: (file: string) => value.existing.includes(file),
       })
       .map((item: Record<string, unknown>) => ({ id: item.id, mime: item.mime, uri: item.uri, name: item.name })),
+  persist: async (value) => {
+    const prompt = history.persistablePrompt(value.prompt, value.state, value.server)
+    return { prompt, files: await names(`${value.state}/prompt-media`) }
+  },
+  keep: (value) =>
+    value.files.map((file: any) => attachment.isKeptAttachment(file, value.local, value.server)),
+  oversized: async (value) => (await attachment.oversizedPastedVideo(value.text, process.platform)) ?? null,
+  prompts: async (value) => {
+    await history.prunePromptMedia(value.state)
+    return await names(`${value.state}/prompt-media`)
+  },
   prune: async (value) => {
     await file.pruneMediaFiles(value.directory, { ...file.MEDIA_FILE_LIMITS, bytes: value.bytes })
     return null

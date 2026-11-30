@@ -61,7 +61,7 @@ pub fn parse_prompt(value: &Value) -> Option<Value> {
 
 /// `isServerFile`, or `None` where it throws: a file that is not an object, a `uri` that is not a string, or a
 /// `mention` without a string `text`.
-fn server_file(file: &Value) -> Option<bool> {
+pub fn server_file(file: &Value) -> Option<bool> {
     let uri = file.as_object()?.get("uri")?.as_str()?;
     if !uri.starts_with("file:") || file.get("path").is_some_and(truthy) {
         return Some(false);
@@ -178,6 +178,13 @@ impl History {
 
     pub fn entries(&self) -> &[Value] {
         &self.entries
+    }
+
+    /// Puts `next` in the place of the last entry equal to `entry`.
+    pub fn replace(&mut self, entry: &Value, next: Value) {
+        if let Some(found) = self.entries.iter_mut().rev().find(|known| *known == entry) {
+            *found = next;
+        }
     }
 
     /// `append(item)` in memory: skips a repeat of the last entry and trims to the limit. Returns whether the
