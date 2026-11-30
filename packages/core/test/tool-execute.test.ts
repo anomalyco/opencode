@@ -16,7 +16,7 @@ import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import type { Info } from "@opencode/schema/tool"
-import { Context, Deferred, Effect, Fiber, Schema } from "effect"
+import { Cause, Context, Deferred, Effect, Fiber, Schema } from "effect"
 import { TestClock } from "effect/testing"
 import { codeModeServices } from "./fixture/codemode"
 import { location } from "./fixture/location"
@@ -224,6 +224,47 @@ test("foreign typed failures settle as Tool.Error at the untrusted boundary", as
   const error = await Effect.runPromise(execute(lying, {}, context).pipe(Effect.flip))
   expect(error).toBeInstanceOf(Tool.Error)
   expect(error.message).toBe("transport died")
+})
+
+test("permission settlements keep their reason through tool error wrappers", async () => {
+  const settlements = [
+    new Permission.BlockedError({
+      rules: [],
+      permission: "skill",
+      resources: ["private"],
+      reason: "Blocked by Acme's policy",
+    }),
+    new Permission.CorrectedError({ feedback: "Use the docs site instead" }),
+  ]
+  for (const settlement of settlements) {
+    for (const failure of [settlement, new Tool.Error({ message: "Unable to load skill private", error: settlement })]) {
+      const tool: Info = {
+        name: "settled",
+        description: "Fails with a permission settlement",
+        input: Schema.Struct({}),
+        execute: () => Effect.fail(failure) as never,
+      }
+      const error = await Effect.runPromise(execute(tool, {}, context).pipe(Effect.flip))
+      expect(error).toBeInstanceOf(Tool.Error)
+      expect(error.message).toBe(settlement.message)
+      expect(error.error).toBe(settlement)
+    }
+  }
+})
+
+test("permission hard declines remain defects at the settlement boundary", async () => {
+  const decline = new Permission.DeclinedError()
+  const tool: Info = {
+    name: "declined",
+    description: "Dies with a permission decline",
+    input: Schema.Struct({}),
+    execute: () => Effect.die(decline) as never,
+  }
+
+  const exit = await Effect.runPromiseExit(execute(tool, {}, context))
+
+  expect(exit._tag).toBe("Failure")
+  if (exit._tag === "Failure") expect(exit.cause).toEqual(Cause.die(decline))
 })
 
 test("execute rejects filesystem fetches", async () => {
