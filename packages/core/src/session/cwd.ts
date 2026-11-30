@@ -5,11 +5,9 @@ import { Database } from "../database/database.js"
 import { Environments } from "../environment/environments.js"
 import { Environment } from "../environment/index.js"
 import { EnvironmentPath } from "../environment/path.js"
-import { FileAccess } from "../file-access.js"
 import { Flag } from "../flag.js"
 import type { AbsolutePath } from "../schema.js"
 import { read, readStored, write, writeStored } from "./cwd-store.js"
-import { CwdError } from "./error.js"
 import type { SessionSchema } from "./schema.js"
 
 export { read, readStored, write, writeStored }
@@ -28,22 +26,6 @@ export const format = (cwd: Resolved, path: string, locationEnvironmentID: Envir
 export const describe = (cwd: Resolved, locationEnvironmentID: Environment.ID) => ({
   path: format(cwd, cwd.absolute, locationEnvironmentID),
   machine: cwd.environment.id === locationEnvironmentID ? undefined : cwd.environment.id,
-})
-
-/**
- * Experimental: resolves a typed cwd string in this Location (local path, paired machine, or sandbox path)
- * and verifies that the target exists and is a directory.
- */
-export const locate = Effect.fn("SessionCwd.locate")(function* (text: string) {
-  const access = yield* FileAccess.Service
-  const target = yield* access.resolve({ path: text, kind: "directory" })
-  const invalid = (message: string) => new CwdError({ cwd: text, message })
-  const type = yield* Environment.typeFollowing(target.environment.files, target.absolute).pipe(
-    Effect.catchTag("Environment.NotFound", () => Effect.fail(invalid(`Working directory does not exist: ${text}`))),
-    Effect.catchTag("Environment.Failed", () => Effect.fail(invalid(`Unable to read working directory: ${text}`))),
-  )
-  if (type !== "directory") return yield* invalid(`Working directory is not a directory: ${text}`)
-  return { absolute: target.absolute, environment: { id: target.environment.id } } satisfies Environment.Place
 })
 
 /**
