@@ -304,6 +304,18 @@ describe("FileAccess.resolve", () => {
     )
   })
 
+  test("resolves with the given path rules, so a POSIX workspace stays POSIX on any host", () => {
+    expect(FileAccess.resolvePath("/workspace", "sub/file.ts", "/home/sandbox", path.posix)).toBe(
+      "/workspace/sub/file.ts",
+    )
+    expect(FileAccess.resolvePath("/workspace", "~/notes.md", "/home/sandbox", path.posix)).toBe(
+      "/home/sandbox/notes.md",
+    )
+    expect(FileAccess.resolvePath("/workspace", "/c/Users/notes.md", "/home/sandbox", path.posix)).toBe(
+      "/c/Users/notes.md",
+    )
+  })
+
   it.live("resolves a tilde path as an external home target", () =>
     withTempDir(({ path: directory }) =>
       Effect.gen(function* () {

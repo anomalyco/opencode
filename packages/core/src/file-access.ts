@@ -4,7 +4,7 @@ import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 import { Array, Context, Effect, Layer, Schema } from "effect"
-import path from "path"
+import path, { type PlatformPath } from "path"
 import { Environments } from "./environment/environments.js"
 import { Environment } from "./environment/index.js"
 import { EnvironmentPath } from "./environment/path.js"
@@ -108,15 +108,19 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/FileAccess") {}
 
-/** Expand a leading ~ and normalize Windows shell paths before lexical resolution. */
-export const resolvePath = (directory: string, input: string, home = Global.Path.home) => {
-  const normalized = FSUtil.windowsPath(input)
-  return path.resolve(
+/**
+ * Expand a leading ~ and normalize Windows shell paths before lexical resolution. `rules` are the path rules of the
+ * environment the path lives in (the host's by default); a POSIX workspace keeps POSIX rules even on a Windows host.
+ */
+export const resolvePath = (directory: string, input: string, home = Global.Path.home, rules: PlatformPath = path) => {
+  const windows = rules === path.win32 || (rules === path && process.platform === "win32")
+  const normalized = windows ? FSUtil.windowsPath(input) : input
+  return rules.resolve(
     directory,
     normalized === "~"
       ? home
-      : normalized.startsWith("~/") || (process.platform === "win32" && normalized.startsWith("~\\"))
-        ? path.join(home, normalized.slice(2))
+      : normalized.startsWith("~/") || (windows && normalized.startsWith("~\\"))
+        ? rules.join(home, normalized.slice(2))
         : normalized,
   )
 }
@@ -179,7 +183,7 @@ const layer = Layer.effect(
         const written = parsed?.path ?? text
         const origin = parsed ? location.directory : from.absolute
         return {
-          absolute: AbsolutePath.make(resolvePath(origin, written)),
+          absolute: AbsolutePath.make(resolvePath(origin, written, Global.Path.home, environment.path)),
           environment: { id },
         } satisfies Environment.Place
       }
@@ -248,17 +252,19 @@ const layer = Layer.effect(
         return yield* machineTarget(located, input.kind, inside)
       }
       const absolute = located.absolute
-      const worktree = path.resolve(location.project.directory)
+      // The Location's own paths follow its environment's rules: POSIX on a workspace sandbox, even on a Windows host.
+      const rules = environment.path
+      const worktree = rules.resolve(location.project.directory)
       // A path that is textually under a cwd on another machine is still this server's own.
       const internal =
         (located.environment.id === workingDirectory.environment.id &&
-          FSUtil.contains(workingDirectory.absolute, absolute)) ||
-        (worktree !== path.parse(worktree).root && FSUtil.contains(worktree, absolute))
+          FSUtil.contains(workingDirectory.absolute, absolute, rules)) ||
+        (worktree !== rules.parse(worktree).root && FSUtil.contains(worktree, absolute, rules))
       if (internal) {
         // The resource stays relative to the directory the path was written in; a cwd on another machine cannot name one.
         const base =
           located.environment.id === workingDirectory.environment.id ? workingDirectory.absolute : location.directory
-        const relative = slash(path.relative(base, absolute) || ".")
+        const relative = slash(rules.relative(base, absolute) || ".")
         return {
           absolute,
           // With cross-environment prefixes on, a local folder can be named like an environment path, so keep it local.
@@ -271,15 +277,15 @@ const layer = Layer.effect(
         (yield* Environment.typeFollowing(environment.files, absolute).pipe(
           Effect.catchTag("Environment.NotFound", () => Effect.undefined),
         ))
-      const directory = AbsolutePath.make(type === "directory" ? absolute : path.dirname(absolute))
+      const directory = AbsolutePath.make(type === "directory" ? absolute : rules.dirname(absolute))
       return {
         absolute,
         resource: slash(absolute),
         externalDirectory: {
           action: "external_directory",
           directory,
-          resource: slash(path.join(directory, "*")),
-          save: slash(path.join((yield* Project.root({ exists }, directory)) ?? directory, "*")),
+          resource: slash(rules.join(directory, "*")),
+          save: slash(rules.join((yield* Project.root({ exists }, directory, undefined, rules)) ?? directory, "*")),
         },
         environment,
       } satisfies Target
