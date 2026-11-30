@@ -464,7 +464,7 @@ impl Tui {
         let prompt = self.textarea.borrow().as_ref().is_some_and(|textarea| is_focused(&self.app, textarea));
         self.navigate(Route::clone(&self.route()));
         let textarea = self.textarea.borrow().clone();
-        if let Some(textarea) = textarea.filter(|_| prompt && !self.dialogs.is_open()) {
+        if let Some(textarea) = textarea.filter(|_| prompt && !self.dialogs.is_open() && !self.media.viewer_open()) {
             self.app.focus(&textarea);
         }
     }
