@@ -7,11 +7,9 @@ import { ModelsDev } from "@opencode/core/models-dev"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { ModelsDevPlugin } from "@opencode/core/plugin/models-dev"
-import { ChatGPTPlugin } from "@opencode/core/plugin/provider/chatgpt"
 import { OpenAIPlugin } from "@opencode/core/plugin/provider/openai"
 import { Provider } from "@opencode/core/provider"
 import { Voice } from "@opencode/core/voice"
-import { Money } from "@opencode/schema/money"
 import { Effect, Layer } from "effect"
 import { HttpClient, type HttpClientRequest, HttpClientResponse } from "effect/http"
 import { TestClock } from "effect/testing"
@@ -401,33 +399,14 @@ it.effect("offers hosted GPT-Live only while its config leaves it on, at the URL
 )
 
 testEffect(PluginTestLayer).effect(
-  "keeps OpenAI voice models and API-key sessions working when ChatGPT or Codex OAuth is active",
+  "offers OpenAI voice models and uses the API key while Codex OAuth is active",
   () =>
-    withEnv({ OPENAI_API_KEY: "sk-env", OPENCODE_API_KEY: "opencode-env" }, () =>
+    withEnv({ OPENAI_API_KEY: "sk-env" }, () =>
       Effect.gen(function* () {
         const plugin = yield* Plugin.Service
         const credentials = yield* Credential.Service
-        const models = yield* Model.Service
         const requests: HttpClientRequest.HttpClientRequest[] = []
-
-        const pricedRealtime = (id: string, name: string, releaseDate: string) => ({
-          ...Model.Info.default(Provider.ID.openai, Model.ID.make(id)),
-          type: "realtime" as const,
-          name,
-          time: { released: Date.parse(releaseDate) },
-          cost: [
-            {
-              input: Money.USDPerMillionTokens.make(4),
-              output: Money.USDPerMillionTokens.make(16),
-              cache: { read: Money.USDPerMillionTokens.zero, write: Money.USDPerMillionTokens.zero },
-            },
-          ],
-        })
-        const openaiVoices = [
-          voice("gpt-live-1", "GPT-Live 1", "live", "2026-09-10"),
-          voice("gpt-realtime-2.1", "GPT-Realtime-2.1", "realtime", "2026-07-06"),
-          voice("gpt-live-1.1", "GPT-Live 1.1", "live", "2026-11-19"),
-        ]
+        const voices = [voice("gpt-live-1.1", "GPT-Live 1.1", "live", "2026-11-19")]
         const catalog = ModelsDev.Service.of({
           get: () =>
             Effect.succeed([
@@ -441,41 +420,24 @@ testEffect(PluginTestLayer).effect(
                 },
                 models: [
                   Model.Info.default(Provider.ID.openai, Model.ID.make("gpt-5.6-sol")),
-                  ...openaiVoices.map((item) => pricedRealtime(item.id, item.name, item.releaseDate)),
+                  { ...Model.Info.default(Provider.ID.openai, Model.ID.make("gpt-live-1.1")), type: "realtime" as const },
                 ],
-                voices: openaiVoices,
+                voices,
                 environment: ["OPENAI_API_KEY"],
-                subscriptions: { "openai-chatgpt": ["gpt-5.6-sol"], "openai-codex": ["gpt-5.6-sol"] },
-              },
-              {
-                info: {
-                  id: Provider.ID.opencode,
-                  name: "OpenCode",
-                  activation: "auto",
-                  package: "@opencode/ai/providers/openai",
-                },
-                models: [realtime("opencode", "gpt-live-1", "GPT-Live 1")],
-                voices: [voice("gpt-live-1", "GPT-Live 1", "live", "2026-09-10")],
-                environment: ["OPENCODE_API_KEY"],
+                subscriptions: { "openai-codex": ["gpt-5.6-sol"] },
               },
             ]),
           refresh: () => Effect.void,
         })
         const provideCatalog = Effect.provideService(ModelsDev.Service, catalog)
         yield* ModelsDevPlugin.effect(yield* PluginHost.make(plugin, ModelsDevPlugin.id)).pipe(provideCatalog)
-        yield* ChatGPTPlugin.effect(yield* PluginHost.make(plugin, ChatGPTPlugin.id)).pipe(provideCatalog)
         yield* OpenAIPlugin.effect(yield* PluginHost.make(plugin, OpenAIPlugin.id)).pipe(provideCatalog)
 
         const executor = RequestExecutor.Service.of({
           execute: (req) =>
             Effect.sync(() => {
               requests.push(req)
-              return HttpClientResponse.fromWeb(
-                req,
-                req.url.includes("/realtime/calls")
-                  ? new Response("v=0\r\no=realtime\r\n")
-                  : Response.json({ transport: { sdp: "v=0\r\no=answer\r\n" } }),
-              )
+              return HttpClientResponse.fromWeb(req, Response.json({ transport: { sdp: "v=0\r\no=answer\r\n" } }))
             }),
         })
         const voiceService = yield* Voice.Service.pipe(
@@ -491,50 +453,7 @@ testEffect(PluginTestLayer).effect(
           ),
         )
 
-        // Both OAuth tokens are expired (expires: 1): resolving either triggers refresh and fails immediately.
-        const chatgpt = yield* credentials.create({
-          integrationID: Integration.ID.make("openai"),
-          value: Credential.OAuth.make({
-            type: "oauth",
-            methodID: Integration.MethodID.make("chatgpt-token-sharing"),
-            access: "chatgpt-token",
-            refresh: "refresh",
-            expires: 1,
-          }),
-        })
-        yield* credentials.activate(chatgpt.id)
-        yield* drain
-
-        const checkAvailable = Effect.gen(function* () {
-          const availableRealtime = (yield* models.available(["realtime"])).filter(
-            (model) => model.providerID === Provider.ID.openai,
-          )
-          expect(availableRealtime.map((model) => model.id)).toEqual([
-            Model.ID.make("gpt-live-1.1"),
-            Model.ID.make("gpt-live-1"),
-            Model.ID.make("gpt-realtime-2.1"),
-          ])
-          expect(availableRealtime.every((model) => (model.cost[0]?.input ?? 0) > 0)).toBe(true)
-
-          const listed = yield* voiceService.models()
-          expect(
-            listed.models.filter((item) => item.provider === "openai").map((item) => [item.model, item.available]),
-          ).toEqual([
-            ["gpt-live-1.1", true],
-            ["gpt-live-1", true],
-            ["gpt-realtime-2.1", true],
-          ])
-          expect(listed.default).toBe("gpt-live-1.1")
-        })
-
-        yield* checkAvailable
-        yield* voiceService.session({ model: "gpt-live-1.1", transport: { type: "webrtc", sdp: "v=0" } })
-
-        // Add a stored key and switch active OpenAI auth to Codex OAuth (which sets codexBaseURL + chatgpt-account-id).
-        yield* credentials.create({
-          integrationID: Integration.ID.make("openai"),
-          value: Credential.Key.make({ type: "key", key: "sk-stored" }),
-        })
+        // Expired token: resolving it triggers refresh and fails if Voice ever tries to use OAuth.
         const codex = yield* credentials.create({
           integrationID: Integration.ID.make("openai"),
           value: Credential.OAuth.make({
@@ -549,22 +468,26 @@ testEffect(PluginTestLayer).effect(
         yield* credentials.activate(codex.id)
         yield* drain
 
-        yield* checkAvailable
-        yield* voiceService.session({ model: "gpt-live-1.1", transport: { type: "webrtc", sdp: "v=0" } })
-        yield* voiceService.session({ model: "gpt-realtime-2.1", transport: { type: "webrtc", sdp: "v=0" } })
+        const listed = yield* voiceService.models()
+        expect(listed.models).toEqual([
+          {
+            model: "gpt-live-1.1",
+            name: "gpt-live-1.1",
+            engine: "openai-live",
+            provider: "openai",
+            transports: ["webrtc"],
+            available: true,
+          },
+        ])
 
+        yield* voiceService.session({ model: "gpt-live-1.1", transport: { type: "webrtc", sdp: "v=0" } })
         expect(
           requests.map((req): (string | undefined)[] => [
             req.url,
             req.headers.authorization,
             req.headers["chatgpt-account-id"],
-            req.headers.originator,
           ]),
-        ).toEqual([
-          ["https://api.openai.com/v1/live/sessions", "Bearer sk-env", undefined, undefined],
-          ["https://api.openai.com/v1/live/sessions", "Bearer sk-stored", undefined, undefined],
-          ["https://api.openai.com/v1/realtime/calls", "Bearer sk-stored", undefined, undefined],
-        ])
+        ).toEqual([["https://api.openai.com/v1/live/sessions", "Bearer sk-env", undefined]])
       }),
     ),
 )

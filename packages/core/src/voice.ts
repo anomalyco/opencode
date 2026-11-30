@@ -177,7 +177,6 @@ const openCodeLive = { provider: "opencode" } as const
  * account sign-in on OpenCode's hosted GPT-Live, at the model's URL, for the workspace the sign-in chose.
  */
 const sessionAccess = (provider: string, credential: Credential.Value, model: Model.Info | undefined) => {
-  // Direct providers connect to their own endpoints with only apiKey, ignoring any ChatGPT overlays on Model.Info.
   if (provider !== openCodeLive.provider)
     return credential.type === "key" ? { apiKey: Redacted.make(credential.key) } : undefined
   const baseURL = model?.settings?.baseURL
