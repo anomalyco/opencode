@@ -689,3 +689,35 @@
 [data-timeline="next"] [data-component="shell-submessage"] [data-slot="shell-submessage-value"] {
   vertical-align: top;
 }
+
+/* Inline mono chip for raw MCP / arbitrary tool namespaces (e.g. [figma], [agent-canvas]). */
+[data-timeline="next"] [data-slot="codemode-namespace-chip"] {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, var(--v2-border-border-base) 70%, transparent);
+  background-color: var(--v2-background-bg-layer-02);
+  font-family: var(--v2-font-family-mono);
+  font-size: 12px;
+  font-weight: 440;
+  line-height: var(--line-height-compact);
+  color: var(--v2-text-text-base);
+  white-space: nowrap;
+}
+
+/* Compact ×N repeat badge for consecutive identical calls collapsed from Code Mode loops. */
+[data-timeline="next"] [data-slot="codemode-repeat-badge"] {
+  flex-shrink: 0;
+  font-family: var(--v2-font-family-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Generic repeated tool row keeps the badge inline beside the row. */
+[data-timeline="next"] [data-slot="codemode-repeated-row"] {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}

@@ -53,7 +53,7 @@ exports[`New timeline placement everything 1`] = `
   "turn-gap:msg_u7",
   "user-message:msg_u7",
   "assistant-part:part:part:msg_a7:exec_err [part] exec_err*",
-  "assistant-part:part:part:msg_a7:exec_calls [part] exec_calls*",
+  "assistant-part:part:part:msg_a7:exec_calls:call:0 [part] exec_calls:call:0-",
   "assistant-part:part:part:msg_a7:read_loaded [part] read_loaded-",
   "assistant-part:part:part:msg_a7:msg_a7:reasoning:0 [part] msg_a7:reasoning:0-",
   "assistant-part:part:part:msg_a7:shell_timeout [part] shell_timeout*",
@@ -96,7 +96,6 @@ exports[`New timeline placement everything 1`] = `
   "assistant-part:part:part:msg_a12:msg_a12:text:0 [part] msg_a12:text:0-",
   "turn-gap:msg_u13",
   "user-message:msg_u13",
-  "assistant-part:part:part:msg_a13:exec_live [part] exec_live*",
   "assistant-part:file:part:msg_a13:exec_live:file:0:/repo/live.ts [file diffs open] exec_live:file:0:/repo/live.ts",
 ]
 `;
@@ -147,8 +146,7 @@ exports[`New timeline placement detailed 1`] = `
   "turn-gap:msg_u7",
   "user-message:msg_u7",
   "assistant-part:part:part:msg_a7:exec_err [part] exec_err*",
-  "assistant-part:part:part:msg_a7:exec_calls [part] exec_calls*",
-  "assistant-part:context:context:msg_a7:read_loaded [context] read_loaded-, msg_a7:reasoning:0-",
+  "assistant-part:context:context:msg_a7:exec_calls:call:0 [context] exec_calls:call:0-, read_loaded-, msg_a7:reasoning:0-",
   "assistant-part:part:part:msg_a7:shell_timeout [part] shell_timeout*",
   "assistant-part:part:part:msg_a7:msg_a7:text:0 [part] msg_a7:text:0-",
   "assistant-part:context:message:msg_n_error [context] msg_n_error",
@@ -189,7 +187,6 @@ exports[`New timeline placement detailed 1`] = `
   "assistant-part:part:part:msg_a12:msg_a12:text:0 [part] msg_a12:text:0-",
   "turn-gap:msg_u13",
   "user-message:msg_u13",
-  "assistant-part:part:part:msg_a13:exec_live [part] exec_live*",
   "assistant-part:file:part:msg_a13:exec_live:file:0:/repo/live.ts [file diffs open] exec_live:file:0:/repo/live.ts",
 ]
 `;
@@ -232,7 +229,7 @@ exports[`New timeline placement compact 1`] = `
   "assistant-part:part:part:msg_a6:msg_a6:text:0 [part] msg_a6:text:0-",
   "turn-gap:msg_u7",
   "user-message:msg_u7",
-  "assistant-part:context:context:msg_a7:exec_err [context] exec_err-, exec_calls-, read_loaded-, msg_a7:reasoning:0-, shell_timeout-",
+  "assistant-part:context:context:msg_a7:exec_err [context] exec_err-, exec_calls:call:0-, read_loaded-, msg_a7:reasoning:0-, shell_timeout-",
   "assistant-part:part:part:msg_a7:msg_a7:text:0 [part] msg_a7:text:0-",
   "assistant-part:context:message:msg_n_error [context] msg_n_error",
   "assistant-part:events:events:msg_n_exit [events] msg_n_exit, msg_n_timeout",
@@ -266,7 +263,7 @@ exports[`New timeline placement compact 1`] = `
   "assistant-part:part:part:msg_a12:msg_a12:text:0 [part] msg_a12:text:0-",
   "turn-gap:msg_u13",
   "user-message:msg_u13",
-  "assistant-part:context:context:msg_a13:exec_live [context] exec_live-, exec_live:file:0:/repo/live.ts",
+  "assistant-part:context:context:msg_a13:exec_live:file:0:/repo/live.ts [context] exec_live:file:0:/repo/live.ts",
 ]
 `;
 
@@ -431,8 +428,7 @@ exports[`New timeline placement edits grouped and collapsed 1`] = `
   "turn-gap:msg_u7",
   "user-message:msg_u7",
   "assistant-part:part:part:msg_a7:exec_err [part] exec_err*",
-  "assistant-part:part:part:msg_a7:exec_calls [part] exec_calls*",
-  "assistant-part:context:context:msg_a7:read_loaded [context] read_loaded-, msg_a7:reasoning:0-",
+  "assistant-part:context:context:msg_a7:exec_calls:call:0 [context] exec_calls:call:0-, read_loaded-, msg_a7:reasoning:0-",
   "assistant-part:part:part:msg_a7:shell_timeout [part] shell_timeout*",
   "assistant-part:part:part:msg_a7:msg_a7:text:0 [part] msg_a7:text:0-",
   "assistant-part:context:message:msg_n_error [context] msg_n_error",
@@ -472,7 +468,6 @@ exports[`New timeline placement edits grouped and collapsed 1`] = `
   "assistant-part:part:part:msg_a12:msg_a12:text:0 [part] msg_a12:text:0-",
   "turn-gap:msg_u13",
   "user-message:msg_u13",
-  "assistant-part:part:part:msg_a13:exec_live [part] exec_live*",
   "assistant-part:context:context:msg_a13:exec_live:file:0:/repo/live.ts [context] exec_live:file:0:/repo/live.ts",
 ]
 `;
@@ -530,7 +525,7 @@ exports[`New timeline placement edits collapsed 1`] = `
   "turn-gap:msg_u7",
   "user-message:msg_u7",
   "assistant-part:part:part:msg_a7:exec_err [part] exec_err*",
-  "assistant-part:part:part:msg_a7:exec_calls [part] exec_calls*",
+  "assistant-part:part:part:msg_a7:exec_calls:call:0 [part] exec_calls:call:0-",
   "assistant-part:part:part:msg_a7:read_loaded [part] read_loaded-",
   "assistant-part:part:part:msg_a7:msg_a7:reasoning:0 [part] msg_a7:reasoning:0-",
   "assistant-part:part:part:msg_a7:shell_timeout [part] shell_timeout*",
@@ -573,7 +568,6 @@ exports[`New timeline placement edits collapsed 1`] = `
   "assistant-part:part:part:msg_a12:msg_a12:text:0 [part] msg_a12:text:0-",
   "turn-gap:msg_u13",
   "user-message:msg_u13",
-  "assistant-part:part:part:msg_a13:exec_live [part] exec_live*",
   "assistant-part:file:part:msg_a13:exec_live:file:0:/repo/live.ts [file] exec_live:file:0:/repo/live.ts",
 ]
 `;
@@ -621,8 +615,7 @@ exports[`New timeline placement commentary grouped 1`] = `
   "turn-gap:msg_u7",
   "user-message:msg_u7",
   "assistant-part:part:part:msg_a7:exec_err [part] exec_err*",
-  "assistant-part:part:part:msg_a7:exec_calls [part] exec_calls*",
-  "assistant-part:context:context:msg_a7:read_loaded [context] read_loaded-, msg_a7:reasoning:0-",
+  "assistant-part:context:context:msg_a7:exec_calls:call:0 [context] exec_calls:call:0-, read_loaded-, msg_a7:reasoning:0-",
   "assistant-part:part:part:msg_a7:shell_timeout [part] shell_timeout*",
   "assistant-part:part:part:msg_a7:msg_a7:text:0 [part] msg_a7:text:0-",
   "assistant-part:context:message:msg_n_error [context] msg_n_error",
@@ -663,7 +656,6 @@ exports[`New timeline placement commentary grouped 1`] = `
   "assistant-part:part:part:msg_a12:msg_a12:text:0 [part] msg_a12:text:0-",
   "turn-gap:msg_u13",
   "user-message:msg_u13",
-  "assistant-part:part:part:msg_a13:exec_live [part] exec_live*",
   "assistant-part:file:part:msg_a13:exec_live:file:0:/repo/live.ts [file diffs open] exec_live:file:0:/repo/live.ts",
 ]
 `;
@@ -702,7 +694,7 @@ exports[`New timeline placement commentary hidden 1`] = `
   "assistant-part:part:part:msg_a6:msg_a6:text:0 [part] msg_a6:text:0-",
   "turn-gap:msg_u7",
   "user-message:msg_u7",
-  "assistant-part:context:context:msg_a7:exec_err [context] exec_err-, exec_calls-, read_loaded-, msg_a7:reasoning:0-, shell_timeout-",
+  "assistant-part:context:context:msg_a7:exec_err [context] exec_err-, exec_calls:call:0-, read_loaded-, msg_a7:reasoning:0-, shell_timeout-",
   "assistant-part:part:part:msg_a7:msg_a7:text:0 [part] msg_a7:text:0-",
   "assistant-part:context:message:msg_n_error [context] msg_n_error",
   "assistant-part:events:events:msg_n_exit [events] msg_n_exit, msg_n_timeout",
@@ -736,7 +728,7 @@ exports[`New timeline placement commentary hidden 1`] = `
   "assistant-part:part:part:msg_a12:msg_a12:text:0 [part] msg_a12:text:0-",
   "turn-gap:msg_u13",
   "user-message:msg_u13",
-  "assistant-part:context:context:msg_a13:exec_live [context] exec_live-, exec_live:file:0:/repo/live.ts",
+  "assistant-part:context:context:msg_a13:exec_live:file:0:/repo/live.ts [context] exec_live:file:0:/repo/live.ts",
 ]
 `;
 
@@ -786,8 +778,7 @@ exports[`New timeline placement thinking grouped and expanded 1`] = `
   "turn-gap:msg_u7",
   "user-message:msg_u7",
   "assistant-part:part:part:msg_a7:exec_err [part] exec_err*",
-  "assistant-part:part:part:msg_a7:exec_calls [part] exec_calls*",
-  "assistant-part:context:context:msg_a7:read_loaded [context] read_loaded-, msg_a7:reasoning:0-",
+  "assistant-part:context:context:msg_a7:exec_calls:call:0 [context] exec_calls:call:0-, read_loaded-, msg_a7:reasoning:0-",
   "assistant-part:part:part:msg_a7:shell_timeout [part] shell_timeout*",
   "assistant-part:part:part:msg_a7:msg_a7:text:0 [part] msg_a7:text:0-",
   "assistant-part:context:message:msg_n_error [context] msg_n_error",
@@ -828,7 +819,6 @@ exports[`New timeline placement thinking grouped and expanded 1`] = `
   "assistant-part:part:part:msg_a12:msg_a12:text:0 [part] msg_a12:text:0-",
   "turn-gap:msg_u13",
   "user-message:msg_u13",
-  "assistant-part:part:part:msg_a13:exec_live [part] exec_live*",
   "assistant-part:file:part:msg_a13:exec_live:file:0:/repo/live.ts [file diffs open] exec_live:file:0:/repo/live.ts",
 ]
 `;
@@ -875,8 +865,7 @@ exports[`New timeline placement notices and subagents hidden 1`] = `
   "turn-gap:msg_u7",
   "user-message:msg_u7",
   "assistant-part:part:part:msg_a7:exec_err [part] exec_err*",
-  "assistant-part:part:part:msg_a7:exec_calls [part] exec_calls*",
-  "assistant-part:context:context:msg_a7:read_loaded [context] read_loaded-, msg_a7:reasoning:0-",
+  "assistant-part:context:context:msg_a7:exec_calls:call:0 [context] exec_calls:call:0-, read_loaded-, msg_a7:reasoning:0-",
   "assistant-part:part:part:msg_a7:shell_timeout [part] shell_timeout*",
   "assistant-part:part:part:msg_a7:msg_a7:text:0 [part] msg_a7:text:0-",
   "notice:msg_n_error",
@@ -915,7 +904,6 @@ exports[`New timeline placement notices and subagents hidden 1`] = `
   "assistant-part:part:part:msg_a12:msg_a12:text:0 [part] msg_a12:text:0-",
   "turn-gap:msg_u13",
   "user-message:msg_u13",
-  "assistant-part:part:part:msg_a13:exec_live [part] exec_live*",
   "assistant-part:file:part:msg_a13:exec_live:file:0:/repo/live.ts [file diffs open] exec_live:file:0:/repo/live.ts",
 ]
 `;
