@@ -150,6 +150,24 @@ describe("inference stat normalization", () => {
     expect(RETIRED_STAT_MODELS).not.toContain("step-5-preview")
   })
 
+  test("rolls Hy4 flash Free traffic up under Hy4 flash and Tencent", () => {
+    ;[
+      "hy4-flash-free",
+      "opencode/hy4-flash-free",
+      "opencode-go/hy4-flash-free",
+      "OPENCODE-GO/HY4-FLASH-FREE:global",
+    ].forEach((model) => {
+      expect(statModel(model, "")).toBe("hy4-flash")
+      expect(statProvider(model, "", "unknown")).toBe("tencent")
+
+      const row = { ...aggregate(model, "unknown"), provider_model: "tencent/hy4-flash" }
+      expect(toModelAggregate(row)).toMatchObject([{ model: "hy4-flash", provider: "tencent", requests: 1 }])
+      expect(toProviderAggregate(row)).toMatchObject([{ provider: "tencent", requests: 1 }])
+    })
+    expect(modelAuthor("hy4-flash")).toBe("tencent")
+    expect(modelAuthor("step-5")).toBe("stepfun")
+  })
+
   test("merges renamed models under their current name", () => {
     expect(statModel("deepseek-v4-flash-0731", "")).toBe("deepseek-v4-flash")
     expect(statModel("deepseek-v4-flash-0731-free", "")).toBe("deepseek-v4-flash")
