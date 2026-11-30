@@ -250,7 +250,7 @@ const resolveCatalogModel = Effect.fn("ModelResolver.resolveCatalogModel")(funct
   return yield* Effect.try({
     try: () => {
       const runtime = module.model(resolved.modelID ?? resolved.id, settings)
-      const timeouts = Provider.timeouts(configured)
+      const timeouts = Provider.timeouts(configured, resolved.family)
       const base = resolved.compatibility
         ? capabilities(runtime.capabilities, resolved.compatibility)
         : runtime.capabilities
@@ -354,7 +354,7 @@ const fromCatalogMedia = Effect.fn("ModelResolver.fromCatalogMedia")(function* <
   dependencies?: Dependencies,
 ) {
   const { resolved, configured, module, settings } = yield* loadCatalogPackage(model, credential, dependencies)
-  const timeouts = Provider.timeouts(configured)
+  const timeouts = Provider.timeouts(configured, resolved.family)
   const tls = Provider.tls(configured)
   const runtime: unknown = yield* Effect.try({
     try: () => module.model(resolved.modelID ?? resolved.id, settings),
