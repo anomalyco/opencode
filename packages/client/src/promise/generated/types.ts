@@ -373,6 +373,10 @@ export type ArtifactID = string
 
 export type ArtifactTime = { created: number; updated: number }
 
+export type MachineTransport =
+  | { type: "websocket" }
+  | { type: "iroh"; route?: { path: "direct" | "relayed"; rtt: number } }
+
 export type MachineRefusal = { type: "protocol-mismatch"; worker: number; server: number } | { type: "protocol-error" }
 
 export type MachineReach = { type: "url"; url: string }
@@ -1066,12 +1070,7 @@ export type ArtifactInfo = {
 export type MachineStatus =
   | { type: "unpaired" }
   | { type: "offline" }
-  | {
-      type: "online"
-      os: string
-      arch: string
-      connection?: { kind: "websocket" | "iroh"; path?: "direct" | "relayed"; rtt?: number }
-    }
+  | { type: "online"; os: string; arch: string; connection?: MachineTransport }
   | { type: "incompatible"; reason: MachineRefusal }
 
 export type MachineInvite = {
@@ -2780,6 +2779,7 @@ export type ConfigEntry =
           artifacts?: boolean
           console_watches?: boolean
           recommended_api?: boolean
+          model_speeds?: boolean
           full_codemode?: boolean
           codemode_agents?: boolean
           machines?: boolean

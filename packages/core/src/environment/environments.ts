@@ -21,7 +21,7 @@ export interface Interface {
    * Fails immediately with NotFound when a machine or workspace does not exist, without waking lazy sandboxes.
    */
   readonly lookup: (id: Environment.ID) => Effect.Effect<Environment.Interface, Machines.NotFound | Workspace.NotFound>
-  /** Whether an environment prefix is known (local, any workspace ID, or a registered paired machine). */
+  /** Whether an environment prefix is known (local, a registered workspace, or a registered paired machine). */
   readonly has: (id: Environment.ID) => Effect.Effect<boolean>
   /** Whether an environment can take work right now, asked without waking a cold sandbox. */
   readonly availability: (id: Environment.ID) => Effect.Effect<Availability>
@@ -69,12 +69,17 @@ const layer = Layer.effect(
         return yield* machines.get(id)
       }),
       has: Effect.fn("Environments.has")(function* (id: Environment.ID) {
-        if (id === Environment.localID || Workspace.isID(id)) return true
+        if (id === Environment.localID) return true
+        if (Workspace.isID(id)) return yield* workspaces.exists(id)
         return (yield* machines.list()).some((info) => info.id === id)
       }),
       availability: Effect.fn("Environments.availability")(function* (id: Environment.ID) {
         if (id === Environment.localID) return ready
-        if (Workspace.isID(id)) return (yield* workspaces.connected(id)) ? ready : cold
+        if (Workspace.isID(id)) {
+          if (yield* workspaces.connected(id)) return ready
+          if (yield* workspaces.exists(id)) return cold
+          return { _tag: "Unavailable", error: new Workspace.NotFound({ workspaceID: id }) }
+        }
         return yield* machines.ready(id).pipe(
           Effect.as(ready),
           Effect.catch((error) => Effect.succeed<Availability>({ _tag: "Unavailable", error })),

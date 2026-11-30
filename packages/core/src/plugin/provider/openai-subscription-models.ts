@@ -24,7 +24,10 @@ export const track = Effect.fnUntraced(function* (
   const bus = yield* Bus.Service
   const flags = yield* Flag.Service
   // Same catalog view as the models.dev plugin, so both read one cached copy.
-  const read = Effect.suspend(() => modelsDev.get(flags.current().recommended_api.enabled)).pipe(
+  const read = Effect.suspend(() => {
+    const current = flags.current()
+    return modelsDev.get(current.recommended_api.enabled, current.model_speeds.enabled)
+  }).pipe(
     Effect.map((data) => {
       const ids = data.find((provider) => provider.info.id === Provider.ID.openai)?.subscriptions?.[list]
       // An empty list is treated as missing, so a bad catalog edit can't hide every model.
@@ -44,7 +47,7 @@ export const track = Effect.fnUntraced(function* (
     Effect.forkScoped({ startImmediately: true }),
   )
   yield* flags.changes().pipe(
-    Stream.filter((keys) => keys.has("recommended_api")),
+    Stream.filter((keys) => keys.has("recommended_api") || keys.has("model_speeds")),
     Stream.runForEach(() => update),
     Effect.forkScoped({ startImmediately: true }),
   )

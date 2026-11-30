@@ -267,6 +267,8 @@ export const dict = {
   "methodology.cost": "工作階段成本是每個 OpenCode 工作階段的平均成本。Token 價格為 OpenCode 模型目錄中的定價。",
   "methodology.retentionLabel": "留存率",
   "methodology.retention": "某一週使用某模型的使用者中，下一週再次使用該模型的使用者佔比。",
+  "methodology.benchmarksLabel": "基準測試",
+  "methodology.benchmarks": "來自 models.dev 目錄的公開得分，每個檢視統一對應單一基準版本。",
   "methodology.citeLabel": "引用",
   "methodology.cite": "引用時請註明 OpenCode Data（opencode.ai/data）以及頁面頂部顯示的更新時間。",
   "share.title.retention": "每週留存率",

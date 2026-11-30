@@ -1,6 +1,6 @@
 {
   "$schema": "https://json.schemastore.org/package.json",
-  "version": "2.4.1",
+  "version": "2.4.3",
   "name": "@opencode/ai",
   "type": "module",
   "license": "MIT",
@@ -184,7 +184,7 @@
     "@opencode/schema": "workspace:*",
     "aws4fetch": "1.0.20",
     "effect": "catalog:",
-    "google-auth-library": "10.5.0"
+    "google-auth-library": "10.9.1"
   },
   "repository": {
     "type": "git",

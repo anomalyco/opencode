@@ -244,6 +244,13 @@ const decodeTimeout = Schema.decodeUnknownOption(HttpTimeout)
 export const DEFAULT_TIMEOUT_MS = 300_000
 
 /**
+ * Replaces `DEFAULT_TIMEOUT_MS` for model families that can send no response headers for minutes: Gemini while it
+ * thinks before a large tool call, and DeepSeek while a request waits in its queue.
+ */
+export const LONG_HEADER_TIMEOUT_MS = 600_000
+const longHeaderFamilies = ["gemini", "deepseek"]
+
+/**
  * Applied to `chunkTimeout` when provider settings leave it unset or invalid. Some providers, such as DeepSeek, have
  * specifically asked clients to allow at least 15 minutes, because their models can stream nothing for minutes while
  * they reason.
@@ -255,11 +262,16 @@ export function timeout(value: unknown) {
   return Option.getOrUndefined(decodeTimeout(value))
 }
 
-/** Request timeouts from provider settings, resolved for every route. `timeout` has no default. */
-export function timeouts(settings: Readonly<Record<string, unknown>>) {
+/**
+ * Request timeouts from provider settings, resolved for every route. `timeout` has no default. The model's catalog
+ * `family` (`gemini-pro`, `deepseek-flash`, ...) picks the `headerTimeout` default.
+ */
+export function timeouts(settings: Readonly<Record<string, unknown>>, family?: string) {
   return {
     timeout: timeout(settings.timeout),
-    headerTimeout: timeout(settings.headerTimeout) ?? DEFAULT_TIMEOUT_MS,
+    headerTimeout:
+      timeout(settings.headerTimeout) ??
+      (longHeaderFamilies.some((prefix) => family?.startsWith(prefix)) ? LONG_HEADER_TIMEOUT_MS : DEFAULT_TIMEOUT_MS),
     chunkTimeout: timeout(settings.chunkTimeout) ?? DEFAULT_CHUNK_TIMEOUT_MS,
   }
 }
