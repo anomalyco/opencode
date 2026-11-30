@@ -542,12 +542,16 @@ describe("machines a host gives a workspace sandbox", () => {
         yield* sandboxFile(yield* machines.get(gpuCwd.environment.id), "/work/a.txt", "on gpu\n")
         yield* sandboxFile(sandbox, "/workspace/local:/etc/passwd", "in sandbox\n")
         yield* sandboxFile(sandbox, "/workspace/wrk_other:/x", "in sandbox too\n")
+        yield* sandboxFile(sandbox, "/workspace/local:notes", "relative in sandbox\n")
+        yield* sandboxFile(sandbox, "/workspace/Build:/x", "typo in sandbox\n")
         const registry = yield* Tool.Service
         const read = (path: string) => executeTool(registry, call("read", { path }))
 
         expect(yield* read("gpu:/work/a.txt")).toMatchObject({ status: "completed", output: { content: "on gpu\n" } })
         expect(yield* read("local:/etc/passwd")).toMatchObject({ output: { content: "in sandbox\n" } })
         expect(yield* read("wrk_other:/x")).toMatchObject({ output: { content: "in sandbox too\n" } })
+        expect(yield* read("local:notes")).toMatchObject({ output: { content: "relative in sandbox\n" } })
+        expect(yield* read("Build:/x")).toMatchObject({ output: { content: "typo in sandbox\n" } })
         expect(yield* read("ghost:/etc/hosts")).toMatchObject({ status: "error" })
 
         const shell = (workdir: string) => executeTool(registry, call("shell", { command: "pwd", workdir }))

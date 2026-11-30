@@ -161,8 +161,9 @@ const layer = Layer.effect(
       // sandboxes, except to the machines its host gave it. Text derived from a target is always a plain path in that
       // target's environment.
       const crossEnvironment = enabled && (isServerLocation || machines.fixed === true)
-      const typed =
-        !base && crossEnvironment
+      // In a sandbox only a machine name is a prefix, so `local:`, `wrk_…:` and typos stay plain paths there.
+      const parsed =
+        !base && crossEnvironment && (isServerLocation || Schema.is(Machines.Name)(text.split(":", 1)[0]))
           ? yield* EnvironmentPath.typed(text, environments.has).pipe(
               Effect.catchTag("Machine.NotAbsolute", (cause) =>
                 Effect.flatMap(environments.get(cause.machine), (known) =>
@@ -176,9 +177,6 @@ const layer = Layer.effect(
               Effect.mapError((cause) => new Environment.Failed({ path: text, cause })),
             )
           : undefined
-      // A sandbox names only the machines its host gave it (`Machines.fixed`): `local:` and other sandboxes stay
-      // plain paths in its own environment.
-      const parsed = isServerLocation || (typed && Schema.is(Machines.Name)(typed.environment)) ? typed : undefined
       const from = base ?? workingDirectory
       const id = parsed?.environment ?? from.environment.id
       const sameEnvironment = id === environment.id
