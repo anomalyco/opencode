@@ -5,7 +5,7 @@
   "upstream_head": "6612fe207cc1cfc89ac2df5a6337b0b07f9e99a0",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "1cbae08ccf",
+  "rune_desktop_head": "e7310ff07a",
   "post_1114_commit_count": 960,
   "post_1114_in_ledger": 354,
   "post_1114_skipped": 606,
@@ -9499,10 +9499,11 @@
         "crates/session-view/src/tools/mod.rs",
         "crates/opencode-i18n/locales/official/en.json"
       ],
-      "status_evidence": "Not yet ported: session-view still renders Code Mode execute calls as single Script rows instead of flattening 1..10 collapsed inner calls into timeline rows with xN repeat badges, namespaced MCP chips, codemode_search/codemode_llm rows, and >10 Script step disclosures.",
+      "status_evidence": "Port open in #1853: flattens 1..=10 collapsed execute calls into normal timeline rows with RepeatBadge, NamespaceChip, ScriptTool, McpTool, CodeModeSearchTool, CodeModeLlmTool, RepeatedReadTool, and --scene codemode-flattened.",
       "depends_on": "none",
       "risks": "none",
-      "workstream": "UPSTREAM"
+      "workstream": "UPSTREAM",
+      "open_pr": "#1853"
     }
   ],
   "browser_security_review": {
