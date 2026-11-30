@@ -146,3 +146,105 @@ test("rejects reads when no clipboard route is supported", async () => {
 
   await expect(clipboard.read()).rejects.toThrow("Clipboard read is not supported on this system")
 })
+
+const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47])
+
+test("reads through the system tools when the native clipboard is unsupported", async () => {
+  const reads: (readonly string[])[] = []
+  const clipboard = createClipboardAdapter(coreClipboard({ read: { status: "unsupported" } }), {
+    tools: {
+      async read(types) {
+        reads.push(types)
+        return { mimeType: "image/png", bytes: png }
+      },
+      async write() {},
+    },
+  })
+
+  expect(await clipboard.read()).toEqual({ data: Buffer.from(png).toString("base64"), mime: "image/png" })
+  expect(reads).toEqual([["image/png", "text/plain"]])
+})
+
+test("treats an empty system clipboard as nothing to paste", async () => {
+  const clipboard = createClipboardAdapter(coreClipboard({ read: { status: "unsupported" } }), {
+    tools: {
+      async read() {
+        return undefined
+      },
+      async write() {},
+    },
+  })
+
+  expect(await clipboard.read()).toBeUndefined()
+})
+
+test("writes through the system tools when the native host has no backend", async () => {
+  const writes: string[] = []
+  const clipboard = createClipboardAdapter(
+    coreClipboard({
+      write: {
+        host: { status: "unsupported" },
+        terminal: { status: "not-attempted", capability: "unsupported" },
+      },
+    }),
+    {
+      tools: {
+        async read() {
+          return undefined
+        },
+        async write(text) {
+          writes.push(text)
+        },
+      },
+    },
+  )
+
+  expect(await clipboard.write("before\0after")).toBeUndefined()
+  expect(writes).toEqual(["beforeafter"])
+})
+
+test("keeps the native failure when the system tools cannot write", async () => {
+  const failure = new Error("native clipboard failed")
+  const clipboard = createClipboardAdapter(
+    coreClipboard({
+      write: {
+        host: { status: "failed", error: failure },
+        terminal: { status: "local-failure", capability: "supported" },
+      },
+    }),
+    {
+      tools: {
+        async read() {
+          return undefined
+        },
+        async write() {
+          throw new Error("no clipboard tool")
+        },
+      },
+    },
+  )
+
+  await expect(clipboard.write("hello")).rejects.toThrow("native clipboard failed")
+})
+
+test("does not use the system tools when the native host writes", async () => {
+  let writes = 0
+  const clipboard = createClipboardAdapter(
+    coreClipboard({
+      write: { host: { status: "written" }, terminal: { status: "not-attempted", capability: "unknown" } },
+    }),
+    {
+      tools: {
+        async read() {
+          return undefined
+        },
+        async write() {
+          writes++
+        },
+      },
+    },
+  )
+
+  expect(await clipboard.write("hello")).toBeUndefined()
+  expect(writes).toBe(0)
+})
