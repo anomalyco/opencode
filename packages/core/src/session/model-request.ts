@@ -252,6 +252,48 @@ export const boundImages = (messages: LLMRequest["messages"]) => {
 
 type Definitions = PluginHooks.Domains["session"]["context"]["tools"]
 
+type RequestToolPart = Extract<SessionRequestMessage["content"][number], { readonly type: "tool-call" | "tool-result" }>
+
+// Plugins may still read and set the deprecated `providerExecuted` on tool parts. Hooks see it derived from
+// `executor`; a hook that changes it sets `executor`, and it is stripped before the request.
+const providerExecutedShim = (messages: ReadonlyArray<SessionRequestMessage>) => {
+  const seeded = new Map<string, boolean>()
+  const seed = <P extends RequestToolPart>(part: P): P => {
+    const value = part.executor === "provider"
+    seeded.set(`${part.type}:${part.id}`, value)
+    return { ...part, providerExecuted: value }
+  }
+  const settle = <P extends RequestToolPart>({ providerExecuted, ...part }: P) =>
+    providerExecuted === undefined || providerExecuted === seeded.get(`${part.type}:${part.id}`)
+      ? part
+      : { ...part, executor: providerExecuted ? ("provider" as const) : ("client" as const) }
+  const isTool = (part: SessionRequestMessage["content"][number]) =>
+    part.type === "tool-call" || part.type === "tool-result"
+  return {
+    messages: messages.map((message): SessionRequestMessage => {
+      if (message.role === "tool") return { ...message, content: message.content.map(seed) }
+      if (message.role !== "assistant" || !message.content.some(isTool)) return message
+      return {
+        ...message,
+        content: message.content.map((part) =>
+          part.type === "tool-call" ? seed(part) : part.type === "tool-result" ? seed(part) : part,
+        ),
+      }
+    }),
+    restore: (hooked: ReadonlyArray<SessionRequestMessage>) =>
+      hooked.map((message): SessionRequestMessage => {
+        if (message.role === "tool") return { ...message, content: message.content.map(settle) }
+        if (message.role !== "assistant" || !message.content.some(isTool)) return message
+        return {
+          ...message,
+          content: message.content.map((part) =>
+            part.type === "tool-call" ? settle(part) : part.type === "tool-result" ? settle(part) : part,
+          ),
+        }
+      }),
+  }
+}
+
 /** Builds the model request for each session flow. Each entry runs its own plugin hook. */
 export interface Interface {
   readonly primary: (input: Input) => Effect.Effect<Prepared<SessionContext>>
@@ -287,6 +329,7 @@ export const layer = Layer.effect(
           (t) => [{ description: t.description, input: JSON.parse(JSON.stringify(t.inputSchema)) }, t] as const,
         ),
       )
+      const shim = providerExecutedShim(input.messages)
       // Hooks see the default output limit and may change or remove it. Titles and generate keep the provider default,
       // because their reasoning is hard to budget.
       const shaped = yield* shape(
@@ -294,7 +337,7 @@ export const layer = Layer.effect(
           sessionID: session.id,
           model: model.ref,
           system: input.system,
-          messages: input.messages,
+          messages: shim.messages,
           options:
             kind === "primary"
               ? { maxTokens: outputLimit(model.limit, input.inputTokens, WINDOW_HEADROOM) }
@@ -339,7 +382,7 @@ export const layer = Layer.effect(
         // Strip the stored metadata hooks could read, so it never reaches the provider.
         messages: boundImages(
           unsupportedParts(
-            shaped.messages.map((message) => {
+            shim.restore(shaped.messages).map((message) => {
               const { metadata, ...rest } = message
               return metadata === undefined ? message : Message.make(rest)
             }),

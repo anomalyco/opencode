@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { ToolDefinition } from "@opencode/ai/effect"
+import { Message, ToolCallPart, ToolDefinition, ToolResultPart } from "@opencode/ai/effect"
 import { OpenAIChat } from "@opencode/ai/protocols"
 import { Agent } from "@opencode/schema/agent"
 import { Money } from "@opencode/schema/money"
@@ -266,5 +266,76 @@ describe("SessionModelRequest HTTP hooks", () => {
         "receive:primary:created",
       ])
     }),
+  )
+})
+
+describe("SessionModelRequest deprecated providerExecuted", () => {
+  it.effect("shows plugins providerExecuted and maps their edits back to executor", () =>
+    Effect.gen(function* () {
+      const hooks = yield* PluginHooks.Service
+      const seen: Array<[string, string, boolean | undefined]> = []
+      yield* hooks.register("session", "context", (event) =>
+        Effect.sync(() => {
+          event.messages.forEach((message) =>
+            message.content.forEach((part) => {
+              if (part.type === "tool-call" || part.type === "tool-result")
+                seen.push([part.type, part.id, part.providerExecuted])
+            }),
+          )
+          event.messages = event.messages.map((message) =>
+            message.role !== "assistant"
+              ? message
+              : {
+                  ...message,
+                  content: message.content.map((part) => {
+                    if (part.type === "tool-call" && part.id === "local") return { ...part, providerExecuted: true }
+                    if (part.type === "tool-call" && part.id === "direct")
+                      return { ...part, executor: "provider" as const }
+                    if (part.type === "tool-result" && part.id === "hosted") return { ...part, providerExecuted: false }
+                    return part
+                  }),
+                },
+          )
+        }),
+      )
+      const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
+      const prepared = yield* requests.primary({
+        session,
+        agent: Agent.ID.make("build"),
+        model,
+        system: [],
+        messages: [
+          Message.assistant([
+            ToolCallPart.make({ id: "hosted", name: "web_search", input: {}, executor: "provider" }),
+            ToolResultPart.make({ id: "hosted", name: "web_search", result: "found", executor: "provider" }),
+            ToolCallPart.make({ id: "local", name: "read", input: {} }),
+            ToolCallPart.make({ id: "direct", name: "read", input: {} }),
+          ]),
+          Message.tool(ToolResultPart.make({ id: "local", name: "read", result: "ok" })),
+        ],
+      })
+
+      expect(seen).toEqual([
+        ["tool-call", "hosted", true],
+        ["tool-result", "hosted", true],
+        ["tool-call", "local", false],
+        ["tool-call", "direct", false],
+        ["tool-result", "local", false],
+      ])
+      expect(
+        prepared.request.messages.flatMap((message) =>
+          message.content.flatMap((part) =>
+            part.type === "tool-call" || part.type === "tool-result" ? [[part.type, part.id, part.executor]] : [],
+          ),
+        ),
+      ).toEqual([
+        ["tool-call", "hosted", "provider"],
+        ["tool-result", "hosted", "client"],
+        ["tool-call", "local", "provider"],
+        ["tool-call", "direct", "provider"],
+        ["tool-result", "local", undefined],
+      ])
+      expect(JSON.stringify(prepared.request.messages)).not.toContain("providerExecuted")
+    }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
   )
 })

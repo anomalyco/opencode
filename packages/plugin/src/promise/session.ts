@@ -23,7 +23,18 @@ export interface SessionPrompt {
 export type SessionRequestOptions = Types.DeepMutable<GenerationOptionsFields> & Record<string, unknown>
 
 /** A request message. `metadata` is the stored Session message's metadata, for reading only; it is not sent to the model. */
-export type SessionRequestMessage = Message & { readonly metadata?: Record<string, unknown> }
+export type SessionRequestMessage = RequestMessage<Message> & { readonly metadata?: Record<string, unknown> }
+
+type RequestMessage<M> = M extends { readonly content: ReadonlyArray<infer Part> }
+  ? Omit<M, "content"> & { readonly content: ReadonlyArray<RequestPart<Part>> }
+  : never
+
+type RequestPart<Part> = Part extends { readonly type: "tool-call" | "tool-result" }
+  ? Part & {
+      /** @deprecated Use `executor`. */
+      readonly providerExecuted?: boolean
+    }
+  : Part
 
 export interface SessionRequest {
   readonly sessionID: Session.ID
