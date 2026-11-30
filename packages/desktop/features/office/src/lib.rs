@@ -22,6 +22,10 @@ pub use compositor::OfficeCompositor;
 pub use office_protocol::Kind;
 pub use registry::{Bitmap, SheetFrame};
 
+/// Maximum Office document size the sidecar protocol accepts (`256 MiB`, matching official
+/// `packages/app/src/workspaces/files/artifact.ts` `MAX_MEDIA_BYTES`).
+pub const MAX_BYTES: usize = office_protocol::MAX_BIN_BYTES;
+
 /// Host hooks the Office viewer needs from its embedding Rune app.
 pub trait OfficeHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {}
 

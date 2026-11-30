@@ -18,6 +18,13 @@ use crate::plugin_host::vm::Vmx;
 const ZIP: &[u8] = &[0x50, 0x4b, 0x03, 0x04];
 /// A Compound File: an encrypted Office file, or one saved in the binary .doc, .xls or .ppt formats.
 const COMPOUND: &[u8] = &[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
+/// Maximum Office file read size (`256 MiB` native, matching `office_protocol::MAX_BIN_BYTES` and
+/// official `packages/app/src/workspaces/files/artifact.ts` `MAX_MEDIA_BYTES`; `64 MiB` on wasm32
+/// to match `ureq-web`'s bounded browser body budget).
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_READ_BYTES: u64 = crate::office::MAX_BYTES as u64;
+#[cfg(target_arch = "wasm32")]
+const MAX_READ_BYTES: u64 = 64 << 20;
 
 pub fn build(lua: &Lua, vmx: &Rc<Vmx>, t: &Table) -> mlua::Result<()> {
     async_method(lua, vmx, t, "OpenAsync", "Office.OpenAsync")?;
@@ -64,27 +71,36 @@ fn open(lua: &Lua, a: MultiValue, done: Completer) -> mlua::Result<()> {
     };
     cx::with_app(|app| {
         let waker = (*app.waker).clone();
-        let opened = move |bytes: Result<Vec<u8>, String>| {
+        let opened = move |bytes: Result<Vec<u8>, (u64, String)>| {
             let bytes = match bytes {
                 Ok(bytes) => bytes,
-                Err(e) => return done.complete(answer(0, "unreadable", Some(&e))),
+                Err((size, e)) => return done.complete(answer(size, "unreadable", Some(&e))),
             };
             let size = bytes.len();
             if bytes.starts_with(ZIP) {
                 registry::open(kind, bytes, size, waker, done);
             } else {
-                done.complete(answer(size, if bytes.starts_with(COMPOUND) { "compound" } else { "other" }, None));
+                done.complete(answer(size as u64, if bytes.starts_with(COMPOUND) { "compound" } else { "other" }, None));
             }
         };
         if !app.live() {
             let file = std::path::Path::new(&directory).join(&path);
-            let bytes = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()));
+            let bytes = match std::fs::metadata(&file) {
+                Ok(meta) if meta.len() > MAX_READ_BYTES => Err((meta.len(), format!("{}: file exceeds {MAX_READ_BYTES} bytes", file.display()))),
+                _ => std::fs::read(&file).map_err(|e| (0, format!("{}: {e}", file.display()))),
+            };
             opened(bytes);
             return;
         }
         let url = format!("/api/fs/read/{}?location%5Bdirectory%5D={}", crate::review::data::encode_fs_path(&relative(&path, &directory)), crate::switcher::encode(&directory));
         app.job(move |srv| {
-            let bytes = srv.get_bytes(&url).map_err(|e| e.to_string());
+            let bytes = srv.get_bytes_with_limit(&url, MAX_READ_BYTES).map_err(|e| {
+                let size = match e.kind {
+                    opencode_kit::wire_error::WireKind::TooLarge { length: Some(len), .. } => len,
+                    _ => 0,
+                };
+                (size, e.to_string())
+            });
             Box::new(move |_: &mut App, _: &mut rune::Tx| opened(bytes)) as crate::jobs::Apply
         });
     })
@@ -92,8 +108,12 @@ fn open(lua: &Lua, a: MultiValue, done: Completer) -> mlua::Result<()> {
     Ok(())
 }
 
-fn answer(size: usize, signature: &str, error: Option<&str>) -> Data {
-    map([("size", Data::Integer(size as i64)), ("signature", Data::String(signature.to_owned())), ("error", error.map_or(Data::Nil, |e| Data::String(e.to_owned())))])
+fn answer(size: u64, signature: &str, error: Option<&str>) -> Data {
+    map([
+        ("size", Data::Integer(i64::try_from(size).unwrap_or(i64::MAX))),
+        ("signature", Data::String(signature.to_owned())),
+        ("error", error.map_or(Data::Nil, |e| Data::String(e.to_owned()))),
+    ])
 }
 
 /// `path` under `directory` with forward slashes, as the server's file routes take it.
