@@ -144,7 +144,8 @@ enum Line {
 /// The list's rows in order: `drafts` drafts under their header, the open session's card when no
 /// group shows it, Needs attention under its header, the pinned and the recent sessions under the
 /// Recent header (`opencode#66494`, with Show more), Working when it isn't the shelf (peeking the
-/// selected session when collapsed, `opencode#66500`), Archived under its toggle, and the empty line.
+/// selected session when collapsed, `opencode#66500`), Archived under its toggle (peeking the
+/// selected archived session when collapsed, `opencode#67280`), and the empty line.
 fn items(order: &Order, ui: InboxUi, drafts: usize) -> Vec<Line> {
     let mut out = Vec::new();
     if drafts > 0 {
@@ -734,3 +735,44 @@ static SERVER: Icon = Icon {
     view: 20.0,
     body: r#"<rect x="3.35547" y="1.92969" width="13.2857" height="16.1429" stroke="currentColor"/><rect x="3.35547" y="11.9297" width="13.2857" height="6.14286" stroke="currentColor"/><rect x="12.8555" y="14.2852" width="1.42857" height="1.42857" fill="currentColor"/><rect x="10" y="14.2852" width="1.42857" height="1.42857" fill="currentColor"/>"#,
 };
+
+mod archived_peek_scene {
+    use crate::App;
+    use crate::layout_state::TabLayout;
+    use opencode_kit::model::SessionInfo;
+
+    fn open_archived_peek(s: &mut App) {
+        crate::scenes::open_scene(s);
+        s.finish_stream();
+        s.settings.tab_layout = TabLayout::Inbox;
+        *s.layout = crate::layout_state::Shell::at_rest(TabLayout::Inbox);
+        let ui = &mut s.kernel.slots.get_mut(&crate::restore::RESTORE).inbox;
+        ui.working_expanded = true;
+        ui.archived_expanded = false;
+        let here = crate::servers::runtime::active(s).clone();
+        let t0 = *s.now_ms;
+        let dir = s.projects.first().map(|p| p.directory.clone()).unwrap_or_else(|| "/work/demo".into());
+        let make = |id: &str, title: &str, updated: i64, archived: Option<i64>| SessionInfo {
+            id: id.into(),
+            title: title.into(),
+            directory: dir.clone(),
+            updated,
+            idle: Some(updated),
+            viewed: Some(updated),
+            archived,
+            ..SessionInfo::default()
+        };
+        *s.sessions = vec![make("ses_peek_active", "Active session", t0, None)];
+        s.sidebar_inbox.archives.entry(here.clone()).or_default().list = vec![
+            make("ses_peek_archived_other", "Other archived session", t0 - 150, Some(t0 + 20)),
+            make("ses_peek_archived_selected", "Selected archived session", t0 - 50, Some(t0 + 10)),
+        ];
+        *s.route = crate::Route::Session { id: "ses_peek_archived_selected".into(), server: here };
+        s.sidebar_inbox.heard_sessions();
+        crate::inbox_model::settle_now(s, &mut rune::Tx::default());
+    }
+
+    rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
+        ("archived-peek", open_archived_peek),
+    ]);
+}
