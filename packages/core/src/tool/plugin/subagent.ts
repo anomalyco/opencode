@@ -212,6 +212,15 @@ export const Plugin = {
       Effect.gen(function* () {
         const tool = event.tools[name]
         if (!tool) return
+        const limitReached = yield* sessions.get(event.sessionID).pipe(
+          Effect.flatMap((session) => SubagentDepth.reached(session, sessions, config)),
+          Effect.map((limit) => limit !== undefined),
+          Effect.orElseSucceed(() => true),
+        )
+        if (limitReached) {
+          delete event.tools[name]
+          return
+        }
         const selected = yield* agents.resolve(event.agent)
         if (!selected) return
         const available = (yield* agents.list())

@@ -120,7 +120,11 @@ const subagentPluginSupervisor = makeLocationNode({
   layer: Layer.effectDiscard(
     Effect.gen(function* () {
       const hooks = yield* PluginHooks.Service
-      yield* registerToolPlugin(SubagentTool.Plugin, {}, (name, callback) => hooks.register("tool", name, callback))
+      yield* registerToolPlugin(
+        SubagentTool.Plugin,
+        { session: { hook: (name, callback, options) => hooks.register("session", name, callback, options) } },
+        (name, callback) => hooks.register("tool", name, callback),
+      )
     }),
   ),
   deps: [
@@ -372,6 +376,38 @@ describe("SubagentTool", () => {
             },
           })
           expect((yield* sessions.list({ parentID: parent.id })).data).toHaveLength(0)
+        }),
+      ),
+    ),
+  )
+
+  it.live("hides the subagent tool at the depth limit", () =>
+    tmpdirScoped().pipe(
+      Effect.flatMap((dir) =>
+        Effect.gen(function* () {
+          const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
+          const sessions = yield* Session.Service
+          const root = yield* sessions.create({ location })
+          const child = yield* sessions.create({ parentID: root.id, title: "child" })
+          yield* withSubagent(root.location)
+          const locations = yield* LocationServiceMap.Service
+          const hooks = yield* PluginHooks.Service.pipe(Effect.provide(locations.get(root.location)))
+          const context = (sessionID: Session.ID) =>
+            hooks.trigger("session", "context", {
+              sessionID,
+              agent: toolIdentity.agent,
+              model: parentModel,
+              system: [],
+              messages: [],
+              tools: { [SubagentTool.name]: { description: SubagentTool.description, input: {} } },
+              options: {},
+            })
+
+          const rootContext = yield* context(root.id)
+          expect(rootContext.tools[SubagentTool.name]?.description).toContain("Available subagents:")
+
+          const childContext = yield* context(child.id)
+          expect(childContext.tools[SubagentTool.name]).toBeUndefined()
         }),
       ),
     ),
