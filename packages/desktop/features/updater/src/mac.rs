@@ -188,7 +188,7 @@ impl Platform for Mac {
                     return Err(primary_err);
                 };
                 eprintln!("updater: tar.zst staging failed ({primary_err}); retrying with legacy zip fallback");
-                self.stage_target(&found.version, fallback, progress)?
+                self.stage_target_archive(&found.version, fallback, progress)?
             }
             Err(err) => return Err(err),
         };
@@ -292,6 +292,57 @@ done
 
 impl Mac {
     fn stage_target(&self, version: &str, target: &Target, progress: &dyn Fn(u64, u64)) -> Result<Staged, String> {
+        if let Some(res) = self.stage_target_patch(version, target, progress) {
+            match res {
+                Ok(staged) => return Ok(staged),
+                Err(why) => eprintln!("updater: delta patch failed ({why}); falling back to full archive"),
+            }
+        }
+        self.stage_target_archive(version, target, progress)
+    }
+
+    /// Attempts to stage `target` by downloading and applying an `ocpatch-v1` binary delta
+    /// directly from the running `.app` bundle into a fresh staging directory, followed by full
+    /// code-signature, Gatekeeper, and version verification.
+    fn stage_target_patch(&self, version: &str, target: &Target, progress: &dyn Fn(u64, u64)) -> Option<Result<Staged, String>> {
+        let patch = self.engine.matching_patch(target)?;
+        let root = &self.engine.facts.updates;
+        if let Err(e) = std::fs::create_dir_all(root) {
+            return Some(Err(format!("could not create update dir: {e}")));
+        }
+        let dir = root.join(format!("stage-{}-{}", std::process::id(), STAGE_SEQ.fetch_add(1, Ordering::Relaxed)));
+        std::fs::remove_dir_all(&dir).ok();
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            return Some(Err(format!("could not create stage dir: {e}")));
+        }
+        let result = (|| {
+            let patch_path = dir.join("update.ocpatch");
+            self.engine.download_patch(&patch, &patch_path, progress)?;
+            let unpacked = dir.join("unpacked");
+            std::fs::create_dir_all(&unpacked).map_err(|e| format!("could not create unpack dir: {e}"))?;
+            let bundle_name = self.bundle.path.file_name().ok_or_else(|| "app bundle has no name".to_owned())?;
+            let app = unpacked.join(bundle_name);
+            let stats = update_delta::apply_patch(&self.bundle.path, &patch_path, &app, Some(&patch.from_sha256), Some(&target.sha256))?;
+            std::fs::remove_file(&patch_path).ok();
+            verify_bundle(&app, &self.bundle.id, self.check_team.as_deref(), self.check_gatekeeper)?;
+            let info = bundle_info(&app)?;
+            if info.version != version {
+                return Err(format!("reconstructed bundle version {} did not match expected {version}", info.version));
+            }
+            eprintln!(
+                "updater: applied delta for {version} ({} bytes vs {} full; {} copied, {} patched, {} replaced)",
+                patch.size, target.size, stats.copied_files, stats.patched_files, stats.replaced_files
+            );
+            first_run(&app.join(&self.exe_rel));
+            Ok(Staged { version: version.to_owned(), dir: dir.clone(), app, sha256: target.sha256.clone() })
+        })();
+        if result.is_err() {
+            std::fs::remove_dir_all(&dir).ok();
+        }
+        Some(result)
+    }
+
+    fn stage_target_archive(&self, version: &str, target: &Target, progress: &dyn Fn(u64, u64)) -> Result<Staged, String> {
         let root = &self.engine.facts.updates;
         std::fs::create_dir_all(root).map_err(|e| format!("could not create update dir: {e}"))?;
         let dir = root.join(format!("stage-{}-{}", std::process::id(), STAGE_SEQ.fetch_add(1, Ordering::Relaxed)));

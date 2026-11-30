@@ -14,6 +14,8 @@ use std::time::Duration;
 use sha2::{Digest as _, Sha256};
 
 use super::feed;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use super::protocol::Patch;
 use super::protocol::{self, Decision, Target};
 
 /// The facts a check needs.
@@ -178,7 +180,7 @@ impl Engine {
     /// Downloads `target` to `archive`, checking its size and SHA-256 against the manifest's;
     /// `progress` hears the bytes so far and the total.
     pub fn download_target(&self, target: &Target, archive: &Path, progress: &dyn Fn(u64, u64)) -> Result<(), String> {
-        let result = self.fetch(target, archive, progress);
+        let result = self.fetch_blob(&target.url, target.size, &target.sha256, "archive", archive, progress);
         if result.is_err() {
             std::fs::remove_file(archive).ok();
         }
@@ -193,42 +195,59 @@ impl Engine {
         Ok(found)
     }
 
-    fn fetch(&self, target: &Target, archive: &Path, progress: &dyn Fn(u64, u64)) -> Result<(), String> {
-        if !feed::allowed_update_url(&target.url) {
+    /// Selects a matching binary delta patch for `target` against the currently running install.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    pub fn matching_patch(&self, target: &Target) -> Option<Patch> {
+        let installed = read_installed_sha(&self.facts.version);
+        target.select_patch(installed.as_deref(), &self.facts.version).cloned()
+    }
+
+    /// Downloads a binary delta patch to `dest`, checking its exact byte length and SHA-256.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    pub fn download_patch(&self, patch: &Patch, dest: &Path, progress: &dyn Fn(u64, u64)) -> Result<(), String> {
+        let result = self.fetch_blob(&patch.url, patch.size, &patch.sha256, "delta patch", dest, progress);
+        if result.is_err() {
+            std::fs::remove_file(dest).ok();
+        }
+        result
+    }
+
+    fn fetch_blob(&self, url: &str, expected_size: u64, expected_sha256: &str, label: &str, dest: &Path, progress: &dyn Fn(u64, u64)) -> Result<(), String> {
+        if !feed::allowed_update_url(url) {
             return Err("refusing insecure download URL".into());
         }
-        let mut resp = Self::call(DOWNLOAD_TIMEOUT, feed::requires_https(&target.url), |agent| agent.get(&target.url).header("User-Agent", &self.user_agent()).call())
-            .map_err(|e| format!("download failed: {e}"))?;
+        let mut resp = Self::call(DOWNLOAD_TIMEOUT, feed::requires_https(url), |agent| agent.get(url).header("User-Agent", &self.user_agent()).call())
+            .map_err(|e| format!("{label} download failed: {e}"))?;
         let code = resp.status().as_u16();
         if !(200..300).contains(&code) {
-            return Err(format!("download returned HTTP {code}"));
+            return Err(format!("{label} download returned HTTP {code}"));
         }
-        let mut file = std::fs::File::create(archive).map_err(|e| format!("could not write archive: {e}"))?;
+        let mut file = std::fs::File::create(dest).map_err(|e| format!("could not write {label}: {e}"))?;
         let mut reader = resp.body_mut().as_reader();
         let mut hasher = Sha256::new();
         let mut buf = vec![0u8; 64 * 1024];
         let mut written: u64 = 0;
-        progress(0, target.size);
+        progress(0, expected_size);
         loop {
-            let n = reader.read(&mut buf).map_err(|e| format!("download interrupted: {e}"))?;
+            let n = reader.read(&mut buf).map_err(|e| format!("{label} download interrupted: {e}"))?;
             if n == 0 {
                 break;
             }
             written += n as u64;
-            if written > target.size {
-                return Err("downloaded archive exceeded manifest size".into());
+            if written > expected_size {
+                return Err(format!("downloaded {label} exceeded manifest size"));
             }
             hasher.update(&buf[..n]);
             file.write_all(&buf[..n]).map_err(|e| format!("disk write failed: {e}"))?;
-            progress(written, target.size);
+            progress(written, expected_size);
         }
         file.sync_all().map_err(|e| format!("sync failed: {e}"))?;
-        if written != target.size {
-            return Err(format!("downloaded {written} bytes, expected {}", target.size));
+        if written != expected_size {
+            return Err(format!("downloaded {written} bytes, expected {expected_size}"));
         }
         let digest: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
-        if digest != target.sha256 {
-            return Err("update archive SHA-256 mismatch".into());
+        if digest != expected_sha256 {
+            return Err(format!("update {label} SHA-256 mismatch"));
         }
         Ok(())
     }

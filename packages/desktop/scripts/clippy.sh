@@ -147,6 +147,7 @@ if [ "$has_features" -eq 0 ]; then
   run_feature_pass session-view "session-view (--features open-bench)" --features open-bench
   run_feature_pass browser-pane "browser-pane (--no-default-features)" --no-default-features
   run_feature_pass browser-pane "browser-pane (--features faults)" --features faults
+  run_feature_pass update-delta "update-delta (--features cli)" --features cli
   run_feature_pass win-install "win-install (--features resources)" --features resources
 fi
 

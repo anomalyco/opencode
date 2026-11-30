@@ -79,6 +79,7 @@ Shell kernel, UI foundation, headless runtime, platform utilities, and embeddabl
 | `crates/session-view` | `session-view` | Embeddable virtualized session timeline built on `opencode-ui` (`TimelineHost` + composable sub-traits in `traits.rs`, `ViewState`, `examples/read_only.rs`; re-exports core `opencode-ui` modules for embedder compatibility; free of desktop shell assumptions) |
 | `crates/tar-zst` | `tar-zst` | Pure-Rust (`#![forbid(unsafe_code)]`) streaming `.tar.zst` unpacker (ustar/PAX/GNU, bounded 8 MiB zstd window, traversal and symlink-chain confinement) shared by the updater and Windows setup |
 | `crates/terminal` | `terminal` | Ghostty-VT (`libghostty-vt`) terminal core and PTY WebSocket worker |
+| `crates/update-delta` | `update-delta` | Pure-Rust (`#![forbid(unsafe_code)]`) `ocpatch-v1` (`bidiff`/`bipatch` + Zstd) bundle delta applier (default) and CI patch generator (`--features cli`) |
 | `crates/ureq-web` | `ureq-web` | `wasm32` `ureq`-compatible HTTP shim over browser `fetch` / synchronous `XMLHttpRequest` |
 | `crates/win-install` | `win-install` | Windows per-user install identity, shortcuts, uninstall/URL-scheme registration, and exe resource embedding |
 
@@ -224,6 +225,7 @@ flowchart TB
       I18N["opencode-i18n"]
       SPEC["opencode-plugin-spec"]
       PARTS["rune-parts"]
+      DELTA["update-delta"]
       WIN["win-install"]
     end
   end

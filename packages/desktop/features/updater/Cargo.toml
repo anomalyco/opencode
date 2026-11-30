@@ -24,6 +24,7 @@ ureq = { workspace = true, features = ["rustls"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 tar-zst = { path = "../../crates/tar-zst" }
+update-delta = { path = "../../crates/update-delta" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 ureq-web = { path = "../../crates/ureq-web" }

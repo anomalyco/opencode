@@ -36,7 +36,17 @@ Each link redirects to the dev channel's current file. Append `/info` to a link 
 | Linux x64 | [AppImage](https://anoma.ly/release/opencode/desktop-rune/dev/linux-x64-appimage) · [DEB](https://anoma.ly/release/opencode/desktop-rune/dev/linux-x64-deb) · [RPM](https://anoma.ly/release/opencode/desktop-rune/dev/linux-x64-rpm) |
 | Linux arm64 | [AppImage](https://anoma.ly/release/opencode/desktop-rune/dev/linux-arm64-appimage) · [DEB](https://anoma.ly/release/opencode/desktop-rune/dev/linux-arm64-deb) · [RPM](https://anoma.ly/release/opencode/desktop-rune/dev/linux-arm64-rpm) |
 
-The Mac and Windows updaters prefer the `<os>-<arch>-zst` (`.tar.zst`) targets and fall back to the legacy bare `<os>-<arch>` ZIP targets for backwards compatibility. Linux uses manual downloads; its packages are built on Ubuntu 24.04. Set the AppImage's executable bit before launching it (`chmod +x`). The release registry authorizes the artifact and channels; adding a target requires no registry change.
+The Mac and Windows updaters prefer the `<os>-<arch>-zst` (`.tar.zst`) targets (and apply an advertised `ocpatch-v1` binary delta patch first when one matches the running build) before falling back to the full `.tar.zst` archive and then the legacy bare `<os>-<arch>` ZIP target.
+
+### Binary delta updates (`ocpatch-v1`)
+
+After signing and verifying macOS (`macos-arm64`, `macos-x64`) and Windows (`windows-x64`, `windows-arm64`), the non-blocking unprivileged `generate-deltas` job builds `crates/update-delta` (`--locked --features cli`), scans up to 32 history manifests at `https://anoma.ly/release/opencode/history/desktop-rune/dev/<seq>.json` to select up to `K = 4` unambiguous prior `(version, sha256)` releases per platform, runs `update-delta diff` once per pair (`bidiff`/`bipatch` + Zstd level 19, `window_log = 23`), self-verifies via `update-delta apply` and full tree comparison (paths, SHA-256s, symlink targets, and executable bits), and emits `.ocpatch` entries for both `<target>-zst` and legacy `<target>` (`.zip`) via fast `update-delta reheader`, discarding any patch `>= 75%` of its target archive size.
+
+Inside `publish-desktop`, `.github/release/opencode-rune-verify-deltas.py` (non-blocking) parses each `.ocpatch` header and verifies that `to_sha256` equals the signed archive SHA-256 and that every file/symlink `{path, size, sha256}`, directory set, and macOS executable bit matches the signed `.tar.zst` or `.zip` tree 1-to-1. Attaching verified `patches[]` to `release.json` is gated behind the repository variable `RELEASE_PUBLISH_PATCHES=true`.
+
+Clients stream the matching `.ocpatch`, verify its exact size and SHA-256 against the HTTPS manifest, fail-closed validate `from_sha256` and `to_sha256` in the patch header, reconstruct the new release directly from the running install directory in O(1) RAM while verifying every output file's exact size and SHA-256 (archive container bytes are never reconstructed), confirm the reconstructed app version, and run full OS code-signature verification (`codesign --verify --deep --strict` + Gatekeeper on macOS; Authenticode `WinVerifyTrust` on every `.exe`/`.dll` on Windows). Any failure falls back cleanly into a fresh staging directory to download the full `.tar.zst` archive, then the legacy `.zip`.
+
+Linux uses manual downloads; its packages are built on Ubuntu 24.04. Set the AppImage's executable bit before launching it (`chmod +x`). The release registry authorizes the artifact and channels; adding a target requires no registry change.
 
 ## Comparison with the official desktop
 

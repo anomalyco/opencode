@@ -61,6 +61,7 @@ members = [
     "crates/session-view",
     "crates/tar-zst",
     "crates/terminal",
+    "crates/update-delta",
     "crates/ureq-web",
     "crates/win-install",
 ]

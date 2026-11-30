@@ -9,6 +9,7 @@ pub const DEFAULT_SERVICE_URL: &str = "https://anoma.ly/release";
 pub const APP_NAME: &str = "opencode";
 pub const ARTIFACT_NAME: &str = "desktop-rune";
 pub const TARGET_MACOS_ARM64: &str = "macos-arm64";
+pub const PATCH_FORMAT_OCPATCH_V1: &str = "ocpatch-v1";
 
 /// Archive format of an update target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,11 +19,45 @@ pub enum ArchiveFormat {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Patch {
+    pub from_sha256: String,
+    pub from_version: Option<String>,
+    pub format: String,
+    pub url: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Target {
     pub url: String,
     pub size: u64,
     pub sha256: String,
     pub format: ArchiveFormat,
+    pub patches: Vec<Patch>,
+}
+
+impl Target {
+    /// Selects a supported binary delta patch for the currently installed build.
+    ///
+    /// Prefers an exact `from_sha256` match when the installed archive digest is recorded; if no
+    /// patch matches by SHA-256 (fresh DMG/setup install without `rune.installedRelease`, or
+    /// transitioning from a legacy `.zip` install to a `-zst` target), falls back to matching
+    /// `from_version`. Safety never depends on this hint: every patched file is SHA-256 verified
+    /// and the reconstructed bundle passes full OS code-signature and version verification,
+    /// falling back to the full archive on any mismatch.
+    #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+    pub fn select_patch(&self, installed_sha256: Option<&str>, running_version: &str) -> Option<&Patch> {
+        let eligible = |p: &&Patch| p.format == PATCH_FORMAT_OCPATCH_V1 && p.size > 0 && p.size < self.size;
+        if let Some(sha) = installed_sha256.filter(|s| !s.is_empty())
+            && let Some(patch) = self.patches.iter().find(|p| eligible(p) && p.from_sha256.eq_ignore_ascii_case(sha))
+        {
+            return Some(patch);
+        }
+        self.patches
+            .iter()
+            .find(|p| eligible(p) && p.from_version.as_deref() == Some(running_version))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -145,11 +180,12 @@ pub fn parse_manifest_targets(text: &str, manifest_url: &str, preferred_targets:
         let url = resolve_target_url(manifest_url, &raw_url)?;
         let size = t.get("size").and_then(Value::as_u64).ok_or_else(|| "target missing size".to_owned())?;
         let sha256 = str_field(t, "sha256")?.to_ascii_lowercase();
-        if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if !is_sha256_hex(&sha256) {
             return Err("target sha256 must be 64 hex chars".into());
         }
         let format = archive_format(candidate, &url);
-        Ok(Target { url, size, sha256, format })
+        let patches = parse_patches(t.get("patches"), manifest_url, &sha256);
+        Ok(Target { url, size, sha256, format, patches })
     };
     let mut target = None;
     let mut fallback = None;
@@ -179,6 +215,37 @@ pub fn parse_manifest_targets(text: &str, manifest_url: &str, preferred_targets:
         sequence,
         release: Release { version, notes_url, rollout_percent, required, target, fallback, alternate_sha256s },
     })
+}
+
+fn is_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Parses optional `patches` entries leniently so unknown future formats or malformed patch
+/// metadata never prevent a valid full-archive update.
+fn parse_patches(value: Option<&Value>, manifest_url: &str, target_sha256: &str) -> Vec<Patch> {
+    let Some(items) = value.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            let from_sha256 = item.get("from_sha256").and_then(Value::as_str)?.to_ascii_lowercase();
+            let sha256 = item.get("sha256").and_then(Value::as_str)?.to_ascii_lowercase();
+            if !is_sha256_hex(&from_sha256) || !is_sha256_hex(&sha256) {
+                return None;
+            }
+            if from_sha256 == target_sha256 || sha256 == target_sha256 || sha256 == from_sha256 {
+                return None;
+            }
+            let format = item.get("format").and_then(Value::as_str).filter(|s| !s.is_empty())?.to_owned();
+            let raw_url = item.get("url").and_then(Value::as_str).filter(|s| !s.is_empty())?;
+            let url = resolve_target_url(manifest_url, raw_url).ok()?;
+            let size = item.get("size").and_then(Value::as_u64).filter(|s| *s > 0)?;
+            let from_version = item.get("from_version").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
+            Some(Patch { from_sha256, from_version, format, url, size, sha256 })
+        })
+        .collect()
 }
 
 pub fn decide(

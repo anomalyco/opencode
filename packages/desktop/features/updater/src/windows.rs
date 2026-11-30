@@ -218,7 +218,7 @@ impl Platform for Windows {
                     return Err(primary_err);
                 };
                 log(&format!("updater: tar.zst staging failed ({primary_err}); retrying with legacy zip fallback"));
-                self.stage_target(&found.version, fallback, progress)?
+                self.stage_target_archive(&found.version, fallback, progress)?
             }
             Err(err) => return Err(err),
         };
@@ -272,6 +272,102 @@ impl Platform for Windows {
 
 impl Windows {
     fn stage_target(&self, version: &str, target: &Target, progress: &dyn Fn(u64, u64)) -> Result<Staged, String> {
+        if let Some(res) = self.stage_target_patch(version, target, progress) {
+            match res {
+                Ok(staged) => return Ok(staged),
+                Err(why) => log(&format!("updater: delta patch failed ({why}); falling back to full archive")),
+            }
+        }
+        self.stage_target_archive(version, target, progress)
+    }
+
+    /// Attempts to stage `target` by downloading and applying an `ocpatch-v1` binary delta
+    /// directly from the running install directory into a fresh staging directory, followed by
+    /// full Authenticode and reconstructed-version verification.
+    fn stage_target_patch(&self, version: &str, target: &Target, progress: &dyn Fn(u64, u64)) -> Option<Result<Staged, String>> {
+        let patch = self.engine.matching_patch(target)?;
+        let updates = &self.engine.facts.updates;
+        if let Err(e) = std::fs::create_dir_all(updates) {
+            return Some(Err(format!("could not create update dir: {e}")));
+        }
+        let pid = std::process::id();
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let download = updates.join(format!("download-{pid}-{seq}"));
+        let unpack = beside(&self.root, &format!("staging-{pid}-{seq}"));
+        let result: Result<Staged, String> = (|| {
+            std::fs::create_dir_all(&download).map_err(|e| format!("could not create download dir: {e}"))?;
+            std::fs::create_dir_all(&unpack).map_err(|e| format!("could not create unpack dir: {e}"))?;
+            let patch_path = download.join("update.ocpatch");
+            self.engine.download_patch(&patch, &patch_path, progress)?;
+            let stats = update_delta::apply_patch(&self.root, &patch_path, &unpack, Some(&patch.from_sha256), Some(&target.sha256))?;
+            std::fs::remove_file(&patch_path).ok();
+            self.verify(&unpack)?;
+            self.verify_reconstructed_version(&unpack, version)?;
+            log(&format!(
+                "updater: applied delta for {version} ({} bytes vs {} full; {} copied, {} patched, {} replaced)",
+                patch.size, target.size, stats.copied_files, stats.patched_files, stats.replaced_files
+            ));
+            let dest = beside(&self.root, &format!("ready-{}-{pid}-{seq}", target.sha256));
+            if std::fs::symlink_metadata(&dest).is_ok() {
+                return Err(format!("could not stage the update: stage path {} already exists", dest.display()));
+            }
+            std::fs::rename(&unpack, &dest).map_err(|e| format!("could not stage the update: {e}"))?;
+            receipt::stage(&dest, version, &target.sha256)?;
+            flush(&dest);
+            first_start(&dest.join(EXE));
+            Ok(Staged { version: version.to_owned(), sha256: target.sha256.clone(), dir: dest })
+        })();
+        std::fs::remove_dir_all(&download).ok();
+        std::fs::remove_dir_all(&unpack).ok();
+        Some(result)
+    }
+
+    /// Confirms the reconstructed binary reports the expected release version (and channel on
+    /// signed release feeds) via `--version`, catching any mismatched or mislabelled patch.
+    fn verify_reconstructed_version(&self, app: &Path, expected_version: &str) -> Result<(), String> {
+        let mut child = Command::new(app.join(EXE))
+            .arg("--version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("could not run reconstructed {EXE} --version: {e}"))?;
+        let deadline = rune::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    if !status.success() {
+                        return Err(format!("reconstructed {EXE} --version exited with {status}"));
+                    }
+                    let mut raw = String::new();
+                    if let Some(mut stdout) = child.stdout.take() {
+                        use std::io::Read as _;
+                        stdout.read_to_string(&mut raw).ok();
+                    }
+                    let reported = raw.trim();
+                    let expected = format!("opencode-rune {expected_version} ({})", self.engine.facts.channel);
+                    let matches = match self.trust {
+                        Trust::Publisher => reported == expected,
+                        Trust::Anything => reported == expected || reported.starts_with(&format!("opencode-rune {expected_version} (")),
+                    };
+                    if !matches {
+                        return Err(format!("reconstructed binary reported '{reported}', expected '{expected}'"));
+                    }
+                    return Ok(());
+                }
+                Ok(None) if rune::time::Instant::now() >= deadline => {
+                    child.kill().ok();
+                    child.wait().ok();
+                    return Err(format!("reconstructed {EXE} --version timed out"));
+                }
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
+                Err(e) => return Err(format!("failed waiting on reconstructed {EXE} --version: {e}")),
+            }
+        }
+    }
+
+    fn stage_target_archive(&self, version: &str, target: &Target, progress: &dyn Fn(u64, u64)) -> Result<Staged, String> {
         let updates = &self.engine.facts.updates;
         std::fs::create_dir_all(updates).map_err(|e| format!("could not create update dir: {e}"))?;
         let seq = SEQ.fetch_add(1, Ordering::Relaxed);
