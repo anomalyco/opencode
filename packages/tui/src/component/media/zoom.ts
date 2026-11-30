@@ -25,7 +25,11 @@ export function layoutView(geometry: ZoomGeometry, view: ZoomView): ZoomLayout {
   const source = geometry.source
   const zoom = clamp(view.zoom, 1, MAX_ZOOM)
   const scale = fitScale(geometry) * zoom
-  const exact = cropSize(geometry, scale)
+  // The source pixels the stage shows: all of the source until it outgrows the stage.
+  const exact = {
+    width: Math.min(source.width, geometry.stage.width / scale),
+    height: Math.min(source.height, (geometry.stage.height * geometry.cellAspect) / scale),
+  }
   const x = clamp(view.x, exact.width / 2, source.width - exact.width / 2)
   const y = clamp(view.y, exact.height / 2, source.height - exact.height / 2)
   const width = clamp(Math.round(exact.width), 1, source.width)
@@ -46,12 +50,9 @@ export function zoomAt(geometry: ZoomGeometry, view: ZoomView, factor: number, p
   const anchor = sourcePoint(current, pointer, geometry.source)
   const zoom = clamp(current.view.zoom * factor, 1, MAX_ZOOM)
   const scale = fitScale(geometry) * zoom
-  const size = cropSize(geometry, scale)
-  // The next view's rect before rounding, centered in the stage.
-  const left = (geometry.stage.width - size.width * scale) / 2
-  const top = (geometry.stage.height - (size.height * scale) / geometry.cellAspect) / 2
-  const x = anchor.x - (pointer.x + 0.5 - left) / scale + size.width / 2
-  const y = anchor.y - ((pointer.y + 0.5 - top) * geometry.cellAspect) / scale + size.height / 2
+  // The view's center is drawn at the stage's center, so the anchor sits as far from it as the pointer.
+  const x = anchor.x - (pointer.x + 0.5 - geometry.stage.width / 2) / scale
+  const y = anchor.y - ((pointer.y + 0.5 - geometry.stage.height / 2) * geometry.cellAspect) / scale
   return layoutView(geometry, { zoom, x, y }).view
 }
 
@@ -87,8 +88,6 @@ export function sourcePoint(layout: ZoomLayout, point: Point, source: Size): Poi
 
 /** The cells a source region of this size takes in the stage, as OpenTUI's `fit="fit"` sizes and centers it. */
 function fittedRect(stage: Size, region: Size, cellAspect: number): Region {
-  if (stage.width <= 0 || stage.height <= 0 || region.width <= 0 || region.height <= 0)
-    return { left: 0, top: 0, width: 0, height: 0 }
   const aspect = (region.width / region.height) * cellAspect
   const rows = Math.min(stage.width / aspect, stage.height)
   const width = Math.max(1, Math.round(aspect * rows))
@@ -102,14 +101,6 @@ function fitScale(geometry: ZoomGeometry) {
     geometry.stage.width / geometry.source.width,
     (geometry.stage.height * geometry.cellAspect) / geometry.source.height,
   )
-}
-
-// The source pixels the stage shows at a scale: all of the source until it outgrows the stage.
-function cropSize(geometry: ZoomGeometry, scale: number) {
-  return {
-    width: Math.min(geometry.source.width, geometry.stage.width / scale),
-    height: Math.min(geometry.source.height, (geometry.stage.height * geometry.cellAspect) / scale),
-  }
 }
 
 function clamp(value: number, min: number, max: number) {
