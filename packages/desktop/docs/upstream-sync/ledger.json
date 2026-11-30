@@ -2,20 +2,20 @@
   "generated_at": "2026-12-01",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "9e65f320a08ceb93528a22d718a4b3504a6a09b5",
+  "upstream_head": "14d87fb4d3b29495e767ec7a7c6aa89878bfb137",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "0fdbd23530",
-  "post_1114_commit_count": 987,
+  "rune_desktop_head": "181bc1d4d8",
+  "post_1114_commit_count": 988,
   "post_1114_in_ledger": 358,
-  "post_1114_skipped": 629,
+  "post_1114_skipped": 630,
   "post_1114_skipped_breakdown": {
     "test-only": 45,
     "ci-bench-deps": 36,
     "docs-site-data": 108,
     "tui-only": 36,
     "cli-acp-only": 23,
-    "server-core-ai-codemode-internal": 381
+    "server-core-ai-codemode-internal": 382
   },
   "pre_1114_carryover_rows": 15,
   "total_ledger_rows": 379,
@@ -9510,7 +9510,7 @@
         "scripts/cursor-allow.txt",
         "apps/desktop/src/stories/timeline/tool_group.rs"
       ],
-      "status_evidence": "Merged in #1853 (dev 98e4a0245b, head 7959461b0f, CI run 46442757908 green across guardrails + macOS/Win x64/Win arm64/Linux x64; Linux arm64 skipped): flattens 1..=10 collapsed Code Mode execute calls into synthetic timeline rows with RepeatBadge, NamespaceChip, ScriptTool, McpTool, CodeModeSearchTool, CodeModeLlmTool, RepeatedReadTool, opencode-kit.error metadata on error cards, 32pt counts_row cards, 10 official i18n keys, and --scene codemode-flattened. Verified headless on Windows x64 PR build (run 46442757908, peak <= 0.61 GiB, 0 refusals): codemode-flattened renders Loaded figma tools, Called figma.get_frame (id: \"1:2\", depth: 2), Read app.ts x4, Model Summarize frame layout, expandable Script [Failed] error card with ReferenceError: frame is not defined, and unflattened >10 fan-out Script 12 reads. Not run: real window, macOS, Linux. Follow-up #1900 (dev a5d8ea7e45, run 46517022303 green) aligned separate script file cards, 16 pt counts_row spacing and inline counts, 10x12 shell output padding, 20x20 view-code button, aligned MCP params grid + overflow expandability + scrollable JSON, ExecuteDetails undefined suppression, projection/group_hash invalidation, and /api/experimental/flag retry + canonical dir + config.updated/location.shutdown SSE. Verified headless on Windows x64 PR build (run 46517022303, 5/5 scenes PASS).",
+      "status_evidence": "Merged in #1853 (dev 98e4a0245b, head 7959461b0f, CI run 46442757908 green across guardrails + macOS/Win x64/Win arm64/Linux x64; Linux arm64 skipped): flattens 1..=10 collapsed Code Mode execute calls into synthetic timeline rows with RepeatBadge, NamespaceChip, ScriptTool, McpTool, CodeModeSearchTool, CodeModeLlmTool, RepeatedReadTool, opencode-kit.error metadata on error cards, 32pt counts_row cards, 10 official i18n keys, and --scene codemode-flattened. Verified headless on Windows x64 PR build (run 46442757908, peak <= 0.61 GiB, 0 refusals): codemode-flattened renders Loaded figma tools, Called figma.get_frame (id: \"1:2\", depth: 2), Read app.ts x4, Model Summarize frame layout, expandable Script [Failed] error card with ReferenceError: frame is not defined, and unflattened >10 fan-out Script 12 reads. Not run: real window, macOS, Linux. Follow-up #1900 (dev a5d8ea7e45, run 46517022303 green) aligned separate script file cards, 16 pt counts_row spacing and inline counts, 10x12 shell output padding, 20x20 view-code button, aligned MCP params grid + overflow expandability + scrollable JSON, ExecuteDetails undefined suppression, projection/group_hash invalidation, and /api/experimental/flag retry + canonical dir + config.updated/location.shutdown SSE. Verified headless on Windows x64 PR build (run 46517022303, 5/5 scenes PASS). Follow-up #1918 (dev db14d90510, run 46533576695 green, 3/3 scenes PASS) fixed single-run right-edge inline-args truncation and multiplicative 0.7x namespace_chip border alpha.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
