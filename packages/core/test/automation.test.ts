@@ -34,6 +34,7 @@ import { Tool } from "@opencode/core/tool"
 import { McpTool } from "@opencode/core/tool/mcp"
 import { AutomationTools } from "@opencode/core/tool/plugin/automation"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
+import { makeLocationServiceMap } from "./fixture/location-service-map"
 import type { LocationServices } from "@opencode/core/location-services"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
@@ -203,7 +204,7 @@ const locations = makeGlobalNode({
             .pipe(Effect.map((project) => [dir, project] as const)),
         ),
       )
-      return yield* LocationServiceMap.make(
+      return yield* makeLocationServiceMap(
         (ref: Location.Ref): Layer.Layer<LocationServices, FileSystem.DirectoryNotFoundError> => {
           const project = places.get(ref.directory)
           if (!project) throw new Error(`Unknown test location: ${ref.directory}`)

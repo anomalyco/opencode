@@ -22,8 +22,8 @@ import { Location } from "@opencode/core/location"
 import { Global } from "@opencode/util/global"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Config } from "@opencode/core/config"
-import { ConfigWorktreePlugin } from "@opencode/core/config/plugin/worktree"
 import { ConfigNormalize } from "@opencode/core/config/normalize"
+import { ConfigObservers } from "@opencode/core/config/plugin/observers"
 import { Document, Event, Info } from "@opencode/schema/config"
 import { EventManifest } from "@opencode/schema/event-manifest"
 import { Workspace } from "@opencode/schema/workspace"
@@ -282,7 +282,7 @@ describe("Worktree", () => {
           info: new Info({ worktree: { directory: ".lane/trees" } }),
         }),
       ])
-      yield* ConfigWorktreePlugin.Plugin.effect(host()).pipe(Effect.provide(context))
+      yield* ConfigObservers.worktree.effect(host()).pipe(Effect.provide(context))
       yield* projects.update({
         projectID: initial.id,
         commands: {
@@ -860,7 +860,7 @@ describe("Worktree", () => {
       yield* config.setEntries(documents)
       const git = yield* WorktreeGit.make
       yield* worktrees.transform((editor) => editor.add({ ...git, id: Worktree.StrategyID.make("custom") }))
-      yield* ConfigWorktreePlugin.Plugin.effect(
+      yield* ConfigObservers.worktree.effect(
         host({ event: { subscribe: () => bus.subscribe().pipe(Stream.filter(EventManifest.isServer)) } }),
       ).pipe(
         Effect.provideService(WorktreeStrategies.Service, {
@@ -908,7 +908,7 @@ describe("Worktree", () => {
             info: new Info({ worktree: { directory } }),
           }),
         ])
-        yield* ConfigWorktreePlugin.Plugin.effect(host()).pipe(
+        yield* ConfigObservers.worktree.effect(host()).pipe(
           Effect.provideService(Location.Service, { directory: nested, project }),
           Effect.provideService(Global.Service, { ...global, home }),
         )

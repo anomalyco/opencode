@@ -23,6 +23,7 @@ import { tempGlobalLayer } from "../fixture/global"
 import { offlineModels } from "../fixture/models"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
+import { makeLocationServiceMap } from "../fixture/location-service-map"
 
 const unexpected = (pkg: string) =>
   Effect.fail(new Npm.InstallFailedError({ add: [pkg], dir: "", cause: new Error(`Unexpected Npm call: ${pkg}`) }))
@@ -33,7 +34,7 @@ const instances = makeGlobalNode({
     LocationServiceMap.Service,
     Effect.gen(function* () {
       const global = yield* Global.Service
-      const map = yield* LocationServiceMap.make(
+      const map = yield* makeLocationServiceMap(
         (ref: Location.Ref) => Instance.layer(ref, { discovery: false, replacements: bindings }),
         { idleTimeToLive: Duration.infinity },
       )
