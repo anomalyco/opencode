@@ -288,7 +288,7 @@ const CAPABILITY_KEYS = [
 
 const capabilities = (base: LanguageModel["capabilities"], compatibility: Compatibility) => ({
   ...base,
-  ...("supportsPromptCacheKey" in compatibility
+  ...("supportsPromptCacheKey" in compatibility && base?.cache !== false
     ? { cache: { ...base?.cache, affinity: compatibility.supportsPromptCacheKey } }
     : {}),
   ...("streamUsage" in compatibility ? { streamUsage: compatibility.streamUsage } : {}),
