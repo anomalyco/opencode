@@ -197,7 +197,7 @@ const messagesRoute = route({
   api: "messages",
   path: "/messages",
   framing: AnthropicMessages.framing,
-  options: { headers: { "anthropic-version": "2023-06-01" } },
+  options: { http: { headers: { "anthropic-version": "2023-06-01" } } },
 })
 const responsesRoute = route({
   id: "vercel-ai-gateway-responses",

@@ -2247,11 +2247,10 @@ describe("Gemini response continuation", () => {
           },
         }),
       ])
-      const fiber = yield* LLMClient.generate({ ...continuedRequest, timeout: 1_000 }).pipe(
-        Effect.provide(server.layer),
-        Effect.flip,
-        Effect.forkChild({ startImmediately: true }),
-      )
+      const fiber = yield* LLMClient.generate({
+        ...continuedRequest,
+        http: { ...continuedRequest.http, timeout: 1_000 },
+      }).pipe(Effect.provide(server.layer), Effect.flip, Effect.forkChild({ startImmediately: true }))
       yield* Deferred.await(stalled)
       yield* TestClock.adjust("1 second")
       const error = yield* Fiber.join(fiber)

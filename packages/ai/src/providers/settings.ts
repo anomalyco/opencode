@@ -14,16 +14,14 @@ export function toConfig<Settings extends ProviderPackage.Settings>(
 ): {
   apiKey: Settings["apiKey"]
   baseURL: Settings["baseURL"]
-  headers: Settings["headers"]
-  http: { body: NonNullable<Settings["body"]> } | undefined
+  http: { headers?: Settings["headers"]; body?: Settings["body"] } | undefined
   providerOptions: { [Key in keyof Settings as Key extends Connection ? never : Key]: Settings[Key] }
 }
 export function toConfig({ apiKey, baseURL, body, headers, ...providerOptions }: ProviderPackage.Settings = {}) {
   return {
     apiKey,
     baseURL,
-    headers,
-    http: body === undefined ? undefined : { body },
+    http: headers === undefined && body === undefined ? undefined : { headers, body },
     providerOptions,
   }
 }

@@ -19,7 +19,7 @@ describe("Alibaba Images", () => {
           region: "cn-beijing",
           workspaceID: "llm-fixture",
           apiKey: "test",
-          headers: { "x-default": "yes" },
+          http: { headers: { "x-default": "yes" } },
         }).image("wan2.7-image-pro"),
         prompt: "Put the clock from image 1 into image 2",
         images: [Media.url("https://example.test/clock.png"), Media.bytes(new Uint8Array([1, 2, 3]), "image/png")],
@@ -118,10 +118,12 @@ describe("Alibaba Images", () => {
         { region: "us-east-1" },
         { baseURL: "https://token-plan.example/api/v1" },
       ])
-        yield* ai.image.generate({
-          model: Alibaba.configure({ ...config, apiKey: "test" }).image("qwen-image-2.0"),
-          prompt: "test",
-        }).pipe(Effect.provide(layer))
+        yield* ai.image
+          .generate({
+            model: Alibaba.configure({ ...config, apiKey: "test" }).image("qwen-image-2.0"),
+            prompt: "test",
+          })
+          .pipe(Effect.provide(layer))
 
       expect(urls).toEqual([
         "https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation",
@@ -135,14 +137,12 @@ describe("Alibaba Images", () => {
     Effect.gen(function* () {
       const model = Alibaba.configure({ region: "ap-southeast-1", apiKey: "test" }).image("qwen-image-2.0")
       const layer = ImageClient.layer.pipe(Layer.provide(fixedResponse(result, json)))
-      const ref = yield* ai.image.generate({ model, prompt: "test", images: [Media.ref("alibaba", "file-1")] }).pipe(
-        Effect.provide(layer),
-        Effect.flip,
-      )
-      const tooLarge = yield* ai.image.generate({ model, prompt: "test", aspect: "1:1", resolution: "4K" }).pipe(
-        Effect.provide(layer),
-        Effect.flip,
-      )
+      const ref = yield* ai.image
+        .generate({ model, prompt: "test", images: [Media.ref("alibaba", "file-1")] })
+        .pipe(Effect.provide(layer), Effect.flip)
+      const tooLarge = yield* ai.image
+        .generate({ model, prompt: "test", aspect: "1:1", resolution: "4K" })
+        .pipe(Effect.provide(layer), Effect.flip)
 
       expect(ref.reason._tag).toBe("InvalidRequest")
       expect(tooLarge.reason).toMatchObject({
@@ -176,22 +176,27 @@ describe("Alibaba Images", () => {
 
   it.effect("surfaces Model Studio error messages", () =>
     Effect.gen(function* () {
-      const error = yield* ai.image.generate({
-        model: Alibaba.configure({ region: "ap-southeast-1", apiKey: "test" }).image("qwen-image-2.0"),
-        prompt: "test",
-      }).pipe(
-        Effect.provide(
-          ImageClient.layer.pipe(
-            Layer.provide(
-              fixedResponse(JSON.stringify({ code: "InvalidParameter", message: "Model not exist.", request_id: "r" }), {
-                status: 400,
-                ...json,
-              }),
+      const error = yield* ai.image
+        .generate({
+          model: Alibaba.configure({ region: "ap-southeast-1", apiKey: "test" }).image("qwen-image-2.0"),
+          prompt: "test",
+        })
+        .pipe(
+          Effect.provide(
+            ImageClient.layer.pipe(
+              Layer.provide(
+                fixedResponse(
+                  JSON.stringify({ code: "InvalidParameter", message: "Model not exist.", request_id: "r" }),
+                  {
+                    status: 400,
+                    ...json,
+                  },
+                ),
+              ),
             ),
           ),
-        ),
-        Effect.flip,
-      )
+          Effect.flip,
+        )
 
       expect([error.reason._tag, error.reason.message]).toEqual(["InvalidRequest", "Model not exist."])
     }),
