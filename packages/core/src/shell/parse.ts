@@ -26,146 +26,122 @@ export class OpaqueError extends Schema.TaggedError<OpaqueError>()("ShellParse.O
   }
 }
 
-const ARITY: Record<string, number> = {
-  cat: 1,
-  cd: 1,
-  chmod: 1,
-  chown: 1,
-  cp: 1,
-  echo: 1,
-  env: 1,
-  export: 1,
-  grep: 1,
-  kill: 1,
-  killall: 1,
-  ln: 1,
-  ls: 1,
-  mkdir: 1,
-  mv: 1,
-  ps: 1,
-  pwd: 1,
-  rm: 1,
-  rmdir: 1,
-  sleep: 1,
-  source: 1,
-  tail: 1,
-  touch: 1,
-  unset: 1,
-  which: 1,
-  aws: 3,
-  az: 3,
-  bazel: 2,
-  brew: 2,
-  bun: 2,
-  "bun run": 3,
-  "bun x": 3,
-  cargo: 2,
-  "cargo add": 3,
-  "cargo run": 3,
-  cdk: 2,
-  cf: 2,
-  cmake: 2,
-  composer: 2,
-  consul: 2,
-  "consul kv": 3,
-  crictl: 2,
-  deno: 2,
-  "deno task": 3,
-  doctl: 3,
-  docker: 2,
-  "docker builder": 3,
-  "docker compose": 3,
-  "docker container": 3,
-  "docker image": 3,
-  "docker network": 3,
-  "docker volume": 3,
-  eksctl: 2,
-  "eksctl create": 3,
-  firebase: 2,
-  flyctl: 2,
-  gcloud: 3,
-  gh: 3,
-  git: 2,
-  "git config": 3,
-  "git remote": 3,
-  "git stash": 3,
-  go: 2,
-  gradle: 2,
-  helm: 2,
-  heroku: 2,
-  hugo: 2,
-  ip: 2,
-  "ip addr": 3,
-  "ip link": 3,
-  "ip netns": 3,
-  "ip route": 3,
-  kind: 2,
-  "kind create": 3,
-  kubectl: 2,
-  "kubectl kustomize": 3,
-  "kubectl rollout": 3,
-  kustomize: 2,
-  make: 2,
-  mc: 2,
-  "mc admin": 3,
-  minikube: 2,
-  mongosh: 2,
-  mysql: 2,
-  mvn: 2,
-  ng: 2,
-  npm: 2,
-  "npm exec": 3,
-  "npm init": 3,
-  "npm run": 3,
-  "npm view": 3,
-  npx: 2,
-  nvm: 2,
-  nx: 2,
-  openssl: 2,
-  "openssl req": 3,
-  "openssl x509": 3,
-  pip: 2,
-  pipenv: 2,
-  pnpm: 2,
-  "pnpm dlx": 3,
-  "pnpm exec": 3,
-  "pnpm run": 3,
-  poetry: 2,
-  podman: 2,
-  "podman container": 3,
-  "podman image": 3,
-  psql: 2,
-  pulumi: 2,
-  "pulumi stack": 3,
-  python: 2,
-  pyenv: 2,
-  rake: 2,
-  rbenv: 2,
-  "redis-cli": 2,
-  rustup: 2,
-  serverless: 2,
-  sfdx: 3,
-  skaffold: 2,
-  sls: 2,
-  sst: 2,
-  swift: 2,
-  systemctl: 2,
-  terraform: 2,
-  "terraform workspace": 3,
-  tmux: 2,
-  turbo: 2,
-  ufw: 2,
-  vault: 2,
-  "vault auth": 3,
-  "vault kv": 3,
-  vercel: 2,
-  volta: 2,
-  wp: 2,
-  yarn: 2,
-  "yarn dlx": 3,
-  "yarn run": 3,
-}
-const PREFIX_LENGTH = Math.max(...Object.values(ARITY))
+// A permission prefix names what a command does, so `docker ps -a` approves `docker ps` rather than all of `docker`.
+// These are the programs whose prefix is longer than the program itself; anything else keeps one word. Programs not
+// listed here need no entry: one word is the default.
+const TWO_WORD = new Set([
+  "bazel",
+  "brew",
+  "bun",
+  "cargo",
+  "cdk",
+  "cf",
+  "cmake",
+  "composer",
+  "consul",
+  "crictl",
+  "deno",
+  "docker",
+  "eksctl",
+  "firebase",
+  "flyctl",
+  "git",
+  "go",
+  "gradle",
+  "helm",
+  "heroku",
+  "hugo",
+  "ip",
+  "kind",
+  "kubectl",
+  "kustomize",
+  "make",
+  "mc",
+  "minikube",
+  "mongosh",
+  "mysql",
+  "mvn",
+  "ng",
+  "npm",
+  "npx",
+  "nvm",
+  "nx",
+  "openssl",
+  "pip",
+  "pipenv",
+  "pnpm",
+  "poetry",
+  "podman",
+  "psql",
+  "pulumi",
+  "python",
+  "pyenv",
+  "rake",
+  "rbenv",
+  "redis-cli",
+  "rustup",
+  "serverless",
+  "skaffold",
+  "sls",
+  "sst",
+  "swift",
+  "systemctl",
+  "terraform",
+  "tmux",
+  "turbo",
+  "ufw",
+  "vault",
+  "vercel",
+  "volta",
+  "wp",
+  "yarn",
+])
+// Programs whose subcommand runs two words deep: `gcloud compute instances …`.
+const THREE_WORD = new Set(["aws", "az", "doctl", "gcloud", "gh", "sfdx"])
+// Programs whose subcommand stays with the program: `kubectl rollout restart …`.
+const THREE_PAIR = new Set([
+  "bun run",
+  "bun x",
+  "cargo add",
+  "cargo run",
+  "consul kv",
+  "deno task",
+  "docker builder",
+  "docker compose",
+  "docker container",
+  "docker image",
+  "docker network",
+  "docker volume",
+  "eksctl create",
+  "git config",
+  "git remote",
+  "git stash",
+  "ip addr",
+  "ip link",
+  "ip netns",
+  "ip route",
+  "kind create",
+  "kubectl kustomize",
+  "kubectl rollout",
+  "mc admin",
+  "npm exec",
+  "npm init",
+  "npm run",
+  "npm view",
+  "openssl req",
+  "openssl x509",
+  "pnpm dlx",
+  "pnpm exec",
+  "pnpm run",
+  "podman container",
+  "podman image",
+  "pulumi stack",
+  "terraform workspace",
+  "vault auth",
+  "vault kv",
+  "yarn dlx",
+  "yarn run",
+])
 
 export function scan(
   command: string,
@@ -175,13 +151,13 @@ export function scan(
 ): Effect.Effect<Result, OpaqueError> {
   // A machine's home is not this server's, so `~` there is left as written for locating to resolve on that machine.
   const home = options.home === null ? undefined : (options.home ?? os.homedir())
-  return Effect.suspend(() => {
+  return Effect.gen(function* () {
     const powershell = ShellSelect.ps(shell)
     const shellName = ShellSelect.name(shell)
     const scanned = powershell
       ? ShellScan.scanPowerShell(command)
       : ShellScan.scan(command, shellName === "bash" || shellName === "zsh" ? shellName : "posix")
-    if (scanned.kind === "opaque") return Effect.fail(new OpaqueError({ reason: scanned.reason }))
+    if (scanned.kind === "opaque") return yield* new OpaqueError({ reason: scanned.reason })
 
     const output: Result = { commands: [], directories: [] }
     for (const item of scanned.commands) {
@@ -236,7 +212,7 @@ export function scan(
         output.directories.push(...resolved.directories)
         if (directoryCommand === parts && resolved.complete) continue
       }
-      const selected = prefix(words.slice(0, PREFIX_LENGTH))
+      const selected = prefix(words)
       const conventional = `${selected.join(" ")} *`
       const end = item.wordEnds?.[selected.length - 1]
       // Keep existing grants stable unless normalized spacing loses the original source boundary.
@@ -258,7 +234,7 @@ export function scan(
         save,
       })
     }
-    return Effect.succeed(output)
+    return output
   })
 }
 
@@ -646,9 +622,8 @@ function environment(key: string) {
 }
 
 function prefix(tokens: string[]) {
-  for (let length = tokens.length; length > 0; length--) {
-    const arity = ARITY[tokens.slice(0, length).join(" ")]
-    if (arity !== undefined) return tokens.slice(0, arity)
-  }
-  return tokens.slice(0, 1)
+  const head = tokens[0] ?? ""
+  if (tokens.length > 1 && THREE_PAIR.has(`${head} ${tokens[1]}`)) return tokens.slice(0, 3)
+  if (THREE_WORD.has(head)) return tokens.slice(0, 3)
+  return TWO_WORD.has(head) ? tokens.slice(0, 2) : tokens.slice(0, 1)
 }
