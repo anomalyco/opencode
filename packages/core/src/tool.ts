@@ -13,8 +13,10 @@ import type { Agent } from "./agent.js"
 import { CodeModeCatalog } from "./codemode/catalog.js"
 import { CodeModeJob } from "./codemode/job.js"
 import { CodeModeTool } from "./codemode/tool.js"
+import { Environment } from "./environment/index.js"
 import { Flag } from "./flag.js"
 import { Image } from "./image.js"
+import { Location } from "./location.js"
 import { Permission } from "./permission.js"
 import { PermissionPolicy } from "./permission/policy.js"
 import { PluginHooks } from "./plugin/hooks.js"
@@ -133,6 +135,8 @@ const layer = Layer.effect(
     const image = yield* Image.Service
     const permission = yield* Permission.Service
     const flags = yield* Flag.Service
+    // The session's working directory, or the Location's: the directory a call runs from.
+    const currentWorkingDirectory = yield* Environment.workingDirectoryResolver
 
     type NormalizedItem = Tool.Content | "decode" | "size"
     const normalizeImages = Effect.fnUntraced(function* (content: ReadonlyArray<Tool.Content>) {
@@ -164,17 +168,25 @@ const layer = Layer.effect(
       ]
     })
 
-    const beforeExecute = (name: string, info: Tool.Info | undefined, input: unknown, context: Call) =>
-      hooks.trigger("tool", "execute.before", {
+    const beforeExecute = Effect.fn("Tool.execute.before")(function* (
+      name: string,
+      info: Tool.Info | undefined,
+      input: unknown,
+      context: Call,
+    ) {
+      const workingDirectory = yield* currentWorkingDirectory
+      return yield* hooks.trigger("tool", "execute.before", {
         tool: name,
         ...(info === undefined ? {} : { info }),
         codemode: context.codemode === true,
+        cwd: workingDirectory.absolute,
         sessionID: context.sessionID,
         agent: context.agent,
         messageID: context.messageID,
         id: context.id,
         input,
       })
+    })
 
     const executeTool = Effect.fn("Tool.execute")(function* (
       tool: Tool.Info,
@@ -193,10 +205,12 @@ const layer = Layer.effect(
         Effect.map((value) => ({ value })),
         Effect.catchTag("Tool.Error", (failure) => Effect.succeed({ failure })),
       )
+      const workingDirectory = yield* currentWorkingDirectory
       const base = {
         tool: name,
         info: tool,
         codemode: context.codemode === true,
+        cwd: workingDirectory.absolute,
         sessionID: context.sessionID,
         agent: context.agent,
         messageID: context.messageID,
@@ -606,7 +620,7 @@ function namespaceError(name: string) {
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [PluginHooks.node, Image.node, Permission.node, Flag.node],
+  deps: [PluginHooks.node, Image.node, Permission.node, Flag.node, Location.node, Environment.node],
 })
 
 // Only read once the input has the shape the full_codemode schema accepts; the tool still validates it when it runs.

@@ -1117,6 +1117,7 @@ describe("OpencodePlugin event watches", () => {
           hooks.trigger("tool", "execute.after", {
             tool: "shell",
             codemode: false,
+            cwd: "/project",
             sessionID: session.id,
             agent: Agent.ID.make("build"),
             messageID: SessionMessage.ID.create(),
@@ -1154,6 +1155,7 @@ describe("OpencodePlugin event watches", () => {
         yield* hooks.trigger("tool", "execute.after", {
           tool: "shell",
           codemode: true,
+          cwd: "/project",
           sessionID: subagent.id,
           agent: Agent.ID.make("build"),
           messageID: SessionMessage.ID.create(),
@@ -1188,6 +1190,7 @@ describe("OpencodePlugin event watches", () => {
             yield* hooks.trigger("tool", "execute.after", {
               tool: "shell",
               codemode: false,
+              cwd: "/project",
               sessionID: session.id,
               agent: Agent.ID.make("build"),
               messageID: SessionMessage.ID.create(),

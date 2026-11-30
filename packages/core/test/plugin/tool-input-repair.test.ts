@@ -21,6 +21,7 @@ function run(input: unknown, inputSchema: JsonSchema.JsonSchema) {
     tool: "test",
     info: tool,
     codemode: false,
+    cwd: "/project",
     input,
     sessionID: Session.ID.make("ses_repair"),
     agent: Agent.ID.make("build"),

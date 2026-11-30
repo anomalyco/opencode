@@ -53,6 +53,8 @@ export interface ToolHooks {
     tool: string
     readonly info?: Info
     readonly codemode: boolean
+    /** The directory the call runs from: the session's working directory, or the Location's directory. */
+    readonly cwd: string
     readonly sessionID: Session.ID
     readonly agent: Agent.ID
     readonly messageID: SessionMessage.ID
@@ -63,6 +65,7 @@ export interface ToolHooks {
     readonly tool: string
     readonly info?: Info
     readonly codemode: boolean
+    readonly cwd: string
     readonly sessionID: Session.ID
     readonly agent: Agent.ID
     readonly messageID: SessionMessage.ID

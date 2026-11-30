@@ -2,15 +2,18 @@ import { Agent } from "@opencode/core/agent"
 import { CodeModeCatalog } from "@opencode/core/codemode/catalog"
 import { Config } from "@opencode/core/config"
 import { Image } from "@opencode/core/image"
+import { Location } from "@opencode/core/location"
 import { Permission } from "@opencode/core/permission"
 import { PermissionPolicy } from "@opencode/core/permission/policy"
+import { AbsolutePath } from "@opencode/core/schema"
 import { SessionMessage } from "@opencode/core/session/message"
 import { toSessionError } from "@opencode/core/session/to-session-error"
 import type { SessionError } from "@opencode/schema/session-error"
 import { Tool } from "@opencode/core/tool"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { LayerNode } from "@opencode/util/effect/layer-node"
-import { Effect, type Layer, type Scope } from "effect"
+import { Effect, Layer, type Scope } from "effect"
+import { location } from "../fixture/location"
 import { host } from "../plugin/host"
 import { imagePassthrough } from "./image"
 import { permissionLayer } from "./permission"
@@ -30,6 +33,9 @@ export const toolNodeReplacements = (
   Config.node.replace(Config.testLayer()),
   Image.node.replace(imagePassthrough),
   Permission.node.replace(permission),
+  Location.node.replace(
+    Layer.succeed(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make("/project") }))),
+  ),
 ]
 
 export const toolDefinitions = (registry: Tool.Interface, permissions?: Permission.Ruleset) =>
