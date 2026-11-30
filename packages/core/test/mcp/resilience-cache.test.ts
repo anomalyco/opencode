@@ -274,4 +274,38 @@ describe("saved MCP tools", () => {
       expect(JSON.stringify(yield* place.kv.get(savedKey(accountB.id)))).not.toContain("tool_a")
     }),
   )
+
+  it.effect("runs saved-tool maintenance only once across Locations", () =>
+    Effect.gen(function* () {
+      const cache = yield* tmpdirScoped()
+      const database = path.join(cache.path, "opencode.db")
+      yield* (yield* worldWith({ database })).open({ servers: {}, flags: "-mcp_resilience" })
+      const now = yield* Clock.currentTimeMillis
+      const sqlite = new BunSqlite(database)
+      const expired = now - McpResilience.SAVED_TTL_MS - 1
+      const insert = sqlite.query("INSERT INTO kv (key, value, time_created, time_updated) VALUES (?, ?, ?, ?)")
+      const seed = () =>
+        insert.run(
+          "mcp/tools/expired",
+          JSON.stringify(McpResilience.encodeSaved({ updated: expired, tools: [] })),
+          expired,
+          expired,
+        )
+      seed()
+      const places = yield* worldWith({ database })
+      yield* places.open({ servers: {}, flags: "mcp_resilience" })
+      const keys = () =>
+        sqlite
+          .query<{ key: string }, []>("SELECT key FROM kv")
+          .all()
+          .map((row) => row.key)
+      yield* until("the first pruning", Effect.sync(keys), (current) => !current.includes("mcp/tools/expired"))
+
+      seed()
+      yield* places.open({ servers: {}, flags: "mcp_resilience" })
+      yield* drain
+      expect(keys()).toContain("mcp/tools/expired")
+      sqlite.close()
+    }),
+  )
 })

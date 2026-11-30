@@ -1,8 +1,9 @@
 export * as McpResilience from "./resilience.js"
 
-import { and, eq, like, lt, lte, or, sql } from "drizzle-orm"
+import { and, gte, lt, lte, or, sql } from "drizzle-orm"
 import { Clock, Effect, Schema } from "effect"
 import { Database } from "../database/database.js"
+import { KV } from "../kv.js"
 import { KVTable } from "../kv/sql.js"
 import type { McpClient } from "./client.js"
 
@@ -60,27 +61,18 @@ export const encodeSaved = Schema.encodeSync(SavedJson)
 export const prune = Effect.fnUntraced(function* (database: Database.Interface) {
   const scannedAt = yield* Clock.currentTimeMillis
   const before = scannedAt - SAVED_TTL_MS
-  const rows = yield* database.db
-    .select({ key: KVTable.key, time_updated: KVTable.time_updated })
-    .from(KVTable)
-    .where(like(KVTable.key, `${SAVED_PREFIX}%`))
-    .all()
+  const end = KV.prefixEnd(SAVED_PREFIX)
+  yield* database.db
+    .delete(KVTable)
+    .where(
+      and(
+        gte(KVTable.key, SAVED_PREFIX),
+        end === undefined ? undefined : lt(KVTable.key, end),
+        // A save that lands after this scan updates time_updated and cannot be removed by it.
+        lte(KVTable.time_updated, scannedAt),
+        or(lt(KVTable.time_updated, before), sql`json_extract(${KVTable.value}, '$.updated') is null`),
+      ),
+    )
+    .run()
     .pipe(Effect.orDie)
-  yield* Effect.forEach(
-    rows,
-    (row) =>
-      database.db
-        .delete(KVTable)
-        .where(
-          and(
-            eq(KVTable.key, row.key),
-            // A save that lands after this scan updates time_updated and cannot be removed by it.
-            lte(KVTable.time_updated, scannedAt),
-            or(lt(KVTable.time_updated, before), sql`json_extract(${KVTable.value}, '$.updated') is null`),
-          ),
-        )
-        .run()
-        .pipe(Effect.orDie),
-    { discard: true },
-  )
 })

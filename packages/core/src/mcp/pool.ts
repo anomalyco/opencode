@@ -189,7 +189,7 @@ export const layer = Layer.effect(
     const host = hostCapability.available ? Environment.local(spawner) : Environment.bare(spawner)
     const fetch = yield* FetchHttpClient.Fetch
     const database = yield* Database.Service
-    const maintenance = Effect.flatten(Effect.cached(McpResilience.prune(database)))
+    const maintenance = yield* Effect.cached(McpResilience.prune(database))
     const slots = new Map<string, Slot>()
     const endpointLoads = KeyedMutex.makeUnsafe<string>()
     // Keys whose server refused the pooled handshake or negotiated legacy. Kept for the life of the process.
@@ -470,9 +470,7 @@ export const layer = Layer.effect(
         recovering: (client, request) => {
           if (mode._tag === "Shared") {
             const released = mode.released
-            return (input.events.expired ?? Effect.void).pipe(
-              Effect.andThen(mode.connection.recovering(unwrap(client), (client) => request(bind(client, released)))),
-            )
+            return mode.connection.recovering(unwrap(client), (client) => request(bind(client, released)))
           }
           if (mode._tag === "Private") return mode.connection.recovering(client, request)
           return request(client)

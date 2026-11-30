@@ -254,10 +254,28 @@ describe("MCP reconnect", () => {
       yield* Deferred.succeed(gate, undefined)
       yield* Fiber.join(interrupting)
 
-      yield* until("the interrupted reconnect to settle", place.status("fixture"), (status) => status?.status === "failed")
+      yield* until(
+        "the interrupted reconnect to settle",
+        place.status("fixture"),
+        (status) => status?.status === "failed",
+      )
       fake.state.broken = undefined
       yield* TestClock.adjust("1 second")
       expect((yield* echo(place)).isError).toBe(false)
+    }),
+  )
+
+  it.effect("keeps a healthy shared pooled server connected across requests", () =>
+    Effect.gen(function* () {
+      const server = yield* serve({ era: "modern" })
+      const place = yield* (yield* world).open({
+        servers: { fixture: remote(server.url, { pool: true }) },
+        flags: "mcp_resilience",
+      })
+      yield* place.settled("fixture")
+
+      expect((yield* echo(place)).isError).toBe(false)
+      expect(yield* place.status("fixture")).toEqual({ status: "connected" })
     }),
   )
 })
