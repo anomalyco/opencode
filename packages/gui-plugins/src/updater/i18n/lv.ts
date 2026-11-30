@@ -37,4 +37,10 @@ export default {
   "web.reset.title": "Pārlādēt no servera",
   "web.reset.description": "Notīrīt saglabāto lietotnes kopiju un ielādēt servera pašreizējo versiju",
   "web.reset.action": "Pārlādēt no servera",
+
+  "action.unavailable": "Atjauninājumi nav pieejami",
+  "installOnQuit.title": "Instalēt atjauninājumus, aizverot lietotni",
+  "installOnQuit.description": "Automātiski instalējiet lejupielādētos atjauninājumus, kad aizverat OpenCode",
+  "installOnQuit.pendingMac": "Lejupielādētais atjauninājums tiks instalēts, aizverot lietotni šoreiz. Nākamie atjauninājumi automātiski netiks instalēti.",
+  "check.unavailable": "Šo būvējumu atjaunina ārpus OpenCode, piemēram, jūsu pakotņu pārvaldnieks.",
 }

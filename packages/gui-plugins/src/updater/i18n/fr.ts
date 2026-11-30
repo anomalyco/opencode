@@ -38,4 +38,10 @@ export default {
   "web.reset.title": "Recharger depuis le serveur",
   "web.reset.description": "Effacer la copie enregistrée de l’application et charger la version actuelle du serveur",
   "web.reset.action": "Recharger depuis le serveur",
+
+  "action.unavailable": "Mises à jour indisponibles",
+  "installOnQuit.title": "Installer les mises à jour en quittant",
+  "installOnQuit.description": "Installez automatiquement les mises à jour téléchargées lorsque vous quittez OpenCode",
+  "installOnQuit.pendingMac": "La mise à jour téléchargée sera installée à la fermeture. Les prochaines mises à jour ne seront plus installées automatiquement.",
+  "check.unavailable": "Cette version est mise à jour en dehors d’OpenCode, par exemple par votre gestionnaire de paquets.",
 }

@@ -37,4 +37,10 @@ export default {
   "web.reset.title": "إعادة التحميل من الخادم",
   "web.reset.description": "مسح النسخة المحفوظة من التطبيق وتحميل الإصدار الحالي من الخادم",
   "web.reset.action": "إعادة التحميل من الخادم",
+
+  "action.unavailable": "التحديثات غير متوفرة",
+  "installOnQuit.title": "تثبيت التحديثات عند الخروج",
+  "installOnQuit.description": "ثبّت التحديثات المنزّلة تلقائيًا عند الخروج من OpenCode",
+  "installOnQuit.pendingMac": "سيُثبَّت التحديث المنزّل عند الخروج هذه المرة. لن تُثبَّت التحديثات اللاحقة تلقائيًا عند الخروج.",
+  "check.unavailable": "يتم تحديث هذا الإصدار خارج OpenCode، على سبيل المثال بواسطة مدير الحزم لديك.",
 }

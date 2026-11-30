@@ -38,4 +38,10 @@ export default {
   "web.reset.title": "Lataa palvelimelta uudelleen",
   "web.reset.description": "Tyhjennä sovelluksen tallennettu kopio ja lataa palvelimen nykyinen versio",
   "web.reset.action": "Lataa palvelimelta uudelleen",
+
+  "action.unavailable": "Päivityksiä ei ole saatavilla",
+  "installOnQuit.title": "Asenna päivitykset lopettaessasi",
+  "installOnQuit.description": "Asenna ladatut päivitykset automaattisesti, kun suljet OpenCoden",
+  "installOnQuit.pendingMac": "Ladattu päivitys asennetaan vielä, kun suljet OpenCoden tällä kertaa. Tulevia päivityksiä ei enää asenneta automaattisesti.",
+  "check.unavailable": "Tämä koontiversio päivitetään OpenCoden ulkopuolella esimerkiksi paketinhallinnalla.",
 }

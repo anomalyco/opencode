@@ -38,4 +38,10 @@ export default {
   "web.reset.title": "Reîncarcă de pe server",
   "web.reset.description": "Șterge copia salvată a aplicației și încarcă versiunea curentă de pe server",
   "web.reset.action": "Reîncarcă de pe server",
+
+  "action.unavailable": "Actualizări indisponibile",
+  "installOnQuit.title": "Instalați actualizări la ieșire",
+  "installOnQuit.description": "Instalați automat actualizările descărcate când părăsiți OpenCode",
+  "installOnQuit.pendingMac": "Actualizarea descărcată se va instala la această închidere. Actualizările viitoare nu se vor instala automat.",
+  "check.unavailable": "Această versiune este actualizată în afara OpenCode, de exemplu de către managerul de pachete.",
 }

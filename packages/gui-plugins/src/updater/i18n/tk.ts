@@ -37,4 +37,10 @@ export default {
   "web.reset.title": "Serwerden täzeden ýükläň",
   "web.reset.description": "Programmanyň saklanan nusgasyny arassalaň we serweriň häzirki wersiýasyny ýükläň",
   "web.reset.action": "Serwerden täzeden ýükläň",
+
+  "action.unavailable": "Täzelenmeler elýeterli däl",
+  "installOnQuit.title": "Çykmakda täzelenmeleri guruň",
+  "installOnQuit.description": "OpenCode-den çykanyňyzda göçürilen täzelenmeleri awtomatiki guruň",
+  "installOnQuit.pendingMac": "Göçürilen täzelenme henizem bu işden çykar; geljekdäki täzelenmeler bolmaz.",
+  "check.unavailable": "Bu gurluş, mysal üçin paket dolandyryjyňyz tarapyndan OpenCode-iň daşynda täzelenýär.",
 }

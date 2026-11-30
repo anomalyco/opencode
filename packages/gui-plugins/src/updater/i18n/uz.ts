@@ -38,4 +38,10 @@ export default {
   "web.reset.title": "Serverdan qayta yuklash",
   "web.reset.description": "Ilovaning saqlangan nusxasini tozalash va serverning joriy versiyasini yuklash",
   "web.reset.action": "Serverdan qayta yuklash",
+
+  "action.unavailable": "Yangilanishlar mavjud emas",
+  "installOnQuit.title": "Chiqish paytida yangilanishlarni o'rnating",
+  "installOnQuit.description": "OpenCode-dan chiqqaningizda yuklab olingan yangilanishlarni avtomatik ravishda o'rnating",
+  "installOnQuit.pendingMac": "Yuklab olingan yangilanish hali ham ushbu chiqishda o'rnatiladi; kelajakdagi yangilanishlar bo'lmaydi.",
+  "check.unavailable": "Ushbu tuzilma OpenCodedan tashqari, masalan, paket menejeringiz tomonidan yangilanadi.",
 }

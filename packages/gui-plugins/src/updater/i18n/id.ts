@@ -38,4 +38,10 @@ export default {
   "web.reset.title": "Muat ulang dari server",
   "web.reset.description": "Hapus salinan aplikasi yang tersimpan dan muat versi terkini dari server",
   "web.reset.action": "Muat ulang dari server",
+
+  "action.unavailable": "Pembaruan tidak tersedia",
+  "installOnQuit.title": "Instal pembaruan saat keluar",
+  "installOnQuit.description": "Instal pembaruan yang diunduh secara otomatis saat Anda keluar dari OpenCode",
+  "installOnQuit.pendingMac": "Pembaruan yang sudah diunduh tetap dipasang saat Anda keluar kali ini. Pembaruan berikutnya tidak akan dipasang otomatis saat keluar.",
+  "check.unavailable": "Build ini diperbarui di luar OpenCode, misalnya oleh manajer paket Anda.",
 }

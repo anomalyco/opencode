@@ -38,4 +38,10 @@ export default {
   "web.reset.title": "Torna a carregar des del servidor",
   "web.reset.description": "Esborra la còpia desada de l'aplicació i carrega la versió actual del servidor",
   "web.reset.action": "Torna a carregar des del servidor",
+
+  "action.unavailable": "Actualitzacions no disponibles",
+  "installOnQuit.title": "Instal·leu les actualitzacions en sortir",
+  "installOnQuit.description": "Instal·leu automàticament les actualitzacions baixades quan sortiu d'OpenCode",
+  "installOnQuit.pendingMac": "L’actualització baixada s’instal·larà quan surtis aquesta vegada. Les properes actualitzacions ja no s’instal·laran automàticament.",
+  "check.unavailable": "Aquesta compilació s'actualitza fora d'OpenCode, per exemple pel vostre gestor de paquets.",
 }

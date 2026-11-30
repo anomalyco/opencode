@@ -37,4 +37,10 @@ export default {
   "web.reset.title": "Recargar desde el servidor",
   "web.reset.description": "Borrar la copia guardada de la aplicación y cargar la versión actual del servidor",
   "web.reset.action": "Recargar desde el servidor",
+
+  "action.unavailable": "Actualizaciones no disponibles",
+  "installOnQuit.title": "Instalar actualizaciones al salir",
+  "installOnQuit.description": "Instale automáticamente las actualizaciones descargadas cuando salga de OpenCode",
+  "installOnQuit.pendingMac": "La actualización descargada se instalará al salir esta vez. Las siguientes actualizaciones ya no se instalarán automáticamente.",
+  "check.unavailable": "Esta compilación se actualiza fuera de OpenCode, por ejemplo, mediante su administrador de paquetes.",
 }

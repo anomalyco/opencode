@@ -38,4 +38,10 @@ export default {
   "web.reset.title": "Opnieuw laden vanaf server",
   "web.reset.description": "Wis de opgeslagen kopie van de app en laad de huidige versie van de server",
   "web.reset.action": "Opnieuw laden vanaf server",
+
+  "action.unavailable": "Updates niet beschikbaar",
+  "installOnQuit.title": "Updates installeren bij afsluiten",
+  "installOnQuit.description": "Installeer automatisch gedownloade updates wanneer u OpenCode afsluit",
+  "installOnQuit.pendingMac": "De gedownloade update wordt bij deze afsluiting nog geïnstalleerd. Volgende updates worden niet meer automatisch geïnstalleerd.",
+  "check.unavailable": "Deze build wordt buiten OpenCode bijgewerkt, bijvoorbeeld door uw pakketbeheerder.",
 }

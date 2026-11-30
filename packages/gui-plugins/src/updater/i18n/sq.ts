@@ -37,4 +37,10 @@ export default {
   "web.reset.title": "Ringarko nga serveri",
   "web.reset.description": "Pastro kopjen e ruajtur të aplikacionit dhe ngarko versionin aktual të serverit",
   "web.reset.action": "Ringarko nga serveri",
+
+  "action.unavailable": "Përditësimet nuk ofrohen",
+  "installOnQuit.title": "Instalo përditësimet kur mbyllet aplikacioni",
+  "installOnQuit.description": "Instaloni automatikisht përditësimet e shkarkuara kur të dilni nga OpenCode",
+  "installOnQuit.pendingMac": "Përditësimi i shkarkuar do të instalohet kur ta mbyllni aplikacionin këtë herë. Përditësimet e ardhshme nuk do të instalohen automatikisht.",
+  "check.unavailable": "Ky ndërtim përditësohet jashtë OpenCode, për shembull nga menaxheri juaj i paketave.",
 }

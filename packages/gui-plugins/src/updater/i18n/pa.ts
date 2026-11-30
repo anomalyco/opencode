@@ -37,4 +37,10 @@ export default {
   "web.reset.title": "سرور توں دوبارہ لوڈ کرو",
   "web.reset.description": "ایپ دی محفوظ کاپی صاف کرو تے سرور دا موجودہ ورژن لوڈ کرو",
   "web.reset.action": "سرور توں دوبارہ لوڈ کرو",
+
+  "action.unavailable": "اپ ڈیٹس دستیاب نئیں",
+  "installOnQuit.title": "ایپ بند کرن تے اپ ڈیٹس انسٹال کرو",
+  "installOnQuit.description": "OpenCode بند کرن تے ڈاؤن لوڈ ہوئیاں اپ ڈیٹس آپے انسٹال کرو",
+  "installOnQuit.pendingMac": "ایس واری ایپ بند کرن تے ڈاؤن لوڈ ہوئی اپ ڈیٹ انسٹال ہو جائے گی۔ اگلیاں اپ ڈیٹس ایپ بند کرن تے آپے انسٹال نئیں ہون گیاں۔",
+  "check.unavailable": "ایہہ ورژن OpenCode توں باہر اپ ڈیٹ ہوندا اے، مثلاً تہاڈے پیکیج مینیجر راہیں۔",
 }

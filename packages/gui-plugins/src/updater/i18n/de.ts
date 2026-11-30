@@ -38,4 +38,10 @@ export default {
   "web.reset.title": "Vom Server neu laden",
   "web.reset.description": "Die gespeicherte Kopie der App löschen und die aktuelle Version des Servers laden",
   "web.reset.action": "Vom Server neu laden",
+
+  "action.unavailable": "Updates nicht verfügbar",
+  "installOnQuit.title": "Updates beim Beenden installieren",
+  "installOnQuit.description": "Installieren Sie heruntergeladene Updates automatisch, wenn Sie OpenCode beenden",
+  "installOnQuit.pendingMac": "Das heruntergeladene Update wird beim nächsten Beenden noch installiert. Künftige Updates werden nicht mehr automatisch installiert.",
+  "check.unavailable": "Dieser Build wird außerhalb von OpenCode aktualisiert, beispielsweise von Ihrem Paketmanager.",
 }

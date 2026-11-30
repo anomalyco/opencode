@@ -37,4 +37,10 @@ export default {
   "web.reset.title": "ከአገልጋዩ ዳግም ጫን",
   "web.reset.description": "የተቀመጠውን የመተግበሪያ ቅጂ አጽዳ እና የአገልጋዩን የአሁኑን ስሪት ጫን",
   "web.reset.action": "ከአገልጋዩ ዳግም ጫን",
+
+  "action.unavailable": "ዝማኔዎች አይገኙም።",
+  "installOnQuit.title": "ከመተግበሪያው ሲወጡ ዝማኔዎችን ይጫኑ",
+  "installOnQuit.description": "ከOpenCode ሲወጡ የወረዱ ዝማኔዎችን በራስ-ሰር ይጫኑ",
+  "installOnQuit.pendingMac": "በዚህ ጊዜ ሲወጡ የወረደው ዝማኔ ይጫናል። የወደፊት ዝማኔዎች ከመተግበሪያው ሲወጡ በራስ-ሰር አይጫኑም።",
+  "check.unavailable": "ይህ ስሪት ከOpenCode ውጭ፣ ለምሳሌ በጥቅል አስተዳዳሪዎ፣ ይዘምናል።",
 }

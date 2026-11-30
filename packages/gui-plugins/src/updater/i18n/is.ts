@@ -37,4 +37,10 @@ export default {
   "web.reset.title": "Endurhlaða frá netþjóni",
   "web.reset.description": "Hreinsa vistað afrit forritsins og hlaða núverandi útgáfu netþjónsins",
   "web.reset.action": "Endurhlaða frá netþjóni",
+
+  "action.unavailable": "Uppfærslur ekki tiltækar",
+  "installOnQuit.title": "Settu upp uppfærslur þegar þú hættir",
+  "installOnQuit.description": "Settu sóttar uppfærslur sjálfkrafa upp þegar þú hættir í OpenCode",
+  "installOnQuit.pendingMac": "Sótta uppfærslan verður enn sett upp þegar þú hættir í þetta sinn. Uppfærslur verða ekki settar upp sjálfkrafa eftir það.",
+  "check.unavailable": "Þessi smíði er uppfærð utan OpenCode, til dæmis af pakkastjóranum þínum.",
 }

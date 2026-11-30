@@ -37,4 +37,10 @@ export default {
   "web.reset.title": "Genindlæs fra server",
   "web.reset.description": "Ryd den gemte kopi af appen, og indlæs serverens aktuelle version",
   "web.reset.action": "Genindlæs fra server",
+
+  "action.unavailable": "Opdateringer er ikke tilgængelige",
+  "installOnQuit.title": "Installer opdateringer ved afslutning",
+  "installOnQuit.description": "Installer automatisk downloadede opdateringer, når du afslutter OpenCode",
+  "installOnQuit.pendingMac": "Den hentede opdatering installeres, når du afslutter denne gang. Fremtidige opdateringer installeres ikke længere automatisk.",
+  "check.unavailable": "Denne build opdateres uden for OpenCode, for eksempel af din pakkeadministrator.",
 }

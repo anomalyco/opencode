@@ -38,4 +38,10 @@ export default {
   "web.reset.title": "Znovu načíst ze serveru",
   "web.reset.description": "Vymazat uloženou kopii aplikace a načíst aktuální verzi ze serveru",
   "web.reset.action": "Znovu načíst ze serveru",
+
+  "action.unavailable": "Aktualizace nejsou k dispozici",
+  "installOnQuit.title": "Nainstalujte aktualizace při ukončení",
+  "installOnQuit.description": "Automaticky nainstalovat stažené aktualizace při ukončení OpenCode",
+  "installOnQuit.pendingMac": "Stažená aktualizace se při tomto ukončení nainstaluje. Příští aktualizace se automaticky nenainstalují.",
+  "check.unavailable": "Toto sestavení je aktualizováno mimo OpenCode, například vaším správcem balíčků.",
 }

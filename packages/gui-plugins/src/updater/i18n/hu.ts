@@ -37,4 +37,10 @@ export default {
   "web.reset.title": "Újratöltés a szerverről",
   "web.reset.description": "Az alkalmazás mentett példányának törlése és a szerver aktuális verziójának betöltése",
   "web.reset.action": "Újratöltés a szerverről",
+
+  "action.unavailable": "A frissítések nem érhetők el",
+  "installOnQuit.title": "Frissítések telepítése kilépéskor",
+  "installOnQuit.description": "A letöltött frissítések automatikus telepítése, amikor kilép az OpenCode-ból",
+  "installOnQuit.pendingMac": "A letöltött frissítés most még települ kilépéskor. A későbbi frissítések nem települnek automatikusan.",
+  "check.unavailable": "Ezt a buildet az OpenCode-on kívül frissíti, például a csomagkezelő.",
 }

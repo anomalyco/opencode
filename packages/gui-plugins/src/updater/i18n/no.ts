@@ -37,4 +37,10 @@ export default {
   "web.reset.title": "Last inn på nytt fra serveren",
   "web.reset.description": "Fjern den lagrede kopien av appen og last inn serverens gjeldende versjon",
   "web.reset.action": "Last inn på nytt fra serveren",
+
+  "action.unavailable": "Oppdateringer utilgjengelige",
+  "installOnQuit.title": "Installer oppdateringer ved avslutning",
+  "installOnQuit.description": "Installer nedlastede oppdateringer automatisk når du avslutter OpenCode",
+  "installOnQuit.pendingMac": "Den nedlastede oppdateringen installeres når du avslutter denne gangen. Fremtidige oppdateringer installeres ikke lenger automatisk.",
+  "check.unavailable": "Denne builden oppdateres utenfor OpenCode, for eksempel av pakkebehandleren din.",
 }

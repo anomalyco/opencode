@@ -37,4 +37,10 @@ export default {
   "web.reset.title": "Znova naloži s strežnika",
   "web.reset.description": "Počisti shranjeno kopijo aplikacije in naloži trenutno različico s strežnika",
   "web.reset.action": "Znova naloži s strežnika",
+
+  "action.unavailable": "Posodobitve niso na voljo",
+  "installOnQuit.title": "Namestite posodobitve ob izhodu",
+  "installOnQuit.description": "Samodejno namestite prenesene posodobitve, ko zaprete OpenCode",
+  "installOnQuit.pendingMac": "Prenesena posodobitev se bo ob tem izhodu še namestila. Prihodnje posodobitve se ne bodo namestile samodejno.",
+  "check.unavailable": "To zgradbo posodobi zunaj OpenCode, na primer vaš upravitelj paketov.",
 }

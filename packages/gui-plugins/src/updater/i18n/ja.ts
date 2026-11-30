@@ -38,4 +38,10 @@ export default {
   "web.reset.title": "サーバーから再読み込み",
   "web.reset.description": "保存されたアプリのコピーを消去し、サーバーの現在のバージョンを読み込みます",
   "web.reset.action": "サーバーから再読み込み",
+
+  "action.unavailable": "アップデートは利用できません",
+  "installOnQuit.title": "終了時にアップデートをインストールする",
+  "installOnQuit.description": "OpenCode を終了するときにダウンロードしたアップデートを自動的にインストールする",
+  "installOnQuit.pendingMac": "ダウンロード済みのアップデートは今回の終了時にインストールされます。次回以降は終了時に自動インストールされません。",
+  "check.unavailable": "このビルドは、パッケージ マネージャーなど、OpenCode の外部で更新されます。",
 }

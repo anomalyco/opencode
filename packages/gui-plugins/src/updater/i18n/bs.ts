@@ -38,4 +38,10 @@ export default {
   "web.reset.title": "Ponovo učitaj sa servera",
   "web.reset.description": "Obriši sačuvanu kopiju aplikacije i učitaj trenutnu verziju sa servera",
   "web.reset.action": "Ponovo učitaj sa servera",
+
+  "action.unavailable": "Ažuriranja nisu dostupna",
+  "installOnQuit.title": "Instaliraj ažuriranja pri izlasku",
+  "installOnQuit.description": "Automatski instalirajte preuzeta ažuriranja kada zatvorite OpenCode",
+  "installOnQuit.pendingMac": "Preuzeto ažuriranje ipak će se instalirati pri ovom izlasku. Buduća ažuriranja neće se instalirati automatski.",
+  "check.unavailable": "Ova verzija se ažurira izvan OpenCode-a, na primjer od strane vašeg upravitelja paketa.",
 }

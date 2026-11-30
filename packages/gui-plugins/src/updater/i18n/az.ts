@@ -38,4 +38,10 @@ export default {
   "web.reset.title": "Serverdən yenidən yüklə",
   "web.reset.description": "Tətbiqin saxlanmış nüsxəsini təmizlə və serverin cari versiyasını yüklə",
   "web.reset.action": "Serverdən yenidən yüklə",
+
+  "action.unavailable": "Yeniləmələr əlçatan deyil",
+  "installOnQuit.title": "Çıxış zamanı yeniləmələri quraşdırın",
+  "installOnQuit.description": "OpenCode-dan çıxdığınız zaman endirilmiş yeniləmələri avtomatik quraşdırın",
+  "installOnQuit.pendingMac": "Endirilmiş yeniləmə bu dəfə çıxış zamanı quraşdırılacaq. Sonrakı yeniləmələr çıxış zamanı avtomatik quraşdırılmayacaq.",
+  "check.unavailable": "Bu versiya OpenCode-dan kənarda, məsələn, paket meneceriniz vasitəsilə yenilənir.",
 }

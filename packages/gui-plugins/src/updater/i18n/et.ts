@@ -37,4 +37,10 @@ export default {
   "web.reset.title": "Laadi serverist uuesti",
   "web.reset.description": "Kustuta rakenduse salvestatud koopia ja laadi serveri praegune versioon",
   "web.reset.action": "Laadi serverist uuesti",
+
+  "action.unavailable": "Värskendused pole saadaval",
+  "installOnQuit.title": "Installige väljumisel värskendused",
+  "installOnQuit.description": "Installige allalaaditud värskendused automaatselt, kui sulgete OpenCode'i",
+  "installOnQuit.pendingMac": "Allalaaditud värskendus paigaldatakse sellel väljumisel. Järgmisi värskendusi automaatselt ei paigaldata.",
+  "check.unavailable": "Seda järgu värskendab väljaspool OpenCode'i, näiteks teie paketihaldur.",
 }

@@ -38,4 +38,10 @@ export default {
   "web.reset.title": "Wczytaj ponownie z serwera",
   "web.reset.description": "Wyczyść zapisaną kopię aplikacji i wczytaj bieżącą wersję z serwera",
   "web.reset.action": "Wczytaj ponownie z serwera",
+
+  "action.unavailable": "Aktualizacje niedostępne",
+  "installOnQuit.title": "Instaluj aktualizacje przy zamykaniu",
+  "installOnQuit.description": "Automatycznie instaluj pobrane aktualizacje po zamknięciu OpenCode",
+  "installOnQuit.pendingMac": "Pobrana aktualizacja zostanie zainstalowana przy tym zamknięciu aplikacji. Kolejne aktualizacje nie będą instalowane automatycznie.",
+  "check.unavailable": "Ta kompilacja jest aktualizowana poza OpenCode, na przykład przez menedżera pakietów.",
 }

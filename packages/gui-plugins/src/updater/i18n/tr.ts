@@ -37,4 +37,10 @@ export default {
   "web.reset.title": "Sunucudan yeniden yükle",
   "web.reset.description": "Uygulamanın kayıtlı kopyasını temizleyip sunucunun güncel sürümünü yükleyin",
   "web.reset.action": "Sunucudan yeniden yükle",
+
+  "action.unavailable": "Güncellemeler kullanılamıyor",
+  "installOnQuit.title": "Çıkıldığında güncellemeleri yükle",
+  "installOnQuit.description": "OpenCode'dan çıktığınızda indirilen güncellemeleri otomatik olarak yükleyin",
+  "installOnQuit.pendingMac": "İndirilen güncelleme bu çıkışta da kurulacaktır; gelecekteki güncellemeler olmayacak.",
+  "check.unavailable": "Bu yapı OpenCode dışında, örneğin paket yöneticiniz tarafından güncellenir.",
 }

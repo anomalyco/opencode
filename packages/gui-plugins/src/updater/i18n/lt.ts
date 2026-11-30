@@ -38,4 +38,10 @@ export default {
   "web.reset.title": "Įkelti iš serverio",
   "web.reset.description": "Išvalyti išsaugotą programos kopiją ir įkelti dabartinę serverio versiją",
   "web.reset.action": "Įkelti iš serverio",
+
+  "action.unavailable": "Atnaujinimai nepasiekiami",
+  "installOnQuit.title": "Įdiekite naujinimus išėjus",
+  "installOnQuit.description": "Automatiškai įdiegti atsisiųstus naujinimus, kai uždarote OpenCode",
+  "installOnQuit.pendingMac": "Jau atsisiųstas naujinys bus įdiegtas šį kartą uždarius programą. Būsimi naujiniai nebus diegiami automatiškai.",
+  "check.unavailable": "Šią versiją atnaujina už OpenCode ribų, pavyzdžiui, jūsų paketų valdytojo.",
 }

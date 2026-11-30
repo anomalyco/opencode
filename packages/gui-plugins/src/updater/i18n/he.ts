@@ -37,4 +37,10 @@ export default {
   "web.reset.title": "טען מחדש מהשרת",
   "web.reset.description": "נקה את העותק השמור של האפליקציה וטען את הגרסה הנוכחית מהשרת",
   "web.reset.action": "טען מחדש מהשרת",
+
+  "action.unavailable": "עדכונים לא זמינים",
+  "installOnQuit.title": "התקן עדכונים בעת יציאה",
+  "installOnQuit.description": "התקן אוטומטית עדכונים שהורדת כאשר אתה יוצא מ-OpenCode",
+  "installOnQuit.pendingMac": "העדכון שהורד יותקן ביציאה הנוכחית. עדכונים עתידיים לא יותקנו אוטומטית בעת היציאה.",
+  "check.unavailable": "גרסה זו מתעדכנת מחוץ ל-OpenCode, למשל דרך מנהל החבילות.",
 }

@@ -38,4 +38,10 @@ export default {
   "web.reset.title": "Tải lại từ máy chủ",
   "web.reset.description": "Xóa bản sao đã lưu của ứng dụng và tải phiên bản hiện tại từ máy chủ",
   "web.reset.action": "Tải lại từ máy chủ",
+
+  "action.unavailable": "Không thể cập nhật",
+  "installOnQuit.title": "Cài đặt bản cập nhật khi thoát",
+  "installOnQuit.description": "Tự động cài đặt các bản cập nhật đã tải xuống khi bạn thoát OpenCode",
+  "installOnQuit.pendingMac": "Bản cập nhật đã tải xuống vẫn sẽ được cài đặt khi thoát lần này. Các bản cập nhật sau sẽ không tự động cài đặt khi thoát.",
+  "check.unavailable": "Bản dựng này được cập nhật bằng công cụ bên ngoài OpenCode, chẳng hạn như trình quản lý gói.",
 }

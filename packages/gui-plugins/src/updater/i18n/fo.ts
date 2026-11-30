@@ -37,4 +37,10 @@ export default {
   "web.reset.title": "Endurles frá ambætaranum",
   "web.reset.description": "Strika goymda avritið av forritinum og heinta núverandi útgávuna frá ambætaranum",
   "web.reset.action": "Endurles frá ambætaranum",
+
+  "action.unavailable": "Dagføringar eru ikki tøkar",
+  "installOnQuit.title": "Set dagføringar upp, tá tú letur OpenCode aftur",
+  "installOnQuit.description": "Set heintaðar dagføringar upp sjálvvirkandi, tá tú letur OpenCode aftur",
+  "installOnQuit.pendingMac": "Heintaða dagføringin verður sett upp, tá tú letur OpenCode aftur hesa ferð. Komandi dagføringar verða ikki settar upp sjálvvirkandi.",
+  "check.unavailable": "Henda útgávan verður dagførd uttan fyri OpenCode, til dømis av pakkastjóranum.",
 }

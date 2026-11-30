@@ -38,4 +38,10 @@ export default {
   "web.reset.title": "Muat semula daripada pelayan",
   "web.reset.description": "Kosongkan salinan aplikasi yang disimpan dan muatkan versi semasa pelayan",
   "web.reset.action": "Muat semula daripada pelayan",
+
+  "action.unavailable": "Kemas kini tidak tersedia",
+  "installOnQuit.title": "Pasang kemas kini apabila keluar",
+  "installOnQuit.description": "Pasang kemas kini yang dimuat turun secara automatik apabila anda keluar dari OpenCode",
+  "installOnQuit.pendingMac": "Kemas kini yang telah dimuat turun tetap akan dipasang apabila anda keluar kali ini. Kemas kini seterusnya tidak akan dipasang secara automatik apabila anda keluar.",
+  "check.unavailable": "Binaan ini dikemas kini di luar OpenCode, contohnya oleh pengurus pakej anda.",
 }
