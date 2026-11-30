@@ -83,6 +83,8 @@ pub struct Tui {
     pub terminals: crate::terminal::Terminals,
     pub client_mcp: crate::client_mcp::ClientMcp,
     pub composer: crate::composer::Memory,
+    /// Rich media: the viewer and the players of inline tiles.
+    pub media: crate::media::Media,
     /// The channel feature flags resolve with: the TUI storage channel, or `test` without roots, as TypeScript's test
     /// fixtures name it.
     flag_channel: String,
@@ -518,6 +520,11 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
         cache: roots.paths.cache.clone(),
     });
     let theme = ThemeState::new(theme_options(app, &deps.config.info, files.as_ref()));
+    // Video files copied out of refs and data URIs for playback; without roots, as in tests, a private directory.
+    let media_directory = files.as_ref().map_or_else(
+        || std::env::temp_dir().join(format!("opencode-media-{}", std::process::id())),
+        |files| files.cache.join("media"),
+    );
 
     let textarea: Rc<RefCell<Option<Textarea>>> = Rc::default();
     let keybinds = Keybinds::resolve(&deps.config.keybinds(), !cfg!(windows)).unwrap_or_else(|error| {
@@ -600,6 +607,7 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
         terminals: Default::default(),
         client_mcp: Default::default(),
         composer: Default::default(),
+        media: crate::media::Media::new(media_directory),
         flag_channel,
         flag_overrides,
         pending_actions: RefCell::default(),
