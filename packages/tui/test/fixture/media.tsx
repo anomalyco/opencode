@@ -1,14 +1,13 @@
 /** @jsxImportSource @opentui/solid */
 import { VideoRenderable, type Clock, type Renderable } from "@opentui/core"
 import { testRender } from "@opentui/solid"
-import { expect } from "bun:test"
 import path from "node:path"
-import { createSignal, Show, type JSX } from "solid-js"
+import type { JSX } from "solid-js"
 import type { MediaItem } from "../../src/component/media/model"
 import { ConfigProvider, useConfig, type Info } from "../../src/config"
 import { Keymap } from "../../src/context/keymap"
 import { MediaHost, MediaProvider, useMedia } from "../../src/context/media"
-import { ThemeProvider, useTheme, useThemes, type ThemeSource } from "../../src/context/theme"
+import { ThemeProvider } from "../../src/context/theme"
 import { DialogProvider, useDialog } from "../../src/ui/dialog"
 import { Toast, ToastProvider, useToast } from "../../src/ui/toast"
 import { emptyThemeSource, tmpdir } from "./fixture"
@@ -49,21 +48,14 @@ const probe = () => ({
   dialog: useDialog(),
   toast: useToast(),
   config: useConfig(),
-  theme: useTheme(),
-  themes: useThemes(),
 })
 
 /**
  * Renders `view` inside the media provider and host, which shows the real viewer and PiP, toasts, and what they need.
  * The `clock` drives the renderer's timers, such as the seek bar's; playback follows the wall clock regardless, so a
- * test that needs a playing video at a time seeks it there. `themes` offers themes besides the built-in ones.
+ * test that needs a playing video at a time seeks it there.
  */
-export async function renderMedia(
-  view: () => JSX.Element,
-  richMedia = false,
-  clock?: Clock,
-  themes: ThemeSource = emptyThemeSource,
-) {
+export async function renderMedia(view: () => JSX.Element, richMedia = false, clock?: Clock) {
   const temporary = await tmpdir()
   const info: Info = { experimental: { rich_media: richMedia } }
   const service = {
@@ -74,7 +66,6 @@ export async function renderMedia(
     },
   }
   let contexts: ReturnType<typeof probe> | undefined
-  const [mounted, setMounted] = createSignal(true)
   const copied: string[] = []
   const clipboard = {
     read: async () => undefined,
@@ -88,18 +79,16 @@ export async function renderMedia(
     () => (
       <TestTuiContexts directory={temporary.path} paths={{ state: temporary.path }} clipboard={clipboard}>
         <ConfigProvider config={createTuiResolvedConfig(info)} service={service}>
-          <ThemeProvider mode="dark" source={themes}>
+          <ThemeProvider mode="dark" source={emptyThemeSource}>
             <Keymap.Provider>
               <ToastProvider>
                 <DialogProvider>
-                  <Show when={mounted()}>
-                    <MediaProvider directory={path.join(temporary.path, "media")}>
-                      <Probe />
-                      {view()}
-                      <MediaHost />
-                      <Toast />
-                    </MediaProvider>
-                  </Show>
+                  <MediaProvider directory={path.join(temporary.path, "media")}>
+                    <Probe />
+                    {view()}
+                    <MediaHost />
+                    <Toast />
+                  </MediaProvider>
                 </DialogProvider>
               </ToastProvider>
             </Keymap.Provider>
@@ -110,15 +99,12 @@ export async function renderMedia(
     { width: 80, height: 30, kittyKeyboard: true, clock },
   )
   // Media files resolve and images decode on Bun's thread pool, whose results arrive only between macrotasks, so
-  // yield one before each frame until the condition holds.
+  // yield one before each frame until the condition holds. The runner's timeout ends a wait that never does.
   async function until(condition: () => boolean) {
-    const deadline = Date.now() + 5_000
-    while (!condition() && Date.now() < deadline) {
+    while (!condition()) {
       await new Promise((resolve) => setImmediate(resolve))
       await app.renderOnce()
     }
-    if (!condition()) console.log(app.captureCharFrame())
-    expect(condition()).toBe(true)
   }
   async function press(key: string) {
     const arrow = /^(shift\+)?(left|right|up|down)$/.exec(key)
@@ -133,17 +119,12 @@ export async function renderMedia(
     keymap: () => contexts!.keymap,
     dialog: () => contexts!.dialog,
     toast: () => contexts!.toast,
-    theme: () => contexts!.theme,
-    themes: () => contexts!.themes,
     app,
     until,
     press,
     find,
-    directory: path.join(temporary.path, "media"),
     /** The text written to the clipboard, oldest first. */
     copied,
-    /** Unmounts the media provider and everything inside it. */
-    unmount: () => setMounted(false),
     setRichMedia: (enabled: boolean) =>
       contexts!.config.update((draft) => (draft.experimental = { rich_media: enabled })),
     frame: () => app.captureCharFrame(),
