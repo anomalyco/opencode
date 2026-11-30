@@ -91,8 +91,12 @@ const StructuredOutput = Schema.Struct({
     description:
       "Why the command ended without an exit code, when the reason is known: the machine's worker restarted or lost the process, or the local process daemon stopped",
   }),
-  outputPath: Schema.optionalKey(Schema.String).annotate({
-    description: "File with the full output, when output was truncated or the command is running in the background",
+  outputFile: Schema.optionalKey(Schema.String).annotate({
+    description:
+      "The file holding the command's whole output, when output isn't all of it: it was cut, or the command is still running",
+  }),
+  truncated: Schema.optionalKey(Schema.Literal(true)).annotate({
+    description: "Present when output was cut; the whole output is in outputFile",
   }),
   pid: Schema.optionalKey(NonNegativeInt).annotate({
     description: "Process ID while the command is running in the background",
@@ -100,14 +104,14 @@ const StructuredOutput = Schema.Struct({
   wallTimeSeconds: Schema.Number.annotate({ description: "Seconds since the command started" }),
   output: Schema.String.annotate({
     description:
-      "Combined stdout and stderr as one string; there are no separate stdout or stderr fields. While shellID is present it is a notice instead, and the output streams to outputPath.",
+      "Combined stdout and stderr as one string; there are no separate stdout or stderr fields. While shellID is present it is a notice instead, and the output streams to outputFile.",
   }),
 })
 
 type Output = ReturnType<typeof ShellResult.output> & {
   status: "completed" | "running"
   wallTimeSeconds: number
-  outputPath?: string
+  outputFile?: string
   shellID?: string
   pid?: number
 }
@@ -121,6 +125,7 @@ const toolResult = (output: Output, timeout?: number) => {
   return {
     output: {
       ...Struct.omit(output, ["exit", "status", "truncated", "timeout"]),
+      ...(output.truncated ? { truncated: true as const } : {}),
       exitCode: output.exit ?? null,
     },
     content: resultMessages(output, timeout).map((text) => ({
@@ -155,7 +160,7 @@ const backgroundResult = (info: ShellSchema.Info, now: number, timeout?: number)
   output: backgroundText(info, timeout),
   wallTimeSeconds: wallTimeSeconds(info.time, now),
   shellID: info.id,
-  outputPath: info.file,
+  outputFile: info.file,
   ...(info.pid === undefined ? {} : { pid: info.pid }),
   truncated: false,
   status: "running" as const,
@@ -205,7 +210,7 @@ const finished = Effect.fnUntraced(function* (shell: Shell.Interface, info: Shel
     ...ShellResult.output(result),
     status: "completed" as const,
     wallTimeSeconds: wallTimeSeconds(result.info.time, completed),
-    ...(result.capture.truncated ? { outputPath: result.info.file } : {}),
+    ...(result.capture.truncated ? { outputFile: result.info.file } : {}),
   }
 })
 
