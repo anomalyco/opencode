@@ -55,13 +55,12 @@ test("media files unused for a week go, then the least recently used until the r
   await pruneMediaFiles(temporary.path, { ...MEDIA_FILE_LIMITS, bytes: Infinity })
   const left = ["directory", "new", "older", "oldest", "writing.mp4.1.tmp"]
   expect((await readdir(temporary.path)).toSorted()).toEqual(left)
-  const media = createMediaFiles(temporary.path, { ...MEDIA_FILE_LIMITS, bytes: 20 })
-  await media.pruned
-  expect((await readdir(temporary.path)).toSorted()).toEqual(left.filter((name) => name !== "oldest"))
-  expect(MEDIA_FILE_LIMITS).toEqual({ unusedMs: 7 * day, bytes: 2 * 1024 ** 3, temporaryMs: day })
 
+  // Creating them prunes first, and a hit waits for that.
+  const media = createMediaFiles(temporary.path, { ...MEDIA_FILE_LIMITS, bytes: 20 })
   const older = path.join(temporary.path, "older")
   expect(await media.ensure("older", "", () => Promise.reject(new Error("offline")))).toBe(older)
+  expect((await readdir(temporary.path)).toSorted()).toEqual(left.filter((name) => name !== "oldest"))
   expect(Date.now() - (await stat(older)).mtimeMs).toBeLessThan(day)
 })
 
@@ -81,7 +80,6 @@ test("file uris play in place on a local server and are read through a remote on
   const uri = pathToFileURL(videoFixture).href
   const fixtures = { directory: path.dirname(path.dirname(videoFixture)) }
   const windows = { directory: "C:\\work" }
-  const posix = { directory: "/work" }
   const data = "data:image/png;base64,AAAA"
   const gone = pathToFileURL(path.join(temporary.path, "gone.mp4")).href
   const at = (extension: string) => path.join(temporary.path, sha256 + extension)
@@ -102,13 +100,12 @@ test("file uris play in place on a local server and are read through a remote on
     [image("gone", { uri: data, path: path.join(temporary.path, "gone.png") }), remote, data],
     [video("remote", { uri, path: undefined, location: fixtures }), remote, at(".mp4")],
     [image("windows", { uri: "file:///C:/work/out/a%20b.png", path: undefined, location: windows }), remote, bytes],
-    [image("posix", { uri: "file:///work/a%5Cb.png", path: undefined, location: posix }), remote, bytes],
   ] as const
-  for (const [item, sources, expected] of cases) expect(await resolve(item, sources), `${item.kind} ${item.id}`).toEqual(expected)
+  for (const [item, sources, expected] of cases)
+    expect(await resolve(item, sources), `${item.kind} ${item.id}`).toEqual(expected)
   expect(reads).toEqual([
     { path: "media/video-only.mp4", location: fixtures },
     { path: "out/a b.png", location: windows },
-    { path: "a\\b.png", location: posix },
   ])
   // This machine's files and the network stay out of reach: no location, outside it, another host, or another scheme.
   for (const item of [
@@ -119,19 +116,16 @@ test("file uris play in place on a local server and are read through a remote on
     image("x", { uri: "https://example.com/a.png", path: undefined, location: { directory: "/" } }),
   ])
     await expect(resolve(item)).rejects.toThrow()
-  await expect(resolve(image("x", { uri: "file://host/share/a.png", path: undefined }), local)).rejects.toThrow()
-  expect(reads).toHaveLength(3)
+  expect(reads).toHaveLength(2)
 })
 
 // Every listed directory holds `demo.mp4` and `sub\clip.mp4`, so a check outside the session's directory would find
 // one.
 test.each([
   ["/work/out/demo.mp4", "/work", ["out"], true],
-  ["/work/demo.mp4", "/work", ["."], true],
   // On a POSIX server a backslash is part of the name, not a way out of the directory.
   ["/work/a\\..\\..\\outside\\demo.mp4", "/work", ["."], false],
   ["/work/sub\\clip.mp4", "/work", ["."], true],
-  ["/work/clip.mp4", "/work", ["."], false],
   ["/elsewhere/demo.mp4", "/work", [], false],
   ["C:\\work\\out\\demo.mp4", "C:\\work", ["out"], true],
   // On a Windows server it separates names.

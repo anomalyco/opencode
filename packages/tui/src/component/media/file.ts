@@ -40,8 +40,6 @@ export function createMediaFiles(directory: string, limits = MEDIA_FILE_LIMITS) 
     ensure,
     write: (bytes: Uint8Array, extension: string) =>
       ensure(new Bun.CryptoHasher("sha256").update(bytes).digest("hex"), extension, () => Promise.resolve(bytes)),
-    /** Settles once pruning at creation is done. */
-    pruned,
   }
 }
 
@@ -165,7 +163,7 @@ export async function serverFileExists(file: string, location: LocationRef, sour
 async function readServerFile(item: MediaItem, sources: MediaSources) {
   const url = URL.parse(item.uri)
   const location = item.location
-  if (url?.protocol !== "file:" || (url.host !== "" && url.host !== "localhost") || !location || !sources.readFile)
+  if (url?.protocol !== "file:" || url.host || !location || !sources.readFile)
     throw new Error(`Cannot read ${item.uri} from this terminal`)
   const pathname = decodeURIComponent(url.pathname)
   const relative = locationPath(/^\/[a-z]:\//i.test(pathname) ? pathname.slice(1) : pathname, location.directory)
