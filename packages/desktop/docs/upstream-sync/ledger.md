@@ -1,9 +1,9 @@
 # Upstream Sync Ledger: `anomalyco/opencode` -> `anomalyco/opencode-rune`
 
 - **Updated:** 2026-11-30
-- **Upstream `origin/dev` audited:** `f6e0c2d083` -> `6612fe207c` (**960** post-14 Nov commits: **354** in ledger + **606** skipped) plus **15** pre-14 Nov carry-over rows (`3751be8138..f6e0c2d083`) and 6 owner-split sub-rows of `UP-095`.
-- **`opencode-rune` `origin/dev` checked:** `e7310ff07a`.
-- **Total ledger rows:** **375** - **276** have it, **96** not applicable, **1** differs on purpose, **1** partly, **1** missing.
+- **Upstream `origin/dev` audited:** `f6e0c2d083` -> `bfb0740fff` (**961** post-14 Nov commits: **355** in ledger + **606** skipped) plus **15** pre-14 Nov carry-over rows (`3751be8138..f6e0c2d083`) and 6 owner-split sub-rows of `UP-095`.
+- **`opencode-rune` `origin/dev` checked:** `ec0ed6bf38`.
+- **Total ledger rows:** **376** - **276** have it, **96** not applicable, **1** differs on purpose, **1** partly, **2** missing.
 - **Machine-readable twin:** `docs/upstream-sync/ledger.json` (generated together; identical rows).
 - **Status vs. Reviewed:** a row is **have it** only when its code is merged on `dev`; security-review tracking for browser rows lives in the separate **Reviewed** column.
 - **Open PR note column:** informational only (lists unmerged open PRs on `anomalyco/opencode-rune` that touch the same upstream PR; does not change row status).
@@ -28,7 +28,7 @@
 | **SCREENS-B** | 0 | 0 | 0 | _done_ |
 | **UPDATER** | 0 | 0 | 0 | _done_ |
 | **UPSTREAM** | 0 | 0 | 0 | |
-| **Total** | **1** | **1** | **2** | |
+| **Total** | **2** | **1** | **3** | |
 
 ## Browser Security Review Status (Tracked Separately in `Reviewed` Column)
 
@@ -421,3 +421,4 @@
 | UP-352 | #67280 (`e19c80c505`)<br>fix(app): peek the selected archived session under collapsed Archived | 2026-11-30 | **app**<br>`packages/app/src/shell/titlebar/inbox.tsx` | Keeps a selected archived session peeking under the collapsed Archived toggle instead of lifting it into the top current slot. | XS | **have it** | `apps/desktop/src/session/inbox/{model.rs,order.rs}`, `apps/desktop/src/shell/view/inbox.rs` | Merged in #1840 (dev 70cda2b0df, CI run 46413755516 green; Linux arm64 skipped): collapsed Archived peeks the selected archived session via selected_archived + peek_slice. Verified headless on Windows x64 PR build (run 46413755516, PASS). | none | none | UPSTREAM | #1840 |
 | UP-353 | #67330 (`45577dc99f`)<br>fix(ui): let selects and menus render on the server | 2026-11-30 | **ui**<br>`packages/ui/src/context/overlay-focus.tsx` | Adds typeof window === undefined SSR guards to retainOpenGesture and releaseOpenGesture for Console site prerendering. | XS | **not applicable** |  | Not applicable to Rune desktop: two SolidJS SSR typeof-window guards in packages/ui/src/context/overlay-focus.tsx:36,44 (+ unit test) only; zero desktop runtime change. [verified-hunks] | none | none | UPSTREAM |  |
 | UP-354 | #67341 (`6612fe207c`)<br>feat(session-ui): flatten Code Mode execute calls in New timeline | 2026-11-30 | **session-ui, ui**<br>`packages/session-ui/src/timeline-next/{codemode.ts,projection.ts,row.tsx}`, `packages/session-ui/src/timeline-next/tools/{codemode-tools.tsx,script.tsx,activity-label.ts,tool-display.tsx}`, `packages/ui/src/i18n/en.ts` | Flattens Code Mode execute calls (1..10 collapsed inner calls) into normal timeline rows with xN badges, namespaced MCP chips, codemode_search/codemode_llm rows, and >10 Script step disclosures. | L | **missing** | `crates/session-view/src/{turns/*,tools/*}`, `crates/opencode-i18n/locales/official/en.json` | Not yet ported: session-view renders execute calls as single Script rows instead of flattening 1..10 collapsed inner calls. | none | none | UPSTREAM | #1853 |
+| UP-355 | #67350 (`bfb0740fff`)<br>fix(session-ui): show waitingShell when Code Mode execute runs a shell | 2026-11-30 | **session-ui**<br>`packages/session-ui/src/timeline-next/status.ts` | Reports waitingShell whenever any running/streaming tool part in the current step is a shell or a running Code Mode execute call running an inner shell. | XS | **missing** | `crates/session-view/src/run_state.rs` | Not yet ported (depends on UP-354 #1853): run_state.rs only checks the last part and does not inspect running inner shell calls inside execute. | UP-354 | none | UPSTREAM |  |

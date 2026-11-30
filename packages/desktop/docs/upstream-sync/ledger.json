@@ -2,12 +2,12 @@
   "generated_at": "2026-11-30",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "6612fe207cc1cfc89ac2df5a6337b0b07f9e99a0",
+  "upstream_head": "bfb0740fff358fcf165912a705015b5a6971f2d7",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "e7310ff07a",
-  "post_1114_commit_count": 960,
-  "post_1114_in_ledger": 354,
+  "rune_desktop_head": "ec0ed6bf38",
+  "post_1114_commit_count": 961,
+  "post_1114_in_ledger": 355,
   "post_1114_skipped": 606,
   "post_1114_skipped_breakdown": {
     "test-only": 45,
@@ -18,13 +18,13 @@
     "server-core-ai-codemode-internal": 363
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 375,
+  "total_ledger_rows": 376,
   "status_counts": {
     "have it": 276,
     "not applicable": 96,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 1
+    "missing": 2
   },
   "rows": [
     {
@@ -9504,6 +9504,30 @@
       "risks": "none",
       "workstream": "UPSTREAM",
       "open_pr": "#1853"
+    },
+    {
+      "id": "UP-355",
+      "window": "post-1120",
+      "pr": 67350,
+      "sha": "bfb0740fff",
+      "title": "fix(session-ui): show waitingShell when Code Mode execute runs a shell",
+      "merged": "2026-11-30",
+      "packages": [
+        "session-ui"
+      ],
+      "main_files": [
+        "packages/session-ui/src/timeline-next/status.ts"
+      ],
+      "summary": "Reports waitingShell in the timeline status line whenever any running/streaming tool part in the current step is a shell or a running Code Mode execute call with a running inner shell call.",
+      "size": "XS",
+      "status": "missing",
+      "rune_files": [
+        "crates/session-view/src/run_state.rs"
+      ],
+      "status_evidence": "Not yet ported (depends on UP-354 #1853): run_state.rs only checks the last part of the step and does not inspect running inner shell calls inside Code Mode execute.",
+      "depends_on": "UP-354",
+      "risks": "none",
+      "workstream": "UPSTREAM"
     }
   ],
   "browser_security_review": {
