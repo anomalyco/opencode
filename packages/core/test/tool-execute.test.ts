@@ -4,11 +4,14 @@ import path from "path"
 import { CodeModeDiffs } from "@opencode/core/codemode/diffs"
 import { CodeModeApi } from "@opencode/core/codemode/api"
 import { CodeModeTool } from "@opencode/core/codemode/tool"
+import { ai, LanguageModel } from "@opencode/ai/effect"
+import { OpenAI } from "@opencode/ai/providers"
+import { compileRequest } from "@opencode/ai/testing"
 import { Location } from "@opencode/core/location"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Permission } from "@opencode/core/permission"
 import { Tool } from "@opencode/core/tool"
-import { execute } from "@opencode/core/tool/runtime"
+import { definition, execute } from "@opencode/core/tool/runtime"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
@@ -20,6 +23,7 @@ import { location } from "./fixture/location"
 import { tmpdir } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 import { permissionService } from "./lib/permission"
+import { noToolCalls } from "./lib/tool"
 
 const context = {
   sessionID: Session.ID.make("ses_execute"),
@@ -27,6 +31,7 @@ const context = {
   messageID: SessionMessage.ID.make("msg_execute"),
   id: Tool.CallID.make("call_execute"),
   progress: () => Effect.void,
+  tool: noToolCalls,
 }
 
 const allowAll = permissionService({ assert: () => Effect.void })
@@ -53,7 +58,7 @@ test("execute takes raw code as freeform text, and Code Mode calls freeform tool
     ["send", { ...send, freeform: { type: "text" } }],
   ])
   const codeMode = createCodeMode(tools)
-  expect(codeMode.freeform).toEqual({ type: "text" })
+  expect(codeMode.freeform).toEqual({ type: "text", field: "code" })
   expect(CodeModeTool.catalog({ tools }).tools.map((tool) => "signature" in tool && tool.signature)).toEqual([
     "tools.echo({\n  /** @minLength 1 */\n  text: string,\n}): Promise<string>",
     "tools.send(/** @minLength 1 */ text: string): Promise<string>",
@@ -63,20 +68,73 @@ test("execute takes raw code as freeform text, and Code Mode calls freeform tool
   )
   expect(JSON.parse(calls.output.output)).toEqual(["first", "second"])
   expect(calls.output.toolCalls.map((call) => call.input)).toEqual([{ text: "first" }, { text: "second" }])
+
+  const failed = await Effect.runPromise(
+    codeMode.execute({ code: 'await tools.send("first"); await tools.echo({ text: "" })' }, context),
+  )
+  expect(failed.output.output).toContain('Failed call: echo({"text":""})\nOther calls completed: 1.')
 })
 
-test("execute describes invariant Code Mode behavior", () => {
-  expect(createCodeMode(new Map()).description).toBe(
-    [
-      "Run JavaScript in a confined Code Mode runtime to script tool calls and HTTP requests and compose their results.",
-      "Write plain JavaScript and send it exactly as written: no code fence, and no JSON or other wrapper around it.",
-      "`fetch` is available for HTTP requests. Imports, direct filesystem access, and timers are unavailable: there is no `setTimeout` or sleep. All other external access goes through `tools`.",
-      "Inside `execute`, the only callable tools are those explicitly listed in the Code Mode catalog instructions or returned by the `search` function. Ignore tools shown outside the Code Mode catalog. They are not available in the Code Mode runtime.",
-      'Call tools through `tools` using only exact paths and signatures from the catalog. Do not infer or normalize tool names; preserve bracket notation such as `tools.<namespace>["tool-name"](input)`.',
-      "Prefer an explicit `return`; if omitted, the final top-level expression becomes the result.",
-      "Await every call whose completion matters; pending calls are interrupted when execution ends. Run independent calls concurrently with `Promise.allSettled`.",
-    ].join("\n"),
+test("execute rows cap long input strings, and cut them to a preview once a script's rows hold 1M chars", async () => {
+  const input = Schema.Struct({ text: Schema.String })
+  const received: Array<number> = []
+  const echo = {
+    name: "echo",
+    description: "Echo text",
+    input,
+    output: Schema.String,
+    execute: ({ text }) => Effect.sync(() => received.push(text.length)).pipe(Effect.as({ output: "ok" })),
+  } satisfies Info<typeof input, typeof Schema.String>
+  const result = await Effect.runPromise(
+    createCodeMode(new Map([["echo", echo]])).execute(
+      {
+        code: 'for (let i = 0; i < 64; i++) await tools.echo({ text: "x".repeat(20000) })\nawait tools.echo({ text: "short" })',
+      },
+      context,
+    ),
   )
+  const texts = result.output.toolCalls.map((call) => call.input?.text)
+  expect(received).toEqual([...Array(64).fill(20000), 5])
+  expect(texts[0]).toBe(`${"x".repeat(16000)}… [4000 more chars]`)
+  expect(texts[62]).toBe(texts[0])
+  expect(texts[63]).toBe(`${"x".repeat(200)}… [19800 more chars]`)
+  expect(texts[64]).toBe("short")
+  expect(result.metadata).toEqual({ toolCalls: result.output.toolCalls })
+})
+
+test("with full_codemode, raw-text models set execute's timeout and background on a first line", async () => {
+  const base = OpenAI.model("gpt-5.4", { apiKey: "test" })
+  const model = LanguageModel.update(base, {
+    capabilities: { ...base.capabilities, tools: { ...base.capabilities?.tools, freeform: ["text", "lark", "regex"] } },
+  })
+  const codeMode = createCodeMode(new Map(), allowAll, codeModeServices(process.cwd()))
+  const prepared = await Effect.runPromise(
+    compileRequest(
+      ai.request({
+        model,
+        prompt: "Run it.",
+        tools: [definition(codeMode)],
+      }),
+    ),
+  )
+  const [tool] = prepared.body.tools
+  expect(tool).toMatchObject({ type: "custom", name: "execute", format: { type: "grammar", syntax: "lark" } })
+  expect(tool.description).toContain(
+    "To set the parameters below, start with a `// @options:` line holding a JSON object of them",
+  )
+  expect(tool.format.definition).toContain('ff_pair: "\\"timeout\\"" " "* ":" " "* /[1-9][0-9]*/')
+  expect(tool.format.definition).toContain('| "\\"background\\"" " "* ":" " "* ("true" | "false")')
+  // Without `full_codemode` the code is the only parameter, and goes out as plain text.
+  const plain = await Effect.runPromise(
+    compileRequest(
+      ai.request({
+        model,
+        prompt: "Run it.",
+        tools: [definition(createCodeMode(new Map()))],
+      }),
+    ),
+  )
+  expect(plain.body.tools[0]).toMatchObject({ type: "custom", name: "execute", format: { type: "text" } })
 })
 
 test("with full_codemode, execute names Bun's file APIs instead of ruling out filesystem access", () => {
@@ -85,6 +143,9 @@ test("with full_codemode, execute names Bun's file APIs instead of ruling out fi
     "`fetch` is available for HTTP requests, and Bun's file APIs (`Bun.file`, `Bun.write`, `Bun.Glob`) for files, in place of Node's `fs`. Imports and timers are unavailable: there is no `setTimeout` or sleep. All other external access goes through `tools`.",
   )
   expect(description).not.toContain("direct filesystem access")
+  expect(description.split("\n")[0]).toBe(
+    "Run JavaScript in a confined Code Mode runtime to work with files and data, script tool calls and HTTP requests, and compose their results.",
+  )
 })
 
 test("canonical execution distinguishes declared, model-only, and raw schema outputs", async () => {
@@ -288,6 +349,29 @@ describe("Bun", () => {
     expect((await fs.readdir(tmp.path)).toSorted()).toEqual(
       ["bytes.bin", "copy.txt", "deep", "log.txt", "notes.txt"].toSorted(),
     )
+  })
+
+  test("Bun.file, Bun.write and Bun.Glob show as read, write and glob calls", async () => {
+    await using tmp = await tmpdir()
+    await Bun.write(path.join(tmp.path, "notes.txt"), "hello")
+    const result = await Effect.runPromise(
+      createCodeMode(new Map(), allowAll, codeModeServices(tmp.path)).execute(
+        {
+          code: `await Bun.file("notes.txt").text()
+          await Bun.write("copy.txt", Bun.file("notes.txt"))
+          await Bun.write("new.txt", "text")
+          new Bun.Glob("*.txt")`,
+        },
+        context,
+      ),
+    )
+    expect(result.output.toolCalls).toEqual([
+      { tool: "read", status: "completed", input: { path: "notes.txt" } },
+      { tool: "read", status: "completed", input: { path: "notes.txt" } },
+      { tool: "write", status: "completed", input: { path: "copy.txt", from: "notes.txt" } },
+      { tool: "write", status: "completed", input: { path: "new.txt" } },
+      { tool: "glob", status: "completed", input: { pattern: "*.txt" } },
+    ])
   })
 
   test("Bun.Glob scans for files, with dot files, folders and absolute paths on request", async () => {
@@ -638,7 +722,7 @@ describe("fetch permissions", () => {
       {
         action: "webfetch",
         resources: [url],
-        save: ["*"],
+        save: [server.url.origin, `${server.url.origin}/*`],
         metadata: { method: "POST", url },
         sessionID: context.sessionID,
         agent: context.agent,
@@ -784,6 +868,36 @@ describe("Code Mode opencode:// fetch", () => {
     ])
   })
 
+  test("asks as the opencode api command that would make the same call", async () => {
+    const asked: Array<{ action: string; resources: ReadonlyArray<string>; save?: ReadonlyArray<string> }> = []
+    const sent: Array<string> = []
+    const handle = api((request) => Effect.sync(() => (sent.push(request.url), Response.json({ ok: true }))))
+    const run = (permission: Permission.Interface) =>
+      Effect.runPromise(
+        createCodeMode(new Map(), permission, undefined, handle).execute(
+          {
+            code: `try { await fetch("opencode:///api/session/current/prompt", { method: "POST", body: "{}" }); return "sent" } catch (e) { return e.message }`,
+          },
+          context,
+        ),
+      ).then((result) => result.output.output)
+
+    expect(await run(permissionService({ assert: (input) => Effect.sync(() => void asked.push(input)) }))).toBe("sent")
+    expect(asked).toEqual([
+      expect.objectContaining({
+        action: "shell",
+        resources: [`opencode api post /api/session/${context.sessionID}/prompt`],
+        save: ["opencode *"],
+      }),
+    ])
+    const denied = permissionService({
+      assert: (input) =>
+        Effect.fail(new Permission.BlockedError({ rules: [], permission: input.action, resources: input.resources })),
+    })
+    expect(await run(denied)).toContain("Permission denied: shell")
+    expect(sent).toHaveLength(1)
+  })
+
   test("accepts only opencode:///api/... URLs, reports a disabled API, and fails without one", async () => {
     const run = (code: string, api?: Context.Context<CodeModeTool.Api>) =>
       Effect.runPromise(createCodeMode(new Map(), allowAll, undefined, api).execute({ code }, context)).then(
@@ -915,7 +1029,7 @@ test("executions share the prepared runtime of an inventory while keeping per-ca
   await Effect.runPromise(
     createCodeMode(new Map(inventory.tools)).execute({ code: 'return await tools.echo({ value: "next" })' }, context),
   )
-  expect(conversions).toBe(2)
+  expect(conversions).toBe(1)
 })
 
 const progressCodeMode = (started: Deferred.Deferred<void>, wait: Effect.Effect<void>) =>

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Money } from "@opencode/schema/money"
 import { Effect, Exit, Fiber, Layer, Ref, Scope, Stream, Tracer } from "effect"
+import { TestClock } from "effect/testing"
 import { HttpClient, HttpClientResponse } from "effect/http"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNodePlatform } from "@opencode/util/effect/app-node-platform"
@@ -12,10 +13,11 @@ import { Model } from "@opencode/core/model"
 import { bodyDigest, ModelsDev } from "@opencode/core/models-dev"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
+import { SessionUsage } from "@opencode/core/session/usage"
 import { location } from "./fixture/location"
 import { it } from "./lib/effect"
 
-const cacheKey = "models-dev:v3:catalog"
+const cacheKey = "models-dev:v4:catalog"
 const metaKey = `${cacheKey}:meta`
 
 test("normalizes permissive interleaved values to compatibility", () => {
@@ -192,16 +194,28 @@ const makeMockClient = (state: Ref.Ref<MockState>) =>
 
 interface MockCache {
   readonly values: Map<string, KV.Value>
+  readonly reads: string[]
 }
 
-const makeMockKV = (cache: MockCache) =>
+const makeMockKV = (cache: MockCache, failWrite = false) =>
   Layer.mock(KV.Service, {
-    get: (key) => Effect.sync(() => cache.values.get(key)),
-    set: (key, value) => Effect.sync(() => cache.values.set(key, value)).pipe(Effect.asVoid),
+    get: (key) =>
+      Effect.sync(() => {
+        cache.reads.push(key)
+        return cache.values.get(key)
+      }),
+    set: failWrite
+      ? () => Effect.die(new Error('Failed query: insert into "kv"'))
+      : (key, value) => Effect.sync(() => cache.values.set(key, value)).pipe(Effect.asVoid),
     remove: (key) => Effect.sync(() => cache.values.delete(key)).pipe(Effect.asVoid),
   })
 
-const buildLayer = (state: Ref.Ref<MockState>, cache: MockCache, options: ModelsDev.Options = { fetch: false }) =>
+const buildLayer = (
+  state: Ref.Ref<MockState>,
+  cache: MockCache,
+  options: ModelsDev.Options = { fetch: false },
+  failWrite = false,
+) =>
   // Layer.fresh is required because the ModelsDev implementation is a module-level Layer constant,
   // and Effect.provide uses a process-global MemoMap by default — without fresh,
   // every test would reuse the cachedInvalidateWithTTL state from the first run.
@@ -209,20 +223,11 @@ const buildLayer = (state: Ref.Ref<MockState>, cache: MockCache, options: Models
     AppNodeBuilder.build(LayerNode.group([ModelsDev.node, Bus.node]), [
       ModelsDev.node.replace(ModelsDev.configured(options)),
       LayerNodePlatform.httpClient.replace(Layer.succeed(HttpClient.HttpClient, makeMockClient(state))),
-      KV.node.replace(makeMockKV(cache)),
+      KV.node.replace(makeMockKV(cache, failWrite)),
     ]),
   )
 
-// Mirrors production KV backends whose writes die as defects (e.g. Durable
-// Object SQLite rejecting values over its 2 MB cap with EffectDrizzleQueryError).
-const makeFailingWriteKV = (cache: MockCache) =>
-  Layer.mock(KV.Service, {
-    get: (key) => Effect.sync(() => cache.values.get(key)),
-    set: () => Effect.die(new Error('Failed query: insert into "kv"')),
-    remove: (key) => Effect.sync(() => cache.values.delete(key)).pipe(Effect.asVoid),
-  })
-
-const makeCache = (): MockCache => ({ values: new Map() })
+const makeCache = (): MockCache => ({ values: new Map(), reads: [] })
 
 const writeCacheText = (cache: MockCache, text: string, updatedAt = Date.now()) =>
   cache.values.set(cacheKey, { updatedAt, digest: bodyDigest(text), body: text })
@@ -278,7 +283,11 @@ describe("ModelsDev Service", () => {
                 responses: {
                   base_url: "https://api.acme.test/v1",
                   sdk: { aisdk: "@ai-sdk/openai", opencodeai: "@opencode/ai/providers/openai/responses" },
-                  capabilities: { tools: { freeform: ["text", "future-grammar", "lark"] } },
+                  capabilities: {
+                    tools: { freeform: ["text", "future-grammar", "lark"] },
+                    effort_updates: true,
+                    system_updates: true,
+                  },
                 },
                 "chat-completions": {
                   base_url: "https://other.acme.test/v1",
@@ -292,7 +301,7 @@ describe("ModelsDev Service", () => {
                 messages: {
                   base_url: "https://claude.acme.test/v1",
                   sdk: { aisdk: "@ai-sdk/anthropic" },
-                  capabilities: { tools: { freeform: ["future-grammar"] } },
+                  capabilities: { tools: { freeform: ["future-grammar"] }, effort_updates: false },
                 },
               },
             }),
@@ -332,6 +341,12 @@ describe("ModelsDev Service", () => {
       // Without an opencode package, the AI SDK package maps to the native one as before.
       expect(acmeModel("acme-fallback")?.package).toBe("@opencode/ai/providers/anthropic")
       expect(acmeModel("acme-fallback")?.capabilities.freeform).toEqual([])
+      // Only a yes on the model's API is passed on; false leaves the protocol's own detection.
+      expect(acmeModel("acme-responses")?.compatibility).toMatchObject({
+        supportsEffortUpdates: true,
+        supportsSystemUpdates: true,
+      })
+      expect(acmeModel("acme-fallback")?.compatibility?.supportsEffortUpdates).toBeUndefined()
       expect(acmeModel("acme-fallback")?.settings).toEqual({ baseURL: "https://claude.acme.test/v1" })
 
       const azureModel = (id: string) => azure?.models.find((model) => model.id === id)
@@ -535,6 +550,92 @@ describe("ModelsDev Service", () => {
     }),
   )
 
+  it.effect("prices a speed from its tier's own prices when the tier has no multiplier", () =>
+    Effect.gen(function* () {
+      const flex = { service_tier: { equals: "flex" } }
+      const [acme] = yield* ModelsDev.decodeSnapshot(
+        JSON.stringify({
+          acme: {
+            ...fixture.acme,
+            models: {
+              "acme-1": sourceModel("acme-1", {
+                capabilities: { tools: { supported: true }, reasoning: { supported: false }, service_tier: ["flex"] },
+                cost: {
+                  text: {
+                    input: {
+                      price: 2.5,
+                      cache: { read: 0.25 },
+                      overrides: [
+                        { when: { context: { gt: 272000 } }, price: 5, cache: { read: 0.5 } },
+                        { when: flex, price: 1.25, cache: { read: 0.13 } },
+                        { when: { ...flex, context: { gt: 272000 } }, price: 2.5, cache: { read: 0.25 } },
+                      ],
+                    },
+                    output: {
+                      price: 15,
+                      overrides: [
+                        { when: { context: { gt: 272000 } }, price: 22.5 },
+                        { when: flex, price: 7.5 },
+                        { when: { ...flex, context: { gt: 272000 } }, price: 11.25 },
+                      ],
+                    },
+                  },
+                },
+              }),
+            },
+          },
+        }),
+        true,
+      )
+      const price = Money.USDPerMillionTokens.make
+      const cost = acme?.models.find((item) => item.id === "acme-1-flex")?.cost ?? []
+      // Above 272k tokens the tier's long-context prices apply, not the standard tier's.
+      expect(
+        SessionUsage.calculateCost(cost, { input: 300_000, output: 1_000, reasoning: 0, cache: { read: 0, write: 0 } }),
+      ).toBe(Money.USD.make(0.76125))
+      expect(cost).toEqual([
+        { input: price(1.25), output: price(7.5), cache: { read: price(0.13), write: price(0) } },
+        {
+          tier: { type: "context" as const, size: 272000 },
+          input: price(2.5),
+          output: price(11.25),
+          cache: { read: price(0.25), write: price(0) },
+        },
+      ])
+    }),
+  )
+
+  it.effect("does not price a speed from its tier's prices when the text prices are not per token", () =>
+    Effect.gen(function* () {
+      const [acme] = yield* ModelsDev.decodeSnapshot(
+        JSON.stringify({
+          acme: {
+            ...fixture.acme,
+            models: {
+              "acme-1": sourceModel("acme-1", {
+                capabilities: { tools: { supported: true }, reasoning: { supported: false }, service_tier: ["flex"] },
+                cost: {
+                  text: {
+                    input: {
+                      unit: "character",
+                      price: 2,
+                      overrides: [{ when: { service_tier: { equals: "flex" } }, price: 5 }],
+                    },
+                    output: { unit: "character", price: 10 },
+                  },
+                },
+              }),
+            },
+          },
+        }),
+        true,
+      )
+      const model = (id: string) => acme?.models.find((item) => item.id === id)
+      expect(model("acme-1")?.cost).toEqual(zeroCost)
+      expect(model("acme-1-flex")?.cost).toEqual(zeroCost)
+    }),
+  )
+
   it.effect("lists each service tier as a model of its own, marked as a speed of the model", () =>
     Effect.gen(function* () {
       const api = (protocol: string, opencodeai: string) => ({
@@ -585,7 +686,7 @@ describe("ModelsDev Service", () => {
           },
         },
       })
-      const [acme] = yield* ModelsDev.decodeSnapshot(catalog, false, true)
+      const [acme] = yield* ModelsDev.decodeSnapshot(catalog, true)
       const model = (id: string) => acme?.models.find((item) => item.id === id)
       const speed = (base: string, id: string, faster = true) => ({ speed: { base: Model.ID.make(base), id, faster } })
 
@@ -687,7 +788,7 @@ describe("ModelsDev Service", () => {
     }),
   )
 
-  it.effect("keeps realtime models that answer in speech and call tools as voice models, not chat models", () =>
+  it.effect("lists realtime models by type, those that answer in speech and call tools also as voice models", () =>
     Effect.gen(function* () {
       const realtime = (id: string, input: Record<string, unknown> = {}) =>
         sourceModel(id, {
@@ -704,15 +805,68 @@ describe("ModelsDev Service", () => {
             models: {
               chat: sourceModel("chat"),
               voice: realtime("voice", { name: "Voice 1" }),
-              translate: realtime("translate", { capabilities: { tools: { supported: false } } }),
+              translate: realtime("translate", {
+                capabilities: { tools: { supported: false }, reasoning: { supported: false } },
+              }),
               streaming: realtime("streaming", { modalities: { input: ["audio/pcm"], output: ["text"] } }),
               retired: realtime("retired", { status: "deprecated" }),
             },
           },
         }),
       )
-      expect(acme?.models.map((item) => item.id)).toEqual([Model.ID.make("chat")])
+      // A voice session starts through the model's API, so a realtime model has no package of its own.
+      expect(acme?.models.map((item) => [item.id, item.type, item.package, item.settings?.baseURL])).toEqual([
+        ["chat", "chat", undefined, undefined],
+        ["voice", "realtime", undefined, "https://api.acme.test/v1"],
+        ["translate", "realtime", undefined, "https://api.acme.test/v1"],
+        ["streaming", "realtime", undefined, "https://api.acme.test/v1"],
+        ["retired", "realtime", undefined, "https://api.acme.test/v1"],
+      ])
+      expect(acme?.info.package).toBe("@opencode/ai/providers/openai-compatible")
       expect(acme?.voices).toEqual([{ id: "voice", name: "Voice 1", api: "live", releaseDate: "2026-09-10" }])
+    }),
+  )
+
+  it.effect("keeps embedding models at their embeddings entrypoint and transcription models at their protocol", () =>
+    Effect.gen(function* () {
+      const [acme] = yield* ModelsDev.decodeSnapshot(
+        JSON.stringify({
+          acme: {
+            ...fixture.acme,
+            models: {
+              chat: sourceModel("chat"),
+              embed: sourceModel("embed", {
+                type: "embedding",
+                api: {
+                  embeddings: {
+                    base_url: "https://api.acme.test/v1",
+                    sdk: { opencodeai: "@opencode/ai/providers/openai-compatible/embeddings" },
+                  },
+                },
+              }),
+              transcribe: sourceModel("transcribe", {
+                type: "transcription",
+                api: {
+                  transcriptions: {
+                    base_url: "https://api.acme.test/v1",
+                    sdk: { opencodeai: "@opencode/ai/protocols/openai-transcription" },
+                  },
+                },
+              }),
+              // No OpenCode protocol for this API, so nothing can call it.
+              "transcribe-unknown": sourceModel("transcribe-unknown", {
+                type: "transcription",
+                api: { transcriptions: { base_url: "https://api.acme.test/v1", sdk: {} } },
+              }),
+            },
+          },
+        }),
+      )
+      expect(acme?.models.map((item) => [item.id, item.type, item.package])).toEqual([
+        ["chat", "chat", undefined],
+        ["embed", "embedding", "@opencode/ai/providers/openai-compatible/embeddings"],
+        ["transcribe", "transcription", "@opencode/ai/protocols/openai-transcription"],
+      ])
     }),
   )
 
@@ -886,7 +1040,7 @@ describe("ModelsDev Service", () => {
       )
       const [beta] = yield* ModelsDev.Service.use((service) => service.get()).pipe(Effect.provide(layer))
       expect(urls).toEqual([
-        "https://mirror.example/experimental/v2.0/api.json?type=chat,decision,image,video,realtime&include=openai-codex,openai-chatgpt",
+        "https://mirror.example/experimental/v2.0/api.json?type=chat,decision,image,video,realtime,embedding,transcription&include=openai-codex,openai-chatgpt",
         "https://mirror.example/api.json",
       ])
       expect(beta?.models.map((model) => model.id)).toEqual([Model.ID.make("beta-1")])
@@ -944,14 +1098,9 @@ describe("ModelsDev Service", () => {
     Effect.gen(function* () {
       const cache = makeCache()
       const state = yield* Ref.make({ ...initialState, body: JSON.stringify(fixture2) })
-      const layer = Layer.fresh(
-        AppNodeBuilder.build(ModelsDev.node, [
-          ModelsDev.node.replace(ModelsDev.configured({ fetch: true, snapshot: false })),
-          LayerNodePlatform.httpClient.replace(Layer.succeed(HttpClient.HttpClient, makeMockClient(state))),
-          KV.node.replace(makeFailingWriteKV(cache)),
-        ]),
+      const result = yield* ModelsDev.Service.use((s) => s.get()).pipe(
+        Effect.provide(buildLayer(state, cache, { fetch: true, snapshot: false }, true)),
       )
-      const result = yield* ModelsDev.Service.use((s) => s.get()).pipe(Effect.provide(layer))
       expect(result).toEqual(fixture2Snapshot)
       expect(cache.values.has(cacheKey)).toBe(false)
       const final = yield* Ref.get(state)
@@ -967,7 +1116,7 @@ describe("ModelsDev Service", () => {
         Effect.provide(buildLayer(state, cache, { url: "", fetch: true, snapshot: false })),
       )
       expect((yield* Ref.get(state)).calls[0]?.url).toBe(
-        "https://models.opencode.ai/experimental/v2.0/api.json?type=chat,decision,image,video,realtime&include=openai-codex,openai-chatgpt",
+        "https://models.opencode.ai/experimental/v2.0/api.json?type=chat,decision,image,video,realtime,embedding,transcription&include=openai-codex,openai-chatgpt",
       )
     }),
   )
@@ -1246,7 +1395,7 @@ describe("ModelsDev Service", () => {
   it.live("frees and ignores catalogs cached under earlier keys", () =>
     Effect.gen(function* () {
       const cache = makeCache()
-      for (const old of ["models-dev:catalog", "models-dev:v2:catalog"]) {
+      for (const old of ["models-dev:catalog", "models-dev:v2:catalog", "models-dev:v3:catalog"]) {
         cache.values.set(old, { updatedAt: Date.now(), digest: "old", body: "{}" })
         cache.values.set(`${old}:meta`, { updatedAt: Date.now(), digest: "old" })
       }
@@ -1310,6 +1459,66 @@ describe("ModelsDev Service", () => {
       // retryTransient retries 5xx, so calls may be > 1.
       const final = yield* Ref.get(state)
       expect(final.calls.length).toBeGreaterThanOrEqual(1)
+    }),
+  )
+
+  it.effect("refresh() hands its parsed catalog to get() without rereading KV and drops retired slots", () =>
+    Effect.gen(function* () {
+      const cache = makeCache()
+      const state = yield* Ref.make<MockState>({ ...initialState, body: JSON.stringify(fixture), etag: 'W/"v1"' })
+      yield* Effect.gen(function* () {
+        const svc = yield* ModelsDev.Service
+        yield* svc.get(false)
+        yield* svc.get(true)
+        // First refresh keeps only speeds=true active; speeds=false retires.
+        yield* svc.refresh(true)
+        yield* svc.get(true)
+
+        yield* Ref.update(state, (s) => ({ ...s, body: JSON.stringify(fixture2), etag: 'W/"v2"' }))
+        yield* svc.refresh(true)
+        cache.reads.length = 0
+        expect(yield* svc.get(true)).toEqual(fixture2Snapshot)
+        expect(cache.reads.filter((key) => key === cacheKey)).toHaveLength(0)
+        // Pending was released, so a cold read of the retired slot falls through to KV.
+        expect(yield* svc.get(false)).toEqual(fixture2Snapshot)
+        expect(cache.reads.filter((key) => key === cacheKey)).toHaveLength(1)
+
+        // An unchanged 304 poll also clears any unconsumed pending catalog.
+        yield* Ref.update(state, (s) => ({ ...s, body: JSON.stringify(fixture), etag: 'W/"v3"' }))
+        yield* svc.refresh(true)
+        yield* TestClock.adjust("6 minutes")
+        yield* Ref.update(state, (s) => ({ ...s, status: 304 }))
+        yield* svc.refresh(false)
+        cache.reads.length = 0
+        expect(yield* svc.get(true)).toEqual(fixtureSnapshot)
+        expect(cache.reads.filter((key) => key === cacheKey)).toHaveLength(1)
+      }).pipe(Effect.provide(buildLayer(state, cache)))
+    }),
+  )
+
+  it.effect("refresh() serves the new catalog and keeps TTL/ETag in memory when KV writes fail", () =>
+    Effect.gen(function* () {
+      const cache = makeCache()
+      const state = yield* Ref.make<MockState>({ ...initialState, body: JSON.stringify(fixture2), etag: 'W/"v2"' })
+      yield* Effect.gen(function* () {
+        const svc = yield* ModelsDev.Service
+        yield* svc.get(false)
+        yield* svc.get(true)
+        yield* svc.refresh(true)
+        expect(yield* svc.get(false)).toEqual(fixture2Snapshot)
+        expect(yield* svc.get(true)).toEqual(fixture2Snapshot)
+        expect(cache.values.size).toBe(0)
+
+        yield* svc.refresh(false)
+        expect((yield* Ref.get(state)).calls).toHaveLength(1)
+
+        yield* TestClock.adjust("6 minutes")
+        yield* Ref.update(state, (s) => ({ ...s, status: 304 }))
+        yield* svc.refresh(false)
+        expect(yield* svc.get(false)).toEqual(fixture2Snapshot)
+      }).pipe(Effect.provide(buildLayer(state, cache, { fetch: false }, true)))
+
+      expect((yield* Ref.get(state)).calls.map((call) => call.ifNoneMatch)).toEqual([undefined, 'W/"v2"'])
     }),
   )
 })

@@ -1,9 +1,9 @@
 export * as ShellPermissions from "./permissions.js"
 
+import { Global } from "@opencode/util/global"
 import { Effect, Result, Schema } from "effect"
 import { FileAccess } from "../file-access.js"
-import type { Permission } from "../permission.js"
-import { Wildcard } from "../util/wildcard.js"
+import { PermissionPolicy } from "../permission/policy.js"
 import { ShellParse } from "./parse.js"
 
 export class UnverifiableError extends Schema.TaggedError<UnverifiableError>()("ShellPermissions.UnverifiableError", {
@@ -21,18 +21,20 @@ export const requests = Effect.fnUntraced(function* <E>(
     readonly program: string
     readonly target: FileAccess.Target
     readonly once?: boolean
-    /** The agent's and session's rules, read only for a command the scanner can't analyze. */
-    readonly rules: Effect.Effect<Permission.Ruleset, E>
+    /** The agent's and session's policy, read only for a command the scanner can't analyze. */
+    readonly policy: Effect.Effect<PermissionPolicy.Policy, E>
   },
 ) {
   const scanned = yield* Effect.result(
     ShellParse.scan(input.command, input.program, input.target.absolute, {
-      home: input.target.machine === undefined ? undefined : null,
+      // The server's home is where a local `~` points, which a bare `os.homedir()` can miss.
+      home: input.target.environment.local ? Global.Path.home : null,
+      path: input.target.environment.path,
     }),
   )
   if (Result.isFailure(scanned)) {
     // A deny pattern can't be matched against subcommands the scanner couldn't find.
-    if ((yield* input.rules).some((rule) => rule.effect === "deny" && Wildcard.match("shell", rule.action)))
+    if (PermissionPolicy.hasDeny(yield* input.policy, "shell"))
       return yield* new UnverifiableError({ reason: scanned.failure.reason })
     // An unanalyzed command may reach any directory, so only rules allowing every directory settle it, and approval
     // is never saved as a pattern.

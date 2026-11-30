@@ -1,9 +1,10 @@
 export * as Link from "./link.js"
 
-import { Effect, Schema } from "effect"
+import { Cause, Effect, Option, Result, Schema } from "effect"
+import { Environment } from "../environment/index.js"
 import { Frames } from "./frames.js"
 import { Identity } from "./identity.js"
-import type { Machine } from "./index.js"
+import { Machine } from "./index.js"
 import { Machines } from "./machines.js"
 import { Noise } from "./noise.js"
 import { FromWorker, Hello, ToWorker } from "./wire.js"
@@ -31,6 +32,15 @@ import { FromWorker, Hello, ToWorker } from "./wire.js"
 
 const text = (value: string) => new TextEncoder().encode(value)
 const PROTOCOL = Hello.fields.protocol.literal
+// Matches Rust opencode-worker's `is_valid_machine_name`: `Machines.Name` (^[a-z][a-z0-9-]{1,62}$ and != "local").
+const isWelcomeName = Schema.is(Machines.Name)
+const isValidWelcomeName = (name: string): boolean => isWelcomeName(name)
+const toWelcomeName = (machine: string) => {
+  if (isValidWelcomeName(machine)) return machine
+  const slug = machine.toLowerCase().replace(/[^a-z0-9-]/g, "-")
+  const candidate = (/^[a-z]/.test(slug) ? slug : `w-${slug}`).slice(0, 63)
+  return isValidWelcomeName(candidate) ? candidate : "workspace"
+}
 const PROLOGUE = text("opencode-link-v1")
 const HOME = text("opencode-link-v1/home:")
 const MACHINE = text("opencode-link-v1/machine:")
@@ -45,6 +55,32 @@ const THIRD = KEY + TAG + (KEY + SIGNATURE + 1 + KEY) + TAG
 const DEADLINE = "10 seconds"
 /** Each direction rekeys after this many transport messages: 2^20 frames of at most 64 KiB is 64 GiB per AES-GCM key. */
 const REKEY_INTERVAL = 2 ** 20
+
+/** A CipherState as JSON: its key in base64url and its nonce in decimal, so a nonce past 2^53 keeps every digit. */
+const CipherStateSnapshot = Schema.Struct({ key: Schema.Uint8ArrayFromBase64Url, nonce: Schema.BigIntFromString })
+
+/**
+ * What `resume` needs to carry on a link `serve` was serving, with no handshake and no hello: the machine the handshake
+ * proved, the hello the driver is given, and both ciphers as they stand. Its JSON form fits a Durable Object WebSocket
+ * attachment. The transport inside is a live key and nonce: whoever holds it must keep a single copy in use, see
+ * `Noise.Transport.snapshot`.
+ */
+export const Resumable = Schema.Struct({
+  machine: Environment.ID,
+  hello: Hello,
+  transport: Schema.Struct({ send: CipherStateSnapshot, receive: CipherStateSnapshot }),
+})
+export type Resumable = typeof Resumable.Type
+
+export interface ServeOptions {
+  /**
+   * Called with the link's state once its hello is read, then after every transport message it encrypts or decrypts,
+   * in the same synchronous step as the cipher's change, so a caller that saves it never holds a nonce already used.
+   * `undefined` while a message is half across in either direction: resuming then would splice its pieces. Nothing is
+   * called during the handshake: a link cut before its hello cannot be resumed.
+   */
+  readonly persist?: (state: Resumable | undefined) => void
+}
 
 /** The carrier ended: the connection under it closed. */
 export class Closed extends Schema.TaggedError<Closed>()("Link.Closed", {}) {}
@@ -93,6 +129,37 @@ export interface DialOptions extends Fixed {
   readonly secret?: Uint8Array
 }
 
+type Authenticate = (peer: {
+  readonly key: Uint8Array
+  readonly hasSecret: boolean
+  readonly secret: Uint8Array
+}) => Effect.Effect<Environment.ID, Refused>
+
+// A key the home already knows is a reconnect whatever else the message carries; an unknown key needs a valid secret.
+const authenticateMachine =
+  (machines: Machines.Interface): Authenticate =>
+  (peer) =>
+    machines.identify(peer.key).pipe(
+      Effect.catch(() => {
+        if (peer.hasSecret)
+          return machines.join({ secret: peer.secret, key: peer.key }).pipe(Effect.mapError(() => new Refused()))
+        return Effect.fail(new Refused())
+      }),
+    )
+
+/**
+ * Logs why this side refused a handshake, then fails with the bare `Refused`: the peer still learns nothing. Defects
+ * (such as an unexpected crypto crash) warn; ordinary refusals (bad key, timeout, closed peer) stay at debug so an
+ * unauthenticated peer cannot spam warnings.
+ */
+const refuse = (step: string) => (cause: Cause.Cause<unknown>) =>
+  (Cause.hasInterruptsOnly(cause)
+    ? Effect.void
+    : Cause.hasDies(cause)
+      ? Effect.logWarning(`${step} refused the link`, cause)
+      : Effect.logDebug(`${step} refused the link`, cause)
+  ).pipe(Effect.andThen(Effect.fail(new Refused())))
+
 /**
  * The home's side, called with the carrier of a connection it received.
  *
@@ -106,11 +173,104 @@ export interface DialOptions extends Fixed {
  */
 export const accept = Effect.fn("Link.accept")(
   function* (carrier: Carrier, fixed: Fixed = {}) {
-    return yield* handshake(carrier, fixed)
+    const machines = yield* Machines.Service
+    const accepted = yield* handshake(carrier, authenticateMachine(machines), fixed)
+    return { machine: accepted.machine, send: accepted.ciphers.send, receive: accepted.ciphers.receive }
   },
   Effect.timeout(DEADLINE),
-  Effect.catchCause(() => Effect.fail(new Refused())),
+  Effect.catchCause(refuse("Link.accept")),
 )
+
+export type ParsedHello =
+  | { readonly _tag: "Accepted"; readonly hello: Hello }
+  | { readonly _tag: "Rejected"; readonly reason: Machine.Refusal }
+
+/** A worker's first message: its hello, or why the home cannot serve it. */
+export const parseHello = (bytes: Uint8Array): ParsedHello => {
+  const unreadable: ParsedHello = { _tag: "Rejected", reason: { type: "protocol-error" } }
+  const message = Option.flatMap(decodeUtf8(bytes), decodeJson)
+  const version = Option.flatMap(message, decodeHelloProtocol)
+  if (Option.isNone(message) || Option.isNone(version)) return unreadable
+  if (version.value.protocol !== PROTOCOL)
+    return { _tag: "Rejected", reason: { type: "protocol-mismatch", worker: version.value.protocol, server: PROTOCOL } }
+  const hello = decodeHello(message.value)
+  if (Option.isNone(hello)) return unreadable
+  return { _tag: "Accepted", hello: hello.value }
+}
+
+/** Logs why a worker that proved its key was refused its hello. */
+export const logRefusal = (machine: Environment.ID, reason: Machine.Refusal) =>
+  Effect.logWarning(`Refused machine ${machine}: ${Machine.describeRefusal(reason)}`)
+
+const serveWith = Effect.fnUntraced(function* (
+  carrier: Carrier,
+  authenticate: Authenticate,
+  refused: (machine: Environment.ID, reason: Machine.Refusal) => Effect.Effect<void>,
+  fixed: Fixed,
+  options: ServeOptions,
+) {
+  const accepted = yield* Effect.gen(function* () {
+    const accepted = yield* handshake(carrier, authenticate, fixed)
+    return { ...accepted, first: yield* Frames.read(carrier, accepted.ciphers.receive) }
+  }).pipe(Effect.timeout(DEADLINE), Effect.catchCause(refuse("Link.serve")))
+  const parsed = parseHello(accepted.first)
+  if (parsed._tag === "Rejected") {
+    yield* logRefusal(accepted.machine, parsed.reason)
+    yield* refused(accepted.machine, parsed.reason)
+    return yield* new Refused()
+  }
+  return yield* open(carrier, { ...accepted, hello: parsed.hello }, options)
+})
+
+/** A link past its hello: its frames, and `options.persist` told of every change to its ciphers from now on. */
+const open = Effect.fnUntraced(function* (
+  carrier: Carrier,
+  link: {
+    readonly machine: Environment.ID
+    readonly hello: Hello
+    readonly transport: Noise.Transport
+    readonly ciphers: Frames.Ciphers
+  },
+  options: ServeOptions,
+) {
+  const persist = options.persist
+  const half = { sending: false, receiving: false }
+  const save = () => {
+    // A failed cipher ends the link: nothing is resumable.
+    const transport = link.transport.snapshot()
+    persist?.(
+      Result.isSuccess(transport) && !half.sending && !half.receiving
+        ? { machine: link.machine, hello: link.hello, transport: transport.success }
+        : undefined,
+    )
+  }
+  save()
+  const ciphers: Frames.Ciphers = persist
+    ? {
+        send: {
+          encrypt: (plaintext) => {
+            const result = link.ciphers.send.encrypt(plaintext)
+            half.sending = Result.isSuccess(result) && Frames.continues(plaintext)
+            save()
+            return result
+          },
+        },
+        receive: {
+          decrypt: (ciphertext) => {
+            const result = link.ciphers.receive.decrypt(ciphertext)
+            half.receiving = Result.isSuccess(result) && Frames.continues(result.success)
+            save()
+            return result
+          },
+        },
+      }
+    : link.ciphers
+  const frames = yield* Frames.open(carrier, ciphers, workerCodec)
+  return {
+    machine: link.machine,
+    connection: { hello: link.hello, send: frames.send, messages: frames.messages, describe: carrier.describe },
+  }
+})
 
 /**
  * The home's side of a connection to a worker, called with the carrier it received.
@@ -120,39 +280,62 @@ export const accept = Effect.fn("Link.accept")(
  * the caller serves it with `Machines.connect(machine, connection)` in the scope the link's fibers live in, and closes
  * that scope and the carrier once it returns. Anything else before that is `Refused`, as with `accept`.
  */
-export const serve = Effect.fn("Link.serve")(function* (carrier: Carrier, fixed: Fixed = {}) {
-  const link = yield* Effect.gen(function* () {
-    const accepted = yield* handshake(carrier, fixed)
-    const message = yield* Effect.flatMap(Frames.read(carrier, accepted.receive), helloMessage.decode)
-    const version = yield* Schema.decodeUnknownEffect(helloProtocol)(message)
-    if (version.protocol !== PROTOCOL) {
-      yield* Effect.logWarning(
-        `Machine ${accepted.machine} uses protocol ${version.protocol}; this home requires protocol ${PROTOCOL}. The worker and the home must be the same version.`,
-      )
-      return yield* new Refused()
-    }
-    return { ...accepted, hello: yield* Schema.decodeUnknownEffect(Hello)(message) }
-  }).pipe(
-    Effect.timeout(DEADLINE),
-    Effect.catchCause(() => Effect.fail(new Refused())),
-  )
-  const frames = yield* Frames.open(carrier, link, {
-    // A second hello is as bad as any other message that is not valid here.
-    decode: (bytes) =>
-      Effect.flatMap(fromWorker.decode(bytes), (message) =>
-        message.type === "hello" ? Effect.fail(new Refused()) : Effect.succeed(message),
-      ),
-    encode: toWorker.encode,
-  })
-  return {
-    machine: link.machine,
-    connection: { hello: link.hello, send: frames.send, messages: frames.messages, describe: carrier.describe },
-  }
+export const serve = Effect.fn("Link.serve")(function* (
+  carrier: Carrier,
+  fixed: Fixed = {},
+  options: ServeOptions = {},
+) {
+  const machines = yield* Machines.Service
+  return yield* serveWith(carrier, authenticateMachine(machines), machines.refuse, fixed, options)
 })
 
-const handshake = Effect.fnUntraced(function* (carrier: Carrier, fixed: Fixed) {
+/**
+ * Carries on a link `serve` was serving, from the state `options.persist` last saved, over the same carrier: no
+ * handshake and no hello, so the worker sees nothing happen. Returns what `serve` does, for `Machines.connect`.
+ * `Refused` when the state holds no usable cipher. The caller must have stopped the copy it resumes from, and
+ * `fixed.rekeyInterval` must be the one the link was served with.
+ */
+export const resume = Effect.fn("Link.resume")(function* (
+  carrier: Carrier,
+  state: Resumable,
+  fixed: Fixed = {},
+  options: ServeOptions = {},
+) {
+  const transport = yield* Effect.fromResult(Noise.restoreTransport(state.transport)).pipe(
+    Effect.mapError(() => new Refused()),
+  )
+  const interval = fixed.rekeyInterval ?? REKEY_INTERVAL
+  // Only the count since the last rekey matters, and it stays exact however large the nonce.
+  const ciphers = Frames.rekeying(transport, interval, {
+    sent: Number(state.transport.send.nonce % BigInt(interval)),
+    received: Number(state.transport.receive.nonce % BigInt(interval)),
+  })
+  return yield* open(carrier, { machine: state.machine, hello: state.hello, transport, ciphers }, options)
+})
+
+/**
+ * Serves a direct (pull-mode or relay-bridged) link to a worker whose Ed25519 public key `peerKey` is already
+ * pinned by the caller (e.g. a cloud VM or sandbox binding), without consulting `Machines.Service`.
+ */
+export const serveDirect = Effect.fn("Link.serveDirect")(function* (
+  carrier: Carrier,
+  options: { readonly machine: Environment.ID; readonly peerKey: Uint8Array },
+  fixed: Fixed = {},
+) {
+  const expected = new Uint8Array(options.peerKey)
+  if (expected.length !== KEY) return yield* new Refused()
+  return yield* serveWith(
+    carrier,
+    (peer) =>
+      !peer.hasSecret && same(peer.key, expected) ? Effect.succeed(options.machine) : Effect.fail(new Refused()),
+    () => Effect.void,
+    fixed,
+    {},
+  )
+})
+
+const handshake = Effect.fnUntraced(function* (carrier: Carrier, authenticate: Authenticate, fixed: Fixed) {
   const identity = yield* Identity.Service
-  const machines = yield* Machines.Service
   const local = fixed.static ?? Noise.generateKeyPair()
   const noise = yield* Effect.fromResult(
     Noise.handshake({ initiator: false, prologue: PROLOGUE, static: local, ephemeral: fixed.ephemeral }),
@@ -168,18 +351,11 @@ const handshake = Effect.fnUntraced(function* (carrier: Carrier, fixed: Fixed) {
   const flag = payload[KEY + SIGNATURE]
   const secret = payload.slice(KEY + SIGNATURE + 1)
   if (flag > 1 || (flag === 0 && !same(secret, NO_SECRET))) return yield* new Refused()
-  // A key the home already knows is a reconnect whatever else the message carries; an unknown key needs a valid secret.
-  const machine = yield* machines.identify(key).pipe(
-    Effect.catch(() =>
-      Effect.gen(function* () {
-        if (flag === 0) return yield* new Refused()
-        return yield* machines.join({ secret, key })
-      }),
-    ),
-  )
-  const ciphers = Frames.rekeying(yield* Effect.fromResult(noise.split()), fixed.rekeyInterval ?? REKEY_INTERVAL)
-  yield* carrier.send(yield* Effect.fromResult(ciphers.send.encrypt(text(machine))))
-  return { machine, send: ciphers.send, receive: ciphers.receive }
+  const machine = yield* authenticate({ key, hasSecret: flag === 1, secret })
+  const transport = yield* Effect.fromResult(noise.split())
+  const ciphers = Frames.rekeying(transport, fixed.rekeyInterval ?? REKEY_INTERVAL)
+  yield* carrier.send(yield* Effect.fromResult(ciphers.send.encrypt(text(toWelcomeName(machine)))))
+  return { machine, transport, ciphers }
 })
 
 /**
@@ -213,10 +389,11 @@ export const dial = Effect.fn("Link.dial")(
       yield* Effect.fromResult(noise.write(concat(options.identity.publicKey, signature, flag, secret))),
     )
     const ciphers = Frames.rekeying(yield* Effect.fromResult(noise.split()), options.rekeyInterval ?? REKEY_INTERVAL)
-    const welcome = yield* Effect.fromResult(ciphers.receive.decrypt(yield* carrier.receive))
-    return { machine: utf8.decode(welcome), send: ciphers.send, receive: ciphers.receive }
+    const welcome = utf8.decode(yield* Effect.fromResult(ciphers.receive.decrypt(yield* carrier.receive)))
+    if (!isValidWelcomeName(welcome)) return yield* new Refused()
+    return { machine: welcome, send: ciphers.send, receive: ciphers.receive }
   },
-  Effect.catchCause(() => Effect.fail(new Refused())),
+  Effect.catchCause(refuse("Link.dial")),
 )
 
 /**
@@ -251,10 +428,23 @@ const json = <T>(schema: Schema.Codec<T, string>): Frames.Codec<T, T> => ({
     ),
   encode: (message) => Effect.map(Schema.encodeEffect(schema)(message), text),
 })
-const helloMessage = json(Schema.fromJsonString(Schema.Unknown))
-const helloProtocol = Schema.Struct({ type: Schema.Literal("hello"), protocol: Schema.Number })
+const decodeHelloProtocol = Schema.decodeUnknownOption(
+  Schema.Struct({ type: Schema.Literal("hello"), protocol: Schema.Number }),
+)
+const decodeHello = Schema.decodeUnknownOption(Hello)
+const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
+const decodeUtf8 = Option.liftThrowable((bytes: Uint8Array) => utf8.decode(bytes))
 const fromWorker = json(Schema.fromJsonString(FromWorker))
 const toWorker = json(Schema.fromJsonString(ToWorker))
+
+export const workerCodec: Frames.Codec<Exclude<FromWorker, Hello>, ToWorker> = {
+  // A second hello is as bad as any other message that is not valid here.
+  decode: (bytes) =>
+    Effect.flatMap(fromWorker.decode(bytes), (message) =>
+      message.type === "hello" ? Effect.fail(new Refused()) : Effect.succeed(message),
+    ),
+  encode: toWorker.encode,
+}
 
 const concat = (...parts: ReadonlyArray<Uint8Array>) => new Uint8Array(Buffer.concat(parts))
 

@@ -213,8 +213,8 @@ export function normalize(input: unknown): Result {
   normalizePolicies(input, encoded, diagnostics)
   normalizeExperimental(input, encoded, diagnostics)
   normalizeWatcher(input, encoded, diagnostics)
-  normalizeFormatter(input, encoded, diagnostics)
-  normalizeLsp(input, encoded, diagnostics)
+  normalizeSelection("formatter", input, encoded, diagnostics)
+  normalizeSelection("lsp", input, encoded, diagnostics)
 
   const model = own(input, "model")
     ? decodeValue(ConfigModel.Selection, input.model, ["model"], diagnostics)
@@ -307,7 +307,7 @@ function normalizeMcp(input: Record<string, unknown>, encoded: Record<string, un
           )
           return
         }
-        const server = decodeValue(ConfigMCPV1.Info, value, path, diagnostics)
+        const server = decodeValue(ConfigMCPV1.Info, camelCaseLegacyOAuth(value), path, diagnostics)
         if (server !== undefined)
           setOwn(legacyServers, name, canonical(ConfigMCP.Server, ConfigMigrateV1.migrateMcp(server)))
       })
@@ -321,6 +321,29 @@ function normalizeMcp(input: Record<string, unknown>, encoded: Record<string, un
   encoded.mcp = {
     ...(Object.keys(timeout).length ? { timeout } : {}),
     ...(Object.keys(servers).length ? { servers } : {}),
+  }
+}
+
+const LegacyOAuthKeys = new Map([
+  ["client_id", "clientId"],
+  ["client_secret", "clientSecret"],
+  ["callback_port", "callbackPort"],
+  ["redirect_uri", "redirectUri"],
+])
+
+// V1 spelled oauth keys in camelCase, and its schema drops the snake_case ones the current schema and docs use, which
+// leaves a configured client ID unused. A camelCase key wins when both are given.
+function camelCaseLegacyOAuth(value: unknown) {
+  if (!isRecord(value) || !isRecord(value.oauth)) return value
+  const oauth = value.oauth
+  return {
+    ...value,
+    oauth: Object.fromEntries(
+      Object.entries(oauth).map(([key, field]) => {
+        const camel = LegacyOAuthKeys.get(key)
+        return camel && !own(oauth, camel) ? [camel, field] : [key, field]
+      }),
+    ),
   }
 }
 
@@ -509,31 +532,27 @@ function normalizeWatcher(input: Record<string, unknown>, encoded: Record<string
   encoded.watcher = ignore.length || Array.isArray(input.watcher.ignore) ? { ignore } : {}
 }
 
-function normalizeFormatter(
+const selectionKeys = {
+  formatter: { info: ConfigFormatter.Info, entry: ConfigFormatter.Entry },
+  lsp: { info: ConfigLSP.Info, entry: ConfigLSP.Entry },
+} as const
+
+/** A selection map may switch its domain off with a boolean, otherwise it replaces entries by name. */
+function normalizeSelection(
+  key: keyof typeof selectionKeys,
   input: Record<string, unknown>,
   encoded: Record<string, unknown>,
   diagnostics: Diagnostic[],
 ) {
-  if (!own(input, "formatter")) return
-  if (typeof input.formatter === "boolean") {
-    const value = decodeEncoded(ConfigFormatter.Info, input.formatter, ["formatter"], diagnostics)
-    if (value !== undefined) encoded.formatter = value
+  if (!own(input, key)) return
+  const value = input[key]
+  if (typeof value === "boolean") {
+    const decoded = decodeEncoded(selectionKeys[key].info, value, [key], diagnostics)
+    if (decoded !== undefined) encoded[key] = decoded
     return
   }
-  const entries = decodeMap(input.formatter, ConfigFormatter.Entry, ["formatter"], diagnostics, decodeEncoded)
-  if (isRecord(input.formatter) && (!Object.keys(input.formatter).length || Object.keys(entries).length))
-    encoded.formatter = entries
-}
-
-function normalizeLsp(input: Record<string, unknown>, encoded: Record<string, unknown>, diagnostics: Diagnostic[]) {
-  if (!own(input, "lsp")) return
-  if (typeof input.lsp === "boolean") {
-    const value = decodeEncoded(ConfigLSP.Info, input.lsp, ["lsp"], diagnostics)
-    if (value !== undefined) encoded.lsp = value
-    return
-  }
-  const entries = decodeMap(input.lsp, ConfigLSP.Entry, ["lsp"], diagnostics, decodeEncoded)
-  if (isRecord(input.lsp) && (!Object.keys(input.lsp).length || Object.keys(entries).length)) encoded.lsp = entries
+  const entries = decodeMap(value, selectionKeys[key].entry, [key], diagnostics, decodeEncoded)
+  if (isRecord(value) && (!Object.keys(value).length || Object.keys(entries).length)) encoded[key] = entries
 }
 
 function migrateTools(value: unknown, diagnostics: Diagnostic[]) {
@@ -734,13 +753,24 @@ function decodeList<S extends Schema.Codec<unknown, unknown, never>, A>(
   })
 }
 
+function decodeOption<S extends Schema.Codec<unknown, unknown, never, never>>(schema: S, value: unknown) {
+  return Schema.decodeUnknownOption(schema, options)(value)
+}
+
+/** Decode and re-encode so downstream config sees the canonical shape. */
+function roundTrip<S extends Schema.Codec<unknown, unknown, never, never>>(schema: S, value: unknown) {
+  return decodeOption(schema, value).pipe(
+    Option.flatMap((decoded) => Schema.encodeUnknownOption(schema, options)(decoded)),
+  )
+}
+
 function decodeValue<S extends Schema.Codec<unknown, unknown, never, never>>(
   schema: S,
   value: unknown,
   path: string[],
   diagnostics: Diagnostic[],
 ) {
-  const decoded = Schema.decodeUnknownOption(schema, options)(value)
+  const decoded = decodeOption(schema, value)
   if (Option.isSome(decoded)) return decoded.value
   invalid(path, diagnostics)
   return undefined
@@ -752,26 +782,14 @@ function decodeEncoded<S extends Schema.Codec<unknown, unknown, never, never>>(
   path: string[],
   diagnostics: Diagnostic[],
 ) {
-  const decoded = Schema.decodeUnknownOption(schema, options)(value)
-  if (Option.isNone(decoded)) {
-    invalid(path, diagnostics)
-    return undefined
-  }
-  const encoded = Schema.encodeUnknownOption(schema, options)(decoded.value)
+  const encoded = roundTrip(schema, value)
   if (Option.isSome(encoded)) return plain(encoded.value)
   invalid(path, diagnostics)
   return undefined
 }
 
 function canonical<S extends Schema.Codec<unknown, unknown, never, never>>(schema: S, value: unknown) {
-  return plain(
-    Option.getOrThrow(
-      Schema.decodeUnknownOption(
-        schema,
-        options,
-      )(plain(value)).pipe(Option.flatMap((decoded) => Schema.encodeUnknownOption(schema, options)(decoded))),
-    ),
-  )
+  return plain(Option.getOrThrow(roundTrip(schema, plain(value))))
 }
 
 function plain(value: unknown): unknown {
