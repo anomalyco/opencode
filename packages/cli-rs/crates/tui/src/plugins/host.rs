@@ -253,10 +253,6 @@ impl Host for Tui {
         Some(crate::features::events::subscribe(self, kinds, move |_, event| run(event)))
     }
 
-    fn slot(&self, parent: &View, path: &str, input: &SlotInput) -> Option<SlotMount> {
-        Some(self.plugins.mount(self, parent, path, input, |_| {}))
-    }
-
     fn open_route(&self, id: &str, name: &str) {
         if guarded(self, id, "route") {
             return;
@@ -1695,8 +1691,11 @@ pub fn add(tui: &Rc<Tui>, plugin: Definition) {
     tell_plugins(tui);
 }
 
-pub fn slot(tui: &Tui, parent: &View, path: &str, input: &SlotInput, content: impl FnOnce(&View)) -> SlotMount {
-    tui.plugins.mount(tui, parent, path, input, content)
+/// Mounts slot `path` after the other children of `parent`.
+pub fn slot(tui: &Tui, parent: &impl Container, path: &str, input: &SlotInput) -> SlotMount {
+    let slot = tui.plugins.mount(tui, path, input);
+    parent.add(&slot);
+    slot
 }
 
 pub fn route(tui: &Tui, id: &str, name: &str) -> Option<RouteMount> {

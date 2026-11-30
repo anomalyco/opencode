@@ -160,7 +160,7 @@ pub fn mount_app(tui: &Tui, remount: bool) {
         old.detach();
     }
     let holder = View::new(&tui.app).column().shrink(0.0);
-    let slot = crate::plugins::host::slot(tui, &holder, slot::APP, &SlotInput::default(), |_| {});
+    let slot = crate::plugins::host::slot(tui, &holder, slot::APP, &SlotInput::default());
     tui.frame.column.add(&holder);
     *tui.frame.app.borrow_mut() = Some((holder, Rc::new(slot)));
     sync_app(tui, &opencode_store::Changes::everything(&tui.data));
