@@ -433,13 +433,7 @@ export function useSessionFindExperiment() {
 export function useRichMedia() {
   const config = useConfig()
   const app = useTuiApp()
-  return () =>
-    flagEnabled({
-      key: "rich_media",
-      experimental: config.data.experimental,
-      channel: app.channel,
-      overrides: process.env.OPENCODE_FLAGS,
-    })
+  return () => flagEnabled("rich_media", config.data.experimental, app.channel)
 }
 
 /**
