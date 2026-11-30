@@ -5,7 +5,7 @@ import { ConfigMCP } from "@opencode/schema/config/mcp"
 import { Mcp } from "@opencode/core/mcp/index"
 import { Effect, Exit, Layer, Scope } from "effect"
 import { testEffect } from "../lib/effect"
-import { make } from "./fixture/server"
+import { INSTRUCTIONS, make } from "./fixture/server"
 import { until, world, type Place } from "./harness"
 
 const it = testEffect(Layer.empty)
@@ -60,6 +60,18 @@ describe("MCP attached clients", () => {
       expect(yield* place.mcp.callTool({ server: "client", name: "echo" }).pipe(Effect.flip)).toBeInstanceOf(
         Mcp.NotFoundError,
       )
+    }),
+  )
+
+  it.live("give their instructions for the model while attached", () =>
+    Effect.gen(function* () {
+      const place = yield* (yield* world).open({})
+      const client = yield* attach(place, ["first"])
+      expect(yield* place.mcp.instructions()).toEqual([
+        { server: Mcp.ServerName.make("client"), instructions: INSTRUCTIONS },
+      ])
+      yield* client.disconnect
+      yield* until("the detach", place.mcp.instructions(), (list) => list.length === 0)
     }),
   )
 
