@@ -275,6 +275,7 @@ Generated files are committed. `bun run generate` runs every generator in `scrip
 | `api.ts` | The API types, request builders and methods; the operations table of script plugins' typed client |
 | `commands.ts`, `cli-output.ts` | The CLI's command tree, and its help and usage-error goldens |
 | `config.ts`, `keybinds.ts` | The keybind names of `cli.json`, with each default and description |
+| `flags.ts` | The feature flags, and which are opt-in-only or local-only |
 | `themes.ts` | The built-in themes |
 | `grammars.ts` | The highlight queries (`assets/queries/`) |
 | `plugin-schema.ts`, `plugin-types-ts.ts` | The plugin contract's JSON Schema, and from it the type stubs of script plugins (`opencode-plugin.d.ts`, with psychoscript's `psychoscript.d.ts` copied beside it) |
