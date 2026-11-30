@@ -207,7 +207,7 @@ async fn read_server_file(item: &MediaItem, client: &Client) -> Result<Vec<u8>, 
     let unreadable = || format!("Cannot read {} from this terminal", item.uri);
     let url = opencode_api::js::parse_url(&item.uri).map_err(|_| unreadable())?;
     let location = item.location.as_ref().ok_or_else(unreadable)?;
-    if url.scheme() != "file" || url.host_str().is_some_and(|host| !host.is_empty() && host != "localhost") {
+    if url.scheme() != "file" || url.host_str().is_some_and(|host| !host.is_empty()) {
         return Err(unreadable());
     }
     let pathname = percent_decode(url.path()).ok_or_else(unreadable)?;

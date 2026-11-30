@@ -111,7 +111,7 @@ fn run(tui: &Tui, prompt: &Rc<Inner>, delivery: SessionInboxDelivery) -> bool {
     // Files history or the stash kept as local paths go as the bytes read again, never as this machine's paths.
     let local = tui.startup.args.local;
     let server = super::media::prompt_server(tui.data.client().base_url());
-    let (sent, unreadable) = super::media::sendable(&entry, local, &server);
+    let (sent, unreadable) = super::media::sendable(&entry, local, tui.rich_media().then_some(server.as_str()));
     if !unreadable.is_empty() {
         let them = if unreadable.len() == 1 { "it" } else { "them" };
         let message = format!("Could not read {} again, so the prompt was sent without {them}", unreadable.join(", "));

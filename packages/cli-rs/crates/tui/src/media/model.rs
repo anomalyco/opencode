@@ -527,10 +527,7 @@ fn mention_path(mention: &str, flavor: Flavor, home: Option<&str>) -> Option<Str
 fn file_url_path(mention: &str) -> Option<String> {
     let url = opencode_api::js::parse_url(mention).ok()?;
     let host = url.host_str().unwrap_or_default();
-    if url.scheme() != "file"
-        || url.fragment().is_some_and(|fragment| !fragment.is_empty())
-        || !matches!(host, "" | "localhost")
-    {
+    if url.scheme() != "file" || url.fragment().is_some_and(|fragment| !fragment.is_empty()) || !host.is_empty() {
         return None;
     }
     let path = percent_decode(url.path())?;
@@ -650,18 +647,19 @@ pub fn percent_decode(text: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// `mediaSource`: a file however its URL is encoded, with a Windows drive in upper case, or the URI itself.
+/// `mediaFileKey`: [`media_path`] spelled one way for every spelling of the file: a Windows drive whatever its
+/// letter's case.
+pub fn media_file_key(item: &MediaItem) -> Option<String> {
+    let file = media_path(item)?;
+    let bytes = file.as_bytes();
+    Some(if bytes.len() >= 2 && bytes[0].is_ascii_lowercase() && bytes[1] == b':' {
+        format!("{}{}", file[..1].to_uppercase(), &file[1..])
+    } else {
+        file
+    })
+}
+
+/// `mediaSource`: a file however its URL is encoded, or the URI itself.
 fn media_source(item: &MediaItem) -> String {
-    let file = media_path(&MediaItem { path: None, ..item.clone() });
-    match file {
-        Some(file) => {
-            let bytes = file.as_bytes();
-            if bytes.len() >= 2 && bytes[0].is_ascii_lowercase() && bytes[1] == b':' {
-                format!("{}{}", file[..1].to_uppercase(), &file[1..])
-            } else {
-                file
-            }
-        }
-        None => item.uri.clone(),
-    }
+    media_file_key(&MediaItem { path: None, ..item.clone() }).unwrap_or_else(|| item.uri.clone())
 }

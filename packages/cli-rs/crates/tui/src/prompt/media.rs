@@ -75,8 +75,7 @@ fn write_video(directory: &Path, base64: &str, mime: &str) -> Option<String> {
     use base64::Engine;
     let bytes = base64::engine::general_purpose::STANDARD.decode(base64.trim()).ok()?;
     let file = directory.join(format!("{}{}", opencode_util::hash::sha256_hex(&bytes), kept_video_extension(mime)));
-    if fs::metadata(&file).is_ok_and(|info| info.is_file()) {
-        let _ = fs::File::options().write(true).open(&file).and_then(|f| f.set_modified(std::time::SystemTime::now()));
+    if file.exists() {
         return Some(file.to_string_lossy().into_owned());
     }
     let temporary = directory.join(format!("{}.{}.tmp", file.file_name()?.to_string_lossy(), opencode_local::id::v4()));
@@ -128,14 +127,16 @@ pub fn prune_prompt_media(state: &Path, now: std::time::SystemTime) {
 
 /// Kept files a submit cannot send: a `file://` file with a local path that was not read again, or, on a remote server,
 /// one history recorded from another server. They are left out, and named.
-pub fn sendable(entry: &Value, local: bool, server: &str) -> (Value, Vec<String>) {
+/// Without rich media `server` is `None`, and a recalled server file is sent as it is.
+pub fn sendable(entry: &Value, local: bool, server: Option<&str>) -> (Value, Vec<String>) {
     let mut entry = entry.clone();
     let mut left = Vec::new();
     if let Some(files) = entry.get_mut("files").and_then(Value::as_array_mut) {
         files.retain(|file| {
             let uri = file["uri"].as_str().unwrap_or_default();
             let path = file["path"].as_str().filter(|path| !path.is_empty());
-            let foreign = !local && file["server"].as_str().is_some_and(|origin| origin != server);
+            let foreign =
+                !local && server.is_some_and(|server| file["server"].as_str().is_some_and(|origin| origin != server));
             if !uri.starts_with("file:") || !(path.is_some() || foreign) {
                 return true;
             }
@@ -163,8 +164,9 @@ pub fn read_kept(prompt: &Value) -> Vec<(usize, String, String)> {
             let bytes = fs::read(path).ok().filter(|bytes| bytes.len() as u64 == info.len())?;
             let extension =
                 Path::new(path).extension().map(|ext| ext.to_string_lossy().to_lowercase()).unwrap_or_default();
-            let mime = opencode_ui::prompt_input::attach::mime_of(path)
-                .map_or_else(|| format!("video/{extension}"), str::to_owned);
+            // The file's type when it is a video's, else a video type named for its extension.
+            let typed = opencode_util::mime::mime_type(path);
+            let mime = if typed.starts_with("video/") { typed.to_owned() } else { format!("video/{extension}") };
             let data = base64::engine::general_purpose::STANDARD.encode(bytes);
             Some((index, uri.to_owned(), format!("data:{mime};base64,{data}")))
         })

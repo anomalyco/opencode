@@ -6,6 +6,7 @@
 //     playable    [item]                           isPlayableVideo
 //     name        [item]                           mediaName
 //     path        [item]                           mediaPath
+//     key         [item]                           mediaFileKey
 //     viewer      [{items, item?}]                 viewerMedia, as {ids, index}
 //     collect     [{messages, location?, local}]   collectSessionMedia without mentions, as [{id, kind, mime, uri, name, source}]
 //     duration    [seconds]                        [formatDuration, posterTime]
@@ -13,13 +14,15 @@
 //     replies     [{messages, location, home?, existing}]  collectSessionMedia with the files in existing, as collect
 //     prune       [{directory, bytes}]             pruneMediaFiles with that byte budget and the default ages
 //     persist     [{prompt, state, server}]        persistablePrompt, then the names under <state>/prompt-media
-//     keep        [{files, local, server}]         which files isKeptAttachment marks
+//     keep        [{files, local, server?}]        which files isKeptAttachment marks
+//     strip       [{items, width, height}]         stripTiles
 //     oversized   [{text}]                         oversizedPastedVideo on this platform
 //     prompts     [{state}]                        prunePromptMedia, then the names left
 const root = process.argv[2]
 const model = await import(`${root}/packages/tui/src/component/media/model.ts`)
 const tile = await import(`${root}/packages/tui/src/component/media/tile.tsx`)
 const file = await import(`${root}/packages/tui/src/component/media/file.ts`)
+const strip = await import(`${root}/packages/tui/src/component/media/strip.tsx`)
 const history = await import(`${root}/packages/tui/src/prompt/history.tsx`)
 const attachment = await import(`${root}/packages/tui/src/component/prompt/local-attachment.ts`)
 const input = (await Bun.stdin.json()) as { kind: string; cases: any[] }
@@ -31,6 +34,7 @@ const run: Record<string, (value: any) => unknown> = {
   playable: (value) => model.isPlayableVideo(value),
   name: (value) => model.mediaName(value),
   path: (value) => model.mediaPath(value) ?? null,
+  key: (value) => model.mediaFileKey(value) ?? null,
   viewer: (value) => {
     const view = model.viewerMedia(value.items, value.item ?? undefined)
     return { ids: view.items.map((item: { id: string }) => item.id), index: view.index }
@@ -63,7 +67,8 @@ const run: Record<string, (value: any) => unknown> = {
     return { prompt, files: await names(`${value.state}/prompt-media`) }
   },
   keep: (value) =>
-    value.files.map((file: any) => attachment.isKeptAttachment(file, value.local, value.server)),
+    value.files.map((file: any) => attachment.isKeptAttachment(file, value.local, value.server ?? undefined)),
+  strip: (value) => strip.stripTiles(value.items, value.width, value.height),
   oversized: async (value) => (await attachment.oversizedPastedVideo(value.text, process.platform)) ?? null,
   prompts: async (value) => {
     await history.prunePromptMedia(value.state)
