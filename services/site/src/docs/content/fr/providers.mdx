@@ -52,6 +52,24 @@ Pour supprimer ce plafond, désactivez le plugin qui l’applique dans votre con
 }
 ```
 
+## Claude Agent
+
+Utilisez votre offre Claude ou une autre connexion Claude Code. Claude Agent exécute Claude Code sur votre machine : installez donc Claude Code 2.1.248 ou une version ultérieure et connectez-vous d’abord.
+
+```bash
+claude auth login
+```
+
+Connectez ensuite **Claude Agent** et choisissez un modèle. La liste des modèles provient de Claude Code. Les intensités de raisonnement sont proposées sous forme de variantes, par exemple `claude-agent/opus#high`.
+
+```text
+/connect
+# Select Claude Agent.
+/models
+```
+
+Consultez [Claude Agent](/claude-agent) pour plus de détails.
+
 ## Personnalisé
 
 Ajoutez un fournisseur lorsque son API n’est pas déjà dans le catalogue. Cet exemple compatible OpenAI définit ensemble les identifiants, le paquet d’exécution, l’endpoint et le premier modèle.
@@ -588,6 +606,9 @@ Les erreurs de fournisseur ou de modèle indiquent généralement à quelle éta
 | Bedrock n’apparaît pas | Fournissez un profil ou une autre entrée prise en charge de la chaîne d’identifiants AWS. `AWS_REGION` seule ne fait que choisir une région. |
 | Ollama n’a aucun modèle | Vérifiez que le serveur expose `/api/tags` et `/api/show` au chemin dérivé de `baseURL`, et que `/api/show` signale la capacité `completion`. |
 | Copilot n’a aucun modèle | Vérifiez que le compte OAuth actif a accès à Copilot Chat. Une synchronisation de modèles échouée est journalisée comme `failed to sync GitHub Copilot models`. |
+| `Claude Code is not installed` | Installez Claude Code, ou définissez `OPENCODE_CLAUDE_PATH` sur son chemin. |
+| `Claude Code is not logged in` | Lancez `claude auth login`, puis reconnectez Claude Agent. Avec `configDir`, lancez la commande indiquée par l’erreur pour ce dossier. |
+| `Claude Code ... is too old` | Lancez `claude update`. |
 
 V2 rejette les ID de fournisseurs retirés avec un remplacement direct. Utilisez `azure/<model>` au lieu de `azure-cognitive-services/<model>`, et `google-vertex/<model>` au lieu de `google-vertex-anthropic/<model>`.
 

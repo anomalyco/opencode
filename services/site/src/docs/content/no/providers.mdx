@@ -57,6 +57,26 @@ den innebygde pluginen i konfigurasjonen uten å slå av de andre.
 }
 ```
 
+## Claude Agent
+
+Bruk Claude-abonnementet ditt eller en annen Claude Code-pålogging. Claude Agent kjører Claude Code på maskinen din, så installer Claude Code
+2.1.248 eller nyere og logg inn først.
+
+```bash
+claude auth login
+```
+
+Koble deretter til **Claude Agent** og velg en modell. Modellisten kommer fra Claude Code. Nivåene for resonneringsinnsats angis som varianter, for
+eksempel `claude-agent/opus#high`.
+
+```text
+/connect
+# Select Claude Agent.
+/models
+```
+
+Se [Claude Agent](/claude-agent) for detaljer.
+
 ## Egendefinert
 
 Legg til en leverandør hvis API-et ikke allerede finnes i katalogen. Dette eksempelet viser hvordan du angir
@@ -653,6 +673,9 @@ den nøyaktige modell-ID-en før du bytter pakker.
 | Bedrock vises ikke | Oppgi en profil eller tilgangsopplysninger fra en annen kilde som AWS støtter. `AWS_REGION` angir bare regionen. |
 | Ollama har ingen modeller | Sjekk at serveren tilbyr `/api/tags` og `/api/show` på stien utledet fra `baseURL`, og at `/api/show` oppgir `completion`-egenskapen. |
 | Copilot har ingen modeller | Bekreft at den aktive OAuth-kontoen har Copilot Chat-tilgang. En mislykket modellsynkronisering logges som `failed to sync GitHub Copilot models`. |
+| `Claude Code is not installed` | Installer Claude Code, eller angi `OPENCODE_CLAUDE_PATH` til banen. |
+| `Claude Code is not logged in` | Kjør `claude auth login`, og koble deretter til Claude Agent igjen. Med `configDir` kjører du kommandoen feilen viser for den mappen. |
+| `Claude Code ... is too old` | Kjør `claude update`. |
 
 V2 avviser de utgåtte leverandør-ID-ene og oppgir hva du skal bruke i stedet. Bruk `azure/<model>` i stedet for
 `azure-cognitive-services/<model>`, og `google-vertex/<model>` i stedet for `google-vertex-anthropic/<model>`.
