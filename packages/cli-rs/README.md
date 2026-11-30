@@ -27,7 +27,8 @@ rust-analyzer finds no project at the repository root. Open `packages/cli-rs`, o
 
 ## Plugins
 
-The client runs the TypeScript TUI plugins on its own Bun process, and it also runs Luau plugins.
+The client runs the TypeScript TUI plugins on its own Bun process. It also runs script plugins in its own process:
+a directory with a `plugin.toml` and an `init.ts`, in a confined JavaScript.
 
 - [`docs/plugins.md`](docs/plugins.md): how plugins work and how to write one.
 - [`docs/plugin-abi.md`](docs/plugin-abi.md): the full plugin contract.
