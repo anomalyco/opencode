@@ -5,7 +5,7 @@
   "upstream_head": "fa7bcadfaeb4d9984f4fbf241420bb8635971f96",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "8eb0921490",
+  "rune_desktop_head": "1803fccc40",
   "post_1114_commit_count": 968,
   "post_1114_in_ledger": 357,
   "post_1114_skipped": 611,
@@ -20,11 +20,11 @@
   "pre_1114_carryover_rows": 15,
   "total_ledger_rows": 378,
   "status_counts": {
-    "have it": 278,
+    "have it": 279,
     "not applicable": 97,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 1
+    "missing": 0
   },
   "rows": [
     {
@@ -9586,15 +9586,16 @@
       ],
       "summary": "Polishes the Automations tab layout and inspector with structured schedule/action/payload sections, highlighted code blocks with copy button, quick-create / edit-in-new-session prefill wiring, and updated copy.",
       "size": "M",
-      "status": "missing",
+      "status": "have it",
       "rune_files": [
         "apps/desktop/src/surfaces/automations/",
         "crates/opencode-i18n/locales/official/en.json"
       ],
-      "status_evidence": "Not yet ported: apps/desktop/src/surfaces/automations does not yet have the polished tab layout, inspector code block, updated i18n keys, or new-session prefill actions from opencode#67373.",
+      "status_evidence": "Merged in #1879 (dev 1803fccc40, CI run 46477587034 green; Linux arm64 skipped): ports the 1056 px two-column automations layout, sidebar header/search/grouped list with action icons and live/failed dots, 15 px inspector header with timezone tooltips, calm failure alert card with Fix in session, stacked Action/Arguments/Last output code surface cards, CopyPathButton, updated official en.json strings, draft prefill selection, and --scene automations-failed.",
       "depends_on": "UP-285",
       "risks": "none",
-      "workstream": "UPSTREAM"
+      "workstream": "UPSTREAM",
+      "rune_pr": "#1879"
     }
   ],
   "browser_security_review": {
