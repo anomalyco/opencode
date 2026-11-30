@@ -33,7 +33,7 @@ const bodyWithOverlay = <Body>(body: Body, request: LLMRequest, encodeBody: (bod
     return yield* ProviderShared.invalidRequest("http.body can only overlay JSON object request bodies")
   })
 
-export const jsonRequestParts = <Body>(input: JsonRequestInput<Body>) =>
+const unsignedParts = <Body>(input: JsonRequestInput<Body>) =>
   Effect.gen(function* () {
     const endpoint = renderEndpoint(input.endpoint, { request: input.request, body: input.body })
     if (input.request.http?.query) {
@@ -41,17 +41,24 @@ export const jsonRequestParts = <Body>(input: JsonRequestInput<Body>) =>
     }
     const url = endpoint.toString()
     const body = yield* bodyWithOverlay(input.body, input.request, input.encodeBody)
+    const headers = Headers.fromInput({
+      ...input.headers?.({ request: input.request }),
+      ...input.request.headers,
+    })
+    return { url, ...body, headers }
+  })
+
+export const jsonRequestParts = <Body>(input: JsonRequestInput<Body>) =>
+  Effect.gen(function* () {
+    const parts = yield* unsignedParts(input)
     const headers = yield* Auth.toEffect(input.auth)({
       request: input.request,
       method: "POST",
-      url,
-      body: body.bodyText,
-      headers: Headers.fromInput({
-        ...input.headers?.({ request: input.request }),
-        ...input.request.headers,
-      }),
+      url: parts.url,
+      body: parts.bodyText,
+      headers: parts.headers,
     })
-    return { url, jsonBody: body.jsonBody, bodyText: body.bodyText, headers }
+    return { ...parts, headers }
   })
 
 export interface HttpJsonInput<_Body, Frame> {
@@ -64,22 +71,65 @@ export interface HttpJsonTransport<Body, Frame> extends Transport<Body, HttpPrep
   readonly with: (patch: HttpJsonPatch<Body, Frame>) => HttpJsonTransport<Body, Frame>
 }
 
+// Capture the signed payload before any executor or caller middleware can replace it.
+function verifySignedPost(
+  url: string,
+  headers: Headers.Headers,
+  payload: () => Uint8Array,
+): HttpMiddleware | undefined {
+  const signature = headers.authorization
+  if (!signature?.startsWith("AWS4-HMAC-SHA256 ")) return undefined
+  const signedHeaders = /SignedHeaders=([^,]+)/.exec(signature)?.[1]?.split(";") ?? []
+  const bytes = Uint8Array.from(payload())
+  return (final, send) =>
+    Effect.gen(function* () {
+      const web = yield* HttpClientRequest.toWeb(final)
+      const body = final.body._tag === "Uint8Array" ? final.body.body : undefined
+      if (
+        web.method !== "POST" ||
+        web.url !== url ||
+        final.headers.authorization !== signature ||
+        final.headers["content-encoding"] !== headers["content-encoding"] ||
+        signedHeaders.some((key) => final.headers[key] !== headers[key]) ||
+        body?.length !== bytes.length ||
+        !bytes.every((byte, i) => byte === body[i])
+      )
+        return yield* Effect.fail(new Error("Signed HTTP request changed after signing"))
+      return yield* send(final)
+    })
+}
+
 export const httpJson = <Body, Frame>(input: HttpJsonInput<Body, Frame>): HttpJsonTransport<Body, Frame> => ({
   id: "http-json",
   with: (patch) => httpJson({ ...input, ...patch }),
   prepare: (prepareInput) =>
     Effect.gen(function* () {
-      const parts = yield* jsonRequestParts({ ...prepareInput })
+      const parts = yield* unsignedParts(prepareInput)
       const request = yield* ProviderShared.jsonPostEffect({
         url: parts.url,
         body: parts.bodyText,
         headers: parts.headers,
         encoding: prepareInput.request.http?.encoding,
       })
+      const payload = request.body
+      if (payload._tag !== "Uint8Array") return yield* ProviderShared.invalidRequest("Expected encoded JSON body")
+      const headers = yield* Auth.toEffect(prepareInput.auth)({
+        request: prepareInput.request,
+        method: "POST",
+        url: parts.url,
+        body: parts.bodyText,
+        get wireBody() {
+          return payload.body
+        },
+        headers: request.headers,
+      })
       return {
-        request,
+        request: HttpClientRequest.post(parts.url, { headers, body: payload }),
         framing: input.framing,
-        middleware: prepareInput.middleware,
+        middleware: RequestExecutor.composeMiddleware(
+          prepareInput.middleware,
+          verifySignedPost(parts.url, headers, () => payload.body),
+        ),
       }
     }),
   execute: (prepared, request, runtime) =>

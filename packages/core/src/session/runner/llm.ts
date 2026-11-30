@@ -1,6 +1,11 @@
 export * as SessionRunnerLLM from "./llm.js"
 
-import { Message } from "@opencode/ai/effect"
+import { promisify } from "node:util"
+import * as zlib from "node:zlib"
+import { isRecord } from "@opencode/util/record"
+import type { HttpMiddleware } from "@opencode/ai/route"
+import { HttpClientRequest } from "effect/http"
+import { type LLMRequest, Message } from "@opencode/ai/effect"
 import { and, desc, eq, inArray, sql } from "drizzle-orm"
 import { Cause, Effect, Exit, FiberMap, Layer } from "effect"
 import { Database } from "../../database/database.js"
@@ -40,8 +45,10 @@ import { Plugin } from "../../plugin.js"
 import { PluginHooks } from "../../plugin/hooks.js"
 import { MAX_STEPS_PROMPT } from "./max-steps.js"
 
-const CONTINUE_AFTER_OUTPUT_LIMIT =
+const LEGACY_OUTPUT_LIMIT_PROMPT =
   "Your last response hit the output token limit (stop reason: length). Do not apologize, recap, or repeat yourself. Break the remaining work into smaller pieces."
+const CONTINUE_AFTER_OUTPUT_LIMIT =
+  "Your last response hit the output token limit (stop reason: length). Continue exactly after the last visible text. Return only the missing part, without a heading or recap."
 
 type DrainInput = Parameters<Interface["drain"]>[0]
 
@@ -247,19 +254,38 @@ const layer = Layer.effect(
       let initial: SessionContext.Loaded | undefined = first
       let recoverOverflow = true
       let recoverContinuation = true
+      let compactedContinuation: readonly string[] | undefined
       let retryAttempt: number | undefined
       while (true) {
         // Reuse boundary preparation once; retries refresh context without delivering more input.
         const loaded = initial ?? (yield* prepareContext(sessionID).pipe(Effect.flatMap(context.load)))
         initial = undefined
         const estimate = SessionCompaction.estimatePrompt(loaded)
-        const compacted = yield* compaction.compact({ reason: "auto", context: loaded, estimate })
-        if (compacted.status === "failed") return yield* new StepFailedError({ error: compacted.error })
-        if (compacted.status === "completed") {
+        const previousText = continuationText(loaded.messages) ?? compactedContinuation
+        const last = loaded.messages.at(-1)
+        const limited = previousText !== undefined || (last?.type === "assistant" && last.finish === "length")
+        // estimatePrompt includes the provider's measured input and output for the previous reply.
+        const room =
+          Math.floor(loaded.model.limit.context * 0.99) - estimate.measured - Math.ceil(estimate.estimated * 1.2)
+        const compacted =
+          !limited || previousText?.every((part) => !part)
+            ? yield* compaction.compact({ reason: "auto", context: loaded, estimate })
+            : undefined
+        if (compacted?.status === "failed") return yield* new StepFailedError({ error: compacted.error })
+        if (compacted?.status === "completed") {
+          compactedContinuation = previousText
           assistantMessageID = SessionMessage.ID.create()
           continue
         }
-        yield* compaction.precompute(Effect.succeed(loaded), estimate)
+        if (limited && room < 256)
+          return yield* new StepFailedError({
+            error: {
+              type: "output-limit",
+              message:
+                "Incomplete response: insufficient context to continue. Copy the partial answer into a new session to continue.",
+            },
+          })
+        if (!limited) yield* compaction.precompute(Effect.succeed(loaded), estimate)
         const stepLimitReached = loaded.agent.info.steps !== undefined && step >= loaded.agent.info.steps
         const transcript = SessionModelRequest.baseTranscript({
           agent: loaded.agent.info,
@@ -268,6 +294,7 @@ const layer = Layer.effect(
           initial: loaded.initial,
           messages: loaded.messages,
         })
+        const wireBudget = limited ? continuationBudget(Math.min(room, 2048)) : undefined
         const prepared = yield* context.request
           .primary({
             session: loaded.session,
@@ -280,6 +307,7 @@ const layer = Layer.effect(
               : transcript.messages,
             // Keep tool definitions on the final Step to preserve the provider's cached prefix.
             toolChoice: stepLimitReached ? "none" : undefined,
+            continuationFrame: wireBudget?.frame,
             webSocket: "session",
             inputTokens: estimate,
           })
@@ -288,8 +316,11 @@ const layer = Layer.effect(
             // copy once a plugin hook has rewritten it. The step and its tool callbacks live as long as the slowest tool,
             // so they keep only what they use.
             Effect.map((prepared) => ({
-              request: prepared.request,
-              options: prepared.options,
+              // At most two text continuations, each reserving at most 2048 output tokens.
+              request: limited ? boundedRequest(prepared.request, room) : prepared.request,
+              options: wireBudget
+                ? { ...prepared.options, http: wireBudget.http(prepared.options.http) }
+                : prepared.options,
               retry: prepared.retry,
               executeTool: prepared.executeTool,
             })),
@@ -315,19 +346,22 @@ const layer = Layer.effect(
               executeTool: (call) => plugins.awaitActivation.pipe(Effect.andThen(prepared.executeTool(call))),
             },
             ...(endsTurnTool === undefined ? {} : { endsTurnTool }),
+            previousText,
             retryAttempt,
             retry: (cause, error, proposed) =>
-              retry.decide({
-                cause,
-                error,
-                agent: loaded.agent.id,
-                model: loaded.model.ref,
-                hook: prepared.retry,
-                retry: proposed,
-              }),
-            recoverContinuation,
+              limited
+                ? Effect.succeed({ retry: false as const })
+                : retry.decide({
+                    cause,
+                    error,
+                    agent: loaded.agent.id,
+                    model: loaded.model.ref,
+                    hook: prepared.retry,
+                    retry: proposed,
+                  }),
+            recoverContinuation: recoverContinuation && !limited,
             recoverOverflow: Effect.suspend(() =>
-              recoverOverflow
+              recoverOverflow && !limited
                 ? compaction
                     .compact({ reason: "overflow", context: loaded, estimate })
                     .pipe(Effect.map((result) => result.status === "completed"))
@@ -378,7 +412,7 @@ const layer = Layer.effect(
               return yield* new StepFailedError({
                 error: {
                   type: "output-limit",
-                  message: "Response still truncated after two output token limit continuations",
+                  message: "Incomplete response: continuation limit reached. The partial answer is preserved.",
                 },
               })
             if (outcome.needsContinuation) return true
@@ -483,3 +517,124 @@ export const node = makeLocationNode({
     Database.node,
   ],
 })
+
+// Only a runner-authored synthetic message following a truncated assistant can
+// resume text. Reading durable history also covers a server restart.
+function continuationText(messages: SessionContext.Loaded["messages"]) {
+  const parts: string[] = []
+  let index = messages.length - 1
+  while (index > 0) {
+    const marker = messages[index]
+    const assistant = messages[index - 1]
+    if (
+      marker.type !== "synthetic" ||
+      (marker.text !== CONTINUE_AFTER_OUTPUT_LIMIT && marker.text !== LEGACY_OUTPUT_LIMIT_PROMPT) ||
+      assistant.type !== "assistant" ||
+      assistant.finish !== "length"
+    )
+      break
+    parts.unshift(assistant.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join(""))
+    index -= 2
+  }
+  return parts.length ? parts : undefined
+}
+
+function boundedRequest(request: LLMRequest, room: number): LLMRequest {
+  const overlay = request.http?.body
+  const defaults = request.model.options?.http?.body
+  const body = { ...defaults, ...overlay }
+  for (const key of ["generationConfig", "generation_config", "inferenceConfig"]) {
+    const parent = body[key]
+    if (isRecord(parent)) body[key] = { ...(isRecord(defaults?.[key]) ? defaults[key] : {}), ...parent }
+  }
+  const fields = limitFields(body)
+  const maxTokens = Math.min(
+    2048,
+    room,
+    request.maxTokens ?? 2048,
+    ...fields.flatMap(({ object, key }) => (typeof object[key] === "number" ? [object[key]] : [])),
+  )
+  for (const { key, object } of fields) object[key] = maxTokens
+  return fields.length ? { ...request, maxTokens, http: { ...request.http, body } } : { ...request, maxTokens }
+}
+
+function limitFields(body: Record<string, unknown>) {
+  const fields = ["maxTokens", "max_tokens", "max_completion_tokens", "max_output_tokens"]
+    .filter((key) => Object.hasOwn(body, key))
+    .map((key) => ({ object: body, key, path: key }))
+  for (const [parent, key] of [
+    ["generationConfig", "maxOutputTokens"],
+    ["generation_config", "max_output_tokens"],
+    ["inferenceConfig", "maxTokens"],
+  ] as const) {
+    const object = body[parent]
+    if (isRecord(object) && Object.hasOwn(object, key)) fields.push({ object, key, path: parent + "." + key })
+  }
+  return fields
+}
+
+async function continuationBody(bytes: Uint8Array, encoding: string | undefined) {
+  // Bound expansion of compressed bodies supplied by HTTP hooks.
+  const options = { maxOutputLength: 64 * 1024 * 1024 }
+  let decoded = bytes
+  if (encoding === "gzip") decoded = await promisify(zlib.gunzip)(bytes, options)
+  else if (encoding === "zstd") decoded = await promisify(zlib.zstdDecompress)(bytes, options)
+  else if (encoding && encoding !== "identity") throw new Error("Unsupported continuation content encoding")
+  const body: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(decoded))
+  if (!isRecord(body)) throw new Error("Invalid continuation request")
+  return body
+}
+
+// One reservation may reach the wire once, including fallback after a WebSocket send.
+function continuationBudget(limit: number) {
+  let spent = false
+  function check(body: Record<string, unknown>, required: readonly string[], allowRewrite: boolean) {
+    if (spent) throw new Error("Incomplete response: continuation request already sent")
+    const fields = limitFields(body)
+    if (!required.length || !required.every((path) => fields.some((field) => field.path === path)))
+      throw new Error("Incomplete response: missing continuation output limit")
+    const values = fields.map(({ object, key }) => {
+      const value = object[key]
+      if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1)
+        throw new Error("Incomplete response: unverifiable continuation output limit")
+      return value
+    })
+    const cap = Math.min(limit, ...values)
+    const rewrite = values.some((value) => value !== cap)
+    if (rewrite && !allowRewrite) throw new Error("Incomplete response: final continuation limit exceeds budget")
+    if (rewrite) for (const { object, key } of fields) object[key] = cap
+    spent = true
+    return rewrite
+  }
+  const frame = (raw: string) => {
+    const body: unknown = JSON.parse(raw)
+    if (!isRecord(body)) throw new Error("Invalid continuation request")
+    return check(body, ["max_output_tokens"], true) ? JSON.stringify(body) : raw
+  }
+  const http =
+    (prior?: HttpMiddleware): HttpMiddleware =>
+    (req, send) =>
+      Effect.gen(function* () {
+        if (req.body._tag !== "Uint8Array") return yield* Effect.fail(new Error("Expected encoded continuation body"))
+        const encoding = req.headers["content-encoding"]
+        const signature = req.headers.authorization
+        const signed = signature?.startsWith("AWS4-HMAC-SHA256 ")
+        const original = req.body.body
+        const body = yield* Effect.tryPromise(() => continuationBody(original, encoding))
+        const required = limitFields(body).map((field) => field.path)
+        const checked: typeof send = (final) =>
+          Effect.gen(function* () {
+            if (final.body._tag !== "Uint8Array")
+              return yield* Effect.fail(new Error("Expected final continuation bytes"))
+            const bytes = final.body.body
+            const finalEncoding = final.headers["content-encoding"]
+            const finalBody = prior ? yield* Effect.tryPromise(() => continuationBody(bytes, finalEncoding)) : body
+            const rewrite = yield* Effect.try(() => check(finalBody, required, !signed && !finalEncoding))
+            return yield* send(
+              rewrite ? HttpClientRequest.bodyText(final, JSON.stringify(finalBody), "application/json") : final,
+            )
+          })
+        return yield* prior ? prior(req, checked) : checked(req)
+      })
+  return { frame, http }
+}
