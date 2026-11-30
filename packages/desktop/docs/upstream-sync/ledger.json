@@ -2,12 +2,12 @@
   "generated_at": "2026-12-01",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "095d8634f8ffb5041b74726b4fe7c0f76efb7c5d",
+  "upstream_head": "eed3c2b723cf6096d292cc7da1079aa72d644682",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "8952036a87",
-  "post_1114_commit_count": 965,
-  "post_1114_in_ledger": 355,
+  "rune_desktop_head": "75788fb5cb",
+  "post_1114_commit_count": 966,
+  "post_1114_in_ledger": 356,
   "post_1114_skipped": 610,
   "post_1114_skipped_breakdown": {
     "test-only": 45,
@@ -18,10 +18,10 @@
     "server-core-ai-codemode-internal": 365
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 376,
+  "total_ledger_rows": 377,
   "status_counts": {
     "have it": 278,
-    "not applicable": 96,
+    "not applicable": 97,
     "differs on purpose": 1,
     "partly": 1,
     "missing": 0
@@ -9537,6 +9537,30 @@
       ],
       "status_evidence": "Merged in #1863 (dev 553dc972c9, head a520d6c587, CI run 46449470550 green across guardrails + macOS/Win x64/Win arm64/Linux x64; Linux arm64 skipped): adds is_waiting_shell in crates/session-view/src/run_state.rs scanning all parts of the current assistant step for running/pending shell or running execute with a running inner shell call, plus --scene codemode-waiting-shell. Verified headless on Windows x64 PR build (run 46449470550, 2/2 exit 0, peak <= 0.48 GiB, 0 refusals): --scene codemode-waiting-shell renders Waiting for shell below Ran 1 command · 2 reads, and --scene tools-running keeps Waiting for shell + Move to background CTRL B. Not run: real window, macOS, Linux.",
       "depends_on": "UP-354",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-356",
+      "window": "post-1120",
+      "pr": 67365,
+      "sha": "eed3c2b723",
+      "title": "fix(server): stop unarchiving archived sessions on prompt",
+      "merged": "2026-11-30",
+      "packages": [
+        "server",
+        "protocol",
+        "core"
+      ],
+      "main_files": [
+        "packages/protocol/src/groups/session.ts",
+        "packages/server/src/handlers/session.ts"
+      ],
+      "summary": "Removes server-side unarchiveOnUserInput from session prompt/command/skill/shell handlers and removes the 'An archived session is unarchived.' note from OpenAPI route descriptions and skill docs.",
+      "size": "XS",
+      "status": "not applicable",
+      "status_evidence": "Not applicable to Rune desktop: removes server-side unarchiveOnUserInput in packages/server/src/handlers/session.ts and removes OpenAPI doc-string sentences in packages/protocol/src/groups/session.ts (+ openapi.json and 2 core skill markdown docs) with 0 app/ui/session-ui/client/desktop hunks; Rune desktop never assumes prompting unarchives a session.",
+      "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
     }
