@@ -1,5 +1,5 @@
 import path from "path"
-import { mkdirSync, renameSync, statSync, utimesSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, renameSync, utimesSync, writeFileSync } from "node:fs"
 import { readdir, rm, stat } from "node:fs/promises"
 import { pathToFileURL } from "node:url"
 import { measureEditText, type WidthMethod } from "@opentui/core"
@@ -171,10 +171,7 @@ function writeVideo(directory: string, base64: string, mime: string) {
   const file = path.join(directory, Bun.SHA256.hash(bytes, "hex") + keptVideoExtension(mime))
   const temporary = `${file}.${crypto.randomUUID()}.tmp`
   try {
-    if (statSync(file, { throwIfNoEntry: false })?.isFile()) {
-      touch(file)
-      return file
-    }
+    if (existsSync(file)) return file
     mkdirSync(directory, { recursive: true })
     writeFileSync(temporary, bytes)
     renameSync(temporary, file)
@@ -195,7 +192,7 @@ export function keepPromptMedia(prompt: PromptInfo, state: string) {
   })
 }
 
-// Long enough for a draft in another window to reach history or the stash. Reusing a kept video restarts it.
+// Long enough for a draft in another window to reach history or the stash.
 const PROMPT_MEDIA_GRACE_MS = 24 * 60 * 60 * 1000
 
 function touch(file: string) {
@@ -280,7 +277,7 @@ const { use: useHistoryEntries, provider: PromptHistoryProvider } = createSimple
 
       // Rewrite valid retained entries to self-heal corruption and enforce the limit.
       if (lines.length > 0)
-        await writeText(historyPath, lines.map((line) => JSON.stringify(line)).join("\n") + "\n").catch(() => {})
+        writeText(historyPath, lines.map((line) => JSON.stringify(line)).join("\n") + "\n").catch(() => {})
       await prunePromptMedia(paths.state)
       loaded.resolve()
     })
@@ -344,9 +341,7 @@ export function usePromptHistory(currentDraft = emptyPrompt) {
       return restored
     },
     reset,
-    /** Settles once the entries are read and the kept videos none of them name are pruned. */
     loaded: history.loaded,
-    /** Returns once the entry is written, and the kept videos it no longer names are pruned. */
     append(item: PromptInfo) {
       reset()
       return history.append(item)
