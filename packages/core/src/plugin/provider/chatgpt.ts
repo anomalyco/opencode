@@ -337,14 +337,17 @@ export const ChatGPTPlugin = define({
       if (!updated) return
       providers.add({
         info: updated.provider,
-        models: Array.from(item.models.values()).filter((model) => (plan.current ?? fallbackModels).has(model.id)),
+        models: Array.from(item.models.values()).filter(
+          (model) => model.type === "realtime" || (plan.current ?? fallbackModels).has(model.id),
+        ),
         sourceConnection: source,
       })
     })
     yield* ctx.model.transform((models) => {
       for (const model of models.list(providerID)) {
         models.update(model.providerID, model.id, (draft) => {
-          if (!chatgpt) return
+          // Voice never uses a ChatGPT token, so leave realtime models enabled and priced for an OpenAI API key.
+          if (!chatgpt || draft.type === "realtime") return
           draft.compatibility = { ...draft.compatibility, supportsEffortUpdates: false }
           // Token sharing does not support native /responses/compact.
           draft.settings = { ...draft.settings, compaction: { type: "summary" } }
