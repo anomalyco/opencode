@@ -842,7 +842,8 @@ function streamPartEvents(
       ])
     case "finish": {
       const finish = {
-        reason: { normalized: finishReason(event.finishReason), raw: event.finishReason.raw },
+        reason: finishReason(event.finishReason),
+        raw: event.finishReason.raw,
         usage: usage(event.usage),
         providerMetadata: providerMetadata(event.providerMetadata),
       }
@@ -907,7 +908,9 @@ function jsonObject(input: Record<string, unknown>) {
 function jsonValue(input: unknown): JSONValue {
   try {
     const encoded = JSON.stringify(input)
-    return encoded === undefined ? null : (Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json))(encoded) as JSONValue)
+    return encoded === undefined
+      ? null
+      : (Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json))(encoded) as JSONValue)
   } catch {
     return stringify(input)
   }

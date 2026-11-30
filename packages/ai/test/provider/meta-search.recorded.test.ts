@@ -43,7 +43,7 @@ for (const api of ["responses", "messages"] as const) {
             (event) => LLMEvent.is.toolCall(event) && event.providerExecuted && event.name === "web_search",
           ),
         ).toBe(true)
-        expect(first.finishReason.normalized).toBe("stop")
+        expect(first.finish.reason).toBe("stop")
         if (api === "responses") {
           const results = first.events
             .filter(LLMEvent.is.toolResult)
@@ -90,7 +90,7 @@ for (const api of ["responses", "messages"] as const) {
           )
         const second = yield* LLMClient.generate(next)
         expect(second.text.toLowerCase()).toContain("armstrong")
-        expect(second.finishReason.normalized).toBe("stop")
+        expect(second.finish.reason).toBe("stop")
       }),
     120_000,
   )

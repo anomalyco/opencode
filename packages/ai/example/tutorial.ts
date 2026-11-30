@@ -76,9 +76,7 @@ const streamText = ai.stream(request).pipe(
     Effect.sync(() => {
       if (event.type === "text-delta") process.stdout.write(`\ntext: ${event.text}`)
       if (event.type === "finish")
-        process.stdout.write(
-          `\nfinish: ${event.reason.normalized}${event.reason.raw ? ` (${event.reason.raw})` : ""}\n`,
-        )
+        process.stdout.write(`\nfinish: ${event.reason}${event.raw ? ` (${event.raw})` : ""}\n`)
     }),
   ),
   Stream.runDrain,
@@ -197,7 +195,7 @@ const FakeProtocol = Protocol.make<FakeBody, string, string, void>({
     event: Schema.String,
     initial: () => undefined,
     step: (_, frame) => Effect.succeed([undefined, [{ type: "text-delta", id: "text-0", text: frame }]] as const),
-    onHalt: () => Effect.succeed([{ type: "finish", reason: { normalized: "stop" } }]),
+    onHalt: () => Effect.succeed([{ type: "finish", reason: "stop" }]),
   },
 })
 

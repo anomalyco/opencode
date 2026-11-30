@@ -130,7 +130,7 @@ for (const model of [
             },
           })
           const first = yield* LLMClient.generate(request)
-          expect(first.finishReason.raw).toBe("compaction")
+          expect(first.finish.raw).toBe("compaction")
           expect(first.message.content).toEqual([{ type: "compaction", provider: model.provider, text: summary }])
           expect(first.text).toBe("")
           expect(first.usage?.inputTokens).toBe(51010)

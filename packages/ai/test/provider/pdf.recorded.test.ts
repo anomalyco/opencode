@@ -107,7 +107,7 @@ const readPdfRuntime = tool({
 })
 
 const expectCode = (response: LLMResponse) => {
-  expect(response.finishReason.normalized).toBe("stop")
+  expect(response.finish.reason).toBe("stop")
   expect(response.text.toUpperCase()).toContain(CODE)
 }
 
@@ -169,7 +169,7 @@ describe("PDF recorded", () => {
               tools: [readPdfRuntime],
             }).pipe(Stream.runCollect),
           )
-          expect(events.at(-1)).toMatchObject({ type: "finish", reason: { normalized: "stop" } })
+          expect(events.at(-1)).toMatchObject({ type: "finish", reason: "stop" })
           expect(LLMResponse.text({ events }).toUpperCase()).toContain(CODE)
           return
         }

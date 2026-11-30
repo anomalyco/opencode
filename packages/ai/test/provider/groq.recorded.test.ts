@@ -106,7 +106,7 @@ describe("Groq recorded", () => {
           if (!item.reasoning) expect(compiled.body.parallel_tool_calls).toBe(true)
 
           const first = yield* LLMClient.generate(request)
-          expect(first.finishReason.normalized).toBe("tool-calls")
+          expect(first.finish.reason).toBe("tool-calls")
           expect(first.toolCalls).toHaveLength(item.cities.length)
           expect(new Set(first.toolCalls.map((call) => call.id)).size).toBe(item.cities.length)
           expect(first.toolCalls.map((call) => call.input)).toEqual(
@@ -139,7 +139,7 @@ describe("Groq recorded", () => {
           expect(replay.body.reasoning_format).toBe(item.reasoning ? undefined : "parsed")
 
           const second = yield* LLMClient.generate(followUp)
-          expect(second.finishReason.normalized).toBe("stop")
+          expect(second.finish.reason).toBe("stop")
           expect(second.toolCalls).toHaveLength(0)
           expect(second.text.toLowerCase()).toContain("sunny")
           item.cities.forEach((city) => expect(second.text).toContain(city))

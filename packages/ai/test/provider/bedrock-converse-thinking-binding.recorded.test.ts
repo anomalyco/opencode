@@ -59,7 +59,7 @@ describe("Bedrock Converse thinking binding recorded", () => {
         }),
       )
 
-      expect(response.finishReason?.normalized).toBe("stop")
+      expect(response.finish?.reason).toBe("stop")
       expect(response.text).toMatch(/hello/i)
     }),
   )
@@ -86,7 +86,7 @@ describe("Bedrock Converse thinking binding recorded", () => {
         }
 
         const bound = yield* LLMClient.generate(next)
-        expect(bound.finishReason?.normalized).toBe("stop")
+        expect(bound.finish?.reason).toBe("stop")
         expect(bound.text).toMatch(/\d/)
 
         // The same replay is rejected when the caller asks for the default `error` behavior, proving the check is

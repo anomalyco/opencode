@@ -89,7 +89,7 @@ const client = Layer.mock(LLMClient.Service)({
           LLMEvent.textDelta({ id: "summary", text: "## Objective\n- manual summary" }),
           LLMEvent.stepFinish({
             index: 0,
-            reason: { normalized: "stop" },
+            reason: "stop",
             usage: {
               inputTokens: 15,
               outputTokens: 6,
@@ -100,7 +100,7 @@ const client = Layer.mock(LLMClient.Service)({
             },
           }),
           LLMEvent.finish({
-            reason: { normalized: "stop" },
+            reason: "stop",
           }),
         ),
       ),
@@ -1705,7 +1705,13 @@ const runningShell = (sessionID: Session.ID, shellID: string, command = `run ${s
 
 /** Keeps a background subagent job for `childSessionID` running until the test ends. */
 const runningSubagent = (parentSessionID: Session.ID, childSessionID: Session.ID) =>
-  runningJob(childSessionID, { kind: "subagent", parentSessionID, childSessionID, agent: "explore", description: "Run" })
+  runningJob(childSessionID, {
+    kind: "subagent",
+    parentSessionID,
+    childSessionID,
+    agent: "explore",
+    description: "Run",
+  })
 
 const runningJob = (id: string, recovery: Job.Recovery) =>
   Effect.gen(function* () {

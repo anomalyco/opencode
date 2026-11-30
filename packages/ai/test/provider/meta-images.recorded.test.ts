@@ -113,7 +113,7 @@ recorded.effect.with(
           (event) => LLMEvent.is.toolResult(event) && event.name === "image_generation" && event.providerExecuted,
         ),
       ).toBe(true)
-      expect(second.finishReason.normalized).toBe("stop")
+      expect(second.finish.reason).toBe("stop")
     }),
   240_000,
 )

@@ -47,7 +47,7 @@ describe("Mistral recorded", () => {
         )
 
         expect(response.text.trim()).toMatch(/^(?:hello|hi)[!.]?$/i)
-        expect(response.finishReason.normalized).toBe("stop")
+        expect(response.finish.reason).toBe("stop")
         expect(response.usage?.inputTokens).toBeGreaterThan(0)
         expect(response.usage?.outputTokens).toBeGreaterThan(0)
       }),
@@ -88,7 +88,7 @@ describe("Mistral recorded", () => {
 
         const second = yield* LLMClient.generate(followUp)
         expect(second.text.trim()).toMatch(/Done\.?$/)
-        expect(second.finishReason.normalized).toBe("stop")
+        expect(second.finish.reason).toBe("stop")
       }),
     60_000,
   )
@@ -113,7 +113,7 @@ describe("Mistral recorded", () => {
         })
         const first = yield* LLMClient.generate(firstRequest)
 
-        expect(first.finishReason.normalized).toBe("tool-calls")
+        expect(first.finish.reason).toBe("tool-calls")
         expect(first.toolCalls).toMatchObject([{ name: "lookup_weather", input: { city: "Paris" } }])
         expect(first.events.filter(LLMEvent.is.toolCall)).toHaveLength(1)
 
@@ -132,7 +132,7 @@ describe("Mistral recorded", () => {
         }
         const second = yield* LLMClient.generate(followUp)
 
-        expect(second.finishReason.normalized).toBe("stop")
+        expect(second.finish.reason).toBe("stop")
         expect(second.toolCalls).toHaveLength(0)
         expect(second.text.toLowerCase()).toContain("sunny")
       }),
@@ -158,7 +158,7 @@ describe("Mistral hosted GLM recorded", () => {
           }),
         )
 
-        expect(response.finishReason.normalized).toBe("tool-calls")
+        expect(response.finish.reason).toBe("tool-calls")
         expect(response.toolCalls).toMatchObject([{ name: "lookup_weather", input: { city: "Paris" } }])
         expect(response.events.filter(LLMEvent.is.toolInputStart)).toHaveLength(1)
         expect(response.events.filter(LLMEvent.is.toolInputDelta).length).toBeGreaterThan(0)

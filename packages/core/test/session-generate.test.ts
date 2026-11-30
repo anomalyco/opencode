@@ -79,7 +79,7 @@ const client = Layer.mock(LLMClient.Service)({
         LLMEvent.textEnd({ id: "generate" }),
         LLMEvent.stepFinish({
           index: 0,
-          reason: { normalized: "stop" },
+          reason: "stop",
           usage: {
             inputTokens: 100,
             outputTokens: 10,
@@ -88,7 +88,7 @@ const client = Layer.mock(LLMClient.Service)({
             cacheWriteInputTokens: 10,
           },
         }),
-        LLMEvent.finish({ reason: { normalized: "stop" } }),
+        LLMEvent.finish({ reason: "stop" }),
       ])
       if (!response) throw new Error("Incomplete generate response")
       return response

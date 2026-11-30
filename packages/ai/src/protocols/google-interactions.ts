@@ -686,15 +686,13 @@ const step = Effect.fnUntraced(function* (state: ParserState, event: Event | Nex
       const pending = yield* ToolStream.finishAll(ADAPTER, state.tools)
       const events = [...pending.events]
       const lifecycle = Lifecycle.finish(state.lifecycle, events, {
-        reason: {
-          normalized:
-            interaction.status === "requires_action" || (interaction.status === "completed" && state.hasToolCalls)
-              ? "tool-calls"
-              : interaction.status === "incomplete"
-                ? "length"
-                : "stop",
-          raw: interaction.status,
-        },
+        reason:
+          interaction.status === "requires_action" || (interaction.status === "completed" && state.hasToolCalls)
+            ? "tool-calls"
+            : interaction.status === "incomplete"
+              ? "length"
+              : "stop",
+        raw: interaction.status,
         usage: mapUsage(interaction.usage ?? state.usage, state.metadataKey, state.continuedUsage),
         providerMetadata: { [state.metadataKey]: { interactionId: interaction.id } },
       })

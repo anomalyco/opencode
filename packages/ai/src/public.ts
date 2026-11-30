@@ -63,7 +63,7 @@ export {
   ToolInputError,
   ToolCall,
   ToolResult,
-  FinishReasonDetails,
+  FinishDetails,
   StepFinish,
   Finish,
   MediaEvent,

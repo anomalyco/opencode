@@ -592,7 +592,7 @@ describe("OpenAI Responses route", () => {
       const response = yield* LLMClient.generate(ai.request({ model, prompt: "hi" }), { webSocket }).pipe(
         Effect.provide(LLMClient.layer.pipe(Layer.provide(deps))),
       )
-      expect(response.finishReason?.normalized).toBe("stop")
+      expect(response.finish?.reason).toBe("stop")
     }),
   )
 
@@ -616,7 +616,7 @@ describe("OpenAI Responses route", () => {
       )
 
       expect(response.text).toBe("PONG")
-      expect(response.finishReason?.normalized).toBe("stop")
+      expect(response.finish?.reason).toBe("stop")
     }),
   )
 
@@ -1135,7 +1135,7 @@ describe("OpenAI Responses route", () => {
 
       const httpBody = JSON.parse(yield* Ref.get(body))
       const { stream: _stream, stream_options: _streamOptions, background: _background, ...shared } = httpBody
-      expect(response.finishReason?.normalized).toBe("stop")
+      expect(response.finish?.reason).toBe("stop")
       expect(yield* Ref.get(attempts)).toBe(1)
       expect(JSON.parse(yield* Ref.get(message))).toEqual({ type: "response.create", ...shared })
       expect(httpBody).toMatchObject({
@@ -1223,7 +1223,7 @@ describe("OpenAI Responses route", () => {
         },
       }).pipe(Effect.provide(LLMClient.layer.pipe(Layer.provide(deps))))
 
-      expect(response.finishReason.normalized).toBe("stop")
+      expect(response.finish.reason).toBe("stop")
     }),
   )
 
@@ -2351,13 +2351,15 @@ describe("OpenAI Responses route", () => {
         {
           type: "step-finish",
           index: 0,
-          reason: { normalized: "stop", raw: undefined },
+          reason: "stop",
+          raw: undefined,
           providerMetadata: { openai: { responseId: "resp_1", serviceTier: "default" } },
           usage,
         },
         {
           type: "finish",
-          reason: { normalized: "stop", raw: undefined },
+          reason: "stop",
+          raw: undefined,
           providerMetadata: { openai: { responseId: "resp_1", serviceTier: "default" } },
           usage,
         },
@@ -2447,7 +2449,7 @@ describe("OpenAI Responses route", () => {
       )
 
       expect(response.text).toBe("I can't help with that.")
-      expect(response.finishReason).toEqual({ normalized: "stop", raw: undefined })
+      expect(response.finish).toEqual({ reason: "stop", raw: undefined })
       expect(response.message.content).toEqual([
         {
           type: "text",
@@ -2974,11 +2976,11 @@ describe("OpenAI Responses route", () => {
       const unknown = yield* generate({})
       const custom = yield* generate({ reason: "provider_limit" })
 
-      expect([length.finishReason, contentFilter.finishReason, unknown.finishReason, custom.finishReason]).toEqual([
-        { normalized: "length", raw: "max_output_tokens" },
-        { normalized: "content-filter", raw: "content_filter" },
-        { normalized: "unknown", raw: undefined },
-        { normalized: "unknown", raw: "provider_limit" },
+      expect([length.finish, contentFilter.finish, unknown.finish, custom.finish]).toEqual([
+        { reason: "length", raw: "max_output_tokens" },
+        { reason: "content-filter", raw: "content_filter" },
+        { reason: "unknown", raw: undefined },
+        { reason: "unknown", raw: "provider_limit" },
       ])
     }),
   )
@@ -3037,8 +3039,8 @@ describe("OpenAI Responses route", () => {
         { type: "text-delta", id: "msg_1", text: "Hello" },
         { type: "reasoning-end", id: "rs_1:0" },
         { type: "text-end", id: "msg_1" },
-        { type: "step-finish", index: 0, reason: { normalized: "stop", raw: undefined } },
-        { type: "finish", reason: { normalized: "stop", raw: undefined } },
+        { type: "step-finish", index: 0, reason: "stop", raw: undefined },
+        { type: "finish", reason: "stop", raw: undefined },
       ])
       expect(response.events.filter((event) => event.type === "finish")).toHaveLength(1)
       expect(response.message.content).toEqual([
@@ -3203,7 +3205,7 @@ describe("OpenAI Responses route", () => {
       expect(response.events.findIndex(LLMEvent.is.toolCall)).toBeLessThan(
         response.events.findIndex((event) => event.type === "reasoning-end"),
       )
-      expect(response.finishReason.normalized).toBe("tool-calls")
+      expect(response.finish.reason).toBe("tool-calls")
     }),
   )
 
@@ -3254,8 +3256,8 @@ describe("OpenAI Responses route", () => {
           id: "rs_1:1",
           providerMetadata: { openai: { itemId: "rs_1", reasoningEncryptedContent: "encrypted-state" } },
         },
-        { type: "step-finish", index: 0, reason: { normalized: "stop", raw: undefined } },
-        { type: "finish", reason: { normalized: "stop", raw: undefined } },
+        { type: "step-finish", index: 0, reason: "stop", raw: undefined },
+        { type: "finish", reason: "stop", raw: undefined },
       ])
     }),
   )
@@ -3409,7 +3411,7 @@ describe("OpenAI Responses route", () => {
         { type: "tool-input-end", id: "call_1", name: "lookup" },
         { type: "tool-call", id: "call_1", name: "lookup", input: { query: "weather" } },
       ])
-      expect(response.finishReason.normalized).toBe("tool-calls")
+      expect(response.finish.reason).toBe("tool-calls")
     }),
   )
 
@@ -4319,13 +4321,15 @@ describe("OpenAI Responses route", () => {
         {
           type: "step-finish",
           index: 0,
-          reason: { normalized: "tool-calls", raw: undefined },
+          reason: "tool-calls",
+          raw: undefined,
           usage,
           providerMetadata: undefined,
         },
         {
           type: "finish",
-          reason: { normalized: "tool-calls", raw: undefined },
+          reason: "tool-calls",
+          raw: undefined,
           providerMetadata: undefined,
           usage,
         },
@@ -4413,7 +4417,7 @@ describe("OpenAI Responses route", () => {
         },
       ])
       expect(response.events.find(LLMEvent.is.toolCall)).toMatchObject({ input: { query: "weather" } })
-      expect(response.finishReason.normalized).toBe("tool-calls")
+      expect(response.finish.reason).toBe("tool-calls")
     }),
   )
 
@@ -4562,7 +4566,7 @@ describe("OpenAI Responses route", () => {
       })
       expect(response.events.filter(LLMEvent.is.toolInputEnd)).toHaveLength(1)
       expect(response.events.filter(LLMEvent.is.toolCall)).toHaveLength(1)
-      expect(response.finishReason.normalized).toBe("tool-calls")
+      expect(response.finish.reason).toBe("tool-calls")
     }),
   )
 
@@ -4661,7 +4665,7 @@ describe("OpenAI Responses route", () => {
       const response = yield* LLMClient.generate(request).pipe(Effect.provide(fixedResponse(body)))
 
       expect(response.events.some(LLMEvent.is.toolCall)).toBeFalse()
-      expect(response.finishReason.normalized).toBe("length")
+      expect(response.finish.reason).toBe("length")
     }),
   )
 
@@ -4694,7 +4698,7 @@ describe("OpenAI Responses route", () => {
           },
         ],
       )
-      expect(response.finishReason.normalized).toBe("tool-calls")
+      expect(response.finish.reason).toBe("tool-calls")
     }),
   )
 
@@ -4729,7 +4733,7 @@ describe("OpenAI Responses route", () => {
         name: "lookup",
         raw: '{"query":"partial',
       })
-      expect(response.finishReason.normalized).toBe("tool-calls")
+      expect(response.finish.reason).toBe("tool-calls")
     }),
   )
 
@@ -4756,7 +4760,7 @@ describe("OpenAI Responses route", () => {
         name: "lookup",
         raw: '{"query":"partial',
       })
-      expect(response.finishReason.normalized).toBe("tool-calls")
+      expect(response.finish.reason).toBe("tool-calls")
     }),
   )
 

@@ -1145,13 +1145,15 @@ describe("OpenAI Chat route", () => {
         {
           type: "step-finish",
           index: 0,
-          reason: { normalized: "stop", raw: "stop" },
+          reason: "stop",
+          raw: "stop",
           usage,
           providerMetadata: undefined,
         },
         {
           type: "finish",
-          reason: { normalized: "stop", raw: "stop" },
+          reason: "stop",
+          raw: "stop",
           usage,
         },
       ])
@@ -1195,7 +1197,7 @@ describe("OpenAI Chat route", () => {
       )
 
       expect(response.text).toBe("I can't help with that.")
-      expect(response.finishReason).toEqual({ normalized: "stop", raw: "stop" })
+      expect(response.finish).toEqual({ reason: "stop", raw: "stop" })
       expect(response.message.content).toEqual([{ type: "text", text: "I can't help with that." }])
 
       const replay = yield* compileRequest(ai.request({ model, messages: [response.message] }))
@@ -2105,11 +2107,12 @@ describe("OpenAI Chat route", () => {
         {
           type: "step-finish",
           index: 0,
-          reason: { normalized: "tool-calls", raw: "tool_calls" },
+          reason: "tool-calls",
+          raw: "tool_calls",
           usage: undefined,
           providerMetadata: undefined,
         },
-        { type: "finish", reason: { normalized: "tool-calls", raw: "tool_calls" }, usage: undefined },
+        { type: "finish", reason: "tool-calls", raw: "tool_calls", usage: undefined },
       ])
     }),
   )
@@ -2216,11 +2219,12 @@ describe("OpenAI Chat route", () => {
         {
           type: "step-finish",
           index: 0,
-          reason: { normalized: "content-filter", raw: "content_filter" },
+          reason: "content-filter",
+          raw: "content_filter",
           usage: undefined,
           providerMetadata: undefined,
         },
-        { type: "finish", reason: { normalized: "content-filter", raw: "content_filter" }, usage: undefined },
+        { type: "finish", reason: "content-filter", raw: "content_filter", usage: undefined },
       ])
       expect(response.toolCalls).toEqual([])
 
@@ -2234,7 +2238,7 @@ describe("OpenAI Chat route", () => {
           ),
         ),
       )
-      expect(missingIdentity.finishReason).toEqual({ normalized: "content-filter", raw: "content_filter" })
+      expect(missingIdentity.finish).toEqual({ reason: "content-filter", raw: "content_filter" })
       expect(missingIdentity.toolCalls).toEqual([])
     }),
   )
@@ -2271,11 +2275,12 @@ describe("OpenAI Chat route", () => {
         {
           type: "step-finish",
           index: 0,
-          reason: { normalized: "length", raw: "length" },
+          reason: "length",
+          raw: "length",
           usage: undefined,
           providerMetadata: undefined,
         },
-        { type: "finish", reason: { normalized: "length", raw: "length" }, usage: undefined },
+        { type: "finish", reason: "length", raw: "length", usage: undefined },
       ])
       expect(response.toolCalls).toEqual([])
 
@@ -2289,7 +2294,7 @@ describe("OpenAI Chat route", () => {
           ),
         ),
       )
-      expect(missingIdentity.finishReason).toEqual({ normalized: "length", raw: "length" })
+      expect(missingIdentity.finish).toEqual({ reason: "length", raw: "length" })
       expect(missingIdentity.toolCalls).toEqual([])
     }),
   )
@@ -2301,7 +2306,7 @@ describe("OpenAI Chat route", () => {
       )
 
       expect(response.text).toBe("Hello")
-      expect(response.finishReason).toEqual({ normalized: "unknown", raw: "future_reason" })
+      expect(response.finish).toEqual({ reason: "unknown", raw: "future_reason" })
     }),
   )
 
@@ -2407,11 +2412,11 @@ describe("OpenAI Chat route", () => {
         {
           type: "step-finish",
           index: 0,
-          reason: { normalized: "tool-calls" },
+          reason: "tool-calls",
           usage: undefined,
           providerMetadata: undefined,
         },
-        { type: "finish", reason: { normalized: "tool-calls" }, usage: undefined },
+        { type: "finish", reason: "tool-calls", usage: undefined },
       ])
     }),
   )

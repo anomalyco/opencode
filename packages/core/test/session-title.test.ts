@@ -70,7 +70,7 @@ const successfulTitle = () =>
     LLMEvent.textDelta({ id: "title", text: "Generated Title\n" }),
     LLMEvent.stepFinish({
       index: 0,
-      reason: { normalized: "stop" },
+      reason: "stop",
       usage: {
         inputTokens: 15,
         outputTokens: 6,
@@ -81,7 +81,7 @@ const successfulTitle = () =>
       },
     }),
     LLMEvent.finish({
-      reason: { normalized: "stop" },
+      reason: "stop",
     }),
   )
 let titleStream: (request: LLMRequest) => Stream.Stream<LLMEvent, AIError> = successfulTitle
@@ -668,7 +668,7 @@ for (const [prefix, stored] of [
       titleStream = () =>
         Stream.make(
           LLMEvent.textDelta({ id: "title", text: `${"a".repeat(prefix)}😀${"b".repeat(20)}` }),
-          LLMEvent.finish({ reason: { normalized: "stop" } }),
+          LLMEvent.finish({ reason: "stop" }),
         )
       const sessionID = Session.ID.make(`ses_title_emoji_${prefix}`)
       yield* insertSession(sessionID)

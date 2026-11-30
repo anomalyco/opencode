@@ -844,7 +844,7 @@ export const layer = Layer.effect(
             }
 
             if (!LLMEvent.is.finish(event)) return Effect.succeed(streamed)
-            switch (event.reason.normalized) {
+            switch (event.reason) {
               case "unknown":
                 return Effect.fail(
                   new AIError({
@@ -864,7 +864,7 @@ export const layer = Layer.effect(
                   message: "Compaction summary reached the output token limit",
                 })
               case "content-filter":
-                return unusable(contentFilterError("Compaction summary was blocked by the provider", event.reason))
+                return unusable(contentFilterError("Compaction summary was blocked by the provider", event.detail))
               default:
                 return Effect.succeed(streamed)
             }

@@ -23,7 +23,7 @@ recorded.effect(
       expect(response.text.trim()).toMatch(/^OK\.?$/)
       expect(response.usage.inputTokens).toBeGreaterThan(0)
       expect(response.usage.outputTokens).toBeGreaterThan(0)
-      expect(response.events.find(LLMEvent.is.finish)?.reason).toEqual({ normalized: "stop", raw: "COMPLETE" })
+      expect(response.finish).toEqual({ reason: "stop", raw: "COMPLETE" })
       expect(response.usage.providerMetadata?.cohere?.billed_units).toBeDefined()
     }),
   60_000,
@@ -86,7 +86,7 @@ recorded.effect(
       )
       expect(response.reasoning.length).toBeGreaterThan(0)
       expect(response.text).toContain("391")
-      expect(response.events.find(LLMEvent.is.finish)?.reason.normalized).toBe("stop")
+      expect(response.events.find(LLMEvent.is.finish)?.reason).toBe("stop")
       expect(response.usage.inputTokens).toBeGreaterThan(0)
       expect(response.usage.reasoningTokens).toBeGreaterThan(0)
     }),

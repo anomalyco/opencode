@@ -43,7 +43,7 @@ describe("Bedrock Converse options recorded", () => {
           }),
         )
 
-        expect(response.finishReason?.normalized).toBe("stop")
+        expect(response.finish?.reason).toBe("stop")
         expect(response.reasoning.length).toBeGreaterThan(0)
         expect(response.text).toContain("17")
       }),
@@ -65,7 +65,7 @@ describe("Bedrock Converse options recorded", () => {
         }),
       )
 
-      expect(response.finishReason?.normalized).toBe("stop")
+      expect(response.finish?.reason).toBe("stop")
       expect(response.reasoning.length).toBeGreaterThan(0)
       expect(response.text).toContain("391")
     }),
@@ -83,7 +83,7 @@ describe("Bedrock Converse options recorded", () => {
         }),
       )
 
-      expect(response.finishReason?.normalized).toBe("stop")
+      expect(response.finish?.reason).toBe("stop")
       expect(response.reasoning.length).toBeGreaterThan(0)
       expect(response.text).toContain("391")
     }),
@@ -112,7 +112,7 @@ describe("Bedrock Converse options recorded", () => {
         }),
       )
 
-      expect(response.finishReason?.normalized).toBe("stop")
+      expect(response.finish?.reason).toBe("stop")
       expect(JSON.parse(response.text)).toEqual({ product: 391 })
     }),
   )

@@ -539,12 +539,12 @@ describe("AI promise client", () => {
     expect(looped.text).toBe("Hello world")
     expect(looped.steps).toHaveLength(2)
     expect(looped.messages.map((message) => message.role)).toEqual(["assistant", "tool", "assistant"])
-    expect(looped.finishReason.normalized).toBe("stop")
+    expect(looped.finish.reason).toBe("stop")
 
     const streamed = await ai.collect(ai.stream({ model, prompt: "Read the file." }))
     expect(streamed.steps).toHaveLength(1)
     expect(streamed.messages).toEqual([streamed.steps[0].message])
-    expect(streamed.finishReason.normalized).toBe("tool-calls")
+    expect(streamed.finish.reason).toBe("tool-calls")
     await ai.dispose()
   })
 

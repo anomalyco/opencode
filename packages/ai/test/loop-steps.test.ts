@@ -7,9 +7,9 @@ import { LLM } from "../src/llm.js"
 const model = LanguageModel.make({ id: "fictional-model", provider: "fixture", route: OpenAIChat.route })
 
 const step = (...events: ReadonlyArray<LLMEvent>) =>
-  LLMResponse.fromEvents([...events, LLMEvent.finish({ reason: { normalized: "tool-calls" } })])!
+  LLMResponse.fromEvents([...events, LLMEvent.finish({ reason: "tool-calls" })])!
 const cutOff = (...events: ReadonlyArray<LLMEvent>) =>
-  LLMResponse.fromEvents([...events, LLMEvent.finish({ reason: { normalized: "length" } })])!
+  LLMResponse.fromEvents([...events, LLMEvent.finish({ reason: "length" })])!
 
 const read = LLMEvent.toolCall({ id: "call-1", name: "read_file", input: { path: "a.txt" } })
 const hosted = LLMEvent.toolCall({ id: "call-2", name: "web_search", input: {}, providerExecuted: true })

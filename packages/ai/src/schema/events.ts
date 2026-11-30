@@ -266,20 +266,19 @@ export const ToolResult = Schema.Struct({
 }).annotate({ identifier: "LLM.Event.ToolResult" })
 export type ToolResult = Schema.Schema.Type<typeof ToolResult>
 
-export const FinishReasonDetails = Schema.Struct({
-  normalized: FinishReason,
+/** Why a model call stopped: the normalized `reason`, a human-readable `detail`, and the provider's `raw` finish reason. */
+export const FinishDetails = Schema.Struct({
+  reason: FinishReason,
+  /** The provider's human-readable explanation, such as why a content filter stopped the response. */
+  detail: Schema.optional(Schema.String),
   raw: Schema.optional(Schema.String),
-  /** The provider's policy area for a content-filter finish, such as `cyber`. */
-  category: Schema.optional(Schema.String),
-  /** The provider's human-readable reason for a content-filter finish. */
-  explanation: Schema.optional(Schema.String),
-}).annotate({ identifier: "LLM.FinishReasonDetails" })
-export type FinishReasonDetails = Schema.Schema.Type<typeof FinishReasonDetails>
+}).annotate({ identifier: "LLM.FinishDetails" })
+export type FinishDetails = Schema.Schema.Type<typeof FinishDetails>
 
 export const StepFinish = Schema.Struct({
   type: Schema.tag("step-finish"),
   index: Schema.Number,
-  reason: FinishReasonDetails,
+  ...FinishDetails.fields,
   usage: Schema.optional(Usage),
   providerMetadata: Schema.optional(ProviderMetadata),
 }).annotate({ identifier: "LLM.Event.StepFinish" })
@@ -287,7 +286,7 @@ export type StepFinish = Schema.Schema.Type<typeof StepFinish>
 
 export const Finish = Schema.Struct({
   type: Schema.tag("finish"),
-  reason: FinishReasonDetails,
+  ...FinishDetails.fields,
   usage: Schema.optional(Usage),
   /** The final assistant message, set by `ai.stream` and `ai.loop`. */
   message: Schema.optional(AssistantMessage),
@@ -455,7 +454,7 @@ interface ResponseState {
   readonly events: LLMEvent[]
   readonly message: AssistantMessage
   readonly usage?: Usage
-  readonly finishReason?: FinishReasonDetails
+  readonly finish?: FinishDetails
   readonly textParts: Readonly<Record<string, ContentAssembly>>
   readonly reasoningParts: Readonly<Record<string, ContentAssembly>>
   readonly toolInputs: Readonly<Record<string, ToolInputAssembly>>
@@ -469,13 +468,19 @@ const emptyResponseState = (): ResponseState => ({
   toolInputs: {},
 })
 
+const finishDetails = (event: FinishDetails): FinishDetails => ({
+  reason: event.reason,
+  ...(event.detail === undefined ? {} : { detail: event.detail }),
+  ...(event.raw === undefined ? {} : { raw: event.raw }),
+})
+
 const appendEvent = (state: ResponseState, event: LLMEvent): ResponseState => {
   state.events.push(event)
   if (LLMEvent.is.finish(event)) {
     return {
       ...state,
       usage: event.usage ?? state.usage,
-      finishReason: event.reason,
+      finish: finishDetails(event),
     }
   }
   return {
@@ -674,7 +679,7 @@ export class LLMResponse extends Schema.Class<LLMResponse>("LLM.Response")({
   message: AssistantMessage,
   events: Schema.Array(LLMEvent),
   usage: Schema.optional(Usage),
-  finishReason: FinishReasonDetails,
+  finish: FinishDetails,
 }) {
   /** Concatenated assistant text; each fragment's `text-end` value replaces its accumulated deltas when present. */
   get text() {
@@ -699,6 +704,9 @@ export class LLMResponse extends Schema.Class<LLMResponse>("LLM.Response")({
 export namespace ResponseFold {
   export type State = ResponseState
 
+  /** The finish details of a `finish` or `step-finish` event, without the event's other fields. */
+  export const finish = finishDetails
+
   /** Initial state with a fresh events buffer. */
   export const empty = emptyResponseState
 
@@ -707,20 +715,20 @@ export namespace ResponseFold {
 
   /** Return a completed response only after the terminal finish. The response gets its own copy of the events. */
   export const complete = (state: State): LLMResponse | undefined =>
-    state.finishReason === undefined
+    state.finish === undefined
       ? undefined
       : new LLMResponse({
           message: state.message,
           events: [...state.events],
           usage: state.usage,
-          finishReason: state.finishReason,
+          finish: state.finish,
         })
 
   /** Output that arrived before a failure, or `undefined` if only `step-start` did; an unfinished response reports `error`. */
   export const partial = (state: State) =>
     state.events.every(LLMEvent.is.stepStart)
       ? undefined
-      : complete({ ...state, finishReason: state.finishReason ?? { normalized: "error" } })
+      : complete({ ...state, finish: state.finish ?? { reason: "error" } })
 }
 
 export namespace LLMResponse {
