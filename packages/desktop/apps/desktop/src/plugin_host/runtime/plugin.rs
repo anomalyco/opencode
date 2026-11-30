@@ -37,6 +37,10 @@ pub struct Half {
     /// field of this plugin, kept across reloads.
     pub editors_made: Cell<usize>,
     pub resources: RefCell<HashMap<String, Resource>>,
+    /// Monotonic fetch attempt counter for `Server:Resource` (never reused across invalidations).
+    pub resource_attempt: Cell<u64>,
+    /// Monotonic answer generation counter for `Server:Resource` (never resets across invalidations).
+    pub resource_generation: Cell<i64>,
     /// What each surface read when it last ran, by surface id.
     pub reads: RefCell<HashMap<String, Vec<Dep>>>,
     pub catalogs: Rc<RefCell<crate::plugin_host::Catalogs>>,
@@ -83,6 +87,8 @@ impl Half {
             fire: RefCell::default(),
             editors_made: Cell::new(0),
             resources: RefCell::default(),
+            resource_attempt: Cell::new(0),
+            resource_generation: Cell::new(0),
             reads: RefCell::default(),
             catalogs: Rc::default(),
             procs: Rc::default(),

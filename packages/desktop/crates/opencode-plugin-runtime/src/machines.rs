@@ -313,22 +313,27 @@ pub struct Fetched {
 /// One cached server read (`Server:Resource(path, version)`): asked for at a version, answered
 /// later. A read asked for at a new version keeps showing the last answer while it loads.
 ///
+/// Each fetch carries a caller-supplied `attempt` token and each landed answer takes a monotonic
+/// `generation` floor, so dropping and recreating a ticket (for example via `Server:Invalidate` or
+/// idle pruning) never lets an older in-flight fetch land on a new read or reuses an earlier
+/// generation number.
+///
 /// ```text
-/// Empty ─ Ask(v) ▶ Loading(v) ─ Land(v, Ok) ▶ Ready(v) ─ Ask(w≠v) ▶ Loading(w, last)
-///                             └ Land(v, Err) ▶ Failed(v)
+/// Empty ─ Ask(v, a) ▶ Loading(v, a) ─ Land(a, g, Ok) ▶ Ready(v) ─ Ask(w≠v, b) ▶ Loading(w, b, last)
+///                                   └ Land(a, g, Err) ▶ Failed(v)
 /// ```
 #[derive(Default)]
 pub enum Ticket {
     #[default]
     Empty,
-    Loading { version: u64, last: Option<Body> },
+    Loading { version: u64, attempt: u64, last: Option<Body> },
     Ready { version: u64, body: Body },
     Failed { version: u64, error: String, last: Option<Body> },
 }
 
 pub enum TicketEvent {
-    Ask(u64),
-    Land(u64, Result<Fetched, String>),
+    Ask { version: u64, attempt: u64 },
+    Land { attempt: u64, generation: i64, answer: Result<Fetched, String> },
 }
 
 pub enum TicketEffect {
@@ -339,12 +344,18 @@ impl Ticket {
     pub fn step(self, event: TicketEvent) -> (Ticket, Vec<TicketEffect>) {
         use Ticket as T;
         match (self, event) {
-            (T::Loading { version, last }, TicketEvent::Ask(v)) if v == version => (T::Loading { version, last }, vec![]),
-            (T::Ready { version, body }, TicketEvent::Ask(v)) if v == version => (T::Ready { version, body }, vec![]),
-            (T::Failed { version, error, last }, TicketEvent::Ask(v)) if v == version => (T::Failed { version, error, last }, vec![]),
-            (state, TicketEvent::Ask(v)) => (T::Loading { version: v, last: state.body().cloned() }, vec![TicketEffect::Fetch(v)]),
-            (T::Loading { version, last }, TicketEvent::Land(v, answer)) if v == version => {
-                let generation = last.as_ref().map_or(0, |b| b.generation) + 1;
+            (T::Loading { version, attempt, last }, TicketEvent::Ask { version: v, .. }) if v == version => {
+                (T::Loading { version, attempt, last }, vec![])
+            }
+            (T::Ready { version, body }, TicketEvent::Ask { version: v, .. }) if v == version => (T::Ready { version, body }, vec![]),
+            (T::Failed { version, error, last }, TicketEvent::Ask { version: v, .. }) if v == version => {
+                (T::Failed { version, error, last }, vec![])
+            }
+            (state, TicketEvent::Ask { version: v, attempt }) => {
+                (T::Loading { version: v, attempt, last: state.body().cloned() }, vec![TicketEffect::Fetch(attempt)])
+            }
+            (T::Loading { version, attempt, last }, TicketEvent::Land { attempt: a, generation, answer }) if a == attempt => {
+                let generation = generation.max(last.as_ref().map_or(0, |b| b.generation) + 1);
                 match answer {
                     Ok(f) => (
                         T::Ready {
@@ -365,8 +376,8 @@ impl Ticket {
                     ),
                 }
             }
-            // An answer for a version nobody waits for any more.
-            (state, TicketEvent::Land(..)) => (state, vec![]),
+            // An answer for an attempt nobody waits for any more.
+            (state, TicketEvent::Land { .. }) => (state, vec![]),
         }
     }
 

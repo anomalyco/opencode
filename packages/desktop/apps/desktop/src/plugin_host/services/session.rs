@@ -527,8 +527,12 @@ fn server(lua: &Lua, vmx: &Rc<Vmx>, t: &Table) -> mlua::Result<()> {
             let version = version_hash(&version);
             let mut map = half.resources.borrow_mut();
             let r = map.entry(key.clone()).or_default();
-            let (ticket, effects) = std::mem::take(&mut r.ticket).step(TicketEvent::Ask(version));
+            let attempt = half.resource_attempt.get().wrapping_add(1);
+            let (ticket, effects) = std::mem::take(&mut r.ticket).step(TicketEvent::Ask { version, attempt });
             r.ticket = ticket;
+            if !effects.is_empty() {
+                half.resource_attempt.set(attempt);
+            }
             for TicketEffect::Fetch(asked) in effects {
                 let (plugin, path, key) = (plugin.to_string(), path.clone(), key.clone());
                 let fetch_from = move |srv: &opencode_kit::client::Server| {
@@ -638,14 +642,16 @@ fn resource_key(server: &opencode_kit::servers::ServerKey, path: &str) -> String
     format!("{server}\n{path}")
 }
 
-fn land(app: &mut App, plugin: &str, key: &str, version: u64, answer: Result<Fetched, String>, tx: &mut Tx) {
+fn land(app: &mut App, plugin: &str, key: &str, attempt: u64, answer: Result<Fetched, String>, tx: &mut Tx) {
     let Some(half) = app.plugins.half(plugin) else { return };
     let mut map = half.resources.borrow_mut();
     let Some(r) = map.get_mut(key) else { return };
+    let generation = half.resource_generation.get().saturating_add(1);
     let before = r.ticket.generation();
-    let (ticket, _) = std::mem::take(&mut r.ticket).step(TicketEvent::Land(version, answer));
+    let (ticket, _) = std::mem::take(&mut r.ticket).step(TicketEvent::Land { attempt, generation, answer });
     r.ticket = ticket;
     if r.ticket.generation() != before {
+        half.resource_generation.set(generation);
         tx.instant();
     }
 }
