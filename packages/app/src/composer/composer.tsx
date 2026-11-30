@@ -117,6 +117,7 @@ function ComposerModelControl(props: {
     const value = props.badge
 
     if (!value) return
+
     if (value.kind === "free") return { label: language.t("model.tag.free"), danger: false }
 
     return {

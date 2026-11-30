@@ -80,14 +80,18 @@ export function usageView(
   const budgets = info.budgets
     .map((budget) => ({ budget, ...spend(budget, context.model) }))
     .toSorted((a, b) => a.left - b.left)
+
   const blocking = budgets.find((entry) => entry.reached && entry.budget.coverage === "all")
+
   const callout: Callout | undefined = context.credits
     ? { kind: "credits" }
     : blocking && { kind: blocking.budget.shared ? "workspace" : "personal", resetsAt: blocking.budget.resetsAt }
+
   const anyReached = budgets.some((entry) => entry.reached)
   const reachedModels = budgets.find((entry) => entry.reached && entry.budget.coverage === "models")
   const resetsAt = Math.min(...info.budgets.map((budget) => budget.resetsAt))
   const go = info.go
+
   return {
     workspace: info.workspace.name,
     callout,
@@ -136,10 +140,14 @@ export function modelUsage(
   const covering = info.budgets.flatMap((budget) => {
     if (budget.coverage === "all") return servedByConsole(model) ? [{ budget, spent: budget.spent }] : []
     const entry = budget.models.find((item) => item.providerID === model.provider.id && item.modelID === model.id)
+
     if (!entry) return []
+
     return [{ budget, spent: budget.per === "model" ? (entry.spent ?? 0) : budget.spent }]
   })
+
   if (covering.length === 0) return undefined
+
   return {
     left: Math.min(...covering.map((entry) => Math.max(0, entry.budget.limit - entry.spent))),
     reached: covering.some((entry) => entry.spent >= entry.budget.limit),
@@ -171,8 +179,11 @@ export type UsageLevel = "plenty" | "low" | "out" | "reached"
 export function usageLevel(usage: ModelUsage, model: LimitedModel): UsageLevel {
   if (usage.reached || usage.left <= 0) return "reached"
   const request = (model.limit.context / 1_000_000) * (model.cost?.input ?? 0)
+
   if (usage.left < request) return "out"
+
   if (usage.left < request * 3) return "low"
+
   return "plenty"
 }
 
@@ -187,10 +198,13 @@ export function modelBadge(
   context: { readonly free: boolean; readonly info: UsageLimitsInfo | null | undefined },
 ): ModelBadge | undefined {
   if (!model) return undefined
+
   if (context.free) return { kind: "free" }
   const usage = context.info ? modelUsage(context.info, model) : undefined
+
   if (!usage) return undefined
   const level = usageLevel(usage, model)
+
   return level === "low" || level === "out" ? { kind: "left", left: usage.left, danger: level === "out" } : undefined
 }
 
@@ -200,36 +214,40 @@ function spend(budget: UsageLimitsBudget, model: CurrentModel | undefined) {
     budget.per === "model" && model
       ? budget.models.find((entry) => entry.providerID === model.providerID && entry.modelID === model.modelID)
       : undefined
+
   const spent = current?.spent ?? budget.spent
+
   return { current: current && model, spent, reached: spent >= budget.limit, left: Math.max(0, budget.limit - spent) }
 }
 
 function label(budget: UsageLimitsBudget): BudgetLabel {
   const each = budget.per === "model"
+
   if (budget.coverage === "all") return { kind: "all" }
-  if (budget.vendors.length > 0)
-    return {
-      kind: "vendors",
-      vendors: budget.vendors,
-      each,
-      ...(budget.inputPriceAtLeast === undefined ? {} : { price: budget.inputPriceAtLeast }),
-    }
+
+  if (budget.vendors.length > 0) {
+    if (budget.inputPriceAtLeast === undefined) return { kind: "vendors", vendors: budget.vendors, each }
+
+    return { kind: "vendors", vendors: budget.vendors, each, price: budget.inputPriceAtLeast }
+  }
+
   if (budget.inputPriceAtLeast !== undefined) return { kind: "price", price: budget.inputPriceAtLeast, each }
+
   if (budget.picked) return { kind: "models", names: budget.models.map((model) => model.name), each }
+
   return { kind: "each" }
 }
 
 // A per-model budget counts as reached by the model in use, so the model in use never has room to suggest.
 function action(budget: UsageLimitsBudget): LimitAction {
   if (budget.per !== "model") return { kind: "other-models", vendors: budget.vendors }
+
   const room = budget.models
     .map((entry) => ({ name: entry.name, left: Math.max(0, budget.limit - (entry.spent ?? 0)) }))
     .filter((entry) => entry.left > 0)
     .toSorted((a, b) => b.left - a.left)[0]
-  return {
-    kind: "other-models-each",
-    vendors: budget.vendors,
-    limit: budget.limit,
-    ...(room ? { suggestion: room } : {}),
-  }
+
+  if (!room) return { kind: "other-models-each", vendors: budget.vendors, limit: budget.limit }
+
+  return { kind: "other-models-each", vendors: budget.vendors, limit: budget.limit, suggestion: room }
 }

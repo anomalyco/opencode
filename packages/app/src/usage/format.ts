@@ -24,6 +24,7 @@ export function useUsageFormat() {
     /** `auto` drops the cents of a whole amount, the way limits are set; a sliver reads `<$0.01` rather than `$0.00`. */
     money: (value: number, cents: "always" | "auto" = "always") => {
       if (value > 0 && value < 0.01) return `<${formats().cents.format(0.01)}`
+
       return (cents === "auto" && Number.isInteger(value) ? formats().whole : formats().cents).format(value)
     },
     time: (at: number) =>
