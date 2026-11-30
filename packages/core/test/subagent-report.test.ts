@@ -542,7 +542,7 @@ describe("SubagentReport outbox", () => {
       })
       const generation = (yield* jobs.currentGeneration(child))?.generation
       report.started(child, { startedSeq: 0, boundGeneration: generation })
-      const settlement = yield* report.prepare(child, { type: "succeeded" })
+      const settlement = yield* report.prepare(child, { _tag: "Succeeded" })
 
       // Simulated crash right after the terminal publish: the release and outbox row are
       // already durable, and nothing has been admitted for the parent yet.
@@ -594,7 +594,7 @@ describe("SubagentReport outbox", () => {
         background: true,
         run: Effect.never,
       })
-      const revertSettlement = yield* report.prepare(revertChild, { type: "succeeded" })
+      const revertSettlement = yield* report.prepare(revertChild, { _tag: "Succeeded" })
       yield* revertSettlement.commit()
       yield* revertSettlement.deliver
       expect(yield* SessionInbox.list(database.db, parent)).toHaveLength(2)
@@ -638,7 +638,7 @@ describe("SubagentReport outbox", () => {
           background: true,
           run: Effect.never,
         })
-        const settlement = yield* report.prepare(child, { type: "succeeded" })
+        const settlement = yield* report.prepare(child, { _tag: "Succeeded" })
         if (!afterCommit) {
           yield* database.db.delete(SessionTable).where(eq(SessionTable.id, parent)).run().pipe(Effect.orDie)
         }

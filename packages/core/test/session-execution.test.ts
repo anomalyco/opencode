@@ -18,6 +18,7 @@ import { ProjectTable } from "@opencode/core/project/sql"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionExecution } from "@opencode/core/session/execution"
+import type { SessionOutcome } from "@opencode/core/session/execution/outcome"
 import { SessionRestart } from "@opencode/core/session/execution/restart"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionInbox } from "@opencode/core/session/inbox"
@@ -48,23 +49,40 @@ const it = testEffect(
 )
 
 describe("SessionExecution lifecycle", () => {
-  test("classifies success and typed failure terminals", () => {
-    expect(SessionExecution.terminal(Exit.succeed(undefined))).toEqual({ type: "succeeded" })
-    expect(
-      SessionExecution.terminal(
-        Exit.fail(
-          new AIError({
-            reason: new TransportError({ message: "Disconnected", transport: "http", operation: "request" }),
-          }),
-        ),
-      ),
-    ).toEqual({ type: "failed", error: { type: "provider.transport", message: "Disconnected" } })
-  })
-
-  test("defaults owner-scope interruption to shutdown and preserves explicit reasons", () => {
+  test("classifies terminal outcomes", () => {
+    const failure = Cause.fail(
+      new AIError({
+        reason: new TransportError({ message: "Disconnected", transport: "http", operation: "request" }),
+      }),
+    )
+    const failed = Exit.failCause(failure)
     const interrupted = Effect.runSyncExit(Effect.interrupt)
-    expect(SessionExecution.terminal(interrupted)).toEqual({ type: "interrupted", reason: "shutdown" })
-    expect(SessionExecution.terminal(interrupted, "user")).toEqual({ type: "interrupted", reason: "user" })
+    if (Exit.isSuccess(interrupted)) throw new Error("Expected interruption")
+    const error = { type: "provider.transport", message: "Disconnected" } as const
+    const cases = [
+      { exit: Exit.succeed(undefined), reason: undefined, outcome: { _tag: "Succeeded" } },
+      { exit: failed, reason: undefined, outcome: { _tag: "Failed", error } },
+      { exit: interrupted, reason: "user", outcome: { _tag: "Interrupted" } },
+      { exit: interrupted, reason: undefined, outcome: { _tag: "Shutdown" } },
+      {
+        exit: Exit.failCause(Cause.combine(failure, interrupted.cause)),
+        reason: "user",
+        outcome: { _tag: "Interrupted" },
+      },
+      {
+        exit: Exit.failCause(Cause.combine(failure, interrupted.cause)),
+        reason: "shutdown",
+        outcome: { _tag: "Shutdown" },
+      },
+    ] satisfies ReadonlyArray<{
+      readonly exit: Exit.Exit<void, SessionRunner.RunError>
+      readonly reason: SessionOutcome.InterruptReason | undefined
+      readonly outcome: SessionOutcome.Outcome
+    }>
+
+    for (const item of cases) {
+      expect(SessionExecution.terminal(item.exit, item.reason)).toEqual(item.outcome)
+    }
   })
 
   it.effect("resumes a directly driven child after execution teardown", () =>
@@ -194,6 +212,102 @@ describe("SessionExecution lifecycle", () => {
       expect(yield* execution.interrupt(sessionID)).toBeTrue()
       yield* execution.awaitIdle(sessionID)
       expect((yield* claims(database))[sessionID]).toBe(false)
+    }),
+  )
+
+  it.effect("preserves shutdown continuity when an interrupted drain also fails", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const jobs = yield* Job.Service
+      const parent = Session.ID.make("ses_mixed_shutdown_parent")
+      const child = Session.ID.make("ses_mixed_shutdown_child")
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [child], { parent_id: parent })
+
+      const running = yield* Deferred.make<void>()
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const context = yield* buildExecution(scope, () =>
+        Deferred.succeed(running, undefined).pipe(
+          Effect.andThen(Effect.never),
+          Effect.onInterrupt(() => Effect.die(new Error("shutdown finalizer failed"))),
+        ),
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* jobs.start({
+        id: child,
+        type: "subagent",
+        recovery: {
+          kind: "subagent",
+          parentSessionID: parent,
+          childSessionID: child,
+          agent: "general",
+          description: "Shutdown continuity",
+        },
+        background: true,
+        run: Effect.never,
+      })
+      yield* execution.resume(child).pipe(Effect.forkIn(scope))
+      yield* Deferred.await(running)
+      expect((yield* claims(database))[child]).toBe(true)
+
+      yield* Scope.close(scope, Exit.void)
+
+      expect((yield* claims(database))[child]).toBe(true)
+      expect(yield* jobs.get(child)).toMatchObject({ status: "running" })
+      expect(yield* jobs.isCancelled(child)).toBe(false)
+      expect(yield* SessionInbox.list(database.db, parent)).toEqual([])
+      yield* jobs.cancel(child)
+    }),
+  )
+
+  it.effect("cancels the job and releases the claim when a user-interrupted drain also fails", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const jobs = yield* Job.Service
+      const parent = Session.ID.make("ses_mixed_user_parent")
+      const child = Session.ID.make("ses_mixed_user_child")
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [child], { parent_id: parent })
+
+      const running = yield* Deferred.make<void>()
+      let cancels = 0
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const context = yield* buildExecution(scope, ({ sessionID }) =>
+        sessionID === child
+          ? Deferred.succeed(running, undefined).pipe(
+              Effect.andThen(Effect.never),
+              Effect.onInterrupt(() => Effect.die(new Error("user finalizer failed"))),
+            )
+          : Effect.void,
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* jobs.start({
+        id: child,
+        type: "subagent",
+        recovery: {
+          kind: "subagent",
+          parentSessionID: parent,
+          childSessionID: child,
+          agent: "general",
+          description: "User interruption",
+        },
+        background: true,
+        run: Effect.never,
+        cancel: Effect.sync(() => void cancels++),
+      })
+      yield* execution.resume(child).pipe(Effect.forkScoped)
+      yield* Deferred.await(running)
+
+      expect(yield* execution.interrupt(child)).toBe(true)
+      yield* execution.awaitIdle(child)
+
+      expect((yield* claims(database))[child]).toBe(false)
+      expect(cancels).toBe(1)
+      expect(yield* SessionInbox.list(database.db, parent)).toMatchObject([
+        { payload: { metadata: { state: "cancelled" } } },
+      ])
     }),
   )
 

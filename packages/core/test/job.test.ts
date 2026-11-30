@@ -102,6 +102,24 @@ describe("Job", () => {
     }),
   )
 
+  it.live("keeps failure precedence when a job exit also contains interruption", () =>
+    Effect.gen(function* () {
+      const jobs = yield* Job.Service
+      const interrupted = Effect.runSyncExit(Effect.interrupt)
+      if (Exit.isSuccess(interrupted)) throw new Error("Expected interruption")
+      const job = yield* jobs.start({
+        id: "job_mixed_failure_interrupt",
+        type: "test",
+        run: Effect.failCause(Cause.combine(Cause.fail(new Error("finalizer boom")), interrupted.cause)),
+      })
+
+      expect((yield* jobs.wait({ id: job.id })).info).toMatchObject({
+        status: "error",
+        error: "finalizer boom",
+      })
+    }),
+  )
+
   it.live("reuses running work when started again with the same ID", () =>
     Effect.gen(function* () {
       const jobs = yield* Job.Service

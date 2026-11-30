@@ -1,6 +1,6 @@
 export * as SessionExecution from "./execution.js"
 
-import { Cause, Context, Effect, Exit, Layer } from "effect"
+import { absurd, Cause, Context, Effect, Exit, Layer } from "effect"
 import { Bus } from "../bus.js"
 import { CodeModeJob } from "../codemode/job.js"
 import { Database } from "../database/database.js"
@@ -9,6 +9,7 @@ import { Instance } from "../instance/service.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { SessionEvent } from "./event.js"
 import { SessionInbox } from "./inbox.js"
+import { SessionOutcome } from "./execution/outcome.js"
 import { SubagentReport } from "./execution/subagent-report.js"
 import { SessionRunCoordinator } from "./run-coordinator.js"
 import { SessionRunner } from "./runner/index.js"
@@ -45,12 +46,18 @@ export interface Interface {
 /** Routes execution from a Session ID to its selected instance's runner. */
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionExecution") {}
 
-type InterruptReason = "user" | "shutdown"
+type InterruptReason = SessionOutcome.InterruptReason
 
-export function terminal(exit: Exit.Exit<void, SessionRunner.RunError>, reason?: InterruptReason) {
-  if (Exit.isSuccess(exit)) return { type: "succeeded" as const }
-  if (Cause.hasInterrupts(exit.cause)) return { type: "interrupted" as const, reason: reason ?? "shutdown" }
-  return { type: "failed" as const, error: toSessionError(Cause.squash(exit.cause)) }
+export function terminal(
+  exit: Exit.Exit<void, SessionRunner.RunError>,
+  reason?: InterruptReason,
+): SessionOutcome.Outcome {
+  if (Exit.isSuccess(exit)) return SessionOutcome.Outcome.Succeeded()
+  // Interruption keeps its settlement semantics even when cleanup also fails.
+  if (Cause.hasInterrupts(exit.cause)) {
+    return reason === "user" ? SessionOutcome.Outcome.Interrupted() : SessionOutcome.Outcome.Shutdown()
+  }
+  return SessionOutcome.Outcome.Failed({ error: toSessionError(Cause.squash(exit.cause)) })
 }
 
 /** Process-local execution: drains run in this process using the selected instance. */
@@ -154,7 +161,7 @@ export const layer = Layer.effect(
           sessionID,
           Effect.gen(function* () {
             const outcome = terminal(exit, reason)
-            if (outcome.type === "interrupted" && outcome.reason === "shutdown") {
+            if (outcome._tag === "Shutdown") {
               subagentReport.clear(sessionID)
               // Shutdown keeps the claim and the running Job row for restart continuity.
               yield* bus.publish(SessionEvent.Execution.Interrupted, { sessionID, reason: "shutdown" })
@@ -162,7 +169,7 @@ export const layer = Layer.effect(
             }
             // Claim the Job generation before cancelling it so the settlement commit owns its outbox row.
             const settlement = yield* subagentReport.prepare(sessionID, outcome)
-            if (outcome.type === "interrupted") yield* jobs.cancel(sessionID)
+            if (outcome._tag === "Interrupted") yield* jobs.cancel(sessionID)
             yield* publishTerminal(bus, sessionID, outcome, settlement.commit)
             // Post-commit delivery is best effort: a retained outbox marker is recovered on the
             // next restart, and a delivery defect must not fail the settled hook.
@@ -205,14 +212,19 @@ export const layer = Layer.effect(
 function publishTerminal(
   bus: Bus.Interface,
   sessionID: SessionSchema.ID,
-  outcome: ReturnType<typeof terminal>,
+  outcome: SessionOutcome.Reportable,
   commit: (seq: number) => Effect.Effect<void>,
 ) {
-  if (outcome.type === "succeeded") return bus.publish(SessionEvent.Execution.Succeeded, { sessionID }, { commit })
-  if (outcome.type === "interrupted") {
-    return bus.publish(SessionEvent.Execution.Interrupted, { sessionID, reason: outcome.reason }, { commit })
+  switch (outcome._tag) {
+    case "Succeeded":
+      return bus.publish(SessionEvent.Execution.Succeeded, { sessionID }, { commit })
+    case "Interrupted":
+      return bus.publish(SessionEvent.Execution.Interrupted, { sessionID, reason: "user" }, { commit })
+    case "Failed":
+      return bus.publish(SessionEvent.Execution.Failed, { sessionID, error: outcome.error }, { commit })
+    default:
+      return absurd<never>(outcome)
   }
-  return bus.publish(SessionEvent.Execution.Failed, { sessionID, error: outcome.error }, { commit })
 }
 
 export const node = makeGlobalNode({

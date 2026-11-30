@@ -1,7 +1,7 @@
 export * as SubagentReport from "./subagent-report.js"
 
 import { Automation } from "@opencode/schema/automation"
-import { Effect, Result } from "effect"
+import { absurd, Effect, Result } from "effect"
 import type { Job } from "../../job.js"
 import { SessionBackground } from "../background.js"
 import { SessionInbox } from "../inbox.js"
@@ -9,11 +9,13 @@ import { SessionMessage } from "../message.js"
 import type { SessionSchema } from "../schema.js"
 import type { SessionStore } from "../store.js"
 import { SubagentCompletion } from "../subagent-completion.js"
+import type { SessionOutcome } from "./outcome.js"
 
-export type Outcome =
-  | { readonly type: "succeeded" }
-  | { readonly type: "failed"; readonly error: { readonly message: string } }
-  | { readonly type: "interrupted"; readonly reason: "user" | "shutdown" }
+const reportStatus = {
+  Succeeded: "completed",
+  Failed: "error",
+  Interrupted: "cancelled",
+} as const satisfies Record<SessionOutcome.Reportable["_tag"], Exclude<Job.Status, "running">>
 
 export type Period = {
   readonly startedSeq: number
@@ -55,20 +57,29 @@ export const make = (deps: Deps) => {
 
   const resolveBody = Effect.fnUntraced(function* (
     sessionID: SessionSchema.ID,
-    outcome: Exclude<Outcome, { readonly type: "interrupted"; readonly reason: "shutdown" }>,
+    outcome: SessionOutcome.Reportable,
     startedSeq: number | undefined,
     mode: "background" | "none",
   ): Effect.fn.Return<{ readonly status: Exclude<Job.Status, "running">; readonly body: string } | undefined> {
-    if (outcome.type === "failed") return { status: "error", body: outcome.error.message }
-    if (outcome.type === "interrupted") return { status: "cancelled", body: "Subagent cancelled" }
+    const status = reportStatus[outcome._tag]
+    switch (outcome._tag) {
+      case "Failed":
+        return { status, body: outcome.error.message }
+      case "Interrupted":
+        return { status, body: "Subagent cancelled" }
+      case "Succeeded":
+        break
+      default:
+        return absurd<never>(outcome)
+    }
     // A corrupt message row must not abort the release or skip the outbox row.
     const assistant = yield* deps.store.lastAssistantAfter({ sessionID, afterSeq: startedSeq }).pipe(Effect.result)
     if (Result.isFailure(assistant)) return { status: "error", body: assistant.failure.message }
     if (assistant.success !== undefined) {
-      return { status: "completed", body: SubagentCompletion.text(assistant.success) }
+      return { status, body: SubagentCompletion.text(assistant.success) }
     }
     // An empty wake or control-only period has no result to report unless a Job promised one.
-    if (mode === "background") return { status: "completed", body: SubagentCompletion.NO_TEXT }
+    if (mode === "background") return { status, body: SubagentCompletion.NO_TEXT }
     return undefined
   })
 
@@ -128,10 +139,7 @@ export const make = (deps: Deps) => {
     if (parent && !parent.revert) yield* deps.wake(parentID)
   })
 
-  const prepare = Effect.fnUntraced(function* (
-    sessionID: SessionSchema.ID,
-    outcome: Exclude<Outcome, { readonly type: "interrupted"; readonly reason: "shutdown" }>,
-  ) {
+  const prepare = Effect.fnUntraced(function* (sessionID: SessionSchema.ID, outcome: SessionOutcome.Reportable) {
     const period = periods.get(sessionID)
     periods.delete(sessionID)
     const jobState = yield* deps.jobs.prepareSubagentReport(sessionID, period?.boundGeneration)
