@@ -464,6 +464,8 @@ const layer = Layer.unwrap(
       default: () => Effect.undefined,
       small: () => Effect.undefined,
     })
+    const flags = () =>
+      Flag.resolve({ entries: [], channel: "test", overrides: state.richMedia ? "rich_media" : undefined })
     const replacements: LayerNode.Replacements = [
       Snapshot.node.replace(Snapshot.noopLayer),
       LayerNodePlatform.aiClient.replace(testLLM),
@@ -476,14 +478,11 @@ const layer = Layer.unwrap(
       Permission.node.replace(permission),
       Config.node.replace(config),
       // The runner is built apart from the rest, with its own Config, so tests turn rich_media on through the state.
+      // Every other flag is off, as on any channel but local and dev.
       Flag.node.replace(
         Layer.mock(Flag.Service)({
-          // Every flag is off on the "test" channel; rich_media follows the state.
-          current: () => ({
-            ...Flag.resolve({ entries: [], channel: "test" }),
-            rich_media: { enabled: state.richMedia, source: "config" },
-          }),
-          enabled: (key) => Effect.sync(() => key === "rich_media" && state.richMedia),
+          current: () => flags(),
+          enabled: (key) => Effect.sync(() => flags()[key].enabled),
         }),
       ),
       PluginSupervisor.node.replace(Layer.empty),
