@@ -53,9 +53,19 @@ pub fn with_app<R>(f: impl FnOnce(&App) -> R) -> Option<R> {
 
 /// Something a plugin asked the app to do, carried out after the entry returns.
 pub enum Request {
-    OpenPanel { panel: String, instance: Option<String>, instant: bool },
-    TogglePanel { panel: String, session: Option<String>, instant: bool },
-    ClosePanel { panel: String },
+    OpenPanel {
+        panel: String,
+        session: Option<String>,
+        instance: Option<String>,
+        background: bool,
+        mode: Option<opencode_plugin_spec::OpenPanelMode>,
+        instant: bool,
+    },
+    TogglePanel { panel: String, session: Option<String>, instance: Option<String>, instant: bool },
+    ClosePanel { panel: String, instance: Option<String> },
+    HidePanel { panel: String, session: Option<String>, instance: Option<String>, instant: bool },
+    ResizeSide(f32),
+    LayoutScroll { key: String, offset: f64 },
     OpenPopover { id: String, anchor: String, trigger: Option<String>, side: rune::Side, align: rune::Align, gap: f32, data: rune_luau::Data, toggle: bool },
     ClosePopover,
     /// `Layout:Focus`: the keyboard goes to the element with this key, with its ring.
@@ -88,7 +98,7 @@ pub enum Request {
     ReadClipboardImage { done: rune_luau::Completer },
     /// `session`: the notification's session, which a mute silences.
     Notify { title: String, body: String, session: Option<String> },
-    Menu { anchor: String, menu: crate::popup::Menu, done: rune_luau::Completer },
+    Menu { anchor: crate::popup::PopupAnchor, menu: crate::popup::Menu, done: rune_luau::Completer },
     /// Native file picker (`Workspace:PickFileAsync`).
     PickFile { options: rune::FileDialogOptions, multiple: bool, done: rune_luau::Completer },
     /// Native folder picker (`Workspace:PickDirectoryAsync`).
@@ -200,7 +210,12 @@ pub enum Dep {
     /// Which row's list the plugin's open popover shows beside it.
     Flyout(Rc<str>),
     Dialog(Rc<str>, String),
+    AnyDialog,
     Panel(Rc<str>, String),
+    SideWidth,
+    StoredPanels(String),
+    LayoutScroll(Rc<str>, String),
+    SplitPane(String),
     Narrow,
     Locale,
     ReducedMotion,

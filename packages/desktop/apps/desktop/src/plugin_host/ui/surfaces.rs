@@ -82,6 +82,8 @@ pub(super) fn render_opt_hashed(app: &App, p: &Pal, i: usize, surface: &str, f: 
     let id = half.id.clone();
     let _ = opencode_plugin_runtime::contribs::take_last_slot_returned_nil();
     let embed_guard = crate::plugin_host::native::embeds::begin_surface_render();
+    let dnd_guard = super::dnd::begin_surface_render(surface);
+    let _split_guard = super::split_pane::begin_surface_render();
     let (built, read) = cx::recording(|| {
         cx::rendering_as(&id, || {
             super::tooltip::with_surface(surface, || {
@@ -90,6 +92,7 @@ pub(super) fn render_opt_hashed(app: &App, p: &Pal, i: usize, surface: &str, f: 
         })
     });
     let executed = script.metrics().renders > before;
+    dnd_guard.finish(app, &id, surface, executed);
     embed_guard.finish(app, id.clone(), surface, executed);
     let failed = FAILED.get();
     drop(restore_failed);
@@ -192,7 +195,8 @@ fn take<S: Clone>(list: &[Contrib<S>], f: &str) -> Vec<(&'static str, S, Option<
 
 pub use super::slots::{
     draft_composer_after_slots, has_slot, home_main_slots, message_footer_slots, message_footer_version,
-    message_menu_slots, new_tab_slot, sidebar_section_slots, slot, slot_with, window_overlay_slots,
+    message_menu_slots, new_tab_slot, sidebar_header_slots, sidebar_section_slots, slot, slot_with,
+    window_overlay_slots,
 };
 
 /// Titlebar items: each plugin's `show()` answer as a [`titlebar_pill`](super::titlebar_pill),
@@ -397,6 +401,7 @@ fn dialog_card_at(app: &App, p: &Pal, win: [f32; 2]) -> Option<(&'static str, El
         Some(opencode_plugin_spec::DialogSize::Tall) => DialogSize::Tall,
         Some(opencode_plugin_spec::DialogSize::Large) => DialogSize::Large,
         Some(opencode_plugin_spec::DialogSize::XLarge) => DialogSize::XLarge,
+        Some(opencode_plugin_spec::DialogSize::Fullscreen) => DialogSize::Fullscreen,
         _ => DialogSize::Normal,
     };
     // A tall one is `<Dialog size="tall" fit>` (`site-chooser.tsx:356`): as tall as its content up
@@ -404,7 +409,7 @@ fn dialog_card_at(app: &App, p: &Pal, win: [f32; 2]) -> Option<(&'static str, El
     let (fit, default_radius, fill) = match size {
         DialogSize::Normal => (Fit::Content, 6.0, p.layer1),
         DialogSize::Tall => (Fit::Content, 12.0, p.bg_base),
-        DialogSize::Large | DialogSize::XLarge => (Fit::Fixed, 12.0, p.bg_base),
+        DialogSize::Large | DialogSize::XLarge | DialogSize::Fullscreen => (Fit::Fixed, 12.0, p.bg_base),
     };
     let radius = spec.radius.map_or(default_radius, |r| r as f32);
     let content = render(app, p, i, &format!("dialog:{}", open.id), &f, map([("data", open.data.clone())]));

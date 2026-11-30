@@ -432,7 +432,7 @@ fn sidebar_region(s: &App, p: &Pal) -> El {
         format!("{:?}", chrome()),
         opencode_i18n::locale().id(),
         crate::plugin_host::surfaces_version(s),
-        crate::plugin_host::ui::tooltip::slot_version_any(s, &["slot:sidebar.section:", "titlebar:"]),
+        crate::plugin_host::ui::tooltip::slot_version_any(s, &["slot:sidebar.header:", "slot:sidebar.section:", "titlebar:"]),
         crate::keymap::overrides::version(),
     );
     rune::region_with("sidebar", inputs, || sidebar(s, p))

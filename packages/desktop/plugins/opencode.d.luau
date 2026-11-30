@@ -57,6 +57,11 @@ export type SemanticToken =
     | "avatar-purple" -- A letter tile's fill, the eighth of eight.
     | "avatar-text" -- The letter on a tile.
     | "avatar-ring" -- The hairline inside a tile's edge.
+    | "markdown-heading" -- Markdown heading text color. Since 1.15.
+    | "markdown-strong" -- Markdown bold/strong text color. Since 1.15.
+    | "markdown-emph" -- Markdown italic/emphasis text color. Since 1.15.
+    | "markdown-quote" -- Markdown blockquote text color. Since 1.15.
+    | "markdown-code" -- Markdown inline code text color. Since 1.15.
 
 -- Enums -------------------------------------------------------------------------------------------
 
@@ -91,7 +96,7 @@ export type MenuName = "session.panel" | "server.add" | "server.row" | "session.
 export type MenubarMenu = "app" | "file" | "edit" | "view" | "go" | "window" | "help"
 
 --- A fixed place in the app's shell that a slot fills.
-export type SlotName = "window.bottom" | "session.header" | "session.location.menu" | "session.panel.end" | "session.panel.new" | "session.panel.new.list" | "home.main" | "new-session.composer.after" | "session.message.footer" | "session.message.menu" | "sidebar.section" | "window.overlay"
+export type SlotName = "window.bottom" | "session.header" | "session.location.menu" | "session.panel.end" | "session.panel.new" | "session.panel.new.list" | "home.main" | "new-session.composer.after" | "session.message.footer" | "session.message.menu" | "sidebar.section" | "sidebar.header" | "window.overlay"
 
 --- A host settings page a settings page can add a section to.
 export type HostSettingsPage = "general" | "servers"
@@ -136,7 +141,7 @@ export type FontWeight = "regular" | "medium" | "semibold" | "bold"
 export type FontFamily = "sans" | "mono"
 
 --- A button's look, as the app's own buttons.
-export type ButtonVariant = "neutral" | "contrast" | "primary" | "ghost" | "ghost-muted" | "outline" | "danger"
+export type ButtonVariant = "neutral" | "contrast" | "primary" | "ghost" | "ghost-muted" | "outline" | "danger" | "submit"
 
 --- A control's size.
 export type ControlSize = "small" | "normal" | "large"
@@ -214,7 +219,16 @@ export type UiEventKind = "press" | "middle-press" | "hover" | "submit" | "chang
 export type MenuEntryKind = "item" | "group" | "separator"
 
 --- A dialog's size: one of Desktop's four presets, each clamped to the window.
-export type DialogSize = "normal" | "tall" | "large" | "x-large" | "small" | "medium"
+export type DialogSize = "normal" | "tall" | "large" | "x-large" | "fullscreen" | "small" | "medium"
+
+--- How `Layout:OpenPanel` places or activates a panel tab.
+export type OpenPanelMode = "open" | "preview" | "append" | "select"
+
+--- Where a dragged item lands relative to a `ui.dropZone`.
+export type DropPlacement = "before" | "inside" | "after"
+
+--- Orientation of a `ui.splitPane`.
+export type SplitDirection = "horizontal" | "vertical"
 
 --- Which modal overlay layer a plugin dialog sits in.
 export type DialogLayer = "standard" | "elevated"
@@ -420,6 +434,18 @@ export type UiEvent = {
     dy: number?,
     --- True for trackpad/pixel-precise scroll deltas.
     precise: boolean?,
+    --- Matched key or chord name for `ui.frame` `onKey`.
+    keyName: string?,
+    --- Drag-and-drop payload string for `ui.dragItem` and `ui.dropZone`.
+    data: string?,
+    --- Drag-and-drop group name for `ui.dragItem` and `ui.dropZone`.
+    group: string?,
+    --- Drop placement (`before`, `inside`, or `after`) for `ui.dropZone`.
+    placement: DropPlacement?,
+    --- Updated first-pane size in logical points for `ui.splitPane` `onResize`.
+    size: number?,
+    --- True when a drag gesture ended via cancellation (Escape or focus loss).
+    cancelled: boolean?,
 }
 
 --- A host-owned text field's content: typing, IME, selection and undo stay in the host and survive a hot reload.
@@ -796,10 +822,12 @@ export type UiFrameProps = {
     focusReturn: string?,
     --- One Tab stop for the focusable controls inside, which the arrow keys move between, as a roving `tabindex` does: Up and Down with `role` `list`, `listbox`, `menu` or `tree`, Left and Right as well otherwise. Home and End go to the ends; a `list` or `tree` stops at its ends, the others wrap. In a `list`, `listbox`, `menu`, `tree` or `tablist`, typing moves to the first control whose label starts with it. Space presses the focused control, and in a list Return does too.
     focusGroup: boolean?,
-    --- Keys `onKey` takes while focus is on the frame or inside it, outside a text field, pressed with no modifier: any of `Enter`, `Escape`, `ArrowUp`, `ArrowDown`, `ArrowLeft`, `ArrowRight`, `Home`, `End`, `PageUp`, `PageDown`, `Delete` and `Backspace`. A key it takes does nothing else there: Return in a `focusGroup` list then no longer presses the focused control.
+    --- Keys or modifier chords `onKey` takes while focus is on the frame or inside it, outside a text field: unmodified keys (`Enter`, `Escape`, `ArrowUp`, `ArrowDown`, `ArrowLeft`, `ArrowRight`, `Home`, `End`, `PageUp`, `PageDown`, `Delete`, `Backspace`) or modified chords (`alt+ArrowUp`, `shift+ArrowLeft`, `mod+Enter`, etc.). A key it takes does nothing else there.
     keys: { string }?,
-    --- Runs as a key `keys` names is pressed, with its name in `event.keyName`.
+    --- Runs as a key or chord `keys` names is pressed, with its name in `event.keyName`.
     onKey: UiHandler?,
+    --- Runs on secondary click (right-click) with window coordinates `{ x, y }`.
+    onContextMenu: UiHandler?,
 }
 
 --- Text styling: `ui.text` and `ui.shimmer`.
@@ -2220,10 +2248,12 @@ export type UiListboxProps = {
     focusReturn: string?,
     --- One Tab stop for the focusable controls inside, which the arrow keys move between, as a roving `tabindex` does: Up and Down with `role` `list`, `listbox`, `menu` or `tree`, Left and Right as well otherwise. Home and End go to the ends; a `list` or `tree` stops at its ends, the others wrap. In a `list`, `listbox`, `menu`, `tree` or `tablist`, typing moves to the first control whose label starts with it. Space presses the focused control, and in a list Return does too.
     focusGroup: boolean?,
-    --- Keys `onKey` takes while focus is on the frame or inside it, outside a text field, pressed with no modifier: any of `Enter`, `Escape`, `ArrowUp`, `ArrowDown`, `ArrowLeft`, `ArrowRight`, `Home`, `End`, `PageUp`, `PageDown`, `Delete` and `Backspace`. A key it takes does nothing else there: Return in a `focusGroup` list then no longer presses the focused control.
+    --- Keys or modifier chords `onKey` takes while focus is on the frame or inside it, outside a text field: unmodified keys (`Enter`, `Escape`, `ArrowUp`, `ArrowDown`, `ArrowLeft`, `ArrowRight`, `Home`, `End`, `PageUp`, `PageDown`, `Delete`, `Backspace`) or modified chords (`alt+ArrowUp`, `shift+ArrowLeft`, `mod+Enter`, etc.). A key it takes does nothing else there.
     keys: { string }?,
-    --- Runs as a key `keys` names is pressed, with its name in `event.keyName`.
+    --- Runs as a key or chord `keys` names is pressed, with its name in `event.keyName`.
     onKey: UiHandler?,
+    --- Runs on secondary click (right-click) with window coordinates `{ x, y }`.
+    onContextMenu: UiHandler?,
 }
 
 --- `ui.option` props: one selectable option row (`role="option"`) inside a `ui.listbox`.
@@ -2358,10 +2388,12 @@ export type UiOptionProps = {
     focusReturn: string?,
     --- One Tab stop for the focusable controls inside, which the arrow keys move between, as a roving `tabindex` does: Up and Down with `role` `list`, `listbox`, `menu` or `tree`, Left and Right as well otherwise. Home and End go to the ends; a `list` or `tree` stops at its ends, the others wrap. In a `list`, `listbox`, `menu`, `tree` or `tablist`, typing moves to the first control whose label starts with it. Space presses the focused control, and in a list Return does too.
     focusGroup: boolean?,
-    --- Keys `onKey` takes while focus is on the frame or inside it, outside a text field, pressed with no modifier: any of `Enter`, `Escape`, `ArrowUp`, `ArrowDown`, `ArrowLeft`, `ArrowRight`, `Home`, `End`, `PageUp`, `PageDown`, `Delete` and `Backspace`. A key it takes does nothing else there: Return in a `focusGroup` list then no longer presses the focused control.
+    --- Keys or modifier chords `onKey` takes while focus is on the frame or inside it, outside a text field: unmodified keys (`Enter`, `Escape`, `ArrowUp`, `ArrowDown`, `ArrowLeft`, `ArrowRight`, `Home`, `End`, `PageUp`, `PageDown`, `Delete`, `Backspace`) or modified chords (`alt+ArrowUp`, `shift+ArrowLeft`, `mod+Enter`, etc.). A key it takes does nothing else there.
     keys: { string }?,
-    --- Runs as a key `keys` names is pressed, with its name in `event.keyName`.
+    --- Runs as a key or chord `keys` names is pressed, with its name in `event.keyName`.
     onKey: UiHandler?,
+    --- Runs on secondary click (right-click) with window coordinates `{ x, y }`.
+    onContextMenu: UiHandler?,
 }
 
 --- One option of `ui.select`.
@@ -3274,6 +3306,314 @@ export type UiTooltipProps = {
     open: boolean?,
     --- Suppresses hover opening while true.
     disabled: boolean?,
+}
+
+--- `ui.dragItem` props: wraps children as a draggable item for matching `ui.dropZone` targets.
+export type UiDragItemProps = {
+    --- Identity among siblings across renders, and the anchor key for popovers and menus.
+    key: string?,
+    --- Width.
+    w: UiSize?,
+    --- Height.
+    h: UiSize?,
+    --- Minimum width.
+    minW: number?,
+    --- Minimum height.
+    minH: number?,
+    --- Maximum width.
+    maxW: number?,
+    --- Maximum height.
+    maxH: number?,
+    --- Share of a stack's free space.
+    grow: number?,
+    --- May shrink below its content size.
+    shrink: boolean?,
+    --- Padding on every side.
+    pad: number?,
+    --- Left and right padding.
+    px: number?,
+    --- Top and bottom padding.
+    py: number?,
+    --- Top padding.
+    pt: number?,
+    --- Right padding.
+    pr: number?,
+    --- Bottom padding.
+    pb: number?,
+    --- Left padding.
+    pl: number?,
+    --- Margin on every side.
+    m: number?,
+    --- Left and right margin.
+    mx: number?,
+    --- Top and bottom margin.
+    my: number?,
+    --- Top margin.
+    mt: number?,
+    --- Right margin.
+    mr: number?,
+    --- Bottom margin.
+    mb: number?,
+    --- Left margin.
+    ml: number?,
+    --- Takes the node out of flow, at these offsets from its parent's edges.
+    pin: UiPin?,
+    --- 0 to 1.
+    opacity: number?,
+    --- The accessibility role.
+    role: Role?,
+    --- Optional short display label shown in the drag ghost pill; when omitted, a compact grip indicator is shown instead of raw `data`.
+    label: string?,
+    --- A tooltip.
+    help: string?,
+    --- Where the tooltip shows. Defaults to below.
+    helpSide: Side?,
+    --- Keeps the tooltip showing while true, whatever the pointer does, as Desktop's `Tooltip forceOpen`: a Copy button's "Copied" for a moment after the press.
+    helpOpen: boolean?,
+    --- Which way the subtree reads, as HTML's `dir` does: `ltr` or `rtl` keeps a figure or a path in that order inside a window running the other way, `auto` takes a text's first strong direction (a name). On `ui.field` it is the value's direction, as on an `input`: `auto` starts an Arabic name at the right, `ltr` keeps an address or a host left to right. Defaults to the window's.
+    dir: ("ltr" | "rtl" | "auto")?,
+    --- The pointer's shape over the node and over what is inside it that sets none, by its CSS `cursor` name. Desktop shows the arrow on controls; set this only where its style sheet names another cursor, as the browser's address field does (`text`).
+    cursor: ("default" | "pointer" | "text" | "grab" | "grabbing" | "not-allowed" | "move" | "col-resize" | "row-resize" | "ew-resize" | "ns-resize" | "nwse-resize" | "nesw-resize" | "crosshair" | "cell" | "zoom-in" | "zoom-out")?,
+    --- Drag group name matched against `ui.dropZone` targets.
+    group: string,
+    --- Opaque string payload delivered to `onDragStart`, `onDragOver`, `onDrop`, and `onDragEnd`.
+    data: string,
+    --- Disables dragging when true.
+    disabled: boolean?,
+    --- Runs when a drag gesture crosses the drag threshold, with `{ group, data, x, y }`.
+    onDragStart: UiHandler?,
+    --- Runs when the drag ends or cancels, with `{ group, data, cancelled }`.
+    onDragEnd: UiHandler?,
+}
+
+--- `ui.dropZone` props: accepts items dragged from matching `ui.dragItem` sources.
+export type UiDropZoneProps = {
+    --- Identity among siblings across renders, and the anchor key for popovers and menus.
+    key: string?,
+    --- Width.
+    w: UiSize?,
+    --- Height.
+    h: UiSize?,
+    --- Minimum width.
+    minW: number?,
+    --- Minimum height.
+    minH: number?,
+    --- Maximum width.
+    maxW: number?,
+    --- Maximum height.
+    maxH: number?,
+    --- Share of a stack's free space.
+    grow: number?,
+    --- May shrink below its content size.
+    shrink: boolean?,
+    --- Padding on every side.
+    pad: number?,
+    --- Left and right padding.
+    px: number?,
+    --- Top and bottom padding.
+    py: number?,
+    --- Top padding.
+    pt: number?,
+    --- Right padding.
+    pr: number?,
+    --- Bottom padding.
+    pb: number?,
+    --- Left padding.
+    pl: number?,
+    --- Margin on every side.
+    m: number?,
+    --- Left and right margin.
+    mx: number?,
+    --- Top and bottom margin.
+    my: number?,
+    --- Top margin.
+    mt: number?,
+    --- Right margin.
+    mr: number?,
+    --- Bottom margin.
+    mb: number?,
+    --- Left margin.
+    ml: number?,
+    --- Takes the node out of flow, at these offsets from its parent's edges.
+    pin: UiPin?,
+    --- 0 to 1.
+    opacity: number?,
+    --- The accessibility role.
+    role: Role?,
+    --- The accessible name.
+    label: string?,
+    --- A tooltip.
+    help: string?,
+    --- Where the tooltip shows. Defaults to below.
+    helpSide: Side?,
+    --- Keeps the tooltip showing while true, whatever the pointer does, as Desktop's `Tooltip forceOpen`: a Copy button's "Copied" for a moment after the press.
+    helpOpen: boolean?,
+    --- Which way the subtree reads, as HTML's `dir` does: `ltr` or `rtl` keeps a figure or a path in that order inside a window running the other way, `auto` takes a text's first strong direction (a name). On `ui.field` it is the value's direction, as on an `input`: `auto` starts an Arabic name at the right, `ltr` keeps an address or a host left to right. Defaults to the window's.
+    dir: ("ltr" | "rtl" | "auto")?,
+    --- The pointer's shape over the node and over what is inside it that sets none, by its CSS `cursor` name. Desktop shows the arrow on controls; set this only where its style sheet names another cursor, as the browser's address field does (`text`).
+    cursor: ("default" | "pointer" | "text" | "grab" | "grabbing" | "not-allowed" | "move" | "col-resize" | "row-resize" | "ew-resize" | "ns-resize" | "nwse-resize" | "nesw-resize" | "crosshair" | "cell" | "zoom-in" | "zoom-out")?,
+    --- Drag group name accepted by this drop zone.
+    group: string,
+    --- Disables drop targeting when true.
+    disabled: boolean?,
+    --- Runs as a compatible item drags over this zone, with `{ data, group, placement, x, y }`.
+    onDragOver: UiHandler?,
+    --- Runs when a compatible item drops onto this zone, with `{ data, group, placement }`.
+    onDrop: UiHandler?,
+}
+
+--- `ui.splitPane(props, { first, second })` props: two panes separated by a pointer- and keyboard-resizable divider.
+export type UiSplitPaneProps = {
+    --- Identity among siblings across renders, and the anchor key for popovers and menus.
+    key: string?,
+    --- Width.
+    w: UiSize?,
+    --- Height.
+    h: UiSize?,
+    --- Minimum width.
+    minW: number?,
+    --- Minimum height.
+    minH: number?,
+    --- Maximum width.
+    maxW: number?,
+    --- Maximum height.
+    maxH: number?,
+    --- Share of a stack's free space.
+    grow: number?,
+    --- May shrink below its content size.
+    shrink: boolean?,
+    --- Padding on every side.
+    pad: number?,
+    --- Left and right padding.
+    px: number?,
+    --- Top and bottom padding.
+    py: number?,
+    --- Top padding.
+    pt: number?,
+    --- Right padding.
+    pr: number?,
+    --- Bottom padding.
+    pb: number?,
+    --- Left padding.
+    pl: number?,
+    --- Margin on every side.
+    m: number?,
+    --- Left and right margin.
+    mx: number?,
+    --- Top and bottom margin.
+    my: number?,
+    --- Top margin.
+    mt: number?,
+    --- Right margin.
+    mr: number?,
+    --- Bottom margin.
+    mb: number?,
+    --- Left margin.
+    ml: number?,
+    --- Takes the node out of flow, at these offsets from its parent's edges.
+    pin: UiPin?,
+    --- 0 to 1.
+    opacity: number?,
+    --- The accessibility role.
+    role: Role?,
+    --- The accessible name.
+    label: string?,
+    --- A tooltip.
+    help: string?,
+    --- Where the tooltip shows. Defaults to below.
+    helpSide: Side?,
+    --- Keeps the tooltip showing while true, whatever the pointer does, as Desktop's `Tooltip forceOpen`: a Copy button's "Copied" for a moment after the press.
+    helpOpen: boolean?,
+    --- Split orientation: `horizontal` (default, left/right) or `vertical` (top/bottom).
+    dir: SplitDirection?,
+    --- The pointer's shape over the node and over what is inside it that sets none, by its CSS `cursor` name. Desktop shows the arrow on controls; set this only where its style sheet names another cursor, as the browser's address field does (`text`).
+    cursor: ("default" | "pointer" | "text" | "grab" | "grabbing" | "not-allowed" | "move" | "col-resize" | "row-resize" | "ew-resize" | "ns-resize" | "nwse-resize" | "nesw-resize" | "crosshair" | "cell" | "zoom-in" | "zoom-out")?,
+    --- First pane size in logical points.
+    size: number?,
+    --- Minimum first pane size in logical points. Defaults to 80.
+    minSize: number?,
+    --- Maximum first pane size in logical points.
+    maxSize: number?,
+    --- Runs as the divider moves or resizes via Shift+Arrow, with `{ size }`.
+    onResize: UiHandler?,
+}
+
+--- `ui.code` props: inline syntax-highlighted code snippet without requiring a workspace file.
+export type UiCodeProps = {
+    --- Identity among siblings across renders, and the anchor key for popovers and menus.
+    key: string?,
+    --- Width.
+    w: UiSize?,
+    --- Height.
+    h: UiSize?,
+    --- Minimum width.
+    minW: number?,
+    --- Minimum height.
+    minH: number?,
+    --- Maximum width.
+    maxW: number?,
+    --- Maximum height.
+    maxH: number?,
+    --- Share of a stack's free space.
+    grow: number?,
+    --- May shrink below its content size.
+    shrink: boolean?,
+    --- Padding on every side.
+    pad: number?,
+    --- Left and right padding.
+    px: number?,
+    --- Top and bottom padding.
+    py: number?,
+    --- Top padding.
+    pt: number?,
+    --- Right padding.
+    pr: number?,
+    --- Bottom padding.
+    pb: number?,
+    --- Left padding.
+    pl: number?,
+    --- Margin on every side.
+    m: number?,
+    --- Left and right margin.
+    mx: number?,
+    --- Top and bottom margin.
+    my: number?,
+    --- Top margin.
+    mt: number?,
+    --- Right margin.
+    mr: number?,
+    --- Bottom margin.
+    mb: number?,
+    --- Left margin.
+    ml: number?,
+    --- Takes the node out of flow, at these offsets from its parent's edges.
+    pin: UiPin?,
+    --- 0 to 1.
+    opacity: number?,
+    --- The accessibility role.
+    role: Role?,
+    --- The accessible name.
+    label: string?,
+    --- A tooltip.
+    help: string?,
+    --- Where the tooltip shows. Defaults to below.
+    helpSide: Side?,
+    --- Keeps the tooltip showing while true, whatever the pointer does, as Desktop's `Tooltip forceOpen`: a Copy button's "Copied" for a moment after the press.
+    helpOpen: boolean?,
+    --- Which way the subtree reads, as HTML's `dir` does: `ltr` or `rtl` keeps a figure or a path in that order inside a window running the other way, `auto` takes a text's first strong direction (a name). On `ui.field` it is the value's direction, as on an `input`: `auto` starts an Arabic name at the right, `ltr` keeps an address or a host left to right. Defaults to the window's.
+    dir: ("ltr" | "rtl" | "auto")?,
+    --- The pointer's shape over the node and over what is inside it that sets none, by its CSS `cursor` name. Desktop shows the arrow on controls; set this only where its style sheet names another cursor, as the browser's address field does (`text`).
+    cursor: ("default" | "pointer" | "text" | "grab" | "grabbing" | "not-allowed" | "move" | "col-resize" | "row-resize" | "ew-resize" | "ns-resize" | "nwse-resize" | "nesw-resize" | "crosshair" | "cell" | "zoom-in" | "zoom-out")?,
+    --- Source code text to syntax-highlight.
+    content: string,
+    --- Language name or file extension (for example `rust`, `ts`, `luau`, `json`).
+    language: string?,
+    --- Wraps long lines instead of keeping single-line rows. Defaults to false.
+    wrap: boolean?,
+    --- Shows a line-number gutter beside each line. Defaults to false.
+    lineNumbers: boolean?,
+    --- Caps visible viewport height to this many lines (scrolling when content exceeds it).
+    maxLines: number?,
 }
 
 --- `ui.markdown` props. Native: parsing, shaping, code fences and Mermaid diagrams stay in the host.
@@ -4866,12 +5206,18 @@ export type MenuEntry = {
     danger: boolean?,
     --- Shows a check mark.
     checked: boolean?,
+    --- Nested submenu entries opened beside this row.
+    children: { MenuEntry }?,
 }
 
---- A menu to open beside an element.
+--- A menu to open beside an element or at window coordinates.
 export type MenuOpenSpec = {
-    --- The `key` of the element it opens beside.
-    anchorKey: string,
+    --- The `key` of the element it opens beside (optional when `x` and `y` are provided).
+    anchorKey: string?,
+    --- Window X coordinate in logical points when opening at a point.
+    x: number?,
+    --- Window Y coordinate in logical points when opening at a point.
+    y: number?,
     --- Its entries.
     items: { MenuEntry },
     --- Its accessible name.
@@ -4906,6 +5252,8 @@ export type OpenPanelOptions = {
     background: boolean?,
     --- How the side region opens.
     transition: Transition?,
+    --- How to place or activate the panel tab (`open`, `preview`, `append`, or `select`).
+    mode: OpenPanelMode?,
 }
 
 --- A local link the app routes to a link handler.
@@ -6010,12 +6358,42 @@ export type ThemeSeeds = {
     diffDelete: string,
 }
 
+--- Direct v2 palette colors for a theme variant, as `#RRGGBB` or `#RRGGBBAA` strings.
+export type ThemePalette = {
+    --- Base neutral surface color.
+    neutral: string,
+    --- Primary foreground text and icon ink.
+    ink: string,
+    --- Primary brand and accent color.
+    primary: string,
+    --- Success status color.
+    success: string,
+    --- Warning status color.
+    warning: string,
+    --- Error and danger status color.
+    error: string,
+    --- Informational status color.
+    info: string,
+    --- Optional accent override.
+    accent: string?,
+    --- Optional interactive/link ink override.
+    interactive: string?,
+    --- Optional diff addition color.
+    diffAdd: string?,
+    --- Optional diff deletion color.
+    diffDelete: string?,
+}
+
 --- One color scheme of a theme.
 export type ThemeVariant = {
     --- The seed colors.
-    seeds: ThemeSeeds,
+    seeds: ThemeSeeds?,
+    --- Direct palette colors (alternative or complement to `seeds`).
+    palette: ThemePalette?,
     --- Exact values for single tokens of the app's theme file format.
     overrides: { [string]: string }?,
+    --- Exact values for v2 theme tokens.
+    v2Overrides: { [string]: string }?,
 }
 
 --- A color theme, listed in Settings › Appearance as `<plugin>:<id>`. Desktop's plugin API calls it `Theme`.
@@ -6286,6 +6664,8 @@ export type DialogPromptSpec = {
     confirmLabel: string?,
     --- Label for the cancel button. Defaults to Cancel.
     cancelLabel: string?,
+    --- Masks entered characters for passwords, tokens, and secrets.
+    secret: boolean?,
 }
 
 --- One choice in `Dialog:SelectAsync`.
@@ -6296,6 +6676,8 @@ export type DialogSelectOption = {
     label: string,
     --- Optional secondary description.
     description: string?,
+    --- Optional group heading shown above contiguous options with the same group.
+    group: string?,
 }
 
 --- Options for `Dialog:SelectAsync`.
@@ -6308,6 +6690,8 @@ export type DialogSelectSpec = {
     options: { DialogSelectOption },
     --- Initially selected option value.
     value: string?,
+    --- Optional filter input placeholder; shows a live search box above the options list when set.
+    placeholder: string?,
 }
 
 --- Read-only summary of a session's workspace changes.
@@ -6632,6 +7016,8 @@ export type WindowSpec = {
     frameless: boolean?,
     --- Transparent window background for HUDs and floating islands. Defaults to `false`.
     transparent: boolean?,
+    --- Passes pointer events through the window to windows underneath (passive HUD overlays). Defaults to `false`.
+    clickThrough: boolean?,
     --- Draws the auxiliary window's content.
     render: (view: View, props: WindowProps) -> UiNode?,
     --- Runs when the auxiliary window closes.
@@ -6652,6 +7038,8 @@ export type WindowOpenOptions = {
     height: number?,
     --- Overrides always-on-top state when opening.
     alwaysOnTop: boolean?,
+    --- Overrides click-through passthrough when opening.
+    clickThrough: boolean?,
 }
 
 --- Status entry for one contributed window returned by `Windows:List`.
@@ -6924,6 +7312,8 @@ export type DialogService = {
     Close: (self: DialogService) -> (),
     --- Whether a dialog is open.
     IsOpen: (self: DialogService, id: string) -> boolean,
+    --- Whether any modal dialog (host or plugin) is currently open.
+    AnyOpen: (self: DialogService) -> boolean,
     --- Opens a confirmation dialog and yields until the user confirms (true) or cancels/dismisses (false). Yields: call it from a handler, a task or a signal callback.
     ConfirmAsync: (self: DialogService, opts: DialogConfirmSpec) -> boolean,
     --- Opens an alert dialog and yields until dismissed. Yields: call it from a handler, a task or a signal callback.
@@ -6952,20 +7342,32 @@ export type TabsService = {
 
 --- The app's own menus. The window half only: `ctx:GetService("Menu")`.
 export type MenuService = {
-    --- Opens a menu beside an element and yields until it closes. Returns the picked item's id, or nil. Yields: call it from a handler, a task or a signal callback.
+    --- Opens a menu beside an element or at window coordinates (with optional nested submenus) and yields until it closes. Returns the picked item's id, or nil. Yields: call it from a handler, a task or a signal callback.
     OpenAsync: (self: MenuService, spec: MenuOpenSpec) -> string?,
 }
 
 --- Panels, settings and drafts in this window. The window half only: `ctx:GetService("Layout")`.
 export type LayoutService = {
-    --- Opens or selects one of this plugin's panels.
+    --- Opens or selects one of this plugin's panels, or another plugin's via `<pluginId>:<panelId>`.
     OpenPanel: (self: LayoutService, panelId: string, options: OpenPanelOptions?) -> (),
-    --- Opens a panel, or closes it when it shows.
+    --- Opens a panel, or closes it when it shows. Accepts own `panelId` or `<pluginId>:<panelId>`.
     TogglePanel: (self: LayoutService, panelId: string, options: OpenPanelOptions?) -> (),
-    --- Closes a panel's tab.
+    --- Closes a panel's tab. Accepts own `panelId` or `<pluginId>:<panelId>`.
     ClosePanel: (self: LayoutService, panelId: string, options: OpenPanelOptions?) -> (),
-    --- Where a panel is in a session. Defaults to the routed session.
+    --- Hides the side or bottom panel region showing `panelId` without closing its tab.
+    HidePanel: (self: LayoutService, panelId: string, options: OpenPanelOptions?) -> (),
+    --- Where a panel is in a session. Defaults to the routed session. Accepts own `panelId` or `<pluginId>:<panelId>`.
     PanelState: (self: LayoutService, panelId: string, sessionId: string?) -> PanelState,
+    --- The side panel region's current width in logical points.
+    SideWidth: (self: LayoutService) -> number,
+    --- Resizes the side panel region to `width` in logical points (clamped to valid panel width bounds).
+    ResizeSide: (self: LayoutService, width: number) -> (),
+    --- Lists stored panel tab keys (`<plugin>:<tab>`) for the session. Defaults to the routed session.
+    StoredPanels: (self: LayoutService, sessionId: string?) -> { string },
+    --- Returns the in-memory per-window scroll offset stored under `key` (not persisted across app restarts), or nil if unset.
+    ScrollGet: (self: LayoutService, key: string) -> number?,
+    --- Stores an in-memory per-window scroll offset `offset` (>= 0) under `key` (not persisted across app restarts).
+    ScrollSet: (self: LayoutService, key: string, offset: number) -> (),
     --- Opens Settings at one of this plugin's pages, or at the top.
     OpenSettings: (self: LayoutService, pageId: string?) -> (),
     --- Opens a new session's draft in a folder, with a prompt typed in.
@@ -7762,6 +8164,14 @@ export type UiLibrary = {
     dialogHeader: (props: UiDialogHeaderProps) -> UiNode,
     --- Wraps `children[1]` (trigger) and shows rich `UiNode` `children[2]` in a floating tooltip surface while hovered or while `open` is true.
     tooltip: (props: UiTooltipProps, children: { UiNode }) -> UiNode,
+    --- Wraps children as a draggable item matched to `ui.dropZone` targets in the same `group`.
+    dragItem: (props: UiDragItemProps, children: { UiNode }?) -> UiNode,
+    --- Drop target accepting items from `ui.dragItem` sources in the same `group`, with before/inside/after placement.
+    dropZone: (props: UiDropZoneProps, children: { UiNode }?) -> UiNode,
+    --- Two panes separated by a pointer- and keyboard-resizable divider.
+    splitPane: (props: UiSplitPaneProps, children: { UiNode }) -> UiNode,
+    --- An inline syntax-highlighted code snippet without requiring a workspace file. Native: the host renders it.
+    code: (props: UiCodeProps) -> UiNode,
     --- Markdown, as the timeline draws a reply. Native: the host renders it.
     markdown: (props: UiMarkdownProps) -> UiNode,
     --- A long list that builds only its visible rows. Native: the host renders it.

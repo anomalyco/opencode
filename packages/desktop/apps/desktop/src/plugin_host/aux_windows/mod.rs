@@ -205,6 +205,7 @@ fn open_window(app: &mut App, plugin: &Rc<str>, id: &str, opts: spec::WindowOpen
     let req = OpenRequest {
         title: opts.title.unwrap_or_else(|| spec.title.clone()),
         always_on_top: opts.always_on_top.or(spec.always_on_top).unwrap_or(false),
+        click_through: opts.click_through.or(spec.click_through).unwrap_or(false),
         x: opts.x,
         y: opts.y,
         width: opts.width.unwrap_or(spec.width).clamp(64.0, 4096.0) as f32,
@@ -252,18 +253,17 @@ pub(super) fn on_os_created(
     tx: &mut Tx,
 ) {
     let key = (Rc::<str>::from(plugin), id.to_owned());
-    let matches_opening = app
-        .kernel
-        .slots
-        .get(&AUX_MANAGER)
-        .entries
-        .get(&key)
-        .is_some_and(|e| matches!(e.phase, AuxWindowPhase::Opening { mailbox_key: cur, .. } if cur == mailbox_key));
-    if !matches_opening {
-        // Close arrived while Opening (or window was superseded/reaped): tear down the orphan.
+    let opening_ct = app.kernel.slots.get(&AUX_MANAGER).entries.get(&key).and_then(|e| match e.phase {
+        AuxWindowPhase::Opening { mailbox_key: cur, click_through, .. } if cur == mailbox_key => Some(click_through),
+        _ => None,
+    });
+    let Some(click_through) = opening_ct else {
         native.close();
         handle_event(app, plugin, id, AuxWindowEvent::Closed { mailbox_key }, tx);
         return;
+    };
+    if click_through && let Err(err) = native.set_click_through(true) {
+        crate::plugin_host::console::push(plugin, rune_luau::LogLevel::Warn, &format!("Windows clickThrough failed: {err}"));
     }
     if let Some(entry) = app.kernel.slots.get_mut(&AUX_MANAGER).entries.get_mut(&key) {
         entry.os_handle = Some(native);
@@ -289,6 +289,16 @@ fn run_effects(app: &mut App, plugin: &str, id: &str, effects: Vec<AuxWindowEffe
                 if let Some(os_h) = app.kernel.slots.get(&AUX_MANAGER).entries.get(&key).and_then(|e| e.os_handle.clone()) {
                     os_h.set_always_on_top(on);
                 }
+            }
+            AuxWindowEffect::ApplyClickThrough(on) => {
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(os_h) = app.kernel.slots.get(&AUX_MANAGER).entries.get(&key).and_then(|e| e.os_handle.clone())
+                    && let Err(err) = os_h.set_click_through(on)
+                {
+                    crate::plugin_host::console::push(plugin, rune_luau::LogLevel::Warn, &format!("Windows clickThrough failed: {err}"));
+                }
+                #[cfg(target_arch = "wasm32")]
+                let _ = on;
             }
             AuxWindowEffect::ApplyPosition(x, y) => {
                 if let Some(os_h) = app.kernel.slots.get(&AUX_MANAGER).entries.get(&key).and_then(|e| e.os_handle.clone()) {
@@ -444,6 +454,7 @@ fn spawn_for_entry(
                 always_on_top: req.always_on_top,
                 frameless: spec.frameless.unwrap_or(false),
                 transparent: spec.transparent.unwrap_or(false),
+                click_through: req.click_through,
                 position: req.x.zip(req.y),
                 theme: app.settings.theme.clone(),
                 scheme: app.settings.scheme,

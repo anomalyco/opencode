@@ -8,7 +8,7 @@
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use serde_json::{Map, Value};
 
@@ -20,6 +20,7 @@ pub const DEFAULT: &str = "oc-2";
 pub struct Info {
     pub id: String,
     pub name: String,
+    plugin_owned: bool,
     tokens: Tokens,
 }
 
@@ -51,8 +52,8 @@ struct Head {
     name: String,
 }
 
-fn desktop() -> &'static [Info] {
-    static ALL: OnceLock<Vec<Info>> = OnceLock::new();
+fn desktop() -> &'static [Arc<Info>] {
+    static ALL: OnceLock<Vec<Arc<Info>>> = OnceLock::new();
     ALL.get_or_init(|| {
         // Each element's own text, so one theme can be read alone later.
         let mut rest = THEMES.trim_start().strip_prefix('[').unwrap_or_else(|| panic!("themes.json: not a list"));
@@ -74,23 +75,34 @@ fn desktop() -> &'static [Info] {
         }
         let asset = |json| Tokens::Asset { json, read: OnceLock::new() };
         let default = list.iter().find(|(h, _)| h.id == DEFAULT).map_or_else(|| Tokens::Given(Default::default()), |(_, json)| asset(*json));
-        std::iter::once(Info { id: DEFAULT.into(), name: "OpenCode".into(), tokens: default })
-            .chain(list.into_iter().filter(|(h, _)| h.id != DEFAULT).map(|(h, json)| Info { id: h.id, name: h.name, tokens: asset(json) }))
+        std::iter::once(Arc::new(Info { id: DEFAULT.into(), name: "OpenCode".into(), plugin_owned: false, tokens: default }))
+            .chain(list.into_iter().filter(|(h, _)| h.id != DEFAULT).map(|(h, json)| Arc::new(Info { id: h.id, name: h.name, plugin_owned: false, tokens: asset(json) })))
             .collect()
     })
 }
-/// The list, Desktop's themes then the ones the host registered. Each list is built once per
-/// registration and kept, so a `&'static` slice stays valid.
-static LIST: RwLock<Option<&'static [&'static Info]>> = RwLock::new(None);
+
+/// The list, Desktop's themes then the ones the host registered (reference-counted so replacing
+/// or removing plugin themes never leaks memory).
+static LIST: RwLock<Option<Arc<[Arc<Info>]>>> = RwLock::new(None);
 
 /// Every theme in Desktop's picker order (OpenCode, then the rest by id), then the host's own
-/// (a plugin's, registered at run time).
-pub fn all() -> &'static [&'static Info] {
-    if let Some(list) = *LIST.read().unwrap_or_else(|e| e.into_inner()) {
-        return list;
+/// (system contrast and plugins, registered at run time).
+pub fn all() -> Arc<[Arc<Info>]> {
+    if let Some(list) = LIST.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        return Arc::clone(list);
     }
-    let mut list = LIST.write().unwrap_or_else(|e| e.into_inner());
-    list.get_or_insert_with(|| Box::leak(desktop().iter().collect::<Vec<_>>().into_boxed_slice()))
+    let mut guard = LIST.write().unwrap_or_else(|e| e.into_inner());
+    Arc::clone(guard.get_or_insert_with(|| Arc::from(desktop().to_vec().into_boxed_slice())))
+}
+
+fn overlay_tokens(tokens: [Map<String, Value>; 2]) -> [Map<String, Value>; 2] {
+    let [light, dark] = tokens;
+    let over = |m: usize, own: Map<String, Value>| {
+        let mut full = desktop()[0].tokens()[m].clone();
+        full.extend(own.into_iter().filter(|(_, v)| v.as_str().and_then(rune::color::hex).is_some()));
+        full
+    };
+    [over(0, light), over(1, dark)]
 }
 
 /// Adds theme `id` (or replaces the one with that id, keeping its place, so its index stays
@@ -98,26 +110,72 @@ pub fn all() -> &'static [&'static Info] {
 /// tokens it changes. A change moves [`generation`], so the colours built for the old tokens
 /// go and a hot-reloaded theme repaints at once.
 pub fn register(id: &str, name: &str, tokens: [Map<String, Value>; 2]) {
-    let [light, dark] = tokens;
-    // Only colours: a token that doesn't read as one keeps OpenCode's, so a theme can't break
-    // the palette.
-    let over = |m: usize, own: Map<String, Value>| {
-        let mut full = desktop()[0].tokens()[m].clone();
-        full.extend(own.into_iter().filter(|(_, v)| v.as_str().and_then(rune::color::hex).is_some()));
-        full
-    };
-    let tokens = [over(0, light), over(1, dark)];
-    let mut list: Vec<&'static Info> = all().to_vec();
+    let tokens = overlay_tokens(tokens);
+    let mut guard = LIST.write().unwrap_or_else(|e| e.into_inner());
+    let mut list: Vec<Arc<Info>> = guard
+        .as_ref()
+        .map(|s| s.to_vec())
+        .unwrap_or_else(|| desktop().to_vec());
     let at = list.iter().position(|t| t.id == id);
     if at.is_some_and(|i| list[i].name == name && *list[i].tokens() == tokens) {
         return;
     }
-    let info: &'static Info = Box::leak(Box::new(Info { id: id.to_owned(), name: name.to_owned(), tokens: Tokens::Given(tokens) }));
+    let info = Arc::new(Info { id: id.to_owned(), name: name.to_owned(), plugin_owned: false, tokens: Tokens::Given(tokens) });
     match at {
         Some(i) => list[i] = info,
         None => list.push(info),
     }
-    *LIST.write().unwrap_or_else(|e| e.into_inner()) = Some(Box::leak(list.into_boxed_slice()));
+    *guard = Some(Arc::from(list.into_boxed_slice()));
+    GENERATION.fetch_add(1, Ordering::Relaxed);
+}
+
+/// One plugin-contributed theme registration: `(id, display_name, [light_tokens, dark_tokens])`.
+pub type PluginThemeEntry = (String, String, [Map<String, Value>; 2]);
+
+/// Reconciles all plugin-owned themes against `entries`, adding/updating present themes and
+/// removing any whose plugin was disabled, unloaded, or withdrew its contribution. Moves
+/// [`generation`] only when the resolved set changes.
+pub fn sync_plugin_themes(entries: Vec<PluginThemeEntry>) {
+    let resolved: Vec<PluginThemeEntry> = entries
+        .into_iter()
+        .map(|(id, name, tokens)| (id, name, overlay_tokens(tokens)))
+        .collect();
+    let mut guard = LIST.write().unwrap_or_else(|e| e.into_inner());
+    let current: Vec<Arc<Info>> = guard
+        .as_ref()
+        .map(|s| s.to_vec())
+        .unwrap_or_else(|| desktop().to_vec());
+    let existing_plugins: Vec<&Arc<Info>> = current.iter().filter(|t| t.plugin_owned).collect();
+    let unchanged = existing_plugins.len() == resolved.len()
+        && existing_plugins
+            .iter()
+            .zip(resolved.iter())
+            .all(|(old, (id, name, toks))| old.id == *id && old.name == *name && *old.tokens() == *toks);
+    if unchanged {
+        return;
+    }
+    let mut next: Vec<Arc<Info>> = current.into_iter().filter(|t| !t.plugin_owned).collect();
+    for (id, name, toks) in resolved {
+        next.push(Arc::new(Info { id, name, plugin_owned: true, tokens: Tokens::Given(toks) }));
+    }
+    *guard = Some(Arc::from(next.into_boxed_slice()));
+    GENERATION.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Removes all plugin-owned themes contributed by `plugin_id` (keyed `"<plugin_id>:*"`).
+pub fn unregister_plugin(plugin_id: &str) {
+    let prefix = format!("{plugin_id}:");
+    let mut guard = LIST.write().unwrap_or_else(|e| e.into_inner());
+    let Some(current) = guard.as_ref() else { return };
+    if !current.iter().any(|t| t.plugin_owned && t.id.starts_with(&prefix)) {
+        return;
+    }
+    let next: Vec<Arc<Info>> = current
+        .iter()
+        .filter(|t| !(t.plugin_owned && t.id.starts_with(&prefix)))
+        .cloned()
+        .collect();
+    *guard = Some(Arc::from(next.into_boxed_slice()));
     GENERATION.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -139,8 +197,10 @@ thread_local! {
 }
 
 /// The theme `palette::pal` paints with on this thread, as an index into [`all`].
+/// Falls back to the default theme (0) if the previously active plugin theme was removed.
 pub fn active() -> usize {
-    ACTIVE.with(Cell::get)
+    let idx = ACTIVE.with(Cell::get);
+    if idx < all().len() { idx } else { 0 }
 }
 
 pub fn set_active(id: &str) {
@@ -164,7 +224,8 @@ pub fn set_raised_contrast(on: bool) {
 /// `base` (the default theme's JSON) with theme `i`'s tokens laid over both modes (the default's
 /// are its code colours alone), or None when `base` has no modes to lay them over.
 pub fn json(i: usize, base: &str) -> Option<String> {
-    let t = all().get(i)?;
+    let list = all();
+    let t = list.get(i)?;
     let mut v: Value = serde_json::from_str(base).ok()?;
     v["name"] = Value::String(t.name.clone());
     for (m, tokens) in ["light", "dark"].into_iter().zip(t.tokens()) {

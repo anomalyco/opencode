@@ -216,7 +216,7 @@ fn contents_region(s: &App, p: &Pal, top: f32, surface: f32, peek_shown: bool) -
         format!("{:?}", chrome()),
         opencode_i18n::locale().id(),
         crate::plugin_host::surfaces_version(s),
-        crate::plugin_host::ui::tooltip::slot_version_any(s, &["slot:sidebar.section:", "titlebar:"]),
+        crate::plugin_host::ui::tooltip::slot_version_any(s, &["slot:sidebar.header:", "slot:sidebar.section:", "titlebar:"]),
         crate::keymap::overrides::version(),
         surface.to_bits(),
         peek_shown,
@@ -233,6 +233,11 @@ fn contents(s: &App, p: &Pal, top: f32, peek_shown: bool) -> El {
         .matched(super::titlebar::NAV_NEW).matched_crop().motion(GLIDE)
         .on_press_tx(|s: &mut App, tx: &mut Tx| s.new_session(tx))
         .on_secondary_press(|s: &mut App, press, tx| crate::recently_closed::open(s, press, tx));
+    let header_slots = crate::plugin_host::sidebar_header_slots(s, p);
+    let has_native_header = chrome.sidebar_header();
+    let header_in_row = has_native_header && !header_slots.is_empty();
+    let header_standalone = !has_native_header && !header_slots.is_empty();
+    let mut header_slots_iter = Some(header_slots);
     col()
         .w_full()
         .grow(1.0)
@@ -243,7 +248,7 @@ fn contents(s: &App, p: &Pal, top: f32, peek_shown: bool) -> El {
         .pb(10.0)
         // Shares the session header's 48px centre line with the traffic lights; drags the window.
         // A titlebar row above holds the toggle instead (`titlebar.tsx` on Windows).
-        .children(chrome.sidebar_header().then(|| {
+        .children(has_native_header.then(|| {
             row()
                 .key("sidebar-header")
                 .w_full()
@@ -259,8 +264,26 @@ fn contents(s: &App, p: &Pal, top: f32, peek_shown: bool) -> El {
                 // further into its slot than the sidebar's icons sit into their rows (`-ms-0.5`).
                 .children(cfg!(target_os = "linux").then(|| crate::app_menu::button(s, p).ml(-2.0)))
                 .child(spacer())
+                .children(header_in_row.then(|| {
+                    row()
+                        .key("plugin-sidebar-header")
+                        .gap(4.0)
+                        .center_y()
+                        .no_window_drag()
+                        .children(header_slots_iter.take().unwrap_or_default())
+                }))
                 // The toggle floats above (see `sidebar_toggle`); its slot keeps the row's shape.
                 .child(el().key("toggle-slot").size(28.0, 28.0))
+        }))
+        .children(header_standalone.then(|| {
+            row()
+                .key("plugin-sidebar-header")
+                .w_full()
+                .min_h(28.0)
+                .mb(4.0)
+                .gap(4.0)
+                .center_y()
+                .children(header_slots_iter.take().unwrap_or_default())
         }))
         .child(col().key("actions").w_full().gap(3.0).children(actions(s, p, home, new)))
         .children({

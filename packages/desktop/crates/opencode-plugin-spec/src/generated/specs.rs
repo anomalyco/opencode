@@ -342,17 +342,51 @@ pub struct ThemeSeeds {
 }
 impl_record!(ThemeSeeds, ["neutral", "primary", "success", "warning", "error", "info", "interactive", "diffAdd", "diffDelete"], [], []);
 
+/// Direct v2 palette colors for a theme variant, as `#RRGGBB` or `#RRGGBBAA` strings.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct ThemePalette {
+    /// Base neutral surface color.
+    pub neutral: String,
+    /// Primary foreground text and icon ink.
+    pub ink: String,
+    /// Primary brand and accent color.
+    pub primary: String,
+    /// Success status color.
+    pub success: String,
+    /// Warning status color.
+    pub warning: String,
+    /// Error and danger status color.
+    pub error: String,
+    /// Informational status color.
+    pub info: String,
+    /// Optional accent override.
+    pub accent: Option<String>,
+    /// Optional interactive/link ink override.
+    pub interactive: Option<String>,
+    /// Optional diff addition color.
+    pub diff_add: Option<String>,
+    /// Optional diff deletion color.
+    pub diff_delete: Option<String>,
+}
+impl_record!(ThemePalette, ["neutral", "ink", "primary", "success", "warning", "error", "info", "accent", "interactive", "diffAdd", "diffDelete"], [], []);
+
 /// One color scheme of a theme.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct ThemeVariant {
     /// The seed colors.
-    pub seeds: ThemeSeeds,
+    pub seeds: Option<ThemeSeeds>,
+    /// Direct palette colors (alternative or complement to `seeds`).
+    pub palette: Option<ThemePalette>,
     /// Exact values for single tokens of the app's theme file format.
     pub overrides: Option<BTreeMap<String, String>>,
+    /// Exact values for v2 theme tokens.
+    pub v2_overrides: Option<BTreeMap<String, String>>,
 }
-impl_record!(ThemeVariant, ["seeds", "overrides"], [], []);
+impl_record!(ThemeVariant, ["seeds", "palette", "overrides", "v2Overrides"], [], []);
 
 /// A color theme, listed in Settings › Appearance as `<plugin>:<id>`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -472,5 +506,7 @@ pub struct WindowSpec {
     pub frameless: Option<bool>,
     /// Transparent window background for HUDs and floating islands. Defaults to `false`.
     pub transparent: Option<bool>,
+    /// Passes pointer events through the window to windows underneath (passive HUD overlays). Defaults to `false`.
+    pub click_through: Option<bool>,
 }
-impl_record!(WindowSpec, ["id", "title", "width", "height", "minWidth", "minHeight", "resizable", "alwaysOnTop", "frameless", "transparent"], ["render", "onClose"], []);
+impl_record!(WindowSpec, ["id", "title", "width", "height", "minWidth", "minHeight", "resizable", "alwaysOnTop", "frameless", "transparent", "clickThrough"], ["render", "onClose"], []);

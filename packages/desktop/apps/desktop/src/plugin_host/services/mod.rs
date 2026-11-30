@@ -29,7 +29,7 @@ pub(crate) mod session_peer;
 pub mod store;
 pub(crate) mod tabs;
 pub mod timeline;
-mod ui;
+pub(crate) mod ui;
 mod updater;
 pub mod video;
 mod watch;
@@ -54,7 +54,6 @@ pub use i18n::locale_changed;
 pub use session::session_version;
 pub(crate) use session::CachedUsage;
 pub use store::store_version;
-pub use ui::panel_state as ui_panel_state;
 pub use watch::{fire_watched, sync_editor_watches};
 pub(crate) use watch::SessionInputs;
 
@@ -337,7 +336,20 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
         Dep::Popover(plugin, id) => app.plugins.overlay.popover_open(plugin, id).hash(&mut h),
         Dep::Flyout(plugin) => app.plugins.overlay.flyout_row(plugin).hash(&mut h),
         Dep::Dialog(plugin, id) => app.plugins.dialog.as_ref().is_some_and(|o| *o.plugin == **plugin && o.id == *id).hash(&mut h),
+        Dep::AnyDialog => ui::any_dialog_open(app).hash(&mut h),
         Dep::Panel(plugin, panel) => ui::panel_state(app, plugin, panel, app.active_session_id().unwrap_or_default()).hash(&mut h),
+        Dep::SideWidth => {
+            let laid_w = app.kernel.slots.get(&crate::panels::SIDE).laid_w.get();
+            app.side_width(laid_w).to_bits().hash(&mut h);
+        }
+        Dep::StoredPanels(sid) => {
+            let root = app.panel_root(sid);
+            if let Some(st) = app.kernel.slots.get(&crate::panels::SIDE).sessions.get(root) {
+                st.tab_state.tabs.all.hash(&mut h);
+            }
+        }
+        Dep::LayoutScroll(plugin, key) => ui::scroll_version(app, plugin, key).hash(&mut h),
+        Dep::SplitPane(key) => super::ui::split_pane::dep_version(app, key).hash(&mut h),
         Dep::Narrow => ui::narrow(app).hash(&mut h),
         Dep::Locale => opencode_i18n::locale().id().hash(&mut h),
         Dep::ReducedMotion => (*app.appearance_state.reduced_motion).hash(&mut h),

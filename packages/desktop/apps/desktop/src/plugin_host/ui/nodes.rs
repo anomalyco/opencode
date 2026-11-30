@@ -33,6 +33,10 @@ pub fn all() -> Vec<HostNode> {
         ui_nodes::node("flyoutRow", flyout_row),
         ui_nodes::node("dialogHeader", dialog_header),
         ui_nodes::node("tooltip", super::tooltip::node),
+        ui_nodes::node("dragItem", super::dnd::drag_item),
+        ui_nodes::node("dropZone", super::dnd::drop_zone),
+        ui_nodes::node("splitPane", super::split_pane::node),
+        ui_nodes::node("code", super::code_node::node),
         ui_nodes::node("markdown", markdown),
         ui_nodes::node("genUi", gen_ui),
     ]);

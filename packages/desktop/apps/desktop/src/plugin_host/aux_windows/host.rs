@@ -250,6 +250,7 @@ pub(super) struct SpawnParams {
     pub always_on_top: bool,
     pub frameless: bool,
     pub transparent: bool,
+    pub click_through: bool,
     pub position: Option<(f64, f64)>,
     pub theme: String,
     pub scheme: crate::settings::Scheme,
@@ -318,6 +319,7 @@ pub(super) fn spawn_os_window(params: SpawnParams) -> (WindowHandle, AppHandle<A
         always_on_top,
         frameless,
         transparent,
+        click_through,
         position,
         theme,
         scheme,
@@ -378,6 +380,7 @@ pub(super) fn spawn_os_window(params: SpawnParams) -> (WindowHandle, AppHandle<A
     }
     spec.options.borderless = frameless;
     spec.options.transparent = transparent;
+    spec.options.click_through = click_through;
     spec.options.always_on_top = always_on_top;
     spec.options.resizable = resizable;
     spec.options.min_size = Some((

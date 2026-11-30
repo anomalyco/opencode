@@ -109,6 +109,16 @@ string_enum! {
         AvatarText = "avatar-text",
         /// The hairline inside a tile's edge.
         AvatarRing = "avatar-ring",
+        /// Markdown heading text color.
+        MarkdownHeading = "markdown-heading",
+        /// Markdown bold/strong text color.
+        MarkdownStrong = "markdown-strong",
+        /// Markdown italic/emphasis text color.
+        MarkdownEmph = "markdown-emph",
+        /// Markdown blockquote text color.
+        MarkdownQuote = "markdown-quote",
+        /// Markdown inline code text color.
+        MarkdownCode = "markdown-code",
     }
 }
 
@@ -121,6 +131,7 @@ impl SemanticToken {
             Self::BgBase | Self::BgWeak | Self::BgStrong => "background",
             Self::BorderStrong | Self::BorderBase | Self::BorderWeak | Self::BorderFocus => "border",
             Self::IconStrong | Self::IconBase | Self::IconWeak | Self::IconWeaker | Self::IconOnAccent => "icon",
+            Self::MarkdownHeading | Self::MarkdownStrong | Self::MarkdownEmph | Self::MarkdownQuote | Self::MarkdownCode => "markdown",
             Self::StatusSuccess | Self::StatusWarning | Self::StatusDanger | Self::StatusInfo | Self::StatusSuccessBg | Self::StatusWarningBg | Self::StatusDangerBg | Self::StatusInfoBg | Self::StatusDangerStrong => "status",
             Self::Surface1 | Self::Surface2 | Self::Surface3 | Self::Surface4 | Self::SurfaceHover | Self::SurfacePress | Self::SurfaceSelected | Self::SurfaceInverse => "surface",
             Self::TextStrong | Self::TextBase | Self::TextWeak | Self::TextWeaker | Self::TextMuted | Self::TextFaint | Self::TextChrome | Self::TextOnAccent | Self::TextInteractive => "text",

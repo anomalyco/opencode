@@ -269,6 +269,7 @@ This plugin's modal dialogs and host prompt helpers. Halves: window.
 | `:Open` | `(id: string, data: { [string]: any }?) -> ()` | Opens a dialog, closing any other of this plugin's. |
 | `:Close` | `() -> ()` | Closes this plugin's open dialog. |
 | `:IsOpen` | `(id: string) -> boolean` | Whether a dialog is open. |
+| `:AnyOpen` | `() -> boolean` | Whether any modal dialog (host or plugin) is currently open. Since 1.15. |
 | `:ConfirmAsync` | `(opts: DialogConfirmSpec) -> boolean` | Opens a confirmation dialog and yields until the user confirms (true) or cancels/dismisses (false). Yields. Since 1.14. |
 | `:AlertAsync` | `(opts: DialogAlertSpec) -> ()` | Opens an alert dialog and yields until dismissed. Yields. Since 1.14. |
 | `:PromptAsync` | `(opts: DialogPromptSpec) -> string?` | Opens a text prompt dialog and yields until submitted (the entered text) or cancelled (nil). Yields. Since 1.14. |
@@ -293,7 +294,7 @@ The app's own menus. Halves: window.
 
 | Member | Type | Description |
 |---|---|---|
-| `:OpenAsync` | `(spec: MenuOpenSpec) -> string?` | Opens a menu beside an element and yields until it closes. Returns the picked item's id, or nil. Yields. |
+| `:OpenAsync` | `(spec: MenuOpenSpec) -> string?` | Opens a menu beside an element or at window coordinates (with optional nested submenus) and yields until it closes. Returns the picked item's id, or nil. Yields. |
 
 ### Layout
 
@@ -301,10 +302,16 @@ Panels, settings and drafts in this window. Halves: window.
 
 | Member | Type | Description |
 |---|---|---|
-| `:OpenPanel` | `(panelId: string, options: OpenPanelOptions?) -> ()` | Opens or selects one of this plugin's panels. |
-| `:TogglePanel` | `(panelId: string, options: OpenPanelOptions?) -> ()` | Opens a panel, or closes it when it shows. |
-| `:ClosePanel` | `(panelId: string, options: OpenPanelOptions?) -> ()` | Closes a panel's tab. |
-| `:PanelState` | `(panelId: string, sessionId: string?) -> PanelState` | Where a panel is in a session. Defaults to the routed session. |
+| `:OpenPanel` | `(panelId: string, options: OpenPanelOptions?) -> ()` | Opens or selects one of this plugin's panels, or another plugin's via `<pluginId>:<panelId>`. |
+| `:TogglePanel` | `(panelId: string, options: OpenPanelOptions?) -> ()` | Opens a panel, or closes it when it shows. Accepts own `panelId` or `<pluginId>:<panelId>`. |
+| `:ClosePanel` | `(panelId: string, options: OpenPanelOptions?) -> ()` | Closes a panel's tab. Accepts own `panelId` or `<pluginId>:<panelId>`. |
+| `:HidePanel` | `(panelId: string, options: OpenPanelOptions?) -> ()` | Hides the side or bottom panel region showing `panelId` without closing its tab. Since 1.15. |
+| `:PanelState` | `(panelId: string, sessionId: string?) -> PanelState` | Where a panel is in a session. Defaults to the routed session. Accepts own `panelId` or `<pluginId>:<panelId>`. |
+| `:SideWidth` | `() -> number` | The side panel region's current width in logical points. Since 1.15. |
+| `:ResizeSide` | `(width: number) -> ()` | Resizes the side panel region to `width` in logical points (clamped to valid panel width bounds). Since 1.15. |
+| `:StoredPanels` | `(sessionId: string?) -> { string }` | Lists stored panel tab keys (`<plugin>:<tab>`) for the session. Defaults to the routed session. Since 1.15. |
+| `:ScrollGet` | `(key: string) -> number?` | Returns the in-memory per-window scroll offset stored under `key` (not persisted across app restarts), or nil if unset. Since 1.15. |
+| `:ScrollSet` | `(key: string, offset: number) -> ()` | Stores an in-memory per-window scroll offset `offset` (>= 0) under `key` (not persisted across app restarts). Since 1.15. |
 | `:OpenSettings` | `(pageId: string?) -> ()` | Opens Settings at one of this plugin's pages, or at the top. |
 | `:NewDraft` | `(directory: string, prompt: string?) -> ()` | Opens a new session's draft in a folder, with a prompt typed in. |
 | `:OpenDraft` | `(spec: DraftSpec) -> ()` | Opens a new session's draft in a folder on a listed server, with a prompt typed in. Does nothing while the server is not listed. |
@@ -735,6 +742,10 @@ Inline draft line comments unified with the host's code and diff comment store. 
 | `ui.flyoutRow(props: UiFlyoutRowProps) -> UiNode` | control | [`UiFlyoutRowProps`](#uiflyoutrowprops) | A popover row that opens a nested popover. |
 | `ui.dialogHeader(props: UiDialogHeaderProps) -> UiNode` | control | [`UiDialogHeaderProps`](#uidialogheaderprops) | The app's dialog header: title, description and close button. Its close button closes this plugin's dialog, as Esc does. |
 | `ui.tooltip(props: UiTooltipProps, children: { UiNode }) -> UiNode` | control | [`UiTooltipProps`](#uitooltipprops) | Wraps `children[1]` (trigger) and shows rich `UiNode` `children[2]` in a floating tooltip surface while hovered or while `open` is true. Since 1.14. |
+| `ui.dragItem(props: UiDragItemProps, children: { UiNode }?) -> UiNode` | control | [`UiDragItemProps`](#uidragitemprops) | Wraps children as a draggable item matched to `ui.dropZone` targets in the same `group`. Since 1.15. |
+| `ui.dropZone(props: UiDropZoneProps, children: { UiNode }?) -> UiNode` | control | [`UiDropZoneProps`](#uidropzoneprops) | Drop target accepting items from `ui.dragItem` sources in the same `group`, with before/inside/after placement. Since 1.15. |
+| `ui.splitPane(props: UiSplitPaneProps, children: { UiNode }) -> UiNode` | layout | [`UiSplitPaneProps`](#uisplitpaneprops) | Two panes separated by a pointer- and keyboard-resizable divider. Since 1.15. |
+| `ui.code(props: UiCodeProps) -> UiNode` | native | [`UiCodeProps`](#uicodeprops) | An inline syntax-highlighted code snippet without requiring a workspace file. Since 1.15. |
 | `ui.markdown(props: UiMarkdownProps) -> UiNode` | native | [`UiMarkdownProps`](#uimarkdownprops) | Markdown, as the timeline draws a reply. |
 | `ui.virtualList(props: UiVirtualListProps) -> UiNode` | native | [`UiVirtualListProps`](#uivirtuallistprops) | A long list that builds only its visible rows. |
 | `ui.terminalSurface(props: UiTerminalSurfaceProps) -> UiNode` | native | [`UiTerminalSurfaceProps`](#uiterminalsurfaceprops) | A terminal. |
@@ -756,6 +767,7 @@ Heavy engines stay native in the host. Luau composes them as opaque nodes and dr
 
 | Node | Engine | Stays native | Moves to Luau |
 |---|---|---|---|
+| `ui.code` | Code view syntax highlighter | Tokenizing, theme color mapping, line numbers and optional wrapping | Code text, language, wrapping and display limits |
 | `ui.markdown` | Markdown renderer with Mermaid diagrams | Parsing and AST caching, paragraph shaping, code fences, Mermaid layout | What to show, streaming state, highlights |
 | `ui.virtualList` | Virtualized rows | Viewport windowing, height cache, scroll anchoring, incremental mounting | Row count, version and each row's content |
 | `ui.terminalSurface` | Terminal emulator over the server's PTY stream | VT parsing, scrollback, cell grid, IME and key encoding, the PTY stream | Tabs and their titles, commands, the + menu row, the narrow view |
@@ -828,6 +840,11 @@ A `Color` is one of these tokens, or `ui.hex("#RRGGBB")`. The host resolves toke
 | `avatar-purple` | avatar | A letter tile's fill, the eighth of eight. |
 | `avatar-text` | avatar | The letter on a tile. |
 | `avatar-ring` | avatar | The hairline inside a tile's edge. |
+| `markdown-heading` | markdown | Markdown heading text color. Falls back to `text-strong` on older hosts. Since 1.15. |
+| `markdown-strong` | markdown | Markdown bold/strong text color. Falls back to `text-strong` on older hosts. Since 1.15. |
+| `markdown-emph` | markdown | Markdown italic/emphasis text color. Falls back to `text-base` on older hosts. Since 1.15. |
+| `markdown-quote` | markdown | Markdown blockquote text color. Falls back to `text-weak` on older hosts. Since 1.15. |
+| `markdown-code` | markdown | Markdown inline code text color. Falls back to `text-interactive` on older hosts. Since 1.15. |
 
 ## Enums
 
@@ -958,6 +975,7 @@ A fixed place in the app's shell that a slot fills.
 | `"session.message.footer"` | Rendered beneath each assistant turn in the session timeline. Receives `{ sessionId, messageId, model?, provider?, inputTokens, outputTokens, reasoningTokens, cacheReadTokens, cacheWriteTokens, cost, steps, completed }`. Since 1.14. |
 | `"session.message.menu"` | Custom rows appended to a timeline message's action and context menu. Receives `{ sessionId, messageId, role, text }`. Since 1.14. |
 | `"sidebar.section"` | Rendered as a custom section in the left navigation sidebar. Receives `{ server?, directory? }`. Since 1.14. |
+| `"sidebar.header"` | Compact action area in the left navigation sidebar header. Receives `{ server?, directory? }`. Since 1.15. |
 | `"window.overlay"` | A full-window overlay layer drawn above window chrome (for splash screens, HUDs and visual effects). Receives `{ server?, directory?, sessionId? }`. Since 1.14. |
 
 ### HostSettingsPage
@@ -1118,6 +1136,7 @@ A button's look, as the app's own buttons.
 | `"ghost-muted"` | A ghost button with a muted label. |
 | `"outline"` | A bordered button. |
 | `"danger"` | A destructive action. |
+| `"submit"` | Primary form submission button. Since 1.15. |
 
 ### ControlSize
 
@@ -1420,8 +1439,39 @@ A dialog's size: one of Desktop's four presets, each clamped to the window.
 | `"tall"` | A short form that reveals a list under a choice: 480 points wide, as tall as its content up to 600 points, its top edge kept so that it only grows downward. Since 1.11. |
 | `"large"` | Palettes, pickers and lists: 680 by 600 points. |
 | `"x-large"` | Long documents and settings-like panels: 880 by 680 points. |
+| `"fullscreen"` | Full-viewport dialog inset 16 points from each window edge. Since 1.15. |
 | `"small"` | Deprecated: the same as `normal`. |
 | `"medium"` | Deprecated: the same as `normal`. |
+
+### OpenPanelMode
+
+How `Layout:OpenPanel` places or activates a panel tab.
+
+| Value | Meaning |
+|---|---|
+| `"open"` | Opens or focuses the tab, replacing any preview tab. The default. Since 1.15. |
+| `"preview"` | Opens the tab as a transient preview tab. Since 1.15. |
+| `"append"` | Appends the tab without replacing a preview tab. Since 1.15. |
+| `"select"` | Adds the tab at the strip's end if missing without replacing a preview tab, selects it, and shows its pane. Since 1.15. |
+
+### DropPlacement
+
+Where a dragged item lands relative to a `ui.dropZone`.
+
+| Value | Meaning |
+|---|---|
+| `"before"` | Near the leading/top edge of the drop zone. Since 1.15. |
+| `"inside"` | Inside the middle area of the drop zone. Since 1.15. |
+| `"after"` | Near the trailing/bottom edge of the drop zone. Since 1.15. |
+
+### SplitDirection
+
+Orientation of a `ui.splitPane`.
+
+| Value | Meaning |
+|---|---|
+| `"horizontal"` | Side-by-side panes split by a vertical divider. The default. Since 1.15. |
+| `"vertical"` | Stacked top-and-bottom panes split by a horizontal divider. Since 1.15. |
 
 ### DialogLayer
 
@@ -1763,6 +1813,12 @@ What a handler receives.
 | `dx` | `number?` | Horizontal scroll delta in logical points. Since 1.14. |
 | `dy` | `number?` | Vertical scroll delta in logical points. Since 1.14. |
 | `precise` | `boolean?` | True for trackpad/pixel-precise scroll deltas. Since 1.14. |
+| `keyName` | `string?` | Matched key or chord name for `ui.frame` `onKey`. Since 1.15. |
+| `data` | `string?` | Drag-and-drop payload string for `ui.dragItem` and `ui.dropZone`. Since 1.15. |
+| `group` | `string?` | Drag-and-drop group name for `ui.dragItem` and `ui.dropZone`. Since 1.15. |
+| `placement` | `DropPlacement?` | Drop placement (`before`, `inside`, or `after`) for `ui.dropZone`. Since 1.15. |
+| `size` | `number?` | Updated first-pane size in logical points for `ui.splitPane` `onResize`. Since 1.15. |
+| `cancelled` | `boolean?` | True when a drag gesture ended via cancellation (Escape or focus loss). Since 1.15. |
 
 ### Editor
 
@@ -1887,8 +1943,9 @@ Also takes every field of [`UiBoxProps`](#uiboxprops).
 | `borderSides` | `{ number }?` | Per-side border widths in points: `{ top, right, bottom, left }`. Overrides `borderWidth`. |
 | `focusReturn` | `string?` | The key of the element that takes focus when this frame leaves while focus is on it or inside it: one view of a popover handing focus to the control that leads back to it. That element, or its first focusable child; nothing happens when none shows. Since 1.7. |
 | `focusGroup` | `boolean?` | One Tab stop for the focusable controls inside, which the arrow keys move between, as a roving `tabindex` does: Up and Down with `role` `list`, `listbox`, `menu` or `tree`, Left and Right as well otherwise. Home and End go to the ends; a `list` or `tree` stops at its ends, the others wrap. In a `list`, `listbox`, `menu`, `tree` or `tablist`, typing moves to the first control whose label starts with it. Space presses the focused control, and in a list Return does too. Since 1.7. |
-| `keys` | `{ string }?` | Keys `onKey` takes while focus is on the frame or inside it, outside a text field, pressed with no modifier: any of `Enter`, `Escape`, `ArrowUp`, `ArrowDown`, `ArrowLeft`, `ArrowRight`, `Home`, `End`, `PageUp`, `PageDown`, `Delete` and `Backspace`. A key it takes does nothing else there: Return in a `focusGroup` list then no longer presses the focused control. Since 1.7. |
-| `onKey` | `UiHandler?` | Runs as a key `keys` names is pressed, with its name in `event.keyName`. Since 1.7. |
+| `keys` | `{ string }?` | Keys or modifier chords `onKey` takes while focus is on the frame or inside it, outside a text field: unmodified keys (`Enter`, `Escape`, `ArrowUp`, `ArrowDown`, `ArrowLeft`, `ArrowRight`, `Home`, `End`, `PageUp`, `PageDown`, `Delete`, `Backspace`) or modified chords (`alt+ArrowUp`, `shift+ArrowLeft`, `mod+Enter`, etc.). A key it takes does nothing else there. Since 1.7. |
+| `onKey` | `UiHandler?` | Runs as a key or chord `keys` names is pressed, with its name in `event.keyName`. Since 1.7. |
+| `onContextMenu` | `UiHandler?` | Runs on secondary click (right-click) with window coordinates `{ x, y }`. Since 1.15. |
 
 ### UiTextProps
 
@@ -2376,6 +2433,62 @@ Also takes every field of [`UiLayoutProps`](#uilayoutprops).
 | `gap` | `number?` | Distance from the trigger in points. Defaults to 6. Since 1.14. |
 | `open` | `boolean?` | Keeps the rich tooltip open while true, regardless of pointer hover. Since 1.14. |
 | `disabled` | `boolean?` | Suppresses hover opening while true. Since 1.14. |
+
+### UiDragItemProps
+
+`ui.dragItem` props: wraps children as a draggable item for matching `ui.dropZone` targets.
+
+Also takes every field of [`UiLayoutProps`](#uilayoutprops).
+
+| Field | Type | Description |
+|---|---|---|
+| `group` | `string` | Drag group name matched against `ui.dropZone` targets. Since 1.15. |
+| `data` | `string` | Opaque string payload delivered to `onDragStart`, `onDragOver`, `onDrop`, and `onDragEnd`. Since 1.15. |
+| `label` | `string?` | Optional short display label shown in the drag ghost pill; when omitted, a compact grip indicator is shown instead of raw `data`. Since 1.15. |
+| `disabled` | `boolean?` | Disables dragging when true. Since 1.15. |
+| `onDragStart` | `UiHandler?` | Runs when a drag gesture crosses the drag threshold, with `{ group, data, x, y }`. Since 1.15. |
+| `onDragEnd` | `UiHandler?` | Runs when the drag ends or cancels, with `{ group, data, cancelled }`. Since 1.15. |
+
+### UiDropZoneProps
+
+`ui.dropZone` props: accepts items dragged from matching `ui.dragItem` sources.
+
+Also takes every field of [`UiLayoutProps`](#uilayoutprops).
+
+| Field | Type | Description |
+|---|---|---|
+| `group` | `string` | Drag group name accepted by this drop zone. Since 1.15. |
+| `disabled` | `boolean?` | Disables drop targeting when true. Since 1.15. |
+| `onDragOver` | `UiHandler?` | Runs as a compatible item drags over this zone, with `{ data, group, placement, x, y }`. Since 1.15. |
+| `onDrop` | `UiHandler?` | Runs when a compatible item drops onto this zone, with `{ data, group, placement }`. Since 1.15. |
+
+### UiSplitPaneProps
+
+`ui.splitPane(props, { first, second })` props: two panes separated by a pointer- and keyboard-resizable divider.
+
+Also takes every field of [`UiLayoutProps`](#uilayoutprops).
+
+| Field | Type | Description |
+|---|---|---|
+| `dir` | `SplitDirection?` | Split orientation: `horizontal` (default, left/right) or `vertical` (top/bottom). Since 1.15. |
+| `size` | `number?` | First pane size in logical points. Since 1.15. |
+| `minSize` | `number?` | Minimum first pane size in logical points. Defaults to 80. Since 1.15. |
+| `maxSize` | `number?` | Maximum first pane size in logical points. Since 1.15. |
+| `onResize` | `UiHandler?` | Runs as the divider moves or resizes via Shift+Arrow, with `{ size }`. Since 1.15. |
+
+### UiCodeProps
+
+`ui.code` props: inline syntax-highlighted code snippet without requiring a workspace file.
+
+Also takes every field of [`UiLayoutProps`](#uilayoutprops).
+
+| Field | Type | Description |
+|---|---|---|
+| `content` | `string` | Source code text to syntax-highlight. Since 1.15. |
+| `language` | `string?` | Language name or file extension (for example `rust`, `ts`, `luau`, `json`). Since 1.15. |
+| `wrap` | `boolean?` | Wraps long lines instead of keeping single-line rows. Defaults to false. Since 1.15. |
+| `lineNumbers` | `boolean?` | Shows a line-number gutter beside each line. Defaults to false. Since 1.15. |
+| `maxLines` | `number?` | Caps visible viewport height to this many lines (scrolling when content exceeds it). Since 1.15. |
 
 ### UiMarkdownProps
 
@@ -2982,14 +3095,17 @@ One entry of a menu.
 | `enabled` | `boolean?` | False shows the item disabled. Defaults to true. |
 | `danger` | `boolean?` | A destructive item. |
 | `checked` | `boolean?` | Shows a check mark. |
+| `children` | `{ MenuEntry }?` | Nested submenu entries opened beside this row. Since 1.15. |
 
 ### MenuOpenSpec
 
-A menu to open beside an element.
+A menu to open beside an element or at window coordinates.
 
 | Field | Type | Description |
 |---|---|---|
-| `anchorKey` | `string` | The `key` of the element it opens beside. |
+| `anchorKey` | `string?` | The `key` of the element it opens beside (optional when `x` and `y` are provided). |
+| `x` | `number?` | Window X coordinate in logical points when opening at a point. Since 1.15. |
+| `y` | `number?` | Window Y coordinate in logical points when opening at a point. Since 1.15. |
 | `items` | `{ MenuEntry }` | Its entries. |
 | `label` | `string?` | Its accessible name. |
 | `side` | `Side?` | The anchor's side. Defaults to below. |
@@ -3017,6 +3133,7 @@ How to open a panel tab.
 | `instance` | `string?` | The tab of an instance panel. |
 | `background` | `boolean?` | Opens the tab without selecting it or switching the narrow-screen view. |
 | `transition` | `Transition?` | How the side region opens. |
+| `mode` | `OpenPanelMode?` | How to place or activate the panel tab (`open`, `preview`, `append`, or `select`). Since 1.15. |
 
 ### Link
 
@@ -3924,14 +4041,34 @@ The seed colors a theme variant generates its scales from, as `#RRGGBB` strings.
 | `diffAdd` | `string` | Added lines. |
 | `diffDelete` | `string` | Deleted lines. |
 
+### ThemePalette
+
+Direct v2 palette colors for a theme variant, as `#RRGGBB` or `#RRGGBBAA` strings.
+
+| Field | Type | Description |
+|---|---|---|
+| `neutral` | `string` | Base neutral surface color. Since 1.15. |
+| `ink` | `string` | Primary foreground text and icon ink. Since 1.15. |
+| `primary` | `string` | Primary brand and accent color. Since 1.15. |
+| `success` | `string` | Success status color. Since 1.15. |
+| `warning` | `string` | Warning status color. Since 1.15. |
+| `error` | `string` | Error and danger status color. Since 1.15. |
+| `info` | `string` | Informational status color. Since 1.15. |
+| `accent` | `string?` | Optional accent override. Since 1.15. |
+| `interactive` | `string?` | Optional interactive/link ink override. Since 1.15. |
+| `diffAdd` | `string?` | Optional diff addition color. Since 1.15. |
+| `diffDelete` | `string?` | Optional diff deletion color. Since 1.15. |
+
 ### ThemeVariant
 
 One color scheme of a theme.
 
 | Field | Type | Description |
 |---|---|---|
-| `seeds` | `ThemeSeeds` | The seed colors. |
+| `seeds` | `ThemeSeeds?` | The seed colors. |
+| `palette` | `ThemePalette?` | Direct palette colors (alternative or complement to `seeds`). Since 1.15. |
 | `overrides` | `{ [string]: string }?` | Exact values for single tokens of the app's theme file format. |
+| `v2Overrides` | `{ [string]: string }?` | Exact values for v2 theme tokens. Since 1.15. |
 
 ### ThemeSpec
 
@@ -4187,6 +4324,7 @@ Options for `Dialog:PromptAsync`.
 | `placeholder` | `string?` | Placeholder text when the field is empty. Since 1.14. |
 | `confirmLabel` | `string?` | Label for the confirm button. Defaults to OK. Since 1.14. |
 | `cancelLabel` | `string?` | Label for the cancel button. Defaults to Cancel. Since 1.14. |
+| `secret` | `boolean?` | Masks entered characters for passwords, tokens, and secrets. Since 1.15. |
 
 ### DialogSelectOption
 
@@ -4197,6 +4335,7 @@ One choice in `Dialog:SelectAsync`.
 | `value` | `string` | The value returned when picked. Since 1.14. |
 | `label` | `string` | The primary label. Since 1.14. |
 | `description` | `string?` | Optional secondary description. Since 1.14. |
+| `group` | `string?` | Optional group heading shown above contiguous options with the same group. Since 1.15. |
 
 ### DialogSelectSpec
 
@@ -4208,6 +4347,7 @@ Options for `Dialog:SelectAsync`.
 | `body` | `string?` | Optional body text. Since 1.14. |
 | `options` | `{ DialogSelectOption }` | The choices to present. Since 1.14. |
 | `value` | `string?` | Initially selected option value. Since 1.14. |
+| `placeholder` | `string?` | Optional filter input placeholder; shows a live search box above the options list when set. Since 1.15. |
 
 ### DiffSummary
 
@@ -4451,6 +4591,7 @@ A floating or auxiliary Rune window contributed with `ctx:AddWindow`.
 | `alwaysOnTop` | `boolean?` | Keep the window above normal windows. Defaults to `false`. |
 | `frameless` | `boolean?` | Borderless window without OS titlebar chrome. Defaults to `false`. |
 | `transparent` | `boolean?` | Transparent window background for HUDs and floating islands. Defaults to `false`. |
+| `clickThrough` | `boolean?` | Passes pointer events through the window to windows underneath (passive HUD overlays). Defaults to `false`. Since 1.15. |
 | `render` | `(view: View, props: WindowProps) -> UiNode?` | Draws the auxiliary window's content. |
 | `onClose` | `(() -> ())?` | Runs when the auxiliary window closes. |
 
@@ -4466,6 +4607,7 @@ Optional placement and chrome overrides for `Windows:Open`.
 | `width` | `number?` | Initial logical content width in points. |
 | `height` | `number?` | Initial logical content height in points. |
 | `alwaysOnTop` | `boolean?` | Overrides always-on-top state when opening. |
+| `clickThrough` | `boolean?` | Overrides click-through passthrough when opening. Since 1.15. |
 
 ### WindowInfo
 

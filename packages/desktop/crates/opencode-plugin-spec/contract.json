@@ -63,7 +63,12 @@
     { "name": "avatar-blue", "group": "avatar", "doc": "A letter tile's fill, the seventh of eight." },
     { "name": "avatar-purple", "group": "avatar", "doc": "A letter tile's fill, the eighth of eight." },
     { "name": "avatar-text", "group": "avatar", "doc": "The letter on a tile." },
-    { "name": "avatar-ring", "group": "avatar", "doc": "The hairline inside a tile's edge." }
+    { "name": "avatar-ring", "group": "avatar", "doc": "The hairline inside a tile's edge." },
+    { "name": "markdown-heading", "group": "markdown", "since": "1.15", "fallback": "text-strong", "doc": "Markdown heading text color." },
+    { "name": "markdown-strong", "group": "markdown", "since": "1.15", "fallback": "text-strong", "doc": "Markdown bold/strong text color." },
+    { "name": "markdown-emph", "group": "markdown", "since": "1.15", "fallback": "text-base", "doc": "Markdown italic/emphasis text color." },
+    { "name": "markdown-quote", "group": "markdown", "since": "1.15", "fallback": "text-weak", "doc": "Markdown blockquote text color." },
+    { "name": "markdown-code", "group": "markdown", "since": "1.15", "fallback": "text-interactive", "doc": "Markdown inline code text color." }
   ],
   "enums": [
     { "name": "Half", "rust": true, "doc": "Which half of a plugin runs the code.", "values": [
@@ -138,6 +143,7 @@
       { "value": "session.message.footer", "since": "1.14", "doc": "Rendered beneath each assistant turn in the session timeline. Receives `{ sessionId, messageId, model?, provider?, inputTokens, outputTokens, reasoningTokens, cacheReadTokens, cacheWriteTokens, cost, steps, completed }`." },
       { "value": "session.message.menu", "since": "1.14", "doc": "Custom rows appended to a timeline message's action and context menu. Receives `{ sessionId, messageId, role, text }`." },
       { "value": "sidebar.section", "since": "1.14", "doc": "Rendered as a custom section in the left navigation sidebar. Receives `{ server?, directory? }`." },
+      { "value": "sidebar.header", "since": "1.15", "doc": "Compact action area in the left navigation sidebar header. Receives `{ server?, directory? }`." },
       { "value": "window.overlay", "since": "1.14", "doc": "A full-window overlay layer drawn above window chrome (for splash screens, HUDs and visual effects). Receives `{ server?, directory?, sessionId? }`." }
     ] },
     { "name": "HostSettingsPage", "rust": true, "doc": "A host settings page a settings page can add a section to.", "values": [
@@ -222,7 +228,8 @@
       { "value": "ghost", "doc": "No fill until hovered." },
       { "value": "ghost-muted", "doc": "A ghost button with a muted label." },
       { "value": "outline", "doc": "A bordered button." },
-      { "value": "danger", "doc": "A destructive action." }
+      { "value": "danger", "doc": "A destructive action." },
+      { "value": "submit", "since": "1.15", "doc": "Primary form submission button." }
     ] },
     { "name": "ControlSize", "rust": true, "doc": "A control's size.", "values": [
       { "value": "small", "doc": "Compact." },
@@ -395,8 +402,24 @@
       { "value": "tall", "since": "1.11", "doc": "A short form that reveals a list under a choice: 480 points wide, as tall as its content up to 600 points, its top edge kept so that it only grows downward." },
       { "value": "large", "doc": "Palettes, pickers and lists: 680 by 600 points." },
       { "value": "x-large", "doc": "Long documents and settings-like panels: 880 by 680 points." },
+      { "value": "fullscreen", "since": "1.15", "doc": "Full-viewport dialog inset 16 points from each window edge." },
       { "value": "small", "doc": "Deprecated: the same as `normal`." },
       { "value": "medium", "doc": "Deprecated: the same as `normal`." }
+    ] },
+    { "name": "OpenPanelMode", "rust": true, "doc": "How `Layout:OpenPanel` places or activates a panel tab.", "values": [
+      { "value": "open", "since": "1.15", "doc": "Opens or focuses the tab, replacing any preview tab. The default." },
+      { "value": "preview", "since": "1.15", "doc": "Opens the tab as a transient preview tab." },
+      { "value": "append", "since": "1.15", "doc": "Appends the tab without replacing a preview tab." },
+      { "value": "select", "since": "1.15", "doc": "Adds the tab at the strip's end if missing without replacing a preview tab, selects it, and shows its pane." }
+    ] },
+    { "name": "DropPlacement", "rust": true, "doc": "Where a dragged item lands relative to a `ui.dropZone`.", "values": [
+      { "value": "before", "since": "1.15", "doc": "Near the leading/top edge of the drop zone." },
+      { "value": "inside", "since": "1.15", "doc": "Inside the middle area of the drop zone." },
+      { "value": "after", "since": "1.15", "doc": "Near the trailing/bottom edge of the drop zone." }
+    ] },
+    { "name": "SplitDirection", "rust": true, "doc": "Orientation of a `ui.splitPane`.", "values": [
+      { "value": "horizontal", "since": "1.15", "doc": "Side-by-side panes split by a vertical divider. The default." },
+      { "value": "vertical", "since": "1.15", "doc": "Stacked top-and-bottom panes split by a horizontal divider." }
     ] },
     { "name": "DialogLayer", "rust": true, "doc": "Which modal overlay layer a plugin dialog sits in.", "values": [
       { "value": "standard", "since": "1.5", "doc": "Standard modal dialog layer, beneath elevated system recovery and server dialogs." },
@@ -564,7 +587,13 @@
       { "name": "meta", "type": "boolean?", "since": "1.14", "doc": "Meta (Command on macOS, Super/Win elsewhere) was held." },
       { "name": "dx", "type": "number?", "since": "1.14", "doc": "Horizontal scroll delta in logical points." },
       { "name": "dy", "type": "number?", "since": "1.14", "doc": "Vertical scroll delta in logical points." },
-      { "name": "precise", "type": "boolean?", "since": "1.14", "doc": "True for trackpad/pixel-precise scroll deltas." }
+      { "name": "precise", "type": "boolean?", "since": "1.14", "doc": "True for trackpad/pixel-precise scroll deltas." },
+      { "name": "keyName", "type": "string?", "since": "1.15", "doc": "Matched key or chord name for `ui.frame` `onKey`." },
+      { "name": "data", "type": "string?", "since": "1.15", "doc": "Drag-and-drop payload string for `ui.dragItem` and `ui.dropZone`." },
+      { "name": "group", "type": "string?", "since": "1.15", "doc": "Drag-and-drop group name for `ui.dragItem` and `ui.dropZone`." },
+      { "name": "placement", "type": "DropPlacement?", "since": "1.15", "doc": "Drop placement (`before`, `inside`, or `after`) for `ui.dropZone`." },
+      { "name": "size", "type": "number?", "since": "1.15", "doc": "Updated first-pane size in logical points for `ui.splitPane` `onResize`." },
+      { "name": "cancelled", "type": "boolean?", "since": "1.15", "doc": "True when a drag gesture ended via cancellation (Escape or focus loss)." }
     ] },
     { "name": "Editor", "kind": "object", "doc": "A host-owned text field's content: typing, IME, selection and undo stay in the host and survive a hot reload.", "members": [
       { "name": "Text", "kind": "method", "sig": "() -> string", "doc": "The field's text." },
@@ -661,8 +690,9 @@
       { "name": "borderSides", "type": "{ number }?", "doc": "Per-side border widths in points: `{ top, right, bottom, left }`. Overrides `borderWidth`." },
       { "name": "focusReturn", "type": "string?", "since": "1.7", "doc": "The key of the element that takes focus when this frame leaves while focus is on it or inside it: one view of a popover handing focus to the control that leads back to it. That element, or its first focusable child; nothing happens when none shows." },
       { "name": "focusGroup", "type": "boolean?", "since": "1.7", "doc": "One Tab stop for the focusable controls inside, which the arrow keys move between, as a roving `tabindex` does: Up and Down with `role` `list`, `listbox`, `menu` or `tree`, Left and Right as well otherwise. Home and End go to the ends; a `list` or `tree` stops at its ends, the others wrap. In a `list`, `listbox`, `menu`, `tree` or `tablist`, typing moves to the first control whose label starts with it. Space presses the focused control, and in a list Return does too." },
-      { "name": "keys", "type": "{ string }?", "since": "1.7", "doc": "Keys `onKey` takes while focus is on the frame or inside it, outside a text field, pressed with no modifier: any of `Enter`, `Escape`, `ArrowUp`, `ArrowDown`, `ArrowLeft`, `ArrowRight`, `Home`, `End`, `PageUp`, `PageDown`, `Delete` and `Backspace`. A key it takes does nothing else there: Return in a `focusGroup` list then no longer presses the focused control." },
-      { "name": "onKey", "type": "UiHandler?", "since": "1.7", "doc": "Runs as a key `keys` names is pressed, with its name in `event.keyName`." }
+      { "name": "keys", "type": "{ string }?", "since": "1.7", "doc": "Keys or modifier chords `onKey` takes while focus is on the frame or inside it, outside a text field: unmodified keys (`Enter`, `Escape`, `ArrowUp`, `ArrowDown`, `ArrowLeft`, `ArrowRight`, `Home`, `End`, `PageUp`, `PageDown`, `Delete`, `Backspace`) or modified chords (`alt+ArrowUp`, `shift+ArrowLeft`, `mod+Enter`, etc.). A key it takes does nothing else there." },
+      { "name": "onKey", "type": "UiHandler?", "since": "1.7", "doc": "Runs as a key or chord `keys` names is pressed, with its name in `event.keyName`." },
+      { "name": "onContextMenu", "type": "UiHandler?", "since": "1.15", "doc": "Runs on secondary click (right-click) with window coordinates `{ x, y }`." }
     ] },
     { "name": "UiTextProps", "kind": "record", "extends": ["UiLayoutProps"], "doc": "Text styling: `ui.text` and `ui.shimmer`.", "fields": [
       { "name": "size", "type": "number?", "doc": "Font size in points. Defaults to 13." },
@@ -933,6 +963,34 @@
       { "name": "gap", "type": "number?", "since": "1.14", "doc": "Distance from the trigger in points. Defaults to 6." },
       { "name": "open", "type": "boolean?", "since": "1.14", "doc": "Keeps the rich tooltip open while true, regardless of pointer hover." },
       { "name": "disabled", "type": "boolean?", "since": "1.14", "doc": "Suppresses hover opening while true." }
+    ] },
+    { "name": "UiDragItemProps", "kind": "record", "extends": ["UiLayoutProps"], "doc": "`ui.dragItem` props: wraps children as a draggable item for matching `ui.dropZone` targets.", "fields": [
+      { "name": "group", "type": "string", "since": "1.15", "doc": "Drag group name matched against `ui.dropZone` targets." },
+      { "name": "data", "type": "string", "since": "1.15", "doc": "Opaque string payload delivered to `onDragStart`, `onDragOver`, `onDrop`, and `onDragEnd`." },
+      { "name": "label", "type": "string?", "since": "1.15", "doc": "Optional short display label shown in the drag ghost pill; when omitted, a compact grip indicator is shown instead of raw `data`." },
+      { "name": "disabled", "type": "boolean?", "since": "1.15", "doc": "Disables dragging when true." },
+      { "name": "onDragStart", "type": "UiHandler?", "since": "1.15", "doc": "Runs when a drag gesture crosses the drag threshold, with `{ group, data, x, y }`." },
+      { "name": "onDragEnd", "type": "UiHandler?", "since": "1.15", "doc": "Runs when the drag ends or cancels, with `{ group, data, cancelled }`." }
+    ] },
+    { "name": "UiDropZoneProps", "kind": "record", "extends": ["UiLayoutProps"], "doc": "`ui.dropZone` props: accepts items dragged from matching `ui.dragItem` sources.", "fields": [
+      { "name": "group", "type": "string", "since": "1.15", "doc": "Drag group name accepted by this drop zone." },
+      { "name": "disabled", "type": "boolean?", "since": "1.15", "doc": "Disables drop targeting when true." },
+      { "name": "onDragOver", "type": "UiHandler?", "since": "1.15", "doc": "Runs as a compatible item drags over this zone, with `{ data, group, placement, x, y }`." },
+      { "name": "onDrop", "type": "UiHandler?", "since": "1.15", "doc": "Runs when a compatible item drops onto this zone, with `{ data, group, placement }`." }
+    ] },
+    { "name": "UiSplitPaneProps", "kind": "record", "extends": ["UiLayoutProps"], "doc": "`ui.splitPane(props, { first, second })` props: two panes separated by a pointer- and keyboard-resizable divider.", "fields": [
+      { "name": "dir", "type": "SplitDirection?", "since": "1.15", "doc": "Split orientation: `horizontal` (default, left/right) or `vertical` (top/bottom)." },
+      { "name": "size", "type": "number?", "since": "1.15", "doc": "First pane size in logical points." },
+      { "name": "minSize", "type": "number?", "since": "1.15", "doc": "Minimum first pane size in logical points. Defaults to 80." },
+      { "name": "maxSize", "type": "number?", "since": "1.15", "doc": "Maximum first pane size in logical points." },
+      { "name": "onResize", "type": "UiHandler?", "since": "1.15", "doc": "Runs as the divider moves or resizes via Shift+Arrow, with `{ size }`." }
+    ] },
+    { "name": "UiCodeProps", "kind": "record", "extends": ["UiLayoutProps"], "doc": "`ui.code` props: inline syntax-highlighted code snippet without requiring a workspace file.", "fields": [
+      { "name": "content", "type": "string", "since": "1.15", "doc": "Source code text to syntax-highlight." },
+      { "name": "language", "type": "string?", "since": "1.15", "doc": "Language name or file extension (for example `rust`, `ts`, `luau`, `json`)." },
+      { "name": "wrap", "type": "boolean?", "since": "1.15", "doc": "Wraps long lines instead of keeping single-line rows. Defaults to false." },
+      { "name": "lineNumbers", "type": "boolean?", "since": "1.15", "doc": "Shows a line-number gutter beside each line. Defaults to false." },
+      { "name": "maxLines", "type": "integer?", "since": "1.15", "doc": "Caps visible viewport height to this many lines (scrolling when content exceeds it)." }
     ] },
     { "name": "UiMarkdownProps", "kind": "record", "extends": ["UiLayoutProps"], "doc": "`ui.markdown` props. Native: parsing, shaping, code fences and Mermaid diagrams stay in the host.", "fields": [
       { "name": "source", "type": "string", "doc": "The Markdown." },
@@ -1281,10 +1339,13 @@
       { "name": "keys", "type": "string?", "doc": "A literal shortcut the item shows, such as `\"mod+plus\"`, when no command has it." },
       { "name": "enabled", "type": "boolean?", "doc": "False shows the item disabled. Defaults to true." },
       { "name": "danger", "type": "boolean?", "doc": "A destructive item." },
-      { "name": "checked", "type": "boolean?", "doc": "Shows a check mark." }
+      { "name": "checked", "type": "boolean?", "doc": "Shows a check mark." },
+      { "name": "children", "type": "{ MenuEntry }?", "since": "1.15", "doc": "Nested submenu entries opened beside this row." }
     ] },
-    { "name": "MenuOpenSpec", "kind": "record", "rust": true, "doc": "A menu to open beside an element.", "fields": [
-      { "name": "anchorKey", "type": "string", "doc": "The `key` of the element it opens beside." },
+    { "name": "MenuOpenSpec", "kind": "record", "rust": true, "doc": "A menu to open beside an element or at window coordinates.", "fields": [
+      { "name": "anchorKey", "type": "string?", "doc": "The `key` of the element it opens beside (optional when `x` and `y` are provided)." },
+      { "name": "x", "type": "number?", "since": "1.15", "doc": "Window X coordinate in logical points when opening at a point." },
+      { "name": "y", "type": "number?", "since": "1.15", "doc": "Window Y coordinate in logical points when opening at a point." },
       { "name": "items", "type": "{ MenuEntry }", "doc": "Its entries." },
       { "name": "label", "type": "string?", "doc": "Its accessible name." },
       { "name": "side", "type": "Side?", "doc": "The anchor's side. Defaults to below." },
@@ -1301,7 +1362,8 @@
       { "name": "sessionId", "type": "string?", "doc": "The session. Defaults to the routed session." },
       { "name": "instance", "type": "string?", "doc": "The tab of an instance panel." },
       { "name": "background", "type": "boolean?", "doc": "Opens the tab without selecting it or switching the narrow-screen view." },
-      { "name": "transition", "type": "Transition?", "doc": "How the side region opens." }
+      { "name": "transition", "type": "Transition?", "doc": "How the side region opens." },
+      { "name": "mode", "type": "OpenPanelMode?", "since": "1.15", "doc": "How to place or activate the panel tab (`open`, `preview`, `append`, or `select`)." }
     ] },
     { "name": "Link", "kind": "record", "rust": true, "doc": "A local link the app routes to a link handler.", "fields": [
       { "name": "href", "type": "string", "doc": "The target: a path, a URL or a `file://` link." },
@@ -1855,9 +1917,24 @@
       { "name": "diffAdd", "type": "string", "doc": "Added lines." },
       { "name": "diffDelete", "type": "string", "doc": "Deleted lines." }
     ] },
+    { "name": "ThemePalette", "kind": "record", "rust": true, "doc": "Direct v2 palette colors for a theme variant, as `#RRGGBB` or `#RRGGBBAA` strings.", "fields": [
+      { "name": "neutral", "type": "string", "since": "1.15", "doc": "Base neutral surface color." },
+      { "name": "ink", "type": "string", "since": "1.15", "doc": "Primary foreground text and icon ink." },
+      { "name": "primary", "type": "string", "since": "1.15", "doc": "Primary brand and accent color." },
+      { "name": "success", "type": "string", "since": "1.15", "doc": "Success status color." },
+      { "name": "warning", "type": "string", "since": "1.15", "doc": "Warning status color." },
+      { "name": "error", "type": "string", "since": "1.15", "doc": "Error and danger status color." },
+      { "name": "info", "type": "string", "since": "1.15", "doc": "Informational status color." },
+      { "name": "accent", "type": "string?", "since": "1.15", "doc": "Optional accent override." },
+      { "name": "interactive", "type": "string?", "since": "1.15", "doc": "Optional interactive/link ink override." },
+      { "name": "diffAdd", "type": "string?", "since": "1.15", "doc": "Optional diff addition color." },
+      { "name": "diffDelete", "type": "string?", "since": "1.15", "doc": "Optional diff deletion color." }
+    ] },
     { "name": "ThemeVariant", "kind": "record", "rust": true, "doc": "One color scheme of a theme.", "fields": [
-      { "name": "seeds", "type": "ThemeSeeds", "doc": "The seed colors." },
-      { "name": "overrides", "type": "{ [string]: string }?", "doc": "Exact values for single tokens of the app's theme file format." }
+      { "name": "seeds", "type": "ThemeSeeds?", "doc": "The seed colors." },
+      { "name": "palette", "type": "ThemePalette?", "since": "1.15", "doc": "Direct palette colors (alternative or complement to `seeds`)." },
+      { "name": "overrides", "type": "{ [string]: string }?", "doc": "Exact values for single tokens of the app's theme file format." },
+      { "name": "v2Overrides", "type": "{ [string]: string }?", "since": "1.15", "doc": "Exact values for v2 theme tokens." }
     ] },
     { "name": "ThemeSpec", "kind": "record", "rust": true, "official": "Theme", "doc": "A color theme, listed in Settings › Appearance as `<plugin>:<id>`.", "fields": [
       { "name": "id", "type": "string", "doc": "Its id within the plugin." },
@@ -1992,18 +2069,21 @@
       { "name": "initial", "type": "string?", "since": "1.14", "doc": "Initial text in the input field." },
       { "name": "placeholder", "type": "string?", "since": "1.14", "doc": "Placeholder text when the field is empty." },
       { "name": "confirmLabel", "type": "string?", "since": "1.14", "doc": "Label for the confirm button. Defaults to OK." },
-      { "name": "cancelLabel", "type": "string?", "since": "1.14", "doc": "Label for the cancel button. Defaults to Cancel." }
+      { "name": "cancelLabel", "type": "string?", "since": "1.14", "doc": "Label for the cancel button. Defaults to Cancel." },
+      { "name": "secret", "type": "boolean?", "since": "1.15", "doc": "Masks entered characters for passwords, tokens, and secrets." }
     ] },
     { "name": "DialogSelectOption", "kind": "record", "rust": true, "doc": "One choice in `Dialog:SelectAsync`.", "fields": [
       { "name": "value", "type": "string", "since": "1.14", "doc": "The value returned when picked." },
       { "name": "label", "type": "string", "since": "1.14", "doc": "The primary label." },
-      { "name": "description", "type": "string?", "since": "1.14", "doc": "Optional secondary description." }
+      { "name": "description", "type": "string?", "since": "1.14", "doc": "Optional secondary description." },
+      { "name": "group", "type": "string?", "since": "1.15", "doc": "Optional group heading shown above contiguous options with the same group." }
     ] },
     { "name": "DialogSelectSpec", "kind": "record", "rust": true, "doc": "Options for `Dialog:SelectAsync`.", "fields": [
       { "name": "title", "type": "string", "since": "1.14", "doc": "The dialog heading." },
       { "name": "body", "type": "string?", "since": "1.14", "doc": "Optional body text." },
       { "name": "options", "type": "{ DialogSelectOption }", "since": "1.14", "doc": "The choices to present." },
-      { "name": "value", "type": "string?", "since": "1.14", "doc": "Initially selected option value." }
+      { "name": "value", "type": "string?", "since": "1.14", "doc": "Initially selected option value." },
+      { "name": "placeholder", "type": "string?", "since": "1.15", "doc": "Optional filter input placeholder; shows a live search box above the options list when set." }
     ] },
     { "name": "DiffSummary", "kind": "record", "rust": true, "doc": "Read-only summary of a session's workspace changes.", "fields": [
       { "name": "sessionId", "type": "string?", "since": "1.14", "doc": "The session whose changes are reported, or nil when no session is active." },
@@ -2135,6 +2215,7 @@
       { "name": "alwaysOnTop", "type": "boolean?", "doc": "Keep the window above normal windows. Defaults to `false`." },
       { "name": "frameless", "type": "boolean?", "doc": "Borderless window without OS titlebar chrome. Defaults to `false`." },
       { "name": "transparent", "type": "boolean?", "doc": "Transparent window background for HUDs and floating islands. Defaults to `false`." },
+      { "name": "clickThrough", "type": "boolean?", "since": "1.15", "doc": "Passes pointer events through the window to windows underneath (passive HUD overlays). Defaults to `false`." },
       { "name": "render", "type": "(view: View, props: WindowProps) -> UiNode?", "doc": "Draws the auxiliary window's content." },
       { "name": "onClose", "type": "(() -> ())?", "doc": "Runs when the auxiliary window closes." }
     ] },
@@ -2144,7 +2225,8 @@
       { "name": "y", "type": "number?", "doc": "Outer Y position in logical desktop points." },
       { "name": "width", "type": "number?", "doc": "Initial logical content width in points." },
       { "name": "height", "type": "number?", "doc": "Initial logical content height in points." },
-      { "name": "alwaysOnTop", "type": "boolean?", "doc": "Overrides always-on-top state when opening." }
+      { "name": "alwaysOnTop", "type": "boolean?", "doc": "Overrides always-on-top state when opening." },
+      { "name": "clickThrough", "type": "boolean?", "since": "1.15", "doc": "Overrides click-through passthrough when opening." }
     ] },
     { "name": "WindowInfo", "kind": "record", "doc": "Status entry for one contributed window returned by `Windows:List`.", "fields": [
       { "name": "id", "type": "string", "doc": "Window contribution id." },
@@ -2314,6 +2396,7 @@
       { "name": "Open", "kind": "method", "sig": "(id: string, data: { [string]: any }?) -> ()", "doc": "Opens a dialog, closing any other of this plugin's." },
       { "name": "Close", "kind": "method", "sig": "() -> ()", "doc": "Closes this plugin's open dialog." },
       { "name": "IsOpen", "kind": "method", "sig": "(id: string) -> boolean", "doc": "Whether a dialog is open." },
+      { "name": "AnyOpen", "kind": "method", "sig": "() -> boolean", "since": "1.15", "doc": "Whether any modal dialog (host or plugin) is currently open." },
       { "name": "ConfirmAsync", "kind": "method", "sig": "(opts: DialogConfirmSpec) -> boolean", "yields": true, "since": "1.14", "doc": "Opens a confirmation dialog and yields until the user confirms (true) or cancels/dismisses (false)." },
       { "name": "AlertAsync", "kind": "method", "sig": "(opts: DialogAlertSpec) -> ()", "yields": true, "since": "1.14", "doc": "Opens an alert dialog and yields until dismissed." },
       { "name": "PromptAsync", "kind": "method", "sig": "(opts: DialogPromptSpec) -> string?", "yields": true, "since": "1.14", "doc": "Opens a text prompt dialog and yields until submitted (the entered text) or cancelled (nil)." },
@@ -2328,13 +2411,19 @@
       { "name": "Changed", "kind": "signal", "payload": "()", "since": "1.14", "doc": "Fires when the tab list, order, titles, or active tab changes." }
     ] },
     { "name": "Menu", "halves": ["window"], "doc": "The app's own menus.", "members": [
-      { "name": "OpenAsync", "kind": "method", "sig": "(spec: MenuOpenSpec) -> string?", "yields": true, "doc": "Opens a menu beside an element and yields until it closes. Returns the picked item's id, or nil." }
+      { "name": "OpenAsync", "kind": "method", "sig": "(spec: MenuOpenSpec) -> string?", "yields": true, "doc": "Opens a menu beside an element or at window coordinates (with optional nested submenus) and yields until it closes. Returns the picked item's id, or nil." }
     ] },
     { "name": "Layout", "halves": ["window"], "doc": "Panels, settings and drafts in this window.", "members": [
-      { "name": "OpenPanel", "kind": "method", "sig": "(panelId: string, options: OpenPanelOptions?) -> ()", "doc": "Opens or selects one of this plugin's panels." },
-      { "name": "TogglePanel", "kind": "method", "sig": "(panelId: string, options: OpenPanelOptions?) -> ()", "doc": "Opens a panel, or closes it when it shows." },
-      { "name": "ClosePanel", "kind": "method", "sig": "(panelId: string, options: OpenPanelOptions?) -> ()", "doc": "Closes a panel's tab." },
-      { "name": "PanelState", "kind": "method", "sig": "(panelId: string, sessionId: string?) -> PanelState", "doc": "Where a panel is in a session. Defaults to the routed session." },
+      { "name": "OpenPanel", "kind": "method", "sig": "(panelId: string, options: OpenPanelOptions?) -> ()", "doc": "Opens or selects one of this plugin's panels, or another plugin's via `<pluginId>:<panelId>`." },
+      { "name": "TogglePanel", "kind": "method", "sig": "(panelId: string, options: OpenPanelOptions?) -> ()", "doc": "Opens a panel, or closes it when it shows. Accepts own `panelId` or `<pluginId>:<panelId>`." },
+      { "name": "ClosePanel", "kind": "method", "sig": "(panelId: string, options: OpenPanelOptions?) -> ()", "doc": "Closes a panel's tab. Accepts own `panelId` or `<pluginId>:<panelId>`." },
+      { "name": "HidePanel", "kind": "method", "sig": "(panelId: string, options: OpenPanelOptions?) -> ()", "since": "1.15", "doc": "Hides the side or bottom panel region showing `panelId` without closing its tab." },
+      { "name": "PanelState", "kind": "method", "sig": "(panelId: string, sessionId: string?) -> PanelState", "doc": "Where a panel is in a session. Defaults to the routed session. Accepts own `panelId` or `<pluginId>:<panelId>`." },
+      { "name": "SideWidth", "kind": "method", "sig": "() -> number", "since": "1.15", "doc": "The side panel region's current width in logical points." },
+      { "name": "ResizeSide", "kind": "method", "sig": "(width: number) -> ()", "since": "1.15", "doc": "Resizes the side panel region to `width` in logical points (clamped to valid panel width bounds)." },
+      { "name": "StoredPanels", "kind": "method", "sig": "(sessionId: string?) -> { string }", "since": "1.15", "doc": "Lists stored panel tab keys (`<plugin>:<tab>`) for the session. Defaults to the routed session." },
+      { "name": "ScrollGet", "kind": "method", "sig": "(key: string) -> number?", "since": "1.15", "doc": "Returns the in-memory per-window scroll offset stored under `key` (not persisted across app restarts), or nil if unset." },
+      { "name": "ScrollSet", "kind": "method", "sig": "(key: string, offset: number) -> ()", "since": "1.15", "doc": "Stores an in-memory per-window scroll offset `offset` (>= 0) under `key` (not persisted across app restarts)." },
       { "name": "OpenSettings", "kind": "method", "sig": "(pageId: string?) -> ()", "doc": "Opens Settings at one of this plugin's pages, or at the top." },
       { "name": "NewDraft", "kind": "method", "sig": "(directory: string, prompt: string?) -> ()", "doc": "Opens a new session's draft in a folder, with a prompt typed in." },
       { "name": "OpenDraft", "kind": "method", "sig": "(spec: DraftSpec) -> ()", "doc": "Opens a new session's draft in a folder on a listed server, with a prompt typed in. Does nothing while the server is not listed." },
@@ -2630,6 +2719,10 @@
     { "name": "flyoutRow", "category": "control", "sig": "(props: UiFlyoutRowProps) -> UiNode", "props": "UiFlyoutRowProps", "doc": "A popover row that opens a nested popover." },
     { "name": "dialogHeader", "category": "control", "sig": "(props: UiDialogHeaderProps) -> UiNode", "props": "UiDialogHeaderProps", "doc": "The app's dialog header: title, description and close button. Its close button closes this plugin's dialog, as Esc does." },
     { "name": "tooltip", "category": "control", "sig": "(props: UiTooltipProps, children: { UiNode }) -> UiNode", "props": "UiTooltipProps", "since": "1.14", "doc": "Wraps `children[1]` (trigger) and shows rich `UiNode` `children[2]` in a floating tooltip surface while hovered or while `open` is true." },
+    { "name": "dragItem", "category": "control", "sig": "(props: UiDragItemProps, children: { UiNode }?) -> UiNode", "props": "UiDragItemProps", "since": "1.15", "doc": "Wraps children as a draggable item matched to `ui.dropZone` targets in the same `group`." },
+    { "name": "dropZone", "category": "control", "sig": "(props: UiDropZoneProps, children: { UiNode }?) -> UiNode", "props": "UiDropZoneProps", "since": "1.15", "doc": "Drop target accepting items from `ui.dragItem` sources in the same `group`, with before/inside/after placement." },
+    { "name": "splitPane", "category": "layout", "sig": "(props: UiSplitPaneProps, children: { UiNode }) -> UiNode", "props": "UiSplitPaneProps", "since": "1.15", "doc": "Two panes separated by a pointer- and keyboard-resizable divider." },
+    { "name": "code", "category": "native", "since": "1.15", "sig": "(props: UiCodeProps) -> UiNode", "props": "UiCodeProps", "doc": "An inline syntax-highlighted code snippet without requiring a workspace file.", "native": { "engine": "Code view syntax highlighter", "native": "Tokenizing, theme color mapping, line numbers and optional wrapping", "luau": "Code text, language, wrapping and display limits" } },
     { "name": "markdown", "category": "native", "sig": "(props: UiMarkdownProps) -> UiNode", "props": "UiMarkdownProps", "doc": "Markdown, as the timeline draws a reply.", "native": { "engine": "Markdown renderer with Mermaid diagrams", "native": "Parsing and AST caching, paragraph shaping, code fences, Mermaid layout", "luau": "What to show, streaming state, highlights" } },
     { "name": "virtualList", "category": "native", "sig": "(props: UiVirtualListProps) -> UiNode", "props": "UiVirtualListProps", "doc": "A long list that builds only its visible rows.", "native": { "engine": "Virtualized rows", "native": "Viewport windowing, height cache, scroll anchoring, incremental mounting", "luau": "Row count, version and each row's content" } },
     { "name": "terminalSurface", "category": "native", "sig": "(props: UiTerminalSurfaceProps) -> UiNode", "props": "UiTerminalSurfaceProps", "doc": "A terminal.", "native": { "engine": "Terminal emulator over the server's PTY stream", "native": "VT parsing, scrollback, cell grid, IME and key encoding, the PTY stream", "luau": "Tabs and their titles, commands, the + menu row, the narrow view" } },

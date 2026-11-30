@@ -9,7 +9,7 @@ use rune_luau::Data;
 
 use super::cx::{self, Request};
 use crate::App;
-use crate::plugin_host::panels::tab_key;
+use crate::plugin_host::services::ui::resolve_tab_key;
 use crate::plugin_host::{FlyoutEvent, OpenDialog, Overlay, bump, services};
 
 pub fn carry_out(app: &mut App, tx: &mut Tx) {
@@ -33,6 +33,7 @@ pub fn carry_out(app: &mut App, tx: &mut Tx) {
                 | Request::RunCommand { .. }
                 | Request::OpenPanel { .. }
                 | Request::TogglePanel { .. }
+                | Request::HidePanel { .. }
                 | Request::OpenExternal(_)
                 | Request::Reveal(_)
                 | Request::OpenLink { .. }
@@ -54,34 +55,94 @@ pub fn carry_out(app: &mut App, tx: &mut Tx) {
 
 fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, tx: &mut Tx) {
     match request {
-        Request::OpenPanel { panel, instance, instant } => {
+        Request::OpenPanel { panel, session, instance, background, mode, instant } => {
             if instant {
                 tx.instant();
             }
-            if let Some(sid) = app.active_session_id().map(str::to_owned) {
-                app.open_side_tab(&tab_key(plugin, &panel, instance.as_deref()), None, false, false, tx);
-                if plugin.as_ref() == "review" && panel == "changes" {
-                    crate::plugin_host::native::diff::open_review(app, &sid);
+            let Some(sid) = session.or_else(|| app.active_session_id().map(str::to_owned)) else { return };
+            let Some(key) = validated_panel_key(app, plugin, &panel, instance.as_deref()) else { return };
+            let open_it = |app: &mut App| match mode.unwrap_or_default() {
+                opencode_plugin_spec::OpenPanelMode::Select => {
+                    crate::panels::show_side_tab(app, &sid, &key, None);
                 }
+                mode if background => {
+                    append_panel_in_background(app, &sid, &key, mode == opencode_plugin_spec::OpenPanelMode::Preview);
+                }
+                opencode_plugin_spec::OpenPanelMode::Preview => {
+                    crate::panels::open_side_tab_for_session(app, &sid, &key, None, true, false);
+                }
+                opencode_plugin_spec::OpenPanelMode::Append => {
+                    crate::panels::show_side_tab(app, &sid, &key, None);
+                }
+                opencode_plugin_spec::OpenPanelMode::Open => {
+                    crate::panels::open_side_tab_for_session(app, &sid, &key, None, false, false);
+                }
+            };
+            if background {
+                crate::panels::keeping_keyboard(app, open_it);
+            } else {
+                open_it(app);
+            }
+            if key == "review:changes" {
+                crate::plugin_host::native::diff::open_review(app, &sid);
             }
         }
-        Request::TogglePanel { panel, session, instant } => {
+        Request::TogglePanel { panel, session, instance, instant } => {
             if instant {
                 tx.instant();
             }
             let Some(active) = app.active_session_id().map(str::to_owned) else { return };
             let session = session.unwrap_or(active);
-            let key = tab_key(plugin, &panel, None);
-            if services::ui_panel_state(app, plugin, &panel, &session) == 3 {
+            let Some(key) = validated_panel_key(app, plugin, &panel, instance.as_deref()) else { return };
+            if app.tab_state(&session, &key) == 3 {
                 app.close_side_tab(&key, tx);
             } else {
-                app.open_side_tab(&key, None, false, false, tx);
-                if plugin.as_ref() == "review" && panel == "changes" {
+                crate::panels::open_side_tab_for_session(app, &session, &key, None, false, false);
+                if key == "review:changes" {
                     crate::plugin_host::native::diff::open_review(app, &session);
                 }
             }
         }
-        Request::ClosePanel { panel, .. } => app.close_side_tab(&tab_key(plugin, &panel, None), tx),
+        Request::ClosePanel { panel, instance } => {
+            let Some(key) = validated_panel_key(app, plugin, &panel, instance.as_deref()) else { return };
+            app.close_side_tab(&key, tx);
+        }
+        Request::HidePanel { panel, session, instance, instant } => {
+            let Some(key) = validated_panel_key(app, plugin, &panel, instance.as_deref()) else { return };
+            let Some(target_sid) = session.or_else(|| app.active_session_id().map(str::to_owned)) else { return };
+            if app.tab_state(&target_sid, &key) != 3 {
+                return;
+            }
+            if instant {
+                tx.instant();
+            }
+            let root = app.panel_root(&target_sid).to_owned();
+            if app.panel_session_id() != Some(root.as_str()) {
+                let st = crate::panels::session_side_mut(app, &root);
+                if crate::panels::tabs::session_tab_pane(&st.tab_state.tabs, &key) == crate::panels::SessionPane::Bottom {
+                    st.bottom_open = false;
+                } else {
+                    st.visibility.step(false);
+                }
+            } else {
+                crate::panels::hide_side_tab(app, &key, tx);
+            }
+        }
+        Request::ResizeSide(width) => {
+            let Some(sid) = app.panel_session_id().map(str::to_owned) else { return };
+            let laid_w = app.kernel.slots.get(&crate::panels::SIDE).laid_w.get();
+            if laid_w <= 0.0 {
+                return;
+            }
+            let avail = app.session_row_available(laid_w);
+            let max_chat = app.chat_width_max(laid_w).max(crate::panels::width::SESSION_MIN_W);
+            let chat_w = (avail - width).clamp(crate::panels::width::SESSION_MIN_W, max_chat);
+            crate::panels::session_side_mut(app, &sid).session_width = Some(chat_w);
+            tx.instant();
+        }
+        Request::LayoutScroll { key, offset } => {
+            services::ui::set_scroll_offset(app, plugin, key, offset);
+        }
         Request::OpenPopover { id, anchor, trigger, side, align, gap, data, toggle } => {
             if toggle && app.plugins.overlay.popover_open(plugin, &id) {
                 close_popover(app, tx);
@@ -404,6 +465,49 @@ fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, tx: &mut Tx
         }
         Request::Redraw => {}
     }
+}
+
+/// Resolves `panel` (own id or `"<pluginId>:<panelId>"`) and validates that the target plugin
+/// actually registers a panel provider (waking dormant built-ins when needed) so arbitrary
+/// unregistered strings cannot pollute persisted session tab state.
+fn validated_panel_key(app: &mut App, own_plugin: &str, panel: &str, instance: Option<&str>) -> Option<String> {
+    let key = resolve_tab_key(own_plugin, panel, instance);
+    let (target_plugin, target_tab) = crate::panels::split_panel_key(&key)?;
+    if target_plugin.is_empty() || target_tab.is_empty() {
+        return None;
+    }
+    if target_plugin != own_plugin && !app.plugins.plugin_available(target_plugin) {
+        return None;
+    }
+    crate::panels::PanelsHost::ensure_panel_plugin(app, target_plugin);
+    crate::panels::find_panel(app, target_plugin)?;
+    Some(key)
+}
+
+/// Adds `key` to `sid`'s strip in its default pane without selecting it or switching the active
+/// tab (used when `OpenPanelOptions.background = true`).
+fn append_panel_in_background(app: &mut App, sid: &str, key: &str, preview: bool) {
+    let root = app.panel_root(sid).to_owned();
+    let default_pane = crate::panels::split_panel_key(key)
+        .and_then(|(pl, _)| crate::panels::all_panels(app).into_iter().find(|p| p.plugin == pl))
+        .map(|p| p.home_pane(app));
+    let st = crate::panels::session_side_mut(app, &root);
+    let mut next = st.tab_state.tabs.clone();
+    if !next.all.iter().any(|k| k == key) {
+        if preview
+            && let Some(prev_key) = st.tab_state.preview.as_deref()
+            && let Some(pos) = next.all.iter().position(|k| k == prev_key)
+        {
+            next.all[pos] = key.to_owned();
+            st.tab_state.preview = Some(key.to_owned());
+        } else {
+            next.all.push(key.to_owned());
+            if preview {
+                st.tab_state.preview = Some(key.to_owned());
+            }
+        }
+    }
+    st.tab_state.tabs = crate::panels::tabs::place_session_tabs(&st.tab_state.tabs, next, default_pane);
 }
 
 /// Steps the open popover's flyout (of `plugin`, when named) with `event`.

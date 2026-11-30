@@ -168,6 +168,8 @@ string_enum! {
         SessionMessageMenu = "session.message.menu",
         /// Rendered as a custom section in the left navigation sidebar. Receives `{ server?, directory? }`.
         SidebarSection = "sidebar.section",
+        /// Compact action area in the left navigation sidebar header. Receives `{ server?, directory? }`.
+        SidebarHeader = "sidebar.header",
         /// A full-window overlay layer drawn above window chrome (for splash screens, HUDs and visual effects). Receives `{ server?, directory?, sessionId? }`.
         WindowOverlay = "window.overlay",
     }
@@ -368,6 +370,8 @@ string_enum! {
         Outline = "outline",
         /// A destructive action.
         Danger = "danger",
+        /// Primary form submission button.
+        Submit = "submit",
     }
 }
 
@@ -736,10 +740,48 @@ string_enum! {
         Large = "large",
         /// Long documents and settings-like panels: 880 by 680 points.
         XLarge = "x-large",
+        /// Full-viewport dialog inset 16 points from each window edge.
+        Fullscreen = "fullscreen",
         /// Deprecated: the same as `normal`.
         Small = "small",
         /// Deprecated: the same as `normal`.
         Medium = "medium",
+    }
+}
+
+string_enum! {
+    /// How `Layout:OpenPanel` places or activates a panel tab.
+    pub enum OpenPanelMode {
+        /// Opens or focuses the tab, replacing any preview tab. The default.
+        Open = "open",
+        /// Opens the tab as a transient preview tab.
+        Preview = "preview",
+        /// Appends the tab without replacing a preview tab.
+        Append = "append",
+        /// Adds the tab at the strip's end if missing without replacing a preview tab, selects it, and shows its pane.
+        Select = "select",
+    }
+}
+
+string_enum! {
+    /// Where a dragged item lands relative to a `ui.dropZone`.
+    pub enum DropPlacement {
+        /// Near the leading/top edge of the drop zone.
+        Before = "before",
+        /// Inside the middle area of the drop zone.
+        Inside = "inside",
+        /// Near the trailing/bottom edge of the drop zone.
+        After = "after",
+    }
+}
+
+string_enum! {
+    /// Orientation of a `ui.splitPane`.
+    pub enum SplitDirection {
+        /// Side-by-side panes split by a vertical divider. The default.
+        Horizontal = "horizontal",
+        /// Stacked top-and-bottom panes split by a horizontal divider.
+        Vertical = "vertical",
     }
 }
 

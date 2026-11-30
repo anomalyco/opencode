@@ -74,6 +74,14 @@ string_enum! {
         DialogHeader = "dialogHeader",
         /// Wraps `children[1]` (trigger) and shows rich `UiNode` `children[2]` in a floating tooltip surface while hovered or while `open` is true.
         Tooltip = "tooltip",
+        /// Wraps children as a draggable item matched to `ui.dropZone` targets in the same `group`.
+        DragItem = "dragItem",
+        /// Drop target accepting items from `ui.dragItem` sources in the same `group`, with before/inside/after placement.
+        DropZone = "dropZone",
+        /// Two panes separated by a pointer- and keyboard-resizable divider.
+        SplitPane = "splitPane",
+        /// An inline syntax-highlighted code snippet without requiring a workspace file.
+        Code = "code",
         /// Markdown, as the timeline draws a reply.
         Markdown = "markdown",
         /// A long list that builds only its visible rows.
@@ -122,10 +130,10 @@ string_enum! {
 impl NodeKind {
     pub fn category(self) -> NodeCategory {
         match self {
-            Self::Box | Self::Row | Self::Col | Self::Frame | Self::Spacer | Self::Divider | Self::Listbox | Self::Option => NodeCategory::Layout,
+            Self::Box | Self::Row | Self::Col | Self::Frame | Self::Spacer | Self::Divider | Self::Listbox | Self::Option | Self::SplitPane => NodeCategory::Layout,
             Self::Text | Self::Icon | Self::Image | Self::Video | Self::Surface | Self::Metric | Self::Shimmer | Self::Keybind | Self::ProgressCircle => NodeCategory::Content,
-            Self::Button | Self::IconButton | Self::Switch | Self::Checkbox | Self::Radio | Self::Field | Self::Select | Self::Segmented | Self::Loader | Self::ServerIndicator | Self::Pill | Self::Badge | Self::SettingsRow | Self::SettingsList | Self::FlyoutRow | Self::DialogHeader | Self::Tooltip => NodeCategory::Control,
-            Self::Markdown | Self::VirtualList | Self::TerminalSurface | Self::TerminalTabLabel | Self::BrowserSurface | Self::CodeView | Self::DiffView | Self::FileTree | Self::PanelSidebar | Self::OpenInButton | Self::OfficePages | Self::OfficeSheet | Self::GenUi | Self::Embed => NodeCategory::Native,
+            Self::Button | Self::IconButton | Self::Switch | Self::Checkbox | Self::Radio | Self::Field | Self::Select | Self::Segmented | Self::Loader | Self::ServerIndicator | Self::Pill | Self::Badge | Self::SettingsRow | Self::SettingsList | Self::FlyoutRow | Self::DialogHeader | Self::Tooltip | Self::DragItem | Self::DropZone => NodeCategory::Control,
+            Self::Code | Self::Markdown | Self::VirtualList | Self::TerminalSurface | Self::TerminalTabLabel | Self::BrowserSurface | Self::CodeView | Self::DiffView | Self::FileTree | Self::PanelSidebar | Self::OpenInButton | Self::OfficePages | Self::OfficeSheet | Self::GenUi | Self::Embed => NodeCategory::Native,
         }
     }
 
@@ -168,6 +176,10 @@ impl NodeKind {
             Self::FlyoutRow => &UI_FLYOUT_ROW_PROPS,
             Self::DialogHeader => &UI_DIALOG_HEADER_PROPS,
             Self::Tooltip => &UI_TOOLTIP_PROPS,
+            Self::DragItem => &UI_DRAG_ITEM_PROPS,
+            Self::DropZone => &UI_DROP_ZONE_PROPS,
+            Self::SplitPane => &UI_SPLIT_PANE_PROPS,
+            Self::Code => &UI_CODE_PROPS,
             Self::Markdown => &UI_MARKDOWN_PROPS,
             Self::VirtualList => &UI_VIRTUAL_LIST_PROPS,
             Self::TerminalSurface => &UI_TERMINAL_SURFACE_PROPS,
@@ -259,6 +271,15 @@ pub static UI_CHECKBOX_PROPS: PropsSpec = PropsSpec::new("UiCheckboxProps", Some
     PropSpec::new("onChange", PropType::Handler, false),
 ]);
 
+/// `UiCodeProps`.
+pub static UI_CODE_PROPS: PropsSpec = PropsSpec::new("UiCodeProps", Some(&UI_LAYOUT_PROPS), &[
+    PropSpec::new("content", PropType::String, true),
+    PropSpec::new("language", PropType::String, false),
+    PropSpec::new("wrap", PropType::Bool, false),
+    PropSpec::new("lineNumbers", PropType::Bool, false),
+    PropSpec::new("maxLines", PropType::Integer, false),
+]);
+
 /// `UiCodeViewProps`.
 pub static UI_CODE_VIEW_PROPS: PropsSpec = PropsSpec::new("UiCodeViewProps", Some(&UI_LAYOUT_PROPS), &[
     PropSpec::new("doc", PropType::Handle("CodeDocument"), true),
@@ -291,6 +312,24 @@ pub static UI_DIFF_VIEW_PROPS: PropsSpec = PropsSpec::new("UiDiffViewProps", Som
 pub static UI_DIVIDER_PROPS: PropsSpec = PropsSpec::new("UiDividerProps", Some(&UI_LAYOUT_PROPS), &[
     PropSpec::new("vertical", PropType::Bool, false),
     PropSpec::new("color", PropType::Color, false),
+]);
+
+/// `UiDragItemProps`.
+pub static UI_DRAG_ITEM_PROPS: PropsSpec = PropsSpec::new("UiDragItemProps", Some(&UI_LAYOUT_PROPS), &[
+    PropSpec::new("group", PropType::String, true),
+    PropSpec::new("data", PropType::String, true),
+    PropSpec::new("label", PropType::String, false),
+    PropSpec::new("disabled", PropType::Bool, false),
+    PropSpec::new("onDragStart", PropType::Handler, false),
+    PropSpec::new("onDragEnd", PropType::Handler, false),
+]);
+
+/// `UiDropZoneProps`.
+pub static UI_DROP_ZONE_PROPS: PropsSpec = PropsSpec::new("UiDropZoneProps", Some(&UI_LAYOUT_PROPS), &[
+    PropSpec::new("group", PropType::String, true),
+    PropSpec::new("disabled", PropType::Bool, false),
+    PropSpec::new("onDragOver", PropType::Handler, false),
+    PropSpec::new("onDrop", PropType::Handler, false),
 ]);
 
 /// `UiEmbedProps`.
@@ -354,6 +393,7 @@ pub static UI_FRAME_PROPS: PropsSpec = PropsSpec::new("UiFrameProps", Some(&UI_B
     PropSpec::new("focusGroup", PropType::Bool, false),
     PropSpec::new("keys", PropType::List("string"), false),
     PropSpec::new("onKey", PropType::Handler, false),
+    PropSpec::new("onContextMenu", PropType::Handler, false),
 ]);
 
 /// `UiGenUiProps`.
@@ -571,6 +611,15 @@ pub static UI_SETTINGS_ROW_PROPS: PropsSpec = PropsSpec::new("UiSettingsRowProps
 
 /// `UiSpacerProps`.
 pub static UI_SPACER_PROPS: PropsSpec = PropsSpec::new("UiSpacerProps", Some(&UI_LAYOUT_PROPS), &[
+]);
+
+/// `UiSplitPaneProps`.
+pub static UI_SPLIT_PANE_PROPS: PropsSpec = PropsSpec::new("UiSplitPaneProps", Some(&UI_LAYOUT_PROPS), &[
+    PropSpec::new("dir", PropType::Enum("SplitDirection"), false),
+    PropSpec::new("size", PropType::Number, false),
+    PropSpec::new("minSize", PropType::Number, false),
+    PropSpec::new("maxSize", PropType::Number, false),
+    PropSpec::new("onResize", PropType::Handler, false),
 ]);
 
 /// `UiSurfaceProps`.

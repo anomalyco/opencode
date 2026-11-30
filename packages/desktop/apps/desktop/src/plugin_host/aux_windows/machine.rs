@@ -17,6 +17,7 @@ pub fn alloc_mailbox_key() -> u64 {
 pub struct OpenRequest {
     pub title: String,
     pub always_on_top: bool,
+    pub click_through: bool,
     pub x: Option<f64>,
     pub y: Option<f64>,
     pub width: f32,
@@ -34,6 +35,7 @@ pub enum AuxWindowPhase {
         mailbox_key: u64,
         title: String,
         always_on_top: bool,
+        click_through: bool,
         x: Option<f64>,
         y: Option<f64>,
         width: f32,
@@ -44,6 +46,7 @@ pub enum AuxWindowPhase {
         mailbox_key: u64,
         title: String,
         always_on_top: bool,
+        click_through: bool,
         focused: bool,
         width: f32,
         height: f32,
@@ -91,11 +94,11 @@ impl AuxWindowPhase {
         let mut h = std::hash::DefaultHasher::new();
         match self {
             Self::Closed => 0u8.hash(&mut h),
-            Self::Opening { mailbox_key, title, always_on_top, width, height, .. } => {
-                (1u8, *mailbox_key, title, *always_on_top, width.to_bits(), height.to_bits()).hash(&mut h);
+            Self::Opening { mailbox_key, title, always_on_top, click_through, width, height, .. } => {
+                (1u8, *mailbox_key, title, *always_on_top, *click_through, width.to_bits(), height.to_bits()).hash(&mut h);
             }
-            Self::Open { mailbox_key, title, always_on_top, focused, width, height } => {
-                (2u8, *mailbox_key, title, *always_on_top, *focused, width.to_bits(), height.to_bits()).hash(&mut h);
+            Self::Open { mailbox_key, title, always_on_top, click_through, focused, width, height } => {
+                (2u8, *mailbox_key, title, *always_on_top, *click_through, *focused, width.to_bits(), height.to_bits()).hash(&mut h);
             }
             Self::Closing { mailbox_key, reopen } => {
                 (3u8, *mailbox_key, reopen.is_some()).hash(&mut h);
@@ -131,6 +134,7 @@ pub enum AuxWindowEffect {
     },
     ApplyTitle(String),
     ApplyAlwaysOnTop(bool),
+    ApplyClickThrough(bool),
     ApplyPosition(f64, f64),
     ApplySize(f32, f32),
     ApplyFocus,
@@ -150,6 +154,7 @@ pub fn step(phase: &mut AuxWindowPhase, event: AuxWindowEvent) -> Vec<AuxWindowE
                     mailbox_key,
                     title: req.title.clone(),
                     always_on_top: req.always_on_top,
+                    click_through: req.click_through,
                     x: req.x,
                     y: req.y,
                     width: req.width,
@@ -162,7 +167,7 @@ pub fn step(phase: &mut AuxWindowPhase, event: AuxWindowEvent) -> Vec<AuxWindowE
                 // Defer spawning the replacement OS window until the closing generation finishes.
                 *reopen = Some(req);
             }
-            AuxWindowPhase::Opening { title, always_on_top, x, y, width, height, .. } => {
+            AuxWindowPhase::Opening { title, always_on_top, click_through, x, y, width, height, .. } => {
                 let mut moved = false;
                 if *title != req.title {
                     *title = req.title.clone();
@@ -172,6 +177,11 @@ pub fn step(phase: &mut AuxWindowPhase, event: AuxWindowEvent) -> Vec<AuxWindowE
                 if *always_on_top != req.always_on_top {
                     *always_on_top = req.always_on_top;
                     effects.push(AuxWindowEffect::ApplyAlwaysOnTop(req.always_on_top));
+                    moved = true;
+                }
+                if *click_through != req.click_through {
+                    *click_through = req.click_through;
+                    effects.push(AuxWindowEffect::ApplyClickThrough(req.click_through));
                     moved = true;
                 }
                 if let (Some(nx), Some(ny)) = (req.x, req.y) {
@@ -185,12 +195,14 @@ pub fn step(phase: &mut AuxWindowPhase, event: AuxWindowEvent) -> Vec<AuxWindowE
                     effects.push(AuxWindowEffect::ApplySize(req.width, req.height));
                     moved = true;
                 }
-                effects.push(AuxWindowEffect::ApplyFocus);
+                if !req.click_through {
+                    effects.push(AuxWindowEffect::ApplyFocus);
+                }
                 if moved {
                     effects.push(AuxWindowEffect::EmitChanged);
                 }
             }
-            AuxWindowPhase::Open { title, always_on_top, width, height, .. } => {
+            AuxWindowPhase::Open { title, always_on_top, click_through, width, height, .. } => {
                 let mut moved = false;
                 if *title != req.title {
                     *title = req.title.clone();
@@ -202,6 +214,11 @@ pub fn step(phase: &mut AuxWindowPhase, event: AuxWindowEvent) -> Vec<AuxWindowE
                     effects.push(AuxWindowEffect::ApplyAlwaysOnTop(req.always_on_top));
                     moved = true;
                 }
+                if *click_through != req.click_through {
+                    *click_through = req.click_through;
+                    effects.push(AuxWindowEffect::ApplyClickThrough(req.click_through));
+                    moved = true;
+                }
                 if let (Some(nx), Some(ny)) = (req.x, req.y) {
                     effects.push(AuxWindowEffect::ApplyPosition(nx, ny));
                 }
@@ -211,20 +228,23 @@ pub fn step(phase: &mut AuxWindowPhase, event: AuxWindowEvent) -> Vec<AuxWindowE
                     effects.push(AuxWindowEffect::ApplySize(req.width, req.height));
                     moved = true;
                 }
-                effects.push(AuxWindowEffect::ApplyFocus);
+                if !req.click_through {
+                    effects.push(AuxWindowEffect::ApplyFocus);
+                }
                 if moved {
                     effects.push(AuxWindowEffect::EmitChanged);
                 }
             }
         },
         AuxWindowEvent::Created { mailbox_key } => {
-            if let AuxWindowPhase::Opening { mailbox_key: cur, title, always_on_top, width, height, .. } = phase
+            if let AuxWindowPhase::Opening { mailbox_key: cur, title, always_on_top, click_through, width, height, .. } = phase
                 && *cur == mailbox_key
             {
                 *phase = AuxWindowPhase::Open {
                     mailbox_key,
                     title: title.clone(),
                     always_on_top: *always_on_top,
+                    click_through: *click_through,
                     focused: false,
                     width: *width,
                     height: *height,
@@ -233,13 +253,14 @@ pub fn step(phase: &mut AuxWindowPhase, event: AuxWindowEvent) -> Vec<AuxWindowE
             }
         }
         AuxWindowEvent::FocusChanged { mailbox_key, focused } => match phase {
-            AuxWindowPhase::Opening { mailbox_key: cur, title, always_on_top, width, height, .. }
+            AuxWindowPhase::Opening { mailbox_key: cur, title, always_on_top, click_through, width, height, .. }
                 if *cur == mailbox_key =>
             {
                 *phase = AuxWindowPhase::Open {
                     mailbox_key,
                     title: title.clone(),
                     always_on_top: *always_on_top,
+                    click_through: *click_through,
                     focused,
                     width: *width,
                     height: *height,
@@ -328,6 +349,7 @@ pub fn step(phase: &mut AuxWindowPhase, event: AuxWindowEvent) -> Vec<AuxWindowE
                         mailbox_key: new_key,
                         title: req.title.clone(),
                         always_on_top: req.always_on_top,
+                        click_through: req.click_through,
                         x: req.x,
                         y: req.y,
                         width: req.width,

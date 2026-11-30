@@ -64,7 +64,7 @@ pub use surfaces::{
     dialog_card, dialog_view_in, draft_composer_after_slots, file_viewer, has_live_settings_section, has_slot,
     home_main_slots, message_footer_slots, message_footer_version, message_menu_slots, pill_views, popover_view,
     settings_page, settings_page_actions, settings_page_icon, settings_page_ids, settings_page_key,
-    settings_page_title, settings_pages, sidebar_items, sidebar_section_slots, slot, slot_with, titlebar_items,
+    settings_page_title, settings_pages, sidebar_header_slots, sidebar_items, sidebar_section_slots, slot, slot_with, titlebar_items,
     window_overlay_slots,
 };
 pub use trust::dialog as trust_dialog;
@@ -655,6 +655,9 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
 
     fn register(&self, builder: &mut opencode_kernel::KernelBuilder<App>) {
         builder.register_slot(&ui::tooltip::TOOLTIP);
+        builder.register_slot(&ui::dnd::DRAG);
+        builder.register_slot(&ui::split_pane::SPLIT_PANE);
+        builder.register_slot(&services::ui::LAYOUT_SCROLL);
         builder.register_slot(&crate::popup::context::MESSAGE_MENU_SNAPSHOT);
         builder.register_slot(&ui::prompt_dialog::PROMPT_DIALOG);
         builder.register_slot(&services::timeline::TIMELINE_NAV);
@@ -687,6 +690,15 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
                 })
                 .above("plugin.popover")
                 .with_key(ui::tooltip::on_key),
+        );
+        builder.register_overlay(
+            opencode_kernel::OverlayRegistration::<App>::new("plugin.dnd")
+                .with_render(crate::overlays::layer::PLUGIN_TOP, |s, cx| {
+                    let p = crate::palette::pal(s.dark(cx));
+                    ui::dnd::overlay(s, p)
+                })
+                .above("plugin.tooltip")
+                .with_key(ui::dnd::on_key),
         );
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("plugin.dialog.standard")

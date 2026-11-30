@@ -246,6 +246,20 @@ pub fn sidebar_section_slots(app: &App, p: &Pal) -> Vec<El> {
     render_ordered(app, p, found, |spec| format!("slot:sidebar.section:{}", spec.id), props, None)
 }
 
+/// Plugins' `sidebar.header` compact action slot content in the left navigation sidebar header.
+pub fn sidebar_header_slots(app: &App, p: &Pal) -> Vec<El> {
+    let found = find_slots(app, SlotName::SidebarHeader.as_str());
+    if found.is_empty() {
+        return Vec::new();
+    }
+    let (server, dir) = active_context(app);
+    let props = map([
+        ("server", opt_str(Some(server))),
+        ("directory", opt_str(dir.as_deref())),
+    ]);
+    render_ordered(app, p, found, |spec| format!("slot:sidebar.header:{}", spec.id), props, None)
+}
+
 /// Plugins' `window.overlay` full-window overlays drawn in `overlays::layer::PLUGIN_TOP`.
 pub fn window_overlay_slots(app: &App, p: &Pal) -> Vec<El> {
     let found = find_slots(app, SlotName::WindowOverlay.as_str());

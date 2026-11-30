@@ -68,8 +68,20 @@ pub struct UiEvent {
     pub dy: Option<f64>,
     /// True for trackpad/pixel-precise scroll deltas.
     pub precise: Option<bool>,
+    /// Matched key or chord name for `ui.frame` `onKey`.
+    pub key_name: Option<String>,
+    /// Drag-and-drop payload string for `ui.dragItem` and `ui.dropZone`.
+    pub data: Option<String>,
+    /// Drag-and-drop group name for `ui.dragItem` and `ui.dropZone`.
+    pub group: Option<String>,
+    /// Drop placement (`before`, `inside`, or `after`) for `ui.dropZone`.
+    pub placement: Option<DropPlacement>,
+    /// Updated first-pane size in logical points for `ui.splitPane` `onResize`.
+    pub size: Option<f64>,
+    /// True when a drag gesture ended via cancellation (Escape or focus loss).
+    pub cancelled: Option<bool>,
 }
-impl_record!(UiEvent, ["kind", "key", "entered", "text", "checked", "path", "value", "first", "last", "shift", "alt", "mod", "x", "y", "nx", "ny", "width", "height", "button", "buttons", "inside", "ctrl", "meta", "dx", "dy", "precise"], [], []);
+impl_record!(UiEvent, ["kind", "key", "entered", "text", "checked", "path", "value", "first", "last", "shift", "alt", "mod", "x", "y", "nx", "ny", "width", "height", "button", "buttons", "inside", "ctrl", "meta", "dx", "dy", "precise", "keyName", "data", "group", "placement", "size", "cancelled"], [], []);
 
 /// Offsets from the parent's edges for an out-of-flow node. Give one or two per axis.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -657,16 +669,23 @@ pub struct MenuEntry {
     pub danger: Option<bool>,
     /// Shows a check mark.
     pub checked: Option<bool>,
+    /// Nested submenu entries opened beside this row.
+    #[serde(default, deserialize_with = "crate::lenient::opt_seq")]
+    pub children: Option<Vec<MenuEntry>>,
 }
-impl_record!(MenuEntry, ["kind", "id", "title", "icon", "detail", "keybind", "keys", "enabled", "danger", "checked"], [], []);
+impl_record!(MenuEntry, ["kind", "id", "title", "icon", "detail", "keybind", "keys", "enabled", "danger", "checked", "children"], [], []);
 
-/// A menu to open beside an element.
+/// A menu to open beside an element or at window coordinates.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct MenuOpenSpec {
-    /// The `key` of the element it opens beside.
-    pub anchor_key: String,
+    /// The `key` of the element it opens beside (optional when `x` and `y` are provided).
+    pub anchor_key: Option<String>,
+    /// Window X coordinate in logical points when opening at a point.
+    pub x: Option<f64>,
+    /// Window Y coordinate in logical points when opening at a point.
+    pub y: Option<f64>,
     /// Its entries.
     #[serde(deserialize_with = "crate::lenient::seq")]
     pub items: Vec<MenuEntry>,
@@ -681,7 +700,7 @@ pub struct MenuOpenSpec {
     /// Its width in points.
     pub width: Option<f64>,
 }
-impl_record!(MenuOpenSpec, ["anchorKey", "items", "label", "side", "align", "minWidth", "width"], [], []);
+impl_record!(MenuOpenSpec, ["anchorKey", "x", "y", "items", "label", "side", "align", "minWidth", "width"], [], []);
 
 /// A new session's draft, opened with `Layout:OpenDraft`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -710,8 +729,10 @@ pub struct OpenPanelOptions {
     pub background: Option<bool>,
     /// How the side region opens.
     pub transition: Option<Transition>,
+    /// How to place or activate the panel tab (`open`, `preview`, `append`, or `select`).
+    pub mode: Option<OpenPanelMode>,
 }
-impl_record!(OpenPanelOptions, ["sessionId", "instance", "background", "transition"], [], []);
+impl_record!(OpenPanelOptions, ["sessionId", "instance", "background", "transition", "mode"], [], []);
 
 /// A local link the app routes to a link handler.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -1317,8 +1338,10 @@ pub struct DialogPromptSpec {
     pub confirm_label: Option<String>,
     /// Label for the cancel button. Defaults to Cancel.
     pub cancel_label: Option<String>,
+    /// Masks entered characters for passwords, tokens, and secrets.
+    pub secret: Option<bool>,
 }
-impl_record!(DialogPromptSpec, ["title", "body", "initial", "placeholder", "confirmLabel", "cancelLabel"], [], []);
+impl_record!(DialogPromptSpec, ["title", "body", "initial", "placeholder", "confirmLabel", "cancelLabel", "secret"], [], []);
 
 /// One choice in `Dialog:SelectAsync`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -1331,8 +1354,10 @@ pub struct DialogSelectOption {
     pub label: String,
     /// Optional secondary description.
     pub description: Option<String>,
+    /// Optional group heading shown above contiguous options with the same group.
+    pub group: Option<String>,
 }
-impl_record!(DialogSelectOption, ["value", "label", "description"], [], []);
+impl_record!(DialogSelectOption, ["value", "label", "description", "group"], [], []);
 
 /// Options for `Dialog:SelectAsync`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -1348,8 +1373,10 @@ pub struct DialogSelectSpec {
     pub options: Vec<DialogSelectOption>,
     /// Initially selected option value.
     pub value: Option<String>,
+    /// Optional filter input placeholder; shows a live search box above the options list when set.
+    pub placeholder: Option<String>,
 }
-impl_record!(DialogSelectSpec, ["title", "body", "options", "value"], [], []);
+impl_record!(DialogSelectSpec, ["title", "body", "options", "value", "placeholder"], [], []);
 
 /// Read-only summary of a session's workspace changes.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -1466,5 +1493,7 @@ pub struct WindowOpenOptions {
     pub height: Option<f64>,
     /// Overrides always-on-top state when opening.
     pub always_on_top: Option<bool>,
+    /// Overrides click-through passthrough when opening.
+    pub click_through: Option<bool>,
 }
-impl_record!(WindowOpenOptions, ["title", "x", "y", "width", "height", "alwaysOnTop"], [], []);
+impl_record!(WindowOpenOptions, ["title", "x", "y", "width", "height", "alwaysOnTop", "clickThrough"], [], []);

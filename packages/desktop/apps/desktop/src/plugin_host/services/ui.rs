@@ -2,9 +2,88 @@
 //! Commands and Notifications. Reads answer at once; changes are queued and carried out with the
 //! transaction the entry came with.
 
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
 use mlua::{FromLua, Lua, MultiValue, Table, Value};
+
+const MAX_SCROLL_KEYS_PER_PLUGIN: usize = 512;
+const MAX_SCROLL_KEY_LEN: usize = 256;
+const MAX_MENU_SUBMENU_DEPTH: usize = 8;
+
+/// Kernel slot holding per-window plugin scroll offsets (`Layout:ScrollGet` / `Layout:ScrollSet`).
+pub(crate) static LAYOUT_SCROLL: opencode_kernel::Slot<LayoutScrollSlot> = opencode_kernel::Slot::new();
+
+#[derive(Default)]
+pub(crate) struct LayoutScrollSlot {
+    pub offsets: HashMap<(Rc<str>, String), f64>,
+}
+
+/// Resolves a plugin's panel argument into a canonical `"<plugin>:<tab>"` key, supporting both
+/// own panel ids and cross-plugin `"<pluginId>:<panelId>"` keys.
+pub(crate) fn resolve_tab_key(own_plugin: &str, panel: &str, instance: Option<&str>) -> String {
+    if let Some((target_plugin, target_panel)) = panel.split_once(':') {
+        crate::plugin_host::panels::tab_key(target_plugin, target_panel, instance)
+    } else {
+        crate::plugin_host::panels::tab_key(own_plugin, panel, instance)
+    }
+}
+
+/// Whether any modal dialog (host, plugin, or prompt helper) is currently open.
+pub(crate) fn any_dialog_open(app: &App) -> bool {
+    app.plugins.dialog_open()
+        || crate::plugin_host::ui::prompt_dialog::is_open(app)
+        || crate::popup::modal_open_below_popup(app)
+}
+
+/// Stores a finite, non-negative in-memory scroll offset in `LAYOUT_SCROLL`, bounded per plugin.
+pub(crate) fn set_scroll_offset(app: &mut App, plugin: &Rc<str>, key: String, offset: f64) {
+    if !offset.is_finite() || key.is_empty() || key.len() > MAX_SCROLL_KEY_LEN {
+        return;
+    }
+    let clamped = offset.max(0.0);
+    let slot = app.kernel.slots.get_mut(&LAYOUT_SCROLL);
+    let full = (plugin.clone(), key);
+    if !slot.offsets.contains_key(&full) {
+        let count = slot.offsets.keys().filter(|(p, _)| p == plugin).count();
+        if count >= MAX_SCROLL_KEYS_PER_PLUGIN {
+            return;
+        }
+    }
+    slot.offsets.insert(full, clamped);
+}
+
+/// Dependency version for `Dep::LayoutScroll`.
+pub(crate) fn scroll_version(app: &App, plugin: &Rc<str>, key: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    app.kernel
+        .slots
+        .untracked(&LAYOUT_SCROLL)
+        .offsets
+        .get(&(plugin.clone(), key.to_owned()))
+        .map(|v| v.to_bits())
+        .hash(&mut h);
+    h.finish()
+}
+
+/// Clears persisted scroll offsets for `plugin` when that plugin stops.
+pub(crate) fn clear_plugin_scroll(app: &mut App, plugin: &str) {
+    if app
+        .kernel
+        .slots
+        .untracked(&LAYOUT_SCROLL)
+        .offsets
+        .keys()
+        .any(|(p, _)| p.as_ref() == plugin)
+    {
+        app.kernel
+            .slots
+            .get_mut(&LAYOUT_SCROLL)
+            .offsets
+            .retain(|(p, _), _| p.as_ref() != plugin);
+    }
+}
 use opencode_plugin_spec as spec;
 use rune_luau::{Completer, Data, Host};
 
@@ -68,6 +147,10 @@ pub fn build(lua: &Lua, vmx: &Rc<Vmx>, name: &str, t: &Table) -> mlua::Result<()
             method(lua, t, "IsOpen", move |_, id: String| {
                 cx::read(Dep::Dialog(p.clone(), id.clone()));
                 with_app("Dialog:IsOpen", |app| Ok(app.plugins.dialog.as_ref().is_some_and(|o| o.plugin == p && o.id == id)))
+            })?;
+            method(lua, t, "AnyOpen", move |_, ()| {
+                cx::read(Dep::AnyDialog);
+                with_app("Dialog:AnyOpen", |app| Ok(any_dialog_open(app)))
             })?;
             async_method(lua, vmx, t, "ConfirmAsync", "Dialog.ConfirmAsync")?;
             async_method(lua, vmx, t, "AlertAsync", "Dialog.AlertAsync")?;
@@ -205,18 +288,42 @@ fn layout(lua: &Lua, p: &Rc<str>, t: &Table) -> mlua::Result<()> {
     let q = p.clone();
     method(lua, t, "OpenPanel", move |lua, (panel, o): (String, Value)| {
         let o = options(lua, o)?;
-        cx::ask(&q, Request::OpenPanel { panel, instance: o.instance, instant: o.transition == Some(spec::Transition::None) });
+        cx::ask(&q, Request::OpenPanel {
+            panel,
+            session: o.session_id,
+            instance: o.instance,
+            background: o.background == Some(true),
+            mode: o.mode,
+            instant: o.transition == Some(spec::Transition::None),
+        });
         Ok(())
     })?;
     let q = p.clone();
     method(lua, t, "TogglePanel", move |lua, (panel, o): (String, Value)| {
         let o = options(lua, o)?;
-        cx::ask(&q, Request::TogglePanel { panel, session: o.session_id, instant: o.transition == Some(spec::Transition::None) });
+        cx::ask(&q, Request::TogglePanel {
+            panel,
+            session: o.session_id,
+            instance: o.instance,
+            instant: o.transition == Some(spec::Transition::None),
+        });
         Ok(())
     })?;
     let q = p.clone();
-    method(lua, t, "ClosePanel", move |_, (panel, _): (String, Value)| {
-        cx::ask(&q, Request::ClosePanel { panel });
+    method(lua, t, "ClosePanel", move |lua, (panel, o): (String, Value)| {
+        let o = options(lua, o)?;
+        cx::ask(&q, Request::ClosePanel { panel, instance: o.instance });
+        Ok(())
+    })?;
+    let q = p.clone();
+    method(lua, t, "HidePanel", move |lua, (panel, o): (String, Value)| {
+        let o = options(lua, o)?;
+        cx::ask(&q, Request::HidePanel {
+            panel,
+            session: o.session_id,
+            instance: o.instance,
+            instant: o.transition == Some(spec::Transition::None),
+        });
         Ok(())
     })?;
     let q = p.clone();
@@ -226,6 +333,50 @@ fn layout(lua: &Lua, p: &Rc<str>, t: &Table) -> mlua::Result<()> {
             let session = session.as_deref().or(app.active_session_id()).unwrap_or_default();
             Ok(["closed", "listed", "selected", "visible"][panel_state(app, &q, &panel, session) as usize])
         })
+    })?;
+    method(lua, t, "SideWidth", |_, ()| {
+        cx::read(Dep::SideWidth);
+        with_app("Layout:SideWidth", |app| {
+            let laid_w = app.kernel.slots.get(&crate::panels::SIDE).laid_w.get();
+            Ok(f64::from(app.side_width(laid_w)))
+        })
+    })?;
+    let q = p.clone();
+    method(lua, t, "ResizeSide", move |_, width: f64| {
+        if width.is_finite() {
+            cx::ask(&q, Request::ResizeSide(width as f32));
+        }
+        Ok(())
+    })?;
+    method(lua, t, "StoredPanels", |lua, session: Option<String>| {
+        with_app("Layout:StoredPanels", |app| {
+            let sid = session.as_deref().or(app.active_session_id()).unwrap_or_default().to_owned();
+            cx::read(Dep::StoredPanels(sid.clone()));
+            let root = app.panel_root(&sid);
+            let list: Vec<Data> = app
+                .kernel
+                .slots
+                .get(&crate::panels::SIDE)
+                .sessions
+                .get(root)
+                .map(|st| st.tab_state.tabs.all.iter().cloned().map(Data::String).collect())
+                .unwrap_or_default();
+            mlua::IntoLua::into_lua(Data::List(list), lua)
+        })
+    })?;
+    let q = p.clone();
+    method(lua, t, "ScrollGet", move |_, key: String| {
+        cx::read(Dep::LayoutScroll(q.clone(), key.clone()));
+        with_app("Layout:ScrollGet", |app| {
+            Ok(app.kernel.slots.untracked(&LAYOUT_SCROLL).offsets.get(&(q.clone(), key)).copied())
+        })
+    })?;
+    let q = p.clone();
+    method(lua, t, "ScrollSet", move |_, (key, offset): (String, f64)| {
+        if offset.is_finite() && !key.is_empty() && key.len() <= MAX_SCROLL_KEY_LEN {
+            cx::ask(&q, Request::LayoutScroll { key, offset: offset.max(0.0) });
+        }
+        Ok(())
     })?;
     let q = p.clone();
     method(lua, t, "OpenSettings", move |_, page: Option<String>| {
@@ -306,7 +457,7 @@ fn layout(lua: &Lua, p: &Rc<str>, t: &Table) -> mlua::Result<()> {
 
 /// Where a plugin's panel is in a session: 0 closed, 1 listed, 2 selected, 3 on screen.
 pub fn panel_state(app: &App, plugin: &str, panel: &str, session: &str) -> u64 {
-    app.tab_state(session, &crate::plugin_host::panels::tab_key(plugin, panel, None))
+    app.tab_state(session, &resolve_tab_key(plugin, panel, None))
 }
 
 /// Whether the window lays out narrow (Desktop's `layout.narrow()`, under 768).
@@ -374,6 +525,7 @@ fn dialog_prompt(lua: &Lua, p: &Rc<str>, a: MultiValue, done: Completer) -> mlua
             placeholder: s.placeholder.unwrap_or_default(),
             confirm_label: s.confirm_label.unwrap_or_else(|| opencode_i18n::t!("common.ok").to_owned()),
             cancel_label: s.cancel_label.unwrap_or_else(|| opencode_i18n::t!("common.cancel").to_owned()),
+            secret: s.secret == Some(true),
             done,
         }),
     );
@@ -390,6 +542,7 @@ fn dialog_select(lua: &Lua, p: &Rc<str>, a: MultiValue, done: Completer) -> mlua
             value: o.value,
             label: o.label,
             description: o.description,
+            group: o.group,
         })
         .collect();
     cx::ask(
@@ -400,32 +553,44 @@ fn dialog_select(lua: &Lua, p: &Rc<str>, a: MultiValue, done: Completer) -> mlua
             body: s.body,
             options,
             initial_value: s.value,
+            placeholder: s.placeholder,
             done,
         }),
     );
     Ok(())
 }
 
-fn open_menu(lua: &Lua, p: &Rc<str>, a: MultiValue, done: Completer) -> mlua::Result<()> {
-    let (spec,): (Value,) = mlua::FromLuaMulti::from_lua_multi(a, lua)?;
-    let s: spec::MenuOpenSpec = decode(lua, spec, "MenuOpenSpec")?;
-    let mut menu = crate::popup::Menu::new(s.label.as_deref().unwrap_or_default());
-    if s.align == Some(spec::Align::End) {
-        menu = menu.align(rune::Align::End);
-    }
-    if let Some(w) = s.min_width.filter(|w| *w > 0.0) {
-        menu = menu.min_width(w as f32);
-    }
-    if let Some(w) = s.width.filter(|w| *w > 0.0) {
-        menu = menu.width(w as f32);
-    }
-    let menu = with_app("Menu:OpenAsync", |app| {
-        for e in s.items {
-            menu = match e.kind.unwrap_or_default() {
-                spec::MenuEntryKind::Separator => menu.separator(),
-                spec::MenuEntryKind::Group => menu.group(e.title.as_deref().unwrap_or_default()),
-                spec::MenuEntryKind::Item => {
-                    let mut item = crate::popup::Item::new(e.id.as_deref().unwrap_or_default(), e.title.as_deref().unwrap_or_default());
+fn build_menu_entries(
+    app: &App,
+    mut menu: crate::popup::Menu,
+    items: Vec<spec::MenuEntry>,
+    depth: usize,
+    prefix: &str,
+) -> crate::popup::Menu {
+    for (idx, e) in items.into_iter().enumerate() {
+        menu = match e.kind.unwrap_or_default() {
+            spec::MenuEntryKind::Separator => menu.separator(),
+            spec::MenuEntryKind::Group => menu.group(e.title.as_deref().unwrap_or_default()),
+            spec::MenuEntryKind::Item => {
+                let title = e.title.as_deref().unwrap_or_default();
+                let enabled = e.enabled.unwrap_or(true);
+                let has_children = e.children.as_ref().is_some_and(|c| !c.is_empty());
+                if has_children && depth < MAX_MENU_SUBMENU_DEPTH {
+                    let children = e.children.unwrap_or_default();
+                    let child_prefix = format!("{prefix}{idx}-");
+                    let sub_id = e.id.filter(|s| !s.is_empty()).unwrap_or_else(|| format!("sub-{prefix}{idx}"));
+                    let sub = build_menu_entries(app, crate::popup::Menu::new(title), children, depth + 1, &child_prefix);
+                    menu.submenu_enabled(sub_id, title, enabled, sub)
+                } else if has_children {
+                    // Depth cap reached: render as a non-interactive disabled entry so clicking
+                    // never resolves an empty id.
+                    let capped_id = e.id.filter(|s| !s.is_empty()).unwrap_or_else(|| format!("sub-cap-{prefix}{idx}"));
+                    menu.item(crate::popup::Item::new(capped_id, title).enabled(false))
+                } else {
+                    let mut item = crate::popup::Item::new(e.id.as_deref().unwrap_or_default(), title);
+                    if let Some(detail) = e.detail.filter(|d| !d.is_empty()) {
+                        item = item.note(detail);
+                    }
                     let strokes = match (&e.keys, &e.keybind) {
                         (Some(keys), _) => keys.parse::<rune::Keybind>().ok().and_then(|k| k.chords().first().copied()).into_iter().collect(),
                         (None, Some(id)) => crate::keymap::command_strokes(app, id),
@@ -441,12 +606,41 @@ fn open_menu(lua: &Lua, p: &Rc<str>, a: MultiValue, done: Completer) -> mlua::Re
                         });
                         item = item.keycaps(caps.collect());
                     }
-                    menu.item(item.enabled(e.enabled.unwrap_or(true)).checked(e.checked.unwrap_or(false)).danger(e.danger.unwrap_or(false)))
+                    menu.item(item.enabled(enabled).checked(e.checked.unwrap_or(false)).danger(e.danger.unwrap_or(false)))
                 }
-            };
+            }
+        };
+    }
+    menu
+}
+
+fn open_menu(lua: &Lua, p: &Rc<str>, a: MultiValue, done: Completer) -> mlua::Result<()> {
+    let (spec,): (Value,) = mlua::FromLuaMulti::from_lua_multi(a, lua)?;
+    let s: spec::MenuOpenSpec = decode(lua, spec, "MenuOpenSpec")?;
+    let anchor = if let Some(key) = s.anchor_key.filter(|k| !k.is_empty()) {
+        crate::popup::PopupAnchor::Key(key)
+    } else if let (Some(x), Some(y)) = (s.x, s.y) {
+        if !x.is_finite() || !y.is_finite() {
+            return Err(mlua::Error::runtime("Menu:OpenAsync: x and y must be finite numbers"));
         }
-        Ok(menu)
-    })?;
-    cx::ask(p, Request::Menu { anchor: s.anchor_key, menu, done });
+        crate::popup::PopupAnchor::Point(x as f32, y as f32)
+    } else {
+        return Err(mlua::Error::runtime("Menu:OpenAsync requires anchorKey or both x and y"));
+    };
+    let mut menu = crate::popup::Menu::new(s.label.as_deref().unwrap_or_default());
+    if s.side == Some(spec::Side::Top) {
+        menu = menu.above();
+    }
+    if s.align == Some(spec::Align::End) {
+        menu = menu.align(rune::Align::End);
+    }
+    if let Some(w) = s.min_width.filter(|w| *w > 0.0) {
+        menu = menu.min_width(w as f32);
+    }
+    if let Some(w) = s.width.filter(|w| *w > 0.0) {
+        menu = menu.width(w as f32);
+    }
+    let menu = with_app("Menu:OpenAsync", |app| Ok(build_menu_entries(app, menu, s.items, 0, "")))?;
+    cx::ask(p, Request::Menu { anchor, menu, done });
     Ok(())
 }
