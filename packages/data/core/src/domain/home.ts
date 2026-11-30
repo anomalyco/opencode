@@ -28,6 +28,14 @@ export type LeaderboardEntry = {
 export type TokenCostEntry = { model: string; total: number; input: number; output: number; cached: number }
 export type CacheRatioEntry = { model: string; ratio: number; cached: number; uncached: number; total: number }
 export type SessionCostEntry = { model: string; cost: number; tokens: number }
+export type SpeedEntry = {
+  model: string
+  provider: string
+  author: string
+  tps: number
+  ttfbMs: number
+  requests: number
+}
 export type RetentionEntry = {
   model: string
   provider: string
@@ -38,7 +46,15 @@ export type RetentionEntry = {
   rank: number | null
 }
 export type CountryEntry = { country: string; continent: string; tokens: number; share: number; rank: number }
-export type NewModelDay = { date: string; tokens: number; users: number; sessions: number }
+export type NewModelDay = {
+  date: string
+  tokens: number
+  users: number
+  sessions: number
+  // Of all tokens that day, and among individual models.
+  share: number
+  rank: number
+}
 // A model used in the recent window, with the day it first had usage. The site decides which ones are new.
 export type NewModelCandidate = {
   model: string
@@ -49,6 +65,8 @@ export type NewModelCandidate = {
   sessions: number
   peakUsers: number
   daily: NewModelDay[]
+  // Distinct users per ISO week, keyed by the week's Monday. Weeks are the widest grain with distinct counts.
+  weekly: { week: string; users: number }[]
 }
 export type ModelUsagePoint = {
   date: string
@@ -154,6 +172,7 @@ export type StatsHomeData = {
   tokenCost: Record<TokenProduct, TokenCostEntry[]>
   cacheRatio: Record<TokenProduct, CacheRatioEntry[]>
   sessionCost: Record<TokenProduct, SessionCostEntry[]>
+  speed: Record<TokenProduct, SpeedEntry[]>
   retention: RetentionEntry[]
   country: CountryEntry[]
   newModels: NewModelCandidate[]
@@ -163,7 +182,7 @@ export class StatsDataError extends Error {
   override name = "StatsDataError"
 
   constructor(readonly cause: unknown) {
-    super("Failed to load stats data")
+    super(`Failed to load stats data: ${cause instanceof Error ? cause.message : String(cause)}`)
   }
 }
 
@@ -176,6 +195,8 @@ const RETENTION_MIN_ELIGIBLE_USER_WEEKS = 100
 const RETENTION_COHORT_WEEKS = 7
 const NEW_MODEL_WINDOW_DAYS = 30
 const TOP_MODEL_SEGMENT_LIMIT = 9
+// The weekly series also colors this many past leaders that fell out of the past 7 days' top models.
+const WEEKLY_PAST_LEADER_LIMIT = 2
 const WEEKLY_BUCKETS = 20
 const QUERY_CACHE_TTL_MS = 5 * 60 * 1000
 const QUERY_CACHE_MAX_ENTRIES = 256
@@ -220,10 +241,15 @@ type ModelAggregate = {
   inputCostMicrocents: number
   outputCostMicrocents: number
   totalCostMicrocents: number
+  requests: number
+  tpsWeightedSum: number
+  tpsWeight: number
+  ttfbWeightedSum: number
+  ttfbWeight: number
 }
 
 type RawRow = Record<string, unknown>
-type CachedQuery = { expiresAt: number; value: Promise<RawRow[]> }
+type CachedQuery = { expiresAt: number; value: RawRow[] }
 
 const queryCache = new Map<string, CachedQuery>()
 
@@ -315,10 +341,10 @@ export function getStatsModelUpdates() {
 async function listModelStats(grain: StatGrain): Promise<ModelStatMetric[]> {
   return (
     await queryRows(
-      `select period_key, updated_at, tier, provider, model, sessions, unique_users, input_tokens,
+      `select period_key, updated_at, tier, provider, model, sessions, requests, unique_users, input_tokens,
     output_tokens, reasoning_tokens, cache_read_tokens, total_tokens, input_cost_microcents, output_cost_microcents,
-    total_cost_microcents from model_stat where grain = ? and dataset = 'zen' and client = 'all'
-    and source = 'all' and tier in (${SITE_TIER_PLACEHOLDERS}) order by period_key`,
+    total_cost_microcents, avg_ttfb_ms, avg_output_tps from model_stat where grain = ? and dataset = 'zen' and client = 'all'
+    and source = 'all' and tier in (${SITE_TIER_PLACEHOLDERS}) and total_tokens > 0 order by period_key`,
       [grain, ...DATA_SITE_TIERS],
     )
   ).map((row) => ({
@@ -328,6 +354,7 @@ async function listModelStats(grain: StatGrain): Promise<ModelStatMetric[]> {
     provider: stringValue(row.provider),
     model: stringValue(row.model),
     sessions: numberValue(row.sessions),
+    requests: numberValue(row.requests),
     uniqueUsers: numberValue(row.unique_users),
     inputTokens: numberValue(row.input_tokens),
     outputTokens: numberValue(row.output_tokens),
@@ -337,6 +364,8 @@ async function listModelStats(grain: StatGrain): Promise<ModelStatMetric[]> {
     inputCostMicrocents: numberValue(row.input_cost_microcents),
     outputCostMicrocents: numberValue(row.output_cost_microcents),
     totalCostMicrocents: numberValue(row.total_cost_microcents),
+    avgTtfbMs: nullableNumberValue(row.avg_ttfb_ms),
+    avgOutputTps: nullableNumberValue(row.avg_output_tps),
   }))
 }
 
@@ -404,22 +433,17 @@ async function listRetentionWeekly(): Promise<RetentionMetricRow[]> {
   }
 }
 
+// Only resolved rows are cached: a Worker request cannot await I/O started by another request that has ended.
 async function queryRows(query: string, params: string[] = []) {
   const key = JSON.stringify([query, params])
-  const now = Date.now()
   const cached = queryCache.get(key)
-  if (cached && cached.expiresAt > now) return cached.value
+  if (cached && cached.expiresAt > Date.now()) return cached.value
   if (cached) queryCache.delete(key)
 
-  const value = new Client({ url: databaseUrl() }).execute(query, params).then((result) => result.rows as RawRow[])
-  const entry = { expiresAt: now + QUERY_CACHE_TTL_MS, value }
-  queryCache.set(key, entry)
+  const value = (await new Client({ url: databaseUrl() }).execute(query, params)).rows as RawRow[]
+  queryCache.set(key, { expiresAt: Date.now() + QUERY_CACHE_TTL_MS, value })
   if (queryCache.size > QUERY_CACHE_MAX_ENTRIES) queryCache.delete(queryCache.keys().next().value!)
-
-  return value.catch((cause) => {
-    if (queryCache.get(key) === entry) queryCache.delete(key)
-    throw cause
-  })
+  return value
 }
 
 function databaseUrl() {
@@ -432,6 +456,12 @@ function stringValue(value: unknown) {
 
 function numberValue(value: unknown) {
   return Number(value ?? 0)
+}
+
+function nullableNumberValue(value: unknown) {
+  if (value == null) return null
+  const num = Number(value)
+  return Number.isFinite(num) ? num : null
 }
 
 function dateValue(value: unknown) {
@@ -535,14 +565,14 @@ export function buildStatsHomeData(
         weekly,
         SITE_PRODUCT,
         weeks,
-        topModels(normalized, SITE_PRODUCT, rankWindow, "tokens"),
+        weeklyModels(normalized, weekly, weeks, rankWindow, "tokens"),
         "tokens",
       ),
       users: buildUsagePoints(
         weekly,
         SITE_PRODUCT,
         weeks,
-        topModels(normalized, SITE_PRODUCT, rankWindow, "users"),
+        weeklyModels(normalized, weekly, weeks, rankWindow, "users"),
         "users",
       ),
       market: buildMarketShare(weekly, SITE_PRODUCT, weeks),
@@ -556,15 +586,22 @@ export function buildStatsHomeData(
     sessionCost: createTokenProductRecord((product) =>
       buildSessionCost(normalized, product, getWindow("1W", earliest, latest)),
     ),
+    speed: createTokenProductRecord((product) =>
+      buildModelSpeed(normalized, product, getWindow("1W", earliest, latest)),
+    ),
     retention: buildRetentionEntries(retentionRows)
       .filter((item) => item.rank !== null)
       .slice(0, RETENTION_MODEL_LIMIT),
     country: buildCountryStats(countryRows),
-    newModels: buildNewModelCandidates(normalized, latest),
+    newModels: buildNewModelCandidates(normalized, weekly, latest),
   }
 }
 
-function buildNewModelCandidates(rows: StatMetricRow[], latest: number): NewModelCandidate[] {
+function buildNewModelCandidates(
+  rows: StatMetricRow[],
+  weekRows: StatMetricRow[],
+  latest: number,
+): NewModelCandidate[] {
   const productRows = rowsForProduct(rows, SITE_PRODUCT, -Infinity, latest + DAY_MS).filter(
     (row) => row.totalTokens > 0,
   )
@@ -574,7 +611,15 @@ function buildNewModelCandidates(rows: StatMetricRow[], latest: number): NewMode
   }, new Map())
   const start = latest - (NEW_MODEL_WINDOW_DAYS - 1) * DAY_MS
   const days = Array.from({ length: NEW_MODEL_WINDOW_DAYS }, (_, index) => start + index * DAY_MS)
-  return aggregateByModelName(productRows.filter((row) => row.periodStart >= start))
+  const recentRows = productRows.filter((row) => row.periodStart >= start)
+  const recentWeekRows = rowsForProduct(weekRows, SITE_PRODUCT, start - 6 * DAY_MS, latest + DAY_MS)
+  const tokensByDay = new Map(
+    days.map((day) => [
+      day,
+      aggregateByModelName(recentRows.filter((row) => row.periodStart === day)).map((item) => item.totalTokens),
+    ]),
+  )
+  return aggregateByModelName(recentRows)
     .map((item) => {
       const modelRows = productRows.filter((row) => row.model === item.model && row.periodStart >= start)
       const first = firstSeen.get(item.model) ?? start
@@ -585,11 +630,15 @@ function buildNewModelCandidates(rows: StatMetricRow[], latest: number): NewMode
             item.model,
             modelRows.filter((row) => row.periodStart === day),
           )
+          const dayTokens = tokensByDay.get(day) ?? []
+          const dayTotal = dayTokens.reduce((sum, tokens) => sum + tokens, 0)
           return {
             date: periodKey(day),
             tokens: aggregate.totalTokens,
             users: aggregate.uniqueUsers,
             sessions: aggregate.sessions,
+            share: dayTotal > 0 ? aggregate.totalTokens / dayTotal : 0,
+            rank: dayTokens.filter((tokens) => tokens > aggregate.totalTokens).length + 1,
           }
         })
       return {
@@ -601,12 +650,22 @@ function buildNewModelCandidates(rows: StatMetricRow[], latest: number): NewMode
         sessions: item.sessions,
         peakUsers: Math.max(0, ...daily.map((day) => day.users)),
         daily,
+        weekly: [...new Set(recentWeekRows.map((row) => row.periodStart))]
+          .toSorted((a, b) => a - b)
+          .map((week) => ({
+            week: periodKey(week),
+            users: combineRowsForModel(
+              item.model,
+              recentWeekRows.filter((row) => row.model === item.model && row.periodStart === week),
+            ).uniqueUsers,
+          }))
+          .filter((week) => week.users > 0),
       }
     })
     .toSorted((a, b) => b.tokens - a.tokens || a.model.localeCompare(b.model))
 }
 
-function buildStatsModelData(
+export function buildStatsModelData(
   modelParam: string,
   modelRows: ModelStatMetric[],
   weekRows: ModelStatMetric[],
@@ -686,7 +745,7 @@ function buildStatsModelData(
   }
 }
 
-function buildStatsLabData(
+export function buildStatsLabData(
   providerParam: string,
   modelRows: ModelStatMetric[],
   weekRows: ModelStatMetric[],
@@ -779,6 +838,7 @@ function emptyStatsHomeData(): StatsHomeData {
     tokenCost: createTokenProductRecord(() => []),
     cacheRatio: createTokenProductRecord(() => []),
     sessionCost: createTokenProductRecord(() => []),
+    speed: createTokenProductRecord(() => []),
     retention: [],
     country: [],
     newModels: [],
@@ -823,6 +883,22 @@ function topModels(rows: StatMetricRow[], product: UsageProduct, rankWindow: Dat
     .toSorted((a, b) => modelUsageValue(b, metric) - modelUsageValue(a, metric))
     .slice(0, TOP_MODEL_SEGMENT_LIMIT)
     .map((item) => item.model)
+}
+
+// The weekly series reaches back 20 weeks, so the biggest models over that span keep their own color too.
+function weeklyModels(
+  daily: StatMetricRow[],
+  weekly: StatMetricRow[],
+  weeks: Bucket[],
+  rankWindow: DateWindow,
+  metric: "tokens" | "users",
+) {
+  const current = topModels(daily, SITE_PRODUCT, rankWindow, metric)
+  const leaders = aggregateByModelName(rowsForProduct(weekly, SITE_PRODUCT, weeks[0]!.start, weeks.at(-1)!.end))
+    .toSorted((a, b) => modelUsageValue(b, metric) - modelUsageValue(a, metric))
+    .map((item) => item.model)
+    .filter((model) => !current.includes(model))
+  return [...current, ...leaders.slice(0, WEEKLY_PAST_LEADER_LIMIT)]
 }
 
 function buildUsagePoints(
@@ -975,6 +1051,32 @@ function buildSessionCost(rows: StatMetricRow[], product: TokenProduct, window: 
     .toSorted((a, b) => a.cost - b.cost)
 }
 
+const SPEED_MODEL_LIMIT = 20
+
+function buildModelSpeed(rows: StatMetricRow[], product: TokenProduct, window: DateWindow): SpeedEntry[] {
+  return aggregateByModel(rowsForProduct(rows, product, window.start, window.end))
+    .toSorted((a, b) => b.totalTokens - a.totalTokens)
+    .slice(0, SPEED_MODEL_LIMIT * 2)
+    .flatMap((item) => {
+      if (item.tpsWeight <= 0 || item.ttfbWeight <= 0) return []
+      const tps = round(item.tpsWeightedSum / item.tpsWeight, 1)
+      const ttfbMs = Math.round(item.ttfbWeightedSum / item.ttfbWeight)
+      if (tps <= 0 || ttfbMs <= 0) return []
+      return [
+        {
+          model: item.model,
+          provider: item.provider,
+          author: formatProvider(item.provider),
+          tps,
+          ttfbMs,
+          requests: item.requests,
+        },
+      ]
+    })
+    .toSorted((a, b) => b.tps - a.tps || a.ttfbMs - b.ttfbMs)
+    .slice(0, SPEED_MODEL_LIMIT)
+}
+
 function topModelsByUsage(rows: StatMetricRow[], product: TokenProduct, window: DateWindow) {
   return aggregateByModel(rowsForProduct(rows, product, window.start, window.end))
     .toSorted((a, b) => b.totalTokens - a.totalTokens)
@@ -1092,10 +1194,19 @@ function combineRowsForModel(model: string, rows: StatMetricRow[]): ModelAggrega
     inputCostMicrocents: 0,
     outputCostMicrocents: 0,
     totalCostMicrocents: 0,
+    requests: 0,
+    tpsWeightedSum: 0,
+    tpsWeight: 0,
+    ttfbWeightedSum: 0,
+    ttfbWeight: 0,
   }
 }
 
 function combineModelAggregate(current: ModelAggregate | undefined, row: StatMetricRow): ModelAggregate {
+  const rowRequests = row.requests ?? 0
+  const weight = rowRequests > 0 ? rowRequests : Math.max(row.sessions, 1)
+  const hasTps = row.avgOutputTps != null && row.avgOutputTps > 0
+  const hasTtfb = row.avgTtfbMs != null && row.avgTtfbMs > 0
   return {
     model: row.model,
     provider: row.provider,
@@ -1109,6 +1220,11 @@ function combineModelAggregate(current: ModelAggregate | undefined, row: StatMet
     inputCostMicrocents: (current?.inputCostMicrocents ?? 0) + row.inputCostMicrocents,
     outputCostMicrocents: (current?.outputCostMicrocents ?? 0) + row.outputCostMicrocents,
     totalCostMicrocents: (current?.totalCostMicrocents ?? 0) + row.totalCostMicrocents,
+    requests: (current?.requests ?? 0) + rowRequests,
+    tpsWeightedSum: (current?.tpsWeightedSum ?? 0) + (hasTps ? row.avgOutputTps! * weight : 0),
+    tpsWeight: (current?.tpsWeight ?? 0) + (hasTps ? weight : 0),
+    ttfbWeightedSum: (current?.ttfbWeightedSum ?? 0) + (hasTtfb ? row.avgTtfbMs! * weight : 0),
+    ttfbWeight: (current?.ttfbWeight ?? 0) + (hasTtfb ? weight : 0),
   }
 }
 
@@ -1222,6 +1338,8 @@ export function normalizeStatRows(rows: ModelStatMetric[]) {
 }
 
 function normalizeStatRow(row: ModelStatMetric): StatMetricRow[] {
+  // Ignore stale zero-token rows (e.g. pre-routing rejections) so they never resolve to empty pages.
+  if (row.totalTokens <= 0) return []
   const periodStart = periodKeyTime(row.periodKey)
   const updatedAt = dateTime(row.updatedAt)
   if (!Number.isFinite(periodStart) || !Number.isFinite(updatedAt)) return []
@@ -1279,28 +1397,31 @@ function formatDay(value: number) {
   return `${months[date.getUTCMonth()]} ${date.getUTCDate()}`
 }
 
+const knownProviders = new Map([
+  ["anthropic", "Anthropic"],
+  ["deepseek", "DeepSeek"],
+  ["google", "Google"],
+  ["minimax", "MiniMax"],
+  ["meta", "Meta"],
+  ["moonshot", "Moonshot"],
+  ["moonshotai", "Moonshot"],
+  ["nvidia", "NVIDIA"],
+  ["opencode", "opencode"],
+  ["openai", "OpenAI"],
+  ["qwen", "Qwen"],
+  ["tencent", "Tencent"],
+  ["thinkingmachines", "Thinking Machines"],
+  ["xai", "xAI"],
+  ["xiaomi", "Xiaomi"],
+  ["zhipu", "Zhipu"],
+  ["zhipuai", "Zhipu"],
+])
+
 function formatProvider(provider: string) {
-  const known: Record<string, string> = {
-    anthropic: "Anthropic",
-    deepseek: "DeepSeek",
-    google: "Google",
-    minimax: "MiniMax",
-    meta: "Meta",
-    moonshot: "Moonshot",
-    moonshotai: "Moonshot",
-    nvidia: "NVIDIA",
-    opencode: "opencode",
-    openai: "OpenAI",
-    qwen: "Qwen",
-    tencent: "Tencent",
-    thinkingmachines: "Thinking Machines",
-    xai: "xAI",
-    xiaomi: "Xiaomi",
-    zhipu: "Zhipu",
-    zhipuai: "Zhipu",
-  }
   const normalized = provider.toLowerCase().replace(/[^a-z0-9]/g, "")
-  return known[normalized] ?? provider.replace(/[-_]/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase())
+  return (
+    knownProviders.get(normalized) ?? provider.replace(/[-_]/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase())
+  )
 }
 
 function resolveModelName(modelParam: string, rows: StatMetricRow[], providerParam?: string) {
@@ -1347,15 +1468,16 @@ function modelKey(provider: string, model: string) {
   return `${provider}\u0000${model}`
 }
 
+const providerSlugAliases = new Map([
+  ["alibaba", "qwen"],
+  ["moonshotai", "moonshot"],
+  ["qwen", "qwen"],
+  ["zhipuai", "zhipu"],
+])
+
 function providerSlug(value: string) {
   const slug = modelSlug(value)
-  const aliases: Record<string, string> = {
-    alibaba: "qwen",
-    moonshotai: "moonshot",
-    qwen: "qwen",
-    zhipuai: "zhipu",
-  }
-  return aliases[slug] ?? slug
+  return providerSlugAliases.get(slug) ?? slug
 }
 
 function costPerMillion(costMicrocents: number, tokens: number) {

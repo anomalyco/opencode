@@ -1,5 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Database } from "@opencode/core/database/database"
+import { DatabaseMigration } from "@opencode/core/database/migration"
 import jobMigration from "@opencode/core/database/migration/20261030054400_job"
 import { CodeModeJob } from "@opencode/core/codemode/job"
 import { Flag } from "@opencode/core/flag"
@@ -900,7 +901,7 @@ describe("Job", () => {
         })
         .run()
 
-      yield* db.transaction((tx) => jobMigration.up(tx))
+      yield* db.transaction((tx) => DatabaseMigration.execute(jobMigration, tx))
 
       expect(yield* db.select().from(KVTable).where(like(KVTable.key, "job.background/%")).all()).toEqual([])
       expect(yield* jobs.pendingBackground).toMatchObject([

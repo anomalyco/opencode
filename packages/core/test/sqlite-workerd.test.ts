@@ -77,6 +77,58 @@ describe("sqlite.workerd", () => {
     expect(error).toBeInstanceOf(SqlError)
   })
 
+  test("withTransaction propagates COMMIT errors instead of silently succeeding", async () => {
+    const base = makeDurableObjectStorage()
+    const storage: DurableObjectStorage = {
+      ...base,
+      transaction<T>(closure: (txn: { rollback(): void }) => Promise<T>): Promise<T> {
+        return closure({ rollback: () => {} }).then(() => {
+          throw new Error("commit failed: disk full")
+        })
+      },
+    }
+    const error = await run(
+      storage,
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        yield* sql`CREATE TABLE t (value TEXT NOT NULL)`
+        return yield* sql.withTransaction(sql`INSERT INTO t (value) VALUES (${"lost"})`).pipe(Effect.flip)
+      }),
+    )
+    expect(error).toBeInstanceOf(SqlError)
+    expect(String(error.reason.cause)).toContain("commit failed: disk full")
+  })
+
+  test("withTransaction releases its semaphore when txn.rollback() throws after an inner failure", async () => {
+    const base = makeDurableObjectStorage()
+    let failRollback = true
+    const storage: DurableObjectStorage = {
+      ...base,
+      transaction<T>(closure: (txn: { rollback(): void }) => Promise<T>): Promise<T> {
+        if (!failRollback) return base.transaction(closure)
+        return closure({
+          rollback: () => {
+            throw new Error("rollback threw")
+          },
+        })
+      },
+    }
+    const result = await run(
+      storage,
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        yield* sql`CREATE TABLE t (value TEXT NOT NULL)`
+        const failed = yield* sql.withTransaction(Effect.fail("inner-boom")).pipe(Effect.flip)
+        expect(failed).toBe("inner-boom")
+        // A subsequent transaction must still acquire the 1-permit DB semaphore without deadlocking.
+        failRollback = false
+        yield* sql.withTransaction(sql`INSERT INTO t (value) VALUES (${"recovered"})`)
+        return yield* sql<{ value: string }>`SELECT value FROM t`
+      }),
+    )
+    expect(result).toEqual([{ value: "recovered" }])
+  })
+
   test("boots the full database layer with migrations over injected storage", async () => {
     const storage = makeDurableObjectStorage()
     const core = await import("@opencode/core/database/database")

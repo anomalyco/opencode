@@ -35,7 +35,8 @@ jobs:
             const now = Date.now();
             const seventyTwoHours = 72 * 60 * 60 * 1000;
             const orgMemberAssociations = new Set(['OWNER', 'MEMBER']);
-            const agentLogin = 'opencode-agent[bot]';
+            const exemptBots = new Set(['opencode-agent[bot]', 'github-actions[bot]']);
+            const repoFullName = `${context.repo.owner}/${context.repo.repo}`.toLowerCase();
             const { data: file } = await github.rest.repos.getContent({
               owner: context.repo.owner,
               repo: context.repo.repo,
@@ -50,13 +51,31 @@ jobs:
                 .filter(Boolean)
             );
 
-            function isExempt(item) {
+            function isExemptAuthor(item) {
               const login = item.user?.login?.toLowerCase();
               return (
-                login === agentLogin ||
+                (login && exemptBots.has(login)) ||
                 orgMemberAssociations.has(item.author_association) ||
                 (login && teamMembers.has(login))
               );
+            }
+
+            async function isReleaseBranchPR(item) {
+              if (!item.pull_request) return false;
+              try {
+                const { data: pr } = await github.rest.pulls.get({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  pull_number: item.number,
+                });
+                return (
+                  pr.head?.repo?.full_name?.toLowerCase() === repoFullName &&
+                  Boolean(pr.head?.ref?.startsWith('release-v'))
+                );
+              } catch (e) {
+                core.warning(`Could not fetch PR #${item.number} to check release branch: ${e.message}`);
+                return false;
+              }
             }
 
             for (const item of items) {
@@ -64,8 +83,14 @@ jobs:
               const kind = isPR ? 'PR' : 'issue';
               const login = item.user?.login;
 
-              if (isExempt(item)) {
-                core.info(`Skipping ${kind} #${item.number}; author ${login || 'unknown'} is exempt`);
+              const exemptReason = isExemptAuthor(item)
+                ? `author ${login || 'unknown'} is exempt`
+                : (await isReleaseBranchPR(item))
+                  ? 'release branch is exempt'
+                  : null;
+
+              if (exemptReason) {
+                core.info(`Skipping ${kind} #${item.number}; ${exemptReason}`);
                 try {
                   await github.rest.issues.removeLabel({
                     owner: context.repo.owner,

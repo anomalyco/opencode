@@ -253,10 +253,6 @@ impl Host for Tui {
         Some(crate::features::events::subscribe(self, kinds, move |_, event| run(event)))
     }
 
-    fn slot(&self, parent: &View, path: &str, input: &SlotInput) -> Option<SlotMount> {
-        Some(self.plugins.mount(self, parent, path, input, |_| {}))
-    }
-
     fn open_route(&self, id: &str, name: &str) {
         if guarded(self, id, "route") {
             return;
@@ -903,8 +899,8 @@ impl abi::Read for Reader<'_> {
         self.tui.local.usage().flatten()
     }
 
-    fn providers(&self) -> Option<Arc<[ProviderInfo]>> {
-        self.catalog(None, Catalog::Provider, |data| data.provider.clone())
+    fn providers(&self, location: Option<&abi::LocationRef>) -> Option<Arc<[ProviderInfo]>> {
+        self.catalog(location, Catalog::Provider, |data| data.provider.clone())
     }
 
     fn info(&self) -> abi::Info {
@@ -1695,8 +1691,11 @@ pub fn add(tui: &Rc<Tui>, plugin: Definition) {
     tell_plugins(tui);
 }
 
-pub fn slot(tui: &Tui, parent: &View, path: &str, input: &SlotInput, content: impl FnOnce(&View)) -> SlotMount {
-    tui.plugins.mount(tui, parent, path, input, content)
+/// Mounts slot `path` after the other children of `parent`.
+pub fn slot(tui: &Tui, parent: &impl Container, path: &str, input: &SlotInput) -> SlotMount {
+    let slot = tui.plugins.mount(tui, path, input);
+    parent.add(&slot);
+    slot
 }
 
 pub fn route(tui: &Tui, id: &str, name: &str) -> Option<RouteMount> {
@@ -1719,11 +1718,14 @@ pub fn markdown(tui: &Tui) -> opentui::widget::Markdown {
 }
 
 pub fn markdown_with(tui: &Tui, renderers: &CodeBlockRenderers) -> opentui::widget::Markdown {
-    let page = tui.page();
+    markdown_in(tui, &tui.page(), renderers)
+}
+
+pub fn markdown_in(tui: &Tui, theme: &Theme, renderers: &CodeBlockRenderers) -> opentui::widget::Markdown {
     let conceal = tui.config().info.session.as_ref().and_then(|session| session.markdown)
         != Some(opencode_local::cli_config::Markdown::Source);
-    let syntax = opencode_ui::code::syntax_theme(&page);
-    opencode_ui::markdown::view(&tui.app, &page, &syntax, renderers, conceal, false)
+    let syntax = opencode_ui::code::syntax_theme(theme);
+    opencode_ui::markdown::view(&tui.app, theme, &syntax, renderers, conceal, false)
 }
 
 /// A Code Mode script the session itself runs (the prompt footer's and the Scripts tab's count).

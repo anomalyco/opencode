@@ -1646,7 +1646,9 @@ pub enum HostRequest {
     /// [`Read::limits`].
     Limits,
     /// [`Read::providers`].
-    Providers,
+    Providers {
+        location: Option<LocationRef>,
+    },
     /// [`Read::info`].
     Info,
     /// [`Read::mcp_servers`].
@@ -2550,6 +2552,10 @@ pub struct Panel {
     /// footer row (TS `DialogLayout` without a footer).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height: Option<u16>,
+    /// The body also stops where the screen ends under a dialog a quarter down it, and is at least 3 rows high
+    /// (TS `GoalDialog`'s `maxHeight`); otherwise it is at most 60% of the screen and at least 8 rows.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub fit_screen: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2654,8 +2660,8 @@ pub trait Read {
     fn limits(&self) -> Option<UsageLimitsInfo> {
         None
     }
-    /// The providers where the TUI works; `None` while they are not loaded.
-    fn providers(&self) -> Option<std::sync::Arc<[ProviderInfo]>> {
+    /// The providers of `location`, or of the location the TUI works in for `None`; `None` while they are not loaded.
+    fn providers(&self, _location: Option<&LocationRef>) -> Option<std::sync::Arc<[ProviderInfo]>> {
         None
     }
     /// The value stored under one of the plugin's declared storage keys ([`Setup::storage_key`]). It shows a
@@ -3129,8 +3135,8 @@ impl Read for HostHandle {
         self.read(&HostRequest::Limits)
     }
 
-    fn providers(&self) -> Option<std::sync::Arc<[ProviderInfo]>> {
-        self.read::<Vec<_>>(&HostRequest::Providers).map(Into::into)
+    fn providers(&self, location: Option<&LocationRef>) -> Option<std::sync::Arc<[ProviderInfo]>> {
+        self.read::<Vec<_>>(&HostRequest::Providers { location: location.cloned() }).map(Into::into)
     }
 
     fn storage_get(&self, key: &str) -> Option<serde_json::Value> {
@@ -3539,6 +3545,9 @@ pub type RouteMountFn = Rc<dyn Fn(&dyn Host, bool)>;
 pub type WakeFn = Rc<dyn Fn(&dyn Host)>;
 /// A handler of [`Setup::on_fence_gone`].
 pub type FenceGoneFn = Rc<dyn Fn(u64)>;
+/// Pure predicate of [`Setup::code_block_draws`]: returns `true` when a completed fence draws a
+/// custom view at terminal `width` and `false` when it falls back to the code view.
+pub type FenceDrawsFn = Rc<dyn Fn(&str, u16) -> bool>;
 /// A handler of [`Setup::on_cancelled`].
 pub type CancelledFn = Rc<dyn Fn(&dyn Host, RequestId)>;
 /// A handler of [`Setup::on_deltas`].
@@ -3658,6 +3667,14 @@ impl Setup<'_> {
     pub fn code_block(&mut self, language: &str, render: impl Fn(&dyn Read, &Fence) -> Fenced + 'static) {
         self.registered.manifest.fences.push(language.to_owned());
         self.registered.fences.push((language.to_owned(), Rc::new(render)));
+    }
+
+    /// Pure predicate telling whether a completed fence of `language` draws a custom view (`true`)
+    /// or falls back to the code view (`false`) at terminal `width`, without calling the renderer
+    /// or touching plugin state. In-process built-ins (Mermaid, LaTeX) use this so Find-in-session
+    /// counts unmounted blocks statically without mounting them; other loaders do not carry it.
+    pub fn code_block_draws(&mut self, language: &str, draws: impl Fn(&str, u16) -> bool + 'static) {
+        self.registered.fence_draws.push((language.to_owned(), Rc::new(draws)));
     }
 
     /// Renders inline Markdown math, `$…$` and `\(…\)`: `render` gets the TeX without its delimiters and returns
@@ -3876,6 +3893,7 @@ pub struct Registered {
     host: HostHandle,
     waker: Option<Waker>,
     fences: Vec<(String, FenceFn)>,
+    fence_draws: Vec<(String, FenceDrawsFn)>,
     inline_math: Vec<InlineMathFn>,
     slots: Vec<RenderFn>,
     views: Vec<(String, RouteFn)>,
@@ -3987,6 +4005,11 @@ impl Registered {
 
     pub fn fences(&self) -> &[(String, FenceFn)] {
         &self.fences
+    }
+
+    /// The static draw predicates of [`Setup::code_block_draws`].
+    pub fn fence_draws(&self) -> &[(String, FenceDrawsFn)] {
+        &self.fence_draws
     }
 
     /// The renders of [`Setup::inline_math`].
