@@ -2,12 +2,12 @@
   "generated_at": "2026-12-01",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "4f2981d3d18a3c02dcac98e8c4ed30f0dfff8a54",
+  "upstream_head": "5ad8bac2309ca5dce149321f9f7b8e5444a55705",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "ac5fab3b0c",
-  "post_1114_commit_count": 983,
-  "post_1114_in_ledger": 357,
+  "rune_desktop_head": "a5d8ea7e45",
+  "post_1114_commit_count": 984,
+  "post_1114_in_ledger": 358,
   "post_1114_skipped": 626,
   "post_1114_skipped_breakdown": {
     "test-only": 45,
@@ -18,10 +18,10 @@
     "server-core-ai-codemode-internal": 379
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 378,
+  "total_ledger_rows": 379,
   "status_counts": {
     "have it": 279,
-    "not applicable": 97,
+    "not applicable": 98,
     "differs on purpose": 1,
     "partly": 1,
     "missing": 0
@@ -9510,7 +9510,7 @@
         "scripts/cursor-allow.txt",
         "apps/desktop/src/stories/timeline/tool_group.rs"
       ],
-      "status_evidence": "Merged in #1853 (dev 98e4a0245b, head 7959461b0f, CI run 46442757908 green across guardrails + macOS/Win x64/Win arm64/Linux x64; Linux arm64 skipped): flattens 1..=10 collapsed Code Mode execute calls into synthetic timeline rows with RepeatBadge, NamespaceChip, ScriptTool, McpTool, CodeModeSearchTool, CodeModeLlmTool, RepeatedReadTool, opencode-kit.error metadata on error cards, 32pt counts_row cards, 10 official i18n keys, and --scene codemode-flattened. Verified headless on Windows x64 PR build (run 46442757908, peak <= 0.61 GiB, 0 refusals): codemode-flattened renders Loaded figma tools, Called figma.get_frame (id: \"1:2\", depth: 2), Read app.ts x4, Model Summarize frame layout, expandable Script [Failed] error card with ReferenceError: frame is not defined, and unflattened >10 fan-out Script 12 reads. Not run: real window, macOS, Linux.",
+      "status_evidence": "Merged in #1853 (dev 98e4a0245b, head 7959461b0f, CI run 46442757908 green across guardrails + macOS/Win x64/Win arm64/Linux x64; Linux arm64 skipped): flattens 1..=10 collapsed Code Mode execute calls into synthetic timeline rows with RepeatBadge, NamespaceChip, ScriptTool, McpTool, CodeModeSearchTool, CodeModeLlmTool, RepeatedReadTool, opencode-kit.error metadata on error cards, 32pt counts_row cards, 10 official i18n keys, and --scene codemode-flattened. Verified headless on Windows x64 PR build (run 46442757908, peak <= 0.61 GiB, 0 refusals): codemode-flattened renders Loaded figma tools, Called figma.get_frame (id: \"1:2\", depth: 2), Read app.ts x4, Model Summarize frame layout, expandable Script [Failed] error card with ReferenceError: frame is not defined, and unflattened >10 fan-out Script 12 reads. Not run: real window, macOS, Linux. Follow-up #1900 (dev a5d8ea7e45, run 46517022303 green) aligned separate script file cards, 16 pt counts_row spacing and inline counts, 10x12 shell output padding, 20x20 view-code button, aligned MCP params grid + overflow expandability + scrollable JSON, ExecuteDetails undefined suppression, projection/group_hash invalidation, and /api/experimental/flag retry + canonical dir + config.updated/location.shutdown SSE.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
@@ -9596,6 +9596,35 @@
       "risks": "none",
       "workstream": "UPSTREAM",
       "rune_pr": "#1879"
+    },
+    {
+      "id": "UP-358",
+      "window": "post-1120",
+      "pr": 62756,
+      "sha": "5ad8bac230",
+      "title": "feat(core): keep MCP tools through dropped connections and reconnect on demand",
+      "merged": "2026-11-30",
+      "packages": [
+        "core",
+        "schema",
+        "protocol",
+        "client"
+      ],
+      "main_files": [
+        "packages/core/src/mcp/index.ts",
+        "packages/core/src/mcp/pool.ts",
+        "packages/core/src/mcp/resilience.ts",
+        "packages/schema/src/config/flag.ts",
+        "packages/client/src/promise/generated/types.ts"
+      ],
+      "summary": "Caches MCP tool listings server-side through dropped connections with on-demand reconnect behind the mcp_resilience experimental flag and regenerates the OpenAPI/client ConfigEntry flag field.",
+      "size": "XS",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "Not applicable to Rune desktop: server-side MCP connection pool and resilience cache in packages/core/src/mcp/* plus generated ConfigEntry mcp_resilience boolean in packages/client/src/promise/generated/types.ts (0 app/ui/session-ui/desktop hunks; Rune reads experimental flags dynamically as BTreeMap<String, bool>).",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
     }
   ],
   "browser_security_review": {
