@@ -458,6 +458,9 @@ const layer = Layer.effect(
       const run = row.run_count + 1
       const owner = row.session_id === null ? undefined : yield* existing(row.session_id)
       if (!owner) return yield* pauseWith(row, now, "The session that authorized this command no longer exists")
+      // A workspace session's commands belong in its sandbox, which an automation here cannot reach.
+      if (owner.location.workspaceID !== undefined)
+        return yield* pauseWith(row, now, "The session that authorized this command runs in a workspace environment")
       const missingDirectory = () => pauseWith(row, now, `Directory no longer exists: ${row.directory}`)
       // The saved Location may still be cached after its directory is removed.
       if (!(yield* fs.isDir(row.directory))) return yield* missingDirectory()
@@ -597,6 +600,13 @@ const layer = Layer.effect(
             row,
             now,
             "The session that authorized this automation's tools moved to another project",
+          )
+        // Tool and code runs need a local session, the same as creating an automation from one.
+        if (owner.location.workspaceID !== undefined)
+          return yield* pauseWith(
+            row,
+            now,
+            "The session that authorized this automation's tools runs in a workspace environment",
           )
         const outcome = yield* AutomationCode.run(owner, action, {
           automationID: row.id,
@@ -1095,6 +1105,12 @@ const layer = Layer.effect(
     return Service.of({
       create: Effect.fn("Automation.create")(function* (input, invocation) {
         const owner = input.sessionID === undefined ? undefined : yield* sessions.get(input.sessionID)
+        // Every action type outlives its creating session and runs against this server, so a session
+        // confined to a workspace environment may not create one.
+        if (owner?.location.workspaceID !== undefined)
+          return yield* new InvalidError({
+            reason: "Create an automation from a local session, not one in a workspace environment",
+          })
         const directory = owner?.location.directory ?? input.directory ?? os.homedir()
         if (!path.isAbsolute(directory))
           return yield* new InvalidError({ reason: `Directory must be an absolute path: ${directory}` })
@@ -1106,7 +1122,7 @@ const layer = Layer.effect(
         if (!config.enabled) return yield* new DisabledError()
         if (input.trigger.type === "event") {
           const trigger = input.trigger
-          if (!owner || !invocation || owner.location.workspaceID !== undefined)
+          if (!owner || !invocation)
             return yield* new InvalidError({
               reason: "Create an event automation from a tool call in a local session",
             })
