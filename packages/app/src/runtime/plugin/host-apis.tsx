@@ -127,7 +127,7 @@ type Attached = {
   matches: (command: string, event: KeyboardEvent) => boolean
   servers: Accessor<readonly string[]>
   server: (id: string) => ServerRef | undefined
-  serverUnreachable: (id: string) => boolean
+  servingServerUnreachable: () => boolean
 }
 
 /**
@@ -383,7 +383,7 @@ export function createHostApis() {
       list: () => current()?.servers() ?? [],
       get: (id) => current()?.server(id),
     }),
-    serverUnreachable: () => (id) => current()?.serverUnreachable(id) ?? false,
+    servingServerUnreachable: () => () => current()?.servingServerUnreachable() ?? false,
     workspaces: (_plugin, _owner, _context, register) => ({
       on(_event, handler) {
         removed.add(handler)
@@ -1204,8 +1204,12 @@ export function createPluginAttachment(apis: HostApis) {
     matches: command.matches,
     servers: () => global.servers.list().map(ServerConnection.key),
     server,
-    serverUnreachable: (id) => {
-      const key = ServerConnection.Key.make(id)
+    servingServerUnreachable: () => {
+      const url = servers.ownUrl()
+
+      if (!url) return false
+
+      const key = ServerConnection.Key.make(url)
 
       return (
         global.servers.health[key]?.type === "unreachable" &&

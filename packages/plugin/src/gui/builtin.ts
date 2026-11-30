@@ -412,10 +412,10 @@ export interface BuiltinContext extends Context {
   /** Stores whose older homes may be parts of shared app keys. */
   readonly storage: BuiltinStorage
   /**
-   * Whether the app reports this server unreachable. False before the interface mounts or while the server is signed out.
-   * @param id - The server's host key, such as its HTTP base URL.
+   * Whether the app reports its serving backend unreachable. False before the interface mounts, when no backend is
+   * configured, or while the server is signed out.
    */
-  serverUnreachable(id: string): boolean
+  servingServerUnreachable(): boolean
 }
 
 /**

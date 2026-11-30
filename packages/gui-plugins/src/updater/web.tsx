@@ -48,10 +48,9 @@ export function webUpdates(ctx: SetupContext<typeof definition>) {
 
   onCleanup(updater.dispose)
 
-  const base = new URL(import.meta.env.BASE_URL ?? "/", location.origin).href.replace(/\/$/, "")
   const app = builtinContext(ctx)
   createKeyed(
-    () => (state().status === "ready" && app.serverUnreachable(base) ? "ready" : "idle"),
+    () => (state().status === "ready" && app.servingServerUnreachable() ? "ready" : "idle"),
     (status) => updater.rememberRefreshReset(status === "ready"),
   )
   onCleanup(() => updater.rememberRefreshReset(false))
