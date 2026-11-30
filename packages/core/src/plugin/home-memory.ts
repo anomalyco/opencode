@@ -1,6 +1,6 @@
 export * as HomeMemoryPlugin from "./home-memory.js"
 
-import { define } from "@opencode/plugin/effect/plugin"
+import { define, type Context } from "@opencode/plugin/effect/plugin"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { SessionID } from "@opencode/schema/session-id"
 import type { SessionMessage } from "@opencode/schema/session-message"
@@ -16,19 +16,28 @@ const LEGACY_PROJECT_ID = /^[0-9a-f]{40}$/
 const STATE = "state/global"
 const DAY = 24 * 60 * 60 * 1000
 const MESSAGE_LIMIT = 4_000
+const MESSAGE_HEAD_LIMIT = 1_500
+const MESSAGE_TAIL_LIMIT = 2_500
 const SESSION_LIMIT = 40_000
 const TOTAL_LIMIT = 200_000
+export const MAINTENANCE_METADATA_KEY = "homeMemoryMaintenance"
 
-const State = Schema.Struct({ session: Schema.optional(SessionID), last: Schema.Finite })
+const State = Schema.Struct({
+  session: Schema.optional(SessionID),
+  pending: Schema.optional(SessionID),
+  last: Schema.Finite,
+})
 const decodeState = Schema.decodeUnknownOption(State)
 
-// Serializes migration and maintenance across concurrently active locations sharing one memory directory.
-const locks = new Map<string, Semaphore.Semaphore>()
-const lockFor = (directory: string) => {
-  const current = locks.get(directory)
+// Keep folder preparation and maintenance locks separate so a maintenance tick prompting global.home
+// cannot deadlock when global.home activates this plugin on the same memory directory.
+const prepareLocks = new Map<string, Semaphore.Semaphore>()
+const maintenanceLocks = new Map<string, Semaphore.Semaphore>()
+const lockFor = (map: Map<string, Semaphore.Semaphore>, directory: string) => {
+  const current = map.get(directory)
   if (current) return current
   const created = Semaphore.makeUnsafe(1)
-  locks.set(directory, created)
+  map.set(directory, created)
   return created
 }
 
@@ -71,9 +80,10 @@ export const Plugin = define({
     const fs = yield* FSUtil.Service
     const directory = path.join(global.data, "memory")
     const skills = path.join(global.config, "skills")
-    const lock = lockFor(directory)
+    const prepareLock = lockFor(prepareLocks, directory)
+    const maintenanceLock = lockFor(maintenanceLocks, directory)
 
-    yield* lock
+    yield* prepareLock
       .withPermit(
         Effect.gen(function* () {
           yield* Effect.forEach(
@@ -114,84 +124,15 @@ export const Plugin = define({
       )
     })
 
-    const loadState = Effect.gen(function* () {
-      const current = decodeState(yield* ctx.storage.get(STATE)).pipe(Option.getOrUndefined)
-      if (current) return current
-      const legacy = yield* ctx.storage.scan({ prefix: "state/", limit: 10 })
-      const migrated = legacy.entries
-        .flatMap((entry) => {
-          const parsed = decodeState(entry.value).pipe(Option.getOrUndefined)
-          return parsed ? [parsed] : []
-        })
-        .toSorted((left, right) => right.last - left.last)[0]
-      if (!migrated) return undefined
-      yield* ctx.storage.set(STATE, migrated)
-      yield* Effect.forEach(
-        legacy.entries.filter((entry) => entry.key !== STATE),
-        (entry) => ctx.storage.remove(entry.key),
-        { discard: true },
-      )
-      return migrated
-    })
-
     // Locations unload when idle, so this runs at most daily while any local location is active.
-    const tick = lock
-      .withPermit(
-        Effect.gen(function* () {
-          const now = yield* Clock.currentTimeMillis
-          const state = yield* loadState
-          // The first run only marks where to start, since there's nothing to maintain yet.
-          if (!state) return yield* ctx.storage.set(STATE, { last: now })
-          if (now - state.last < DAY) return
-          const transcripts = yield* collect(state.last, state.session)
-          if (transcripts.length === 0) return yield* ctx.storage.set(STATE, { ...state, last: now })
-          const session = yield* existing(state.session)
-          yield* ctx.storage.set(STATE, { session, last: now })
-          yield* ctx.session.prompt({
-            sessionID: session,
-            text: maintenance(directory, skills, transcripts),
-            delivery: "queue",
-          })
-        }),
-      )
-      .pipe(Effect.catchCause((cause) => Effect.logWarning("memory maintenance failed", { cause })))
-
-    const existing = Effect.fnUntraced(function* (sessionID: SessionID | undefined) {
-      if (sessionID) {
-        const found = yield* ctx.session.get({ sessionID }).pipe(Effect.option)
-        if (Option.isSome(found)) {
-          if (!found.value.time.archived) yield* ctx.session.update({ sessionID, archived: true })
-          return found.value.id
-        }
-      }
-      const created = yield* ctx.session.create({
-        title: "Memory maintenance",
-        location: { directory: AbsolutePath.make(global.home) },
-      })
-      yield* ctx.session.update({ sessionID: created.id, archived: true })
-      return created.id
-    })
-
-    const collect = Effect.fnUntraced(function* (since: number, exclude: SessionID | undefined) {
-      const page = yield* ctx.session.list({
-        parentID: null,
-        order: "desc",
-        limit: 100,
-      })
-      const recent = page.data.filter(
-        (session) => session.id !== exclude && DateTime.toEpochMillis(session.time.updated) > since,
-      )
-      const sections = yield* Effect.forEach(recent, (session) =>
-        ctx.session.context({ sessionID: session.id }).pipe(
-          Effect.map((messages) => transcript(session.title ?? session.id, session.location.directory, messages)),
-          Effect.orElseSucceed(() => ""),
-        ),
-      )
-      return sections
-        .filter((section) => section.length > 0)
-        .reduce((all, section) => (all.length + section.length > TOTAL_LIMIT ? all : `${all}${section}\n\n`), "")
-        .trim()
-    })
+    const tick = runMaintenance({
+      storage: ctx.storage,
+      session: ctx.session,
+      directory,
+      skills,
+      home: AbsolutePath.make(global.home),
+      lock: maintenanceLock,
+    }).pipe(Effect.catchCause((cause) => Effect.logWarning("memory maintenance failed", { cause })))
 
     yield* tick.pipe(Effect.andThen(Effect.sleep("1 hour")), Effect.forever, Effect.forkScoped)
   }),
@@ -230,6 +171,108 @@ function transcript(title: string, directory: string, messages: readonly Session
   return `<conversation title="${title.replaceAll('"', "'")}" directory="${directory.replaceAll('"', "'")}">\n${body.length > SESSION_LIMIT ? body.slice(-SESSION_LIMIT) : body}\n</conversation>`
 }
 
-function cut(text: string) {
-  return text.length > MESSAGE_LIMIT ? `${text.slice(0, MESSAGE_LIMIT)} [cut]` : text
+export type MaintenanceStorage = Pick<Context["storage"], "get" | "set" | "remove" | "scan">
+export type MaintenanceSession = Pick<Context["session"], "list" | "context" | "get" | "create" | "update" | "prompt">
+
+export function runMaintenance(deps: {
+  readonly storage: MaintenanceStorage
+  readonly session: MaintenanceSession
+  readonly directory: string
+  readonly skills: string
+  readonly home: AbsolutePath
+  readonly lock?: Semaphore.Semaphore
+}) {
+  const loadState = Effect.gen(function* () {
+    const current = decodeState(yield* deps.storage.get(STATE)).pipe(Option.getOrUndefined)
+    if (current) return current
+    const legacy = yield* deps.storage.scan({ prefix: "state/", limit: 10 })
+    const migrated = legacy.entries
+      .flatMap((entry) => {
+        const parsed = decodeState(entry.value).pipe(Option.getOrUndefined)
+        return parsed ? [parsed] : []
+      })
+      .toSorted((left, right) => right.last - left.last)[0]
+    if (!migrated) return undefined
+    yield* deps.storage.set(STATE, migrated)
+    yield* Effect.forEach(
+      legacy.entries.filter((entry) => entry.key !== STATE),
+      (entry) => deps.storage.remove(entry.key),
+      { discard: true },
+    )
+    return migrated
+  })
+
+  const prepareMaintenanceSession = Effect.fnUntraced(function* (pending: SessionID | undefined) {
+    if (pending) {
+      const found = yield* deps.session.get({ sessionID: pending }).pipe(Effect.option)
+      if (Option.isSome(found)) {
+        if (!found.value.time.archived) yield* deps.session.update({ sessionID: pending, archived: true })
+        return found.value.id
+      }
+    }
+    const created = yield* deps.session.create({
+      title: "Memory maintenance",
+      location: { directory: deps.home },
+      metadata: { [MAINTENANCE_METADATA_KEY]: true },
+    })
+    yield* deps.session.update({ sessionID: created.id, archived: true })
+    return created.id
+  })
+
+  const collect = Effect.fnUntraced(function* (since: number, exclude: SessionID | undefined) {
+    const page = yield* deps.session.list({
+      parentID: null,
+      order: "desc",
+      limit: 100,
+    })
+    const recent = page.data.filter(
+      (session) =>
+        session.id !== exclude &&
+        !isMaintenanceSession(session.metadata) &&
+        DateTime.toEpochMillis(session.time.updated) > since,
+    )
+    const sections = yield* Effect.forEach(recent, (session) =>
+      deps.session.context({ sessionID: session.id }).pipe(
+        Effect.map((messages) => transcript(session.title ?? session.id, session.location.directory, messages)),
+        Effect.orElseSucceed(() => ""),
+      ),
+    )
+    return sections
+      .filter((section) => section.length > 0)
+      .reduce((all, section) => (all.length + section.length > TOTAL_LIMIT ? all : `${all}${section}\n\n`), "")
+      .trim()
+  })
+
+  const body = Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis
+    const state = yield* loadState
+    // The first run only marks where to start, since there's nothing to maintain yet.
+    if (!state) return yield* deps.storage.set(STATE, { last: now })
+    if (now - state.last < DAY) return
+    const transcripts = yield* collect(state.last, state.session)
+    if (transcripts.length === 0) return yield* deps.storage.set(STATE, { ...state, last: now })
+    const session = yield* prepareMaintenanceSession(state.pending)
+    // Remember an unprompted session without advancing `last` so repeated prompt failures don't orphan sessions.
+    if (state.pending !== session) {
+      yield* deps.storage.set(STATE, { ...state, pending: session })
+    }
+    yield* deps.session.prompt({
+      sessionID: session,
+      text: maintenance(deps.directory, deps.skills, transcripts),
+      delivery: "queue",
+    })
+    // Commit the watermark and clear pending only after the prompt is accepted.
+    yield* deps.storage.set(STATE, { session, last: now })
+  })
+
+  return deps.lock ? deps.lock.withPermit(body) : body
+}
+
+export function isMaintenanceSession(metadata: Readonly<Record<string, unknown>> | undefined): boolean {
+  return metadata?.[MAINTENANCE_METADATA_KEY] === true
+}
+
+export function cut(text: string) {
+  if (text.length <= MESSAGE_LIMIT) return text
+  return `${text.slice(0, MESSAGE_HEAD_LIMIT)}\n[cut]\n${text.slice(-MESSAGE_TAIL_LIMIT)}`
 }
