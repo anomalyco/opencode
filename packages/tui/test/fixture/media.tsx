@@ -1,6 +1,7 @@
 /** @jsxImportSource @opentui/solid */
-import { VideoRenderable, type Clock, type Renderable } from "@opentui/core"
+import { VideoRenderable, type CliRenderer, type Clock, type Renderable } from "@opentui/core"
 import { testRender } from "@opentui/solid"
+import { afterEach } from "bun:test"
 import path from "node:path"
 import type { JSX } from "solid-js"
 import type { MediaItem } from "../../src/component/media/model"
@@ -19,6 +20,14 @@ export const videoFixture = path.join(import.meta.dir, "media", "video-only.mp4"
 export const longVideoFixture = path.join(import.meta.dir, "media", "video-long.mp4")
 /** A 96x48 PNG, the bytes of `diffImageFixture`. */
 export const imageFixture = path.join(import.meta.dir, "media", "image.png")
+
+// A test that times out never reaches its dispose, so its renderer, and an `until` still waiting on it, would run on
+// into the next test. Destroying what is left after each test ends both.
+const rendered = new Set<CliRenderer>()
+afterEach(() => {
+  for (const renderer of rendered) if (!renderer.isDestroyed) renderer.destroy()
+  rendered.clear()
+})
 
 export function video(id: string, item?: Partial<MediaItem>): MediaItem {
   return { id, kind: "video", mime: "video/mp4", uri: "", name: `${id}.mp4`, path: videoFixture, ...item }
@@ -98,10 +107,11 @@ export async function renderMedia(view: () => JSX.Element, richMedia = false, cl
     ),
     { width: 80, height: 30, kittyKeyboard: true, clock },
   )
+  rendered.add(app.renderer)
   // Media files resolve and images decode on Bun's thread pool, whose results arrive only between macrotasks, so
-  // yield one before each frame until the condition holds. The runner's timeout ends a wait that never does.
+  // yield one before each frame until the condition holds, or the renderer is gone.
   async function until(condition: () => boolean) {
-    while (!condition()) {
+    while (!condition() && !app.renderer.isDestroyed) {
       await new Promise((resolve) => setImmediate(resolve))
       await app.renderOnce()
     }
