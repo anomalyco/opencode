@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { $ } from "bun"
+import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 
 const dir = fileURLToPath(new URL("..", import.meta.url))
@@ -22,9 +23,9 @@ export const pack = async () => {
   }
   await Bun.write("package.json", JSON.stringify(pkg, null, 2))
   try {
-    const archive = `${pkg.name.replace(/^@/, "").replace("/", "-")}-${pkg.version}.tgz`
+    const archive = join(dir, `${pkg.name.replace(/^@/, "").replace("/", "-")}-${pkg.version}.tgz`)
     await $`bun pm pack --filename ${archive}`
-    return fileURLToPath(new URL(`../${archive}`, import.meta.url))
+    return archive
   } finally {
     await Bun.write("package.json", original)
   }
