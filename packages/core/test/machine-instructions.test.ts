@@ -95,6 +95,26 @@ describe("MachineInstructions", () => {
     }),
   )
 
+  it.effect("names the machines a host gave a workspace sandbox", () =>
+    Effect.gen(function* () {
+      const initialized = yield* load.pipe(Effect.flatMap(readInitial))
+      expect(initialized.values).toEqual({ "core/machines/v2": [usable("gpu")] })
+    }).pipe(
+      Effect.provide(
+        AppNodeBuilder.build(MachineInstructions.node, [
+          flag("machines"),
+          Environment.node.replace(
+            Layer.succeed(
+              Environment.Service,
+              Environment.workspace(Workspace.ID.make("wrk_sandbox"), makeMemoryDriver()),
+            ),
+          ),
+          Machines.node.replace(Machines.fixed({ gpu: makeMemoryDriver() })),
+        ]),
+      ),
+    ),
+  )
+
   it.effect("adds nothing while there are no machines", () =>
     Effect.gen(function* () {
       const instructions = yield* load

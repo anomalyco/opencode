@@ -1,11 +1,12 @@
 export * as SessionCwd from "./cwd.js"
 
-import { Effect, Option } from "effect"
+import { Effect, Option, Schema } from "effect"
 import { Database } from "../database/database.js"
 import { Environments } from "../environment/environments.js"
 import { Environment } from "../environment/index.js"
 import { EnvironmentPath } from "../environment/path.js"
 import { Flag } from "../flag.js"
+import { Machines } from "../machine/machines.js"
 import type { AbsolutePath } from "../schema.js"
 import { read, readStored, write, writeStored } from "./cwd-store.js"
 import type { SessionSchema } from "./schema.js"
@@ -37,6 +38,7 @@ export const make = Effect.gen(function* () {
   const flags = Option.getOrUndefined(yield* Effect.serviceOption(Flag.Service))
   const environment = Option.getOrUndefined(yield* Effect.serviceOption(Environment.Service))
   const environments = Option.getOrUndefined(yield* Effect.serviceOption(Environments.Service))
+  const machines = Option.getOrUndefined(yield* Effect.serviceOption(Machines.Service))
 
   const resolve = Effect.fn("SessionCwd.current")(function* (sessionID: SessionSchema.ID) {
     if (!database || !flags || !environment) return undefined
@@ -45,8 +47,11 @@ export const make = Effect.gen(function* () {
     if (!cwd) return undefined
     if (cwd.environment.id === environment.id) return { absolute: cwd.absolute, environment }
     // Only the server's own Location may honor a cwd stored for another environment; a sandbox
-    // Location stays inside its own environment rather than borrowing a local or paired-machine path.
-    if (environment.id !== Environment.localID || !environments) return undefined
+    // Location stays inside its own environment, except on a machine its host gave it (`Machines.fixed`).
+    const honored =
+      environment.id === Environment.localID ||
+      (machines?.fixed === true && Schema.is(Machines.Name)(cwd.environment.id))
+    if (!honored || !environments) return undefined
     return { absolute: cwd.absolute, environment: yield* environments.get(cwd.environment.id) }
   })
 

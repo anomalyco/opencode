@@ -7,6 +7,7 @@ import { eq } from "drizzle-orm"
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
 import { Database } from "../database/database.js"
 import { KeyedMutex } from "../effect/keyed-mutex.js"
+import type { EnvironmentDriver } from "../environment/driver.js"
 import { Environment } from "../environment/index.js"
 import { KV } from "../kv.js"
 import { Identity } from "./identity.js"
@@ -134,6 +135,11 @@ export interface Interface {
   readonly forward: (from: Port, to: Port) => Effect.Effect<string, PeerError>
   /** Ends a forward. False when there was no such forward. */
   readonly unforward: (id: string) => Effect.Effect<boolean>
+  /**
+   * Set by `fixed`: the host gave these machines itself, so a workspace sandbox Location may name them too. A sandbox
+   * never reaches machines paired with the server.
+   */
+  readonly fixed?: true
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Machines") {}
@@ -468,3 +474,50 @@ const layer = Layer.effect(
 )
 
 export const node = makeGlobalNode({ service: Service, layer, deps: [Database.node, Identity.node, KV.node] })
+
+/**
+ * Machines a host already reaches, by name, such as through its own link to each worker: they are the only machines,
+ * always online, and nothing here pairs, invites or removes one.
+ */
+export const fixed = (drivers: Readonly<Record<string, EnvironmentDriver.Driver>>) => {
+  const known = new Map(
+    Object.entries(drivers).map(([name, driver]) => {
+      const id = Environment.ID.make(Schema.decodeUnknownSync(Name)(name))
+      return [id, Environment.make(id, driver)] as const
+    }),
+  )
+  const find = (id: Environment.ID) => {
+    const environment = known.get(id)
+    return environment ? Effect.succeed(environment) : Effect.fail(new NotFound({ machine: id }))
+  }
+  const unsupported = Effect.die(new Error("Machines given by the host are not paired here"))
+  return Layer.succeed(
+    Service,
+    Service.of({
+      fixed: true,
+      add: () => unsupported,
+      remove: () => Effect.succeed(false),
+      list: () =>
+        Effect.succeed(
+          [...known.keys()].map((id) => ({ id, status: { type: "online", os: "unknown", arch: "unknown" } as const })),
+        ),
+      get: find,
+      home: (id) =>
+        Effect.flatMap(find(id), (environment) =>
+          (environment.home ?? Effect.succeed(undefined)).pipe(
+            Effect.flatMap((home) => (home === undefined ? Effect.fail(undefined) : Effect.succeed(home))),
+            Effect.mapError(() => new Machine.NotSent({ machine: id, offline: { _tag: "Disconnected" } })),
+          ),
+        ),
+      connect: (id) => Effect.fail(new NotFound({ machine: id })),
+      refuse: () => Effect.void,
+      ready: (id) => Effect.asVoid(find(id)),
+      invite: () => unsupported,
+      join: () => Effect.fail(new InvalidJoin()),
+      identify: () => Effect.fail(new UnknownKey()),
+      copy: (from) => Effect.fail(new NotFound({ machine: from.machine })),
+      forward: (from) => Effect.fail(new NotFound({ machine: from.machine })),
+      unforward: () => Effect.succeed(false),
+    }),
+  )
+}

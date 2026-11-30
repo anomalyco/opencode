@@ -16,6 +16,7 @@ export interface CreateOptions<R = never> extends WorkerdProfile.Options {
   readonly log?: OpenCode.CreateOptions["log"]
   readonly plugins?: OpenCode.CreateOptions["plugins"]
   readonly workspaceProviders?: OpenCode.CreateOptions["workspaceProviders"]
+  readonly machines?: OpenCode.CreateOptions["machines"]
   readonly instances?: OpenCode.CreateOptions<R>["instances"]
 }
 
@@ -50,6 +51,7 @@ export const create = <R = never>(
         log: options.log,
         plugins: options.plugins,
         workspaceProviders: options.workspaceProviders,
+        machines: options.machines,
         instances: options.instances,
       },
       { profile },

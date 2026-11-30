@@ -10,6 +10,7 @@ import { Environment } from "./environment/index.js"
 import { EnvironmentPath } from "./environment/path.js"
 import { Flag } from "./flag.js"
 import { Location } from "./location.js"
+import { Machines } from "./machine/machines.js"
 import { Permission } from "./permission.js"
 import { Project } from "./project.js"
 import { AbsolutePath } from "./schema.js"
@@ -133,6 +134,7 @@ const layer = Layer.effect(
     const permission = yield* Permission.Service
     const flags = yield* Flag.Service
     const environments = yield* Environments.Service
+    const machines = yield* Machines.Service
     // Checks `id === Environment.localID` rather than `environment.local` so bare server Locations on runtimes without
     // a host OS (such as workerd) can still address remote workspaces and paired machines, while sandboxed workspace
     // Locations (`wrk_...`) stay confined to their own environment.
@@ -156,9 +158,10 @@ const layer = Layer.effect(
     ) {
       // Only text the model typed on the server's own Location can address another environment: a sandboxed workspace
       // Location stays confined to its own environment and cannot escape to `local:/...`, paired machines, or other
-      // sandboxes. Text derived from a target is always a plain path in that target's environment.
-      const crossEnvironment = enabled && isServerLocation
-      const parsed =
+      // sandboxes, except to the machines its host gave it. Text derived from a target is always a plain path in that
+      // target's environment.
+      const crossEnvironment = enabled && (isServerLocation || machines.fixed === true)
+      const typed =
         !base && crossEnvironment
           ? yield* EnvironmentPath.typed(text, environments.has).pipe(
               Effect.catchTag("Machine.NotAbsolute", (cause) =>
@@ -173,6 +176,9 @@ const layer = Layer.effect(
               Effect.mapError((cause) => new Environment.Failed({ path: text, cause })),
             )
           : undefined
+      // A sandbox names only the machines its host gave it (`Machines.fixed`): `local:` and other sandboxes stay
+      // plain paths in its own environment.
+      const parsed = isServerLocation || (typed && Schema.is(Machines.Name)(typed.environment)) ? typed : undefined
       const from = base ?? workingDirectory
       const id = parsed?.environment ?? from.environment.id
       const sameEnvironment = id === environment.id
@@ -391,5 +397,5 @@ const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Environment.node, Environments.node, Flag.node, Location.node, Permission.node],
+  deps: [Environment.node, Environments.node, Flag.node, Location.node, Machines.node, Permission.node],
 })
