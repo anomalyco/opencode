@@ -54,7 +54,7 @@ const IMAGE_REMOVED =
   "[This image was removed to reduce the request size and is no longer visible. Do not make claims about its contents from memory. If needed, retrieve it again with an available tool or ask the user to attach it again.]"
 const VIDEO_REMOVED =
   "[This video was removed to reduce the request size and is no longer visible. Do not make claims about its contents from memory. If needed, retrieve it again with an available tool or ask the user to attach it again.]"
-// Base64 characters, below Gemini's ~20 MB and Bedrock's ~25 MB inline request limits.
+// Base64 characters, below Gemini's ~20 MB inline request limit.
 const VIDEO_BYTES_MAX = 18 * 1024 * 1024 // 18 MiB
 const VIDEO_TOO_LARGE =
   "[This video was removed to reduce the request size because it is too large to send to the model. Do not make claims about its contents. Ask the user to attach a shorter or smaller clip.]"
@@ -152,21 +152,8 @@ const mimeToModality = (mime: string) => {
 // xAI rejects any other image type (e.g. GIF) with invalid_image, and the stored image would fail every later turn.
 const XAI_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp"])
 // The catalog can claim video for a model whose protocol cannot send it, and the newest video stays in the history,
-// so a video these protocols reject would fail every later turn. Bedrock lowers only the types in `VIDEO_FORMATS`
-// in packages/ai/src/protocols/utils/bedrock-media.ts.
-const NO_VIDEO_APIS = new Set(["mistral-chat", "cohere-chat"])
-const BEDROCK_VIDEO_MIMES = new Set([
-  "video/x-matroska",
-  "video/quicktime",
-  "video/mp4",
-  "video/webm",
-  "video/x-flv",
-  "video/mpeg",
-  "video/mpg",
-  "video/wmv",
-  "video/x-ms-wmv",
-  "video/3gpp",
-])
+// so a video these protocols reject would fail every later turn.
+const NO_VIDEO_APIS = new Set(["mistral-chat", "cohere-chat", "converse"])
 
 /** The model a request goes to, for media its provider or protocol rejects whatever the catalog says. */
 type Target = { readonly provider: string; readonly api: { readonly name: string } }
@@ -185,8 +172,7 @@ const unsupportedMedia = (
     !capabilities.input.some((item) => item.startsWith(modality)) ||
     (modality === "video" && NO_VIDEO_APIS.has(api ?? ""))
       ? modality
-      : (modality === "image" && target?.provider === "xai" && !XAI_IMAGE_MIMES.has(type)) ||
-          (modality === "video" && api === "converse" && !BEDROCK_VIDEO_MIMES.has(type))
+      : modality === "image" && target?.provider === "xai" && !XAI_IMAGE_MIMES.has(type)
         ? mime
         : undefined
   if (!unsupported) return
@@ -283,8 +269,8 @@ export const boundImages = (messages: LLMRequest["messages"]) => {
   })
 }
 
-// Keeps only the newest video, and only if it fits: Bedrock accepts one video per request, and a rejected request
-// would repeat on every later step.
+// Keeps only the newest video, and only if it fits: every step sends the whole history again, and a request over the
+// provider's limit would fail on every later step.
 export const boundVideos = (messages: LLMRequest["messages"]) => {
   const count = mediaSizes(messages, "video/").length
   let index = 0

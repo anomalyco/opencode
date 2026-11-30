@@ -136,27 +136,15 @@ describe("SessionModelRequest.unsupportedParts", () => {
         ),
       ).then((prepared) => JSON.stringify(prepared.body))
     const mistral = Mistral.mistral({ apiKey: "fixture" }).model("mistral-large-latest")
-    expect(await send(mistral, "video/mp4")).toContain("this model does not support video input")
-
-    // Bedrock Converse lowers only these video types.
     const bedrock = AmazonBedrock.amazonBedrock({ baseURL: "https://bedrock-runtime.test", apiKey: "fixture" }).model(
       "amazon.nova-pro-v1:0",
     )
-    const lowered = [
-      "video/x-matroska",
-      "video/quicktime",
-      "video/mp4",
-      "video/webm",
-      "video/x-flv",
-      "video/mpeg",
-      "video/mpg",
-      "video/wmv",
-      "video/x-ms-wmv",
-      "video/3gpp",
-    ]
-    for (const mime of lowered) expect(await send(bedrock, mime)).toContain('"video":{')
-    for (const mime of ["video/x-msvideo", "video/ogg", "video/x-m4v"])
-      expect(await send(bedrock, mime)).toContain(`this model does not support ${mime} input`)
+    for (const model of [mistral, bedrock])
+      for (const mime of ["video/mp4", "video/quicktime", "video/webm"]) {
+        const body = await send(model, mime)
+        expect(body).toContain("this model does not support video input")
+        expect(body).not.toContain("AAAAGGZ0eXBtcDQy")
+      }
   })
 
   test("returns the same messages when nothing is unsupported", () => {
