@@ -5,7 +5,7 @@
   "upstream_head": "6bfb66a53629be74768bb0ad37d3ccfb53beba75",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "54172fda86",
+  "rune_desktop_head": "98e4a0245b",
   "post_1114_commit_count": 962,
   "post_1114_in_ledger": 355,
   "post_1114_skipped": 607,
@@ -20,11 +20,11 @@
   "pre_1114_carryover_rows": 15,
   "total_ledger_rows": 376,
   "status_counts": {
-    "have it": 276,
+    "have it": 277,
     "not applicable": 96,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 2
+    "missing": 1
   },
   "rows": [
     {
@@ -9490,20 +9490,30 @@
       ],
       "summary": "Flattens Code Mode execute tool calls with 1..10 collapsed inner calls into normal timeline rows (with xN repeat badges, namespaced MCP mono chips, codemode_search/codemode_llm rows, and script error cards), falling back to a compact Script row with expandable step list above 10 calls.",
       "size": "L",
-      "status": "missing",
+      "status": "have it",
       "rune_files": [
+        "crates/session-view/src/turns/codemode.rs",
         "crates/session-view/src/turns/mod.rs",
         "crates/session-view/src/turns/view.rs",
-        "crates/session-view/src/tools/execute.rs",
-        "crates/session-view/src/tools/script.rs",
+        "crates/session-view/src/tools/codemode.rs",
         "crates/session-view/src/tools/mod.rs",
-        "crates/opencode-i18n/locales/official/en.json"
+        "crates/session-view/src/tools/error.rs",
+        "crates/session-view/src/tools/files.rs",
+        "crates/session-view/src/tools/execute.rs",
+        "crates/session-view/src/tools/lists.rs",
+        "crates/session-view/src/activity/rules.rs",
+        "crates/session-view/src/activity/events.rs",
+        "crates/session-view/src/activity/event_row.rs",
+        "crates/session-view/src/activity/label.rs",
+        "crates/session-view/src/timeline/mod.rs",
+        "crates/opencode-i18n/locales/official/en.json",
+        "scripts/cursor-allow.txt",
+        "apps/desktop/src/stories/timeline/tool_group.rs"
       ],
-      "status_evidence": "Port open in #1853: flattens 1..=10 collapsed execute calls into normal timeline rows with RepeatBadge, NamespaceChip, ScriptTool, McpTool, CodeModeSearchTool, CodeModeLlmTool, RepeatedReadTool, and --scene codemode-flattened.",
+      "status_evidence": "Merged in #1853 (dev 98e4a0245b, head 7959461b0f, CI run 46442757908 green across guardrails + macOS/Win x64/Win arm64/Linux x64; Linux arm64 skipped): flattens 1..=10 collapsed Code Mode execute calls into synthetic timeline rows with RepeatBadge, NamespaceChip, ScriptTool, McpTool, CodeModeSearchTool, CodeModeLlmTool, RepeatedReadTool, opencode-kit.error metadata on error cards, 32pt counts_row cards, 10 official i18n keys, and --scene codemode-flattened. Verified headless on Windows x64 PR build (run 46442757908, peak <= 0.61 GiB, 0 refusals): codemode-flattened renders Loaded figma tools, Called figma.get_frame (id: \"1:2\", depth: 2), Read app.ts x4, Model Summarize frame layout, expandable Script [Failed] error card with ReferenceError: frame is not defined, and unflattened >10 fan-out Script 12 reads. Not run: real window, macOS, Linux.",
       "depends_on": "none",
       "risks": "none",
-      "workstream": "UPSTREAM",
-      "open_pr": "#1853"
+      "workstream": "UPSTREAM"
     },
     {
       "id": "UP-355",
@@ -9524,10 +9534,11 @@
       "rune_files": [
         "crates/session-view/src/run_state.rs"
       ],
-      "status_evidence": "Not yet ported (depends on UP-354 #1853): run_state.rs only checks the last part of the step and does not inspect running inner shell calls inside Code Mode execute.",
+      "status_evidence": "Port open in #1863: adds is_waiting_shell in crates/session-view/src/run_state.rs scanning all parts of the current assistant step for running/pending shell or running execute with a running inner shell call, plus --scene codemode-waiting-shell.",
       "depends_on": "UP-354",
       "risks": "none",
-      "workstream": "UPSTREAM"
+      "workstream": "UPSTREAM",
+      "open_pr": "#1863"
     }
   ],
   "browser_security_review": {
