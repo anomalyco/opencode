@@ -46,7 +46,7 @@ export function ProviderModelSections<T extends ModelItem>(props: {
   disabled: boolean
   onExpandedChange: (key: string, expanded: boolean) => void
   rows: (items: T[]) => JSX.Element
-  /** Trailing control in a direct provider's header. */
+  /** Trailing control in a direct provider's header. The free section gets none. */
   action?: (group: ModelGroup<T>) => JSX.Element
   /** Shows direct providers as cards like the Console's providers, instead of section headers. */
   cards?: boolean
@@ -108,7 +108,7 @@ export function ProviderModelSections<T extends ModelItem>(props: {
                 title={name(section, section.group)}
                 action={
                   <Show
-                    when={props.action}
+                    when={!section.free && props.action}
                     fallback={
                       <Show when={props.onSetVisibility} keyed>
                         {(setVisibility) => (
@@ -178,6 +178,8 @@ export function ProviderModelGroup(props: {
   name?: string
   expanded: boolean
   disabled?: boolean
+  /** Controls shown at the end of the header, before the more-options menu. */
+  action?: JSX.Element
   onSetVisibility?: (visible: boolean) => void
   children: JSX.Element
   ref?: (element: HTMLElement) => void
@@ -208,12 +210,13 @@ export function ProviderModelGroup(props: {
             />
           </span>
         </button>
-        <Show when={props.onSetVisibility} keyed>
-          {(setVisibility) => (
-            <div class="provider-model-group-actions">
-              <ProviderVisibilityMenu onSelect={setVisibility} />
-            </div>
-          )}
+        <Show when={props.action || props.onSetVisibility}>
+          <div class="provider-model-group-actions">
+            {props.action}
+            <Show when={props.onSetVisibility} keyed>
+              {(setVisibility) => <ProviderVisibilityMenu onSelect={setVisibility} />}
+            </Show>
+          </div>
         </Show>
       </h3>
       <Show when={props.expanded}>
