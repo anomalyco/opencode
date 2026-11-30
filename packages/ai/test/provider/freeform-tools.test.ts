@@ -310,7 +310,7 @@ describe("freeform tools", () => {
       expect(() => make(Schema.Struct({ code: Schema.Number }))).toThrow("exactly one parameter, a required string")
       expect(() => make(Schema.Struct({ code: Schema.optional(Schema.String) }))).toThrow()
       expect(() => make(Schema.Struct({ code: Schema.String, lang: Schema.String }))).toThrow()
-      expect(make(Schema.Struct({ code: Schema.String }))._definition.freeform).toEqual({ type: "text" })
+      expect(toDefinitions([make(Schema.Struct({ code: Schema.String }))])[0]?.freeform).toEqual({ type: "text" })
     }),
   )
 

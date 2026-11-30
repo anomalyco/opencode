@@ -9,6 +9,7 @@ import {
   ToolCallPart,
   ToolDefinition,
   ToolNamespace,
+  toDefinitions,
   type LLMRequest,
 } from "../src/effect.js"
 import { AI } from "../src/index.js"
@@ -95,7 +96,7 @@ describe("Message.tools", () => {
   test("stores definitions for tool objects and names for removals", () => {
     const message = Message.make(Message.tools({ add: [lookup], remove: [lookup, read, "edit"] }))
 
-    expect(message.tools).toEqual({ add: [lookup._definition], remove: ["lookup", "read", "edit"] })
+    expect(message.tools).toEqual({ add: toDefinitions([lookup]), remove: ["lookup", "read", "edit"] })
     expect(Message.make(Message.system("Note.")).tools).toBeUndefined()
   })
 })

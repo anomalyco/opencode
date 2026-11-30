@@ -15,7 +15,7 @@ import {
 import { ProviderID } from "./ids.js"
 import { Media } from "../media.js"
 import { Json } from "../utils/json.js"
-import type { ToolChangesInput } from "../tool.js"
+import { toEntry, type ToolChangesInput } from "../tool.js"
 
 export const MessageRole = Schema.Literals(["system", "user", "assistant", "tool"])
 export type MessageRole = Schema.Schema.Type<typeof MessageRole>
@@ -388,7 +388,7 @@ export const Message = withStatics(messageSchema, {
 })
 
 const toolChanges = (input: ToolChangesInput): ToolChanges => ({
-  add: (input.add ?? []).map((item) => ("_definition" in item ? item._definition : ToolEntry.make(item))),
+  add: (input.add ?? []).map(toEntry),
   remove: (input.remove ?? []).map((item) => (typeof item === "string" ? item : item.name)),
 })
 
