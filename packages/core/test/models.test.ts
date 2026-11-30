@@ -581,7 +581,6 @@ describe("ModelsDev Service", () => {
             },
           },
         }),
-        false,
         true,
       )
       const price = Money.USDPerMillionTokens.make
@@ -625,7 +624,6 @@ describe("ModelsDev Service", () => {
             },
           },
         }),
-        false,
         true,
       )
       const model = (id: string) => acme?.models.find((item) => item.id === id)
@@ -684,7 +682,7 @@ describe("ModelsDev Service", () => {
           },
         },
       })
-      const [acme] = yield* ModelsDev.decodeSnapshot(catalog, false, true)
+      const [acme] = yield* ModelsDev.decodeSnapshot(catalog, true)
       const model = (id: string) => acme?.models.find((item) => item.id === id)
       const speed = (base: string, id: string, faster = true) => ({ speed: { base: Model.ID.make(base), id, faster } })
 
