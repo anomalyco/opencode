@@ -170,15 +170,19 @@ fn sidebar_header(s: &App, p: &Pal, has_draft: bool, show_toggle: bool) -> El {
         title_row = title_row.child(new_btn);
     }
 
-    let search = TextInput::new(&st.query)
+    // Only show the clear glyph when a query is present (packages/app/src/automations/route.tsx).
+    let mut search = TextInput::new(&st.query)
         .placeholder(t!("automations.search"))
         .label(t!("automations.search"))
         .leading_icon(&ic::MAGNIFYING_GLASS)
-        .clear_button()
         .spellcheck(false)
         .width(None)
         .height(28.0)
-        .plain()
+        .plain();
+    if !st.query.text.is_empty() {
+        search = search.clear_button();
+    }
+    let search = search
         .on_edit(|s: &mut App| &mut s.kernel.slots.get_mut(&AUTOMATIONS).query)
         .build(k)
         .key("automations-search")
