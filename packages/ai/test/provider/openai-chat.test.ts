@@ -1136,19 +1136,10 @@ describe("OpenAI Chat route", () => {
 
       expect(response.text).toBe("Hello!")
       expect(response.events).toEqual([
-        { type: "step-start", index: 0 },
         { type: "text-start", id: "text-0" },
         { type: "text-delta", id: "text-0", text: "Hello" },
         { type: "text-delta", id: "text-0", text: "!" },
         { type: "text-end", id: "text-0" },
-        {
-          type: "step-finish",
-          index: 0,
-          reason: "stop",
-          raw: "stop",
-          usage,
-          providerMetadata: undefined,
-        },
         {
           type: "finish",
           reason: "stop",
@@ -2084,7 +2075,6 @@ describe("OpenAI Chat route", () => {
       }).pipe(Effect.provide(fixedResponse(body)))
 
       expect(response.events).toEqual([
-        { type: "step-start", index: 0 },
         { type: "tool-input-start", id: "call_1", name: "lookup", providerMetadata: undefined },
         { type: "tool-input-delta", id: "call_1", name: "lookup", text: '{"query"', input: {} },
         {
@@ -2101,14 +2091,6 @@ describe("OpenAI Chat route", () => {
           name: "lookup",
           input: { query: "weather" },
           providerExecuted: undefined,
-          providerMetadata: undefined,
-        },
-        {
-          type: "step-finish",
-          index: 0,
-          reason: "tool-calls",
-          raw: "tool_calls",
-          usage: undefined,
           providerMetadata: undefined,
         },
         { type: "finish", reason: "tool-calls", raw: "tool_calls", usage: undefined },
@@ -2200,7 +2182,6 @@ describe("OpenAI Chat route", () => {
       }).pipe(Effect.provide(fixedResponse(body)))
 
       expect(response.events).toEqual([
-        { type: "step-start", index: 0 },
         {
           type: "tool-input-start",
           id: "call_1",
@@ -2214,14 +2195,6 @@ describe("OpenAI Chat route", () => {
           name: "lookup",
           text: '{"query":"weather"',
           input: { query: "weather" },
-        },
-        {
-          type: "step-finish",
-          index: 0,
-          reason: "content-filter",
-          raw: "content_filter",
-          usage: undefined,
-          providerMetadata: undefined,
         },
         { type: "finish", reason: "content-filter", raw: "content_filter", usage: undefined },
       ])
@@ -2256,7 +2229,6 @@ describe("OpenAI Chat route", () => {
       }).pipe(Effect.provide(fixedResponse(body)))
 
       expect(response.events).toEqual([
-        { type: "step-start", index: 0 },
         {
           type: "tool-input-start",
           id: "call_1",
@@ -2270,14 +2242,6 @@ describe("OpenAI Chat route", () => {
           name: "lookup",
           text: '{"query":"weather"}',
           input: { query: "weather" },
-        },
-        {
-          type: "step-finish",
-          index: 0,
-          reason: "length",
-          raw: "length",
-          usage: undefined,
-          providerMetadata: undefined,
         },
         { type: "finish", reason: "length", raw: "length", usage: undefined },
       ])
@@ -2389,7 +2353,6 @@ describe("OpenAI Chat route", () => {
       const response = yield* LLMClient.generate(input).pipe(Effect.provide(fixedResponse(body)))
 
       expect(response.events).toEqual([
-        { type: "step-start", index: 0 },
         { type: "tool-input-start", id: "call_1", name: "lookup", providerMetadata: undefined },
         { type: "tool-input-delta", id: "call_1", name: "lookup", text: '{"query"', input: {} },
         {
@@ -2406,13 +2369,6 @@ describe("OpenAI Chat route", () => {
           name: "lookup",
           input: { query: "weather" },
           providerExecuted: undefined,
-          providerMetadata: undefined,
-        },
-        {
-          type: "step-finish",
-          index: 0,
-          reason: "tool-calls",
-          usage: undefined,
           providerMetadata: undefined,
         },
         { type: "finish", reason: "tool-calls", usage: undefined },
@@ -2503,7 +2459,7 @@ describe("OpenAI Chat route", () => {
       const events = Array.from(
         yield* LLMClient.stream(request).pipe(Stream.take(1), Stream.runCollect, Effect.provide(fixedResponse(body))),
       )
-      expect(events.map((event) => event.type)).toEqual(["step-start"])
+      expect(events.map((event) => event.type)).toEqual(["text-start"])
     }),
   )
 })

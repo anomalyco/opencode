@@ -408,7 +408,6 @@ describe("Google Interactions response continuation", () => {
         },
       ])
       expect(result.events.filter((event) => event.type === "finish")).toHaveLength(1)
-      expect(result.events.filter((event) => event.type === "step-start")).toHaveLength(1)
       expect(result.finish).toEqual({ reason: "tool-calls", raw: "completed" })
       expect(result.events.find((event) => event.type === "finish")).toMatchObject({
         providerMetadata: { google: { interactionId: "final-hop" } },

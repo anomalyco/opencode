@@ -1398,12 +1398,6 @@ describe("Anthropic Messages route", () => {
 
       expect(response.usage).toMatchObject({ inputTokens: 5, outputTokens: 10, totalTokens: 15 })
       expect(response.finish).toEqual({ reason: "stop", raw: "end_turn" })
-      expect(response.events.find((event) => event.type === "step-finish")).toMatchObject({
-        reason: "stop",
-        raw: "end_turn",
-        usage: { inputTokens: 5, outputTokens: 10, totalTokens: 15 },
-        providerMetadata: { anthropic: { stopSequence: "X" } },
-      })
       expect(response.events.at(-1)).toMatchObject({
         type: "finish",
         reason: "stop",
@@ -1971,7 +1965,6 @@ describe("Anthropic Messages route", () => {
         },
       ])
       expect(response.events).toEqual([
-        { type: "step-start", index: 0 },
         { type: "tool-input-start", id: "call_1", name: "lookup" },
         { type: "tool-input-delta", id: "call_1", name: "lookup", text: '{"query"', input: {} },
         {
@@ -1988,14 +1981,6 @@ describe("Anthropic Messages route", () => {
           name: "lookup",
           input: { query: "weather" },
           providerExecuted: undefined,
-          providerMetadata: undefined,
-        },
-        {
-          type: "step-finish",
-          index: 0,
-          reason: "tool-calls",
-          raw: "tool_use",
-          usage,
           providerMetadata: undefined,
         },
         {

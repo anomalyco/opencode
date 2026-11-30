@@ -1206,7 +1206,7 @@ const onContentBlockStart = (
   if (block.type === "tool_use" || block.type === "server_tool_use") {
     if (event.index === undefined || !block.id) return [state, NO_EVENTS]
     const events: LLMEvent[] = []
-    const lifecycle = Lifecycle.stepStart(state.lifecycle, events)
+    const lifecycle = Lifecycle.start(state.lifecycle)
     return [
       {
         ...state,
@@ -1287,7 +1287,7 @@ const onContentBlockStart = (
   const result = serverToolResultEvent(block, state.providerMetadataKey)
   if (!result) return [state, NO_EVENTS]
   const events: LLMEvent[] = []
-  return [{ ...state, lifecycle: Lifecycle.stepStart(state.lifecycle, events) }, [...events, result]]
+  return [{ ...state, lifecycle: Lifecycle.start(state.lifecycle) }, [...events, result]]
 }
 
 const onContentBlockDelta = Effect.fnUntraced(function* (
@@ -1350,7 +1350,7 @@ const onContentBlockDelta = Effect.fnUntraced(function* (
     )
     if (ToolStream.isError(result)) return yield* result
     const events: LLMEvent[] = []
-    const lifecycle = result.events.length ? Lifecycle.stepStart(state.lifecycle, events) : state.lifecycle
+    const lifecycle = result.events.length ? Lifecycle.start(state.lifecycle) : state.lifecycle
     events.push(...result.events)
     return [{ ...state, lifecycle, tools: result.tools }, events] satisfies StepResult
   }
@@ -1363,7 +1363,7 @@ const onContentBlockStop = Effect.fnUntraced(function* (state: ParserState, even
   if (event.index in state.compactions) {
     const { [event.index]: content, ...compactions } = state.compactions
     const events: LLMEvent[] = []
-    const lifecycle = Lifecycle.stepStart(state.lifecycle, events)
+    const lifecycle = Lifecycle.start(state.lifecycle)
     events.push(
       LLMEvent.compaction({
         provider: state.provider,
@@ -1377,7 +1377,7 @@ const onContentBlockStop = Effect.fnUntraced(function* (state: ParserState, even
   const resultEvents = result.events ?? []
   const signature = state.reasoningSignatures[event.index]
   const lifecycle = resultEvents.length
-    ? Lifecycle.stepStart(state.lifecycle, events)
+    ? Lifecycle.start(state.lifecycle)
     : Lifecycle.reasoningEnd(
         Lifecycle.textEnd(state.lifecycle, events, `text-${event.index}`),
         events,
@@ -1433,7 +1433,7 @@ const onMessageStop = Effect.fnUntraced(function* (state: ParserState) {
     return yield* ProviderShared.eventError(ADAPTER, "Response ended with an incomplete compaction block")
   const result = yield* ToolStream.finishAll(ADAPTER, state.tools)
   const events: LLMEvent[] = []
-  const lifecycle = result.events.length ? Lifecycle.stepStart(state.lifecycle, events) : state.lifecycle
+  const lifecycle = result.events.length ? Lifecycle.start(state.lifecycle) : state.lifecycle
   events.push(...result.events)
   const closed = Object.entries(state.reasoningSignatures).reduce(
     (current, [index, signature]) =>

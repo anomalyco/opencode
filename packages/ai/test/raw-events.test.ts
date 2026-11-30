@@ -43,7 +43,6 @@ describe("raw provider events", () => {
       ).toEqual([
         "raw:message_start",
         "raw:content_block_start",
-        "step-start",
         "text-start",
         "raw:future_event",
         "raw:content_block_delta",
@@ -52,7 +51,6 @@ describe("raw provider events", () => {
         "text-end",
         "raw:message_delta",
         "raw:message_stop",
-        "step-finish",
         "finish",
         "raw:ping",
       ])

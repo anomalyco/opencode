@@ -55,7 +55,8 @@ Anthropic Messages, Gemini, Bedrock Converse, and any OpenAI-compatible deployme
 
 `stream` runs one model call; `loop` runs the model's tool calls and calls the model again until it stops calling
 tools. Events from every step arrive on one stream, with a `tool-result` after each tool runs (an error result when
-it fails). Each step ends with its own `step-finish`; one `finish` ends the loop, carrying the final step's reason
+it fails). Only `loop` emits step events: each step starts with `step-start` and ends with `step-finish`, which
+carries that step's reason and usage; one `finish` ends the loop, carrying the final step's reason
 and the usage summed across steps. `until` is checked
 after each step that has tool calls, with every step's `LLMResponse`; returning `true` ends the loop without running
 them. Tools are an array, sent in the order given so the provider can reuse its cached prompt prefix. Each tool has a

@@ -74,10 +74,10 @@ export interface StepRecord {
   readonly failure?: SessionError.Error
   /** Present once the provider finished the step normally. */
   readonly finish?: {
-    readonly finish: Extract<LLMEvent, { type: "step-finish" }>["reason"]
+    readonly finish: Extract<LLMEvent, { type: "finish" }>["reason"]
     readonly rawFinish?: string
     readonly native?: SessionMessage.Native
-    readonly usage: Extract<LLMEvent, { type: "step-finish" }>["usage"]
+    readonly usage: Extract<LLMEvent, { type: "finish" }>["usage"]
   }
   readonly needsContinuation: boolean
 }
@@ -434,9 +434,6 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
   const publish = Effect.fnUntraced(function* (event: LLMEvent) {
     if (beginsOutput(event)) yield* firstToken()
     switch (event.type) {
-      case "step-start":
-        yield* startAssistant()
-        return
       case "text-start":
         outputStarted = true
         const startedTextOrdinal = yield* text.start(event.id, native(event.providerMetadata))
@@ -546,7 +543,8 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
         })
         return
       }
-      case "step-finish":
+      case "finish":
+        yield* startAssistant()
         yield* flushFragments()
         if (stepSettlement) return yield* Effect.die(new Error("Duplicate step finish"))
         stepSettlement = {
@@ -560,8 +558,6 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
           yield* failAssistant(contentFilterError("Provider blocked the response", event.detail))
           return
         }
-        return
-      case "finish":
         return
     }
   }, Effect.uninterruptible)

@@ -477,7 +477,7 @@ const blockID = (state: ParserState, index: number) => (state.hop === 0 ? String
 
 const onStart = Effect.fnUntraced(function* (state: ParserState, index: number, step: OutputStep) {
   const events: LLMEvent[] = []
-  let lifecycle = Lifecycle.stepStart(state.lifecycle, events)
+  let lifecycle = Lifecycle.start(state.lifecycle)
   let tools = state.tools
   const id = blockID(state, index)
   if (step.type === "thought") {

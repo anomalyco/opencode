@@ -63,11 +63,8 @@ function expectLifecycle(events: ReadonlyArray<LLMEvent>, completed: boolean) {
       expect([...tools.values()].every((status) => status === "called")).toBe(true)
     }
   })
-  expect(events.filter(LLMEvent.is.stepStart)).toHaveLength(1)
-  expect(events[0]?.type).toBe("step-start")
-  expect(events.filter(LLMEvent.is.stepFinish)).toHaveLength(1)
   expect(events.filter(LLMEvent.is.finish)).toHaveLength(1)
-  expect(events.slice(-2).map((event) => event.type)).toEqual(["step-finish", "finish"])
+  expect(events.at(-1)?.type).toBe("finish")
 }
 
 describe("Open Responses basic-item lifecycles", () => {
@@ -401,7 +398,7 @@ describe("Open Responses basic-item lifecycles", () => {
           },
         },
       )
-      expect(events.slice(5, -2)).toEqual([
+      expect(events.slice(4, -1)).toEqual([
         {
           type: "tool-input-end",
           id: "call_1",
@@ -476,7 +473,7 @@ describe("Open Responses basic-item lifecycles", () => {
       )
       // Generic terminal closure does not repeat the message's phase metadata.
       const providerMetadata = { "openai-compatible": { itemId: "fc_1" } }
-      expect(events.slice(4, -2)).toEqual([
+      expect(events.slice(3, -1)).toEqual([
         { type: "tool-input-end", id: "call_1", name: "lookup", providerMetadata },
         { type: "tool-call", id: "call_1", name: "lookup", input: {}, providerMetadata },
         { type: "text-end", id: "msg_1" },
