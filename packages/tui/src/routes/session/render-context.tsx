@@ -5,6 +5,7 @@ import type { SessionInbox } from "@opencode/schema/session-inbox"
 import type { useConfig } from "../../config"
 import type { ThinkingMode } from "../../context/thinking"
 import type { createTimelineAnchors } from "./anchors"
+import type { FindMatch, FindPart } from "./find"
 import type { GroupKind } from "./grouping/session"
 import type { WidgetFocus } from "../../component/widget/message"
 import type { WidgetStates } from "../../component/widget/backend"
@@ -41,6 +42,15 @@ export const context = createContext<{
   widgetFocus?: WidgetFocus
   /** The widgets plugin's states for the Session's `widget` tool calls. */
   widgets?: WidgetStates
+  find: {
+    /** Set while Find is open with a query. */
+    pattern: () => RegExp | undefined
+    current: () => FindMatch | undefined
+    /** A rendered part reports how many matches it shows for the pattern. */
+    counted: (part: FindPart, pattern: RegExp, count: number) => void
+    /** A part reports the screen row of the current match, so a pending seek can reach it. */
+    located: (match: FindMatch, row: () => number | undefined) => void
+  }
 }>()
 
 export function use() {

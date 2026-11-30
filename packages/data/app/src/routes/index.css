@@ -13,7 +13,7 @@
   unicode-range:
     U+0020-007E, U+00A0-017F, U+03A3, U+03C3, U+2000-200D, U+2010-2029, U+202F-2064, U+2070, U+2074-2079, U+2080-2081,
     U+20AC, U+2122, U+2190-21FF, U+2211-2212, U+2219-221A, U+221E, U+2248, U+2260, U+2264-2265, U+22C5, U+22EF, U+2303,
-    U+2318, U+2325, U+232B, U+238B, U+23CE, U+2500-25FF, U+26A0, U+2713, U+2715-2717, U+FFFD;
+    U+2318, U+2325, U+232B, U+238B, U+23CE, U+2500-25FF, U+26A0, U+2713, U+2715-2717, U+FFFD, U+10C0DE;
 }
 
 @font-face {
@@ -51,7 +51,7 @@
   unicode-range:
     U+0020-007E, U+00A0-017F, U+03A3, U+03C3, U+2000-200D, U+2010-2029, U+202F-2064, U+2070, U+2074-2079, U+2080-2081,
     U+20AC, U+2122, U+2190-21FF, U+2211-2212, U+2219-221A, U+221E, U+2248, U+2260, U+2264-2265, U+22C5, U+22EF, U+2303,
-    U+2318, U+2325, U+232B, U+238B, U+23CE, U+2500-25FF, U+26A0, U+2713, U+2715-2717, U+FFFD;
+    U+2318, U+2325, U+232B, U+238B, U+23CE, U+2500-25FF, U+26A0, U+2713, U+2715-2717, U+FFFD, U+10C0DE;
 }
 
 @font-face {
@@ -89,7 +89,7 @@
   unicode-range:
     U+0020-007E, U+00A0-017F, U+03A3, U+03C3, U+2000-200D, U+2010-2029, U+202F-2064, U+2070, U+2074-2079, U+2080-2081,
     U+20AC, U+2122, U+2190-21FF, U+2211-2212, U+2219-221A, U+221E, U+2248, U+2260, U+2264-2265, U+22C5, U+22EF, U+2303,
-    U+2318, U+2325, U+232B, U+238B, U+23CE, U+2500-25FF, U+26A0, U+2713, U+2715-2717, U+FFFD;
+    U+2318, U+2325, U+232B, U+238B, U+23CE, U+2500-25FF, U+26A0, U+2713, U+2715-2717, U+FFFD, U+10C0DE;
 }
 
 @font-face {
@@ -127,7 +127,7 @@
   unicode-range:
     U+0020-007E, U+00A0-017F, U+03A3, U+03C3, U+2000-200D, U+2010-2029, U+202F-2064, U+2070, U+2074-2079, U+2080-2081,
     U+20AC, U+2122, U+2190-21FF, U+2211-2212, U+2219-221A, U+221E, U+2248, U+2260, U+2264-2265, U+22C5, U+22EF, U+2303,
-    U+2318, U+2325, U+232B, U+238B, U+23CE, U+2500-25FF, U+26A0, U+2713, U+2715-2717, U+FFFD;
+    U+2318, U+2325, U+232B, U+238B, U+23CE, U+2500-25FF, U+26A0, U+2713, U+2715-2717, U+FFFD, U+10C0DE;
 }
 
 @font-face {
@@ -1858,7 +1858,7 @@ body {
   padding: 0 8px;
   font-size: 11px;
   font-weight: 500;
-  line-height: 12px;
+  line-height: 16px;
 }
 
 [data-page="stats"]
@@ -2641,7 +2641,7 @@ body {
   padding: 0 8px;
   font-size: 11px;
   font-weight: 500;
-  line-height: 12px;
+  line-height: 16px;
 }
 
 [data-page="stats"] [data-component="market-share"] > [data-component="chart-tooltip"] p[data-muted="true"] {
@@ -5091,7 +5091,7 @@ body {
   padding: 0 8px;
   font-size: 11px;
   font-weight: 500;
-  line-height: 12px;
+  line-height: 16px;
 }
 
 [data-page="stats"] [data-component="model-usage-chart"] [data-component="chart-tooltip"] [data-slot="tooltip-label"] {
@@ -7626,6 +7626,261 @@ body {
     0 0 0 0.5px #ffffff24,
     0 6px 16px #0000003d,
     0 2px 6px #00000052;
+}
+
+[data-page="stats"] :is([data-section="benchmarks"], [data-section="model-speed"]) {
+  position: relative;
+  box-sizing: border-box;
+  box-shadow:
+    inset 0 -1px var(--stats-line),
+    inset 1px 0 var(--stats-line),
+    inset -1px 0 var(--stats-line);
+  padding: 80px 40px;
+  color: var(--stats-text);
+  --rank-open: #159447;
+  --rank-proprietary: var(--stats-accent);
+}
+
+[data-page="stats"][data-theme="dark"] :is([data-section="benchmarks"], [data-section="model-speed"]),
+:root[data-stats-theme="dark"]
+  [data-page="stats"]:not([data-theme="light"])
+  :is([data-section="benchmarks"], [data-section="model-speed"]) {
+  --rank-open: #6bd586;
+  --rank-proprietary: #6b8fff;
+}
+
+[data-page="stats"] [data-slot="rank-controls"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+[data-page="stats"] [data-slot="rank-controls"] button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+[data-page="stats"] [data-slot="rank-swatch"] {
+  display: inline-block;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+
+[data-page="stats"] [data-slot="rank-swatch"][data-tone="open"] {
+  background: var(--rank-open);
+}
+
+[data-page="stats"] [data-slot="rank-swatch"][data-tone="proprietary"] {
+  background: var(--rank-proprietary);
+}
+
+[data-page="stats"] [data-component="rank-select"] {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+[data-page="stats"] [data-component="rank-select"]::after {
+  content: "";
+  position: absolute;
+  right: 11px;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid var(--stats-muted);
+  border-bottom: 1.5px solid var(--stats-muted);
+  transform: translateY(-65%) rotate(45deg);
+  pointer-events: none;
+}
+
+[data-page="stats"] [data-component="rank-select"] > select {
+  appearance: none;
+  height: 32px;
+  padding: 0 30px 0 12px;
+  border: 1px solid var(--stats-line);
+  background: var(--stats-layer);
+  color: var(--stats-text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+[data-page="stats"] [data-component="rank-select"] > select:hover {
+  border-color: var(--stats-line-strong);
+  background: var(--stats-layer-2);
+}
+
+[data-page="stats"] [data-component="rank-chart"] {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin-top: 28px;
+}
+
+:where([data-page="stats"] [data-component="rank-chart"]) :where(th, td) {
+  padding: 0;
+  font: inherit;
+  text-align: inherit;
+}
+
+[data-page="stats"] [data-component="rank-chart"] > thead {
+  display: block;
+}
+
+[data-page="stats"] [data-component="rank-chart"] > tbody {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+[data-page="stats"] [data-slot="rank-heading"],
+[data-page="stats"] [data-slot="rank-row"] {
+  display: grid;
+  grid-template-columns: 40px minmax(200px, 290px) minmax(160px, 1fr) 82px 92px;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+}
+
+[data-page="stats"] [data-slot="rank-heading"] {
+  box-sizing: border-box;
+  min-height: 28px;
+  padding: 0 12px;
+  color: var(--stats-faint);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 14px;
+  text-transform: uppercase;
+}
+
+[data-page="stats"] [data-slot="rank-heading"] > :is([data-column="primary"], [data-column="secondary"]) {
+  text-align: right;
+}
+
+[data-page="stats"] [data-slot="rank-row"] {
+  position: relative;
+  box-sizing: border-box;
+  min-height: 48px;
+  padding: 8px 12px;
+  border: 1px solid var(--stats-line);
+  color: var(--stats-text);
+  background: var(--stats-layer);
+  font-variant-numeric: tabular-nums;
+}
+
+[data-page="stats"] [data-slot="rank-row"]:hover,
+[data-page="stats"] [data-slot="rank-row"]:has(a:focus-visible),
+[data-page="stats"] [data-slot="rank-row"][data-active="true"] {
+  border-color: var(--stats-line-strong);
+  background: var(--stats-layer-2);
+}
+
+[data-page="stats"] [data-slot="rank-row"] > [data-column="rank"] {
+  color: var(--stats-faint);
+  font-size: 12px;
+}
+
+[data-page="stats"] [data-slot="rank-row"] > [data-column="model"] {
+  min-width: 0;
+}
+
+[data-page="stats"] [data-slot="rank-row"] > [data-column="model"] > a {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  color: inherit;
+  text-decoration: none;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+[data-page="stats"] [data-slot="rank-row"] > [data-column="model"] > a:hover [data-slot="rank-model-name"] {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+[data-page="stats"] [data-slot="rank-model-name"] {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-page="stats"] .rank-provider-icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--stats-muted);
+}
+
+[data-page="stats"] [data-component="rank-bar"] {
+  position: relative;
+  height: 10px;
+  width: 100%;
+  background: var(--stats-bar-idle);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+[data-page="stats"] [data-component="rank-bar"] > span {
+  display: block;
+  height: 100%;
+  width: var(--rank-fill, 0%);
+  border-radius: 2px;
+  background: var(--rank-proprietary);
+  transition: width 180ms ease;
+}
+
+[data-page="stats"] [data-component="rank-bar"][data-tone="open"] > span {
+  background: var(--rank-open);
+}
+
+[data-page="stats"] [data-slot="rank-row"] > [data-column="primary"] {
+  text-align: right;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+[data-page="stats"] [data-slot="rank-row"] > [data-column="secondary"] {
+  text-align: right;
+  color: var(--stats-muted);
+  font-size: 12px;
+}
+
+[data-page="stats"] [data-slot="rank-empty"] {
+  margin-top: 24px;
+  padding: 24px;
+  border: 1px solid var(--stats-line);
+  background: var(--stats-layer);
+  color: var(--stats-muted);
+  font-size: 13px;
+}
+
+@media (max-width: 720px) {
+  [data-page="stats"] :is([data-section="benchmarks"], [data-section="model-speed"]) {
+    padding: 56px 16px;
+  }
+
+  [data-page="stats"] [data-slot="rank-controls"] {
+    justify-content: flex-start;
+  }
+
+  [data-page="stats"] [data-slot="rank-heading"],
+  [data-page="stats"] [data-slot="rank-row"] {
+    grid-template-columns: 28px minmax(0, 1fr) 68px 72px;
+    gap: 8px;
+  }
+
+  [data-page="stats"] :is([data-slot="rank-heading"], [data-slot="rank-row"]) > [data-column="bar"] {
+    display: none;
+  }
 }
 
 [data-page="stats"][data-theme="dark"]

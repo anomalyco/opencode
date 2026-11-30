@@ -40,6 +40,7 @@ const context = (overrides: Partial<Tool.Context> = {}): Tool.Context => ({
   messageID,
   id: Tool.CallID.make(`call_${++calls}`),
   progress: () => Effect.void,
+  tool: { call: (name) => Effect.die(new Error(`unexpected tool.call("${name}")`)) },
   ...overrides,
 })
 

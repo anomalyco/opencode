@@ -6,7 +6,7 @@ import type { Options } from "./environment.js"
 import { makeFiles } from "./exec-defaults.js"
 import { Failed, type Files, type FilesImpl } from "./files.js"
 
-export type DriverOptions = Omit<Options, "local">
+export type DriverOptions = Omit<Options, "local" | "available">
 
 /**
  * Execution and file primitives supplied by an environment backend.
@@ -17,7 +17,7 @@ export type DriverOptions = Omit<Options, "local">
  */
 export interface Driver {
   readonly spawner: ChildProcessSpawner.ChildProcessSpawner["Service"]
-  readonly overrides?: Partial<FilesImpl>
+  readonly overrides?: Partial<Files>
   readonly options?: DriverOptions
 }
 

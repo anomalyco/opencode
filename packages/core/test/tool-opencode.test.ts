@@ -2,11 +2,13 @@ import { expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Database } from "@opencode/core/database/database"
+import { Environment } from "@opencode/core/environment/index"
 import { Location } from "@opencode/core/location"
 import { Permission } from "@opencode/core/permission"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { PluginHost } from "@opencode/core/plugin/host"
+import { Project } from "@opencode/core/project"
 import { ProjectTable } from "@opencode/core/project/sql"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -15,13 +17,14 @@ import { Tool } from "@opencode/core/tool"
 import { OpenCodeTools } from "@opencode/core/tool/plugin/opencode"
 import { WorktreeTable } from "@opencode/core/worktree/sql"
 import { WorktreeStrategies } from "@opencode/core/worktree/strategies"
+import { Workspace } from "@opencode/core/workspace"
 import { Model } from "@opencode/schema/model"
-import { Effect } from "effect"
+import { Effect, Layer } from "effect"
 import { initRepo } from "./fixture/git"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
-import { executeTool, toolIdentity } from "./lib/tool"
+import { codeModeListings, executeTool, toolIdentity } from "./lib/tool"
 import { makePluginTestLayer, PluginTestLayer } from "./plugin/fixture"
 
 const it = testEffect(PluginTestLayer)
@@ -299,5 +302,98 @@ it.effect("adapts the worktree session_move hint to execute, direct tools, or ne
       "When you create a worktree outside the current working directory and intend to use it as your primary working directory, consider calling `opencode_session_move` to make the worktree the session's working directory.",
     ])
     expect(yield* trigger({ read: { description: "read", input: {} } })).toEqual([])
+  }),
+)
+
+const confinedID = Workspace.ID.make("wrk_opencode_tools")
+const confinedDirectory = AbsolutePath.make("/workspace")
+const confined = testEffect(
+  makePluginTestLayer(undefined, undefined, [
+    Location.node.replace(
+      Layer.succeed(
+        Location.Service,
+        Location.Service.of({
+          directory: confinedDirectory,
+          workspaceID: confinedID,
+          project: {
+            id: Project.ID.global,
+            directory: confinedDirectory,
+            canonical: confinedDirectory,
+          },
+        }),
+      ),
+    ),
+    Environment.node.replace(
+      Layer.succeed(Environment.Service, Environment.workspace(confinedID, Environment.makeMemoryDriver())),
+    ),
+  ]),
+)
+
+confined.effect("withholds session moves and worktrees from a confined workspace environment", () =>
+  Effect.gen(function* () {
+    const plugins = yield* Plugin.Service
+    const hooks = yield* PluginHooks.Service
+    const model = Model.Ref.make({ providerID: Provider.ID.make("test"), id: Model.ID.make("alpha") })
+    yield* OpenCodeTools.Plugin.effect(yield* PluginHost.make(plugins, "test"))
+
+    const snapshot = yield* (yield* Tool.Service).snapshot()
+    const paths = snapshot.codeModeCatalog ? codeModeListings(snapshot.codeModeCatalog).map((entry) => entry.path) : []
+    expect(paths).toContain("opencode.session.rename")
+    expect(paths).toContain("opencode.models")
+    expect(paths).not.toContain("opencode.session.move")
+    expect(paths).not.toContain("opencode.worktree_create")
+    expect(paths).not.toContain("opencode.worktree_list")
+    expect(paths).not.toContain("opencode.worktree_remove")
+
+    // The worktree hint names tools this environment does not register.
+    const event = yield* hooks.trigger("session", "context", {
+      sessionID: Session.ID.make("ses_opencode_confined"),
+      agent: toolIdentity.agent,
+      model,
+      system: [],
+      messages: [],
+      tools: { execute: { description: "execute", input: {} } },
+      options: {},
+    })
+    expect(event.system).toEqual([])
+  }),
+)
+
+it.effect("refuses to move a session that belongs to a workspace environment", () =>
+  Effect.gen(function* () {
+    const plugins = yield* Plugin.Service
+    const sessions = yield* Session.Service
+    const location = yield* Location.Service
+    yield* OpenCodeTools.Plugin.effect(yield* PluginHost.make(plugins, "test"))
+    const caller = yield* sessions.create({ location: Location.Ref.make({ directory: location.directory }) })
+    const sandboxed = yield* sessions.create({
+      location: Location.Ref.make({ directory: confinedDirectory, workspaceID: confinedID }),
+    })
+    const registry = yield* Tool.Service
+
+    // A local caller may still name a workspace session, and moving it would strip its confinement.
+    expect(
+      yield* executeTool(registry, {
+        sessionID: caller.id,
+        ...toolIdentity,
+        call: {
+          type: "tool-call",
+          id: "call-move-workspace-session",
+          name: "execute",
+          input: {
+            code: `return await tools.opencode.session.move({ sessionID: ${JSON.stringify(sandboxed.id)}, directory: ${JSON.stringify(location.directory)} })`,
+          },
+        },
+      }),
+    ).toMatchObject({
+      content: [
+        {
+          type: "text",
+          text: `Unable to move session ${sandboxed.id}: a session in a workspace environment cannot change directories.`,
+        },
+      ],
+      metadata: { error: true },
+    })
+    expect((yield* sessions.get(sandboxed.id)).location.workspaceID).toBe(confinedID)
   }),
 )
