@@ -1,24 +1,28 @@
-import { Effect } from "effect"
+import { Effect, Schema } from "effect"
 import { SimulationControlServer } from "../control-server"
-import { SimulationProtocol } from "../protocol"
+import { SimulationProtocol, Terminal } from "../protocol"
 import { SimulationActions, type Harness } from "./actions"
 import { SimulationRenderer } from "./renderer"
 
-function handle(harness: Harness, request: SimulationProtocol.Frontend.Request, version: string) {
+/** The TUI serves the core frontend protocol and the terminal surface. */
+const Request = Schema.Union([SimulationProtocol.Frontend.Request, Terminal.Request])
+const decodeRequest = Schema.decodeUnknownEffect(Schema.fromJsonString(Request))
+const capabilities = [...SimulationProtocol.Frontend.Capabilities, ...Terminal.Capabilities]
+
+function handle(harness: Harness, request: typeof Request.Type, version: string) {
   switch (request.method) {
     case "simulation.handshake":
       return SimulationProtocol.Handshake.dispatch(
         {
           role: "ui",
           server: { name: "opencode", version },
-          capabilities: SimulationProtocol.Frontend.Capabilities,
+          capabilities,
+          surface: Terminal.Surface,
         },
         request.params,
       )
     case "ui.capture":
       return SimulationActions.capture(harness)
-    case "ui.capture.image":
-      return Effect.fail(new Error("ui.capture.image is not supported by the terminal frontend; use ui.capture"))
     case "ui.state":
       return Effect.sync(() => SimulationActions.state(harness))
     case "ui.snapshot":
@@ -69,7 +73,7 @@ export const start = Effect.fn("SimulationServer.start")(function* (
     endpoint,
     label: "opencode drive ui websocket",
     data: () => ({ drive: true as const }),
-    decode: SimulationProtocol.Frontend.decodeRequestEffect,
+    decode: decodeRequest,
     handle: (_socket, request) => handle(harness, request, version),
   })
 })
