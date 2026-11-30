@@ -112,7 +112,7 @@ pub enum Request {
     /// A server source's list changed: the app checks the health of servers that came up.
     ServersChanged,
     /// Replaces this plugin's inline model-picker badges (`Models:SetBadges`).
-    SetModelBadges { vm: u64, badges: std::collections::HashMap<String, (String, bool)> },
+    SetModelBadges { vm: u64, badges: std::collections::HashMap<String, (String, bool, Option<f64>)> },
     /// Replaces this plugin's OpenCode Go usage meter in the model picker (`Models:SetGoUsage`).
     SetGoUsage { vm: u64, go: Option<session_view::pickers::GoUsage> },
     /// Opens or focuses a session or draft tab on any connected server (`Tabs:Open`).

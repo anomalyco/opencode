@@ -304,8 +304,10 @@ pub struct ModelBadge {
     pub label: String,
     /// Emphasizes the annotation in danger ink (for example, a reached limit or blocked model).
     pub critical: Option<bool>,
+    /// Remaining budget in US dollars when the annotation represents a spending cap; used by the composer model trigger when low.
+    pub left: Option<f64>,
 }
-impl_record!(ModelBadge, ["providerId", "modelId", "label", "critical"], [], []);
+impl_record!(ModelBadge, ["providerId", "modelId", "label", "critical", "left"], [], []);
 
 /// One OpenCode Go allowance window (`rolling`, `weekly`, or `monthly`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

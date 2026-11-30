@@ -80,6 +80,9 @@ impl PickerHost for App {
     fn model_budget(&self, key: &str) -> Option<(String, bool)> {
         self.plugins.model_badge(key)
     }
+    fn model_budget_left(&self, key: &str) -> Option<f64> {
+        self.plugins.model_budget_left(key)
+    }
     fn picker_workspace_header(&self) -> Option<WorkspaceHeaderInfo> {
         let group = session_view::pickers::workspace::console_provider_group(&self.composer_ext.pickers)?;
         let dir = match &*self.route {

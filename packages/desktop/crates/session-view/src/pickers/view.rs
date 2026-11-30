@@ -36,6 +36,45 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
 /// A toolbar button's words: `button-v2` sets figures at one width (`button.css:21`), which in
 /// Inter moves some letters too (`Simulated Model` 102.375 against 102.469).
 const BUTTON: rune::TextStyle = UI.features("\"tnum\"");
+/// Badge inside the model trigger (`packages/ui/src/data-display/badge/badge.css`, `opencode#66845`).
+pub const TRIGGER_BADGE: rune::TextStyle = rune::TextStyle::new(11.0, 530.0).lh(11.0).tracking(0.05).features("\"tnum\"");
+
+/// Formats a remaining budget for the model trigger (`packages/app/src/usage/format.ts`,
+/// `opencode#66845`): `auto` drops cents on whole amounts; a sliver below a cent reads `<$0.01`.
+fn format_trigger_money(value: f64) -> String {
+    if value > 0.0 && value < 0.01 {
+        return format!("< {}", opencode_i18n::usd(0.01, 2)).replacen("< ", "<", 1);
+    }
+    let whole = (value - value.trunc()).abs() < 1e-9;
+    opencode_i18n::usd(value, if whole { 0 } else { 2 })
+}
+
+/// What the model trigger says about the selected model's limits (`packages/app/src/usage/limits.ts`
+/// `modelBadge` / `usageLevel` and `packages/app/src/composer/composer.tsx:116-127`, `opencode#66845`):
+/// `(label, danger)`. Free models always show `Free`; paid Console models show remaining budget
+/// only when it covers fewer than 3 full-context requests (`danger` when fewer than 1); reached
+/// budgets show no badge.
+pub fn model_trigger_badge<S: PickerHost>(s: &S, model_key: &str) -> Option<(String, bool)> {
+    let pk = s.pickers();
+    let model = pk.models.iter().find(|m| m.key == model_key)?;
+    if model.free {
+        return Some((opencode_i18n::t!("model.tag.free").into(), false));
+    }
+    let left = s.model_budget_left(model_key)?;
+    if left <= 0.0 {
+        return None;
+    }
+    let context = pk.limits.get(model_key).copied().unwrap_or(0) as f64;
+    let input_cost = pk.input_costs.get(model_key).copied().unwrap_or(0.0);
+    let request = (context / 1_000_000.0) * input_cost;
+    if left < request {
+        Some((opencode_i18n::t!("usage.budget.left", amount = format_trigger_money(left)), true))
+    } else if left < request * 3.0 {
+        Some((opencode_i18n::t!("usage.budget.left", amount = format_trigger_money(left)), false))
+    } else {
+        None
+    }
+}
 
 /// A toolbar button that opens the `kind` list, labelled with what's picked.
 pub fn trigger<S: PickerHost>(s: &S, p: &Pal, kind: Kind, label: &str, color: Color, chevron: bool) -> El {
@@ -44,16 +83,35 @@ pub fn trigger<S: PickerHost>(s: &S, p: &Pal, kind: Kind, label: &str, color: Co
     wrap(s, p, kind, crate::composer::ghost_with(p, kind.key(), label, chevron, open))
 }
 
-/// The model's button, as Desktop's chip (`composer.tsx:158-176`): its provider in
-/// `text-faint`, a slash, then the model, unless the model needs no provider (OpenCode's own).
+/// The model's button, as Desktop's chip (`composer.tsx:158-204`, `opencode#66845`): its provider
+/// in `text-faint`, a slash, the model, an optional Free or low-budget badge, then the chevron.
 /// It opens a dialog rather than a menu, so it never shows as pressed (`composer.tsx:106-111`).
-pub fn model_trigger<S: PickerHost>(s: &S, p: &Pal, provider: Option<&str>, model: &str, chevron: bool) -> El {
+pub fn model_trigger<S: PickerHost>(s: &S, p: &Pal, provider: Option<&str>, model: &str, badge: Option<(&str, bool)>, chevron: bool) -> El {
     let name = text(model.to_owned()).key("model-name").font(BUTTON).color(p.muted).shrink().truncate_fade();
     let label = row().key("model-label").shrink().min_w(0.0).center_y().children(provider.map(|provider| {
         text(provider.to_owned()).key("model-provider").font(BUTTON).color(p.faint).shrink().truncate_fade()
     }));
     let label = if provider.is_some() { label.child(crate::composer::slash(p, 6.0)) } else { label };
-    wrap(s, p, Kind::Model, crate::composer::ghost_with(p, Kind::Model.key(), label.child(name), chevron, false))
+    let label = label.child(name);
+    let body = match badge {
+        Some((words, danger)) => {
+            let (fill, border, ink) = if danger { (p.danger_bg, p.danger_border, p.danger) } else { (p.layer2, p.border, p.muted) };
+            let tag = row()
+                .key("model-trigger-badge")
+                .role("status")
+                .label(words.to_owned())
+                .h(16.0)
+                .px(4.0)
+                .center()
+                .radius(2.0)
+                .fill(fill)
+                .border(0.5, border)
+                .child(text(words.to_owned()).font(TRIGGER_BADGE).color(ink).a11y_hidden());
+            row().shrink().min_w(0.0).gap(4.0).center_y().child(label).child(tag)
+        }
+        None => label,
+    };
+    wrap(s, p, Kind::Model, crate::composer::ghost_with(p, Kind::Model.key(), body, chevron, false))
 }
 
 /// A trigger's states: pressed while its list is open (the
@@ -156,7 +214,8 @@ pub fn triggers<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
     }
     let name = s.pickers().composer_model_name(&model);
     let provider = s.pickers().provider_label(&model);
-    out.push(model_trigger(s, p, provider.as_deref(), &name, true).shrink().min_w(0.0));
+    let badge = model_trigger_badge(s, &model.key());
+    out.push(model_trigger(s, p, provider.as_deref(), &name, badge.as_ref().map(|(l, d)| (l.as_str(), *d)), true).shrink().min_w(0.0));
     if s.has_effort() {
         out.push(effort_trigger(s, p, &model.variant, true));
     }

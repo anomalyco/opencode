@@ -15,6 +15,8 @@ use crate::popover::{self as pop, Nav, cycle, nav};
 pub trait PickerHost: ComposerHost {
     /// The host's localized budget label and whether the model has reached its cap.
     fn model_budget(&self, _key: &str) -> Option<(String, bool)> { None }
+    /// Remaining budget in US dollars for `key` (`provider:id`), for the composer model trigger badge (`opencode#66845`).
+    fn model_budget_left(&self, _key: &str) -> Option<f64> { None }
     /// OpenCode workspace header data (active sign-in accounts, Go badge, Go usage meter) for the
     /// model picker (`opencode#66848`, `opencode#66849`).
     fn picker_workspace_header(&self) -> Option<super::WorkspaceHeaderInfo> { None }

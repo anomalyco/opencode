@@ -181,8 +181,8 @@ impl PanelScale {
     }
 }
 
-/// Model-picker inline annotations (`"{providerId}:{modelId}" -> (label, critical)`) from one plugin.
-pub(crate) type ModelBadgeMap = HashMap<String, (String, bool)>;
+/// Model-picker inline annotations (`"{providerId}:{modelId}" -> (label, critical, left_usd)`) from one plugin.
+pub(crate) type ModelBadgeMap = HashMap<String, (String, bool, Option<f64>)>;
 
 /// The window's plugin host (`WindowPluginHost`).
 #[derive(Default)]
@@ -273,22 +273,33 @@ impl PluginHost {
     /// The short inline annotation any plugin attached to model `key` (`"{providerId}:{modelId}"`).
     /// Prefers a critical badge when multiple plugins annotate the same model.
     pub fn model_badge(&self, key: &str) -> Option<(String, bool)> {
-        let mut fallback: Option<&(String, bool)> = None;
+        let mut fallback: Option<(String, bool)> = None;
         for (_, badges) in self.model_badges.values() {
-            if let Some(entry) = badges.get(key) {
-                if entry.1 {
-                    return Some(entry.clone());
+            if let Some((label, critical, _)) = badges.get(key) {
+                if *critical {
+                    return Some((label.clone(), true));
                 }
                 if fallback.is_none() {
-                    fallback = Some(entry);
+                    fallback = Some((label.clone(), false));
                 }
             }
         }
-        fallback.cloned()
+        fallback
+    }
+
+    /// Lowest remaining budget in US dollars reported by plugins for model `key` (`provider:model`).
+    pub fn model_budget_left(&self, key: &str) -> Option<f64> {
+        let mut lowest: Option<f64> = None;
+        for (_, badges) in self.model_badges.values() {
+            if let Some((_, _, Some(left))) = badges.get(key) {
+                lowest = Some(lowest.map_or(*left, |cur| cur.min(*left)));
+            }
+        }
+        lowest
     }
 
     /// Replaces `plugin`'s inline model-picker badges (an empty map clears them).
-    pub fn set_model_badges(&mut self, plugin: &str, vm: u64, badges: HashMap<String, (String, bool)>) {
+    pub fn set_model_badges(&mut self, plugin: &str, vm: u64, badges: ModelBadgeMap) {
         if badges.is_empty() {
             self.model_badges.remove(plugin);
         } else {

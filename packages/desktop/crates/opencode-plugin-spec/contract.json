@@ -1195,7 +1195,8 @@
       { "name": "providerId", "type": "string", "doc": "The provider id." },
       { "name": "modelId", "type": "string", "doc": "The model id." },
       { "name": "label", "type": "string", "doc": "Short text shown beside the model name and in its effort flyout." },
-      { "name": "critical", "type": "boolean?", "doc": "Emphasizes the annotation in danger ink (for example, a reached limit or blocked model)." }
+      { "name": "critical", "type": "boolean?", "doc": "Emphasizes the annotation in danger ink (for example, a reached limit or blocked model)." },
+      { "name": "left", "type": "number?", "doc": "Remaining budget in US dollars when the annotation represents a spending cap; used by the composer model trigger when low." }
     ] },
     { "name": "GoUsageWindow", "kind": "record", "rust": true, "doc": "One OpenCode Go allowance window (`rolling`, `weekly`, or `monthly`).", "fields": [
       { "name": "percent", "type": "number", "doc": "Percentage of the window used (0..100)." },

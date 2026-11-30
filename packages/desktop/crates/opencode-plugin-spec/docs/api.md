@@ -2904,6 +2904,7 @@ A short inline annotation a plugin attaches to a model row in the model picker (
 | `modelId` | `string` | The model id. |
 | `label` | `string` | Short text shown beside the model name and in its effort flyout. |
 | `critical` | `boolean?` | Emphasizes the annotation in danger ink (for example, a reached limit or blocked model). |
+| `left` | `number?` | Remaining budget in US dollars when the annotation represents a spending cap; used by the composer model trigger when low. |
 
 ### GoUsageWindow
 

@@ -58,9 +58,13 @@ export type Callbacks = {
     onDetails: UiHandler,
 }
 
--- `format.money`: US dollars in the locale's currency pattern, cents always or (`auto`) only
--- off a whole amount.
+-- `format.money` (`packages/app/src/usage/format.ts`, `opencode#66845`): US dollars in the
+-- locale's currency pattern, cents always or (`auto`) only off a whole amount; a sliver
+-- below a cent reads `<$0.01` rather than `$0.00`.
 local function money(I18n: I18nService, value: number, auto: boolean): string
+    if value > 0 and value < 0.01 then
+        return "<" .. I18n:Number(0.01, { style = "currency", currency = "USD", maxFraction = 2, localePattern = true })
+    end
     local whole = auto and (math.fmod(value, 1) == 0)
     return I18n:Number(
         value,

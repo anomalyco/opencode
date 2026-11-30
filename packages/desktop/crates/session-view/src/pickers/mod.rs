@@ -177,6 +177,8 @@ pub struct Pickers {
     pub configured: Option<ModelRef>,
     /// Context windows in tokens by `provider:id`, from the fixture or the server's `/api/model`.
     pub limits: HashMap<String, u64>,
+    /// Input token prices per 1M tokens by `provider:id` (`model.cost.input`, `usage/limits.ts`, `opencode#66845`).
+    pub input_costs: HashMap<String, f64>,
     /// The `provider:id` of models whose tokens cost money (any `cost` tier above 0).
     pub paid: HashSet<String>,
     pub agents: Vec<String>,
@@ -391,6 +393,9 @@ impl Pickers {
             }
             // Desktop's `showCost`: any tier's input, output or cache costs something.
             let costs = m["cost"].as_array().cloned().unwrap_or_else(|| vec![m["cost"].clone()]);
+            if let (Some(id), Some(input)) = (m["id"].as_str(), costs.iter().find(|c| c.get("tier").is_none()).or(costs.first()).and_then(|c| c["input"].as_f64())) {
+                self.input_costs.insert(format!("{provider}:{id}"), input);
+            }
             let paid = costs.iter().any(|c| [&c["input"], &c["output"], &c["cache"]["read"], &c["cache"]["write"]].iter().any(|v| v.as_f64().is_some_and(|x| x > 0.0)));
             if let (Some(id), true) = (m["id"].as_str(), paid) {
                 self.paid.insert(format!("{provider}:{id}"));

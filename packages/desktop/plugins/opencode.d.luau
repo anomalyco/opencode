@@ -4883,6 +4883,8 @@ export type ModelBadge = {
     label: string,
     --- Emphasizes the annotation in danger ink (for example, a reached limit or blocked model).
     critical: boolean?,
+    --- Remaining budget in US dollars when the annotation represents a spending cap; used by the composer model trigger when low.
+    left: number?,
 }
 
 --- One OpenCode Go allowance window (`rolling`, `weekly`, or `monthly`).

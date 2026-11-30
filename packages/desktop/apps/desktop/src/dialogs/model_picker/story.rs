@@ -92,7 +92,7 @@ fn open(s: &mut App, _: &mut Play<App>) {
         let label = opencode_i18n::t!("usage.budget.left", amount = opencode_i18n::usd(72.0, 2));
         let mut badges = std::collections::HashMap::new();
         for id in ["opencode:claude-opus-5-5", "opencode:claude-sonnet-5-5"] {
-            badges.insert(id.to_owned(), (label.clone(), false));
+            badges.insert(id.to_owned(), (label.clone(), false, Some(72.0)));
         }
         s.plugins.set_model_badges("story", 0, badges);
     } else {

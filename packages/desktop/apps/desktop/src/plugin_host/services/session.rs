@@ -460,8 +460,9 @@ fn models(lua: &Lua, vmx: &Rc<Vmx>, t: &Table) -> mlua::Result<()> {
             let model: String = item.raw_get("modelId")?;
             let label: String = item.raw_get("label")?;
             let critical: bool = item.raw_get::<Option<bool>>("critical")?.unwrap_or(false);
+            let left: Option<f64> = item.raw_get::<Option<f64>>("left")?;
             if !provider.is_empty() && !model.is_empty() && !label.is_empty() {
-                map.insert(format!("{provider}:{model}"), (label, critical));
+                map.insert(format!("{provider}:{model}"), (label, critical, left));
             }
         }
         cx::ask(&v.half.id, cx::Request::SetModelBadges { vm: v.vm.get(), badges: map });
