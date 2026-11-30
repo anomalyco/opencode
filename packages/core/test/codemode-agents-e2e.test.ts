@@ -235,6 +235,10 @@ describe("agent()", () => {
       expect(requests.filter((request) => request.model.id === "build").flatMap(toolNames)).not.toContain(
         "structured_output",
       )
+      // The registered plugin is what makes the parent get the guide.
+      expect(JSON.stringify(requests.find((request) => request.model.id === "build"))).toContain(
+        "agent() and llm() in Code Mode",
+      )
       const [session] = (yield* h.sessions.list({ parentID: h.parent.id })).data
       expect(session?.title).toBe("bug hunt")
       expect(session && CodeModeAgents.isClosedWorker(session.id, session.metadata)).toBe(true)
