@@ -476,6 +476,10 @@ story("renders aliased and long custom model notices", async ({ mount, page }) =
   await expect(variantHigh.locator('[data-slot="session-timeline-notice-variant"]')).toHaveCount(0)
   await expect(long).toBeVisible()
   await expect(long.locator('[data-component="provider-icon"]')).toBeVisible()
+  await expect(long.locator('[data-component="provider-icon"] image')).toHaveAttribute(
+    "href",
+    /^data:image\/svg\+xml;base64,/,
+  )
   await expect(long.locator('[data-slot="session-timeline-notice-variant"]')).toHaveCount(0)
   await expect(long.locator("[title]")).toHaveAttribute("title", `Switched to ${longName}`)
   await expect.poll(() => long.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)

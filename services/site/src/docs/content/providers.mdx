@@ -90,6 +90,9 @@ runtime package, endpoint, and first model together.
       "name": "Acme",
       "env": ["ACME_API_KEY"],
       "package": "@opencode/ai/providers/openai-compatible",
+      "experimental": {
+        "icon": "https://llm.acme.example/icon.svg",
+      },
       "settings": {
         "baseURL": "https://llm.acme.example/v1",
       },
@@ -103,7 +106,8 @@ runtime package, endpoint, and first model together.
 }
 ```
 
-The `providers` object is keyed by the provider ID used in model references, such as `acme/qwen3-coder`.
+The `providers` object is keyed by the provider ID used in model references, such as `acme/qwen3-coder`. A custom icon
+falls back to the built-in icon when it is missing or invalid.
 
 | Field | Purpose |
 | --- | --- |
@@ -112,6 +116,7 @@ The `providers` object is keyed by the provider ID used in model references, suc
 | `package` | Runtime provider package. |
 | `canonical` | Built-in provider ID whose catalog defaults this provider inherits. |
 | `compatibility` | API quirks shared by every model of this provider. See [Compatibility](/models#compatibility). |
+| `experimental.icon` | Custom provider icon as an HTTPS URL or image data URI. |
 | `settings` | Typed OpenCode controls and JSON options passed to the runtime package. |
 | `headers` | String-valued HTTP headers added to requests. |
 | `body` | JSON fields merged into request bodies. |

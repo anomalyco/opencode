@@ -157,6 +157,19 @@ describe("contract hygiene", () => {
         settings: { arbitrary: 1n },
       }).settings,
     ).toEqual({ arbitrary: 1n })
+
+    const icon = "data:image/png;base64,AA=="
+    const info = Schema.decodeUnknownSync(Provider.Info)({
+      id: "provider",
+      name: "Provider",
+      activation: "auto",
+      package: "native",
+      experimental: { icon },
+    })
+    expect(info.experimental).toEqual({ icon })
+    expect(Schema.encodeSync(Provider.Info)({ ...info, experimental: undefined })).not.toHaveProperty("experimental")
+    expect(() => Schema.decodeUnknownSync(Provider.Icon)("http://example.com/icon.png")).toThrow()
+    expect(() => Schema.decodeUnknownSync(Provider.Icon)("javascript:alert(1)")).toThrow()
   })
 
   test("current ID constructors expose create", () => {
@@ -199,6 +212,7 @@ describe("contract hygiene", () => {
       Worktree.Directory,
       Worktree.List,
       Project.Icon,
+      Provider.Experimental,
       Project.Commands,
       Project.Time,
       Project.Info,

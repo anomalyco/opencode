@@ -116,6 +116,23 @@ export const Request = Schema.Struct({
   body: Schema.Record(Schema.String, Schema.Any),
 }).annotate({ identifier: "Provider.Request" })
 
+export const Icon = Schema.String.check(
+  Schema.isPattern(
+    /^(?:https:\/\/\S+|data:image\/(?:avif|bmp|gif|jpeg|png|svg\+xml|webp)(?:;charset=utf-8)?(?:;base64,[A-Za-z0-9+/]+={0,2}|;?,%[0-9A-Fa-f]{2}[^\s]*))$/iu,
+  ),
+).annotate({
+  identifier: "Provider.Icon",
+  description: "HTTPS URL or data URI for a custom provider icon",
+})
+export type Icon = typeof Icon.Type
+
+export interface Experimental extends Schema.Schema.Type<typeof Experimental> {}
+export const Experimental = Schema.Struct({
+  icon: Icon.pipe(optional).annotate({
+    description: "Custom provider icon preferred over the built-in sprite",
+  }),
+}).annotate({ identifier: "Provider.Experimental" })
+
 export interface Info extends Schema.Schema.Type<typeof Info> {}
 export const Info = Schema.Struct({
   id: ID,
@@ -126,6 +143,7 @@ export const Info = Schema.Struct({
   package: Package,
   /** Inherited by every model of this provider; model compatibility overrides individual fields. */
   compatibility: ProviderCompatibility.pipe(optional),
+  experimental: Experimental.pipe(optional),
   ...Overlays,
 })
   .annotate({ identifier: "Provider.Info" })

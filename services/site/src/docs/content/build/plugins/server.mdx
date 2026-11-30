@@ -277,6 +277,18 @@ await ctx.provider.transform((editor) => {
 })
 ```
 
+Plugins can attach a provider icon by setting `provider.experimental.icon` to an HTTPS URL or an image data URI. Unknown
+providers keep the generic fallback when no icon is set.
+
+```ts
+await ctx.provider.transform((editor) => {
+  editor.update("acme", (provider) => {
+    provider.experimental ??= {}
+    provider.experimental.icon = logoDataUri
+  })
+})
+```
+
 Replace a provider's source inventory with `models.set`, then reload after the captured definitions change.
 
 ```ts

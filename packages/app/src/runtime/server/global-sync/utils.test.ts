@@ -41,6 +41,21 @@ describe("normalizeAgentList", () => {
 })
 
 describe("normalizeProviderList", () => {
+  test("carries custom provider icons into the app catalog", () => {
+    const icon = "https://llm.acme.example/icon.svg"
+    const providers: ProviderListOutput["data"] = [
+      {
+        id: "acme",
+        name: "Acme",
+        activation: "auto",
+        package: "@opencode/ai/providers/openai-compatible",
+        experimental: { icon },
+      },
+    ]
+
+    expect(normalizeProviderList(providers).all.get("acme")?.icon).toBe(icon)
+  })
+
   test.each([
     [0, ""],
     [Date.UTC(2026, 8, 1), "2026-09-01"],
