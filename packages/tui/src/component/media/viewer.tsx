@@ -568,7 +568,7 @@ export function MediaViewer(props: { request: MediaViewerRequest }) {
         <Show when={playable()}>
           <box height={1} marginTop={roomy() ? 1 : 0} paddingX={2}>
             <Show when={metadata()}>
-              <TransportControls transport={transport()} gap={2} preview>
+              <TransportControls transport={transport()} gap={2}>
                 <Show when={metadata()?.hasAudio && !remote}>
                   <Control on={!muted()} struck={muted()} run={toggleMute}>
                     ♪
