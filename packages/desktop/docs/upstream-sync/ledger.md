@@ -1,8 +1,8 @@
 # Upstream Sync Ledger: `anomalyco/opencode` -> `anomalyco/opencode-rune`
 
 - **Updated:** 2026-11-30
-- **Upstream `origin/dev` audited:** `f6e0c2d083` -> `9268e29823` (**952** post-14 Nov commits: **351** in ledger + **601** skipped) plus **15** pre-14 Nov carry-over rows (`3751be8138..f6e0c2d083`) and 6 owner-split sub-rows of `UP-095`.
-- **`opencode-rune` `origin/dev` checked:** `dd4226a216`.
+- **Upstream `origin/dev` audited:** `f6e0c2d083` -> `ca4c03d777` (**953** post-14 Nov commits: **351** in ledger + **602** skipped) plus **15** pre-14 Nov carry-over rows (`3751be8138..f6e0c2d083`) and 6 owner-split sub-rows of `UP-095`.
+- **`opencode-rune` `origin/dev` checked:** `2bc20ca93a`.
 - **Total ledger rows:** **372** - **272** have it, **95** not applicable, **1** differs on purpose, **1** partly, **3** missing.
 - **Machine-readable twin:** `docs/upstream-sync/ledger.json` (generated together; identical rows).
 - **Status vs. Reviewed:** a row is **have it** only when its code is merged on `dev`; security-review tracking for browser rows lives in the separate **Reviewed** column.
