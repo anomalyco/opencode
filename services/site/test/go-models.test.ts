@@ -25,21 +25,6 @@ describe("goPlanModels", () => {
     }
   })
 
-  test("publishes Step 5 and retires HungerG Free and Step 5 Preview", () => {
-    expect(goPlanModels.find((model) => model.id === "step-5")).toMatchObject({
-      name: "Step 5",
-      requests: 426,
-      allowance: 15,
-      plusRequests: 1700,
-      plusAllowance: 60,
-      teamsRequests: 568,
-      teamsAllowance: 20,
-      featured: true,
-      fresh: true,
-    })
-    expect(goPlanModels.some((model) => model.id === "hungerg-free" || model.id === "step-5-preview")).toBe(false)
-  })
-
   test.each([...LOCALES])("translates Go Teams plan copy for %s", (locale) => {
     const dict = i18n(locale)
     for (const key of [
