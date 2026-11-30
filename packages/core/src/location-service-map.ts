@@ -1,4 +1,4 @@
-import { Context, Duration, Effect, Exit, Layer, LayerMap, Option, RcMap, Scope } from "effect"
+import { Context, Effect, Exit, Layer, Option, Scope } from "effect"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Node } from "@opencode/util/effect/app-node"
 import { AbsolutePath } from "@opencode/schema/schema"
@@ -29,6 +29,8 @@ export interface Interface {
   readonly has: (ref: Location.Ref) => Effect.Effect<boolean>
   /** Registers a builder for private instances that share a Location's lifecycle; absent on hand-built maps. */
   readonly instances?: (build: PrivateBuild) => Effect.Effect<PrivateInstances>
+  /** Notifies listeners whenever a Location enters the cache; returns an unsubscribe function. */
+  readonly onBoot?: (listener: (ref: Location.Ref) => void) => () => void
 }
 
 /** Builds the private instance for `key` at `ref` on a cache miss, standing on the host's Stage-1 globals. */
@@ -50,33 +52,6 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/ex
 }
 
 export const node = LayerNode.unbound(Service, Node.tags.values.global)
-
-/** A map that builds every Location with `lookup`, without host globals or private instances. */
-export const make = <R>(
-  lookup: (ref: Location.Ref) => Layer.Layer<Instance.Services, Instance.Error, R>,
-  options: { readonly idleTimeToLive?: Duration.Input } = {},
-) =>
-  Effect.map(LayerMap.make(lookup, options), (map): Interface => {
-    const keys = Effect.map(RcMap.keys(map.rcMap), Array.from<Location.Ref>)
-    return {
-      get: (ref) => map.get(canonical(ref)),
-      contextEffect: (ref) => map.contextEffect(canonical(ref)),
-      contextEffectOption: (ref) => map.contextEffectOption(canonical(ref)),
-      cachedContexts: (ref) =>
-        map.contextEffectOption(canonical(ref)).pipe(
-          Effect.catchCause(() => Effect.succeed(Option.none())),
-          Effect.map(Option.toArray),
-        ),
-      invalidate: (ref) => map.invalidate(canonical(ref)),
-      keys,
-      has: (ref) => RcMap.has(map.rcMap, canonical(ref)),
-      reload: Effect.gen(function* () {
-        const refs = yield* keys
-        yield* Effect.forEach(refs, map.invalidate, { discard: true, concurrency: "unbounded" })
-        yield* settle(refs.map((ref) => map.contextEffect(ref)))
-      }),
-    }
-  })
 
 /** Boots every replacement now and fails with the first failure only after all builds settle. */
 export const settle = Effect.fnUntraced(function* <E>(builds: readonly Effect.Effect<unknown, E, Scope.Scope>[]) {

@@ -217,7 +217,7 @@ const BUILDS_OWN_URL = new Set([
   "aisdk:watsonx-ai-provider",
 ])
 
-const normalize = Effect.fnUntraced(function* (catalog: Record<string, unknown>, recommended: boolean) {
+const normalize = Effect.fnUntraced(function* (catalog: Record<string, unknown>, speeds: boolean) {
   const failed: { readonly model: string; readonly issue: unknown }[] = []
   const unknown = new Set<string>()
   const source = isV1(catalog) ? toV2(catalog) : catalog
@@ -237,7 +237,7 @@ const normalize = Effect.fnUntraced(function* (catalog: Record<string, unknown>,
     if (!item || OPENAI_SUBSCRIPTIONS.includes(item.id)) return []
     const providerID = Provider.ID.make(item.id)
     // Vertex needs separate handling for location and Express Mode.
-    const prefer = recommended && providerID !== Provider.ID.googleVertex
+    const prefer = providerID !== Provider.ID.googleVertex
     const voices: VoiceModel[] = []
     const sources = Object.entries(item.models).flatMap(([key, value]) => {
       const decoded = decodeModel(value)
@@ -280,13 +280,14 @@ const normalize = Effect.fnUntraced(function* (catalog: Record<string, unknown>,
       const modes = entries(source.model.experimental?.modes, decodeMode)
       // Each service tier is a model of its own ("gpt-5.5-fast"), marked as a speed of this one. Only the request
       // code of an @opencode/ai package knows where a tier goes in the request.
-      const tiers = Provider.isAISDK(source.route.package)
-        ? []
-        : [...(source.model.capabilities.service_tier ?? [])].sort((a, b) => tierRank(a) - tierRank(b))
+      const tiers =
+        speeds && !Provider.isAISDK(source.route.package)
+          ? [...(source.model.capabilities.service_tier ?? [])].sort((a, b) => tierRank(a) - tierRank(b))
+          : []
       const speed = (name: string, tier: string) => ({
         name: `${source.model.name} ${name.charAt(0).toUpperCase()}${name.slice(1)}`,
         variants,
-        speed: { base: id, id: name, faster: !SLOWER.has(tier) },
+        ...(speeds ? { speed: { base: id, id: name, faster: !SLOWER.has(tier) } } : {}),
       })
       return [
         { ...base, variants },
@@ -675,7 +676,8 @@ function modelInfo(
 export { Event } from "@opencode/schema/models-dev"
 
 export interface Interface {
-  readonly get: (recommended?: boolean) => Effect.Effect<readonly Snapshot[]>
+  /** `speeds` also lists each of a model's service tiers as a model of its own, marked as a speed of it. */
+  readonly get: (speeds?: boolean) => Effect.Effect<readonly Snapshot[]>
   readonly refresh: (force?: boolean) => Effect.Effect<void>
 }
 
@@ -708,8 +710,8 @@ const defaultSource = "https://models.opencode.ai"
 // The experimental v2 API, limited to the model types opencode keeps, with the hidden OpenAI subscription lists included.
 export const catalogPath = `/experimental/v2.0/api.json?type=${TYPES.join(",")}&include=${OPENAI_SUBSCRIPTIONS.join(",")}`
 
-export const decodeSnapshot = (text: string, recommended = false) =>
-  decodeCatalog(text).pipe(Effect.flatMap((catalog) => normalize(catalog, recommended)))
+export const decodeSnapshot = (text: string, speeds = false) =>
+  decodeCatalog(text).pipe(Effect.flatMap((catalog) => normalize(catalog, speeds)))
 
 // Bundled snapshot of the catalog at `catalogPath`, committed at
 // packages/core/src/models-dev/snapshot.txt and refreshed via
@@ -719,13 +721,13 @@ export const decodeSnapshot = (text: string, recommended = false) =>
 // host many runtimes (Cloudflare colocates Durable Object instances), so
 // per-runtime decoding would multiply the cost.
 const bundledCache = new Map<boolean, readonly Snapshot[]>()
-const bundledSnapshot = (recommended: boolean) =>
+const bundledSnapshot = (speeds: boolean) =>
   Effect.suspend(() => {
-    const cached = bundledCache.get(recommended)
+    const cached = bundledCache.get(speeds)
     return cached
       ? Effect.succeed(cached)
-      : decodeSnapshot(snapshotText, recommended).pipe(
-          Effect.tap((snapshot) => Effect.sync(() => bundledCache.set(recommended, snapshot))),
+      : decodeSnapshot(snapshotText, speeds).pipe(
+          Effect.tap((snapshot) => Effect.sync(() => bundledCache.set(speeds, snapshot))),
         )
   })
 
@@ -847,13 +849,13 @@ export const layer = (options?: Options) =>
         return catalog
       })
 
-      const populate = Effect.fn("ModelsDev.populate")(function* (recommended: boolean) {
+      const populate = Effect.fn("ModelsDev.populate")(function* (speeds: boolean) {
         const fromFile = yield* loadFromFile
-        if (fromFile) return yield* normalize(fromFile, recommended)
+        if (fromFile) return yield* normalize(fromFile, speeds)
         const cached = options?.file ? undefined : yield* loadFromCache()
-        if (cached) return yield* normalize(cached.catalog, recommended)
+        if (cached) return yield* normalize(cached.catalog, speeds)
         // The bundled snapshot is the boot-time floor until the periodic fetch refreshes it.
-        const bundled = options?.snapshot === false ? undefined : yield* bundledSnapshot(recommended)
+        const bundled = options?.snapshot === false ? undefined : yield* bundledSnapshot(speeds)
         if (bundled) return bundled
         if (!fetch) return []
         const catalog = yield* lock.withPermit(
@@ -863,13 +865,13 @@ export const layer = (options?: Options) =>
             return yield* fetchAndWrite()
           }),
         )
-        return yield* normalize(catalog, recommended)
+        return yield* normalize(catalog, speeds)
       }, Effect.orDie)
 
-      const caches = yield* Effect.forEach([false, true], (recommended) =>
-        Effect.cachedInvalidateWithTTL(populate(recommended), Duration.infinity),
+      const caches = yield* Effect.forEach([false, true], (speeds) =>
+        Effect.cachedInvalidateWithTTL(populate(speeds), Duration.infinity),
       )
-      const get = (recommended = false) => caches[Number(recommended)][0]
+      const get = (speeds = false) => caches[Number(speeds)][0]
 
       const refresh = Effect.fn("ModelsDev.refresh")(function* (force = false) {
         yield* lock

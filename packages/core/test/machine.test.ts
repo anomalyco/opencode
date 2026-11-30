@@ -1,9 +1,11 @@
 import { describe, expect } from "bun:test"
+import { posix, win32 } from "node:path"
 import { Deferred, Effect, Exit, Fiber, PlatformError, Queue, Scheduler, Schema, Scope, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { TestClock } from "effect/testing"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { Environment } from "../src/environment/index"
+import { Frames } from "../src/machine/frames"
 import { Machine } from "../src/machine/index"
 import messages from "./fixture/machine-v3.json"
 import { makeWorker } from "./fixture/machine-worker"
@@ -386,7 +388,9 @@ describe("machine driver", () => {
       yield* worker.cut
       worker.forgetAfterHello(worker.runs[0].id)
       yield* worker.restore
-      expect(cause(yield* handle.exitCode.pipe(Effect.flip))).toBeInstanceOf(Machine.ProcessLost)
+      const lost = yield* handle.exitCode.pipe(Effect.flip)
+      expect(cause(lost)).toBeInstanceOf(Machine.ProcessLost)
+      expect(lost.message).toContain("gpu's worker refused to resume the process: unknown process")
       expect(cause(yield* Stream.runDrain(handle.all).pipe(Effect.flip))).toBeInstanceOf(Machine.ProcessLost)
     }),
   )
@@ -751,6 +755,49 @@ describe("machine wire", () => {
     }),
   )
 
+  it.effect("reads a Windows worker's hello, and a hello that names no shell as a POSIX sh", () =>
+    Effect.sync(() => {
+      const decode = Schema.decodeUnknownSync(Machine.Hello)
+      for (const home of ["C:\\Users\\worker", "C:/Users/worker", "\\\\server\\share\\worker"])
+        expect(decode({ ...hello(), os: "win32", home, shell: "pwsh" })).toMatchObject({ home, shell: "pwsh" })
+      // A UNC home names its share: `\\\\server` alone is no directory.
+      for (const home of ["Users\\worker", "C:Users", "~/worker", "", "\\\\", "\\\\server", "\\\\server\\"])
+        expect(() => decode({ ...hello(), home })).toThrow()
+
+      const windows = Machine.rules(decode({ ...hello(), os: "win32", home: "C:\\Users\\worker", shell: "pwsh" }))
+      expect(windows.path).toBe(win32)
+      expect(windows.shell).toBe("pwsh")
+      const v3 = decode(hello())
+      expect(Object.hasOwn(v3, "shell")).toBe(false)
+      expect(Machine.rules(v3).path).toBe(posix)
+      expect(Machine.rules(v3).shell).toBe("sh")
+    }),
+  )
+
+  it.effect("takes its path rules and shell from each hello and keeps them while offline", () =>
+    Effect.gen(function* () {
+      const machine = Machine.make(Environment.ID.make("win"))
+      // Taken before the worker first connects, as a session's working directory may hold it.
+      const environment = machine.environment
+      expect([environment.path === posix, environment.shell]).toEqual([true, "sh"])
+      const serve = (served: Machine.Hello) =>
+        Effect.forkChild(machine.connect({ hello: served, send: () => {}, messages: Stream.never }), {
+          startImmediately: true,
+        })
+
+      const windows = yield* serve({ ...hello(), os: "win32", home: "C:\\Users\\worker", shell: "pwsh" })
+      expect([environment.path === win32, environment.shell]).toEqual([true, "pwsh"])
+      expect(yield* environment.home!).toBe("C:\\Users\\worker")
+      yield* Fiber.interrupt(windows)
+      expect([environment.path === win32, environment.shell]).toEqual([true, "pwsh"])
+      expect(yield* environment.home!.pipe(Effect.flip)).toBeInstanceOf(Machine.NotSent)
+
+      const linux = yield* serve(hello())
+      expect([environment.path === posix, environment.shell]).toEqual([true, "sh"])
+      yield* Fiber.interrupt(linux)
+    }),
+  )
+
   it.effect("encodes bytes as base64 and decodes them back", () =>
     Effect.sync(() => {
       const id = Machine.ProcessID.make("p1")
@@ -767,6 +814,90 @@ describe("machine wire", () => {
       expect(Schema.decodeUnknownSync(Machine.ToWorker)(JSON.parse(JSON.stringify(release)))).toEqual(release)
       expect(() => Schema.decodeUnknownSync(Machine.FromWorker)({ ...failed, request: "release" })).toThrow()
     }),
+  )
+
+  it.effect("fails oversized files.write and files.append before queuing so the machine link stays alive", () =>
+    Effect.gen(function* () {
+      const machine = Machine.make(Environment.ID.make("gpu"))
+      const worker = yield* makeWorker(machine)
+      yield* worker.restore
+      const files = machine.environment.files
+
+      const oversized = new Uint8Array(Math.floor((Frames.MAX_MESSAGE * 3) / 4) + 1)
+      const writeErr = yield* files.write("/huge.bin", oversized).pipe(Effect.flip)
+      expect(writeErr).toBeInstanceOf(Environment.Failed)
+      expect(String(writeErr.cause)).toContain("exceeds maximum message size")
+
+      const appendErr = yield* files.append("/huge.bin", oversized).pipe(Effect.flip)
+      expect(appendErr).toBeInstanceOf(Environment.Failed)
+
+      // Invalid read range fails that single RPC cleanly without tearing down the link.
+      const rangeErr = yield* files.read("/ok.txt", { offset: -1, length: 4 }).pipe(Effect.flip)
+      expect(rangeErr).toBeInstanceOf(Environment.Failed)
+
+      // The link remained online and serves subsequent RPCs normally.
+      yield* files.write("/ok.txt", bytes("still-alive"))
+      expect((yield* files.read("/ok.txt")).bytes).toEqual(bytes("still-alive"))
+    }),
+  )
+
+  it.effect(
+    "enforces integer and non-negative bounds on wire.ts numeric fields while allowing negative exit codes",
+    () =>
+      Effect.sync(() => {
+        const id = Machine.ProcessID.make("p1")
+        // Valid 0 values and negative exit codes still decode/encode cleanly.
+        expect(Schema.decodeUnknownSync(Machine.FromWorker)({ type: "exit", id, bytes: 0, code: -1 })).toEqual({
+          type: "exit",
+          id,
+          bytes: 0,
+          code: -1,
+        })
+        expect(
+          Schema.decodeUnknownSync(Machine.ToWorker)({
+            type: "fs",
+            req: 0,
+            call: "read",
+            path: "/a",
+            range: { offset: 0, length: 0 },
+          }),
+        ).toEqual({
+          type: "fs",
+          req: 0,
+          call: "read",
+          path: "/a",
+          range: { offset: 0, length: 0 },
+        })
+
+        // NaN, Infinity, floats, and negative unsigned fields fail schema validation before hitting the wire.
+        const invalidToWorker: unknown[] = [
+          { type: "fs", req: 1.5, call: "stat", path: "/a" },
+          { type: "fs", req: -1, call: "stat", path: "/a" },
+          { type: "fs", req: Number.NaN, call: "stat", path: "/a" },
+          { type: "fs", req: Number.POSITIVE_INFINITY, call: "stat", path: "/a" },
+          { type: "fs", req: 1, call: "read", path: "/a", range: { offset: -1, length: 10 } },
+          { type: "fs", req: 1, call: "read", path: "/a", range: { offset: 0, length: 1.5 } },
+          { type: "attach", id, from: -1 },
+          { type: "stdin", id, req: 1.2, data: null },
+        ]
+        for (const bad of invalidToWorker) {
+          expect(() => Schema.decodeUnknownSync(Machine.ToWorker)(bad)).toThrow()
+          expect(() => Schema.encodeSync(Machine.ToWorker)(bad as Machine.ToWorker)).toThrow()
+        }
+
+        const invalidFromWorker: unknown[] = [
+          { type: "started", id, pid: -1 },
+          { type: "started", id, pid: 1.5 },
+          { type: "output", id, offset: -1, stream: "stdout", data: "aGk=" },
+          { type: "exit", id, bytes: -1, code: 0 },
+          { type: "exit", id, bytes: 0, code: 1.5 },
+          { type: "fs", req: 1, ok: true, result: { type: "file", size: -1, mtimeMs: 0 } },
+          { type: "fs", req: 1, ok: true, result: { type: "file", size: 1, mtimeMs: Number.NaN } },
+        ]
+        for (const bad of invalidFromWorker) {
+          expect(() => Schema.decodeUnknownSync(Machine.FromWorker)(bad)).toThrow()
+        }
+      }),
   )
 })
 

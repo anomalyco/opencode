@@ -1,7 +1,7 @@
 export * as SessionInbox from "./inbox.js"
 
 import { and, asc, eq, or } from "drizzle-orm"
-import { Context, DateTime, Effect, Layer, Schema } from "effect"
+import { absurd, Array, Context, DateTime, Effect, Layer, Schema } from "effect"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import {
   Compaction,
@@ -56,13 +56,19 @@ export {
  */
 export type Promotable = "input" | "steer"
 
-const decodeUser = Schema.decodeUnknownSync(UserPayload)
+/**
+ * How far past steers a boundary may reach into the queue: "steer" takes steers only, "control"
+ * also takes a control at the queue head while queued prompts stay parked, and "input" also takes
+ * a queued prompt there.
+ */
+export type Reach = Promotable | "control"
+
+const decodeItem = Schema.decodeUnknownSync(Item)
 const decodeMediaUser = Schema.decodeUnknownSync(MediaUserPayload)
 const decodeStoredUser = Schema.decodeUnknownSync(SessionStored.UserPayload)
 const encodeStoredUser = Schema.encodeSync(SessionStored.UserPayload)
 const decodeSynthetic = Schema.decodeUnknownSync(SyntheticPayload)
 const encodeSynthetic = Schema.encodeSync(SyntheticPayload)
-const decodeCompaction = Schema.decodeUnknownSync(CompactionPayload)
 const encodeCompaction = Schema.encodeSync(CompactionPayload)
 const decodeMove = Schema.decodeUnknownSync(MovePayload)
 const encodeMove = Schema.encodeSync(MovePayload)
@@ -79,37 +85,12 @@ function matches<Type extends Item["type"]>(
   return stored.sessionID === request.sessionID && stored.type === request.type
 }
 
-const fromRow = (row: typeof SessionInboxTable.$inferSelect): Info => {
-  const base = {
-    id: row.id,
-    sessionID: row.session_id,
-    time: { created: DateTime.makeUnsafe(row.time_created) },
-  }
-  if (row.type === "compaction")
-    return Compaction.make({
-      ...base,
-      type: "compaction",
-      payload: decodeCompaction(row.payload),
-      delivery: row.delivery,
-    })
-  if (row.type === "move")
-    return Move.make({ ...base, type: "move", payload: decodeMove(row.payload), delivery: row.delivery })
-  if (row.type === "user")
-    return User.make({
-      ...base,
-      type: "user",
-      payload: decodeUser(row.payload),
-      delivery: row.delivery,
-    })
-  if (row.type === "synthetic")
-    return Synthetic.make({
-      ...base,
-      type: "synthetic",
-      payload: decodeSynthetic(row.payload),
-      delivery: row.delivery,
-    })
-  throw new LifecycleConflict({ id: base.id })
-}
+const fromRow = (row: typeof SessionInboxTable.$inferSelect): Info => ({
+  id: row.id,
+  sessionID: row.session_id,
+  time: { created: DateTime.makeUnsafe(row.time_created) },
+  ...decodeItem(row),
+})
 
 export const find = Effect.fn("SessionInbox.find")(function* (db: DatabaseService, id: SessionMessage.ID) {
   const row = yield* db.select().from(SessionInboxTable).where(eq(SessionInboxTable.id, id)).get().pipe(Effect.orDie)
@@ -245,8 +226,19 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
         }
         if (yield* promotedFromMessage(db, input.sessionID, input.id, input.delivery))
           return yield* new LifecycleConflict({ id: input.id })
-        const pending = (yield* list(db, input.sessionID)).find((item) => item.type === "compaction")
-        if (pending) return pending
+        const pending = yield* db
+          .select()
+          .from(SessionInboxTable)
+          .where(and(eq(SessionInboxTable.session_id, input.sessionID), eq(SessionInboxTable.type, "compaction")))
+          .orderBy(asc(SessionInboxTable.enqueued_seq))
+          .limit(1)
+          .get()
+          .pipe(Effect.orDie)
+        if (pending) {
+          const item = fromRow(pending)
+          if (item.type === "compaction") return item
+          return yield* Effect.die(new Error(`Expected pending compaction ${pending.id}`))
+        }
         return yield* admit({
           id: input.id,
           sessionID: input.sessionID,
@@ -414,18 +406,18 @@ export const projectCancelled = Effect.fn("SessionInbox.projectCancelled")(funct
   yield* SessionBlob.releaseMessage(db, input.sessionID, input.id)
 })
 
-const projectDelivery = Effect.fn("SessionInbox.projectDelivery")(function* (
+export const projectDeliveryChanged = Effect.fn("SessionInbox.projectDeliveryChanged")(function* (
   db: DatabaseService,
-  input: PendingRef & { readonly from: Delivery; readonly to: Delivery },
+  input: PendingRef & { readonly delivery: Delivery },
 ) {
   const updated = yield* db
     .update(SessionInboxTable)
-    .set({ delivery: input.to })
+    .set({ delivery: input.delivery })
     .where(
       and(
         eq(SessionInboxTable.id, input.id),
         eq(SessionInboxTable.session_id, input.sessionID),
-        eq(SessionInboxTable.delivery, input.from),
+        eq(SessionInboxTable.delivery, input.delivery === "steer" ? "queue" : "steer"),
       ),
     )
     .returning({ id: SessionInboxTable.id })
@@ -433,15 +425,6 @@ const projectDelivery = Effect.fn("SessionInbox.projectDelivery")(function* (
     .pipe(Effect.orDie)
   if (!updated) return yield* Effect.die(new LifecycleConflict({ id: input.id }))
 })
-
-export const projectDeliveryChanged = Effect.fn("SessionInbox.projectDeliveryChanged")(
-  (db: DatabaseService, input: PendingRef & { readonly delivery: Delivery }) =>
-    projectDelivery(db, {
-      ...input,
-      from: input.delivery === "steer" ? "queue" : "steer",
-      to: input.delivery,
-    }),
-)
 
 const listRows = (db: DatabaseService, sessionID: SessionSchema.ID) =>
   db
@@ -486,21 +469,16 @@ export const moveIDs = Effect.fn("SessionInbox.moveIDs")(function* (db: Database
     .pipe(Effect.orDie)
 })
 
-export const nextPromotable = Effect.fn("SessionInbox.nextPromotable")(function* (
-  db: DatabaseService,
-  sessionID: SessionSchema.ID,
-  promotable: Promotable,
-) {
-  const steer = (yield* pendingSteers(db, sessionID))[0]
-  if (steer) return promotion(steer)
-  if (promotable !== "input") return undefined
-  const queued = yield* firstQueued(db, sessionID)
-  return queued ? promotion(queued) : undefined
-})
+/** A pending prompt, promoted by id. */
+export type Prompt = {
+  readonly id: SessionMessage.ID
+  readonly type: "user" | "synthetic"
+  readonly delivery: Delivery
+}
 
-/** What a boundary decides on: prompts are promoted by id, so only a move's payload is read. */
-export type Promotion =
-  | { readonly id: SessionMessage.ID; readonly type: "user" | "synthetic" | "compaction"; readonly delivery: Delivery }
+/** A pending control the runner handles itself; only a move's payload is read. */
+export type Control =
+  | { readonly id: SessionMessage.ID; readonly type: "compaction"; readonly delivery: Delivery }
   | {
       readonly id: SessionMessage.ID
       readonly type: "move"
@@ -508,10 +486,65 @@ export type Promotion =
       readonly payload: MovePayload
     }
 
-const promotion = (row: typeof SessionInboxTable.$inferSelect): Promotion =>
-  row.type === "move"
-    ? { id: row.id, type: "move", delivery: row.delivery, payload: decodeMove(row.payload) }
-    : { id: row.id, type: row.type, delivery: row.delivery }
+/** What a boundary decides on. */
+export type Promotion = Prompt | Control
+
+/**
+ * What one boundary does with the pending inbox: handle a control first, promote prompts, or
+ * nothing, either because every pending item is parked in the queue or because none is pending.
+ */
+export type Boundary =
+  | { readonly _tag: "Control"; readonly item: Control }
+  | { readonly _tag: "Promote"; readonly items: Array.NonEmptyReadonlyArray<Prompt> }
+  | { readonly _tag: "Parked" }
+  | { readonly _tag: "Empty" }
+
+/**
+ * Plans one boundary over the pending items in admission order. Steers go first: a steered
+ * compaction ahead of every steered prompt before the first steered move, otherwise the steered
+ * prompts up to the first steered control. With no steers, the queue head goes alone, if the
+ * reach allows its kind.
+ */
+export function plan(pending: ReadonlyArray<Promotion>, reach: Reach): Boundary {
+  const steers = pending.filter((item) => item.delivery === "steer")
+  const prompts = Array.takeWhile(steers, isPrompt)
+  const control = steers.find(isControl)
+  // A move changes the context's Location: never pull compaction across it. Within that boundary,
+  // compact before promoting even earlier steers so their text stays verbatim after the checkpoint,
+  // not inside its summary.
+  if (control && (prompts.length === 0 || control.type === "compaction")) return { _tag: "Control", item: control }
+  if (Array.isReadonlyArrayNonEmpty(prompts)) return { _tag: "Promote", items: prompts }
+  const queued = pending.find((item) => item.delivery === "queue")
+  if (!queued) return { _tag: "Empty" }
+  if (isPrompt(queued)) return reach === "input" ? { _tag: "Promote", items: [queued] } : { _tag: "Parked" }
+  return reach === "steer" ? { _tag: "Parked" } : { _tag: "Control", item: queued }
+}
+
+const kind = (type: Item["type"]): "prompt" | "control" => {
+  switch (type) {
+    case "user":
+    case "synthetic":
+      return "prompt"
+    case "compaction":
+    case "move":
+      return "control"
+    default:
+      return absurd(type)
+  }
+}
+
+const isPrompt = (item: Promotion): item is Prompt => kind(item.type) === "prompt"
+
+const isControl = (item: Promotion): item is Control => kind(item.type) === "control"
+
+/** Reads the pending inbox and plans its next boundary. */
+export const boundary = Effect.fn("SessionInbox.boundary")(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  reach: Reach,
+) {
+  return plan(yield* pending(db, sessionID), reach)
+})
 
 /** Which pending rows count: "input" means any item in either delivery mode. */
 export type Scope = "input" | Delivery
@@ -542,60 +575,45 @@ const publish = Effect.fn("SessionInbox.publish")(function* (
   db: DatabaseService,
   bus: Bus.Interface,
   sessionID: SessionSchema.ID,
-  rows: ReadonlyArray<typeof SessionInboxTable.$inferSelect>,
+  items: ReadonlyArray<Prompt>,
 ) {
   yield* Effect.forEach(
-    rows,
-    (row) => {
-      if (row.type !== "move" && row.type !== "user" && row.type !== "synthetic")
-        return Effect.die(new LifecycleConflict({ id: row.id }))
-      return bus
+    items,
+    (item) =>
+      bus
         .publish(SessionEvent.InboxDelivered, {
           sessionID,
-          inboxID: row.id,
+          inboxID: item.id,
         })
         .pipe(
           Effect.catchDefect((defect) =>
             defect instanceof LifecycleConflict
-              ? promotedFromMessage(db, sessionID, row.id, row.delivery).pipe(
+              ? promotedFromMessage(db, sessionID, item.id, item.delivery).pipe(
                   Effect.flatMap((stored) => (stored !== undefined ? Effect.void : Effect.die(defect))),
                   Effect.orDie,
                 )
               : Effect.die(defect),
           ),
-        )
-    },
+        ),
     { discard: true },
   )
-  return rows.length
+  return items.length
 })
 
-const promoteUnlocked = (
-  db: DatabaseService,
-  bus: Bus.Interface,
-  sessionID: SessionSchema.ID,
-  scope: Promotable,
-) =>
+const promoteUnlocked = (db: DatabaseService, bus: Bus.Interface, sessionID: SessionSchema.ID, scope: Promotable) =>
   Effect.gen(function* () {
-    const steers = yield* pendingSteers(db, sessionID)
-    if (steers.length > 0 || scope === "steer") {
-      if (steers.length > 0 && isControl(steers[0])) return undefined
-      return yield* publish(db, bus, sessionID, beforeControl(steers))
-    }
-
-    const queued = yield* firstQueued(db, sessionID)
-    if (!queued) return 0
-    if (isControl(queued)) return undefined
-    const promoted = yield* publish(db, bus, sessionID, [queued])
-    return promoted + (yield* publish(db, bus, sessionID, beforeControl(yield* pendingSteers(db, sessionID))))
+    const next = plan(yield* pending(db, sessionID), scope)
+    if (next._tag === "Control") return undefined
+    if (next._tag !== "Promote") return 0
+    const promoted = yield* publish(db, bus, sessionID, next.items)
+    if (next.items[0].delivery === "steer") return promoted
+    // Admission does not take the inbox lock: steers admitted while the queued prompt was
+    // published join it at this boundary.
+    const joined = plan(yield* pending(db, sessionID), "steer")
+    return promoted + (joined._tag === "Promote" ? yield* publish(db, bus, sessionID, joined.items) : 0)
   })
 
-/**
- * Promotes pending input into visible messages and returns the promoted count,
- * or undefined when the runner must first handle a pending control.
- * Steered compaction takes priority over pending prompts, without crossing a move.
- * Only the "input" scope may fall through to one queued input.
- */
+/** The service's `promote`, for callers holding the database and bus. */
 export const promote = Effect.fn("SessionInbox.promote")(function* (
   db: DatabaseService,
   bus: Bus.Interface,
@@ -606,38 +624,24 @@ export const promote = Effect.fn("SessionInbox.promote")(function* (
   return yield* inbox.serialized(sessionID, promoteUnlocked(db, bus, sessionID, scope))
 })
 
-const isControl = (row: typeof SessionInboxTable.$inferSelect) => row.type === "compaction" || row.type === "move"
-
-const beforeControl = (rows: Array<typeof SessionInboxTable.$inferSelect>) => {
-  const control = rows.findIndex(isControl)
-  return control === -1 ? rows : rows.slice(0, control)
-}
-
-const firstQueued = (db: DatabaseService, sessionID: SessionSchema.ID) =>
+const pending = (db: DatabaseService, sessionID: SessionSchema.ID) =>
   db
-    .select()
+    .select({
+      id: SessionInboxTable.id,
+      type: SessionInboxTable.type,
+      delivery: SessionInboxTable.delivery,
+      payload: SessionInboxTable.payload,
+    })
     .from(SessionInboxTable)
-    .where(and(eq(SessionInboxTable.session_id, sessionID), eq(SessionInboxTable.delivery, "queue")))
-    .orderBy(asc(SessionInboxTable.enqueued_seq))
-    .limit(1)
-    .get()
-    .pipe(Effect.orDie)
-
-const pendingSteers = (db: DatabaseService, sessionID: SessionSchema.ID) =>
-  db
-    .select()
-    .from(SessionInboxTable)
-    .where(and(eq(SessionInboxTable.session_id, sessionID), eq(SessionInboxTable.delivery, "steer")))
+    .where(eq(SessionInboxTable.session_id, sessionID))
     .orderBy(asc(SessionInboxTable.enqueued_seq))
     .all()
-    .pipe(
-      Effect.orDie,
-      Effect.map((rows) => {
-        // A move changes the context's Location: never pull compaction across it.
-        // Within that boundary, compact before promoting even earlier steers so
-        // their text stays verbatim after the checkpoint, not inside its summary.
-        const control = rows.findIndex(isControl)
-        if (control > 0 && rows[control].type === "compaction") rows.unshift(...rows.splice(control, 1))
-        return rows
-      }),
-    )
+    .pipe(Effect.orDie, Effect.map(Array.map(promotion)))
+
+const promotion = (
+  row: Pick<typeof SessionInboxTable.$inferSelect, "id" | "type" | "delivery" | "payload">,
+): Promotion => {
+  if (row.type === "move") return { id: row.id, type: "move", delivery: row.delivery, payload: decodeMove(row.payload) }
+  if (row.type === "compaction") return { id: row.id, type: "compaction", delivery: row.delivery }
+  return { id: row.id, type: row.type, delivery: row.delivery }
+}

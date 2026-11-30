@@ -12,10 +12,12 @@ import type {
   Result,
 } from "@opencode/schema/tool"
 import { Identifier } from "@opencode/schema/identifier"
+import { TextBoundary } from "@opencode/util/text-boundary"
 import { CallID } from "@opencode/schema/tool"
-import { Clock, Context, Effect, Ref, Schema, Scope, Semaphore } from "effect"
+import { Clock, Context, Effect, Option, Ref, Schema, Scope, Semaphore } from "effect"
 import { toSessionError } from "../session/to-session-error.js"
 import { definition, normalizedName } from "../tool/runtime.js"
+import { Environment } from "../environment/index.js"
 import { FileAccess } from "../file-access.js"
 import { FileMutation } from "../file-mutation.js"
 import { FileWrite } from "../file-write.js"
@@ -87,10 +89,12 @@ export const Parent = Context.Reference<CallID | undefined>("@opencode/CodeModeT
 export type Services = Location.Service | CodeModeBun.Services
 
 /** Those services alone, so a run they are given to keeps its own scope and the rest of its context. */
-export const services = Effect.map(
-  Effect.context<Services>(),
-  Context.pick(Location.Service, FileAccess.Service, FileMutation.Service, FileWrite.Service),
-)
+export const services: Effect.Effect<Context.Context<Services>, never, Services> = Effect.gen(function* () {
+  const context = yield* Effect.context<Services>()
+  const picked = Context.pick(Location.Service, FileAccess.Service, FileMutation.Service, FileWrite.Service)(context)
+  const environment = yield* Effect.serviceOption(Environment.Service)
+  return Option.isSome(environment) ? Context.add(picked, Environment.Service, environment.value) : picked
+})
 
 /** What `opencode://` fetch acts through: this process's OpenCode API and the session's Location. */
 export type Api = CodeModeApi.Service | Location.Service
@@ -266,7 +270,7 @@ export const create = (
         const collected = (yield* Ref.get(files))
           .toSorted((left, right) => left.index - right.index)
           .flatMap((item) => item.files)
-        const output = formatResult(result)
+        const output = formatResult(result, toolCalls)
         const value: typeof ExecuteOutput.Type = {
           output,
           toolCalls,
@@ -300,10 +304,11 @@ export const create = (
 // Rows appear in start order; the same call object arrives at both hooks, so a call finds its row again.
 function progressHooks(record: (update: (items: Array<ExecuteCall>) => void) => Effect.Effect<unknown>) {
   const rows = new WeakMap<object, number>()
+  const shown = { chars: 0 }
   const start = (call: object, entry: ExecuteCall) =>
     record((items) => {
       rows.set(call, items.length)
-      items.push(entry)
+      items.push(entry.input ? { ...entry, input: capInput(entry.input, shown) } : entry)
     })
   const settle = (call: object, result: CodeMode.CallResult) => {
     const index = rows.get(call)
@@ -314,8 +319,8 @@ function progressHooks(record: (update: (items: Array<ExecuteCall>) => void) => 
   }
   return {
     "tool.before": (call) => {
-      const shown = displayInput(call.input)
-      return start(call, { tool: call.name, status: "running", ...(shown ? { input: shown } : {}) })
+      const input = displayInput(call.input)
+      return start(call, { tool: call.name, status: "running", ...(input ? { input } : {}) })
     },
     "tool.after": settle,
     // Only listed extension functions get a row; anything else stays out of the TUI.
@@ -557,10 +562,35 @@ function displayInput(input: unknown): Record<string, typeof Schema.Json.Type> |
   return input as Record<string, typeof Schema.Json.Type>
 }
 
-function formatResult(result: CodeMode.Result) {
+// Rows are display only, since the tools already got the full input: each string keeps a head, and once one script's
+// rows hold the budget, long strings keep a short preview.
+const ROW_STRING_CHARS = 16_000
+const ROW_BUDGET_CHARS = 1_000_000
+const ROW_PREVIEW_CHARS = 200
+
+function capInput(input: Record<string, typeof Schema.Json.Type>, shown: { chars: number }) {
+  const cap = (value: typeof Schema.Json.Type): typeof Schema.Json.Type => {
+    if (typeof value === "string") {
+      const limit = shown.chars < ROW_BUDGET_CHARS ? ROW_STRING_CHARS : ROW_PREVIEW_CHARS
+      shown.chars += Math.min(value.length, limit)
+      return value.length > limit ? `${value.slice(0, limit)}… [${value.length - limit} more chars]` : value
+    }
+    if (Array.isArray(value)) return value.map(cap)
+    if (value !== null && typeof value === "object")
+      return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, cap(item)]))
+    return value
+  }
+  return Object.fromEntries(Object.entries(input).map(([key, value]) => [key, cap(value)]))
+}
+
+function formatResult(result: CodeMode.Result, calls: ReadonlyArray<ExecuteCall>) {
   const output = result.ok
     ? formatValue(result.value)
-    : [result.error.message, ...(result.error.suggestions ?? []).filter((hint) => !result.error.message.includes(hint))]
+    : [
+        result.error.message,
+        ...(result.error.suggestions ?? []).filter((hint) => !result.error.message.includes(hint)),
+        ...(result.error.kind === "ToolFailure" ? failedCall(calls) : []),
+      ]
         .join("\n")
         .trim()
   const warnings =
@@ -571,6 +601,21 @@ function formatResult(result: CodeMode.Result) {
   // A program that only logs returns undefined (sent as null); a "null" line before its logs says nothing.
   const value = result.ok && result.value === null && (warnings || logs) ? undefined : output
   return [value, warnings, logs].filter((part) => part !== undefined && part !== "").join("\n\n")
+}
+
+// Which call failed and what already ran, since a script's earlier calls aren't undone. Only when one of several calls
+// failed: the row is then the one that stopped the script, and a single call needs no pointing out.
+function failedCall(calls: ReadonlyArray<ExecuteCall>) {
+  const failed = calls.filter((call) => call.status === "error")
+  if (failed.length !== 1 || calls.length < 2) return []
+  const [call] = failed
+  const input = JSON.stringify(call.input ?? {})
+  const completed = calls.filter((call) => call.status === "completed").length
+  return [
+    "",
+    `Failed call: ${call.tool}(${input.length > 300 ? `${TextBoundary.head(input, 300)}…` : input})`,
+    ...(completed > 0 ? [`Other calls completed: ${completed}. A failed script doesn't undo them.`] : []),
+  ]
 }
 
 // Compact JSON: indentation adds tokens on every later step without helping the model. Clients pretty-print it.

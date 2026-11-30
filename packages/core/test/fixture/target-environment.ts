@@ -11,7 +11,7 @@ import { hostEnvironmentLayer } from "./environment"
 import { location } from "./location"
 
 /** Options for a paired machine's environment in tests. */
-export const machineOptions = { local: false, path: posix, shell: "sh" } as const
+export const machineOptions = { local: false, available: true, path: posix, shell: "sh" } as const
 
 /**
  * A session on the host at `directory` whose resolved targets all live in another environment, in memory
