@@ -149,12 +149,7 @@ export const GitLabPlugin = define({
         label: (value) => new URL(credentialInstanceUrl(value.metadata)).host,
         refresh: (value) => {
           const instanceUrl = credentialInstanceUrl(value.metadata)
-          // Refresh with the application that issued the token. Credentials without a recorded
-          // client ID were issued by opencode-gitlab-auth, using GITLAB_OAUTH_CLIENT_ID or its default.
-          const clientID =
-            (typeof value.metadata?.clientID === "string" ? value.metadata.clientID : undefined) ||
-            process.env.GITLAB_OAUTH_CLIENT_ID?.trim() ||
-            legacyClientID
+          const clientID = credentialClientID(value.metadata)
           return singleFlight(
             `${instanceUrl}\0${value.refresh}`,
             exchange(
@@ -166,6 +161,27 @@ export const GitLabPlugin = define({
             ).pipe(Effect.flatMap((tokens) => credential(instanceUrl, clientID, tokens))),
           )
         },
+        // Revoking the refresh token also revokes the access tokens issued with it.
+        revoke: (value) =>
+          http
+            .execute(
+              HttpClientRequest.post(`${credentialInstanceUrl(value.metadata)}/oauth/revoke`).pipe(
+                HttpClientRequest.bodyUrlParams({
+                  token: value.refresh,
+                  token_type_hint: "refresh_token",
+                  client_id: credentialClientID(value.metadata),
+                }),
+              ),
+            )
+            .pipe(
+              Effect.flatMap((response) =>
+                response.status >= 200 && response.status < 300
+                  ? Effect.void
+                  : Effect.fail(new Error(`GitLab revocation failed: HTTP ${response.status}`)),
+              ),
+              // Removal waits on this, so give up quickly; an unrevoked token just expires unused.
+              Effect.timeout("5 seconds"),
+            ),
         authorize: (answer) =>
           Effect.gen(function* () {
             // Capture once so the authorize request and the token exchange cannot
@@ -355,6 +371,16 @@ function resolveDefaultInstanceUrl() {
 function credentialInstanceUrl(metadata: Readonly<Record<string, unknown>> | undefined) {
   const value = metadata?.instanceUrl
   return typeof value === "string" && value ? value : resolveDefaultInstanceUrl()
+}
+
+// The application that issued the token. Credentials without a recorded client ID were
+// issued by opencode-gitlab-auth, using GITLAB_OAUTH_CLIENT_ID or its default.
+function credentialClientID(metadata: Readonly<Record<string, unknown>> | undefined) {
+  return (
+    (typeof metadata?.clientID === "string" ? metadata.clientID : undefined) ||
+    process.env.GITLAB_OAUTH_CLIENT_ID?.trim() ||
+    legacyClientID
+  )
 }
 
 function describeClient(clientID: string) {
