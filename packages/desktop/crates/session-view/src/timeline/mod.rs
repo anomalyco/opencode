@@ -262,26 +262,25 @@ impl RowSpec {
                 // A live thought group (`Thinking`) reads the turn's working state every build.
                 RowContent::Turn { start, end, block, live, shimmers, pt, .. } if self.key.starts_with("c-") && !*shimmers => {
                     let open = s.expanded().contains(&self.key);
-                    let shutting = !open && crate::disclosure::is_shutting(s, &self.key);
                     let fold = crate::disclosure::fold(k).duration.to_bits();
                     let feather = k.get(&crate::disclosure::FOLD_FEATHER).to_bits();
                     let detail = s.timeline_detail();
                     let script_diffs = s.full_codemode(&t.session);
                     // A group of thoughts alone opens by its first thought's key (`r-`); an open
-                    // or shutting group's inner row gaps also depend on nested tool toggles (`tool:`),
+                    // group's inner row gaps also depend on nested tool toggles (`tool:`),
                     // while its inner `virtual_rows` closure still builds mounted steps with live `s`.
                     let thoughts = s.expanded().stamp("r-");
-                    let tools_exp = (open || shutting).then(|| s.expanded().stamp("tool:"));
+                    let tools_exp = open.then(|| s.expanded().stamp("tool:"));
                     let look = (p.theme, p.generation, p.dark, opencode_i18n::locale().id(), crate::style::hover_none());
                     let ver = (
                         &t.session,
                         group_hash::of(s, t, *start..*end, &detail, script_diffs),
-                        (open || shutting).then_some((*start, *end)),
+                        open.then_some((*start, *end)),
                         *block,
                         *live,
                         [pt.to_bits(), self.room_under(s).to_bits(), fade.to_bits()],
                         look,
-                        (self.streaming, open, shutting),
+                        (self.streaming, open),
                         (fold, feather, crate::style::content_w().to_bits(), crate::scroller::device_scale().to_bits(), detail, script_diffs, s.shell_output_version(), crate::style::sticky_top().to_bits(), s.reduced_motion(), thoughts, tools_exp, s.smooth_timeline()),
                     );
                     return rune::memo(self.key.clone(), ver, || {

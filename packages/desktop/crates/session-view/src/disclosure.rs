@@ -286,26 +286,28 @@ pub fn flip_fold<S: TimelineHost>(s: &mut S, key: &str) -> bool {
     open
 }
 
-/// Opens or shuts tool group `key` (`turns::group`), the row folding open or shut on its own
-/// spring. The timeline holds as [`anchor`] says: at its end, the end stays and the header rides
-/// up as the steps open; scrolled up, the group's row keeps its top and the steps push the rows
-/// below down. One pressed half under the top edge keeps its row's top there, and the header,
-/// sticky once open, stops at the edge with its steps under it (p277).
+/// Opens or shuts tool group `key` (`turns::group`) immediately without layout or growth motion,
+/// matching Desktop's `ContextGroup` (`packages/session-ui/src/timeline-next/tools/context-group.tsx`).
+/// The timeline holds as [`anchor`] says: at its end, the end stays and the header rides up as
+/// the steps open; scrolled up, the group's row keeps its top and the steps push the rows below
+/// down. One pressed half under the top edge keeps its row's top there, and the header, sticky
+/// once open, stops at the edge with its steps under it (p277).
 pub fn toggle_group<S: TimelineHost>(key: String) -> impl Fn(&mut S, &mut Tx) + 'static {
     move |s: &mut S, tx: &mut Tx| {
-        let opening = flip_fold(s, &key);
+        tx.instant();
+        let opening = toggle_expanded(s, &key);
         anchor(s, tx, opening, &key, &format!("{key}/trigger"));
     }
 }
 
-/// Collapses tool group `key` only if it is currently open; clicking a nested rail while the row
-/// is already folding shut is a no-op instead of re-opening it (`nested-rail.ts`).
+/// Collapses tool group `key` immediately if it is currently open (`nested-rail.ts`).
 pub fn collapse_group<S: TimelineHost>(key: String) -> impl Fn(&mut S, &mut Tx) + 'static {
     move |s: &mut S, tx: &mut Tx| {
         if !s.expanded().contains(&key) {
             return;
         }
-        let opening = flip_fold(s, &key);
+        tx.instant();
+        let opening = toggle_expanded(s, &key);
         anchor(s, tx, opening, &key, &format!("{key}/trigger"));
     }
 }

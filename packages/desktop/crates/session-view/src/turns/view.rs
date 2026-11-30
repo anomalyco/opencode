@@ -33,9 +33,10 @@ const HEADER_PAD: f32 = GROUP_GAP - TRIGGER_INSET;
 /// The label only records what happened: what is live is the status line's (`StatusLane`), so
 /// it never shimmers. A group of thoughts alone is one thought row, without a group around it
 /// (`context-group.tsx:166-176`), and thoughts one after another in an opened group are one too
-/// (`ThoughtRun`); one of shell reports alone is the events row it is. The row springs open and
-/// shut on the timeline's growth, the timeline holding as Desktop's does
-/// (`disclosure::toggle_group`), and while open the header sticks to the timeline's top until
+/// (`ThoughtRun`); one of shell reports alone is the events row it is. The row opens and
+/// shuts immediately without fold animation (`disclosure::toggle_group`,
+/// `packages/session-ui/src/timeline-next/tools/context-group.tsx`), the timeline holding as
+/// Desktop's does, and while open the header sticks to the timeline's top until
 /// the group scrolls past. `live`: the turn is still running, so a step still under way
 /// shimmers.
 #[allow(clippy::too_many_arguments)]
@@ -69,7 +70,6 @@ pub fn group<S: TimelineHost>(
             crate::disclosure::collapse_group::<S>(key.to_owned()),
         );
     }
-    let shutting = !open && crate::disclosure::is_shutting(s, key);
     let named = activity::activity_with_work(steps, &work, s.full_codemode(session));
     let words_text = named.as_ref().map_or_else(|| label(steps).text(), activity::Activity::text);
     // Keep the trigger bounded by the timeline width so long multi-tool group labels truncate
@@ -95,8 +95,8 @@ pub fn group<S: TimelineHost>(
     // A card of files or an expanded thought in the group holds headers that stick under this one
     // (Desktop's `--sticky-accordion-top`, `message-part.css:1330-1332`, `opencode#65246`).
     let files = steps.iter().any(|st| file_tool(st) || matches!(st, Step::Change { file, .. } if crate::tools::script::is_card(file)));
-    let open_thought = (open || shutting) && has_open_thought(s, live, steps);
-    if open || shutting {
+    let open_thought = open && has_open_thought(s, live, steps);
+    if open {
         trigger = trigger.fill(p.bg_base).sticky_top(crate::style::sticky_top());
         trigger = if files || open_thought {
             // A solid strip under the label, which a stuck file or thought header meets; the soft
@@ -105,8 +105,7 @@ pub fn group<S: TimelineHost>(
             let pad_h = if files { HEADER_PAD } else { (HEADER_PAD - TRIGGER_INSET).max(0.0) };
             trigger.child(el().key("pad").pin(Some(0.0), Some(28.0), Some(0.0), None).h(pad_h).fill(p.bg_base))
         } else {
-            // Steps scroll under it and soften into its fill rather than meeting a hard edge, and
-            // shutting from there they slide away under it.
+            // Steps scroll under it and soften into its fill rather than meeting a hard edge.
             trigger.stuck_shadow(rune::Shadow { y: 10.0, blur: 20.0, color: p.bg_base, ..Default::default() })
         };
     }
@@ -118,7 +117,7 @@ pub fn group<S: TimelineHost>(
     let a = el().key("arrow").w(16.0).h(24.0).ml(2.0).center().child(arrow(p, open));
     trigger = trigger.child(if open || crate::style::hover_none() { a } else { a.group_opacity(0.0, 1.0) });
     let mut c = col().w_full().child(trigger);
-    if open || shutting {
+    if open {
         // A file header in the steps sticks under the label and the gap under it.
         let top = crate::style::sticky_top();
         // The steps stack as growth rows on the fold's spring, so a step folding open or shut
@@ -189,21 +188,9 @@ pub fn group<S: TimelineHost>(
                 col().w_full().pt(row_gaps[j]).child(built).fold_glide(crate::disclosure::fold(s.knobs())).fold_feather(feather)
             })
             .virtual_rows_version(version);
-        // Rail only collapses open groups; while `shutting` (`!open`) it stays non-interactive so
-        // clicking or double-clicking mid-fold never re-opens the group (`nested-rail.ts`).
-        let rail = if open {
-            crate::style::nested_rail(&p, rail_top, rail_bottom, crate::disclosure::collapse_group::<S>(key.to_owned()))
-        } else {
-            let line = p.border.alpha(p.border.a * 0.5);
-            el().key("rail").pin(Some(2.0), Some(rail_top), None, Some(rail_bottom)).w(1.0).fill(line)
-        };
+        let rail = crate::style::nested_rail(&p, rail_top, rail_bottom, crate::disclosure::collapse_group::<S>(key.to_owned()));
         let list = col().key("steps").w_full().pt(top_gap).pb(pb).pl(14.0).transition(rune::Transition::none()).child(rail).child(list);
-
-        // Shutting, the steps stay laid out below a row that's only the header, and the row's
-        // clip folds them away as its height springs down to it.
-        // The box keeps the steps' path the same either way, so they don't remount on a press.
-        let held = col().key("steps-box").w_full().transition(rune::Transition::none());
-        c = c.child(if open { held } else { held.h(0.0) }.child(list));
+        c = c.child(list);
     }
     c
 }
