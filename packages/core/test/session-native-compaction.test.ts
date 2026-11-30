@@ -415,13 +415,7 @@ test("retained user budget counts attachments and drops whole oldest messages", 
     ...user("x".repeat(63_000 * 4)),
     files: [{ mime: "image/png", data: "aGVsbG8=", source: { type: "inline" as const } }],
   }
-  expect(SessionCompaction.recentUserMessages([user("old"), newest], model, 64_000, false)).toEqual([])
-  expect(
-    SessionCompaction.recentUserMessages(
-      [user("x".repeat(63_000 * 4)), { ...newest, text: "new" }],
-      model,
-      64_000,
-      false,
-    ),
-  ).toHaveLength(1)
+  const recent = (history: SessionMessage.Info[]) => SessionCompaction.recentUserMessages(history, model, 64_000, false)
+  expect(recent([user("old"), newest])).toEqual([])
+  expect(recent([user("x".repeat(63_000 * 4)), { ...newest, text: "new" }])).toHaveLength(1)
 })
