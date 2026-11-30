@@ -26,16 +26,12 @@ export const ai = {
   },
 } as const
 
-export { AIClient } from "./ai-client.js"
+export { AI } from "./ai.js"
 export { LLMClient } from "./route/client.js"
-export { ImageClient } from "./image-client.js"
-export { VideoClient } from "./video-client.js"
 export { Auth } from "./route/auth.js"
 export { ProviderPackage } from "./provider-package.js"
 export type { LLMClientService } from "./route/client.js"
-export { DecisionClient } from "./decision-client.js"
 export { DecisionRoute } from "./route/decision.js"
-export { EmbeddingClient } from "./embedding-client.js"
 export { EmbeddingRoute } from "./route/embedding.js"
 export { Generation } from "./generation.js"
 export { ToolFailure, emptyInputJsonSchema, toDefinitions, tool } from "./tool.js"

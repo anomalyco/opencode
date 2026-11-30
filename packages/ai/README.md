@@ -27,7 +27,7 @@ The Effect API lives at `@opencode/ai/effect`. Its `ai` has the same namespaces 
 
 ```ts
 import { Effect } from "effect"
-import { ai, AIClient } from "@opencode/ai/effect"
+import { ai, AI } from "@opencode/ai/effect"
 import { OpenAI } from "@opencode/ai/providers"
 
 const openai = OpenAI.configure({ apiKey: process.env.OPENAI_API_KEY })
@@ -42,8 +42,8 @@ const program = Effect.gen(function* () {
   console.log(response.text)
 })
 
-// Every modality client plus the HTTP request executor; `AIClient.layerWith(executor)` swaps the executor.
-await Effect.runPromise(program.pipe(Effect.provide(AIClient.layer)))
+// Every client plus the HTTP request executor; `AI.layerWith(executor)` swaps the executor.
+await Effect.runPromise(program.pipe(Effect.provide(AI.fetchLayer)))
 ```
 
 Run `ai.stream(...)` instead of `generate` when you want incremental `LLMEvent`s. Both accept input or a prebuilt
@@ -234,10 +234,10 @@ const image = Effect.gen(function* () {
 })
 
 // `Media.file` / `Media.write` use the Effect `FileSystem` service; provide your platform's layer.
-await Effect.runPromise(image.pipe(Effect.provide(AIClient.layer), Effect.provide(NodeFileSystem.layer)))
+await Effect.runPromise(image.pipe(Effect.provide(AI.fetchLayer), Effect.provide(NodeFileSystem.layer)))
 ```
 
-Advanced: each client also has its own `layer`, which requires `RequestExecutor.Service`. Compose client layers with
+Advanced: `AI.layer` (media) and `LLMClient.layer` (text) require `RequestExecutor.Service`. Compose them with
 `Layer.provideMerge`, not `Layer.provide`: `asset.bytes()`, `Media.write`, and Gemini's `media` output parts need the
 executor too, and hiding it fails type-checking with `RequestExecutorService` left in the requirements.
 
@@ -250,7 +250,7 @@ const logged = RequestExecutor.middleware((request, next) =>
   Effect.log(`${request.method} ${request.url}`).pipe(Effect.andThen(next(request))),
 )
 
-const everything = AIClient.layerWith(logged) // or AI.make({ layer: logged })
+const everything = AI.layerWith(logged) // or, from `@opencode/ai`, AI.make({ layer: logged })
 ```
 
 To hook only some calls, such as adding a per-user header, scope middleware to them. It runs on every provider request
@@ -331,7 +331,7 @@ values, or a `score` on ordered levels, each with the probability of every optio
 
 ```ts
 import { Effect } from "effect"
-import { ai, DecisionClient, Media } from "@opencode/ai/effect"
+import { ai, AI, Media } from "@opencode/ai/effect"
 import { OpenAI } from "@opencode/ai/providers"
 
 const program = ai.decision.generate({
@@ -357,7 +357,7 @@ const program = ai.decision.generate({
   ],
 })
 
-const response = await Effect.runPromise(program.pipe(Effect.provide(DecisionClient.fetchLayer)))
+const response = await Effect.runPromise(program.pipe(Effect.provide(AI.fetchLayer)))
 const [refund, department] = response.answers
 ```
 
@@ -701,7 +701,7 @@ MiniMax defaults to its Messages API and reads `MINIMAX_API_KEY` when `apiKey` i
 
 ```ts
 import { Effect } from "effect"
-import { ai, AIClient } from "@opencode/ai/effect"
+import { ai, AI } from "@opencode/ai/effect"
 import { MiniMax } from "@opencode/ai/providers"
 
 const minimax = MiniMax.configure({ apiKey: process.env.MINIMAX_API_KEY })
@@ -712,7 +712,7 @@ const request = ai.request({
   maxTokens: 1536,
 })
 
-const response = await Effect.runPromise(ai.generate(request).pipe(Effect.provide(AIClient.layer)))
+const response = await Effect.runPromise(ai.generate(request).pipe(Effect.provide(AI.fetchLayer)))
 console.log(response.text)
 ```
 
@@ -1212,13 +1212,12 @@ Everything below is exported from `@opencode/ai/effect` unless noted.
 - **`LanguageModel.make(...)` / `ToolCallPart.make(...)` / `ToolResultPart.make(...)` / `ToolDefinition.make(...)`** — model and tool-related constructors from the canonical schema model.
 - **`LLMEvent.is.*`** — typed guards (`is.textDelta`, `is.toolCall`, `is.finish`, …) for filtering streams.
 - **`ai.image.request` / `generate` / `stream` / `start` / `status` / `result` / `cancel`** — images over inline, streaming (partial previews), and queued routes through a provider-neutral request and response model. `start`, `status`, `result` and `cancel` address a queued job by the provider's job ID, like video; see [Image jobs](#image-jobs).
-- **`ImageClient`** — Effect service and layer for image execution, parallel to `LLMClient`.
-- **`ai.video.request` / `start` / `status` / `result` / `cancel`** — video generation as a job addressed by the provider's job ID; see [Video generation](#video-generation). `VideoClient` is its Effect service and layer.
+- **`ai.video.request` / `start` / `status` / `result` / `cancel`** — video generation as a job addressed by the provider's job ID; see [Video generation](#video-generation).
 - **`Media`** — the shared asset type (`Media.Asset`, `Media.Source`) and constructors used by messages, tool results, and media requests.
 - **`Generation`** — provider-neutral handle for an in-flight media generation (`await`, `refresh`, `cancel`, `events`) used by queued media routes.
-- **`ai.decision.request` / `ai.decision.generate`** — typed predicate, choice, and score questions over text, JSON, and media input; `DecisionClient` is its Effect service and layer.
-- **`ai.embedding.request` / `ai.embedding.generate`** — one vector per text or media value, with optional `dimensions` and `inputType`; `EmbeddingClient` is its Effect service and layer.
-- **`AIClient.layer` / `AIClient.layerWith(executor)`** — every modality client plus the request executor in one layer.
+- **`ai.decision.request` / `ai.decision.generate`** — typed predicate, choice, and score questions over text, JSON, and media input.
+- **`ai.embedding.request` / `ai.embedding.generate`** — one vector per text or media value, with optional `dimensions` and `inputType`.
+- **`AI`** — one Effect service for every media modality, grouped as `image`, `video`, `speech`, `transcription`, `decision` and `embedding`; text calls still go through `LLMClient`. `AI.layer` requires `RequestExecutor.Service`; `AI.layerWith(executor)` and `AI.fetchLayer` provide `AI`, `LLMClient` and the executor in one layer.
 - **`@opencode/ai`** (Promise root) — a default `ai` with the text calls (`request`, `generate`, `stream`, `loop`, `compact`, `canCompact`) at the top level plus `image`, `decision`, `embedding` and `video` (plus `experimental.speech` and `experimental.transcription`) as Promise / `AsyncIterable` APIs, `run(effect)` for any package Effect, plus `file`, `write`, `bytes`, `base64`, and `materialize` for assets. `AI.make({ layer? })` builds a client over a custom executor. The same `ai` from `@opencode/ai/effect` returns `Effect` and `Stream`.
 - **`@opencode/ai/experimental`** — APIs that may change without compatibility guarantees: `Speech`, `Transcription`, `Extraction`, and `Realtime`. See [Experimental](#experimental).
 
@@ -1227,8 +1226,8 @@ Everything below is exported from `@opencode/ai/effect` unless noted.
 These APIs may change without compatibility guarantees. The Effect API is exported from `@opencode/ai/experimental`,
 and the Promise client exposes it under `ai.experimental`.
 
-- **`Speech`** and **`Transcription`** — speech generation and speech-to-text, with `SpeechClient` and
-  `TranscriptionClient` as their Effect services. Promise: `ai.experimental.speech` and `.transcription`.
+- **`Speech`** and **`Transcription`** — speech generation and speech-to-text, run by the `AI` service's `speech` and
+  `transcription` groups. Promise: `ai.experimental.speech` and `.transcription`.
 - **`Extraction`** — typed values read out of text.
 - **`Realtime`** — `Realtime.connect` starts an OpenAI, xAI, or Gemini voice session and returns a WebRTC answer SDP or
   a short-lived WebSocket URL and token.
@@ -1423,7 +1422,7 @@ response.answers.total.value // 1080, or null when the input does not say
 
 Value answers carry `guess`, `nullProbability` and `confidence`; text answers carry a `span` into `input`. Estimates and
 forecasts return `median`, `p10` and `p90`. Field options other than `type`, `instructions` and `nullThreshold` go to
-Clairic as written. Effect users provide `RequestExecutor.fetchLayer` (or `AIClient.layer`). Images are not supported
+Clairic as written. Effect users provide `RequestExecutor.fetchLayer` (or `AI.fetchLayer`). Images are not supported
 yet.
 
 ## Testing
@@ -1819,7 +1818,7 @@ Compose a route with `Route.make({ protocol, endpoint, auth, framing, ... })`. T
 
 ## Effect
 
-This package is built on Effect. Public methods in `@opencode/ai/effect` return `Effect` or `Stream`; provide `AIClient.layer` (or `AIClient.layerWith(executor)`) for every modality, then import the provider/protocol modules for the routes you use. The example at `example/tutorial.ts` is a runnable walkthrough.
+This package is built on Effect. Public methods in `@opencode/ai/effect` return `Effect` or `Stream`; provide `AI.fetchLayer` (or `AI.layerWith(executor)`) for every modality, then import the provider/protocol modules for the routes you use. The example at `example/tutorial.ts` is a runnable walkthrough.
 
 ## See also
 

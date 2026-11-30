@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { ai, ImageClient } from "../../src/effect.js"
+import { AI, ai } from "../../src/effect.js"
 import { ZAI } from "../../src/providers.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
@@ -51,7 +51,7 @@ describe("Z.ai Images", () => {
       })
     }).pipe(
       Effect.provide(
-        ImageClient.layer.pipe(
+        AI.layer.pipe(
           Layer.provide(
             dynamicResponse((input) =>
               Effect.gen(function* () {
@@ -96,7 +96,7 @@ describe("Z.ai Images", () => {
       })
       .pipe(
         Effect.provide(
-          ImageClient.layer.pipe(
+          AI.layer.pipe(
             Layer.provide(
               dynamicResponse((input) => {
                 expect(JSON.parse(input.text)).toMatchObject({
@@ -124,7 +124,7 @@ describe("Z.ai Images", () => {
       })
       .pipe(
         Effect.provide(
-          ImageClient.layer.pipe(
+          AI.layer.pipe(
             Layer.provide(
               dynamicResponse((input) => {
                 expect(JSON.parse(input.text)).toMatchObject({ quality: "future-quality", user_id: "raw-user" })
@@ -154,7 +154,7 @@ describe("Z.ai Images", () => {
       yield* Effect.forEach(payloads, (payload) =>
         ai.image.generate({ model, prompt: "test" }).pipe(
           Effect.provide(
-            ImageClient.layer.pipe(
+            AI.layer.pipe(
               Layer.provide(
                 fixedResponse(JSON.stringify(payload), { headers: { "content-type": "application/json" } }),
               ),

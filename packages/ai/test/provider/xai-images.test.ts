@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { Headers, HttpClientRequest } from "effect/http"
-import { ai, ImageClient } from "../../src/effect.js"
+import { AI, ai } from "../../src/effect.js"
 import { XAI } from "../../src/providers.js"
 import { Auth } from "../../src/route.js"
 import { it } from "../lib/effect.js"
@@ -38,7 +38,7 @@ describe("xAI Images", () => {
       expect(response.providerMetadata).toEqual({ xai: { usage: { num_images: 2 } } })
     }).pipe(
       Effect.provide(
-        ImageClient.layer.pipe(
+        AI.layer.pipe(
           Layer.provideMerge(
             dynamicResponse((input) =>
               Effect.gen(function* () {
@@ -88,7 +88,7 @@ describe("xAI Images", () => {
       })
       .pipe(
         Effect.provide(
-          ImageClient.layer.pipe(
+          AI.layer.pipe(
             Layer.provide(
               dynamicResponse((input) =>
                 Effect.gen(function* () {

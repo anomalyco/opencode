@@ -1,5 +1,6 @@
 import { Effect, Schema } from "effect"
-import { EmbeddingClient, Service, type Execute } from "./embedding-client.js"
+import { AI } from "./ai.js"
+import type { Execute } from "./embedding-client.js"
 import { Media } from "./media.js"
 import { tryRequest } from "./media-model.js"
 import {
@@ -153,12 +154,12 @@ const validate = Schema.decodeUnknownSync(EmbeddingRequestSchema)
 
 export function generate<const Model extends EmbeddingModel>(
   input: EmbeddingRequestInput<Model>,
-): Effect.Effect<EmbeddingResponse, AIError, Service> {
+): Effect.Effect<EmbeddingResponse, AIError, AI.Service> {
   return tryRequest(() => {
     const normalized = request(input)
     validate(normalized)
     return normalized
-  }).pipe(Effect.flatMap(EmbeddingClient.generate))
+  }).pipe(Effect.flatMap((request) => AI.Service.use((ai) => ai.embedding.generate(request))))
 }
 
 export const Embedding = {

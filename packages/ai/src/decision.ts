@@ -1,5 +1,6 @@
 import { Effect, Schema } from "effect"
-import { DecisionClient, Service, type Execute } from "./decision-client.js"
+import { AI } from "./ai.js"
+import type { Execute } from "./decision-client.js"
 import { Media } from "./media.js"
 import { tryRequest } from "./media-model.js"
 import {
@@ -320,13 +321,13 @@ const decisionPart = (part: DecisionPartInput): DecisionPart => {
 
 export function generate<const Model extends DecisionModel, const Questions extends DecisionQuestions>(
   input: DecisionRequestInput<Model, Questions>,
-): Effect.Effect<DecisionResponseFor<Questions>, AIError, Service>
+): Effect.Effect<DecisionResponseFor<Questions>, AIError, AI.Service>
 export function generate(input: DecisionRequestInput) {
   return tryRequest(() => {
     const normalized = request(input)
     validate(normalized)
     return normalized
-  }).pipe(Effect.flatMap(DecisionClient.generate))
+  }).pipe(Effect.flatMap((request) => AI.Service.use((ai) => ai.decision.generate(request))))
 }
 
 export const Decision = {
