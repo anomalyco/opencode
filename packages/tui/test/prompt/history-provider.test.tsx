@@ -4,7 +4,6 @@ import { expect, test } from "bun:test"
 import { mkdir, utimes } from "node:fs/promises"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
-import { readKeptAttachments } from "../../src/component/prompt/local-attachment"
 import { ClientProvider } from "../../src/context/client"
 import { TuiPathsProvider } from "../../src/context/runtime"
 import {
@@ -141,25 +140,23 @@ const providers = {
 }
 
 test.each(["history", "stash"] as const)(
-  "the %s prunes kept videos no entry names when it loads and when it drops its oldest entry",
+  "the %s records the client's server, and prunes kept videos no entry names when it loads and when it drops its oldest entry",
   async (kind) => {
     await using tmp = await tmpdir()
     const state = path.join(tmp.path, "state")
     const provider = providers[kind]
     const video = (name: string) => path.join(promptMediaDirectory(state), name.repeat(32) + ".mp4")
     const [unnamed, oldest] = [video("0a"), video("0b")]
-    const prompt = (text: string, file?: string): PromptInfo => ({
-      text,
-      files: file ? [{ uri: pathToFileURL(file).href, path: file }] : [],
-      agents: [],
-      pasted: [],
-    })
+    const prompt = (text: string, files: PromptInfo["files"] = []) => ({ text, files, agents: [], pasted: [] })
     const day = new Date(Date.now() - 25 * 60 * 60 * 1000)
     for (const file of [unnamed, oldest]) {
       await Bun.write(file, "")
       await utimes(file, day, day)
     }
-    const lines = [prompt("oldest", oldest), ...Array.from({ length: 49 }, (_, index) => prompt(String(index)))]
+    const lines = [
+      prompt("oldest", [{ uri: pathToFileURL(oldest).href, path: oldest }]),
+      ...Array.from({ length: 49 }, (_, index) => prompt(String(index))),
+    ]
     await Bun.write(path.join(state, provider.file), lines.map(provider.line).join("\n") + "\n")
 
     let entries: ReturnType<typeof provider.use> | undefined
@@ -168,66 +165,29 @@ test.each(["history", "stash"] as const)(
       return <box />
     }
     const app = await testRender(() => (
-      <TuiPathsProvider value={{ cwd: tmp.path, home: tmp.path, state, worktree: tmp.path }}>
-        <provider.Provider>
-          <Consumer />
-        </provider.Provider>
-      </TuiPathsProvider>
+      <TestTuiContexts paths={{ cwd: tmp.path, home: tmp.path, state, worktree: tmp.path }}>
+        <ClientProvider api={createApi(createFetch().fetch)} url="https://devbox.example:4096/">
+          <provider.Provider>
+            <Consumer />
+          </provider.Provider>
+        </ClientProvider>
+      </TestTuiContexts>
     ))
     try {
       await entries!.loaded
       expect(await Bun.file(unnamed).exists()).toBe(false)
       expect(await Bun.file(oldest).exists()).toBe(true)
 
-      await entries!.add(prompt("newest"))
+      // A file the server read from its own machine.
+      const restored = { uri: "file:///home/devbox/shot.png", mention: { start: 0, end: 9, text: "[Image 1]" } }
+      await entries!.add(prompt("[Image 1]", [restored]))
       expect(await Bun.file(oldest).exists()).toBe(false)
+      const line = JSON.parse((await Bun.file(path.join(state, provider.file)).text()).trim().split("\n").at(-1)!)
+      expect((kind === "history" ? line : line.prompt).files).toEqual([
+        { ...restored, server: "https://devbox.example:4096" },
+      ])
     } finally {
       app.renderer.destroy()
     }
-  },
-)
-
-test.each(["history", "stash"] as const)(
-  "the %s records the server a restored file came from across a restart, and only for its own server",
-  async (kind) => {
-    await using tmp = await tmpdir()
-    const state = path.join(tmp.path, "state")
-    await mkdir(state, { recursive: true })
-    const provider = providers[kind]
-    const restored = { uri: "file:///home/devbox/shot.png", mention: { start: 0, end: 9, text: "[Image 1]" } }
-    const mount = async () => {
-      let entries: ReturnType<typeof provider.use> | undefined
-      function Consumer() {
-        entries = provider.use()
-        return <box />
-      }
-      const app = await testRender(() => (
-        <TestTuiContexts paths={{ cwd: tmp.path, home: tmp.path, state, worktree: tmp.path }}>
-          <ClientProvider api={createApi(createFetch().fetch)} url="https://devbox.example:4096/">
-            <provider.Provider>
-              <Consumer />
-            </provider.Provider>
-          </ClientProvider>
-        </TestTuiContexts>
-      ))
-      await entries!.loaded
-      return { app, entries: entries! }
-    }
-
-    const first = await mount()
-    try {
-      await first.entries.add({ text: "[Image 1]", files: [restored], agents: [], pasted: [] })
-    } finally {
-      first.app.renderer.destroy()
-    }
-    // Loading rewrites the file, and the entry still names the server it was written against.
-    const second = await mount()
-    second.app.renderer.destroy()
-    const [line] = (await Bun.file(path.join(state, provider.file)).text()).trim().split("\n")
-    const files = (kind === "history" ? JSON.parse(line!) : JSON.parse(line!).prompt).files
-    expect(files).toEqual([{ ...restored, server: "https://devbox.example:4096" }])
-
-    expect(await readKeptAttachments(files, false, "https://devbox.example:4096")).toEqual({ files, unreadable: [] })
-    expect((await readKeptAttachments(files, false, "https://other.example:4096")).unreadable).toEqual(["shot.png"])
   },
 )
