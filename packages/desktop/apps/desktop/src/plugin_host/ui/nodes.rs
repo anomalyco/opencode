@@ -273,6 +273,7 @@ fn bare_field(a: &NodeArgs, edit: &rune::TextEdit, plugin: String, index: usize,
         TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04)
     };
     let mut input = session_view::style::field(edit, font)
+        .single_line()
         .spellcheck(false)
         .placeholder(a.string("placeholder").unwrap_or_default().to_owned(), pal.faint)
         .selection_style(pal.field_selection)

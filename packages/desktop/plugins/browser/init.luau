@@ -214,6 +214,19 @@ return plugin.defineWindow(function(ctx)
         syncingEditor = false
     end
 
+    -- Select the whole address backward (`anchor = #text, focus = 0`) so Rune's single-line
+    -- horizontal scroll keeps the caret at byte 0 and shows the beginning of a long URL.
+    local function selectAllAddress()
+        local text = editor:Text()
+        if text == "" then
+            editor:SelectAll()
+            return
+        end
+        syncingEditor = true
+        editor:SetSelection(#text, 0)
+        syncingEditor = false
+    end
+
     local function editingNewTab(): boolean
         local e = state.edit
         return e.status == "editing" and e.tab == address.NEW_TAB_ID
@@ -241,7 +254,7 @@ return plugin.defineWindow(function(ctx)
         local bAny = Browser :: any
         for _, effect in effects do
             if effect.type == "select" then
-                editor:SelectAll()
+                selectAllAddress()
             elseif effect.type == "select-completion" then
                 local editId, editEp = editingEpoch()
                 if editId and editEp and type(bAny.SetAddressSelection) == "function" then
@@ -333,7 +346,7 @@ return plugin.defineWindow(function(ctx)
         end
         editor:Focus()
         if already then
-            editor:SelectAll()
+            selectAllAddress()
         end
         run(effects)
         refresh()
@@ -350,7 +363,7 @@ return plugin.defineWindow(function(ctx)
         end
         editor:Focus()
         if already then
-            editor:SelectAll()
+            selectAllAddress()
         end
         run(effects)
         refresh()

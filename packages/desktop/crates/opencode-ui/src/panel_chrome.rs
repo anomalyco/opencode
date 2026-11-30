@@ -103,12 +103,14 @@ fn filter_field_input(p: &Pal, key: &str, edit: &TextEdit, placeholder: &str, sp
         .key(key.to_owned())
         // Named by its placeholder, which goes once a letter is typed.
         .label(placeholder.to_owned())
+        .single_line()
         .spellcheck(spellcheck)
         .placeholder(placeholder.to_owned(), p.faint)
         .selection_style(p.field_selection)
         .color(p.text)
         .grow(1.0)
         .shrink()
+        .min_w(0.0)
 }
 
 fn filter_clear_shell(p: &Pal) -> El {
