@@ -121,7 +121,7 @@ export const anomalyApps = [
     category: "Browser control for agents",
     body: "Let your agent use your real browser, with your logins and tabs.",
     icon: "/apps/browse.png",
-    href: "/product/browse",
+    href: "/browse",
   },
   {
     id: "hex",

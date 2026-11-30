@@ -26,7 +26,7 @@ const shareImagePages = [
   "/mobile",
   "/sdk",
   "/mini",
-  "/product/browse",
+  "/browse",
   "/product",
   "/docs",
   "/changelog",

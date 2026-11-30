@@ -64,7 +64,7 @@ export function productsMarkdown(context: MarkdownContext) {
     [
       ...extensionPages
         .filter((extension) => extension.product)
-        .map((extension) => `- ${link(extension.name, context.route(`/product/${extension.slug}`))}: ${extension.body}`),
+        .map((extension) => `- ${link(extension.name, context.route(`/${extension.slug}`))}: ${extension.body}`),
       // Browse is listed above with its own page.
       ...anomalyProducts
         .filter((app) => !extensionPages.some((extension) => extension.product && extension.slug === app.id))
