@@ -1,4 +1,4 @@
-# OpenCode plugin API reference (contract 1.14)
+# OpenCode plugin API reference (contract 1.15)
 
 > Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit. For a walkthrough, read [Writing a plugin](writing-a-plugin.md).
 
@@ -6,7 +6,7 @@ Contents: [Versioning](#versioning) · [Modules and globals](#modules-and-global
 
 ## Versioning
 
-Contract versions are `MAJOR.MINOR`. This is contract `1.14`.
+Contract versions are `MAJOR.MINOR`. This is contract `1.15`.
 
 - A plugin names the contract it targets in plugin.toml: `contract = "1.0"`.
 - Minor versions (1.1, 1.2, …) only add: new optional properties on `ui.*` nodes and specs, new semantic tokens (each with a 1.0 fallback token), new services, methods, signals, contribution kinds and enum values. A plugin that targets 1.0 runs unchanged on every 1.x host.
@@ -68,7 +68,7 @@ What a plugin half's setup function receives.
 | `CreateSignal` | `<T...>() -> ScriptSignal<T...>` | A signal this plugin fires itself. |
 | `CreateEditor` | `(initial: string?) -> Editor` | A host-owned text field's content. The n-th editor a setup creates is the same field after a hot reload. |
 | `BindHotState` | `(save: () -> any, load: (state: any) -> ()) -> ()` | Carries plain data across a hot reload: the host calls `save` on the old code and `load` on the new. |
-| `GetService` | `(name) -> <Name>Service` | One of: [`Sessions`](#sessions), [`Models`](#models), [`Server`](#server), [`Servers`](#servers), [`Http`](#http), [`Process`](#process), [`Store`](#store), [`Contracts`](#contracts), [`Console`](#console), [`Toast`](#toast), [`Popover`](#popover), [`Dialog`](#dialog), [`Tabs`](#tabs), [`Menu`](#menu), [`Layout`](#layout), [`Links`](#links), [`Commands`](#commands), [`Theme`](#theme), [`App`](#app), [`System`](#system), [`Notifications`](#notifications), [`Workspace`](#workspace), [`Diff`](#diff), [`Terminal`](#terminal), [`Browser`](#browser), [`Composer`](#composer), [`Office`](#office), [`Updater`](#updater), [`Diagnostics`](#diagnostics), [`Power`](#power), [`Qr`](#qr), [`Images`](#images), [`Video`](#video), [`Audio`](#audio), [`I18n`](#i18n), [`WebSocket`](#websocket), [`Plugins`](#plugins), [`Embeds`](#embeds), [`Windows`](#windows). |
+| `GetService` | `(name) -> <Name>Service` | One of: [`Sessions`](#sessions), [`Models`](#models), [`Server`](#server), [`Servers`](#servers), [`Http`](#http), [`Process`](#process), [`Store`](#store), [`Contracts`](#contracts), [`Console`](#console), [`Toast`](#toast), [`Popover`](#popover), [`Dialog`](#dialog), [`Tabs`](#tabs), [`Menu`](#menu), [`Layout`](#layout), [`Links`](#links), [`Commands`](#commands), [`Theme`](#theme), [`App`](#app), [`System`](#system), [`Notifications`](#notifications), [`Workspace`](#workspace), [`Diff`](#diff), [`Terminal`](#terminal), [`Browser`](#browser), [`Composer`](#composer), [`Office`](#office), [`Updater`](#updater), [`Diagnostics`](#diagnostics), [`Power`](#power), [`Qr`](#qr), [`Images`](#images), [`Video`](#video), [`Audio`](#audio), [`I18n`](#i18n), [`WebSocket`](#websocket), [`Plugins`](#plugins), [`Embeds`](#embeds), [`Windows`](#windows), [`Timeline`](#timeline), [`Comments`](#comments). |
 | `AddCommand` | `(spec: CommandSpec) -> Contribution` | Adds a command to the palette, its keybind and its slash command. |
 | `AddPanel` | `(spec: PanelSpec) -> Contribution` | Adds a panel: tabs in the session's side region. |
 | `AddSetting` | `(spec: SettingSpec) -> Contribution` | Adds a row to Settings › Plugins. |
@@ -364,6 +364,7 @@ The running app. Halves: window, app.
 | `:LogsDir` | `() -> string?` | The folder the app writes its logs to. |
 | `:DownloadsDir` | `() -> string?` | The folder the app saves downloads to. |
 | `:ReducedMotion` | `() -> boolean` | True when reduced motion is enabled by system preference, app setting, or `--reduced-motion`. Since 1.14. |
+| `:Announce` | `(message: string, politeness: AnnouncePoliteness?) -> ()` | Announces status text to assistive technology / screen readers (`"polite"` by default). Since 1.15. |
 | `.LocaleChanged` | `Signal<string>` | Fires with the new interface language. |
 | `.ReducedMotionChanged` | `Signal<boolean>` | Fires when the effective reduced-motion preference changes. Since 1.14. |
 
@@ -424,6 +425,8 @@ Session changes for `ui.diffView` and read-only workspace change summaries. Halv
 | `:SetMode` | `(mode: DiffMode) -> ()` | Draws every diff in `mode`. |
 | `:Summary` | `(sessionId: string?) -> DiffSummary` | Read-only summary of the active session's (or `sessionId`'s) changed file count, line totals, status, and dirty flag. Since 1.14. |
 | `:Files` | `(sessionId: string?) -> { DiffFile }` | Read-only list of changed files for the active session (or `sessionId`). Since 1.14. |
+| `:FromFiles` | `(files: { CustomDiffFile }) -> DiffDocument` | Creates an in-memory custom `DiffDocument` from before/after file texts for rendering in `ui.diffView`. Since 1.15. |
+| `:FromPatch` | `(patch: string) -> DiffDocument` | Parses a unified diff patch string into an in-memory custom `DiffDocument` for rendering in `ui.diffView`. Since 1.15. |
 | `.Changed` | `Signal<()>` | Fires when the active session's workspace changes, file list, or totals change. Since 1.14. |
 
 ### Terminal
@@ -481,6 +484,18 @@ The active session's or draft's composer. Halves: window.
 | `:Quotable` | `() -> boolean` | Whether the active composer can currently accept a quote card. Since 1.14. |
 | `:AttachQuote` | `(spec: ComposerQuoteSpec) -> ()` | Attaches a quote card to the active composer. Since 1.14. |
 | `.TextChanged` | `Signal<string>` | Fires with the new text when the active composer's text changes. Since 1.14. |
+| `:SetGhostText` | `(text: string?, opts: GhostTextOptions?) -> ()` | Displays inline ghost text in the active composer without shifting layout height. Auto-clears on text edits and hides during IME composition. Since 1.15. |
+| `:ClearGhostText` | `() -> ()` | Clears this plugin's inline composer ghost text. Since 1.15. |
+| `:Focused` | `() -> boolean` | Whether the active composer input currently holds keyboard focus. Since 1.15. |
+| `:Composing` | `() -> boolean` | Whether the active composer input is currently in an IME composition. Since 1.15. |
+| `.FocusChanged` | `Signal<boolean>` | Fires when the active composer gains or loses keyboard focus. Since 1.15. |
+| `:SetVariant` | `(variant: string?) -> boolean` | Sets the active model's variant (or resets to default when nil/empty), returning false if the variant is unsupported for the active model. Since 1.15. |
+| `:Delivery` | `() -> ComposerDelivery?` | Returns the active composer's current prompt delivery mode (`"send"`, `"steer"`, or `"queue"`), or nil when no composer is active. Since 1.15. |
+| `:AttachFile` | `(spec: ComposerFileAttachmentSpec) -> string?` | Attaches a file or line-range comment card to the active composer, returning its attachment id or nil. Since 1.15. |
+| `:AttachNote` | `(spec: ComposerNoteAttachmentSpec) -> string?` | Attaches a structured note card to the active composer, returning its attachment id or nil. Since 1.15. |
+| `:UpdateAttachment` | `(id: string, patch: ComposerAttachmentPatch) -> boolean` | Updates an existing composer attachment's comment or preview by id. Since 1.15. |
+| `:DetachAttachment` | `(id: string) -> boolean` | Removes a composer attachment by id. Since 1.15. |
+| `:SendAttachment` | `(id: string) -> boolean` | Sends a single composer attachment immediately using the active delivery mode without clearing the draft. Since 1.15. |
 
 ### Office
 
@@ -653,6 +668,32 @@ Floating and auxiliary Rune windows contributed by this plugin through `ctx:AddW
 | `:Focus` | `(id: string) -> ()` | Brings this plugin's open auxiliary window `id` to the front. |
 | `:List` | `() -> { WindowInfo }` | Every window contributed by this plugin, with its current title, open state and focus state. |
 | `.Changed` | `Signal<string>` | Fires with a window's id when its open, title, always-on-top or focus state changes. |
+
+### Timeline
+
+Read-only session timeline turns, visible message anchor tracking, and programmatic scroll navigation. Halves: window. Since 1.15.
+
+| Member | Type | Description |
+|---|---|---|
+| `:Turns` | `(sessionId: string?) -> { TurnSummary }` | Returns ordered user and assistant turn summaries for the active or specified session. |
+| `:ActiveMessage` | `() -> string?` | Returns the message id currently anchored or visible at the top of the active session timeline. |
+| `:ScrollToMessage` | `(sessionId: string, messageId: string, opts: TimelineScrollOptions?) -> boolean` | Scrolls the session timeline to `messageId` (switching to `sessionId` when known, paging older history, and applying sticky-header clearance and optional pulse highlight). Returns false when `messageId` is empty or `sessionId` is unknown. |
+| `.Changed` | `Signal<()>` | Fires when the active session's turn list changes. |
+| `.ActiveMessageChanged` | `Signal<string?>` | Fires with the new visible anchor message id (or nil) when the active timeline anchor changes. |
+
+### Comments
+
+Inline draft line comments unified with the host's code and diff comment store. Halves: window. Since 1.15.
+
+| Member | Type | Description |
+|---|---|---|
+| `:List` | `(file: string?) -> { DraftComment }` | Lists draft comments on the active session, optionally filtered to `file`. |
+| `:Add` | `(spec: DraftCommentSpec) -> string?` | Adds a draft line comment on the active session and attaches its card to the composer, returning its id. |
+| `:Update` | `(id: string, comment: string) -> boolean` | Updates the text of draft comment `id` on the active session. |
+| `:Remove` | `(id: string) -> boolean` | Removes draft comment `id` from the active session and its composer card. |
+| `:Focused` | `() -> string?` | Returns the id of the currently focused or active draft comment on the active session. |
+| `:SetFocused` | `(id: string?) -> ()` | Focuses and reveals draft comment `id` (or clears focus when nil). |
+| `.Changed` | `Signal<()>` | Fires when the active session's draft comments or focused comment changes. |
 
 ## UI nodes
 
@@ -1191,6 +1232,7 @@ What a diff compares.
 | `"git"` | The working tree against HEAD. |
 | `"branch"` | The branch against its merge base. |
 | `"turn"` | One session turn's changes. |
+| `"custom"` | An in-memory custom diff created with `Diff:FromFiles` or `Diff:FromPatch`. Since 1.15. |
 
 ### DiffStatus
 
@@ -1507,6 +1549,64 @@ Where a plugin WebSocket connection stands.
 | `"open"` | Connected and ready to send and receive frames. Since 1.14. |
 | `"closing"` | Close handshake in flight. Since 1.14. |
 | `"closed"` | Disconnected. Since 1.14. |
+
+### TurnRole
+
+Whether a timeline turn summary represents a user prompt or an assistant reply.
+
+| Value | Meaning |
+|---|---|
+| `"user"` | A user prompt. Since 1.15. |
+| `"assistant"` | An assistant turn. Since 1.15. |
+
+### GhostTextKind
+
+Visual style for inline composer ghost text.
+
+| Value | Meaning |
+|---|---|
+| `"suggestion"` | Inline completion suggestion. Since 1.15. |
+| `"hint"` | Subtle keyboard or usage hint. Since 1.15. |
+| `"status"` | Transient status cue. Since 1.15. |
+
+### ComposerDelivery
+
+How submitting the active composer currently delivers a prompt.
+
+| Value | Meaning |
+|---|---|
+| `"send"` | Starts or sends a prompt immediately. Since 1.15. |
+| `"steer"` | Steers an active run. Since 1.15. |
+| `"queue"` | Queues behind an active run. Since 1.15. |
+
+### AnnouncePoliteness
+
+Assistive technology announcement priority for `App:Announce`.
+
+| Value | Meaning |
+|---|---|
+| `"polite"` | Speaks when the screen reader finishes its current utterance. Since 1.15. |
+| `"assertive"` | Interrupts immediately for urgent status updates. Since 1.15. |
+
+### CommentSide
+
+Which side of a diff a draft line comment attaches to.
+
+| Value | Meaning |
+|---|---|
+| `"old"` | The before (deleted/original) side of a diff. Since 1.15. |
+| `"new"` | The after (added/modified) side of a diff. Since 1.15. |
+
+### CustomDiffFileStatus
+
+File change status for entries passed to `Diff:FromFiles`.
+
+| Value | Meaning |
+|---|---|
+| `"added"` | Newly created file. Since 1.15. |
+| `"modified"` | Modified existing file. Since 1.15. |
+| `"deleted"` | Removed file. Since 1.15. |
+| `"renamed"` | Renamed file. Since 1.15. |
 
 ## Types
 
@@ -2309,6 +2409,7 @@ Also takes every field of [`UiLayoutProps`](#uilayoutprops).
 | `rowKey` | `((index: number) -> string)?` | A stable identity for row `index`, so rows keep their state as the list changes. Defaults to the index. |
 | `gap` | `number?` | Space between rows. |
 | `onVisibleRows` | `UiHandler?` | Runs as the visible rows change, with `event.first` and `event.last`. |
+| `scrollToIndex` | `number?` | 1-based row index to scroll into view (matching `renderRow` and `onVisibleRows`). When changed to a valid index in `1..count`, the host scrolls that row into view. Since 1.15. |
 
 ### UiTerminalSurfaceProps
 
@@ -4376,6 +4477,105 @@ Status entry for one contributed window returned by `Windows:List`.
 | `title` | `string` | Current window title. |
 | `open` | `boolean` | Whether the window is currently open. |
 | `focused` | `boolean` | Whether the window currently holds OS focus. |
+
+### TurnSummary
+
+One ordered user or assistant turn returned by `Timeline:Turns`.
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` | Stable turn identifier. Since 1.15. |
+| `messageId` | `string` | Message id anchoring this turn in the session transcript. Since 1.15. |
+| `role` | `TurnRole` | Whether this turn is a user prompt or an assistant reply. Since 1.15. |
+| `text` | `string` | Plain text summary of the turn. Since 1.15. |
+| `timestamp` | `number` | Epoch timestamp in milliseconds, or 0 when unknown. Since 1.15. |
+| `steps` | `number` | Number of steps in this turn. Since 1.15. |
+| `completed` | `boolean` | Whether this turn has finished. Since 1.15. |
+
+### TimelineScrollOptions
+
+Options for `Timeline:ScrollToMessage`.
+
+| Field | Type | Description |
+|---|---|---|
+| `highlight` | `boolean?` | When true, briefly pulse-highlights the target message after scrolling. Since 1.15. |
+
+### GhostTextOptions
+
+Options for `Composer:SetGhostText`.
+
+| Field | Type | Description |
+|---|---|---|
+| `kind` | `GhostTextKind?` | Visual style for the ghost text. Defaults to `"suggestion"`. Since 1.15. |
+
+### ComposerFileAttachmentSpec
+
+File line-range attachment passed to `Composer:AttachFile`.
+
+| Field | Type | Description |
+|---|---|---|
+| `path` | `string` | Workspace-relative or absolute file path. Since 1.15. |
+| `startLine` | `number?` | Optional 1-based starting line number. Since 1.15. |
+| `stopLine` | `number?` | Optional 1-based ending line number. Since 1.15. |
+| `comment` | `string?` | Optional comment attached to the file reference. Since 1.15. |
+| `preview` | `string?` | Optional short snippet preview shown on the attachment card. Since 1.15. |
+| `origin` | `string?` | Origin label (`"file"` or `"review"`). Since 1.15. |
+
+### ComposerNoteAttachmentSpec
+
+Structured note attachment passed to `Composer:AttachNote`.
+
+| Field | Type | Description |
+|---|---|---|
+| `text` | `string` | Note comment body sent to the model. Since 1.15. |
+| `title` | `string?` | Optional short card title. Since 1.15. |
+| `href` | `string?` | Optional link target revealed when clicking the card. Since 1.15. |
+| `origin` | `string?` | Optional origin identifier (defaults to the plugin id). Since 1.15. |
+
+### ComposerAttachmentPatch
+
+Fields updated by `Composer:UpdateAttachment`.
+
+| Field | Type | Description |
+|---|---|---|
+| `comment` | `string?` | Replacement comment text. Since 1.15. |
+| `preview` | `string?` | Replacement preview snippet. Since 1.15. |
+
+### DraftComment
+
+An inline draft comment stored on the active session (`Comments:List`).
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` | Unique draft comment id. Since 1.15. |
+| `file` | `string` | Workspace-relative file path. Since 1.15. |
+| `startLine` | `number` | 1-based starting line number. Since 1.15. |
+| `stopLine` | `number` | 1-based ending line number. Since 1.15. |
+| `comment` | `string` | Draft comment body. Since 1.15. |
+| `side` | `CommentSide?` | Diff side (`"old"` or `"new"`), when attached to a diff. Since 1.15. |
+
+### DraftCommentSpec
+
+Input for `Comments:Add`.
+
+| Field | Type | Description |
+|---|---|---|
+| `file` | `string` | Workspace-relative file path. Since 1.15. |
+| `startLine` | `number` | 1-based starting line number. Since 1.15. |
+| `stopLine` | `number` | 1-based ending line number. Since 1.15. |
+| `comment` | `string` | Draft comment body. Since 1.15. |
+| `side` | `CommentSide?` | Optional diff side (`"old"` or `"new"`). Since 1.15. |
+
+### CustomDiffFile
+
+One file entry passed to `Diff:FromFiles`.
+
+| Field | Type | Description |
+|---|---|---|
+| `path` | `string` | Display file path. Since 1.15. |
+| `before` | `string?` | Original file text before changes. Since 1.15. |
+| `after` | `string?` | Modified file text after changes. Since 1.15. |
+| `status` | `CustomDiffFileStatus?` | Optional explicit file status; inferred from `before` and `after` when omitted. Since 1.15. |
 
 ## plugin.toml
 

@@ -93,10 +93,21 @@ pub fn step(seq: &mut Seq, f: &mut Focus, event: Event) -> Effects<Effect> {
             request(seq, f, target.clone(), Some(target), now)
         }
         Event::Removed(target) => {
-            if f.target() != Some(&target) {
-                return Effects::none();
+            let active = f.active().filter(|a| *a != &target).cloned();
+            if f.target() == Some(&target) {
+                settle(f, active)
+            } else if f.active() == Some(&target) {
+                match f {
+                    Focus::Active(_) => settle(f, None),
+                    Focus::Pending { active: a, .. } => {
+                        *a = None;
+                        Effects::none()
+                    }
+                    Focus::Idle => Effects::none(),
+                }
+            } else {
+                Effects::none()
             }
-            settle(f, f.active().cloned())
         }
         Event::Reset => settle(f, None),
         Event::TimedOut { attempt, now } => {

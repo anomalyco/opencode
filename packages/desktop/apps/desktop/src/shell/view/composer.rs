@@ -32,7 +32,10 @@ pub(super) fn composer_dock(s: &App, p: &Pal) -> El {
         crate::keymap::overrides::version(),
         crate::speech::listening(s),
         crate::plugin_host::surfaces_version(s),
-        crate::plugin_host::ui::tooltip::slot_version_any(s, &["pill:"]),
+        (
+            crate::plugin_host::ui::tooltip::slot_version_any(s, &["pill:"]),
+            crate::plugin_host::services::composer_state::ghost_version(s),
+        ),
         (session_ver, is_child),
         rune::Tracked::untracked(&s.composer),
     );
@@ -224,6 +227,9 @@ impl ComposerHost for App {
             t!("ui.promptInput.placeholder.normal", slash = "/", at = "@")
         }
     }
+    fn composer_ghost_text(&self) -> Option<(&str, &str)> {
+        crate::plugin_host::services::composer_state::active_ghost_text(self)
+    }
     fn composer_shell_mode(&self) -> bool {
         self.kernel.slots.get(&crate::add_menu::ADD_MENU).shell()
     }
@@ -263,6 +269,7 @@ impl ComposerHost for App {
         self.kernel.slots.get(&crate::suggestions::SUGGEST).state.held_height()
     }
     fn composer_on_change(&mut self, tx: &mut Tx) {
+        crate::plugin_host::services::composer_state::on_composer_edit(self);
         crate::tab_hints::cancel(self, tx);
         if self.composer_typed() {
             // The + button and the pickers fade out over 200 ms (`editor.tsx:178-182`).

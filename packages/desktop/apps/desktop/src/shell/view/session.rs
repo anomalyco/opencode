@@ -72,6 +72,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page: El, with_header: bo
                     has_pills,
                     session_view::TimelineHost::more_above(s, shown),
                     s.opening.as_ref().filter(|o| o.id == shown).and_then(|o| o.error()).map(str::to_owned),
+                    crate::plugin_host::services::timeline::highlighted_row(s, shown).map(str::to_owned),
                 ),
             );
             let lane = session_view::jump::lane(has_pills);

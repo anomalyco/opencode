@@ -115,6 +115,36 @@ pub enum Request {
     Embed(crate::plugin_host::native::embeds::EmbedAction),
     /// Mutation on a plugin-contributed floating / auxiliary window (`Windows`).
     Window(crate::plugin_host::aux_windows::WindowAction),
+    /// Scrolls the session timeline to `message_id` (`Timeline:ScrollToMessage`).
+    ScrollToMessage { session_id: String, message_id: String, highlight: bool },
+    /// Announces status text to assistive technology (`App:Announce`).
+    Announce { message: String, assertive: bool },
+    /// Sets or clears a plugin's inline composer ghost text (`Composer:SetGhostText` / `ClearGhostText`).
+    ComposerGhostText { vm: u64, text: Option<String>, kind: opencode_plugin_spec::GhostTextKind },
+    /// Attaches a file/line-range card to the active composer (`Composer:AttachFile`).
+    ComposerAttachFile { id: String, spec: crate::plugin_host::services::composer_state::ComposerFileAttachmentSpec },
+    /// Attaches a structured note card to the active composer (`Composer:AttachNote`).
+    ComposerAttachNote { id: String, spec: crate::plugin_host::services::composer_state::ComposerNoteAttachmentSpec },
+    /// Updates a composer attachment by id (`Composer:UpdateAttachment`).
+    ComposerUpdateAttachment { id: String, patch: crate::plugin_host::services::composer_state::ComposerAttachmentPatch },
+    /// Removes a composer attachment by id (`Composer:DetachAttachment`).
+    ComposerDetachAttachment { id: String },
+    /// Sends a single composer attachment immediately (`Composer:SendAttachment`).
+    ComposerSendAttachment { id: String },
+    /// Adds a draft line comment to the active session (`Comments:Add`).
+    CommentAdd { sid: String, id: String, spec: crate::plugin_host::services::comments::DraftCommentSpec },
+    /// Updates a draft line comment by id (`Comments:Update`).
+    CommentUpdate { sid: String, id: String, comment: String },
+    /// Removes a draft line comment by id (`Comments:Remove`).
+    CommentRemove { sid: String, id: String },
+    /// Focuses or clears focus on a draft line comment (`Comments:SetFocused`).
+    CommentSetFocused { sid: String, id: Option<String> },
+    /// Flushes newly constructed in-memory custom diff documents into `CUSTOM_DIFFS`.
+    CustomDiffFlush,
+    /// Focuses a file path inside a custom diff document (`DiffDocument:Focus`).
+    CustomDiffFocus { id: u64, path: String },
+    /// Releases a custom diff document (`DiffDocument:Close`).
+    CustomDiffClose(u64),
     Redraw,
 }
 
@@ -245,6 +275,16 @@ pub enum Dep {
     PeerSessions(opencode_kit::servers::ServerKey),
     /// Known sessions across all connected servers (`Sessions:List({ server = "*" })`).
     AllSessions,
+    /// Ordered turns of session `String` (`Timeline:Turns`).
+    TimelineTurns(String),
+    /// Active visible message anchor on the open session timeline (`Timeline:ActiveMessage`).
+    TimelineActive,
+    /// Active composer keyboard focus and IME composing state (`Composer:Focused` / `Composing`).
+    ComposerFocus,
+    /// Draft line comments and focused comment on session `String` (`Comments:List` / `Focused`).
+    Comments(String),
+    /// In-memory custom diff document `u64` (`Diff:FromFiles` / `Diff:FromPatch`).
+    CustomDiff(u64),
 }
 
 /// Records that the running render read `dep`. Outside a recorded render it does nothing.

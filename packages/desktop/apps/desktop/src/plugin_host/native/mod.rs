@@ -8,6 +8,7 @@
 //! diff's layout, the file it previews) hands the change to the next frame (`App::later`).
 
 pub mod browser;
+pub mod custom_diff;
 pub mod diff;
 pub mod embeds;
 pub mod files;

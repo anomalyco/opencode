@@ -1,4 +1,4 @@
--- OpenCode plugin contract 1.14: global types for luau-lsp.
+-- OpenCode plugin contract 1.15: global types for luau-lsp.
 -- Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit.
 -- Load it with `luau-lsp analyze --definitions=@opencode=plugins/opencode.d.luau`.
 
@@ -166,7 +166,7 @@ export type TextEncoding = "utf8" | "utf16le"
 export type DiffMode = "split" | "unified"
 
 --- What a diff compares.
-export type DiffSource = "git" | "branch" | "turn"
+export type DiffSource = "git" | "branch" | "turn" | "custom"
 
 --- How a diff's read went.
 export type DiffStatus = "loading" | "ready" | "no-vcs" | "offline" | "error"
@@ -251,6 +251,24 @@ export type TabKind = "session" | "draft"
 
 --- Where a plugin WebSocket connection stands.
 export type WsState = "connecting" | "open" | "closing" | "closed"
+
+--- Whether a timeline turn summary represents a user prompt or an assistant reply.
+export type TurnRole = "user" | "assistant"
+
+--- Visual style for inline composer ghost text.
+export type GhostTextKind = "suggestion" | "hint" | "status"
+
+--- How submitting the active composer currently delivers a prompt.
+export type ComposerDelivery = "send" | "steer" | "queue"
+
+--- Assistive technology announcement priority for `App:Announce`.
+export type AnnouncePoliteness = "polite" | "assertive"
+
+--- Which side of a diff a draft line comment attaches to.
+export type CommentSide = "old" | "new"
+
+--- File change status for entries passed to `Diff:FromFiles`.
+export type CustomDiffFileStatus = "added" | "modified" | "deleted" | "renamed"
 
 -- Opaque host types -------------------------------------------------------------------------------
 
@@ -3422,6 +3440,8 @@ export type UiVirtualListProps = {
     gap: number?,
     --- Runs as the visible rows change, with `event.first` and `event.last`.
     onVisibleRows: UiHandler?,
+    --- 1-based row index to scroll into view (matching `renderRow` and `onVisibleRows`). When changed to a valid index in `1..count`, the host scrolls that row into view.
+    scrollToIndex: number?,
 }
 
 --- `ui.terminalSurface` props. Native: the VT parser, scrollback, glyph grid, IME and PTY stream stay in the host.
@@ -6646,6 +6666,114 @@ export type WindowInfo = {
     focused: boolean,
 }
 
+--- One ordered user or assistant turn returned by `Timeline:Turns`.
+export type TurnSummary = {
+    --- Stable turn identifier.
+    id: string,
+    --- Message id anchoring this turn in the session transcript.
+    messageId: string,
+    --- Whether this turn is a user prompt or an assistant reply.
+    role: TurnRole,
+    --- Plain text summary of the turn.
+    text: string,
+    --- Epoch timestamp in milliseconds, or 0 when unknown.
+    timestamp: number,
+    --- Number of steps in this turn.
+    steps: number,
+    --- Whether this turn has finished.
+    completed: boolean,
+}
+
+--- Options for `Timeline:ScrollToMessage`.
+export type TimelineScrollOptions = {
+    --- When true, briefly pulse-highlights the target message after scrolling.
+    highlight: boolean?,
+}
+
+--- Options for `Composer:SetGhostText`.
+export type GhostTextOptions = {
+    --- Visual style for the ghost text. Defaults to `"suggestion"`.
+    kind: GhostTextKind?,
+}
+
+--- File line-range attachment passed to `Composer:AttachFile`.
+export type ComposerFileAttachmentSpec = {
+    --- Workspace-relative or absolute file path.
+    path: string,
+    --- Optional 1-based starting line number.
+    startLine: number?,
+    --- Optional 1-based ending line number.
+    stopLine: number?,
+    --- Optional comment attached to the file reference.
+    comment: string?,
+    --- Optional short snippet preview shown on the attachment card.
+    preview: string?,
+    --- Origin label (`"file"` or `"review"`).
+    origin: string?,
+}
+
+--- Structured note attachment passed to `Composer:AttachNote`.
+export type ComposerNoteAttachmentSpec = {
+    --- Note comment body sent to the model.
+    text: string,
+    --- Optional short card title.
+    title: string?,
+    --- Optional link target revealed when clicking the card.
+    href: string?,
+    --- Optional origin identifier (defaults to the plugin id).
+    origin: string?,
+}
+
+--- Fields updated by `Composer:UpdateAttachment`.
+export type ComposerAttachmentPatch = {
+    --- Replacement comment text.
+    comment: string?,
+    --- Replacement preview snippet.
+    preview: string?,
+}
+
+--- An inline draft comment stored on the active session (`Comments:List`).
+export type DraftComment = {
+    --- Unique draft comment id.
+    id: string,
+    --- Workspace-relative file path.
+    file: string,
+    --- 1-based starting line number.
+    startLine: number,
+    --- 1-based ending line number.
+    stopLine: number,
+    --- Draft comment body.
+    comment: string,
+    --- Diff side (`"old"` or `"new"`), when attached to a diff.
+    side: CommentSide?,
+}
+
+--- Input for `Comments:Add`.
+export type DraftCommentSpec = {
+    --- Workspace-relative file path.
+    file: string,
+    --- 1-based starting line number.
+    startLine: number,
+    --- 1-based ending line number.
+    stopLine: number,
+    --- Draft comment body.
+    comment: string,
+    --- Optional diff side (`"old"` or `"new"`).
+    side: CommentSide?,
+}
+
+--- One file entry passed to `Diff:FromFiles`.
+export type CustomDiffFile = {
+    --- Display file path.
+    path: string,
+    --- Original file text before changes.
+    before: string?,
+    --- Modified file text after changes.
+    after: string?,
+    --- Optional explicit file status; inferred from `before` and `after` when omitted.
+    status: CustomDiffFileStatus?,
+}
+
 -- Services ----------------------------------------------------------------------------------------
 
 --- The sessions the app holds. Both halves: `ctx:GetService("Sessions")`.
@@ -6916,6 +7044,8 @@ export type AppService = {
     DownloadsDir: (self: AppService) -> string?,
     --- True when reduced motion is enabled by system preference, app setting, or `--reduced-motion`.
     ReducedMotion: (self: AppService) -> boolean,
+    --- Announces status text to assistive technology / screen readers (`"polite"` by default).
+    Announce: (self: AppService, message: string, politeness: AnnouncePoliteness?) -> (),
     --- Fires with the new interface language.
     LocaleChanged: Signal<string>,
     --- Fires when the effective reduced-motion preference changes.
@@ -6996,6 +7126,10 @@ export type DiffService = {
     Summary: (self: DiffService, sessionId: string?) -> DiffSummary,
     --- Read-only list of changed files for the active session (or `sessionId`).
     Files: (self: DiffService, sessionId: string?) -> { DiffFile },
+    --- Creates an in-memory custom `DiffDocument` from before/after file texts for rendering in `ui.diffView`.
+    FromFiles: (self: DiffService, files: { CustomDiffFile }) -> DiffDocument,
+    --- Parses a unified diff patch string into an in-memory custom `DiffDocument` for rendering in `ui.diffView`.
+    FromPatch: (self: DiffService, patch: string) -> DiffDocument,
     --- Fires when the active session's workspace changes, file list, or totals change.
     Changed: Signal<()>,
 }
@@ -7080,6 +7214,30 @@ export type ComposerService = {
     AttachQuote: (self: ComposerService, spec: ComposerQuoteSpec) -> (),
     --- Fires with the new text when the active composer's text changes.
     TextChanged: Signal<string>,
+    --- Displays inline ghost text in the active composer without shifting layout height. Auto-clears on text edits and hides during IME composition.
+    SetGhostText: (self: ComposerService, text: string?, opts: GhostTextOptions?) -> (),
+    --- Clears this plugin's inline composer ghost text.
+    ClearGhostText: (self: ComposerService) -> (),
+    --- Whether the active composer input currently holds keyboard focus.
+    Focused: (self: ComposerService) -> boolean,
+    --- Whether the active composer input is currently in an IME composition.
+    Composing: (self: ComposerService) -> boolean,
+    --- Fires when the active composer gains or loses keyboard focus.
+    FocusChanged: Signal<boolean>,
+    --- Sets the active model's variant (or resets to default when nil/empty), returning false if the variant is unsupported for the active model.
+    SetVariant: (self: ComposerService, variant: string?) -> boolean,
+    --- Returns the active composer's current prompt delivery mode (`"send"`, `"steer"`, or `"queue"`), or nil when no composer is active.
+    Delivery: (self: ComposerService) -> ComposerDelivery?,
+    --- Attaches a file or line-range comment card to the active composer, returning its attachment id or nil.
+    AttachFile: (self: ComposerService, spec: ComposerFileAttachmentSpec) -> string?,
+    --- Attaches a structured note card to the active composer, returning its attachment id or nil.
+    AttachNote: (self: ComposerService, spec: ComposerNoteAttachmentSpec) -> string?,
+    --- Updates an existing composer attachment's comment or preview by id.
+    UpdateAttachment: (self: ComposerService, id: string, patch: ComposerAttachmentPatch) -> boolean,
+    --- Removes a composer attachment by id.
+    DetachAttachment: (self: ComposerService, id: string) -> boolean,
+    --- Sends a single composer attachment immediately using the active delivery mode without clearing the draft.
+    SendAttachment: (self: ComposerService, id: string) -> boolean,
 }
 
 --- Office documents laid out and drawn by the host, each on a thread of its own. The window half only: `ctx:GetService("Office")`.
@@ -7286,6 +7444,38 @@ export type WindowsService = {
     Changed: Signal<string>,
 }
 
+--- Read-only session timeline turns, visible message anchor tracking, and programmatic scroll navigation. The window half only: `ctx:GetService("Timeline")`.
+export type TimelineService = {
+    --- Returns ordered user and assistant turn summaries for the active or specified session.
+    Turns: (self: TimelineService, sessionId: string?) -> { TurnSummary },
+    --- Returns the message id currently anchored or visible at the top of the active session timeline.
+    ActiveMessage: (self: TimelineService) -> string?,
+    --- Scrolls the session timeline to `messageId` (switching to `sessionId` when known, paging older history, and applying sticky-header clearance and optional pulse highlight). Returns false when `messageId` is empty or `sessionId` is unknown.
+    ScrollToMessage: (self: TimelineService, sessionId: string, messageId: string, opts: TimelineScrollOptions?) -> boolean,
+    --- Fires when the active session's turn list changes.
+    Changed: Signal<()>,
+    --- Fires with the new visible anchor message id (or nil) when the active timeline anchor changes.
+    ActiveMessageChanged: Signal<string?>,
+}
+
+--- Inline draft line comments unified with the host's code and diff comment store. The window half only: `ctx:GetService("Comments")`.
+export type CommentsService = {
+    --- Lists draft comments on the active session, optionally filtered to `file`.
+    List: (self: CommentsService, file: string?) -> { DraftComment },
+    --- Adds a draft line comment on the active session and attaches its card to the composer, returning its id.
+    Add: (self: CommentsService, spec: DraftCommentSpec) -> string?,
+    --- Updates the text of draft comment `id` on the active session.
+    Update: (self: CommentsService, id: string, comment: string) -> boolean,
+    --- Removes draft comment `id` from the active session and its composer card.
+    Remove: (self: CommentsService, id: string) -> boolean,
+    --- Returns the id of the currently focused or active draft comment on the active session.
+    Focused: (self: CommentsService) -> string?,
+    --- Focuses and reveals draft comment `id` (or clears focus when nil).
+    SetFocused: (self: CommentsService, id: string?) -> (),
+    --- Fires when the active session's draft comments or focused comment changes.
+    Changed: Signal<()>,
+}
+
 -- Plugin contexts ---------------------------------------------------------------------------------
 
 export type WindowContextCreateSignal = <T...>(self: WindowContext) -> ScriptSignal<T...>
@@ -7382,6 +7572,10 @@ declare extern type WindowContext with
     function GetService(self, name: "Embeds"): EmbedsService
     --- Returns a host service by name; each overload narrows the type. The app half alone has: Askpass.
     function GetService(self, name: "Windows"): WindowsService
+    --- Returns a host service by name; each overload narrows the type. The app half alone has: Askpass.
+    function GetService(self, name: "Timeline"): TimelineService
+    --- Returns a host service by name; each overload narrows the type. The app half alone has: Askpass.
+    function GetService(self, name: "Comments"): CommentsService
     --- Adds a command to the palette, its keybind and its slash command.
     function AddCommand(self, spec: CommandSpec): Contribution
     --- Adds a panel: tabs in the session's side region.
@@ -7438,53 +7632,53 @@ declare extern type AppContext with
     CreateSignal: AppContextCreateSignal
     --- Carries plain data across a hot reload: the host calls `save` on the old code and `load` on the new.
     function BindHotState(self, save: () -> any, load: (state: any) -> ()): ()
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments.
     function GetService(self, name: "Sessions"): SessionsService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments.
     function GetService(self, name: "Models"): ModelsService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments.
     function GetService(self, name: "Server"): ServerService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments.
     function GetService(self, name: "Servers"): ServersService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments.
     function GetService(self, name: "Http"): HttpService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments.
     function GetService(self, name: "Process"): ProcessService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments.
     function GetService(self, name: "Store"): StoreService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments.
     function GetService(self, name: "Contracts"): ContractsService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments.
     function GetService(self, name: "Console"): ConsoleService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments.
     function GetService(self, name: "Toast"): ToastService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments.
     function GetService(self, name: "Theme"): ThemeService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments.
     function GetService(self, name: "App"): AppService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments.
     function GetService(self, name: "System"): SystemService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments.
     function GetService(self, name: "Notifications"): NotificationsService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments.
     function GetService(self, name: "Workspace"): WorkspaceService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments.
     function GetService(self, name: "Terminal"): TerminalService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments.
     function GetService(self, name: "Updater"): UpdaterService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments.
     function GetService(self, name: "Diagnostics"): DiagnosticsService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments.
     function GetService(self, name: "Power"): PowerService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments.
     function GetService(self, name: "Qr"): QrService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments.
     function GetService(self, name: "Askpass"): AskpassService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments.
     function GetService(self, name: "I18n"): I18nService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments.
     function GetService(self, name: "WebSocket"): WebSocketService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments.
     function GetService(self, name: "Plugins"): PluginsService
     --- Adds an item to the app menu bar.
     function AddMenubarItem(self, spec: MenubarItemSpec): Contribution

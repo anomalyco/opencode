@@ -79,6 +79,7 @@ fn setup(host: &Host<'_>, half: &Rc<Half>) -> mlua::Result<()> {
     let asyncs = lua.create_table()?;
     services::asyncs(host, &asyncs, half)?;
     let vmx = Rc::new(Vmx { half: half.clone(), vm: Cell::new(0), script_signal: host.script_signal()?, asyncs, warned: RefCell::default() });
+    ui::virtual_list::wrap(lua, &vmx)?;
     lua.set_named_registry_value("opencode.hot", hot)?;
     lua.set_app_data(vmx);
     Ok(())

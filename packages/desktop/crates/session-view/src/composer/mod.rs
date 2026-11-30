@@ -287,6 +287,11 @@ pub trait ComposerHost: TimelineHost {
     fn composer_placeholder(&self) -> String {
         opencode_i18n::t!("ui.promptInput.placeholder.normal", slash = "/", at = "@")
     }
+    /// Optional inline plugin ghost text `(text, kind)` (`"suggestion" | "hint" | "status"`),
+    /// hidden while IME composing and rendered without shifting composer layout height.
+    fn composer_ghost_text(&self) -> Option<(&str, &str)> {
+        None
+    }
     fn composer_shell_mode(&self) -> bool {
         false
     }
@@ -567,37 +572,58 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
                         },
                                 // The scroll box keeps its 8 pt scroll bar's room at its end
                                 // (`scrollbar-gutter: stable`, `--scrollbar-size`), on the app's side.
-                                col().key("editor-pad").w_full().pr(SCROLLBAR).child(
-                                    named_prompt(s, prompt_dir(
-                                        crate::style::field(
-                                            s.composer_edit(),
-                                            if s.composer_shell_mode() { SHELL_PROMPT } else { PROMPT },
-                                        ),
-                                        s.composer_shell_mode(),
+                                {
+                                    let ghost = (!s.composer_edit().is_composing() && !s.composer_shell_mode())
+                                        .then(|| s.composer_ghost_text())
+                                        .flatten();
+                                    let ghost_color = |kind: &str| if kind == "status" { p.muted } else { p.faint };
+                                    let (placeholder_text, placeholder_color) = match ghost {
+                                        Some((gt, kind)) if s.composer_edit().text.is_empty() => (gt.to_owned(), ghost_color(kind)),
+                                        _ => (s.composer_placeholder(), p.faint),
+                                    };
+                                    let ghost_overlay = ghost.filter(|_| !s.composer_edit().text.is_empty()).map(|(gt, kind)| {
+                                        el().key("composer-ghost-text")
+                                            .inert()
+                                            .pin(None, None, Some(12.0), Some(4.0))
+                                            .max_w(320.0)
+                                            .px(4.0)
+                                            .radius(4.0)
+                                            .fill(composer_fill(p).alpha(0.92))
+                                            .child(text(gt.to_owned()).font(TextStyle::new(12.0, 440.0).lh(18.0)).color(ghost_color(kind)).truncate())
+                                    });
+                                    col().key("editor-pad").w_full().pr(SCROLLBAR).child(
+                                        named_prompt(s, prompt_dir(
+                                            crate::style::field(
+                                                s.composer_edit(),
+                                                if s.composer_shell_mode() { SHELL_PROMPT } else { PROMPT },
+                                            ),
+                                            s.composer_shell_mode(),
+                                        )
+                                        .key("prompt"))
+                                        // `ps-4 pt-4 pb-2`, and 12 less the gutter at the end
+                                        // (`editor.tsx:314`, `editor.css:29-34`), on the editor itself,
+                                        // so they follow its own direction and cover the full 44 pt hit box.
+                                        .pl(16.0)
+                                        .pr(12.0 - SCROLLBAR)
+                                        .pt(16.0)
+                                        .pb(8.0)
+                                        .color(p.text)
+                                        .w_full()
+                                        .min_h(20.0 + 16.0 + 8.0)
+                                        .animate_edit_layout()
+                                        .placeholder(placeholder_text, placeholder_color)
+                                        .caret(p.text, p.selection).selection_style(p.field_selection)
+                                        .spellcheck(s.composer_spellcheck() && !s.composer_shell_mode())
+                                        .on_edit(S::composer_edit_mut)
+                                        .pill_style(mention_pill_style(p))
+                                        .on_pill_secondary(S::composer_on_pill_secondary)
+                                        .on_input_change(S::composer_on_change)
+                                        .on_input_key(S::composer_on_key)
+                                        .on_input_paste(attachments::paste::<S>)
+                                        .on_submit(submit_or_stop::<S>),
                                     )
-                                    .key("prompt"))
-                                    // `ps-4 pt-4 pb-2`, and 12 less the gutter at the end
-                                    // (`editor.tsx:314`, `editor.css:29-34`), on the editor itself,
-                                    // so they follow its own direction and cover the full 44 pt hit box.
-                                    .pl(16.0)
-                                    .pr(12.0 - SCROLLBAR)
-                                    .pt(16.0)
-                                    .pb(8.0)
-                                    .color(p.text)
-                                    .w_full()
-                                    .min_h(20.0 + 16.0 + 8.0)
-                                    .animate_edit_layout()
-                                    .placeholder(s.composer_placeholder(), p.faint)
-                                    .caret(p.text, p.selection).selection_style(p.field_selection)
-                                    .spellcheck(s.composer_spellcheck() && !s.composer_shell_mode())
-                                    .on_edit(S::composer_edit_mut)
-                                    .pill_style(mention_pill_style(p))
-                                    .on_pill_secondary(S::composer_on_pill_secondary)
-                                    .on_input_change(S::composer_on_change)
-                                    .on_input_key(S::composer_on_key)
-                                    .on_input_paste(attachments::paste::<S>)
-                                    .on_submit(submit_or_stop::<S>),
-                                ),
+                                    .children(ghost_overlay)
+                                },
                     )),
             )
             .children((!docked || !s.composer_shell_mode()).then(||

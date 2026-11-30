@@ -185,6 +185,11 @@ thread_local! {
 }
 
 /// Scopes deterministic anchor keys for `ui.tooltip` calls within one surface render.
+/// Returns the currently rendering plugin surface key, or an empty string outside a render.
+pub(crate) fn current_surface() -> String {
+    SURFACE_CTX.with_borrow(|ctx| ctx.as_ref().map_or_else(String::new, |(s, _)| s.clone()))
+}
+
 pub(crate) fn with_surface<R>(surface: &str, f: impl FnOnce() -> R) -> R {
     struct Restore(Option<(String, u32)>);
     impl Drop for Restore {

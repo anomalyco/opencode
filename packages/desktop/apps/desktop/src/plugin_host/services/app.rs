@@ -39,6 +39,21 @@ pub fn build(lua: &Lua, vmx: &Rc<Vmx>, name: &str, t: &Table) -> mlua::Result<()
             cx::read(cx::Dep::ReducedMotion);
             Ok(cx::with_app(|app| *app.appearance_state.reduced_motion).unwrap_or_else(crate::appearance::reduced_motion_global))
         })?;
+        let announce_plugin = p.clone();
+        method(lua, t, "Announce", move |_, (message, politeness): (String, Option<String>)| {
+            let level = match politeness.as_deref() {
+                None => opencode_plugin_spec::AnnouncePoliteness::Polite,
+                Some(raw) => opencode_plugin_spec::AnnouncePoliteness::parse(raw)
+                    .ok_or_else(|| mlua::Error::runtime(format!("App:Announce: invalid politeness {raw:?}")))?,
+            };
+            let trimmed = message.trim();
+            if !trimmed.is_empty() {
+                let capped: String = trimmed.chars().take(512).collect();
+                let assertive = level == opencode_plugin_spec::AnnouncePoliteness::Assertive;
+                cx::ask(&announce_plugin, Request::Announce { message: capped, assertive });
+            }
+            Ok(())
+        })?;
         return lazy_signals(lua, vmx, t, "App", &["LocaleChanged", "ReducedMotionChanged"]);
     }
     let q = p.clone();

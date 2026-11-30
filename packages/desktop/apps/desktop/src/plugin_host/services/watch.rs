@@ -185,6 +185,19 @@ fn observe(app: &App, plugin: &str, name: &str) -> Option<(u64, Data)> {
             let text = rune::Tracked::untracked(&app.composer).text.as_str();
             Some((hash((text.len(), text)), Data::Nil))
         }
+        "Composer.FocusChanged" => {
+            let focused = app.has_composer() && !app.settings_open() && rune::Tracked::untracked(&app.composer).focused;
+            Some((u64::from(focused), Data::Bool(focused)))
+        }
+        "Timeline.Changed" => Some((super::timeline::turns_version(app), Data::Nil)),
+        "Timeline.ActiveMessageChanged" => {
+            let msg = super::timeline::active_message(app);
+            Some((hash(&msg), msg.map_or(Data::Nil, Data::String)))
+        }
+        "Comments.Changed" => {
+            let sid = app.active_session_id().unwrap_or_default();
+            Some((hash((sid, super::comments::version(app, sid))), Data::Nil))
+        }
         "Tabs.Changed" => Some((super::tabs::tabs_version(app), Data::Nil)),
         "Diff.Changed" => {
             let sid = app.active_session_id().unwrap_or_default();
@@ -244,6 +257,8 @@ fn observe(app: &App, plugin: &str, name: &str) -> Option<(u64, Data)> {
             } else if let Some(name) = n.strip_prefix("MemoryStore.").and_then(|s| s.strip_suffix(".Changed")) {
                 let payload = super::store::memory_value(plugin, name).unwrap_or(Data::Nil);
                 Some((super::store::memory_version(plugin, name), Data::List(vec![payload])))
+            } else if let Some(id) = n.strip_prefix("Diff.custom.").and_then(|s| s.strip_suffix(".Changed")).and_then(|s| s.parse::<u64>().ok()) {
+                Some((super::super::native::custom_diff::version(app, id), Data::Nil))
             } else if let Some(session) = n.strip_prefix("Diff.").and_then(|s| s.strip_suffix(".Changed")) {
                 Some((hash(super::super::native::diff::version(app, session)), Data::Nil))
             } else {

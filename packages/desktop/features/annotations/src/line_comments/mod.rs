@@ -507,10 +507,124 @@ fn update_line_comment(host: &mut dyn LineCommentsHost, spot: &Spot, id: &str, s
     }
 }
 
-/// `comment.remove` and `composer.detach`.
-pub fn remove_line_comment(host: &mut dyn LineCommentsHost, sid: &str, id: &str) {
+/// Adds a draft line comment with caller-chosen `id` into the unified session store and composer
+/// cards, persisting it and revealing it via the focus machine.
+#[allow(clippy::too_many_arguments)]
+pub fn add_comment_with_id(
+    host: &mut dyn LineCommentsHost,
+    sid: &str,
+    id: String,
+    file: String,
+    selection: Range,
+    comment: String,
+    origin: Option<CommentOrigin>,
+    tx: &mut Tx,
+) {
+    let time = host.now_ms();
+    let surface = if origin == Some(CommentOrigin::Review) { Surface::Review } else { Surface::Files };
+    let preview = host.line_preview(&Spot { session: sid.to_owned(), surface, path: file.clone() }, selection);
+    let now = tx.clock();
     {
         let lc = host.line_comments_mut();
+        let session = lc.sessions.entry(sid.to_owned()).or_default();
+        session.list.push(LineComment { id: id.clone(), file: file.clone(), selection, comment: comment.clone(), time });
+        lc.saved.touch(sid);
+        let target = focus::Target { file: file.clone(), id: id.clone() };
+        for effect in focus::step(&mut lc.focus_seq, &mut session.focus, focus::Event::Set(Some(target), now)) {
+            let focus::Effect::WakeAt(due) = effect;
+            tx.wake_at(due);
+        }
+    }
+    host.quotes_mut().push(FileComment {
+        path: file,
+        lines: Some(selection.ordered()),
+        comment,
+        preview,
+        origin: origin.or(Some(CommentOrigin::File)),
+        id: Some(id),
+    });
+}
+
+/// Updates draft line comment `id` on session `sid` in both the unified comment store and its
+/// matching composer card. Returns `true` when found.
+pub fn update_comment_by_id(host: &mut dyn LineCommentsHost, sid: &str, id: &str, comment: String) -> bool {
+    let found = {
+        let lc = host.line_comments_mut();
+        let Some(c) = lc.sessions.get_mut(sid).and_then(|s| s.list.iter_mut().find(|c| c.id == id)) else {
+            return false;
+        };
+        c.comment = comment.clone();
+        lc.saved.touch(sid);
+        true
+    };
+    if found {
+        for item in &mut host.quotes_mut().items {
+            if let PromptComment::File(f) = &mut item.comment
+                && f.id.as_deref() == Some(id)
+            {
+                f.comment = comment.clone();
+            }
+        }
+    }
+    found
+}
+
+/// Returns the active or pending-focus draft comment id for session `sid`.
+pub fn focused_comment_id<'a>(lc: &'a LineComments, sid: &str) -> Option<&'a str> {
+    let s = lc.sessions.get(sid)?;
+    s.focus.active().or_else(|| s.focus.target()).map(|t| t.id.as_str())
+}
+
+/// Focuses and reveals draft comment `id` on session `sid`, or clears focus when `None`.
+pub fn set_focused_comment(host: &mut dyn LineCommentsHost, sid: &str, id: Option<&str>, tx: &mut Tx) {
+    let Some(id) = id else {
+        let lc = host.line_comments_mut();
+        lc.active_card = None;
+        if let Some(session) = lc.sessions.get_mut(sid) {
+            drop(focus::step(&mut lc.focus_seq, &mut session.focus, focus::Event::Reset));
+        }
+        return;
+    };
+    let Some(file) = host
+        .line_comments()
+        .sessions
+        .get(sid)
+        .and_then(|s| s.list.iter().find(|c| c.id == id))
+        .map(|c| c.file.clone())
+    else {
+        return;
+    };
+    let (card_key, origin) = host
+        .quotes()
+        .items
+        .iter()
+        .find(|q| q.comment.file().is_some_and(|f| f.id.as_deref() == Some(id)))
+        .map(|q| (Some(q.key), q.comment.file().and_then(|f| f.origin)))
+        .unwrap_or((None, None));
+    host.open_comment_source(sid, &file, origin, tx);
+    let now = tx.clock();
+    let lc = host.line_comments_mut();
+    lc.active_card = card_key;
+    let session = lc.sessions.entry(sid.to_owned()).or_default();
+    for effect in focus::step(&mut lc.focus_seq, &mut session.focus, focus::Event::Opened(focus::Target { file, id: id.to_owned() }, now)) {
+        let focus::Effect::WakeAt(due) = effect;
+        tx.wake_at(due);
+    }
+}
+
+/// `comment.remove` and `composer.detach`.
+pub fn remove_line_comment(host: &mut dyn LineCommentsHost, sid: &str, id: &str) {
+    let removed_card = host
+        .quotes()
+        .items
+        .iter()
+        .find(|q| q.comment.file().is_some_and(|f| f.id.as_deref() == Some(id)))
+        .map(|q| q.key);
+    {
+        let lc = host.line_comments_mut();
+        if removed_card.is_some() && lc.active_card == removed_card {
+            lc.active_card = None;
+        }
         let Some(session) = lc.sessions.get_mut(sid) else { return };
         if let Some(gone) = session.list.iter().position(|c| c.id == id).map(|i| session.list.remove(i)) {
             drop(focus::step(&mut lc.focus_seq, &mut session.focus, focus::Event::Removed(focus::Target { file: gone.file, id: gone.id })));

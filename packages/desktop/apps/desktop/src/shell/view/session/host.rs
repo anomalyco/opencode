@@ -34,6 +34,9 @@ impl session_view::TimelineHost for App {
     fn smooth_timeline(&self) -> bool {
         self.settings.smooth_timeline() && !*self.appearance_state.reduced_motion
     }
+    fn timeline_highlighted_row(&self, session: &str) -> Option<&str> {
+        plugin_host::services::timeline::highlighted_row(self, session)
+    }
     fn timeline_detail(&self) -> session_view::detail::Detail {
         self.settings.timeline_detail
     }

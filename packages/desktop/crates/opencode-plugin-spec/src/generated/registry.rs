@@ -4,9 +4,9 @@
 use crate::{Half, string_enum};
 
 /// The contract version this crate describes.
-pub const CONTRACT: &str = "1.14";
+pub const CONTRACT: &str = "1.15";
 pub const CONTRACT_MAJOR: u16 = 1;
-pub const CONTRACT_MINOR: u16 = 14;
+pub const CONTRACT_MINOR: u16 = 15;
 
 string_enum! {
     /// A contribution kind, by its contract name.
@@ -212,6 +212,10 @@ string_enum! {
         Embeds = "Embeds",
         /// Floating and auxiliary Rune windows contributed by this plugin through `ctx:AddWindow`.
         Windows = "Windows",
+        /// Read-only session timeline turns, visible message anchor tracking, and programmatic scroll navigation.
+        Timeline = "Timeline",
+        /// Inline draft line comments unified with the host's code and diff comment store.
+        Comments = "Comments",
     }
 }
 
@@ -259,6 +263,8 @@ impl ServiceName {
             Self::Plugins => &[Half::Window, Half::App],
             Self::Embeds => &[Half::Window],
             Self::Windows => &[Half::Window],
+            Self::Timeline => &[Half::Window],
+            Self::Comments => &[Half::Window],
         }
     }
 
@@ -283,14 +289,14 @@ impl ServiceName {
             Self::Links => &["Open", "Exists"],
             Self::Commands => &["Run", "Keybind"],
             Self::Theme => &["Current", "IsDark", "Resolve", "Font", "Changed"],
-            Self::App => &["Version", "Channel", "Platform", "Commit", "BetaNotes", "Locale", "Arg", "LogsDir", "DownloadsDir", "ReducedMotion", "LocaleChanged", "ReducedMotionChanged"],
+            Self::App => &["Version", "Channel", "Platform", "Commit", "BetaNotes", "Locale", "Arg", "LogsDir", "DownloadsDir", "ReducedMotion", "Announce", "LocaleChanged", "ReducedMotionChanged"],
             Self::System => &["CopyText", "ClipboardImageAsync", "OpenExternal", "Reveal", "Now", "UtcOffset", "FreePort", "RandomId"],
             Self::Notifications => &["Notify"],
             Self::Workspace => &["ReadFileAsync", "SaveDownloadAsync", "OpenDocument", "OpenTree", "OpenInApps", "OpenIn", "Relative", "OpenFile", "WriteFileAsync", "ListDirAsync", "StatAsync", "SearchFilesAsync", "PickFileAsync", "PickDirectoryAsync", "WatchPath", "FileChanged"],
-            Self::Diff => &["Open", "Mode", "SetMode", "Summary", "Files", "Changed"],
+            Self::Diff => &["Open", "Mode", "SetMode", "Summary", "Files", "FromFiles", "FromPatch", "Changed"],
             Self::Terminal => &["Create", "Attach", "List", "Available", "New", "Toggle", "Select", "OpenAsync"],
             Self::Browser => &["OpenAsync", "Tabs", "Get", "List", "Active", "Selected", "Focused", "Available", "Engine", "NormalizeUrl", "Prepare", "Changed", "Picked"],
-            Self::Composer => &["InsertPill", "Active", "Directory", "Model", "Picker", "PickerChanged", "Text", "SetText", "InsertText", "Focus", "SetModel", "Quotable", "AttachQuote", "TextChanged"],
+            Self::Composer => &["InsertPill", "Active", "Directory", "Model", "Picker", "PickerChanged", "Text", "SetText", "InsertText", "Focus", "SetModel", "Quotable", "AttachQuote", "TextChanged", "SetGhostText", "ClearGhostText", "Focused", "Composing", "FocusChanged", "SetVariant", "Delivery", "AttachFile", "AttachNote", "UpdateAttachment", "DetachAttachment", "SendAttachment"],
             Self::Office => &["OpenAsync", "Version", "SetSheet", "Sheet", "Close"],
             Self::Updater => &["State", "CheckAsync", "InstallAsync", "StateChanged"],
             Self::Diagnostics => &["Memory", "Metrics", "Plugins", "Get", "Set", "HeapSnapshotAsync"],
@@ -305,6 +311,8 @@ impl ServiceName {
             Self::Plugins => &["ListAsync", "CheckUpdatesAsync", "UpdateAsync"],
             Self::Embeds => &["Available", "CreateAsync", "Navigate", "Reload", "Back", "Forward", "Close", "State", "EvalAsync", "Changed"],
             Self::Windows => &["Open", "Close", "IsOpen", "SetTitle", "SetAlwaysOnTop", "Focus", "List", "Changed"],
+            Self::Timeline => &["Turns", "ActiveMessage", "ScrollToMessage", "Changed", "ActiveMessageChanged"],
+            Self::Comments => &["List", "Add", "Update", "Remove", "Focused", "SetFocused", "Changed"],
         }
     }
 }

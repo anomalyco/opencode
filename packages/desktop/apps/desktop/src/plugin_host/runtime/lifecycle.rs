@@ -103,6 +103,9 @@ fn start_loaded(app: &mut App, i: usize) {
     services::browser_contract::revoke_half(&half.token, vm);
     crate::plugin_host::native::embeds::reap_plugin(app, &id, vm);
     crate::plugin_host::aux_windows::reap_plugin(app, &id, vm);
+    crate::plugin_host::services::composer_state::reap_plugin(app, &id, vm);
+    crate::plugin_host::native::custom_diff::reap_plugin(app, &id, vm);
+    crate::plugin_host::ui::virtual_list::clear_plugin(app, &id);
     app.plugins.clear_model_badges(&id, vm);
     let timed_out = script.error().is_some_and(|e| e.kind == rune_luau::ErrorKind::Timeout);
     let event = match (script.error(), adopted) {
@@ -201,6 +204,9 @@ fn stop(app: &mut App, i: usize, script: Script) {
     services::browser_contract::revoke_half(&half.token, None);
     crate::plugin_host::native::embeds::reap_plugin(app, &half.id, None);
     crate::plugin_host::aux_windows::reap_plugin(app, &half.id, None);
+    crate::plugin_host::services::composer_state::reap_plugin(app, &half.id, None);
+    crate::plugin_host::native::custom_diff::reap_plugin(app, &half.id, None);
+    crate::plugin_host::ui::virtual_list::clear_plugin(app, &half.id);
     app.plugins.clear_model_badges(&half.id, None);
     app.plugins.shared.images.borrow_mut().forget(&half.id);
     app.plugins.shared.videos.borrow_mut().forget(&half.id);
@@ -298,6 +304,9 @@ fn finish_adopted(app: &mut App, i: usize, vm: Option<u64>, tx: Option<&mut Tx>)
     services::browser_contract::revoke_half(&half.token, vm);
     crate::plugin_host::native::embeds::reap_plugin(app, &id, vm);
     crate::plugin_host::aux_windows::reap_plugin(app, &id, vm);
+    crate::plugin_host::services::composer_state::reap_plugin(app, &id, vm);
+    crate::plugin_host::native::custom_diff::reap_plugin(app, &id, vm);
+    crate::plugin_host::ui::virtual_list::clear_plugin(app, &id);
     app.plugins.clear_model_badges(&id, vm);
     crate::plugin_host::ui::tooltip::clear_plugin(app, &id);
     cx::cancel_plugin_requests(app, &half.id, true);
@@ -368,6 +377,8 @@ pub fn poll(app: &mut App, fresh: bool, tx: &mut Tx) -> bool {
     let video_changes = app.plugins.shared.videos.borrow_mut().take_changed();
     changed |= crate::plugin_host::ui::tooltip::poll(app, tx);
     changed |= crate::plugin_host::native::embeds::poll(app, tx);
+    changed |= crate::plugin_host::services::timeline::poll(app, tx);
+    changed |= crate::plugin_host::services::composer_state::poll_route(app);
     // A flyout row's aim came due: the row under the resting pointer takes over.
     if let Overlay::Popover { flyout, .. } = &app.plugins.overlay
         && let Some((attempt, due)) = flyout.due()

@@ -293,6 +293,7 @@ impl App {
         // As the server's copy will read, so a session mention's badge stays put when it lands.
         t.messages.push(Message::User { id: local, text: wire.text });
         self.composer.clear();
+        crate::plugin_host::services::composer_state::on_composer_edit(self);
         rune::marks::mark("send.landed");
     }
 

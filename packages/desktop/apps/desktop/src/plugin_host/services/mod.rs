@@ -12,6 +12,8 @@ pub(super) mod app;
 pub mod askpass;
 pub mod audio;
 pub mod browser_contract;
+pub mod comments;
+pub mod composer_state;
 pub mod diag;
 mod i18n;
 pub mod images;
@@ -26,6 +28,7 @@ pub(crate) mod session;
 pub(crate) mod session_peer;
 pub mod store;
 pub(crate) mod tabs;
+pub mod timeline;
 mod ui;
 mod updater;
 pub mod video;
@@ -59,7 +62,7 @@ pub(crate) use watch::SessionInputs;
 const PENDING: &[(&str, &str)] = &[];
 
 /// Window-half-only services.
-const WINDOW_ONLY: &[&str] = &["Popover", "Dialog", "Menu", "Layout", "Links", "Commands", "Diff", "Office", "Browser", "Embeds", "Windows", "Composer", "Images", "Tabs", "Video", "Audio"];
+const WINDOW_ONLY: &[&str] = &["Popover", "Dialog", "Menu", "Layout", "Links", "Commands", "Diff", "Office", "Browser", "Embeds", "Windows", "Composer", "Images", "Tabs", "Video", "Audio", "Timeline", "Comments"];
 
 /// App-half-only services.
 const APP_ONLY: &[&str] = &["Askpass"];
@@ -134,6 +137,8 @@ pub fn get(lua: &Lua, vmx: &Rc<Vmx>, name: &str) -> mlua::Result<Value> {
         "Office" => office::build(lua, vmx, &t)?,
         "Diff" | "Terminal" | "Browser" | "Embeds" | "Composer" => super::native::build(lua, vmx, name, &t)?,
         "Windows" => super::aux_windows::build(lua, vmx, &t)?,
+        "Timeline" => timeline::build(lua, vmx, &t)?,
+        "Comments" => comments::build(lua, vmx, &t)?,
         _ => {
             let why = PENDING.iter().find(|(n, _)| *n == name).map_or_else(|| format!("there is no service {name:?}"), |(_, pkg)| format!("{name} isn't in this app yet ({pkg} brings it)"));
             return Err(mlua::Error::runtime(why));
@@ -374,8 +379,15 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
         Dep::Composer => {
             use crate::pickers::PickerHost as _;
             let sel = app.selection();
+            let sid = app.active_session_id();
+            let revert = sid.and_then(|id| app.session(id).and_then(|i| i.revert.as_deref()));
+            let steering = sid.is_some_and(|id| app.inbox_for(id).is_some_and(|i| i.steering().next().is_some()));
             (
                 app.has_composer(),
+                app.settings_open(),
+                app.kernel.slots.get(&crate::add_menu::ADD_MENU).shell(),
+                app.settings.follow_up as u8,
+                (revert, steering),
                 app.composer_directory(),
                 sel.model.provider,
                 sel.model.id,
@@ -397,6 +409,22 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
         }
         Dep::AllSessions => {
             session_peer::all_sessions_version(app).hash(&mut h);
+        }
+        Dep::TimelineTurns(sid) => {
+            timeline::turns_version_for(app, sid).hash(&mut h);
+        }
+        Dep::TimelineActive => {
+            timeline::active_message(app).hash(&mut h);
+        }
+        Dep::ComposerFocus => {
+            let edit = &*app.composer;
+            (app.has_composer(), app.settings_open(), edit.focused, edit.is_composing()).hash(&mut h);
+        }
+        Dep::Comments(sid) => {
+            comments::version(app, sid).hash(&mut h);
+        }
+        Dep::CustomDiff(id) => {
+            super::native::custom_diff::version(app, *id).hash(&mut h);
         }
     }
     h.finish()

@@ -1,6 +1,6 @@
 {
   "$comment": "The OpenCode plugin contract: the single source of truth for plugin types, the plugin.toml schema, the selene std, the API docs and the host's Rust decoders. Edit this file, then run `cargo run -p opencode-plugin-spec -- --write`. Type strings use Luau syntax; `integer` is a whole number (Luau `number`).",
-  "contract": "1.14",
+  "contract": "1.15",
   "versioning": {
     "format": "MAJOR.MINOR",
     "rules": [
@@ -286,7 +286,8 @@
     { "name": "DiffSource", "rust": true, "doc": "What a diff compares.", "values": [
       { "value": "git", "doc": "The working tree against HEAD." },
       { "value": "branch", "doc": "The branch against its merge base." },
-      { "value": "turn", "doc": "One session turn's changes." }
+      { "value": "turn", "doc": "One session turn's changes." },
+      { "value": "custom", "since": "1.15", "doc": "An in-memory custom diff created with `Diff:FromFiles` or `Diff:FromPatch`." }
     ] },
     { "name": "DiffStatus", "rust": true, "doc": "How a diff's read went.", "values": [
       { "value": "loading", "doc": "Not read yet, or a newer read is in flight." },
@@ -463,6 +464,34 @@
       { "value": "open", "since": "1.14", "doc": "Connected and ready to send and receive frames." },
       { "value": "closing", "since": "1.14", "doc": "Close handshake in flight." },
       { "value": "closed", "since": "1.14", "doc": "Disconnected." }
+    ] },
+    { "name": "TurnRole", "rust": true, "doc": "Whether a timeline turn summary represents a user prompt or an assistant reply.", "values": [
+      { "value": "user", "since": "1.15", "doc": "A user prompt." },
+      { "value": "assistant", "since": "1.15", "doc": "An assistant turn." }
+    ] },
+    { "name": "GhostTextKind", "rust": true, "doc": "Visual style for inline composer ghost text.", "values": [
+      { "value": "suggestion", "since": "1.15", "doc": "Inline completion suggestion." },
+      { "value": "hint", "since": "1.15", "doc": "Subtle keyboard or usage hint." },
+      { "value": "status", "since": "1.15", "doc": "Transient status cue." }
+    ] },
+    { "name": "ComposerDelivery", "rust": true, "doc": "How submitting the active composer currently delivers a prompt.", "values": [
+      { "value": "send", "since": "1.15", "doc": "Starts or sends a prompt immediately." },
+      { "value": "steer", "since": "1.15", "doc": "Steers an active run." },
+      { "value": "queue", "since": "1.15", "doc": "Queues behind an active run." }
+    ] },
+    { "name": "AnnouncePoliteness", "rust": true, "doc": "Assistive technology announcement priority for `App:Announce`.", "values": [
+      { "value": "polite", "since": "1.15", "doc": "Speaks when the screen reader finishes its current utterance." },
+      { "value": "assertive", "since": "1.15", "doc": "Interrupts immediately for urgent status updates." }
+    ] },
+    { "name": "CommentSide", "rust": true, "doc": "Which side of a diff a draft line comment attaches to.", "values": [
+      { "value": "old", "since": "1.15", "doc": "The before (deleted/original) side of a diff." },
+      { "value": "new", "since": "1.15", "doc": "The after (added/modified) side of a diff." }
+    ] },
+    { "name": "CustomDiffFileStatus", "rust": true, "doc": "File change status for entries passed to `Diff:FromFiles`.", "values": [
+      { "value": "added", "since": "1.15", "doc": "Newly created file." },
+      { "value": "modified", "since": "1.15", "doc": "Modified existing file." },
+      { "value": "deleted", "since": "1.15", "doc": "Removed file." },
+      { "value": "renamed", "since": "1.15", "doc": "Renamed file." }
     ] }
   ],
   "types": [
@@ -922,7 +951,8 @@
       { "name": "renderRow", "type": "(index: number) -> UiNode", "doc": "Builds row `index`, from 1. It must not yield." },
       { "name": "rowKey", "type": "((index: number) -> string)?", "doc": "A stable identity for row `index`, so rows keep their state as the list changes. Defaults to the index." },
       { "name": "gap", "type": "number?", "doc": "Space between rows." },
-      { "name": "onVisibleRows", "type": "UiHandler?", "doc": "Runs as the visible rows change, with `event.first` and `event.last`." }
+      { "name": "onVisibleRows", "type": "UiHandler?", "doc": "Runs as the visible rows change, with `event.first` and `event.last`." },
+      { "name": "scrollToIndex", "type": "integer?", "since": "1.15", "doc": "1-based row index to scroll into view (matching `renderRow` and `onVisibleRows`). When changed to a valid index in `1..count`, the host scrolls that row into view." }
     ] },
     { "name": "UiTerminalSurfaceProps", "kind": "record", "extends": ["UiLayoutProps"], "doc": "`ui.terminalSurface` props. Native: the VT parser, scrollback, glyph grid, IME and PTY stream stay in the host.", "fields": [
       { "name": "session", "type": "PtySession?", "doc": "The terminal session, from the `Terminal` service." },
@@ -2121,6 +2151,60 @@
       { "name": "title", "type": "string", "doc": "Current window title." },
       { "name": "open", "type": "boolean", "doc": "Whether the window is currently open." },
       { "name": "focused", "type": "boolean", "doc": "Whether the window currently holds OS focus." }
+    ] },
+    { "name": "TurnSummary", "kind": "record", "doc": "One ordered user or assistant turn returned by `Timeline:Turns`.", "fields": [
+      { "name": "id", "type": "string", "since": "1.15", "doc": "Stable turn identifier." },
+      { "name": "messageId", "type": "string", "since": "1.15", "doc": "Message id anchoring this turn in the session transcript." },
+      { "name": "role", "type": "TurnRole", "since": "1.15", "doc": "Whether this turn is a user prompt or an assistant reply." },
+      { "name": "text", "type": "string", "since": "1.15", "doc": "Plain text summary of the turn." },
+      { "name": "timestamp", "type": "number", "since": "1.15", "doc": "Epoch timestamp in milliseconds, or 0 when unknown." },
+      { "name": "steps", "type": "integer", "since": "1.15", "doc": "Number of steps in this turn." },
+      { "name": "completed", "type": "boolean", "since": "1.15", "doc": "Whether this turn has finished." }
+    ] },
+    { "name": "TimelineScrollOptions", "kind": "record", "doc": "Options for `Timeline:ScrollToMessage`.", "fields": [
+      { "name": "highlight", "type": "boolean?", "since": "1.15", "doc": "When true, briefly pulse-highlights the target message after scrolling." }
+    ] },
+    { "name": "GhostTextOptions", "kind": "record", "doc": "Options for `Composer:SetGhostText`.", "fields": [
+      { "name": "kind", "type": "GhostTextKind?", "since": "1.15", "doc": "Visual style for the ghost text. Defaults to `\"suggestion\"`." }
+    ] },
+    { "name": "ComposerFileAttachmentSpec", "kind": "record", "doc": "File line-range attachment passed to `Composer:AttachFile`.", "fields": [
+      { "name": "path", "type": "string", "since": "1.15", "doc": "Workspace-relative or absolute file path." },
+      { "name": "startLine", "type": "integer?", "since": "1.15", "doc": "Optional 1-based starting line number." },
+      { "name": "stopLine", "type": "integer?", "since": "1.15", "doc": "Optional 1-based ending line number." },
+      { "name": "comment", "type": "string?", "since": "1.15", "doc": "Optional comment attached to the file reference." },
+      { "name": "preview", "type": "string?", "since": "1.15", "doc": "Optional short snippet preview shown on the attachment card." },
+      { "name": "origin", "type": "string?", "since": "1.15", "doc": "Origin label (`\"file\"` or `\"review\"`)." }
+    ] },
+    { "name": "ComposerNoteAttachmentSpec", "kind": "record", "doc": "Structured note attachment passed to `Composer:AttachNote`.", "fields": [
+      { "name": "text", "type": "string", "since": "1.15", "doc": "Note comment body sent to the model." },
+      { "name": "title", "type": "string?", "since": "1.15", "doc": "Optional short card title." },
+      { "name": "href", "type": "string?", "since": "1.15", "doc": "Optional link target revealed when clicking the card." },
+      { "name": "origin", "type": "string?", "since": "1.15", "doc": "Optional origin identifier (defaults to the plugin id)." }
+    ] },
+    { "name": "ComposerAttachmentPatch", "kind": "record", "doc": "Fields updated by `Composer:UpdateAttachment`.", "fields": [
+      { "name": "comment", "type": "string?", "since": "1.15", "doc": "Replacement comment text." },
+      { "name": "preview", "type": "string?", "since": "1.15", "doc": "Replacement preview snippet." }
+    ] },
+    { "name": "DraftComment", "kind": "record", "doc": "An inline draft comment stored on the active session (`Comments:List`).", "fields": [
+      { "name": "id", "type": "string", "since": "1.15", "doc": "Unique draft comment id." },
+      { "name": "file", "type": "string", "since": "1.15", "doc": "Workspace-relative file path." },
+      { "name": "startLine", "type": "integer", "since": "1.15", "doc": "1-based starting line number." },
+      { "name": "stopLine", "type": "integer", "since": "1.15", "doc": "1-based ending line number." },
+      { "name": "comment", "type": "string", "since": "1.15", "doc": "Draft comment body." },
+      { "name": "side", "type": "CommentSide?", "since": "1.15", "doc": "Diff side (`\"old\"` or `\"new\"`), when attached to a diff." }
+    ] },
+    { "name": "DraftCommentSpec", "kind": "record", "doc": "Input for `Comments:Add`.", "fields": [
+      { "name": "file", "type": "string", "since": "1.15", "doc": "Workspace-relative file path." },
+      { "name": "startLine", "type": "integer", "since": "1.15", "doc": "1-based starting line number." },
+      { "name": "stopLine", "type": "integer", "since": "1.15", "doc": "1-based ending line number." },
+      { "name": "comment", "type": "string", "since": "1.15", "doc": "Draft comment body." },
+      { "name": "side", "type": "CommentSide?", "since": "1.15", "doc": "Optional diff side (`\"old\"` or `\"new\"`)." }
+    ] },
+    { "name": "CustomDiffFile", "kind": "record", "doc": "One file entry passed to `Diff:FromFiles`.", "fields": [
+      { "name": "path", "type": "string", "since": "1.15", "doc": "Display file path." },
+      { "name": "before", "type": "string?", "since": "1.15", "doc": "Original file text before changes." },
+      { "name": "after", "type": "string?", "since": "1.15", "doc": "Modified file text after changes." },
+      { "name": "status", "type": "CustomDiffFileStatus?", "since": "1.15", "doc": "Optional explicit file status; inferred from `before` and `after` when omitted." }
     ] }
   ],
   "context": {
@@ -2290,6 +2374,7 @@
       { "name": "LogsDir", "kind": "method", "sig": "() -> string?", "doc": "The folder the app writes its logs to." },
       { "name": "DownloadsDir", "kind": "method", "sig": "() -> string?", "doc": "The folder the app saves downloads to." },
       { "name": "ReducedMotion", "kind": "method", "sig": "() -> boolean", "since": "1.14", "doc": "True when reduced motion is enabled by system preference, app setting, or `--reduced-motion`." },
+      { "name": "Announce", "kind": "method", "sig": "(message: string, politeness: AnnouncePoliteness?) -> ()", "since": "1.15", "doc": "Announces status text to assistive technology / screen readers (`\"polite\"` by default)." },
       { "name": "LocaleChanged", "kind": "signal", "payload": "string", "doc": "Fires with the new interface language." },
       { "name": "ReducedMotionChanged", "kind": "signal", "payload": "boolean", "since": "1.14", "doc": "Fires when the effective reduced-motion preference changes." }
     ] },
@@ -2330,6 +2415,8 @@
       { "name": "SetMode", "kind": "method", "sig": "(mode: DiffMode) -> ()", "doc": "Draws every diff in `mode`." },
       { "name": "Summary", "kind": "method", "sig": "(sessionId: string?) -> DiffSummary", "since": "1.14", "doc": "Read-only summary of the active session's (or `sessionId`'s) changed file count, line totals, status, and dirty flag." },
       { "name": "Files", "kind": "method", "sig": "(sessionId: string?) -> { DiffFile }", "since": "1.14", "doc": "Read-only list of changed files for the active session (or `sessionId`)." },
+      { "name": "FromFiles", "kind": "method", "sig": "(files: { CustomDiffFile }) -> DiffDocument", "since": "1.15", "doc": "Creates an in-memory custom `DiffDocument` from before/after file texts for rendering in `ui.diffView`." },
+      { "name": "FromPatch", "kind": "method", "sig": "(patch: string) -> DiffDocument", "since": "1.15", "doc": "Parses a unified diff patch string into an in-memory custom `DiffDocument` for rendering in `ui.diffView`." },
       { "name": "Changed", "kind": "signal", "payload": "()", "since": "1.14", "doc": "Fires when the active session's workspace changes, file list, or totals change." }
     ] },
     { "name": "Terminal", "halves": ["window", "app"], "doc": "Terminal sessions on the server, for `ui.terminalSurface`.", "members": [
@@ -2371,7 +2458,19 @@
       { "name": "SetModel", "kind": "method", "sig": "(providerId: string, modelId: string, variant: string?) -> ()", "since": "1.14", "doc": "Switches the active composer's selected model and optional variant." },
       { "name": "Quotable", "kind": "method", "sig": "() -> boolean", "since": "1.14", "doc": "Whether the active composer can currently accept a quote card." },
       { "name": "AttachQuote", "kind": "method", "sig": "(spec: ComposerQuoteSpec) -> ()", "since": "1.14", "doc": "Attaches a quote card to the active composer." },
-      { "name": "TextChanged", "kind": "signal", "payload": "string", "since": "1.14", "doc": "Fires with the new text when the active composer's text changes." }
+      { "name": "TextChanged", "kind": "signal", "payload": "string", "since": "1.14", "doc": "Fires with the new text when the active composer's text changes." },
+      { "name": "SetGhostText", "kind": "method", "sig": "(text: string?, opts: GhostTextOptions?) -> ()", "since": "1.15", "doc": "Displays inline ghost text in the active composer without shifting layout height. Auto-clears on text edits and hides during IME composition." },
+      { "name": "ClearGhostText", "kind": "method", "sig": "() -> ()", "since": "1.15", "doc": "Clears this plugin's inline composer ghost text." },
+      { "name": "Focused", "kind": "method", "sig": "() -> boolean", "since": "1.15", "doc": "Whether the active composer input currently holds keyboard focus." },
+      { "name": "Composing", "kind": "method", "sig": "() -> boolean", "since": "1.15", "doc": "Whether the active composer input is currently in an IME composition." },
+      { "name": "FocusChanged", "kind": "signal", "payload": "boolean", "since": "1.15", "doc": "Fires when the active composer gains or loses keyboard focus." },
+      { "name": "SetVariant", "kind": "method", "sig": "(variant: string?) -> boolean", "since": "1.15", "doc": "Sets the active model's variant (or resets to default when nil/empty), returning false if the variant is unsupported for the active model." },
+      { "name": "Delivery", "kind": "method", "sig": "() -> ComposerDelivery?", "since": "1.15", "doc": "Returns the active composer's current prompt delivery mode (`\"send\"`, `\"steer\"`, or `\"queue\"`), or nil when no composer is active." },
+      { "name": "AttachFile", "kind": "method", "sig": "(spec: ComposerFileAttachmentSpec) -> string?", "since": "1.15", "doc": "Attaches a file or line-range comment card to the active composer, returning its attachment id or nil." },
+      { "name": "AttachNote", "kind": "method", "sig": "(spec: ComposerNoteAttachmentSpec) -> string?", "since": "1.15", "doc": "Attaches a structured note card to the active composer, returning its attachment id or nil." },
+      { "name": "UpdateAttachment", "kind": "method", "sig": "(id: string, patch: ComposerAttachmentPatch) -> boolean", "since": "1.15", "doc": "Updates an existing composer attachment's comment or preview by id." },
+      { "name": "DetachAttachment", "kind": "method", "sig": "(id: string) -> boolean", "since": "1.15", "doc": "Removes a composer attachment by id." },
+      { "name": "SendAttachment", "kind": "method", "sig": "(id: string) -> boolean", "since": "1.15", "doc": "Sends a single composer attachment immediately using the active delivery mode without clearing the draft." }
     ] },
     { "name": "Office", "halves": ["window"], "doc": "Office documents laid out and drawn by the host, each on a thread of its own.", "members": [
       { "name": "OpenAsync", "kind": "method", "sig": "(path: string, directory: string, kind: OfficeKind) -> OfficeFile", "yields": true, "doc": "Reads a file of the session's folder `directory` through the server and, when its bytes are a zip archive, opens and lays it out as `kind`." },
@@ -2474,6 +2573,22 @@
       { "name": "Focus", "kind": "method", "sig": "(id: string) -> ()", "doc": "Brings this plugin's open auxiliary window `id` to the front." },
       { "name": "List", "kind": "method", "sig": "() -> { WindowInfo }", "doc": "Every window contributed by this plugin, with its current title, open state and focus state." },
       { "name": "Changed", "kind": "signal", "payload": "string", "doc": "Fires with a window's id when its open, title, always-on-top or focus state changes." }
+    ] },
+    { "name": "Timeline", "halves": ["window"], "since": "1.15", "doc": "Read-only session timeline turns, visible message anchor tracking, and programmatic scroll navigation.", "members": [
+      { "name": "Turns", "kind": "method", "sig": "(sessionId: string?) -> { TurnSummary }", "doc": "Returns ordered user and assistant turn summaries for the active or specified session." },
+      { "name": "ActiveMessage", "kind": "method", "sig": "() -> string?", "doc": "Returns the message id currently anchored or visible at the top of the active session timeline." },
+      { "name": "ScrollToMessage", "kind": "method", "sig": "(sessionId: string, messageId: string, opts: TimelineScrollOptions?) -> boolean", "doc": "Scrolls the session timeline to `messageId` (switching to `sessionId` when known, paging older history, and applying sticky-header clearance and optional pulse highlight). Returns false when `messageId` is empty or `sessionId` is unknown." },
+      { "name": "Changed", "kind": "signal", "payload": "()", "doc": "Fires when the active session's turn list changes." },
+      { "name": "ActiveMessageChanged", "kind": "signal", "payload": "string?", "doc": "Fires with the new visible anchor message id (or nil) when the active timeline anchor changes." }
+    ] },
+    { "name": "Comments", "halves": ["window"], "since": "1.15", "doc": "Inline draft line comments unified with the host's code and diff comment store.", "members": [
+      { "name": "List", "kind": "method", "sig": "(file: string?) -> { DraftComment }", "doc": "Lists draft comments on the active session, optionally filtered to `file`." },
+      { "name": "Add", "kind": "method", "sig": "(spec: DraftCommentSpec) -> string?", "doc": "Adds a draft line comment on the active session and attaches its card to the composer, returning its id." },
+      { "name": "Update", "kind": "method", "sig": "(id: string, comment: string) -> boolean", "doc": "Updates the text of draft comment `id` on the active session." },
+      { "name": "Remove", "kind": "method", "sig": "(id: string) -> boolean", "doc": "Removes draft comment `id` from the active session and its composer card." },
+      { "name": "Focused", "kind": "method", "sig": "() -> string?", "doc": "Returns the id of the currently focused or active draft comment on the active session." },
+      { "name": "SetFocused", "kind": "method", "sig": "(id: string?) -> ()", "doc": "Focuses and reveals draft comment `id` (or clears focus when nil)." },
+      { "name": "Changed", "kind": "signal", "payload": "()", "doc": "Fires when the active session's draft comments or focused comment changes." }
     ] }
   ],
   "events": [

@@ -516,6 +516,8 @@ string_enum! {
         Branch = "branch",
         /// One session turn's changes.
         Turn = "turn",
+        /// An in-memory custom diff created with `Diff:FromFiles` or `Diff:FromPatch`.
+        Custom = "custom",
     }
 }
 
@@ -896,5 +898,73 @@ string_enum! {
         Closing = "closing",
         /// Disconnected.
         Closed = "closed",
+    }
+}
+
+string_enum! {
+    /// Whether a timeline turn summary represents a user prompt or an assistant reply.
+    pub enum TurnRole {
+        /// A user prompt.
+        User = "user",
+        /// An assistant turn.
+        Assistant = "assistant",
+    }
+}
+
+string_enum! {
+    /// Visual style for inline composer ghost text.
+    pub enum GhostTextKind {
+        /// Inline completion suggestion.
+        Suggestion = "suggestion",
+        /// Subtle keyboard or usage hint.
+        Hint = "hint",
+        /// Transient status cue.
+        Status = "status",
+    }
+}
+
+string_enum! {
+    /// How submitting the active composer currently delivers a prompt.
+    pub enum ComposerDelivery {
+        /// Starts or sends a prompt immediately.
+        Send = "send",
+        /// Steers an active run.
+        Steer = "steer",
+        /// Queues behind an active run.
+        Queue = "queue",
+    }
+}
+
+string_enum! {
+    /// Assistive technology announcement priority for `App:Announce`.
+    pub enum AnnouncePoliteness {
+        /// Speaks when the screen reader finishes its current utterance.
+        Polite = "polite",
+        /// Interrupts immediately for urgent status updates.
+        Assertive = "assertive",
+    }
+}
+
+string_enum! {
+    /// Which side of a diff a draft line comment attaches to.
+    pub enum CommentSide {
+        /// The before (deleted/original) side of a diff.
+        Old = "old",
+        /// The after (added/modified) side of a diff.
+        New = "new",
+    }
+}
+
+string_enum! {
+    /// File change status for entries passed to `Diff:FromFiles`.
+    pub enum CustomDiffFileStatus {
+        /// Newly created file.
+        Added = "added",
+        /// Modified existing file.
+        Modified = "modified",
+        /// Removed file.
+        Deleted = "deleted",
+        /// Renamed file.
+        Renamed = "renamed",
     }
 }

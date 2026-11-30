@@ -673,19 +673,33 @@ fn plugin_watched_stamp(app: &App) -> u64 {
     // Lazily created signals (`Store`, `Contracts`, `editor`, `Browser.Changed`) register via
     // `RefCell` without bumping `epoch()`; hashing each plugin's signal count ensures
     // `fire_watched` baselines new signals before their first real mutation arrives.
-    let mut watches_composer_text = false;
+    let (mut watches_composer_text, mut watches_composer_focus, mut watches_timeline_active, mut watches_comments, mut watches_custom_diff) =
+        (false, false, false, false, false);
     for p in &app.plugins.list {
         let signals = p.half.signals.borrow();
         (p.half.id.as_ref(), signals.len()).hash(&mut h);
-        if !watches_composer_text
-            && let Some(vm) = p.script().and_then(rune_luau::Script::vm_id)
-            && signals.contains_key(&(vm, "Composer.TextChanged".to_owned()))
-        {
-            watches_composer_text = true;
+        if let Some(vm) = p.script().and_then(rune_luau::Script::vm_id) {
+            watches_composer_text |= signals.contains_key(&(vm, "Composer.TextChanged".to_owned()));
+            watches_composer_focus |= signals.contains_key(&(vm, "Composer.FocusChanged".to_owned()));
+            watches_timeline_active |= signals.contains_key(&(vm, "Timeline.ActiveMessageChanged".to_owned()));
+            watches_comments |= signals.contains_key(&(vm, "Comments.Changed".to_owned()));
+            watches_custom_diff |= signals.keys().any(|(v, n)| *v == vm && n.starts_with("Diff.custom."));
         }
     }
-    if watches_composer_text {
+    if watches_composer_text || watches_composer_focus {
         stamp(Tracked::id(&app.composer), Tracked::version(&app.composer)).hash(&mut h);
+    }
+    if watches_composer_focus {
+        (app.has_composer(), app.settings_open(), Tracked::untracked(&app.composer).focused).hash(&mut h);
+    }
+    if watches_timeline_active {
+        crate::plugin_host::services::timeline::active_anchor_stamp(app).hash(&mut h);
+    }
+    if watches_comments {
+        stamp(slots.cell_id(&crate::line_comments::LINE_COMMENTS), slots.version(&crate::line_comments::LINE_COMMENTS)).hash(&mut h);
+    }
+    if watches_custom_diff {
+        crate::plugin_host::native::custom_diff::watched_stamp(app).hash(&mut h);
     }
     h.finish()
 }

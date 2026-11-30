@@ -668,4 +668,5 @@ pub static UI_VIRTUAL_LIST_PROPS: PropsSpec = PropsSpec::new("UiVirtualListProps
     PropSpec::new("rowKey", PropType::Function, false),
     PropSpec::new("gap", PropType::Number, false),
     PropSpec::new("onVisibleRows", PropType::Handler, false),
+    PropSpec::new("scrollToIndex", PropType::Integer, false),
 ]);
