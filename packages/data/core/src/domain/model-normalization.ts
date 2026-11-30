@@ -47,12 +47,9 @@ export const MODEL_NAME_ALIASES: Record<string, string> = {
   "opencode/hungerg": "step-5",
   "opencode-go/union-alpha": "union-alpha",
   "opencode/union-alpha": "union-alpha",
-  "opencode-go/step-5-preview": "step-5",
-  "opencode/step-5-preview": "step-5",
   "ox-alpha": "glm-5.3-flash",
   "x-preview-f": "glm-5.3-flash",
   "space-bunny": "minimax-m3.1-flash",
-  "step-5-preview": "step-5",
   "xiaomi/mimo-v2.5": "mimo-v2.5",
 }
 export const RETIRED_STAT_MODELS = ["big-pickle", ...Object.keys(MODEL_NAME_ALIASES)]

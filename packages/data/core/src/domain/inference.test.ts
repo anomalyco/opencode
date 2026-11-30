@@ -127,16 +127,13 @@ describe("inference stat normalization", () => {
     })
   })
 
-  test("rolls HungerG and Step 5 Preview traffic up under Step 5 and StepFun", () => {
+  test("rolls HungerG traffic up under Step 5 and StepFun", () => {
     ;[
       "hungerg",
       "hungerg-free",
       "opencode/hungerg-free",
       "opencode-go/hungerg-free",
       "OPENCODE-GO/HungerG-free:global",
-      "step-5-preview",
-      "step-5-preview-free",
-      "opencode-go/step-5-preview",
     ].forEach((model) => {
       expect(statModel(model, "")).toBe("step-5")
       expect(statProvider(model, "hidden-route-model", "hidden-provider")).toBe("stepfun")
@@ -146,8 +143,11 @@ describe("inference stat normalization", () => {
       expect(toProviderAggregate(row)).toMatchObject([{ provider: "stepfun", requests: 1 }])
     })
     expect(modelAuthor("step-5")).toBe("stepfun")
+    expect(statModel("step-5-preview", "")).toBe("step-5-preview")
+    expect(statModel("step-5-preview-free", "")).toBe("step-5-preview")
+    expect(statProvider("step-5-preview", "", "unknown")).toBe("stepfun")
     expect(RETIRED_STAT_MODELS).toContain("hungerg")
-    expect(RETIRED_STAT_MODELS).toContain("step-5-preview")
+    expect(RETIRED_STAT_MODELS).not.toContain("step-5-preview")
   })
 
   test("merges renamed models under their current name", () => {
@@ -346,7 +346,6 @@ describe("inference stat normalization", () => {
       expect(query).toContain("= 'opencode-go/union-alpha' THEN 'union-alpha'")
       expect(query).toContain("= 'opencode/union-alpha' THEN 'union-alpha'")
       expect(query).toContain("= 'hungerg' THEN 'step-5'")
-      expect(query).toContain("= 'step-5-preview' THEN 'step-5'")
       expect(query).toContain("= 'deepseek-flash' THEN 'deepseek-v4.1-flash'")
     })
     expect(queries[0]).toContain("'week' AS grain")
