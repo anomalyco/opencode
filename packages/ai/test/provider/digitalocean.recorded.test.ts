@@ -64,7 +64,6 @@ for (const item of [
       () =>
         Effect.gen(function* () {
           const request = goldenWeatherToolLoopRequest({
-            id: `digitalocean-${item.id}-tool-loop`,
             model,
             maxTokens: item.maxTokens,
             temperature: false,

@@ -21,7 +21,6 @@ const Json = Schema.fromJsonString(Schema.Unknown)
 const decodeJson = Schema.decodeUnknownSync(Json)
 
 const baseRequest = ai.request({
-  id: "req_1",
   model,
   prompt: "Use the tool.",
 })

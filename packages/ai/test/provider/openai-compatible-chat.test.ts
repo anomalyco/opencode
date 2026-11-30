@@ -21,7 +21,6 @@ const model = OpenAICompatibleChat.route
   .model({ id: "deepseek-chat" })
 
 const request = ai.request({
-  id: "req_1",
   model,
   system: "You are concise.",
   prompt: "Say hello.",
@@ -226,7 +225,6 @@ describe("OpenAI-compatible Chat route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_tool_parity",
           model,
           tools: [
             {

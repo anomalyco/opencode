@@ -56,7 +56,6 @@ recorded.effect(
     Effect.gen(function* () {
       const events = yield* runWeatherToolLoop({
         ...goldenWeatherToolLoopRequest({
-          id: "cohere-tool-loop",
           model: cohere.model("command-a-plus-05-2026"),
           maxTokens: 2048,
           temperature: false,

@@ -516,7 +516,6 @@ export namespace ToolChoice {
 export interface LLMRequest<Model extends LanguageModel = LanguageModel>
   extends BaseRequest<Model, LanguageModelProviderOptions<Model>>,
     GenerationOptionsFields {
-  readonly id?: string
   readonly system: ReadonlyArray<SystemPart>
   readonly messages: ReadonlyArray<Message>
   readonly tools: ReadonlyArray<ToolEntry>

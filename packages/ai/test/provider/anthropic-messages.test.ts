@@ -45,7 +45,6 @@ const vertexOpus48 = GoogleVertexMessages.configure({
 }).model("claude-opus-4-8")
 
 const request = ai.request({
-  id: "req_1",
   model,
   system: { type: "text", text: "You are concise.", cache: new CacheHint({ type: "ephemeral" }) },
   prompt: "Say hello.",
@@ -642,7 +641,6 @@ describe("Anthropic Messages route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_tool_result",
           model,
           messages: [
             Message.user("What is the weather?"),
@@ -737,7 +735,6 @@ describe("Anthropic Messages route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_tool_choice_none",
           model,
           tools: [{ name: "lookup", description: "Look things up", inputSchema: { type: "object", properties: {} } }],
           messages: [
@@ -767,7 +764,6 @@ describe("Anthropic Messages route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_tool_result_image",
           model,
           messages: [
             Message.user("Show me the screenshot."),
@@ -799,7 +795,6 @@ describe("Anthropic Messages route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_tool_result_image_only",
           model,
           messages: [
             Message.assistant([ToolCallPart.make({ id: "call_1", name: "screenshot", input: {} })]),
@@ -824,7 +819,6 @@ describe("Anthropic Messages route", () => {
     Effect.gen(function* () {
       const error = yield* compileRequest(
         ai.request({
-          id: "req_tool_result_unsupported_media",
           model,
           messages: [
             Message.assistant([ToolCallPart.make({ id: "call_1", name: "fetch", input: {} })]),
@@ -1006,7 +1000,6 @@ describe("Anthropic Messages route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         continuationRequest({
-          id: "req_native_continuation_anthropic",
           model,
           features: nativeAnthropicMessagesContinuation,
         }),
@@ -2353,7 +2346,6 @@ describe("Anthropic Messages route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_round_trip",
           model,
           messages: [
             Message.user("Search for something."),
@@ -2404,7 +2396,6 @@ describe("Anthropic Messages route", () => {
     Effect.gen(function* () {
       const error = yield* compileRequest(
         ai.request({
-          id: "req_unknown_server_tool",
           model,
           messages: [
             Message.assistant([
@@ -2428,7 +2419,6 @@ describe("Anthropic Messages route", () => {
     Effect.gen(function* () {
       const response = yield* LLMClient.generate(
         ai.request({
-          id: "req_media",
           model,
           messages: [
             Message.user([

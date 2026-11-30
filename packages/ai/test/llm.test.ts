@@ -70,7 +70,6 @@ describe("llm constructors", () => {
 
   test("normalizes ergonomic input into a plain request", () => {
     const request = ai.request({
-      id: "req_1",
       model: LanguageModel.make({ id: "fake-model", provider: "fake", route: chatRoute }),
       system: "You are concise.",
       prompt: "Say hello.",
@@ -87,7 +86,6 @@ describe("llm constructors", () => {
 
   test("edits requests with a spread or by passing them back to ai.request", () => {
     const base = ai.request({
-      id: "req_1",
       model: LanguageModel.make({ id: "fake-model", provider: "fake", route: chatRoute }),
       prompt: "Say hello.",
     })
@@ -97,7 +95,6 @@ describe("llm constructors", () => {
       messages: [...base.messages, Message.assistant("Hi.")],
     }
 
-    expect(updated.id).toBe("req_1")
     expect(updated.model).toBe(base.model)
     expect(updated.maxTokens).toBe(20)
     expect(updated.messages.map((message) => message.role)).toEqual(["user", "assistant"])

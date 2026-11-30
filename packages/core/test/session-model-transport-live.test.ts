@@ -19,7 +19,6 @@ import { makeWebSocketServer, type WebSocketServerFixture, type WebSocketServerO
 const sessionID = Session.ID.make("ses_live_websocket")
 
 const exchange = (server: WebSocketServerFixture, id: string): WebSocketChannelExchange => ({
-  id,
   connect: {
     url: server.url,
     headers: Headers.fromInput({ authorization: "Bearer local-secret", "x-handshake": "visible" }),

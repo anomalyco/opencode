@@ -54,14 +54,12 @@ export const weatherRuntimeTool = tool({
 })
 
 export const weatherToolLoopRequest = (input: {
-  readonly id: string
   readonly model: LanguageModel
   readonly system?: string
   readonly maxTokens?: number
   readonly temperature?: number | false
 }) =>
   ai.request({
-    id: input.id,
     model: input.model,
     system: input.system ?? "Use the get_weather tool, then answer in one short sentence.",
     prompt: "What is the weather in Paris?",
@@ -71,7 +69,6 @@ export const weatherToolLoopRequest = (input: {
   })
 
 export const goldenWeatherToolLoopRequest = (input: {
-  readonly id: string
   readonly model: LanguageModel
   readonly maxTokens?: number
   readonly temperature?: number | false
@@ -124,7 +121,6 @@ export const expectGoldenWeatherToolLoop = (events: ReadonlyArray<LLMEvent>) => 
 }
 
 export interface GoldenScenarioContext {
-  readonly id: string
   readonly model: LanguageModel
   readonly prompt?: string
   readonly maxTokens?: number
@@ -158,7 +154,6 @@ type AssistantStep = {
   readonly text?: AssistantTextExpectation
   readonly toolCall?: { readonly name: string; readonly input: unknown }
   readonly reasoning?: "openai-encrypted"
-  readonly id?: string
   readonly system?: string
   readonly maxTokens?: number
   readonly finish?: FinishReason
@@ -230,17 +225,14 @@ const assistantMessageFromResponse = (response: LLMResponse, step: AssistantStep
 const runGeneratedConversation = (context: GoldenScenarioContext, steps: ReadonlyArray<ConversationStep>) =>
   Effect.gen(function* () {
     const messages: Message[] = []
-    let generated = 0
     for (const step of steps) {
       if (step.type === "user") {
         messages.push(Message.user(step.content))
         continue
       }
 
-      generated += 1
       const response = yield* generate(
         ai.request({
-          id: step.id ? `${context.id}_${step.id}` : `${context.id}_${generated}`,
           model: context.model,
           system: step.system,
           cache: "none",
@@ -311,7 +303,6 @@ const runImageToolResultScenario = (context: GoldenScenarioContext) =>
     const image = yield* restroomImage()
     const response = yield* generate(
       ai.request({
-        id: `${context.id}_image_tool_result`,
         model: context.model,
         system: "Read images carefully. Reply only with the visible text, lowercase, no punctuation.",
         cache: "none",
@@ -358,12 +349,11 @@ const runReasoningContinuationScenario = (context: GoldenScenarioContext) =>
   runGeneratedConversation(context, [
     user("Think briefly, then reply exactly with: Hello!"),
     assistant.expectEncryptedReasoningText(/^Hello!?$/, {
-      id: "first",
       system: "Show concise reasoning when the provider supports visible reasoning summaries.",
       maxTokens: context.maxTokens ?? 120,
     }),
     user("Now reply exactly with: Done."),
-    assistant.expectText(/^Done\.?$/, { id: "second", maxTokens: 40, providerOptions: encryptedReasoningOptions }),
+    assistant.expectText(/^Done\.?$/, { maxTokens: 40, providerOptions: encryptedReasoningOptions }),
   ])
 
 const runToolLoopScenario = (context: GoldenScenarioContext) =>
@@ -371,7 +361,6 @@ const runToolLoopScenario = (context: GoldenScenarioContext) =>
     expectGoldenWeatherToolLoop(
       yield* runWeatherToolLoop(
         goldenWeatherToolLoopRequest({
-          id: context.id,
           model: context.model,
           maxTokens: context.maxTokens ?? 80,
           temperature: context.temperature,
