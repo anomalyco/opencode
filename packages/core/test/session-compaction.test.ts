@@ -87,8 +87,7 @@ const client = Layer.mock(LLMClient.Service)({
       Stream.concat(
         Stream.make(
           LLMEvent.textDelta({ id: "summary", text: "## Objective\n- manual summary" }),
-          LLMEvent.stepFinish({
-            index: 0,
+          LLMEvent.finish({
             reason: "stop",
             usage: {
               inputTokens: 15,
@@ -98,9 +97,6 @@ const client = Layer.mock(LLMClient.Service)({
               cacheWriteInputTokens: 2,
               reasoningTokens: 2,
             },
-          }),
-          LLMEvent.finish({
-            reason: "stop",
           }),
         ),
       ),

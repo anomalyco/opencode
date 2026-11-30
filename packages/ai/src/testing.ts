@@ -62,12 +62,7 @@ export const complete = (
     readonly providerMetadata?: ProviderMetadata
   },
   ...events: readonly LLMEvent[]
-) => [
-  LLMEvent.stepStart({ index: 0 }),
-  ...events,
-  LLMEvent.stepFinish({ ...options, index: 0 }),
-  LLMEvent.finish({ ...options, usage: undefined }),
-]
+) => [...events, LLMEvent.finish(options)]
 
 export const stop = (...events: readonly LLMEvent[]) => complete({ reason: "stop" }, ...events)
 

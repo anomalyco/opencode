@@ -710,7 +710,7 @@ const step = (state: ParserState, event: BedrockEvent) =>
     if (event.contentBlockStart?.start?.toolUse) {
       const index = event.contentBlockStart.contentBlockIndex
       const events: LLMEvent[] = []
-      const lifecycle = Lifecycle.stepStart(state.lifecycle, events)
+      const lifecycle = Lifecycle.start(state.lifecycle)
       return [
         {
           ...state,
@@ -808,7 +808,7 @@ const step = (state: ParserState, event: BedrockEvent) =>
       )
       if (!result) return [state, []] as const
       const events: LLMEvent[] = []
-      const lifecycle = result.events.length ? Lifecycle.stepStart(state.lifecycle, events) : state.lifecycle
+      const lifecycle = result.events.length ? Lifecycle.start(state.lifecycle) : state.lifecycle
       events.push(...result.events)
       return [{ ...state, lifecycle, tools: result.tools }, events] as const
     }
@@ -819,7 +819,7 @@ const step = (state: ParserState, event: BedrockEvent) =>
       const events: LLMEvent[] = []
       const resultEvents = result.events ?? []
       const lifecycle = (() => {
-        if (resultEvents.length) return Lifecycle.stepStart(state.lifecycle, events)
+        if (resultEvents.length) return Lifecycle.start(state.lifecycle)
         const metadata = (() => {
           const signature = state.reasoningSignatures[index]
           if (signature) return providerMetadata(state.providerMetadataKey, { signature })

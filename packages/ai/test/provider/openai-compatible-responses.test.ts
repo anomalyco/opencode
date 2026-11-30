@@ -729,12 +729,10 @@ describe("Open Responses-compatible route", () => {
           { type: "text", text: "Before after", providerMetadata: { "openai-compatible": { itemId: "msg_1" } } },
         ])
         expect(response.events.map((event) => event.type)).toEqual([
-          "step-start",
           "text-start",
           "text-delta",
           "text-delta",
           "text-end",
-          "step-finish",
           "finish",
         ])
       }),

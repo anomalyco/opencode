@@ -279,7 +279,7 @@ const step = Effect.fnUntraced(function* (state: State, event: Event) {
   const events: LLMEvent[] = []
   switch (event.type) {
     case "message-start":
-      return [{ ...state, lifecycle: Lifecycle.stepStart(state.lifecycle, events) }, events] as const
+      return [{ ...state, lifecycle: Lifecycle.start(state.lifecycle) }, events] as const
     case "content-delta": {
       const id = String(event.index)
       const content = event.delta.message.content

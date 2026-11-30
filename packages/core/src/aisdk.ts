@@ -711,26 +711,23 @@ function metadataProviderOptions(input: ProviderMetadata | undefined): SharedV3P
 }
 
 function streamLanguage(language: LanguageModelV3, options: LanguageModelV3CallOptions, http?: HttpMiddleware) {
-  const state: StreamState = { step: 0, toolNames: {}, open: {} }
-  return Stream.concat(
-    Stream.make(LLMEvent.stepStart({ index: state.step })),
-    Stream.unwrap(
-      Effect.gen(function* () {
-        const context = yield* Effect.context<never>()
-        return yield* Effect.tryPromise({
-          try: () =>
-            http ? httpMiddleware.run({ http, context }, () => language.doStream(options)) : language.doStream(options),
-          catch: (error) => llmError(error, "request"),
-        })
-      }).pipe(
-        Effect.map((result) =>
-          Stream.fromReadableStream({
-            evaluate: () => result.stream,
-            onError: (error) => llmError(error, "read"),
-          }).pipe(
-            Stream.mapEffect((event) => streamPartEvents(state, event)),
-            Stream.flatMap((events) => Stream.fromIterable(events)),
-          ),
+  const state: StreamState = { toolNames: {}, open: {} }
+  return Stream.unwrap(
+    Effect.gen(function* () {
+      const context = yield* Effect.context<never>()
+      return yield* Effect.tryPromise({
+        try: () =>
+          http ? httpMiddleware.run({ http, context }, () => language.doStream(options)) : language.doStream(options),
+        catch: (error) => llmError(error, "request"),
+      })
+    }).pipe(
+      Effect.map((result) =>
+        Stream.fromReadableStream({
+          evaluate: () => result.stream,
+          onError: (error) => llmError(error, "read"),
+        }).pipe(
+          Stream.mapEffect((event) => streamPartEvents(state, event)),
+          Stream.flatMap((events) => Stream.fromIterable(events)),
         ),
       ),
     ),
@@ -740,7 +737,6 @@ function streamLanguage(language: LanguageModelV3, options: LanguageModelV3CallO
 type Fragment = "text" | "reasoning"
 
 type StreamState = {
-  step: number
   toolNames: Record<string, string>
   open: Partial<Record<Fragment, string>>
 }
@@ -840,15 +836,15 @@ function streamPartEvents(
           providerMetadata: providerMetadata(event.providerMetadata),
         }),
       ])
-    case "finish": {
-      const finish = {
-        reason: finishReason(event.finishReason),
-        raw: event.finishReason.raw,
-        usage: usage(event.usage),
-        providerMetadata: providerMetadata(event.providerMetadata),
-      }
-      return Effect.succeed([LLMEvent.stepFinish({ index: state.step++, ...finish }), LLMEvent.finish(finish)])
-    }
+    case "finish":
+      return Effect.succeed([
+        LLMEvent.finish({
+          reason: finishReason(event.finishReason),
+          raw: event.finishReason.raw,
+          usage: usage(event.usage),
+          providerMetadata: providerMetadata(event.providerMetadata),
+        }),
+      ])
     case "error":
       return Effect.fail(llmError(event.error, "read"))
   }

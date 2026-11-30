@@ -68,8 +68,7 @@ const providerRejected = (input: { readonly message: string }) =>
 const successfulTitle = () =>
   Stream.make(
     LLMEvent.textDelta({ id: "title", text: "Generated Title\n" }),
-    LLMEvent.stepFinish({
-      index: 0,
+    LLMEvent.finish({
       reason: "stop",
       usage: {
         inputTokens: 15,
@@ -79,9 +78,6 @@ const successfulTitle = () =>
         cacheWriteInputTokens: 2,
         reasoningTokens: 2,
       },
-    }),
-    LLMEvent.finish({
-      reason: "stop",
     }),
   )
 let titleStream: (request: LLMRequest) => Stream.Stream<LLMEvent, AIError> = successfulTitle

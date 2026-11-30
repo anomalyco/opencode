@@ -178,5 +178,4 @@ function expectUsage(response: LLMResponse) {
   expect(response.usage?.outputTokens).toBeGreaterThan(0)
   expect(response.usage?.reasoningTokens).toBeGreaterThan(0)
   expect(response.events.filter(LLMEvent.is.finish)).toHaveLength(1)
-  expect(response.events.filter(LLMEvent.is.stepFinish)).toHaveLength(1)
 }
