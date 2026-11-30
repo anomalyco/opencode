@@ -19116,6 +19116,9 @@
               "opencode_api": {
                 "type": "boolean"
               },
+              "mcp_resilience": {
+                "type": "boolean"
+              },
               "mcp_skills": {
                 "type": "boolean"
               },
