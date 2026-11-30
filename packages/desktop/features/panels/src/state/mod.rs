@@ -713,9 +713,9 @@ pub fn bottom_stored_open(host: &dyn PanelsHost) -> bool {
 /// Whether the side region and the bottom pane are on screen. The bottom pane can be stored
 /// open with no tab in it, which draws nothing: its first tab opens it.
 pub fn panes_shown(host: &dyn PanelsHost) -> (bool, bool) {
-    let bottom = bottom_stored_open(host)
+    let bottom = bottom_open(host)
         && resolve_side_region(host).is_some_and(|r| !r.pane_entries(SessionPane::Bottom).is_empty());
-    (side_stored_open(host), bottom)
+    (side_open(host), bottom)
 }
 
 /// A session's side state: a child session's is its root's (`PanelsHost::panel_root`).

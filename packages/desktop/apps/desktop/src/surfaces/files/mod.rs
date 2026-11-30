@@ -419,6 +419,18 @@ impl App {
         open_workspace_file_for_session(self, sid, path, preview, lines, steal_focus, tx);
     }
 
+    pub fn open_workspace_file_viewer(
+        &mut self,
+        sid: &str,
+        path: &str,
+        preview: bool,
+        lines: Option<(u32, u32)>,
+        steal_focus: bool,
+        tx: &mut Tx,
+    ) {
+        open_workspace_file_viewer(self, sid, path, preview, lines, steal_focus, tx);
+    }
+
     pub fn open_workspace_file_source(
         &mut self,
         sid: &str,

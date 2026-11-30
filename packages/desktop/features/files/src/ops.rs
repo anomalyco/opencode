@@ -385,6 +385,53 @@ pub fn open_workspace_file_for_session(
     open_workspace_file_in_viewer(host, sid, path, preview, lines, steal_focus, false, tx);
 }
 
+/// Opens `path` directly in the Files viewer (preserving Markdown/image/SVG/video/CSV/Office
+/// previews, while never bouncing to an isolated browser `oc-preview://` tab). Used for agent
+/// non-HTML `preview` requests so a normalized path can never mint a user-driven HTML preview.
+pub fn open_workspace_file_viewer(
+    host: &mut dyn FilesHost,
+    sid: &str,
+    path: &str,
+    preview: bool,
+    lines: Option<(u32, u32)>,
+    steal_focus: bool,
+    tx: &mut Tx,
+) {
+    open_workspace_file_in_viewer(host, sid, path, preview, lines, steal_focus, false, tx);
+}
+
+/// Prepares `path` in `sid` for a fresh agent preview open, mirroring `watch::reload` for videos
+/// and `file/renderer.tsx:666` (`files.sync(..., { force: true })`) for other files.
+/// Returns `true` when the caller should follow up with `read_file(host, sid, path, true)`
+/// after opening the tab (never `true` for videos or placeholder `Loading` docs with no read
+/// running yet).
+pub fn prepare_preview_reload(host: &mut dyn FilesHost, sid: &str, path: &str) -> bool {
+    if video::is_video(path) {
+        let pane = host.files_mut();
+        pane.reads.clear(sid, path);
+        pane.forget_video_auth(sid, path);
+        if let Some(ws) = pane.sessions.get_mut(sid) {
+            ws.videos.remove(path);
+            ws.docs.remove(path);
+        }
+        return false;
+    }
+    let pane = host.files_mut();
+    let running = pane.reads.running(sid, path);
+    let Some(ws) = pane.sessions.get_mut(sid) else {
+        return running;
+    };
+    let has_content = ws.docs.get(path).is_some_and(|d| d.content().has_content());
+    if ws
+        .docs
+        .get(path)
+        .is_some_and(|d| d.content().is_missing() || d.content().is_failed())
+    {
+        ws.invalidate_document(path);
+    }
+    has_content || running
+}
+
 /// Opens `path` directly in the Files code viewer in forced source mode (never bouncing back to
 /// the browser preview pane). Used by the browser preview menu's `"Show the file's code"` action.
 pub fn open_workspace_file_source(

@@ -9,6 +9,7 @@ mod exec;
 pub mod express;
 mod frames;
 mod hold;
+mod pending_previews;
 mod session;
 mod start_gate;
 mod suppression;
@@ -512,6 +513,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         let (cmd_changed, cmd_wake) =
             exec::poll_commands(att, app, now, &mut ref_counter, waker.clone(), tx);
         changed |= cmd_changed;
+        changed |= pending_previews::flush(att, app, tx);
         if let Some(w) = cmd_wake {
             earliest_wake = Some(earliest_wake.map_or(w, |cur| cur.min(w)));
         }

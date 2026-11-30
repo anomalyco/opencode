@@ -125,6 +125,7 @@ pub(super) struct SessionAttachment {
     pub heap_chunks: HashMap<u64, (String, bool)>,
     pub download_origins: HashMap<(u64, String), Vec<String>>,
     pub pending_close_tabs: Vec<u64>,
+    pub pending_previews: super::pending_previews::PendingPreviews,
     pub agent_tab_id: Option<String>,
     pub active_commands: Vec<ActiveCommand>,
     pub hold_touched: Vec<u64>,
@@ -166,6 +167,7 @@ impl SessionAttachment {
             heap_chunks: HashMap::new(),
             download_origins: HashMap::new(),
             pending_close_tabs: Vec::new(),
+            pending_previews: super::pending_previews::PendingPreviews::default(),
             agent_tab_id: None,
             active_commands: Vec::new(),
             hold_touched: Vec::new(),
@@ -186,6 +188,7 @@ impl SessionAttachment {
     /// Ends any active commands, traces, and CPU/heap profiling on session disposal so Chromium's
     /// browser-wide tracing controller never stays wedged.
     pub fn dispose_cleanup(&mut self, app: &mut App) {
+        let _ = self.pending_previews.step(super::pending_previews::PreviewEvent::Reset);
         let cmds = std::mem::take(&mut self.active_commands);
         for mut cmd in cmds {
             cmd.cancel_cleanup(self, app, None);
