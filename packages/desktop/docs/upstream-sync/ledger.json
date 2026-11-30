@@ -2,26 +2,26 @@
   "generated_at": "2026-11-30",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "8a949732e7e97f97e276b1961e9c7c9e91c1946b",
+  "upstream_head": "797fa27bc5227867fc32273fc0547d7d268a3136",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "a51dc1f5e1",
-  "post_1114_commit_count": 940,
-  "post_1114_in_ledger": 344,
-  "post_1114_skipped": 596,
+  "rune_desktop_head": "03a8f0857b",
+  "post_1114_commit_count": 942,
+  "post_1114_in_ledger": 345,
+  "post_1114_skipped": 597,
   "post_1114_skipped_breakdown": {
     "test-only": 44,
     "ci-bench-deps": 35,
-    "docs-site-data": 101,
+    "docs-site-data": 102,
     "tui-only": 36,
     "cli-acp-only": 20,
     "server-core-ai-codemode-internal": 360
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 365,
+  "total_ledger_rows": 366,
   "status_counts": {
     "have it": 269,
-    "not applicable": 94,
+    "not applicable": 95,
     "differs on purpose": 1,
     "partly": 1,
     "missing": 0
@@ -9183,6 +9183,30 @@
       "size": "XS",
       "status": "not applicable",
       "status_evidence": "Not applicable to Rune desktop: touches only server/core (packages/core/src/*, packages/server/src/handlers/shell.ts), packages/cli-rs, protocol schema (packages/protocol/{openapi.json,src/groups/shell.ts} adding ServiceUnavailableError 503 on POST /api/shell), and regenerated TS SDK declaredStatuses:[400,401,404,503] in packages/client/src/promise/generated/client.ts:2769 (0 app/ui/session-ui/gui-plugins/desktop hunks). Neither official desktop nor Rune desktop calls POST /api/shell (only GET/DELETE /api/shell and POST /api/session/{session}/shell), and Rune opencode-kit decodes HTTP 503 ServiceUnavailableError natively. [verified-hunks]",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-345",
+      "window": "post-1120",
+      "pr": 67250,
+      "sha": "797fa27bc5",
+      "title": "feat(core): ship recommended API by default and remove recommended_api flag",
+      "merged": "2026-11-30",
+      "packages": [
+        "core",
+        "schema",
+        "cli-rs",
+        "client"
+      ],
+      "main_files": [
+        "packages/client/src/promise/generated/types.ts"
+      ],
+      "summary": "Enables recommended API model selection by default in packages/core, removes the recommended_api flag from packages/schema/src/config/flag.ts, and regenerates OpenAPI/CLI/TS SDK types.",
+      "size": "XS",
+      "status": "not applicable",
+      "status_evidence": "Not applicable to Rune desktop: server-side packages/core/src/{models-dev,plugin/models-dev,plugin/provider/openai-subscription-models}.ts, packages/schema/src/config/flag.ts, and regenerated OpenAPI/CLI/TS SDK types only (0 app/ui/session-ui/gui-plugins/desktop hunks); Rune desktop has 0 recommended_api flag references and renders whatever model metadata the server returns.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
