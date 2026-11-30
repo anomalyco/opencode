@@ -79,17 +79,20 @@ export async function createAcpFixture(
     root,
     home,
     llm: { requests },
-    spawn() {
+    spawn(env: Record<string, string | undefined> = {}) {
       const acp = spawnAcp({
-        env: isolatedEnv(root, {
-          USERPROFILE: root,
-          OPENCODE_CONFIG: undefined,
-          OPENCODE_CONFIG_CONTENT: undefined,
-          OPENCODE_DISABLE_AUTOUPDATE: "true",
-          OPENCODE_MODELS_PATH: models,
-          // The scripted model calls read and shell directly, which full_codemode moves inside execute.
-          OPENCODE_FLAGS: "-full_codemode",
-        }),
+        env: {
+          ...isolatedEnv(root, {
+            USERPROFILE: root,
+            OPENCODE_CONFIG: undefined,
+            OPENCODE_CONFIG_CONTENT: undefined,
+            OPENCODE_DISABLE_AUTOUPDATE: "true",
+            OPENCODE_MODELS_PATH: models,
+            // The scripted model calls read and shell directly, which full_codemode moves inside execute.
+            OPENCODE_FLAGS: "-full_codemode",
+          }),
+          ...env,
+        },
       })
       processes.add(acp)
       return acp

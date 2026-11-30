@@ -7,6 +7,7 @@ import { TokenUsage } from "@opencode/schema/token-usage"
 import { ACPChild } from "./child"
 import { ACPCompaction } from "./compaction"
 import { ACPError } from "./error"
+import { ACPPlan } from "./plan"
 import {
   completedToolUpdate,
   errorToolUpdate,
@@ -28,6 +29,7 @@ export type TurnContext = {
   readonly start?: TurnStart
   readonly childUpdates: boolean
   readonly compaction: boolean
+  readonly plan: boolean
 }
 
 type Tool = {
@@ -398,6 +400,7 @@ function sessionEvent(state: TurnState, event: OpenCodeEvent, ctx: TurnContext, 
       const tool = state.tools.get(key) ?? newTool(event.data.sessionID, event.data.id)
       // A shell moved to the background reports its end through a notice that wakes the session.
       const shellID = event.data.metadata?.status === "running" ? event.data.metadata.shellID : undefined
+      const plan = tool.name === "todowrite" && ctx.plan ? ACPPlan.update(sessionID, event.data.metadata) : undefined
       return {
         state: {
           ...state,
@@ -407,20 +410,23 @@ function sessionEvent(state: TurnState, event: OpenCodeEvent, ctx: TurnContext, 
             ? { shells: new Map(state.shells).set(shellID, undefined) }
             : {}),
         },
-        outputs: send({
-          sessionUpdate: "tool_call_update",
-          ...completedToolUpdate({
-            toolCallId: event.data.id,
-            toolName: tool.name,
-            input: tool.input,
-            metadata: event.data.metadata,
-            content: event.data.content,
-            cwd: ctx.cwd,
-          }),
-        }).map((output) => ({
-          ...output,
-          diff: { toolName: tool.name, input: tool.input, metadata: event.data.metadata },
-        })),
+        outputs: [
+          ...send({
+            sessionUpdate: "tool_call_update",
+            ...completedToolUpdate({
+              toolCallId: event.data.id,
+              toolName: tool.name,
+              input: tool.input,
+              metadata: event.data.metadata,
+              content: event.data.content,
+              cwd: ctx.cwd,
+            }),
+          }).map((output) => ({
+            ...output,
+            diff: { toolName: tool.name, input: tool.input, metadata: event.data.metadata },
+          })),
+          ...(plan ? send(plan) : []),
+        ],
       }
     }
     case "session.tool.failed": {

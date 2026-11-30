@@ -33,6 +33,7 @@ const ctx: ACPTranslate.TurnContext = {
   start: { type: "input", id: SessionMessage.ID.make("msg_input") },
   childUpdates: false,
   compaction: false,
+  plan: false,
 }
 const decodeEvent = Schema.decodeUnknownSync(OpenCodeEvent)
 const decodeMessage = Schema.decodeUnknownSync(SessionMessage.Info)
@@ -68,6 +69,13 @@ const compactionMessage = (input: Record<string, unknown>) => ({
   time: { created: 1 },
   ...input,
 })
+
+const todos = [
+  { content: "First", status: "pending" },
+  { content: "Second", status: "in_progress" },
+  { content: "Third", status: "completed" },
+  { content: "Dropped", status: "cancelled" },
+]
 
 type Row = {
   readonly name: string
@@ -242,6 +250,87 @@ const rows: Row[] = [
           content: [{ type: "content", content: { type: "text", text: "done" } }],
           rawOutput: { metadata: { exit: 0 } },
         },
+      ],
+    },
+  },
+  {
+    name: "emits a plan update when todowrite succeeds and the client supports plans",
+    ctx: { plan: true },
+    events: live(
+      toolStarted(root, "call_todo", "todowrite"),
+      toolCalled(root, "call_todo", { todos }),
+      toolSucceeded(root, "call_todo", { todos }, "Todos updated"),
+    ),
+    expected: {
+      updates: [
+        { sessionUpdate: "tool_call", toolCallId: "call_todo", name: "todowrite", status: "pending", kind: "other" },
+        { sessionUpdate: "tool_call_update", status: "in_progress" },
+        {
+          sessionUpdate: "tool_call_update",
+          status: "completed",
+          content: [{ type: "content", content: { type: "text", text: "Todos updated" } }],
+          rawOutput: { metadata: { todos } },
+        },
+        {
+          sessionUpdate: "plan_update",
+          plan: {
+            type: "items",
+            planId: root,
+            entries: [
+              { content: "First", priority: "medium", status: "pending" },
+              { content: "Second", priority: "medium", status: "in_progress" },
+              { content: "Third", priority: "medium", status: "completed" },
+            ],
+          },
+        },
+      ],
+    },
+  },
+  {
+    name: "emits an empty plan when todowrite clears the list",
+    ctx: { plan: true },
+    events: live(
+      toolStarted(root, "call_todo", "todowrite"),
+      toolCalled(root, "call_todo", { todos: [] }),
+      toolSucceeded(root, "call_todo", { todos: [] }, "Todos cleared"),
+    ),
+    expected: {
+      updates: [
+        { sessionUpdate: "tool_call" },
+        { sessionUpdate: "tool_call_update", status: "in_progress" },
+        { sessionUpdate: "tool_call_update", status: "completed" },
+        { sessionUpdate: "plan_update", plan: { type: "items", planId: root, entries: [] } },
+      ],
+    },
+  },
+  {
+    name: "does not emit a plan update when the client lacks the capability",
+    events: live(
+      toolStarted(root, "call_todo", "todowrite"),
+      toolCalled(root, "call_todo", { todos }),
+      toolSucceeded(root, "call_todo", { todos }, "Todos updated"),
+    ),
+    expected: {
+      updates: [
+        { sessionUpdate: "tool_call" },
+        { sessionUpdate: "tool_call_update", status: "in_progress" },
+        { sessionUpdate: "tool_call_update", status: "completed" },
+      ],
+    },
+  },
+  {
+    name: "does not emit a plan update when todowrite metadata is malformed",
+    ctx: { plan: true },
+    events: live(
+      toolStarted(root, "call_todo", "todowrite"),
+      toolCalled(root, "call_todo", { todos }),
+      toolSucceeded(root, "call_todo", { todos: "not a list" }, "Todos updated"),
+    ),
+    expected: {
+      updates: [
+        { sessionUpdate: "tool_call" },
+        { sessionUpdate: "tool_call_update", status: "in_progress" },
+        { sessionUpdate: "tool_call_update", status: "completed" },
       ],
     },
   },
@@ -577,6 +666,75 @@ const rows: Row[] = [
     },
   },
   {
+    name: "replays a completed todowrite as a plan update when the client supports plans",
+    ctx: { plan: true },
+    messages: [
+      assistantMessage("msg_todo", {
+        content: [
+          {
+            type: "tool",
+            id: "call_todo",
+            name: "todowrite",
+            time: { created: 2, completed: 3 },
+            state: {
+              status: "completed",
+              input: { todos },
+              metadata: { todos },
+              content: [{ type: "text", text: "Todos updated" }],
+            },
+          },
+        ],
+      }),
+    ],
+    expected: {
+      updates: [
+        { sessionUpdate: "tool_call", toolCallId: "call_todo", name: "todowrite", status: "pending", kind: "other" },
+        {
+          sessionUpdate: "tool_call_update",
+          status: "completed",
+          content: [{ type: "content", content: { type: "text", text: "Todos updated" } }],
+          rawOutput: { metadata: { todos } },
+        },
+        {
+          sessionUpdate: "plan_update",
+          plan: {
+            type: "items",
+            planId: root,
+            entries: [
+              { content: "First", priority: "medium", status: "pending" },
+              { content: "Second", priority: "medium", status: "in_progress" },
+              { content: "Third", priority: "medium", status: "completed" },
+            ],
+          },
+        },
+      ],
+    },
+  },
+  {
+    name: "replays a completed todowrite without a plan update when the client lacks the capability",
+    messages: [
+      assistantMessage("msg_todo", {
+        content: [
+          {
+            type: "tool",
+            id: "call_todo",
+            name: "todowrite",
+            time: { created: 2, completed: 3 },
+            state: {
+              status: "completed",
+              input: { todos },
+              metadata: { todos },
+              content: [{ type: "text", text: "Todos updated" }],
+            },
+          },
+        ],
+      }),
+    ],
+    expected: {
+      updates: [{ sessionUpdate: "tool_call" }, { sessionUpdate: "tool_call_update", status: "completed" }],
+    },
+  },
+  {
     name: "keeps a background shell pending after its turn ends",
     events: live(...backgroundShell(root, "sh_bg"), succeeded(root)),
     expected: { terminal: "succeeded", pending: true },
@@ -663,10 +821,11 @@ function translate(row: Row) {
       childSessionUpdates: context.childUpdates,
       formElicitation: false,
       compaction: context.compaction,
+      plan: context.plan,
     }
     return {
       updates: row.messages.flatMap((message) => [
-        ...ACPReplay.updates(decodeMessage(message), context.cwd, capabilities),
+        ...ACPReplay.updates(decodeMessage(message), context.cwd, capabilities, context.sessionID),
       ]),
     }
   }

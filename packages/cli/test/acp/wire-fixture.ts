@@ -180,6 +180,7 @@ export type InitializeOptions = {
   readonly terminalAuth?: boolean
   readonly elicitation?: boolean
   readonly compaction?: CompactionCapabilities | null
+  readonly plan?: boolean
 }
 
 const testModel = {
@@ -553,6 +554,7 @@ export async function startWire(options: WireOptions = {}) {
       clientCapabilities: {
         ...(capabilities.elicitation ? { elicitation: { form: {} } } : {}),
         ...(capabilities.compaction !== undefined ? { session: { compaction: capabilities.compaction } } : {}),
+        ...(capabilities.plan ? { plan: {} } : {}),
         _meta: {
           ...(capabilities.childSessionUpdates ? { "opencode/child-session-updates": true } : {}),
           ...(capabilities.terminalAuth ? { "terminal-auth": true } : {}),

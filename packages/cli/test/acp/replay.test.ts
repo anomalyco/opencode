@@ -4,6 +4,12 @@ import path from "node:path"
 import { tmpdir } from "../fixture/tmpdir"
 import { assistantMessage, fileDiff, makeSession, startWire } from "./wire-fixture"
 
+const todos = [
+  { content: "First", status: "pending" },
+  { content: "Second", status: "in_progress" },
+  { content: "Third", status: "completed" },
+]
+
 describe("acp session replay over the wire", () => {
   test("replays user, text, reasoning, and tool messages in order on session/load", async () => {
     await using dir = await tmpdir()
@@ -31,6 +37,8 @@ describe("acp session replay over the wire", () => {
       "tool_call",
       "tool_call_update",
       "tool_call",
+      "tool_call",
+      "tool_call_update",
       "tool_call",
       "tool_call_update",
     ])
@@ -73,6 +81,57 @@ describe("acp session replay over the wire", () => {
         { type: "content", content: { type: "text", text: "edited" } },
         { type: "diff", path: edited, oldText: "one\r\ntwo\r\n", newText: "one\r\nthree\r\n" },
       ],
+    })
+    expect(updates[15]?.update).toMatchObject({
+      toolCallId: "call_todo",
+      status: "completed",
+      content: [{ type: "content", content: { type: "text", text: "Todos updated" } }],
+      rawOutput: { metadata: { todos } },
+    })
+  })
+
+  test("replays a completed todowrite as a plan update when the client supports plans", async () => {
+    await using dir = await tmpdir()
+    const edited = path.resolve(dir.path, "edited.ts")
+    await Bun.write(edited, "one\r\nthree\r\n")
+    await using acp = await startWire()
+    acp.server.sessions.set("ses_replay", makeSession("ses_replay"))
+    acp.server.messages.set("ses_replay", replayFixtureMessages(edited))
+    await acp.initialize({ plan: true })
+
+    await acp.request("session/load", { cwd: "/workspace", sessionId: "ses_replay", mcpServers: [] })
+
+    const updates = acp.updates.filter((item) => item.update.sessionUpdate !== "available_commands_update")
+    expect(updates.map((item) => item.update.sessionUpdate)).toEqual([
+      "user_message_chunk",
+      "user_message_chunk",
+      "user_message_chunk",
+      "agent_message_chunk",
+      "agent_thought_chunk",
+      "tool_call",
+      "tool_call_update",
+      "tool_call",
+      "tool_call_update",
+      "tool_call",
+      "tool_call_update",
+      "tool_call",
+      "tool_call",
+      "tool_call_update",
+      "tool_call",
+      "tool_call_update",
+      "plan_update",
+    ])
+    expect(updates.at(-1)?.update).toMatchObject({
+      sessionUpdate: "plan_update",
+      plan: {
+        type: "items",
+        planId: "ses_replay",
+        entries: [
+          { content: "First", priority: "medium", status: "pending" },
+          { content: "Second", priority: "medium", status: "in_progress" },
+          { content: "Third", priority: "medium", status: "completed" },
+        ],
+      },
     })
   })
 })
@@ -146,6 +205,18 @@ function replayFixtureMessages(edited: string): Array<typeof SessionMessage.Info
             input: { path: edited, oldString: "two", newString: "three" },
             metadata: { files: [fileDiff(edited, "one\r\ntwo\r\n", "one\r\nthree\r\n")] },
             content: [{ type: "text", text: "edited" }],
+          },
+        },
+        {
+          type: "tool",
+          id: "call_todo",
+          name: "todowrite",
+          time: { created: 2, completed: 3 },
+          state: {
+            status: "completed",
+            input: { todos },
+            metadata: { todos },
+            content: [{ type: "text", text: "Todos updated" }],
           },
         },
       ],

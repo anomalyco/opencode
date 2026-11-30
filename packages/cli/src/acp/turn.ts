@@ -415,6 +415,7 @@ export const make = Effect.fnUntraced(function* (input: {
           start: prompt.start,
           childUpdates: capabilities.childSessionUpdates,
           compaction: capabilities.compaction,
+          plan: capabilities.plan,
         },
         state,
       ),

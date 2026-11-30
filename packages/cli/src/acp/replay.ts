@@ -8,6 +8,7 @@ import { ACPCompaction } from "./compaction"
 import type { ACPConnection } from "./connection"
 import { partsToContentChunks } from "./content"
 import { ACPPermission } from "./permission"
+import { ACPPlan } from "./plan"
 import type { Attached } from "./sessions"
 import { ACPTranslate } from "./translate"
 import { completedToolUpdate, errorToolUpdate, pendingToolCall, runningToolUpdate } from "./tool"
@@ -29,7 +30,7 @@ export function history(
   ).pipe(
     Stream.runForEach((message) =>
       Effect.forEach(
-        updates(message, attached.cwd, capabilities),
+        updates(message, attached.cwd, capabilities, attached.id),
         (update) =>
           ACPPermission.withCompletedDiffs(update, completedSource(message, update), attached.cwd).pipe(
             Effect.flatMap((enriched) => connection.sessionUpdate({ sessionId: attached.id, update: enriched })),
@@ -40,7 +41,12 @@ export function history(
   )
 }
 
-export function updates(message: SessionMessage.Info, cwd: string, capabilities: Capabilities): SessionUpdate[] {
+export function updates(
+  message: SessionMessage.Info,
+  cwd: string,
+  capabilities: Capabilities,
+  sessionID: string,
+): SessionUpdate[] {
   if (message.type === "user")
     return [
       { sessionUpdate: "user_message_chunk", messageId: message.id, content: { type: "text", text: message.text } },
@@ -83,7 +89,9 @@ export function updates(message: SessionMessage.Info, cwd: string, capabilities:
       }),
     }
     switch (part.state.status) {
-      case "completed":
+      case "completed": {
+        const plan =
+          part.name === "todowrite" && capabilities.plan ? ACPPlan.update(sessionID, part.state.metadata) : undefined
         return [
           call,
           {
@@ -97,7 +105,9 @@ export function updates(message: SessionMessage.Info, cwd: string, capabilities:
               cwd,
             }),
           },
+          ...(plan ? [plan] : []),
         ]
+      }
       case "running":
         return [
           call,
