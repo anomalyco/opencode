@@ -59,11 +59,13 @@ struct RowSettings {
     tps: bool,
     turn_tokens: Option<TurnTokens>,
     image_preview: bool,
+    /// The `rich_media` flag.
+    rich_media: bool,
     hide_thinking: bool,
 }
 
 impl RowSettings {
-    fn read(config: &Resolved) -> Self {
+    fn read(config: &Resolved, rich_media: bool) -> Self {
         let session = config.info.session.clone().unwrap_or_default();
         Self {
             conceal: session.markdown.unwrap_or(MarkdownMode::Rendered) == MarkdownMode::Rendered,
@@ -74,7 +76,8 @@ impl RowSettings {
                 .as_ref()
                 .and_then(|debug| debug.turn_tokens)
                 .filter(|tokens| *tokens != TurnTokens::Enabled(false)),
-            image_preview: session.image_preview.unwrap_or(false),
+            image_preview: crate::media::transcript_media(&config.info, rich_media),
+            rich_media,
             hide_thinking: session.thinking.unwrap_or(Visibility::Hide) == Visibility::Hide,
         }
     }
@@ -391,6 +394,7 @@ impl Transcript {
             // The rows are a plain column (no grow, auto margin, or percent height), so a frame lays out only the rows
             // that changed.
             .layout_mode(LayoutMode::List);
+        crate::media::Media::watch_scroll(tui, &scroll);
         let hint = Text::new(app, "Loading session history…").fg(theme.text.feedback.info.base).visible(false);
         let status = View::new(app).row().height(1).shrink(0.0).justify(Justify::End).child(&hint);
         let root = View::new(app).column().grow(1.0).basis(Length::Auto).min_height(0).child(&scroll).child(&status);
@@ -412,7 +416,10 @@ impl Transcript {
             claims: crate::plugins::host::tool_claims(tui),
             groups: grouping::Settings::new(&tui.settings.info()),
             toggles: Toggles::default(),
-            model: RefCell::new(Model { settings: RowSettings::read(&tui.config()), ..Model::default() }),
+            model: RefCell::new(Model {
+                settings: RowSettings::read(&tui.config(), tui.rich_media()),
+                ..Model::default()
+            }),
             look: RefCell::new(Look { paint: Rc::new(Paint::new(theme)), keys: (u64::MAX, Rc::default()) }),
             rows: RefCell::default(),
             find_pinned: RefCell::default(),
@@ -1173,7 +1180,7 @@ impl Inner {
     fn install(&self, tui: &Tui) {
         let weak = self.this.clone();
         let settings = tui.settings.subscribe(bind!(weak, |inner, tui| {
-            let view = RowSettings::read(&tui.config());
+            let view = RowSettings::read(&tui.config(), tui.rich_media());
             let before = std::mem::replace(&mut inner.model.borrow_mut().settings, view);
             let groups = inner.groups.read(&tui.settings.info());
             if before.hide_thinking != view.hide_thinking {
@@ -1639,6 +1646,7 @@ impl Inner {
             keys,
             directory: info.map(|info| info.location.directory.as_str()),
             image_preview: view.image_preview,
+            rich_media: view.rich_media,
             session: visible.session,
             agents: catalogs.and_then(|data| data.agent.as_deref()).unwrap_or_default(),
             models: catalogs.and_then(|data| data.model.as_deref()).unwrap_or_default(),
@@ -2109,7 +2117,10 @@ pub struct Context<'a> {
     pub tps: bool,
     /// `debug.turn_tokens` is `verbose`.
     pub verbose_tokens: bool,
+    /// Whether the transcript shows images, and with rich media the files tools return (`useTranscriptMedia`).
     pub image_preview: bool,
+    /// The `rich_media` flag: images and videos show as media tiles.
+    pub rich_media: bool,
     pub directory: Option<&'a str>,
     pub mode: ThemeMode,
     pub width: u16,

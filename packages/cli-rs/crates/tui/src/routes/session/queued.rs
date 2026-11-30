@@ -34,6 +34,11 @@ fn users<'a>(state: &'a State, session: &SessionID) -> impl Iterator<Item = &'a 
     })
 }
 
+/// The ids of the queued user prompts (`queuedPrompts`).
+pub fn queued_ids(state: &State, session: &SessionID) -> std::collections::HashSet<String> {
+    users(state, session).map(|user| user.id.0.clone()).collect()
+}
+
 /// The delivery of a pending user prompt (`pendingDelivery`).
 pub fn delivery(state: &State, session: &SessionID, message: &str) -> Option<SessionInboxDelivery> {
     state.pending(session).iter().find_map(|item| match item {
