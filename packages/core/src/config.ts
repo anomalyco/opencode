@@ -616,6 +616,32 @@ export const layer = (options?: Options) =>
     }),
   )
 
+/** The provider key this document already uses, so a model edit lands in the same block the reader keeps. */
+function providerRoot(text: string, providerID: string) {
+  const parsed: unknown = parse(text, [], { allowTrailingComma: true })
+  if (typeof parsed !== "object" || parsed === null) return "providers"
+  const record = parsed as Record<string, unknown>
+  for (const key of ["provider", "providers"] as const) {
+    const value = record[key]
+    if (typeof value === "object" && value !== null && Object.hasOwn(value, providerID)) return key
+  }
+  return "providers"
+}
+
+/** The value at a path in a JSONC document, or undefined when a step is missing or not an object. */
+function member(text: string, keys: readonly string[]): unknown {
+  let value: unknown = parse(text, [], { allowTrailingComma: true })
+  for (const key of keys) {
+    if (typeof value !== "object" || value === null) return undefined
+    value = (value as Record<string, unknown>)[key]
+  }
+  return value
+}
+
+function empty(value: unknown) {
+  return typeof value === "object" && value !== null && !Array.isArray(value) && Object.keys(value).length === 0
+}
+
 export function configured(options?: Options) {
   return makeLocationNode({
     service: Service,
@@ -638,19 +664,42 @@ export const node = configured()
 
 function applyPatch(text: string, patch: Patch) {
   const withShell = patch.shell !== undefined ? editConfigJson(text, ["shell"], patch.shell ?? undefined) : text
+  const withProviders = applyProviderPatch(withShell, patch.providers)
   const withAgents = patch.agents
     ? Object.entries(patch.agents).reduce(
         (current, [id, agent]) =>
           agent.model === undefined ? current : applyAgentModelPatch(current, id, agent.model),
-        withShell,
+        withProviders,
       )
-    : withShell
+    : withProviders
   const withMcpApps =
     patch.experimental?.mcp_apps === undefined
       ? withAgents
       : editConfigJson(withAgents, ["experimental", "mcp_apps"], patch.experimental.mcp_apps ?? undefined)
   if (patch.experimental?.env_secrets === undefined) return withMcpApps
   return editConfigJson(withMcpApps, ["experimental", "env_secrets"], patch.experimental.env_secrets ?? undefined)
+}
+
+function applyProviderPatch(text: string, providers: Patch["providers"]) {
+  let edited = text
+  for (const providerID of Object.keys(providers ?? {})) {
+    const provider = providers?.[providerID]
+    if (!provider) continue
+    const root = providerRoot(edited, providerID)
+    const providerBefore = member(edited, [root, providerID])
+    const modelsBefore = member(edited, [root, providerID, "models"])
+    for (const modelID of Object.keys(provider.models)) {
+      edited = editConfigJson(edited, [root, providerID, "models", modelID], provider.models[modelID] ?? undefined)
+    }
+    // Removing the last model leaves the containers it alone filled. Drop them, so the file does not keep
+    // empty `models`, provider and root blocks the user never wrote.
+    if (empty(modelsBefore) || !empty(member(edited, [root, providerID, "models"]))) continue
+    edited = editConfigJson(edited, [root, providerID, "models"], undefined)
+    if (empty(providerBefore) || !empty(member(edited, [root, providerID]))) continue
+    edited = editConfigJson(edited, [root, providerID], undefined)
+    if (empty(member(edited, [root]))) edited = editConfigJson(edited, [root], undefined)
+  }
+  return edited
 }
 
 function applyAgentModelPatch(text: string, id: string, model: string | null) {

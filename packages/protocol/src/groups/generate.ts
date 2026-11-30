@@ -27,6 +27,9 @@ const textContract = {
   payload: Schema.Struct({
     prompt: Schema.String,
     model: Model.Ref.pipe(Schema.optional),
+    maxTokens: Schema.Int.check(Schema.isGreaterThan(0)).pipe(Schema.optional).annotate({
+      description: "Upper bound on the generated tokens, for callers that only need proof the model answers",
+    }),
   }),
   success: Schema.Struct({
     data: Schema.Struct({ text: Schema.String }),

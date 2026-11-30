@@ -129,13 +129,23 @@ const AgentPatch = Schema.Struct({
   model: Schema.NullOr(ConfigModel.Short).pipe(optional),
 })
 
+// A model entry decodes from the same schema as a config document, and `null` removes it from the provider's `models`.
+const ProvidersPatch = Schema.Record(
+  Schema.String,
+  Schema.Struct({
+    models: Schema.Record(Schema.String, Schema.NullOr(Schema.toEncoded(ConfigProvider.ModelConfig))),
+  }),
+).annotate({ identifier: "Config.Patch.Providers" })
+
 export const Patch = Schema.Struct({
+  // An absent key leaves the document's value alone; `null` removes it.
   shell: Schema.NullOr(Schema.String).pipe(optional),
   agents: Schema.Record(Schema.NonEmptyString, AgentPatch).pipe(optional),
   experimental: Schema.Struct({
     mcp_apps: Schema.NullOr(Schema.Boolean).pipe(optional),
     env_secrets: Schema.NullOr(Schema.Boolean).pipe(optional),
   }).pipe(optional),
+  providers: ProvidersPatch.pipe(optional),
 }).annotate({ identifier: "Config.Patch" })
 export interface Patch extends Schema.Schema.Type<typeof Patch> {}
 

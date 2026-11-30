@@ -32,6 +32,8 @@ import { ModelRetry } from "./model-retry.js"
 export interface TextInput {
   readonly prompt: string
   readonly model?: Model.Ref
+  /** Upper bound on the generated tokens, for callers that only need proof the model answers. */
+  readonly maxTokens?: number
 }
 
 export interface VideoInput {
@@ -156,6 +158,7 @@ export const layer = Layer.effect(
           ai.request({
             model: resolved.model,
             prompt: input.prompt,
+            ...(input.maxTokens === undefined ? {} : { maxTokens: input.maxTokens }),
             // Gateways require session attribution even for a stateless call; no Session is stored.
             http: { headers: { "x-opencode-session": SessionID.create() } },
           }),

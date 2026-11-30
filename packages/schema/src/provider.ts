@@ -116,6 +116,13 @@ export const Request = Schema.Struct({
   body: Schema.Record(Schema.String, Schema.Any),
 }).annotate({ identifier: "Provider.Request" })
 
+/** A model the provider's own API lists, before OpenCode resolves it against the catalog and config. */
+export const RemoteModel = Schema.Struct({
+  id: Schema.String,
+  name: Schema.optional(Schema.String),
+}).annotate({ identifier: "Provider.RemoteModel" })
+export interface RemoteModel extends Schema.Schema.Type<typeof RemoteModel> {}
+
 export interface Info extends Schema.Schema.Type<typeof Info> {}
 export const Info = Schema.Struct({
   id: ID,

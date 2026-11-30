@@ -321,6 +321,8 @@ import type {
   ExperimentalMachineFileReadOutput,
   ExperimentalMachineFileListInput,
   ExperimentalMachineFileListOutput,
+  ExperimentalProviderModelsInput,
+  ExperimentalProviderModelsOutput,
   ExperimentalPushGetOutput,
   ExperimentalPushDeviceRegisterInput,
   ExperimentalPushDeviceRegisterOutput,
@@ -1281,7 +1283,7 @@ export function make(options: ClientOptions) {
             {
               method: "POST",
               path: `/api/experimental/generate/text`,
-              body: { prompt: input["prompt"], model: input["model"] },
+              body: { prompt: input["prompt"], model: input["model"], maxTokens: input["maxTokens"] },
               successStatus: 200,
               declaredStatuses: [400, 401, 404, 422, 502, 503],
               empty: false,
@@ -2126,6 +2128,20 @@ export function make(options: ClientOptions) {
             ).then((value) => value.data),
         },
       },
+      provider: {
+        models: (input: ExperimentalProviderModelsInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalProviderModelsOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/provider/${encodeURIComponent(input.providerID)}/models`,
+              query: { location: input["location"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 422, 502],
+              empty: false,
+            },
+            requestOptions,
+          ),
+      },
       push: {
         get: (requestOptions?: RequestOptions) =>
           request<{ readonly data: ExperimentalPushGetOutput }>(
@@ -2357,7 +2373,12 @@ export function make(options: ClientOptions) {
             {
               method: "PATCH",
               path: `/api/experimental/config`,
-              body: { shell: input?.["shell"], agents: input?.["agents"], experimental: input?.["experimental"] },
+              body: {
+                shell: input?.["shell"],
+                agents: input?.["agents"],
+                experimental: input?.["experimental"],
+                providers: input?.["providers"],
+              },
               successStatus: 204,
               declaredStatuses: [400, 401, 404],
               empty: true,

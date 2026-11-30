@@ -72,7 +72,7 @@ export const Reasoning = Schema.Union([
 ]).annotate({ identifier: "Config.Model.Reasoning" })
 export type Reasoning = typeof Reasoning.Type
 
-class ModelConfig extends Schema.Class<ModelConfig>("Config.Model")({
+export class ModelConfig extends Schema.Class<ModelConfig>("Config.Model")({
   modelID: ID.pipe(optional),
   type: Type.pipe(optional),
   family: Family.pipe(optional),

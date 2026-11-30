@@ -2,6 +2,7 @@ import path from "path"
 import fs from "fs/promises"
 import { describe, expect, test } from "bun:test"
 import { Duration, Arbitrary, Clock, Context, Effect, Fiber, Layer, Logger, Schema, Stream, Tracer } from "effect"
+import { parse } from "jsonc-parser"
 import { TestClock } from "effect/testing"
 import { Config } from "@opencode/core/config"
 import { ConfigDiscovery } from "@opencode/core/config/discovery"
@@ -1955,6 +1956,84 @@ describe("Config", () => {
           }).pipe(Effect.provide(testLayer(tmp.path)))
         }),
       ),
+    ),
+  )
+
+  it.live("writes provider models into the config document that lists the provider", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) => {
+        const global = path.join(tmp.path, "global")
+        const project = path.join(tmp.path, "project")
+        const file = path.join(global, "opencode.jsonc")
+        // The legacy `provider` key and the comment around it must survive a model-only patch.
+        const contents = `{
+  // keep this comment
+  "provider": {
+    "local": {
+      "npm": "@ai-sdk/openai-compatible",
+      "models": {
+        "one": { "name": "One" }
+      }
+    }
+  }
+}
+`
+        return Effect.promise(async () => {
+          await fs.mkdir(global, { recursive: true })
+          await fs.mkdir(project, { recursive: true })
+          await fs.writeFile(file, contents)
+        }).pipe(
+          Effect.andThen(
+            Effect.gen(function* () {
+              const config = yield* Config.Service
+              yield* config.update!({ providers: { local: { models: { two: { name: "Two" } } } } })
+
+              const added = yield* Effect.promise(() => fs.readFile(file, "utf8"))
+              expect(added).toContain("// keep this comment")
+              expect(parse(added).provider.local.models).toEqual({ one: { name: "One" }, two: { name: "Two" } })
+
+              yield* config.update!({ providers: { local: { models: { two: null } } } })
+              const removed = yield* Effect.promise(() => fs.readFile(file, "utf8"))
+              expect(removed).toContain("// keep this comment")
+              expect(parse(removed)).toEqual(parse(contents))
+            }).pipe(Effect.provide(testLayer(project, global))),
+          ),
+        )
+      }),
+    ),
+  )
+
+  it.live("adds the native providers block for a provider the config does not list and prunes it again", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) => {
+        const global = path.join(tmp.path, "global")
+        const project = path.join(tmp.path, "project")
+        const file = path.join(global, "opencode.json")
+        const contents = `{\n  "shell": "bash"\n}\n`
+        return Effect.promise(async () => {
+          await fs.mkdir(global, { recursive: true })
+          await fs.mkdir(project, { recursive: true })
+          await fs.writeFile(file, contents)
+        }).pipe(
+          Effect.andThen(
+            Effect.gen(function* () {
+              const config = yield* Config.Service
+              yield* config.update!({ providers: { zhipuai: { models: { "glm-4.5": {} } } } })
+              expect(JSON.parse(yield* Effect.promise(() => fs.readFile(file, "utf8")))).toEqual({
+                shell: "bash",
+                providers: { zhipuai: { models: { "glm-4.5": {} } } },
+              })
+
+              // Removing the only model drops the scaffolding this patch created, not just the model key.
+              yield* config.update!({ providers: { zhipuai: { models: { "glm-4.5": null } } } })
+              expect(yield* Effect.promise(() => fs.readFile(file, "utf8"))).toBe(contents)
+
+              yield* config.update!({ shell: null })
+              expect(JSON.parse(yield* Effect.promise(() => fs.readFile(file, "utf8")))).toEqual({})
+            }).pipe(Effect.provide(testLayer(project, global))),
+          ),
+        )
+      }),
     ),
   )
 
