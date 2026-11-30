@@ -13,6 +13,7 @@ use psychoscript_mobile::{GpuCanvasState, Program, gpu_fail_devices};
 use serde_json::json;
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
 use std::time::{Duration, Instant};
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
 use widget_mobile::ShaderCanvas;
 use widget_wire::Post;
 
