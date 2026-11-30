@@ -8,7 +8,7 @@ import {
   type ToolOutput as ToolOutputType,
   type ToolResultValue as ToolResultValueType,
 } from "./schema/index.js"
-import { type Tool } from "./tool.js"
+import { compiled, project, type Tool } from "./tool.js"
 
 export interface ToolSettlement {
   readonly result: ToolResultValueType
@@ -56,8 +56,9 @@ export const runTools = (tools: ReadonlyArray<Tool>, calls: ReadonlyArray<Pendin
     { concurrency: "unbounded" },
   )
 
-const decodeAndExecute = (tool: Tool, call: ToolCallPart): Effect.Effect<ToolSettlement, ToolFailure> =>
-  tool._decode(call.input).pipe(
+const decodeAndExecute = (tool: Tool, call: ToolCallPart): Effect.Effect<ToolSettlement, ToolFailure> => {
+  const codecs = compiled(tool)
+  return codecs.decode(call.input).pipe(
     Effect.mapError((error) => new ToolFailure({ message: `Invalid tool input: ${error.message}` })),
     Effect.flatMap((decoded) =>
       tool.execute!(decoded, {
@@ -66,7 +67,7 @@ const decodeAndExecute = (tool: Tool, call: ToolCallPart): Effect.Effect<ToolSet
         namespace: call.namespace,
       }).pipe(
         Effect.flatMap((value) =>
-          tool._encode(value).pipe(
+          codecs.encode(value).pipe(
             Effect.mapError(
               (error) =>
                 new ToolFailure({
@@ -76,15 +77,16 @@ const decodeAndExecute = (tool: Tool, call: ToolCallPart): Effect.Effect<ToolSet
           ),
         ),
         Effect.map((encoded) => {
-          if (tool._legacyResult && ToolResultValue.is(encoded))
+          if (codecs.legacyResult && ToolResultValue.is(encoded))
             return { result: encoded, output: ToolOutput.fromResultValue(encoded) }
-          const output = tool._project(decoded, call.id, encoded)
+          const output = project(tool, decoded, call.id, encoded)
           const result = ToolOutput.toResultValue(output)
           return result.type === "error" ? { result } : { result, output }
         }),
       ),
     ),
   )
+}
 
 const result = (call: ToolCallPart, value: ToolResultValueType | ToolSettlement): DispatchResult => {
   const settlement = ToolResultValue.is(value) ? { result: value } : value

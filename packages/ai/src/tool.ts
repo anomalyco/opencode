@@ -8,6 +8,7 @@ import type {
 } from "./schema/index.js"
 import {
   ToolDefinition,
+  ToolEntry,
   ToolFailure,
   ToolOutput,
   type ToolDefinitionInput,
@@ -85,28 +86,18 @@ export type FreeformOption<Input extends ToolInput> =
  * Errors must be expressed as `ToolFailure`. Unmapped errors and defects fail
  * the stream.
  *
- * Internally each tool also carries memoized codecs and a precomputed
- * `ToolDefinition` so callers do not rebuild them per invocation.
+ * A tool holds only its options. Its codecs and `ToolDefinition` are derived
+ * once per tool object and cached outside it.
  */
 export interface Tool<Input extends ToolInput = any, Success extends ToolSchema<any> = any> {
   /** The tool name the model sees and calls. */
   readonly name: string
   readonly description: string
   readonly input: Input
-  readonly output: Success
+  readonly output?: Input extends ToolSchema<any> ? Success : JsonSchema.JsonSchema
   readonly execute?: ToolExecute<Input, Success>
   readonly toModelOutput?: ToolToModelOutput<Input, Success>
-  /** @internal */
-  readonly _decode: (input: unknown) => Effect.Effect<ToolInputType<Input>, Schema.SchemaError>
-  // Method syntax keeps these parameters bivariant, so a concrete tool stays assignable to `ExecutableTool`.
-  /** @internal */
-  _encode(value: Schema.Schema.Type<Success>): Effect.Effect<unknown, Schema.SchemaError>
-  /** @internal */
-  _project(input: ToolInputType<Input>, id: ToolCallPart["id"], output: unknown): ToolOutputType
-  /** @internal */
-  readonly _legacyResult: boolean
-  /** @internal */
-  readonly _definition: ToolDefinitionClass
+  readonly freeform?: Freeform
 }
 
 /** Tool changes for `Message.tools`: `add` takes what a request's `tools` takes, `remove` the same tools or their names. */
@@ -182,52 +173,87 @@ export function build(
   },
   execute: ((input: any, context?: ToolExecuteContext) => any) | undefined,
 ): Tool {
-  const shared = {
+  const result: Tool = {
     name: config.name,
     description: config.description,
+    input: config.input,
+    output: config.output,
     execute,
     toModelOutput: config.toModelOutput,
-    _project: (input: unknown, id: ToolCallPart["id"], output: unknown) =>
-      project(config.toModelOutput, input, id, output),
+    freeform: config.freeform,
   }
-  const input = config.input
-  const output = config.output
-  if (!Schema.isSchema(input))
-    return {
-      ...shared,
-      input,
-      output: Schema.Unknown,
-      _decode: Effect.succeed,
-      _encode: Effect.succeed,
-      _legacyResult: config.toModelOutput === undefined,
-      _definition: definition({
-        name: config.name,
-        description: config.description,
-        inputSchema: input,
-        outputSchema: Schema.isSchema(output) ? toJsonSchema(output) : output,
-        freeform: config.freeform,
-      }),
-    }
-  return {
-    ...shared,
-    input,
-    output: Schema.isSchema(output) ? output : Schema.Unknown,
-    _decode: Schema.decodeUnknownEffect(input),
-    _encode: Schema.isSchema(output) ? Schema.encodeEffect(output) : (value) => Effect.succeed(value ?? null),
-    _legacyResult: false,
-    _definition: definition({
-      name: config.name,
-      description: config.description,
-      inputSchema: emptyInputJsonSchema(input) ?? toJsonSchema(input),
-      outputSchema: Schema.isSchema(output) ? toJsonSchema(output) : output,
-      freeform: config.freeform,
-    }),
-  }
+  // Compiling now rejects an invalid `freeform` when the tool is built.
+  compiled(result)
+  return result
 }
+
+/** @internal What a tool's fields compile to. */
+export interface CompiledTool {
+  readonly decode: (input: unknown) => Effect.Effect<unknown, Schema.SchemaError>
+  readonly encode: (value: unknown) => Effect.Effect<unknown, Schema.SchemaError>
+  readonly legacyResult: boolean
+  readonly definition: ToolDefinitionClass
+}
+
+const compiledTools = new WeakMap<Tool, CompiledTool>()
+
+/** @internal A tool's codecs and `ToolDefinition`, derived from its fields once per tool object. */
+export const compiled = (tool: Tool): CompiledTool => {
+  const cached = compiledTools.get(tool)
+  if (cached) return cached
+  const next = compile(tool)
+  compiledTools.set(tool, next)
+  return next
+}
+
+/** @internal Whether a request or `Message.tools` entry is a `Tool` rather than a tool definition or namespace. */
+export const isTool = (item: Tool | ToolEntryInput): item is Tool => "input" in item
+
+/** @internal The wire entry for a `Tool` or tool entry input. */
+export const toEntry = (item: Tool | ToolEntryInput) =>
+  isTool(item) ? compiled(item).definition : ToolEntry.make(item)
 
 /** The `ToolDefinition[]` that `LLMRequest.tools` expects, in array order. */
 export const toDefinitions = (tools: ReadonlyArray<Tool>): ReadonlyArray<ToolDefinitionClass> =>
-  tools.map((item) => item._definition)
+  tools.map((item) => compiled(item).definition)
+
+/** @internal The `ToolOutput` for a tool's encoded result: `toModelOutput`'s content, or a string result as text. */
+export const project = (tool: Tool, input: unknown, id: ToolCallPart["id"], output: unknown): ToolOutputType =>
+  ToolOutput.make(
+    output,
+    tool.toModelOutput?.({ id, input, output }) ?? (typeof output === "string" ? [{ type: "text", text: output }] : []),
+  )
+
+const compile = (tool: Tool): CompiledTool => {
+  const input: ToolInput = tool.input
+  const output: ToolSchema<any> | JsonSchema.JsonSchema | undefined = tool.output
+  const outputSchema = Schema.isSchema(output) ? toJsonSchema(output) : output
+  if (!Schema.isSchema(input))
+    return {
+      decode: Effect.succeed,
+      encode: Effect.succeed,
+      legacyResult: tool.toModelOutput === undefined,
+      definition: definition({
+        name: tool.name,
+        description: tool.description,
+        inputSchema: input,
+        outputSchema,
+        freeform: tool.freeform,
+      }),
+    }
+  return {
+    decode: Schema.decodeUnknownEffect(input),
+    encode: Schema.isSchema(output) ? Schema.encodeEffect(output) : (value) => Effect.succeed(value ?? null),
+    legacyResult: false,
+    definition: definition({
+      name: tool.name,
+      description: tool.description,
+      inputSchema: emptyInputJsonSchema(input) ?? toJsonSchema(input),
+      outputSchema,
+      freeform: tool.freeform,
+    }),
+  }
+}
 
 /**
  * Describes a no-argument Effect tool input as an empty object, or returns
@@ -262,16 +288,5 @@ const toJsonSchema = (schema: Schema.Top): JsonSchema.JsonSchema => {
   if (Object.keys(document.definitions).length === 0) return document.schema
   return { ...document.schema, $defs: document.definitions }
 }
-
-const project = (
-  toModelOutput: ((input: ToolModelOutputInput<any, any>) => ReadonlyArray<Content>) | undefined,
-  input: unknown,
-  id: ToolCallPart["id"],
-  output: unknown,
-): ToolOutputType =>
-  ToolOutput.make(
-    output,
-    toModelOutput?.({ id, input, output }) ?? (typeof output === "string" ? [{ type: "text", text: output }] : []),
-  )
 
 export { ToolFailure }

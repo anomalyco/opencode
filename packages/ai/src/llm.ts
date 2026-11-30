@@ -28,7 +28,6 @@ import {
   type CompactionResponse,
   type Finish,
   ToolChoice,
-  ToolEntry,
   Usage,
   type LanguageModelProviderOptions,
   type GenerationOptionsFields,
@@ -36,7 +35,7 @@ import {
   type ToolEntryInput,
   withPartial,
 } from "./schema/index.js"
-import { tool, type ExecutableTool, type Tool, type ToolSchema } from "./tool.js"
+import { compiled, isTool, toEntry, tool, type ExecutableTool, type Tool, type ToolSchema } from "./tool.js"
 import { runTools } from "./tool-runtime.js"
 import { addUsage, nextRequest, pendingCalls } from "./loop.js"
 import { foldTools } from "./tool-updates.js"
@@ -179,7 +178,7 @@ const runnableTools = (tools: ReadonlyArray<Tool>, messages: ReadonlyArray<Messa
           : current,
       tools,
     )
-    .filter((item): item is Tool => "_definition" in item)
+    .filter(isTool)
 
 export { collect, type Collected, type CollectResult } from "./loop.js"
 
@@ -323,8 +322,8 @@ const decodeObject = (output: Tool, response: LLMResponse) => {
   if (response.finish.reason === "length")
     return Effect.fail(invalid("output hit the token limit before the forced tool call completed"))
   if (call)
-    return output
-      ._decode(call.input)
+    return compiled(output)
+      .decode(call.input)
       .pipe(Effect.mapError((error) => invalid(`schema decode failed: ${error.message}`, error)))
   return Effect.fail(invalid(`model did not call the forced \`${OBJECT_TOOL}\` tool`))
 }
@@ -339,7 +338,7 @@ export const request = <const Model extends LanguageModel>(input: LLMRequestInpu
     model: input.model,
     system: SystemPart.content(input.system),
     messages: input.prompt === undefined ? (input.messages ?? []).map(Message.make) : [Message.user(input.prompt)],
-    tools: input.tools?.map((item) => ("_definition" in item ? item._definition : ToolEntry.make(item))) ?? [],
+    tools: input.tools?.map(toEntry) ?? [],
     toolChoice: input.toolChoice ? ToolChoice.make(input.toolChoice) : undefined,
     ...mergeGeneration(input),
     providerOptions: input.providerOptions,
