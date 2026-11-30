@@ -65,6 +65,12 @@ test("scopes the frontend control server and reports malformed JSON", async () =
           result: { format: "opencode-ui-snapshot-v1", nodes: [] },
         })
 
+        socket.send(JSON.stringify({ jsonrpc: "2.0", id: "image", method: "ui.capture.image" }))
+        expect(yield* Queue.take(messages)).toMatchObject({
+          id: "image",
+          error: { message: expect.stringContaining("ui.capture.image is not supported") },
+        })
+
         socket.send("{")
         expect(yield* Queue.take(messages)).toMatchObject({
           id: null,

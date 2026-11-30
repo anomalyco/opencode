@@ -17,6 +17,8 @@ function handle(harness: Harness, request: SimulationProtocol.Frontend.Request, 
       )
     case "ui.capture":
       return SimulationActions.capture(harness)
+    case "ui.capture.image":
+      return Effect.fail(new Error("ui.capture.image is not supported by the terminal frontend; use ui.capture"))
     case "ui.state":
       return Effect.sync(() => SimulationActions.state(harness))
     case "ui.snapshot":
