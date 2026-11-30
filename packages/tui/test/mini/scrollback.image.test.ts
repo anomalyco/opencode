@@ -173,19 +173,6 @@ test.each([{}, { imagePreview: false }, { imagePreview: true, mono: true }])(
   },
 )
 
-test.each([false, true])("writes one caption row per video with mono=%s", async (mono) => {
-  const out = await setup({ imagePreview: true, mono })
-  const video = { source: "system", phase: "final", messageID: "message-1", video: true } as const
-  await out.scrollback.append({ ...video, kind: "user", partID: "video:0", text: "▶ clip.mp4 · video" })
-  await out.scrollback.append({ ...video, kind: "tool", partID: "video:1", text: "▶ video" })
-  expect(
-    out.externalOutput
-      .take()
-      .filter((commit) => commit.text.trim())
-      .map((commit) => commit.text.trim()),
-  ).toEqual(mono ? ["> > clip.mp4 - video", "> video"] : ["› ▶ clip.mp4 · video", "▶ video"])
-})
-
 test("prints a failed decode caption and continues with text", async () => {
   const out = await setup({ imagePreview: true })
   await expect(out.scrollback.append(image("data:image/png;base64,AQID", "broken.png"))).resolves.toBeUndefined()

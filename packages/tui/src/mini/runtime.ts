@@ -11,7 +11,6 @@
 import { SessionMessage } from "@opencode/schema/session-message"
 import type { LocationRef } from "@opencode/client/promise"
 import type { Config } from "../config"
-import { flagEnabled } from "../config/flag"
 import { newSessionLocation } from "../config/new-session-location"
 import { errorMessage } from "../util/error"
 import { loadRunAgents, loadRunCommands, loadRunReferences } from "./catalog.shared"
@@ -793,7 +792,6 @@ async function runInteractiveRuntime(input: RunRuntimeInput, deps: RunRuntimeDep
         sessionID: state.sessionID,
         thinking: thinking(),
         tools: configState.current.tools === "show",
-        richMedia: flagEnabled("rich_media", (await tuiConfigTask).experimental, input.host.channel),
         replay: input.replay,
         replayLimit: input.replayLimit,
         footer,
