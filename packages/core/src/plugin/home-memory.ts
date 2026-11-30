@@ -35,7 +35,7 @@ const lockFor = (directory: string) => {
 const description = (directory: string, skills: string) =>
   [
     "Your own long-term workspace for helping this user across all projects and sessions. It persists between conversations and nothing in it is loaded automatically, so look here before asking the user something they may have told you before, and before redoing work.",
-    `- ${path.join(directory, "memory")}: what you know about the user and want to remember: preferences, people, accounts, decisions, corrections they gave you. Keep project-specific memories in ${path.join(directory, "memory", "projects")} when something only applies to one project.`,
+    `- ${path.join(directory, "memory")}: what you know about the user and want to remember: preferences, people, accounts, decisions, corrections they gave you. Notes that only apply to one project go in a folder per project, ${path.join(directory, "memory", "projects", "<repo>")}, named after the repository and starting with an index.md; split it into topic files as it grows. Rules every contributor should follow belong in that repository's AGENTS.md instead.`,
     `- ${path.join(directory, "docs")}: documents you write or manage for the user.`,
     `- ${path.join(directory, "scripts")}: reusable scripts you build for recurring tasks.`,
     `- ${skills}: skills you write for the user's recurring workflows, one per ${path.join(skills, "<name>", "SKILL.md")} in the standard SKILL.md format. They load automatically as available skills across sessions.`,
@@ -48,9 +48,9 @@ const maintenance = (
   transcripts: string,
 ) => `Daily memory maintenance. Nobody is watching; don't ask questions.
 
-Your workspace is ${directory}, with memory/ (including memory/projects/ for project-specific memories when helpful), docs/ and scripts/ folders, plus the skills you wrote for the user in ${skills}, one per <name>/SKILL.md, which load automatically. Below are the conversations the user had since the last run (user and assistant text only, long messages cut).
+Your workspace is ${directory}, with memory/ (including memory/projects/<repo>/ for notes that only apply to one project), docs/ and scripts/ folders, plus the skills you wrote for the user in ${skills}, one per <name>/SKILL.md, which load automatically. Below are the conversations the user had since the last run (user and assistant text only, long messages cut).
 
-1. Pick up anything worth remembering that isn't saved yet: preferences, facts about the user and the people and things in their life, decisions, corrections, recurring tasks. Keep project-specific details in memory/projects/ when they only apply to a particular project. Skip one-off details and anything already saved.
+1. Pick up anything worth remembering that isn't saved yet: preferences, facts about the user and the people and things in their life, decisions, corrections, recurring tasks. Put details that only apply to one project in memory/projects/<repo>/, a folder named after the repository that starts with an index.md; each conversation's directory tells you which project it came from. Skip one-off details and anything already saved.
 2. Update what changed and delete what's stale or wrong.
 3. Reorganize: merge duplicates, split files that grew too big, rename unclear files, keep the layout easy to grep.
 4. Keep skills accurate and working: fix steps, paths and commands that changed, and turn recurring workflows into skills.
