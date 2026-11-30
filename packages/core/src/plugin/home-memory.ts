@@ -1,6 +1,6 @@
 export * as HomeMemoryPlugin from "./home-memory.js"
 
-import { define } from "@opencode/plugin/effect/plugin"
+import { define, type Context } from "@opencode/plugin/effect/plugin"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { SessionID } from "@opencode/schema/session-id"
 import type { SessionMessage } from "@opencode/schema/session-message"
@@ -22,7 +22,11 @@ const SESSION_LIMIT = 40_000
 const TOTAL_LIMIT = 200_000
 export const MAINTENANCE_METADATA_KEY = "homeMemoryMaintenance"
 
-const State = Schema.Struct({ session: Schema.optional(SessionID), last: Schema.Finite })
+const State = Schema.Struct({
+  session: Schema.optional(SessionID),
+  pending: Schema.optional(SessionID),
+  last: Schema.Finite,
+})
 const decodeState = Schema.decodeUnknownOption(State)
 
 // Keep folder preparation and maintenance locks separate so a maintenance tick prompting global.home
@@ -167,46 +171,8 @@ function transcript(title: string, directory: string, messages: readonly Session
   return `<conversation title="${title.replaceAll('"', "'")}" directory="${directory.replaceAll('"', "'")}">\n${body.length > SESSION_LIMIT ? body.slice(-SESSION_LIMIT) : body}\n</conversation>`
 }
 
-export interface MaintenanceStorage {
-  readonly get: (key: string) => Effect.Effect<unknown, unknown>
-  readonly set: (key: string, value: Schema.Json) => Effect.Effect<void, unknown>
-  readonly remove: (key: string) => Effect.Effect<void, unknown>
-  readonly scan: (options: {
-    readonly prefix: string
-    readonly limit?: number
-  }) => Effect.Effect<{ readonly entries: ReadonlyArray<{ readonly key: string; readonly value: unknown }> }, unknown>
-}
-
-export interface MaintenanceSession {
-  readonly list: (input: {
-    readonly parentID: null
-    readonly order: "desc"
-    readonly limit: number
-  }) => Effect.Effect<
-    {
-      readonly data: ReadonlyArray<{
-        readonly id: SessionID
-        readonly title?: string | undefined
-        readonly location: { readonly directory: string }
-        readonly metadata?: Readonly<Record<string, unknown>> | undefined
-        readonly time: { readonly updated: DateTime.Utc }
-      }>
-    },
-    unknown
-  >
-  readonly context: (input: { readonly sessionID: SessionID }) => Effect.Effect<ReadonlyArray<SessionMessage.Info>, unknown>
-  readonly create: (input: {
-    readonly title: string
-    readonly location: { readonly directory: AbsolutePath }
-    readonly metadata: Readonly<Record<string, Schema.Json>>
-  }) => Effect.Effect<{ readonly id: SessionID }, unknown>
-  readonly update: (input: { readonly sessionID: SessionID; readonly archived: boolean }) => Effect.Effect<unknown, unknown>
-  readonly prompt: (input: {
-    readonly sessionID: SessionID
-    readonly text: string
-    readonly delivery: "queue"
-  }) => Effect.Effect<unknown, unknown>
-}
+export type MaintenanceStorage = Pick<Context["storage"], "get" | "set" | "remove" | "scan">
+export type MaintenanceSession = Pick<Context["session"], "list" | "context" | "get" | "create" | "update" | "prompt">
 
 export function runMaintenance(deps: {
   readonly storage: MaintenanceStorage
@@ -236,7 +202,14 @@ export function runMaintenance(deps: {
     return migrated
   })
 
-  const createMaintenanceSession = Effect.fnUntraced(function* () {
+  const prepareMaintenanceSession = Effect.fnUntraced(function* (pending: SessionID | undefined) {
+    if (pending) {
+      const found = yield* deps.session.get({ sessionID: pending }).pipe(Effect.option)
+      if (Option.isSome(found)) {
+        if (!found.value.time.archived) yield* deps.session.update({ sessionID: pending, archived: true })
+        return found.value.id
+      }
+    }
     const created = yield* deps.session.create({
       title: "Memory maintenance",
       location: { directory: deps.home },
@@ -278,13 +251,17 @@ export function runMaintenance(deps: {
     if (now - state.last < DAY) return
     const transcripts = yield* collect(state.last, state.session)
     if (transcripts.length === 0) return yield* deps.storage.set(STATE, { ...state, last: now })
-    const session = yield* createMaintenanceSession()
+    const session = yield* prepareMaintenanceSession(state.pending)
+    // Remember an unprompted session without advancing `last` so repeated prompt failures don't orphan sessions.
+    if (state.pending !== session) {
+      yield* deps.storage.set(STATE, { ...state, pending: session })
+    }
     yield* deps.session.prompt({
       sessionID: session,
       text: maintenance(deps.directory, deps.skills, transcripts),
       delivery: "queue",
     })
-    // Commit the watermark only after the prompt is accepted so a failed run retries on the next tick.
+    // Commit the watermark and clear pending only after the prompt is accepted.
     yield* deps.storage.set(STATE, { session, last: now })
   })
 

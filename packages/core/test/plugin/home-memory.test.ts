@@ -21,7 +21,6 @@ import { SessionStore } from "@opencode/core/session/store"
 import { ProjectTable } from "@opencode/core/project/sql"
 import { Project } from "@opencode/core/project"
 import { SessionID } from "@opencode/schema/session-id"
-import { eq } from "drizzle-orm"
 import { SdkPlugins } from "@opencode/core/plugin/sdk"
 import { Reference } from "@opencode/core/reference"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -211,26 +210,28 @@ describe("HomeMemoryPlugin", () => {
     }),
   )
 
-  it.live("does not advance state.last when session.prompt fails, then commits once prompt succeeds", () =>
+  it.live("retries without advancing state.last or orphaning sessions, then creates fresh tagged sessions per cycle", () =>
     Effect.gen(function* () {
       const store = new Map<string, unknown>([["state/global", { last: 0 }]])
       const storage: HomeMemoryPlugin.MaintenanceStorage = {
-        get: (key) => Effect.sync(() => store.get(key)),
+        get: (key) => Effect.sync(() => store.get(key) as never),
         set: (key, value) => Effect.sync(() => void store.set(key, value)),
         remove: (key) => Effect.sync(() => void store.delete(key)),
         scan: () => Effect.succeed({ entries: [] }),
       }
-      const userMsg = SessionMessage.User.make({
-        id: SessionMessage.ID.make("msg_user_1"),
-        type: "user",
-        text: "Remember that I prefer concise replies.",
-        time: { created: DateTime.makeUnsafe(1_000) },
-      })
+      const userMsg = (id: string, text: string) =>
+        SessionMessage.User.make({
+          id: SessionMessage.ID.make(id),
+          type: "user",
+          text,
+          time: { created: DateTime.makeUnsafe(1_000) },
+        })
+      const created = new Map<SessionID, { archived: boolean; metadata: Record<string, unknown> }>()
+      const promptedTexts: string[] = []
       const recentID = SessionID.make("ses_recent_retry")
-      let prompts = 0
       let shouldFail = true
-      let createdCount = 0
-      const session: HomeMemoryPlugin.MaintenanceSession = {
+      let seq = 0
+      const session = {
         list: () =>
           Effect.succeed({
             data: [
@@ -240,17 +241,47 @@ describe("HomeMemoryPlugin", () => {
                 location: { directory: "/project" },
                 time: { updated: DateTime.makeUnsafe(Date.now() - 1_000) },
               },
+              // Include every previously created maintenance session as unarchived & recently updated
+              // to prove metadata tagging alone excludes them from future transcripts.
+              ...[...created.entries()].map(([id, info]) => ({
+                id,
+                title: "Memory maintenance",
+                location: { directory: "/tmp/home" },
+                metadata: info.metadata,
+                time: { updated: DateTime.makeUnsafe(Date.now()) },
+              })),
             ],
           }),
-        context: () => Effect.succeed([userMsg]),
-        create: () => Effect.sync(() => ({ id: SessionID.make(`ses_maint_${++createdCount}`) })),
-        update: () => Effect.void,
-        prompt: () =>
-          Effect.suspend(() => {
-            prompts += 1
-            return shouldFail ? Effect.fail(new Error("prompt failed")) : Effect.void
+        context: ({ sessionID }: { readonly sessionID: SessionID }) =>
+          Effect.succeed(
+            sessionID === recentID
+              ? [userMsg("msg_user_1", "Remember that I prefer concise replies.")]
+              : [userMsg("msg_maint_sentinel", "MAINTENANCE_SENTINEL_MUST_BE_EXCLUDED")],
+          ),
+        get: ({ sessionID }: { readonly sessionID: SessionID }) =>
+          Effect.sync(() => {
+            const info = created.get(sessionID)
+            if (!info) throw new Error("not found")
+            return { id: sessionID, time: { archived: info.archived ? DateTime.makeUnsafe(1_000) : undefined } }
           }),
-      }
+        create: (input: { readonly metadata?: Record<string, unknown> }) =>
+          Effect.sync(() => {
+            const id = SessionID.make(`ses_maint_${++seq}`)
+            created.set(id, { archived: false, metadata: input.metadata ?? {} })
+            return { id }
+          }),
+        update: ({ sessionID, archived }: { readonly sessionID: SessionID; readonly archived?: boolean }) =>
+          Effect.sync(() => {
+            const info = created.get(sessionID)
+            if (info && archived !== undefined) info.archived = archived
+          }),
+        prompt: ({ text }: { readonly text: string }) =>
+          Effect.suspend(() => {
+            if (shouldFail) return Effect.fail(new Error("prompt failed"))
+            promptedTexts.push(text)
+            return Effect.void
+          }),
+      } as unknown as HomeMemoryPlugin.MaintenanceSession
 
       const tick = HomeMemoryPlugin.runMaintenance({
         storage,
@@ -260,39 +291,44 @@ describe("HomeMemoryPlugin", () => {
         home: AbsolutePath.make("/tmp/home"),
       })
 
-      // First run fails during prompt -> state.last must stay at 0 so the next tick retries.
-      const firstExit = yield* Effect.exit(tick)
-      expect(firstExit._tag).toBe("Failure")
-      expect(store.get("state/global")).toEqual({ last: 0 })
-      expect(prompts).toBe(1)
+      // First failure keeps last at 0 and records pending session; second failure reuses it (no orphan).
+      expect((yield* Effect.exit(tick))._tag).toBe("Failure")
+      expect((yield* Effect.exit(tick))._tag).toBe("Failure")
+      expect(store.get("state/global")).toEqual({ last: 0, pending: "ses_maint_1" })
+      expect(created.size).toBe(1)
 
-      // Second run succeeds -> watermark commits and a third run within DAY is a no-op.
+      // Retry succeeds using pending session, advances last, clears pending; immediate next tick is a no-op.
       shouldFail = false
       yield* tick
-      const committed = store.get("state/global") as { session?: string; last: number }
+      const committed = store.get("state/global") as { session?: string; pending?: string; last: number }
       expect(committed.last).toBeGreaterThan(0)
-      expect(committed.session).toBe("ses_maint_2")
-      expect(prompts).toBe(2)
-
+      expect(committed.session).toBe("ses_maint_1")
+      expect(committed.pending).toBeUndefined()
+      expect(promptedTexts).toHaveLength(1)
       yield* tick
-      expect(prompts).toBe(2)
+      expect(promptedTexts).toHaveLength(1)
+
+      // Next cycle (>= DAY later) creates a distinct session and excludes Run 1 solely via metadata.
+      store.set("state/global", { session: SessionID.make("ses_unrelated_old"), last: 0 })
+      yield* tick
+      expect(created.size).toBe(2)
+      expect((store.get("state/global") as { session?: string }).session).toBe("ses_maint_2")
+      expect(promptedTexts[1]).toContain("Remember that I prefer concise replies.")
+      expect(promptedTexts[1]).not.toContain("MAINTENANCE_SENTINEL_MUST_BE_EXCLUDED")
     }),
   )
 
-  it.live("activates global.home from another project without deadlocking and creates fresh tagged maintenance sessions", () =>
+  it.live("activates cold global.home from a project location without deadlocking and queues a tagged archived session", () =>
     Effect.gen(function* () {
-      const global = yield* Global.Service
       const database = yield* Database.Service
       const locations = yield* LocationServiceMap.Service
       const kv = yield* KV.Service
       const sessionStore = yield* SessionStore.Service
-
       const project = yield* tmpdirScoped()
       const storage = PluginHost.storage(kv, "opencode.home-memory")
       const twoDaysAgo = Date.now() - 2 * 24 * 60 * 60 * 1000
       yield* storage.set("state/global", { last: twoDaysAgo })
 
-      // Seed one eligible top-level conversation in the non-home project before activating any location.
       const recentID = SessionID.make("ses_home_mem_recent")
       const now = Date.now()
       yield* database.db
@@ -315,8 +351,7 @@ describe("HomeMemoryPlugin", () => {
         })
         .run()
         .pipe(Effect.orDie)
-      const encodeMsg = Schema.encodeSync(SessionMessage.Info)
-      const { id: _id, type, ...data } = encodeMsg(
+      const { id: _id, type, ...data } = Schema.encodeSync(SessionMessage.Info)(
         SessionMessage.User.make({
           id: SessionMessage.ID.make("msg_hm_user_1"),
           type: "user",
@@ -326,108 +361,38 @@ describe("HomeMemoryPlugin", () => {
       )
       yield* database.db
         .insert(SessionMessageTable)
-        .values({
-          id: SessionMessage.ID.make("msg_hm_user_1"),
-          session_id: recentID,
-          type,
-          seq: 1,
-          time_created: now - 1_000,
-          data,
-        })
+        .values({ id: SessionMessage.ID.make("msg_hm_user_1"), session_id: recentID, type, seq: 1, time_created: now - 1_000, data })
         .run()
         .pipe(Effect.orDie)
 
-      // Activate ONLY the non-home project while global.home is still cold/unloaded.
-      // Its background tick acquires maintenanceLock and creates+prompts in global.home,
-      // triggering HomeMemoryPlugin activation in global.home (prepareLock) without deadlocking.
-      const runFromProject = Effect.gen(function* () {
+      const waitForCommit: Effect.Effect<SessionID> = Effect.gen(function* () {
+        const current = (yield* storage.get("state/global")) as { session?: SessionID; last?: number } | undefined
+        if (current?.session && typeof current.last === "number" && current.last > twoDaysAgo) return current.session
+        yield* Effect.sleep("25 millis")
+        return yield* waitForCommit
+      })
+
+      // Activating only the project while global.home is cold triggers HomeMemoryPlugin init in global.home
+      // while the project tick holds maintenanceLock.
+      const maintenanceID = yield* Effect.gen(function* () {
         const plugins = yield* Plugin.Service
         yield* plugins.awaitActivation
-        // Poll briefly for the forked background tick to commit the updated watermark.
-        const waitForCommit = (prevLast: number): Effect.Effect<{ session: SessionID; last: number }> =>
-          Effect.gen(function* () {
-            const current = (yield* storage.get("state/global")) as { session?: SessionID; last?: number } | undefined
-            if (current?.session && typeof current.last === "number" && current.last > prevLast) {
-              return { session: current.session, last: current.last }
-            }
-            yield* Effect.sleep("25 millis")
-            return yield* waitForCommit(prevLast)
-          })
-        return yield* waitForCommit(twoDaysAgo).pipe(Effect.timeoutOrElse({ duration: "5 seconds", orElse: () => Effect.die(new Error("HomeMemoryPlugin tick deadlocked or timed out")) }))
+        return yield* waitForCommit.pipe(
+          Effect.timeoutOrElse({
+            duration: "5 seconds",
+            orElse: () => Effect.die(new Error("HomeMemoryPlugin tick deadlocked or timed out")),
+          }),
+        )
       }).pipe(
         Effect.scoped,
         Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(project.path) }))),
       )
 
-      const firstRun = yield* runFromProject
-      const firstSession = yield* sessionStore.get(firstRun.session)
-      expect(firstSession?.time.archived).toBeDefined()
-      expect(HomeMemoryPlugin.isMaintenanceSession(firstSession?.metadata)).toBe(true)
-
-      // Run a second maintenance cycle >= DAY later using real Session API (through a fresh project location)
-      // after unarchiving & bumping Run 1's maintenance session, and verify Run 2 creates a distinct archived
-      // maintenance session while excluding Run 1's session from collected transcripts.
-      const threeDaysAgo = Date.now() - 3 * 24 * 60 * 60 * 1000
-      yield* storage.set("state/global", { session: SessionID.make("ses_unrelated_old"), last: threeDaysAgo })
-      yield* database.db
-        .update(SessionTable)
-        .set({ time_archived: null, time_updated: Date.now() })
-        .where(eq(SessionTable.id, firstRun.session))
-        .run()
-        .pipe(Effect.orDie)
-
-      // Add a user message to Run 1 so if it weren't excluded by metadata, it would appear in Run 2's prompt.
-      const { id: _id2, type: type2, ...data2 } = encodeMsg(
-        SessionMessage.User.make({
-          id: SessionMessage.ID.make("msg_hm_maint_sentinel"),
-          type: "user",
-          text: "MAINTENANCE_RUN1_SENTINEL_SHOULD_NOT_BE_REINGESTED",
-          time: { created: DateTime.makeUnsafe(Date.now()) },
-        }),
-      )
-      yield* database.db
-        .insert(SessionMessageTable)
-        .values({
-          id: SessionMessage.ID.make("msg_hm_maint_sentinel"),
-          session_id: firstRun.session,
-          type: type2,
-          seq: 100,
-          time_created: Date.now(),
-          data: data2,
-        })
-        .run()
-        .pipe(Effect.orDie)
-
-      const project2 = yield* tmpdirScoped()
-      const secondRun = yield* Effect.gen(function* () {
-        const plugins = yield* Plugin.Service
-        yield* plugins.awaitActivation
-        const waitForCommit = (prevLast: number): Effect.Effect<{ session: SessionID; last: number }> =>
-          Effect.gen(function* () {
-            const current = (yield* storage.get("state/global")) as { session?: SessionID; last?: number } | undefined
-            if (current?.session && typeof current.last === "number" && current.last > prevLast) {
-              return { session: current.session, last: current.last }
-            }
-            yield* Effect.sleep("25 millis")
-            return yield* waitForCommit(prevLast)
-          })
-        return yield* waitForCommit(threeDaysAgo).pipe(Effect.timeoutOrElse({ duration: "5 seconds", orElse: () => Effect.die(new Error("Second HomeMemoryPlugin tick timed out")) }))
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(project2.path) }))),
-      )
-
-      expect(secondRun.session).not.toBe(firstRun.session)
-      const secondSession = yield* sessionStore.get(secondRun.session)
-      expect(secondSession?.time.archived).toBeDefined()
-      expect(HomeMemoryPlugin.isMaintenanceSession(secondSession?.metadata)).toBe(true)
-
-      // Check the queued prompt text in Run 2: it must include the real project chat and exclude Run 1's sentinel.
-      const run2Inbox = yield* SessionInbox.list(database.db, secondRun.session)
-      const allRun2Text = JSON.stringify(run2Inbox)
-      expect(allRun2Text).toContain("Please remember my preferred test command.")
-      expect(allRun2Text).not.toContain("MAINTENANCE_RUN1_SENTINEL_SHOULD_NOT_BE_REINGESTED")
-      expect(global.home.length).toBeGreaterThan(0)
+      const session = yield* sessionStore.get(maintenanceID)
+      expect(session?.time.archived).toBeDefined()
+      expect(HomeMemoryPlugin.isMaintenanceSession(session?.metadata)).toBe(true)
+      const inbox = yield* SessionInbox.list(database.db, maintenanceID)
+      expect(JSON.stringify(inbox)).toContain("Please remember my preferred test command.")
     }).pipe(Effect.provideService(Flag.Overrides, undefined)),
   )
 })
