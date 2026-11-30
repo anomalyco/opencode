@@ -411,7 +411,10 @@ pub fn trigger<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, d: Display, t
     // A row reads like a group's label (`timeline-next.css`, rows in an opened group): the tool
     // muted, what it worked on bright, counts muted, all at one weight.
     let mut words = row().key("words").gap(gap).center_y().shrink().min_w(0.0).child(title(s, p, &t.title, UI, d));
-    if let Some(sub) = t.subtitle.filter(|x| !x.is_empty()) {
+    // Match official `basic-tool.css:107-110, 152-155` (`white-space: nowrap; overflow: hidden`)
+    // by collapsing line breaks before `truncate_fade`, so multi-line inputs (such as MCP/plugin
+    // tool args) cannot expand vertically out of this fixed 28 pt row and paint over neighbours.
+    if let Some(sub) = t.subtitle.map(plain::one_line_owned).filter(|x| !x.is_empty()) {
         // `basic-tool.css:111` sets `font-variant-numeric: tabular-nums` (inherited under
         // `message-part.css:1438`), which in Inter widens digits and operators (`=`, `/`, `*`).
         let font = if t.code { TOOL_CODE.lh(16.0) } else { UI.features("\"tnum\"") };
@@ -421,6 +424,10 @@ pub fn trigger<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, d: Display, t
         words = words.child(readable(p, text(sub).key("subtitle").dir(dir).font(font).color(p.text).truncate_fade()).shrink().min_w(0.0));
     }
     for (k, a) in t.args.into_iter().enumerate() {
+        let a = plain::one_line_owned(a);
+        if a.is_empty() {
+            continue;
+        }
         // `basic-tool.css:157`: `font-variant-numeric: tabular-nums` on tool arguments.
         words = words.child(readable(p, text(a).key(format!("arg-{k}")).dir(rune::Direction::Auto).font(UI.features("\"tnum\"")).color(p.text).truncate_fade()).shrink().min_w(0.0));
     }

@@ -147,7 +147,7 @@ fn webfetch_link<S: TimelineHost>(p: &Pal, url: &str) -> El {
             tx.instant();
             s.open_link(&to, tx);
         })
-        .child(text(url.to_owned()).font(UI).color(p.text).truncate_fade())
+        .child(text(super::plain::one_line(url)).font(UI).color(p.text).truncate_fade())
         .child(el().key("underline").pin(Some(0.0), None, Some(0.0), Some(1.0)).h(1.0).fill(p.text).group_opacity(0.4, 1.0))
 }
 

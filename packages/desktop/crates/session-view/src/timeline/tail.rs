@@ -235,6 +235,7 @@ fn copy_press<S: TimelineHost>(s: &S, p: &Pal, button: El, session: &str, id: &s
 /// The countdown moves in place (`turn_errors::poll` wakes for each second).
 fn retry_note<S: TimelineHost>(s: &S, p: &Pal, r: &Retry) -> El {
     let (message, info) = crate::turn_errors::retry_copy(r, s.now_ms());
+    let message = crate::tools::plain::one_line_owned(message);
     row().key("retry").h(crate::working::H).gap(4.0).center_y().shrink().min_w(0.0).role("status")
         .hit().cursor(rune::Cursor::Help).help(r.message.clone()).help_above()
         .child(text(info).key("info").font(UI.features("\"tnum\"")).color(p.faint))
