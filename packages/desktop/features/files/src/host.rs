@@ -254,6 +254,11 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn active_file_tab(&self) -> Option<(String, Option<String>)> {
         None
     }
+    /// Returns the session whose workspace file tree is currently visible on screen
+    /// (wide Files tab with its sidebar open or `file:open` launcher, or narrow Files tree view).
+    fn files_tree_shown_session(&self) -> Option<String> {
+        None
+    }
     /// Returns `(opened_tab_ids, active_tab_id)` of concrete `file:` tabs (excluding `file:open`)
     /// in session `sid`'s side panel strip, for the narrow Files view.
     fn session_open_file_tabs(&self, sid: &str) -> (Vec<String>, Option<String>) {

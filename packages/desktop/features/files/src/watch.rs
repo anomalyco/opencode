@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 use opencode_search::query::percent_encode;
 use serde_json::json;
 
-use crate::FilesHost;
+use crate::{FilesHost, TreeLoadEvent, TreeRefresh, TreeRefreshEvent};
 
 /// `(folder, path)`: the sessions whose open tabs hold its watch.
 pub type Watches = std::collections::HashMap<(String, String), BTreeSet<String>>;
@@ -69,10 +69,123 @@ pub fn forget_session(host: &mut dyn FilesHost, sid: &str) {
     }
 }
 
-/// The stream connected or came back: every open file tab's watch again, the shown one first.
+/// The stream connected or came back: re-arm open file watches, retry/refresh the visible
+/// workspace tree immediately, and mark off-screen sessions stale so they refresh when shown.
 pub fn connected(host: &mut dyn FilesHost) {
     for (sid, path) in open_tabs(host) {
         watch(host, &sid, &path);
+    }
+    let primary = host
+        .files_tree_shown_session()
+        .or_else(|| host.active_session_id().map(str::to_owned));
+    let other_sessions: Vec<String> = host
+        .files()
+        .sessions
+        .keys()
+        .filter(|sid| primary.as_deref() != Some(sid.as_str()))
+        .cloned()
+        .collect();
+    if let Some(sid) = primary {
+        let tracked = host.files().sessions.contains_key(&sid)
+            || host.files_tree_shown_session().as_deref() == Some(sid.as_str());
+        if tracked {
+            crate::ops::refresh_workspace_tree(host, &sid, true);
+        }
+    }
+    if !other_sessions.is_empty() {
+        let pane = host.files_mut();
+        for sid in other_sessions {
+            if let Some(ws) = pane.sessions.get_mut(&sid) {
+                if ws.tree_load.is_ready() {
+                    ws.tree_refresh.step(TreeRefreshEvent::MarkStale);
+                } else {
+                    ws.tree_load.step(TreeLoadEvent::ResetFailed);
+                }
+            }
+        }
+    }
+}
+
+/// Reacts to server stream events that can create, modify, rename, or remove workspace files.
+pub fn on_event(host: &mut dyn FilesHost, ty: &str, data: &serde_json::Value, event_sid: &str) {
+    if ty == "filesystem.changed" {
+        changed(host, data);
+        return;
+    }
+    if !host.is_live() {
+        return;
+    }
+    let mutates = match ty {
+        "session.step.ended" | "session.execution.succeeded" | "session.revert.committed" => true,
+        "session.tool.success" => tool_may_mutate_files(data),
+        _ => false,
+    };
+    if mutates {
+        notify_workspace_tree(host, event_sid, data["eventLocation"]["directory"].as_str());
+    }
+}
+
+/// Whether a completed `session.tool.success` event may have created, edited, moved, or
+/// removed files in the workspace.
+fn tool_may_mutate_files(data: &serde_json::Value) -> bool {
+    if data["metadata"]["filediff"].is_object() || data["metadata"]["files"].is_array() {
+        return true;
+    }
+    match data["name"].as_str() {
+        Some(name) => !matches!(
+            name.to_ascii_lowercase().as_str(),
+            "read" | "glob" | "grep" | "list" | "ls" | "webfetch" | "websearch" | "todoread" | "skill" | "question"
+        ),
+        None => false,
+    }
+}
+
+fn same_directory(a: &str, b: &str) -> bool {
+    opencode_kit::path::contains(a, b) && opencode_kit::path::contains(b, a)
+}
+
+/// Refreshes (if visible) or marks stale (if hidden) every ready workspace tree matching
+/// `event_sid` or `event_dir`.
+fn notify_workspace_tree(host: &mut dyn FilesHost, event_sid: &str, event_dir: Option<&str>) {
+    let target_dir = event_dir
+        .filter(|d| !d.is_empty())
+        .or_else(|| {
+            (!event_sid.is_empty())
+                .then(|| host.session_directory(event_sid))
+                .flatten()
+                .filter(|d| !d.is_empty())
+        })
+        .map(str::to_owned);
+    let matching: Vec<String> = host
+        .files()
+        .sessions
+        .iter()
+        .filter(|(sid, ws)| {
+            if !ws.tree_load.is_ready() {
+                return false;
+            }
+            if !event_sid.is_empty() && sid.as_str() == event_sid {
+                return true;
+            }
+            let Some(target) = target_dir.as_deref() else {
+                return false;
+            };
+            host.session_directory(sid)
+                .filter(|d| !d.is_empty())
+                .is_some_and(|d| same_directory(d, target))
+        })
+        .map(|(sid, _)| sid.clone())
+        .collect();
+    if matching.is_empty() {
+        return;
+    }
+    let shown_tree = host.files_tree_shown_session();
+    for sid in matching {
+        if shown_tree.as_deref() == Some(sid.as_str()) {
+            crate::ops::refresh_workspace_tree(host, &sid, false);
+        } else if let Some(ws) = host.files_mut().sessions.get_mut(&sid) {
+            ws.tree_refresh.step(TreeRefreshEvent::MarkStale);
+        }
     }
 }
 
@@ -81,12 +194,16 @@ pub fn connected(host: &mut dyn FilesHost) {
 /// each session holding it: in the session on screen whether its tab shows or not, in one off
 /// screen when that session shows (`reload`). Matched by its absolute path inside each session's
 /// folder, whatever the separators (Desktop compares them as they come, so on Windows a file in
-/// a folder never matches). `.git` isn't a file anyone opens. A file gone (`unlink`) from a
-/// folder the tree has listed lists that folder again, as Desktop's does.
+/// a folder never matches). `.git` isn't a file anyone opens. Structural changes (adds, unlinks,
+/// renames, or paths not yet in the tree) refresh the workspace tree when shown or mark it stale.
 pub fn changed(host: &mut dyn FilesHost, data: &serde_json::Value) {
-    let Some(file) = data["file"].as_str() else { return };
+    let Some(file) = data["file"].as_str() else {
+        notify_workspace_tree(host, "", data["eventLocation"]["directory"].as_str());
+        return;
+    };
     let mut reads = Vec::new();
-    let mut lists = Vec::new();
+    let mut refresh_sessions = Vec::new();
+    let event = data["event"].as_str().unwrap_or("");
     for (sid, ws) in host.files().sessions.iter() {
         let Some(path) = host
             .session_directory(sid)
@@ -97,19 +214,25 @@ pub fn changed(host: &mut dyn FilesHost, data: &serde_json::Value) {
         if path == ".git" || path.starts_with(".git/") {
             continue;
         }
-        let parent = path.rsplit_once('/').map_or("", |(dir, _)| dir).to_owned();
-        if data["event"] == "unlink" && ws.can_relist(&parent) {
-            lists.push((sid.clone(), parent));
-        }
         if ws.docs.contains_key(&path) {
-            reads.push((sid.clone(), path));
+            reads.push((sid.clone(), path.clone()));
+        }
+        let structural = event != "change"
+            || (!ws.known_files.contains(&path) && !ws.known_dirs.contains(&path));
+        if structural && ws.tree_load.is_ready() {
+            refresh_sessions.push(sid.clone());
         }
     }
     for (sid, path) in reads {
         reload(host, &sid, &path);
     }
-    for (sid, dir) in lists {
-        crate::ops::relist_workspace_dir(host, &sid, &dir);
+    let shown_tree = host.files_tree_shown_session();
+    for sid in refresh_sessions {
+        if shown_tree.as_deref() == Some(sid.as_str()) {
+            crate::ops::refresh_workspace_tree(host, &sid, false);
+        } else if let Some(ws) = host.files_mut().sessions.get_mut(&sid) {
+            ws.tree_refresh.step(TreeRefreshEvent::MarkStale);
+        }
     }
 }
 
@@ -138,8 +261,17 @@ pub fn reload(host: &mut dyn FilesHost, sid: &str, path: &str) {
 }
 
 /// Session `sid` came on screen: its files that changed while it was off read again, silently,
-/// the shown tab first.
+/// the shown tab first, and a stale visible workspace tree refreshes.
 pub fn shown(host: &mut dyn FilesHost, sid: &str) {
+    if host.files_tree_shown_session().as_deref() == Some(sid)
+        && host
+            .files()
+            .sessions
+            .get(sid)
+            .is_some_and(|w| w.tree_load.is_ready() && w.tree_refresh == TreeRefresh::Stale)
+    {
+        crate::ops::refresh_workspace_tree(host, sid, false);
+    }
     let mut stale = host.files().reads.stale_in(sid);
     if stale.is_empty() {
         return;

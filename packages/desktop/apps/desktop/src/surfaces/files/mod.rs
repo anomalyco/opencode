@@ -103,7 +103,9 @@ impl FilesHost for App {
     }
 
     fn fixture_root(&self) -> Option<&Value> {
-        Some(&self.fixture_run.fixture)
+        matches!(*self.source, Source::Fixture)
+            .then_some(&*self.fixture_run.fixture)
+            .filter(|v| !v.is_null())
     }
 
     fn server_label(&self) -> String {
@@ -211,6 +213,27 @@ impl FilesHost for App {
 
     fn active_file_tab(&self) -> Option<(String, Option<String>)> {
         App::active_file_tab(self)
+    }
+
+    fn files_tree_shown_session(&self) -> Option<String> {
+        if self.narrow() {
+            if !self.narrow_view().starts_with("file") {
+                return None;
+            }
+            let sid = self.active_session_id()?;
+            let ws = self.kernel.slots.get(&FILES).sessions.get(sid);
+            let (opened, active) = self.session_open_file_tabs(sid);
+            let has_selected = active
+                .as_deref()
+                .is_some_and(|act| opened.iter().any(|id| id == act))
+                || !opened.is_empty();
+            let browsing = ws.is_some_and(|w| w.narrow == crate::files::narrow::NarrowFiles::Browse)
+                || !has_selected;
+            return browsing.then(|| sid.to_owned());
+        }
+        let (sid, path) = self.active_file_tab()?;
+        let opened = self.workspace_panes.panel_sidebar.opened || path.is_none();
+        opened.then_some(sid)
     }
 
     fn session_open_file_tabs(&self, sid: &str) -> (Vec<String>, Option<String>) {
@@ -377,6 +400,10 @@ impl App {
 
     pub fn ensure_workspace_files(&mut self, session_id: &str) {
         ensure_workspace_files(self, session_id);
+    }
+
+    pub fn refresh_workspace_tree(&mut self, session_id: &str, force: bool) {
+        refresh_workspace_tree(self, session_id, force);
     }
 
     pub fn toggle_workspace_dir(&mut self, dir_path: &str) {

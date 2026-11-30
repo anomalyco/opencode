@@ -4,15 +4,15 @@
 use opencode_code_view::prepared::Prior;
 use opencode_kit::client::Server;
 use rune::Tx;
-use serde_json::Value;
+use rune::time::Instant;
 
 use crate::data::{
     fetch_live_dir, fetch_live_find, file_tab_key, load_fixture_workspace, parse_path_and_line,
-    rank_file_query, try_fetch_live_dir,
+    rank_file_query,
 };
 use crate::{
-    FilesHost, FilesJob, FilesReply, TreeLoadEffect, TreeLoadEvent, code_paths, delimited, html,
-    narrow, video, watch,
+    DirBatch, FilesHost, FilesJob, FilesReply, TreeLoadEffect, TreeLoadEvent, TreeRefreshEffect,
+    TreeRefreshEvent, code_paths, delimited, html, narrow, video, watch,
 };
 
 /// Executes a [`FilesJob`] off the UI thread against the live [`Server`].
@@ -41,13 +41,40 @@ pub fn apply_reply(host: &mut dyn FilesHost, reply: FilesReply, tx: &mut Tx) {
     }
 }
 
+/// Spawns one background task that lists `dirs` in `directory` and delivers a [`DirBatch`].
+pub(crate) fn spawn_dir_batch(
+    host: &dyn FilesHost,
+    server: Server,
+    session_id: String,
+    directory: String,
+    dirs: Vec<String>,
+    is_refresh: bool,
+) {
+    let (sender, waker) = (host.files().dir_results.0.clone(), host.files().waker.clone());
+    drop(rune::task::spawn("file-dir-list", move || {
+        let mut results = Vec::with_capacity(dirs.len());
+        for rel in dirs {
+            let entries = fetch_live_dir(&server, &directory, &rel);
+            results.push((rel, entries));
+        }
+        if sender.send(DirBatch { session_id, is_refresh, results }).is_ok()
+            && let Some(w) = waker
+        {
+            w();
+        }
+    }));
+}
+
 pub fn ensure_workspace_files(host: &mut dyn FilesHost, session_id: &str) {
     if host.files().sessions.get(session_id).is_some_and(|w| w.tree_load.is_ready()) {
         return;
     }
     let Some(srv) = host.live_server().cloned() else {
-        let empty = Value::Null;
-        let fixture = host.fixture_root().unwrap_or(&empty);
+        // Only populate from fixture when a real fixture/demo workspace is configured;
+        // if the live server simply has not connected yet, remain Idle so we fetch once live.
+        let Some(fixture) = host.fixture_root().filter(|v| !v.is_null()) else {
+            return;
+        };
         let (files, contents) = load_fixture_workspace(fixture);
         let pane = host.files_mut();
         let wrap = pane.wrap;
@@ -81,22 +108,100 @@ pub fn ensure_workspace_files(host: &mut dyn FilesHost, session_id: &str) {
     else {
         return;
     };
+    let now = Instant::now();
     if host
         .files()
         .sessions
         .get(session_id)
-        .is_some_and(|w| !w.tree_load.is_idle())
+        .is_some_and(|w| !w.tree_load.can_request_live(now))
     {
         return;
     }
-    let pane = host.files_mut();
-    let ws = pane.sessions.entry(session_id.to_owned()).or_default();
-    if ws.tree_load.step(TreeLoadEvent::RequestLive) == TreeLoadEffect::FetchRoot {
-        let sid = session_id.to_owned();
-        pane.dir_fetch.request((sid, directory), move |(sid, dir)| {
-            let entries = fetch_live_dir(&srv, &dir, "");
-            (sid, String::new(), entries)
-        });
+    let effect = {
+        let ws = host.files_mut().sessions.entry(session_id.to_owned()).or_default();
+        ws.tree_load.step(TreeLoadEvent::RequestLive(now))
+    };
+    if effect == TreeLoadEffect::FetchRoot {
+        spawn_dir_batch(host, srv, session_id.to_owned(), directory, vec![String::new()], false);
+    }
+}
+
+/// Immediately retries a root directory listing if it is `Idle`, waiting on retry backoff, or
+/// `Failed` (e.g. when the server stream connects or the user reopens the Files panel).
+pub fn retry_workspace_files(host: &mut dyn FilesHost, session_id: &str) {
+    let Some(srv) = host.live_server().cloned() else {
+        ensure_workspace_files(host, session_id);
+        return;
+    };
+    let Some(directory) = host
+        .session_directory(session_id)
+        .filter(|d| !d.is_empty())
+        .map(str::to_owned)
+    else {
+        return;
+    };
+    let effect = {
+        let ws = host.files_mut().sessions.entry(session_id.to_owned()).or_default();
+        ws.tree_load.step(TreeLoadEvent::RetryNow)
+    };
+    if effect == TreeLoadEffect::FetchRoot {
+        spawn_dir_batch(host, srv, session_id.to_owned(), directory, vec![String::new()], false);
+    }
+}
+
+/// Refreshes the workspace root and all currently expanded folders for `session_id` (throttled
+/// unless `force` is true), preserving expanded folders and tree selection.
+pub fn refresh_workspace_tree(host: &mut dyn FilesHost, session_id: &str, force: bool) {
+    let Some(srv) = host.live_server().cloned() else {
+        return;
+    };
+    let Some(directory) = host
+        .session_directory(session_id)
+        .filter(|d| !d.is_empty())
+        .map(str::to_owned)
+    else {
+        return;
+    };
+    let ready = host
+        .files()
+        .sessions
+        .get(session_id)
+        .is_some_and(|w| w.tree_load.is_ready());
+    if !ready {
+        if force {
+            retry_workspace_files(host, session_id);
+        } else {
+            ensure_workspace_files(host, session_id);
+        }
+        return;
+    }
+    let now = Instant::now();
+    let event = if force { TreeRefreshEvent::Force(now) } else { TreeRefreshEvent::Request(now) };
+    let dirs = {
+        let Some(ws) = host.files_mut().sessions.get_mut(session_id) else { return };
+        if ws.tree_refresh.step(event) != TreeRefreshEffect::Run {
+            return;
+        }
+        collect_refresh_dirs(&ws.expanded_dirs)
+    };
+    spawn_dir_batch(host, srv, session_id.to_owned(), directory, dirs, true);
+}
+
+/// Collects root `""` followed by all currently expanded folders in sorted (parent-first) order.
+pub(crate) fn collect_refresh_dirs(expanded: &std::collections::BTreeSet<String>) -> Vec<String> {
+    let mut dirs = Vec::with_capacity(1 + expanded.len());
+    dirs.push(String::new());
+    dirs.extend(expanded.iter().cloned());
+    dirs
+}
+
+/// Called when the Files tree becomes visible for `session_id`: retries an unloaded/failed root
+/// immediately, or triggers a throttled refresh of root + expanded folders when already ready.
+pub fn on_tree_shown(host: &mut dyn FilesHost, session_id: &str) {
+    if host.files().sessions.get(session_id).is_some_and(|w| w.tree_load.is_ready()) {
+        refresh_workspace_tree(host, session_id, false);
+    } else {
+        retry_workspace_files(host, session_id);
     }
 }
 
@@ -116,32 +221,28 @@ pub fn toggle_workspace_dir(host: &mut dyn FilesHost, dir_path: &str) {
         }
     };
     if need_fetch && let Some(srv) = host.live_server().cloned() {
-        let directory = host.session_directory(&sid).unwrap_or_default().to_owned();
-        let rel = dir_path.to_owned();
-        host.files_mut()
-            .dir_fetch
-            .request((sid, directory, rel), move |(sid, dir, rel)| {
-                let entries = fetch_live_dir(&srv, &dir, &rel);
-                (sid, rel, entries)
-            });
+        let Some(directory) = host
+            .session_directory(&sid)
+            .filter(|d| !d.is_empty())
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        spawn_dir_batch(host, srv, sid, directory, vec![dir_path.to_owned()], false);
     }
 }
 
-/// Lists `sid`'s folder `dir` again (a file in it went), on a worker of its own, so it never
-/// takes the place of a folder the person just opened.
+/// Lists `sid`'s folder `dir` again on a background worker.
 pub fn relist_workspace_dir(host: &mut dyn FilesHost, sid: &str, dir: &str) {
     let Some(server) = host.live_server().cloned() else { return };
-    let (sid, rel) = (sid.to_owned(), dir.to_owned());
-    let directory = host.session_directory(&sid).unwrap_or_default().to_owned();
-    let (sender, waker) = (host.files().relists.0.clone(), host.files().waker.clone());
-    drop(rune::task::spawn("file-relist", move || {
-        let Some(entries) = try_fetch_live_dir(&server, &directory, &rel) else { return };
-        if sender.send((sid, rel, entries)).is_ok()
-            && let Some(w) = waker
-        {
-            w();
-        }
-    }));
+    let Some(directory) = host
+        .session_directory(sid)
+        .filter(|d| !d.is_empty())
+        .map(str::to_owned)
+    else {
+        return;
+    };
+    spawn_dir_batch(host, server, sid.to_owned(), directory, vec![dir.to_owned()], false);
 }
 
 pub fn ensure_file_loaded(host: &mut dyn FilesHost, session_id: &str, path: &str) {
@@ -159,8 +260,9 @@ pub fn ensure_file_loaded(host: &mut dyn FilesHost, session_id: &str, path: &str
         return;
     }
     let Some(server) = host.live_server().cloned() else {
-        let empty = Value::Null;
-        let fixture = host.fixture_root().unwrap_or(&empty);
+        let Some(fixture) = host.fixture_root().filter(|v| !v.is_null()) else {
+            return;
+        };
         let (_, contents) = load_fixture_workspace(fixture);
         let pane = host.files_mut();
         let wrap = pane.wrap;

@@ -134,12 +134,9 @@ fn payload(path: &str, bytes: Vec<u8>) -> FilePayload {
 }
 
 /// Lists direct children of `rel_dir` (`""` for workspace root) via `/api/fs/list`.
-pub fn fetch_live_dir(server: &Server, directory: &str, rel_dir: &str) -> Vec<(String, bool)> {
-    try_fetch_live_dir(server, directory, rel_dir).unwrap_or_default()
-}
-
-/// `fetch_live_dir`, `None` when the server didn't list it (so nothing is taken as gone).
-pub fn try_fetch_live_dir(server: &Server, directory: &str, rel_dir: &str) -> Option<Vec<(String, bool)>> {
+/// Returns `None` when the server/network request fails or returns an invalid payload,
+/// distinguishing a failed ask from a legitimately empty directory (`Some(vec![])`).
+pub fn fetch_live_dir(server: &Server, directory: &str, rel_dir: &str) -> Option<Vec<(String, bool)>> {
     let mut url = format!(
         "/api/fs/list?location%5Bdirectory%5D={}",
         percent_encode(directory)
@@ -161,6 +158,11 @@ pub fn try_fetch_live_dir(server: &Server, directory: &str, rel_dir: &str) -> Op
             })
             .collect(),
     )
+}
+
+/// Alias for [`fetch_live_dir`]: `None` when the server didn't list it.
+pub fn try_fetch_live_dir(server: &Server, directory: &str, rel_dir: &str) -> Option<Vec<(String, bool)>> {
+    fetch_live_dir(server, directory, rel_dir)
 }
 
 /// Searches workspace files via `/api/fs/find`, at most `limit` of them.

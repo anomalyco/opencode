@@ -134,7 +134,22 @@ pub fn methods(lua: &Lua) -> mlua::Result<Table> {
             lua.create_sequence_from(found)
         })?,
     )?;
-    for name in ["SetFilter", "Refresh", "Close"] {
+    m.raw_set(
+        "Refresh",
+        lua.create_function(|_, this: Table| {
+            if !is_workspace(&this) {
+                return Ok(());
+            }
+            let sid: String = this.raw_get("sessionId")?;
+            with_app("FileTreeModel:Refresh", |app| {
+                app.later(Box::new(move |s: &mut App, _: &mut Tx| {
+                    s.refresh_workspace_tree(&sid, true);
+                }));
+                Ok(())
+            })
+        })?,
+    )?;
+    for name in ["SetFilter", "Close"] {
         method(lua, &m, name, |_, _: mlua::MultiValue| Ok(()))?;
     }
     let _ = Value::Nil;

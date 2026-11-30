@@ -32,6 +32,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
 
 use opencode_code_view::CodeDocState;
+use rune::time::Instant;
 use rune::{Latest, TextEdit, Waker};
 use rune_kit::{FileNode, TreeModel};
 
@@ -52,10 +53,11 @@ pub use markdown::{
 };
 pub use ops::{
     apply_reply, ensure_file_loaded, ensure_workspace_files, execute_job, filtered_files,
-    filtered_sidebar_files, open_workspace_file, open_workspace_file_at,
-    open_workspace_file_for_session, open_workspace_file_source, open_workspace_file_viewer, prepare_preview_reload,
-    read_file, relist_workspace_dir, request_file_search,
-    request_sidebar_file_search, start_read, submit_files_filter, toggle_workspace_dir,
+    filtered_sidebar_files, on_tree_shown, open_workspace_file, open_workspace_file_at,
+    open_workspace_file_for_session, open_workspace_file_source, open_workspace_file_viewer,
+    prepare_preview_reload, read_file, refresh_workspace_tree, relist_workspace_dir,
+    request_file_search, request_sidebar_file_search, retry_workspace_files, start_read,
+    submit_files_filter, toggle_workspace_dir,
 };
 pub use poll::{key_files, poll_files, poll_reply_links};
 
@@ -90,20 +92,39 @@ pub struct SessionFiles {
     pub videos: HashMap<String, video::FileVideo>,
     /// Root workspace directory listing lifecycle (`packages/app/src/workspaces/files/tree-machine.ts`).
     pub tree_load: TreeLoad,
+    /// Throttled refresh lifecycle for an already-loaded workspace tree.
+    pub tree_refresh: TreeRefresh,
+    /// Monotonic revision bumped whenever the rebuilt workspace tree changes.
+    pub tree_rev: u64,
     /// What the narrow window's Files view shows (`narrow`).
     pub narrow: narrow::NarrowFiles,
 }
 
+/// Maximum number of automatic exponential-backoff retries when an initial root listing fails
+/// while the Files tree is visible; further retries wait for stream reconnect or panel reopen.
+const ROOT_RETRY_MAX_AUTO: u8 = 3;
+
+/// Base backoff for failed initial root listings (doubles per retry: 1 s, 2 s, 4 s).
+const ROOT_RETRY_BASE: Duration = Duration::from_secs(1);
+
+/// Minimum interval between automatic workspace tree refreshes.
+pub(crate) const TREE_REFRESH_THROTTLE: Duration = Duration::from_millis(500);
+
 /// Root workspace directory listing lifecycle (`packages/app/src/workspaces/files/tree-machine.ts`
 /// `DirectoryState` for the root `""`: `idle` -> `loading` -> `ready`, or `idle` -> `ready` for
-/// fixtures).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+/// fixtures). A failed live listing moves to retryable `RetryWait` / `Failed` instead of pinning
+/// `Ready` with an empty directory.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TreeLoad {
     /// Root listing has not been requested yet.
     #[default]
     Idle,
     /// Live root listing request is in flight.
-    Loading,
+    Loading { attempt: u8 },
+    /// Initial live root listing failed; eligible for one automatic retry at `retry_at` while shown.
+    RetryWait { attempt: u8, retry_at: Instant },
+    /// Automatic retries exhausted; waits quietly for stream reconnect or explicit panel reopen.
+    Failed,
     /// Initial workspace listing (or fixture) has landed.
     Ready,
 }
@@ -112,9 +133,17 @@ pub enum TreeLoad {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TreeLoadEvent {
     /// Request a live listing of the workspace root.
-    RequestLive,
-    /// A directory listing or fixture load completed.
+    RequestLive(Instant),
+    /// Retry immediately (stream connected/reconnected or tree explicitly shown again).
+    RetryNow,
+    /// Frame poll while the tree is visible, checking whether a retry backoff has elapsed.
+    Poll(Instant),
+    /// A root directory listing or fixture load succeeded.
     Loaded,
+    /// The in-flight live root directory listing failed (server/network error).
+    Failed(Instant),
+    /// Reset a failed state back to idle (e.g. off-screen session when stream reconnects).
+    ResetFailed,
 }
 
 /// Effects returned by [`TreeLoad::step`].
@@ -123,6 +152,8 @@ pub enum TreeLoadEffect {
     None,
     /// Issue the root directory fetch against the live server.
     FetchRoot,
+    /// Schedule a one-shot wake after the given delay while the tree is visible.
+    WakeAfter(Duration),
 }
 
 impl TreeLoad {
@@ -134,17 +165,156 @@ impl TreeLoad {
         matches!(self, Self::Ready)
     }
 
+    pub fn can_request_live(self, now: Instant) -> bool {
+        match self {
+            Self::Idle => true,
+            Self::RetryWait { retry_at, .. } => now >= retry_at,
+            Self::Loading { .. } | Self::Failed | Self::Ready => false,
+        }
+    }
+
     pub fn step(&mut self, event: TreeLoadEvent) -> TreeLoadEffect {
         match (*self, event) {
-            (Self::Idle, TreeLoadEvent::RequestLive) => {
-                *self = Self::Loading;
+            (Self::Idle, TreeLoadEvent::RequestLive(_)) => {
+                *self = Self::Loading { attempt: 0 };
                 TreeLoadEffect::FetchRoot
             }
-            (Self::Loading | Self::Ready, TreeLoadEvent::RequestLive) => TreeLoadEffect::None,
+            (Self::RetryWait { attempt, retry_at }, TreeLoadEvent::RequestLive(now)) if now >= retry_at => {
+                *self = Self::Loading { attempt };
+                TreeLoadEffect::FetchRoot
+            }
+            (Self::Idle | Self::RetryWait { .. } | Self::Failed, TreeLoadEvent::RetryNow) => {
+                *self = Self::Loading { attempt: 0 };
+                TreeLoadEffect::FetchRoot
+            }
+            (Self::RetryWait { retry_at, .. }, TreeLoadEvent::Poll(now)) if now < retry_at => {
+                TreeLoadEffect::WakeAfter(retry_at - now)
+            }
+            (Self::RetryWait { attempt, .. }, TreeLoadEvent::Poll(_)) => {
+                *self = Self::Loading { attempt };
+                TreeLoadEffect::FetchRoot
+            }
+            (Self::Loading { attempt }, TreeLoadEvent::Failed(now)) => {
+                let next = attempt.saturating_add(1);
+                if next <= ROOT_RETRY_MAX_AUTO {
+                    let shift = u32::from(attempt).min(4);
+                    let delay = ROOT_RETRY_BASE.saturating_mul(1u32 << shift);
+                    *self = Self::RetryWait { attempt: next, retry_at: now + delay };
+                    TreeLoadEffect::WakeAfter(delay)
+                } else {
+                    *self = Self::Failed;
+                    TreeLoadEffect::None
+                }
+            }
+            (Self::RetryWait { .. } | Self::Failed, TreeLoadEvent::ResetFailed) => {
+                *self = Self::Idle;
+                TreeLoadEffect::None
+            }
             (_, TreeLoadEvent::Loaded) => {
                 *self = Self::Ready;
                 TreeLoadEffect::None
             }
+            _ => TreeLoadEffect::None,
+        }
+    }
+}
+
+/// Throttled refresh lifecycle for an already-loaded workspace tree: leading-edge immediate
+/// refresh when idle, trailing-edge coalescing within `TREE_REFRESH_THROTTLE`, and zero timers
+/// while idle or off-screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TreeRefresh {
+    /// Ready to refresh immediately on the next trigger.
+    #[default]
+    Idle,
+    /// A refresh batch is currently in flight on a background worker.
+    Running { started: Instant },
+    /// A refresh batch is in flight and another change arrived; schedule one trailing refresh.
+    RunningStale { started: Instant },
+    /// Last refresh finished recently; throttle window ends at `until`.
+    Cooldown { until: Instant },
+    /// A change arrived during cooldown; run one refresh at `due`.
+    Scheduled { due: Instant },
+    /// Workspace changed while this session or tree was hidden; refresh when shown again.
+    Stale,
+}
+
+/// Events driving [`TreeRefresh`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TreeRefreshEvent {
+    /// Request a throttled refresh now (panel shown, watcher / tool event on visible tree).
+    Request(Instant),
+    /// Bypass cooldown and refresh immediately (stream reconnect, explicit refresh).
+    Force(Instant),
+    /// Record that workspace files may have changed while this tree is hidden.
+    MarkStale,
+    /// Background refresh batch completed.
+    Finished(Instant),
+    /// Frame poll check for a scheduled trailing refresh.
+    Poll(Instant),
+}
+
+/// Effects returned by [`TreeRefresh::step`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TreeRefreshEffect {
+    None,
+    /// Spawn the background refresh batch for root + expanded directories.
+    Run,
+    /// Schedule a one-shot wake after the given delay.
+    WakeAfter(Duration),
+}
+
+impl TreeRefresh {
+    pub fn step(&mut self, event: TreeRefreshEvent) -> TreeRefreshEffect {
+        match (*self, event) {
+            (Self::Idle | Self::Stale, TreeRefreshEvent::Request(now)) => {
+                *self = Self::Running { started: now };
+                TreeRefreshEffect::Run
+            }
+            (Self::Cooldown { until }, TreeRefreshEvent::Request(now)) if now >= until => {
+                *self = Self::Running { started: now };
+                TreeRefreshEffect::Run
+            }
+            (Self::Cooldown { until }, TreeRefreshEvent::Request(now)) => {
+                *self = Self::Scheduled { due: until };
+                TreeRefreshEffect::WakeAfter(until - now)
+            }
+            (Self::Scheduled { due }, TreeRefreshEvent::Request(now)) if now >= due => {
+                *self = Self::Running { started: now };
+                TreeRefreshEffect::Run
+            }
+            (Self::Running { started }, TreeRefreshEvent::Request(_) | TreeRefreshEvent::Force(_) | TreeRefreshEvent::MarkStale) => {
+                *self = Self::RunningStale { started };
+                TreeRefreshEffect::None
+            }
+            (Self::Idle | Self::Cooldown { .. } | Self::Scheduled { .. } | Self::Stale, TreeRefreshEvent::Force(now)) => {
+                *self = Self::Running { started: now };
+                TreeRefreshEffect::Run
+            }
+            (Self::Idle | Self::Cooldown { .. } | Self::Scheduled { .. } | Self::Stale, TreeRefreshEvent::MarkStale) => {
+                *self = Self::Stale;
+                TreeRefreshEffect::None
+            }
+            (Self::Running { .. }, TreeRefreshEvent::Finished(now)) => {
+                *self = Self::Cooldown { until: now + TREE_REFRESH_THROTTLE };
+                TreeRefreshEffect::None
+            }
+            (Self::RunningStale { .. }, TreeRefreshEvent::Finished(now)) => {
+                *self = Self::Scheduled { due: now + TREE_REFRESH_THROTTLE };
+                TreeRefreshEffect::WakeAfter(TREE_REFRESH_THROTTLE)
+            }
+            (Self::Scheduled { due }, TreeRefreshEvent::Poll(now)) if now < due => {
+                TreeRefreshEffect::WakeAfter(due - now)
+            }
+            (Self::Scheduled { .. }, TreeRefreshEvent::Poll(now)) => {
+                *self = Self::Running { started: now };
+                TreeRefreshEffect::Run
+            }
+            (Self::Cooldown { until }, TreeRefreshEvent::Poll(now)) if now >= until => {
+                *self = Self::Idle;
+                TreeRefreshEffect::None
+            }
+            _ => TreeRefreshEffect::None,
         }
     }
 }
@@ -231,17 +401,14 @@ impl Default for SessionFiles {
             images: HashMap::new(),
             videos: HashMap::new(),
             tree_load: TreeLoad::Idle,
+            tree_refresh: TreeRefresh::Idle,
+            tree_rev: 0,
             narrow: narrow::NarrowFiles::default(),
         }
     }
 }
 
 impl SessionFiles {
-    /// Whether watcher unlinks in `dir` should relist it (`tree-machine.ts::canRefreshDirectory`).
-    pub(crate) fn can_relist(&self, dir: &str) -> bool {
-        (dir.is_empty() && !self.tree_load.is_idle()) || self.listed_dirs.contains(dir)
-    }
-
     /// A reread starts with no rendered document. Drop the projection at the same time as the
     /// source: two revisions with the same path, dimensions and query can have different hits.
     pub fn invalidate_document(&mut self, path: &str) {
@@ -354,7 +521,20 @@ impl SessionFiles {
     }
 
     pub fn rebuild_tree(&mut self) {
+        let selected: Vec<String> = self.tree.selected().map(str::to_owned).collect();
         self.tree = build_workspace_tree(&self.known_files, &self.known_dirs, &self.expanded_dirs);
+        let mut first = true;
+        for id in selected {
+            if self.tree.contains(&id) {
+                if first {
+                    self.tree.select(&id);
+                    first = false;
+                } else {
+                    self.tree.set_selected(&id, true);
+                }
+            }
+        }
+        self.tree_rev = self.tree_rev.wrapping_add(1);
     }
 
     pub fn push_recent(&mut self, path: &str) {
@@ -366,7 +546,16 @@ impl SessionFiles {
     }
 }
 
-pub(crate) type DirListing = (String, String, Vec<(String, bool)>);
+/// Direct children of one directory: `(relative_path, is_dir)`.
+pub(crate) type DirEntries = Vec<(String, bool)>;
+
+/// One completed background directory listing or tree refresh batch.
+/// `None` entries represent a failed server/network fetch (never treated as an empty folder).
+pub(crate) struct DirBatch {
+    pub session_id: String,
+    pub is_refresh: bool,
+    pub results: Vec<(String, Option<DirEntries>)>,
+}
 
 pub struct FilesPane {
     pub(crate) replies: code_paths::Replies,
@@ -376,7 +565,6 @@ pub struct FilesPane {
     pub empty_doc: CodeDocState,
     pub filter: TextEdit,
     pub wrap: markdown::WrapPrefs,
-    pub(crate) dir_fetch: Latest<DirListing>,
     /// Each file's reads (`content`).
     pub reads: content::Reads,
     /// Authenticated remote video downloads (`Authorization` header -> `TempMediaFile`).
@@ -388,10 +576,13 @@ pub struct FilesPane {
     pub(crate) shown: Option<(String, String)>,
     /// The session on screen last, so one that comes to show reads what changed meanwhile.
     pub(crate) shown_session: Option<String>,
-    /// Folders listed again after a file in them went, each on its own worker.
-    pub(crate) relists: (
-        std::sync::mpsc::Sender<DirListing>,
-        std::sync::mpsc::Receiver<DirListing>,
+    /// The session whose workspace file tree was visible last, so reopening or switching back
+    /// triggers a throttled refresh.
+    pub(crate) shown_tree: Option<String>,
+    /// Completed directory listings and refresh batches from background workers.
+    pub(crate) dir_results: (
+        std::sync::mpsc::Sender<DirBatch>,
+        std::sync::mpsc::Receiver<DirBatch>,
     ),
     pub(crate) find_fetch: Latest<(String, String, Vec<String>)>,
     /// Decodes picture files, once one opens.
@@ -412,14 +603,14 @@ impl Default for FilesPane {
             empty_doc: CodeDocState::default(),
             filter: TextEdit::new(""),
             wrap: markdown::WrapPrefs::default(),
-            dir_fetch: Latest::default(),
             reads: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             auth_videos: Default::default(),
             watches: Default::default(),
             shown: None,
             shown_session: None,
-            relists: std::sync::mpsc::channel(),
+            shown_tree: None,
+            dir_results: std::sync::mpsc::channel(),
             find_fetch: Latest::default().debounce(Duration::from_millis(100)),
             images: None,
             waker: None,
@@ -485,7 +676,6 @@ impl FilesPane {
     }
 
     pub fn set_waker(&mut self, waker: Waker) {
-        self.dir_fetch.set_waker(waker.clone());
         self.reads.set_waker(waker.clone());
         self.find_fetch.set_waker(waker.clone());
         self.waker = Some(waker);
