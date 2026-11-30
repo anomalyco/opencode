@@ -1,6 +1,6 @@
 import type { UiI18n } from "@opencode/ui/context/i18n"
 import { getFilename } from "@opencode/util/path"
-import { factsOf, summarize, type FactMode, type FactPart } from "../../timeline/facts"
+import { factsOf, summarize, withoutFallbacks, type FactMode, type FactPart } from "../../timeline/facts"
 import { CODEMODE_LLM_TOOL, CODEMODE_SEARCH_TOOL, splitToolNamespace } from "../codemode"
 import { launchKeys, verbKeys, workKey } from "../events"
 import type { ActivityGroupPart } from "./context-group"
@@ -36,10 +36,10 @@ export function activityFacts(parts: readonly ActivityGroupPart[], scriptSteps =
     scriptSteps,
   )
 
-  return [
+  return withoutFallbacks([
     ...facts.filter((fact) => fact.kind !== "file" || fact.via !== "script"),
     ...parts.flatMap((part) => (part.type === "file" ? [part.file] : [])),
-  ]
+  ])
 }
 
 /**
