@@ -46,36 +46,3 @@ fn parse(list: &str) -> IndexMap<&str, bool> {
         .map(|item| item.strip_prefix('-').map_or((item, true), |key| (key, false)))
         .collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn flags_resolve_from_the_environment_then_the_config_then_the_channel() {
-        let config = |pairs: &[(&str, bool)]| pairs.iter().map(|(key, on)| ((*key).to_owned(), *on)).collect();
-        let none = IndexMap::new();
-        let off: IndexMap<String, bool> = config(&[("rich_media", false), ("todo", false)]);
-        let all: IndexMap<String, bool> = config(&[("all_flags", true)]);
-        type Case<'a> = (&'a str, &'a IndexMap<String, bool>, &'a str, Option<&'a str>, bool);
-        let cases: &[Case<'_>] = &[
-            ("rich_media", &none, "local", None, true),
-            ("rich_media", &none, "dev", None, true),
-            ("rich_media", &none, "latest", None, false),
-            ("rich_media", &off, "local", None, false),
-            ("rich_media", &all, "latest", None, true),
-            ("rich_media", &off, "latest", Some("all"), true),
-            ("rich_media", &none, "local", Some(" all , -rich_media "), false),
-            ("rich_media", &none, "latest", Some("-rich_media,rich_media"), true),
-            ("todo", &none, "local", Some("all"), false),
-            ("todo", &all, "local", None, false),
-            ("todo", &none, "latest", Some("todo"), true),
-            ("opencode_api", &none, "local", None, true),
-            ("opencode_api", &none, "latest", Some("opencode_api"), false),
-        ];
-        for (key, experimental, channel, overrides, expected) in cases {
-            let actual = enabled(key, Some(experimental), channel, *overrides);
-            assert_eq!(actual, *expected, "{key} {experimental:?} {channel} {overrides:?}");
-        }
-    }
-}

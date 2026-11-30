@@ -2,6 +2,7 @@
 
 pub mod files;
 pub mod model;
+pub mod seek;
 pub mod tile;
 pub mod viewer;
 

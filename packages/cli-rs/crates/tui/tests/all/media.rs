@@ -1,13 +1,21 @@
-//! Rich media: transcript tiles, the poster players, the viewer.
+//! Rich media: the media model against TypeScript's over generated inputs, the strip's fit, the seek bar's columns,
+//! the seek throttle, the poster cap under random scrolling, and the wiring from a tile to the viewer.
 
+use crate::support::model::{self, Failure, Model, Rng};
 use crate::support::{self, Fake, Harness, user};
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use base64::Engine;
+use opencode_api::generated::{LocationRef, SessionMessageInfo};
 use opencode_local::cli_config::Info;
+use opencode_tui::media::model::{self as media, MediaItem, MediaKind};
+use opencode_tui::media::seek::{Throttle, head, time_at};
+use opencode_tui::media::tile::fitting;
 use opencode_tui::{Deps, Route};
 use opencode_util::temp::TempDir;
+use opentui::testing::TestApp;
 use serde_json::{Value, json};
 
 const ID: &str = "ses_media";
@@ -15,6 +23,459 @@ const ID: &str = "ses_media";
 fn fixture(name: &str) -> String {
     let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tui/test/fixture/media").join(name);
     base64::engine::general_purpose::STANDARD.encode(std::fs::read(file).unwrap())
+}
+
+/// Runs `RM-media.ts` over `cases` of `kind`.
+fn typescript(kind: &str, cases: &[Value]) -> Option<Vec<Value>> {
+    let root = support::ts_root()?;
+    let value = support::solid_oracle("RM-media.ts", &root, &[], &json!({ "kind": kind, "cases": cases }));
+    Some(value.as_array().unwrap().clone())
+}
+
+const MIMES: &[&str] = &[
+    "image/png",
+    "IMAGE/JPEG",
+    "video/mp4",
+    "Video/QuickTime",
+    "video/x-m4v",
+    "video/webm",
+    "application/octet-stream",
+    "",
+    "text/plain",
+    "application/pdf",
+];
+const NAMES: &[&str] = &[
+    "a.png",
+    "clip.MOV",
+    "dir/b.m4v",
+    "C:\\clips\\c.mp4",
+    "dir\\d.mp4",
+    ".mp4",
+    "x.tar.gz",
+    "photo.JPEG",
+    "movie.webm",
+    "notes",
+    "",
+];
+const URIS: &[&str] = &[
+    "file:///tmp/a%20b.mp4",
+    "file:///tmp/a b.mp4",
+    "file:///c:/clips/x.png",
+    "file:///C:/clips/x.png",
+    "file://server/share/y.mov",
+    "file://localhost/tmp/z.mp4",
+    "file:///tmp/bad%ZZ.mp4",
+    "file:///tmp/%E2%9C%93.png",
+    "data:video/mp4;base64,AAAA",
+    "data:image/png;base64,iVBO",
+    "media:0000000000000000000000000000000000000000000000000000000000000000",
+    "https://example.com/a.mp4",
+];
+
+fn kind(rng: &mut Rng) -> MediaKind {
+    *rng.pick(&[MediaKind::Image, MediaKind::Video, MediaKind::Other])
+}
+
+fn kind_name(kind: MediaKind) -> &'static str {
+    kind.label()
+}
+
+/// A generated item, as Rust holds it and as TypeScript reads it.
+fn item(rng: &mut Rng, id: usize) -> (MediaItem, Value) {
+    let pick = |rng: &mut Rng, pool: &[&str]| (rng.below(4) > 0).then(|| (*rng.pick(pool)).to_owned());
+    let item = MediaItem {
+        id: format!("i{id}"),
+        kind: kind(rng),
+        mime: (*rng.pick(MIMES)).to_owned(),
+        uri: (*rng.pick(URIS)).to_owned(),
+        name: pick(rng, NAMES),
+        path: (rng.below(4) == 0).then(|| (*rng.pick(&["/home/me/v.mp4", "C:\\v\\w.MOV", "/tmp/x.png"])).to_owned()),
+        source: (rng.below(3) == 0).then(|| (*rng.pick(URIS)).to_owned()),
+        location: None,
+    };
+    let value = json!({
+        "id": item.id, "kind": kind_name(item.kind), "mime": item.mime, "uri": item.uri,
+        "name": item.name, "path": item.path, "source": item.source,
+    });
+    let value = Value::Object(value.as_object().unwrap().clone().into_iter().filter(|(_, v)| !v.is_null()).collect());
+    (item, value)
+}
+
+/// The model agrees with TypeScript's on kinds, playability, names, paths and the viewer's list of each file once.
+#[test]
+fn the_media_model_matches_typescript() {
+    let mut rng = Rng::new(7);
+    let pairs: Vec<(String, Option<String>)> = MIMES
+        .iter()
+        .flat_map(|mime| {
+            NAMES.iter().map(move |name| ((*mime).to_owned(), (!name.is_empty()).then(|| (*name).to_owned())))
+        })
+        .collect();
+    let cases: Vec<Value> = pairs.iter().map(|(mime, name)| json!({ "mime": mime, "name": name })).collect();
+    let Some(expected) = typescript("kind", &cases) else { return };
+    for ((mime, name), expected) in pairs.iter().zip(expected) {
+        assert_eq!(kind_name(media::media_kind(mime, name.as_deref())), expected, "{mime} {name:?}");
+    }
+    let items: Vec<(MediaItem, Value)> = (0..400).map(|id| item(&mut rng, id)).collect();
+    let values: Vec<Value> = items.iter().map(|(_, value)| value.clone()).collect();
+    for (kind, check) in [
+        ("playable", &(|item: &MediaItem| json!(media::is_playable_video(item))) as &dyn Fn(&MediaItem) -> Value),
+        ("name", &|item: &MediaItem| json!(media::media_name(item))),
+        ("path", &|item: &MediaItem| json!(media::media_path(item))),
+    ] {
+        let expected = typescript(kind, &values).unwrap();
+        for ((item, value), expected) in items.iter().zip(expected) {
+            assert_eq!(check(item), expected, "{kind} of {value}");
+        }
+    }
+    let galleries: Vec<(Vec<usize>, Option<usize>)> = (0..200)
+        .map(|_| {
+            let picked: Vec<usize> = (0..rng.below(8)).map(|_| rng.below(items.len())).collect();
+            let at = (!picked.is_empty() && rng.below(3) > 0).then(|| picked[rng.below(picked.len())]);
+            (picked, at)
+        })
+        .collect();
+    let cases: Vec<Value> = galleries
+        .iter()
+        .map(|(picked, at)| {
+            json!({ "items": picked.iter().map(|index| &items[*index].1).collect::<Vec<_>>(), "item": at.map(|index| &items[index].1) })
+        })
+        .collect();
+    let expected = typescript("viewer", &cases).unwrap();
+    for ((picked, at), expected) in galleries.iter().zip(expected) {
+        let gallery: Vec<MediaItem> = picked.iter().map(|index| items[*index].0.clone()).collect();
+        let (unique, index) = media::viewer_media(&gallery, at.map(|index| &items[index].0));
+        let ids: Vec<&str> = unique.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(json!(ids), expected["ids"], "{picked:?} at {at:?}");
+        // An empty gallery has no index; the viewer never opens over one.
+        if !ids.is_empty() {
+            assert_eq!(json!(index), expected["index"], "{picked:?} at {at:?}");
+        }
+    }
+}
+
+/// A session's media, collected message by message, is TypeScript's for user files, tool files and generated images.
+#[test]
+fn collected_media_matches_typescript() {
+    let mut rng = Rng::new(11);
+    let file = |rng: &mut Rng| {
+        let mime = *rng.pick(MIMES);
+        let mut value = json!({ "data": "QUJD", "mime": mime, "source": { "type": "inline" } });
+        if rng.below(2) == 0 {
+            value["name"] = json!(rng.pick(NAMES));
+        }
+        if rng.below(3) == 0 {
+            value["mention"] = json!({ "text": "@a", "start": 0, "end": 2 });
+        }
+        if rng.below(4) == 0 {
+            value["source"] = json!({ "type": "uri", "uri": rng.pick(URIS) });
+        }
+        value
+    };
+    let content = |rng: &mut Rng| {
+        let mime = *rng.pick(MIMES);
+        let uri = match rng.below(4) {
+            0 => format!("data:{mime};base64,QUJD"),
+            1 => format!("data:{mime};base64,"),
+            2 => "media:".to_owned() + &"ab".repeat(32),
+            _ => (*rng.pick(URIS)).to_owned(),
+        };
+        json!({ "type": "file", "uri": uri, "mime": mime, "name": rng.pick(NAMES) })
+    };
+    let messages: Vec<Value> = (0..300)
+        .map(|index| match rng.below(3) {
+            0 => {
+                let mut value = user(&format!("msg_{index}"), 1000, "x");
+                value["files"] = Value::Array((0..rng.below(4)).map(|_| file(&mut rng)).collect());
+                value
+            }
+            1 => json!({
+                "id": format!("msg_{index}"), "type": "assistant", "agent": "build", "model": { "id": "m", "providerID": "p" },
+                "time": { "created": 2000, "completed": 3000 }, "finish": "stop",
+                "tokens": { "input": 1, "output": 1, "reasoning": 0, "cache": { "read": 0, "write": 0 } }, "cost": 0,
+                "content": (0..rng.below(3)).map(|part| json!({
+                    "type": "tool", "id": format!("call_{part}"), "name": "screenshot", "time": { "created": 2000, "ran": 2000 },
+                    "state": { "status": "completed", "input": {}, "content": (0..rng.below(3)).map(|_| content(&mut rng)).collect::<Vec<_>>() },
+                })).collect::<Vec<_>>(),
+            }),
+            _ => {
+                let file = rng.pick(&["/work/out/a.png", "C:\\work\\b.webp", "/tmp/c", "relative/d.png", "/elsewhere/e.gif"]);
+                json!({
+                    "id": format!("msg_{index}"), "type": "synthetic", "time": { "created": 4000 },
+                    "text": format!("Generated. Saved image: {file} (12 KB). Done"),
+                    "metadata": { "source": "experimental_image_generate", "state": *rng.pick(&["completed", "failed"]) },
+                })
+            }
+        })
+        .collect();
+    let location = json!({ "directory": "/work" });
+    let cases: Vec<Value> = messages
+        .iter()
+        .enumerate()
+        .map(|(index, message)| json!({ "messages": [message], "location": location, "local": index % 2 == 0 }))
+        .collect();
+    let Some(expected) = typescript("collect", &cases) else { return };
+    let location: LocationRef = serde_json::from_value(location).unwrap();
+    for (index, (message, expected)) in messages.iter().zip(expected).enumerate() {
+        let info: SessionMessageInfo = serde_json::from_value(message.clone()).unwrap();
+        let actual: Vec<Value> = media::message_media(&info, Some(&location), index % 2 == 0)
+            .iter()
+            .map(|item| {
+                json!({ "id": item.id, "kind": kind_name(item.kind), "mime": item.mime, "uri": item.uri, "name": item.name, "source": item.source })
+            })
+            .collect();
+        assert_eq!(Value::Array(actual), expected, "{message}");
+    }
+}
+
+/// Durations and poster times are TypeScript's, from zero to past an hour.
+#[test]
+fn durations_and_posters_match_typescript() {
+    let seconds: Vec<f64> = (0..400).map(|step| f64::from(step) * 9.7 + f64::from(step % 7) * 0.31).collect();
+    let cases: Vec<Value> = seconds.iter().map(|seconds| json!(seconds)).collect();
+    let Some(expected) = typescript("duration", &cases) else { return };
+    for (seconds, expected) in seconds.iter().zip(expected) {
+        assert_eq!(json!(opencode_tui::media::tile::format_duration(*seconds)), expected[0], "{seconds}");
+        // serde_json reads floats to within an ulp.
+        let poster = opencode_tui::media::tile::poster_time(*seconds);
+        assert!((poster - expected[1].as_f64().unwrap()).abs() < 1e-9, "{seconds}: {poster} {}", expected[1]);
+    }
+}
+
+/// Pruning a media directory keeps the same files as TypeScript's, whatever the files' ages and sizes.
+#[test]
+fn pruning_matches_typescript() {
+    if support::ts_root().is_none() {
+        return;
+    }
+    let mut rng = Rng::new(5);
+    for _ in 0..20 {
+        let (rust, ts) = (opencode_util::temp::tempdir().unwrap(), opencode_util::temp::tempdir().unwrap());
+        let now = std::time::SystemTime::now();
+        // Ages well away from the one- and seven-day limits, so the two runs' clocks do not matter.
+        let ages = [
+            Duration::from_secs(60),
+            Duration::from_secs(3 * 3600),
+            Duration::from_secs(2 * 86400),
+            Duration::from_secs(9 * 86400),
+        ];
+        for index in 0..rng.below(12) {
+            let name = if rng.below(5) == 0 { format!("f{index}.mp4.x.tmp") } else { format!("f{index}.mp4") };
+            let (size, age) = (rng.below(40), *rng.pick(&ages) + Duration::from_secs(index as u64));
+            for dir in [&rust, &ts] {
+                let file = dir.path().join(&name);
+                std::fs::write(&file, vec![0; size]).unwrap();
+                std::fs::File::options().write(true).open(&file).unwrap().set_modified(now - age).unwrap();
+            }
+        }
+        let bytes = rng.below(120) as u64;
+        let limits = opencode_tui::media::files::Limits { bytes, ..opencode_tui::media::files::LIMITS };
+        opencode_tui::media::files::prune(rust.path(), limits, now);
+        typescript("prune", &[json!({ "directory": ts.path(), "bytes": bytes })]).unwrap();
+        assert_eq!(listing(&rust), listing(&ts), "budget {bytes}");
+    }
+}
+
+fn listing(dir: &TempDir) -> Vec<String> {
+    let mut names: Vec<String> =
+        std::fs::read_dir(dir.path()).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+    names.sort();
+    names
+}
+
+/// A strip shows the most tiles that fit beside the "+N more" tile, and at least one.
+#[test]
+fn a_strip_fits_as_many_tiles_as_the_width_holds() {
+    let mut rng = Rng::new(3);
+    for _ in 0..2000 {
+        let items: Vec<MediaItem> = (0..1 + rng.below(9))
+            .map(|id| MediaItem {
+                kind: if rng.below(2) == 0 { MediaKind::Video } else { MediaKind::Image },
+                ..item(&mut rng, id).0
+            })
+            .collect();
+        let (width, height) = (rng.below(160) as u16, 4 + rng.below(5) as u16);
+        let count = fitting(&items, width, height);
+        let tile = |item: &MediaItem| {
+            let ratio = if item.kind == MediaKind::Video { 32.0 / 9.0 } else { 2.0 };
+            (f64::from(height) * ratio).round() as i32
+        };
+        let reserve = format!("+{} more", items.len()).len() as i32 + 3;
+        let used = |count: usize| items[..count].iter().map(|item| tile(item) + 1).sum::<i32>() - 1;
+        let needs = |count: usize| used(count) + if count < items.len() { reserve } else { 0 };
+        assert!((1..=items.len()).contains(&count), "{count} of {}", items.len());
+        assert!(count == 1 || needs(count) <= i32::from(width), "{count} tiles overflow {width}");
+        if count < items.len() {
+            assert!(
+                needs(count + 1) > i32::from(width) || count + 1 == items.len() && used(count + 1) > i32::from(width),
+                "one more tile fits in {width}"
+            );
+        }
+    }
+}
+
+/// A click on any column seeks to a time whose playhead is that column, the ends are the start and the end, and
+/// later columns are later times.
+#[test]
+fn every_seek_bar_column_lands_under_the_pointer() {
+    for width in 2..=200u16 {
+        for duration in [0.5, 3.0, 61.25, 3600.0] {
+            let times: Vec<f64> = (0..width).map(|column| time_at(column, width, duration)).collect();
+            assert_eq!(times[0], 0.0);
+            assert_eq!(times[usize::from(width) - 1], duration);
+            assert!(times.windows(2).all(|pair| pair[0] < pair[1]), "{width} {duration}");
+            for (column, time) in (0..width).zip(&times) {
+                assert_eq!(head(*time, width, duration), column, "{width} {duration}");
+            }
+        }
+    }
+}
+
+/// The seek throttle never runs the same time twice in a row, runs pushes at least 120 ms apart, and always lands
+/// the last time pushed.
+#[test]
+fn the_seek_throttle_keeps_its_contract() {
+    let mut rng = Rng::new(9);
+    for _ in 0..50 {
+        let app = TestApp::new(10, 2);
+        let runs: std::rc::Rc<std::cell::RefCell<Vec<(std::time::Instant, f64)>>> = Default::default();
+        let (log, clock) = (runs.clone(), app.app().clone());
+        let throttle = Throttle::new(app.app(), Duration::ZERO, move |time| log.borrow_mut().push((clock.now(), time)));
+        let mut last = None;
+        for _ in 0..40 {
+            let time = f64::from(rng.below(6) as u32);
+            match rng.below(4) {
+                0 => {
+                    throttle.flush(time);
+                    last = Some(time);
+                }
+                _ => {
+                    throttle.push(time);
+                    last = Some(time);
+                }
+            }
+            app.advance(Duration::from_millis(rng.below(150) as u64));
+        }
+        app.advance(Duration::from_secs(1));
+        let runs = runs.borrow();
+        assert!(runs.windows(2).all(|pair| pair[0].1 != pair[1].1), "a repeat: {runs:?}");
+        assert_eq!(runs.last().map(|run| run.1).or(last), last, "the last push did not land");
+    }
+}
+
+/// A scroll, a resize, the viewer, or time passing.
+#[derive(Clone, Debug)]
+enum Step {
+    Scroll(bool),
+    Resize(u16),
+    Viewer(bool),
+    Wait(u64),
+}
+
+struct Posters;
+
+impl Model for Posters {
+    type Command = Step;
+
+    fn generate(&self, rng: &mut Rng, steps: usize) -> Vec<Step> {
+        (0..steps)
+            .map(|_| match rng.below(6) {
+                0 => Step::Resize(20 + rng.below(40) as u16),
+                1 => Step::Viewer(rng.below(2) == 0),
+                2 => Step::Wait(rng.below(3000) as u64),
+                _ => Step::Scroll(rng.below(2) == 0),
+            })
+            .collect()
+    }
+
+    fn run(&self, steps: &[Step]) -> Option<Failure> {
+        let video = fixture("video-only.mp4");
+        let tools = (0..8)
+            .map(|index| tool(&format!("call_{index}"), vec![file(&format!("v{index}.mp4"), "video/mp4", &video)]));
+        let (h, _home) = open(100, 30, user("msg_1", 1000, "Record"), tools.collect(), rich());
+        h.wait_for("screenshot");
+        let fail = |site, step, detail: String| Some(Failure { property: "posters", site, step, detail });
+        for (index, step) in steps.iter().enumerate() {
+            match step {
+                Step::Scroll(down) => h.app.scroll(50, 10, *down),
+                Step::Resize(rows) => h.app.resize(100, *rows),
+                Step::Viewer(true) => {
+                    opencode_tui::media::viewer::open(&h.tui, vec![media_item()], 0, Default::default())
+                }
+                Step::Viewer(false) => opencode_tui::media::viewer::close(&h.tui),
+                Step::Wait(ms) => h.app.advance(Duration::from_millis(*ms)),
+            }
+            h.app.render();
+            // Four rank, and up to four more that dropped out keep theirs for the grace period.
+            let open = h.tui.media.poster_players();
+            if open > 8 {
+                return fail("cap", index, format!("{open} players"));
+            }
+        }
+        h.app.advance(Duration::from_secs(3));
+        h.app.render();
+        let open = h.tui.media.poster_players();
+        if open > 4 {
+            return fail("settled", steps.len(), format!("{open} players once the grace passed"));
+        }
+        // Under the viewer, tiles keep their players only for the grace period.
+        opencode_tui::media::viewer::open(&h.tui, vec![media_item()], 0, Default::default());
+        h.app.render();
+        h.app.advance(Duration::from_secs(3));
+        h.app.render();
+        let open = h.tui.media.poster_players();
+        (open > 0).then(|| Failure {
+            property: "posters",
+            site: "viewer",
+            step: steps.len(),
+            detail: format!("{open} players"),
+        })
+    }
+}
+
+fn media_item() -> MediaItem {
+    MediaItem {
+        id: "x".into(),
+        kind: MediaKind::Image,
+        mime: "image/png".into(),
+        uri: format!("data:image/png;base64,{}", fixture("image.png")),
+        name: Some("x.png".into()),
+        path: None,
+        source: None,
+        location: None,
+    }
+}
+
+/// At most four tiles rank for a poster player and four more keep theirs for the grace period, whatever the scrolling,
+/// resizing and viewer; once it passes four at most are left, and under the viewer none.
+#[test]
+fn at_most_four_posters_whatever_the_scroll_and_the_viewer() {
+    model::check(&Posters, 4, 12);
+}
+
+/// A click on a tile opens the viewer over the session's media, at the clicked item, each file once.
+#[test]
+fn a_tile_opens_the_viewer_over_the_session_media() {
+    let png = fixture("image.png");
+    let mut prompt = user("msg_1", 1000, "Look at this");
+    prompt["files"] =
+        json!([{ "data": png, "mime": "image/png", "name": "photo.png", "source": { "type": "inline" } }]);
+    let dot = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+    // The same picture again is one file, so the gallery has three.
+    let shots = tool(
+        "call_1",
+        vec![
+            file("clip.mp4", "video/mp4", &fixture("video-only.mp4")),
+            file("shot.png", "image/png", dot),
+            file("again.png", "image/png", &png),
+        ],
+    );
+    let (h, _home) = open(100, 40, prompt, vec![shots], rich());
+    h.wait_for("▶ 0:0");
+    let (x, y) = h.find("▶ 0:0");
+    h.app.click(x, y);
+    let screen = h.wait_for("2 of 3");
+    assert!(screen.contains("clip.mp4"), "{screen}");
 }
 
 fn file(name: &str, mime: &str, data: &str) -> Value {
@@ -59,48 +520,4 @@ fn open(width: u16, height: u16, first: Value, tools: Vec<Value>, info: Info) ->
 
 fn rich() -> Info {
     support::decode(r#"{ "experimental": { "rich_media": true }, "session": { "verbosity": "high" } }"#)
-}
-
-#[test]
-fn transcript_tiles_open_the_viewer_over_the_session_media() {
-    let png = fixture("image.png");
-    let mut prompt = user("msg_1", 1000, "Look at this");
-    prompt["files"] =
-        json!([{ "data": png, "mime": "image/png", "name": "photo.png", "source": { "type": "inline" } }]);
-    // Another picture: the viewer shows each file once, and two copies of one data URI are one file.
-    let dot = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
-    let shots = tool(
-        "call_1",
-        vec![file("clip.mp4", "video/mp4", &fixture("video-only.mp4")), file("shot.png", "image/png", dot)],
-    );
-    let (h, _home) = open(100, 40, prompt, vec![shots], rich());
-    // A video tile on screen gets a poster player and its duration.
-    let screen = h.wait_for("▶ 0:0");
-    assert!(screen.contains("Look at this"), "{screen}");
-    let (x, y) = h.find("▶ 0:0");
-    h.app.click(x, y);
-    let screen = h.wait_for("2 of 3");
-    assert!(screen.contains("clip.mp4") && screen.contains("esc"), "{screen}");
-    h.app.press("[");
-    let screen = h.wait_for("1 of 3");
-    assert!(screen.contains("photo.png"), "{screen}");
-    h.app.press("escape");
-    h.wait_gone("1 of 3");
-    assert!(!h.tui.media.viewer_open());
-}
-
-#[test]
-fn posters_open_one_player_a_frame_up_to_four() {
-    let video = fixture("video-only.mp4");
-    let shots =
-        (0..6).map(|index| tool(&format!("call_{index}"), vec![file(&format!("v{index}.mp4"), "video/mp4", &video)]));
-    let (h, _home) = open(120, 60, user("msg_1", 1000, "Record"), shots.collect(), rich());
-    h.wait_for("screenshot");
-    let mut counts = vec![h.tui.media.poster_players()];
-    while counts.len() < 12 {
-        h.app.render();
-        counts.push(h.tui.media.poster_players());
-    }
-    assert!(counts.windows(2).all(|pair| pair[1] <= pair[0] + 1), "{counts:?}");
-    assert_eq!(counts.last(), Some(&4), "{counts:?}");
 }

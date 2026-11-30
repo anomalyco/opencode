@@ -247,6 +247,10 @@ pub fn media_hash(uri: &str) -> Option<&str> {
 /// of a name.
 pub fn location_path(file: &str, directory: &str) -> Option<String> {
     let flavor = Flavor::of(directory);
+    // A path of the other flavor, such as a drive path on a POSIX server, is not inside the directory.
+    if !flavor.is_absolute(file) {
+        return None;
+    }
     let relative = flavor.relative(directory, file);
     if relative.is_empty()
         || relative == ".."
@@ -356,62 +360,5 @@ fn media_source(item: &MediaItem) -> String {
             }
         }
         None => item.uri.clone(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn named(name: &str, kind: MediaKind, mime: &str) -> MediaItem {
-        MediaItem {
-            id: name.into(),
-            kind,
-            mime: mime.into(),
-            uri: format!("data:{mime};base64,AA"),
-            name: Some(name.into()),
-            path: None,
-            source: None,
-            location: None,
-        }
-    }
-
-    #[test]
-    fn kinds_and_playability_follow_the_type_then_the_extension() {
-        assert_eq!(media_kind("image/png", None), MediaKind::Image);
-        assert_eq!(media_kind("application/octet-stream", Some("clip.MOV")), MediaKind::Video);
-        assert_eq!(media_kind("", Some("notes.txt")), MediaKind::Other);
-        assert_eq!(media_kind("application/pdf", Some("a.png")), MediaKind::Other);
-        assert!(is_playable_video(&named("a.mp4", MediaKind::Video, "video/mp4")));
-        assert!(is_playable_video(&named("a.m4v", MediaKind::Video, "video/webm")));
-        assert!(!is_playable_video(&named("a.webm", MediaKind::Video, "video/webm")));
-    }
-
-    #[test]
-    fn names_paths_and_the_viewer_dedupe_files() {
-        let mut item = named("C:\\clips\\a.png", MediaKind::Image, "image/png");
-        assert_eq!(media_name(&item), "a.png");
-        item.name = Some("dir\\a.png".into());
-        assert_eq!(media_name(&item), "dir\\a.png");
-        item.name = None;
-        assert_eq!(media_name(&item), "Image");
-        item.uri = "file:///c:/clips/a%20b.png".into();
-        assert_eq!(media_path(&item).as_deref(), Some("c:\\clips\\a b.png"));
-        item.uri = "file://server/share/a.png".into();
-        assert_eq!(media_path(&item).as_deref(), Some("\\\\server\\share\\a.png"));
-        assert_eq!(file_url("/tmp/a b%.mp4"), "file:///tmp/a%20b%25.mp4");
-        assert_eq!(file_url("C:\\x\\y.mp4"), "file:///C:/x/y.mp4");
-
-        let file = |id: &str, uri: &str| MediaItem {
-            id: id.into(),
-            uri: uri.into(),
-            ..named(id, MediaKind::Video, "video/mp4")
-        };
-        let items =
-            [file("a", "file:///c:/v.mp4"), file("b", "data:video/mp4;base64,AA"), file("c", "file:///C:/v.mp4")];
-        let (unique, index) = viewer_media(&items, Some(&items[2]));
-        assert_eq!(unique.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
-        assert_eq!(index, 0);
-        assert_eq!(viewer_media(&items, None).1, 1);
     }
 }
