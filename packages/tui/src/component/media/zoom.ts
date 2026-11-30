@@ -48,7 +48,10 @@ export function zoomAt(geometry: ZoomGeometry, view: ZoomView, factor: number, p
   const current = layoutView(geometry, view)
   const pointer = point ?? { x: geometry.stage.width / 2, y: geometry.stage.height / 2 }
   const anchor = sourcePoint(current, pointer, geometry.source)
-  const zoom = clamp(current.view.zoom * factor, 1, MAX_ZOOM)
+  // Steps of different sizes, as the keys and the wheel take, multiply back to 1 only within rounding, which would
+  // leave the view a hair off the fit.
+  const product = current.view.zoom * factor
+  const zoom = clamp(Math.abs(product - 1) < 1e-9 ? 1 : product, 1, MAX_ZOOM)
   const scale = fitScale(geometry) * zoom
   // The view's center is drawn at the stage's center, so the anchor sits as far from it as the pointer.
   const x = anchor.x - (pointer.x + 0.5 - geometry.stage.width / 2) / scale
