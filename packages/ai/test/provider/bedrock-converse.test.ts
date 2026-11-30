@@ -1086,7 +1086,7 @@ describe("Bedrock Converse route", () => {
             name: "browser_tabs_open",
             description: "Open a tab",
             input: Schema.Struct({}),
-            success: Schema.String,
+            output: Schema.String,
             execute: () => Effect.die("A normalized replay name must not select an executor"),
           }),
         ],

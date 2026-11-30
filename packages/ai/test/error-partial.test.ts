@@ -98,7 +98,7 @@ describe("AIError.partial", () => {
         name: "echo",
         description: "Echo a value.",
         input: Schema.Struct({ value: Schema.String }),
-        success: Schema.String,
+        output: Schema.String,
         execute: ({ value }) => Effect.succeed(value),
       })
       const error = yield* ai.loop({ model, prompt: "Echo hi.", tools: [echo] }).pipe(Stream.runDrain, Effect.flip)
