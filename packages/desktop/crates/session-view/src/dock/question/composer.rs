@@ -221,22 +221,25 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
         .selection_style(p.field_selection);
     if live {
         input = input
-            .on_edit(move |s: &mut S| {
-                let k = format!("{form_id}/{field_key}");
-                let d = s.dock_mut();
-                if !d.custom_on(&k) && d.typed.get(&k).is_some_and(|t| !t.text.is_empty()) {
-                    let focused = d.typed.get(&k).is_some_and(|t| t.focused);
-                    let e = d.typed_mut(&form_id, &field_key);
-                    *e = TextEdit::new("");
-                    e.focused = focused;
-                }
-                d.typed_mut(&form_id, &field_key)
-            })
+            // Pure accessor: Rune calls `on_edit` again after applying a key, paste or IME edit
+            // and before `on_input_change` marks `custom`, so clearing `!custom_on` text here
+            // would wipe the edit before `on_input_change` can run.
+            .on_edit(move |s: &mut S| s.dock_mut().typed_mut(&form_id, &field_key))
             .on_focus_change(|s: &mut S, focused: bool, _tx: &mut Tx| {
                 if focused {
                     s.composer_edit_mut().focused = false;
                     if let Some(f) = asking(s) {
-                        dock(s, &f).active_option = None;
+                        let (tab, _) = place(s, &f);
+                        let k = f.key(tab);
+                        let d = dock(s, &f);
+                        d.active_option = None;
+                        // Match official `session-question-dock-classic.tsx:677`: a hidden Classic
+                        // draft (`!custom_on`) starts blank when focused in composer mode.
+                        if !d.custom_on(&k) && d.typed.get(&k).is_some_and(|t| !t.text.is_empty()) {
+                            let e = d.typed_mut(&f.id, &f.fields[tab].key);
+                            *e = TextEdit::new("");
+                            e.focused = true;
+                        }
                     }
                 }
             })

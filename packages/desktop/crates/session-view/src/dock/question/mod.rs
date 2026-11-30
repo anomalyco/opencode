@@ -292,6 +292,39 @@ pub fn takes_text<S: DockHost>(s: &S) -> bool {
     editing(s, &f, tab)
 }
 
+/// Whether the dock's focused custom-answer field can receive an external text insertion
+/// (such as in-app Hex dictation).
+pub fn can_insert_text<S: DockHost>(s: &S) -> bool {
+    let Some(f) = asking(s) else { return false };
+    let (tab, _) = place(s, &f);
+    editing(s, &f, tab) && !busy(s, &f)
+}
+
+/// The active question's focused custom-answer field, marked active (`custom` on, single-select
+/// preset cleared) for an external text insertion that writes directly to the `TextEdit`
+/// (`packages/app/src/session/requests/question-machine.ts:204-209`).
+pub fn active_input_mut<S: DockHost>(s: &mut S) -> Option<&mut TextEdit> {
+    let f = asking(s)?;
+    let (tab, _) = place(s, &f);
+    if !editing(s, &f, tab) || busy(s, &f) {
+        return None;
+    }
+    let is_composer = !classic(s);
+    let k = f.key(tab);
+    let d = s.dock_mut();
+    if is_composer && !d.custom_on(&k) && d.typed.get(&k).is_some_and(|t| !t.text.is_empty()) {
+        let e = d.typed_mut(&f.id, &f.fields[tab].key);
+        *e = TextEdit::new("");
+        e.focused = true;
+    }
+    d.custom.insert(k.clone());
+    d.active_option = None;
+    if !f.multi(tab) {
+        d.picks.remove(&k);
+    }
+    Some(d.typed_mut(&f.id, &f.fields[tab].key))
+}
+
 /// Opens the current question's typed answer with `text` in it (the storybook's typing stories).
 pub fn type_text<S: DockHost>(s: &mut S, text: &str) {
     let Some(f) = asking(s) else { return };
