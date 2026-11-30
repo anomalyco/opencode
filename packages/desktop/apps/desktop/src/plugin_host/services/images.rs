@@ -27,7 +27,7 @@ pub fn build(lua: &Lua, vmx: &Rc<Vmx>, t: &Table) -> mlua::Result<()> {
             let images = app.plugins.shared.images.borrow();
             let load = images.get(&plugin, id);
             record(lua, 4, |o| match load {
-                Some(Load::Loaded { size: [w, h], .. }) => {
+                Some(Load::Loaded { size: [w, h], .. } | Load::Surface { size: [w, h], .. }) => {
                     o.str(c"status", "loaded");
                     o.num(c"width", f64::from(*w));
                     o.num(c"height", f64::from(*h));
@@ -47,7 +47,7 @@ pub fn build(lua: &Lua, vmx: &Rc<Vmx>, t: &Table) -> mlua::Result<()> {
     let plugin = vmx.half.id.clone();
     method(lua, t, "VideoFailed", move |_, src: String| {
         cx::read(Dep::Video(plugin.clone(), src.clone()));
-        with_app("Images:VideoFailed", |app| Ok(app.plugins.shared.images.borrow().video_failed(&plugin, &src)))
+        with_app("Images:VideoFailed", |app| Ok(app.plugins.shared.videos.borrow().inline_failed(&plugin, &src)))
     })?;
     let plugin = vmx.half.id.clone();
     method(lua, t, "FromEncoded", move |_, data: Value| {
@@ -58,11 +58,34 @@ pub fn build(lua: &Lua, vmx: &Rc<Vmx>, t: &Table) -> mlua::Result<()> {
     method(lua, t, "FromSvg", move |_, svg: String| with_app("Images:FromSvg", |app| Ok(handed(app.plugins.shared.images.borrow_mut().add_svg(&plugin, &svg)))))?;
     let plugin = vmx.half.id.clone();
     method(lua, t, "FromRgba", move |_, (pixels, width, height): (Value, u32, u32)| {
-        let bytes = bytes_of(&pixels).ok_or_else(|| mlua::Error::runtime("Images:FromRgba takes a buffer"))?;
+        let bytes = bytes_of(&pixels).ok_or_else(|| mlua::Error::runtime("Images:FromRgba takes a buffer or a string"))?;
         if width == 0 || height == 0 {
             return Ok(None);
         }
         with_app("Images:FromRgba", |app| Ok(handed(app.plugins.shared.images.borrow_mut().add(&plugin, &bytes, width, height))))
+    })?;
+    let plugin = vmx.half.id.clone();
+    let vm = vmx.vm.clone();
+    method(lua, t, "CreateSurface", move |_, (width, height): (u32, u32)| {
+        if width == 0 || height == 0 {
+            return Ok(None);
+        }
+        let vm_id = Some(vm.get());
+        with_app("Images:CreateSurface", |app| {
+            Ok(handed(app.plugins.shared.images.borrow_mut().create_surface(&plugin, vm_id, width, height)))
+        })
+    })?;
+    let plugin = vmx.half.id.clone();
+    let vm = vmx.vm.clone();
+    method(lua, t, "UpdateRgba", move |_, (id, pixels, width, height): (u32, Value, u32, u32)| {
+        let bytes = bytes_of(&pixels).ok_or_else(|| mlua::Error::runtime("Images:UpdateRgba takes a buffer or a string"))?;
+        if width == 0 || height == 0 {
+            return Ok(false);
+        }
+        let vm_id = Some(vm.get());
+        with_app("Images:UpdateRgba", |app| {
+            Ok(app.plugins.shared.images.borrow_mut().update_rgba(&plugin, vm_id, id, bytes, width, height))
+        })
     })?;
     let plugin = vmx.half.id.clone();
     method(lua, t, "Release", move |_, id: u32| {
@@ -126,28 +149,7 @@ fn plugin_file(origin: Origin, path: &str) -> Option<Source> {
     }
 }
 
-/// `ui.video(props)`: the video playing muted on a loop while it shows. As a page's `<video>`,
-/// its box shows what's behind it until the first frame, and stays that way if it can't play.
-pub fn video_node(a: &mut NodeArgs) -> Result<El, String> {
-    cx::with_app(|app| {
-        let plugin = cx::rendering().ok_or("ui.video draws only while a plugin renders")?;
-        let src = a.string("src").filter(|s| s.starts_with("https://") || s.starts_with("http://")).ok_or("give it an http or https src")?.to_owned();
-        let fit = if a.string("fit") == Some("cover") { SurfaceFit::Fill } else { SurfaceFit::Fit };
-        let radius = a.number("radius").unwrap_or(0.0) as f32;
-        cx::read(Dep::Video(plugin.clone(), src.clone()));
-        let player = app.plugins.shared.images.borrow_mut().player(&plugin, &src);
-        let failed = matches!(player.state(), rune::PlayerState::Failed(_));
-        let mut out = if failed { el().role("img") } else { el().role("img").video(&player, fit) };
-        if let Some(label) = a.string("label") {
-            out = out.label(label.to_owned());
-        }
-        if radius > 0.0 {
-            out = out.radius(radius).clip_rounded(radius);
-        }
-        Ok(out)
-    })
-    .ok_or_else(|| "ui.video draws only in a window".to_owned())?
-}
+
 
 /// `ui.image(props, fallback?)`: the image fitted in its box over its placeholder, the fallback
 /// in its place once it failed, and the image viewer on a press with `preview`.
@@ -186,16 +188,16 @@ pub fn node(a: &mut NodeArgs) -> Result<El, String> {
         if let Some(c) = placeholder {
             out = out.fill(c);
         }
-        let image = state.and_then(Load::image);
+        let pixels = state.and_then(Load::pixels);
         out = if placeholder.is_some() {
             // Transparent pixels still show the placeholder underneath. Decode completion is not input.
-            match image {
-                Some(image) => out.child(draw(el().key("image").w_full().h_full().transition(Transition::none()), image.pixels())),
+            match pixels {
+                Some(pixels) => out.child(draw(el().key("image").w_full().h_full().transition(Transition::none()), pixels)),
                 None => out,
             }
         } else {
-            match image {
-                Some(image) => draw(out, image.pixels()),
+            match pixels {
+                Some(pixels) => draw(out, pixels),
                 None => out,
             }
         };

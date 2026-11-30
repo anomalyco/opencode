@@ -18,7 +18,8 @@ pub fn all() -> Vec<HostNode> {
     );
     all.extend([
         ui_nodes::node("image", services::images::node),
-        ui_nodes::node("video", services::images::video_node),
+        ui_nodes::node("video", services::video::video_node),
+        ui_nodes::node("surface", super::surface::node),
         ui_nodes::node("shimmer", shimmer),
         ui_nodes::node("switch", switch),
         ui_nodes::node("select", select),

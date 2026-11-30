@@ -96,6 +96,9 @@ fn start_loaded(app: &mut App, i: usize) {
     let vm = script.vm_id();
     let adopted = half.adopt(vm);
     services::reap(&half, vm);
+    app.plugins.shared.images.borrow_mut().reap_vm(&id, vm);
+    app.plugins.shared.videos.borrow_mut().reap_vm(&id, vm);
+    app.plugins.shared.audio.borrow_mut().reap_vm(&id, vm);
     services::store::withdraw_owner(&id, plugin::Kind::Window, vm);
     services::browser_contract::revoke_half(&half.token, vm);
     app.plugins.clear_model_badges(&id, vm);
@@ -196,6 +199,9 @@ fn stop(app: &mut App, i: usize, script: Script) {
     services::browser_contract::revoke_half(&half.token, None);
     app.plugins.clear_model_badges(&half.id, None);
     app.plugins.shared.images.borrow_mut().forget(&half.id);
+    app.plugins.shared.videos.borrow_mut().forget(&half.id);
+    app.plugins.shared.audio.borrow_mut().forget(&half.id);
+    app.plugins.shared.surface_sizes.borrow_mut().retain(|(p, _), _| p != &*half.id);
     crate::plugin_host::icons::clear_plugin(&half.id);
     app.plugins.overlay.close_for(&half.id);
     crate::plugin_host::ui::tooltip::clear_plugin(app, &half.id);
@@ -282,6 +288,9 @@ fn finish_adopted(app: &mut App, i: usize, vm: Option<u64>, tx: Option<&mut Tx>)
     let id = app.plugins.list[i].manifest.id.clone();
     let half = app.plugins.list[i].half.clone();
     services::reap(&half, vm);
+    app.plugins.shared.images.borrow_mut().reap_vm(&id, vm);
+    app.plugins.shared.videos.borrow_mut().reap_vm(&id, vm);
+    app.plugins.shared.audio.borrow_mut().reap_vm(&id, vm);
     services::store::withdraw_owner(&id, plugin::Kind::Window, vm);
     services::browser_contract::revoke_half(&half.token, vm);
     app.plugins.clear_model_badges(&id, vm);
@@ -347,8 +356,11 @@ pub fn poll(app: &mut App, fresh: bool, tx: &mut Tx) -> bool {
     #[cfg(feature = "alloc-sites")]
     super::memory::publish_vms(app);
     project_request::poll(app, tx);
-    // Images that landed or settled: the surfaces that drew them read them again.
+    // Images, videos, and audio clips that landed or settled: dependent surfaces read them again.
     changed |= app.plugins.shared.images.borrow_mut().poll();
+    changed |= app.plugins.shared.videos.borrow_mut().poll();
+    changed |= app.plugins.shared.audio.borrow_mut().poll();
+    let video_changes = app.plugins.shared.videos.borrow_mut().take_changed();
     changed |= crate::plugin_host::ui::tooltip::poll(app, tx);
     // A flyout row's aim came due: the row under the resting pointer takes over.
     if let Overlay::Popover { flyout, .. } = &app.plugins.overlay
@@ -429,6 +441,11 @@ pub fn poll(app: &mut App, fresh: bool, tx: &mut Tx) -> bool {
                     ("serverId", Data::String(srv.clone())),
                 ]);
                 ran |= fire_value(app, i, signal, Data::List(vec![event]));
+            }
+        }
+        for (plugin_id, handle_id) in &video_changes {
+            if *plugin_id == *half.id {
+                ran |= fire_named(app, i, "Video.Changed", Data::Integer(i64::from(*handle_id)));
             }
         }
         if fresh || changed || delivered || ran {

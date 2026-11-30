@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use rune::Image;
+use rune::{Image, Pixels};
 
 /// Where an image is.
 pub enum Load {
@@ -15,6 +15,8 @@ pub enum Load {
     /// Rune's image cache decodes them.
     Decoding { image: Image, bytes: Arc<[u8]> },
     Loaded { image: Image, bytes: Arc<[u8]>, size: [u32; 2] },
+    /// Live updatable RGBA8 GPU frame surface (`Images:CreateSurface`, `Images:UpdateRgba`).
+    Surface { pixels: Pixels, size: [u32; 2], handle_gen: u64 },
     Failed(String),
 }
 
@@ -54,7 +56,7 @@ impl Load {
     pub fn status(&self) -> &'static str {
         match self {
             Load::Fetching | Load::Decoding { .. } => "loading",
-            Load::Loaded { .. } => "loaded",
+            Load::Loaded { .. } | Load::Surface { .. } => "loaded",
             Load::Failed(_) => "failed",
         }
     }
@@ -62,14 +64,39 @@ impl Load {
     pub fn image(&self) -> Option<&Image> {
         match self {
             Load::Decoding { image, .. } | Load::Loaded { image, .. } => Some(image),
+            Load::Fetching | Load::Surface { .. } | Load::Failed(_) => None,
+        }
+    }
+
+    /// The GPU-backed `Pixels` handle for rendering in `ui.image` and `ui.surface`.
+    pub fn pixels(&self) -> Option<&Pixels> {
+        match self {
+            Load::Decoding { image, .. } | Load::Loaded { image, .. } => Some(image.pixels()),
+            Load::Surface { pixels, .. } => Some(pixels),
             Load::Fetching | Load::Failed(_) => None,
+        }
+    }
+
+    /// Pixel dimensions once known.
+    pub fn size(&self) -> Option<[u32; 2]> {
+        match self {
+            Load::Loaded { size, .. } | Load::Surface { size, .. } => Some(*size),
+            Load::Fetching | Load::Decoding { .. } | Load::Failed(_) => None,
+        }
+    }
+
+    /// Structural handle generation: changes when a `Surface` is created or replaces a static image.
+    pub fn handle_gen(&self) -> u64 {
+        match self {
+            Load::Surface { handle_gen, .. } => *handle_gen,
+            _ => 0,
         }
     }
 
     pub fn bytes(&self) -> Option<&Arc<[u8]>> {
         match self {
             Load::Decoding { bytes, .. } | Load::Loaded { bytes, .. } => Some(bytes),
-            Load::Fetching | Load::Failed(_) => None,
+            Load::Fetching | Load::Surface { .. } | Load::Failed(_) => None,
         }
     }
 }

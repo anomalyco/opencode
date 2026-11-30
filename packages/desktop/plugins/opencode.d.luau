@@ -192,6 +192,9 @@ export type ImageFit = "contain" | "cover" | "fill"
 --- Where an image stands (`Images:State`): an explicit machine, loading then loaded or failed.
 export type ImageStatus = "loading" | "loaded" | "failed"
 
+--- Where a video handle stands (`Video:State`): an explicit machine.
+export type VideoStatus = "loading" | "ready" | "playing" | "ended" | "failed"
+
 --- An Office document's format.
 export type OfficeKind = "docx" | "xlsx" | "pptx"
 
@@ -205,7 +208,7 @@ export type OfficeSignature = "zip" | "compound" | "other" | "unreadable"
 export type UpdaterPhase = "disabled" | "idle" | "checking" | "up-to-date" | "downloading" | "ready" | "download-required" | "installed" | "installing" | "error"
 
 --- What a `UiEvent` reports.
-export type UiEventKind = "press" | "middle-press" | "hover" | "submit" | "change" | "select" | "visible-rows"
+export type UiEventKind = "press" | "middle-press" | "hover" | "submit" | "change" | "select" | "visible-rows" | "pointer-down" | "pointer-move" | "pointer-up" | "scroll" | "key-down" | "key-up"
 
 --- A kind of menu entry.
 export type MenuEntryKind = "item" | "group" | "separator"
@@ -260,8 +263,11 @@ declare extern type UiNode with end
 --- An event handler `view:Handler` made. It runs as a coroutine, so it may yield.
 declare extern type UiHandler with end
 
---- An image the host holds, for `ui.image`.
+--- An image the host holds, for `ui.image` and `ui.surface`.
 declare extern type ImageId with end
+
+--- A video playback handle from the `Video` service, for `ui.video`.
+declare extern type VideoId with end
 
 --- What `plugin.defineWindow` and `plugin.defineApp` return. Return it from the entry module.
 declare extern type PluginHalf with end
@@ -368,6 +374,34 @@ export type UiEvent = {
     alt: boolean?,
     --- The platform's command key was held: Ctrl, or Cmd on macOS.
     mod: boolean?,
+    --- Surface pointer/scroll x in logical element points.
+    x: number?,
+    --- Surface pointer/scroll y in logical element points.
+    y: number?,
+    --- Normalized horizontal surface coordinate in `[0, 1]`.
+    nx: number?,
+    --- Normalized vertical surface coordinate in `[0, 1]`.
+    ny: number?,
+    --- Surface width in logical points.
+    width: number?,
+    --- Surface height in logical points.
+    height: number?,
+    --- Pointer button name (`left`, `right`, `middle`, `back`, `forward`, `other`, `none`).
+    button: string?,
+    --- Bitmask of pressed pointer buttons (1=left, 2=right, 4=middle, 8=back, 16=forward, 32=other).
+    buttons: number?,
+    --- True when the surface pointer/scroll point falls inside the fitted image content rect.
+    inside: boolean?,
+    --- Control key was held.
+    ctrl: boolean?,
+    --- Meta (Command on macOS, Super/Win elsewhere) was held.
+    meta: boolean?,
+    --- Horizontal scroll delta in logical points.
+    dx: number?,
+    --- Vertical scroll delta in logical points.
+    dy: number?,
+    --- True for trackpad/pixel-precise scroll deltas.
+    precise: boolean?,
 }
 
 --- A host-owned text field's content: typing, IME, selection and undo stay in the host and survive a hot reload.
@@ -1148,7 +1182,7 @@ export type UiImageProps = {
     preview: boolean?,
 }
 
---- `ui.video` props. Give it a size.
+--- `ui.video` props. Give it a size and either `video` (from `Video:Open`) or `src`.
 export type UiVideoProps = {
     --- Identity among siblings across renders, and the anchor key for popovers and menus.
     key: string?,
@@ -1214,12 +1248,208 @@ export type UiVideoProps = {
     dir: ("ltr" | "rtl" | "auto")?,
     --- The pointer's shape over the node and over what is inside it that sets none, by its CSS `cursor` name. Desktop shows the arrow on controls; set this only where its style sheet names another cursor, as the browser's address field does (`text`).
     cursor: ("default" | "pointer" | "text" | "grab" | "grabbing" | "not-allowed" | "move" | "col-resize" | "row-resize" | "ew-resize" | "ns-resize" | "nwse-resize" | "nesw-resize" | "crosshair" | "cell" | "zoom-in" | "zoom-out")?,
-    --- An `https:` or `http:` URL of the video.
-    src: string,
+    --- A video handle opened with `Video:Open`.
+    video: VideoId?,
+    --- A video source: `https:` or `http:` URL, server path (`/api/...`), plugin-relative file, or workspace file.
+    src: string?,
+    --- Desired playback state (defaults to true for inline `src` clips).
+    playing: boolean?,
+    --- Whether audio is muted (defaults to true for inline `src` clips).
+    muted: boolean?,
+    --- Whether playback loops at the end (defaults to true for inline `src` clips).
+    loop: boolean?,
+    --- Audio gain in `[0, 1]`.
+    volume: number?,
     --- How it fills its box: `contain` letterboxes it, `cover` crops it.
     fit: ImageFit?,
     --- Corner radius.
     radius: number?,
+    --- Draws native playback controls (play/pause, time, scrub bar, mute) over the video.
+    controls: boolean?,
+    --- Optional poster image source (`Images:Load`) shown until the video renders or if it fails.
+    poster: string?,
+}
+
+--- Pointer event delivered by `ui.surface` (`onPointerDown`, `onPointerMove`, `onPointerUp`).
+export type SurfacePointerEvent = {
+    --- `pointer-down`, `pointer-move`, or `pointer-up`.
+    kind: UiEventKind,
+    --- Pointer x in logical element points.
+    x: number,
+    --- Pointer y in logical element points.
+    y: number,
+    --- Normalized horizontal coordinate in `[0, 1]` within the fitted image content rect.
+    nx: number,
+    --- Normalized vertical coordinate in `[0, 1]` within the fitted image content rect.
+    ny: number,
+    --- True when the point falls inside the fitted image content rect (false in letterbox margins).
+    inside: boolean,
+    --- Surface width in logical points.
+    width: number,
+    --- Surface height in logical points.
+    height: number,
+    --- Button name (`left`, `right`, `middle`, `back`, `forward`, `other`, `none`).
+    button: string,
+    --- Bitmask of pressed buttons (1=left, 2=right, 4=middle, 8=back, 16=forward, 32=other).
+    buttons: number,
+    --- Shift was held.
+    shift: boolean,
+    --- Control was held.
+    ctrl: boolean,
+    --- Alt (Option) was held.
+    alt: boolean,
+    --- Meta (Command on macOS, Super/Win elsewhere) was held.
+    meta: boolean,
+    --- The platform's primary shortcut modifier (Cmd on macOS, Ctrl elsewhere) was held.
+    mod: boolean,
+}
+
+--- Wheel or trackpad scroll event delivered by `ui.surface` (`onScroll`).
+export type SurfaceScrollEvent = {
+    --- `scroll`.
+    kind: UiEventKind,
+    --- Pointer x in logical element points.
+    x: number,
+    --- Pointer y in logical element points.
+    y: number,
+    --- Normalized horizontal coordinate in `[0, 1]` within the fitted image content rect.
+    nx: number,
+    --- Normalized vertical coordinate in `[0, 1]` within the fitted image content rect.
+    ny: number,
+    --- True when the point falls inside the fitted image content rect.
+    inside: boolean,
+    --- Surface width in logical points.
+    width: number,
+    --- Surface height in logical points.
+    height: number,
+    --- Horizontal scroll delta in logical points.
+    dx: number,
+    --- Vertical scroll delta in logical points.
+    dy: number,
+    --- True for trackpad/pixel-precise scroll deltas.
+    precise: boolean,
+    --- Shift was held.
+    shift: boolean,
+    --- Control was held.
+    ctrl: boolean,
+    --- Alt (Option) was held.
+    alt: boolean,
+    --- Meta (Command on macOS, Super/Win elsewhere) was held.
+    meta: boolean,
+    --- The platform's primary shortcut modifier (Cmd on macOS, Ctrl elsewhere) was held.
+    mod: boolean,
+}
+
+--- Keyboard event delivered by `ui.surface` (`onKeyDown`, `onKeyUp`).
+export type SurfaceKeyEvent = {
+    --- `key-down` or `key-up`.
+    kind: UiEventKind,
+    --- Logical key name (e.g. `Enter`, `ArrowUp`, `Escape`, `a`, ` `).
+    key: string,
+    --- Inserted text for printable keys, if any.
+    text: string?,
+    --- Shift was held.
+    shift: boolean,
+    --- Control was held.
+    ctrl: boolean,
+    --- Alt (Option) was held.
+    alt: boolean,
+    --- Meta (Command on macOS, Super/Win elsewhere) was held.
+    meta: boolean,
+    --- The platform's primary shortcut modifier (Cmd on macOS, Ctrl elsewhere) was held.
+    mod: boolean,
+}
+
+--- `ui.surface` props: an interactive GPU media/framebuffer surface for live `Images:UpdateRgba` streams, simulators, VNC clients, and custom canvases.
+export type UiSurfaceProps = {
+    --- Identity among siblings across renders, and the anchor key for popovers and menus.
+    key: string?,
+    --- Width.
+    w: UiSize?,
+    --- Height.
+    h: UiSize?,
+    --- Minimum width.
+    minW: number?,
+    --- Minimum height.
+    minH: number?,
+    --- Maximum width.
+    maxW: number?,
+    --- Maximum height.
+    maxH: number?,
+    --- Share of a stack's free space.
+    grow: number?,
+    --- May shrink below its content size.
+    shrink: boolean?,
+    --- Padding on every side.
+    pad: number?,
+    --- Left and right padding.
+    px: number?,
+    --- Top and bottom padding.
+    py: number?,
+    --- Top padding.
+    pt: number?,
+    --- Right padding.
+    pr: number?,
+    --- Bottom padding.
+    pb: number?,
+    --- Left padding.
+    pl: number?,
+    --- Margin on every side.
+    m: number?,
+    --- Left and right margin.
+    mx: number?,
+    --- Top and bottom margin.
+    my: number?,
+    --- Top margin.
+    mt: number?,
+    --- Right margin.
+    mr: number?,
+    --- Bottom margin.
+    mb: number?,
+    --- Left margin.
+    ml: number?,
+    --- Takes the node out of flow, at these offsets from its parent's edges.
+    pin: UiPin?,
+    --- 0 to 1.
+    opacity: number?,
+    --- The accessibility role.
+    role: Role?,
+    --- The accessible name.
+    label: string?,
+    --- A tooltip.
+    help: string?,
+    --- Where the tooltip shows. Defaults to below.
+    helpSide: Side?,
+    --- Keeps the tooltip showing while true, whatever the pointer does, as Desktop's `Tooltip forceOpen`: a Copy button's "Copied" for a moment after the press.
+    helpOpen: boolean?,
+    --- Which way the subtree reads, as HTML's `dir` does: `ltr` or `rtl` keeps a figure or a path in that order inside a window running the other way, `auto` takes a text's first strong direction (a name). On `ui.field` it is the value's direction, as on an `input`: `auto` starts an Arabic name at the right, `ltr` keeps an address or a host left to right. Defaults to the window's.
+    dir: ("ltr" | "rtl" | "auto")?,
+    --- The pointer's shape over the node and over what is inside it that sets none, by its CSS `cursor` name. Desktop shows the arrow on controls; set this only where its style sheet names another cursor, as the browser's address field does (`text`).
+    cursor: ("default" | "pointer" | "text" | "grab" | "grabbing" | "not-allowed" | "move" | "col-resize" | "row-resize" | "ew-resize" | "ns-resize" | "nwse-resize" | "nesw-resize" | "crosshair" | "cell" | "zoom-in" | "zoom-out")?,
+    --- An image or live surface ID from `Images` (`CreateSurface`, `FromRgba`, `Load`).
+    image: ImageId?,
+    --- Instead of `image`: a source loaded via `Images:Load`.
+    src: string?,
+    --- How the surface fills its box: `contain`, `cover`, or `fill`.
+    fit: ImageFit?,
+    --- Corner radius.
+    radius: number?,
+    --- Background fill shown while empty or through transparent pixels.
+    placeholder: Color?,
+    --- Allows the surface to take keyboard focus (also enabled automatically when `onKeyDown` or `onKeyUp` is set).
+    focusable: boolean?,
+    --- Runs when a pointer button goes down on the surface.
+    onPointerDown: (UiHandler | ((event: SurfacePointerEvent) -> ()))?,
+    --- Runs when the pointer moves over or drags across the surface.
+    onPointerMove: (UiHandler | ((event: SurfacePointerEvent) -> ()))?,
+    --- Runs when a pointer button is released after pressing the surface.
+    onPointerUp: (UiHandler | ((event: SurfacePointerEvent) -> ()))?,
+    --- Runs on wheel or trackpad scroll over the surface.
+    onScroll: (UiHandler | ((event: SurfaceScrollEvent) -> ()))?,
+    --- Runs on key press while the surface has keyboard focus.
+    onKeyDown: (UiHandler | ((event: SurfaceKeyEvent) -> ()))?,
+    --- Runs on key release while the surface has keyboard focus.
+    onKeyUp: (UiHandler | ((event: SurfaceKeyEvent) -> ()))?,
 }
 
 --- `ui.metric` props: a number shown as text.
@@ -5128,6 +5358,66 @@ export type ImageState = {
     error: string?,
 }
 
+--- Initial playback options for `Video:Open`.
+export type VideoOpenOptions = {
+    --- Start playing immediately. Defaults to false.
+    playing: boolean?,
+    --- Start muted. Defaults to false.
+    muted: boolean?,
+    --- Loop playback at end-of-stream. Defaults to false.
+    loop: boolean?,
+    --- Initial audio gain in `[0, 1]`. Defaults to 1.
+    volume: number?,
+}
+
+--- Playback state and metadata of a video handle, from `Video:State`.
+export type VideoState = {
+    --- Explicit playback lifecycle state.
+    status: VideoStatus,
+    --- Whether the player is currently playing.
+    playing: boolean,
+    --- Whether audio is muted.
+    muted: boolean,
+    --- Whether playback loops.
+    loop: boolean,
+    --- Current audio gain in `[0, 1]`.
+    volume: number,
+    --- Current playback position in seconds.
+    time: number,
+    --- Total duration in seconds, or 0 until known.
+    duration: number,
+    --- Natural video width in pixels, or 0 until known.
+    width: number,
+    --- Natural video height in pixels, or 0 until known.
+    height: number,
+    --- Failure message when `status` is `failed`.
+    error: string?,
+}
+
+--- Options for `Audio:SpeakAsync`.
+export type AudioSpeakOptions = {
+    --- Optional platform voice name.
+    voice: string?,
+    --- Speech rate multiplier (1.0 is normal speed).
+    rate: number?,
+}
+
+--- Options for `Audio:PlayFileAsync`.
+export type AudioPlayOptions = {
+    --- Audio gain in `[0, 1]`. Defaults to 1.
+    volume: number?,
+}
+
+--- An image read from the system clipboard into the plugin's `Images` store.
+export type ClipboardImageResult = {
+    --- Handle in the plugin's `Images` store.
+    image: ImageId,
+    --- Image width in pixels.
+    width: number,
+    --- Image height in pixels.
+    height: number,
+}
+
 --- A credential prompt from a child process.
 export type AskpassPrompt = {
     --- Its id within the listener, as `Cleared` names it.
@@ -6462,6 +6752,8 @@ export type AppService = {
 export type SystemService = {
     --- Puts text on the clipboard.
     CopyText: (self: SystemService, text: string) -> (),
+    --- Reads an image from the system clipboard into this plugin's `Images` store, returning its handle and pixel dimensions, or nil when the clipboard has no image. Window half only. Yields: call it from a handler, a task or a signal callback.
+    ClipboardImageAsync: (self: SystemService) -> ClipboardImageResult?,
     --- Opens a URL in the system's browser.
     OpenExternal: (self: SystemService, url: string) -> (),
     --- Shows a path in the system's file manager.
@@ -6689,9 +6981,49 @@ export type ImagesService = {
     --- An SVG image.
     FromSvg: (self: ImagesService, svg: string) -> ImageId?,
     --- Straight-alpha RGBA8 pixels.
-    FromRgba: (self: ImagesService, pixels: buffer, width: number, height: number) -> ImageId?,
+    FromRgba: (self: ImagesService, pixels: buffer | string, width: number, height: number) -> ImageId?,
+    --- Allocates an updatable RGBA8 GPU frame surface for live streaming (`Images:UpdateRgba`). Nil when refused.
+    CreateSurface: (self: ImagesService, width: number, height: number) -> ImageId?,
+    --- Updates an existing RGBA image or surface in place without allocating a new ID, uploading the new frame on the next tick. Returns true on success.
+    UpdateRgba: (self: ImagesService, image: ImageId, pixels: buffer | string, width: number, height: number) -> boolean,
     --- Frees an image once nothing draws it.
     Release: (self: ImagesService, image: ImageId) -> (),
+}
+
+--- Native hardware-accelerated video playback controllers for `ui.video`. Handles are released automatically when the plugin disposes or reloads. The window half only: `ctx:GetService("Video")`.
+export type VideoService = {
+    --- Opens a video from an `http:`/`https:` URL, server path (`/api/...`), plugin-relative file, or workspace-confined file and returns a playback handle, or nil when the per-plugin handle cap is reached.
+    Open: (self: VideoService, src: string, opts: VideoOpenOptions?) -> VideoId?,
+    --- Starts or resumes playback.
+    Play: (self: VideoService, video: VideoId) -> (),
+    --- Pauses playback.
+    Pause: (self: VideoService, video: VideoId) -> (),
+    --- Seeks playback to `seconds`.
+    Seek: (self: VideoService, video: VideoId, seconds: number) -> (),
+    --- Mutes or unmutes audio.
+    SetMuted: (self: VideoService, video: VideoId, muted: boolean) -> (),
+    --- Sets audio gain in `[0, 1]`.
+    SetVolume: (self: VideoService, video: VideoId, volume: number) -> (),
+    --- Enables or disables end-of-stream looping.
+    SetLoop: (self: VideoService, video: VideoId, looping: boolean) -> (),
+    --- Returns the handle's playback state and metadata. Reading it in a render redraws when state or metadata changes.
+    State: (self: VideoService, video: VideoId) -> VideoState,
+    --- Stops and releases a video handle immediately.
+    Release: (self: VideoService, video: VideoId) -> (),
+    --- Fires with the handle ID whenever an open video's playback state or metadata changes.
+    Changed: Signal<VideoId>,
+}
+
+--- Audio clip playback and cross-platform system text-to-speech synthesis. The window half only: `ctx:GetService("Audio")`.
+export type AudioService = {
+    --- Speaks `text` using the OS speech synthesizer (macOS `say`, Windows `System.Speech`, Linux `spd-say`/`espeak-ng`). Cancels any prior utterance. Returns true if speech completed, false if cancelled or unavailable. Yields: call it from a handler, a task or a signal callback.
+    SpeakAsync: (self: AudioService, text: string, opts: AudioSpeakOptions?) -> boolean,
+    --- Immediately stops any in-progress speech utterance started by this plugin.
+    StopSpeaking: (self: AudioService) -> (),
+    --- Plays an audio clip from an `http:`/`https:` URL, server path, plugin-relative file, or workspace-confined file until it ends or is stopped. Returns true if playback completed. Yields: call it from a handler, a task or a signal callback.
+    PlayFileAsync: (self: AudioService, src: string, opts: AudioPlayOptions?) -> boolean,
+    --- Immediately stops any active audio clip playback started by this plugin.
+    Stop: (self: AudioService) -> (),
 }
 
 --- The plugin's own messages in the interface language, and numbers, dates and lists written the way the app writes them. A plugin's catalogs are `locales/<id>.json` in its folder: flat objects of message keys, the app's format. Both halves: `ctx:GetService("I18n")`.
@@ -6819,6 +7151,10 @@ declare extern type WindowContext with
     --- Returns a host service by name; each overload narrows the type. The app half alone has: Askpass.
     function GetService(self, name: "Images"): ImagesService
     --- Returns a host service by name; each overload narrows the type. The app half alone has: Askpass.
+    function GetService(self, name: "Video"): VideoService
+    --- Returns a host service by name; each overload narrows the type. The app half alone has: Askpass.
+    function GetService(self, name: "Audio"): AudioService
+    --- Returns a host service by name; each overload narrows the type. The app half alone has: Askpass.
     function GetService(self, name: "I18n"): I18nService
     --- Returns a host service by name; each overload narrows the type. The app half alone has: Askpass.
     function GetService(self, name: "WebSocket"): WebSocketService
@@ -6878,53 +7214,53 @@ declare extern type AppContext with
     CreateSignal: AppContextCreateSignal
     --- Carries plain data across a hot reload: the host calls `save` on the old code and `load` on the new.
     function BindHotState(self, save: () -> any, load: (state: any) -> ()): ()
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
     function GetService(self, name: "Sessions"): SessionsService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
     function GetService(self, name: "Models"): ModelsService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
     function GetService(self, name: "Server"): ServerService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
     function GetService(self, name: "Servers"): ServersService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
     function GetService(self, name: "Http"): HttpService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
     function GetService(self, name: "Process"): ProcessService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
     function GetService(self, name: "Store"): StoreService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
     function GetService(self, name: "Contracts"): ContractsService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
     function GetService(self, name: "Console"): ConsoleService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
     function GetService(self, name: "Toast"): ToastService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
     function GetService(self, name: "Theme"): ThemeService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
     function GetService(self, name: "App"): AppService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
     function GetService(self, name: "System"): SystemService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
     function GetService(self, name: "Notifications"): NotificationsService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
     function GetService(self, name: "Workspace"): WorkspaceService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
     function GetService(self, name: "Terminal"): TerminalService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
     function GetService(self, name: "Updater"): UpdaterService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
     function GetService(self, name: "Diagnostics"): DiagnosticsService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
     function GetService(self, name: "Power"): PowerService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
     function GetService(self, name: "Qr"): QrService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
     function GetService(self, name: "Askpass"): AskpassService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
     function GetService(self, name: "I18n"): I18nService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
     function GetService(self, name: "WebSocket"): WebSocketService
-    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images.
+    --- Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio.
     function GetService(self, name: "Plugins"): PluginsService
     --- Adds an item to the app menu bar.
     function AddMenubarItem(self, spec: MenubarItemSpec): Contribution
@@ -6958,8 +7294,10 @@ export type UiLibrary = {
     icon: ((name: IconName, props: UiIconProps?) -> UiNode) & ((name: IconName, style: UiIconProps, props: UiIconProps) -> UiNode),
     --- An image the host holds, or loads from `src`. While it loads its box shows the `placeholder`; `fallback` takes its place when it fails (a site's letter in place of its icon).
     image: ((props: UiImageProps, fallback: UiNode?) -> UiNode) & ((style: UiImageProps, props: UiImageProps, fallback: UiNode?) -> UiNode),
-    --- A video playing muted on a loop while it shows, as a page's `<video autoplay loop muted playsinline>`. Until its first frame, and if it can't play, its box shows what's behind it.
+    --- A native video player bound to a `Video` handle or `src` (HTTP/HTTPS URL, server path, plugin file, or workspace file), with optional playback props, poster image, and native controls.
     video: (props: UiVideoProps) -> UiNode,
+    --- An interactive GPU framebuffer/media surface rendering an `Images` handle (including live `Images:UpdateRgba` streams) with normalized pointer, scroll, and keyboard input callbacks.
+    surface: ((props: UiSurfaceProps, fallback: UiNode?) -> UiNode) & ((style: UiSurfaceProps, props: UiSurfaceProps, fallback: UiNode?) -> UiNode),
     --- A number shown as text. Hosts that can animate changed digits do.
     metric: (props: UiMetricProps) -> UiNode,
     --- Text with the app's loading shimmer.

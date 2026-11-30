@@ -193,6 +193,10 @@ string_enum! {
         Askpass = "Askpass",
         /// Images for `ui.image`: loaded from a source or handed over, decoded off the UI thread by the window's image cache (PNG and APNG, JPEG, GIF, WebP, BMP, ICO, AVIF, ICNS and SVG).
         Images = "Images",
+        /// Native hardware-accelerated video playback controllers for `ui.video`. Handles are released automatically when the plugin disposes or reloads.
+        Video = "Video",
+        /// Audio clip playback and cross-platform system text-to-speech synthesis.
+        Audio = "Audio",
         /// The plugin's own messages in the interface language, and numbers, dates and lists written the way the app writes them. A plugin's catalogs are `locales/<id>.json` in its folder: flat objects of message keys, the app's format.
         I18n = "I18n",
         /// Client WebSocket connections off the UI thread.
@@ -239,6 +243,8 @@ impl ServiceName {
             Self::Qr => &[Half::Window, Half::App],
             Self::Askpass => &[Half::App],
             Self::Images => &[Half::Window],
+            Self::Video => &[Half::Window],
+            Self::Audio => &[Half::Window],
             Self::I18n => &[Half::Window, Half::App],
             Self::WebSocket => &[Half::Window, Half::App],
             Self::Plugins => &[Half::Window, Half::App],
@@ -267,7 +273,7 @@ impl ServiceName {
             Self::Commands => &["Run", "Keybind"],
             Self::Theme => &["Current", "IsDark", "Resolve", "Font", "Changed"],
             Self::App => &["Version", "Channel", "Platform", "Commit", "BetaNotes", "Locale", "Arg", "LogsDir", "DownloadsDir", "ReducedMotion", "LocaleChanged", "ReducedMotionChanged"],
-            Self::System => &["CopyText", "OpenExternal", "Reveal", "Now", "UtcOffset", "FreePort", "RandomId"],
+            Self::System => &["CopyText", "ClipboardImageAsync", "OpenExternal", "Reveal", "Now", "UtcOffset", "FreePort", "RandomId"],
             Self::Notifications => &["Notify"],
             Self::Workspace => &["ReadFileAsync", "SaveDownloadAsync", "OpenDocument", "OpenTree", "OpenInApps", "OpenIn", "Relative", "OpenFile", "WriteFileAsync", "ListDirAsync", "StatAsync", "SearchFilesAsync", "PickFileAsync", "PickDirectoryAsync", "WatchPath", "FileChanged"],
             Self::Diff => &["Open", "Mode", "SetMode", "Summary", "Files", "Changed"],
@@ -280,7 +286,9 @@ impl ServiceName {
             Self::Power => &["KeepAwake"],
             Self::Qr => &["Encode"],
             Self::Askpass => &["Listen"],
-            Self::Images => &["Load", "State", "VideoFailed", "FromEncoded", "FromSvg", "FromRgba", "Release"],
+            Self::Images => &["Load", "State", "VideoFailed", "FromEncoded", "FromSvg", "FromRgba", "CreateSurface", "UpdateRgba", "Release"],
+            Self::Video => &["Open", "Play", "Pause", "Seek", "SetMuted", "SetVolume", "SetLoop", "State", "Release", "Changed"],
+            Self::Audio => &["SpeakAsync", "StopSpeaking", "PlayFileAsync", "Stop"],
             Self::I18n => &["T", "Has", "Locale", "Direction", "Plural", "Number", "Date", "RelativeTime", "RelativeDay", "List", "Changed"],
             Self::WebSocket => &["Connect"],
             Self::Plugins => &["ListAsync", "CheckUpdatesAsync", "UpdateAsync"],

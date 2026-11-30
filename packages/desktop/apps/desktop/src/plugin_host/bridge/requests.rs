@@ -242,6 +242,37 @@ fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, tx: &mut Tx
         }
         Request::Reveal(path) => crate::open_in::reveal_abs(app, path),
         Request::CopyText(text) => tx.copy(text),
+        Request::ReadClipboardImage { done } => {
+            let done = RefCell::new(Some(done));
+            let plugin = plugin.clone();
+            tx.read_clipboard(move |app: &mut App, content: &rune::ClipboardContent, _tx: &mut Tx| {
+                let Some(done) = done.borrow_mut().take() else { return };
+                const MAX_CLIPBOARD_DECODED_BYTES: u64 = 64 << 20;
+                let still_running = app.plugins.find(&plugin).is_some_and(|i| app.plugins.list[i].running());
+                let result = match content.image().filter(|_| still_running) {
+                    Some(img) => {
+                        let (w, h) = img.size();
+                        let decoded_bytes = u64::from(w).saturating_mul(u64::from(h)).saturating_mul(4);
+                        if w > 0 && h > 0 && decoded_bytes <= MAX_CLIPBOARD_DECODED_BYTES {
+                            let id = app.plugins.shared.images.borrow_mut().add(&plugin, img.png(), 0, 0);
+                            if id != 0 {
+                                services::map([
+                                    ("image", Data::Integer(i64::from(id))),
+                                    ("width", Data::Integer(i64::from(w))),
+                                    ("height", Data::Integer(i64::from(h))),
+                                ])
+                            } else {
+                                Data::Nil
+                            }
+                        } else {
+                            Data::Nil
+                        }
+                    }
+                    None => Data::Nil,
+                };
+                done.complete(result);
+            });
+        }
         // A muted session, or one under a muted root, shows nothing (`host-apis.tsx`'s notify).
         Request::Notify { session: Some(id), .. } if crate::session_menu::preferences::silenced(app, crate::servers::runtime::active(app), &id) => {}
         Request::Notify { title, body, .. } => app.toast_say(title, body),

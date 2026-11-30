@@ -44,6 +44,11 @@ const ALLOWED_VIDEO_EXTS: &[&str] = &[
     "mp4", "m4v", "mov", "webm", "mkv", "ogv", "ogg", "avi", "wmv", "ts", "m2ts",
 ];
 
+#[cfg(not(target_arch = "wasm32"))]
+const ALLOWED_AUDIO_EXTS: &[&str] = &[
+    "mp3", "wav", "m4a", "aac", "flac", "opus", "aiff", "weba", "ogg",
+];
+
 /// A downloaded remote media file stored in a private per-process directory with `0o600`
 /// permissions (on Unix). The OS file handle is closed before returning so native players
 /// (including Windows Media Foundation's `FILE_SHARE_READ`) can open it immediately; dropping the
@@ -115,6 +120,20 @@ impl Server {
             .copied()
             .find(|&e| e == lower)
             .ok_or_else(|| "unsupported video extension".to_owned())?;
+        let bytes = self.get_media_bytes(path).map_err(|e| e.to_string())?;
+        TempMediaFile::write(&bytes, safe_ext)
+    }
+
+    /// Downloads authenticated audio from `path` via `Authorization` header (never `auth_token`
+    /// query parameters) into a private owner-only [`TempMediaFile`] with an allow-listed audio
+    /// extension (`ext`).
+    pub fn download_audio_temp(&self, path: &str, ext: &str) -> Result<TempMediaFile, String> {
+        let lower = ext.trim_start_matches('.').to_ascii_lowercase();
+        let safe_ext = ALLOWED_AUDIO_EXTS
+            .iter()
+            .copied()
+            .find(|&e| e == lower)
+            .ok_or_else(|| "unsupported audio extension".to_owned())?;
         let bytes = self.get_media_bytes(path).map_err(|e| e.to_string())?;
         TempMediaFile::write(&bytes, safe_ext)
     }

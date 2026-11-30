@@ -335,6 +335,13 @@
       { "value": "loaded", "doc": "Decoded, with a size." },
       { "value": "failed", "doc": "It could not be read or decoded, or it has no pixels. It stays failed for the window's life, so later loads of the same source fail at once, as a browser remembers a broken image." }
     ] },
+    { "name": "VideoStatus", "doc": "Where a video handle stands (`Video:State`): an explicit machine.", "values": [
+      { "value": "loading", "since": "1.14", "doc": "Opening the source or decoding its first frame." },
+      { "value": "ready", "since": "1.14", "doc": "Loaded and paused." },
+      { "value": "playing", "since": "1.14", "doc": "Actively playing frames." },
+      { "value": "ended", "since": "1.14", "doc": "Reached the end without looping." },
+      { "value": "failed", "since": "1.14", "doc": "The source could not be opened or decoded." }
+    ] },
     { "name": "OfficeKind", "rust": true, "doc": "An Office document's format.", "values": [
       { "value": "docx", "doc": "Word." },
       { "value": "xlsx", "doc": "Excel." },
@@ -369,7 +376,13 @@
       { "value": "submit", "doc": "Enter in a field. `text` holds its text." },
       { "value": "change", "doc": "A switch or radio changed. `checked` holds the new state." },
       { "value": "select", "doc": "A file tree row was picked. `path` holds it." },
-      { "value": "visible-rows", "doc": "A virtual list's visible rows changed. `first` and `last` hold them." }
+      { "value": "visible-rows", "doc": "A virtual list's visible rows changed. `first` and `last` hold them." },
+      { "value": "pointer-down", "since": "1.14", "doc": "A pointer button went down on a `ui.surface`." },
+      { "value": "pointer-move", "since": "1.14", "doc": "The pointer moved over or dragged a `ui.surface`." },
+      { "value": "pointer-up", "since": "1.14", "doc": "A pointer button went up on a `ui.surface`." },
+      { "value": "scroll", "since": "1.14", "doc": "A wheel or trackpad scroll over a `ui.surface`." },
+      { "value": "key-down", "since": "1.14", "doc": "A key went down while a `ui.surface` had keyboard focus." },
+      { "value": "key-up", "since": "1.14", "doc": "A key went up while a `ui.surface` had keyboard focus." }
     ] },
     { "name": "MenuEntryKind", "rust": true, "doc": "A kind of menu entry.", "values": [
       { "value": "item", "doc": "A row the user can pick. The default." },
@@ -461,7 +474,8 @@
     { "name": "UiSize", "kind": "alias", "type": "number | \"full\"", "doc": "A length in logical points, or `\"full\"` to fill the parent." },
     { "name": "UiNode", "kind": "opaque", "doc": "An element a `ui.*` constructor built. Pass it to a parent or return it from a render." },
     { "name": "UiHandler", "kind": "opaque", "doc": "An event handler `view:Handler` made. It runs as a coroutine, so it may yield." },
-    { "name": "ImageId", "kind": "opaque", "doc": "An image the host holds, for `ui.image`." },
+    { "name": "ImageId", "kind": "opaque", "doc": "An image the host holds, for `ui.image` and `ui.surface`." },
+    { "name": "VideoId", "kind": "opaque", "doc": "A video playback handle from the `Video` service, for `ui.video`." },
     { "name": "PluginHalf", "kind": "opaque", "doc": "What `plugin.defineWindow` and `plugin.defineApp` return. Return it from the entry module." },
 
     { "name": "Signal", "kind": "object", "generics": "T...", "doc": "An event source. Connections disconnect on their own when the plugin half that made them goes away.", "members": [
@@ -507,7 +521,21 @@
       { "name": "last", "type": "integer?", "doc": "A `visible-rows` event: the last visible row." },
       { "name": "shift", "type": "boolean?", "doc": "Shift was held." },
       { "name": "alt", "type": "boolean?", "doc": "Alt (Option) was held." },
-      { "name": "mod", "type": "boolean?", "doc": "The platform's command key was held: Ctrl, or Cmd on macOS." }
+      { "name": "mod", "type": "boolean?", "doc": "The platform's command key was held: Ctrl, or Cmd on macOS." },
+      { "name": "x", "type": "number?", "since": "1.14", "doc": "Surface pointer/scroll x in logical element points." },
+      { "name": "y", "type": "number?", "since": "1.14", "doc": "Surface pointer/scroll y in logical element points." },
+      { "name": "nx", "type": "number?", "since": "1.14", "doc": "Normalized horizontal surface coordinate in `[0, 1]`." },
+      { "name": "ny", "type": "number?", "since": "1.14", "doc": "Normalized vertical surface coordinate in `[0, 1]`." },
+      { "name": "width", "type": "number?", "since": "1.14", "doc": "Surface width in logical points." },
+      { "name": "height", "type": "number?", "since": "1.14", "doc": "Surface height in logical points." },
+      { "name": "button", "type": "string?", "since": "1.14", "doc": "Pointer button name (`left`, `right`, `middle`, `back`, `forward`, `other`, `none`)." },
+      { "name": "buttons", "type": "integer?", "since": "1.14", "doc": "Bitmask of pressed pointer buttons (1=left, 2=right, 4=middle, 8=back, 16=forward, 32=other)." },
+      { "name": "inside", "type": "boolean?", "since": "1.14", "doc": "True when the surface pointer/scroll point falls inside the fitted image content rect." },
+      { "name": "ctrl", "type": "boolean?", "since": "1.14", "doc": "Control key was held." },
+      { "name": "meta", "type": "boolean?", "since": "1.14", "doc": "Meta (Command on macOS, Super/Win elsewhere) was held." },
+      { "name": "dx", "type": "number?", "since": "1.14", "doc": "Horizontal scroll delta in logical points." },
+      { "name": "dy", "type": "number?", "since": "1.14", "doc": "Vertical scroll delta in logical points." },
+      { "name": "precise", "type": "boolean?", "since": "1.14", "doc": "True for trackpad/pixel-precise scroll deltas." }
     ] },
     { "name": "Editor", "kind": "object", "doc": "A host-owned text field's content: typing, IME, selection and undo stay in the host and survive a hot reload.", "members": [
       { "name": "Text", "kind": "method", "sig": "() -> string", "doc": "The field's text." },
@@ -645,10 +673,76 @@
       { "name": "fadeIn", "type": "boolean?", "doc": "Accepted for compatibility. Loaded images appear immediately." },
       { "name": "preview", "type": "boolean?", "doc": "A press opens it in the app's image viewer, which grows it out of its place, with zoom; Escape flies it back. Give it a `label`: the viewer's name for it." }
     ] },
-    { "name": "UiVideoProps", "kind": "record", "extends": ["UiLayoutProps"], "doc": "`ui.video` props. Give it a size.", "fields": [
-      { "name": "src", "type": "string", "doc": "An `https:` or `http:` URL of the video." },
+    { "name": "UiVideoProps", "kind": "record", "extends": ["UiLayoutProps"], "doc": "`ui.video` props. Give it a size and either `video` (from `Video:Open`) or `src`.", "fields": [
+      { "name": "video", "type": "VideoId?", "since": "1.14", "doc": "A video handle opened with `Video:Open`." },
+      { "name": "src", "type": "string?", "doc": "A video source: `https:` or `http:` URL, server path (`/api/...`), plugin-relative file, or workspace file." },
+      { "name": "playing", "type": "boolean?", "since": "1.14", "doc": "Desired playback state (defaults to true for inline `src` clips)." },
+      { "name": "muted", "type": "boolean?", "since": "1.14", "doc": "Whether audio is muted (defaults to true for inline `src` clips)." },
+      { "name": "loop", "type": "boolean?", "since": "1.14", "doc": "Whether playback loops at the end (defaults to true for inline `src` clips)." },
+      { "name": "volume", "type": "number?", "since": "1.14", "doc": "Audio gain in `[0, 1]`." },
       { "name": "fit", "type": "ImageFit?", "doc": "How it fills its box: `contain` letterboxes it, `cover` crops it." },
-      { "name": "radius", "type": "number?", "doc": "Corner radius." }
+      { "name": "radius", "type": "number?", "doc": "Corner radius." },
+      { "name": "controls", "type": "boolean?", "since": "1.14", "doc": "Draws native playback controls (play/pause, time, scrub bar, mute) over the video." },
+      { "name": "poster", "type": "string?", "since": "1.14", "doc": "Optional poster image source (`Images:Load`) shown until the video renders or if it fails." }
+    ] },
+    { "name": "SurfacePointerEvent", "kind": "record", "doc": "Pointer event delivered by `ui.surface` (`onPointerDown`, `onPointerMove`, `onPointerUp`).", "fields": [
+      { "name": "kind", "type": "UiEventKind", "doc": "`pointer-down`, `pointer-move`, or `pointer-up`." },
+      { "name": "x", "type": "number", "doc": "Pointer x in logical element points." },
+      { "name": "y", "type": "number", "doc": "Pointer y in logical element points." },
+      { "name": "nx", "type": "number", "doc": "Normalized horizontal coordinate in `[0, 1]` within the fitted image content rect." },
+      { "name": "ny", "type": "number", "doc": "Normalized vertical coordinate in `[0, 1]` within the fitted image content rect." },
+      { "name": "inside", "type": "boolean", "doc": "True when the point falls inside the fitted image content rect (false in letterbox margins)." },
+      { "name": "width", "type": "number", "doc": "Surface width in logical points." },
+      { "name": "height", "type": "number", "doc": "Surface height in logical points." },
+      { "name": "button", "type": "string", "doc": "Button name (`left`, `right`, `middle`, `back`, `forward`, `other`, `none`)." },
+      { "name": "buttons", "type": "integer", "doc": "Bitmask of pressed buttons (1=left, 2=right, 4=middle, 8=back, 16=forward, 32=other)." },
+      { "name": "shift", "type": "boolean", "doc": "Shift was held." },
+      { "name": "ctrl", "type": "boolean", "doc": "Control was held." },
+      { "name": "alt", "type": "boolean", "doc": "Alt (Option) was held." },
+      { "name": "meta", "type": "boolean", "doc": "Meta (Command on macOS, Super/Win elsewhere) was held." },
+      { "name": "mod", "type": "boolean", "doc": "The platform's primary shortcut modifier (Cmd on macOS, Ctrl elsewhere) was held." }
+    ] },
+    { "name": "SurfaceScrollEvent", "kind": "record", "doc": "Wheel or trackpad scroll event delivered by `ui.surface` (`onScroll`).", "fields": [
+      { "name": "kind", "type": "UiEventKind", "doc": "`scroll`." },
+      { "name": "x", "type": "number", "doc": "Pointer x in logical element points." },
+      { "name": "y", "type": "number", "doc": "Pointer y in logical element points." },
+      { "name": "nx", "type": "number", "doc": "Normalized horizontal coordinate in `[0, 1]` within the fitted image content rect." },
+      { "name": "ny", "type": "number", "doc": "Normalized vertical coordinate in `[0, 1]` within the fitted image content rect." },
+      { "name": "inside", "type": "boolean", "doc": "True when the point falls inside the fitted image content rect." },
+      { "name": "width", "type": "number", "doc": "Surface width in logical points." },
+      { "name": "height", "type": "number", "doc": "Surface height in logical points." },
+      { "name": "dx", "type": "number", "doc": "Horizontal scroll delta in logical points." },
+      { "name": "dy", "type": "number", "doc": "Vertical scroll delta in logical points." },
+      { "name": "precise", "type": "boolean", "doc": "True for trackpad/pixel-precise scroll deltas." },
+      { "name": "shift", "type": "boolean", "doc": "Shift was held." },
+      { "name": "ctrl", "type": "boolean", "doc": "Control was held." },
+      { "name": "alt", "type": "boolean", "doc": "Alt (Option) was held." },
+      { "name": "meta", "type": "boolean", "doc": "Meta (Command on macOS, Super/Win elsewhere) was held." },
+      { "name": "mod", "type": "boolean", "doc": "The platform's primary shortcut modifier (Cmd on macOS, Ctrl elsewhere) was held." }
+    ] },
+    { "name": "SurfaceKeyEvent", "kind": "record", "doc": "Keyboard event delivered by `ui.surface` (`onKeyDown`, `onKeyUp`).", "fields": [
+      { "name": "kind", "type": "UiEventKind", "doc": "`key-down` or `key-up`." },
+      { "name": "key", "type": "string", "doc": "Logical key name (e.g. `Enter`, `ArrowUp`, `Escape`, `a`, ` `)." },
+      { "name": "text", "type": "string?", "doc": "Inserted text for printable keys, if any." },
+      { "name": "shift", "type": "boolean", "doc": "Shift was held." },
+      { "name": "ctrl", "type": "boolean", "doc": "Control was held." },
+      { "name": "alt", "type": "boolean", "doc": "Alt (Option) was held." },
+      { "name": "meta", "type": "boolean", "doc": "Meta (Command on macOS, Super/Win elsewhere) was held." },
+      { "name": "mod", "type": "boolean", "doc": "The platform's primary shortcut modifier (Cmd on macOS, Ctrl elsewhere) was held." }
+    ] },
+    { "name": "UiSurfaceProps", "kind": "record", "extends": ["UiLayoutProps"], "doc": "`ui.surface` props: an interactive GPU media/framebuffer surface for live `Images:UpdateRgba` streams, simulators, VNC clients, and custom canvases.", "fields": [
+      { "name": "image", "type": "ImageId?", "since": "1.14", "doc": "An image or live surface ID from `Images` (`CreateSurface`, `FromRgba`, `Load`)." },
+      { "name": "src", "type": "string?", "since": "1.14", "doc": "Instead of `image`: a source loaded via `Images:Load`." },
+      { "name": "fit", "type": "ImageFit?", "since": "1.14", "doc": "How the surface fills its box: `contain`, `cover`, or `fill`." },
+      { "name": "radius", "type": "number?", "since": "1.14", "doc": "Corner radius." },
+      { "name": "placeholder", "type": "Color?", "since": "1.14", "doc": "Background fill shown while empty or through transparent pixels." },
+      { "name": "focusable", "type": "boolean?", "since": "1.14", "doc": "Allows the surface to take keyboard focus (also enabled automatically when `onKeyDown` or `onKeyUp` is set)." },
+      { "name": "onPointerDown", "type": "(UiHandler | ((event: SurfacePointerEvent) -> ()))?", "since": "1.14", "doc": "Runs when a pointer button goes down on the surface." },
+      { "name": "onPointerMove", "type": "(UiHandler | ((event: SurfacePointerEvent) -> ()))?", "since": "1.14", "doc": "Runs when the pointer moves over or drags across the surface." },
+      { "name": "onPointerUp", "type": "(UiHandler | ((event: SurfacePointerEvent) -> ()))?", "since": "1.14", "doc": "Runs when a pointer button is released after pressing the surface." },
+      { "name": "onScroll", "type": "(UiHandler | ((event: SurfaceScrollEvent) -> ()))?", "since": "1.14", "doc": "Runs on wheel or trackpad scroll over the surface." },
+      { "name": "onKeyDown", "type": "(UiHandler | ((event: SurfaceKeyEvent) -> ()))?", "since": "1.14", "doc": "Runs on key press while the surface has keyboard focus." },
+      { "name": "onKeyUp", "type": "(UiHandler | ((event: SurfaceKeyEvent) -> ()))?", "since": "1.14", "doc": "Runs on key release while the surface has keyboard focus." }
     ] },
     { "name": "UiMetricProps", "kind": "record", "extends": ["UiLayoutProps"], "doc": "`ui.metric` props: a number shown as text.", "fields": [
       { "name": "value", "type": "number", "doc": "The number the text stands for. Hosts that animate compare it with the last value." },
@@ -1414,6 +1508,36 @@
       { "name": "height", "type": "number?", "doc": "Its height in pixels, once loaded." },
       { "name": "error", "type": "string?", "doc": "Why it failed." }
     ] },
+    { "name": "VideoOpenOptions", "kind": "record", "doc": "Initial playback options for `Video:Open`.", "fields": [
+      { "name": "playing", "type": "boolean?", "since": "1.14", "doc": "Start playing immediately. Defaults to false." },
+      { "name": "muted", "type": "boolean?", "since": "1.14", "doc": "Start muted. Defaults to false." },
+      { "name": "loop", "type": "boolean?", "since": "1.14", "doc": "Loop playback at end-of-stream. Defaults to false." },
+      { "name": "volume", "type": "number?", "since": "1.14", "doc": "Initial audio gain in `[0, 1]`. Defaults to 1." }
+    ] },
+    { "name": "VideoState", "kind": "record", "doc": "Playback state and metadata of a video handle, from `Video:State`.", "fields": [
+      { "name": "status", "type": "VideoStatus", "doc": "Explicit playback lifecycle state." },
+      { "name": "playing", "type": "boolean", "doc": "Whether the player is currently playing." },
+      { "name": "muted", "type": "boolean", "doc": "Whether audio is muted." },
+      { "name": "loop", "type": "boolean", "doc": "Whether playback loops." },
+      { "name": "volume", "type": "number", "doc": "Current audio gain in `[0, 1]`." },
+      { "name": "time", "type": "number", "doc": "Current playback position in seconds." },
+      { "name": "duration", "type": "number", "doc": "Total duration in seconds, or 0 until known." },
+      { "name": "width", "type": "integer", "doc": "Natural video width in pixels, or 0 until known." },
+      { "name": "height", "type": "integer", "doc": "Natural video height in pixels, or 0 until known." },
+      { "name": "error", "type": "string?", "doc": "Failure message when `status` is `failed`." }
+    ] },
+    { "name": "AudioSpeakOptions", "kind": "record", "doc": "Options for `Audio:SpeakAsync`.", "fields": [
+      { "name": "voice", "type": "string?", "since": "1.14", "doc": "Optional platform voice name." },
+      { "name": "rate", "type": "number?", "since": "1.14", "doc": "Speech rate multiplier (1.0 is normal speed)." }
+    ] },
+    { "name": "AudioPlayOptions", "kind": "record", "doc": "Options for `Audio:PlayFileAsync`.", "fields": [
+      { "name": "volume", "type": "number?", "since": "1.14", "doc": "Audio gain in `[0, 1]`. Defaults to 1." }
+    ] },
+    { "name": "ClipboardImageResult", "kind": "record", "doc": "An image read from the system clipboard into the plugin's `Images` store.", "fields": [
+      { "name": "image", "type": "ImageId", "doc": "Handle in the plugin's `Images` store." },
+      { "name": "width", "type": "integer", "doc": "Image width in pixels." },
+      { "name": "height", "type": "integer", "doc": "Image height in pixels." }
+    ] },
     { "name": "AskpassPrompt", "kind": "object", "doc": "A credential prompt from a child process.", "members": [
       { "name": "Id", "kind": "field", "type": "string", "doc": "Its id within the listener, as `Cleared` names it." },
       { "name": "Prompt", "kind": "field", "type": "string", "doc": "What the process asks." },
@@ -2114,6 +2238,7 @@
     ] },
     { "name": "System", "halves": ["window", "app"], "doc": "The clipboard, the system browser and file manager, and the clock.", "members": [
       { "name": "CopyText", "kind": "method", "sig": "(text: string) -> ()", "doc": "Puts text on the clipboard." },
+      { "name": "ClipboardImageAsync", "kind": "method", "since": "1.14", "yields": true, "halves": ["window"], "sig": "() -> ClipboardImageResult?", "doc": "Reads an image from the system clipboard into this plugin's `Images` store, returning its handle and pixel dimensions, or nil when the clipboard has no image. Window half only." },
       { "name": "OpenExternal", "kind": "method", "sig": "(url: string) -> ()", "doc": "Opens a URL in the system's browser." },
       { "name": "Reveal", "kind": "method", "sig": "(path: string) -> ()", "doc": "Shows a path in the system's file manager." },
       { "name": "Now", "kind": "method", "sig": "() -> number", "doc": "The wall clock in milliseconds since the Unix epoch." },
@@ -2227,8 +2352,28 @@
       { "name": "VideoFailed", "kind": "method", "sig": "(src: string) -> boolean", "doc": "Whether the `ui.video` playing `src` can't play: its box then shows what's behind it. Read in a render, it redraws when the clip fails; a render memoized with `view:Memo` should put it in the memo's version, as with `Images:State`." },
       { "name": "FromEncoded", "kind": "method", "sig": "(data: buffer | string) -> ImageId?", "doc": "A PNG, JPEG, GIF or WebP image, decoded off the UI thread. Nil when refused." },
       { "name": "FromSvg", "kind": "method", "sig": "(svg: string) -> ImageId?", "doc": "An SVG image." },
-      { "name": "FromRgba", "kind": "method", "sig": "(pixels: buffer, width: number, height: number) -> ImageId?", "doc": "Straight-alpha RGBA8 pixels." },
+      { "name": "FromRgba", "kind": "method", "sig": "(pixels: buffer | string, width: number, height: number) -> ImageId?", "doc": "Straight-alpha RGBA8 pixels." },
+      { "name": "CreateSurface", "kind": "method", "since": "1.14", "sig": "(width: integer, height: integer) -> ImageId?", "doc": "Allocates an updatable RGBA8 GPU frame surface for live streaming (`Images:UpdateRgba`). Nil when refused." },
+      { "name": "UpdateRgba", "kind": "method", "since": "1.14", "sig": "(image: ImageId, pixels: buffer | string, width: integer, height: integer) -> boolean", "doc": "Updates an existing RGBA image or surface in place without allocating a new ID, uploading the new frame on the next tick. Returns true on success." },
       { "name": "Release", "kind": "method", "sig": "(image: ImageId) -> ()", "doc": "Frees an image once nothing draws it." }
+    ] },
+    { "name": "Video", "halves": ["window"], "since": "1.14", "doc": "Native hardware-accelerated video playback controllers for `ui.video`. Handles are released automatically when the plugin disposes or reloads.", "members": [
+      { "name": "Open", "kind": "method", "since": "1.14", "sig": "(src: string, opts: VideoOpenOptions?) -> VideoId?", "doc": "Opens a video from an `http:`/`https:` URL, server path (`/api/...`), plugin-relative file, or workspace-confined file and returns a playback handle, or nil when the per-plugin handle cap is reached." },
+      { "name": "Play", "kind": "method", "since": "1.14", "sig": "(video: VideoId) -> ()", "doc": "Starts or resumes playback." },
+      { "name": "Pause", "kind": "method", "since": "1.14", "sig": "(video: VideoId) -> ()", "doc": "Pauses playback." },
+      { "name": "Seek", "kind": "method", "since": "1.14", "sig": "(video: VideoId, seconds: number) -> ()", "doc": "Seeks playback to `seconds`." },
+      { "name": "SetMuted", "kind": "method", "since": "1.14", "sig": "(video: VideoId, muted: boolean) -> ()", "doc": "Mutes or unmutes audio." },
+      { "name": "SetVolume", "kind": "method", "since": "1.14", "sig": "(video: VideoId, volume: number) -> ()", "doc": "Sets audio gain in `[0, 1]`." },
+      { "name": "SetLoop", "kind": "method", "since": "1.14", "sig": "(video: VideoId, looping: boolean) -> ()", "doc": "Enables or disables end-of-stream looping." },
+      { "name": "State", "kind": "method", "since": "1.14", "sig": "(video: VideoId) -> VideoState", "doc": "Returns the handle's playback state and metadata. Reading it in a render redraws when state or metadata changes." },
+      { "name": "Release", "kind": "method", "since": "1.14", "sig": "(video: VideoId) -> ()", "doc": "Stops and releases a video handle immediately." },
+      { "name": "Changed", "kind": "signal", "since": "1.14", "payload": "VideoId", "doc": "Fires with the handle ID whenever an open video's playback state or metadata changes." }
+    ] },
+    { "name": "Audio", "halves": ["window"], "since": "1.14", "doc": "Audio clip playback and cross-platform system text-to-speech synthesis.", "members": [
+      { "name": "SpeakAsync", "kind": "method", "since": "1.14", "yields": true, "sig": "(text: string, opts: AudioSpeakOptions?) -> boolean", "doc": "Speaks `text` using the OS speech synthesizer (macOS `say`, Windows `System.Speech`, Linux `spd-say`/`espeak-ng`). Cancels any prior utterance. Returns true if speech completed, false if cancelled or unavailable." },
+      { "name": "StopSpeaking", "kind": "method", "since": "1.14", "sig": "() -> ()", "doc": "Immediately stops any in-progress speech utterance started by this plugin." },
+      { "name": "PlayFileAsync", "kind": "method", "since": "1.14", "yields": true, "sig": "(src: string, opts: AudioPlayOptions?) -> boolean", "doc": "Plays an audio clip from an `http:`/`https:` URL, server path, plugin-relative file, or workspace-confined file until it ends or is stopped. Returns true if playback completed." },
+      { "name": "Stop", "kind": "method", "since": "1.14", "sig": "() -> ()", "doc": "Immediately stops any active audio clip playback started by this plugin." }
     ] },
     { "name": "I18n", "halves": ["window", "app"], "doc": "The plugin's own messages in the interface language, and numbers, dates and lists written the way the app writes them. A plugin's catalogs are `locales/<id>.json` in its folder: flat objects of message keys, the app's format.", "members": [
       { "name": "T", "kind": "method", "sig": "(key: string, args: { [string]: any }?) -> string", "doc": "Message `key` in the interface language, else in `locales/en.json`, else the key itself. `{{name}}` placeholders take `args`, and a missing one reads empty. With a number `args.count`, the form `key.<category>` for the count's plural category is used when the catalog has it, else `key.other`, else `key`." },
@@ -2266,7 +2411,8 @@
     { "name": "text", "category": "content", "sig": "((content: string, props: UiTextProps?, ...string | number) -> UiNode) & ((content: string, style: UiTextProps, props: UiTextProps, ...string | number) -> UiNode)", "props": "UiTextProps", "doc": "Text. Values after the props fill `{1}`, `{2}`... in `content`, written straight into the text: `ui.text(\"{1} / {2}\", VALUE, read, write)`. Other braces stay as they are." },
     { "name": "icon", "category": "content", "sig": "((name: IconName, props: UiIconProps?) -> UiNode) & ((name: IconName, style: UiIconProps, props: UiIconProps) -> UiNode)", "props": "UiIconProps", "doc": "One of the app's icons." },
     { "name": "image", "category": "content", "sig": "((props: UiImageProps, fallback: UiNode?) -> UiNode) & ((style: UiImageProps, props: UiImageProps, fallback: UiNode?) -> UiNode)", "props": "UiImageProps", "doc": "An image the host holds, or loads from `src`. While it loads its box shows the `placeholder`; `fallback` takes its place when it fails (a site's letter in place of its icon)." },
-    { "name": "video", "category": "content", "sig": "(props: UiVideoProps) -> UiNode", "props": "UiVideoProps", "doc": "A video playing muted on a loop while it shows, as a page's `<video autoplay loop muted playsinline>`. Until its first frame, and if it can't play, its box shows what's behind it." },
+    { "name": "video", "category": "content", "sig": "(props: UiVideoProps) -> UiNode", "props": "UiVideoProps", "doc": "A native video player bound to a `Video` handle or `src` (HTTP/HTTPS URL, server path, plugin file, or workspace file), with optional playback props, poster image, and native controls." },
+    { "name": "surface", "category": "content", "since": "1.14", "sig": "((props: UiSurfaceProps, fallback: UiNode?) -> UiNode) & ((style: UiSurfaceProps, props: UiSurfaceProps, fallback: UiNode?) -> UiNode)", "props": "UiSurfaceProps", "doc": "An interactive GPU framebuffer/media surface rendering an `Images` handle (including live `Images:UpdateRgba` streams) with normalized pointer, scroll, and keyboard input callbacks." },
     { "name": "metric", "category": "content", "sig": "(props: UiMetricProps) -> UiNode", "props": "UiMetricProps", "doc": "A number shown as text. Hosts that can animate changed digits do." },
     { "name": "shimmer", "category": "content", "sig": "(content: string, props: UiTextProps?) -> UiNode", "props": "UiTextProps", "doc": "Text with the app's loading shimmer." },
     { "name": "keybind", "category": "content", "sig": "(props: UiKeybindProps) -> UiNode", "props": "UiKeybindProps", "doc": "A keyboard shortcut chip." },

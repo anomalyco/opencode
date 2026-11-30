@@ -84,6 +84,8 @@ pub enum Request {
     OpenExternal(String),
     Reveal(String),
     CopyText(String),
+    /// Reads an image from the OS/browser clipboard into the plugin's `Images` store (`Audio:ClipboardImageAsync`).
+    ReadClipboardImage { done: rune_luau::Completer },
     /// `session`: the notification's session, which a mute silences.
     Notify { title: String, body: String, session: Option<String> },
     Menu { anchor: String, menu: crate::popup::Menu, done: rune_luau::Completer },
@@ -215,8 +217,12 @@ pub enum Dep {
     Browser,
     /// Where a plugin's image stands (`Images:State`, `ui.image`).
     Image(Rc<str>, u32),
-    /// Whether a plugin's video (`ui.video`) can play, by its URL.
+    /// Whether a plugin's inline video (`ui.video` with `src`) can play, by its source string.
     Video(Rc<str>, String),
+    /// A managed plugin video handle's discrete playback state and metadata (`Video:State`, `ui.video`).
+    VideoHandle(Rc<str>, u32),
+    /// A managed plugin video handle's 4 Hz controls time tick (only read by `ui.video({ controls = true })`).
+    VideoControls(Rc<str>, u32),
     /// The active composer's visibility, workspace folder and selected model (`Composer`).
     Composer,
     /// The active composer's text buffer (`Composer:Text`).

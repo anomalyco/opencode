@@ -696,6 +696,18 @@ string_enum! {
         Select = "select",
         /// A virtual list's visible rows changed. `first` and `last` hold them.
         VisibleRows = "visible-rows",
+        /// A pointer button went down on a `ui.surface`.
+        PointerDown = "pointer-down",
+        /// The pointer moved over or dragged a `ui.surface`.
+        PointerMove = "pointer-move",
+        /// A pointer button went up on a `ui.surface`.
+        PointerUp = "pointer-up",
+        /// A wheel or trackpad scroll over a `ui.surface`.
+        Scroll = "scroll",
+        /// A key went down while a `ui.surface` had keyboard focus.
+        KeyDown = "key-down",
+        /// A key went up while a `ui.surface` had keyboard focus.
+        KeyUp = "key-up",
     }
 }
 

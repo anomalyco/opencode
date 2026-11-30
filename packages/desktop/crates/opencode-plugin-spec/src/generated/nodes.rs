@@ -24,8 +24,10 @@ string_enum! {
         Icon = "icon",
         /// An image the host holds, or loads from `src`. While it loads its box shows the `placeholder`; `fallback` takes its place when it fails (a site's letter in place of its icon).
         Image = "image",
-        /// A video playing muted on a loop while it shows, as a page's `<video autoplay loop muted playsinline>`. Until its first frame, and if it can't play, its box shows what's behind it.
+        /// A native video player bound to a `Video` handle or `src` (HTTP/HTTPS URL, server path, plugin file, or workspace file), with optional playback props, poster image, and native controls.
         Video = "video",
+        /// An interactive GPU framebuffer/media surface rendering an `Images` handle (including live `Images:UpdateRgba` streams) with normalized pointer, scroll, and keyboard input callbacks.
+        Surface = "surface",
         /// A number shown as text. Hosts that can animate changed digits do.
         Metric = "metric",
         /// Text with the app's loading shimmer.
@@ -119,7 +121,7 @@ impl NodeKind {
     pub fn category(self) -> NodeCategory {
         match self {
             Self::Box | Self::Row | Self::Col | Self::Frame | Self::Spacer | Self::Divider | Self::Listbox | Self::Option => NodeCategory::Layout,
-            Self::Text | Self::Icon | Self::Image | Self::Video | Self::Metric | Self::Shimmer | Self::Keybind | Self::ProgressCircle => NodeCategory::Content,
+            Self::Text | Self::Icon | Self::Image | Self::Video | Self::Surface | Self::Metric | Self::Shimmer | Self::Keybind | Self::ProgressCircle => NodeCategory::Content,
             Self::Button | Self::IconButton | Self::Switch | Self::Checkbox | Self::Radio | Self::Field | Self::Select | Self::Segmented | Self::Loader | Self::ServerIndicator | Self::Pill | Self::Badge | Self::SettingsRow | Self::SettingsList | Self::FlyoutRow | Self::DialogHeader | Self::Tooltip => NodeCategory::Control,
             Self::Markdown | Self::VirtualList | Self::TerminalSurface | Self::TerminalTabLabel | Self::BrowserSurface | Self::CodeView | Self::DiffView | Self::FileTree | Self::PanelSidebar | Self::OpenInButton | Self::OfficePages | Self::OfficeSheet | Self::GenUi => NodeCategory::Native,
         }
@@ -141,6 +143,7 @@ impl NodeKind {
             Self::Icon => &UI_ICON_PROPS,
             Self::Image => &UI_IMAGE_PROPS,
             Self::Video => &UI_VIDEO_PROPS,
+            Self::Surface => &UI_SURFACE_PROPS,
             Self::Metric => &UI_METRIC_PROPS,
             Self::Keybind => &UI_KEYBIND_PROPS,
             Self::Button => &UI_BUTTON_PROPS,
@@ -560,6 +563,22 @@ pub static UI_SETTINGS_ROW_PROPS: PropsSpec = PropsSpec::new("UiSettingsRowProps
 pub static UI_SPACER_PROPS: PropsSpec = PropsSpec::new("UiSpacerProps", Some(&UI_LAYOUT_PROPS), &[
 ]);
 
+/// `UiSurfaceProps`.
+pub static UI_SURFACE_PROPS: PropsSpec = PropsSpec::new("UiSurfaceProps", Some(&UI_LAYOUT_PROPS), &[
+    PropSpec::new("image", PropType::Handle("ImageId"), false),
+    PropSpec::new("src", PropType::String, false),
+    PropSpec::new("fit", PropType::Enum("ImageFit"), false),
+    PropSpec::new("radius", PropType::Number, false),
+    PropSpec::new("placeholder", PropType::Color, false),
+    PropSpec::new("focusable", PropType::Bool, false),
+    PropSpec::new("onPointerDown", PropType::Any, false),
+    PropSpec::new("onPointerMove", PropType::Any, false),
+    PropSpec::new("onPointerUp", PropType::Any, false),
+    PropSpec::new("onScroll", PropType::Any, false),
+    PropSpec::new("onKeyDown", PropType::Any, false),
+    PropSpec::new("onKeyUp", PropType::Any, false),
+]);
+
 /// `UiSwitchProps`.
 pub static UI_SWITCH_PROPS: PropsSpec = PropsSpec::new("UiSwitchProps", Some(&UI_LAYOUT_PROPS), &[
     PropSpec::new("checked", PropType::Bool, true),
@@ -616,9 +635,16 @@ pub static UI_TOOLTIP_PROPS: PropsSpec = PropsSpec::new("UiTooltipProps", Some(&
 
 /// `UiVideoProps`.
 pub static UI_VIDEO_PROPS: PropsSpec = PropsSpec::new("UiVideoProps", Some(&UI_LAYOUT_PROPS), &[
-    PropSpec::new("src", PropType::String, true),
+    PropSpec::new("video", PropType::Handle("VideoId"), false),
+    PropSpec::new("src", PropType::String, false),
+    PropSpec::new("playing", PropType::Bool, false),
+    PropSpec::new("muted", PropType::Bool, false),
+    PropSpec::new("loop", PropType::Bool, false),
+    PropSpec::new("volume", PropType::Number, false),
     PropSpec::new("fit", PropType::Enum("ImageFit"), false),
     PropSpec::new("radius", PropType::Number, false),
+    PropSpec::new("controls", PropType::Bool, false),
+    PropSpec::new("poster", PropType::String, false),
 ]);
 
 /// `UiVirtualListProps`.

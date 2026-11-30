@@ -36,6 +36,8 @@ pub fn boot_builtin(app: &mut App, id: &str) {
 pub fn setup(app: &mut App, waker: Waker) {
     let host = &mut app.plugins;
     host.shared.images.borrow_mut().start(waker.clone());
+    host.shared.videos.borrow_mut().start(waker.clone());
+    host.shared.audio.borrow_mut().start(waker.clone());
     host.waker = Some(waker);
     if host.boot.is_started() || crate::flag("--no-plugins") {
         return;

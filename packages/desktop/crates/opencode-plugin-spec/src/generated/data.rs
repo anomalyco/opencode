@@ -40,8 +40,36 @@ pub struct UiEvent {
     pub alt: Option<bool>,
     /// The platform's command key was held: Ctrl, or Cmd on macOS.
     pub r#mod: Option<bool>,
+    /// Surface pointer/scroll x in logical element points.
+    pub x: Option<f64>,
+    /// Surface pointer/scroll y in logical element points.
+    pub y: Option<f64>,
+    /// Normalized horizontal surface coordinate in `[0, 1]`.
+    pub nx: Option<f64>,
+    /// Normalized vertical surface coordinate in `[0, 1]`.
+    pub ny: Option<f64>,
+    /// Surface width in logical points.
+    pub width: Option<f64>,
+    /// Surface height in logical points.
+    pub height: Option<f64>,
+    /// Pointer button name (`left`, `right`, `middle`, `back`, `forward`, `other`, `none`).
+    pub button: Option<String>,
+    /// Bitmask of pressed pointer buttons (1=left, 2=right, 4=middle, 8=back, 16=forward, 32=other).
+    pub buttons: Option<i64>,
+    /// True when the surface pointer/scroll point falls inside the fitted image content rect.
+    pub inside: Option<bool>,
+    /// Control key was held.
+    pub ctrl: Option<bool>,
+    /// Meta (Command on macOS, Super/Win elsewhere) was held.
+    pub meta: Option<bool>,
+    /// Horizontal scroll delta in logical points.
+    pub dx: Option<f64>,
+    /// Vertical scroll delta in logical points.
+    pub dy: Option<f64>,
+    /// True for trackpad/pixel-precise scroll deltas.
+    pub precise: Option<bool>,
 }
-impl_record!(UiEvent, ["kind", "key", "entered", "text", "checked", "path", "value", "first", "last", "shift", "alt", "mod"], [], []);
+impl_record!(UiEvent, ["kind", "key", "entered", "text", "checked", "path", "value", "first", "last", "shift", "alt", "mod", "x", "y", "nx", "ny", "width", "height", "button", "buttons", "inside", "ctrl", "meta", "dx", "dy", "precise"], [], []);
 
 /// Offsets from the parent's edges for an out-of-flow node. Give one or two per axis.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

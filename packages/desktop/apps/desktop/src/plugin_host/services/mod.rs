@@ -10,6 +10,7 @@
 
 pub(super) mod app;
 pub mod askpass;
+pub mod audio;
 pub mod browser_contract;
 pub mod diag;
 mod i18n;
@@ -27,6 +28,7 @@ pub mod store;
 pub(crate) mod tabs;
 mod ui;
 mod updater;
+pub mod video;
 mod watch;
 pub mod websocket;
 pub mod workspace;
@@ -57,7 +59,7 @@ pub(crate) use watch::SessionInputs;
 const PENDING: &[(&str, &str)] = &[];
 
 /// Window-half-only services.
-const WINDOW_ONLY: &[&str] = &["Popover", "Dialog", "Menu", "Layout", "Links", "Commands", "Diff", "Office", "Browser", "Composer", "Images", "Tabs"];
+const WINDOW_ONLY: &[&str] = &["Popover", "Dialog", "Menu", "Layout", "Links", "Commands", "Diff", "Office", "Browser", "Composer", "Images", "Tabs", "Video", "Audio"];
 
 /// App-half-only services.
 const APP_ONLY: &[&str] = &["Askpass"];
@@ -126,6 +128,8 @@ pub fn get(lua: &Lua, vmx: &Rc<Vmx>, name: &str) -> mlua::Result<Value> {
         "I18n" => i18n::build(lua, vmx, &t)?,
         "Updater" => updater::build(lua, vmx, &t)?,
         "Images" => images::build(lua, vmx, &t)?,
+        "Video" => video::build(lua, vmx, &t)?,
+        "Audio" => audio::build(lua, vmx, &t)?,
         #[cfg(feature = "office")]
         "Office" => office::build(lua, vmx, &t)?,
         "Diff" | "Terminal" | "Browser" | "Composer" => super::native::build(lua, vmx, name, &t)?,
@@ -148,6 +152,8 @@ pub fn asyncs(host: &Host<'_>, t: &Table, half: &Rc<Half>) -> mlua::Result<()> {
     #[cfg(feature = "office")]
     office::asyncs(host, t, half)?;
     updater::asyncs(host, t, half)?;
+    app::asyncs(host, t, half)?;
+    audio::asyncs(host, t, half)?;
     super::native::asyncs(host, t)?;
     ui::asyncs(host, t, half)
 }
@@ -351,8 +357,10 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
         Dep::Sidebar => (app.workspace_panes.panel_sidebar.opened, app.workspace_panes.panel_sidebar.width.map(f32::to_bits), app.workspace_panes.panel_sidebar.side).hash(&mut h),
         Dep::Plugin(id) => app.plugins.list.iter().find(|p| p.half.id == *id).map(|p| p.half.surface_version(p.script())).hash(&mut h),
         Dep::Updater => crate::updater::revision(app).hash(&mut h),
-        Dep::Image(plugin, id) => app.plugins.shared.images.borrow().get(plugin, *id).map(crate::plugin_host::images::load::Load::status).hash(&mut h),
-        Dep::Video(plugin, url) => app.plugins.shared.images.borrow().video_failed(plugin, url).hash(&mut h),
+        Dep::Image(plugin, id) => app.plugins.shared.images.borrow().dep_stamp(plugin, *id).hash(&mut h),
+        Dep::Video(plugin, url) => app.plugins.shared.videos.borrow().inline_failed(plugin, url).hash(&mut h),
+        Dep::VideoHandle(plugin, id) => app.plugins.shared.videos.borrow().snapshot(plugin, *id).hash(&mut h),
+        Dep::VideoControls(plugin, id) => app.plugins.shared.videos.borrow().controls_tick(plugin, *id).hash(&mut h),
         #[cfg(feature = "office")]
         Dep::Office(id) => crate::office::registry::version(*id).hash(&mut h),
         #[cfg(not(feature = "office"))]

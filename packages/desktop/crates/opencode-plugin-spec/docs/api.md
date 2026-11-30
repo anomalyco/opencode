@@ -68,7 +68,7 @@ What a plugin half's setup function receives.
 | `CreateSignal` | `<T...>() -> ScriptSignal<T...>` | A signal this plugin fires itself. |
 | `CreateEditor` | `(initial: string?) -> Editor` | A host-owned text field's content. The n-th editor a setup creates is the same field after a hot reload. |
 | `BindHotState` | `(save: () -> any, load: (state: any) -> ()) -> ()` | Carries plain data across a hot reload: the host calls `save` on the old code and `load` on the new. |
-| `GetService` | `(name) -> <Name>Service` | One of: [`Sessions`](#sessions), [`Models`](#models), [`Server`](#server), [`Servers`](#servers), [`Http`](#http), [`Process`](#process), [`Store`](#store), [`Contracts`](#contracts), [`Console`](#console), [`Toast`](#toast), [`Popover`](#popover), [`Dialog`](#dialog), [`Tabs`](#tabs), [`Menu`](#menu), [`Layout`](#layout), [`Links`](#links), [`Commands`](#commands), [`Theme`](#theme), [`App`](#app), [`System`](#system), [`Notifications`](#notifications), [`Workspace`](#workspace), [`Diff`](#diff), [`Terminal`](#terminal), [`Browser`](#browser), [`Composer`](#composer), [`Office`](#office), [`Updater`](#updater), [`Diagnostics`](#diagnostics), [`Power`](#power), [`Qr`](#qr), [`Images`](#images), [`I18n`](#i18n), [`WebSocket`](#websocket), [`Plugins`](#plugins). |
+| `GetService` | `(name) -> <Name>Service` | One of: [`Sessions`](#sessions), [`Models`](#models), [`Server`](#server), [`Servers`](#servers), [`Http`](#http), [`Process`](#process), [`Store`](#store), [`Contracts`](#contracts), [`Console`](#console), [`Toast`](#toast), [`Popover`](#popover), [`Dialog`](#dialog), [`Tabs`](#tabs), [`Menu`](#menu), [`Layout`](#layout), [`Links`](#links), [`Commands`](#commands), [`Theme`](#theme), [`App`](#app), [`System`](#system), [`Notifications`](#notifications), [`Workspace`](#workspace), [`Diff`](#diff), [`Terminal`](#terminal), [`Browser`](#browser), [`Composer`](#composer), [`Office`](#office), [`Updater`](#updater), [`Diagnostics`](#diagnostics), [`Power`](#power), [`Qr`](#qr), [`Images`](#images), [`Video`](#video), [`Audio`](#audio), [`I18n`](#i18n), [`WebSocket`](#websocket), [`Plugins`](#plugins). |
 | `AddCommand` | `(spec: CommandSpec) -> Contribution` | Adds a command to the palette, its keybind and its slash command. |
 | `AddPanel` | `(spec: PanelSpec) -> Contribution` | Adds a panel: tabs in the session's side region. |
 | `AddSetting` | `(spec: SettingSpec) -> Contribution` | Adds a row to Settings › Plugins. |
@@ -372,6 +372,7 @@ The clipboard, the system browser and file manager, and the clock. Halves: windo
 | Member | Type | Description |
 |---|---|---|
 | `:CopyText` | `(text: string) -> ()` | Puts text on the clipboard. |
+| `:ClipboardImageAsync` | `() -> ClipboardImageResult?` | Reads an image from the system clipboard into this plugin's `Images` store, returning its handle and pixel dimensions, or nil when the clipboard has no image. Window half only. Yields. Since 1.14. |
 | `:OpenExternal` | `(url: string) -> ()` | Opens a URL in the system's browser. |
 | `:Reveal` | `(path: string) -> ()` | Shows a path in the system's file manager. |
 | `:Now` | `() -> number` | The wall clock in milliseconds since the Unix epoch. |
@@ -550,8 +551,38 @@ Images for `ui.image`: loaded from a source or handed over, decoded off the UI t
 | `:VideoFailed` | `(src: string) -> boolean` | Whether the `ui.video` playing `src` can't play: its box then shows what's behind it. Read in a render, it redraws when the clip fails; a render memoized with `view:Memo` should put it in the memo's version, as with `Images:State`. |
 | `:FromEncoded` | `(data: buffer \| string) -> ImageId?` | A PNG, JPEG, GIF or WebP image, decoded off the UI thread. Nil when refused. |
 | `:FromSvg` | `(svg: string) -> ImageId?` | An SVG image. |
-| `:FromRgba` | `(pixels: buffer, width: number, height: number) -> ImageId?` | Straight-alpha RGBA8 pixels. |
+| `:FromRgba` | `(pixels: buffer \| string, width: number, height: number) -> ImageId?` | Straight-alpha RGBA8 pixels. |
+| `:CreateSurface` | `(width: number, height: number) -> ImageId?` | Allocates an updatable RGBA8 GPU frame surface for live streaming (`Images:UpdateRgba`). Nil when refused. Since 1.14. |
+| `:UpdateRgba` | `(image: ImageId, pixels: buffer \| string, width: number, height: number) -> boolean` | Updates an existing RGBA image or surface in place without allocating a new ID, uploading the new frame on the next tick. Returns true on success. Since 1.14. |
 | `:Release` | `(image: ImageId) -> ()` | Frees an image once nothing draws it. |
+
+### Video
+
+Native hardware-accelerated video playback controllers for `ui.video`. Handles are released automatically when the plugin disposes or reloads. Halves: window. Since 1.14.
+
+| Member | Type | Description |
+|---|---|---|
+| `:Open` | `(src: string, opts: VideoOpenOptions?) -> VideoId?` | Opens a video from an `http:`/`https:` URL, server path (`/api/...`), plugin-relative file, or workspace-confined file and returns a playback handle, or nil when the per-plugin handle cap is reached. Since 1.14. |
+| `:Play` | `(video: VideoId) -> ()` | Starts or resumes playback. Since 1.14. |
+| `:Pause` | `(video: VideoId) -> ()` | Pauses playback. Since 1.14. |
+| `:Seek` | `(video: VideoId, seconds: number) -> ()` | Seeks playback to `seconds`. Since 1.14. |
+| `:SetMuted` | `(video: VideoId, muted: boolean) -> ()` | Mutes or unmutes audio. Since 1.14. |
+| `:SetVolume` | `(video: VideoId, volume: number) -> ()` | Sets audio gain in `[0, 1]`. Since 1.14. |
+| `:SetLoop` | `(video: VideoId, looping: boolean) -> ()` | Enables or disables end-of-stream looping. Since 1.14. |
+| `:State` | `(video: VideoId) -> VideoState` | Returns the handle's playback state and metadata. Reading it in a render redraws when state or metadata changes. Since 1.14. |
+| `:Release` | `(video: VideoId) -> ()` | Stops and releases a video handle immediately. Since 1.14. |
+| `.Changed` | `Signal<VideoId>` | Fires with the handle ID whenever an open video's playback state or metadata changes. Since 1.14. |
+
+### Audio
+
+Audio clip playback and cross-platform system text-to-speech synthesis. Halves: window. Since 1.14.
+
+| Member | Type | Description |
+|---|---|---|
+| `:SpeakAsync` | `(text: string, opts: AudioSpeakOptions?) -> boolean` | Speaks `text` using the OS speech synthesizer (macOS `say`, Windows `System.Speech`, Linux `spd-say`/`espeak-ng`). Cancels any prior utterance. Returns true if speech completed, false if cancelled or unavailable. Yields. Since 1.14. |
+| `:StopSpeaking` | `() -> ()` | Immediately stops any in-progress speech utterance started by this plugin. Since 1.14. |
+| `:PlayFileAsync` | `(src: string, opts: AudioPlayOptions?) -> boolean` | Plays an audio clip from an `http:`/`https:` URL, server path, plugin-relative file, or workspace-confined file until it ends or is stopped. Returns true if playback completed. Yields. Since 1.14. |
+| `:Stop` | `() -> ()` | Immediately stops any active audio clip playback started by this plugin. Since 1.14. |
 
 ### I18n
 
@@ -604,7 +635,8 @@ Server plugin inventory and package update administration. Halves: window, app. 
 | `ui.text((content: string, props: UiTextProps?, ...string \| number) -> UiNode) & ((content: string, style: UiTextProps, props: UiTextProps, ...string \| number) -> UiNode)` | content | [`UiTextProps`](#uitextprops) | Text. Values after the props fill `{1}`, `{2}`... in `content`, written straight into the text: `ui.text("{1} / {2}", VALUE, read, write)`. Other braces stay as they are. |
 | `ui.icon((name: IconName, props: UiIconProps?) -> UiNode) & ((name: IconName, style: UiIconProps, props: UiIconProps) -> UiNode)` | content | [`UiIconProps`](#uiiconprops) | One of the app's icons. |
 | `ui.image((props: UiImageProps, fallback: UiNode?) -> UiNode) & ((style: UiImageProps, props: UiImageProps, fallback: UiNode?) -> UiNode)` | content | [`UiImageProps`](#uiimageprops) | An image the host holds, or loads from `src`. While it loads its box shows the `placeholder`; `fallback` takes its place when it fails (a site's letter in place of its icon). |
-| `ui.video(props: UiVideoProps) -> UiNode` | content | [`UiVideoProps`](#uivideoprops) | A video playing muted on a loop while it shows, as a page's `<video autoplay loop muted playsinline>`. Until its first frame, and if it can't play, its box shows what's behind it. |
+| `ui.video(props: UiVideoProps) -> UiNode` | content | [`UiVideoProps`](#uivideoprops) | A native video player bound to a `Video` handle or `src` (HTTP/HTTPS URL, server path, plugin file, or workspace file), with optional playback props, poster image, and native controls. |
+| `ui.surface((props: UiSurfaceProps, fallback: UiNode?) -> UiNode) & ((style: UiSurfaceProps, props: UiSurfaceProps, fallback: UiNode?) -> UiNode)` | content | [`UiSurfaceProps`](#uisurfaceprops) | An interactive GPU framebuffer/media surface rendering an `Images` handle (including live `Images:UpdateRgba` streams) with normalized pointer, scroll, and keyboard input callbacks. Since 1.14. |
 | `ui.metric(props: UiMetricProps) -> UiNode` | content | [`UiMetricProps`](#uimetricprops) | A number shown as text. Hosts that can animate changed digits do. |
 | `ui.shimmer(content: string, props: UiTextProps?) -> UiNode` | content | [`UiTextProps`](#uitextprops) | Text with the app's loading shimmer. |
 | `ui.keybind(props: UiKeybindProps) -> UiNode` | content | [`UiKeybindProps`](#uikeybindprops) | A keyboard shortcut chip. |
@@ -1211,6 +1243,18 @@ Where an image stands (`Images:State`): an explicit machine, loading then loaded
 | `"loaded"` | Decoded, with a size. |
 | `"failed"` | It could not be read or decoded, or it has no pixels. It stays failed for the window's life, so later loads of the same source fail at once, as a browser remembers a broken image. |
 
+### VideoStatus
+
+Where a video handle stands (`Video:State`): an explicit machine.
+
+| Value | Meaning |
+|---|---|
+| `"loading"` | Opening the source or decoding its first frame. Since 1.14. |
+| `"ready"` | Loaded and paused. Since 1.14. |
+| `"playing"` | Actively playing frames. Since 1.14. |
+| `"ended"` | Reached the end without looping. Since 1.14. |
+| `"failed"` | The source could not be opened or decoded. Since 1.14. |
+
 ### OfficeKind
 
 An Office document's format.
@@ -1271,6 +1315,12 @@ What a `UiEvent` reports.
 | `"change"` | A switch or radio changed. `checked` holds the new state. |
 | `"select"` | A file tree row was picked. `path` holds it. |
 | `"visible-rows"` | A virtual list's visible rows changed. `first` and `last` hold them. |
+| `"pointer-down"` | A pointer button went down on a `ui.surface`. Since 1.14. |
+| `"pointer-move"` | The pointer moved over or dragged a `ui.surface`. Since 1.14. |
+| `"pointer-up"` | A pointer button went up on a `ui.surface`. Since 1.14. |
+| `"scroll"` | A wheel or trackpad scroll over a `ui.surface`. Since 1.14. |
+| `"key-down"` | A key went down while a `ui.surface` had keyboard focus. Since 1.14. |
+| `"key-up"` | A key went up while a `ui.surface` had keyboard focus. Since 1.14. |
 
 ### MenuEntryKind
 
@@ -1468,7 +1518,13 @@ Opaque: the host owns it, and Luau sees no fields.
 
 ### ImageId
 
-An image the host holds, for `ui.image`.
+An image the host holds, for `ui.image` and `ui.surface`.
+
+Opaque: the host owns it, and Luau sees no fields.
+
+### VideoId
+
+A video playback handle from the `Video` service, for `ui.video`.
 
 Opaque: the host owns it, and Luau sees no fields.
 
@@ -1557,6 +1613,20 @@ What a handler receives.
 | `shift` | `boolean?` | Shift was held. |
 | `alt` | `boolean?` | Alt (Option) was held. |
 | `mod` | `boolean?` | The platform's command key was held: Ctrl, or Cmd on macOS. |
+| `x` | `number?` | Surface pointer/scroll x in logical element points. Since 1.14. |
+| `y` | `number?` | Surface pointer/scroll y in logical element points. Since 1.14. |
+| `nx` | `number?` | Normalized horizontal surface coordinate in `[0, 1]`. Since 1.14. |
+| `ny` | `number?` | Normalized vertical surface coordinate in `[0, 1]`. Since 1.14. |
+| `width` | `number?` | Surface width in logical points. Since 1.14. |
+| `height` | `number?` | Surface height in logical points. Since 1.14. |
+| `button` | `string?` | Pointer button name (`left`, `right`, `middle`, `back`, `forward`, `other`, `none`). Since 1.14. |
+| `buttons` | `number?` | Bitmask of pressed pointer buttons (1=left, 2=right, 4=middle, 8=back, 16=forward, 32=other). Since 1.14. |
+| `inside` | `boolean?` | True when the surface pointer/scroll point falls inside the fitted image content rect. Since 1.14. |
+| `ctrl` | `boolean?` | Control key was held. Since 1.14. |
+| `meta` | `boolean?` | Meta (Command on macOS, Super/Win elsewhere) was held. Since 1.14. |
+| `dx` | `number?` | Horizontal scroll delta in logical points. Since 1.14. |
+| `dy` | `number?` | Vertical scroll delta in logical points. Since 1.14. |
+| `precise` | `boolean?` | True for trackpad/pixel-precise scroll deltas. Since 1.14. |
 
 ### Editor
 
@@ -1757,15 +1827,103 @@ Also takes every field of [`UiLayoutProps`](#uilayoutprops).
 
 ### UiVideoProps
 
-`ui.video` props. Give it a size.
+`ui.video` props. Give it a size and either `video` (from `Video:Open`) or `src`.
 
 Also takes every field of [`UiLayoutProps`](#uilayoutprops).
 
 | Field | Type | Description |
 |---|---|---|
-| `src` | `string` | An `https:` or `http:` URL of the video. |
+| `video` | `VideoId?` | A video handle opened with `Video:Open`. Since 1.14. |
+| `src` | `string?` | A video source: `https:` or `http:` URL, server path (`/api/...`), plugin-relative file, or workspace file. |
+| `playing` | `boolean?` | Desired playback state (defaults to true for inline `src` clips). Since 1.14. |
+| `muted` | `boolean?` | Whether audio is muted (defaults to true for inline `src` clips). Since 1.14. |
+| `loop` | `boolean?` | Whether playback loops at the end (defaults to true for inline `src` clips). Since 1.14. |
+| `volume` | `number?` | Audio gain in `[0, 1]`. Since 1.14. |
 | `fit` | `ImageFit?` | How it fills its box: `contain` letterboxes it, `cover` crops it. |
 | `radius` | `number?` | Corner radius. |
+| `controls` | `boolean?` | Draws native playback controls (play/pause, time, scrub bar, mute) over the video. Since 1.14. |
+| `poster` | `string?` | Optional poster image source (`Images:Load`) shown until the video renders or if it fails. Since 1.14. |
+
+### SurfacePointerEvent
+
+Pointer event delivered by `ui.surface` (`onPointerDown`, `onPointerMove`, `onPointerUp`).
+
+| Field | Type | Description |
+|---|---|---|
+| `kind` | `UiEventKind` | `pointer-down`, `pointer-move`, or `pointer-up`. |
+| `x` | `number` | Pointer x in logical element points. |
+| `y` | `number` | Pointer y in logical element points. |
+| `nx` | `number` | Normalized horizontal coordinate in `[0, 1]` within the fitted image content rect. |
+| `ny` | `number` | Normalized vertical coordinate in `[0, 1]` within the fitted image content rect. |
+| `inside` | `boolean` | True when the point falls inside the fitted image content rect (false in letterbox margins). |
+| `width` | `number` | Surface width in logical points. |
+| `height` | `number` | Surface height in logical points. |
+| `button` | `string` | Button name (`left`, `right`, `middle`, `back`, `forward`, `other`, `none`). |
+| `buttons` | `number` | Bitmask of pressed buttons (1=left, 2=right, 4=middle, 8=back, 16=forward, 32=other). |
+| `shift` | `boolean` | Shift was held. |
+| `ctrl` | `boolean` | Control was held. |
+| `alt` | `boolean` | Alt (Option) was held. |
+| `meta` | `boolean` | Meta (Command on macOS, Super/Win elsewhere) was held. |
+| `mod` | `boolean` | The platform's primary shortcut modifier (Cmd on macOS, Ctrl elsewhere) was held. |
+
+### SurfaceScrollEvent
+
+Wheel or trackpad scroll event delivered by `ui.surface` (`onScroll`).
+
+| Field | Type | Description |
+|---|---|---|
+| `kind` | `UiEventKind` | `scroll`. |
+| `x` | `number` | Pointer x in logical element points. |
+| `y` | `number` | Pointer y in logical element points. |
+| `nx` | `number` | Normalized horizontal coordinate in `[0, 1]` within the fitted image content rect. |
+| `ny` | `number` | Normalized vertical coordinate in `[0, 1]` within the fitted image content rect. |
+| `inside` | `boolean` | True when the point falls inside the fitted image content rect. |
+| `width` | `number` | Surface width in logical points. |
+| `height` | `number` | Surface height in logical points. |
+| `dx` | `number` | Horizontal scroll delta in logical points. |
+| `dy` | `number` | Vertical scroll delta in logical points. |
+| `precise` | `boolean` | True for trackpad/pixel-precise scroll deltas. |
+| `shift` | `boolean` | Shift was held. |
+| `ctrl` | `boolean` | Control was held. |
+| `alt` | `boolean` | Alt (Option) was held. |
+| `meta` | `boolean` | Meta (Command on macOS, Super/Win elsewhere) was held. |
+| `mod` | `boolean` | The platform's primary shortcut modifier (Cmd on macOS, Ctrl elsewhere) was held. |
+
+### SurfaceKeyEvent
+
+Keyboard event delivered by `ui.surface` (`onKeyDown`, `onKeyUp`).
+
+| Field | Type | Description |
+|---|---|---|
+| `kind` | `UiEventKind` | `key-down` or `key-up`. |
+| `key` | `string` | Logical key name (e.g. `Enter`, `ArrowUp`, `Escape`, `a`, ` `). |
+| `text` | `string?` | Inserted text for printable keys, if any. |
+| `shift` | `boolean` | Shift was held. |
+| `ctrl` | `boolean` | Control was held. |
+| `alt` | `boolean` | Alt (Option) was held. |
+| `meta` | `boolean` | Meta (Command on macOS, Super/Win elsewhere) was held. |
+| `mod` | `boolean` | The platform's primary shortcut modifier (Cmd on macOS, Ctrl elsewhere) was held. |
+
+### UiSurfaceProps
+
+`ui.surface` props: an interactive GPU media/framebuffer surface for live `Images:UpdateRgba` streams, simulators, VNC clients, and custom canvases.
+
+Also takes every field of [`UiLayoutProps`](#uilayoutprops).
+
+| Field | Type | Description |
+|---|---|---|
+| `image` | `ImageId?` | An image or live surface ID from `Images` (`CreateSurface`, `FromRgba`, `Load`). Since 1.14. |
+| `src` | `string?` | Instead of `image`: a source loaded via `Images:Load`. Since 1.14. |
+| `fit` | `ImageFit?` | How the surface fills its box: `contain`, `cover`, or `fill`. Since 1.14. |
+| `radius` | `number?` | Corner radius. Since 1.14. |
+| `placeholder` | `Color?` | Background fill shown while empty or through transparent pixels. Since 1.14. |
+| `focusable` | `boolean?` | Allows the surface to take keyboard focus (also enabled automatically when `onKeyDown` or `onKeyUp` is set). Since 1.14. |
+| `onPointerDown` | `(UiHandler \| ((event: SurfacePointerEvent) -> ()))?` | Runs when a pointer button goes down on the surface. Since 1.14. |
+| `onPointerMove` | `(UiHandler \| ((event: SurfacePointerEvent) -> ()))?` | Runs when the pointer moves over or drags across the surface. Since 1.14. |
+| `onPointerUp` | `(UiHandler \| ((event: SurfacePointerEvent) -> ()))?` | Runs when a pointer button is released after pressing the surface. Since 1.14. |
+| `onScroll` | `(UiHandler \| ((event: SurfaceScrollEvent) -> ()))?` | Runs on wheel or trackpad scroll over the surface. Since 1.14. |
+| `onKeyDown` | `(UiHandler \| ((event: SurfaceKeyEvent) -> ()))?` | Runs on key press while the surface has keyboard focus. Since 1.14. |
+| `onKeyUp` | `(UiHandler \| ((event: SurfaceKeyEvent) -> ()))?` | Runs on key release while the surface has keyboard focus. Since 1.14. |
 
 ### UiMetricProps
 
@@ -3122,6 +3280,61 @@ Where an image stands, from `Images:State`.
 | `width` | `number?` | Its width in pixels, once loaded. |
 | `height` | `number?` | Its height in pixels, once loaded. |
 | `error` | `string?` | Why it failed. |
+
+### VideoOpenOptions
+
+Initial playback options for `Video:Open`.
+
+| Field | Type | Description |
+|---|---|---|
+| `playing` | `boolean?` | Start playing immediately. Defaults to false. Since 1.14. |
+| `muted` | `boolean?` | Start muted. Defaults to false. Since 1.14. |
+| `loop` | `boolean?` | Loop playback at end-of-stream. Defaults to false. Since 1.14. |
+| `volume` | `number?` | Initial audio gain in `[0, 1]`. Defaults to 1. Since 1.14. |
+
+### VideoState
+
+Playback state and metadata of a video handle, from `Video:State`.
+
+| Field | Type | Description |
+|---|---|---|
+| `status` | `VideoStatus` | Explicit playback lifecycle state. |
+| `playing` | `boolean` | Whether the player is currently playing. |
+| `muted` | `boolean` | Whether audio is muted. |
+| `loop` | `boolean` | Whether playback loops. |
+| `volume` | `number` | Current audio gain in `[0, 1]`. |
+| `time` | `number` | Current playback position in seconds. |
+| `duration` | `number` | Total duration in seconds, or 0 until known. |
+| `width` | `number` | Natural video width in pixels, or 0 until known. |
+| `height` | `number` | Natural video height in pixels, or 0 until known. |
+| `error` | `string?` | Failure message when `status` is `failed`. |
+
+### AudioSpeakOptions
+
+Options for `Audio:SpeakAsync`.
+
+| Field | Type | Description |
+|---|---|---|
+| `voice` | `string?` | Optional platform voice name. Since 1.14. |
+| `rate` | `number?` | Speech rate multiplier (1.0 is normal speed). Since 1.14. |
+
+### AudioPlayOptions
+
+Options for `Audio:PlayFileAsync`.
+
+| Field | Type | Description |
+|---|---|---|
+| `volume` | `number?` | Audio gain in `[0, 1]`. Defaults to 1. Since 1.14. |
+
+### ClipboardImageResult
+
+An image read from the system clipboard into the plugin's `Images` store.
+
+| Field | Type | Description |
+|---|---|---|
+| `image` | `ImageId` | Handle in the plugin's `Images` store. |
+| `width` | `number` | Image width in pixels. |
+| `height` | `number` | Image height in pixels. |
 
 ### AskpassPrompt
 
