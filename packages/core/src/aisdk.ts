@@ -397,8 +397,7 @@ function modelFromLanguage(info: RuntimeInfo, language: LanguageModelV3) {
       execute: () => Effect.succeed({ frames: Stream.empty }),
     },
     options: {
-      headers: info.headers,
-      http: projected.body === undefined ? undefined : { body: { ...projected.body } },
+      http: { headers: info.headers, body: projected.body === undefined ? undefined : { ...projected.body } },
       providerOptions: projected.settings,
     },
     body: {
@@ -501,7 +500,7 @@ function callOptions(
     seed: request.seed,
     tools: ProviderShared.flattenTools(flat.tools).map(tool),
     toolChoice: toolChoice(flat.toolChoice),
-    headers: request.headers,
+    headers: request.http?.headers,
     providerOptions: requestProviderOptions(request.providerOptions, packageName, modelID, optionKey),
   }
 }

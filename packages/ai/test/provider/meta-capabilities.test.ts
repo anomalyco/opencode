@@ -75,7 +75,7 @@ it.effect("Meta Images preserves request overlays, bearer auth, JSON edit inputs
       model: Meta.configure({
         apiKey: "fixture",
         baseURL: "https://gateway.example/v1",
-        headers: { "x-client": "test" },
+        http: { headers: { "x-client": "test" } },
       }).image("muse-image-1.0"),
       prompt: "Edit",
       images: [Media.bytes(Uint8Array.from([1, 2, 3]), "image/png")],

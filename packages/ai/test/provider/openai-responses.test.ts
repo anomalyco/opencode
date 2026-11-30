@@ -494,7 +494,7 @@ describe("OpenAI Responses route", () => {
           model: OpenAI.configure({
             baseURL: "https://api.openai.test/v1/",
             apiKey: "test",
-            headers: { "openai-beta": "custom-protocol" },
+            http: { headers: { "openai-beta": "custom-protocol" } },
           }).responses("gpt-4.1-mini"),
           prompt: "Say hello.",
         }),
@@ -1090,8 +1090,8 @@ describe("OpenAI Responses route", () => {
         ai.request({
           model: OpenAI.configure({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).responses("gpt-4.1-mini"),
           prompt: "Say hello.",
-          headers: { "x-request": "request" },
           http: {
+            headers: { "x-request": "request" },
             body: {
               model: "overlaid-model",
               metadata: { source: "overlay" },
@@ -1562,7 +1562,7 @@ describe("OpenAI Responses route", () => {
         model: Azure.configure({
           baseURL: "https://opencode-test.openai.azure.com/openai/",
           apiKey: "azure-key",
-          headers: { authorization: "Bearer stale" },
+          http: { headers: { authorization: "Bearer stale" } },
         }).responses("gpt-4.1-mini"),
       }).pipe(
         Effect.provide(

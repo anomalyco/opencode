@@ -93,11 +93,9 @@ describe("HTTP transport timeouts", () => {
 
   it.effect("applies a configured header timeout", () =>
     Effect.gen(function* () {
-      const fiber = yield* LLMClient.generate(ai.request({ model, prompt: "Hello", timeout: { headers: 1_000 } })).pipe(
-        Effect.provide(silentServer),
-        Effect.flip,
-        Effect.forkChild({ startImmediately: true }),
-      )
+      const fiber = yield* LLMClient.generate(
+        ai.request({ model, prompt: "Hello", http: { timeout: { headers: 1_000 } } }),
+      ).pipe(Effect.provide(silentServer), Effect.flip, Effect.forkChild({ startImmediately: true }))
       yield* TestClock.adjust("1 second")
       const error = yield* Fiber.join(fiber)
 
@@ -107,10 +105,9 @@ describe("HTTP transport timeouts", () => {
 
   it.effect("disables the header timeout with false", () =>
     Effect.gen(function* () {
-      const fiber = yield* LLMClient.generate(ai.request({ model, prompt: "Hello", timeout: { headers: false } })).pipe(
-        Effect.provide(slowHeadersServer),
-        Effect.forkChild({ startImmediately: true }),
-      )
+      const fiber = yield* LLMClient.generate(
+        ai.request({ model, prompt: "Hello", http: { timeout: { headers: false } } }),
+      ).pipe(Effect.provide(slowHeadersServer), Effect.forkChild({ startImmediately: true }))
       yield* TestClock.adjust("10 minutes")
       const response = yield* Fiber.join(fiber)
 
@@ -121,10 +118,9 @@ describe("HTTP transport timeouts", () => {
   it.effect("disables the chunk timeout with false", () =>
     Effect.gen(function* () {
       const server = yield* stalledServer
-      const fiber = yield* LLMClient.generate(ai.request({ model, prompt: "Hello", timeout: { chunk: false } })).pipe(
-        Effect.provide(server.layer),
-        Effect.forkChild({ startImmediately: true }),
-      )
+      const fiber = yield* LLMClient.generate(
+        ai.request({ model, prompt: "Hello", http: { timeout: { chunk: false } } }),
+      ).pipe(Effect.provide(server.layer), Effect.forkChild({ startImmediately: true }))
       yield* Deferred.await(server.stalled)
       yield* Effect.yieldNow
       yield* TestClock.adjust("10 minutes")
@@ -139,7 +135,7 @@ describe("HTTP transport timeouts", () => {
     Effect.gen(function* () {
       const server = yield* stalledServer
       const fiber = yield* LLMClient.generate(
-        ai.request({ model, prompt: "Hello", timeout: { total: 60_000, chunk: false } }),
+        ai.request({ model, prompt: "Hello", http: { timeout: { total: 60_000, chunk: false } } }),
       ).pipe(Effect.provide(server.layer), Effect.flip, Effect.forkChild({ startImmediately: true }))
       yield* Deferred.await(server.stalled)
       yield* Effect.yieldNow
@@ -153,7 +149,7 @@ describe("HTTP transport timeouts", () => {
   it.effect("bounds the header wait by a shorter whole-request timeout", () =>
     Effect.gen(function* () {
       const fiber = yield* LLMClient.generate(
-        ai.request({ model, prompt: "Hello", timeout: { total: 1_000, headers: false } }),
+        ai.request({ model, prompt: "Hello", http: { timeout: { total: 1_000, headers: false } } }),
       ).pipe(Effect.provide(silentServer), Effect.flip, Effect.forkChild({ startImmediately: true }))
       yield* TestClock.adjust("1 second")
       const error = yield* Fiber.join(fiber)
@@ -165,13 +161,15 @@ describe("HTTP transport timeouts", () => {
   it.effect("merges timeouts with later values winning", () =>
     Effect.sync(() => {
       const merged = mergeTransport(
-        { timeout: { total: 5_000, headers: 1_000, chunk: 2_000 } },
-        { headers: { a: "b" } },
-        { timeout: { chunk: false } },
-        { timeout: 3_000 },
+        { http: { timeout: { total: 5_000, headers: 1_000, chunk: 2_000 } } },
+        { http: { headers: { a: "b" } } },
+        { http: { timeout: { chunk: false } } },
+        { http: { timeout: 3_000 } },
       )
 
-      expect(merged).toMatchObject({ headers: { a: "b" }, timeout: { total: 3_000, headers: 1_000, chunk: false } })
+      expect(merged).toMatchObject({
+        http: { headers: { a: "b" }, timeout: { total: 3_000, headers: 1_000, chunk: false } },
+      })
       expect(mergeTransport({}, undefined)).toEqual({})
     }),
   )
@@ -179,14 +177,20 @@ describe("HTTP transport timeouts", () => {
   it.effect("applies provider-configured timeouts to every API method", () =>
     Effect.gen(function* () {
       const timeout = { headers: 1_000 }
-      const timedOpenAI = OpenAI.configure({ baseURL: "https://api.openai.test/v1/", apiKey: "test", timeout })
-      const timedVideo = BytePlus.configure({ baseURL: "https://api.byteplus.test/v3", apiKey: "test", timeout }).video(
-        "seedance-1-5",
-      )
+      const timedOpenAI = OpenAI.configure({
+        baseURL: "https://api.openai.test/v1/",
+        apiKey: "test",
+        http: { timeout },
+      })
+      const timedVideo = BytePlus.configure({
+        baseURL: "https://api.byteplus.test/v3",
+        apiKey: "test",
+        http: { timeout },
+      }).video("seedance-1-5")
       const timedTranscription = AssemblyAI.configure({
         baseURL: "https://assemblyai.test",
         apiKey: "test",
-        timeout,
+        http: { timeout },
       }).transcription("universal-2")
       const audio = Media.bytes(Uint8Array.from([0x49, 0x44, 0x33, 1, 2, 3]), "audio/mpeg")
       const image = timedOpenAI.image("gpt-image-2")

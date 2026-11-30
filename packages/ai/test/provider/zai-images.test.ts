@@ -13,8 +13,11 @@ describe("Z.ai Images", () => {
         model: ZAI.configure({
           apiKey: "test",
           baseURL: "https://api.z.ai.test/api/paas/v4",
-          headers: { "x-default": "yes" },
-          http: { body: { configured: true, quality: "configured" }, query: { trace: "default" } },
+          http: {
+            headers: { "x-default": "yes" },
+            body: { configured: true, quality: "configured" },
+            query: { trace: "default" },
+          },
         }).image("glm-image"),
         prompt: "A red circle on a white background",
         providerOptions: {
@@ -23,8 +26,11 @@ describe("Z.ai Images", () => {
           user_id: "raw-user",
           future_option: true,
         },
-        headers: { "x-request": "yes" },
-        http: { query: { trace: "request" }, body: { quality: "final", user_id: "final-user" } },
+        http: {
+          headers: { "x-request": "yes" },
+          query: { trace: "request" },
+          body: { quality: "final", user_id: "final-user" },
+        },
       })
 
       expect(response.images).toHaveLength(1)

@@ -530,7 +530,7 @@ describe("OpenAI Chat route", () => {
       model: Azure.configure({
         baseURL: "https://opencode-test.openai.azure.com/openai/",
         apiKey: "azure-key",
-        headers: { authorization: "Bearer stale" },
+        http: { headers: { authorization: "Bearer stale" } },
       }).chat("gpt-4o-mini"),
     }).pipe(
       Effect.provide(
@@ -553,10 +553,13 @@ describe("OpenAI Chat route", () => {
     LLMClient.generate({
       ...request,
       model: model.route
-        .with({ auth: Auth.bearer("fresh-key"), headers: { authorization: "Bearer stale" } })
+        .with({ auth: Auth.bearer("fresh-key"), http: { headers: { authorization: "Bearer stale" } } })
         .model({ id: model.id }),
-      headers: { authorization: "Bearer request", "x-custom": "yes" },
-      http: { body: { metadata: { source: "test" } }, query: { debug: "1" } },
+      http: {
+        headers: { authorization: "Bearer request", "x-custom": "yes" },
+        body: { metadata: { source: "test" } },
+        query: { debug: "1" },
+      },
     }).pipe(
       Effect.provide(
         dynamicResponse((input) =>

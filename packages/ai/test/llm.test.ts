@@ -138,15 +138,17 @@ describe("llm constructors", () => {
       prompt: "Say hello.",
       temperature: 0,
       providerOptions: { store: true, metadata: { request: true } },
-      headers: { "x-shared": "request" },
-      http: { body: { metadata: { request: true } }, query: { request: "1" } },
+      http: { headers: { "x-shared": "request" }, body: { metadata: { request: true } }, query: { request: "1" } },
     })
 
     expect(request.temperature).toBe(0)
     expect(request.maxTokens).toBeUndefined()
     expect(request.providerOptions).toEqual({ store: true, metadata: { request: true } })
-    expect(request.headers).toEqual({ "x-shared": "request" })
-    expect(request.http).toEqual({ body: { metadata: { request: true } }, query: { request: "1" } })
+    expect(request.http).toEqual({
+      headers: { "x-shared": "request" },
+      body: { metadata: { request: true } },
+      query: { request: "1" },
+    })
   })
 
   test("updates canonical models from the model datatype", () => {

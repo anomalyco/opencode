@@ -51,8 +51,7 @@ describe("ai.video.start / Seedance", () => {
           resolution: "720p",
           sound: false,
           providerOptions: { watermark: true, return_last_frame: true, future_option: 1 },
-          headers: { "x-request": "yes" },
-          http: { query: { trace: "1" } },
+          http: { headers: { "x-request": "yes" }, query: { trace: "1" } },
         })
         .pipe(
           Effect.provide(

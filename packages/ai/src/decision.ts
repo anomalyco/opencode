@@ -200,7 +200,7 @@ export class DecisionModel<Options extends DecisionOptions = DecisionOptions> {
   readonly id: ModelID
   readonly provider: ProviderID
   readonly route: DecisionModelRoute<Options>
-  /** Deployment headers, timeouts and `http` overlays, below each request's own. */
+  /** Deployment `http` settings, below each request's own. */
   readonly transport?: TransportOptions
   readonly compatibility?: DecisionModelCompatibility
   /** Defaults under each request's `providerOptions`, such as options a provider package reads from its settings. */

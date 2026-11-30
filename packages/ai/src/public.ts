@@ -94,6 +94,7 @@ export type {
   ContentPartInput,
   GenerationOptionsFields,
   HttpOptions,
+  RequestHttpOptions,
   RequestOptions,
   LanguageModelInput,
   LanguageModelProviderOptions,

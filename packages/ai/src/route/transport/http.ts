@@ -48,7 +48,7 @@ export const jsonRequestParts = <Body>(input: JsonRequestInput<Body>) =>
       body: body.bodyText,
       headers: Headers.fromInput({
         ...input.headers?.({ request: input.request }),
-        ...input.request.headers,
+        ...input.request.http?.headers,
       }),
     })
     return { url, jsonBody: body.jsonBody, bodyText: body.bodyText, headers }
@@ -86,7 +86,7 @@ export const httpJson = <Body, Frame>(input: HttpJsonInput<Body, Frame>): HttpJs
     Effect.gen(function* () {
       const response = yield* RequestExecutor.withTimeout(
         RequestExecutor.withTls(runtime.http.execute, request.http?.tls),
-        request.timeout,
+        request.http?.timeout,
       )(prepared.request, prepared.middleware)
       return {
         frames: prepared.framing.frame(RequestExecutor.responseStream(response)),

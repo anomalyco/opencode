@@ -55,16 +55,14 @@ describe("MiniMax Images", () => {
         model: MiniMax.configure({
           apiKey: "test",
           baseURL: "https://api.minimax.test/v1",
-          headers: { "x-default": "yes" },
-          http: { body: { configured: true } },
+          http: { headers: { "x-default": "yes" }, body: { configured: true } },
         }).image("image-01"),
         prompt: "A girl stands by the library window",
         n: 2,
         aspect: "16:9",
         images: [Media.url("https://example.test/face.jpg")],
         providerOptions: { responseFormat: "url", response_format: "base64", promptOptimizer: true, seed: 7 },
-        headers: { "x-request": "yes" },
-        http: { body: { future_option: "http" } },
+        http: { headers: { "x-request": "yes" }, body: { future_option: "http" } },
       })
 
       expect(response.images).toHaveLength(2)
