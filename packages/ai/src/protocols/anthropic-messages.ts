@@ -16,7 +16,7 @@ import {
   mergeJsonRecords,
   Usage,
   type CacheHint,
-  type FinishReasonDetails,
+  type FinishDetails,
   type FinishReason,
   type MediaPart,
   type ProviderMetadata,
@@ -29,7 +29,7 @@ import {
 import { JsonObject, knownString, optionalArray, optionalNull, ProviderShared, withUntypedFrames } from "./shared.js"
 import { classifyProviderFailure } from "../provider-error.js"
 import { effortUpdate, resolveEffortUpdates } from "../effort-updates.js"
-import { addsTools, foldTools, toolsUpdate, withdrawnTools, type ToolUpdateEncoding } from "../tool-updates.js"
+import { addsTools, toolsUpdate, type ToolUpdateEncoding } from "../tool-updates.js"
 import * as Cache from "./utils/cache.js"
 import { claudeVersion, supportsThinkingBlockBinding, THINKING_BINDING_BETA } from "./utils/claude-model.js"
 import { Lifecycle } from "./utils/lifecycle.js"
@@ -526,10 +526,7 @@ interface ParserState {
   readonly tools: ToolStream.State<number>
   readonly reasoningSignatures: Readonly<Record<number, string>>
   readonly usage?: Usage
-  readonly pendingFinish?: {
-    readonly reason: FinishReasonDetails
-    readonly providerMetadata?: ProviderMetadata
-  }
+  readonly pendingFinish?: FinishDetails & { readonly providerMetadata?: ProviderMetadata }
   readonly lifecycle: Lifecycle.State
 }
 
@@ -806,7 +803,6 @@ const lowerWrappedSystemUpdate = Effect.fnUntraced(function* (
 const lowerToolsUpdate = Effect.fnUntraced(function* (
   message: LLMRequest["messages"][number],
   update: ToolChanges,
-  withdrawn: ReadonlyArray<string>,
   breakpoints: Cache.Breakpoints,
 ) {
   const text = message.content.length === 0 ? [] : (yield* lowerNativeSystemUpdate(message, breakpoints)).content
@@ -817,7 +813,7 @@ const lowerToolsUpdate = Effect.fnUntraced(function* (
         type: "tool_addition" as const,
         tool: { type: "tool_definition" as const, definition: lowerTool(breakpoints, tool) },
       })),
-      ...withdrawn.map((name) => ({
+      ...update.remove.map((name) => ({
         type: "tool_removal" as const,
         tool: { type: "tool_reference" as const, name },
       })),
@@ -839,17 +835,13 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoi
   // user turn, the nearest spot where Anthropic accepts a native system message.
   const holdUpdates = supportsNativeSystemUpdates(request)
   const held: Array<LLMRequest["messages"][number]> = []
-  // The tools declared so far, so each tool update can name the flattened tools it takes away.
-  let declared = request.tools
   const releaseHeld = Effect.fnUntraced(function* () {
     const native = acceptsNativeSystemAfter(messages.findLast((message) => message.role !== "system"))
     for (const update of held.splice(0)) {
       const tools = toolsUpdate(update)
       if (tools !== undefined) {
         if (!native) return yield* invalid("Anthropic Messages tool updates must follow a user message or tool result")
-        const next = foldTools(declared, tools.add, tools.remove)
-        const lowered = yield* lowerToolsUpdate(update, tools, withdrawnTools(declared, next), breakpoints)
-        declared = next
+        const lowered = yield* lowerToolsUpdate(update, tools, breakpoints)
         if (lowered.content.length > 0) messages.push(lowered)
         continue
       }
@@ -1027,8 +1019,8 @@ const fromRequest = Effect.fn("AnthropicMessages.fromRequest")(function* (reques
   // messages. Tools live highest in the cache hierarchy, so when callers
   // over-mark we keep their tool hints and shed the message-tail ones first.
   const breakpoints = Cache.newBreakpoints(ANTHROPIC_BREAKPOINT_CAP)
-  const flattened = ProviderShared.flattenToolRequest(updates.request)
-  const tools = flattened.tools.length === 0 ? undefined : flattened.tools.map((tool) => lowerTool(breakpoints, tool))
+  const definitions = ProviderShared.flattenTools(updates.request.tools)
+  const tools = definitions.length === 0 ? undefined : definitions.map((tool) => lowerTool(breakpoints, tool))
   // Anthropic rejects tool_choice when no tool is declared; "none" is only meaningful with tools present.
   const declared = tools !== undefined || addsTools(request)
   const toolChoice = !declared || !request.toolChoice ? undefined : yield* lowerToolChoice(request.toolChoice)
@@ -1041,7 +1033,7 @@ const fromRequest = Effect.fn("AnthropicMessages.fromRequest")(function* (reques
           text: part.text,
           cache_control: cacheControl(breakpoints, part.cache),
         }))
-  const messages = yield* lowerMessages(flattened.request, breakpoints)
+  const messages = yield* lowerMessages(updates.request, breakpoints)
   yield* Cache.warnDropped(breakpoints, "Anthropic Messages", ANTHROPIC_BREAKPOINT_CAP)
   const output_config =
     updates.effort === undefined && format === undefined ? undefined : { effort: updates.effort, format }
@@ -1214,7 +1206,7 @@ const onContentBlockStart = (
   if (block.type === "tool_use" || block.type === "server_tool_use") {
     if (event.index === undefined || !block.id) return [state, NO_EVENTS]
     const events: LLMEvent[] = []
-    const lifecycle = Lifecycle.stepStart(state.lifecycle, events)
+    const lifecycle = Lifecycle.start(state.lifecycle)
     return [
       {
         ...state,
@@ -1295,7 +1287,7 @@ const onContentBlockStart = (
   const result = serverToolResultEvent(block, state.providerMetadataKey)
   if (!result) return [state, NO_EVENTS]
   const events: LLMEvent[] = []
-  return [{ ...state, lifecycle: Lifecycle.stepStart(state.lifecycle, events) }, [...events, result]]
+  return [{ ...state, lifecycle: Lifecycle.start(state.lifecycle) }, [...events, result]]
 }
 
 const onContentBlockDelta = Effect.fnUntraced(function* (
@@ -1358,7 +1350,7 @@ const onContentBlockDelta = Effect.fnUntraced(function* (
     )
     if (ToolStream.isError(result)) return yield* result
     const events: LLMEvent[] = []
-    const lifecycle = result.events.length ? Lifecycle.stepStart(state.lifecycle, events) : state.lifecycle
+    const lifecycle = result.events.length ? Lifecycle.start(state.lifecycle) : state.lifecycle
     events.push(...result.events)
     return [{ ...state, lifecycle, tools: result.tools }, events] satisfies StepResult
   }
@@ -1371,7 +1363,7 @@ const onContentBlockStop = Effect.fnUntraced(function* (state: ParserState, even
   if (event.index in state.compactions) {
     const { [event.index]: content, ...compactions } = state.compactions
     const events: LLMEvent[] = []
-    const lifecycle = Lifecycle.stepStart(state.lifecycle, events)
+    const lifecycle = Lifecycle.start(state.lifecycle)
     events.push(
       LLMEvent.compaction({
         provider: state.provider,
@@ -1385,7 +1377,7 @@ const onContentBlockStop = Effect.fnUntraced(function* (state: ParserState, even
   const resultEvents = result.events ?? []
   const signature = state.reasoningSignatures[event.index]
   const lifecycle = resultEvents.length
-    ? Lifecycle.stepStart(state.lifecycle, events)
+    ? Lifecycle.start(state.lifecycle)
     : Lifecycle.reasoningEnd(
         Lifecycle.textEnd(state.lifecycle, events, `text-${event.index}`),
         events,
@@ -1418,13 +1410,11 @@ const onMessageDelta = (
         : providerMetadata(state.providerMetadataKey, { stopSequence })
     const category = event.delta?.stop_details?.category
     const explanation = event.delta?.stop_details?.explanation
+    const detail = explanation && category ? `${explanation} (${category})` : explanation || category
     return {
-      reason: {
-        normalized: mapFinishReason(stopReason),
-        raw: stopReason,
-        ...(category ? { category } : {}),
-        ...(explanation ? { explanation } : {}),
-      },
+      reason: mapFinishReason(stopReason),
+      raw: stopReason,
+      ...(detail ? { detail } : {}),
       providerMetadata: finishMetadata,
     }
   })()
@@ -1443,7 +1433,7 @@ const onMessageStop = Effect.fnUntraced(function* (state: ParserState) {
     return yield* ProviderShared.eventError(ADAPTER, "Response ended with an incomplete compaction block")
   const result = yield* ToolStream.finishAll(ADAPTER, state.tools)
   const events: LLMEvent[] = []
-  const lifecycle = result.events.length ? Lifecycle.stepStart(state.lifecycle, events) : state.lifecycle
+  const lifecycle = result.events.length ? Lifecycle.start(state.lifecycle) : state.lifecycle
   events.push(...result.events)
   const closed = Object.entries(state.reasoningSignatures).reduce(
     (current, [index, signature]) =>
@@ -1456,12 +1446,8 @@ const onMessageStop = Effect.fnUntraced(function* (state: ParserState) {
     lifecycle,
   )
   const finished = Lifecycle.finish(closed, events, {
-    reason: state.pendingFinish?.reason ?? {
-      normalized: "unknown",
-      raw: undefined,
-    },
+    ...(state.pendingFinish ?? { reason: "unknown" }),
     usage: state.usage,
-    providerMetadata: state.pendingFinish?.providerMetadata,
   })
   return [{ ...state, lifecycle: finished, tools: result.tools }, events] satisfies StepResult
 })
@@ -1607,7 +1593,7 @@ export const transport = <
     prepare: (input: Parameters<typeof http.prepare>[0]) => {
       const requiredBetas = requiredBetaHeaders(input.body)
       if (requiredBetas.length === 0) return http.prepare(input)
-      const headers = Headers.fromInput(input.request.headers)
+      const headers = Headers.fromInput(input.request.http?.headers)
       const existingBetas = (headers["anthropic-beta"] ?? "")
         .split(",")
         .map((item) => item.trim())
@@ -1615,7 +1601,10 @@ export const transport = <
       const betas = new Set([...existingBetas, ...requiredBetas])
       return http.prepare({
         ...input,
-        request: { ...input.request, headers: { ...headers, "anthropic-beta": [...betas].join(",") } },
+        request: {
+          ...input.request,
+          http: { ...input.request.http, headers: { ...headers, "anthropic-beta": [...betas].join(",") } },
+        },
       })
     },
   }

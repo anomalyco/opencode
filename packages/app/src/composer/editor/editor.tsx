@@ -118,7 +118,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
   const historyHeight = createMemo(() => composerHistoryPreviewHeight(state))
   // Phones and tablets, whatever their width: a narrow desktop window keeps the desktop composer.
   const touch = createMediaQuery("(hover: none) and (pointer: coarse)")
-  // The shell's slot at the bottom of the screen; without one (a story), the touch bar stays under the composer.
+  // The shell's slot at the bottom of the screen; without one (a page), the touch bar stays under the composer.
   const [dock, setDock] = createSignal<HTMLElement>()
 
   onMount(() => setDock(document.querySelector<HTMLElement>('[data-slot="composer-touch-bar-mount"]') ?? undefined))
@@ -172,6 +172,12 @@ export function ComposerEditor(props: ComposerEditorProps) {
     })
   })
   let sync = INITIAL_EDITOR_SYNC_STATE
+  let firstFocus = true
+  // A press puts the caret where it lands, and focus follows in the same task.
+  let pressed = false
+  let pressTimer: ReturnType<typeof setTimeout> | undefined
+
+  onCleanup(() => clearTimeout(pressTimer))
 
   const updateCursor = () => {
     const cursor = editor && getCursorPosition(editor)
@@ -425,7 +431,18 @@ export function ComposerEditor(props: ComposerEditorProps) {
                   if (caret.top < bounds.top + 16) viewport.scrollTop += caret.top - bounds.top - 16
                 })
               }}
-              onFocus={() => props.controller.dispatch({ type: "focus.editor" })}
+              onPointerDown={() => {
+                pressed = true
+                clearTimeout(pressTimer)
+                pressTimer = setTimeout(() => (pressed = false))
+              }}
+              onFocus={() => {
+                // A request dock can replace the editor. Focus on the new editor that no press caused must keep the
+                // draft's caret.
+                if (firstFocus && !pressed) props.controller.restoreCaret()
+                firstFocus = false
+                props.controller.dispatch({ type: "focus.editor" })
+              }}
             />
             <Show when={!props.controller.value()}>
               <div
@@ -507,6 +524,19 @@ export function ComposerEditor(props: ComposerEditorProps) {
                     </Show>
                   )}
                 </Show>
+                <Show when={view.speed} keyed>
+                  {(control) => (
+                    // Hidden at the standard speed, so it adds nothing to the composer until a speed is chosen with
+                    // the speed command.
+                    <Show when={control.options().length > 1 && control.current() !== "standard"}>
+                      <ComposerEditorConfiguredSelect
+                        mobileDrawer
+                        title={i18n.t("ui.promptInput.chooseSpeed")}
+                        control={control}
+                      />
+                    </Show>
+                  )}
+                </Show>
               </Show>
             </div>
           </div>
@@ -528,8 +558,9 @@ export function ComposerEditor(props: ComposerEditorProps) {
                   size="small"
                   class="me-3 gap-1.5 px-1.5"
                   onClick={() => {
-                    props.controller.dispatch({ type: "mode.normal" })
+                    // Before the mode change unmounts this button, so focus keeps its ring state.
                     props.controller.restoreFocus()
+                    props.controller.dispatch({ type: "mode.normal" })
                   }}
                 >
                   {i18n.t("ui.promptInput.exitShell")}
@@ -779,7 +810,7 @@ function ComposerAttachments(props: {
         (props.files?.length ?? 0) > 0
       }
     >
-      <div data-component="composer-attachments" data-slot="composer-attachments" class="relative">
+      <div data-component="composer-attachments" data-slot="composer-attachments" data-focus-scope class="relative">
         <div
           data-slot="composer-attachments-scroll"
           class="flex flex-nowrap gap-2 overflow-x-auto no-scrollbar px-2 pt-2 pb-1"
@@ -797,14 +828,14 @@ function ComposerAttachments(props: {
                   value={comment.comment}
                   placement="top"
                   openDelay={800}
-                  disabled={comment.type === "quote" || (comment.type === "note" && !comment.comment.trim())}
+                  disabled={comment.type === "quote" || comment.type === "note"}
                   contentClass="max-w-[300px] break-words"
                 >
                   <CommentCard
                     comment={comment.comment ?? ""}
                     target={commentCardTarget(comment)}
                     title={quoteTitle(comment)}
-                    tooltip={quoteHint(comment) || (comment.type === "note" && !comment.comment.trim())}
+                    tooltip={quoteHint(comment) || comment.type === "note"}
                     active={commentActive(comment)}
                     onClick={() => {
                       if (comment.type !== "quote") return props.onCommentClick?.(comment)
@@ -1524,6 +1555,8 @@ function ComposerEditorSubmitButton(props: {
   onSubmit: () => void
   onStop: () => void
 }) {
+  let sent = Number.NEGATIVE_INFINITY
+
   return (
     <Tooltip
       placement="top"
@@ -1551,17 +1584,23 @@ function ComposerEditorSubmitButton(props: {
           event.stopPropagation()
 
           if (props.stopping) {
-            props.onStop()
+            if (event.timeStamp - sent >= STOP_AFTER_SEND_MS) props.onStop()
 
             return
           }
 
+          sent = event.timeStamp
           props.onSubmit()
         }}
       />
     </Tooltip>
   )
 }
+
+// Stop takes Send's place as soon as a send leaves the composer blank, so the second click of a double click on Send
+// would stop the session it just prompted. A Stop this soon after a Send is ignored; the keyboard stop is its own
+// shortcut and is not delayed.
+const STOP_AFTER_SEND_MS = 400
 
 // The composer's actions on a touch device, where Return only adds a line: this bar is the one way to send, steer,
 // queue or stop, and every target is at least 44px. Docked, it spans the bottom of the shell, which is the top of the
@@ -1606,6 +1645,7 @@ function ComposerEditorTouchBar(props: { controller: ComposerEditorModel; docked
   }
 
   const busy = () => (view.submit.busy?.() ?? false) && !view.submit.stopping()
+  let sent = Number.NEGATIVE_INFINITY
 
   return (
     <div
@@ -1626,8 +1666,8 @@ function ComposerEditorTouchBar(props: { controller: ComposerEditorModel; docked
             class="h-11 rounded-lg px-3 text-[15px] leading-5"
             onMouseDown={keep}
             onClick={() => {
-              props.controller.dispatch({ type: "mode.normal" })
               props.controller.restoreFocus()
+              props.controller.dispatch({ type: "mode.normal" })
             }}
           >
             {i18n.t("ui.promptInput.exitShell")}
@@ -1676,7 +1716,9 @@ function ComposerEditorTouchBar(props: { controller: ComposerEditorModel; docked
             variant="neutral"
             class="h-11 gap-2 rounded-xl px-4 text-[15px] leading-5"
             onMouseDown={keep}
-            onClick={props.controller.stop}
+            onClick={(event: MouseEvent) => {
+              if (event.timeStamp - sent >= STOP_AFTER_SEND_MS) props.controller.stop()
+            }}
           >
             <Icon name="stop" />
             {i18n.t("ui.promptInput.stop")}
@@ -1690,7 +1732,10 @@ function ComposerEditorTouchBar(props: { controller: ComposerEditorModel; docked
               variant="neutral"
               class="h-11 rounded-xl px-4 text-[15px] leading-5"
               onMouseDown={keep}
-              onClick={() => props.controller.submit({ alternate: true })}
+              onClick={(event: MouseEvent) => {
+                sent = event.timeStamp
+                props.controller.submit({ alternate: true })
+              }}
             >
               {delivery === "steer" ? i18n.t("ui.promptInput.steer") : i18n.t("ui.promptInput.queue")}
             </Button>
@@ -1703,13 +1748,13 @@ function ComposerEditorTouchBar(props: { controller: ComposerEditorModel; docked
           disabled={!props.controller.canSubmit()}
           aria-busy={busy()}
           onMouseDown={keep}
-          onClick={() => props.controller.submit()}
+          onClick={(event: MouseEvent) => {
+            sent = event.timeStamp
+            props.controller.submit()
+          }}
         >
           {label()}
-          <Show
-            when={busy()}
-            fallback={<Icon name={props.controller.mode() === "shell" ? "enter" : "arrow-up"} />}
-          >
+          <Show when={busy()} fallback={<Icon name={props.controller.mode() === "shell" ? "enter" : "arrow-up"} />}>
             <Loader class="size-4" />
           </Show>
         </Button>

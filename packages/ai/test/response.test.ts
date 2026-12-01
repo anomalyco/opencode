@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { LLMEvent, LLMResponse } from "../src/effect.js"
-import { ResponseFold } from "../src/schema/index.js"
+import { LLMEvent, Message } from "../src/effect.js"
+import { ResponseFold, LLMResponse } from "../src/schema/index.js"
 
 const reduce = (events: ReadonlyArray<LLMEvent>) => events.reduce(ResponseFold.reduce, ResponseFold.empty())
 const finishEvents = (events: ReadonlyArray<LLMEvent>) => events.filter(LLMEvent.is.finish)
@@ -15,11 +15,11 @@ describe("LLMResponse reducer", () => {
       LLMEvent.reasoningEnd({ id: "r1", providerMetadata: { anthropic: { signature: "sig" } } }),
       LLMEvent.textDelta({ id: "t1", text: "Answer" }),
       LLMEvent.textEnd({ id: "t1" }),
-      LLMEvent.finish({ reason: { normalized: "stop" }, usage: { outputTokens: 5 } }),
+      LLMEvent.finish({ reason: "stop", usage: { outputTokens: 5 } }),
     ]
     const response = LLMResponse.fromEvents(events)
 
-    expect(response?.finishReason).toEqual({ normalized: "stop" })
+    expect(response?.finish).toEqual({ reason: "stop" })
     expect(response?.usage).toMatchObject({ outputTokens: 5 })
     expect(response?.events).toEqual(events)
     expect(response?.events.map((event) => event.type)).toEqual([
@@ -66,7 +66,7 @@ describe("LLMResponse reducer", () => {
     const response = LLMResponse.fromEvents([
       LLMEvent.textStart({ id: "t1" }),
       ...deltas,
-      LLMEvent.finish({ reason: { normalized: "stop" } }),
+      LLMEvent.finish({ reason: "stop" }),
     ])
 
     expect(response?.events).toHaveLength(50_002)
@@ -77,25 +77,25 @@ describe("LLMResponse reducer", () => {
     const state = reduce([
       LLMEvent.textStart({ id: "t1" }),
       LLMEvent.textDelta({ id: "t1", text: "a" }),
-      LLMEvent.finish({ reason: { normalized: "stop" } }),
+      LLMEvent.finish({ reason: "stop" }),
     ])
     const response = ResponseFold.complete(state)
     const partial = ResponseFold.partial(state)
     ResponseFold.reduce(state, LLMEvent.textDelta({ id: "t1", text: "b" }))
 
     expect(response?.events).toHaveLength(3)
-    expect(partial?.events).toHaveLength(3)
+    expect(partial?.message.content).toEqual([{ type: "text", text: "a" }])
     expect(ResponseFold.empty().events).not.toBe(ResponseFold.empty().events)
   })
 
   test("uses terminal usage when present and keeps prior usage when finish omits it", () => {
     const withFinishUsage = LLMResponse.fromEvents([
-      LLMEvent.stepFinish({ index: 0, reason: { normalized: "stop" }, usage: { inputTokens: 3 } }),
-      LLMEvent.finish({ reason: { normalized: "stop" }, usage: { outputTokens: 2 } }),
+      LLMEvent.stepFinish({ index: 0, reason: "stop", usage: { inputTokens: 3 } }),
+      LLMEvent.finish({ reason: "stop", usage: { outputTokens: 2 } }),
     ])
     const withoutFinishUsage = LLMResponse.fromEvents([
-      LLMEvent.stepFinish({ index: 0, reason: { normalized: "stop" }, usage: { inputTokens: 3 } }),
-      LLMEvent.finish({ reason: { normalized: "stop" } }),
+      LLMEvent.stepFinish({ index: 0, reason: "stop", usage: { inputTokens: 3 } }),
+      LLMEvent.finish({ reason: "stop" }),
     ])
 
     expect(withFinishUsage?.usage).toMatchObject({ outputTokens: 2 })
@@ -103,11 +103,9 @@ describe("LLMResponse reducer", () => {
   })
 
   test("preserves the raw finish reason", () => {
-    const response = LLMResponse.fromEvents([
-      LLMEvent.finish({ reason: { normalized: "unknown", raw: "provider_limit" } }),
-    ])
+    const response = LLMResponse.fromEvents([LLMEvent.finish({ reason: "unknown", raw: "provider_limit" })])
 
-    expect(response?.finishReason).toEqual({ normalized: "unknown", raw: "provider_limit" })
+    expect(response?.finish).toEqual({ reason: "unknown", raw: "provider_limit" })
   })
 
   test("assembles tool-call content only after the completed tool call event", () => {
@@ -124,7 +122,7 @@ describe("LLMResponse reducer", () => {
       LLMEvent.toolInputDelta({ id: "call_1", name: "lookup", text: ':"weather"}' }),
       LLMEvent.toolInputEnd({ id: "call_1", name: "lookup" }),
       LLMEvent.toolCall({ id: "call_1", name: "lookup", input: { query: "weather" } }),
-      LLMEvent.finish({ reason: { normalized: "tool-calls" } }),
+      LLMEvent.finish({ reason: "tool-calls" }),
     ])
 
     expect(response?.message.content).toEqual([
@@ -137,7 +135,7 @@ describe("LLMResponse reducer", () => {
       LLMEvent.textStart({ id: "t1" }),
       LLMEvent.textDelta({ id: "t1", text: "Hel" }),
       LLMEvent.textEnd({ id: "t1", text: "Hello!" }),
-      LLMEvent.finish({ reason: { normalized: "stop" } }),
+      LLMEvent.finish({ reason: "stop" }),
     ])
 
     expect(response?.message.content).toEqual([{ type: "text", text: "Hello!" }])
@@ -150,7 +148,7 @@ describe("LLMResponse reducer", () => {
       LLMEvent.textDelta({ id: "t1", text: "Hel" }),
       LLMEvent.textDelta({ id: "t1", text: "lo" }),
       LLMEvent.textEnd({ id: "t1" }),
-      LLMEvent.finish({ reason: { normalized: "stop" } }),
+      LLMEvent.finish({ reason: "stop" }),
     ])
 
     expect(response?.message.content).toEqual([{ type: "text", text: "Hello" }])
@@ -165,7 +163,7 @@ describe("LLMResponse reducer", () => {
       LLMEvent.reasoningStart({ id: "r1:1" }),
       LLMEvent.reasoningDelta({ id: "r1:1", text: "Second summary." }),
       LLMEvent.reasoningEnd({ id: "r1:1" }),
-      LLMEvent.finish({ reason: { normalized: "stop" } }),
+      LLMEvent.finish({ reason: "stop" }),
     ])
 
     expect(response?.message.content).toEqual([
@@ -179,11 +177,37 @@ describe("LLMResponse reducer", () => {
     const response = LLMResponse.fromEvents([
       LLMEvent.textStart({ id: "t1" }),
       LLMEvent.textEnd({ id: "t1", text: "Hello!" }),
-      LLMEvent.finish({ reason: { normalized: "stop" } }),
+      LLMEvent.finish({ reason: "stop" }),
     ])
 
     expect(response?.message.content).toEqual([{ type: "text", text: "Hello!" }])
     expect(response?.text).toBe("Hello!")
+  })
+
+  test("message helpers read the same text, reasoning and tool calls as the events", () => {
+    const response = LLMResponse.fromEvents([
+      LLMEvent.reasoningDelta({ id: "r1", text: "Think" }),
+      LLMEvent.reasoningEnd({ id: "r1", text: "Thought." }),
+      LLMEvent.textDelta({ id: "t1", text: "Hel" }),
+      LLMEvent.textEnd({ id: "t1", text: "Hello" }),
+      LLMEvent.textEnd({ id: "t2", text: " there" }),
+      LLMEvent.toolCall({ id: "call_1", name: "lookup", input: { query: "weather" } }),
+      LLMEvent.toolCall({ id: "call_2", name: "web_search", input: {}, providerExecuted: true }),
+      LLMEvent.textDelta({ id: "t1", text: "!" }),
+      LLMEvent.finish({ reason: "tool-calls" }),
+    ])
+    if (!response) throw new Error("expected a completed response")
+
+    expect(Message.text(response.message)).toBe("Hello! there")
+    expect(Message.text(response.message)).toBe(response.text)
+    expect(Message.reasoning(response.message)).toBe(response.reasoning)
+    expect(Message.toolCalls(response.message)).toEqual(response.toolCalls)
+  })
+
+  test("Message.text reads any message role", () => {
+    const messages = [Message.user("Hi"), Message.system("Be brief"), Message.assistant("Hello")]
+
+    expect(messages.map(Message.text)).toEqual(["Hi", "Be brief", "Hello"])
   })
 
   test("clears malformed tool input without appending an executable call", () => {

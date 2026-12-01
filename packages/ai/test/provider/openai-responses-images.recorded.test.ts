@@ -3,6 +3,7 @@ import { Effect } from "effect"
 import { ai, LLMEvent, Message } from "../../src/effect.js"
 import { OpenAI } from "../../src/providers.js"
 import { recordedTests } from "../recorded-test.js"
+import { generateResponse } from "../lib/response.js"
 
 const openai = OpenAI.configure({
   apiKey: process.env.OPENAI_API_KEY ?? "fixture",
@@ -29,7 +30,7 @@ describe("OpenAI Responses image generation recorded", () => {
           partialImages: 0,
         }),
       ]
-      const response = yield* ai.generate(
+      const response = yield* generateResponse(
         ai.request({
           model: openai.responses("gpt-5-mini"),
           messages: [initial],
@@ -49,7 +50,7 @@ describe("OpenAI Responses image generation recorded", () => {
       expect(result.result.value[0].mime).toBe("image/jpeg")
       expect(result.result.value[0].uri.startsWith("data:image/jpeg;base64,")).toBe(true)
 
-      const edited = yield* ai.generate(
+      const edited = yield* generateResponse(
         ai.request({
           model: openai.responses("gpt-5-mini"),
           messages: [initial, response.message, Message.user("Now make the triangle blue.")],

@@ -8,22 +8,23 @@ import { constants } from "os"
 import path from "path"
 import { fileURLToPath } from "url"
 import { Environment } from "../environment/index.js"
+import { EnvironmentPath } from "../environment/path.js"
 import { FileAccess } from "../file-access.js"
 import { FileMutation } from "../file-mutation.js"
 import { FileWrite } from "../file-write.js"
 import { Permission } from "../permission.js"
 import { fileDiff } from "../tool/plugin/file-diff.js"
+import { CodeModeDiffs } from "./diffs.js"
 import { CodeModeExecution } from "./execution.js"
 
 /** The session's file services, which the `Bun` global reads and writes through. */
-export type Services = FileAccess.Service | FileWrite.Service | FileMutation.Service | Environment.Service
+export type Services = FileAccess.Service | FileWrite.Service | FileMutation.Service
 
 type Host = {
   readonly context: FileAccess.Invocation
   readonly access: FileAccess.Interface
   readonly fileWrite: FileWrite.Interface
   readonly fileMutation: FileMutation.Interface
-  readonly files: Environment.Files
   readonly permission: Permission.Interface
 }
 type Range = { readonly offset: number; readonly length: number }
@@ -33,13 +34,15 @@ type Range = { readonly offset: number; readonly length: number }
 type Handle = { readonly name: string; readonly target: FileAccess.Target; readonly range?: Range }
 
 // A BunFile reaches a program as a copy and comes back as another, but its functions come back as themselves: its
-// `bytes` function says which file a value passed to `Bun.write` is.
-const handles = new WeakMap<Function, Handle>()
+// `bytes` function says which file a value passed to `Bun.write` or `fetch` is, and its type.
+const handles = new WeakMap<Function, Handle & { readonly type: string }>()
 
 // A run gets `Bun` only with the session's file services (see `CodeModeTool.create`).
 const service = <I, S>(key: Context.Key<I, S>) =>
   Effect.flatMap(Effect.serviceOption(key), (found) =>
-    Option.isSome(found) ? Effect.succeed(found.value) : Effect.die("Code Mode Bun needs the session's file services."),
+    Option.isSome(found)
+      ? Effect.succeed(found.value)
+      : Effect.die(new Error("Code Mode Bun needs the session's file services.")),
   )
 
 // One file operation, acting for the execute call as a tool does. A permission error reaches the program as core
@@ -51,7 +54,6 @@ const call = <A, E>(syscall: string, name: string, body: (host: Host) => Effect.
       access: yield* service(FileAccess.Service),
       fileWrite: yield* service(FileWrite.Service),
       fileMutation: yield* service(FileMutation.Service),
-      files: (yield* service(Environment.Service)).files,
       permission: yield* Permission.Service,
     })
   }).pipe(Effect.mapError((error) => nodeError(error, syscall, name)))
@@ -65,7 +67,7 @@ const open = (input: string | URL, options?: { readonly type?: string }) => {
   return call("stat", name, (host) =>
     Effect.gen(function* () {
       const target = yield* host.access.authorizeRead(name, host.context)
-      const info = yield* followed(host, target.absolute).pipe(
+      const info = yield* followed(target.environment.files, target.absolute).pipe(
         Effect.catchTag("Environment.NotFound", () => Effect.undefined),
       )
       return file(
@@ -89,7 +91,7 @@ const later =
 // The part of Bun's BunFile that is implemented.
 const file = (handle: Handle, type: string, size: number, lastModified: number) => {
   const bytes = later(() => read(handle))
-  handles.set(bytes, handle)
+  handles.set(bytes, { ...handle, type })
   const unlink = later(() => remove(handle))
   // As Blob.slice: a negative index counts from the end, and a string in any position is the new type.
   const index = (value: number | string | undefined, fallback: number) => {
@@ -133,9 +135,9 @@ const file = (handle: Handle, type: string, size: number, lastModified: number) 
 }
 
 const read = (handle: Handle) =>
-  call("open", handle.name, (host) =>
+  call("open", handle.name, () =>
     Effect.map(
-      host.files.read(handle.target.absolute, handle.range),
+      handle.target.environment.files.read(handle.target.absolute, handle.range),
       // A plain Uint8Array over the same memory: a driver may give a Buffer, which Bun's `bytes()` never does.
       (result) => new Uint8Array(result.bytes.buffer, result.bytes.byteOffset, result.bytes.byteLength),
     ),
@@ -143,17 +145,17 @@ const read = (handle: Handle) =>
 
 // As in Bun, only a file exists: a directory doesn't.
 const exists = (handle: Handle) =>
-  call("access", handle.name, (host) =>
-    Environment.typeFollowing(host.files, handle.target.absolute).pipe(
+  call("access", handle.name, () =>
+    Environment.typeFollowing(handle.target.environment.files, handle.target.absolute).pipe(
       Effect.map((type) => type === "file"),
       Effect.catchTag("Environment.NotFound", () => Effect.succeed(false)),
     ),
   )
 
-// The part of Node's Stats that the session's files can tell.
+// The part of Node's Stats that the file's environment can tell.
 const stat = (handle: Handle) =>
-  call("stat", handle.name, (host) =>
-    Effect.map(followed(host, handle.target.absolute), (info) => ({
+  call("stat", handle.name, () =>
+    Effect.map(followed(handle.target.environment.files, handle.target.absolute), (info) => ({
       size: info.size,
       mtimeMs: info.mtimeMs,
       mtime: new Date(info.mtimeMs),
@@ -165,11 +167,11 @@ const stat = (handle: Handle) =>
 
 // What a path leads to, through a symlink: reading zero bytes resolves one. A directory behind a link keeps the
 // link's own size.
-const followed = (host: Host, absolute: string) =>
-  Effect.flatMap(host.files.stat(absolute), (own) =>
+const followed = (files: Environment.Files, absolute: string) =>
+  Effect.flatMap(files.stat(absolute), (own) =>
     own.type !== "symlink"
       ? Effect.succeed(own)
-      : host.files.read(absolute, { offset: 0, length: 0 }).pipe(
+      : files.read(absolute, { offset: 0, length: 0 }).pipe(
           Effect.map((result) => result.info),
           Effect.catchTag("Environment.WrongKind", (error) => Effect.succeed({ ...own, type: error.actual })),
         ),
@@ -180,12 +182,14 @@ const followed = (host: Host, absolute: string) =>
 const remove = (handle: Handle) =>
   call("unlink", handle.name, (host) =>
     Effect.gen(function* () {
-      const info = yield* host.files.stat(handle.target.absolute)
+      const info = yield* handle.target.environment.files.stat(handle.target.absolute)
       if (info.type === "directory")
         return yield* new Environment.WrongKind({ path: handle.target.absolute, actual: info.type })
       yield* host.fileWrite.authorize(handle.target, host.context)
-      yield* host.files.remove(handle.target.absolute)
-    }).pipe(host.fileMutation.withLock([handle.target.absolute])),
+      yield* handle.target.environment.files.remove(handle.target.absolute)
+      // Removing a file builds no diff, so the change is recorded without counts.
+      yield* CodeModeDiffs.record({ file: handle.target.resource, status: "deleted" })
+    }).pipe(host.fileMutation.withLock([handle.target])),
   )
 
 // `Bun.write`: the bytes written. The destination is a path or a BunFile; the data is text, bytes, a BunFile to copy,
@@ -218,36 +222,37 @@ const put = (
     Effect.gen(function* () {
       const target = typeof to === "string" ? yield* host.fileWrite.target(to, host.context) : to.target
       return yield* Effect.gen(function* () {
-        const type = yield* typeOf(host, target.absolute)
+        const type = yield* typeOf(target.environment.files, target.absolute)
         if (type === "directory") return yield* new Environment.WrongKind({ path: target.absolute, actual: type })
         if (
           type === undefined &&
           !options.parents &&
-          (yield* typeOf(host, path.dirname(target.absolute))) === undefined
+          (yield* typeOf(target.environment.files, target.environment.path.dirname(target.absolute))) === undefined
         )
           return yield* new Environment.NotFound({ path: target.absolute })
         const after = options.diff ? text(bytes) : undefined
         const before =
           after === undefined || options.append || type === undefined
             ? ""
-            : text((yield* host.files.read(target.absolute)).bytes)
-        yield* host.fileWrite.authorize(
-          target,
-          host.context,
-          after !== undefined && before !== undefined
-            ? fileDiff(target.resource, before, after, type === undefined ? "added" : "modified")
-            : undefined,
-        )
+            : text((yield* target.environment.files.read(target.absolute)).bytes)
+        const status = type === undefined ? "added" : "modified"
+        const preview =
+          after !== undefined && before !== undefined ? fileDiff(target.resource, before, after, status) : undefined
+        yield* host.fileWrite.authorize(target, host.context, preview)
         yield* options.append
           ? host.fileMutation.append({ target, content: bytes })
           : host.fileMutation.write({ target, content: bytes })
+        // The run's record reuses the request's diff. An append's diff starts at an empty file, so only its counts hold.
+        yield* options.append
+          ? CodeModeDiffs.appended(target, status, after)
+          : CodeModeDiffs.written(target, status, preview)
         return bytes.byteLength
-      }).pipe(host.fileMutation.withLock([target.absolute]))
+      }).pipe(host.fileMutation.withLock([target]))
     }),
   )
 
-const typeOf = (host: Host, absolute: string) =>
-  host.files.stat(absolute).pipe(
+const typeOf = (files: Environment.Files, absolute: string) =>
+  files.stat(absolute).pipe(
     Effect.map((info) => info.type),
     Effect.catchTag("Environment.NotFound", () => Effect.undefined),
   )
@@ -255,6 +260,19 @@ const typeOf = (host: Host, absolute: string) =>
 // Bytes as text when they are valid UTF-8.
 const text = (bytes: Uint8Array) =>
   isUtf8(bytes) ? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString() : undefined
+
+/** A BunFile given as a `fetch` body, read to a Blob of its type, which Bun sends as the Content-Type. Any other value is left as it is. */
+export const body = <A>(value: A) => {
+  const from = handleOf(value)
+  if (!from) return Effect.succeed(value)
+  return Effect.map(read(from), (bytes) => new Blob([owned(bytes)], { type: from.type }))
+}
+
+// A Blob part can't be backed by a SharedArrayBuffer, which a workspace provider's driver may return. Other bytes go in as they are: Blob copies them itself.
+const owned = (bytes: Uint8Array) =>
+  bytes.buffer instanceof ArrayBuffer
+    ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    : new Uint8Array(bytes)
 
 const handleOf = (value: unknown) => {
   const bytes = method(value, "bytes")
@@ -281,7 +299,8 @@ const unwritable = () =>
 
 // A value from a program is a plain copy, so its functions are among its own entries.
 const method = (value: unknown, key: string) => {
-  if (typeof value !== "object" || value === null) return undefined
+  if (typeof value !== "object" || value === null || ArrayBuffer.isView(value) || value instanceof ArrayBuffer)
+    return undefined
   const found: unknown = Object.entries(value).find(([name]) => name === key)?.[1]
   return typeof found === "function" ? found : undefined
 }
@@ -350,9 +369,7 @@ const scan = (pattern: string, input?: string | ScanOptions) => {
       const entries = (yield* glob(host, pattern, cwd, options?.dot === true)).filter(
         (entry) => options?.onlyFiles === false || entry.type === "file",
       )
-      if (options?.absolute !== true) return entries.map((entry) => entry.path)
-      const root = (yield* host.access.resolve({ path: cwd })).absolute
-      return entries.map((entry) => path.resolve(root, entry.path))
+      return entries.map((entry) => (options?.absolute === true ? entry.absolute : entry.path))
     }),
   )
 }
@@ -360,29 +377,72 @@ const scan = (pattern: string, input?: string | ScanOptions) => {
 // The entries under `cwd` that a pattern matches, each by its path as the pattern names it, without a leading `./`.
 const glob = (host: Host, given: string, cwd: string, dot: boolean) =>
   Effect.gen(function* () {
-    const pattern = given.replace(/^(\.\/)+/, "")
+    const parsed = EnvironmentPath.parse(given)
+    // When the pattern itself names an environment (`win:C:/repo/**/*.ts`, `pro:/work/**/*.ts`), resolve its anchor so
+    // that target environment — not `cwd`'s — governs path rules, listing, walking, and result paths.
+    const anchor = parsed
+      ? yield* host.access.resolve({
+          path: EnvironmentPath.format(parsed.environment, patternAnchor(parsed.path)),
+          kind: "directory",
+        })
+      : undefined
+    const prefixed =
+      parsed !== undefined &&
+      anchor !== undefined &&
+      anchor.environment.id === parsed.environment &&
+      (anchor.machine === parsed.environment ||
+        !anchor.environment.path.basename(anchor.absolute).startsWith(`${parsed.environment}:`))
+    const origin = prefixed ? anchor : yield* host.access.resolve({ path: cwd, kind: "directory" })
+    // The rules of the environment the pattern targets, so Windows drives and backslashes are read there, not here.
+    const rules = origin.environment.path
+    const raw = prefixed ? stripHome(rules, parsed.path) : given
+    const pattern = (rules.sep === "\\" ? raw.replaceAll("\\", "/") : raw).replace(/^(\.\/)+/, "")
     const segments = pattern.split("/")
     const wild = segments.findIndex((segment) => /[*?[\]{}()!+@]/.test(segment))
     // The fixed part of the pattern is where listing starts. An absolute pattern keeps its root and gives absolute
-    // paths. Like the glob tool, a scan asks glob permission for the pattern, and external-directory approval for
-    // where it lists outside the project.
-    const fixed = (wild < 0 ? segments : segments.slice(0, wild)).join("/") || (path.isAbsolute(pattern) ? "/" : ".")
-    const base = path.isAbsolute(pattern) ? fixed : path.join(cwd, fixed)
-    const target = yield* host.access.resolve({ path: base, kind: "directory" })
+    // paths. Bun scans are filesystem reads, independent of the glob tool's permission. Ask read permission for
+    // the listing root, and external-directory approval where it lists outside the project.
+    const absolute = rules.isAbsolute(pattern)
+    const prefix = (wild < 0 ? segments : segments.slice(0, wild)).join("/")
+    const fixed = absolute && !rules.isAbsolute(prefix) ? rules.parse(pattern).root : prefix || "."
+    // When either the pattern or `cwd` explicitly named an environment, resolve `fixed` against that resolved target's
+    // place so UNC roots stay whole, drive-root wildcards stay on that machine, and Windows normalization never mangles
+    // typed prefixes like `local:/repo`. Otherwise keep the relative form so permission resources stay relative to the
+    // session's current directory.
+    const explicit = prefixed || EnvironmentPath.parse(cwd) !== undefined
+    const listing = explicit || absolute ? fixed : rules.join(cwd, fixed)
+    const target = yield* host.access.resolve({
+      path: !explicit && rules.sep === "\\" ? rules.normalize(listing) : listing,
+      ...(explicit ? { base: { absolute: origin.absolute, environment: { id: origin.environment.id } } } : {}),
+      kind: "directory",
+    })
     yield* host.access.authorizeExternal([target], host.context)
     yield* host.permission.assert({
-      action: "glob",
-      resources: [given],
-      save: ["*"],
+      action: "read",
+      resources: [target.resource],
+      save: [FileAccess.always(target)],
       metadata: { root: cwd },
       ...Permission.invocation(host.context),
     })
     const root = target.absolute
+    // An absolute result must be addressable again: a file on another machine, or matched by an explicit environment
+    // prefix, carries its environment name, as a tool path does.
+    const prefixID = prefixed ? target.environment.id : target.machine
+    const formatAbsolute = (value: string) =>
+      prefixID === undefined ? value : formatMachinePath(prefixID, rules, value)
     if (wild < 0) {
-      const type = yield* typeOf(host, root)
-      return type === undefined ? [] : [{ path: pattern, type }]
+      const type = yield* typeOf(target.environment.files, root)
+      if (type === undefined) return []
+      const formatted = formatAbsolute(root)
+      return [
+        {
+          path: prefixed ? formatted : rules.sep === "\\" && pattern !== "" ? rules.normalize(pattern) : pattern,
+          absolute: formatted,
+          type,
+        },
+      ]
     }
-    const entries = yield* walk(host.files, root, {
+    const entries = yield* walk(target.environment, root, {
       // Deep enough for every segment after the fixed part; `**` can match any depth.
       depth: pattern.includes("**") ? Infinity : segments.length - wild,
       // Without `dot`, only a segment that names a leading dot itself matches inside a hidden directory.
@@ -394,37 +454,70 @@ const glob = (host: Host, given: string, cwd: string, dot: boolean) =>
         () => Effect.succeed([]),
       ),
     )
-    return entries
-      .map((entry) => ({
-        path: path.isAbsolute(pattern) ? path.join(base, entry.path) : path.join(path.relative(cwd, base), entry.path),
-        type: entry.type,
-      }))
-      .filter((entry) => Glob.match(pattern, entry.path, { dot }))
+    const matches = Glob.matcher(pattern, { dot })
+    return entries.flatMap((entry) => {
+      const full = rules.join(root, entry.path)
+      // Paths relative to `origin`, or absolute for an absolute pattern, by the rules of the machine they are on.
+      const matched = absolute ? full : rules.join(rules.relative(origin.absolute, root), entry.path)
+      if (!matches(rules.sep === "\\" ? matched.replaceAll("\\", "/") : matched)) return []
+      const formatted = formatAbsolute(full)
+      return [{ path: prefixed ? formatted : matched, absolute: formatted, type: entry.type }]
+    })
   })
+
+// Keeps a home-prefixed pattern relative to `origin` (already resolved to home by `anchor`) so glob metacharacters in
+// the resolved home path never split `fixed` or alter `Glob.matcher`.
+const stripHome = (rules: path.PlatformPath, value: string) => {
+  if (value === "~") return "."
+  if (value.startsWith("~/") || (rules.sep === "\\" && value.startsWith("~\\"))) return value.slice(2) || "."
+  return value
+}
+
+/** The minimal rooted portion of an environment-prefixed pattern, used to resolve the target environment and rules. */
+const patternAnchor = (value: string) => {
+  if (value.startsWith("~\\")) return "~\\"
+  if (value === "~" || value.startsWith("~/")) return "~"
+  if (/^[A-Za-z]:[\\/]/.test(value)) return value.slice(0, 3)
+  if (value.startsWith("\\\\")) return path.win32.parse(value).root
+  if (value.startsWith("/")) return "/"
+  return value
+}
 
 type Entry = { readonly path: string; readonly type: Environment.FileType }
 
 // Lists `depth` levels below `directory`: 1 is its own entries, Infinity everything. It goes into a directory whose
-// name starts with a dot only when `hidden` is set.
+// name starts with a dot only when `hidden` is set. It walks with the target environment's rules, and names each entry
+// with forward slashes so a pattern written that way matches wherever the files are.
 const walk = (
-  files: Environment.Files,
+  environment: Environment.Interface,
   directory: string,
   options: { readonly depth: number; readonly hidden: boolean },
   prefix = "",
 ): Effect.Effect<Array<Entry>, Environment.NotFound | Environment.WrongKind | Environment.Failed> =>
-  files.list(path.join(directory, prefix)).pipe(
+  environment.files.list(environment.path.join(directory, prefix)).pipe(
     Effect.flatMap((entries) =>
       Effect.forEach(entries, (entry) => {
-        const item = { path: path.join(prefix, entry.name), type: entry.type }
+        const item = { path: prefix === "" ? entry.name : `${prefix}/${entry.name}`, type: entry.type }
         if (options.depth <= 1 || entry.type !== "directory" || (!options.hidden && entry.name.startsWith(".")))
           return Effect.succeed([item])
-        return walk(files, directory, { ...options, depth: options.depth - 1 }, item.path).pipe(
+        return walk(environment, directory, { ...options, depth: options.depth - 1 }, item.path).pipe(
           Effect.map((inside) => [item, ...inside]),
         )
       }),
     ),
     Effect.map((items) => items.flat()),
   )
+
+/**
+ * A path on a machine as a tool path writes it: its absolute path there, with the machine in front. A drive path uses
+ * forward slashes, as resources do; a UNC share keeps its backslashes, which is the only form `EnvironmentPath.parse`
+ * reads back.
+ */
+const formatMachinePath = (machine: Environment.ID, rules: path.PlatformPath, absolute: string) => {
+  if (rules.sep !== "\\") return EnvironmentPath.format(machine, absolute)
+  const native = rules.normalize(absolute)
+  return EnvironmentPath.format(machine, /^[A-Za-z]:[\\/]/.test(native) ? native.replaceAll("\\", "/") : native)
+}
 
 // Only part of Bun's options are implemented. Naming another fails, since ignoring it would give a wrong result.
 const supports = (api: string, options: object | undefined, supported: ReadonlyArray<string>) => {
@@ -510,23 +603,27 @@ export const extension = Extension.make({
       write: Extension.async(writeTo),
       Glob: Extension.constructible((pattern: string) => {
         if (typeof pattern !== "string") throw new TypeError("Bun.Glob expects a pattern string.")
+        const matches = Glob.matcher(pattern)
         return {
           scan: (options?: string | ScanOptions) => scan(pattern, options),
           scanSync: (options?: string | ScanOptions) => scan(pattern, options),
           // As in Bun, `match` takes a dot file that a scan without `dot` leaves out.
-          match: (name: string) => Glob.match(pattern, name),
+          match: (name: string) => matches(name),
         }
       }),
     },
   },
 })
 
-/** What to show for a Bun call: the function, its path or pattern, and the file a write copies. */
-export const display = (name: string, args: ReadonlyArray<unknown>) => {
-  const from = name === "Bun.write" ? handleOf(args[1])?.name : undefined
-  return {
-    method: name.slice(name.lastIndexOf(".") + 1),
-    path: handleOf(args[0])?.name ?? String(args[0]),
-    ...(from === undefined ? {} : { from }),
-  }
+/** What to show for a Bun call: the file tool it stands in for, or else the function and its path or pattern. */
+export const display = (
+  name: string,
+  args: ReadonlyArray<unknown>,
+): { tool: string; input: Record<string, string> } => {
+  const path = handleOf(args[0])?.name ?? String(args[0])
+  const from = handleOf(args[1])?.name
+  if (name === "Bun.file") return { tool: "read", input: { path } }
+  if (name === "Bun.Glob") return { tool: "glob", input: { pattern: path } }
+  if (name === "Bun.write") return { tool: "write", input: from === undefined ? { path } : { path, from } }
+  return { tool: "Bun", input: { method: name.slice(name.lastIndexOf(".") + 1), path } }
 }

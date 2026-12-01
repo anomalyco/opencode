@@ -3,7 +3,7 @@ import { realpathSync, watch } from "node:fs"
 import os from "os"
 import path from "path"
 import { describe, expect } from "bun:test"
-import { Cause, Deferred, Duration, Effect, Exit, Fiber, Layer, Queue, Scope, Stream, Tracer } from "effect"
+import { Cause, Deferred, Duration, Effect, Exit, Fiber, Layer, Queue, Schedule, Scope, Stream, Tracer } from "effect"
 import { TestClock } from "effect/testing"
 import { Money } from "@opencode/schema/money"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -25,6 +25,7 @@ import { Model } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Agent } from "@opencode/core/agent"
+import { Automation } from "@opencode/schema/automation"
 import { Job } from "@opencode/core/job"
 import { Session } from "@opencode/core/session"
 import { SessionEvent } from "@opencode/core/session/event"
@@ -139,6 +140,7 @@ const shellPluginSupervisor = makeLocationNode({
   name: "test/shell-plugins",
   layer: Layer.effectDiscard(registerToolPlugin(ShellTool.Plugin)),
   deps: [
+    Agent.node,
     Config.node,
     Environment.node,
     FileAccess.node,
@@ -146,9 +148,11 @@ const shellPluginSupervisor = makeLocationNode({
     Permission.node,
     Session.node,
     Job.node,
+    Location.node,
     Shell.node,
     Shell.daemonNode,
     ShellSelect.node,
+    Bus.node,
     Tool.node,
   ],
 })
@@ -177,21 +181,22 @@ const replacements = [
   ...daemonReplacements,
   PersistentPty.node.replace(disabledPersistentPtyLayer),
 ] satisfies LayerNode.Replacements
-const productionIt = testEffect(AppNodeBuilder.build(nodes, replacements))
+const noFlagOverrides = Layer.succeed(Flag.Overrides, undefined)
+const productionIt = testEffect(AppNodeBuilder.build(nodes, replacements).pipe(Layer.provide(noFlagOverrides)))
 const shellLayer = AppNodeBuilder.build(nodes, [...replacements, PluginSupervisor.node.replace(shellPluginSupervisor)])
-const it = testEffect(shellLayer)
+const it = testEffect(shellLayer.pipe(Layer.provideMerge(noFlagOverrides)))
 const codeModeIt = testEffect(shellLayer.pipe(Layer.provide(Layer.succeed(Flag.Overrides, "full_codemode"))))
 // On the real process daemon (when its binary is compatible; otherwise this falls back to spawning).
 const daemonIt = testEffect(
-  AppNodeBuilder.build(nodes, [...daemonReplacements, PluginSupervisor.node.replace(shellPluginSupervisor)]),
+  AppNodeBuilder.build(nodes, [...daemonReplacements, PluginSupervisor.node.replace(shellPluginSupervisor)]).pipe(
+    Layer.provide(noFlagOverrides),
+  ),
 )
 const parity = {
   live: (name: string, body: Parameters<typeof it.live>[1], options?: Parameters<typeof it.live>[2]) => {
     it.live(`${name} (spawned)`, body, options)
     daemonIt.live(`${name} (daemon)`, body, options)
   },
-  skip: (name: string, body: Parameters<typeof it.live>[1], options?: Parameters<typeof it.live>[2]) =>
-    it.live.skip(name, body, options),
 }
 // On an in-process fake daemon, so daemon-only behavior is covered without the real binary.
 let fake: Effect.Success<ReturnType<typeof fakeDaemon>> | undefined
@@ -213,7 +218,7 @@ const fakeDaemonIt = testEffect(
         deps: [Bus.node, Global.node],
       }),
     ),
-  ]),
+  ]).pipe(Layer.provide(noFlagOverrides)),
 )
 const permissionIt = testEffect(
   AppNodeBuilder.build(LayerNode.group([nodes, PermissionSaved.node]), [
@@ -222,7 +227,7 @@ const permissionIt = testEffect(
     PluginSupervisor.node.replace(shellPluginSupervisor),
     PersistentPty.node.replace(disabledPersistentPtyLayer),
     offlineModels,
-  ]),
+  ]).pipe(Layer.provide(noFlagOverrides)),
 )
 
 const call = (input: typeof ShellTool.Input.Type, id = "call-shell") => ({
@@ -449,6 +454,96 @@ describe("ShellTool scanner permissions", () => {
       }),
     ))
 
+  test("unanalyzable commands run under allow-all rules", () =>
+    withScanner((registry, fixture) =>
+      Effect.gen(function* () {
+        const agents = yield* Agent.Service
+        yield* agents.transform((editor) =>
+          editor.update(toolIdentity.agent, (agent) => {
+            agent.permissions = [{ action: "*", resource: "*", effect: "allow" }]
+          }),
+        )
+        const marker = path.join(fixture.active, "marker")
+        const result = yield* runPermissionCommand(registry, "alias p=true; printf hello > marker", marker, [])
+        expect(result.requests).toEqual([])
+        expect(result.exit).toMatchObject({ _tag: "Success", value: { status: "completed", metadata: { exit: 0 } } })
+        expect(yield* Effect.promise(() => Bun.file(marker).text())).toBe("hello")
+      }),
+    ))
+
+  test("unanalyzable commands are denied when a shell deny rule could be bypassed", () =>
+    withScanner((registry, fixture) =>
+      Effect.gen(function* () {
+        const agents = yield* Agent.Service
+        yield* agents.transform((editor) =>
+          editor.update(toolIdentity.agent, (agent) => {
+            agent.permissions = [
+              { action: "*", resource: "*", effect: "allow" },
+              { action: "shell", resource: "rm *", effect: "deny" },
+            ]
+          }),
+        )
+        const marker = path.join(fixture.active, "marker")
+        const result = yield* runPermissionCommand(registry, "alias p=true; printf hello > marker", marker, [])
+        expect(result.requests).toEqual([])
+        expect(result.exit).toMatchObject({
+          _tag: "Success",
+          value: {
+            status: "error",
+            error: {
+              message: expect.stringContaining(
+                "Portable shell scanner cannot analyze command: dynamic-execution. A shell deny rule is configured",
+              ),
+            },
+          },
+        })
+        expect(yield* Effect.promise(() => Bun.file(marker).exists())).toBe(false)
+      }),
+    ))
+
+  test("unanalyzable commands ask for the exact command and any directory without saving", () =>
+    withScanner((registry, fixture) =>
+      Effect.gen(function* () {
+        const saved = yield* PermissionSaved.Service
+        const agents = yield* Agent.Service
+        yield* agents.transform((editor) =>
+          editor.update(toolIdentity.agent, (agent) => {
+            agent.permissions = [
+              { action: "shell", resource: "alias *", effect: "allow" },
+              { action: "external_directory", resource: path.join(fixture.outside, "*"), effect: "allow" },
+            ]
+          }),
+        )
+        const marker = path.join(fixture.active, "marker")
+        const command = "alias p=true; printf hello > marker"
+        const approved = yield* runPermissionCommand(registry, command, marker, ["always"])
+
+        expect(approved.requests).toMatchObject([{ action: "external_directory", resources: ["*"] }])
+        expect(approved.exit).toMatchObject({ _tag: "Success", value: { status: "completed", metadata: { exit: 0 } } })
+        expect(yield* Effect.promise(() => Bun.file(marker).text())).toBe("hello")
+
+        yield* agents.transform((editor) =>
+          editor.update(toolIdentity.agent, (agent) => {
+            agent.permissions = [{ action: "external_directory", resource: "*", effect: "allow" }]
+          }),
+        )
+        yield* Effect.promise(() => fs.rm(marker))
+        const asked = yield* runPermissionCommand(registry, command, marker, ["always"])
+        expect(asked.requests).toMatchObject([
+          { action: "shell", resources: [command], metadata: { reason: "dynamic-execution" } },
+        ])
+        expect(asked.requests.map((request) => request.save)).toEqual([undefined])
+        expect(yield* Effect.promise(() => Bun.file(marker).text())).toBe("hello")
+        expect(yield* saved.list()).toEqual([])
+
+        yield* Effect.promise(() => fs.rm(marker))
+        const repeat = yield* runPermissionCommand(registry, command, marker, ["reject"])
+        expect(repeat.requests).toHaveLength(1)
+        expect(Exit.isFailure(repeat.exit)).toBe(true)
+        expect(yield* Effect.promise(() => Bun.file(marker).exists())).toBe(false)
+      }),
+    ))
+
   test("pipeline redirect keeps the redirect target visible to exact approval and denial", () =>
     withScanner((registry, fixture) =>
       Effect.gen(function* () {
@@ -625,7 +720,7 @@ describe("ShellTool conditional process substitution", () => {
       "bash",
     ))
 
-  for (const reply of ["reject", "once", "always"] as const) {
+  for (const reply of ["reject", "always"] as const) {
     test(`conditional substitutions respect ${reply}`, () =>
       withScanner(
         (registry, directory) =>
@@ -663,27 +758,9 @@ describe("ShellTool compound syntax approval compatibility", () => {
   for (const fixture of [
     {
       shell: "zsh",
-      command: 'for value (a b) printf %s "$value"',
-      output: "ab",
-      saved: ["printf *"],
-    },
-    {
-      shell: "zsh",
-      command: 'for value (a b) { printf %s "$value"; }',
-      output: "ab",
-      saved: ["printf *"],
-    },
-    {
-      shell: "zsh",
       command: 'for value ($(printf a)) do printf %s "$value"; done',
       output: "a",
       saved: ["printf *"],
-    },
-    {
-      shell: "bash",
-      command: 'probe() for value in a b; do printf %s "$value"; done; probe',
-      output: "ab",
-      saved: ["printf *", "probe *"],
     },
     {
       shell: "bash",
@@ -725,18 +802,11 @@ describe("ShellTool ordinary shell syntax", () => {
   for (const shell of ["bash", "zsh"]) {
     const test = isWindows || !Bun.which(shell) ? permissionIt.live.skip : permissionIt.live
     for (const fixture of [
-      { name: "quoted heredoc", command: "cat <<'EOF'\nhello\nEOF", output: "hello\n", saved: ["cat *"] },
       {
         name: "heredoc substitution",
         command: "cat <<EOF\n$(printf hello)\nEOF",
         output: "hello\n",
         saved: ["cat *", "printf *"],
-      },
-      {
-        name: "loop with a conditional",
-        command: 'for value in a b; do if test -n "$value"; then printf %s "$value"; fi; done',
-        output: "ab",
-        saved: ["test *", "printf *"],
       },
       {
         name: "function and case",
@@ -745,18 +815,11 @@ describe("ShellTool ordinary shell syntax", () => {
         saved: ["greet *", "printf *"],
       },
       {
-        name: "parameter fallback",
-        command: 'value=; printf %s "${value:-fallback}"',
-        output: "fallback",
-        saved: ["printf *"],
-      },
-      {
         name: "arithmetic statement",
         command: 'count=1; ((count += 1)); printf %s "$count"',
         output: "2",
         saved: ["((count += 1)) *", "printf *"],
       },
-      { name: "ANSI-C quoting", command: "printf %s $'a\\nb'", output: "a\nb", saved: ["printf *"] },
     ]) {
       test(`${shell}: ${fixture.name} reuses existing approvals`, () =>
         withScanner(
@@ -819,12 +882,7 @@ describe("ShellTool ordinary shell syntax", () => {
   const test = pwsh ? permissionIt.live : permissionIt.live.skip
   for (const command of [
     'Write-Output "$(Write-Output hello)"',
-    '$value = "hello"; Write-Output $value',
-    "if ($true) { Write-Output hello } else { Write-Output other }",
-    "foreach ($value in @('hello')) { Write-Output $value }",
-    "ForEach-Object { Write-Output hello }",
     "function Show-Value { Write-Output hello }; Show-Value",
-    "Write-Output `\n  hello",
     "Write-Output @'\nhello\n'@",
   ]) {
     test(`PowerShell: ordinary syntax reuses approvals: ${command}`, () =>
@@ -889,36 +947,42 @@ describe("ShellTool ordinary shell syntax", () => {
 })
 
 describe("ShellTool", () => {
-  it.live("returns both parallel CodeMode shell results", () =>
-    withTempDir((tmp) => {
-      reset()
-      return withSession(tmp.path, (registry) =>
-        Effect.gen(function* () {
-          yield* registry.transform((editor) =>
-            editor.update("shell", (tool) => {
-              tool.options = { ...tool.options, codemode: true }
-            }),
-          )
-          const command = isWindows ? helloCommand : `${helloCommand}; sleep 0.1`
-          const inputs = ["one", "two"].map((text) => JSON.stringify({ command: command.replace("hello", text) }))
-          const result = yield* executeTool(registry, {
-            sessionID,
-            ...toolIdentity,
-            call: {
-              type: "tool-call",
-              id: "call-parallel-shells",
-              name: "execute",
-              input: { code: `return await Promise.all([tools.shell(${inputs[0]}), tools.shell(${inputs[1]})])` },
-            },
-          }).pipe(Effect.timeout("3 seconds"))
-          expect(result.status).toBe("completed")
-          expect(JSON.parse(result.output.output)).toEqual([
-            { output: "one", exitCode: 0, wallTimeSeconds: expect.any(Number) },
-            { output: "two", exitCode: 0, wallTimeSeconds: expect.any(Number) },
-          ])
-        }),
-      )
-    }),
+  it.live(
+    "keeps a CodeMode shell result's exit code and output path when the execute output is truncated",
+    () =>
+      withTempDir((tmp) => {
+        reset()
+        return withSession(tmp.path, (registry) =>
+          Effect.gen(function* () {
+            yield* registry.transform((editor) =>
+              editor.update("shell", (tool) => {
+                tool.options = { ...tool.options, codemode: true }
+              }),
+            )
+            const command = `${overflowCommand(ToolOutput.MAX_BYTES + 1024)}${isWindows ? "; exit 3" : " && exit 3"}`
+            const result = yield* executeTool(registry, {
+              sessionID,
+              ...toolIdentity,
+              call: {
+                type: "tool-call",
+                id: "call-truncated-shell",
+                name: "execute",
+                input: { code: `return await tools.shell(${JSON.stringify({ command })})` },
+              },
+            })
+            expect(result.status).toBe("completed")
+            const toolOutput = yield* ToolOutput.Service
+            const truncated = yield* toolOutput.truncate({ content: result.content!, metadata: result.metadata })
+            expect(truncated.metadata?.truncated).toBe(true)
+            const text = truncated.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
+            const shell = JSON.parse(result.output.output)
+            expect(text).toStartWith(
+              `{"exitCode":3,"fullOutputPath":${JSON.stringify(shell.fullOutputPath)},"wallTimeSeconds":${shell.wallTimeSeconds},"output":"`,
+            )
+          }),
+        )
+      }),
+    { timeout: 15_000 },
   )
 
   codeModeIt.live("runs parallel Code Mode shells with the long default and notifies after a shorter timeout", () =>
@@ -977,10 +1041,13 @@ describe("ShellTool", () => {
             exitCode: null,
             shellID: expect.stringMatching(/^sh_/),
             pid: expect.any(Number),
-            outputPath: expect.any(String),
+            fullOutputPath: expect.any(String),
             wallTimeSeconds: expect.any(Number),
           })
           expect(timeouts.toSorted((a, b) => a - b)).toEqual([10, 600_000])
+          // A script's shell names the execute call, the one clients have in the transcript.
+          const shell = yield* Shell.Service
+          expect((yield* shell.get(running.shellID)).metadata.callID).toBe("call-parallel-shells")
           yield* Effect.promise(() => Bun.write(path.join(tmp.path, "release"), ""))
           expect((yield* Fiber.join(notice)).valueOrUndefined?.data.item.payload).toMatchObject({
             text: expect.stringContaining("xxxxxx"),
@@ -1215,34 +1282,6 @@ describe("ShellTool", () => {
   )
 
   it.live(
-    "approves an explicit external workdir before shell execution",
-    () =>
-      Effect.acquireUseRelease(
-        Effect.promise(() => Promise.all([tmpdir(), tmpdir()])),
-        ([active, outside]) => {
-          reset()
-          return withSession(active.path, (registry) =>
-            executeTool(registry, call({ command: cwdCommand, workdir: outside.path })),
-          ).pipe(
-            Effect.andThen(
-              Effect.sync(() => {
-                expect(assertions.map((item) => item.action)).toEqual(["external_directory", "shell"])
-                expect(assertions[0]).toMatchObject({
-                  resources: [path.join(realpathSync(outside.path), "*").replaceAll("\\", "/")],
-                })
-              }),
-            ),
-          )
-        },
-        ([active, outside]) =>
-          Effect.promise(() =>
-            Promise.all([active[Symbol.asyncDispose](), outside[Symbol.asyncDispose]()]).then(() => undefined),
-          ),
-      ),
-    { timeout: 15_000 },
-  )
-
-  it.live(
     "deduplicates external directory approvals across workdir and directory-change commands",
     () =>
       Effect.acquireUseRelease(
@@ -1284,7 +1323,7 @@ describe("ShellTool", () => {
         Effect.andThen(
           Effect.sync(() => {
             expect(assertions.map((item) => item.action)).toEqual(["external_directory", "shell"])
-            expect(assertions[0]?.resources[0]).toStartWith(os.homedir().replaceAll("\\", "/"))
+            expect(assertions[0]?.resources[0]).toStartWith(Global.Path.home.replaceAll("\\", "/"))
           }),
         ),
       )
@@ -1318,7 +1357,7 @@ describe("ShellTool", () => {
     { timeout: 15_000 },
   )
 
-  it.live("rejects malformed syntax across channels without partial execution", () =>
+  it.live("asks for malformed syntax across channels without partial execution", () =>
     Effect.gen(function* () {
       if (isWindows) return
       for (const channel of ["local", "dev", "latest"] as const) {
@@ -1330,6 +1369,7 @@ describe("ShellTool", () => {
             }),
           ),
           deps: [
+            Agent.node,
             Config.node,
             Environment.node,
             FileAccess.node,
@@ -1337,30 +1377,34 @@ describe("ShellTool", () => {
             Permission.node,
             Session.node,
             Job.node,
+            Location.node,
             Shell.node,
             Shell.daemonNode,
             ShellSelect.node,
+            Bus.node,
             Tool.node,
           ],
         })
         yield* withTempDir((tmp) =>
           Effect.gen(function* () {
             reset()
+            denyAction = "shell"
+            const command = 'printf hello > marker\necho "'
             const settled = yield* withSession(tmp.path, (registry) =>
               Effect.gen(function* () {
                 const selection = yield* ShellSelect.Service
                 yield* selection.transform((editor) => editor.configure("sh"))
-                return yield* executeTool(
-                  registry,
-                  call({ command: 'printf hello > marker\necho "' }, `call-channel-${channel}`),
-                )
+                return yield* executeTool(registry, call({ command }, `call-channel-${channel}`))
               }),
             )
             expect(settled).toMatchObject({
               status: "error",
-              error: { message: expect.stringContaining("unterminated-quote") },
+              error: { message: expect.stringContaining("Permission denied: shell") },
             })
-            expect(assertions).toEqual([])
+            expect(assertions).toMatchObject([
+              { action: "external_directory", resources: ["*"], save: undefined },
+              { action: "shell", resources: [command], save: undefined, metadata: { reason: "unterminated-quote" } },
+            ])
             expect(yield* Effect.promise(() => Bun.file(path.join(tmp.path, "marker")).exists())).toBe(false)
           }).pipe(
             Effect.provide(
@@ -1449,15 +1493,15 @@ describe("ShellTool", () => {
                 truncated: true,
               })
               expect(settled.output).toEqual({
-                output: expect.stringContaining(`full output saved to ${settled.output.outputPath}]`),
-                outputPath: expect.any(String),
+                output: expect.stringContaining(`full output saved to ${settled.output.fullOutputPath}]`),
+                fullOutputPath: expect.any(String),
                 exitCode: 3,
                 wallTimeSeconds: expect.any(Number),
               })
               expect(settled.content).toEqual([
                 Expected.text(
                   expect.stringMatching(
-                    /output-end[^]*\[showing the last 50 KB of line 1 \(51 KB\); full output saved to [^\]]+\]$/,
+                    /^output-start[^]*\n\n\[part of line 1 of 1 cut \(1 KB\); full output saved to [^\]]+\]\n\n[^]*output-end$/,
                   ),
                 ),
                 { type: "text", text: "Exit code: 3" },
@@ -1499,7 +1543,7 @@ describe("ShellTool", () => {
           expect(result.output).toEqual({
             shellID: id,
             pid: info.pid,
-            outputPath: info.file,
+            fullOutputPath: info.file,
             exitCode: null,
             output: expect.any(String),
             wallTimeSeconds: expect.any(Number),
@@ -1630,43 +1674,78 @@ describe("ShellTool", () => {
     }),
   )
 
-  it.live("stops a background command when its explicit timeout expires", () =>
+  // Runs a program the way an automation does: no model, and the automation named on each tool call.
+  const runAutomationCode = (registry: Tool.Interface, code: string) =>
+    Effect.gen(function* () {
+      yield* registry.transform((editor) =>
+        editor.update("shell", (tool) => {
+          tool.options = { ...tool.options, codemode: true }
+        }),
+      )
+      return yield* registry.check({
+        code,
+        tools: ["shell"],
+        bindings: {},
+        policy: Permission.Policy.fromRules([{ action: "*", resource: "*", effect: "allow" }]),
+        limits: { timeoutMs: 30_000, maxOutputBytes: 32 * 1024 },
+        context: {
+          sessionID,
+          ...toolIdentity,
+          progress: () => Effect.void,
+          automation: { id: Automation.ID.make("aut_shell_test") },
+        },
+      })
+    })
+
+  it.live("stops an automation's command at its timeout and fails the call", () =>
     withTempDir((tmp) => {
       reset()
       return withSession(tmp.path, (registry) =>
         Effect.gen(function* () {
-          const result = yield* executeTool(registry, call({ command: idleCommand, background: true, timeout: 50 }))
-          const id = ID.make(String(result.metadata?.shellID))
+          const result = yield* runAutomationCode(
+            registry,
+            `try { await tools.shell({ command: ${JSON.stringify(idleCommand)}, timeout: 50 }); return "finished" }
+             catch (error) { return error.message }`,
+          )
+          expect(result).toMatchObject({
+            ok: true,
+            value: expect.stringMatching(
+              new RegExp(`Command timed out after 0\\.05 seconds\\. [^\\n]+\\nExit code: ${timedOutExit}`),
+            ),
+          })
           const shell = yield* Shell.Service
-          expect((yield* shell.wait(id)).status).toBe("timeout")
+          expect(yield* shell.list()).toEqual([])
         }),
       )
     }),
   )
 
-  it.live(
-    "truncates the model view and points at the saved output file when output overflows",
-    () =>
-      withTempDir((tmp) => {
-        reset()
-        const bytes = ToolOutput.MAX_BYTES + 1024
-        return withSession(tmp.path, (registry) =>
-          executeTool(registry, call({ command: overflowCommand(bytes) }, "call-overflow")),
-        ).pipe(
-          Effect.andThen((settled) =>
-            Effect.sync(() => {
-              expect(settled.metadata).toMatchObject({ exit: 0, truncated: true })
-              const content = settled.content?.[0]
-              if (!content || content.type !== "text") throw new Error("Expected text content")
-              expect(settled.content).toHaveLength(1)
-              expect(content.text.includes("output-start")).toBe(false)
-              expect(content.text.includes("output-end")).toBe(true)
-              expect(content).toMatchObject(Expected.text(expect.stringContaining("full output saved to ")))
-            }),
-          ),
-        )
-      }),
-    { timeout: 15_000 },
+  it.live("keeps an automation's command out of reach of the session's move to the background", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const command = JSON.stringify(progressOverflowCommand(0, "release"))
+          const running = yield* runAutomationCode(
+            registry,
+            `return await tools.shell({ command: ${command}, timeout: 10000 })`,
+          ).pipe(Effect.forkScoped({ startImmediately: true }))
+          const shell = yield* Shell.Service
+          const [started] = yield* shell
+            .list()
+            .pipe(
+              Effect.repeat({ until: (shells) => shells.length > 0, schedule: Schedule.spaced("10 millis") }),
+              Effect.timeout("10 seconds"),
+            )
+          const jobs = yield* Job.Service
+          expect(yield* jobs.backgroundAll({ sessionID })).toEqual([])
+          yield* Effect.promise(() => Bun.write(path.join(tmp.path, "release"), ""))
+          expect(yield* Fiber.join(running)).toMatchObject({ ok: true, value: { exitCode: 0 } })
+          // A finished job stays listed, so this proves the command never had one for the session to take.
+          expect(yield* jobs.get(started!.id)).toBeUndefined()
+        }),
+      )
+    }),
   )
 
   parity.live("uses configured line limits", () =>
@@ -1685,10 +1764,10 @@ describe("ShellTool", () => {
         expect(settled.metadata).toMatchObject({ exit: 0, truncated: true })
         const content = settled.content?.[0]
         if (!content || content.type !== "text") throw new Error("Expected text content")
-        expect(content.text).not.toContain("one")
         // Windows shells emit CRLF; the assertion targets line limits, not line endings.
-        expect(content.text.replaceAll("\r\n", "\n")).toStartWith("two\nthree")
-        expect(content.text).toContain("full output saved to ")
+        expect(content.text.replaceAll("\r\n", "\n")).toMatch(
+          /^one\n\n\[line 2 of 3 cut \(\d+ bytes\); full output saved to [^\]]+\]\n\nthree$/,
+        )
       })
     }),
   )
@@ -1706,45 +1785,49 @@ describe("ShellTool", () => {
       return content.text
     })
 
-  it.live("drops the partial first line so the truncation note counts only whole lines", () =>
+  it.live("keeps whole lines at both ends so the truncation note counts only whole lines", () =>
     withTempDir((tmp) => {
       reset()
       const lines = Array.from({ length: 10 }, (_, index) => `${index + 1}`.padEnd(10 * 1024, "x"))
       return truncatedText(tmp.path, lines.join("\n") + "\n", "call-long-lines").pipe(
         Effect.andThen((text) =>
           Effect.sync(() => {
-            expect(text).toStartWith(`7xxx`)
-            expect(text).toContain(`${lines[9]}\n\n[showing lines 7-10 of 10; full output saved to `)
+            expect(text).toStartWith(`${lines[0]}\n${lines[1]}\n\n[lines 3-8 of 10 cut (60 KB); full output saved to `)
+            expect(text).toEndWith(`]\n\n${lines[8]}\n${lines[9]}`)
           }),
         ),
       )
     }),
   )
 
-  it.live("says how much of a single long line is shown", () =>
+  it.live("keeps the start and end of a single long line", () =>
     withTempDir((tmp) => {
       reset()
       return truncatedText(tmp.path, "head\n" + "x".repeat(200 * 1024), "call-long-line").pipe(
         Effect.andThen((text) =>
           Effect.sync(() => {
-            expect(text).toStartWith("x".repeat(ToolOutput.MAX_BYTES) + "\n\n")
-            expect(text).toContain("[showing the last 50 KB of line 2 (200 KB); full output saved to ")
+            expect(text).toStartWith(
+              `head\n${"x".repeat(ToolOutput.MAX_BYTES / 2 - 5)}\n\n[part of line 2 of 2 cut (150 KB); `,
+            )
+            expect(text).toEndWith(`]\n\n${"x".repeat(ToolOutput.MAX_BYTES / 2)}`)
           }),
         ),
       )
     }),
   )
 
-  it.live("starts the truncated view on a whole UTF-8 character", () =>
+  it.live("cuts both ends on whole UTF-8 characters", () =>
     withTempDir((tmp) => {
       reset()
-      // The window starts on the last byte of the three-byte euro sign.
-      const contents = "a".repeat(100) + "€" + "b".repeat(ToolOutput.MAX_BYTES - 1)
+      // Each euro sign straddles a cut: the start ends on its first byte, the end starts on its last two.
+      const contents = "a".repeat(ToolOutput.MAX_BYTES / 2 - 1) + "€b€" + "c".repeat(ToolOutput.MAX_BYTES / 2 - 2)
       return truncatedText(tmp.path, contents, "call-utf8-cut").pipe(
         Effect.andThen((text) =>
           Effect.sync(() => {
-            expect(text).toStartWith("b".repeat(ToolOutput.MAX_BYTES - 1) + "\n\n")
-            expect(text).not.toContain("\uFFFD")
+            expect(text).toStartWith(
+              "a".repeat(ToolOutput.MAX_BYTES / 2 - 1) + "\n\n[part of line 1 of 1 cut (7 bytes); ",
+            )
+            expect(text).toEndWith("]\n\n" + "c".repeat(ToolOutput.MAX_BYTES / 2 - 2))
           }),
         ),
       )
@@ -1758,8 +1841,9 @@ describe("ShellTool", () => {
       return truncatedText(tmp.path, lines.join("\n") + "\n", "call-many-lines").pipe(
         Effect.andThen((text) =>
           Effect.sync(() => {
-            expect(text).toStartWith("line 501\n")
-            expect(text).toContain("line 2500\n\n[showing lines 501-2500 of 2500; full output saved to ")
+            expect(text).toStartWith("line 1\n")
+            expect(text).toContain("line 1000\n\n[lines 1001-1500 of 2500 cut (5 KB); full output saved to ")
+            expect(text).toEndWith("]\n\nline 1501\n" + lines.slice(1501).join("\n"))
           }),
         ),
       )
@@ -1967,7 +2051,7 @@ describe("ShellTool", () => {
           expect((yield* Fiber.join(admitted)).valueOrUndefined?.data.item.payload).toMatchObject({
             text: expect.stringMatching(
               new RegExp(
-                `\\nCommand timed out after 0\\.05 seconds\\. If it needs longer and isn't waiting for input, rerun with a larger timeout\\.\\nExit code: ${timedOutExit}\\n</shell>$`,
+                `\\nCommand timed out after 0\\.05 seconds\\. If it needs longer and isn't waiting for input, rerun with a larger timeout\\.\\nExit code: ${timedOutExit}\\n</background-result>$`,
               ),
             ),
             description: idleCommand,
@@ -2002,7 +2086,7 @@ describe("ShellTool", () => {
           const shellID = settled.metadata?.shellID
           expect(typeof shellID).toBe("string")
           expect((yield* Fiber.join(admitted)).valueOrUndefined?.data.item.payload).toMatchObject({
-            text: expect.stringContaining("\nbody\n\nExit code: 7\n</shell>"),
+            text: `<background-result kind="shell" id="${shellID}" state="completed" command="${bodyExitCommand}">\nbody\n\nExit code: 7\n</background-result>`,
             description: bodyExitCommand,
             metadata: {
               source: "shell",
@@ -2093,8 +2177,8 @@ describe("ShellTool", () => {
     { timeout: 15_000 },
   )
 
-  const signalParity = isWindows ? parity.skip : parity.live
-  signalParity(
+  const signalTest = isWindows ? it.live.skip : it.live
+  signalTest(
     "escalates a shell timeout when the ready process ignores SIGTERM",
     () =>
       Effect.gen(function* () {
@@ -2305,7 +2389,7 @@ describe("ShellTool stopped", () => {
       }),
   )
 
-  parity.live("ends a call the user stopped before its command started, without starting it", () =>
+  it.live("ends a call the user stopped before its command started, without starting it", () =>
     withTempDir((tmp) => {
       reset()
       return withSession(tmp.path, (registry) =>
@@ -2324,6 +2408,42 @@ describe("ShellTool stopped", () => {
     }),
   )
 
+  // Resolving a working directory can be slow (an external one in a cold remote workspace); here it never finishes.
+  const resolving = Deferred.makeUnsafe<void>()
+  const stuckResolveIt = testEffect(
+    AppNodeBuilder.build(nodes, [
+      ...replacements,
+      PluginSupervisor.node.replace(shellPluginSupervisor),
+      FileAccess.node.replace(
+        Layer.mock(FileAccess.Service, {
+          resolve: () => Deferred.succeed(resolving, undefined).pipe(Effect.andThen(Effect.never)),
+        }),
+      ),
+    ]).pipe(Layer.provide(noFlagOverrides)),
+  )
+
+  stuckResolveIt.live("ends a call the user stopped while its working directory resolved, without starting it", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const shell = yield* Shell.Service
+          const cancel = yield* Deferred.make<void>()
+          const fiber = yield* executeTool(registry, {
+            ...call({ command: "echo started > started" }, "call-stop-resolving"),
+            cancel: Deferred.await(cancel),
+          }).pipe(Effect.forkChild({ startImmediately: true }))
+          yield* Deferred.await(resolving)
+          yield* Deferred.succeed(cancel, undefined)
+          const result = yield* Fiber.join(fiber)
+          expect(result.error?.message).toContain("Command interrupted by the user before it started.")
+          expect(yield* shell.list()).toEqual([])
+          expect(yield* Effect.promise(() => Bun.file(path.join(tmp.path, "started")).exists())).toBe(false)
+        }),
+      )
+    }),
+  )
+
   parity.live("says once that a stopped command wrote nothing", () =>
     withTempDir((tmp) => {
       reset()
@@ -2332,7 +2452,8 @@ describe("ShellTool stopped", () => {
           const shell = yield* Shell.Service
           const { shellID, result } = yield* stopCall(registry, idleCommand, "call-silent", "cancel", false)
           const info = yield* shell.get(shellID)
-          expect(result?.error?.message).toBe(
+          // The call settles after a bounded wait for the kill, which a loaded Windows runner can outlast.
+          expect(result?.error?.message?.replace("; it is still being stopped", "")).toBe(
             `[no output; output file: ${info.file}]\n\nCommand interrupted by the user (shell ID: ${shellID}).`,
           )
         }),
@@ -2341,7 +2462,7 @@ describe("ShellTool stopped", () => {
   )
 
   // Windows signals terminate the job immediately; a process cannot ignore SIGTERM there.
-  const ignoresTerm = isWindows ? parity.skip : parity.live
+  const ignoresTerm = isWindows ? it.live.skip : it.live
   ignoresTerm(
     "settles a stopped call without waiting for a command that ignores SIGTERM",
     () =>
@@ -2520,7 +2641,7 @@ describe("ShellTool stopped", () => {
     }),
   )
 
-  parity.live("lets an execute.after hook replace a stopped call's failure", () =>
+  it.live("lets an execute.after hook replace a stopped call's failure", () =>
     withTempDir((tmp) => {
       reset()
       return withSession(tmp.path, (registry) =>

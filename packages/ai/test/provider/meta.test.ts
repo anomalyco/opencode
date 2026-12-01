@@ -1,7 +1,7 @@
 import { expect } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { Headers } from "effect/http"
-import { ai, Auth, LLMClient } from "../../src/effect.js"
+import { ai, Auth } from "../../src/effect.js"
 import { Meta } from "../../src/providers/index.js"
 import { OpenAIChat } from "../../src/protocols/openai-chat.js"
 import { OpenResponses } from "../../src/protocols/open-responses.js"
@@ -10,6 +10,7 @@ import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { generateResponse } from "../lib/response.js"
 
 it.effect("Meta composes baseline protocols with provider-owned endpoints and defaults", () =>
   Effect.gen(function* () {
@@ -37,7 +38,7 @@ it.effect("Meta composes baseline protocols with provider-owned endpoints and de
 it.effect("Meta Responses stays on HTTP when a WebSocket executor is supplied", () =>
   Effect.gen(function* () {
     for (const baseURL of ["https://api.meta.ai/v1", "https://gateway.example/v1"]) {
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({
           model: Meta.configure({ apiKey: "fixture", baseURL }).responses("muse-spark-1.3"),
           prompt: "Hello",
@@ -74,7 +75,7 @@ it.effect("Meta Responses stays on HTTP when a WebSocket executor is supplied", 
         ),
       )
       expect(response.text).toBe("Hello")
-      expect(response.finishReason.normalized).toBe("stop")
+      expect(response.finish.reason).toBe("stop")
     }
   }),
 )
@@ -90,7 +91,7 @@ it.effect("Meta package selectors preserve overrides and Chat token policy on cu
         reasoningEffort: "future-effort",
       })
       expect(model.route.endpoint.baseURL).toBe("https://gateway.example/v1")
-      expect(model.options?.headers).toEqual({ "x-client": "test" })
+      expect(model.options?.http?.headers).toEqual({ "x-client": "test" })
       expect(model.options?.http?.body).toEqual({ custom: "value" })
       const compiled = yield* compileRequest(
         ai.request({

@@ -1,12 +1,12 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
-import { Media, VideoClient, ai } from "../src/effect.js"
+import { AI, Media, ai } from "../src/effect.js"
 import { MiniMax } from "../src/providers.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse, json, observe, type Call } from "./lib/http.js"
 
 const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
-  VideoClient.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
+  AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
 
 const minimax = MiniMax.configure({ apiKey: "test", baseURL: "https://minimax.test" })
 const h3 = minimax.video("MiniMax-H3-Lite")
@@ -68,8 +68,7 @@ describe("MiniMax Video / H3 start", () => {
           resolution: "768p",
           sound: true,
           providerOptions: { extra: { prompt_expansion_mode: "disabled" }, future_option: true },
-          headers: { "x-request": "yes" },
-          http: { query: { trace: "1" } },
+          http: { headers: { "x-request": "yes" }, query: { trace: "1" } },
         })
         .pipe(
           Effect.provide(
@@ -129,10 +128,13 @@ describe("MiniMax Video / H3 start", () => {
     }),
   )
 
-  it.effect("leaves resolution, duration and ratio unset for MiniMax to require", () =>
+  it.effect("defaults a text-only ratio to 16:9 and leaves resolution and duration unset", () =>
     Effect.gen(function* () {
-      const requests = yield* sent([{ model: h3 }])
-      expect(requests[0].body).toEqual({ model: "MiniMax-H3-Lite", content: [{ type: "text", text: "test" }] })
+      const requests = yield* sent([{ model: h3 }, { model: h3, aspect: "auto" }])
+      expect(requests.map((request) => request.body)).toEqual([
+        { model: "MiniMax-H3-Lite", content: [{ type: "text", text: "test" }], ratio: "16:9" },
+        { model: "MiniMax-H3-Lite", content: [{ type: "text", text: "test" }], ratio: "16:9" },
+      ])
     }),
   )
 

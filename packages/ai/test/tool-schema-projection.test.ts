@@ -37,7 +37,7 @@ describe("tool schema projections", () => {
         name: "typed",
         description: "Typed",
         input: Schema.Struct({}),
-        success: Schema.Struct({}),
+        output: Schema.Struct({}),
         execute: () => Effect.succeed({}),
       }),
       tool({ name: "raw", description: "Raw", input: schema, execute: () => Effect.succeed({}) }),
@@ -51,7 +51,7 @@ describe("tool schema projections", () => {
     const input = Schema.Struct({}).annotate({ identifier: "Ping", description: "No arguments" })
     const raw = { $ref: "#/$defs/Raw", $defs: { Raw: { not: { type: "null" }, description: "Raw schema" } } }
     const definitions = toDefinitions([
-      tool({ name: "typed", description: "Ping", input, success: input, execute: () => Effect.succeed({}) }),
+      tool({ name: "typed", description: "Ping", input, output: input, execute: () => Effect.succeed({}) }),
       tool({ name: "raw", description: "Raw", input: raw, execute: () => Effect.succeed({}) }),
     ])
     expect(definitions[0]?.inputSchema).toEqual({
@@ -69,12 +69,12 @@ describe("tool schema projections", () => {
 
   test("normalizes inputs whose encoded side is an empty struct", () => {
     const definitions = toDefinitions([
-      tool({ name: "defaulted", description: "Defaulted", input: defaulted, success: defaulted }),
+      tool({ name: "defaulted", description: "Defaulted", input: defaulted, output: defaulted }),
       tool({
         name: "named",
         description: "Named",
         input: defaulted.annotate({ identifier: "Defaulted" }),
-        success: Schema.String,
+        output: Schema.String,
       }),
       tool({
         name: "encodedMetadata",
@@ -82,27 +82,27 @@ describe("tool schema projections", () => {
         input: Schema.Struct({})
           .annotate({ identifier: "Ping", title: "Ping", description: "No arguments" })
           .pipe(Schema.decodeTo(Token, fromEmpty)),
-        success: Schema.String,
+        output: Schema.String,
       }),
       tool({
         name: "decodedCheck",
         description: "Decoded check",
         input: defaulted.check(Schema.makeFilter(() => true, { toJsonSchema: () => ({ minProperties: 1 }) })),
-        success: Schema.String,
+        output: Schema.String,
       }),
-      tool({ name: "reversed", description: "Reversed", input: reversed, success: Schema.String }),
+      tool({ name: "reversed", description: "Reversed", input: reversed, output: Schema.String }),
       tool({
         name: "encodedCheck",
         description: "Encoded check",
         input: Schema.Struct({}).check(Schema.isMinProperties(1)),
-        success: Schema.String,
+        output: Schema.String,
       }),
       // A filter without a JSON Schema form emits nothing, so the input still describes an empty object.
       tool({
         name: "encodedFilter",
         description: "Encoded filter",
         input: Schema.Struct({}).check(Schema.makeFilter(() => true)),
-        success: Schema.String,
+        output: Schema.String,
       }),
     ])
     expect(definitions[0]?.inputSchema).toEqual(empty)
@@ -172,14 +172,14 @@ describe("tool schema projections", () => {
                 name: "ping",
                 description: "Ping",
                 input: Schema.Struct({}),
-                success: Schema.String,
+                output: Schema.String,
                 execute: () => Effect.succeed("pong"),
               }),
               tool({
                 name: "lookup",
                 description: "Lookup",
                 input: Schema.Struct({ query: Schema.String }),
-                success: Schema.String,
+                output: Schema.String,
                 execute: (input) => Effect.succeed(input.query),
               }),
               tool({ name: "raw", description: "Raw", input: raw, execute: () => Effect.succeed("raw") }),
@@ -187,14 +187,14 @@ describe("tool schema projections", () => {
                 name: "reversed",
                 description: "Reversed",
                 input: reversed,
-                success: Schema.String,
+                output: Schema.String,
                 execute: () => Effect.succeed("reversed"),
               }),
               tool({
                 name: "checked",
                 description: "Checked",
                 input: Schema.Struct({}).check(Schema.isMinProperties(1)),
-                success: Schema.String,
+                output: Schema.String,
                 execute: () => Effect.succeed("checked"),
               }),
             ],
@@ -303,7 +303,7 @@ describe("tool schema projections", () => {
           name: "lookup",
           description: "Lookup data.",
           input: Schema.Struct({}).annotate({ description: "No input." }),
-          success: Schema.String,
+          output: Schema.String,
         }),
       ])[0].inputSchema
       const union = {

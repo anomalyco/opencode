@@ -1,9 +1,11 @@
 import { Popover } from "@kobalte/core/popover"
 import {
+  batch,
   Component,
   ComponentProps,
   createEffect,
   createMemo,
+  createSelector,
   createSignal,
   For,
   JSX,
@@ -36,6 +38,7 @@ import { ExternalLink } from "@/runtime/platform/external-link"
 import { useData } from "@/runtime/server/current"
 import { useWorkspaceLocation } from "@/workspaces/location"
 import { createModelUsage, ModelUsageTag } from "@/usage/model"
+import { DialogUsage } from "@/usage/dialog"
 import {
   createDialogFlyoutState,
   createModelDrawerState,
@@ -52,10 +55,12 @@ import {
   transitionModelDrawer,
   type DialogFlyoutEffect,
   type DialogFlyoutEvent,
+  type FlyoutRect,
   type ModelDrawerEvent,
 } from "./select-dialog-machine"
 import { formatKeybindParts, matchKeybind, parseKeybind } from "@/shell/commands/command"
 import { createEventListener } from "@solid-primitives/event-listener"
+import { createResizeObserver } from "@solid-primitives/resize-observer"
 import { matchesModelSearch } from "./search"
 import { SettingsList } from "@/settings/list"
 import {
@@ -65,6 +70,12 @@ import {
   ProviderModelSections,
 } from "@/providers/models/provider-group"
 import { consoleProviderName } from "@/providers/catalog/console"
+import { useIntegrations } from "@/providers/catalog/integrations"
+import { CONSOLE_INTEGRATION } from "@/providers/connect/dialog-machine"
+import { providerAccounts } from "@/settings/providers/accounts"
+import { useProviderAccountActions } from "@/settings/providers/account-actions"
+import { pickerSections, signInAccounts, splitFreeModels, type PickerSection } from "./picker-sections"
+import { WorkspaceHeader } from "./picker-header"
 import "@/settings/settings.css"
 import "@/shell/commands/dialog.css"
 import "./select-dialog.css"
@@ -130,20 +141,24 @@ const ModelList: Component<{
   const expanded = (provider: string) => store.search.length > 0 || !store.collapsed[provider]
   const managedIDs = createMemo(() => new Set(managed()?.providers.map((provider) => provider.id) ?? []))
 
-  // Rows in display order: ProviderModelSections nests every managed provider at the first one's position.
+  // Rows in display order: ProviderModelSections nests every managed provider at the first one's position and lists
+  // the free models last.
   const visibleModels = () => {
-    const groups = modelGroups()
-    const first = groups.findIndex((group) => managedIDs().has(group.category))
+    const split = splitFreeModels(modelGroups())
+    const first = split.groups.findIndex((group) => managedIDs().has(group.category))
 
-    return groups.flatMap((group, index) => {
-      if (!managedIDs().has(group.category)) return expanded(group.category) ? group.items : []
+    return [
+      ...split.groups.flatMap((group, index) => {
+        if (!managedIDs().has(group.category)) return expanded(group.category) ? group.items : []
 
-      if (index !== first || !expanded(CONSOLE_GROUP_KEY)) return []
+        if (index !== first || !expanded(CONSOLE_GROUP_KEY)) return []
 
-      return groups
-        .filter((item) => managedIDs().has(item.category) && expanded(item.category))
-        .flatMap((item) => item.items)
-    })
+        return split.groups
+          .filter((item) => managedIDs().has(item.category) && expanded(item.category))
+          .flatMap((item) => item.items)
+      }),
+      ...(split.free && expanded(split.free.category) ? split.free.items : []),
+    ]
   }
 
   let scrollRef: HTMLDivElement | undefined
@@ -195,7 +210,7 @@ const ModelList: Component<{
               data-component="settings-row"
               data-option-key={modelKey(item)}
               aria-pressed={controller.current() === modelKey(item)}
-              class="-mx-4 w-[calc(100%+32px)] px-4 text-start first:rounded-t-lg last:rounded-b-lg hover:bg-v2-overlay-simple-overlay-hover focus-visible:bg-v2-overlay-simple-overlay-hover focus-visible:outline-none"
+              class="-mx-4 w-[calc(100%+32px)] px-4 text-start first:rounded-t-lg last:rounded-b-lg hover:bg-v2-overlay-simple-overlay-hover focus-visible:-outline-offset-2"
               classList={{ "bg-v2-overlay-simple-overlay-hover": store.active === modelKey(item) }}
               onMouseEnter={() => setStore("active", modelKey(item))}
               onMouseLeave={() => setStore("active", "")}
@@ -482,7 +497,8 @@ function createModelSelectorController(input: {
     model
       .list()
       .filter((item) => model.visible({ modelID: item.id, providerID: item.provider.id }))
-      .filter((item) => (input.provider() ? item.provider.id === input.provider() : true)),
+      .filter((item) => (input.provider() ? item.provider.id === input.provider() : true))
+      .toSorted((a, b) => a.name.localeCompare(b.name)),
   )
 
   return {
@@ -490,31 +506,27 @@ function createModelSelectorController(input: {
     models: (search: string) => {
       const query = search.trim()
 
-      const filtered = query
-        ? allModels().filter((item) => matchesModelSearch(query, [item.name, item.id, item.provider.name]))
-        : allModels()
+      if (!query) return allModels()
 
-      return [...filtered].sort((a, b) => a.name.localeCompare(b.name))
+      return allModels().filter((item) => matchesModelSearch(query, [item.name, item.id, item.provider.name]))
     },
-    groups: (models: ModelItem[]) => {
-      const byProvider = new Map<string, ModelItem[]>()
-
-      for (const item of models) {
-        byProvider.set(item.provider.id, [...(byProvider.get(item.provider.id) ?? []), item])
-      }
-
-      return Array.from(byProvider, ([category, items]) => ({ category, items })).sort(sortModelGroups)
-    },
+    groups: (models: ModelItem[]) =>
+      [...Map.groupBy(models, (item) => item.provider.id)]
+        .map(([category, items]) => ({ category, items }))
+        .sort(sortModelGroups),
     current: () => {
-      const value = model.current()
+      const value = model.standard?.() ?? model.current()
 
       return value ? modelKey(value) : undefined
     },
     select: (item: ModelItem, variant?: string | null) => {
-      model.set({ modelID: item.id, providerID: item.provider.id }, { recent: true })
-
-      if (variant !== undefined) model.variant.set(variant ?? undefined)
+      // Close the picker before updating recent/visibility so the closing list does not reconcile and re-measure.
       input.onSelect()
+      batch(() => {
+        model.set({ modelID: item.id, providerID: item.provider.id }, { recent: true })
+
+        if (variant !== undefined) model.variant.set(variant ?? undefined)
+      })
     },
     variant: (item: ModelItem) => model.variant.current({ providerID: item.provider.id, modelID: item.id }),
     favorites: () => model.favorite.list().filter((item) => !input.provider() || item.provider.id === input.provider()),
@@ -541,6 +553,7 @@ function createProviderLabels(all: () => ModelItem[]) {
   )
 
   return {
+    group: managed,
     name: (provider: ModelItem["provider"]) => {
       const group = managed()
 
@@ -557,39 +570,23 @@ function createProviderLabels(all: () => ModelItem[]) {
   }
 }
 
-type ModelGroup = { category: string; items: ModelItem[]; title?: string }
-
-// Favorites and recent models lead the list until a search narrows it. As in the TUI, they then leave their provider
-// group, so no model is listed twice.
-function withSections(input: {
-  groups: ModelGroup[]
-  favorites: ModelItem[]
-  recent: ModelItem[]
-  titles: { favorite: string; recent: string }
-}): ModelGroup[] {
-  const favorites = new Set(input.favorites.map(modelKey))
-
-  const recent = input.recent.filter((item) => !favorites.has(modelKey(item)))
-  const listed = new Set([...favorites, ...recent.map(modelKey)])
-
-  return [
-    ...(input.favorites.length > 0
-      ? [{ category: "favorite", title: input.titles.favorite, items: input.favorites }]
-      : []),
-    ...(recent.length > 0 ? [{ category: "recent", title: input.titles.recent, items: recent }] : []),
-    ...input.groups.flatMap((group) => {
-      const items = group.items.filter((item) => !listed.has(modelKey(item)))
-
-      return items.length > 0 ? [{ ...group, items }] : []
-    }),
-  ]
-}
+const listTitles = {
+  favorite: "dialog.model.favorites",
+  recent: "dialog.model.recent",
+  free: "dialog.model.group.free",
+} as const
 
 const clamp = (value: number) => Math.max(0, Math.min(1, value))
 
 const round = (value: number) => Math.round(value * 1000) / 1000
 
-type ModelRow = { id: string; item: ModelItem; group: ModelGroup }
+type ModelRow = {
+  id: string
+  item: ModelItem
+  section: string
+  list: PickerSection<ModelItem>["list"]
+  workspace: PickerSection<ModelItem>["workspace"]
+}
 
 function createChatgptPlan(current: () => string | undefined) {
   const data = useData()
@@ -630,43 +627,80 @@ function ChatgptPlanFooter() {
 export function DialogSelectModel(props: { provider?: string; model?: ModelState }) {
   const dialog = useDialog()
   const language = useLanguage()
+  const data = useData()
+  const location = useWorkspaceLocation()
+  const integrations = useIntegrations(() => location().directory)
+  const accountActions = useProviderAccountActions(() => location().directory)
 
   const controller = createModelSelectorController({
     model: props.model,
     provider: () => props.provider,
-    onSelect: () => dialog.close(),
+    onSelect: () => {
+      pendingPlace = undefined
+      dispatch({ type: "dismissed" })
+      dialog.close()
+    },
   })
+
+  // Memoize and fan out current model key once instead of recomputing selection per row on mount.
+  const currentKey = createMemo(() => controller.current())
+  const isSelected = createSelector(currentKey)
 
   const labels = createProviderLabels(controller.all)
   const chatgptPlan = createChatgptPlan(controller.current)
   const usage = createModelUsage({ refresh: true })
 
+  const accounts = createMemo(() =>
+    signInAccounts(providerAccounts(integrations.list().find((integration) => integration.id === CONSOLE_INTEGRATION))),
+  )
+
+  const go = () => !!labels.group()?.providers.some((provider) => provider.id === "opencode-go")
+
+  // Loaded with the budgets above. Only a workspace the member subscribes to Go in has an allowance.
+  const goUsage = () => data.location.usage.limits(location().ref)?.go
+
   // `navigated`: the arrows have moved through the results since the query last changed.
   const [query, setQuery] = createStore({ search: "", navigated: false })
   const [flyout, setFlyout] = createSignal(createDialogFlyoutState())
+  const [flyoutEl, setFlyoutEl] = createSignal<HTMLDivElement>()
 
   let list: SearchListHandle<ModelRow> | undefined
   let flyoutRef: HTMLDivElement | undefined
+  let cachedFlyoutRect: FlyoutRect | undefined
+  let pendingPlace: { attempt: number; id: string } | undefined
+  let placeScheduled = false
   let scroller: HTMLDivElement | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   let pointer: { x: number; y: number } | undefined
 
-  const groups = createMemo((): ModelGroup[] => {
-    const providers = controller.groups(controller.models(query.search))
-
-    if (query.search.trim()) return providers
-
-    return withSections({
-      groups: providers,
+  const sections = createMemo(() =>
+    pickerSections({
+      groups: controller.groups(controller.models(query.search)),
+      all: controller.all(),
       favorites: controller.favorites(),
       recent: controller.recent(),
-      titles: { favorite: language.t("dialog.model.favorites"), recent: language.t("dialog.model.recent") },
-    })
-  })
-
-  const rows = createMemo(() =>
-    groups().flatMap((group) => group.items.map((item): ModelRow => ({ id: modelKey(item), item, group }))),
+      searching: query.search.trim().length > 0,
+    }),
   )
+
+  // A row that still shows the same model in the same section keeps its object, so a narrower search re-renders none of
+  // the rows that stay.
+  const rows = createMemo((previous: ModelRow[]) => {
+    const kept = new Map(previous.map((row) => [row.id, row]))
+
+    return sections().flatMap((section) =>
+      section.items.map((item): ModelRow => {
+        const row = kept.get(modelKey(item))
+
+        return row?.item === item &&
+          row.section === section.key &&
+          row.list === section.list &&
+          row.workspace === section.workspace
+          ? row
+          : { id: modelKey(item), item, section: section.key, list: section.list, workspace: section.workspace }
+      }),
+    )
+  }, [])
 
   const rowItem = (id: string) => rows().find((row) => row.id === id)?.item
   const flyoutId = createMemo(() => selectFlyoutOpenId(flyout()))
@@ -712,15 +746,28 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
     void dialog.show(() => <DialogManageModels />)
   }
 
-  const location = useWorkspaceLocation()
-
   const connect = async () => {
     const { DialogConnectProvider } = await import("@/providers/connect/dialog")
     // The model chosen after connecting applies to this composer.
     void dialog.show(() => <DialogConnectProvider directory={location().directory} selection={props.model} />)
   }
 
-  const flyoutRect = () => (flyoutRef?.isConnected ? flyoutRef.getBoundingClientRect() : undefined)
+  // Add account signs in to another OpenCode account; Manage accounts opens OpenCode's accounts.
+  const connectOpenCode = async (accounts: boolean) => {
+    const { DialogConnectProvider, useProviderConnectController } = await import("@/providers/connect/dialog")
+    const controller = useProviderConnectController()
+    controller.select(CONSOLE_INTEGRATION)
+    void dialog.show(() => (
+      <DialogConnectProvider
+        directory={location().directory}
+        controller={controller}
+        accounts={accounts}
+        selection={props.model}
+      />
+    ))
+  }
+
+  const flyoutRect = () => cachedFlyoutRect ?? (flyoutRef?.isConnected ? flyoutRef.getBoundingClientRect() : undefined)
 
   const measure = (id: string) => {
     const row = scroller?.querySelector<HTMLElement>(
@@ -743,19 +790,36 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
     const rect = rendered.getBoundingClientRect()
     const x = rect.left - parseFloat(rendered.style.left)
     const y = rect.top - parseFloat(rendered.style.top)
+    const placed = x || y ? { left: position.left - x, top: position.top - y } : position
+    const left = placed.left + x
+    const top = placed.top + y
+    cachedFlyoutRect = { left, right: left + rect.width, top, bottom: top + rect.height }
 
-    return x || y ? { left: position.left - x, top: position.top - y } : position
+    return placed
   }
 
   const dispatch = (event: DialogFlyoutEvent) => {
     const next = transitionDialogFlyout(untrack(flyout), event)
-    // Written before the effects run, so a `place` measures the flyout this state renders.
     setFlyout(next.state)
     next.effects.forEach(runFlyoutEffect)
   }
 
+  const flushPlace = () => {
+    placeScheduled = false
+    const pending = pendingPlace
+    pendingPlace = undefined
+
+    if (!pending || dialog.closing) return
+
+    const state = untrack(flyout)
+
+    if (state.status !== "open" || state.attempt !== pending.attempt) return
+    dispatch({ type: "placed", attempt: pending.attempt, position: measure(pending.id) })
+  }
+
   const runFlyoutEffect = (effect: DialogFlyoutEffect) => {
-    if (effect.type === "activate") return list?.setActive(effect.id)
+    // Only the pointer activates a row, so a later reorder leaves the list where it is, as for the list's own rows.
+    if (effect.type === "activate") return list?.setActive(effect.id, "pointer")
 
     if (effect.type === "cancel") return clearTimeout(timer)
 
@@ -771,20 +835,32 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
       return
     }
 
-    dispatch({ type: "placed", attempt: effect.attempt, position: measure(effect.id) })
+    // Coalesce placement into one microtask so ArrowDown (claim + highlight + reveal) measures once after scrolling.
+    pendingPlace = { attempt: effect.attempt, id: effect.id }
+
+    if (placeScheduled) return
+    placeScheduled = true
+    queueMicrotask(flushPlace)
   }
 
-  // Placed before the flyout renders its content or position, as from the effect that follows the highlight. Once it
-  // has, before it paints, it is placed again with its real height and where it landed. Settles in one more pass.
   createEffect(() => {
-    const state = flyout()
+    if (flyoutItem()) return
+    flyoutRef = undefined
+    cachedFlyoutRect = undefined
+    setFlyoutEl(undefined)
+  })
 
-    if (state.status !== "open" || !state.position) return
+  // Refine placement once the flyout has laid out or its height changes, without forcing a second synchronous layout.
+  createResizeObserver(flyoutEl, () => {
+    const state = untrack(flyout)
+
+    if (state.status !== "open") return
     dispatch({ type: "placed", attempt: state.attempt, position: measure(state.id) })
   })
 
   onCleanup(() => {
     clearTimeout(timer)
+    pendingPlace = undefined
     dispatch({ type: "disposed" })
   })
 
@@ -792,61 +868,140 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
     pointer = { x: event.clientX, y: event.clientY }
   })
 
-  // Scrolling moves rows under a still cursor without a pointer event. A wheel scroll highlights the row that lands
-  // under the cursor and moves the flyout beside it; a keyboard scroll keeps its highlight and closes the flyout,
-  // which would otherwise be left beside a row that moved away.
-  const follow = () => {
-    if (!selectFlyoutFollowsPointer(untrack(flyout))) return dispatch({ type: "scrolled", target: undefined })
-    const point = pointer
+  type HeaderMetric = {
+    header: HTMLElement
+    label: HTMLElement | undefined
+    labelTop: number
+    labelHeight: number
+    headerHeight: number
+    firstRow: Element | null
+    opacity: string
+    stuck: boolean
+    fade: string
+  }
+
+  let viewportEl: HTMLElement | undefined
+  let headerMetrics: HeaderMetric[] | undefined
+  let headersDirty = false
+
+  const readHeaders = () => {
+    const viewport = viewportEl ?? scroller?.querySelector<HTMLElement>('[data-slot="search-list-scroll"]') ?? undefined
+
+    if (!viewport) return undefined
+    viewportEl = viewport
+
+    // At the top, before any scroll has faded a label, the first header is the stuck one and nothing is faded. Marking
+    // it needs no layout read, so opening the dialog or changing its rows does not measure every header.
+    if (!headerMetrics && !headersDirty && viewport.scrollTop === 0) {
+      const first = viewport.querySelector<HTMLElement>('[data-slot="search-list-header"]')
+
+      // A header keeps its element while sections come and go above it, such as Favorites.
+      viewport
+        .querySelectorAll<HTMLElement>('[data-slot="search-list-header"][data-stuck]')
+        .forEach((header) => header.toggleAttribute("data-stuck", header === first))
+      first?.toggleAttribute("data-stuck", true)
+
+      return undefined
+    }
+
+    if (!headerMetrics) {
+      headerMetrics = [...viewport.querySelectorAll<HTMLElement>('[data-slot="search-list-header"]')].map((header) => {
+        const label = header.querySelector<HTMLElement>('[data-slot="model-dialog-header-label"]') ?? undefined
+
+        return {
+          header,
+          label,
+          labelTop: label?.offsetTop ?? 0,
+          labelHeight: label?.offsetHeight ?? 0,
+          headerHeight: header.offsetHeight,
+          firstRow: header.nextElementSibling,
+          opacity: label?.style.opacity || "1",
+          stuck: header.hasAttribute("data-stuck"),
+          fade: header.style.getPropertyValue("--model-dialog-header-fade") || "0",
+        }
+      })
+    }
+
+    const origin = viewport.getBoundingClientRect().top
+    const tops = headerMetrics.map((entry) => entry.header.getBoundingClientRect().top - origin)
+    const stuck = tops.findLastIndex((top) => top < 0.5)
+    const stuckEntry = stuck >= 0 ? headerMetrics[stuck] : undefined
+
+    // How far the rows under the stuck header have scrolled beneath it, from where its first row rests.
+    const hidden =
+      stuckEntry && stuckEntry.firstRow
+        ? stuckEntry.headerHeight + 4 - (stuckEntry.firstRow.getBoundingClientRect().top - origin)
+        : 0
+
+    return { entries: headerMetrics, tops, stuck, hidden }
+  }
+
+  const applyHeaders = (measured: ReturnType<typeof readHeaders>) => {
+    if (!measured) return
+
+    measured.entries.forEach((entry, index) => {
+      if (entry.label) {
+        const nextTop = measured.tops[index + 1]
+        const nextEntry = measured.entries[index + 1]
+
+        const opacity =
+          nextTop === undefined || !nextEntry?.label
+            ? "1"
+            : String(round(clamp((nextTop + nextEntry.labelTop - entry.labelTop - entry.labelHeight) / 16)))
+
+        if (entry.opacity !== opacity) {
+          headersDirty = true
+          entry.opacity = opacity
+          entry.label.style.setProperty("opacity", opacity)
+        }
+      }
+
+      const isStuck = index === measured.stuck
+
+      if (entry.stuck !== isStuck) {
+        headersDirty = true
+        entry.stuck = isStuck
+        entry.header.toggleAttribute("data-stuck", isStuck)
+      }
+
+      if (!isStuck) return
+
+      const fade = String(round(clamp(measured.hidden / 16)))
+
+      if (entry.fade !== fade) {
+        headersDirty = true
+        entry.fade = fade
+        entry.header.style.setProperty("--model-dialog-header-fade", fade)
+      }
+    })
+  }
+
+  // As on the home page, every header sticks for the whole list, so the next one slides over the stuck one while the
+  // stuck label fades out over 16px. The topmost stuck header also fades a gradient in as rows scroll beneath it.
+  const fadeHeaders = () => applyHeaders(readHeaders())
+
+  // Scrolling moves rows under a still cursor without a pointer event. All reads (hit-test + header rects) run first on
+  // clean layout before any style writes or flyout transitions.
+  const onListScroll = () => {
+    const followsPointer = selectFlyoutFollowsPointer(untrack(flyout))
+    const point = followsPointer ? pointer : undefined
 
     const row = point
       ? document.elementFromPoint(point.x, point.y)?.closest<HTMLElement>('[data-slot="search-list-row"]')
       : undefined
 
     const id = row?.dataset.optionKey
-    dispatch({ type: "scrolled", target: point && row && id && scroller?.contains(row) ? { id, point } : undefined })
-  }
+    const target = point && row && id && scroller?.contains(row) ? { id, point } : undefined
+    const measured = readHeaders()
 
-  // As on the home page, every header sticks for the whole list, so the next one slides over the stuck one while the
-  // stuck label fades out over 16px. The topmost stuck header also fades a gradient in as rows scroll beneath it.
-  const fadeHeaders = () => {
-    const viewport = scroller?.querySelector<HTMLElement>('[data-slot="search-list-scroll"]')
-
-    if (!viewport) return
-    const origin = viewport.getBoundingClientRect().top
-    const headers = [...viewport.querySelectorAll<HTMLElement>('[data-slot="search-list-header"]')]
-
-    // Every read before any write, so the scroll lays out once.
-    const tops = headers.map((header) => header.getBoundingClientRect().top - origin)
-    const stuck = tops.findLastIndex((top) => top < 0.5)
-
-    const labelOf = (header: HTMLElement | undefined) =>
-      header?.querySelector<HTMLElement>('[data-slot="model-dialog-header-label"]') ?? undefined
-
-    const labels = headers.map((header, index) => {
-      const label = labelOf(header)
-      const next = tops[index + 1]
-      const nextLabel = labelOf(headers[index + 1])
-
-      if (!label || next === undefined || !nextLabel) return { label, opacity: 1 }
-
-      // Fades out as the next label comes up, gone just as it would touch this one.
-      return { label, opacity: clamp((next + nextLabel.offsetTop - label.offsetTop - label.offsetHeight) / 16) }
-    })
-
-    const header = headers[stuck]
-    const row = header?.nextElementSibling
-    // How far the rows under the stuck header have scrolled beneath it, from where its first row rests.
-    const hidden = header && row ? header.offsetHeight + 4 - (row.getBoundingClientRect().top - origin) : 0
-
-    labels.forEach((item) => item.label?.style.setProperty("opacity", String(round(item.opacity))))
-    headers.forEach((item, index) => item.toggleAttribute("data-stuck", index === stuck))
-    header?.style.setProperty("--model-dialog-header-fade", String(round(clamp(hidden / 16))))
+    applyHeaders(measured)
+    dispatch({ type: "scrolled", target: followsPointer ? target : undefined })
   }
 
   // Results that change without a scroll, such as a narrower search, move the headers too.
   createEffect(
     on(rows, () => {
+      headerMetrics = undefined
       const frame = requestAnimationFrame(fadeHeaders)
       onCleanup(() => cancelAnimationFrame(frame))
     }),
@@ -879,6 +1034,10 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
   const searchButton = (target: EventTarget | null) =>
     target instanceof Element && !!scroller?.contains(target.closest('[data-slot="text-input-v2-trailing"]'))
 
+  const headerTrigger = (target: EventTarget | null): target is HTMLElement =>
+    target instanceof HTMLElement &&
+    target.matches('[data-slot="model-dialog-account"], [data-slot="go-meter-trigger"]')
+
   const inDialog = (target: EventTarget | null) =>
     target instanceof Node &&
     (!!scroller?.closest('[data-slot="dialog-container"]')?.contains(target) || !!flyoutRef?.contains(target))
@@ -893,8 +1052,21 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
   )
 
   createEventListener(document, "focusin", (event: FocusEvent) => {
-    if (inDialog(event.target) && event.target !== field() && !searchButton(event.target))
-      field()?.focus({ preventScroll: true })
+    const target = event.target
+
+    // The header's menus, the account switcher and the Go meter, keep focus they got from the keyboard. Closing after a
+    // click returns focus to the trigger without the ring, and Kobalte focuses it once more right after, so the field
+    // takes focus back once both have run.
+    if (headerTrigger(target)) {
+      if (!target.matches(":focus-visible"))
+        queueMicrotask(() => {
+          if (document.activeElement === target) field()?.focus({ preventScroll: true })
+        })
+
+      return
+    }
+
+    if (inDialog(target) && target !== field() && !searchButton(target)) field()?.focus({ preventScroll: true })
   })
 
   // The flyout is placed once when it opens, so moving the rows under it closes it instead.
@@ -968,13 +1140,17 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
 
   const Row = (row: { model: ModelRow; attrs: SearchListRow }) => {
     const item = () => row.model.item
-    const selected = () => controller.current() === modelKey(item())
+    const selected = () => isSelected(row.model.id)
     const active = () => row.attrs["data-active"] !== undefined
+    const budget = createMemo(() => usage(item()))
 
     return (
       <button
         type="button"
         {...row.attrs}
+        // The highlight moves with the arrow keys while the search field keeps focus, so Tab skips the rows and reaches
+        // the controls among them, such as the OpenCode account menu.
+        tabIndex={-1}
         data-option-key={row.model.id}
         aria-current={selected() ? "true" : undefined}
         onMouseMove={(event) => {
@@ -1012,13 +1188,14 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
             <SearchHighlight text={item().name} />
           </span>
           {/* Favorites and Recent mix providers, so their rows name one, with its workspace when its header has one. */}
-          <Show when={row.model.group.title}>
+          <Show when={row.model.list === "favorite" || row.model.list === "recent"}>
             <span class="min-w-0 shrink-[999] truncate text-v2-text-text-faint">{labels.name(item().provider)}</span>
             <Show when={labels.workspace(item().provider)}>
               {(workspace) => <Badge class="shrink-0">{workspace()}</Badge>}
             </Show>
           </Show>
-          <Show when={isFreeModel(item())}>
+          {/* The Free group's header already says so. */}
+          <Show when={isFreeModel(item()) && row.model.list !== "free"}>
             <Badge class="shrink-0">{language.t("model.tag.free")}</Badge>
           </Show>
           <Show when={item().latest}>
@@ -1026,7 +1203,7 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
           </Show>
         </span>
         {/* The active row shows its variant instead; its flyout leads with the budget. */}
-        <Show when={!active() && usage(item())}>
+        <Show when={!active() && budget()}>
           {(value) => (
             <span data-slot="model-dialog-variant">
               <ModelUsageTag usage={value()} />
@@ -1058,15 +1235,6 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
           data-owns-escape={menuKeys() !== undefined ? "" : undefined}
           ref={(element) => {
             scroller = element
-            createEventListener(
-              element,
-              "scroll",
-              () => {
-                follow()
-                fadeHeaders()
-              },
-              { capture: true },
-            )
             // A wheel scroll is the pointer's, so the highlight and flyout follow the row under it.
             createEventListener(element, "wheel", () => dispatch({ type: "wheel" }), { passive: true })
             // So is dragging the scrollbar, which would otherwise carry a keyboard flyout away with its row.
@@ -1078,6 +1246,8 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
         >
           <SearchList
             ref={(handle) => (list = handle)}
+            topFade={false}
+            onScroll={onListScroll}
             // The flyout follows the highlight while the keyboard drives it, starting with the row the dialog opens on.
             onActive={(row) => dispatch({ type: "highlighted", id: row?.id })}
             query={query.search}
@@ -1110,12 +1280,54 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
             }
             items={rows()}
             key={(row) => row.id}
-            section={(row) => row.group.category}
+            section={(row) => row.section}
             header={(row) => (
-              <span data-slot="model-dialog-header-label" class="flex min-w-0 items-center gap-1.5">
-                <span class="min-w-0 truncate">{row.group.title ?? labels.name(row.item.provider)}</span>
-                <Show when={!row.group.title && labels.workspace(row.item.provider)}>
-                  {(workspace) => <Badge class="shrink-0">{workspace()}</Badge>}
+              <span data-slot="model-dialog-header-label" class="flex min-w-0 flex-1 flex-col">
+                <Show when={row.workspace === "lead" && labels.group()}>
+                  {(group) => (
+                    <WorkspaceHeader
+                      workspace={group().workspace}
+                      accounts={accounts()}
+                      go={go()}
+                      usage={goUsage()}
+                      onActivate={(account) =>
+                        void accountActions.activate({
+                          integrationID: CONSOLE_INTEGRATION,
+                          provider: language.t("provider.connect.opencode.name"),
+                          account,
+                        })
+                      }
+                      onAdd={() => void connectOpenCode(false)}
+                      onManage={() => void connectOpenCode(true)}
+                      onViewUsage={() => void dialog.show(() => <DialogUsage location={location().ref} />)}
+                    />
+                  )}
+                </Show>
+                {/* OpenCode's own models sit right under the group's header, which also heads Go's when they lead. */}
+                <Show
+                  when={
+                    !(
+                      row.workspace === "lead" &&
+                      (row.item.provider.id === "opencode" || row.item.provider.id === "opencode-go")
+                    )
+                  }
+                >
+                  <span
+                    data-slot="model-dialog-header-line"
+                    data-sub={row.workspace === "lead" ? "" : undefined}
+                    class="flex min-w-0 items-center gap-1.5"
+                  >
+                    <span class="min-w-0 truncate">
+                      {row.list
+                        ? language.t(listTitles[row.list])
+                        : row.workspace && row.item.provider.id === "opencode-go"
+                          ? language.t("dialog.model.group.go")
+                          : labels.name(row.item.provider)}
+                    </span>
+                    <Show when={!row.list && labels.workspace(row.item.provider)}>
+                      {(workspace) => <Badge class="shrink-0">{workspace()}</Badge>}
+                    </Show>
+                  </span>
                 </Show>
               </span>
             )}
@@ -1130,97 +1342,103 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
           <ChatgptPlanFooter />
         </Show>
       </DialogBody>
-      <Show when={flyoutItem()}>
-        {(item) => (
-          // Inside the dialog content, so clicks here are not outside clicks that dismiss the dialog.
-          <div
-            ref={(element) => (flyoutRef = element)}
-            data-component="menu-v2-content"
-            data-slot="model-dialog-flyout"
-            style={{
-              left: `${selectFlyoutPosition(flyout())?.left ?? 0}px`,
-              top: `${selectFlyoutPosition(flyout())?.top ?? 0}px`,
-            }}
-            onMouseEnter={() => dispatch({ type: "flyout.entered" })}
-          >
-            <MenuScroll>
-              <Show when={usage(item())}>
-                {(value) => (
-                  <>
-                    <div
-                      data-slot="model-dialog-flyout-usage"
-                      class="cursor-default px-3 py-1.5 font-[440] tabular-nums select-none"
-                    >
+      {/* Stays in the dialog while the flyout comes and goes: adding or removing a child of the dialog restyles every row. */}
+      <div class="contents">
+        <Show when={flyoutItem()}>
+          {(item) => (
+            // Inside the dialog content, so clicks here are not outside clicks that dismiss the dialog.
+            <div
+              ref={(element) => {
+                flyoutRef = element
+                setFlyoutEl(element)
+              }}
+              data-component="menu-v2-content"
+              data-slot="model-dialog-flyout"
+              style={{
+                left: `${selectFlyoutPosition(flyout())?.left ?? 0}px`,
+                top: `${selectFlyoutPosition(flyout())?.top ?? 0}px`,
+              }}
+              onMouseEnter={() => dispatch({ type: "flyout.entered" })}
+            >
+              <MenuScroll>
+                <Show when={usage(item())}>
+                  {(value) => (
+                    <>
                       <div
-                        class="text-[13px] leading-5"
-                        classList={{
-                          "text-v2-state-fg-danger": value().reached,
-                          "text-v2-text-text-base": !value().reached,
-                        }}
+                        data-slot="model-dialog-flyout-usage"
+                        class="cursor-default px-3 py-1.5 font-[440] tabular-nums select-none"
                       >
-                        {value().label}
+                        <div
+                          class="text-[13px] leading-5"
+                          classList={{
+                            "text-v2-state-fg-danger": value().reached,
+                            "text-v2-text-text-base": !value().reached,
+                          }}
+                        >
+                          {value().label}
+                        </div>
+                        <div class="text-[12px] leading-5 text-v2-text-text-muted">
+                          {language.t("usage.footer.resets", { time: value().resets })}
+                        </div>
                       </div>
-                      <div class="text-[12px] leading-5 text-v2-text-text-muted">
-                        {language.t("usage.footer.resets", { time: value().resets })}
-                      </div>
-                    </div>
-                    <div data-slot="menu-v2-separator" role="separator" />
-                  </>
-                )}
-              </Show>
-              {/* A model without variants still lists Default, its only option. */}
-              <For each={menuOptions(item())}>
-                {(value, index) => (
-                  <div
-                    data-component="menu-v2-item"
-                    role="menuitemradio"
-                    aria-checked={controller.variant(item()) === value}
-                    data-checked={controller.variant(item()) === value ? "" : undefined}
-                    data-highlighted={menu() === index() ? "" : undefined}
-                    onMouseEnter={() => dispatch({ type: "menu.highlighted", index: index(), input: "pointer" })}
-                    onMouseLeave={() => dispatch({ type: "menu.highlighted", index: undefined, input: "pointer" })}
-                    onClick={() => activateMenu(item(), index(), "pointer")}
-                  >
-                    <span data-slot="menu-v2-item-content" class="capitalize">
-                      {value ?? language.t("common.default")}
-                    </span>
-                    <span
-                      data-slot="menu-v2-item-indicator"
+                      <div data-slot="menu-v2-separator" role="separator" />
+                    </>
+                  )}
+                </Show>
+                {/* A model without variants still lists Default, its only option. */}
+                <For each={menuOptions(item())}>
+                  {(value, index) => (
+                    <div
+                      data-component="menu-v2-item"
+                      role="menuitemradio"
+                      aria-checked={controller.variant(item()) === value}
                       data-checked={controller.variant(item()) === value ? "" : undefined}
+                      data-highlighted={menu() === index() ? "" : undefined}
+                      onMouseEnter={() => dispatch({ type: "menu.highlighted", index: index(), input: "pointer" })}
+                      onMouseLeave={() => dispatch({ type: "menu.highlighted", index: undefined, input: "pointer" })}
+                      onClick={() => activateMenu(item(), index(), "pointer")}
                     >
-                      <Icon name="check" />
-                    </span>
-                  </div>
-                )}
-              </For>
-              <div data-slot="menu-v2-separator" role="separator" />
-              <div
-                data-component="menu-v2-item"
-                role="menuitem"
-                data-highlighted={menu() === menuOptions(item()).length ? "" : undefined}
-                onMouseEnter={() =>
-                  dispatch({ type: "menu.highlighted", index: menuOptions(item()).length, input: "pointer" })
-                }
-                onMouseLeave={() => dispatch({ type: "menu.highlighted", index: undefined, input: "pointer" })}
-                onClick={() => toggleFavorite(item(), "pointer")}
-              >
-                <span data-slot="menu-v2-item-content">
-                  {favorite(item()) ? language.t("dialog.model.unfavorite") : language.t("dialog.model.favorite")}
-                </span>
-                <Keybind keys={formatKeybindParts("mod+f", language.t)} variant="neutral" class="shrink-0" />
-              </div>
-              <div data-slot="menu-v2-separator" role="separator" />
-              {/* The full name, "Workspace / Provider", where a workspace badge tells the connections apart. */}
-              <ModelDetails
-                model={item()}
-                provider={labels.workspace(item().provider) ? item().provider.name : labels.name(item().provider)}
-                compact
-                standalone
-              />
-            </MenuScroll>
-          </div>
-        )}
-      </Show>
+                      <span data-slot="menu-v2-item-content" class="capitalize">
+                        {value ?? language.t("common.default")}
+                      </span>
+                      <span
+                        data-slot="menu-v2-item-indicator"
+                        data-checked={controller.variant(item()) === value ? "" : undefined}
+                      >
+                        <Icon name="check" />
+                      </span>
+                    </div>
+                  )}
+                </For>
+                <div data-slot="menu-v2-separator" role="separator" />
+                <div
+                  data-component="menu-v2-item"
+                  role="menuitem"
+                  data-highlighted={menu() === menuOptions(item()).length ? "" : undefined}
+                  onMouseEnter={() =>
+                    dispatch({ type: "menu.highlighted", index: menuOptions(item()).length, input: "pointer" })
+                  }
+                  onMouseLeave={() => dispatch({ type: "menu.highlighted", index: undefined, input: "pointer" })}
+                  onClick={() => toggleFavorite(item(), "pointer")}
+                >
+                  <span data-slot="menu-v2-item-content">
+                    {favorite(item()) ? language.t("dialog.model.unfavorite") : language.t("dialog.model.favorite")}
+                  </span>
+                  <Keybind keys={formatKeybindParts("mod+f", language.t)} variant="neutral" class="shrink-0" />
+                </div>
+                <div data-slot="menu-v2-separator" role="separator" />
+                {/* The full name, "Workspace / Provider", where a workspace badge tells the connections apart. */}
+                <ModelDetails
+                  model={item()}
+                  provider={labels.workspace(item().provider) ? item().provider.name : labels.name(item().provider)}
+                  compact
+                  standalone
+                />
+              </MenuScroll>
+            </div>
+          )}
+        </Show>
+      </div>
     </Dialog>
   )
 }
