@@ -1477,11 +1477,11 @@ describe("Automation", () => {
         const bad = (text: string) =>
           Effect.flip(automations.create({ sessionID, name: "bad", trigger: every("1 minute"), action: code(text) }))
         expect(yield* bad("// @input: x <<'EOF'\nunterminated")).toMatchObject({
-          reason: 'SyntaxError: input block "x" has no closing EOF line (line 1, col 1)',
+          reason: 'SyntaxError: input block "x" has no closing EOF line\n    at <program>:1:1',
         })
         expect(yield* bad("// @input: x <<'EOF'\ncat <<EOF\nEOF\necho done\nEOF\nreturn")).toMatchObject({
           reason:
-            "SyntaxError: Unexpected token. Code must be plain JavaScript written as a program body. (line 4, col 6). Line 5 equals the tag of the input block opened at line 1; if the block ended early before line 5, pick a tag the text doesn't contain.",
+            "SyntaxError: Unexpected token. Code must be plain JavaScript written as a program body. Line 5 equals the tag of the input block opened at line 1; if the block ended early before line 5, pick a tag the text doesn't contain.\n    at <program>:4:6",
         })
         // A tool call that would need approval, as text in a block: only running the program is asked for, once, and
         // the body never runs.
@@ -1532,7 +1532,7 @@ describe("Automation", () => {
             status: "active",
             runCount: 1,
             lastOutcome: "failed",
-            lastOutput: "Slack is down",
+            lastOutput: "Error: Slack is down\n    at <program>:1:17",
             state: { replies: 2 },
           })
           expect(iso(failed.nextDueAt)).toBe(new Date(minute * 60_000).toISOString())

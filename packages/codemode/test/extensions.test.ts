@@ -710,7 +710,7 @@ describe("host errors", () => {
       { retried: true },
       ["code", "errno", "path", "detail"],
       "Error: ENOENT: no such file or directory, open 'x'",
-      "Error: open failed",
+      "Error: open failed\n    at <program>:1:7",
     ])
   })
 
@@ -745,7 +745,7 @@ describe("host errors", () => {
     })
     expect(await value(`try { boom() } catch (e) { return e.status }`, target)).toBe(404)
     expect(reason.status).toBe(404)
-    expect((await failure(`await get()`, target)).message).toBe('Uncaught: {"status":404,"nested":{"a":1}}')
+    expect((await failure(`await get()`, target)).message).toBe('Uncaught {"status":404,"nested":{"a":1}}\n    at <program>:1:7')
   })
 })
 

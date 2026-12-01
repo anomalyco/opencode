@@ -1,6 +1,6 @@
 export * as CodeModeInputBlocks from "./input-blocks.js"
 
-import type { CodeMode } from "@opencode/codemode"
+import { CodeMode } from "@opencode/codemode"
 
 const OPENER = /^\/\/ @input: ([A-Za-z_$][\w$]*) <<'([A-Za-z_$][\w$]*)'$/
 
@@ -63,14 +63,18 @@ export function parse(source: string): Parsed {
 /** A program's parse failure, with a hint when an input block may have ended early. */
 export function explain(parsed: Extract<Parsed, { ok: true }>, error: CodeMode.Diagnostic): CodeMode.Diagnostic {
   if (error.kind !== "ParseError" || !parsed.collision) return error
+  // The hint goes after the error's text and before its `    at <program>:line:col` line, when it has one.
+  const at = error.message.indexOf("\n    at ")
+  const text = at === -1 ? error.message : error.message.slice(0, at)
   return {
     ...error,
-    message: `${error.message}. Line ${parsed.collision.line} equals the tag of the input block opened at line ${parsed.collision.opener}; if the block ended early before line ${parsed.collision.line}, pick a tag the text doesn't contain.`,
+    message: `${text}${text.endsWith(".") ? "" : "."} Line ${parsed.collision.line} equals the tag of the input block opened at line ${parsed.collision.opener}; if the block ended early before line ${parsed.collision.line}, pick a tag the text doesn't contain.${at === -1 ? "" : error.message.slice(at)}`,
   }
 }
 
 function diagnostic(line: number, message: string): CodeMode.Diagnostic {
-  return { kind: "ParseError", message: `SyntaxError: ${message} (line ${line}, col 1)`, location: { line, column: 1 } }
+  const location = { line, column: 1 }
+  return { kind: "ParseError", message: `SyntaxError: ${message}${CodeMode.formatLocation(location)}`, location }
 }
 
 function stripCR(line: string) {

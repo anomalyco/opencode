@@ -22,7 +22,8 @@ describe("CodeMode host failure boundary", () => {
 
     expect(result.ok ? undefined : result.error).toStrictEqual({
       kind: "ToolFailure",
-      message: "Authorized request was refused",
+      message: "Error: Authorized request was refused\n    at <program>:1:14",
+      location: { line: 1, column: 14 },
     })
   })
 
@@ -42,7 +43,7 @@ describe("CodeMode host failure boundary", () => {
       }).execute("try { await tools.host.call({}) } catch (e) { return e.stack }"),
     )
 
-    expect(result.ok ? result.value : undefined).toBe("Error: Authorized request was refused\n    at <program>:1:7")
+    expect(result.ok ? result.value : undefined).toBe("Error: Authorized request was refused\n    at <program>:1:13")
   })
 
   test("does not rewrite explicit tool failures", async () => {
@@ -57,7 +58,8 @@ describe("CodeMode host failure boundary", () => {
 
     expect(result.ok ? undefined : result.error).toStrictEqual({
       kind: "ToolFailure",
-      message: "File not found: /tmp/report.json",
+      message: "Error: File not found: /tmp/report.json\n    at <program>:1:14",
+      location: { line: 1, column: 14 },
     })
   })
 
@@ -83,6 +85,7 @@ describe("CodeMode host failure boundary", () => {
       expect(result.ok ? undefined : result.error).toStrictEqual({
         kind: "ToolFailure",
         message: expect.stringContaining("Connection refused"),
+        location: { line: 1, column: 14 },
       })
     }
   })
@@ -99,7 +102,8 @@ describe("CodeMode host failure boundary", () => {
 
     expect(result.ok ? undefined : result.error).toStrictEqual({
       kind: "InvalidToolOutput",
-      message: "Invalid output from tool 'host.call': SchemaError(Expected string\n  at [\"value\"])",
+      message: "Error: Invalid output from tool 'host.call': SchemaError(Expected string\n  at [\"value\"])\n    at <program>:1:14",
+      location: { line: 1, column: 14 },
     })
   })
 
@@ -125,7 +129,8 @@ describe("CodeMode host failure boundary", () => {
 
     expect(result.ok ? undefined : result.error).toStrictEqual({
       kind: "InvalidToolOutput",
-      message: "Invalid output from tool 'host.call': Error: Cannot enumerate output",
+      message: "Error: Invalid output from tool 'host.call': Error: Cannot enumerate output\n    at <program>:1:14",
+      location: { line: 1, column: 14 },
     })
   })
 
@@ -281,7 +286,11 @@ describe("CodeMode call hooks", () => {
     ).toMatchObject({ ok: true, value: [[true, "fetch is not allowed"], "ok"] })
     expect(await Effect.runPromise(runtime.execute(`await fetch("https://a.test/")`))).toMatchObject({
       ok: false,
-      error: { kind: "ExecutionFailure", message: "Error: fetch is not allowed" },
+      error: {
+        kind: "ExecutionFailure",
+        message: "Error: fetch is not allowed\n    at <program>:1:7",
+        location: { line: 1, column: 7 },
+      },
     })
     const refused = CodeMode.make({
       tools: {
@@ -301,7 +310,7 @@ describe("CodeMode call hooks", () => {
     ).toMatchObject({ ok: true, value: ["Error", "lookup is not allowed"], toolCalls: [{ name: "lookup" }] })
     expect(await Effect.runPromise(refused.execute(`await tools.lookup({})`))).toMatchObject({
       ok: false,
-      error: { kind: "ToolFailure", message: "lookup is not allowed" },
+      error: { kind: "ToolFailure", message: "Error: lookup is not allowed\n    at <program>:1:7" },
     })
   })
 
@@ -446,7 +455,7 @@ describe("CodeMode console capture", () => {
     )
 
     expect(result.ok ? undefined : result.logs).toStrictEqual(["before failure"])
-    expect(result.ok ? undefined : result.error.message).toBe("Error: boom")
+    expect(result.ok ? undefined : result.error.message).toBe("Error: boom\n    at <program>:3:15")
   })
 
   test("prints NaN and Infinity literally instead of the JSON null", async () => {
