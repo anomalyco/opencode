@@ -5,6 +5,7 @@ import { Deferred, Effect, Fiber } from "effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
+import { Watcher } from "@opencode/core/filesystem/watcher"
 import { LocationServiceMap } from "@opencode/core/location-services"
 import { Plugin } from "@opencode/core/plugin"
 import { SdkPlugins } from "@opencode/core/plugin/sdk"
@@ -23,7 +24,7 @@ import { testEffect } from "./lib/effect"
 const it = testEffect(
   AppNodeBuilder.build(
     LayerNode.group([Database.node, Bus.node, SdkPlugins.node, LocationServiceMap.node, Global.node]),
-    [Global.node.replace(tempGlobalLayer), offlineModels],
+    [Global.node.replace(tempGlobalLayer), Watcher.node.replace(Watcher.configured({ enabled: false })), offlineModels],
   ),
 )
 type ConfigInput = typeof Info.Encoded

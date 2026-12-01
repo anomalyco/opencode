@@ -30,6 +30,7 @@ import { Location } from "@opencode/core/location"
 import { LocationLifecycle } from "@opencode/core/location-lifecycle"
 import { Config } from "@opencode/core/config"
 import { LocationWatcher } from "@opencode/core/filesystem/location-watcher"
+import { Watcher } from "@opencode/core/filesystem/watcher"
 import { Plugin } from "@opencode/core/plugin"
 import { Model } from "@opencode/core/model"
 import { Project } from "@opencode/core/project"
@@ -54,6 +55,7 @@ import { makeLocationServiceMap } from "./fixture/location-service-map"
 const it = testEffect(
   AppNodeBuilder.build(LayerNode.group([Database.node, Bus.node, LocationServiceMap.node]), [
     Global.node.replace(tempGlobalLayer),
+    Watcher.node.replace(Watcher.configured({ enabled: false })),
     offlineModels,
   ]),
 )
@@ -170,6 +172,7 @@ describe("LocationServiceMap", () => {
           const finalized: number[] = []
           const layer = AppNodeBuilder.build(LayerNode.group([Database.node, Bus.node, LocationServiceMap.node]), [
             Global.node.replace(tempGlobalLayer),
+            Watcher.node.replace(Watcher.configured({ enabled: false })),
             offlineModels,
             LocationWatcher.node.replace(
               LocationWatcher.node.mapLayer((layer) =>
@@ -238,6 +241,7 @@ describe("LocationServiceMap", () => {
       const overlapped: boolean[] = []
       const layer = AppNodeBuilder.build(LayerNode.group([Database.node, Bus.node, LocationServiceMap.node]), [
         Global.node.replace(tempGlobalLayer),
+        Watcher.node.replace(Watcher.configured({ enabled: false })),
         offlineModels,
         LocationWatcher.node.replace(
           LocationWatcher.node.mapLayer((layer) =>

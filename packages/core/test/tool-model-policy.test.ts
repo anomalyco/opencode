@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Agent } from "@opencode/core/agent"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { Watcher } from "@opencode/core/filesystem/watcher"
 import { FileMutation } from "@opencode/core/file-mutation"
 import { FileWrite } from "@opencode/core/file-write"
 import { Flag } from "@opencode/core/flag"
@@ -107,6 +108,7 @@ const makeContextLayer = (overrides: string | undefined) =>
     PluginTestLayer,
     AppNodeBuilder.build(LayerNode.group([SessionContext.node, FileMutation.node, FileWrite.node, Formatter.node]), [
       Location.node.replace(Location.boundNode({ directory: AbsolutePath.make("/project") })),
+      Watcher.node.replace(Watcher.configured({ enabled: false })),
       Mcp.node.replace(
         Layer.mock(Mcp.Service, {
           awaitStartup: () => Effect.void,

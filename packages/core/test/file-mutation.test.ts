@@ -8,6 +8,7 @@ import { FileMutation } from "@opencode/core/file-mutation"
 import { Environment } from "@opencode/core/environment/index"
 import { Location } from "@opencode/core/location"
 import { FileAccess } from "@opencode/core/file-access"
+import { Watcher } from "@opencode/core/filesystem/watcher"
 import { Permission } from "@opencode/core/permission"
 import { AbsolutePath } from "@opencode/core/schema"
 import { type EnvironmentFilesTransform, transformEnvironmentFiles } from "./fixture/environment"
@@ -23,6 +24,7 @@ function mutationLayer(directory: string, transformFiles: EnvironmentFilesTransf
   )
   return AppNodeBuilder.build(LayerNode.group([FileAccess.node, FileMutation.node]), [
     Location.node.replace(activeLocation),
+    Watcher.node.replace(Watcher.configured({ enabled: false })),
     Permission.node.replace(permissionLayer()),
     Environment.node.replace(transformEnvironmentFiles(transformFiles)),
   ])

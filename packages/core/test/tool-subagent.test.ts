@@ -13,6 +13,7 @@ import { makeGlobalNode, makeLocationNode } from "@opencode/util/effect/app-node
 import { Database } from "@opencode/core/database/database"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
+import { Watcher } from "@opencode/core/filesystem/watcher"
 import { Location } from "@opencode/core/location"
 import { Model } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
@@ -148,6 +149,7 @@ const nodes = LayerNode.group([
 const replacements = [
   SessionExecution.node.replace(executionNode),
   Global.node.replace(tempGlobalLayer),
+  Watcher.node.replace(Watcher.configured({ enabled: false })),
   offlineModels,
 ] satisfies LayerNode.Replacements
 const productionIt = testEffect(AppNodeBuilder.build(nodes, replacements))
@@ -160,6 +162,7 @@ const completionIt = testEffect(
     completionLLM,
     AppNodeBuilder.build(LayerNode.group([nodes, SessionRestart.node, KV.node]), [
       Global.node.replace(tempGlobalLayer),
+      Watcher.node.replace(Watcher.configured({ enabled: false })),
       offlineModels,
       PluginSupervisor.node.replace(subagentPluginSupervisor),
       LayerNodePlatform.llmClient.replace(completionLLM),

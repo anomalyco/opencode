@@ -9,6 +9,7 @@ import { Environments } from "@opencode/core/environment/environments"
 import { WorkspaceConnector } from "@opencode/core/environment/workspace-connector"
 import { Environment, makeMemoryDriver } from "@opencode/core/environment/index"
 import { FileAccess } from "@opencode/core/file-access"
+import { Watcher } from "@opencode/core/filesystem/watcher"
 import { Flag } from "@opencode/core/flag"
 import { Location } from "@opencode/core/location"
 import { Machines } from "@opencode/core/machine/machines"
@@ -102,6 +103,7 @@ const buildLayer = (options: {
           tmp: options.dataDirectory ?? options.directory,
         }),
       ),
+      Watcher.node.replace(Watcher.configured({ enabled: false })),
       Flag.node.replace(Flag.testLayer([], { overrides: options.machinesFlag === false ? "-machines" : "machines" })),
       Permission.node.replace(
         Layer.mock(Permission.Service, {

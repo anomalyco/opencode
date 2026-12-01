@@ -5,6 +5,7 @@ import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { Watcher } from "@opencode/core/filesystem/watcher"
 import { llmClient } from "@opencode/core/effect/app-node-platform"
 import { Instructions } from "@opencode/core/instructions/index"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
@@ -46,6 +47,7 @@ const it = testEffect(
     [
       Bus.node.replace(Bus.configured({ persist: true })),
       Location.node.replace(Location.boundNode({ directory: AbsolutePath.make("/project") })),
+      Watcher.node.replace(Watcher.configured({ enabled: false })),
     ],
   ),
 )

@@ -35,6 +35,7 @@ import { Tool } from "@opencode/core/tool"
 import { Config } from "@opencode/core/config"
 import { Environment } from "@opencode/core/environment/index"
 import { FileAccess } from "@opencode/core/file-access"
+import { Watcher } from "@opencode/core/filesystem/watcher"
 import { Flag } from "@opencode/core/flag"
 import { Model } from "@opencode/core/model"
 import { Permission } from "@opencode/core/permission"
@@ -173,6 +174,7 @@ const boot = (
       AppNodeBuilder.build(nodes, [
         Database.node.replace(Database.configured({ path: input.database })),
         Global.node.replace(Layer.succeedContext(input.global)),
+        Watcher.node.replace(Watcher.configured({ enabled: false })),
         offlineModels,
         PluginSupervisor.node.replace(pluginSupervisor),
         LayerNodePlatform.llmClient.replace(Layer.succeedContext(input.llm)),

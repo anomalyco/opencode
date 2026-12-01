@@ -6,6 +6,7 @@ import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { Watcher } from "@opencode/core/filesystem/watcher"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { LocationLifecycle } from "@opencode/core/location-lifecycle"
 import { LocationActivity } from "@opencode/core/location-activity"
@@ -51,6 +52,7 @@ const it = testEffect(
     ]),
     [
       Bus.node.replace(Bus.configured({ persist: true })),
+      Watcher.node.replace(Watcher.configured({ enabled: false })),
       offlineModels,
       PluginSupervisor.node.replace(Layer.empty),
       Mcp.node.replace(
