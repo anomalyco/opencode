@@ -2,12 +2,12 @@
   "generated_at": "2026-12-01",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "c0f4b80323f7a146c893fa8a969bb14bce9929e3",
+  "upstream_head": "d69ee1e8c3570ec7a86cb30197dc1c3e1eb53fc6",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "92090b8dc8",
-  "post_1114_commit_count": 1014,
-  "post_1114_in_ledger": 365,
+  "rune_desktop_head": "841325f784",
+  "post_1114_commit_count": 1015,
+  "post_1114_in_ledger": 366,
   "post_1114_skipped": 649,
   "post_1114_skipped_breakdown": {
     "test-only": 45,
@@ -18,10 +18,10 @@
     "server-core-ai-codemode-internal": 392
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 386,
+  "total_ledger_rows": 387,
   "status_counts": {
     "have it": 284,
-    "not applicable": 100,
+    "not applicable": 101,
     "differs on purpose": 1,
     "partly": 1,
     "missing": 0
@@ -9834,6 +9834,27 @@
         "apps/desktop/src/session/inbox/{cutoff,mod,model,order}.rs"
       ],
       "status_evidence": "PR #1983 (dev 92090b8dc8) ports reconcile/reconcile_app/for_server/passes/archived_passes in apps/desktop/src/session/inbox/cutoff.rs, ServerScope-keyed sidebar.inbox.serverCutoffs persistence in features/restore/src/{state,persist,lib}.rs, hydration sync and settled/archived cutoff filtering in model.rs, and inbox_order_key hashing in order.rs.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-366",
+      "window": "post-1120",
+      "pr": 67496,
+      "sha": "d69ee1e8c3",
+      "title": "fix(session-ui): keep the quotes story background under every case",
+      "merged": "2026-12-01",
+      "packages": [
+        "session-ui"
+      ],
+      "main_files": [
+        "packages/session-ui/src/message/user-message-quotes.lab.tsx"
+      ],
+      "summary": "Adds shrink-0 to the <section data-story-page> wrapper in packages/session-ui/src/message/user-message-quotes.lab.tsx so the web Lab story background does not shrink vertically under tall cases.",
+      "size": "XS",
+      "status": "not applicable",
+      "status_evidence": "Not applicable to Rune desktop: 1-line CSS change (+shrink-0 on line 658) inside packages/session-ui/src/message/user-message-quotes.lab.tsx (web Lab story harness Page wrapper only; 0 production session-ui files touched, 0 matching Rune desktop story). Awaiting independent hunk verification.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
