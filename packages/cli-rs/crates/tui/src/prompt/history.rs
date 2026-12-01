@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use opencode_api::generated::SessionID;
 use opencode_local::jsonl::{self, empty_prompt};
 use opencode_local::serial::Serial;
 use opentui::native::EditorQuery;
@@ -45,13 +46,25 @@ impl History {
         Self { memory, file: Some((state, writer)) }
     }
 
-    pub fn step(&self, cursor: &Cursor, direction: i64, input: &str, current: impl FnOnce() -> Value) -> Option<Value> {
+    /// `move` in the composer of `session`, or of home (`None`), which walks every session's entries.
+    pub fn step(
+        &self,
+        session: Option<&SessionID>,
+        cursor: &Cursor,
+        direction: i64,
+        input: &str,
+        current: impl FnOnce() -> Value,
+    ) -> Option<Value> {
         let memory = self.memory.lock().ok()?;
-        cursor.step(memory.history.entries(), direction, input, current)
+        cursor.step(&memory.history.entries(session.map(SessionID::as_str)), direction, input, current)
     }
 
-    /// `append(entry)`: in memory at once, and written after the load and every earlier entry.
-    pub fn append(&self, _app: &App, entry: Value) {
+    /// `append(target, entry)`: records `entry` under the session `target`, which for a home submit is the session
+    /// it creates. In memory at once, and written after the load and every earlier entry.
+    pub fn append(&self, _app: &App, target: Option<&SessionID>, mut entry: Value) {
+        if let (Some(target), Some(fields)) = (target, entry.as_object_mut()) {
+            fields.insert("sessionID".into(), Value::String(target.0.clone()));
+        }
         let Ok(mut memory) = self.memory.lock() else { return };
         let added = memory.history.append(entry.clone());
         if let Some(early) = memory.early.as_mut().filter(|_| added) {
@@ -79,7 +92,7 @@ impl Cursor {
         self.draft.take();
     }
 
-    fn step(&self, entries: &[Value], direction: i64, input: &str, current: impl FnOnce() -> Value) -> Option<Value> {
+    fn step(&self, entries: &[&Value], direction: i64, input: &str, current: impl FnOnce() -> Value) -> Option<Value> {
         let index = self.index.get();
         let next = index + direction;
         if next < -(entries.len() as i64) || next > 0 {
@@ -100,15 +113,16 @@ impl Cursor {
         }
         let mut prompt = empty_prompt();
         if let (Some(prompt), Some(Value::Object(entry))) = (prompt.as_object_mut(), at(entries, next)) {
-            prompt.extend(entry.clone());
+            let fields = entry.iter().filter(|(key, _)| *key != "sessionID");
+            prompt.extend(fields.map(|(key, value)| (key.clone(), value.clone())));
         }
         Some(prompt)
     }
 }
 
 /// `entries.at(index)` for a negative `index`.
-fn at(entries: &[Value], index: i64) -> Option<&Value> {
-    entries.get(entries.len().checked_sub(index.unsigned_abs() as usize)?)
+fn at<'a>(entries: &[&'a Value], index: i64) -> Option<&'a Value> {
+    entries.get(entries.len().checked_sub(index.unsigned_abs() as usize)?).copied()
 }
 
 pub fn previous(prompt: &Inner, history: &History) -> bool {
@@ -121,7 +135,10 @@ pub fn previous(prompt: &Inner, history: &History) -> bool {
         textarea.perform(EditorAction::MoveUp);
         return true;
     }
-    let Some(item) = history.step(&prompt.history, -1, &textarea.text(), || prompt.snapshot()) else { return false };
+    let Some(item) = history.step(prompt.session.as_ref(), &prompt.history, -1, &textarea.text(), || prompt.snapshot())
+    else {
+        return false;
+    };
     prompt.restore(item);
     textarea.set_cursor_offset(0);
     true
@@ -138,7 +155,10 @@ pub fn next(prompt: &Inner, history: &History) -> bool {
         textarea.perform(EditorAction::MoveDown);
         return true;
     }
-    let Some(item) = history.step(&prompt.history, 1, &textarea.text(), || prompt.snapshot()) else { return false };
+    let Some(item) = history.step(prompt.session.as_ref(), &prompt.history, 1, &textarea.text(), || prompt.snapshot())
+    else {
+        return false;
+    };
     prompt.restore(item);
     textarea.set_cursor_offset(prompt.text_end());
     true

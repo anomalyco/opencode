@@ -25,13 +25,14 @@ export function countWrites(names: ("writeFile" | "appendFile")[]) {
 }
 
 // Renders the provider `provider` of the TUI module `module` under `TuiPathsProvider`, and returns what its hook
-// `hook` gives inside it.
+// `hook` gives inside it, called with `args`.
 export async function mount<T>(
   root: string,
   module: string,
   provider: string,
   hook: string,
   paths: { cwd: string; home: string; state: string; worktree: string },
+  args: unknown[] = [],
 ) {
   const load = (spec: string) => import(Bun.resolveSync(spec, `${root}/packages/tui/src`))
   const tui = `${root}/packages/tui`
@@ -46,7 +47,7 @@ export async function mount<T>(
       get children() {
         return createComponent(loaded[provider], {
           get children() {
-            value = loaded[hook]()
+            value = loaded[hook](...args)
             return undefined
           },
         })

@@ -1,6 +1,7 @@
 //! Prompt history, stash and frecency files have other writers that do not take our locks. Append on save, trim only
 //! on load and base rewrites on the current file, never a cached copy. Keep unknown prompt fields.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -13,6 +14,7 @@ use crate::jsonc;
 use crate::lock;
 
 pub const MAX_HISTORY_ENTRIES: usize = 50;
+pub const MAX_STORED_HISTORY_ENTRIES: usize = 200;
 pub const MAX_STASH_ENTRIES: usize = 50;
 pub const MAX_FRECENCY_ENTRIES: usize = 1000;
 
@@ -94,7 +96,29 @@ fn append_text(file: &Path, text: &str) -> io::Result<()> {
 
 /// `parsePromptHistory`.
 pub fn parse_history(text: &str) -> Vec<Value> {
-    last(lines(text).filter(is_prompt).collect(), MAX_HISTORY_ENTRIES)
+    trim_history(lines(text).filter(is_prompt).collect())
+}
+
+/// The session a history entry was sent to. Home composer drafts and older entries have none.
+fn session(entry: &Value) -> Option<&str> {
+    entry.get("sessionID").and_then(Value::as_str)
+}
+
+/// `trimPromptHistory`. Capping per session keeps a busy session from evicting the entries another session recalls.
+fn trim_history(mut entries: Vec<Value>) -> Vec<Value> {
+    let mut counts = HashMap::new();
+    entries.reverse();
+    let mut kept: Vec<Value> = entries
+        .into_iter()
+        .filter(|entry| {
+            let count = counts.entry(session(entry).map(str::to_owned)).or_insert(0);
+            *count += 1;
+            *count <= MAX_HISTORY_ENTRIES
+        })
+        .take(MAX_STORED_HISTORY_ENTRIES)
+        .collect();
+    kept.reverse();
+    kept
 }
 
 /// `usePromptHistory`: the prompt history and its cursor, in memory. [`save_history`] writes an
@@ -122,30 +146,35 @@ impl History {
         Self { entries: parse_history(&crate::read_lossy(&file).unwrap_or_default()) }
     }
 
-    pub fn entries(&self) -> &[Value] {
-        &self.entries
+    /// `entries(sessionID)`: a session recalls only its own entries; the home composer (`None`) recalls every
+    /// session's.
+    pub fn entries(&self, session_id: Option<&str>) -> Vec<&Value> {
+        self.entries.iter().filter(|entry| session_id.is_none() || session(entry) == session_id).collect()
     }
 
-    /// `append(item)` in memory: skips a repeat of the last entry and trims to the limit. Returns whether the
-    /// entry is new, so the caller saves it. Each prompt keeps its own place in the entries.
+    /// `append(sessionID, item)` in memory, for an entry that carries its `sessionID`: skips a repeat of the
+    /// session's last entry and trims to the limits. Returns whether the entry is new, so the caller saves it.
+    /// Each prompt keeps its own place in the entries.
     pub fn append(&mut self, entry: Value) -> bool {
-        if self.entries.last().is_some_and(|previous| jsonc::stringify(previous) == jsonc::stringify(&entry)) {
+        let previous = self.entries.iter().rfind(|previous| session(previous) == session(&entry));
+        if previous.is_some_and(|previous| jsonc::stringify(previous) == jsonc::stringify(&entry)) {
             return false;
         }
         self.entries.push(entry);
-        self.entries = last(std::mem::take(&mut self.entries), MAX_HISTORY_ENTRIES);
+        self.entries = trim_history(std::mem::take(&mut self.entries));
         true
     }
 }
 
-/// `append(item)`'s write, under the `Flock` lock in `<state>/locks`: skips a repeat of the file's last
-/// entry, else appends the line. It never rewrites the file, because the TypeScript TUI appends without
-/// the lock and a rename can drop a line it is writing; [`History::load`] trims the file instead.
+/// `append(sessionID, item)`'s write, under the `Flock` lock in `<state>/locks`: skips a repeat of the file's
+/// last entry of the same session, else appends the line. It never rewrites the file, because the TypeScript TUI
+/// appends without the lock and a rename can drop a line it is writing; [`History::load`] trims the file instead.
 pub fn save_history(state: &Path, entry: &Value) -> Result<(), lock::Error> {
     let file = history_file(state);
     let line = jsonc::stringify(entry);
     with_lock(state, &file, || {
-        let previous = last_line(&file, TAIL_CHUNK, |entry| is_prompt(&entry).then_some(entry)).ok().flatten();
+        let same = |line: Value| (is_prompt(&line) && session(&line) == session(entry)).then_some(line);
+        let previous = last_line(&file, TAIL_CHUNK, same).ok().flatten();
         let repeat = previous.is_some_and(|previous| jsonc::stringify(&previous) == line);
         if !repeat {
             append_text(&file, &(line.clone() + "\n"))?;
@@ -467,11 +496,81 @@ mod tests {
         assert_eq!(fs::read_to_string(&file).unwrap(), "{\"text\":\"a\",\"pasted\":[]}\n");
         assert!(history.append(prompt("b")));
         assert!(!history.append(prompt("b")));
-        assert_eq!(history.entries(), [json!({"text": "a", "pasted": []}), prompt("b")]);
+        assert_eq!(history.entries(None), [&json!({"text": "a", "pasted": []}), &prompt("b")]);
         for index in 0..60 {
             history.append(prompt(&index.to_string()));
         }
-        assert_eq!(history.entries().len(), MAX_HISTORY_ENTRIES);
+        assert_eq!(history.entries(None).len(), MAX_HISTORY_ENTRIES);
+    }
+
+    fn sent(text: &str, session: &str) -> Value {
+        json!({"text": text, "pasted": [], "sessionID": session})
+    }
+
+    fn texts<'a>(entries: impl IntoIterator<Item = &'a Value>) -> Vec<&'a str> {
+        entries.into_iter().filter_map(|entry| entry["text"].as_str()).collect()
+    }
+
+    #[test]
+    fn a_session_recalls_its_own_entries_and_home_recalls_every_one() {
+        let mut history = History::default();
+        history.append(sent("a-one", "ses_a"));
+        history.append(sent("b-one", "ses_b"));
+        history.append(prompt("home"));
+        history.append(sent("a-two", "ses_a"));
+        assert_eq!(texts(history.entries(Some("ses_a"))), ["a-one", "a-two"]);
+        assert_eq!(texts(history.entries(Some("ses_b"))), ["b-one"]);
+        assert_eq!(texts(history.entries(None)), ["a-one", "b-one", "home", "a-two"]);
+    }
+
+    #[test]
+    fn a_repeat_is_skipped_only_within_its_session() {
+        let mut history = History::default();
+        assert!(history.append(sent("sent", "ses_a")));
+        assert!(history.append(sent("sent", "ses_b")));
+        assert!(!history.append(sent("sent", "ses_a")));
+        assert!(history.append(prompt("sent")));
+        assert_eq!(history.entries(None).len(), 3);
+    }
+
+    #[test]
+    fn a_busy_session_does_not_evict_another_sessions_entries() {
+        let mut history = History::default();
+        history.append(sent("a-only", "ses_a"));
+        for index in 0..MAX_HISTORY_ENTRIES + 5 {
+            history.append(sent(&format!("b-{index}"), "ses_b"));
+        }
+        assert_eq!(texts(history.entries(Some("ses_a"))), ["a-only"]);
+        let busy = texts(history.entries(Some("ses_b")));
+        assert_eq!((busy.len(), busy[0]), (MAX_HISTORY_ENTRIES, "b-5"));
+    }
+
+    #[test]
+    fn retention_keeps_each_sessions_newest_within_the_stored_limit() {
+        let sessions = MAX_STORED_HISTORY_ENTRIES / MAX_HISTORY_ENTRIES + 1;
+        let text: String = (0..sessions)
+            .flat_map(|session| {
+                (0..=MAX_HISTORY_ENTRIES)
+                    .map(move |index| jsonc::stringify(&sent(&format!("{session}-{index}"), &format!("ses_{session}"))))
+            })
+            .map(|line| line + "\n")
+            .collect();
+        let result = parse_history(&text);
+        assert_eq!(result.len(), MAX_STORED_HISTORY_ENTRIES);
+        assert_eq!(result[0], sent("1-1", "ses_1"));
+        let newest = sessions - 1;
+        assert_eq!(result.last(), Some(&sent(&format!("{newest}-{MAX_HISTORY_ENTRIES}"), &format!("ses_{newest}"))));
+        assert_eq!(result.iter().filter(|entry| entry["sessionID"] == "ses_1").count(), MAX_HISTORY_ENTRIES);
+    }
+
+    #[test]
+    fn a_save_skips_a_repeat_of_its_sessions_last_line() {
+        let state = opencode_util::temp::tempdir().unwrap();
+        for entry in [sent("sent", "ses_a"), sent("other", "ses_b"), sent("sent", "ses_a"), prompt("sent")] {
+            save_history(state.path(), &entry).unwrap();
+        }
+        let saved = parse_history(&fs::read_to_string(state.path().join("prompt-history.jsonl")).unwrap());
+        assert_eq!(saved, [sent("sent", "ses_a"), sent("other", "ses_b"), prompt("sent")]);
     }
 
     #[test]

@@ -612,7 +612,7 @@ impl Inner {
             .any(|key| prompt.get(*key).and_then(Value::as_array).is_some_and(|items| !items.is_empty()));
         let text = prompt.get("text").and_then(Value::as_str).unwrap_or_default();
         if text.trim().chars().count() >= CLEAR_RETENTION_CHARS || rich {
-            tui.prompt.history.append(&tui.app, prompt);
+            tui.prompt.history.append(&tui.app, self.session.as_ref(), prompt);
         }
         self.reset();
     }

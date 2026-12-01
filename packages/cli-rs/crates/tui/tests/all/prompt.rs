@@ -300,8 +300,8 @@ fn history_steps_through_submitted_prompts_and_is_written_as_typescript_writes_i
     let history = setup.wait_history(2);
     assert_eq!(
         history,
-        "{\"text\":\"first\",\"files\":[],\"agents\":[],\"skills\":[],\"pasted\":[],\"mode\":\"normal\"}\n\
-         {\"text\":\"second\",\"files\":[],\"agents\":[],\"skills\":[],\"pasted\":[],\"mode\":\"normal\"}\n"
+        "{\"text\":\"first\",\"files\":[],\"agents\":[],\"skills\":[],\"pasted\":[],\"mode\":\"normal\",\"sessionID\":\"ses_a\"}\n\
+         {\"text\":\"second\",\"files\":[],\"agents\":[],\"skills\":[],\"pasted\":[],\"mode\":\"normal\",\"sessionID\":\"ses_a\"}\n"
     );
 
     setup.app.press("up");
@@ -461,7 +461,7 @@ fn shell_mode_runs_the_command_and_its_keys_leave_it() {
     assert!(setup.requests("POST", "/prompt").is_empty());
     setup.wait_for("Build");
     let history = setup.wait_history(1);
-    assert!(history.ends_with("\"mode\":\"shell\"}\n"), "{history}");
+    assert!(history.ends_with("\"mode\":\"shell\",\"sessionID\":\"ses_a\"}\n"), "{history}");
     // Up restores the entry in shell mode.
     setup.app.press("up");
     assert_eq!(setup.textarea().text(), "ls -la");
@@ -480,9 +480,47 @@ fn ctrl_c_clears_then_exits_and_long_prompts_go_to_history() {
     setup.app.press("ctrl+c");
     let history = setup.wait_history(1);
     assert!(history.contains("a prompt long enough to keep"), "{history}");
+    assert!(history.ends_with("\"sessionID\":\"ses_a\"}\n"), "{history}");
     assert!(!history.contains("short"), "{history}");
     setup.app.press("ctrl+c");
     assert!(setup.app.app().is_quitting());
+}
+
+/// A session's Up recalls only the prompts sent to it, including the home submit that created it; home recalls every
+/// session's.
+#[test]
+fn a_session_recalls_only_its_own_prompts_while_home_recalls_every_sessions() {
+    let home = opencode_util::temp::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("state")).unwrap();
+    let elsewhere = "{\"text\":\"elsewhere\",\"pasted\":[],\"sessionID\":\"ses_other\"}\n";
+    std::fs::write(home.path().join("state/prompt-history.jsonl"), elsewhere).unwrap();
+    let setup = Setup::with_home(Route::Home, home);
+    setup.ready();
+    setup.app.type_text("hello");
+    setup.app.press("return");
+    let created = setup.wait_request("POST", "/api/session", 1);
+    let id = created.iter().find_map(|body| body["id"].as_str()).unwrap().to_owned();
+    let history = setup.wait_history(2);
+    let sent = json!({
+        "text": "hello", "files": [], "agents": [], "skills": [], "pasted": [], "mode": "normal", "sessionID": id,
+    });
+    assert!(history.ends_with(&format!("{sent}\n")), "{history}");
+    let route = Route::Session { id: SessionID(id) };
+    setup.wait("the new session's composer", || {
+        *setup.tui.route() == route
+            && setup.app.app().focused().is_some_and(|widget| widget.id() == setup.textarea().id())
+    });
+    setup.app.press("up");
+    assert_eq!(setup.textarea().text(), "hello");
+    setup.app.press("up");
+    assert_eq!(setup.textarea().text(), "hello");
+
+    setup.tui.navigate(Route::Home);
+    setup.wait_for("█▀▀█");
+    setup.app.press("up");
+    assert_eq!(setup.textarea().text(), "hello");
+    setup.app.press("up");
+    assert_eq!(setup.textarea().text(), "elsewhere");
 }
 
 #[test]
@@ -637,7 +675,8 @@ fn an_early_enter_is_dropped_when_the_text_changes_before_the_catalog_loads() {
     assert_eq!(setup.textarea().text(), "Reply with ok");
 }
 
-/// Check history-file interoperability in both directions.
+/// Check history-file interoperability in both directions: each client recalls the other's entries in the session
+/// they were sent to, and only there.
 #[test]
 fn history_file_is_shared_with_typescript() {
     let Some(root) = support::ts_root() else { return };
@@ -651,30 +690,41 @@ fn history_file_is_shared_with_typescript() {
     setup.app.press("return");
     let rust = setup.wait_history(3);
     let state = setup._home.path().join("state");
+    let session = std::path::Path::new;
 
-    let entry =
-        json!({ "text": "from typescript", "files": [], "agents": [], "skills": [], "pasted": [], "mode": "normal" });
+    let elsewhere =
+        support::solid_oracle("E.2-history.ts", &root, &[&state, session("ses_other")], &json!([{ "move": [-1, ""] }]));
+    assert_eq!(elsewhere, json!([null]));
+    let prompt =
+        |text: &str| json!({ "text": text, "files": [], "agents": [], "skills": [], "pasted": [], "mode": "normal" });
+    let line = |text: &str, session: &str| {
+        let mut entry = prompt(text);
+        entry["sessionID"] = json!(session);
+        entry
+    };
     let moves = support::solid_oracle(
         "E.2-history.ts",
         &root,
-        &[&state],
+        &[&state, session("ses_a")],
         &json!([
             { "move": [-1, ""] },
             { "move": [-1, "second \"quoted\" ünïcode"] },
             { "move": [-1, "ls -la"] },
             { "move": [-1, "first"] },
-            { "append": entry },
+            { "append": prompt("from typescript"), "target": "ses_a" },
+            { "append": prompt("elsewhere"), "target": "ses_other" },
         ]),
     );
     assert_eq!(moves, json!(["second \"quoted\" ünïcode", "ls -la", "first", null]));
     let typescript = std::fs::read_to_string(state.join("prompt-history.jsonl")).unwrap();
-    assert_eq!(typescript, format!("{rust}{}\n", entry));
+    assert_eq!(typescript, format!("{rust}{}\n{}\n", line("from typescript", "ses_a"), line("elsewhere", "ses_other")));
 
     let home = opencode_util::temp::TempDir::new().unwrap();
     std::fs::create_dir_all(home.path().join("state")).unwrap();
     std::fs::copy(state.join("prompt-history.jsonl"), home.path().join("state/prompt-history.jsonl")).unwrap();
     let again = Setup::with_home(session_route(), home);
     again.ready();
+    // The newer entry TypeScript sent to `ses_other` is not recalled in `ses_a`.
     let loaded = again.app.wait_until(WAIT, || {
         again.app.press("up");
         let found = again.textarea().text() == "from typescript";
