@@ -136,6 +136,8 @@ const generalSchema = Persistence.struct({
   newTimeline: Persistence.optional(Schema.Boolean),
   // Flatten Code Mode scripts into native rows in the New timeline, off until it ships.
   newCodeModeTimeline: Persistence.optional(Schema.Boolean),
+  // A session's composer recalls only that session's prompts, off until it ships.
+  sessionHistory: Persistence.optional(Schema.Boolean),
   // Browser-style session tab grouping across vertical and horizontal tabs.
   tabGroups: Persistence.optional(Schema.Boolean),
   // One side panel open state for every session tab, instead of one per tab.
@@ -473,6 +475,10 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
         newCodeModeTimeline: withFallback(() => store.general?.newCodeModeTimeline, false),
         setNewCodeModeTimeline(value: boolean) {
           setStore("general", "newCodeModeTimeline", value)
+        },
+        sessionHistory: withFallback(() => store.general?.sessionHistory, false),
+        setSessionHistory(value: boolean) {
+          setStore("general", "sessionHistory", value)
         },
         tabGroups: withFallback(
           () => store.general?.tabGroups,

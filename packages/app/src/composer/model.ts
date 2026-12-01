@@ -27,6 +27,7 @@ import { parseSessionMention } from "@opencode/util/session-mention"
 import { createKnownServerSessions, createServerSessionEntries } from "@/shell/commands/palette"
 import { rankSessionTitle } from "./session-match"
 import { useTabs } from "@/shell/tabs/tabs"
+import { useSettings } from "@/settings/model"
 import type { ComposerAdapter, ComposerControls, ComposerQueue } from "./adapter"
 import { isAttachment } from "./prompt-parts"
 import { isCommentItem } from "./state"
@@ -66,6 +67,7 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
   const platform = usePlatform()
   const serverSDK = useServerSDK()
   const tabs = useTabs()
+  const settings = useSettings()
   const prompt = adapter.state
   // Editor actions write the captured store directly, rather than going through the context methods.
   createEffect(
@@ -362,7 +364,10 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
     history: {
       entries: (mode) =>
         history
-          .entries(mode, adapter.kind === "active-session" ? adapter.session().id : undefined)
+          .entries(
+            mode,
+            adapter.kind === "active-session" && settings.general.sessionHistory() ? adapter.session().id : undefined,
+          )
           .map((entry) => ({ prompt: entry.prompt, metadata: entry.comments })),
       capture: historyComments,
       // SAFETY: `entries` stores each entry's comments as its metadata, and the editor restores only metadata it read there.

@@ -1599,7 +1599,26 @@ test("a sent shell command returns the composer to prompt mode, and ! enters she
   await expect(scroll).toHaveText("Enter shell command… git status")
 })
 
-test("Up recalls only this session's prompts, and a new session's composer recalls every session's", async ({
+test("Up in a session's composer recalls every session's prompts while Session history is off", async ({ page }) => {
+  const { editor } = await openSession(page, {
+    name: "SharedHistory",
+    sessions: [
+      { id: "ses_shared_a", title: "Shared A" },
+      { id: "ses_shared_b", title: "Shared B" },
+    ],
+  })
+
+  await editor.fill("Sent in A")
+  await editor.press("Enter")
+  await expect(editor).toBeEmpty()
+  await page.locator(`a[data-titlebar-tab-link][href="${sessionHref("ses_shared_b")}"]`).click()
+  await expectPath(page, sessionHref("ses_shared_b"))
+  await expect(editor).toBeEditable()
+  await editor.press("ArrowUp")
+  await expect(editor).toHaveText("Sent in A")
+})
+
+test("with Session history on, Up recalls only this session's prompts, and a new session's composer every session's", async ({
   page,
 }) => {
   const prompts: string[] = []
@@ -1612,7 +1631,10 @@ test("Up recalls only this session's prompts, and a new session's composer recal
       { id: "ses_history_a", title: "History A" },
       { id: "ses_history_b", title: "History B" },
     ],
-    seed: { tabs: ["ses_history_a", "ses_history_b", { draft: "draft_history", directory }] },
+    seed: {
+      tabs: ["ses_history_a", "ses_history_b", { draft: "draft_history", directory }],
+      settings: { general: { sessionHistory: true } },
+    },
     onPrompt: (input) => void prompts.push(`${input.sessionID}: ${input.body.text}`),
     onSessionCreate: (body) => void created.push(String(body.id)),
   })
@@ -1643,6 +1665,11 @@ test("Up recalls only this session's prompts, and a new session's composer recal
   await expect(editor).toHaveText("Sent in B")
   await editor.press("ArrowUp")
   await expect(editor).toHaveText("Sent in A")
+  // A recall places its caret a frame later, which collapses a selection `fill` makes before then.
+  await editor.press("ArrowDown")
+  await expect(editor).toHaveText("Sent in B")
+  await editor.press("ArrowDown")
+  await expect(editor).toBeEmpty()
 
   await editor.fill("Sent in a new session")
   await editor.press("Enter")

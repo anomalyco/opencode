@@ -57,7 +57,7 @@ describe("Composer history", () => {
     expect(prependHistoryEntry(other, text("hello"), [], "ses_a")).toBe(other)
   })
 
-  test("a session's composer recalls only its own prompts, and a new session's composer every session's", () => {
+  test("the entries recalled for a session are only its own, and without a session every session's", () => {
     const legacy = { prompt: text("sent before entries named their session"), comments: [] }
 
     const entries = send(

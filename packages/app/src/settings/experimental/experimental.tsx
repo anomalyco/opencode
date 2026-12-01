@@ -86,6 +86,20 @@ export const SettingsExperimental: Component = () => {
                 </Switch>
               </div>
             </SettingsRow>
+            <SettingsRow
+              title={language.t("settings.experimental.row.sessionHistory.title")}
+              description={language.t("settings.experimental.row.sessionHistory.description")}
+            >
+              <div data-action="settings-session-history">
+                <Switch
+                  checked={settings.general.sessionHistory()}
+                  onChange={(checked) => settings.general.setSessionHistory(checked)}
+                  hideLabel
+                >
+                  {language.t("settings.experimental.row.sessionHistory.title")}
+                </Switch>
+              </div>
+            </SettingsRow>
             <Show when={settings.general.questionComposerAvailable}>
               <SettingsRow
                 title={language.t("settings.experimental.row.questionComposer.title")}

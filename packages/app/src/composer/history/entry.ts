@@ -16,7 +16,7 @@ const MAX_HISTORY = 200
 
 export type PromptHistoryStoredEntry = PromptHistoryEntry
 
-/** The entries a composer recalls: its session's, or every session's while its session does not exist yet. */
+/** The entries a composer recalls: one session's, or every session's without `sessionID`. */
 export function sessionHistoryEntries(entries: PromptHistoryStoredEntry[], sessionID: string | undefined) {
   if (sessionID === undefined) return entries
 
