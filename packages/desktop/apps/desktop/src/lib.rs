@@ -419,7 +419,7 @@ pub fn run_native() {
         office::engine::set_home(engine);
     }
     // Drive's run has no window: none of a window launch's platform hooks (the Mac app's launch,
-    // the notification identity, the GPU warm-up, the app icon) apply.
+    // the notification identity, the GPU/font warm-ups, the app icon) apply.
     if drive {
         return launch::drive::run();
     }
@@ -430,6 +430,10 @@ pub fn run_native() {
     // on a below-normal thread once it's on screen, then hands over. Warming the GPU here put its
     // driver loads beside the launch's: the first frame came 8 ms and the first input 15 ms later
     // (p50, visible desktop), for a hand-over ~50 ms sooner that nobody sees.
+    // Linux: warms fontconfig's shared collection and common fallback families (symbols, emoji,
+    // CJK, monospace) on a background thread before the first frame so live layouts hit memory
+    // instead of falling back asynchronously. No-op on macOS and Windows.
+    telemetry::startup("launch.fonts", rune::text::prewarm_system_fonts);
     telemetry::startup("launch.icon", launch::apply_app_icon);
     let diagnostics = diagnostics::Diagnostics::default();
     if !headless() {
