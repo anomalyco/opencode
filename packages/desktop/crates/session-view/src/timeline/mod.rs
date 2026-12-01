@@ -75,10 +75,10 @@ pub enum RowContent {
     /// `sources`: it leads with the Sources chip, read once here so its spacing (`rhythm`) and
     /// what it draws agree.
     TurnFooter { reply: Option<usize>, anchor: usize, interrupted: bool, sources: bool },
-    /// A prompt's images, and a tool's (by id, in messages `start..end`): built, and so
-    /// fetched and decoded, only when the row mounts.
+    /// A prompt's images, and a group's tool-result images (by tool call ids in `start..end`):
+    /// built, and so fetched and decoded, only when the row mounts.
     UserImages { id: String, pt: f32 },
-    ToolImages { start: usize, end: usize, tool: String },
+    ToolImages { start: usize, end: usize, tools: Vec<String> },
     /// Changed files: the run that ended at message `idle` (its idle marker), from prompt
     /// `from`, which changed `files`.
     /// `pt`: the room over Changed files (`pt-4`, less what the reply's footer leaves under it).
@@ -378,16 +378,7 @@ impl RowSpec {
             RowContent::TurnTail { run, reply, anchor, busy, tail } => col().w_full().pt(crate::line_reveal::room(s)).child(turn_tail(s, p, t, run, *reply, *anchor, *busy, *tail)),
             RowContent::TurnFooter { reply, anchor, interrupted, sources } => settled_tail(s, p, t, *reply, *anchor, *interrupted, *sources, reply.is_some() && latest_copy == *reply),
             RowContent::UserImages { id, pt } => attachments::view(s, p, id).map_or_else(col, |a| col().w_full().child(a)).pt(*pt),
-            RowContent::ToolImages { start, end, tool } => {
-                let files = t.messages[*start..*end].iter().find_map(|m| match m {
-                    Message::Assistant(a) => a.parts.iter().find_map(|part| match part {
-                        Part::Tool { id, files, .. } if id == tool => Some(files),
-                        _ => None,
-                    }),
-                    _ => None,
-                });
-                files.and_then(|f| crate::images::gallery(s, p, &format!("tool-images-{tool}"), f, false, 0.0, None)).unwrap_or_else(col).pt(16.0)
-            }
+            RowContent::ToolImages { start, end, tools } => attachments::tool_images(s, p, &t.messages[*start..*end], tools),
             RowContent::TurnText { message, part, live, pt } => match &t.messages[*message] {
                 Message::Assistant(a) => match &a.parts[*part] {
                     Part::Text { text: body } => return self.text_row(s, p, t, *message, *part, body, fade, *live, *pt, footer_text(t, *message, *part)),
@@ -741,15 +732,13 @@ pub fn turn_rows(out: &mut Vec<RowSpec>, steps: &[Entry], start: usize, end: usi
                 // An open group's steps arrive whole: as a streaming row, opening one paced its
                 // height at text-reveal speeds (seconds for a long group) and shutting snapped.
                 out.push(RowSpec { streaming: false, content, key, under: 0.0, divider: None });
-                // An image a tool returned shows even while its group is closed.
-                for st in &steps {
-                    if let Some(t) = st.tool_ref()
-                        && crate::images::shows(t.files)
-                    {
-                        let call_id = t.metadata["sourceCallID"].as_str().filter(|s| !s.is_empty()).unwrap_or(t.id);
-                        let content = RowContent::ToolImages { start, end, tool: call_id.to_owned() };
-                        out.push(RowSpec { key: format!("ti-{}", t.id), content, streaming: false, under: 0.0, divider: None });
-                    }
+                // A group shows all of its calls' images once in a single gallery below the group,
+                // open or closed (`context-group.tsx:370-373`, opencode#66430).
+                let tools = attachments::group_tool_image_ids(&steps);
+                if let Some(first) = tools.first() {
+                    let key = format!("ti-{first}");
+                    let content = RowContent::ToolImages { start, end, tools };
+                    out.push(RowSpec { key, content, streaming: false, under: 0.0, divider: None });
                 }
             }
             Block::Text { key, msg, part, live, .. } => {

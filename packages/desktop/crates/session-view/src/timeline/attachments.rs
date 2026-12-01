@@ -4,10 +4,11 @@
 //! then its own files: an image as a 132×88 thumbnail that opens the viewer, anything else as a
 //! card that shows the file. 8 apart, wrapping, flush right in the bubble's `min(82%, 64ch)`.
 
+use std::borrow::Cow;
 use std::path::Path;
 
-use opencode_kit::model::{self, Attachment};
-use rune::{El, FileDialogOptions, SurfaceFit, Tx, el, icon, row};
+use opencode_kit::model::{self, Attachment, Message, Part};
+use rune::{El, FileDialogOptions, SurfaceFit, Tx, col, el, icon, row};
 
 use crate::TimelineHost;
 use crate::composer::attachments::{card, type_label};
@@ -102,4 +103,54 @@ fn open<S: TimelineHost>(s: &mut S, f: &Attachment, tx: &mut Tx) {
             eprintln!("save attachment: {e}");
         }
     });
+}
+
+/// Unique source tool call IDs in a folded group whose results carry displayable images, in step
+/// order (`packages/session-ui/src/timeline-next/tools/context-group.tsx:370-373`).
+pub(super) fn group_tool_image_ids(steps: &[crate::turns::Step<'_>]) -> Vec<String> {
+    let mut tools = Vec::new();
+    for st in steps {
+        if let Some(t) = st.tool_ref()
+            && crate::images::shows(t.files)
+        {
+            let call_id = t.metadata["sourceCallID"].as_str().filter(|s| !s.is_empty()).unwrap_or(t.id);
+            if !tools.iter().any(|existing: &String| existing == call_id) {
+                tools.push(call_id.to_owned());
+            }
+        }
+    }
+    tools
+}
+
+/// One combined gallery for all image-returning tool calls in a group, placed `--timeline-gap-s`
+/// (16 pt) below the group row's 6 pt bottom overhang (`timeline-next.css:757-759`,
+/// `context-group.tsx:370-373`).
+pub(super) fn tool_images<S: TimelineHost>(s: &S, p: &Pal, messages: &[Message], tools: &[String]) -> El {
+    let find = |tool_id: &str| -> Option<&[Attachment]> {
+        messages.iter().find_map(|m| {
+            let step = match m {
+                Message::Assistant(a) => Some(a),
+                Message::Note { step, .. } => Some(&**step),
+                _ => None,
+            };
+            step?.parts.iter().find_map(|part| match part {
+                Part::Tool { id, files, .. } if id == tool_id => Some(files.as_slice()),
+                _ => None,
+            })
+        })
+    };
+    let files: Cow<'_, [Attachment]> = if let [only] = tools {
+        Cow::Borrowed(find(only).unwrap_or(&[]))
+    } else {
+        let mut combined = Vec::new();
+        for tool_id in tools {
+            if let Some(f) = find(tool_id) {
+                combined.extend(f.iter().cloned());
+            }
+        }
+        Cow::Owned(combined)
+    };
+    let key = tools.first().map_or_else(|| "tool-images".to_owned(), |id| format!("tool-images-{id}"));
+    crate::images::gallery(s, p, &key, &files, false, 0.0, None)
+        .map_or_else(col, |g| g.pt(super::rhythm::S - super::rhythm::LINE_INSET))
 }
