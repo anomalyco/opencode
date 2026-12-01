@@ -51,11 +51,13 @@ export const ModelsDevPlugin = define({
     // makes mutable copies, after provider configuration and access have been resolved.
     const state: {
       sparse: boolean
+      speeds: boolean
       headers: readonly ModelsDev.Header[]
       eager: readonly ModelsDev.Snapshot[]
       hydrated: Map<Provider.ID, readonly Model.Info[]>
     } = {
       sparse: false,
+      speeds: false,
       headers: [],
       eager: [],
       hydrated: new Map(),
@@ -80,11 +82,13 @@ export const ModelsDevPlugin = define({
         }),
       )
 
-    const load = Effect.fnUntraced(function* () {
+    const load = Effect.fnUntraced(function* (refreshed = false) {
+      const currentSpeeds = speeds()
       if (isSparse() && modelsDev.headers && modelsDev.models) {
-        const nextHeaders = filterHeaders(yield* modelsDev.headers())
+        const nextHeaders = filterHeaders(yield* modelsDev.headers(currentSpeeds))
+        if (!refreshed && state.sparse && nextHeaders === state.headers && currentSpeeds === state.speeds) return false
         const existingIDs = new Set(state.hydrated.keys())
-        const fetched = existingIDs.size > 0 ? yield* modelsDev.models(existingIDs, speeds()) : new Map()
+        const fetched = existingIDs.size > 0 ? yield* modelsDev.models(existingIDs, currentSpeeds) : new Map()
         const nextHydrated = new Map<Provider.ID, readonly Model.Info[]>()
         for (const id of existingIDs) {
           nextHydrated.set(id, filterModels(id, fetched.get(id) ?? []))
@@ -92,17 +96,20 @@ export const ModelsDevPlugin = define({
         const changed =
           !state.sparse ||
           nextHeaders !== state.headers ||
+          currentSpeeds !== state.speeds ||
           !sameHydrated(state.hydrated, nextHydrated)
         if (!changed) return false
         state.sparse = true
+        state.speeds = currentSpeeds
         state.headers = nextHeaders
         state.eager = []
         state.hydrated = nextHydrated
         return true
       }
-      const next = snapshots(yield* modelsDev.get(speeds()))
+      const next = snapshots(yield* modelsDev.get(currentSpeeds))
       if (!state.sparse && next === state.eager) return false
       state.sparse = false
+      state.speeds = currentSpeeds
       state.headers = next
       state.eager = next
       state.hydrated = new Map()
@@ -151,25 +158,26 @@ export const ModelsDevPlugin = define({
       }
     })
 
-    const refresh = load().pipe(
-      Effect.flatMap((changed) =>
-        changed ? ctx.integration.reload().pipe(Effect.andThen(ctx.provider.reload())) : Effect.void,
-      ),
-    )
+    const refresh = (refreshed = false) =>
+      load(refreshed).pipe(
+        Effect.flatMap((changed) =>
+          changed ? ctx.integration.reload().pipe(Effect.andThen(ctx.provider.reload())) : Effect.void,
+        ),
+      )
 
     yield* bus.subscribe(ModelsDev.Event.Refreshed).pipe(
-      Stream.runForEach(() => refresh),
+      Stream.runForEach(() => refresh(true)),
       Effect.forkScoped({ startImmediately: true }),
     )
     yield* flags.changes().pipe(
       Stream.filter((keys) => keys.has("model_speeds") || keys.has("models_dev_sparse")),
-      Stream.runForEach(() => refresh),
+      Stream.runForEach(() => refresh(false)),
       Effect.forkScoped({ startImmediately: true }),
     )
     // A refresh that landed between the initial read and the subscription above published
     // Refreshed to nobody here. On a cold cache that read served the bundled snapshot, so
     // re-read now instead of waiting for the next TTL refresh.
-    yield* refresh
+    yield* refresh(false)
   }),
 })
 

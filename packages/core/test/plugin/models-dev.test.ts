@@ -1,7 +1,7 @@
 import path from "path"
 import { describe, expect } from "bun:test"
 import { Money } from "@opencode/schema/money"
-import { Context, Effect, Exit, Layer, Scope } from "effect"
+import { Context, Effect, Exit, Fiber, Layer, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import { Integration } from "@opencode/core/integration"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -1625,6 +1625,93 @@ describe("ModelsDevPlugin", () => {
       // Only actually available providers (anthropic + opencode, etc.) should be hydrated, never all 329!
       expect(sparse.hydrated.length).toBeLessThanOrEqual(5)
       expect(sparse.hydrated).toContain("anthropic")
+    }),
+  )
+
+  isolated.effect("concurrent snapshot() calls both observe hydrated models from an async hydrator", () =>
+    Effect.gen(function* () {
+      const alphaID = Provider.ID.make("alpha")
+      const modelID = Model.ID.make("alpha-1")
+      const gate = Promise.withResolvers<void>()
+      let calls = 0
+      const header: ModelsDev.Header = {
+        info: {
+          id: alphaID,
+          name: "Alpha",
+          activation: "enabled",
+          package: "@opencode/ai/providers/openai-compatible",
+        },
+        environment: [],
+      }
+      const alphaModel: Model.Info = {
+        id: modelID,
+        modelID,
+        providerID: alphaID,
+        name: "Alpha 1",
+        capabilities: { tools: true, input: ["text"], output: ["text"] },
+        variants: [],
+        time: { released: Date.parse("2026-01-01") },
+        cost: [],
+        status: "active",
+        enabled: true,
+        limit: { context: 128_000, output: 16_000 },
+      }
+      const headers = [header] as const
+      const source = ModelsDev.Service.of({
+        get: () => Effect.die("unexpected eager get"),
+        headers: () => Effect.succeed(headers),
+        models: (ids) =>
+          Effect.promise(async () => {
+            calls++
+            await gate.promise
+            return new Map(ids.has(alphaID) ? [[alphaID, [alphaModel] as readonly Model.Info[]]] : [])
+          }),
+        refresh: () => Effect.void,
+      })
+
+      const loc = yield* owner
+      const sparseFlags = yield* Layer.build(Flag.testLayer([], { overrides: "models_dev_sparse" }))
+      // Register the plugin without awaiting its initial notify so we can race two snapshot() calls
+      // against the same unhydrated state before the hydrator resolves.
+      const init = yield* ModelsDevPlugin.effect(loc.host).pipe(
+        Effect.provideService(ModelsDev.Service, source),
+        Effect.provideService(Flag.Service, Context.get(sparseFlags, Flag.Service)),
+        Effect.provideContext(loc.context),
+        Effect.forkChild({ startImmediately: true }),
+      )
+      const first = yield* loc.providers.snapshot().pipe(Effect.forkChild({ startImmediately: true }))
+      const second = yield* loc.providers.snapshot().pipe(Effect.forkChild({ startImmediately: true }))
+      gate.resolve()
+      const [snapA, snapB] = yield* Effect.all([Fiber.join(first), Fiber.join(second)])
+      yield* Fiber.join(init)
+      expect(calls).toBe(1)
+      expect(snapA.records.get(alphaID)?.models.get(modelID)?.id).toBe(modelID)
+      expect(snapB.records.get(alphaID)?.models.get(modelID)?.id).toBe(modelID)
+    }),
+  )
+
+  isolated.effect("headers(speeds) reuses the requested speeds catalog view on monolith fallback", () =>
+    Effect.gen(function* () {
+      const seenSpeeds: (boolean | undefined)[] = []
+      const loc = yield* owner
+      const flags = yield* Layer.build(Flag.testLayer([], { overrides: "model_speeds,models_dev_sparse" }))
+      const source = ModelsDev.Service.of({
+        get: () => Effect.die("unexpected eager get"),
+        headers: (speeds) =>
+          Effect.sync(() => {
+            seenSpeeds.push(speeds)
+            return []
+          }),
+        models: () => Effect.succeed(new Map()),
+        refresh: () => Effect.void,
+      })
+      yield* ModelsDevPlugin.effect(loc.host).pipe(
+        Effect.provideService(ModelsDev.Service, source),
+        Effect.provideService(Flag.Service, Context.get(flags, Flag.Service)),
+        Effect.provideContext(loc.context),
+      )
+      expect(seenSpeeds.length).toBeGreaterThan(0)
+      expect(seenSpeeds.every((value) => value === true)).toBe(true)
     }),
   )
 })

@@ -742,8 +742,8 @@ export { Event } from "@opencode/schema/models-dev"
 export interface Interface {
   /** `speeds` also lists each of a model's service tiers as a model of its own, marked as a speed of it. */
   readonly get: (speeds?: boolean) => Effect.Effect<readonly Snapshot[]>
-  /** Provider headers without materializing every provider's models. */
-  readonly headers?: () => Effect.Effect<readonly Header[]>
+  /** Provider headers without materializing every provider's models. `speeds` selects the shared catalog view on monolith fallback. */
+  readonly headers?: (speeds?: boolean) => Effect.Effect<readonly Header[]>
   /** Materialize models for the requested providers without decoding the full catalog. */
   readonly models?: (
     providerIDs: ReadonlySet<Provider.ID>,
@@ -1091,10 +1091,10 @@ export const layer = (options?: Options) =>
         Effect.cachedInvalidateWithTTL(populate(speeds), Duration.infinity),
       )
       const get = (speeds = false) => caches[Number(speeds)][0]
-      const headers = Effect.fn("ModelsDev.headers")(function* () {
+      const headers = Effect.fn("ModelsDev.headers")(function* (speeds = false) {
         const floor = yield* compiledFloor()
         if (floor) return yield* bundledCompiledHeaders(floor)
-        return toHeaders(yield* get(false))
+        return toHeaders(yield* get(speeds))
       })
       const models = Effect.fn("ModelsDev.models")(function* (
         providerIDs: ReadonlySet<Provider.ID>,

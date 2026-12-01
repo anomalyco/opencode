@@ -588,10 +588,8 @@ const layer = Layer.effect(
         for (const id of current.touched) enqueue(id)
         if (pending.size > 0) {
           const results = yield* Effect.forEach(pending, ([hydrator, ids]) => hydrator(ids))
-          if (results.some(Boolean)) {
-            state.invalidate()
-            continue
-          }
+          if (results.some(Boolean)) state.invalidate()
+          if (results.some(Boolean) || current !== state.get()) continue
         }
         // A credential change that leaves the same definitions available is not a catalog change.
         if (
