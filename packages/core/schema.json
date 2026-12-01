@@ -1,8 +1,8 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "ac9f2868-e371-4a58-be76-42ce00b06cb5",
-  "prevIds": ["ea7fb45e-fef3-40b6-8e09-42b781c5bf23"],
+  "id": "d5c53a68-3b66-446e-a262-948aaaca20c5",
+  "prevIds": ["ac9f2868-e371-4a58-be76-42ce00b06cb5"],
   "ddl": [
     {
       "name": "account_state",
@@ -1535,6 +1535,16 @@
       "default": null,
       "generated": null,
       "name": "delivery",
+      "entityType": "columns",
+      "table": "session_inbox"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": "false",
+      "generated": null,
+      "name": "wake_on_restart",
       "entityType": "columns",
       "table": "session_inbox"
     },
