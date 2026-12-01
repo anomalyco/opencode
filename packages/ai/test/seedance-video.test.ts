@@ -1,12 +1,12 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
-import { Media, VideoClient, ai } from "../src/effect.js"
+import { AI, Media, ai } from "../src/effect.js"
 import { BytePlus, Volcengine } from "../src/providers.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse, json, observe, type Call } from "./lib/http.js"
 
 const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
-  VideoClient.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
+  AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
 
 const model = Volcengine.configure({ apiKey: "test", baseURL: "https://ark.test/api/v3" }).video(
   "doubao-seedance-2-0-260128",
@@ -51,8 +51,7 @@ describe("ai.video.start / Seedance", () => {
           resolution: "720p",
           sound: false,
           providerOptions: { watermark: true, return_last_frame: true, future_option: 1 },
-          headers: { "x-request": "yes" },
-          http: { query: { trace: "1" } },
+          http: { headers: { "x-request": "yes" }, query: { trace: "1" } },
         })
         .pipe(
           Effect.provide(

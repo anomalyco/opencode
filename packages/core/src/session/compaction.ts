@@ -837,37 +837,35 @@ export const layer = Layer.effect(
               return bus.publish(SessionEvent.Compaction.Delta, { sessionID, text: event.text }).pipe(Effect.as(next))
             }
 
-            if (LLMEvent.is.stepFinish(event)) {
-              return spend(sessionID, SessionUsage.record(event.usage, context.model.cost), background?.usage).pipe(
-                Effect.as(streamed),
-              )
-            }
-
             if (!LLMEvent.is.finish(event)) return Effect.succeed(streamed)
-            switch (event.reason.normalized) {
-              case "unknown":
-                return Effect.fail(
-                  new AIError({
-                    reason: new InvalidProviderOutputError({
-                      message: "The provider response ended with an unknown finish reason.",
-                      classification: "incomplete-stream",
-                    }),
-                  }),
-                )
-              case "error":
-                return Effect.fail(
-                  new AIError({ reason: new UnknownProviderError({ message: "Compaction generation failed" }) }),
-                )
-              case "length":
-                return unusable({
-                  type: "compaction.failed",
-                  message: "Compaction summary reached the output token limit",
-                })
-              case "content-filter":
-                return unusable(contentFilterError("Compaction summary was blocked by the provider", event.reason))
-              default:
-                return Effect.succeed(streamed)
-            }
+            return spend(sessionID, SessionUsage.record(event.usage, context.model.cost), background?.usage).pipe(
+              Effect.andThen((): Effect.Effect<Streamed, AIError | Failure> => {
+                switch (event.reason) {
+                  case "unknown":
+                    return Effect.fail(
+                      new AIError({
+                        reason: new InvalidProviderOutputError({
+                          message: "The provider response ended with an unknown finish reason.",
+                          classification: "incomplete-stream",
+                        }),
+                      }),
+                    )
+                  case "error":
+                    return Effect.fail(
+                      new AIError({ reason: new UnknownProviderError({ message: "Compaction generation failed" }) }),
+                    )
+                  case "length":
+                    return unusable({
+                      type: "compaction.failed",
+                      message: "Compaction summary reached the output token limit",
+                    })
+                  case "content-filter":
+                    return unusable(contentFilterError("Compaction summary was blocked by the provider", event.detail))
+                  default:
+                    return Effect.succeed(streamed)
+                }
+              }),
+            )
           },
         ),
       )

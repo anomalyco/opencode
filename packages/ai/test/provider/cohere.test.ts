@@ -6,6 +6,7 @@ import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { generateResponse } from "../lib/response.js"
 
 const cohere = Cohere.configure({ apiKey: "fixture" })
 
@@ -83,7 +84,7 @@ it.effect("Cohere compatibility omits unsupported OpenAI fields", () =>
 
 it.effect("Cohere maps inclusive usage while retaining distinct billed units", () =>
   Effect.gen(function* () {
-    const response = yield* LLMClient.generate(
+    const response = yield* generateResponse(
       ai.request({ model: cohere.model("command-a-03-2025"), prompt: "Hi" }),
     ).pipe(
       Effect.provide(
@@ -150,7 +151,7 @@ it.effect("Cohere ignores unknown stream events but rejects malformed known ones
       { type: "content-end", index: 0 },
       { type: "message-end", delta: { finish_reason: "COMPLETE" } },
     )
-    expect(response.text).toBe("OK")
+    expect(Message.text(response.message)).toBe("OK")
 
     const error = yield* generate(
       { type: "message-start" },
@@ -163,7 +164,7 @@ it.effect("Cohere ignores unknown stream events but rejects malformed known ones
 
 it.effect("Cohere preserves native tool plans in continued history", () =>
   Effect.gen(function* () {
-    const response = yield* LLMClient.generate(
+    const response = yield* generateResponse(
       ai.request({ model: cohere.model("command-a-03-2025"), prompt: "Hi" }),
     ).pipe(
       Effect.provide(

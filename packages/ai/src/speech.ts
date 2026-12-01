@@ -11,7 +11,7 @@ import {
   type OpenString,
   type BaseRequest,
 } from "./schema/index.js"
-import { SpeechClient, Service } from "./speech-client.js"
+import { AI } from "./ai.js"
 
 // ---------------------------------------------------------------------------
 // Model
@@ -192,16 +192,18 @@ const requestEffect = (input: SpeechRequestInput) =>
 
 export function generate<const Model extends SpeechModel>(
   input: SpeechRequestInput<Model>,
-): Effect.Effect<SpeechResponse, AIError, Service>
+): Effect.Effect<SpeechResponse, AIError, AI.Service>
 export function generate(input: SpeechRequestInput) {
-  return requestEffect(input).pipe(Effect.flatMap((request) => SpeechClient.generate(request)))
+  return requestEffect(input).pipe(Effect.flatMap((request) => AI.Service.use((ai) => ai.speech.generate(request))))
 }
 
 export function stream<const Model extends SpeechModel>(
   input: SpeechRequestInput<Model>,
-): Stream.Stream<SpeechEvent, AIError, Service>
+): Stream.Stream<SpeechEvent, AIError, AI.Service>
 export function stream(input: SpeechRequestInput) {
-  return Stream.unwrap(requestEffect(input).pipe(Effect.map((request) => SpeechClient.stream(request))))
+  return Stream.unwrap(
+    requestEffect(input).pipe(Effect.flatMap((request) => AI.Service.useSync((ai) => ai.speech.stream(request)))),
+  )
 }
 
 export const Speech = {

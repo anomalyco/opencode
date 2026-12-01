@@ -4,6 +4,7 @@ import { Tool } from "@opencode/schema/tool"
 import type { StandardJSONSchemaV1, StandardSchemaV1 } from "@standard-schema/spec"
 import { Effect, JsonPointer, JsonSchema, Result, Schema, SchemaIssue, SchemaRepresentation } from "effect"
 import { $ZodType, toJSONSchema } from "zod/v4/core"
+import { Permission } from "../permission.js"
 
 const formatEffectIssues = SchemaIssue.makeFormatterStandardSchemaV1()
 
@@ -46,15 +47,7 @@ export const execute = (tool: Tool.Info<any, any>, input: unknown, context: Tool
     // downstream and leave its call permanently unsettled, so the declared contract is
     // enforced here at the untrusted boundary. Declines tunnel through as defects and
     // interrupts are not errors; neither is touched.
-    const result = yield* tool.execute(decoded, context).pipe(
-      Effect.mapError((error: unknown) =>
-        error instanceof Tool.Error
-          ? error
-          : new Tool.Error({
-              message: error instanceof globalThis.Error ? error.message : String(error),
-            }),
-      ),
-    )
+    const result = yield* tool.execute(decoded, context).pipe(Effect.mapError(settleError))
     const outputSchema = overrides?.output ?? tool.output
     if (outputSchema === undefined) {
       if ("output" in result) return yield* Effect.die(new Error("Tool result declared output without an output schema"))
@@ -72,6 +65,37 @@ export const execute = (tool: Tool.Info<any, any>, input: unknown, context: Tool
       ...(result.metadata === undefined ? {} : { metadata: result.metadata }),
     }
   })
+
+const settleError = (error: unknown): Tool.Error => {
+  const settlement = findSettlement(error)
+  if (settlement) {
+    const message = settlementMessage(settlement)
+    if (error instanceof Tool.Error && error.message === message) return error
+    return new Tool.Error({
+      message,
+      error: settlement,
+      ...(error instanceof Tool.Error && error.metadata !== undefined ? { metadata: error.metadata } : {}),
+    })
+  }
+  if (error instanceof Tool.Error) return error
+  return new Tool.Error({ message: error instanceof globalThis.Error ? error.message : String(error) })
+}
+
+// Built-ins attach their permission failure to a curated Tool.Error. Find the typed settlement through those wrappers
+// so the leaf's generic message cannot replace the policy reason or the user's correction.
+const findSettlement = (error: unknown): Permission.Error | undefined => {
+  if (error instanceof Permission.BlockedError || error instanceof Permission.CorrectedError) return error
+  if (error instanceof Tool.Error) return findSettlement(error.error)
+}
+
+const settlementMessage = (error: Permission.Error) => {
+  switch (error._tag) {
+    case "Permission.BlockedError":
+      return error.message
+    case "Permission.CorrectedError":
+      return error.feedback
+  }
+}
 
 const decodeInput = (tool: Pick<Tool.Info, "name" | "options">, schema: Tool.ValueSchema<any>, value: unknown) =>
   Effect.gen(function* () {

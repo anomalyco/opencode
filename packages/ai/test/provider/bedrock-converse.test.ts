@@ -32,6 +32,7 @@ import {
   weatherToolName,
 } from "../recorded-scenarios.js"
 import { recordedTests } from "../recorded-test.js"
+import { generateResponse } from "../lib/response.js"
 
 const codec = new EventStreamCodec(toUtf8, fromUtf8)
 const utf8Encoder = new TextEncoder()
@@ -140,7 +141,6 @@ const model = AmazonBedrock.configure({
 }).model("anthropic.claude-sonnet-4-5-20250929-v1:0")
 
 const baseRequest = ai.request({
-  id: "req_1",
   model,
   system: "You are concise.",
   prompt: "Say hello.",
@@ -400,7 +400,6 @@ describe("Bedrock Converse route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_history",
           model,
           messages: [
             Message.user("What is the weather?"),
@@ -547,7 +546,6 @@ describe("Bedrock Converse route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_parallel_history",
           model,
           messages: [
             Message.user("Compare the weather."),
@@ -598,7 +596,6 @@ describe("Bedrock Converse route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_tool_image",
           model,
           messages: [
             Message.user("Capture the screen."),
@@ -824,7 +821,7 @@ describe("Bedrock Converse route", () => {
         ["messageStop", { stopReason: "end_turn" }],
         ["metadata", { usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } }],
       )
-      const response = yield* LLMClient.generate(baseRequest).pipe(Effect.provide(fixedBytes(body)))
+      const response = yield* generateResponse(baseRequest).pipe(Effect.provide(fixedBytes(body)))
 
       expect(response.text).toBe("Hello!")
       const finishes = response.events.filter((event) => event.type === "finish")
@@ -834,7 +831,8 @@ describe("Bedrock Converse route", () => {
       expect(finishes).toHaveLength(1)
       expect(finishes[0]).toMatchObject({
         type: "finish",
-        reason: { normalized: "stop", raw: "end_turn" },
+        reason: "stop",
+        raw: "end_turn",
       })
       expect(response.usage).toMatchObject({
         inputTokens: 5,
@@ -895,12 +893,12 @@ describe("Bedrock Converse route", () => {
         ["contentBlockDelta", { contentBlockIndex: 0, delta: { text: "Hello" } }],
         ["messageStop", { stopReason: "end_turn" }],
       )
-      const response = yield* LLMClient.generate(baseRequest).pipe(
+      const response = yield* generateResponse(baseRequest).pipe(
         Effect.provide(fixedByteChunks(body.subarray(0, 2), body.subarray(2, 17), body.subarray(17))),
       )
 
       expect(response.text).toBe("Hello")
-      expect(response.finishReason).toEqual({ normalized: "stop", raw: "end_turn" })
+      expect(response.finish).toEqual({ reason: "stop", raw: "end_turn" })
     }),
   )
 
@@ -910,8 +908,8 @@ describe("Bedrock Converse route", () => {
         Effect.provide(fixedBytes(eventStreamBody(["messageStop", { stopReason: "model_context_window_exceeded" }]))),
       )
 
-      expect(response.finishReason).toEqual({
-        normalized: "length",
+      expect(response.finish).toEqual({
+        reason: "length",
         raw: "model_context_window_exceeded",
       })
     }),
@@ -981,7 +979,7 @@ describe("Bedrock Converse route", () => {
         ["metadata", { usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } }],
         ["metadata", { metrics: { latencyMs: 100 } }],
       )
-      const response = yield* LLMClient.generate(baseRequest).pipe(Effect.provide(fixedBytes(body)))
+      const response = yield* generateResponse(baseRequest).pipe(Effect.provide(fixedBytes(body)))
 
       expect(response.events.filter((event) => event.type === "finish")).toHaveLength(1)
       expect(response.usage).toMatchObject({ inputTokens: 5, outputTokens: 2, totalTokens: 7 })
@@ -994,10 +992,10 @@ describe("Bedrock Converse route", () => {
         ["metadata", { usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } }],
         ["messageStop", { stopReason: "end_turn" }],
       )
-      const response = yield* LLMClient.generate(baseRequest).pipe(Effect.provide(fixedBytes(body)))
+      const response = yield* generateResponse(baseRequest).pipe(Effect.provide(fixedBytes(body)))
 
       expect(response.events.filter((event) => event.type === "finish")).toHaveLength(1)
-      expect(response.finishReason).toEqual({ normalized: "stop", raw: "end_turn" })
+      expect(response.finish).toEqual({ reason: "stop", raw: "end_turn" })
       expect(response.usage).toMatchObject({ inputTokens: 5, outputTokens: 2, totalTokens: 7 })
     }),
   )
@@ -1038,7 +1036,7 @@ describe("Bedrock Converse route", () => {
         ["contentBlockStop", { contentBlockIndex: 0 }],
         ["messageStop", { stopReason: "tool_use" }],
       )
-      const response = yield* LLMClient.generate({
+      const response = yield* generateResponse({
         ...baseRequest,
         tools: [ToolDefinition.make({ name: "lookup", description: "Lookup", inputSchema: { type: "object" } })],
       }).pipe(Effect.provide(fixedBytes(body)))
@@ -1059,14 +1057,15 @@ describe("Bedrock Converse route", () => {
       ])
       expect(response.events.at(-1)).toMatchObject({
         type: "finish",
-        reason: { normalized: "tool-calls", raw: "tool_use" },
+        reason: "tool-calls",
+        raw: "tool_use",
       })
     }),
   )
 
   it.effect("rejects a provider-emitted dotted name before normalizing its replay", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(baseRequest).pipe(
+      const response = yield* generateResponse(baseRequest).pipe(
         Effect.provide(
           fixedBytes(
             eventStreamBody(
@@ -1090,7 +1089,7 @@ describe("Bedrock Converse route", () => {
             name: "browser_tabs_open",
             description: "Open a tab",
             input: Schema.Struct({}),
-            success: Schema.String,
+            output: Schema.String,
             execute: () => Effect.die("A normalized replay name must not select an executor"),
           }),
         ],
@@ -1132,7 +1131,7 @@ describe("Bedrock Converse route", () => {
         ["contentBlockDelta", { contentBlockIndex: 0, delta: { toolUse: { input: '{"late":true}' } } }],
         ["messageStop", { stopReason: "tool_use" }],
       )
-      const response = yield* LLMClient.generate(baseRequest).pipe(Effect.provide(fixedBytes(body)))
+      const response = yield* generateResponse(baseRequest).pipe(Effect.provide(fixedBytes(body)))
 
       expect(response.toolCalls).toEqual([
         { type: "tool-call", id: "tool_1", name: "lookup", input: { query: "weather" } },
@@ -1164,7 +1163,7 @@ describe("Bedrock Converse route", () => {
         ["contentBlockStop", { contentBlockIndex: 0 }],
         ["messageStop", { stopReason: "end_turn" }],
       )
-      const response = yield* LLMClient.generate(baseRequest).pipe(Effect.provide(fixedBytes(body)))
+      const response = yield* generateResponse(baseRequest).pipe(Effect.provide(fixedBytes(body)))
 
       expect(response.toolCalls).toEqual([])
       expect(response.events.find((event) => event.type === "tool-input-error")).toMatchObject({
@@ -1172,7 +1171,7 @@ describe("Bedrock Converse route", () => {
         name: "lookup",
         raw: '{"query":"partial',
       })
-      expect(response.finishReason).toEqual({ normalized: "tool-calls", raw: "end_turn" })
+      expect(response.finish).toEqual({ reason: "tool-calls", raw: "end_turn" })
     }),
   )
 
@@ -1184,7 +1183,7 @@ describe("Bedrock Converse route", () => {
         ["contentBlockStop", { contentBlockIndex: 0 }],
         ["messageStop", { stopReason: "end_turn" }],
       )
-      const response = yield* LLMClient.generate(baseRequest).pipe(Effect.provide(fixedBytes(body)))
+      const response = yield* generateResponse(baseRequest).pipe(Effect.provide(fixedBytes(body)))
 
       expect(response.reasoning).toBe("Let me think.")
     }),
@@ -1307,7 +1306,7 @@ describe("Bedrock Converse route", () => {
         ["contentBlockStop", { contentBlockIndex: 0 }],
         ["messageStop", { stopReason: "end_turn" }],
       )
-      const response = yield* LLMClient.generate(baseRequest).pipe(Effect.provide(fixedBytes(body)))
+      const response = yield* generateResponse(baseRequest).pipe(Effect.provide(fixedBytes(body)))
       const reasoning = response.events.find((event) => event.type === "reasoning-end")
 
       expect(reasoning).toEqual({
@@ -1340,7 +1339,7 @@ describe("Bedrock Converse route", () => {
     Effect.gen(function* () {
       const compatible = model.route.with({ provider: "custom-bedrock" }).model({ id: model.id })
       const redactedData = "cmVkYWN0ZWQtdGhpbmtpbmc="
-      const response = yield* LLMClient.generate({ ...baseRequest, model: compatible }).pipe(
+      const response = yield* generateResponse({ ...baseRequest, model: compatible }).pipe(
         Effect.provide(
           fixedBytes(
             eventStreamBody(
@@ -1389,7 +1388,7 @@ describe("Bedrock Converse route", () => {
 
   it.effect("preserves reasoning signatures when contentBlockStop is missing", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(baseRequest).pipe(
+      const response = yield* generateResponse(baseRequest).pipe(
         Effect.provide(
           fixedBytes(
             eventStreamBody(
@@ -1434,7 +1433,7 @@ describe("Bedrock Converse route", () => {
         ["contentBlockStop", { contentBlockIndex: 0 }],
         ["messageStop", { stopReason: "end_turn" }],
       )
-      const response = yield* LLMClient.generate(baseRequest).pipe(Effect.provide(fixedBytes(body)))
+      const response = yield* generateResponse(baseRequest).pipe(Effect.provide(fixedBytes(body)))
 
       expect(response.message.content).toEqual([
         { type: "reasoning", text: "", providerMetadata: { bedrock: { signature: "sig_1" } } },
@@ -1451,7 +1450,7 @@ describe("Bedrock Converse route", () => {
         ["contentBlockStop", { contentBlockIndex: 0 }],
         ["messageStop", { stopReason: "end_turn" }],
       )
-      const response = yield* LLMClient.generate(baseRequest).pipe(Effect.provide(fixedBytes(body)))
+      const response = yield* generateResponse(baseRequest).pipe(Effect.provide(fixedBytes(body)))
 
       expect(response.events.find((event) => event.type === "reasoning-delta" && event.text === "")).toEqual({
         type: "reasoning-delta",
@@ -1470,7 +1469,7 @@ describe("Bedrock Converse route", () => {
       // Bedrock represents redactedContent blobs as base64 strings on its JSON
       // wire. The provider owns the payload and requires byte-exact replay.
       const redactedData = "AQID"
-      const response = yield* LLMClient.generate({
+      const response = yield* generateResponse({
         ...baseRequest,
         tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
       }).pipe(
@@ -1538,7 +1537,7 @@ describe("Bedrock Converse route", () => {
 
   it.effect("keeps redacted reasoning accumulation separate by content block index", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(baseRequest).pipe(
+      const response = yield* generateResponse(baseRequest).pipe(
         Effect.provide(
           fixedBytes(
             eventStreamBody(
@@ -1564,7 +1563,7 @@ describe("Bedrock Converse route", () => {
 
   it.effect("preserves split redacted reasoning when contentBlockStop is missing", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(baseRequest).pipe(
+      const response = yield* generateResponse(baseRequest).pipe(
         Effect.provide(
           fixedBytes(
             eventStreamBody(
@@ -1619,7 +1618,7 @@ describe("Bedrock Converse route", () => {
       ])
       const response = yield* LLMClient.generate(baseRequest).pipe(Effect.provide(fixedBytes(body)))
 
-      expect(response.finishReason).toEqual({ normalized: "stop", raw: "end_turn" })
+      expect(response.finish).toEqual({ reason: "stop", raw: "end_turn" })
     }),
   )
 
@@ -1887,7 +1886,6 @@ describe("Bedrock Converse route", () => {
       const cache = new CacheHint({ type: "ephemeral" })
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_cache",
           model,
           system: [{ type: "text", text: "System prefix.", cache }],
           messages: [
@@ -1930,7 +1928,6 @@ describe("Bedrock Converse route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_image",
           model,
           messages: [
             Message.user([
@@ -1967,7 +1964,6 @@ describe("Bedrock Converse route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_image_bytes",
           model,
           messages: [
             Message.user([{ type: "media", media: Media.bytes(new Uint8Array([1, 2, 3, 4, 5]), "image/png") }]),
@@ -2024,7 +2020,6 @@ describe("Bedrock Converse route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_doc",
           model,
           cache: "none",
           messages: [
@@ -2320,7 +2315,6 @@ describe("Bedrock Converse route", () => {
     Effect.gen(function* () {
       const error = yield* compileRequest(
         ai.request({
-          id: "req_bad_image",
           model,
           messages: [Message.user([{ type: "media", media: Media.base64("x", "image/svg+xml") }])],
         }),
@@ -2334,7 +2328,6 @@ describe("Bedrock Converse route", () => {
     Effect.gen(function* () {
       const error = yield* compileRequest(
         ai.request({
-          id: "req_bad_doc",
           model,
           messages: [
             Message.user([{ type: "media", media: Media.base64("x", "application/x-tar"), filename: "a.tar" }]),
@@ -2453,10 +2446,8 @@ const recorded = recordedTests({
 describe("Bedrock Converse recorded", () => {
   recorded.effect("streams text", () =>
     Effect.gen(function* () {
-      const llm = yield* LLMClient.Service
-      const response = yield* llm.generate(
+      const response = yield* generateResponse(
         ai.request({
-          id: "recorded_bedrock_text",
           model: recordedModel(),
           system: "Reply with the single word 'Hello'.",
           prompt: "Say hello.",
@@ -2475,10 +2466,8 @@ describe("Bedrock Converse recorded", () => {
 
   recorded.effect.with("streams a tool call", { tags: ["tool"] }, () =>
     Effect.gen(function* () {
-      const llm = yield* LLMClient.Service
-      const response = yield* llm.generate(
+      const response = yield* generateResponse(
         ai.request({
-          id: "recorded_bedrock_tool_call",
           model: recordedModel(),
           system: "Call tools exactly as requested.",
           prompt: "Call get_weather with city exactly Paris.",
@@ -2502,7 +2491,6 @@ describe("Bedrock Converse recorded", () => {
       expectWeatherToolLoop(
         yield* runWeatherToolLoop(
           weatherToolLoopRequest({
-            id: "recorded_bedrock_tool_loop",
             model: recordedModel(),
           }),
         ),
@@ -2512,9 +2500,8 @@ describe("Bedrock Converse recorded", () => {
 
   recorded.effect.with("continues after parallel tool results", { tags: ["tool", "tool-loop", "parallel"] }, () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({
-          id: "recorded_bedrock_parallel_tool_results",
           model: recordedModel(),
           system: "After receiving both tool results, reply exactly: Paris is sunny; London is rainy.",
           messages: [
@@ -2542,7 +2529,7 @@ describe("Bedrock Converse recorded", () => {
       )
 
       expect(response.text.trim()).toBe("Paris is sunny; London is rainy.")
-      expect(response.finishReason?.normalized).toBe("stop")
+      expect(response.finish?.reason).toBe("stop")
     }),
   )
 })

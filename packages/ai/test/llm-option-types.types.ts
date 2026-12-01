@@ -1,11 +1,14 @@
 import { Effect, Schema, Stream } from "effect"
 import {
   ai,
+  type AssistantMessage,
+  Message,
   type Finish,
   type LanguageModel,
   type LanguageModelProviderOptions,
   type LLMClientService,
   type ProviderOptions,
+  type RequestOptions,
 } from "../src/effect.js"
 import { AI } from "../src/index.js"
 import { OpenAIChat } from "../src/protocols.js"
@@ -60,7 +63,7 @@ const generatedObject = ai.generate({
 })
 type StructuredOutputRequirements = Assert<Equal<Requirements<typeof generatedObject>, LLMClientService>>
 type StructuredOutputValue = Assert<Equal<Success<typeof generatedObject>["object"], { readonly answer: string }>>
-type StructuredOutputText = Assert<Equal<Success<typeof generatedObject>["text"], string>>
+type StructuredOutputMessage = Assert<Equal<Success<typeof generatedObject>["message"], AssistantMessage>>
 
 const generatedDynamicObject = ai.generate({
   model,
@@ -99,7 +102,7 @@ void (true satisfies InputStreamRequirements)
 void (true satisfies StructuredOutputRequirements)
 void (true satisfies GenerateDynamicObjectRequirements)
 void (true satisfies StructuredOutputValue)
-void (true satisfies StructuredOutputText)
+void (true satisfies StructuredOutputMessage)
 void (true satisfies GenerateDynamicObjectValue)
 void (true satisfies StreamObjectValue)
 void (true satisfies LoopObjectValue)
@@ -137,17 +140,26 @@ AI.ai.stream({ model, prompt: "Hello", messages: [] })
 // @ts-expect-error Promise loop takes `prompt` or `messages`, not both.
 AI.ai.loop({ model, prompt: "Hello", messages: [], tools: [] })
 AI.ai.loop({ model, messages: [], tools: [] })
-// Transport fields sit at the top level; `http` keeps only the rare wire overrides.
-ai.request({ model, prompt: "Hello", headers: { "x-trace": "1" }, timeout: 30_000, fetch: globalThis.fetch })
-ai.request({ model, prompt: "Hello", timeout: { total: false, headers: 1_000, chunk: 2_000 } })
+// Per-request HTTP settings sit under `http`.
+ai.request({ model, prompt: "Hello", http: { headers: { "x-trace": "1" }, timeout: 30_000, fetch: globalThis.fetch } })
+ai.request({ model, prompt: "Hello", http: { timeout: { total: false, headers: 1_000, chunk: 2_000 } } })
 ai.request({ model, prompt: "Hello", http: { query: { trace: "1" }, body: { extra: true }, encoding: "gzip" } })
-// @ts-expect-error Headers moved out of `http`.
-ai.request({ model, prompt: "Hello", http: { headers: { "x-trace": "1" } } })
-// @ts-expect-error Timeouts moved out of `http`.
-ai.request({ model, prompt: "Hello", http: { headerTimeout: 1_000 } })
+// @ts-expect-error Headers moved into `http`.
+ai.request({ model, prompt: "Hello", headers: { "x-trace": "1" } })
+// @ts-expect-error Timeouts moved into `http`.
+ai.request({ model, prompt: "Hello", timeout: 1_000 })
+// @ts-expect-error `fetch` is per request, not a model option.
+const modelOptions: RequestOptions = { http: { fetch: globalThis.fetch } }
 
 // Portable knobs sit at the top level; editing one is a flat spread.
 const knobs = ai.request({ model, prompt: "Hello", maxTokens: 256, temperature: 0, stop: ["END"] })
 ai.generate({ ...knobs, maxTokens: 512 })
 // @ts-expect-error The nested `generation` object was removed.
 ai.request({ model, prompt: "Hello", generation: { maxTokens: 256 } })
+
+// Text exists on any message; reasoning and tool calls only on an assistant message.
+Message.text(Message.user("Hi"))
+// @ts-expect-error Only assistant messages have tool calls.
+Message.toolCalls(Message.user("Hi"))
+// @ts-expect-error Only assistant messages have reasoning.
+Message.reasoning(Message.system("Be brief"))

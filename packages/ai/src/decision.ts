@@ -1,5 +1,6 @@
 import { Effect, Schema } from "effect"
-import { DecisionClient, Service, type Execute } from "./decision-client.js"
+import { AI } from "./ai.js"
+import type { Execute } from "./decision-client.js"
 import { Media } from "./media.js"
 import { tryRequest } from "./media-model.js"
 import {
@@ -200,7 +201,7 @@ export class DecisionModel<Options extends DecisionOptions = DecisionOptions> {
   readonly id: ModelID
   readonly provider: ProviderID
   readonly route: DecisionModelRoute<Options>
-  /** Deployment headers, timeouts and `http` overlays, below each request's own. */
+  /** Deployment `http` settings, below each request's own. */
   readonly transport?: TransportOptions
   readonly compatibility?: DecisionModelCompatibility
   /** Defaults under each request's `providerOptions`, such as options a provider package reads from its settings. */
@@ -320,13 +321,13 @@ const decisionPart = (part: DecisionPartInput): DecisionPart => {
 
 export function generate<const Model extends DecisionModel, const Questions extends DecisionQuestions>(
   input: DecisionRequestInput<Model, Questions>,
-): Effect.Effect<DecisionResponseFor<Questions>, AIError, Service>
+): Effect.Effect<DecisionResponseFor<Questions>, AIError, AI.Service>
 export function generate(input: DecisionRequestInput) {
   return tryRequest(() => {
     const normalized = request(input)
     validate(normalized)
     return normalized
-  }).pipe(Effect.flatMap(DecisionClient.generate))
+  }).pipe(Effect.flatMap((request) => AI.Service.use((ai) => ai.decision.generate(request))))
 }
 
 export const Decision = {

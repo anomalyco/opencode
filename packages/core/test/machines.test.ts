@@ -855,6 +855,11 @@ it.effect("links two machines once, the sender dialling the receiver's key, keep
         yield* pro.worker.restart
         yield* machines.copy({ machine: gpu.id, path: "/a" }, { machine: pro.id, path: "/e" })
         expect(gpu.worker.received.filter((message) => message.type === "peer-connect")).toHaveLength(2)
+
+        // Removing a machine closes the link on the one that stays, so the removed worker keeps no way into it.
+        yield* machines.remove(gpu.id)
+        const link = gpu.worker.received.filter((message) => message.type === "peer-connect").at(-1)?.link
+        expect(pro.worker.received.filter((message) => message.type === "peer-close").at(-1)).toMatchObject({ link })
       }),
     ).pipe(Effect.provide(tempLayers(tmp.path), { local: true }))
   }),

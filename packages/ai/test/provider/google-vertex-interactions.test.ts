@@ -9,11 +9,12 @@ import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { generateResponse } from "../lib/response.js"
 
 describe("Google Vertex Interactions", () => {
   it.effect("streams through the global project endpoint with OAuth and Vertex service tiers", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({
           model: GoogleVertexInteractions.configure({
             accessToken: "vertex-token",
@@ -177,7 +178,7 @@ describe("Google Vertex Interactions", () => {
         { event_type: "step.stop", index: 0 },
         { event_type: "interaction.completed", interaction: { status: "completed" } },
       )
-      expect(response.text).toBe("OK")
+      expect(Message.text(response.message)).toBe("OK")
 
       const error = yield* generate(
         { event_type: "step.delta", delta: { type: "text", text: "OK" } },
@@ -224,7 +225,7 @@ describe("Google Vertex Interactions", () => {
         accessToken: "vertex-token",
         project: "vertex-project",
       }).model("gemini-3.8-flash")
-      const response = yield* LLMClient.generate(ai.request({ model, prompt: "Check the weather." })).pipe(
+      const response = yield* generateResponse(ai.request({ model, prompt: "Check the weather." })).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -264,9 +265,7 @@ describe("Google Vertex Interactions", () => {
         ai.request({
           model,
           messages: [
-            Message.assistant([
-              ToolCallPart.make({ id: "call_foreign", name: "lookup", input: { city: "Paris" } }),
-            ]),
+            Message.assistant([ToolCallPart.make({ id: "call_foreign", name: "lookup", input: { city: "Paris" } })]),
             Message.tool({ id: "call_foreign", name: "lookup", result: { weather: "sunny" } }),
             Message.assistant([
               ToolCallPart.make({

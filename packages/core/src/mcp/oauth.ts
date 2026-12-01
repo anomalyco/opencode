@@ -515,7 +515,13 @@ export const authorize = (input: {
         Deferred.doneUnsafe(code, Exit.fail(new Error(reason)))
         response
           .writeHead(400, { "Content-Type": "text/html" })
-          .end(OauthCallbackPage.error(reason, { provider: input.name }))
+          .end(
+            failure === "authorization_error" &&
+              url.searchParams.get("state") === state &&
+              url.searchParams.get("error") === "access_denied"
+              ? OauthCallbackPage.cancelled({ provider: input.name })
+              : OauthCallbackPage.error(reason, { provider: input.name }),
+          )
       }
       const error = url.searchParams.get("error_description") ?? url.searchParams.get("error")
       if (error) return fail(error, "authorization_error")
