@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import { Content } from "@opencode/schema/tool"
 import { Effect, Schema, Stream } from "effect"
-import { ai, LLMEvent, LLMResponse, toDefinitions, ToolCallPart, ToolChoice, ToolOutput } from "../src/effect.js"
+import { ai, LLMEvent, toDefinitions, ToolCallPart, ToolChoice, ToolOutput } from "../src/effect.js"
+import { LLMResponse } from "../src/schema/index.js"
 import { Auth, LLMClient } from "../src/route.js"
 import * as AnthropicMessages from "../src/protocols/anthropic-messages.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
@@ -21,7 +22,6 @@ const Json = Schema.fromJsonString(Schema.Unknown)
 const decodeJson = Schema.decodeUnknownSync(Json)
 
 const baseRequest = ai.request({
-  id: "req_1",
   model,
   prompt: "Use the tool.",
 })
@@ -33,7 +33,7 @@ test("dispatches namespaced calls by qualified identity", async () => {
     name: "crm.lookup",
     description: "Look up a customer.",
     input: Schema.Struct({}),
-    success: Schema.String,
+    output: Schema.String,
     execute: (_, value) => {
       context = value
       return Effect.succeed("customer")
@@ -56,7 +56,7 @@ const get_weather = tool({
   name: "get_weather",
   description: "Get current weather for a city.",
   input: Schema.Struct({ city: Schema.String }),
-  success: Schema.Struct({ temperature: Schema.Number, condition: Schema.String }),
+  output: Schema.Struct({ temperature: Schema.Number, condition: Schema.String }),
   execute: ({ city }) =>
     Effect.gen(function* () {
       if (city === "FAIL")
@@ -69,7 +69,7 @@ const schema_only_weather = tool({
   name: "get_weather",
   description: "Get current weather for a city.",
   input: Schema.Struct({ city: Schema.String }),
-  success: Schema.Struct({ temperature: Schema.Number, condition: Schema.String }),
+  output: Schema.Struct({ temperature: Schema.Number, condition: Schema.String }),
 })
 
 describe("LLMClient tools", () => {
@@ -176,7 +176,7 @@ describe("LLMClient tools", () => {
         name: "projected",
         description: "Project an encoded success.",
         input: Schema.Struct({ prefix: Schema.String }),
-        success: Schema.Struct({ count: Schema.NumberFromString }),
+        output: Schema.Struct({ count: Schema.NumberFromString }),
         execute: () => Effect.succeed({ count: 2 }),
         toModelOutput: (result) => {
           calls.push(result)
@@ -209,7 +209,7 @@ describe("LLMClient tools", () => {
         name: "text",
         description: "Return text.",
         input: Schema.Struct({}),
-        success: Schema.String,
+        output: Schema.String,
         execute: () => Effect.succeed("hello"),
       })
       const providerMetadata = { google: { thoughtSignature: "provider_sig" } }
@@ -252,14 +252,14 @@ describe("LLMClient tools", () => {
         name: "text",
         description: "Return text.",
         input: Schema.Struct({}),
-        success: Schema.String,
+        output: Schema.String,
         execute: () => Effect.succeed("hello"),
       })
       const json = tool({
         name: "json",
         description: "Return JSON.",
         input: Schema.Struct({}),
-        success: Schema.Struct({ ok: Schema.Boolean }),
+        output: Schema.Struct({ ok: Schema.Boolean }),
         execute: () => Effect.succeed({ ok: true }),
       })
 
@@ -272,15 +272,14 @@ describe("LLMClient tools", () => {
     }),
   )
 
-  it.effect("can retain model media while redacting duplicated structured payloads", () =>
+  it.effect("sends model media while keeping the encoded result", () =>
     Effect.gen(function* () {
       const image = tool({
         name: "image",
         description: "Return an image.",
         input: Schema.Struct({}),
-        success: Schema.Struct({ mime: Schema.String, data: Schema.String }),
+        output: Schema.Struct({ mime: Schema.String, data: Schema.String }),
         execute: () => Effect.succeed({ mime: "image/png", data: "AAECAw==" }),
-        toStructuredOutput: (output) => ({ mime: output.mime }),
         toModelOutput: ({ output }) => [
           { type: "file", uri: `data:${output.mime};base64,${output.data}`, mime: output.mime },
         ],
@@ -292,7 +291,7 @@ describe("LLMClient tools", () => {
       )
 
       expect(dispatched.output).toEqual({
-        structured: { mime: "image/png" },
+        structured: { mime: "image/png", data: "AAECAw==" },
         content: [{ type: "file", uri: "data:image/png;base64,AAECAw==", mime: "image/png" }],
       })
     }),
@@ -360,7 +359,7 @@ describe("LLMClient tools", () => {
         name: "remote",
         description: "Return a remote file.",
         input: Schema.Struct({}),
-        success: Schema.Struct({ ok: Schema.Boolean }),
+        output: Schema.Struct({ ok: Schema.Boolean }),
         execute: () => Effect.succeed({ ok: true }),
         toModelOutput: () => [{ type: "file", uri: "https://example.test/image.png", mime: "image/png" }],
       })
@@ -386,7 +385,7 @@ describe("LLMClient tools", () => {
     const [typed] = toDefinitions([get_weather])
     const schema = { type: "object", properties: { result: { type: "string" } } } as const
     const [dynamic] = toDefinitions([
-      tool({ name: "dynamic", description: "Dynamic tool.", input: { type: "object" }, outputSchema: schema }),
+      tool({ name: "dynamic", description: "Dynamic tool.", input: { type: "object" }, output: schema }),
     ])
 
     expect(typed?.outputSchema).toMatchObject({
@@ -522,7 +521,7 @@ describe("LLMClient tools", () => {
         name: "contextual",
         description: "Capture tool context.",
         input: Schema.Struct({ value: Schema.String }),
-        success: Schema.Struct({ ok: Schema.Boolean }),
+        output: Schema.Struct({ ok: Schema.Boolean }),
         execute: (_params, ctx) =>
           Effect.sync(() => {
             context = ctx

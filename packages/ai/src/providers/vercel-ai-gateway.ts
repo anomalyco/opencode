@@ -187,7 +187,7 @@ const route = <Body, Event, State>(input: {
     endpoint: Endpoint.path(input.path, { baseURL }),
     framing: input.framing,
     headers: ({ request }): Record<string, string> =>
-      request.promptCacheKey ? { "x-session-affinity": request.promptCacheKey } : {},
+      request.affinity ? { "x-session-affinity": request.affinity } : {},
     options: input.options,
   })
 
@@ -197,7 +197,7 @@ const messagesRoute = route({
   api: "messages",
   path: "/messages",
   framing: AnthropicMessages.framing,
-  options: { headers: { "anthropic-version": "2023-06-01" } },
+  options: { http: { headers: { "anthropic-version": "2023-06-01" } } },
 })
 const responsesRoute = route({
   id: "vercel-ai-gateway-responses",

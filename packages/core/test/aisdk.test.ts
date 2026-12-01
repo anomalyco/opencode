@@ -25,7 +25,7 @@ import {
 import { LLMClient, RequestExecutor } from "@opencode/ai/route"
 import { compileRequest } from "@opencode/ai/testing"
 import { expect } from "bun:test"
-import { Effect, Layer } from "effect"
+import { Effect, Layer, Stream } from "effect"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNodePlatform } from "@opencode/util/effect/app-node-platform"
@@ -424,11 +424,14 @@ it.effect("closes the open AI SDK reasoning part when the next one starts", () =
     })
 
     const resolved = yield* aisdk.model(model("@ai-sdk/gateway"))
-    const response = yield* LLMClient.generate(ai.request({ model: resolved, prompt: "Think" })).pipe(
-      Effect.provide(client),
+    const events = Array.from(
+      yield* LLMClient.stream(ai.request({ model: resolved, prompt: "Think" })).pipe(
+        Stream.runCollect,
+        Effect.provide(client),
+      ),
     )
 
-    expect(response.events.filter((event) => event.type.startsWith("reasoning-"))).toEqual([
+    expect(events.filter((event) => event.type.startsWith("reasoning-"))).toEqual([
       { type: "reasoning-start", id: "rs_1:0", providerMetadata: { gateway: { generationId: "gen_1" } } },
       { type: "reasoning-end", id: "rs_1:0" },
       { type: "reasoning-start", id: "rs_1:1", providerMetadata: undefined },
@@ -466,12 +469,15 @@ it.effect("normalizes repeated, reopened, and overlapping AI SDK fragment bounda
     })
 
     const resolved = yield* aisdk.model(model("@ai-sdk/gateway"))
-    const response = yield* LLMClient.generate(ai.request({ model: resolved, prompt: "Think" })).pipe(
-      Effect.provide(client),
+    const events = Array.from(
+      yield* LLMClient.stream(ai.request({ model: resolved, prompt: "Think" })).pipe(
+        Stream.runCollect,
+        Effect.provide(client),
+      ),
     )
 
     expect(
-      response.events.filter((event) => event.type.startsWith("reasoning-") || event.type.startsWith("text-")),
+      events.filter((event) => event.type.startsWith("reasoning-") || event.type.startsWith("text-")),
     ).toMatchObject([
       { type: "reasoning-start", id: "rs_1" },
       { type: "reasoning-delta", id: "rs_1", text: "First" },
@@ -751,7 +757,7 @@ testEffect(Layer.empty).effect("sends AI SDK requests through the embedder's fet
     )
 
     expect(sent).toEqual(["https://example.test/v1/chat/completions"])
-    expect(response.text).toBe("embedded")
+    expect(Message.text(response.message)).toBe("embedded")
   }),
 )
 
@@ -772,7 +778,7 @@ it.effect("routes AI SDK requests and responses through HTTP hook middleware", (
       ),
     )
     const seen: string[] = []
-    const response = yield* LLMClient.generate(ai.request({ model: resolved, prompt: "Hello" }), {
+    const events = yield* LLMClient.stream(ai.request({ model: resolved, prompt: "Hello" }), {
       http: (request, handler) =>
         Effect.gen(function* () {
           // Read the body twice the way session hooks do, to prove it is not a single-use stream.
@@ -788,7 +794,7 @@ it.effect("routes AI SDK requests and responses through HTTP hook middleware", (
             new Response(chatChunk("rewritten"), { headers: { "content-type": "text/event-stream" } }),
           )
         }),
-    }).pipe(Effect.provide(client))
+    }).pipe(Stream.runCollect, Effect.provide(client))
 
     expect(sent).toHaveLength(1)
     expect(sent[0]?.url).toBe("https://example.test/v1/chat/completions")
@@ -796,7 +802,11 @@ it.effect("routes AI SDK requests and responses through HTTP hook middleware", (
     expect(sent[0]?.headers.get("authorization")).toBe("Bearer test")
     expect(JSON.parse(sent[0]?.body ?? "")).toMatchObject({ model: "api-model" })
     expect(seen).toEqual(["POST https://example.test/v1/chat/completions", sent[0]?.body, sent[0]?.body, "status 200"])
-    expect(response.events.filter(LLMEvent.is.textDelta).map((event) => event.text)).toEqual(["rewritten"])
+    expect(
+      Array.from(events)
+        .filter(LLMEvent.is.textDelta)
+        .map((event) => event.text),
+    ).toEqual(["rewritten"])
   }),
 )
 
@@ -812,12 +822,17 @@ it.effect("sends AI SDK requests directly when no HTTP hook middleware is attach
         { preconnect: fetch.preconnect },
       ),
     )
-    const response = yield* LLMClient.generate(ai.request({ model: resolved, prompt: "Hello" })).pipe(
+    const events = yield* LLMClient.stream(ai.request({ model: resolved, prompt: "Hello" })).pipe(
+      Stream.runCollect,
       Effect.provide(client),
     )
     expect(bodies).toHaveLength(1)
     expect(typeof bodies[0]).toBe("string")
-    expect(response.events.filter(LLMEvent.is.textDelta).map((event) => event.text)).toEqual(["upstream"])
+    expect(
+      Array.from(events)
+        .filter(LLMEvent.is.textDelta)
+        .map((event) => event.text),
+    ).toEqual(["upstream"])
   }),
 )
 
@@ -878,18 +893,21 @@ it.effect("emits malformed AI SDK tool input without executing it", () =>
     })
 
     const resolved = yield* aisdk.model(model("test-ai-sdk"))
-    const response = yield* LLMClient.generate(ai.request({ model: resolved, prompt: "Lookup" })).pipe(
-      Effect.provide(client),
+    const events = Array.from(
+      yield* LLMClient.stream(ai.request({ model: resolved, prompt: "Lookup" })).pipe(
+        Stream.runCollect,
+        Effect.provide(client),
+      ),
     )
 
-    expect(response.events.find(LLMEvent.is.toolInputError)).toMatchObject({
+    expect(events.find(LLMEvent.is.toolInputError)).toMatchObject({
       id: "call_1",
       name: "lookup",
       raw,
     })
-    expect(response.events.some(LLMEvent.is.toolInputEnd)).toBeTrue()
-    expect(response.events.some(LLMEvent.is.toolCall)).toBeFalse()
-    expect(response.finishReason).toEqual({ normalized: "tool-calls", raw: "tool_calls" })
+    expect(events.some(LLMEvent.is.toolInputEnd)).toBeTrue()
+    expect(events.some(LLMEvent.is.toolCall)).toBeFalse()
+    expect(events.find(LLMEvent.is.finish)).toMatchObject({ reason: "tool-calls", raw: "tool_calls" })
   }),
 )
 

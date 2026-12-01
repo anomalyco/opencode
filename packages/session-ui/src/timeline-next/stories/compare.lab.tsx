@@ -191,6 +191,8 @@ export const Compare = {
       sessionMessages: () => replay().document.messages,
       status: () => replay().document.status,
       timelineDetail: detail,
+      // The framed timelines draw without `full_codemode`.
+      scriptDiffs: () => false,
     })
 
     // Where the New timeline's status line sits: the space its next row would take, as the app computes it.

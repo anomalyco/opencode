@@ -43,7 +43,7 @@ import {
 import { SessionRetry } from "../components/session-retry"
 import { SessionError } from "../components/session-error"
 import type { TimelineDetail } from "../timeline/detail"
-import { scriptOutputLayout } from "../timeline/script-output"
+import { changesAfter, scriptOutputLayout } from "../timeline/script-output"
 import { TimelineRow, type PartRef } from "../timeline/timeline-row"
 import { userMessageRuns, userRunSpring } from "../timeline/user-runs"
 import { IDLE_TURN_PHASE, sameRef, viewTurnPhase } from "../timeline/turn-phase-machine"
@@ -338,6 +338,16 @@ export function createNextTimelineRowRenderer(input: {
       }
 
       result.set(ref.messageID, contents)
+    })
+
+    // Also resolve synthetic flattened execute calls and script errors referenced in this group.
+    refs.forEach((ref) => {
+      const contents = result.get(ref.messageID)
+
+      if (!contents || contents.has(ref.partID)) return
+      const resolved = resolveContent(input.projection.messageByID().get(ref.messageID), ref.partID)
+
+      if (resolved) contents.set(ref.partID, resolved)
     })
 
     return result
@@ -795,20 +805,28 @@ export function createNextTimelineRowRenderer(input: {
 
   // Each row's only space is the gap below it, which sets the row below apart. A message joining the user's message
   // above sits its run's 4 px below it instead, which its turn gap springs to.
-  const following = createMemo(() => {
-    const rows = input.projection.rows()
+  // Scripts' rows, by key, whose own changes are drawn as cards in the row right after them (only with `full_codemode`).
+  const beforeChanges = createMemo(
+    () => {
+      if (!data.flag("full_codemode")) return new Set<string>()
+      const rows = input.projection.rows()
 
-    return new Map(rows.map((row, index) => [TimelineRow.key(row), rows[index + 1]] as const))
-  })
+      return new Set(
+        rows.flatMap((row, index) => (changesAfter(row, rows[index + 1]).length > 0 ? [TimelineRow.key(row)] : [])),
+      )
+    },
+    new Set<string>(),
+    { equals: (a, b) => a.size === b.size && [...a].every((key) => b.has(key)) },
+  )
 
   // Blocks stand a step further apart than a script stands from its own changes, which keep the small gap.
   const gap = (row: TimelineRow.TimelineRow) => {
     if (Predicate.isTagged(row, "TurnGap") && runs().get(row.userMessageID)?.above) return undefined
     const value = gaps().get(TimelineRow.key(row))
-    const next = following().get(TimelineRow.key(row))
 
-    if (value !== "s" || !Predicate.isTagged(row, "AssistantPart") || (next && TimelineRow.scriptChanges(next)))
-      return value
+    if (value !== "s" || !Predicate.isTagged(row, "AssistantPart")) return value
+
+    if (row.group.type === "part" && beforeChanges().has(TimelineRow.key(row))) return value
 
     return "m"
   }
@@ -1622,7 +1640,7 @@ export function createNextTimelineRowRenderer(input: {
 
   // Where each script's Output row goes, from the rows: after its changes when they are drawn right after it.
   const scriptOutput = createMemo(() =>
-    scriptOutputLayout(input.projection.rows(), input.projection.messageByID(), data.flag("full_codemode")),
+    scriptOutputLayout(input.projection.rows(), input.projection.messageByID(), data.flag("full_codemode"), "next"),
   )
 
   const scriptPlacement: ScriptOutputPlacement = {

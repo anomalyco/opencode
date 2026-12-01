@@ -310,8 +310,7 @@ describe("ModelResolver", () => {
         endpoint: { baseURL: "https://openai.example/v1" },
       })
       expect(resolved.options).toMatchObject({
-        headers: { "x-test": "header" },
-        http: { body: { custom_extension: { enabled: true } } },
+        http: { headers: { "x-test": "header" }, body: { custom_extension: { enabled: true } } },
       })
       const prepared = yield* compileRequest(ai.request({ model: resolved, prompt: "Hello" }))
       expect(prepared.body.max_output_tokens).toBeUndefined()
@@ -444,7 +443,7 @@ describe("ModelResolver", () => {
               method: "POST",
               url: resolved.model.route.endpoint.baseURL ?? "",
               body: "{}",
-              headers: Headers.fromInput(resolved.model.options?.headers),
+              headers: Headers.fromInput(resolved.model.options?.http?.headers),
             })
 
             expect(resolved.limit).toEqual(selection.limit)
@@ -592,7 +591,7 @@ describe("ModelResolver", () => {
         Credential.Key.make({ type: "key", key: "secret" }),
       )
 
-      expect(resolved.options?.headers).toMatchObject({ "x-test": "header", "x-variant": "high" })
+      expect(resolved.options?.http?.headers).toMatchObject({ "x-test": "header", "x-variant": "high" })
       expect(resolved.options?.http?.body).toEqual({
         custom_extension: { enabled: true },
         store: false,
@@ -872,7 +871,7 @@ describe("ModelResolver", () => {
         id: "openai-responses",
         endpoint: { baseURL: "https://chatgpt.com/backend-api/codex" },
       })
-      expect(resolved.options?.headers).toMatchObject({ "chatgpt-account-id": "acct_123" })
+      expect(resolved.options?.http?.headers).toMatchObject({ "chatgpt-account-id": "acct_123" })
       expect(headers.authorization).toBe("Bearer chatgpt-token")
       expect(prepared.body).not.toHaveProperty("instructions")
       expect(prepared.body).toMatchObject({
@@ -914,7 +913,7 @@ describe("ModelResolver", () => {
         }),
       )
 
-      expect(resolved.options?.headers).toMatchObject({
+      expect(resolved.options?.http?.headers).toMatchObject({
         "OpenAI-Organization": "org_123",
         "OpenAI-Project": "proj_123",
       })
@@ -1697,9 +1696,9 @@ describe("ModelResolver", () => {
       ])
 
       const expected = { total: 12_000, headers: 3_000, chunk: 4_000 }
-      expect(image?.transport?.timeout).toEqual(expected)
-      expect(video?.transport?.timeout).toEqual(expected)
-      expect(decision?.transport?.timeout).toEqual(expected)
+      expect(image?.transport?.http?.timeout).toEqual(expected)
+      expect(video?.transport?.http?.timeout).toEqual(expected)
+      expect(decision?.transport?.http?.timeout).toEqual(expected)
     }),
   )
 
@@ -1712,7 +1711,7 @@ describe("ModelResolver", () => {
             family,
             settings: { baseURL: "https://compatible.example/v1", apiKey: "secret", ...settings },
           }),
-        ).pipe(Effect.map((resolved) => resolved.options?.timeout))
+        ).pipe(Effect.map((resolved) => resolved.options?.http?.timeout))
 
       expect(yield* timeout("google-vertex", "gemini")).toMatchObject({ headers: 600_000 })
       expect(yield* timeout("opencode", "gemini-pro")).toMatchObject({ headers: 600_000 })

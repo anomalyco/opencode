@@ -5,6 +5,7 @@ import { Venice } from "../../src/providers.js"
 import { LLMClient } from "../../src/route.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
+import { generateResponse } from "../lib/response.js"
 
 const apiKey = process.env.VENICE_API_KEY ?? "fixture"
 const recorded = recordedTests({
@@ -48,9 +49,9 @@ for (const item of [
           maxTokens: 4096,
           providerOptions: "effort" in item ? { reasoningEffort: item.effort } : undefined,
         })
-        const first = yield* LLMClient.generate(request)
+        const first = yield* generateResponse(request)
         expect(first.toolCalls).toMatchObject([{ name: "lookup_rate", input: { code: "ZEBRA" } }])
-        expect(first.finishReason.normalized).toBe("tool-calls")
+        expect(first.finish.reason).toBe("tool-calls")
         expect(first.events.filter(LLMEvent.is.finish)).toHaveLength(1)
         const continuation = {
           ...request,
@@ -94,11 +95,11 @@ for (const item of [
             .flatMap((part) => part.providerMetadata?.venice?.reasoningDetails ?? [])
           if (details.length > 0) expect(assistant).toMatchObject({ reasoning_details: details })
         }
-        const second = yield* LLMClient.generate(continuation)
+        const second = yield* generateResponse(continuation)
         expect(second.text).toContain("400")
         expect(second.reasoning).not.toContain("__ENCRYPTED_REASONING__")
         expect(second.toolCalls).toHaveLength(0)
-        expect(second.finishReason.normalized).toBe("stop")
+        expect(second.finish.reason).toBe("stop")
         expect(second.usage?.inputTokens).toBeGreaterThan(0)
         expect(second.usage?.outputTokens).toBeGreaterThan(0)
         const followUp = {
@@ -109,9 +110,9 @@ for (const item of [
             Message.user("Add 7 to your previous final answer. Reply with just the number."),
           ],
         }
-        const third = yield* LLMClient.generate(followUp)
+        const third = yield* generateResponse(followUp)
         expect(third.text).toContain("407")
-        expect(third.finishReason.normalized).toBe("stop")
+        expect(third.finish.reason).toBe("stop")
         if (item.reasoning === "encrypted") {
           expect(
             [first, second, third].flatMap((response) =>
@@ -143,7 +144,7 @@ recorded.effect.with(
         providerOptions: { reasoningEffort: "high", parallelToolCalls: true },
         maxTokens: 4096,
       })
-      const first = yield* LLMClient.generate(request)
+      const first = yield* generateResponse(request)
       expect(first.toolCalls).toHaveLength(2)
       const continuation = {
         ...request,
@@ -180,7 +181,7 @@ recorded.effect.with(
           }),
         ]),
       )
-      const second = yield* LLMClient.generate(continuation)
+      const second = yield* generateResponse(continuation)
       expect(second.text).toContain("378")
       const signature = second.message.content
         .filter((part) => part.type === "text")
@@ -198,7 +199,7 @@ recorded.effect.with(
       expect((yield* compileRequest(followUp)).body.messages).toEqual(
         expect.arrayContaining([expect.objectContaining({ role: "assistant", thought_signature: signature })]),
       )
-      expect((yield* LLMClient.generate(followUp)).text).toContain("385")
+      expect(Message.text((yield* LLMClient.generate(followUp)).message)).toContain("385")
     }),
   180_000,
 )
@@ -208,7 +209,7 @@ recorded.effect.with(
   { tags: ["text", "reasoning", "toggle"] },
   () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({
           model: Venice.configure({ apiKey }).chat("qwen3-6-27b"),
           prompt: "What is 23 multiplied by 17 plus 9? Reply with just the number.",

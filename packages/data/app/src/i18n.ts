@@ -285,8 +285,7 @@ const en = {
   "methodology.usersLabel": "Users and sessions",
   "methodology.users": "Approximate counts of distinct users and OpenCode sessions.",
   "methodology.costLabel": "Cost",
-  "methodology.cost":
-    "Session cost is the average cost per OpenCode session. Token prices are list prices from the OpenCode model catalog.",
+  "methodology.cost": "Average cost per OpenCode session. Token prices are list prices from the model catalog.",
   "methodology.retentionLabel": "Retention",
   "methodology.retention": "The share of a model's users in one week who use it again the next week.",
   "methodology.benchmarksLabel": "Benchmarks",

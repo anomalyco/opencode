@@ -146,8 +146,11 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
         )
     const usage = SessionUsage.record(response.usage, prepared.model.cost)
     yield* bus.publish(SessionEvent.UsageRecorded, { sessionID: prepared.session.id, source: "generate", ...usage })
-    const call = input.output === undefined ? undefined : response.toolCalls.find((item) => item.name === OUTPUT_TOOL)
-    return { text: response.text, ...(call === undefined ? {} : { output: call.input }), ...usage }
+    const call =
+      input.output === undefined
+        ? undefined
+        : Message.toolCalls(response.message).find((item) => item.name === OUTPUT_TOOL)
+    return { text: Message.text(response.message), ...(call === undefined ? {} : { output: call.input }), ...usage }
   }).pipe(instances.provide(input.session))
 })
 

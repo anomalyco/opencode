@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Schema, Stream } from "effect"
-import { ai, LLMEvent } from "../src/effect.js"
+import { ai, LLMEvent, Message } from "../src/effect.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
 import { Auth } from "../src/route.js"
+import { compileRequest } from "../src/route/client.js"
+import { Anthropic, OpenAI } from "../src/providers.js"
 import { toDefinitions, tool } from "../src/tool.js"
 import { TestLLM } from "../src/testing.js"
 import { it, testEffect } from "./lib/effect.js"
@@ -25,6 +27,7 @@ const model = OpenAIChat.route
 
 const Json = Schema.fromJsonString(Schema.Unknown)
 const decodeJson = Schema.decodeUnknownSync(Json)
+const encodeJson = Schema.encodeSync(Json)
 const decodeBody = (text: string): OpenAIChatBody => decodeJson(text) as OpenAIChatBody
 
 describe("tool (dynamic JSON Schema)", () => {
@@ -92,7 +95,8 @@ describe("ai.generate with schema", () => {
         .pipe(Effect.provide(layer))
 
       expect(response.object).toEqual({ city: "Paris", temp: 22 })
-      expect(response.toolCalls).toHaveLength(1)
+      // The answer tool's call becomes the answer's JSON text, so the message can go straight into the history.
+      expect(response.message.content).toEqual([{ type: "text", text: '{"city":"Paris","temp":22}' }])
       expect(bodies).toHaveLength(1)
       expect(bodies[0].tool_choice).toEqual({ type: "function", function: { name: "generate_object" } })
       const tool = bodies[0].tools?.[0]
@@ -192,7 +196,7 @@ describe("ai.generate with schema", () => {
         .pipe(Effect.provide(layer), Effect.flip)
 
       expect(error.message).toContain("schema decode failed")
-      expect(error.partial?.toolCalls[0]?.input).toEqual({ value: "not-a-number" })
+      expect(error.partial && Message.toolCalls(error.partial.message)[0]?.input).toEqual({ value: "not-a-number" })
     }),
   )
 })
@@ -211,17 +215,14 @@ describe("schema on ai.stream and ai.loop", () => {
     Effect.gen(function* () {
       const client = yield* TestLLM.Test
       yield* client.push(
-        TestLLM.complete(
-          { reason: { normalized: "length" } },
-          LLMEvent.toolCall({ id: "call-1", name: "generate_object", input: {} }),
-        ),
+        TestLLM.complete({ reason: "length" }, LLMEvent.toolCall({ id: "call-1", name: "generate_object", input: {} })),
       )
 
       const error = yield* ai.generate({ model, prompt: "Pick a city.", schema: City, maxTokens: 1 }).pipe(Effect.flip)
 
       expect(error.message).toContain("output hit the token limit")
       expect(error.message).not.toContain("schema decode failed")
-      expect(error.partial?.toolCalls[0]?.name).toBe("generate_object")
+      expect(error.partial && Message.toolCalls(error.partial.message)[0]?.name).toBe("generate_object")
     }),
   )
 
@@ -236,6 +237,66 @@ describe("schema on ai.stream and ai.loop", () => {
 
       const finish = events.at(-1)
       expect(finish?.type === "finish" && finish.object).toEqual({ city: "Paris" })
+      expect(finish?.type === "finish" && finish.message?.content).toEqual([{ type: "text", text: '{"city":"Paris"}' }])
+    }),
+  )
+
+  scripted.effect("collect keeps the answer tool's call out of the history", () =>
+    Effect.gen(function* () {
+      const client = yield* TestLLM.Test
+      yield* client.push(TestLLM.toolCall("call-1", "generate_object", { city: "Paris" }))
+
+      const result = yield* ai.collect(ai.stream({ model, prompt: "Pick a city.", schema: City }))
+
+      expect(result.object).toEqual({ city: "Paris" })
+      expect(result.messages).toEqual([result.message])
+      expect(result.message.content).toEqual([{ type: "text", text: '{"city":"Paris"}' }])
+      expect(result.steps[0]?.message).toBe(result.message)
+    }),
+  )
+
+  scripted.effect("the hidden tool and native JSON text leave the same history", () =>
+    Effect.gen(function* () {
+      const client = yield* TestLLM.Test
+      yield* client.push(TestLLM.toolCall("call-1", "generate_object", { city: "Paris" }))
+      yield* client.push(TestLLM.text('{"city":"Paris"}', "text-1"))
+
+      const hidden = yield* ai.generate({ model, prompt: "Pick a city.", schema: City })
+      const native = yield* ai.generate({ model, prompt: "Pick a city. Answer in JSON." })
+
+      expect(hidden.object).toEqual({ city: "Paris" })
+      expect(native.message.content).toEqual([{ type: "text", text: '{"city":"Paris"}' }])
+      expect(hidden.message.content).toEqual(native.message.content)
+    }),
+  )
+
+  scripted.effect("a follow-up request replays the answer as text, with no tool call", () =>
+    Effect.gen(function* () {
+      const client = yield* TestLLM.Test
+      yield* client.push(TestLLM.toolCall("call-1", "generate_object", { city: "Paris" }))
+      const answer = yield* ai.generate({ model, prompt: "Pick a city.", schema: City })
+      const messages = [Message.user("Pick a city."), answer.message, Message.user("Why that one?")]
+
+      for (const target of [
+        OpenAI.configure({ apiKey: "test" }).chat("gpt-4o-mini"),
+        OpenAI.configure({ apiKey: "test" }).responses("gpt-5"),
+        Anthropic.configure({ apiKey: "test" }).model("claude-sonnet-4-5"),
+      ]) {
+        const body = encodeJson((yield* compileRequest(ai.request({ model: target, messages }))).body)
+        expect(body).not.toContain("generate_object")
+        expect(body).toContain(encodeJson('{"city":"Paris"}').slice(1, -1))
+      }
+    }),
+  )
+
+  scripted.effect("ai.text and ai.object return the answer alone", () =>
+    Effect.gen(function* () {
+      const client = yield* TestLLM.Test
+      yield* client.push(TestLLM.text("Hello.", "text-1"))
+      yield* client.push(TestLLM.toolCall("call-1", "generate_object", { city: "Paris" }))
+
+      expect(yield* ai.text({ model, prompt: "Say hello." })).toBe("Hello.")
+      expect(yield* ai.object({ model, prompt: "Pick a city.", schema: City })).toEqual({ city: "Paris" })
     }),
   )
 

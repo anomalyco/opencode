@@ -96,9 +96,11 @@ export type ProviderCatalogSnapshot = {
   /** The Console workspace providers had not loaded when the wait ran out. */
   readonly pending: boolean
   readonly hasModels: boolean
+  /** The provider's model to select right after sign-in instead of opening the models step. */
+  readonly signInModel?: ModelChoice
 }
 
-export type ModelChoice = { readonly providerID: string; readonly modelID: string }
+export type ModelChoice = { readonly providerID: string; readonly modelID: string; readonly variant?: string }
 
 export type ProviderDialogEvent =
   | {
@@ -751,6 +753,17 @@ function connectTransition(
     return {
       state: { ...notified, step: { kind: "no-models", returnTo, catalogPending: true, connect: result.state } },
       effects: reveal,
+    }
+
+  if (catalog?.signInModel)
+    return {
+      state: { ...notified, completed: true, closed: true },
+      effects: [
+        ...reveal,
+        { type: "toast.connected", provider: state.provider },
+        { type: "dialog.close" },
+        { type: "model.apply", selection: catalog.signInModel },
+      ],
     }
 
   const finished = finish(notified, !!catalog?.hasModels, result.state, returnTo)
