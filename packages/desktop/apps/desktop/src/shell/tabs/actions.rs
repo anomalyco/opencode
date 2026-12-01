@@ -186,12 +186,77 @@ impl App {
         *self.default_dir = dir;
     }
 
+    /// Whether the active layout lists sessions rather than open tabs, surfacing drafts in a
+    /// dedicated Drafts section (`Inbox`, `Organize::Recent`, and `Consolidated` + `List`).
+    pub(crate) fn uses_drafts_section(&self) -> bool {
+        match self.tab_layout() {
+            crate::layout_state::TabLayout::Inbox => true,
+            crate::layout_state::TabLayout::Vertical => match self.settings.sidebar_organize.effective() {
+                crate::settings::Organize::Recent => true,
+                crate::settings::Organize::Consolidated => self.settings.navigation() == crate::settings::Navigation::List,
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// Drops empty draft tabs (other than `keep`) and clears their parked/history entries.
+    fn prune_empty_drafts(&mut self, keep: Option<&str>) {
+        let stale: Vec<String> = self
+            .tabs
+            .iter()
+            .filter(|t| t.is_draft() && keep != Some(t.id.as_str()) && !self.draft_has_content(&t.id))
+            .map(|t| t.id.clone())
+            .collect();
+        if stale.is_empty() {
+            return;
+        }
+        self.tabs.retain(|t| !stale.iter().any(|id| t.is_draft() && t.id == *id));
+        for id in stale {
+            self.forget_draft_history(&id);
+            let r = self.kernel.slots.get_mut(&crate::restore::RESTORE);
+            r.drafts.remove(&id);
+            r.parked.remove(&id);
+            self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).park(id, session_view::composer::mode::Mode::Normal);
+        }
+    }
+
     /// Adds a "New session" draft tab in the last folder picked and shows it (`newDraft`).
+    ///
+    /// In session-list layouts (`uses_drafts_section`), where inactive empty drafts are omitted
+    /// from the sidebar, reuses an already-active empty draft on the active server and prunes stale
+    /// empty drafts so repeated "New session" clicks never accumulate hidden empty tabs.
     pub(crate) fn open_draft_tab(&mut self) -> String {
-        let id = tabs::draft_id();
         let dir = (*self.default_dir).clone();
-        self.tabs.push(Tab::draft(id.clone(), dir.clone()));
-        *self.route = Route::Draft(id.clone());
+        let here = crate::servers::runtime::active(self).clone();
+        let id = if self.uses_drafts_section() {
+            let current_empty = match &*self.route {
+                Route::Draft(id) if !self.draft_has_content(id) => {
+                    self.tabs.iter().find(|t| t.is_draft() && t.id == *id && t.server == here).map(|t| t.id.clone())
+                }
+                _ => None,
+            };
+            self.prune_empty_drafts(current_empty.as_deref());
+            if let Some(id) = current_empty {
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.is_draft() && t.id == id)
+                    && tab.directory != dir
+                {
+                    tab.directory = dir.clone();
+                    self.forget_new_worktree();
+                }
+                id
+            } else {
+                let id = tabs::draft_id();
+                self.tabs.push(Tab::draft(id.clone(), dir.clone()));
+                *self.route = Route::Draft(id.clone());
+                id
+            }
+        } else {
+            let id = tabs::draft_id();
+            self.tabs.push(Tab::draft(id.clone(), dir.clone()));
+            *self.route = Route::Draft(id.clone());
+            id
+        };
         let _ = self.show_draft();
         self.apply_default_destination();
         // Official's `LocationProvider` (`workspaces/location.tsx:63-64`) resolves the draft's
@@ -412,7 +477,16 @@ impl App {
             return self.inbox_sections().rows(ui).into_iter().map(|e| e.key()).collect();
         }
         if self.settings.navigation_prototype() {
-            let mut order = crate::tabs::pins::visible_uids(self);
+            let mut order = if self.settings.navigation() == crate::settings::Navigation::List {
+                crate::view::inbox::draft_ids(self)
+            } else {
+                Vec::new()
+            };
+            for uid in crate::tabs::pins::visible_uids(self) {
+                if !order.contains(&uid) {
+                    order.push(uid);
+                }
+            }
             if self.settings.navigation() == crate::settings::Navigation::List {
                 for uid in crate::view::sidebar::recent::consolidated_visible_uids(self) {
                     if !order.contains(&uid) {
