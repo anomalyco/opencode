@@ -1,7 +1,7 @@
 import { createStore } from "solid-js/store"
 import { dedupeWith } from "effect/Array"
 import { createSimpleContext } from "./helper"
-import { batch, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
+import { batch, createMemo, onCleanup } from "solid-js"
 import { useEvent } from "./event"
 import path from "path"
 import { useTuiPaths } from "./runtime"
@@ -27,7 +27,6 @@ import { useData } from "./data"
 import { usePermission } from "./permission"
 import { useLocation } from "./location"
 import { parse } from "../util/model"
-import { useClient } from "./client"
 
 export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
   name: "Local",
@@ -42,7 +41,6 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
     const event = useEvent()
     const permission = usePermission()
     const location = useLocation()
-    const client = useClient()
 
     const models = () => data.location.model.list(location.ref)
     const providers = () => data.location.provider.list(location.ref)
@@ -219,23 +217,6 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           : { providerID: configured.providerID, modelID: configured.model, variant: configured.variant }
       })
 
-      // The server's default, such as a provider plugin's recommended model. A sign-in can change it.
-      const [serverDefault, setServerDefault] = createSignal<ModelPreferenceModel>()
-      const providerKey = createMemo(() => (providers() ?? []).map((item) => item.id).join(","))
-
-      createEffect(() => {
-        const ref = location.ref
-        if (client.connection.status() !== "connected" || !providerKey()) return
-        const controller = new AbortController()
-        onCleanup(() => controller.abort())
-        void Promise.try(() => client.api.model.default({ location: ref }, { signal: controller.signal }))
-          .then((result) => {
-            if (controller.signal.aborted) return
-            setServerDefault(result.data ? { providerID: result.data.providerID, modelID: result.data.id } : undefined)
-          })
-          .catch(() => undefined)
-      })
-
       const fallbackModel = createMemo(() => {
         if (args.model) {
           const { providerID, modelID } = parse(args.model)
@@ -255,9 +236,6 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
             return item
           }
         }
-
-        const preferred = serverDefault()
-        if (preferred && isModelValid(preferred)) return preferred
 
         const model = models()?.[0]
         if (!model) return undefined
@@ -474,7 +452,6 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         },
         recent,
         favorite,
-        serverDefault,
         parsed: createMemo(() => {
           const value = currentSelection()
           if (!value) {

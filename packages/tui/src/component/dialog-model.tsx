@@ -89,8 +89,8 @@ function DialogConnectedModels(props: {
 
   // Built apart from the query so that typing reuses the same options and the list keeps its rows instead of
   // rebuilding one per model on every key.
-  const modelOptions = createMemo(() => {
-    const sorted = sortModelOptions(
+  const modelOptions = createMemo(() =>
+    sortModelOptions(
       models()
         .filter((model) => model.status !== "deprecated")
         .filter(
@@ -125,14 +125,8 @@ function DialogConnectedModels(props: {
           }
         }),
       connected(),
-    )
-    // After a sign-in, the server's default model for the new provider, such as its recommended one, comes first.
-    const preferred = props.integrationID ? local.model.serverDefault() : undefined
-    if (!preferred) return sorted
-    const rank = (value: { providerID: string; modelID: string }) =>
-      Number(value.providerID === preferred.providerID && value.modelID === preferred.modelID)
-    return sorted.toSorted((a, b) => rank(b.value) - rank(a.value))
-  })
+    ),
+  )
 
   const options = createMemo(() => {
     const needle = query().trim()
