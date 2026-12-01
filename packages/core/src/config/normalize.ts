@@ -573,8 +573,8 @@ function migrateTools(value: unknown, diagnostics: Diagnostic[]) {
   })
 }
 
-// A bad rule must not fail the whole agent. Config validation rejects the file when an agent
-// fails, and the session then falls back to build, which has fewer restrictions.
+// A bad rule must not drop the whole agent entry. Without the entry, the session falls back
+// to build (default_agent included), which has fewer restrictions.
 function recoverAgentPermissions(name: string, agent: unknown, diagnostics: Diagnostic[]) {
   if (!isRecord(agent) || agent.permissions === undefined) return agent
   return {
