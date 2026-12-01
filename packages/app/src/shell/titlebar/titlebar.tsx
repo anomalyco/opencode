@@ -246,9 +246,12 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
         // Keep native macOS traffic lights clear even when the desktop window is narrow.
         "padding-left": macTrafficLights() ? `${macTrafficLightsBaseWidth / zoom()}px` : 0,
         // Window Controls Overlay reports the safe titlebar origin because Windows mirrors caption controls in RTL.
-        left: windows() ? "env(titlebar-area-x, 0px)" : undefined,
+        // Physical margins keep the fixed-width header aligned to the left in both app writing directions:
+        // the auto right margin absorbs free space, and the left margin clears the caption controls.
+        "margin-left": windows() ? "env(titlebar-area-x, 0px)" : undefined,
         width: windows() ? `env(titlebar-area-width, calc(100vw - ${windowsControlsWidth()}))` : undefined,
         "max-width": windows() ? `env(titlebar-area-width, calc(100vw - ${windowsControlsWidth()}))` : undefined,
+        "margin-right": windows() ? "auto" : undefined,
       }}
       data-tauri-drag-region
     >

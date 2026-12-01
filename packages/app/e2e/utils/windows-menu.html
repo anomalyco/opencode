@@ -16,6 +16,7 @@
         os: os === "macos" || os === "linux" ? os : undefined,
         openApps: params.get("openApps") === "1",
         holdOpen: params.get("holdOpen") === "1",
+        direction: params.get("direction") === "rtl" ? "rtl" : params.get("direction") === "ltr" ? "ltr" : undefined,
       })
     </script>
   </body>
