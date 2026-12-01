@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
-import { ai, CacheHint, CompactionPart, Message, ProviderID, ToolCallPart } from "../src/effect.js"
+import { ai, CacheHint, CompactionPart, Message, ProviderID, TextPart, ToolCallPart } from "../src/effect.js"
 import { Auth } from "../src/route.js"
 import { compileRequest } from "../src/route/client.js"
 import {
@@ -130,7 +130,7 @@ describe("applyCachePolicy", () => {
 
   it.effect("'auto' on Anthropic keeps the previous tail marked when one new message has many blocks", () =>
     Effect.gen(function* () {
-      const attachments = Array.from({ length: 24 }, (_, index) => Message.text(`Attached file: f${index}.md`))
+      const attachments = Array.from({ length: 24 }, (_, index) => TextPart.make(`Attached file: f${index}.md`))
       const prepared = yield* compileRequest(
         ai.request({
           model: anthropicModel,
@@ -139,7 +139,7 @@ describe("applyCachePolicy", () => {
             Message.assistant([ToolCallPart.make({ id: "tc_1", name: "lookup", input: {} })]),
             Message.tool({ id: "tc_1", name: "lookup", result: "found" }),
             Message.assistant("Done."),
-            Message.user([Message.text("look at these"), ...attachments]),
+            Message.user([TextPart.make("look at these"), ...attachments]),
           ],
           cache: "auto",
         }),
@@ -267,7 +267,7 @@ describe("applyCachePolicy", () => {
           messages: [
             Message.user("first user"),
             Message.assistant("assistant reply"),
-            Message.user([{ ...Message.text("latest"), cache: new CacheHint({ type: "ephemeral", ttl: "1h" }) }]),
+            Message.user([TextPart.make("latest", { cache: new CacheHint({ type: "ephemeral", ttl: "1h" }) })]),
           ],
           cache: "auto",
         }),
@@ -294,7 +294,7 @@ describe("applyCachePolicy", () => {
           model: anthropicModel,
           system: "Base agent",
           messages: [
-            Message.user([{ ...Message.text("pinned"), cache: new CacheHint({ type: "ephemeral", ttl: "5m" }) }]),
+            Message.user([TextPart.make("pinned", { cache: new CacheHint({ type: "ephemeral", ttl: "5m" }) })]),
             Message.assistant("first reply"),
             Message.user("second user"),
             Message.assistant("second reply"),
@@ -444,7 +444,7 @@ describe("applyCachePolicy", () => {
               { type: "text", text: "Use parameterized SQL.", cache: hour },
               { type: "text", text: "Prefer small diffs.", cache: five },
             ]),
-            Message.assistant([{ ...Message.text("Understood."), cache: five }]),
+            Message.assistant([TextPart.make("Understood.", { cache: five })]),
             Message.user("latest"),
           ],
           cache: "auto",
@@ -506,7 +506,7 @@ describe("applyCachePolicy", () => {
         messages: [
           Message.user("first user"),
           Message.assistant("assistant reply"),
-          Message.user([{ ...Message.text("latest"), cache: new CacheHint({ type: "ephemeral", ttl: "1h" }) }]),
+          Message.user([TextPart.make("latest", { cache: new CacheHint({ type: "ephemeral", ttl: "1h" }) })]),
         ],
         cache: "auto" as const,
       }
@@ -1057,7 +1057,7 @@ describe("applyCachePolicy", () => {
 
     const mixed = ai.request({
       model: anthropicModel,
-      messages: [Message.assistant([Message.text("Checking."), toolCall, compaction])],
+      messages: [Message.assistant([TextPart.make("Checking."), toolCall, compaction])],
       cache: { messages: "latest-assistant" },
     })
     const appliedMixed = applyCachePolicy(mixed)
