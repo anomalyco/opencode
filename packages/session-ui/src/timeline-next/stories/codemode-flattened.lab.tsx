@@ -325,6 +325,7 @@ export const Scenarios = {
       scenario: scenarioNames.find((name) => name === query.get("scenario")) ?? scenarioNames[0],
       preset: timelinePresets.find((item) => item.id === query.get("preset"))?.id ?? timelinePresets[2].id,
       flat: query.get("flag") !== "off",
+      flatten: query.get("flatten") !== "off",
     })
 
     const current = createMemo(() => flattenedScenarios.find((s) => s.name === state.scenario) ?? flattenedScenarios[0])
@@ -337,6 +338,9 @@ export const Scenarios = {
 
       if (state.flat) address.delete("flag")
       else address.set("flag", "off")
+
+      if (state.flatten) address.delete("flatten")
+      else address.set("flatten", "off")
 
       history.replaceState(history.state, "", `?${address}`)
     })
@@ -403,11 +407,30 @@ export const Scenarios = {
                 </SegmentedControlItem>
               </SegmentedControl>
             </Labeled>
+            <Labeled label="flattenCodeMode">
+              <SegmentedControl
+                aria-label="flattenCodeMode"
+                style={segments}
+                value={state.flatten ? "on" : "off"}
+                onChange={(value) => value && setState("flatten", value === "on")}
+              >
+                <SegmentedControlItem value="on" style={segment}>
+                  On
+                </SegmentedControlItem>
+                <SegmentedControlItem value="off" style={segment}>
+                  Off
+                </SegmentedControlItem>
+              </SegmentedControl>
+            </Labeled>
           </div>
           <div class="min-h-0 flex-1 overflow-y-auto" data-scrollable>
             <div class="w-full py-6 md:mx-auto md:max-w-session">
               <CurrentSessionProviders document={current().doc} directory="/repo" flags={{ full_codemode: state.flat }}>
-                <NextSessionTimeline document={current().doc} timelineDetail={detail()} />
+                <NextSessionTimeline
+                  document={current().doc}
+                  timelineDetail={detail()}
+                  flattenCodeMode={state.flatten}
+                />
               </CurrentSessionProviders>
             </div>
           </div>

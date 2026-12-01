@@ -2,7 +2,7 @@ import { Badge } from "@opencode/ui/badge"
 import { Card, CardDescription } from "@opencode/ui/card"
 import { Collapsible } from "@opencode/ui/collapsible"
 import { useI18n } from "@opencode/ui/context/i18n"
-import { type ComponentProps, createMemo, onMount, Show, splitProps } from "solid-js"
+import { type ComponentProps, createMemo, type JSX, onMount, Show, splitProps } from "solid-js"
 import { createStore } from "solid-js/store"
 import { createDisclosure } from "../../components/disclosure"
 import { RepeatBadge } from "./codemode-tools"
@@ -18,6 +18,7 @@ export interface ErrorCardProps extends Omit<ComponentProps<typeof Card>, "child
   subtitle?: string
   href?: string
   onSubtitleClick?: (event: MouseEvent) => void
+  action?: JSX.Element
 }
 
 // Tools named by what they did rather than the provider or the raw tool name.
@@ -74,6 +75,7 @@ export function ErrorCard(props: ErrorCardProps) {
     "subtitle",
     "href",
     "onSubtitleClick",
+    "action",
   ])
 
   const setOpen = (value: boolean) => {
@@ -96,7 +98,13 @@ export function ErrorCard(props: ErrorCardProps) {
       data-open={open() ? "true" : "false"}
       variant="error"
     >
-      <Collapsible class="tool-collapsible" data-open={open() ? "true" : "false"} open={open()} onOpenChange={setOpen}>
+      <Collapsible
+        class="tool-collapsible"
+        data-open={open() ? "true" : "false"}
+        data-has-action={split.action ? "true" : undefined}
+        open={open()}
+        onOpenChange={setOpen}
+      >
         <Collapsible.Trigger>
           <div data-component="tool-trigger">
             <div data-slot="basic-tool-tool-trigger-content">
@@ -137,6 +145,7 @@ export function ErrorCard(props: ErrorCardProps) {
             <Collapsible.Arrow />
           </div>
         </Collapsible.Trigger>
+        <Show when={split.action}>{(action) => <span data-slot="basic-tool-action">{action()}</span>}</Show>
         <Collapsible.Content>
           <div data-slot="tool-error-card-content">
             <Show when={state.clipped && split.subtitle}>

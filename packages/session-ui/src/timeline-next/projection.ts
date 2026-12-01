@@ -120,11 +120,19 @@ export function createNextTimelineProjection(input: {
   turnDiffs?: Accessor<boolean>
   /**
    * The server's `full_codemode` flag, off when left out: with it, each script is one Execute block whose changes show
-   * and count; without it, scripts flatten into their calls and their changes neither show nor count.
+   * and count (unless `flattenCodeMode` is on); without it, scripts flatten into their calls and their changes neither
+   * show nor count.
    */
   scriptDiffs?: Accessor<boolean>
+  /**
+   * Flatten Code Mode `execute` scripts into native timeline rows even when `full_codemode` (`scriptDiffs`) is on,
+   * while keeping script file diff cards and edit deduplication active.
+   */
+  flattenCodeMode?: Accessor<boolean>
 }) {
   const scriptDiffs = () => input.scriptDiffs?.() ?? false
+  const flattenCodeMode = () => input.flattenCodeMode?.() ?? false
+  const executeBlock = () => scriptDiffs() && !flattenCodeMode()
 
   const sessionMessageByID = createMemo(
     () => new Map(input.sessionMessages().map((message) => [message.id, message] as const)),
@@ -173,13 +181,13 @@ export function createNextTimelineProjection(input: {
             : [],
         ),
     (tool) => {
-      const signatureOf = () => executeFlattenedSignature(tool, scriptDiffs(), scriptDiffs())
+      const signatureOf = () => executeFlattenedSignature(tool, scriptDiffs(), executeBlock())
       const [signature, setSignature] = createSignal(untrack(signatureOf))
       createComputed(() => setSignature(signatureOf()))
 
       return [
         tool,
-        () => (signature(), untrack(() => flattenExecuteParts(tool, scriptDiffs(), scriptDiffs()))),
+        () => (signature(), untrack(() => flattenExecuteParts(tool, scriptDiffs(), executeBlock()))),
       ] as const
     },
   )
@@ -192,9 +200,10 @@ export function createNextTimelineProjection(input: {
     const detail = input.timelineDetail()
     const place = placer(detail, "next", factOf)
     const diffs = scriptDiffs()
+    const block = executeBlock()
 
     const flatten = (tool: Extract<Content, { type: "tool" }>) =>
-      executeByTool().get(tool)?.() ?? flattenExecuteParts(tool, diffs, diffs)
+      executeByTool().get(tool)?.() ?? flattenExecuteParts(tool, diffs, block)
 
     return constructRows({
       messages: input.sessionMessages(),

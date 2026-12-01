@@ -134,6 +134,8 @@ const generalSchema = Persistence.struct({
   questionComposer: Persistence.optional(Schema.Boolean),
   // The redesigned session timeline, off until it ships.
   newTimeline: Persistence.optional(Schema.Boolean),
+  // Flatten Code Mode scripts into native rows in the New timeline, off until it ships.
+  newCodeModeTimeline: Persistence.optional(Schema.Boolean),
   // Browser-style session tab grouping across vertical and horizontal tabs.
   tabGroups: Persistence.optional(Schema.Boolean),
   // One side panel open state for every session tab, instead of one per tab.
@@ -467,6 +469,10 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
         newTimeline: withFallback(() => store.general?.newTimeline, false),
         setNewTimeline(value: boolean) {
           setStore("general", "newTimeline", value)
+        },
+        newCodeModeTimeline: withFallback(() => store.general?.newCodeModeTimeline, false),
+        setNewCodeModeTimeline(value: boolean) {
+          setStore("general", "newCodeModeTimeline", value)
         },
         tabGroups: withFallback(
           () => store.general?.tabGroups,
