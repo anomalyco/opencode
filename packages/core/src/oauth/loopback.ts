@@ -65,17 +65,11 @@ export const listenLoopback = (options: LoopbackOptions) =>
   })
 
 /** Answers the browser's pending callback request with the login's outcome, once the exchange is complete. */
-export const answer = (response: ServerResponse | undefined, provider: string, error?: string, cancelled = false) =>
+export const answer = (response: ServerResponse | undefined, provider: string, error?: string) =>
   Effect.sync(() =>
     response
       ?.writeHead(error ? 400 : 200, { "Content-Type": "text/html" })
-      .end(
-        !error
-          ? OauthCallbackPage.success({ provider })
-          : cancelled
-            ? OauthCallbackPage.cancelled({ provider })
-            : OauthCallbackPage.error(error, { provider }),
-      ),
+      .end(error ? OauthCallbackPage.error(error, { provider }) : OauthCallbackPage.success({ provider })),
   )
 
 const addressInUse = (error: unknown) =>
