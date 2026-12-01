@@ -1,4 +1,4 @@
-import { Effect } from "effect"
+import { Effect, Schema } from "effect"
 import {
   LLMEvent,
   type ToolCallPart,
@@ -9,6 +9,8 @@ import {
   type ToolResultValue as ToolResultValueType,
 } from "./schema/index.js"
 import { compiled, project, type Tool } from "./tool.js"
+
+const isToolResultValue = Schema.is(ToolResultValue)
 
 export interface ToolSettlement {
   readonly result: ToolResultValueType
@@ -77,7 +79,7 @@ const decodeAndExecute = (tool: Tool, call: ToolCallPart): Effect.Effect<ToolSet
           ),
         ),
         Effect.map((encoded) => {
-          if (codecs.legacyResult && ToolResultValue.is(encoded))
+          if (codecs.legacyResult && isToolResultValue(encoded))
             return { result: encoded, output: ToolOutput.fromResultValue(encoded) }
           const output = project(tool, decoded, call.id, encoded)
           const result = ToolOutput.toResultValue(output)
@@ -89,7 +91,7 @@ const decodeAndExecute = (tool: Tool, call: ToolCallPart): Effect.Effect<ToolSet
 }
 
 const result = (call: ToolCallPart, value: ToolResultValueType | ToolSettlement): DispatchResult => {
-  const settlement = ToolResultValue.is(value) ? { result: value } : value
+  const settlement = isToolResultValue(value) ? { result: value } : value
   return {
     result: settlement.result,
     output: settlement.output,
