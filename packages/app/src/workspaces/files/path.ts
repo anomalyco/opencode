@@ -88,6 +88,17 @@ export function decodeFilePath(input: string) {
   }
 }
 
+/** Whether two absolute paths name the same file, whatever their separators, and on Windows whatever their case. */
+export function samePath(a: string, b: string) {
+  return canonicalPath(a, windowsPath(a)) === canonicalPath(b, windowsPath(b))
+}
+
+// A drive letter or UNC prefix marks a Windows path, which compares without regard to separators or case.
+const windowsPath = (input: string) => /^[A-Za-z]:/.test(input) || input.startsWith("\\\\")
+
+const canonicalPath = (input: string, windows: boolean) =>
+  windows ? input.replace(/\\/g, "/").toLowerCase() : input.replace(/\\/g, "/")
+
 export function createPathHelpers(scope: () => string, home: () => string = () => "") {
   const normalize = (input: string) => {
     const root = scope()
@@ -103,9 +114,9 @@ export function createPathHelpers(scope: () => string, home: () => string = () =
 
     // Separator-agnostic prefix stripping for Cygwin/native Windows compatibility
     // Only case-insensitive on Windows (drive letter or UNC paths)
-    const windows = /^[A-Za-z]:/.test(root) || root.startsWith("\\\\")
-    const canonRoot = windows ? root.replace(/\\/g, "/").toLowerCase() : root.replace(/\\/g, "/")
-    const canonPath = windows ? path.replace(/\\/g, "/").toLowerCase() : path.replace(/\\/g, "/")
+    const windows = windowsPath(root)
+    const canonRoot = canonicalPath(root, windows)
+    const canonPath = canonicalPath(path, windows)
 
     if (
       canonPath.startsWith(canonRoot) &&
@@ -130,7 +141,7 @@ export function createPathHelpers(scope: () => string, home: () => string = () =
   const normalizeDir = (input: string) => {
     const path = normalize(input)
     const root = scope()
-    const windows = /^[A-Za-z]:/.test(root) || root.startsWith("\\\\")
+    const windows = windowsPath(root)
 
     return (windows ? path.replace(/\\/g, "/") : path).replace(/\/+$/, "")
   }

@@ -10,7 +10,7 @@ import { getDirectory, getFilename } from "@opencode/util/path"
 import { useWorkspaceLocation } from "@/workspaces/location"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePluginAttachment } from "@/runtime/plugin/host-apis"
-import { createPathHelpers } from "./path"
+import { createPathHelpers, samePath } from "./path"
 import { artifactKind, artifactMime } from "@opencode/util/artifact"
 import { usePlatform } from "@/runtime/platform/platform"
 import { fileStreamUrl } from "@/runtime/server/api"
@@ -367,14 +367,18 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
     }
 
     // A file outside the workspace changes under its own directory's location, which the workspace's event stream
-    // filters out, so its open tab listens on the server's stream.
+    // filters out, so its open tab listens on the server's stream. The server resolves the path natively (backslashes on
+    // Windows) while the tab keeps the link's spelling, so they are matched without regard to separators or drive case.
     createEffect(() => {
       const stop = serverSDK.event.on("filesystem.changed", (event) => {
         const file = path.normalize(event.data.file)
 
         if (!file || !path.absolute(file)) return
-        if (fileEntry(file) === undefined && !attachment.files.opened().includes(file)) return
-        void load(file, { force: true, silent: true })
+        const loaded = store.machine.status === "active" ? Object.keys(store.machine.files) : []
+
+        new Set([...loaded, ...attachment.files.opened()]).forEach((key) => {
+          if (path.absolute(key) && samePath(key, file)) void load(key, { force: true, silent: true })
+        })
       })
 
       onCleanup(stop)
