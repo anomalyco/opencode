@@ -2,12 +2,12 @@
   "generated_at": "2026-12-01",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "0389cad1b3214d9ea17803cc1caa19717787d65b",
+  "upstream_head": "43a85e81ee284745b61c3866439eff722b2dd673",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "735736e03d",
-  "post_1114_commit_count": 1016,
-  "post_1114_in_ledger": 367,
+  "rune_desktop_head": "61c74ca472",
+  "post_1114_commit_count": 1017,
+  "post_1114_in_ledger": 368,
   "post_1114_skipped": 649,
   "post_1114_skipped_breakdown": {
     "test-only": 45,
@@ -18,13 +18,13 @@
     "server-core-ai-codemode-internal": 392
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 388,
+  "total_ledger_rows": 389,
   "status_counts": {
     "have it": 284,
     "not applicable": 101,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 1
+    "missing": 2
   },
   "rows": [
     {
@@ -9883,6 +9883,35 @@
       "risks": "none",
       "workstream": "UPSTREAM",
       "open_pr_note": "open PR #1991"
+    },
+    {
+      "id": "UP-368",
+      "window": "post-1120",
+      "pr": 64180,
+      "sha": "43a85e81ee",
+      "title": "refactor(desktop): simplify deep links and open sessions by id",
+      "merged": "2026-12-01",
+      "packages": [
+        "app",
+        "desktop"
+      ],
+      "main_files": [
+        "packages/app/src/shell/deep-links/machine.ts",
+        "packages/app/src/shell/deep-links/deep-links.tsx",
+        "packages/desktop/src/shared/deep-links.ts"
+      ],
+      "summary": "Simplifies deep-link delivery and adds opencode://session/<id> links that bypass folder confirmation, wait until tabs hydrate and the own server is ready, and probe the own server then other listed servers in order to open the session.",
+      "size": "M",
+      "status": "missing",
+      "rune_files": [
+        "apps/desktop/src/workspace/system/deep_links/{mod,dialog,parse}.rs",
+        "apps/desktop/src/kernel.rs"
+      ],
+      "status_evidence": "Open PR #1999 ports DeepLink::Session, session/<id> parsing, confirmation bypass, restore-hydration readiness gating, sequential cross-server /api/session/{id} lookup (SessionLookups), and --scene deep-link-session; awaiting CI and merge.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM",
+      "open_pr_note": "open PR #1999"
     }
   ],
   "browser_security_review": {

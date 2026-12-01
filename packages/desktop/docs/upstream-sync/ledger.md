@@ -1,9 +1,9 @@
 # Upstream Sync Ledger: `anomalyco/opencode` -> `anomalyco/opencode-rune`
 
 - **Updated:** 2026-12-01
-- **Upstream `origin/dev` audited:** `f6e0c2d083` -> `0389cad1b3` (**1016** post-14 Nov commits: **367** in ledger + **649** skipped) plus **15** pre-14 Nov carry-over rows (`3751be8138..f6e0c2d083`) and 6 owner-split sub-rows of `UP-095`.
-- **`opencode-rune` `origin/dev` checked:** `735736e03d`.
-- **Total ledger rows:** **388** - **284** have it, **101** not applicable, **1** differs on purpose, **1** partly, **1** missing.
+- **Upstream `origin/dev` audited:** `f6e0c2d083` -> `43a85e81ee` (**1017** post-14 Nov commits: **368** in ledger + **649** skipped) plus **15** pre-14 Nov carry-over rows (`3751be8138..f6e0c2d083`) and 6 owner-split sub-rows of `UP-095`.
+- **`opencode-rune` `origin/dev` checked:** `61c74ca472`.
+- **Total ledger rows:** **389** - **284** have it, **101** not applicable, **1** differs on purpose, **1** partly, **2** missing.
 - **Machine-readable twin:** `docs/upstream-sync/ledger.json` (generated together; identical rows).
 - **Status vs. Reviewed:** a row is **have it** only when its code is merged on `dev`; security-review tracking for browser rows lives in the separate **Reviewed** column.
 - **Open PR note column:** informational only (lists unmerged open PRs on `anomalyco/opencode-rune` that touch the same upstream PR; does not change row status).
@@ -27,8 +27,8 @@
 | **SCREENS-A** | 0 | 0 | 0 | _done_ |
 | **SCREENS-B** | 0 | 0 | 0 | _done_ |
 | **UPDATER** | 0 | 0 | 0 | _done_ |
-| **UPSTREAM** | 1 | 0 | 1 | `UP-367` |
-| **Total** | **1** | **1** | **2** | |
+| **UPSTREAM** | 2 | 0 | 2 | `UP-367`, `UP-368` |
+| **Total** | **2** | **1** | **3** | |
 
 ## Browser Security Review Status (Tracked Separately in `Reviewed` Column)
 
@@ -434,3 +434,4 @@
 | UP-365 | #67442 (`5225062b7c`)<br>fix(app): track inbox session cutoff per server | 2026-12-01 | **app**<br>`packages/app/src/shell/titlebar/{inbox-cutoff.ts,inbox.tsx}` | Persists per-server inbox cutoffs so existing servers start at 0 while newly added servers start at now and filter older settled/archived sessions. | S | **have it** | `features/restore/src/{lib,persist,state}.rs`, `apps/desktop/src/session/inbox/{cutoff,mod,model,order}.rs` | PR #1983 (`92090b8dc8`) ports ServerScope-keyed serverCutoffs persistence, reconcile_app hydration sync, settled/archived cutoff filtering, and order-key hashing. | none | none | UPSTREAM | |
 | UP-366 | #67496 (`d69ee1e8c3`)<br>fix(session-ui): keep the quotes story background under every case | 2026-12-01 | **session-ui**<br>`packages/session-ui/src/message/user-message-quotes.lab.tsx` | Adds shrink-0 to the web Lab story Page wrapper in user-message-quotes.lab.tsx so the story background covers tall cases. | XS | **not applicable** | | Web Lab story-only 1-line CSS fix (`user-message-quotes.lab.tsx:658`, 0 production code touched). [verified-hunks] | none | none | UPSTREAM | |
 | UP-367 | #67499 (`0389cad1b3`)<br>feat(app): close pinned tabs from their right-click menu | 2026-12-01 | **app**<br>`packages/app/src/shell/titlebar/pinned-area.tsx` | Adds a separator and Close tab item calling pins.close(props.pin) to the pinned session right-click menu. | XS | **missing** | `apps/desktop/src/shell/view/sidebar/pinned_area.rs` | Open PR #1991 adds separator + common.closeTab calling pins::close in open_pin_menu; awaiting CI and merge. | none | none | UPSTREAM | open PR #1991 |
+| UP-368 | #64180 (`43a85e81ee`)<br>refactor(desktop): simplify deep links and open sessions by id | 2026-12-01 | **app, desktop**<br>`packages/app/src/shell/deep-links/{machine.ts,deep-links.tsx}` | Simplifies deep links and adds `session/<id>` links that bypass confirmation, wait for tab hydration, and probe own server then listed servers to open the session. | M | **missing** | `apps/desktop/src/workspace/system/deep_links/{mod,dialog,parse}.rs`, `apps/desktop/src/kernel.rs` | Open PR #1999 ports `session/<id>` deep links, restore-hydration gating, sequential cross-server lookup, and `--scene deep-link-session`; awaiting CI and merge. | none | none | UPSTREAM | open PR #1999 |
