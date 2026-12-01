@@ -126,7 +126,7 @@ test.skipIf(process.platform === "win32")("close_terminal leaves a terminal the 
   await tui.setup.waitForFrame((frame) => frame.includes("Client MCP message"))
 
   // The shell on screen is the user's own, so ending it is theirs to do and the tool refuses.
-  tui.userShells.push(open.id)
+  tui.preexisting.push(open.id)
   expect(await call("close_terminal", {}, open.id)).toMatchObject({
     isError: true,
     content: [{ text: "Only a terminal this tool opened can be closed" }],
@@ -141,6 +141,33 @@ test.skipIf(process.platform === "win32")("close_terminal leaves a terminal the 
   expect(tui.created).toEqual([])
   await tui.setup.waitForVisualIdle()
   expect(tui.setup.renderer.currentFocusedRenderable instanceof EmbeddedTerminalRenderable).toBe(false)
+})
+
+test.skipIf(process.platform === "win32")("close_terminal still closes it after the TUI restarts", async () => {
+  const state = await tmpdir()
+  try {
+    {
+      await using first = await start(true, state)
+      const call = await initialize(first)
+      await first.setup.waitForFrame((frame) => frame.includes("Client MCP message"))
+      expect(await call("open_terminal", {}, open.id)).toMatchObject({
+        content: [{ text: "Opened terminal pty_fixture" }],
+      })
+      await first.setup.waitForFrame((frame) => frame.includes("Fixture shell"))
+    }
+    await using second = await start(true, state)
+    const call = await initialize(second)
+    await second.setup.waitForFrame((frame) => frame.includes("Client MCP message"))
+    // The terminal outlived the TUI that opened it, and this TUI never created it, so only stored
+    // state can say the agent opened it rather than the user.
+    second.preexisting.push(open.id)
+    expect(await call("close_terminal", {}, open.id)).toMatchObject({
+      content: [{ text: "Closed terminal pty_fixture" }],
+    })
+    expect(second.closed).toEqual([pty.id])
+  } finally {
+    await state[Symbol.asyncDispose]()
+  }
 })
 
 test.skipIf(process.platform === "win32")("does not connect when the experiment is off", async () => {
@@ -174,15 +201,17 @@ async function initialize(tui: Awaited<ReturnType<typeof start>>) {
     })
 }
 
-async function start(enabled: boolean) {
-  const state = await tmpdir()
+async function start(enabled: boolean, shared?: Awaited<ReturnType<typeof tmpdir>>) {
+  // A shared state directory is how the test drives a second TUI over the first one's stored state.
+  const state = shared ?? (await tmpdir())
   const setup = await createTestRenderer({ width: 120, height: 36, kittyKeyboard: true })
   await setup.renderer.setupTerminal()
   setup.renderer.start()
   const created: string[] = []
   const closed: string[] = []
-  // Sessions whose terminal the user opened themselves, rather than one the tool created.
-  const userShells: string[] = []
+  // Terminals that already exist without this TUI creating them: one the user opened, or one that
+  // outlived an earlier TUI.
+  const preexisting: string[] = []
   const input: Buffer[] = []
   const requests: string[] = []
   const message = { id: "message-0", type: "user", text: "Client MCP message", time: { created: 0 } }
@@ -196,7 +225,7 @@ async function start(enabled: boolean) {
       if (url.pathname === `/api/session/${item.id}/permission`) return json({ data: [] })
       if (url.pathname === `/api/experimental/session/${item.id}/terminal`) {
         if (request.method === "POST") created.push(item.id)
-        const running = (created.includes(item.id) || userShells.includes(item.id)) && !closed.includes(pty.id)
+        const running = (created.includes(item.id) || preexisting.includes(item.id)) && !closed.includes(pty.id)
         return json({ data: request.method === "POST" ? pty : running ? [pty] : [] })
       }
     }
@@ -266,7 +295,7 @@ async function start(enabled: boolean) {
     setup,
     created,
     closed,
-    userShells,
+    preexisting,
     requests,
     input: () => Buffer.concat(input).toString(),
     mcp,
@@ -280,7 +309,7 @@ async function start(enabled: boolean) {
         await task
       } finally {
         await server.stop(true)
-        await state[Symbol.asyncDispose]()
+        if (!shared) await state[Symbol.asyncDispose]()
       }
     },
   }
