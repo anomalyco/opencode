@@ -267,6 +267,27 @@ fn integrations_match_typescript() {
 }
 
 #[test]
+fn search_matches_integrations_by_id_as_well_as_name() {
+    let kit = Kit::with(
+        json!([
+            { "id": "acme", "name": "Acme", "methods": [{ "type": "key" }], "connections": [] },
+            { "id": "google", "name": "Gemini API key", "methods": [{ "type": "key" }], "connections": [] },
+            {
+                "id": "google-ai-plan", "name": "Google AI Ultra plan",
+                "methods": [{ "type": "oauth", "id": "google", "label": "Sign in with Google (AI Ultra)" }],
+                "connections": [],
+            },
+        ]),
+        "auto",
+    );
+    kit.connect();
+    kit.wait_for("Acme");
+    kit.app.type_text("google");
+    kit.wait_gone("Acme");
+    kit.wait_for_all(&["Gemini API key", "Google AI Ultra plan"]);
+}
+
+#[test]
 fn an_api_key_connects_and_opens_the_provider_models() {
     let kit = Kit::new();
     kit.connect();
