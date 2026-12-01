@@ -2,17 +2,17 @@
   "generated_at": "2026-12-01",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "cbc97db33dcb6e8b8886672b5483a2052ca5e857",
+  "upstream_head": "b605335893b91a67bf84b8037e2fbfbffdcb2a23",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "b0fd1689ea",
-  "post_1114_commit_count": 993,
+  "rune_desktop_head": "921041c12c",
+  "post_1114_commit_count": 995,
   "post_1114_in_ledger": 360,
-  "post_1114_skipped": 633,
+  "post_1114_skipped": 635,
   "post_1114_skipped_breakdown": {
     "test-only": 45,
     "ci-bench-deps": 36,
-    "docs-site-data": 109,
+    "docs-site-data": 111,
     "tui-only": 36,
     "cli-acp-only": 23,
     "server-core-ai-codemode-internal": 384
@@ -20,11 +20,11 @@
   "pre_1114_carryover_rows": 15,
   "total_ledger_rows": 381,
   "status_counts": {
-    "have it": 279,
+    "have it": 280,
     "not applicable": 99,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 1
+    "missing": 0
   },
   "rows": [
     {
@@ -9643,15 +9643,15 @@
       ],
       "summary": "Under full_codemode step counting, drops fallback self-counts for stepless execute scripts (such as backgrounded scripts) whenever anything else in the activity group counts, other than the script's own file changes.",
       "size": "XS",
-      "status": "missing",
+      "status": "have it",
       "rune_files": [
         "crates/session-view/src/activity/label.rs"
       ],
-      "status_evidence": "Open PR #1925 ports withoutFallbacks to crates/session-view/src/activity/label.rs so stepless execute scripts count as commands only when nothing else in the group counts (excluding their own script changes); awaiting CI and merge.",
+      "status_evidence": "Merged in #1925 (dev 921041c12c, CI run 46545314820 green; Linux arm64 skipped): ports withoutFallbacks to crates/session-view/src/activity/label.rs so stepless execute scripts count as commands only when nothing else in the group counts (excluding their own script changes).",
       "depends_on": "UP-258",
       "risks": "none",
       "workstream": "UPSTREAM",
-      "open_pr_note": "open PR #1925"
+      "rune_pr": "#1925"
     },
     {
       "id": "UP-360",
