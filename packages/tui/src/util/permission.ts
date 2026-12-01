@@ -129,17 +129,161 @@ export function permissionPresentation(
   }
 
   if (action === "doom_loop") {
-    return {
-      icon: "⟳",
-      title: "Continue after repeated tool calls",
-      lines: ["This keeps the session running despite a suspected tool-call loop."],
-    }
+    return doomLoopPresentation(dict(source.metadata), source.input, formatPath)
   }
 
   return {
     icon: "⚙",
     title: `Call tool ${source.action}`,
     lines: [`Tool: ${source.action}`],
+  }
+}
+
+function doomLoopTargetLine(
+  tool: string,
+  rawInput: unknown,
+  formatPath: (value: string) => string,
+): string | undefined {
+  const toolAction = canonicalToolName(tool)
+  const input = normalizeInput(toolAction, rawInput)
+  if (toolAction === "shell") {
+    const command = text(input.command)
+    return command ? `$ ${command}` : undefined
+  }
+  if (toolAction === "read" || toolAction === "edit" || toolAction === "list") {
+    const path = text(input.path)
+    return path ? `Path: ${formatPath(path)}` : undefined
+  }
+  if (toolAction === "glob" || toolAction === "grep") {
+    const pattern = text(input.pattern)
+    return pattern ? `Pattern: ${pattern}` : undefined
+  }
+  if (toolAction === "webfetch") {
+    const url = text(input.url)
+    return url ? `URL: ${url}` : undefined
+  }
+  if (toolAction === "websearch") {
+    const query = text(input.query)
+    return query ? `Query: ${query}` : undefined
+  }
+  if (toolAction === "subagent") {
+    const description = text(input.description)
+    return description ? `◉ ${description}` : undefined
+  }
+  if (toolAction === "lsp") {
+    const path = text(input.path)
+    return path ? `Path: ${formatPath(path)}` : undefined
+  }
+  return undefined
+}
+
+function doomLoopPresentation(
+  metadata: Dict,
+  rawInput: unknown,
+  formatPath: (value: string) => string,
+): PermissionPresentation {
+  const signal = text(metadata.signal)
+  const tool = text(metadata.tool) || "tool"
+  const count = finiteNumber(metadata.count)
+  const aStreak = finiteNumber(metadata.aStreak)
+  const target = text(metadata.tool) ? doomLoopTargetLine(tool, rawInput, formatPath) : undefined
+
+  const targetLines = target ? [target] : []
+  const standardRecovery =
+    "Allow continues this call; reject with feedback to steer the model; plain reject blocks this call."
+  const circuitRecovery =
+    "Allow resets the loop counter; reject with feedback to steer; plain reject pauses until your next message (or switch models)."
+
+  if (signal === "circuit") {
+    return {
+      icon: "⟳",
+      title: "Pause suspected tool-call loop (circuit breaker)",
+      lines: [
+        count !== undefined
+          ? `Circuit breaker: ${count} consecutive calls produced no new information.`
+          : "Circuit breaker: consecutive calls produced no new information.",
+        ...targetLines,
+        circuitRecovery,
+      ],
+    }
+  }
+
+  if (signal === "a") {
+    return {
+      icon: "⟳",
+      title: "Continue after identical tool outputs",
+      lines: [
+        count !== undefined
+          ? `Signal A: ${tool} returned identical output ${count} times in a row.`
+          : `Signal A: ${tool} returned identical output repeatedly.`,
+        ...targetLines,
+        standardRecovery,
+      ],
+    }
+  }
+
+  if (signal === "b") {
+    const corr = aStreak !== undefined ? ` (${tool} repeated ${aStreak} times)` : ""
+    return {
+      icon: "⟳",
+      title: "Continue after repeated no-progress calls",
+      lines: [
+        count !== undefined
+          ? `Signal B: ${count} calls in a row produced no new information${corr}.`
+          : `Signal B: recent calls produced no new information${corr}.`,
+        ...targetLines,
+        standardRecovery,
+      ],
+    }
+  }
+
+  if (signal === "c") {
+    return {
+      icon: "⟳",
+      title: "Continue after repeated identical failures",
+      lines: [
+        count !== undefined
+          ? `Signal C: ${tool} failed ${count} times in a row with the same error.`
+          : `Signal C: ${tool} failed repeatedly with the same error.`,
+        ...targetLines,
+        standardRecovery,
+      ],
+    }
+  }
+
+  if (signal === "guard") {
+    const prior = aStreak !== undefined ? ` (${aStreak} identical outputs before)` : ""
+    return {
+      icon: "⟳",
+      title: "Continue after repeated calls in one message",
+      lines: [
+        count !== undefined
+          ? `Same-message guard: ${tool} was emitted ${count} times in one assistant message${prior}.`
+          : `Same-message guard: ${tool} repeated within one assistant message${prior}.`,
+        ...targetLines,
+        standardRecovery,
+      ],
+    }
+  }
+
+  if (signal === "unobserved") {
+    return {
+      icon: "⟳",
+      title: "Continue after repeated background calls",
+      lines: [
+        count !== undefined
+          ? `Unobserved calls: ${tool} ran ${count} times without observable output.`
+          : `Unobserved calls: ${tool} ran repeatedly without observable output.`,
+        ...targetLines,
+        standardRecovery,
+      ],
+    }
+  }
+
+  return {
+    icon: "⟳",
+    title: "Continue after repeated tool calls",
+    lines: ["This keeps the session running despite a suspected tool-call loop."],
   }
 }
 
