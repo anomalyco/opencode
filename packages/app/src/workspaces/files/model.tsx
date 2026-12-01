@@ -347,6 +347,7 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
       const file = path.normalize(input)
 
       if (!file || isVirtualSkill(file)) return
+
       if (path.absolute(file)) return { path: getFilename(file), location: { directory: getDirectory(file) } }
 
       return { path: file, location: { directory: scope() } }
