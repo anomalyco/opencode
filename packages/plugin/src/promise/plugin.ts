@@ -41,7 +41,7 @@ export interface Context {
     readonly artifact: ExperimentalArtifactDomain
     /** Create, list and delete automations. Creation fails while automations are off where they would run. */
     readonly automation: Pick<OpenCodeClient["experimental"]["automation"], "create" | "list" | "delete">
-    /** Edit or drop the phone notifications core sends. */
+    /** Send phone notifications, and edit or drop them before they are sent. */
     readonly push: ExperimentalPushDomain
   }
   readonly integration: IntegrationDomain
