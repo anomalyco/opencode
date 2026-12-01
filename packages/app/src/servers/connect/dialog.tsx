@@ -2,9 +2,10 @@ import { Button } from "@opencode/ui/button"
 import { Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitle } from "@opencode/ui/dialog"
 import { Divider } from "@opencode/ui/divider"
 import { Icon } from "@opencode/ui/icon"
+import { IconButton } from "@opencode/ui/icon-button"
 import { TextInput } from "@opencode/ui/text-input"
 import { useDialog } from "@opencode/ui/context/dialog"
-import { type Component, type ComponentProps, Show, Suspense, createMemo, lazy, untrack } from "solid-js"
+import { type Component, type ComponentProps, Index, Show, Suspense, createMemo, lazy, untrack } from "solid-js"
 import { useGlobal } from "@/runtime/server/runtime"
 import { useLanguage } from "@/runtime/i18n/language"
 import { ServerConnection, useServers } from "@/runtime/server/registry"
@@ -51,6 +52,9 @@ export function DialogServer(props: {
   const view = form.view
   const submit = () => form.dispatch({ type: "submitted" })
   const change = (field: ServerConnectField, value: string) => form.dispatch({ type: "field.changed", field, value })
+
+  const changeHeader = (index: number, part: "name" | "value", value: string) =>
+    form.dispatch({ type: "header.changed", index, part, value })
 
   const keyDown = (event: KeyboardEvent) => {
     if (event.key !== "Enter" || event.isComposing) return
@@ -190,6 +194,60 @@ export function DialogServer(props: {
                 </span>
               </div>
             </Show>
+            <Show when={view().draft.method === "password"}>
+              <div class="flex w-full min-w-0 flex-col gap-2">
+                <span class="settings-server-dialog-label">{language.t("server.connect.headers.title")}</span>
+                <Index each={view().draft.headers}>
+                  {(header, index) => (
+                    <div class="flex w-full min-w-0 items-center gap-2">
+                      <TextInput
+                        type="text"
+                        appearance="large"
+                        class="!min-w-0 flex-1"
+                        spellcheck={false}
+                        autocapitalize="off"
+                        value={header().name}
+                        placeholder={language.t("server.connect.headers.name")}
+                        aria-label={language.t("server.connect.headers.name")}
+                        disabled={view().disabled}
+                        onInput={(event) => changeHeader(index, "name", event.currentTarget.value)}
+                        onKeyDown={keyDown}
+                      />
+                      <TextInput
+                        type="text"
+                        appearance="large"
+                        class="!min-w-0 flex-1"
+                        spellcheck={false}
+                        autocapitalize="off"
+                        value={header().value}
+                        placeholder={language.t("server.connect.headers.value")}
+                        aria-label={language.t("server.connect.headers.value")}
+                        disabled={view().disabled}
+                        onInput={(event) => changeHeader(index, "value", event.currentTarget.value)}
+                        onKeyDown={keyDown}
+                      />
+                      <IconButton
+                        icon={<Icon name="trash" />}
+                        aria-label={language.t("server.connect.headers.remove")}
+                        disabled={view().disabled}
+                        onClick={() => form.dispatch({ type: "header.removed", index })}
+                      />
+                    </div>
+                  )}
+                </Index>
+                <Button
+                  variant="ghost-muted"
+                  size="small"
+                  icon="plus"
+                  class="self-start"
+                  disabled={view().disabled}
+                  onClick={() => form.dispatch({ type: "header.added" })}
+                >
+                  {language.t("server.connect.headers.add")}
+                </Button>
+                <span class="settings-server-dialog-hint">{language.t("server.connect.headers.hint")}</span>
+              </div>
+            </Show>
             <Show when={view().showScan}>
               <Button
                 variant="neutral"
@@ -235,6 +293,7 @@ function createRegistryForm(dialog: DialogLifecycle, edited: ServerConnection.Ht
     url: server.http.url,
     displayName: server.displayName,
     password: server.http.password,
+    headers: server.http.headers ?? [],
     unauthorized: isServerUnauthorized(global.servers.health[ServerConnection.key(server)]),
   })
 

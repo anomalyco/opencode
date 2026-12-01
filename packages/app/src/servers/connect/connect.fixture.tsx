@@ -22,7 +22,10 @@ type CameraScene = "ready" | "opening" | "denied" | "invalid" | "decode" | "expi
 
 type Preset = {
   camera?: ServerCameraSupport | "probing"
-  events?: Extract<ServerConnectEvent, { type: "field.changed" | "method.changed" | "submitted" }>[]
+  events?: Extract<
+    ServerConnectEvent,
+    { type: "field.changed" | "method.changed" | "submitted" | "header.added" | "header.removed" | "header.changed" }
+  >[]
   scanner?: CameraScene
   exchange?: "expired" | "unreachable"
   check?: "unreachable" | "pending"

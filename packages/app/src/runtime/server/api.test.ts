@@ -47,6 +47,32 @@ test("serverRelativeUrl keeps the server's base path for a ticketed read", () =>
   )
 })
 
+test("saved headers are sent, and an explicit Authorization wins over the password", async () => {
+  const requests: Headers[] = []
+
+  const api = createApiForServer({
+    server: {
+      url: "https://server.example:4096",
+      password: "secret",
+      headers: [
+        { name: "X-Api-Key", value: "key" },
+        { name: "Authorization", value: "Bearer token" },
+      ],
+    },
+    // SAFETY: the API client only calls fetch with a URL and init, which this stub accepts.
+    fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+      requests.push(new Headers(init?.headers))
+
+      return Response.json({ data: [], cursor: {} })
+    }) as typeof fetch,
+  })
+
+  await api.session.list()
+
+  expect(requests[0].get("x-api-key")).toBe("key")
+  expect(requests[0].get("authorization")).toBe("Bearer token")
+})
+
 test("only message and inbox reads ask for media refs, so other cross-origin requests stay unpreflighted", async () => {
   const requests: Array<{ path: string; headers: Headers }> = []
 

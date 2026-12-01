@@ -46,6 +46,21 @@ describe("checkServerHealth", () => {
     ])
   })
 
+  test("sends the connection's saved headers with the health check", async () => {
+    const requests: Headers[] = []
+
+    const fetch = fakeFetch(async (_input, init) => {
+      requests.push(new Headers(init?.headers))
+
+      return info()
+    })
+
+    const result = await checkServerHealth({ ...server, headers: [{ name: "X-Api-Key", value: "key" }] }, fetch)
+
+    expect(result).toMatchObject({ type: "healthy" })
+    expect(requests[0].get("x-api-key")).toBe("key")
+  })
+
   test("reports rejected credentials without retrying", async () => {
     let calls = 0
 

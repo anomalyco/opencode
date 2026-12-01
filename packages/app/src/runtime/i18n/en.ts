@@ -542,6 +542,13 @@ export const dict = {
   "server.connect.password.prompt": "No pairing link?",
   "server.connect.password.use": "Use password",
   "server.connect.password.hint": "To see it, run opencode service get password on the server's computer.",
+  "server.connect.headers.title": "Headers",
+  "server.connect.headers.add": "Add header",
+  "server.connect.headers.name": "Header name",
+  "server.connect.headers.value": "Header value",
+  "server.connect.headers.remove": "Remove header",
+  "server.connect.headers.hint":
+    "Sent with every request, for a proxy in front of the server such as Cloudflare Access.",
   "server.connect.link.prompt": "Have a pairing link?",
   "server.connect.link.use": "Use pairing link",
   "server.connect.button": "Connect",

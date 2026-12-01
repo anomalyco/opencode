@@ -23,18 +23,34 @@ export function authFromToken(token: string | null) {
 /** `mediaRefs: false` reads stored media as inline bytes, for callers such as export that need self-contained messages. */
 export type ServerRequestOptions = MediaRequestOptions
 
+/** Request headers for a server: the generated Basic auth first, then the saved headers, which win on a clash. */
+export function serverRequestHeaders(server: Pick<ServerConnection.HttpBase, "password" | "headers">) {
+  return {
+    ...(server.password
+      ? {
+          Authorization: `Basic ${authTokenFromCredentials({
+            password: server.password,
+          })}`,
+        }
+      : {}),
+    ...Object.fromEntries(
+      (server.headers ?? []).flatMap((header) => {
+        const name = header.name.trim()
+
+        if (!name) return []
+
+        return [[name, header.value] as [string, string]]
+      }),
+    ),
+  }
+}
+
 export function createApiForServer(input: { server: ServerConnection.HttpBase; fetch?: typeof globalThis.fetch }) {
   return withMediaRefs(
     OpenCode.make({
       baseUrl: input.server.url,
       fetch: input.fetch,
-      headers: input.server.password
-        ? {
-            Authorization: `Basic ${authTokenFromCredentials({
-              password: input.server.password,
-            })}`,
-          }
-        : undefined,
+      headers: serverRequestHeaders(input.server),
     }),
   )
 }
