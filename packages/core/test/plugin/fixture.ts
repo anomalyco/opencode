@@ -32,6 +32,7 @@ import { Npm } from "@opencode/util/npm"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Provider } from "@opencode/core/provider"
+import { OpenAISelection } from "@opencode/core/plugin/provider/openai-selection"
 import { Session } from "@opencode/core/session"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { SharedCache } from "@opencode/core/shared-cache"
@@ -133,6 +134,7 @@ export const makePluginTestLayer = (
       Automation.node,
       BlobStore.node,
       Provider.node,
+      OpenAISelection.node,
       Model.node,
       ModelsDev.node,
       Command.node,

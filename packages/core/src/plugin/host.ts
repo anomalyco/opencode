@@ -215,7 +215,7 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interfa
                 : response(Effect.succeed(provider)),
             ),
           ),
-      reload: providers.reload,
+      reload: () => providers.reload(),
       transform: (callback) =>
         providers.transform((editor) => {
           callback({

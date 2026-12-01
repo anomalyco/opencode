@@ -1,13 +1,8 @@
 import { define } from "@opencode/plugin/effect/plugin"
 import { Effect } from "effect"
-import { Integration } from "../../integration.js"
 import { Provider } from "../../provider.js"
 import type { PluginInternal } from "../internal.js"
-import { storedCredential } from "./credential-settings.js"
-import { ProviderRefresh } from "./refresh.js"
-
-const integrationID = Integration.ID.make("openai")
-const methodIDs = new Set(["chatgpt-browser", "chatgpt-headless", "chatgpt-token-sharing"])
+import { OpenAISelection } from "./openai-selection.js"
 
 // The backend accepts each model's full input window, but larger requests use more of the ChatGPT plan. OpenAI's
 // default windows for ChatGPT plans are 272k, and 500k from gpt-6.1 on; later models are assumed to keep 500k. Astra
@@ -18,18 +13,10 @@ const currentInput = 500_000
 export const OpenAIContextCapsPlugin = define({
   id: "opencode.provider.openai-context-caps",
   effect: Effect.fn(function* (ctx) {
-    let signedIn = false
-
-    const load = Effect.fn("OpenAIContextCapsPlugin.load")(function* () {
-      const { credential } = yield* storedCredential(ctx, integrationID)
-      const previous = signedIn
-      signedIn = credential?.type === "oauth" && methodIDs.has(credential.methodID)
-      return signedIn !== previous
-    })
-
-    yield* load()
+    const selection = yield* OpenAISelection.Service
+    yield* selection.refresh
     yield* ctx.model.transform((models) => {
-      if (!signedIn) return
+      if (!selection.current()?.capped) return
       for (const model of models.list(Provider.ID.openai)) {
         models.update(model.providerID, model.id, (draft) => {
           const input = cap(draft.modelID ?? draft.id)
@@ -38,7 +25,6 @@ export const OpenAIContextCapsPlugin = define({
         })
       }
     })
-    yield* ProviderRefresh.onSwitch(integrationID, ProviderRefresh.reloadIfChanged(load(), ctx.provider.reload()))
   }),
 } satisfies PluginInternal.InternalPlugin)
 

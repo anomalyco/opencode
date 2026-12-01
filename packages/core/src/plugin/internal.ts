@@ -1,6 +1,6 @@
 export * as PluginInternal from "./internal.js"
 
-import type { Plugin } from "@opencode/plugin/effect/plugin"
+import { define, type Plugin } from "@opencode/plugin/effect/plugin"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import type { Generation } from "./service.js"
 import { httpClient, httpFetch } from "@opencode/util/effect/app-node-platform"
@@ -115,6 +115,7 @@ import { McpCodeModeDefaultsPlugin } from "./mcp-codemode-defaults.js"
 import { ProviderPlugins } from "./provider.js"
 import { DynamicProviderPlugin } from "./provider/dynamic.js"
 import { OpencodePlugin } from "./provider/opencode.js"
+import { OpenAISelection } from "./provider/openai-selection.js"
 import { WebSearchPlugins } from "./websearch/index.js"
 import { SkillPlugin } from "./skill.js"
 import { McpSkillPlugin } from "./mcp-skill.js"
@@ -136,6 +137,7 @@ const nodes = [
   BlobStore.node,
   CodeModeAgents.node,
   Provider.node,
+  OpenAISelection.node,
   Model.node,
   Command.node,
   Config.node,
@@ -198,6 +200,18 @@ export const requirements = LayerNode.group(nodes)
 export type Requirements = LayerNode.Output<typeof requirements>
 
 export type InternalPlugin = Plugin<Requirements | Scope.Scope>
+
+export const policy = define({
+  id: ConfigPolicyPlugin.Plugin.id,
+  effect: Effect.fn(function* (ctx) {
+    const selection = yield* OpenAISelection.Service
+    yield* ConfigPolicyPlugin.make((integrationID, stored) => {
+      // Check the account used to build this provider. A known accountless selection must not fall back to storage.
+      const applied = integrationID === "openai" ? selection.current() : undefined
+      return applied ? applied.account : stored
+    }).effect(ctx)
+  }),
+}) satisfies InternalPlugin
 
 const pre = [
   ToolInputRepairPlugin.Plugin,
@@ -269,7 +283,7 @@ const post = [
   // Run the dynamic npm SDK loader after SDK, instance, and external plugins register their `sdk` hooks.
   DynamicProviderPlugin,
   ConfigObservers.websearch,
-  ConfigPolicyPlugin.Plugin,
+  policy,
 ] as const satisfies readonly InternalPlugin[]
 
 // Repository config must not switch off policy enforcement or the Console connection that delivers
