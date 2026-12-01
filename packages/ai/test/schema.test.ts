@@ -43,10 +43,8 @@ describe("llm schema", () => {
   })
 
   test("finish constructors accept usage input", () => {
-    expect(
-      LLMEvent.stepFinish({ index: 0, reason: { normalized: "stop" }, usage: { inputTokens: 1 } }).usage,
-    ).toBeInstanceOf(Usage)
-    expect(LLMEvent.finish({ reason: { normalized: "stop" }, usage: { outputTokens: 2 } }).usage).toBeInstanceOf(Usage)
+    expect(LLMEvent.stepFinish({ index: 0, reason: "stop", usage: { inputTokens: 1 } }).usage).toBeInstanceOf(Usage)
+    expect(LLMEvent.finish({ reason: "stop", usage: { outputTokens: 2 } }).usage).toBeInstanceOf(Usage)
   })
 
   test("content part tagged union exposes guards", () => {
@@ -199,10 +197,10 @@ describe("AI.Usage", () => {
   )
 
   test("visibleOutputTokens clamps reasoning > output to zero", () => {
-    expect(new Usage({ outputTokens: 10, reasoningTokens: 4 }).visibleOutputTokens).toBe(6)
-    expect(new Usage({ outputTokens: 10 }).visibleOutputTokens).toBe(10)
-    expect(new Usage({ outputTokens: 4, reasoningTokens: 10 }).visibleOutputTokens).toBe(0)
-    expect(new Usage({}).visibleOutputTokens).toBe(0)
+    expect(Usage.visibleOutputTokens(new Usage({ outputTokens: 10, reasoningTokens: 4 }))).toBe(6)
+    expect(Usage.visibleOutputTokens(new Usage({ outputTokens: 10 }))).toBe(10)
+    expect(Usage.visibleOutputTokens(new Usage({ outputTokens: 4, reasoningTokens: 10 }))).toBe(0)
+    expect(Usage.visibleOutputTokens(new Usage({}))).toBe(0)
   })
 })
 

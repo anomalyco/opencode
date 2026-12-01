@@ -23,7 +23,7 @@ export class MediaModel<Route, Options> {
   readonly id: ModelID
   readonly provider: ProviderID
   readonly route: Route
-  /** Deployment headers, timeouts and `http` overlays, below each request's own. */
+  /** Deployment `http` settings, below each request's own. */
   readonly transport?: TransportOptions
   /** Defaults under each request's `providerOptions`, such as options a provider package reads from its settings. */
   readonly providerOptions?: ProviderOptions

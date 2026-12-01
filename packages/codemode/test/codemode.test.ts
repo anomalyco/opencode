@@ -1072,6 +1072,42 @@ describe("CodeMode public contract", () => {
     }
   })
 
+  test("ignores offset for exact tool paths", async () => {
+    const runtime = CodeMode.make({
+      tools: {
+        many: {
+          tool13: Tool.make({
+            description: "Numbered tool 13",
+            input: Schema.Struct({ id: Schema.String }),
+            output: Schema.String,
+            execute: () => Effect.succeed("ok"),
+          }),
+        },
+      },
+    })
+
+    for (const input of [
+      { query: "many.tool13", offset: 1 },
+      { query: "tools.many.tool13", offset: 1 },
+    ]) {
+      const exact = await Effect.runPromise(runtime.execute(`return search(${JSON.stringify(input)})`))
+      expect(exact.ok).toBe(true)
+      if (exact.ok) {
+        expect(exact.value).toStrictEqual({
+          items: [
+            {
+              path: "tools.many.tool13",
+              description: "Numbered tool 13",
+              signature: "tools.many.tool13({\n  id: string,\n}): Promise<string>",
+            },
+          ],
+          remaining: 0,
+          next: null,
+        })
+      }
+    }
+  })
+
   test("scopes search to one namespace and browses it alphabetically", async () => {
     const simple = (description: string) =>
       Tool.make({

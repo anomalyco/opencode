@@ -82,11 +82,11 @@ const fixture = (mode: "success" | "invalid" | "fallback") =>
         model: configure({
           apiKey: "fixture",
           baseURL: server.url.replace(/^ws/, "http").replace(/responses$/, ""),
-          headers: { "chatgpt-account-id": "account", "x-codex-beta-features": "remote_compaction_v2" },
+          http: { headers: { "chatgpt-account-id": "account", "x-codex-beta-features": "remote_compaction_v2" } },
           providerOptions: { parallelToolCalls: true },
         }).responses("fixture"),
         prompt: "First",
-        promptCacheKey: "session-key",
+        affinity: "session-key",
       }),
     }
   })

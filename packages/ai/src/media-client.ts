@@ -1,6 +1,5 @@
-import { type Context, Effect, Layer, Stream } from "effect"
+import { Effect, Stream } from "effect"
 import { resultEvents, type AwaitOptions, type Generation, type Observation } from "./generation.js"
-import { RequestExecutor } from "./route/executor.js"
 import type { MediaRoute } from "./route/media.js"
 import { AIError, UnsupportedOperationError, type ProviderID } from "./schema/index.js"
 
@@ -70,25 +69,5 @@ export const operations = <Req extends RoutedRequest<Req, Event, Response>, Even
     },
   }
 }
-
-/** One modality's layer and service accessors over `operations`. */
-export const make = <Self, Req extends RoutedRequest<Req, Event, Response>, Event, Response>(
-  service: Context.Service<Self, Interface<Req, Event, Response>>,
-  input: Input<Event, Response>,
-) => ({
-  responseEvents: input.responseEvents,
-  layer: Layer.effect(
-    service,
-    Effect.gen(function* () {
-      const executor = yield* RequestExecutor.Service
-      return service.of(operations<Req, Event, Response>(executor.execute, input))
-    }),
-  ),
-  generate: (request: Req, options?: AwaitOptions) => service.use((client) => client.generate(request, options)),
-  stream: (request: Req, options?: AwaitOptions) =>
-    Stream.unwrap(service.useSync((client) => client.stream(request, options))),
-  start: (request: Req) => service.use((client) => client.start(request)),
-  resume: (model: Req["model"], token: unknown) => service.use((client) => client.resume(model, token)),
-})
 
 export * as MediaClient from "./media-client.js"

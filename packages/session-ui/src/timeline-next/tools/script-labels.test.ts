@@ -128,6 +128,30 @@ describe("script labels", () => {
     test("a script with no steps to count counts as itself", () => {
       expect(contextGroupLabel([stepped([], "running")], i18n, true).text).toBe("Used 1 Execute")
       expect(contextGroupLabel([stepped([step("Bun", { method: "spawn" })])], i18n, true).text).toBe("Used 1 Execute")
+      expect(contextGroupLabel([stepped([]), ...files], i18n, true).text).toBe("Used 1 Execute")
+      expect(stepsNext([stepped([]), ...files])).toBe("Edited 3 files · 1 command")
+    })
+
+    test("a script with no steps to count counts as itself only when nothing else in its group counts", () => {
+      const backgrounded = storyTool("exec_9", "execute", "completed", { code: "x" }, { metadata: { jobID: "job_1" } })
+
+      const steps = [
+        step("shell", { command: "ls" }),
+        step("shell", { command: "pwd" }),
+        step("edit", { path: "/z.ts" }),
+      ]
+
+      const group = [
+        storyTool("exec_8", "execute", "completed", { code: "x" }, { metadata: { toolCalls: steps } }),
+        backgrounded,
+      ]
+
+      expect(contextGroupLabel(group, i18n, true).text).toBe("Used 3 Shell, Edit")
+      expect(contextGroupLabel([backgrounded], i18n, true).text).toBe("Used 1 Execute")
+      expect(stepsNext(group)).toBe("Ran 2 commands")
+      expect(stepsNext([backgrounded])).toBe("Ran 1 command")
+      expect(contextGroupLabel(group, i18n).text).toBe("Used 2 Execute")
+      expect(next(group)).toBe("Ran 2 commands")
     })
 
     test("live Bun steps count as recorded, and old Bun writes as edits", () => {

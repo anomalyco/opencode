@@ -15,7 +15,7 @@ import {
 import { ProviderID } from "./ids.js"
 import { Media } from "../media.js"
 import { Json } from "../utils/json.js"
-import type { ToolChangesInput } from "../tool.js"
+import { toEntry, type ToolChangesInput } from "../tool.js"
 
 export const MessageRole = Schema.Literals(["system", "user", "assistant", "tool"])
 export type MessageRole = Schema.Schema.Type<typeof MessageRole>
@@ -28,32 +28,30 @@ const systemPartSchema = Schema.Struct({
 }).annotate({ identifier: "LLM.SystemPart" })
 export type SystemPart = Schema.Schema.Type<typeof systemPartSchema>
 
-const makeSystemPart = (text: string): SystemPart => ({ type: "text", text })
-
 export const SystemPart = withStatics(systemPartSchema, {
-  make: makeSystemPart,
-  content: (input?: string | SystemPart | ReadonlyArray<SystemPart>) => {
-    if (input === undefined) return []
-    return typeof input === "string" ? [makeSystemPart(input)] : Array.isArray(input) ? [...input] : [input]
-  },
+  make: (text: string): SystemPart => ({ type: "text", text }),
 })
 
-export const TextPart = Schema.Struct({
+const textPartSchema = Schema.Struct({
   type: Schema.Literal("text"),
   text: Schema.String,
   cache: Schema.optional(CacheHint),
   providerMetadata: Schema.optional(ProviderMetadata),
 }).annotate({ identifier: "LLM.Content.Text" })
-export type TextPart = Schema.Schema.Type<typeof TextPart>
+export type TextPart = Schema.Schema.Type<typeof textPartSchema>
 
-export const MediaPart = Schema.Struct({
+export const TextPart = withStatics(textPartSchema, {
+  make: (text: string): TextPart => ({ type: "text", text }),
+})
+
+const mediaPartSchema = Schema.Struct({
   type: Schema.Literal("media"),
   media: Media.AssetSchema,
   filename: Schema.optional(Schema.String),
   cache: Schema.optional(CacheHint),
   providerMetadata: Schema.optional(ProviderMetadata),
 }).annotate({ identifier: "LLM.Content.Media" })
-export type MediaPart = Schema.Schema.Type<typeof MediaPart>
+export type MediaPart = Schema.Schema.Type<typeof mediaPartSchema>
 
 /** A media part as input: `media` may be plain data, with `mediaType` naming its type when the content can't. */
 export type MediaPartInput = Omit<MediaPart, "media"> & {
@@ -65,6 +63,12 @@ const mediaPart = (input: MediaPartInput): MediaPart => {
   const { mediaType, ...part } = input
   return { ...part, media: Media.make(input.media, mediaType) }
 }
+
+export const MediaPart = withStatics(mediaPartSchema, {
+  // Typed through `MediaPartInput` so packages that infer types from `MediaPart` can still emit declarations.
+  make: (media: MediaPartInput["media"], options?: Omit<MediaPartInput, "type" | "media">): MediaPart =>
+    mediaPart({ type: "media", media, ...options }),
+})
 
 const toolResultValueSchema = Schema.Union([
   Schema.Struct({
@@ -309,19 +313,17 @@ const messageSchema = Schema.Union([SystemMessage, UserMessage, AssistantMessage
   Schema.annotate({ identifier: "LLM.Message" }),
 )
 
-const text = (value: string): TextPart => ({ type: "text", text: value })
-
 const isParts = <Part extends { readonly type: string }>(
   input: Part | ReadonlyArray<Part>,
 ): input is ReadonlyArray<Part> => Array.isArray(input)
 
 const content = <Part extends { readonly type: string }>(
   input: string | Part | ReadonlyArray<Part>,
-): Array<TextPart | Part> => (typeof input === "string" ? [text(input)] : isParts(input) ? [...input] : [input])
+): Array<TextPart | Part> =>
+  typeof input === "string" ? [TextPart.make(input)] : isParts(input) ? [...input] : [input]
 
 function contentWithMedia(input: Message.UserContentInput): UserMessage["content"]
 function contentWithMedia(input: Message.AssistantContentInput): AssistantMessage["content"]
-function contentWithMedia(input: Message.ContentInput): ReadonlyArray<ContentPart>
 function contentWithMedia(input: Message.ContentInput): ReadonlyArray<ContentPart> {
   return content(input).map((part) => (part.type === "media" ? mediaPart(part) : part))
 }
@@ -359,12 +361,20 @@ function make(input: Message | Message.Input): Message {
   return Schema.decodeUnknownSync(messageSchema)(input)
 }
 
+const contentOf = (message: Message): ReadonlyArray<Message["content"][number]> => message.content
+
 export const Message = withStatics(messageSchema, {
-  text,
-  // Typed through `MediaPartInput` so packages that infer types from `Message` can still emit declarations.
-  media: (media: MediaPartInput["media"], options?: Omit<MediaPartInput, "type" | "media">): MediaPart =>
-    mediaPart({ type: "media", media, ...options }),
-  content: contentWithMedia,
+  /** Concatenated text of a message's text parts. */
+  text: (message: Message) =>
+    contentOf(message)
+      .flatMap((part) => (part.type === "text" ? [part.text] : []))
+      .join(""),
+  /** Concatenated text of an assistant message's reasoning parts. */
+  reasoning: (message: AssistantMessage) =>
+    message.content.flatMap((part) => (part.type === "reasoning" ? [part.text] : [])).join(""),
+  /** The tool calls in an assistant message, provider-executed ones included. */
+  toolCalls: (message: AssistantMessage) =>
+    message.content.filter((part): part is ToolCallPart => part.type === "tool-call"),
   make,
   user: (input: Message.UserContentInput) => make({ role: "user", content: input }),
   assistant: (input: Message.AssistantContentInput) => make({ role: "assistant", content: input }),
@@ -388,7 +398,7 @@ export const Message = withStatics(messageSchema, {
 })
 
 const toolChanges = (input: ToolChangesInput): ToolChanges => ({
-  add: (input.add ?? []).map((item) => ("_definition" in item ? item._definition : ToolEntry.make(item))),
+  add: (input.add ?? []).map(toEntry),
   remove: (input.remove ?? []).map((item) => (typeof item === "string" ? item : item.name)),
 })
 
@@ -516,14 +526,13 @@ export namespace ToolChoice {
 export interface LLMRequest<Model extends LanguageModel = LanguageModel>
   extends BaseRequest<Model, LanguageModelProviderOptions<Model>>,
     GenerationOptionsFields {
-  readonly id?: string
   readonly system: ReadonlyArray<SystemPart>
   readonly messages: ReadonlyArray<Message>
   readonly tools: ReadonlyArray<ToolEntry>
   readonly toolChoice?: ToolChoice
   readonly cache?: CachePolicy
   /** Stable cache affinity for protocols that support provider-managed prompt caching. */
-  readonly promptCacheKey?: string
+  readonly affinity?: string
   /** Emit a `raw` event with each provider frame before the events parsed from it. */
   readonly includeRaw?: boolean
 }

@@ -1,7 +1,7 @@
 import { Effect } from "effect"
 import {
   ai,
-  ImageClient,
+  AI,
   ImageModel,
   type ImageJob,
   type ImageModelOptions,
@@ -11,7 +11,6 @@ import {
   type ImageStatus,
   Media,
 } from "../src/effect.js"
-import type { Service } from "../src/image-client.js"
 import { Anthropic, Google, OpenAI, XAI, ZAI } from "../src/providers.js"
 
 type Requirements<T> = T extends Effect.Effect<infer _A, infer _E, infer R> ? R : never
@@ -178,11 +177,11 @@ const request = ai.image.request({
 })
 const typedRequest: ImageRequest<ImageModel<GoogleLikeOptions>> = request
 void typedRequest
-const generated = ImageClient.generate(request)
-type GenerateRequirements = Assert<Equal<Requirements<typeof generated>, Service>>
+const generated = AI.Service.use((client) => client.image.generate(request))
+type GenerateRequirements = Assert<Equal<Requirements<typeof generated>, AI.Service>>
 void (true satisfies GenerateRequirements)
 
-type StartSuccess = Assert<Equal<Success<ReturnType<typeof ImageClient.start>>, ImageJob>>
+type StartSuccess = Assert<Equal<Success<ReturnType<typeof ai.image.start>>, ImageJob>>
 type StatusSuccess = Assert<Equal<Success<ReturnType<typeof ai.image.status>>, ImageStatus>>
 type ResultSuccess = Assert<Equal<Success<ReturnType<typeof ai.image.result>>, ImageResponse>>
 type CancelSuccess = Assert<Equal<Success<ReturnType<typeof ai.image.cancel>>, void>>

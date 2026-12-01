@@ -97,8 +97,6 @@ describe("inference stat normalization", () => {
     expect(statProvider("OMEN-ALPHA-free:global", "gpt-test-model", "test-provider")).toBe("unknown")
     expect(statProvider("omen-alpha", "", "test-provider")).toBe("unknown")
     expect(statProvider("exo-free", "gpt-test-model", "hidden-provider")).toBe("unknown")
-    expect(statProvider("hungerg-free", "hidden-route-model", "hidden-provider")).toBe("unknown")
-    expect(statModel("hungerg-free", "")).toBe("hungerg")
 
     const exo = { ...aggregate("exo-free", "hidden-provider"), provider_model: "hidden-route-model" }
     expect(toModelAggregate(exo)).toMatchObject([{ model: "exo", provider: "unknown", requests: 1 }])
@@ -113,20 +111,6 @@ describe("inference stat normalization", () => {
     expect(toRetentionAggregate({ ...row, cohort_date: "2026-08-10", eligible_users: "12" })).toMatchObject([
       { model: "omen-alpha", provider: "unknown", eligibleUsers: 12 },
     ])
-    ;[
-      "hungerg",
-      "hungerg-free",
-      "opencode/hungerg-free",
-      "opencode-go/hungerg-free",
-      "OPENCODE-GO/HungerG-free:global",
-    ].forEach((model) => {
-      expect(statModel(model, "")).toBe("hungerg")
-      expect(statProvider(model, "hidden-route-model", "hidden-provider")).toBe("unknown")
-
-      const row = { ...aggregate(model, "hidden-provider"), provider_model: "hidden-route-model" }
-      expect(toModelAggregate(row)).toMatchObject([{ model: "hungerg", provider: "unknown", requests: 1 }])
-      expect(toProviderAggregate(row)).toMatchObject([{ provider: "unknown", requests: 1 }])
-    })
     ;["opencode-go/union-alpha", "opencode/union-alpha"].forEach((model) => {
       expect(statModel(model, "")).toBe("union-alpha")
       expect(statProvider(model, "gpt-test-model", "test-provider")).toBe("unknown")
@@ -141,6 +125,47 @@ describe("inference stat normalization", () => {
         { model: "union-alpha", provider: "unknown", eligibleUsers: 12 },
       ])
     })
+  })
+
+  test("rolls HungerG traffic up under Step 5 and StepFun", () => {
+    ;[
+      "hungerg",
+      "hungerg-free",
+      "opencode/hungerg-free",
+      "opencode-go/hungerg-free",
+      "OPENCODE-GO/HungerG-free:global",
+    ].forEach((model) => {
+      expect(statModel(model, "")).toBe("step-5")
+      expect(statProvider(model, "hidden-route-model", "hidden-provider")).toBe("stepfun")
+
+      const row = { ...aggregate(model, "hidden-provider"), provider_model: "hidden-route-model" }
+      expect(toModelAggregate(row)).toMatchObject([{ model: "step-5", provider: "stepfun", requests: 1 }])
+      expect(toProviderAggregate(row)).toMatchObject([{ provider: "stepfun", requests: 1 }])
+    })
+    expect(modelAuthor("step-5")).toBe("stepfun")
+    expect(statModel("step-5-preview", "")).toBe("step-5-preview")
+    expect(statModel("step-5-preview-free", "")).toBe("step-5-preview")
+    expect(statProvider("step-5-preview", "", "unknown")).toBe("stepfun")
+    expect(RETIRED_STAT_MODELS).toContain("hungerg")
+    expect(RETIRED_STAT_MODELS).not.toContain("step-5-preview")
+  })
+
+  test("rolls Hy4 flash Free traffic up under Hy4 flash and Tencent", () => {
+    ;[
+      "hy4-flash-free",
+      "opencode/hy4-flash-free",
+      "opencode-go/hy4-flash-free",
+      "OPENCODE-GO/HY4-FLASH-FREE:global",
+    ].forEach((model) => {
+      expect(statModel(model, "")).toBe("hy4-flash")
+      expect(statProvider(model, "", "unknown")).toBe("tencent")
+
+      const row = { ...aggregate(model, "unknown"), provider_model: "tencent/hy4-flash" }
+      expect(toModelAggregate(row)).toMatchObject([{ model: "hy4-flash", provider: "tencent", requests: 1 }])
+      expect(toProviderAggregate(row)).toMatchObject([{ provider: "tencent", requests: 1 }])
+    })
+    expect(modelAuthor("hy4-flash")).toBe("tencent")
+    expect(modelAuthor("step-5")).toBe("stepfun")
   })
 
   test("merges renamed models under their current name", () => {
@@ -334,10 +359,11 @@ describe("inference stat normalization", () => {
     queries.forEach((query) => {
       expect(query).toContain("WHERE lower(model) NOT IN ('alpha-gpt-next')")
       expect(query).toContain(
-        "CASE\n      WHEN lower(model) IN ('exo', 'frantic-ferret', 'hungerg', 'iceman', 'iceman-contributor', 'omen-alpha', 'pulse-alpha', 'seaglass-alpha', 'tidepool-alpha', 'union-alpha') THEN 'unknown'\n",
+        "CASE\n      WHEN lower(model) IN ('exo', 'frantic-ferret', 'iceman', 'iceman-contributor', 'omen-alpha', 'pulse-alpha', 'seaglass-alpha', 'tidepool-alpha', 'union-alpha') THEN 'unknown'\n",
       )
       expect(query).toContain("= 'opencode-go/union-alpha' THEN 'union-alpha'")
       expect(query).toContain("= 'opencode/union-alpha' THEN 'union-alpha'")
+      expect(query).toContain("= 'hungerg' THEN 'step-5'")
       expect(query).toContain("= 'deepseek-flash' THEN 'deepseek-v4.1-flash'")
     })
     expect(queries[0]).toContain("'week' AS grain")
@@ -424,7 +450,7 @@ describe("inference stat normalization", () => {
     expect(queries[0]?.query).toContain("AND product IN ('go', 'go-plus', 'go-teams')")
     expect(queries[0]?.query).toContain("AND lower(model) NOT IN ('alpha-gpt-next')")
     expect(queries[0]?.query).toContain(
-      "CASE\n      WHEN lower(model) IN ('exo', 'frantic-ferret', 'hungerg', 'iceman', 'iceman-contributor', 'omen-alpha', 'pulse-alpha', 'seaglass-alpha', 'tidepool-alpha', 'union-alpha') THEN 'unknown'\n",
+      "CASE\n      WHEN lower(model) IN ('exo', 'frantic-ferret', 'iceman', 'iceman-contributor', 'omen-alpha', 'pulse-alpha', 'seaglass-alpha', 'tidepool-alpha', 'union-alpha') THEN 'unknown'\n",
     )
     expect(queries[0]?.query).toContain("= 'opencode-go/union-alpha' THEN 'union-alpha'")
     expect(queries[0]?.query).toContain("= 'opencode/union-alpha' THEN 'union-alpha'")

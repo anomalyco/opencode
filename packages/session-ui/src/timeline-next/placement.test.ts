@@ -12,12 +12,13 @@ import { diffOpens, placeContent } from "../timeline/place"
 
 const messageByID = new Map(placementMessages.map((message) => [message.id, message]))
 
-function describeRows(detail: TimelineDetail) {
+function describeRows(detail: TimelineDetail, scriptDiffs: boolean) {
   return createRoot((dispose) => {
     const projection = createNextTimelineProjection({
       sessionMessages: () => placementMessages,
       status: () => ({ type: "idle" }),
       timelineDetail: () => detail,
+      scriptDiffs: () => scriptDiffs,
     })
 
     const rows = projection.rows().map((row) => {
@@ -42,8 +43,12 @@ function describeRows(detail: TimelineDetail) {
   })
 }
 
-describe("New timeline placement", () => {
+// With `full_codemode` each script is one Execute block and its changes show; without it, scripts flatten into calls.
+describe.each([
+  ["full_codemode off", false],
+  ["full_codemode on", true],
+] as const)("New timeline placement, %s", (_, scriptDiffs) => {
   test.each(Object.entries(placementDetails))("%s", (_, detail) => {
-    expect(describeRows(detail)).toMatchSnapshot()
+    expect(describeRows(detail, scriptDiffs)).toMatchSnapshot()
   })
 })

@@ -81,7 +81,7 @@ export function ToolDisplay(
   const render = createMemo(
     () =>
       (props.tool === "read" && repeat() ? RepeatedReadTool : undefined) ??
-      tools.get(props.tool) ??
+      (props.tool === "execute" && data.flag("full_codemode") ? undefined : tools.get(props.tool)) ??
       (splitToolNamespace(props.tool) ? McpTool : undefined) ??
       ToolRegistry.render(props.tool) ??
       GenericTool,
@@ -95,9 +95,11 @@ export function ToolDisplay(
             {(stopped) => <Dynamic component={render()} {...props} output={stopped().output} />}
           </Match>
           <Match when={props.stopped}>
+            {/* A call the user stopped ran rather than failed; a flat Execute block draws as one that finished. */}
             <Dynamic
               component={render()}
               {...props}
+              status={props.tool === "execute" && data.flag("full_codemode") ? "completed" : props.status}
               error={undefined}
               metadata={props.tool === "shell" ? { ...props.metadata, interrupted: true } : props.metadata}
             />

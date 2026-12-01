@@ -261,6 +261,18 @@ fn aliases_and_values_match() {
         );
     }
     assert!(command!(&["run", "--c"], Command::Run(args) => args.continue_), "an alias also resolves as a long flag");
+    assert!(matches!(
+        command!(&["plugin", "types"], Command::Plugin(args) => args.command),
+        Some(crate::args::PluginCommand::Types { dir: None })
+    ));
+    assert!(matches!(
+        command!(&["plugin", "types", "./my-plugin"], Command::Plugin(args) => args.command),
+        Some(crate::args::PluginCommand::Types { dir: Some(ref d) }) if d == "./my-plugin"
+    ));
+    assert!(matches!(
+        command!(&["plugin", "check", "./my-plugin"], Command::Plugin(args) => args.command),
+        Some(crate::args::PluginCommand::Check { target: Some(ref t) }) if t == "./my-plugin"
+    ));
 }
 
 #[test]
