@@ -1115,7 +1115,6 @@ function ProviderSteps(props: { provider: string; controller: ProviderDialogCont
 
     return (
       <div class={STEP_CLASS}>
-        {/* A single sign-in method is chosen for the user, so name it here, as the method list would have. */}
         <Show when={connect().method?.label}>
           {(label) => <p class="font-[530] text-v2-text-text-base">{label()}</p>}
         </Show>
