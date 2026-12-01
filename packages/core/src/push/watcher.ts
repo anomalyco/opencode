@@ -83,7 +83,18 @@ const layer = Layer.effectDiscard(
       hooking.add(entry)
       yield* hooks.value.trigger("push", "send", { ...notification, skip: false }).pipe(
         Scope.use(borrow),
-        Effect.flatMap((event) => (event.skip || entry.cleared ? Effect.void : sender.send(event))),
+        // Only these fields are the hook's to change; whatever it writes to the others is ignored.
+        Effect.flatMap((event) =>
+          event.skip || entry.cleared
+            ? Effect.void
+            : sender.send({
+                ...notification,
+                title: event.title,
+                body: event.body,
+                attention: event.attention,
+                data: event.data,
+              }),
+        ),
         Effect.ignoreCause({ log: "Warn", message: "Failed to notify phones" }),
         Effect.ensuring(Effect.sync(() => hooking.delete(entry))),
         Effect.forkIn(scope),

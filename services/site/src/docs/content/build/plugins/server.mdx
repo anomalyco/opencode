@@ -1799,13 +1799,18 @@ that location is running.
 ```ts
 await ctx.experimental.push.hook("send", (event) => {
   if (event.type === "turn" && event.data.outcome === "succeeded") event.skip = true
+  if (event.type === "turn" && event.data.outcome === "failed") event.attention = true
   event.title = `[work] ${event.title}`
 })
 ```
 
 Push hooks follow these rules:
 
-- Only `title`, `body`, and `skip` can be changed. Set `skip` to `true` to not send the notification.
+- Only `title`, `body`, `attention`, `data`, and `skip` can be changed; changes to the other fields are ignored. Set
+  `skip` to `true` to not send the notification, or `attention` to `true` to also reach phones that only want
+  notifications that need the person.
+- For a `type` it knows, a phone builds what it shows from `data` and falls back to `title` and `body`, so changing what
+  a known type shows means editing `data`. Replace the object: `event.data = { ...event.data, text: summary }`.
 - The hook runs before pause and notification level checks, so it can run for a notification no phone ends up receiving.
 - A hook that throws drops that notification.
 - A notification cleared while its hook is still running is not sent: its request was answered, its finished turn was
@@ -1824,10 +1829,10 @@ interface PushSend {
   readonly sessionID: string
   readonly directory: string
   readonly time: number
-  readonly attention: boolean
+  attention: boolean
   // What the phone app needs to show and answer the notification. The fields depend on `type`; see `Push.Data` in
   // `@opencode/schema/push`.
-  readonly data: Push.Data
+  data: Push.Data
   title: string
   body: string
   skip: boolean

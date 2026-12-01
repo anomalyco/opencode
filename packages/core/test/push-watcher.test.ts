@@ -525,6 +525,7 @@ describe("PushWatcher", () => {
   it.live("lets a running Location's push hooks edit or drop a notification, each on its own fiber", () =>
     Effect.gen(function* () {
       const bus = yield* Bus.Service
+      const list = yield* PushList.Service
       const locations = yield* LocationServiceMap.Service
       const key = yield* phone()
       const ask = (id: string) =>
@@ -550,23 +551,41 @@ describe("PushWatcher", () => {
           if (event.id === "per_throw") throw new Error("boom")
           event.title = `${event.type}: ${event.title}`
           event.body = "Edited"
+          if (event.type === "turn") event.attention = true
+          if (event.id === "per_1") {
+            event.data = { ...event.data, action: "deploy" }
+            // Read-only, so ignored.
+            Object.assign(event, { id: "per_forged", time: 0 })
+          }
         }),
       )
       yield* ask("per_slow")
       yield* ask("per_skip")
       yield* ask("per_throw")
-      yield* ask("per_1")
+      const asked = yield* ask("per_1")
       yield* waitUntil(Effect.sync(() => boxes.length === 2))
+      // A promoted turn reaches a phone that only wants what needs the person.
+      yield* list.setSessionBell(parentID, { level: "attention" })
+      yield* step(parentID)
+      yield* bus.publish(SessionEvent.Execution.Succeeded, { sessionID: parentID })
+      yield* waitUntil(Effect.sync(() => boxes.length === 3))
       // The slow hook keeps its Location until it returns.
       yield* locations.invalidate(running)
       expect(closed).toEqual([])
       yield* Deferred.succeed(release, undefined)
-      yield* waitUntil(Effect.sync(() => boxes.length === 3 && closed.length === 1))
+      yield* waitUntil(Effect.sync(() => boxes.length === 4 && closed.length === 1))
 
-      expect(seen.toSorted()).toEqual(["per_1", "per_skip", "per_slow", "per_throw"])
+      expect(seen.toSorted()).toEqual(["per_1", "per_skip", "per_slow", "per_throw", parentID])
       expect(boxes.map((box) => open(key, box))).toMatchObject([
         { id: "per_0", title: "Fix the login bug", body: "Needs permission: bash" },
-        { id: "per_1", title: "permission: Fix the login bug", body: "Edited", data: { requestID: "per_1" } },
+        {
+          id: "per_1",
+          time: asked.created,
+          title: "permission: Fix the login bug",
+          body: "Edited",
+          data: { requestID: "per_1", action: "deploy" },
+        },
+        { type: "turn", id: parentID, attention: true },
         { id: "per_slow", title: "permission: Fix the login bug", body: "Edited" },
       ])
     }),
