@@ -5,7 +5,7 @@ pub use opencode_feature_workspace_tools::rune_mcp::*;
 
 use opencode_kit::client::Server;
 use opencode_kit::client_mcp::McpCall;
-use opencode_kit::model::{Project, SessionInfo};
+use opencode_kit::model::SessionInfo;
 use opencode_kit::servers::ServerKey;
 use rune::{Tx, Waker};
 
@@ -59,18 +59,6 @@ impl RuneMcpHost for App {
 
     fn draft_dir(&self) -> &str {
         App::draft_dir(self)
-    }
-
-    fn used_project_ids(&self) -> &[String] {
-        &self.project_state.used
-    }
-
-    fn projects(&self) -> &[Project] {
-        &self.projects
-    }
-
-    fn used_projects(&self) -> Vec<&Project> {
-        App::used_projects(self)
     }
 
     fn tab_count(&self) -> usize {

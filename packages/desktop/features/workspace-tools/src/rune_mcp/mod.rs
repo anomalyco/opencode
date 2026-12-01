@@ -1,13 +1,16 @@
 //! Per-folder `rune` client MCP lifecycle, multi-window connection sharing, and session routing.
 //!
-//! OpenCode (Rune) attaches one WebSocket per open folder (`name=rune`) on the connected server.
-//! Multiple windows open on the same folder share one [`ClientMcp`] connection through
-//! [`RuneMcpHub`], and every incoming `tools/call` is routed by `_meta["ai.opencode/sessionID"]`
-//! (and its parent chain) to the window and session tab showing it.
+//! OpenCode (Rune) attaches one WebSocket per folder that has an open tab, active session, or
+//! active draft on the connected server (`name=rune`). Unopened sidebar projects are intentionally
+//! excluded because opening a client MCP WebSocket for a directory boots its server location
+//! (plugins, file watchers, and configured stdio MCP servers). Multiple windows open on the same
+//! folder share one [`ClientMcp`] connection through [`RuneMcpHub`], and every incoming
+//! `tools/call` is routed by `_meta["ai.opencode/sessionID"]` (and its parent chain) to the
+//! window and session tab showing it.
 
 pub mod tools;
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -20,7 +23,7 @@ use opencode_kit::client_mcp::{
     ClientMcp, ClientMcpOptions, McpCall, McpResult, RECONNECT_MAX, RECONNECT_MIN,
     UNSUPPORTED_RETRY,
 };
-use opencode_kit::model::{Project, SessionInfo};
+use opencode_kit::model::SessionInfo;
 use opencode_kit::path;
 use opencode_kit::servers::ServerKey;
 use rune::{Tx, Waker};
@@ -70,6 +73,17 @@ fn clean_dir(raw: &str) -> String {
     path::trim(raw.trim()).to_owned()
 }
 
+/// Normalized deduplication key for a folder path: on Windows drive/UNC paths, normalizes
+/// separators and folds case so tabs referencing the same folder with different casing
+/// share one `ClientMcp` WebSocket instead of booting duplicate server locations.
+fn folder_key(dir: &str) -> String {
+    if path::windows(dir) {
+        dir.replace('\\', "/").to_lowercase()
+    } else {
+        dir.to_owned()
+    }
+}
+
 /// Borrowed view of the active window route for MCP folder attachment and routing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum McpRoute<'a> {
@@ -100,9 +114,6 @@ pub trait RuneMcpHost: opencode_kernel::AppEnv {
 
     fn route(&self) -> McpRoute<'_>;
     fn draft_dir(&self) -> &str;
-    fn used_project_ids(&self) -> &[String];
-    fn projects(&self) -> &[Project];
-    fn used_projects(&self) -> Vec<&Project>;
     fn tab_count(&self) -> usize;
     fn tab_at(&self, index: usize) -> Option<McpTab<'_>>;
     fn sessions(&self) -> &[SessionInfo];
@@ -133,7 +144,8 @@ struct WindowEntry {
     /// The server as the window's runtime names it (its tabs' `server`).
     runtime: ServerKey,
     server: Option<Server>,
-    folders: BTreeSet<String>,
+    /// Maps normalized [`folder_key`] to the cleaned directory path sent to the server.
+    folders: BTreeMap<String, String>,
     routed_exact: Option<String>,
     routed_root: Option<String>,
     open_roots: HashSet<String>,
@@ -256,7 +268,7 @@ impl RuneMcpHub {
     }
 
     fn reconcile_locked(hub: &Arc<Self>, inner: &mut HubInner) -> Vec<ClientMcp> {
-        let mut wanted: HashMap<FolderKey, Server> = HashMap::new();
+        let mut wanted: HashMap<FolderKey, (Server, String)> = HashMap::new();
         let mut remote_endpoints: HashSet<EndpointKey> = HashSet::new();
         for win in inner.windows.values() {
             let Some(srv) = &win.server else { continue };
@@ -264,9 +276,11 @@ impl RuneMcpHub {
             if !win.runtime.is_sidecar() || !srv.is_local() {
                 remote_endpoints.insert(ep.clone());
             }
-            for dir in &win.folders {
+            for (norm_key, dir) in &win.folders {
                 if !dir.is_empty() {
-                    wanted.entry((ep.clone(), dir.clone())).or_insert_with(|| srv.clone());
+                    wanted
+                        .entry((ep.clone(), norm_key.clone()))
+                        .or_insert_with(|| (srv.clone(), dir.clone()));
                 }
             }
         }
@@ -319,7 +333,7 @@ impl RuneMcpHub {
             .routers
             .retain(|srv_key, _| wanted.keys().any(|(ep, _)| ep == srv_key));
 
-        for (key, srv) in wanted {
+        for (key, (srv, dir)) in wanted {
             if inner.connections.contains_key(&key) {
                 continue;
             }
@@ -339,7 +353,6 @@ impl RuneMcpHub {
             };
 
             let suppress = suppress_for(&key.0);
-            let dir = key.1.clone();
             let catalog = if suppress { filtered_tools.clone() } else { all_tools.clone() };
             let mut opts = ClientMcpOptions::new(MCP_NAME, dir, catalog).with_instructions(MCP_INSTRUCTIONS);
             opts.reconnect_min = inner.reconnect_min;
@@ -648,15 +661,12 @@ fn mcp_active(host: &dyn RuneMcpHost) -> Option<&Server> {
 fn sync_stamp(host: &dyn RuneMcpHost, server: &Server) -> u64 {
     let mut h = DefaultHasher::new();
     server.endpoint_key().hash(&mut h);
+    host.active_server().hash(&mut h);
     tools::generation().hash(&mut h);
-    host.route().hash(&mut h);
-    host.draft_dir().hash(&mut h);
-    host.used_project_ids().hash(&mut h);
-    let projects = host.projects();
-    projects.len().hash(&mut h);
-    for p in projects {
-        p.id.hash(&mut h);
-        p.directory.hash(&mut h);
+    let route = host.route();
+    route.hash(&mut h);
+    if matches!(route, McpRoute::Draft(_)) {
+        host.draft_dir().hash(&mut h);
     }
     let tab_count = host.tab_count();
     tab_count.hash(&mut h);
@@ -664,6 +674,7 @@ fn sync_stamp(host: &dyn RuneMcpHost, server: &Server) -> u64 {
         if let Some(t) = host.tab_at(i) {
             t.id.hash(&mut h);
             t.directory.hash(&mut h);
+            t.server.hash(&mut h);
         }
     }
     host.sessions_version().hash(&mut h);
@@ -684,35 +695,37 @@ fn sync_window(host: &mut dyn RuneMcpHost) {
     }
     let Some(server) = active_srv else { return };
 
-    let mut folders = BTreeSet::new();
+    let active = host.active_server().clone();
+    let mut folders: BTreeMap<String, String> = BTreeMap::new();
     let mut add = |raw: &str| {
         let d = clean_dir(raw);
         if !d.is_empty() {
-            folders.insert(d);
+            folders.entry(folder_key(&d)).or_insert(d);
         }
     };
-    for p in host.used_projects() {
-        add(&p.directory);
-    }
-    let tab_count = host.tab_count();
-    for i in 0..tab_count {
-        if let Some(t) = host.tab_at(i) {
-            add(host.session(t.id).map_or(t.directory, |info| info.directory.as_str()));
-        }
-    }
     match host.route() {
-        McpRoute::Session { id: sid, .. } => {
+        McpRoute::Session { server: route_srv, id: sid } if route_srv == &active => {
             if let Some(info) = host.session(sid) {
                 add(&info.directory);
             }
         }
         McpRoute::Draft(_) => add(host.draft_dir()),
-        McpRoute::Home => {}
+        McpRoute::Session { .. } | McpRoute::Home => {}
+    }
+    let tab_count = host.tab_count();
+    for i in 0..tab_count {
+        if let Some(t) = host.tab_at(i)
+            && t.server == &active
+        {
+            add(host.session(t.id).map_or(t.directory, |info| info.directory.as_str()));
+        }
     }
 
-    let mut open_roots: HashSet<String> = (0..tab_count).filter_map(|i| host.tab_at(i).map(|t| t.id.to_owned())).collect();
+    let mut open_roots: HashSet<String> = (0..tab_count)
+        .filter_map(|i| host.tab_at(i).filter(|t| t.server == &active).map(|t| t.id.to_owned()))
+        .collect();
     let (routed_exact, routed_root) = match host.route() {
-        McpRoute::Session { id: sid, .. } => {
+        McpRoute::Session { server: route_srv, id: sid } if route_srv == &active => {
             let root = host.root_of(sid).to_owned();
             open_roots.insert(sid.to_owned());
             open_roots.insert(root.clone());
@@ -724,7 +737,6 @@ fn sync_window(host: &mut dyn RuneMcpHost) {
     let known_parents: HashMap<String, Option<String>> =
         host.sessions().iter().map(|i| (i.id.clone(), i.parent.clone())).collect();
 
-    let active = host.active_server().clone();
     // The servers the window has tabs on keep their entries (and connections) while it shows another.
     let mut keep: HashSet<ServerKey> = (0..tab_count).filter_map(|i| host.tab_at(i).map(|t| t.server.clone())).collect();
     keep.insert(active.clone());
