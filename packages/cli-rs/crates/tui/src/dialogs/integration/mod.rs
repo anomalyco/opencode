@@ -47,7 +47,7 @@ pub fn install(tui: &Rc<Tui>) {
 }
 
 pub fn show_models() -> OnConnected {
-    Rc::new(crate::dialogs::model::show)
+    Rc::new(crate::dialogs::model::show_after_sign_in)
 }
 
 /// Opens `DialogIntegration`. Without `on_connected`, a connect closes the dialog.
