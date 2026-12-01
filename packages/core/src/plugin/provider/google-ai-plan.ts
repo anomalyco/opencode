@@ -426,7 +426,11 @@ function unsupported(status: number, message: string, retryAfter: number) {
       ? copy
       : undefined
   if (status !== 429 || !/per day|today's .*limit|daily limit/i.test(message)) return
-  if ((/please upgrade your tier/i.test(message) && retryAfter <= 0) || /limit: 0\b/i.test(message)) return copy
+  if (
+    (/please upgrade your tier/i.test(message) && retryAfter <= 0 && !/retry in/i.test(message)) ||
+    /limit: 0\b/i.test(message)
+  )
+    return copy
 }
 
 function describe(status: number, message: string, body: string, retryAfter: number) {

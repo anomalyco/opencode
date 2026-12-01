@@ -309,6 +309,19 @@ it.effect("rewrites plan errors and daily limits into Google's copy, and keeps p
     )
     expect(sanitized.status).toBe(429)
     expect(sanitized.body).toContain("usage limit")
+    // Google can put the reset time in the message instead of Retry-After.
+    const inMessage = yield* respond(
+      Response.json(
+        {
+          error: {
+            message:
+              "Rate limit exceeded for model gemini-4-hydrogen (tokens per day). Please retry in 5h18m24s. Please upgrade your tier.",
+          },
+        },
+        { status: 429 },
+      ),
+    )
+    expect(inMessage.body).toContain("usage limit")
 
     // A model or feature the plan doesn't include is never retried and never reads as a missing plan.
     const unsupportedModel = yield* respond(
