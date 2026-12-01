@@ -11,7 +11,7 @@ import {
   type OpenString,
   type BaseRequest,
 } from "./schema/index.js"
-import { ImageClient, Service } from "./image-client.js"
+import { AI } from "./ai.js"
 
 // ---------------------------------------------------------------------------
 // Model
@@ -192,38 +192,44 @@ const requestEffect = (input: ImageRequestInput) =>
 export function generate<const Model extends ImageModel>(
   input: ImageRequestInput<Model>,
   options?: AwaitOptions,
-): Effect.Effect<ImageResponse, AIError, Service>
+): Effect.Effect<ImageResponse, AIError, AI.Service>
 export function generate(input: ImageRequestInput, options?: AwaitOptions) {
-  return requestEffect(input).pipe(Effect.flatMap((request) => ImageClient.generate(request, options)))
+  return requestEffect(input).pipe(
+    Effect.flatMap((request) => AI.Service.use((ai) => ai.image.generate(request, options))),
+  )
 }
 
 export function stream<const Model extends ImageModel>(
   input: ImageRequestInput<Model>,
   options?: AwaitOptions,
-): Stream.Stream<ImageEvent, AIError, Service>
+): Stream.Stream<ImageEvent, AIError, AI.Service>
 export function stream(input: ImageRequestInput, options?: AwaitOptions) {
-  return Stream.unwrap(requestEffect(input).pipe(Effect.map((request) => ImageClient.stream(request, options))))
+  return Stream.unwrap(
+    requestEffect(input).pipe(
+      Effect.flatMap((request) => AI.Service.useSync((ai) => ai.image.stream(request, options))),
+    ),
+  )
 }
 
 /** Submit a generation and return at once; nothing polls. Inline and stream routes fail with `UnsupportedOperation`. */
 export function start<const Model extends ImageModel>(
   input: ImageRequestInput<Model>,
-): Effect.Effect<ImageJob, AIError, Service>
+): Effect.Effect<ImageJob, AIError, AI.Service>
 export function start(input: ImageRequestInput) {
-  return requestEffect(input).pipe(Effect.flatMap((request) => ImageClient.start(request)))
+  return requestEffect(input).pipe(Effect.flatMap((request) => AI.Service.use((ai) => ai.image.start(request))))
 }
 
 /** One status read for a job ID. */
-export const status = (model: ImageModel, id: string): Effect.Effect<ImageStatus, AIError, Service> =>
-  ImageClient.status(model, id)
+export const status = (model: ImageModel, id: string): Effect.Effect<ImageStatus, AIError, AI.Service> =>
+  AI.Service.use((ai) => ai.image.status(model, id))
 
 /** The finished images; fails while the job is still running, or with the provider's reason when it failed. */
-export const result = (model: ImageModel, id: string): Effect.Effect<ImageResponse, AIError, Service> =>
-  ImageClient.result(model, id)
+export const result = (model: ImageModel, id: string): Effect.Effect<ImageResponse, AIError, AI.Service> =>
+  AI.Service.use((ai) => ai.image.result(model, id))
 
 /** Ask the provider to stop the job; fails with `UnsupportedOperation` when the provider has no cancel call. */
-export const cancel = (model: ImageModel, id: string): Effect.Effect<void, AIError, Service> =>
-  ImageClient.cancel(model, id)
+export const cancel = (model: ImageModel, id: string): Effect.Effect<void, AIError, AI.Service> =>
+  AI.Service.use((ai) => ai.image.cancel(model, id))
 
 export const Image = {
   request,

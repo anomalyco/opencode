@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { ai, ImageClient, Media } from "../../src/effect.js"
+import { AI, ai, Media } from "../../src/effect.js"
 import type { ImageRequestInput } from "../../src/image.js"
 import { MiniMax } from "../../src/providers.js"
 import { it } from "../lib/effect.js"
@@ -19,7 +19,7 @@ const sent = (
     let body: unknown
     yield* ai.image.generate({ model: minimax.image(model), prompt: "test", ...request }).pipe(
       Effect.provide(
-        ImageClient.layer.pipe(
+        AI.layer.pipe(
           Layer.provide(
             dynamicResponse((input) => {
               body = JSON.parse(input.text)
@@ -41,9 +41,7 @@ const failure = (
     .generate({ model: minimax.image(model), prompt: "test", ...request })
     .pipe(
       Effect.provide(
-        ImageClient.layer.pipe(
-          Layer.provide(fixedResponse(response, { headers: { "content-type": "application/json" } })),
-        ),
+        AI.layer.pipe(Layer.provide(fixedResponse(response, { headers: { "content-type": "application/json" } }))),
       ),
       Effect.flip,
     )
@@ -76,7 +74,7 @@ describe("MiniMax Images", () => {
       expect(response.providerMetadata).toEqual({ minimax: { id: "trace-1", successCount: 2, failedCount: 0 } })
     }).pipe(
       Effect.provide(
-        ImageClient.layer.pipe(
+        AI.layer.pipe(
           Layer.provide(
             dynamicResponse((input) =>
               Effect.gen(function* () {

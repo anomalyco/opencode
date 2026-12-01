@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { ai, DecisionClient, DecisionUsage, Media } from "../src/effect.js"
+import { AI, ai, DecisionUsage, Media } from "../src/effect.js"
 import {
   Baseten,
   CloudflareWorkersAI,
@@ -15,7 +15,7 @@ import {
 import { it } from "./lib/effect.js"
 import { dynamicResponse, json, type Handler } from "./lib/http.js"
 
-const client = (handler: Handler) => DecisionClient.layer.pipe(Layer.provide(dynamicResponse(handler)))
+const client = (handler: Handler) => AI.layer.pipe(Layer.provide(dynamicResponse(handler)))
 const offline = client(() => Effect.die("an invalid decision request reached the network"))
 
 const png = Media.bytes(new Uint8Array([1, 2, 3]), "image/png")

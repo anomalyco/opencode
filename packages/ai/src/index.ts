@@ -1,6 +1,6 @@
 import { Cause, Context, Effect, Exit, Layer, ManagedRuntime, Option, Result, Schema, Stream } from "effect"
 import { HttpBody, HttpClientRequest, HttpClientResponse } from "effect/http"
-import { AIClient } from "./ai-client.js"
+import { AI } from "./ai.js"
 import { Decision, type DecisionModel, type DecisionQuestions, type DecisionRequestInput } from "./decision.js"
 import { Embedding, type EmbeddingModel, type EmbeddingRequestInput } from "./embedding.js"
 import type { AwaitOptions, Event, Generation, Snapshot } from "./generation.js"
@@ -84,7 +84,7 @@ export type AssetRunOptions = Omit<RunOptions, "middleware">
 /** Options of an Effect API call, with its Effect-typed `http` middleware replaced by `RunOptions.middleware`. */
 type PromiseOptions<Options> = Options extends unknown ? Omit<Options, "http"> & RunOptions : never
 
-export type Services = AIClient.Services
+export type Services = AI.Services
 
 /**
  * Promise view of a `Generation`. Its fields are a snapshot taken when the handle was created; `refresh()` resolves to a
@@ -119,7 +119,7 @@ const abortEffect = (signal: AbortSignal | undefined) =>
       })
 
 export const make = (options: Options = {}) => {
-  const runtime = ManagedRuntime.make(AIClient.layerWith(options.layer ?? RequestExecutor.fetchLayer))
+  const runtime = ManagedRuntime.make(AI.layerWith(options.layer ?? RequestExecutor.fetchLayer))
 
   /** Run any package Effect (for example `ai.compact(...)` from `@opencode/ai/effect`) inside this runtime. */
   const run = <A, E>(effect: Effect.Effect<A, E, Services>, options?: RunOptions) =>
