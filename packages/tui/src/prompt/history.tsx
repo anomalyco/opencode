@@ -104,7 +104,7 @@ function trimPromptHistory(entries: PromptHistoryEntry[]) {
     .toReversed()
 }
 
-export function isDuplicateEntry(previous: PromptInfo | undefined, next: PromptInfo): boolean {
+export function isDuplicateEntry(previous: PromptHistoryEntry | undefined, next: PromptHistoryEntry): boolean {
   if (!previous) return false
   return JSON.stringify(previous) === JSON.stringify(next)
 }
@@ -133,14 +133,18 @@ const { use: useHistoryEntries, provider: PromptHistoryProvider } = createSimple
     const [store, setStore] = createStore({ history: [] as PromptHistoryEntry[] })
 
     return {
+      // Recall skips an entry repeating the one before it, whatever session each was sent to.
       entries(sessionID: string | undefined) {
-        if (!sessionID) return store.history
-        return store.history.filter((entry) => entry.sessionID === sessionID)
+        const scoped = sessionID ? store.history.filter((entry) => entry.sessionID === sessionID) : store.history
+        return scoped.filter(
+          (entry, index) =>
+            index === 0 ||
+            !isDuplicateEntry({ ...scoped[index - 1]!, sessionID: undefined }, { ...entry, sessionID: undefined }),
+        )
       },
       append(sessionID: string | undefined, item: PromptInfo) {
         const entry: PromptHistoryEntry = { ...structuredClone(unwrap(item)), sessionID }
-        const previous = store.history.findLast((candidate) => candidate.sessionID === sessionID)
-        if (isDuplicateEntry(previous, entry)) return
+        if (isDuplicateEntry(store.history.at(-1), entry)) return
         let trimmed = false
         setStore(
           produce((draft) => {
@@ -178,10 +182,10 @@ export function usePromptHistory(scope: () => string | undefined, currentDraft =
     move(direction: 1 | -1, input: string) {
       if (index < 0 && input && history.entries(walked).at(index)?.text !== input) return
       const current = scope()
-      // `index` counts back through the scope it walked; another scope restarts recall at its newest entry.
-      const from = current === walked ? index : 0
+      // `index` counts back through the scope it walked. Mid-recall in another scope, Up restarts at its newest entry and
+      // Down returns to the draft.
+      const next = current !== walked && index < 0 ? Math.min(direction, 0) : index + direction
       const entries = history.entries(current)
-      const next = from + direction
       if (next < -entries.length || next > 0) return
       if (index === 0) draft = structuredClone({ ...currentDraft(), text: input })
       walked = current

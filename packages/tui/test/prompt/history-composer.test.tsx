@@ -112,6 +112,27 @@ test("turning session history on mid-recall restarts at the session's newest pro
   expect(editorText(setup)).toBe("")
 })
 
+test("turning session history on mid-recall in a session with no prompts of its own still returns to the draft", async () => {
+  await using state = await tmpdir()
+  await using setup = await sessionComposer(state.path, { debug: { devtools: true } }, true)
+
+  await setup.mockInput.typeText("unsent")
+  setup.mockInput.pressArrow("up")
+  setup.mockInput.pressArrow("up")
+  expect(editorText(setup)).toBe("hello")
+  setup.mockInput.pressArrow("up")
+  expect(editorText(setup)).toBe("elsewhere")
+
+  await enableSessionHistory(setup)
+
+  setup.mockInput.pressArrow("up")
+  expect(editorText(setup)).toBe("elsewhere")
+  newer(setup)
+  expect(editorText(setup)).toBe("unsent")
+  setup.mockInput.pressKey("c", { ctrl: true })
+  expect(editorText(setup)).toBe("")
+})
+
 test("clearing a long prompt records it under its session", async () => {
   await using state = await tmpdir()
   await using setup = await sessionComposer(state.path, { experimental: { "session-history": true } })
@@ -147,12 +168,18 @@ test("clearing a recalled entry drops the draft so down stays empty", async () =
   expect(editor.plainText).toBe("")
 })
 
-// Submits "hello" from home into ses_chosen; history also holds "elsewhere" from ses_other.
-async function sessionComposer(state: string, config: Pick<Config.Info, "experimental" | "debug"> = {}) {
+// Submits "hello" from home into ses_chosen; history also holds "elsewhere" from ses_other. With `open`, ses_other
+// sent "hello" too and ses_chosen opens with no prompts of its own.
+async function sessionComposer(state: string, config: Pick<Config.Info, "experimental" | "debug"> = {}, open = false) {
   takeDraft(undefined)
   takeDraft("ses_chosen")
   const file = path.join(state, "prompt-history.jsonl")
-  await Bun.write(file, JSON.stringify({ text: "elsewhere", pasted: [], sessionID: "ses_other" }))
+  await Bun.write(
+    file,
+    (open ? ["elsewhere", "hello"] : ["elsewhere"])
+      .map((text) => JSON.stringify({ text, pasted: [], sessionID: "ses_other" }))
+      .join("\n"),
+  )
   const location = {
     directory: "/tmp/opencode/packages/tui",
     project: { id: "project", directory: "/tmp/opencode", canonical: "/tmp/opencode" },
@@ -160,7 +187,7 @@ async function sessionComposer(state: string, config: Pick<Config.Info, "experim
   const prompts: string[] = []
   const setup = await createAppFixture({
     state,
-    args: { newSessionID: "ses_chosen" },
+    args: open ? { sessionID: "ses_chosen" } : { newSessionID: "ses_chosen" },
     config: { animations: false, keybinds: { "session.new": "f6" }, ...config },
     fetch: async (url, request) => {
       if (url.pathname === "/api/agent")
@@ -186,6 +213,7 @@ async function sessionComposer(state: string, config: Pick<Config.Info, "experim
   await setup.ready
   await setup.waitForFrame((frame) => frame.includes("Demo Model"))
   await setup.waitFor(async () => (await Bun.file(file).text()).endsWith("\n"))
+  if (open) return setup
   const home = setup.renderer.currentFocusedEditor!
 
   await setup.mockInput.typeText("hello")

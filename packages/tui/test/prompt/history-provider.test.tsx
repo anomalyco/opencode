@@ -16,6 +16,7 @@ test("down rejects at the newest history item with an empty prompt", async () =>
     setup.home.append(undefined, prompt("previous"))
 
     expect(setup.home.move(1, "")).toBeUndefined()
+    expect(setup.a.move(1, "")).toBeUndefined()
     expect(setup.home.move(-1, "")?.text).toBe("previous")
     expect(setup.home.move(1, "previous")?.text).toBe("")
   } finally {
@@ -72,34 +73,62 @@ test("keeps legacy unscoped history on the home composer", async () => {
   }
 })
 
-test("persists a repeated prompt once per session and recalls it without the session", async () => {
+test("skips a prompt repeating the newest entry and recalls one sent to two sessions in a row once", async () => {
   await using tmp = await tmpdir()
   const setup = await renderHistory(tmp.path)
   try {
     setup.home.append("ses_a", prompt("sent"))
-    setup.b.append("ses_b", prompt("sent"))
+    await persisted(tmp.path, 1)
     setup.a.append("ses_a", prompt("sent"))
+    setup.b.append("ses_b", prompt("sent"))
 
-    expect(setup.a.move(-1, "")).toStrictEqual({ ...prompt("sent"), skills: [] })
+    expect(setup.home.move(-1, "")).toStrictEqual({ ...prompt("sent"), skills: [] })
+    expect(setup.home.move(-1, "sent")).toBeUndefined()
+    expect(setup.a.move(-1, "")?.text).toBe("sent")
     expect(setup.a.move(-1, "sent")).toBeUndefined()
-    const file = path.join(tmp.path, "state", "prompt-history.jsonl")
-    const lines = async () =>
-      (
-        await Bun.file(file)
-          .text()
-          .catch(() => "")
-      )
-        .split("\n")
-        .filter(Boolean)
-        .map((line) => JSON.parse(line))
-    await waitFor(async () => (await lines()).length === 2)
-    // Appends issued in the same tick may land in either order.
-    expect(await lines()).toEqual(
-      expect.arrayContaining([
-        { ...prompt("sent"), sessionID: "ses_a" },
-        { ...prompt("sent"), sessionID: "ses_b" },
-      ]),
-    )
+    expect(await persisted(tmp.path, 2)).toEqual([
+      { ...prompt("sent"), sessionID: "ses_a" },
+      { ...prompt("sent"), sessionID: "ses_b" },
+    ])
+  } finally {
+    setup.app.renderer.destroy()
+  }
+})
+
+test("recalls every session's prompts in send order when a prompt is resent after another session's", async () => {
+  await using tmp = await tmpdir()
+  const setup = await renderHistory(tmp.path)
+  try {
+    setup.a.append("ses_a", prompt("continue"))
+    setup.b.append("ses_b", prompt("fix tests"))
+    setup.a.append("ses_a", prompt("continue"))
+
+    expect(setup.home.move(-1, "")?.text).toBe("continue")
+    expect(setup.home.move(-1, "continue")?.text).toBe("fix tests")
+    expect(setup.home.move(-1, "fix tests")?.text).toBe("continue")
+    expect(setup.home.move(-1, "continue")).toBeUndefined()
+  } finally {
+    setup.app.renderer.destroy()
+  }
+})
+
+test("records a prompt resent after another session's and recalls it once in its session", async () => {
+  await using tmp = await tmpdir()
+  const setup = await renderHistory(tmp.path)
+  try {
+    setup.a.append("ses_a", prompt("continue"))
+    await persisted(tmp.path, 1)
+    setup.b.append("ses_b", prompt("fix tests"))
+    await persisted(tmp.path, 2)
+    setup.a.append("ses_a", prompt("continue"))
+
+    expect(setup.a.move(-1, "")?.text).toBe("continue")
+    expect(setup.a.move(-1, "continue")).toBeUndefined()
+    expect(await persisted(tmp.path, 3)).toEqual([
+      { ...prompt("continue"), sessionID: "ses_a" },
+      { ...prompt("fix tests"), sessionID: "ses_b" },
+      { ...prompt("continue"), sessionID: "ses_a" },
+    ])
   } finally {
     setup.app.renderer.destroy()
   }
@@ -182,10 +211,19 @@ async function waitForHistory(history: ReturnType<typeof usePromptHistory>) {
   }
 }
 
-async function waitFor(check: () => Promise<boolean>) {
-  for (const _ of Array.from({ length: 100 })) {
-    if (await check()) return
-    await Bun.sleep(1)
-  }
-  throw new Error("condition not met")
+// Waits up to 5s for `count` entries to land, then returns what the file holds.
+async function persisted(root: string, count: number) {
+  const file = path.join(root, "state", "prompt-history.jsonl")
+  const read = async () =>
+    (
+      await Bun.file(file)
+        .text()
+        .catch(() => "")
+    )
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line))
+  const deadline = Date.now() + 5_000
+  while ((await read()).length < count && Date.now() < deadline) await Bun.sleep(5)
+  return read()
 }
