@@ -35,12 +35,24 @@ impl VtCore {
             KeyAction::Press => GHOSTTY_KEY_ACTION_PRESS,
             KeyAction::Repeat => GHOSTTY_KEY_ACTION_REPEAT,
         };
-        let utf8_bytes = input.text.as_deref().unwrap_or("").as_bytes();
+        let text = input.text.as_deref().unwrap_or("");
+        let utf8_bytes = text.as_bytes();
+        // Mark Shift as consumed when it produces printable UTF-8 text (e.g. Shift+P -> "P",
+        // Shift+1 -> "!", Shift+Space -> " ") so Kitty `disambiguate` mode emits the text
+        // instead of a CSI u sequence. Ctrl/Alt/Super chords still retain those modifiers in
+        // `effective_mods`, non-printable keys pass empty/control text, and `report_all` mode
+        // still encodes with `all_mods`.
+        let consumed_mods: GhosttyMods = if input.shift
+            && !text.is_empty()
+            && !text.chars().any(char::is_control)
+        {
+            GHOSTTY_MODS_SHIFT
+        } else {
+            0
+        };
         let unshifted = input.unshifted_codepoint.unwrap_or_else(|| {
-            input
-                .text
-                .as_deref()
-                .and_then(|s| s.chars().next())
+            text.chars()
+                .next()
                 .map_or(0, |c| c.to_ascii_lowercase() as u32)
         });
         // SAFETY: `self.key_encoder`, `self.key_event`, and `self.term` were created in
@@ -57,7 +69,7 @@ impl VtCore {
             ffi::ghostty_key_event_set_action(self.key_event, action);
             ffi::ghostty_key_event_set_key(self.key_event, input.key);
             ffi::ghostty_key_event_set_mods(self.key_event, mods);
-            ffi::ghostty_key_event_set_consumed_mods(self.key_event, 0);
+            ffi::ghostty_key_event_set_consumed_mods(self.key_event, consumed_mods);
             ffi::ghostty_key_event_set_composing(self.key_event, false);
             if utf8_bytes.is_empty() {
                 ffi::ghostty_key_event_set_utf8(self.key_event, std::ptr::null(), 0);
