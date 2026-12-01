@@ -1,6 +1,6 @@
 export * as CodeModeAgents from "./agents.js"
 
-import { Extension } from "@opencode/codemode"
+import { Extension, Host } from "@opencode/codemode"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { isRecord } from "@opencode/util/record"
 import {
@@ -147,46 +147,50 @@ export const instructions = (enabled: boolean): Instructions.List =>
 export const extension = Extension.make({
   name: "agents",
   globals: {
-    agent: Extension.async((prompt: unknown, options?: unknown) =>
-      Effect.gen(function* () {
-        const input = yield* parseInput(AgentOptions, "agent", prompt, options)
-        const output = yield* parseOutput("agent", input.options?.schema)
-        const run = yield* runState
-        const implementation = yield* requireImplementation
-        const execution = yield* CodeModeExecution.Service
-        const call = implementation.agent(
-          {
-            prompt: input.prompt,
-            ...(input.options?.agent === undefined ? {} : { agent: input.options.agent }),
-            ...(input.options?.model === undefined ? {} : { model: input.options.model }),
-            ...(input.options?.effort === undefined ? {} : { effort: input.options.effort }),
-            ...(input.options?.label === undefined ? {} : { label: input.options.label }),
-            ...(output === undefined ? {} : { output }),
-          },
-          execution,
-        )
-        return yield* runCall(run, "agent", input.options?.retries ?? 0, call)
-      }),
+    agent: Host.fn(
+      (args) =>
+        Effect.gen(function* () {
+          const input = yield* parseInput(AgentOptions, "agent", args[0], args[1])
+          const output = yield* parseOutput("agent", input.options?.schema)
+          const run = yield* runState
+          const implementation = yield* requireImplementation
+          const execution = yield* CodeModeExecution.Service
+          const call = implementation.agent(
+            {
+              prompt: input.prompt,
+              ...(input.options?.agent === undefined ? {} : { agent: input.options.agent }),
+              ...(input.options?.model === undefined ? {} : { model: input.options.model }),
+              ...(input.options?.effort === undefined ? {} : { effort: input.options.effort }),
+              ...(input.options?.label === undefined ? {} : { label: input.options.label }),
+              ...(output === undefined ? {} : { output }),
+            },
+            execution,
+          )
+          return yield* runCall(run, "agent", input.options?.retries ?? 0, call)
+        }),
+      { type: "async" },
     ),
-    llm: Extension.async((prompt: unknown, options?: unknown) =>
-      Effect.gen(function* () {
-        const input = yield* parseInput(LlmOptions, "llm", prompt, options)
-        const output = yield* parseOutput("llm", input.options?.schema)
-        const run = yield* runState
-        const implementation = yield* requireImplementation
-        const execution = yield* CodeModeExecution.Service
-        const call = implementation.llm(
-          {
-            prompt: input.prompt,
-            ...(input.options?.model === undefined ? {} : { model: input.options.model }),
-            ...(input.options?.effort === undefined ? {} : { effort: input.options.effort }),
-            ...(input.options?.system === undefined ? {} : { system: input.options.system }),
-            ...(output === undefined ? {} : { output }),
-          },
-          execution,
-        )
-        return yield* runCall(run, "llm", input.options?.retries ?? 0, call)
-      }),
+    llm: Host.fn(
+      (args) =>
+        Effect.gen(function* () {
+          const input = yield* parseInput(LlmOptions, "llm", args[0], args[1])
+          const output = yield* parseOutput("llm", input.options?.schema)
+          const run = yield* runState
+          const implementation = yield* requireImplementation
+          const execution = yield* CodeModeExecution.Service
+          const call = implementation.llm(
+            {
+              prompt: input.prompt,
+              ...(input.options?.model === undefined ? {} : { model: input.options.model }),
+              ...(input.options?.effort === undefined ? {} : { effort: input.options.effort }),
+              ...(input.options?.system === undefined ? {} : { system: input.options.system }),
+              ...(output === undefined ? {} : { output }),
+            },
+            execution,
+          )
+          return yield* runCall(run, "llm", input.options?.retries ?? 0, call)
+        }),
+      { type: "async" },
     ),
   },
 })
