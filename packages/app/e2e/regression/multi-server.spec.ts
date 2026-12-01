@@ -225,24 +225,28 @@ test("adding a new server sets its own inbox cutoff so its older sessions do not
     title: "Local existing session",
     time: { created: T0, updated: T0, idle: T0, viewed: T0 },
   })
+
   const remoteOldSettled = session({
     id: "ses_remote_old_settled",
     directory: directoryB,
     title: "Old remote settled session",
     time: { created: T0, updated: T0, idle: T0, viewed: T0 },
   })
+
   const remoteOldArchived = session({
     id: "ses_remote_old_archived",
     directory: directoryB,
     title: "Old remote archived session",
     time: { created: T0, updated: T0, idle: T0, viewed: T0, archived: T0 },
   })
+
   const remoteWorking = session({
     id: "ses_remote_working",
     directory: directoryB,
     title: "Remote working session",
     time: { created: T0, updated: T0 + 1, busy: T0 },
   })
+
   const remoteWaiting = session({
     id: "ses_remote_waiting",
     directory: directoryB,
