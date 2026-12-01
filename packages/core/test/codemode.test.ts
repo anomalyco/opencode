@@ -129,4 +129,50 @@ describe("CodeMode", () => {
       expect(direct).not.toContain("$ref")
     }).pipe(Effect.scoped, Effect.provide(toolNode)),
   )
+
+  it.effect("records inner shellID from progress onto each ExecuteCall row", () =>
+    Effect.gen(function* () {
+      const tools = yield* Tool.Service
+      const FakeShell = {
+        name: "shell",
+        description: "Fake shell",
+        input: Schema.Struct({ command: Schema.String }),
+        output: Schema.Struct({ output: Schema.String }),
+        execute: ({ command }: { command: string }, context) =>
+          Effect.gen(function* () {
+            yield* context.progress({ shellID: `sh_${command}` })
+            return { output: { output: `ran ${command}` } }
+          }),
+      } satisfies Info<any, any>
+      yield* tools.transform((editor) => {
+        editor.add(FakeShell)
+      })
+
+      const snapshot = yield* tools.snapshot()
+      const updates: Array<unknown> = []
+      const result = yield* snapshot.execute({
+        sessionID: Session.ID.make("ses_codemode_shell_id"),
+        agent: Agent.ID.make("build"),
+        messageID: SessionMessage.ID.create(),
+        call: {
+          type: "tool-call",
+          id: "call-execute-shell",
+          name: "execute",
+          input: {
+            code: 'return await Promise.all([tools.shell({ command: "one" }), tools.shell({ command: "two" })])',
+          },
+        },
+        progress: (metadata) =>
+          Effect.sync(() => {
+            updates.push(metadata)
+          }),
+      })
+
+      expect(result.metadata?.toolCalls).toEqual([
+        { tool: "shell", status: "completed", input: { command: "one" }, shellID: "sh_one" },
+        { tool: "shell", status: "completed", input: { command: "two" }, shellID: "sh_two" },
+      ])
+      expect(updates.length).toBeGreaterThan(0)
+    }).pipe(Effect.scoped, Effect.provide(toolNode)),
+  )
 })

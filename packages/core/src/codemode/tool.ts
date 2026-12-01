@@ -14,7 +14,7 @@ import type {
 import { Identifier } from "@opencode/schema/identifier"
 import { TextBoundary } from "@opencode/util/text-boundary"
 import { CallID } from "@opencode/schema/tool"
-import { Clock, Context, Effect, Option, Ref, Schema, Scope, Semaphore } from "effect"
+import { Clock, Context, Effect, Option, Predicate, Ref, Schema, Scope, Semaphore } from "effect"
 import { toSessionError } from "../session/to-session-error.js"
 import { definition, normalizedName } from "../tool/runtime.js"
 import { Environment } from "../environment/index.js"
@@ -43,6 +43,7 @@ const ExecuteCall = Schema.Struct({
   tool: Schema.String,
   status: Schema.Literals(["running", "completed", "error"]),
   input: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
+  shellID: Schema.optionalKey(Schema.String),
 })
 
 type ExecuteCall = typeof ExecuteCall.Type
@@ -75,7 +76,7 @@ type Tools = {
 class Run extends Context.Service<
   Run,
   {
-    readonly executeTool: (name: string, tool: Info, input: unknown) => Effect.Effect<unknown, unknown>
+    readonly executeTool: (name: string, tool: Info, input: unknown, key?: string) => Effect.Effect<unknown, unknown>
     readonly hooks: CodeMode.Hooks
   }
 >()("@opencode/CodeModeTool/Run") {}
@@ -222,13 +223,14 @@ export const create = (
         // The files the program changes, shown under the call as it runs and when it ends in the foreground. A failed
         // or stopped one keeps them too, since they really changed.
         const diffs = CodeModeDiffs.make(record(() => {}))
+        const progress = progressTracker(record)
         const result = yield* runtime(inventory)
           .execute(code, undefined, {
             extensions: runExtensions(services !== undefined, agents !== undefined),
           })
           .pipe(
             Effect.provideService(Run, {
-              executeTool: (name, tool, input) =>
+              executeTool: (name, tool, input, key) =>
                 Effect.gen(function* () {
                   const index = yield* Ref.getAndUpdate(callIndex, (index) => index + 1)
                   // Its own ID, so plugin hooks and traces can tell the program's calls apart. It has no row, so
@@ -240,8 +242,11 @@ export const create = (
                     ...context,
                     id,
                     codemode: true,
-                    // Progress replaces the execute call's own, so an inner tool's updates would hide the call rows.
-                    progress: () => Effect.void,
+                    // Forward inner shellID progress onto this call's row so clients can stream and read its output.
+                    progress: (update) => {
+                      const shellID = readShellID(update)
+                      return key && shellID ? progress.attachShellID(key, shellID) : Effect.void
+                    },
                     // A stop is the execute call's to handle: a nested call never fails it with its own error.
                     cancel: undefined,
                   }).pipe(
@@ -250,13 +255,15 @@ export const create = (
                   )
                   // The name the program called, so a namespaced tool that happens to be named edit or write records nothing.
                   const executed = yield* CodeModeDiffs.around(diffs, name, input, call)
+                  const shellID = readShellID(executed.metadata)
+                  if (key && shellID) yield* progress.attachShellID(key, shellID)
                   const content = resultContent(executed)
                   const outputFileParts = outputFiles(content)
                   if (outputFileParts.length > 0)
                     yield* Ref.update(files, (items) => [...items, { index, files: outputFileParts }])
                   return resultValue(executed)
                 }),
-              hooks: progressHooks(record),
+              hooks: progress.hooks,
             }),
             // A failed or interrupted call keeps its last progress, so send pending rows before it settles.
             Effect.onError(() =>
@@ -301,28 +308,46 @@ export const create = (
   } satisfies Info
 }
 
+function readShellID(metadata: Metadata | undefined) {
+  const value = metadata?.shellID
+  return Predicate.isString(value) && value ? value : undefined
+}
+
 // Rows appear in start order; the same call object arrives at both hooks, so a call finds its row again.
-function progressHooks(record: (update: (items: Array<ExecuteCall>) => void) => Effect.Effect<unknown>) {
+function progressTracker(record: (update: (items: Array<ExecuteCall>) => void) => Effect.Effect<unknown>) {
   const rows = new WeakMap<object, number>()
+  const rowsByKey = new Map<string, number>()
   const shown = { chars: 0 }
-  const start = (call: object, entry: ExecuteCall) =>
+  const start = (call: object, entry: ExecuteCall, key?: string) =>
     record((items) => {
-      rows.set(call, items.length)
+      const index = items.length
+      rows.set(call, index)
+      if (key) rowsByKey.set(key, index)
       items.push(entry.input ? { ...entry, input: capInput(entry.input, shown) } : entry)
     })
-  const settle = (call: object, result: CodeMode.CallResult) => {
+  const attachShellID = (key: string, shellID: string) => {
+    const index = rowsByKey.get(key)
+    if (index === undefined) return Effect.void
+    return record((items) => {
+      const current = items[index]
+      if (!current || current.shellID === shellID) return
+      items[index] = { ...current, shellID }
+    })
+  }
+  const settle = (call: object, result: CodeMode.CallResult, key?: string) => {
     const index = rows.get(call)
+    if (key) rowsByKey.delete(key)
     if (index === undefined) return Effect.void
     return record((items) => {
       items[index] = { ...items[index], status: result.status === "success" ? "completed" : "error" }
     })
   }
-  return {
+  const hooks = {
     "tool.before": (call) => {
       const input = displayInput(call.input)
-      return start(call, { tool: call.name, status: "running", ...(input ? { input } : {}) })
+      return start(call, { tool: call.name, status: "running", ...(input ? { input } : {}) }, call.key)
     },
-    "tool.after": settle,
+    "tool.after": (call, result) => settle(call, result, call.key),
     // Only listed extension functions get a row; anything else stays out of the TUI.
     "extension.before": (call) => {
       switch (call.name) {
@@ -343,6 +368,7 @@ function progressHooks(record: (update: (items: Array<ExecuteCall>) => void) => 
     },
     "extension.after": settle,
   } satisfies CodeMode.Hooks
+  return { hooks, attachShellID }
 }
 
 const isPinned = (registration: Info) => {
@@ -459,7 +485,7 @@ function inventoryTools(inventory: Inventory) {
       // JSON Schema, which Code Mode renders but does not check: Core has validated the result of the tool that ran,
       // and a plugin may have renamed the call to a tool with another output.
       output: child.outputSchema ?? { type: ["string", "null"] },
-      execute: (input) => Run.use((run) => run.executeTool(name, registration, input)),
+      execute: (input, call) => Run.use((run) => run.executeTool(name, registration, input, call.key)),
     })
   }
   return renderTools(root)
