@@ -10,6 +10,7 @@ import {
   CODEMODE_SEARCH_TOOL,
   collapseExecuteCalls,
   executeFlattenedSignature,
+  findSourceExecute,
   flattenExecuteParts,
   resolveExecutePart,
   splitToolNamespace,
@@ -21,12 +22,18 @@ const i18n = useI18n()
 
 const preset = (id: (typeof timelinePresets)[number]["id"]) => timelinePresets.find((item) => item.id === id)!.value
 
-function project(messages: SessionMessageInfo[], detail = preset("everything"), scriptDiffs = true) {
+function project(
+  messages: SessionMessageInfo[],
+  detail = preset("everything"),
+  scriptDiffs = true,
+  flattenCodeMode = false,
+) {
   return createNextTimelineProjection({
     sessionMessages: () => messages,
     status: () => ({ type: "idle" }),
     timelineDetail: () => detail,
     scriptDiffs: () => scriptDiffs,
+    flattenCodeMode: () => flattenCodeMode,
   })
 }
 
@@ -312,15 +319,63 @@ describe("Code Mode flattening in New timeline", () => {
     ])
     expect(flattenExecuteParts(exec, false, false)).toEqual(flattenExecuteParts(exec, false))
 
-    const refs = (scriptDiffs: boolean) =>
-      project(sessionWith(exec), preset("everything"), scriptDiffs)
+    const refs = (scriptDiffs: boolean, flattenCodeMode = false) =>
+      project(sessionWith(exec), preset("everything"), scriptDiffs, flattenCodeMode)
         .rows()
         .flatMap((row) =>
           Predicate.isTagged(row, "AssistantPart") && row.group.type === "part" ? [row.group.ref.partID] : [],
         )
 
-    expect(refs(true)).toEqual(["exec_block"])
-    expect(refs(false)).toEqual(["exec_block:call:0", "exec_block:call:1"])
+    expect(refs(true, false)).toEqual(["exec_block"])
+    expect(refs(false, false)).toEqual(["exec_block:call:0", "exec_block:call:1"])
+    expect(refs(true, true)).toEqual(["exec_block:call:0", "exec_block:call:1"])
+  })
+
+  test("with full_codemode + flattenCodeMode, flattens calls, keeps script file diffs, and orders :error after them", () => {
+    const exec = storyTool(
+      "exec_flat_diffs",
+      "execute",
+      "completed",
+      { code: "await tools.shell({ command: 'ls' }); await tools.edit(...); throw new Error('post-edit failure')" },
+      {
+        output: "Error: post-edit failure",
+        metadata: {
+          error: true,
+          toolCalls: [
+            { tool: "shell", status: "completed", input: { command: "ls" } },
+            { tool: "edit", status: "completed", input: { path: "/repo/app.ts" } },
+          ],
+          files: [{ file: "app.ts", status: "modified", additions: 1, deletions: 1, patch: "@@ -1 +1 @@\n-a\n+b\n" }],
+        },
+      },
+    )
+
+    const rows = project(sessionWith(exec), preset("everything"), true, true)
+      .rows()
+      .filter((row) => Predicate.isTagged(row, "AssistantPart"))
+
+    expect(rows.map((row) => row.group.type)).toEqual(["part", "file", "part"])
+    expect(
+      rows.flatMap((row) => (row.group.type === "part" ? [row.group.ref.partID] : row.group.refs.map((r) => r.partID))),
+    ).toEqual(["exec_flat_diffs:call:0", "exec_flat_diffs:file:0:app.ts", "exec_flat_diffs:error"])
+  })
+
+  test("findSourceExecute locates the parent execute tool for flattened calls only", () => {
+    const exec = storyTool(
+      "exec_src",
+      "execute",
+      "completed",
+      { code: "await tools.shell({ command: 'ls' })" },
+      { metadata: { toolCalls: [{ tool: "shell", status: "completed", input: { command: "ls" } }] } },
+    )
+
+    const direct = storyTool("direct_shell", "shell", "completed", { command: "ls" })
+    const content = [exec, direct]
+    const flattened = resolveExecutePart(content, "exec_src:call:0")
+
+    expect(flattened).toBeDefined()
+    expect(findSourceExecute(content, flattened!)).toBe(exec)
+    expect(findSourceExecute(content, direct)).toBeUndefined()
   })
 
   test("emits 'used [ns]' in otherChips when MCP calls accompany higher-priority work", () => {

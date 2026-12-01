@@ -987,6 +987,9 @@ export const dict = {
   "settings.experimental.row.newTimeline.title": "New timeline",
   "settings.experimental.row.newTimeline.description":
     "A redesigned session timeline that groups what the agent did, with one status line below the turn",
+  "settings.experimental.row.newCodeModeTimeline.title": "New Code Mode timeline",
+  "settings.experimental.row.newCodeModeTimeline.description":
+    "Flatten Code Mode scripts into native timeline rows when New timeline is enabled",
   "settings.experimental.row.questionComposer.title": "New question UI",
   "settings.experimental.row.questionComposer.description": "Answer questions from the composer",
   "settings.experimental.row.tabGroups.title": "Tab groups",

@@ -1,5 +1,6 @@
 import type {
   SessionMessageAssistant,
+  SessionMessageAssistantTool,
   SessionMessageInfo,
   SessionMessageUser,
   SessionStatus,
@@ -56,6 +57,7 @@ import {
 } from "../timeline/steer-arrival-machine"
 import { Badge } from "@opencode/ui/badge"
 import { attached } from "../components/message-file"
+import { findSourceExecute } from "./codemode"
 import { CompactionMessage, CompactionQueued } from "./compaction"
 import { unwrapErrorMessage } from "./errors"
 import { TimelineEventItem, TimelineEventRow } from "./event-row"
@@ -112,13 +114,18 @@ export function createNextTimelineRowRenderer(input: {
   anchor?: (messageID: string) => string | undefined
   /** Scrolls to and expands the tool call named by its ID or by the shell ID a backgrounded shell call reports. */
   revealPart?: (target: string) => boolean
+  /** Flatten Code Mode scripts into native rows even when `full_codemode` is on. */
+  flattenCodeMode?: Accessor<boolean>
 }) {
   const i18n = useI18n()
   const data = useData()
   const sourcesHost = useSources()
+  const flattenCodeMode = () => input.flattenCodeMode?.() ?? false
+  const flatExecuteBlock = () => data.flag("full_codemode") && !flattenCodeMode()
   // Cached timelines retain file-change subgroup identities alongside their disclosure choices.
   const patchGroupKeys = input.disclosure.patchGroupKeys ?? new Map<string, string>()
   const patchPartKeys = new WeakMap<SessionMessageAssistant["content"][number], string>()
+  const executeSourceByTool = new WeakMap<SessionMessageAssistantTool, SessionMessageAssistantTool>()
 
   const turns = createMemo(() => {
     const messages = [...input.projection.messageByID().values()]
@@ -367,6 +374,10 @@ export function createNextTimelineRowRenderer(input: {
 
           if (content?.type === "tool") {
             patchPartKeys.set(content, `${ref.messageID}:${ref.partID}`)
+            const message = input.projection.messageByID().get(ref.messageID)
+            const source = message?.type === "assistant" ? findSourceExecute(message.content, content) : undefined
+
+            if (source) executeSourceByTool.set(content, source)
 
             return [content]
           }
@@ -454,6 +465,8 @@ export function createNextTimelineRowRenderer(input: {
             onOpenChange={(open) => input.disclosure.set(key(), open)}
             onSizeChange={onSizeChange}
             onRevealShell={input.revealPart}
+            flattenCodeMode={flattenCodeMode()}
+            sourceExecute={(tool) => executeSourceByTool.get(tool)}
           />
         </div>
       )
@@ -719,6 +732,7 @@ export function createNextTimelineRowRenderer(input: {
                 toolOpen={input.disclosure.value(disclosureKey()) ?? defaultOpen()}
                 onToolOpenChange={(open) => input.disclosure.set(disclosureKey(), open)}
                 onContentRendered={onSizeChange}
+                flattenCodeMode={flattenCodeMode()}
               />
             )}
           </Show>
@@ -805,10 +819,10 @@ export function createNextTimelineRowRenderer(input: {
 
   // Each row's only space is the gap below it, which sets the row below apart. A message joining the user's message
   // above sits its run's 4 px below it instead, which its turn gap springs to.
-  // Scripts' rows, by key, whose own changes are drawn as cards in the row right after them (only with `full_codemode`).
+  // Scripts' rows, by key, whose own changes are drawn as cards in the row right after them (only with flat Execute).
   const beforeChanges = createMemo(
     () => {
-      if (!data.flag("full_codemode")) return new Set<string>()
+      if (!flatExecuteBlock()) return new Set<string>()
       const rows = input.projection.rows()
 
       return new Set(
@@ -1640,7 +1654,7 @@ export function createNextTimelineRowRenderer(input: {
 
   // Where each script's Output row goes, from the rows: after its changes when they are drawn right after it.
   const scriptOutput = createMemo(() =>
-    scriptOutputLayout(input.projection.rows(), input.projection.messageByID(), data.flag("full_codemode"), "next"),
+    scriptOutputLayout(input.projection.rows(), input.projection.messageByID(), flatExecuteBlock(), "next"),
   )
 
   const scriptPlacement: ScriptOutputPlacement = {
@@ -1650,11 +1664,20 @@ export function createNextTimelineRowRenderer(input: {
 
   function Row(props: { row: Accessor<TimelineRow.TimelineRow>; onSizeChange?: () => void }) {
     return (
-      <ScriptOutputProvider value={scriptPlacement}>
-        <Show when={TimelineRow.key(props.row())} keyed>
-          {(_key) => render(props.row, props.onSizeChange)}
-        </Show>
-      </ScriptOutputProvider>
+      <Show
+        when={!flattenCodeMode()}
+        fallback={
+          <Show when={TimelineRow.key(props.row())} keyed>
+            {(_key) => render(props.row, props.onSizeChange)}
+          </Show>
+        }
+      >
+        <ScriptOutputProvider value={scriptPlacement}>
+          <Show when={TimelineRow.key(props.row())} keyed>
+            {(_key) => render(props.row, props.onSizeChange)}
+          </Show>
+        </ScriptOutputProvider>
+      </Show>
     )
   }
 
