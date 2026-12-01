@@ -5,7 +5,7 @@
   "upstream_head": "0531bd49eb7d4ab017ad7f456303becfcc42740a",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "8ca6045098",
+  "rune_desktop_head": "206c2f4ad4",
   "post_1114_commit_count": 1007,
   "post_1114_in_ledger": 363,
   "post_1114_skipped": 644,
@@ -20,11 +20,11 @@
   "pre_1114_carryover_rows": 15,
   "total_ledger_rows": 384,
   "status_counts": {
-    "have it": 281,
+    "have it": 282,
     "not applicable": 100,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 1
+    "missing": 0
   },
   "rows": [
     {
@@ -9761,15 +9761,15 @@
       ],
       "summary": "Sorts connected integrations in the Connect provider picker by Popular order first, then alphabetically for remaining providers.",
       "size": "XS",
-      "status": "missing",
+      "status": "have it",
       "rune_files": [
         "features/connect/src/view.rs"
       ],
-      "status_evidence": "Open PR #1956 ports popular_rank sorting to connected_rows in features/connect/src/view.rs; awaiting CI and merge.",
+      "status_evidence": "Merged in #1956 (dev 206c2f4ad4, CI run 46582699486 green; Linux arm64 skipped): ports popular_rank sorting to connected_rows in features/connect/src/view.rs so connected integrations keep Popular order before alphabetical.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM",
-      "open_pr_note": "open PR #1956"
+      "rune_pr": "#1956"
     }
   ],
   "browser_security_review": {

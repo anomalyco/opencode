@@ -2,8 +2,8 @@
 
 - **Updated:** 2026-12-01
 - **Upstream `origin/dev` audited:** `f6e0c2d083` -> `0531bd49eb` (**1007** post-14 Nov commits: **363** in ledger + **644** skipped) plus **15** pre-14 Nov carry-over rows (`3751be8138..f6e0c2d083`) and 6 owner-split sub-rows of `UP-095`.
-- **`opencode-rune` `origin/dev` checked:** `8ca6045098`.
-- **Total ledger rows:** **384** - **281** have it, **100** not applicable, **1** differs on purpose, **1** partly, **1** missing.
+- **`opencode-rune` `origin/dev` checked:** `206c2f4ad4`.
+- **Total ledger rows:** **384** - **282** have it, **100** not applicable, **1** differs on purpose, **1** partly, **0** missing.
 - **Machine-readable twin:** `docs/upstream-sync/ledger.json` (generated together; identical rows).
 - **Status vs. Reviewed:** a row is **have it** only when its code is merged on `dev`; security-review tracking for browser rows lives in the separate **Reviewed** column.
 - **Open PR note column:** informational only (lists unmerged open PRs on `anomalyco/opencode-rune` that touch the same upstream PR; does not change row status).
@@ -27,8 +27,8 @@
 | **SCREENS-A** | 0 | 0 | 0 | _done_ |
 | **SCREENS-B** | 0 | 0 | 0 | _done_ |
 | **UPDATER** | 0 | 0 | 0 | _done_ |
-| **UPSTREAM** | 1 | 0 | 1 | `UP-363` |
-| **Total** | **1** | **1** | **2** | |
+| **UPSTREAM** | 0 | 0 | 0 | _done_ |
+| **Total** | **0** | **1** | **1** | |
 
 ## Browser Security Review Status (Tracked Separately in `Reviewed` Column)
 
@@ -429,4 +429,4 @@
 | UP-360 | #67407 (`cbc97db33d`)<br>feat(simulation): per-surface frontend protocol (core + terminal + image modules) | 2026-11-30 | **simulation, protocol, cli-rs**<br>`packages/protocol/src/simulation{,/image,/terminal}.ts`, `packages/simulation/src/frontend/server.ts`, `packages/cli-rs/crates/drive/src/protocol.rs` | Splits the internal simulation test-harness frontend protocol into core, terminal, and image modules. | XS | **not applicable** |  | Not applicable to Rune desktop: internal simulation harness protocol under packages/protocol/src/simulation*, packages/simulation/*, and packages/cli-rs/* only (0 app/ui/session-ui/desktop/client hunks). | none | none | UPSTREAM |  |
 | UP-361 | #67434 (`3ce0e3bcce`)<br>feat(session-ui): keep Code Mode scripts one flat Execute block in New timeline with full_codemode | 2026-11-30 | **session-ui**<br>`packages/session-ui/src/timeline-next/{codemode.ts,projection.ts,row.tsx,timeline-next.css,tools/tool-display.tsx}`, `packages/session-ui/src/timeline/script-output.ts` | Keeps Code Mode scripts as one flat Execute block with ScriptOutputPlacement when full_codemode is on; flattens into calls only when full_codemode is off. | M | **have it** | `crates/session-view/src/turns/{codemode,mod}.rs`, `crates/session-view/src/tools/{execute,mod,script}.rs`, `crates/session-view/src/timeline/rhythm.rs` | Merged in #1941 (dev 432454d168, CI run 46559388707 green; Linux arm64 skipped): flat Execute block under full_codemode, stopped->completed override, script_output_for_{steps,blocks} changesAfter, and --execute-line-trim spacing. | UP-354 | none | UPSTREAM | #1941 |
 | UP-362 | #67016 (`6b05ffaad2`)<br>feat(core): experimental blob API | 2026-12-01 | **core, server, protocol, client, cli-rs**<br>`packages/core/src/blob-store.ts`, `packages/server/src/handlers/blob.ts`, `packages/protocol/src/groups/blob.ts`, `packages/client/src/{effect,promise}/generated/*` | Server-side experimental blob storage API and regenerated OpenAPI/client/cli-rs bindings. | XS | **not applicable** |  | Not applicable to Rune desktop: server-side blob store and generated bindings only (0 app/ui/session-ui/desktop hunks). | none | none | UPSTREAM |  |
-| UP-363 | #66897 (`f43da2c5ca`)<br>fix(app): keep popular order among connected integrations | 2026-12-01 | **app**<br>`packages/app/src/providers/connect/dialog.tsx` | Sorts connected integrations in the Connect dialog by Popular order first, then alphabetically. | XS | **missing** | `features/connect/src/view.rs` | Open PR #1956 ports popular_rank sorting to connected_rows in features/connect/src/view.rs; awaiting CI and merge. | none | none | UPSTREAM | open PR #1956 |
+| UP-363 | #66897 (`f43da2c5ca`)<br>fix(app): keep popular order among connected integrations | 2026-12-01 | **app**<br>`packages/app/src/providers/connect/dialog.tsx` | Sorts connected integrations in the Connect dialog by Popular order first, then alphabetically. | XS | **have it** | `features/connect/src/view.rs` | Merged in #1956 (dev 206c2f4ad4, CI run 46582699486 green; Linux arm64 skipped): ports popular_rank sorting to connected_rows in features/connect/src/view.rs. | none | none | UPSTREAM | #1956 |
