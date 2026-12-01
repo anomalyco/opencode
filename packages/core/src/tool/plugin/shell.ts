@@ -92,7 +92,7 @@ const StructuredOutput = Schema.Struct({
       "Why the command ended without an exit code, when the reason is known: the machine's worker restarted or lost the process, or the local process daemon stopped",
   }),
   fullOutputPath: Schema.optionalKey(Schema.String).annotate({
-    description: "Full output, when output was cut or the command is still running",
+    description: "File with the full output, when output was truncated or the command is running in the background",
   }),
   pid: Schema.optionalKey(NonNegativeInt).annotate({
     description: "Process ID while the command is running in the background",
