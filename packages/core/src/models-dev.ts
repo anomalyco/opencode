@@ -1014,6 +1014,7 @@ function indexHeadersChanged(prev: SourceIndex, next: SourceIndex) {
 type ShardEntry = {
   readonly hash: string
   readonly etag?: string
+  readonly persisted: boolean
   /** Retained in memory only when KV write failed; otherwise re-read from KV on day rollover or speeds toggle. */
   body?: string
   header?: Header | null
@@ -1160,14 +1161,14 @@ export const layer = (options?: Options) =>
         if (!loaded) return undefined
         const existing = state.shards.get(id)
         if (existing) return existing
-        const entry: ShardEntry = { hash: loaded.hash, etag: loaded.etag, body: loaded.body, models: new Map() }
+        const entry: ShardEntry = { hash: loaded.hash, etag: loaded.etag, persisted: true, body: loaded.body, models: new Map() }
         state.shards.set(id, entry)
         state.cachedHeaders = undefined
         return entry
       })
 
       // Single-pass shard decode: parses JSON once and caches both Header and Model.Info[] (and drops raw body if in KV).
-      const decodeShard = Effect.fnUntraced(function* (id: string, entry: ShardEntry, speeds: boolean, persisted = true) {
+      const decodeShard = Effect.fnUntraced(function* (id: string, entry: ShardEntry, speeds: boolean) {
         const day = utcDay()
         if (entry.day !== day) {
           entry.day = day
@@ -1178,7 +1179,7 @@ export const layer = (options?: Options) =>
           const raw = entry.body ?? (yield* readKV(providerKey(id), Schema.decodeUnknownOption(ShardCache)))?.body
           const parsed = raw ? yield* decodeUnknownJson(raw).pipe(Effect.option) : Option.none()
           entry.subscription = Option.isSome(parsed) ? (extractSubscription(parsed.value) ?? null) : null
-          if (persisted) entry.body = undefined
+          if (entry.persisted) entry.body = undefined
           return entry
         }
         if (entry.header !== undefined && entry.models.has(speeds)) return entry
@@ -1195,7 +1196,7 @@ export const layer = (options?: Options) =>
         yield* logNormalizeDiagnostics(failed, unknown)
         entry.header = snapshot ? toHeader(snapshot) : null
         entry.models.set(speeds, snapshot?.models ?? [])
-        if (persisted) entry.body = undefined
+        if (entry.persisted) entry.body = undefined
         return entry
       })
 
@@ -1218,7 +1219,7 @@ export const layer = (options?: Options) =>
         const changed = !existing || existing.hash !== hash
         const cacheRow: ShardCache = { hash, ...(response.etag ? { etag: response.etag } : {}), body: response.text }
         const saved = yield* tryKV(`Failed to cache models.dev shard ${id}`, kv.set(providerKey(id), cacheRow))
-        const entry: ShardEntry = { hash, etag: response.etag, body: response.text, models: new Map() }
+        const entry: ShardEntry = { hash, etag: response.etag, persisted: saved, body: response.text, models: new Map() }
         // Decode immediately from the already-parsed object so we never JSON.parse a second time, then drop raw body if saved.
         if (OPENAI_SUBSCRIPTIONS.includes(id)) {
           entry.subscription = extractSubscription(parsed.value) ?? null
