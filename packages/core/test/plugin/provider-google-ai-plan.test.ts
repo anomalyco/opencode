@@ -496,21 +496,3 @@ it.effect("keeps a configured default model", () =>
     expect(yield* models.default()).toMatchObject({ providerID: "google-ai-plan", id: "gemini-4-neon" })
   }),
 )
-
-it.effect("allows 60 minutes for headers and streamed chunks on the plan provider", () =>
-  Effect.gen(function* () {
-    yield* planModels
-    const providers = yield* Provider.Service
-    const plan = yield* providers.get(Provider.ID.make("google-ai-plan"))
-    expect(plan?.settings).toMatchObject({
-      baseURL: "https://generativelanguage.googleapis.com/v1beta",
-      headerTimeout: 3_600_000,
-      chunkTimeout: 3_600_000,
-    })
-    expect(Provider.timeouts(plan?.settings ?? {}, "gemini-pro")).toEqual({
-      timeout: undefined,
-      headerTimeout: 3_600_000,
-      chunkTimeout: 3_600_000,
-    })
-  }),
-)

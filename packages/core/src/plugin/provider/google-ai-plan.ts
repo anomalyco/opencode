@@ -114,7 +114,7 @@ export const GoogleAIPlanPlugin = define({
           name,
           integrationID,
           package: modelPackage,
-          // Google allows up to 60 minutes on this endpoint; slow models like Carbon need it.
+          // Google requires clients to allow requests on this endpoint up to 60 minutes.
           settings: { baseURL, headerTimeout: 3_600_000, chunkTimeout: 3_600_000 },
         },
         // In the order of `models`, so Hydrogen, Google's recommended default, is the first choice after sign-in.
