@@ -157,7 +157,9 @@ test("reads through the system tools when the native clipboard is unsupported", 
         reads.push(types)
         return { mimeType: "image/png", bytes: png }
       },
-      async write() {},
+      async write() {
+        return false
+      },
     },
   })
 
@@ -171,7 +173,9 @@ test("treats an empty system clipboard as nothing to paste", async () => {
       async read() {
         return undefined
       },
-      async write() {},
+      async write() {
+        return false
+      },
     },
   })
 
@@ -194,6 +198,7 @@ test("writes through the system tools when the native host has no backend", asyn
         },
         async write(text) {
           writes.push(text)
+          return true
         },
       },
     },
@@ -203,7 +208,7 @@ test("writes through the system tools when the native host has no backend", asyn
   expect(writes).toEqual(["beforeafter"])
 })
 
-test("keeps the native failure when the system tools cannot write", async () => {
+test("keeps the native failure when there is no system helper", async () => {
   const failure = new Error("native clipboard failed")
   const clipboard = createClipboardAdapter(
     coreClipboard({
@@ -218,13 +223,37 @@ test("keeps the native failure when the system tools cannot write", async () => 
           return undefined
         },
         async write() {
-          throw new Error("no clipboard tool")
+          return false
         },
       },
     },
   )
 
   await expect(clipboard.write("hello")).rejects.toThrow("native clipboard failed")
+})
+
+test.each(["unknown", "supported"] as const)("handles a rejected helper with %s OSC 52 support", async (capability) => {
+  const clipboard = createClipboardAdapter(
+    coreClipboard({
+      write: { host: { status: "unsupported" }, terminal: { status: "attempted", capability } },
+    }),
+    {
+      tools: {
+        async read() {
+          return undefined
+        },
+        async write() {
+          throw new Error("Clipboard access denied")
+        },
+      },
+    },
+  )
+
+  if (capability === "unknown") {
+    await expect(clipboard.write("hello")).rejects.toThrow("Clipboard access denied")
+  } else {
+    await clipboard.write("hello")
+  }
 })
 
 test("does not use the system tools when the native host writes", async () => {
@@ -240,6 +269,7 @@ test("does not use the system tools when the native host writes", async () => {
         },
         async write() {
           writes++
+          return true
         },
       },
     },

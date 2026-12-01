@@ -19,7 +19,8 @@ export type ClipboardRepresentation = Readonly<{ mimeType: string; bytes: Uint8A
  */
 export type ClipboardTools = Readonly<{
   read(preferredTypes: readonly string[]): Promise<ClipboardRepresentation | undefined>
-  write(text: string): Promise<void>
+  /** Returns false when no system helper is available; rejects on a failed write. */
+  write(text: string): Promise<boolean>
 }>
 
 export type ClipboardAdapterOptions = Readonly<{
@@ -74,10 +75,9 @@ export function createClipboardAdapter(
       })
       if (options.tools && (result.host.status === "unsupported" || result.host.status === "failed")) {
         try {
-          await options.tools.write(content)
-          return
-        } catch {
-          // Fall through to the native result below.
+          if (await options.tools.write(content)) return
+        } catch (error) {
+          if (result.terminal.status !== "attempted" || result.terminal.capability !== "supported") throw error
         }
       }
       if (result.host.status === "written" || result.terminal.status === "attempted") return
@@ -157,36 +157,84 @@ function linuxClipboardReads(preferredTypes: readonly string[]): LinuxClipboardR
 
 let linuxClipboardWriteQueue: Promise<void> = Promise.resolve()
 
-function writeLinuxClipboard(text: string): Promise<void> {
+function writeLinuxClipboard(text: string): Promise<boolean> {
   const write = linuxClipboardWriteQueue.then(() => writeLinuxClipboardRaw(text))
-  linuxClipboardWriteQueue = write.catch(() => {})
+  linuxClipboardWriteQueue = write.then(
+    () => {},
+    () => {},
+  )
   return write
 }
 
-async function writeLinuxClipboardRaw(text: string): Promise<void> {
+async function writeLinuxClipboardRaw(text: string): Promise<boolean> {
   const writes: string[][] = []
   if (process.env.WAYLAND_DISPLAY) writes.push(["wl-copy"])
   if (process.env.DISPLAY) writes.push(["xclip", "-selection", "clipboard", "-i"])
+  let failure: unknown
   for (const command of writes) {
-    const result = await runLinuxClipboard(command, { input: text, timeoutMs: LINUX_WRITE_TIMEOUT_MS })
-    if (result) return
+    if (!Bun.which(command[0]!)) continue
+    try {
+      await runLinuxClipboardWrite(command, text)
+      return true
+    } catch (error) {
+      failure ??= error
+    }
   }
-  throw new Error("Clipboard write needs wl-copy or xclip, and neither is available")
+  if (failure !== undefined) throw failure
+  return false
+}
+
+async function runLinuxClipboardWrite(command: string[], text: string) {
+  const child = Bun.spawn(command, {
+    stdin: new TextEncoder().encode(text),
+    stdout: "ignore",
+    stderr: "pipe",
+  })
+  const reader = child.stderr.getReader()
+  const diagnostic = readClipboardDiagnostic(reader).catch(() => "")
+  let timedOut = false
+  const timeout = setTimeout(() => {
+    timedOut = true
+    child.kill()
+    void reader.cancel().catch(() => {})
+  }, LINUX_WRITE_TIMEOUT_MS)
+
+  try {
+    const exit = await child.exited
+    if (exit === 0 && !timedOut) return
+    const detail = await diagnostic
+    if (timedOut) throw new Error(`${command[0]} timed out writing to the clipboard`)
+    throw new Error(detail || `${command[0]} exited with status ${exit} writing to the clipboard`)
+  } finally {
+    clearTimeout(timeout)
+    // A background selection owner may inherit stderr after the helper exits.
+    if (!timedOut) void reader.cancel().catch(() => {})
+  }
+}
+
+async function readClipboardDiagnostic(reader: ReadableStreamDefaultReader<Uint8Array>) {
+  const decoder = new TextDecoder()
+  let text = ""
+  let remaining = 1024
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) return (text + decoder.decode()).trim()
+    if (remaining === 0) continue
+    text += decoder.decode(value.subarray(0, remaining), { stream: true })
+    remaining -= Math.min(value.byteLength, remaining)
+  }
 }
 
 async function runLinuxClipboard(
   command: string[],
-  options: Readonly<{ input?: string; timeoutMs: number; maxBytes?: number }>,
+  options: Readonly<{ timeoutMs: number; maxBytes: number }>,
 ): Promise<{ bytes: Uint8Array } | undefined> {
   if (!Bun.which(command[0]!)) return undefined
-  const capture = options.maxBytes !== undefined
   let child
   try {
     child = Bun.spawn(command, {
-      stdin: options.input === undefined ? "ignore" : new TextEncoder().encode(options.input),
-      // xclip keeps serving the selection from a forked child that inherits its
-      // stdio, so a piped stdout never closes on writes.
-      stdout: capture ? "pipe" : "ignore",
+      stdin: "ignore",
+      stdout: "pipe",
       stderr: "ignore",
     })
   } catch {
@@ -203,22 +251,18 @@ async function runLinuxClipboard(
     const chunks: Uint8Array[] = []
     let total = 0
     let overflow = false
-    if (capture) {
-      const stdout = child.stdout
-      if (!stdout) return undefined
-      const reader = stdout.getReader()
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-        if (!value || value.byteLength === 0) continue
-        total += value.byteLength
-        if (options.maxBytes !== undefined && total > options.maxBytes) {
-          overflow = true
-          child.kill()
-          break
-        }
-        chunks.push(value)
+    const reader = child.stdout!.getReader()
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (!value || value.byteLength === 0) continue
+      total += value.byteLength
+      if (total > options.maxBytes) {
+        overflow = true
+        child.kill()
+        break
       }
+      chunks.push(value)
     }
 
     const exit = await child.exited
