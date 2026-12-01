@@ -1,20 +1,22 @@
 import { Effect, JsonSchema, Schema, SchemaIssue } from "effect"
 import type { StandardJSONSchemaV1, StandardSchemaV1 } from "effect/StandardSchema"
 import type { Content } from "@opencode/schema/tool"
+import { ToolFailure } from "./schema/errors.js"
+// Importing the schema barrel here would load events.ts, which needs messages.ts, before messages.ts (which imports
+// this module) finishes evaluating.
 import type {
   Freeform,
   ToolCallPart,
   ToolDefinition as ToolDefinitionClass,
   ToolOutput as ToolOutputType,
-} from "./schema/index.js"
+} from "./schema/messages.js"
 import {
   ToolDefinition,
   ToolEntry,
-  ToolFailure,
   ToolOutput,
   type ToolDefinitionInput,
   type ToolEntryInput,
-} from "./schema/index.js"
+} from "./schema/messages.js"
 import { isRecord } from "./utils/record.js"
 
 /**
