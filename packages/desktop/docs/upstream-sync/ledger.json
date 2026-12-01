@@ -5,7 +5,7 @@
   "upstream_head": "544ff79bf1f8ce5ab4d35986f2eade0c6cc59796",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "9f5130c484",
+  "rune_desktop_head": "c991ab382a",
   "post_1114_commit_count": 1038,
   "post_1114_in_ledger": 375,
   "post_1114_skipped": 663,
@@ -10105,7 +10105,7 @@
         "features/mentions/src/badge.rs",
         "features/mentions/src/refs.rs"
       ],
-      "status_evidence": "Already satisfied by construction in Rune: @-mention session search (features/mentions/src/lib.rs:503-509, 568-577) stores results strictly in local Mentions.found (upsert_sessions(&mut m.found, list)) and never pushes search results into App.sessions; mention_title (badge.rs:28), session_ref_of (refs.rs:56), and open_session_chip_menu (refs.rs:82) read local Mentions.found, and push_session_info runs only in open_mentioned (badge.rs:47-59) when a user opens an unloaded mentioned session. Awaiting independent hunk verification.",
+      "status_evidence": "Already satisfied by construction in Rune: @-mention session search (features/mentions/src/lib.rs:503-509, 568-577) stores results strictly in local Mentions.found (upsert_sessions(&mut m.found, list)) and never pushes search results into App.sessions; mention_title (badge.rs:28), session_ref_of (refs.rs:56), open_session_chip_menu (refs.rs:82), and index.rs:104 read local Mentions.found, and push_session_info (apps/desktop/src/session/composer/mentions.rs:107) runs only in open_mentioned (badge.rs:47-59) when a user opens an unloaded mentioned session. [verified-hunks]",
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
