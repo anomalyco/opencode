@@ -2,6 +2,7 @@ import { Service, type Endpoint } from "@opencode/client/effect/service"
 import { OpenCode, type SessionMessageAssistantTool } from "@opencode/client/promise"
 import { FSUtil } from "@opencode/util/fs-util"
 import { noTimeoutFetch } from "@opencode/util/no-timeout-fetch"
+import { constants } from "node:fs"
 import { open } from "node:fs/promises"
 import path from "node:path"
 import { readStdin, readStdinIfReady } from "../util/io"
@@ -59,8 +60,7 @@ async function run(input: RunCommandInput, signal: AbortSignal) {
   if (input.fork && !input.continue && !input.session) fail("--fork requires --continue or --session")
   if (input.worktree !== undefined && (input.continue || input.session))
     fail("--worktree starts a new session and cannot be combined with --continue or --session")
-  const root = process.env.PWD ?? process.cwd()
-  const directory = localDirectory(root)
+  const directory = process.cwd()
   const argument = input.message.join(" ") || undefined
   // With a message argument, stdin is extra context: a shell pipe is read in full, but the open, silent
   // stdin that spawn's default stdio gives a child must not hold the run.
@@ -71,7 +71,7 @@ async function run(input: RunCommandInput, signal: AbortSignal) {
       : await readStdin()
   const message = mergeInput(argument, piped)
   if (!message?.trim()) fail("You must provide a message")
-  const files = await Promise.all(input.file.map((file) => prepareFile(file, root)))
+  const files = await Promise.all(input.file.map((file) => prepareFile(file, directory)))
   return execute(input, { directory, message, files }, input.server.endpoint, signal)
 }
 
@@ -149,15 +149,6 @@ export function mergeInput(message: string | undefined, piped: string | undefine
   return message + "\n" + piped
 }
 
-function localDirectory(root: string) {
-  try {
-    process.chdir(root)
-    return process.cwd()
-  } catch {
-    fail(`Failed to change directory to ${root}`)
-  }
-}
-
 export function parseRunModel(value?: string) {
   const ref = parseSessionTargetModel(value)
   if (!ref) return
@@ -169,7 +160,10 @@ export function parseRunModel(value?: string) {
 
 async function prepareFile(input: string, directory: string): Promise<FilePart> {
   const file = path.resolve(directory, input)
-  const handle = await open(file, "r").catch(() => fail(`File not found: ${input}`))
+  // A FIFO must reach the regular-file check without waiting for a writer.
+  const handle = await open(file, process.platform === "win32" ? "r" : constants.O_RDONLY | constants.O_NONBLOCK).catch(
+    () => fail(`File not found: ${input}`),
+  )
   try {
     const stat = await handle.stat()
     if (!stat.isFile() || stat.size > ATTACH_FILE_MAX_BYTES)

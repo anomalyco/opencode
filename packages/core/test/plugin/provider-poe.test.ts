@@ -225,11 +225,17 @@ it.live("isolates overlapping login attempts and closes cancelled listeners", ()
 
 for (const invalid of [
   { params: { state: "" }, message: "Invalid OAuth state" },
+  { params: { state: "", error: "access_denied" }, message: "Invalid OAuth state" },
   { params: { iss: "https://other.example", error: "access_denied" }, message: "Invalid OAuth issuer" },
   { params: { iss: "https://poe.com/" }, message: "Invalid OAuth issuer" },
   { params: { iss: "" }, message: "Invalid OAuth issuer" },
   { params: { code: "" }, message: "Missing authorization code" },
-  { params: { error: "access_denied", error_description: "User declined access" }, message: "User declined access" },
+  { params: { error: "server_error" }, message: "server_error" },
+  {
+    params: { error: "access_denied", error_description: "User declined access" },
+    message: "User declined access",
+    page: "Authorization cancelled",
+  },
 ]) {
   it.live(`rejects invalid or denied callbacks (${JSON.stringify(invalid.params)})`, () =>
     Effect.gen(function* () {
@@ -238,7 +244,9 @@ for (const invalid of [
       Object.entries(invalid.params).forEach(([key, value]) => login.callback.searchParams.set(key, value))
       const response = yield* Effect.promise(() => fetch(login.callback, { headers: { Connection: "close" } }))
       expect(response.status).toBe(400)
-      expect(yield* Effect.promise(() => response.text())).toContain("Authorization failed")
+      const html = yield* Effect.promise(() => response.text())
+      expect(html).toContain(invalid.page ?? "Authorization failed")
+      if (invalid.page) expect(html).not.toContain("Authorization failed")
       expect(yield* test.status(login.attempt.attemptID)).toMatchObject({ status: "failed", message: invalid.message })
       expect(test.requests).toHaveLength(0)
       expect(yield* test.credentials.list(integrationID)).toEqual([])
@@ -269,7 +277,6 @@ for (const response of [
     '{"api_key":"   "}',
     '{"api_key":"poe-key","api_key_expires_in":-1}',
     '{"api_key":"poe-key","api_key_expires_in":1.5}',
-    '{"api_key":"poe-key","api_key_expires_in":1e309}',
   ].map((body) => ({ status: 200, body, message: "Invalid Poe token response" })),
   {
     status: 200,

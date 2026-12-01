@@ -44,7 +44,7 @@ export const configure = (input: Config = {}) => {
           maxTokensField: "max_tokens",
           reasoningField: "reasoning",
         },
-        capabilities: { promptCacheKey: true },
+        capabilities: { cache: { affinity: true } },
       }),
     configure,
   }

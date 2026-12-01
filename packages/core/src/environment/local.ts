@@ -1,9 +1,11 @@
 import fs from "node:fs/promises"
 import path from "node:path"
-import { Effect } from "effect"
+import { Effect, Stream } from "effect"
 import type { ChildProcessSpawner } from "effect/process/ChildProcessSpawner"
 import type { Driver } from "./driver.js"
-import { Failed, NotFound, WrongKind, type FileInfo, type FilesImpl, type FileType } from "./files.js"
+import { Failed, NotFound, paginate, WrongKind, type FileInfo, type Files, type FileType } from "./files.js"
+
+const STREAM_CHUNK_BYTES = 64 * 1024
 
 /**
  * The host filesystem binding. Deliberately raw node:fs rather than effect's
@@ -12,7 +14,7 @@ import { Failed, NotFound, WrongKind, type FileInfo, type FilesImpl, type FileTy
  * symlinks. Nothing above the environment seam touches node:fs.
  */
 export const makeLocalDriver = (spawner: ChildProcessSpawner["Service"]): Driver => {
-  const overrides: FilesImpl = {
+  const overrides: Files = {
     read: (value, range) =>
       Effect.gen(function* () {
         const info = yield* stat(value, true)
@@ -21,14 +23,13 @@ export const makeLocalDriver = (spawner: ChildProcessSpawner["Service"]): Driver
           const bytes = yield* attempt(value, () => fs.readFile(value), true)
           return { info, bytes }
         }
+        if (range.length === 0) return { info, bytes: new Uint8Array(0) }
         const bytes = yield* attempt(
           value,
           async () => {
             const handle = await fs.open(value, "r")
             try {
-              const buffer = new Uint8Array(range.length)
-              const result = await handle.read(buffer, 0, range.length, range.offset)
-              return buffer.subarray(0, result.bytesRead)
+              return await readRange(handle, range.offset, range.length)
             } finally {
               await handle.close()
             }
@@ -64,9 +65,32 @@ export const makeLocalDriver = (spawner: ChildProcessSpawner["Service"]): Driver
         yield* attempt(from, () => fs.rename(from, destination))
       }),
     mkdir: (value) => attempt(value, () => fs.mkdir(value, { recursive: true }).then(() => undefined)),
+    append: (value, bytes) => attempt(value, () => fs.appendFile(value, bytes)),
+    realpath: (value) => attempt(value, () => fs.realpath(value), true),
+    stream: (value, options) =>
+      options?.bytesToRead !== undefined && options.bytesToRead <= 0
+        ? Stream.empty
+        : Stream.unwrap(
+            Effect.map(
+              Effect.acquireRelease(
+                attempt(value, () => fs.open(value, "r"), true),
+                (handle) => Effect.promise(() => handle.close()).pipe(Effect.ignore),
+              ),
+              (handle) =>
+                paginate(options, STREAM_CHUNK_BYTES, (offset, length) =>
+                  attempt(value, () => readRange(handle, offset, length), true),
+                ),
+            ),
+          ),
   }
 
   return { spawner, overrides }
+}
+
+const readRange = async (handle: fs.FileHandle, offset: number, length: number) => {
+  const buffer = new Uint8Array(length)
+  const result = await handle.read(buffer, 0, length, offset)
+  return buffer.subarray(0, result.bytesRead)
 }
 
 const stat = (value: string, follow: boolean) =>

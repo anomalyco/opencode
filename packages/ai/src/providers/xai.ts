@@ -62,7 +62,7 @@ const chatRoute = Route.make({
   endpoint: Endpoint.path("/chat/completions", { baseURL }),
   framing: OpenAIChat.framing,
   headers: ({ request }): Record<string, string> =>
-    request.promptCacheKey ? { "x-grok-conv-id": request.promptCacheKey } : {},
+    request.affinity ? { "x-grok-conv-id": request.affinity } : {},
 })
 
 export const routes = [responsesRoute, chatRoute]

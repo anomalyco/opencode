@@ -1,12 +1,12 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
-import { Media, VideoClient, ai } from "../src/effect.js"
+import { AI, Media, ai } from "../src/effect.js"
 import { BytePlus, Volcengine } from "../src/providers.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse, json, observe, type Call } from "./lib/http.js"
 
 const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
-  VideoClient.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
+  AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
 
 const model = Volcengine.configure({ apiKey: "test", baseURL: "https://ark.test/api/v3" }).video(
   "doubao-seedance-2-0-260128",
@@ -51,8 +51,7 @@ describe("ai.video.start / Seedance", () => {
           resolution: "720p",
           sound: false,
           providerOptions: { watermark: true, return_last_frame: true, future_option: 1 },
-          headers: { "x-request": "yes" },
-          http: { query: { trace: "1" } },
+          http: { headers: { "x-request": "yes" }, query: { trace: "1" } },
         })
         .pipe(
           Effect.provide(
@@ -228,7 +227,7 @@ describe("ai.video.status / result / cancel / Seedance", () => {
           ),
         ),
       )
-      expect(statuses).toEqual([{ status: "queued" }, { status: "running" }, { status: "completed" }])
+      expect(statuses).toEqual([{ status: "running" }, { status: "running" }, { status: "completed" }])
       expect(calls.map((call) => `${call.method} ${call.url}`)).toEqual([
         "POST https://ark.test/api/v3/contents/generations/tasks",
         "GET https://ark.test/api/v3/contents/generations/tasks/cgt-1",
@@ -244,15 +243,15 @@ describe("ai.video.status / result / cancel / Seedance", () => {
       const statuses = yield* Effect.forEach(raw, (status) =>
         ai.video.status(model, id).pipe(Effect.provide(reply({ id: "cgt-1", status }))),
       )
-      expect(statuses.map((value) => value.status)).toEqual([
-        "queued",
-        "running",
-        "completed",
-        "failed",
-        "cancelled",
-        "expired",
-        "running",
-        "running",
+      expect(statuses).toEqual([
+        { status: "running" },
+        { status: "running" },
+        { status: "completed" },
+        { status: "error", reason: "failed" },
+        { status: "error", reason: "cancelled" },
+        { status: "error", reason: "expired" },
+        { status: "running" },
+        { status: "running" },
       ])
     }),
   )

@@ -1,0 +1,65 @@
+import { Context, Effect, Layer } from "effect"
+import { DecisionClient } from "./decision-client.js"
+import { EmbeddingClient } from "./embedding-client.js"
+import { ImageClient } from "./image-client.js"
+import { MediaClient } from "./media-client.js"
+import { LLMClient } from "./route/client.js"
+import { RequestExecutor } from "./route/executor.js"
+import type { SpeechEvent, SpeechRequest, SpeechResponse } from "./speech.js"
+import type { TranscriptionEvent, TranscriptionRequest, TranscriptionResponse } from "./transcription.js"
+import { VideoClient } from "./video-client.js"
+
+/** Every media operation, grouped by modality. Text generation still runs through `LLMClient`. */
+export interface Interface {
+  readonly image: ImageClient.Interface
+  readonly video: VideoClient.Interface
+  readonly speech: MediaClient.Interface<SpeechRequest, SpeechEvent, SpeechResponse>
+  readonly transcription: MediaClient.Interface<TranscriptionRequest, TranscriptionEvent, TranscriptionResponse>
+  readonly decision: DecisionClient.Interface
+  readonly embedding: EmbeddingClient.Interface
+}
+
+export class Service extends Context.Service<Service, Interface>()("@opencode/AI") {}
+
+export const layer: Layer.Layer<Service, never, RequestExecutor.Service> = Layer.effect(
+  Service,
+  Effect.gen(function* () {
+    const executor = yield* RequestExecutor.Service
+    return Service.of({
+      image: ImageClient.make(executor.execute),
+      video: VideoClient.make(executor.execute),
+      speech: MediaClient.operations<SpeechRequest, SpeechEvent, SpeechResponse>(executor.execute, {
+        modality: "speech",
+        responseEvents: (response) => [
+          ...(response.timestamps === undefined ? [] : [{ type: "timestamps" as const, items: response.timestamps }]),
+          {
+            type: "finish" as const,
+            audio: response.audio,
+            usage: response.usage,
+            providerMetadata: response.providerMetadata,
+          },
+        ],
+      }),
+      transcription: MediaClient.operations<TranscriptionRequest, TranscriptionEvent, TranscriptionResponse>(
+        executor.execute,
+        {
+          modality: "transcription",
+          responseEvents: (response) => [{ type: "finish" as const, ...response }],
+        },
+      ),
+      decision: DecisionClient.make(executor.execute),
+      embedding: EmbeddingClient.make(executor.execute),
+    })
+  }),
+)
+
+/** `AI` and `LLMClient` over `executor`, which stays in the output so `asset.bytes()` and `Media.write` resolve. */
+export const layerWith = <E, R>(executor: Layer.Layer<RequestExecutor.Service, E, R>) =>
+  Layer.mergeAll(layer, LLMClient.layer).pipe(Layer.provideMerge(executor))
+
+/** `layerWith(RequestExecutor.fetchLayer)`: the one layer most programs need. */
+export const fetchLayer = layerWith(RequestExecutor.fetchLayer)
+
+export type Services = Layer.Success<typeof fetchLayer>
+
+export * as AI from "./ai.js"

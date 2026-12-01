@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Layer, Schema, Stream } from "effect"
-import { ai, LanguageModel, LLMEvent, ProviderInternalError, tool } from "../src/effect.js"
+import { ai, LanguageModel, LLMEvent, ProviderInternalError, tool, Message } from "../src/effect.js"
 import { AI, AIError } from "../src/index.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
 import { OpenAI } from "../src/providers.js"
@@ -21,7 +21,7 @@ const textThenFail = TestLLM.failAfter(
   LLMEvent.textDelta({ id: "text-0", text: "Partial answer" }),
   LLMEvent.stepFinish({
     index: 0,
-    reason: { normalized: "stop" },
+    reason: "stop",
     usage: { inputTokens: 5, nonCachedInputTokens: 5, outputTokens: 2 },
   }),
 )
@@ -35,10 +35,10 @@ describe("AIError.partial", () => {
       const error = yield* ai.generate({ model, prompt: "Hello" }).pipe(Effect.flip)
 
       expect(error.reason).toBe(overloaded.reason)
-      expect(error.partial?.text).toBe("Partial answer")
+      expect(error.partial && Message.text(error.partial.message)).toBe("Partial answer")
       expect(error.partial?.message.content).toEqual([{ type: "text", text: "Partial answer" }])
       expect(error.partial?.usage?.outputTokens).toBe(2)
-      expect(error.partial?.finishReason).toEqual({ normalized: "error" })
+      expect(error.partial?.finish).toEqual({ reason: "error" })
     }),
   )
 
@@ -56,7 +56,7 @@ describe("AIError.partial", () => {
       const client = yield* TestLLM.Test
       yield* client.push(
         TestLLM.complete(
-          { reason: { normalized: "length" } },
+          { reason: "length" },
           LLMEvent.textStart({ id: "text-0" }),
           LLMEvent.textDelta({ id: "text-0", text: "Thinking about the answer" }),
         ),
@@ -71,8 +71,8 @@ describe("AIError.partial", () => {
         .pipe(Effect.flip)
 
       expect(error.message).toContain("token limit")
-      expect(error.partial?.text).toBe("Thinking about the answer")
-      expect(error.partial?.finishReason.normalized).toBe("length")
+      expect(error.partial && Message.text(error.partial.message)).toBe("Thinking about the answer")
+      expect(error.partial?.finish?.reason).toBe("length")
     }),
   )
 
@@ -84,7 +84,7 @@ describe("AIError.partial", () => {
       const error = yield* ai.stream({ model, prompt: "Hello" }).pipe(Stream.runDrain, Effect.flip)
 
       expect(error.reason).toBe(overloaded.reason)
-      expect(error.partial?.text).toBe("Partial answer")
+      expect(error.partial && Message.text(error.partial.message)).toBe("Partial answer")
     }),
   )
 
@@ -98,13 +98,13 @@ describe("AIError.partial", () => {
         name: "echo",
         description: "Echo a value.",
         input: Schema.Struct({ value: Schema.String }),
-        success: Schema.String,
+        output: Schema.String,
         execute: ({ value }) => Effect.succeed(value),
       })
       const error = yield* ai.loop({ model, prompt: "Echo hi.", tools: [echo] }).pipe(Stream.runDrain, Effect.flip)
 
-      expect(error.partial?.text).toBe("Partial answer")
-      expect(error.partial?.toolCalls).toEqual([])
+      expect(error.partial && Message.text(error.partial.message)).toBe("Partial answer")
+      expect(error.partial && Message.toolCalls(error.partial.message)).toEqual([])
     }),
   )
 })
@@ -134,7 +134,7 @@ describe("AIError.partial from the promise client", () => {
       .catch((error: unknown) => error)
 
     expect(error).toBeInstanceOf(AIError)
-    expect(error instanceof AIError && error.partial?.text).toBe("Partial answer")
+    expect(error instanceof AIError && error.partial && Message.text(error.partial.message)).toBe("Partial answer")
     await client.dispose()
   })
 })
