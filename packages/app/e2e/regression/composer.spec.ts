@@ -981,6 +981,30 @@ test("keeps a line added at the end of a scrolling prompt clear of the bottom fa
     .toBe(0)
 })
 
+test("Shift+Enter continues a Markdown list, and ends it on an empty item", async ({ page }) => {
+  const prompts: Parameters<NonNullable<MockServerConfig["onPrompt"]>>[0]["body"][] = []
+
+  const view = await openSession(page, {
+    name: "ComposerListContinue",
+    onPrompt: (input) => void prompts.push(input.body),
+  })
+
+  await view.editor.click()
+
+  await page.keyboard.type("1. first")
+  await page.keyboard.press("Shift+Enter")
+  await page.keyboard.type("second")
+  await page.keyboard.press("Shift+Enter")
+  await expect.poll(() => view.editor.innerText()).toBe("1. first\n2. second\n3. ")
+  await page.keyboard.press("Shift+Enter")
+  await page.keyboard.type("done")
+  await expect.poll(() => view.editor.innerText()).toBe("1. first\n2. second\ndone")
+
+  await page.keyboard.press("Enter")
+  await expect.poll(() => prompts.length).toBe(1)
+  expect(prompts[0]?.text).toBe("1. first\n2. second\ndone")
+})
+
 test("Enter that confirms an IME candidate never sends, even after Safari's early compositionend", async ({ page }) => {
   const prompts: Parameters<NonNullable<MockServerConfig["onPrompt"]>>[0]["body"][] = []
   const view = await openSession(page, { name: "ComposerImeEnter", onPrompt: (input) => void prompts.push(input.body) })
