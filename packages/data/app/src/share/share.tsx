@@ -16,7 +16,6 @@ import { embedSnippet, embedUrl } from "./embed"
 import { useI18n } from "../context/i18n"
 import { useLanguage } from "../context/language"
 import { translate } from "../i18n"
-import { dataFlag } from "../lib/flag"
 import { route, type Locale } from "../lib/language"
 import { cardLogos, loadShareLogos } from "./logos"
 import { cycleShareOption, designMode, designOnly, setShareOption, shareControls, shareOptions } from "./design"
@@ -59,7 +58,6 @@ function step(direction: 1 | -1) {
  * language.
  */
 export function ShareButton(props: { card: (locale: Locale) => ShareDraft | undefined; label: string }) {
-  if (!dataFlag("share")) return null
   const language = useLanguage()
   const i18n = useI18n()
   let element: HTMLButtonElement | undefined

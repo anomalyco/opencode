@@ -4,7 +4,6 @@ import { createEffect, createMemo, onCleanup, Show } from "solid-js"
 import { getRequestEvent } from "solid-js/web"
 import { useI18n } from "../../context/i18n"
 import { useLanguage } from "../../context/language"
-import { dataFlag } from "../../lib/flag"
 import { baseUrl } from "../../lib/language"
 import { loadHomePage } from "../../lib/page-data"
 import { drawShareCard, loadShareFonts, mainLength, shareSizes, type ShareCard } from "../../share/card"
@@ -36,9 +35,7 @@ export default function Embed() {
     event.response.headers.set("Content-Security-Policy", "frame-ancestors *")
     event.response.headers.set("X-Robots-Tag", "noindex")
   }
-  const enabled = dataFlag("share")
-  if (event && !enabled) event.response.status = 404
-  const embed = createMemo(() => readEmbed(enabled ? (params.section ?? "") : "", new URLSearchParams(location.search)))
+  const embed = createMemo(() => readEmbed(params.section ?? "", new URLSearchParams(location.search)))
   const data = createAsync(() => getData())
   const card = createMemo<ShareCard | undefined>(() => {
     const section = embed().section
