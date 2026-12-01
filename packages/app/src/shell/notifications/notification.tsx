@@ -10,7 +10,7 @@ import { Persist, persisted, removePersisted } from "@/runtime/persistence/stora
 import { Persistence } from "@/runtime/persistence/schema"
 import { playSoundById } from "@/shell/notifications/sound"
 import type { createNotificationCoordinator } from "@/shell/notifications/coordinator"
-import { ServerConnection } from "@/runtime/server/registry"
+import { ServerConnection, useServers } from "@/runtime/server/registry"
 import { sessionIDHasOpenTab, useTabs } from "@/shell/tabs/tabs"
 import { useServer } from "@/runtime/server/current"
 import {
@@ -100,6 +100,7 @@ export function createServerNotificationState(input: {
   const platform = usePlatform()
   const settings = useSettings()
   const language = useLanguage()
+  const servers = useServers()
   const tabs = useTabs()
   const disposed = { value: false }
   const connected = createMemo(() => input.sdk.connection.status() === "connected")
@@ -340,11 +341,12 @@ export function createServerNotificationState(input: {
   }
 
   const handleSessionIdle = (sessionID: string, eventID: string) => {
+    if (servers.isHidden(input.key)) return
     // A running subagent's report wakes the session again, so it isn't done yet.
     if (hasRunningChild(input.data, sessionID)) return
 
     void lookup(sessionID).then((session) => {
-      if (disposed.value || input.muted(sessionID)) return
+      if (disposed.value || servers.isHidden(input.key) || input.muted(sessionID)) return
 
       if (!session) return
 
@@ -370,8 +372,10 @@ export function createServerNotificationState(input: {
   }
 
   const handleSessionError = (sessionID: string, eventID: string) => {
+    if (servers.isHidden(input.key)) return
+
     void lookup(sessionID).then((session) => {
-      if (disposed.value || input.muted(sessionID)) return
+      if (disposed.value || servers.isHidden(input.key) || input.muted(sessionID)) return
 
       if (session?.parentID) return
 
@@ -397,9 +401,10 @@ export function createServerNotificationState(input: {
   }
 
   const handleRequest = async (kind: keyof typeof requestTitles, sessionID: string, requestID: string) => {
+    if (servers.isHidden(input.key)) return
     const session = await lookup(sessionID)
 
-    if (!session || disposed.value) return
+    if (!session || disposed.value || servers.isHidden(input.key)) return
 
     const target = sessionIDHasOpenTab(tabs.store, input.key, sessionID)
       ? sessionID
