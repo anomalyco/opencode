@@ -47,20 +47,36 @@ pub(super) fn simulate() {
 /// `NotifyIpInterfaceChange`: it calls back for every parameter of every interface, and on a
 /// machine with virtual adapters that was a wake every 1-2 s while idle (0.5-0.8 wakes/s
 /// measured here, each waking every window); a reach change is the one that matters. Where the
-/// hint isn't there (before Windows 10 2004) an interface added or removed stands in. A change can
-/// come as a burst, so the one thread here wakes the windows once it has been quiet for 150 ms.
+/// hint isn't there (before Windows 10 2004, e.g. Windows Server 2019 build 17763) those two
+/// exports are absent from `iphlpapi.dll`, so we resolve them at runtime via `LoadLibraryExW` +
+/// `GetProcAddress` (avoiding a delay-load `0xC06D007F` abort) and let an interface added or
+/// removed (`NotifyIpInterfaceChange`, available since Vista) stand in. A change can come as a
+/// burst, so the one thread here wakes the windows once it has been quiet for 150 ms.
 #[cfg(target_os = "windows")]
 #[allow(unsafe_code)]
 pub(super) fn subscribe(wake: rune::Waker) -> Option<Arc<Change>> {
     use std::ffi::c_void;
+    use std::sync::atomic::AtomicI32;
     use std::sync::{Mutex, OnceLock, Weak, mpsc};
     use std::time::Duration;
-    use windows_sys::Win32::Foundation::{HANDLE, NO_ERROR};
-    use std::sync::atomic::AtomicI32;
-    use windows_sys::Win32::NetworkManagement::IpHelper::{MIB_IPINTERFACE_ROW, MIB_NOTIFICATION_TYPE, MibAddInstance, MibDeleteInstance, GetNetworkConnectivityHint, NotifyIpInterfaceChange, NotifyNetworkConnectivityHintChange};
+    use windows_sys::Win32::Foundation::{FreeLibrary, HANDLE, NO_ERROR, WIN32_ERROR};
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        MIB_IPINTERFACE_ROW, MIB_NOTIFICATION_TYPE, MibAddInstance, MibDeleteInstance,
+        NotifyIpInterfaceChange, PNETWORK_CONNECTIVITY_HINT_CHANGE_CALLBACK,
+    };
     use windows_sys::Win32::Networking::WinSock::{AF_UNSPEC, NL_NETWORK_CONNECTIVITY_HINT};
+    use windows_sys::Win32::System::LibraryLoader::{
+        GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+    };
     use windows_sys::Win32::System::Power::{DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, PowerRegisterSuspendResumeNotification};
     use windows_sys::Win32::UI::WindowsAndMessaging::{DEVICE_NOTIFY_CALLBACK, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND};
+    type GetNetworkConnectivityHintFn = unsafe extern "system" fn(*mut NL_NETWORK_CONNECTIVITY_HINT) -> WIN32_ERROR;
+    type NotifyNetworkConnectivityHintChangeFn = unsafe extern "system" fn(
+        PNETWORK_CONNECTIVITY_HINT_CHANGE_CALLBACK,
+        *const c_void,
+        bool,
+        *mut HANDLE,
+    ) -> WIN32_ERROR;
     static WINDOWS: Mutex<Vec<Weak<Change>>> = Mutex::new(Vec::new());
     static WATCH: OnceLock<bool> = OnceLock::new();
     /// The reach last heard, so a hint that says the same again (its cost, say) is no change.
@@ -80,6 +96,46 @@ pub(super) fn subscribe(wake: rune::Waker) -> Option<Arc<Change>> {
             ring();
         }
         0
+    }
+    fn register_connectivity_hint(handle: &mut HANDLE) -> bool {
+        // SAFETY: static NUL-terminated wide string; `LOAD_LIBRARY_SEARCH_SYSTEM32` restricts the
+        // lookup to System32 so no untrusted DLL in the app or working directory can be loaded.
+        let iphlpapi = unsafe {
+            LoadLibraryExW(windows_sys::core::w!("iphlpapi.dll"), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32)
+        };
+        if iphlpapi.is_null() {
+            return false;
+        }
+        // SAFETY: `iphlpapi` is a live module handle and the export name is NUL-terminated ASCII.
+        let get_hint = unsafe { GetProcAddress(iphlpapi, c"GetNetworkConnectivityHint".as_ptr().cast()) };
+        // SAFETY: `iphlpapi` is a live module handle and the export name is NUL-terminated ASCII.
+        let notify_hint = unsafe { GetProcAddress(iphlpapi, c"NotifyNetworkConnectivityHintChange".as_ptr().cast()) };
+        let registered = if let (Some(get_hint), Some(notify_hint)) = (get_hint, notify_hint) {
+            // SAFETY: resolved from System32's `iphlpapi.dll` by exact Win32 export name, matching
+            // `windows-sys`'s `GetNetworkConnectivityHint` ABI signature.
+            let get_hint: GetNetworkConnectivityHintFn = unsafe { std::mem::transmute(get_hint) };
+            // SAFETY: resolved from System32's `iphlpapi.dll` by exact Win32 export name, matching
+            // `windows-sys`'s `NotifyNetworkConnectivityHintChange` ABI signature.
+            let notify_hint: NotifyNetworkConnectivityHintChangeFn = unsafe { std::mem::transmute(notify_hint) };
+            // SAFETY: `NL_NETWORK_CONNECTIVITY_HINT` is a plain C struct valid when zeroed.
+            let mut now: NL_NETWORK_CONNECTIVITY_HINT = unsafe { std::mem::zeroed() };
+            // SAFETY: `&mut now` is a valid, aligned out-pointer for `GetNetworkConnectivityHint`.
+            if unsafe { get_hint(&mut now) } == NO_ERROR {
+                LEVEL.store(now.ConnectivityLevel, Ordering::Release);
+            }
+            // SAFETY: `reach_changed` is a plain `extern "system"` callback touching only `LEVEL`
+            // and `BELL`; `handle` is a valid out-pointer kept for the process's life.
+            let status = unsafe { notify_hint(Some(reach_changed), std::ptr::null(), false, handle) };
+            status == NO_ERROR
+        } else {
+            false
+        };
+        if !registered {
+            // SAFETY: `iphlpapi` was loaded by `LoadLibraryExW` above and no callback is registered against it.
+            unsafe { FreeLibrary(iphlpapi) };
+        }
+        // When `registered` is true, keep `iphlpapi` pinned for the process's life alongside the registration.
+        registered
     }
     let started = WATCH.get_or_init(|| {
         let (tx, rx) = mpsc::channel::<()>();
@@ -104,14 +160,7 @@ pub(super) fn subscribe(wake: rune::Waker) -> Option<Arc<Change>> {
         }
         // Both registrations last the process's life: their handles are never closed.
         let mut handle: HANDLE = std::ptr::null_mut();
-        // SAFETY: `NL_NETWORK_CONNECTIVITY_HINT` is a plain C struct valid when zeroed.
-        let mut now: NL_NETWORK_CONNECTIVITY_HINT = unsafe { std::mem::zeroed() };
-        // SAFETY: `&mut now` is a valid, aligned out-pointer for `GetNetworkConnectivityHint`.
-        if unsafe { GetNetworkConnectivityHint(&mut now) } == NO_ERROR {
-            LEVEL.store(now.ConnectivityLevel, Ordering::Release);
-        }
-        // SAFETY: `reach_changed` is a plain `extern "system"` callback touching only `LEVEL` and `BELL`; `&mut handle` is a valid out-pointer kept for the process's life.
-        let net = unsafe { NotifyNetworkConnectivityHintChange(Some(reach_changed), std::ptr::null(), false, &mut handle) } == NO_ERROR
+        let net = register_connectivity_hint(&mut handle)
             // SAFETY: `interface_changed` is a plain `extern "system"` callback that only rings `BELL`; `&mut handle` is a valid out-pointer kept for the process's life.
             || unsafe { NotifyIpInterfaceChange(AF_UNSPEC, Some(interface_changed), std::ptr::null(), false, &mut handle) } == NO_ERROR;
         let params: &'static mut DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS = Box::leak(Box::new(DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS { Callback: Some(power_changed), Context: std::ptr::null_mut() }));
