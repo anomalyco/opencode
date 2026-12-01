@@ -303,6 +303,7 @@ impl App {
                     let queue = alternate != (self.settings.follow_up == crate::settings::FollowUp::Queue);
                     prompt.delivery = Some(if queue { Delivery::Queue } else { Delivery::Steer });
                 }
+                let switched = (prompt.delivery != Some(Delivery::Queue)).then(|| prompt.model.clone()).flatten();
                 let staged = self.session(&id).and_then(|i| i.revert.as_ref()).is_some();
                 let w = if staged {
                     Write::SendFromRevert { session: id.clone(), prompt }
@@ -311,6 +312,9 @@ impl App {
                 };
                 if !self.write(w) {
                     return;
+                }
+                if let Some(model) = switched {
+                    self.composer_ext.pickers.note_switched(&id, model);
                 }
                 if staged {
                     self.commit_staged_revert(&id);

@@ -439,7 +439,7 @@ impl Server {
     /// default.
     pub fn switch_model(&self, session: &str, m: &model::ModelRef) -> Result<(), WireError> {
         let mut v = serde_json::json!({ "id": m.id, "providerID": m.provider });
-        if !m.variant.is_empty() {
+        if !m.variant.is_empty() && m.variant != "default" {
             v["variant"] = m.variant.clone().into();
         }
         self.write("POST", &format!("/api/session/{session}/model"), Some(serde_json::json!({ "model": v }))).map(|_| ())
@@ -514,7 +514,7 @@ impl Server {
         }
         if let Some(m) = model {
             body["model"] = serde_json::json!({ "id": m.id, "providerID": m.provider });
-            if !m.variant.is_empty() {
+            if !m.variant.is_empty() && m.variant != "default" {
                 body["model"]["variant"] = m.variant.clone().into();
             }
         }

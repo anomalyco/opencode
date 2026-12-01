@@ -168,7 +168,7 @@ impl Prompt {
         }
         if let Some(m) = &self.model {
             let mut v = serde_json::json!({ "providerID": m.provider, "modelID": m.id });
-            if !m.variant.is_empty() {
+            if !m.variant.is_empty() && m.variant != "default" {
                 v["variant"] = m.variant.clone().into();
             }
             metadata.insert("model".into(), v);

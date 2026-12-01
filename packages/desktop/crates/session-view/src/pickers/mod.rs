@@ -82,6 +82,17 @@ impl Kind {
     }
 }
 
+/// Normalizes a model variant (`""` and `"default"` both mean no variant chosen).
+pub fn normalized_variant(variant: &str) -> &str {
+    if variant == "default" { "" } else { variant }
+}
+
+/// Whether two model refs name the same provider, model id, and effort variant
+/// (`packages/core/src/session/session.ts` `switchModel`: `variant ?? "default"`).
+pub fn same_model(a: &ModelRef, b: &ModelRef) -> bool {
+    a.id == b.id && a.provider == b.provider && normalized_variant(&a.variant) == normalized_variant(&b.variant)
+}
+
 /// An agent and its model. `effort` says whether the model's `variant` was chosen or is the one
 /// the model inherits.
 #[derive(Clone, Debug, PartialEq)]
@@ -111,7 +122,11 @@ impl Selections {
     /// whichever effort the prompt went out with.
     pub fn submitted(&self, scope: &str, agent: Option<&str>, model: Option<&ModelRef>) -> Option<Arc<Selection>> {
         let pick = self.0.get(scope)?;
-        let holds = |m: &ModelRef| m.id == pick.model.id && m.provider == pick.model.provider && (pick.effort == Effort::Inherited || m.variant == pick.model.variant);
+        let holds = |m: &ModelRef| {
+            m.id == pick.model.id
+                && m.provider == pick.model.provider
+                && (pick.effort == Effort::Inherited || normalized_variant(&m.variant) == normalized_variant(&pick.model.variant))
+        };
         ((agent.is_some() || model.is_some())
             && agent.is_none_or(|a| a == pick.agent)
             && model.is_none_or(holds))
@@ -190,6 +205,9 @@ pub struct Pickers {
     pub(crate) active: Highlight,
     /// Picks by session id ("draft" for a new session), until the server runs with them.
     pub selections: Selections,
+    /// Last model this client asked the server to switch each session to, until a matching
+    /// `session.model.selected` echoes it (`packages/app/src/composer/submit.ts` `switched`).
+    pub(crate) last_switched: HashMap<String, ModelRef>,
     /// The model each agent last had, by session ("draft" for a new one) then agent, so
     /// switching back to an agent brings its model back ([`choices`]).
     pub(crate) choices: HashMap<String, HashMap<String, Choice>>,
@@ -216,6 +234,27 @@ fn wall_ms() -> i64 {
 }
 
 impl Pickers {
+    /// Records that this client sent `switchModel` for `session` to `model`
+    /// (`packages/app/src/composer/submit.ts` `switched`).
+    pub fn note_switched(&mut self, session: &str, model: ModelRef) {
+        self.last_switched.insert(session.to_owned(), model);
+    }
+
+    /// Clears `last_switched` for `session` once the server echoes that same model.
+    pub fn confirm_switched(&mut self, session: &str, model: &ModelRef) {
+        if self.last_switched.get(session).is_some_and(|last| same_model(last, model)) {
+            self.last_switched.remove(session);
+        }
+    }
+
+    /// Resolves `pick` with its model's inherited effort when none was explicitly chosen.
+    pub fn resolve_selection(&self, mut pick: Selection, draft: bool) -> Selection {
+        if pick.effort == Effort::Inherited {
+            pick.model.variant = self.inherited_effort(&pick.agent, &pick.model.key(), draft);
+        }
+        pick
+    }
+
     /// A session need not name its agent, so a pick and the server's confirmation compare
     /// through the same default.
     pub fn effective_agent<'a>(&'a self, agent: &'a str) -> &'a str {

@@ -43,7 +43,9 @@ impl Choice {
             Some("default") => ("", Effort::Chosen),
             _ => ("", Effort::Inherited),
         };
-        let model = ModelRef { id: v["modelID"].as_str()?.to_owned(), provider: v["providerID"].as_str()?.to_owned(), variant: variant.to_owned() };
+        let id = v["modelID"].as_str().filter(|s| !s.is_empty())?.to_owned();
+        let provider = v["providerID"].as_str().filter(|s| !s.is_empty())?.to_owned();
+        let model = ModelRef { id, provider, variant: variant.to_owned() };
         Some(Choice { model, effort })
     }
 }
@@ -83,6 +85,7 @@ impl Pickers {
     pub fn forget_session(&mut self, scope: &str) {
         self.selections.remove(scope);
         self.choices.remove(scope);
+        self.last_switched.remove(scope);
     }
 
     /// A model was picked for the draft's agent: the draft remembers it, with no effort of its
