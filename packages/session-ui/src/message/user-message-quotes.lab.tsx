@@ -758,7 +758,7 @@ const STORY_CSS = `
   box-shadow: inset 0 0 0 0.5px var(--v2-border-border-base);
 }
 
-/* Hover-less screens, which the lab can't emulate: the chevron always shows and keeps room on the first line. */
+/* Hover-less screens, which the lab can't emulate: the chevron always shows and gets its own padding and bubble width. */
 [data-story-touch] [data-component="user-message"] [data-slot="user-message-text"] > [data-slot="user-message-menu"] {
   opacity: 1;
   pointer-events: auto;
@@ -766,10 +766,11 @@ const STORY_CSS = `
   background: none;
 }
 
-[data-story-touch] [data-component="user-message"] [data-slot="user-message-text"]:has(> [data-slot="user-message-menu"])::before {
-  content: "";
-  float: inline-end;
-  width: 20px;
-  height: 1lh;
+[data-story-touch] [data-component="user-message"] [data-slot="user-message-body"] {
+  max-width: calc(var(--user-message-max-width) + 20px);
+}
+
+[data-story-touch] [data-component="user-message"] [data-slot="user-message-text"]:has(> [data-slot="user-message-menu"]) {
+  padding-inline-end: 32px;
 }
 `
