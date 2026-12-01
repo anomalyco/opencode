@@ -600,34 +600,39 @@ describe("PushWatcher", () => {
         }),
       )
 
-      // A request answered while its hook runs, cleared by id.
-      yield* ask("per_slow")
-      yield* waitUntil(Effect.sync(() => started.includes("per_slow")))
-      yield* bus.publish(Permission.Event.Replied, {
-        sessionID: childID,
-        requestID: Permission.ID.make("per_slow"),
-        reply: "once",
-      })
-      yield* Deferred.succeed(gates.get("per_slow")!, undefined)
-      yield* waitUntil(Effect.sync(() => returned.includes("per_slow")))
+      const reply = (id: string) =>
+        bus.publish(Permission.Event.Replied, { sessionID: childID, requestID: Permission.ID.make(id), reply: "once" })
+
+      // A request answered while its hook runs, cleared by id. The clear of per_1, answered next, shows the answer landed.
       yield* ask("per_1")
       yield* waitUntil(Effect.sync(() => boxes.length === 1))
+      yield* ask("per_slow")
+      yield* waitUntil(Effect.sync(() => started.includes("per_slow")))
+      yield* reply("per_slow")
+      yield* reply("per_1")
+      yield* waitUntil(Effect.sync(() => boxes.length === 2))
+      yield* Deferred.succeed(gates.get("per_slow")!, undefined)
+      yield* waitUntil(Effect.sync(() => returned.includes("per_slow")))
+      yield* ask("per_2")
+      yield* waitUntil(Effect.sync(() => boxes.length === 3))
 
-      // A finished turn whose session is archived while its hook runs, cleared by session. The archive also clears per_1.
+      // A finished turn whose session is archived while its hook runs, cleared by session. The archive also clears per_2.
       yield* step(parentID)
       yield* bus.publish(SessionEvent.Execution.Succeeded, { sessionID: parentID })
       yield* waitUntil(Effect.sync(() => started.includes(parentID)))
       yield* bus.publish(SessionEvent.Archived, { sessionID: parentID })
-      yield* waitUntil(Effect.sync(() => boxes.length === 2))
+      yield* waitUntil(Effect.sync(() => boxes.length === 4))
       yield* Deferred.succeed(gates.get(parentID)!, undefined)
       yield* waitUntil(Effect.sync(() => returned.includes(parentID)))
-      yield* ask("per_2")
-      yield* waitUntil(Effect.sync(() => boxes.length === 3))
+      yield* ask("per_3")
+      yield* waitUntil(Effect.sync(() => boxes.length === 5))
 
       expect(boxes.map((box) => open(key, box)).map((item) => [item.type, item.id ?? item.ids[0]])).toEqual([
         ["permission", "per_1"],
         ["clear", "per_1"],
         ["permission", "per_2"],
+        ["clear", "per_2"],
+        ["permission", "per_3"],
       ])
     }),
   )
