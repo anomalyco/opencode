@@ -7,7 +7,9 @@ import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Flag } from "@opencode/core/flag"
 import { Job } from "@opencode/core/job"
+import { Location } from "@opencode/core/location"
 import type { Permission } from "@opencode/core/permission"
+import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionMessage } from "@opencode/core/session/message"
 import { Tool } from "@opencode/core/tool"
@@ -17,12 +19,17 @@ import { Global } from "@opencode/util/global"
 import { Context, DateTime, Deferred, Effect, Fiber, Layer, Schema, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import { testEffect } from "./lib/effect"
-import { noToolCalls } from "./lib/tool"
+import { executeTool, noToolCalls } from "./lib/tool"
+
+const flags = Flag.testLayer([], { overrides: "full_codemode" })
 
 const it = testEffect(
   Layer.mergeAll(
-    AppNodeBuilder.build(LayerNode.group([Job.node, Database.node, Global.node])),
-    Flag.testLayer([], { overrides: "full_codemode" }),
+    AppNodeBuilder.build(LayerNode.group([Job.node, Database.node, Global.node, Tool.node]), [
+      Flag.node.replace(flags),
+      Location.node.replace(Location.boundNode({ directory: AbsolutePath.make("/project") })),
+    ]),
+    flags,
     Layer.mock(ToolOutput.Service, { truncate: (result) => Effect.succeed(result) }),
   ),
 )
@@ -138,6 +145,37 @@ describe("execute timeout and background", () => {
       expect(h.notices[0]?.text).toContain("done")
     }),
   )
+  it.effect("a background call with bad syntax or invalid input fails on this call and starts no job", () =>
+    Effect.gen(function* () {
+      const h = yield* harness
+      const tools = yield* Tool.Service
+      const run = (input: Record<string, unknown>) =>
+        executeTool(
+          tools,
+          {
+            sessionID: Session.ID.make("ses_bg_syntax"),
+            agent: Agent.ID.make("build"),
+            messageID: SessionMessage.ID.create(),
+            call: { type: "tool-call", id: "call-execute", name: "execute", input },
+          },
+          { services: Context.empty() as never },
+        )
+      for (const code of ["const x: string = 1", "return (", "   "]) {
+        const foreground = yield* run({ code })
+        const result = yield* run({ code, background: true }).pipe(Effect.provideService(CodeModeJob.Current, h.run))
+        expect(result.metadata?.jobID).toBeUndefined()
+        expect(result).toEqual(foreground)
+      }
+      const invalid = { code: "return 1", timeout: -1, background: true }
+      const foregroundError = yield* run(invalid)
+      const bgError = yield* run(invalid).pipe(Effect.provideService(CodeModeJob.Current, h.run))
+      expect(foregroundError.status).toBe("error")
+      expect(bgError).toEqual(foregroundError)
+      expect(yield* h.jobs.pendingBackground).toEqual([])
+      expect(h.notices).toEqual([])
+    }),
+  )
+
   it.live("a foreground script's output is bounded once, for both its result and its job", () =>
     Effect.gen(function* () {
       const jobs = yield* Job.Service

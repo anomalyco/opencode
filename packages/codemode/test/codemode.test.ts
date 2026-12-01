@@ -1532,4 +1532,13 @@ describe("CodeMode public contract", () => {
     }
     expect(elapsedMs).toBeLessThan(3_000)
   })
+
+  test("CodeMode.parse matches execute diagnostics without running the program", async () => {
+    expect(CodeMode.parse('throw new Error("not run")')).toBeUndefined()
+    for (const code of ["const x: string = 'a'", "return (", "  \n "]) {
+      const result = await Effect.runPromise(CodeMode.execute({ code }))
+      expect(result.ok).toBe(false)
+      if (!result.ok) expect(CodeMode.parse(code)).toStrictEqual(result.error)
+    }
+  })
 })

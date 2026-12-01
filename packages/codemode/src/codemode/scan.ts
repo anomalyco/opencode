@@ -4,6 +4,16 @@ import type { Diagnostic } from "./codemode.js"
 import { formatLocation, moduleName, parseProgram } from "psychoscript/effect"
 
 /**
+ * Parses a Code Mode program without running it, returning the same `Diagnostic` that `execute` produces or
+ * `undefined` when it can start.
+ */
+export function parse(code: string): Diagnostic | undefined {
+  if (code.trim().length === 0) return { kind: "ParseError", message: "Code cannot be empty." }
+  const parsed = parseProgram(code)
+  if (!parsed.ok) return parsed.error as Diagnostic
+}
+
+/**
  * Extracts every `tools.<path>` referenced by a Code Mode program, in first-seen order. Fails on syntax errors,
  * dynamic bracket access (`tools[name]`), or aliasing/passing `tools` rather than calling `tools.<path>(...)` directly.
  */
