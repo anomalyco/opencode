@@ -12,7 +12,7 @@ type Entry<Tab> = {
   description?: Label
   section?: Label
   subtab?: "mcps" | "plugins" | "skills" | "lsps"
-  available?: "desktop" | "browser" | "mobile"
+  available?: "desktop" | "linux" | "browser" | "mobile"
 }
 
 export const clientSettings: Entry<SettingsRootTab>[] = [
@@ -84,6 +84,20 @@ export const clientSettings: Entry<SettingsRootTab>[] = [
   },
   {
     tab: "general",
+    label: "settings.general.row.smoothScrolling.title",
+    target: "settings-smooth-scrolling",
+    keywords: "scroll wheel mouse animation smooth",
+    available: "linux",
+  },
+  {
+    tab: "general",
+    label: "settings.general.row.keepServiceRunning.title",
+    target: "settings-keep-service-running",
+    keywords: "background service server quit exit close tray stop",
+    available: "desktop",
+  },
+  {
+    tab: "general",
     label: "settings.general.row.mobileTitlebarBottom.title",
     target: "settings-mobile-titlebar-bottom",
     available: "mobile",
@@ -141,11 +155,23 @@ export const clientSettings: Entry<SettingsRootTab>[] = [
   },
   {
     tab: "experimental",
-    label: "settings.experimental.row.newQuestionUI.title",
-    target: "settings-new-question-ui",
-    description: "settings.experimental.row.newQuestionUI.description",
-    keywords: "question answers keyboard dock redesign",
+    label: "settings.experimental.row.newCodeModeTimeline.title",
+    target: "settings-new-code-mode-timeline",
+    description: "settings.experimental.row.newCodeModeTimeline.description",
+    keywords: "new code mode timeline flatten execute scripts tools",
   },
+  // Matches questionComposerAvailable in settings/model.tsx; that module is too heavy to import here.
+  ...(import.meta.env?.VITE_OPENCODE_CHANNEL === "local" || import.meta.env?.VITE_OPENCODE_CHANNEL === "dev"
+    ? [
+        {
+          tab: "experimental",
+          label: "settings.experimental.row.questionComposer.title",
+          target: "settings-question-composer",
+          description: "settings.experimental.row.questionComposer.description",
+          keywords: "question answers keyboard dock composer custom answer",
+        } satisfies Entry<SettingsRootTab>,
+      ]
+    : []),
   {
     tab: "experimental",
     label: "settings.experimental.row.tabGroups.title",

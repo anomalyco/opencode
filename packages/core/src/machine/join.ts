@@ -1,13 +1,7 @@
 export * as Join from "./join.js"
 
+import { InviteReach } from "@opencode/schema/machine"
 import { Option, Schema } from "effect"
-
-/** A way to reach the home, as the worker's transport understands it. `iroh` dials the join string's `home` key. */
-export const Reach = Schema.Union([
-  Schema.Struct({ type: Schema.Literal("url"), url: Schema.String }),
-  Schema.Struct({ type: Schema.Literal("iroh") }),
-])
-export type Reach = typeof Reach.Type
 
 const PREFIX = "ocjoin_"
 /** Longer than any join string this home prints, so a hostile one is refused before it is decoded. */
@@ -29,10 +23,10 @@ export interface Value {
   readonly home: Uint8Array
   readonly secret: Uint8Array
   readonly expires: number
-  readonly reach: ReadonlyArray<Reach>
+  readonly reach: ReadonlyArray<InviteReach>
 }
 
-const decodeReach = Schema.decodeUnknownOption(Reach)
+const decodeReach = Schema.decodeUnknownOption(InviteReach)
 const decodeWire = Schema.decodeUnknownOption(Schema.fromJsonString(Wire))
 const encodeWire = Schema.encodeSync(Schema.fromJsonString(Wire))
 

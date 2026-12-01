@@ -1,12 +1,13 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, LLMEvent, LLMResponse } from "../../src/effect.js"
+import { ai, LLMEvent } from "../../src/effect.js"
+import { LLMResponse } from "../../src/schema/index.js"
 import * as OpenAICompatible from "../../src/providers/openai-compatible.js"
 import * as OpenRouter from "../../src/providers/openrouter.js"
-import { LLMClient } from "../../src/route.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
 import { expectWeatherToolLoop, goldenWeatherToolLoopRequest, runWeatherToolLoop } from "../recorded-scenarios.js"
+import { generateResponse } from "../lib/response.js"
 
 const cases = [
   {
@@ -49,7 +50,7 @@ for (const item of cases) {
       { cassette: item.cassette },
       () =>
         Effect.gen(function* () {
-          const response = yield* LLMClient.generate(
+          const response = yield* generateResponse(
             ai.request({
               model: item.model,
               system: "Think through the arithmetic, then reply with only the final integer.",
@@ -114,7 +115,6 @@ for (const item of cases) {
         Effect.gen(function* () {
           const events = yield* runWeatherToolLoop(
             goldenWeatherToolLoopRequest({
-              id: `${item.cassette}-tool-loop`,
               model: item.model,
               maxTokens: 1536,
               temperature: false,

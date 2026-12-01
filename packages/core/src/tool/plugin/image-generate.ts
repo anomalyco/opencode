@@ -14,12 +14,12 @@ import { ConfigEntryObserver } from "../../config/plugin/entry-observer.js"
 import { Environment } from "../../environment/index.js"
 import { FileAccess } from "../../file-access.js"
 import { Generate } from "../../generate.js"
-import { ImageNotice } from "../../image/notice.js"
 import { Job } from "../../job.js"
 import { Mime } from "../../mime.js"
 import { Model } from "../../model.js"
 import { Permission } from "../../permission.js"
 import { Session } from "../../session.js"
+import { BackgroundResult } from "../../session/background-result.js"
 import { SessionMessage } from "../../session/message.js"
 import { SessionSchema } from "../../session/schema.js"
 import { collectBoundedResponseBody } from "../http-body.js"
@@ -28,6 +28,11 @@ export const name = "generate_image"
 export const MAX_INPUT_BYTES = 20 * 1024 * 1024
 const DOWNLOAD_TIMEOUT = Duration.seconds(30)
 const GENERATE_TIMEOUT = Duration.minutes(30)
+
+/** The completion notice for a background image job, tagged with its job ID like `<background-result kind="shell" id=…>` notices. */
+export function notice(input: { id: string; state: string; body: string }) {
+  return BackgroundResult.render(`kind="image" id="${input.id}" state="${input.state}"`, input.body)
+}
 const INPUT_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"]
 const EXTENSIONS: Record<string, string> = {
   "image/png": ".png",
@@ -208,7 +213,7 @@ export const Plugin = {
           id: input.notificationID,
           sessionID: input.sessionID,
           description: "Image generation",
-          text: ImageNotice.text({
+          text: notice({
             id: input.id,
             state: info.status,
             body:
@@ -228,7 +233,7 @@ export const Plugin = {
     // On by default. `experimental.image_generate: false` is still honored for configs from when the tool was opt-in;
     // permissions are the supported way to turn it off. Internal plugins are not re-run on config changes, so reload the
     // tool transform instead.
-    const loaded = yield* ConfigEntryObserver.observe(config, ctx.event, ctx.tool.reload())
+    const loaded = yield* ConfigEntryObserver.observe(config, ctx.event, ctx.tool.reload(), imageGenerate)
 
     // Registered only while an image model is available, re-evaluated whenever the catalog changes.
     // Subscribing before the first read keeps a change in between from being missed.

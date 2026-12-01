@@ -17,12 +17,13 @@ import { WorktreeStrategies } from "@opencode/core/worktree/strategies"
 import { WorktreeDirectory } from "@opencode/core/worktree/directory"
 import { WorktreeTable } from "@opencode/core/worktree/sql"
 import { WorktreeGit } from "@opencode/core/worktree/git"
+import { EnvironmentHost } from "@opencode/core/environment/host"
 import { Location } from "@opencode/core/location"
 import { Global } from "@opencode/util/global"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Config } from "@opencode/core/config"
-import { ConfigWorktreePlugin } from "@opencode/core/config/plugin/worktree"
 import { ConfigNormalize } from "@opencode/core/config/normalize"
+import { ConfigObservers } from "@opencode/core/config/plugin/observers"
 import { Document, Event, Info } from "@opencode/schema/config"
 import { EventManifest } from "@opencode/schema/event-manifest"
 import { Workspace } from "@opencode/schema/workspace"
@@ -281,7 +282,7 @@ describe("Worktree", () => {
           info: new Info({ worktree: { directory: ".lane/trees" } }),
         }),
       ])
-      yield* ConfigWorktreePlugin.Plugin.effect(host()).pipe(Effect.provide(context))
+      yield* ConfigObservers.worktree.effect(host()).pipe(Effect.provide(context))
       yield* projects.update({
         projectID: initial.id,
         commands: {
@@ -859,7 +860,7 @@ describe("Worktree", () => {
       yield* config.setEntries(documents)
       const git = yield* WorktreeGit.make
       yield* worktrees.transform((editor) => editor.add({ ...git, id: Worktree.StrategyID.make("custom") }))
-      yield* ConfigWorktreePlugin.Plugin.effect(
+      yield* ConfigObservers.worktree.effect(
         host({ event: { subscribe: () => bus.subscribe().pipe(Stream.filter(EventManifest.isServer)) } }),
       ).pipe(
         Effect.provideService(WorktreeStrategies.Service, {
@@ -907,7 +908,7 @@ describe("Worktree", () => {
             info: new Info({ worktree: { directory } }),
           }),
         ])
-        yield* ConfigWorktreePlugin.Plugin.effect(host()).pipe(
+        yield* ConfigObservers.worktree.effect(host()).pipe(
           Effect.provideService(Location.Service, { directory: nested, project }),
           Effect.provideService(Global.Service, { ...global, home }),
         )
@@ -939,6 +940,37 @@ describe("Worktree", () => {
         expect(result.diagnostics.length).toBeGreaterThan(0)
         if (result.type === "normalized") expect(result.encoded).not.toHaveProperty("worktree")
       }
+    }),
+  )
+
+  it.live("allows list and rejects mutations when the host environment is unavailable", () =>
+    Effect.gen(function* () {
+      const input = yield* setup()
+      const database = yield* Database.Service
+      const bus = yield* Bus.Service
+      const layer = AppNodeBuilder.build(Worktree.node, [
+        Database.node.replace(Layer.succeed(Database.Service, database)),
+        Bus.node.replace(Layer.succeed(Bus.Service, bus)),
+        EnvironmentHost.node.replace(EnvironmentHost.unavailableLayer),
+      ])
+
+      yield* Effect.gen(function* () {
+        const worktrees = yield* Worktree.Service
+        expect(yield* worktrees.list({ projectID: input.projectID })).toEqual([
+          { directory: input.sourceDirectory, strategy: undefined },
+        ])
+        expect(yield* worktrees.create({ projectID: input.projectID }).pipe(Effect.flip)).toBeInstanceOf(
+          Worktree.OperationError,
+        )
+        expect(
+          yield* worktrees
+            .remove({ projectID: input.projectID, directory: input.sourceDirectory, force: false })
+            .pipe(Effect.flip),
+        ).toBeInstanceOf(Worktree.OperationError)
+        expect(yield* worktrees.refresh({ projectID: input.projectID }).pipe(Effect.flip)).toBeInstanceOf(
+          Worktree.OperationError,
+        )
+      }).pipe(Effect.provide(layer))
     }),
   )
 })

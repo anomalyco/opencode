@@ -153,8 +153,8 @@ impl Inner {
     fn mount_slots(&self, tui: &Tui) -> Vec<SlotMount> {
         let input = SlotInput { session_id: Some(self.session.0.clone()), ..SlotInput::default() };
         vec![
-            crate::plugins::host::slot(tui, &self.content, slot::SIDEBAR_CONTENT, &input, |_| {}),
-            crate::plugins::host::slot(tui, &self.footer, slot::SIDEBAR_FOOTER, &input, |_| {}),
+            crate::plugins::host::slot(tui, &self.content, slot::SIDEBAR_CONTENT, &input),
+            crate::plugins::host::slot(tui, &self.footer, slot::SIDEBAR_FOOTER, &input),
         ]
     }
 

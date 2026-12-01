@@ -21,6 +21,7 @@ import { Flag } from "@opencode/core/flag"
 import { Job } from "@opencode/core/job"
 import { SessionCompaction } from "@opencode/core/session/compaction"
 import { SessionCompactionBackground } from "@opencode/core/session/compaction-background"
+import { CodeModeAgents } from "@opencode/core/codemode/agents"
 import { SessionCompactionSubagents } from "@opencode/core/session/compaction-subagents"
 import type { SessionContext } from "@opencode/core/session/context"
 import { MessageDecodeError } from "@opencode/core/session/error"
@@ -87,9 +88,8 @@ const client = Layer.mock(LLMClient.Service)({
       Stream.concat(
         Stream.make(
           LLMEvent.textDelta({ id: "summary", text: "## Objective\n- manual summary" }),
-          LLMEvent.stepFinish({
-            index: 0,
-            reason: { normalized: "stop" },
+          LLMEvent.finish({
+            reason: "stop",
             usage: {
               inputTokens: 15,
               outputTokens: 6,
@@ -98,9 +98,6 @@ const client = Layer.mock(LLMClient.Service)({
               cacheWriteInputTokens: 2,
               reasoningTokens: 2,
             },
-          }),
-          LLMEvent.finish({
-            reason: { normalized: "stop" },
           }),
         ),
       ),
@@ -708,8 +705,8 @@ it.effect("manual compaction summarizes short context instead of no-op", () =>
     ])
 
     expect(requests).toHaveLength(1)
-    expect(requests[0]?.promptCacheKey).toBe(parentID)
-    expect(requests[0]?.headers).toEqual({
+    expect(requests[0]?.affinity).toBe(parentID)
+    expect(requests[0]?.http?.headers).toEqual({
       "x-opencode-session-id": session.id,
       "x-opencode-parent-session-id": parentID,
       "x-session-affinity": parentID,
@@ -1067,7 +1064,7 @@ it.effect("forked session compaction reuses the fork root prompt cache key", () 
     })
 
     expect(requests).toHaveLength(1)
-    expect(requests[0]?.promptCacheKey).toBe(rootID)
+    expect(requests[0]?.affinity).toBe(rootID)
   }),
 )
 
@@ -1705,7 +1702,13 @@ const runningShell = (sessionID: Session.ID, shellID: string, command = `run ${s
 
 /** Keeps a background subagent job for `childSessionID` running until the test ends. */
 const runningSubagent = (parentSessionID: Session.ID, childSessionID: Session.ID) =>
-  runningJob(childSessionID, { kind: "subagent", parentSessionID, childSessionID, agent: "explore", description: "Run" })
+  runningJob(childSessionID, {
+    kind: "subagent",
+    parentSessionID,
+    childSessionID,
+    agent: "explore",
+    description: "Run",
+  })
 
 const runningJob = (id: string, recovery: Job.Recovery) =>
   Effect.gen(function* () {
@@ -1807,6 +1810,27 @@ flagged.effect("compaction lists an automation run's child only while the parent
     expect(yield* subagentsOf(parent.id)).toMatchObject([
       { id: "ses_aut_continued_1", status: "running" },
       { id: "ses_sub_real", status: "idle" },
+    ])
+  }),
+)
+
+flagged.effect("compaction lists a Code Mode agent() child only while the parent continues it as a subagent", () =>
+  Effect.gen(function* () {
+    const parent = yield* insertSession(Session.ID.make("ses_subagents_codemode"))
+    yield* child(parent.id, "ses_sub_real_cm", 1)
+    const marker = (id: string) => ({ [CodeModeAgents.METADATA_KEY]: { childID: id, structured: false } })
+    yield* Effect.forEach(Array.from({ length: SessionCompactionSubagents.MAX_IDLE }), (_, index) => {
+      const id = `ses_cm_idle_${index}`
+      return child(parent.id, id, 10 + index, { metadata: marker(id) })
+    })
+    yield* child(parent.id, "ses_cm_continued_1", 100, { metadata: marker("ses_cm_continued_1") })
+    yield* runningSubagent(parent.id, Session.ID.make("ses_cm_continued_1"))
+    const messages = [textUser("Question")]
+    yield* storeMessages(parent.id, messages)
+    expect(yield* compactManually(parent, messages)).toEqual({ status: "completed" })
+    expect(yield* subagentsOf(parent.id)).toMatchObject([
+      { id: "ses_cm_continued_1", status: "running" },
+      { id: "ses_sub_real_cm", status: "idle" },
     ])
   }),
 )

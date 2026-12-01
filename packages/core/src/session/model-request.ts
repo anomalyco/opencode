@@ -16,6 +16,7 @@ import {
   ToolMessage,
   type ToolResultPart,
   UserMessage,
+  TextPart,
 } from "@opencode/ai/effect"
 import type { StreamOptions } from "@opencode/ai/route"
 import type {
@@ -176,7 +177,7 @@ const replaceMedia = (
 ) => {
   const media = (part: MediaPart) => {
     const text = replace({ mime: part.media.mediaType, name: part.filename, bytes: () => mediaBytes(part.media) })
-    return text === undefined ? part : Message.text(text)
+    return text === undefined ? part : TextPart.make(text)
   }
   const toolResult = (part: ToolResultPart) => {
     if (part.result.type !== "content") return part
@@ -319,19 +320,21 @@ export const layer = Layer.effect(
       const affinity = SessionAffinity.get(session)
       const base = ai.request({
         model: model.model,
-        headers: {
-          "x-opencode-session-id": session.id,
-          ...(session.parentID ? { "x-opencode-parent-session-id": session.parentID } : {}),
-          "x-session-affinity": affinity,
-          "X-Session-Id": affinity,
-          ...(session.parentID ? { "x-parent-session-id": session.parentID } : {}),
-          "User-Agent": App.useragent(app),
-          "x-opencode-project": session.projectID,
-          "x-opencode-session": affinity,
-          "x-opencode-client": app.name,
+        http: {
+          headers: {
+            "x-opencode-session-id": session.id,
+            ...(session.parentID ? { "x-opencode-parent-session-id": session.parentID } : {}),
+            "x-session-affinity": affinity,
+            "X-Session-Id": affinity,
+            ...(session.parentID ? { "x-parent-session-id": session.parentID } : {}),
+            "User-Agent": App.useragent(app),
+            "x-opencode-project": session.projectID,
+            "x-opencode-session": affinity,
+            "x-opencode-client": app.name,
+          },
         },
         // TODO: Persist cache lineage so nested forks reuse the root session's cache key.
-        promptCacheKey: /^ses_[0-9a-f]{64}$/.test(affinity) ? affinity.slice(4) : affinity,
+        affinity: /^ses_[0-9a-f]{64}$/.test(affinity) ? affinity.slice(4) : affinity,
         cache: model.cache?.ttl === undefined ? undefined : { ttl: model.cache.ttl },
         system: shaped.system,
         // Strip the stored metadata hooks could read, so it never reaches the provider.
@@ -355,7 +358,7 @@ export const layer = Layer.effect(
       const modelHook = yield* hooks.trigger("session", "model.request", {
         ...scope,
         baseURL,
-        headers: { ...base.headers },
+        headers: { ...base.http?.headers },
       })
       const route =
         modelHook.baseURL !== undefined && modelHook.baseURL !== baseURL
@@ -364,7 +367,7 @@ export const layer = Layer.effect(
       const request = {
         ...base,
         model: route === base.model.route ? base.model : LanguageModel.update(base.model, { route }),
-        headers: Object.keys(modelHook.headers).length === 0 ? undefined : modelHook.headers,
+        http: { ...base.http, headers: Object.keys(modelHook.headers).length === 0 ? undefined : modelHook.headers },
       }
       const hasHttpHooks =
         (yield* hooks.has("session", "http.request", model.ref.providerID)) ||

@@ -38,25 +38,22 @@ export function projectSettingsKey(scope: ServerScope, projectID: string | undef
   return projectID ? ScopedKey.from(scope, projectID) : undefined
 }
 
-export const monoDefault = "IBM Plex Mono"
+export const monoDefault = "OpenMono"
 
 export const sansDefault = "Inter"
 
-export const terminalDefault = "JetBrainsMono Nerd Font Mono"
+export const terminalDefault = "OpenMono"
 
 const monoFallback =
-  '"IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace'
+  '"OpenMono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace'
 
 const sansFallback = '"Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'
-
-const terminalFallback =
-  '"JetBrainsMono Nerd Font Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace'
 
 const monoBase = monoFallback
 
 const sansBase = sansFallback
 
-const terminalBase = terminalFallback
+const terminalBase = monoFallback
 
 function input(font: string | undefined) {
   return font ?? ""
@@ -133,10 +130,12 @@ const generalSchema = Persistence.struct({
   timelineWidth: Schema.Literals(["focused", "comfortable", "wide"]),
   foldUserMessages: Schema.Boolean,
   wrapCodeBlocks: Schema.Boolean,
-  // The redesigned keyboard-first question dock, off until it ships.
-  newQuestionUI: Schema.Boolean,
+  // The question dock that answers from the composer. Only local and dev builds offer it, on by default there.
+  questionComposer: Persistence.optional(Schema.Boolean),
   // The redesigned session timeline, off until it ships.
   newTimeline: Persistence.optional(Schema.Boolean),
+  // Flatten Code Mode scripts into native rows in the New timeline, off until it ships.
+  newCodeModeTimeline: Persistence.optional(Schema.Boolean),
   // Browser-style session tab grouping across vertical and horizontal tabs.
   tabGroups: Persistence.optional(Schema.Boolean),
   // One side panel open state for every session tab, instead of one per tab.
@@ -322,7 +321,6 @@ export const defaultSettings: Settings = {
     timelineWidth: "comfortable",
     foldUserMessages: false,
     wrapCodeBlocks: false,
-    newQuestionUI: false,
     sidebarOrganize: "list",
     mobileTitlebarPosition: "top",
     followUpBehavior: "steer",
@@ -355,6 +353,11 @@ export function recentSessionsAvailable(platform: "web" | "desktop", channel: Im
   return platform === "desktop" && (channel === "local" || channel === "dev")
 }
 
+/** Only local and dev builds offer the question dock that answers from the composer. */
+export function questionComposerAvailable(channel: ImportMetaEnv["VITE_OPENCODE_CHANNEL"]) {
+  return channel === "local" || channel === "dev"
+}
+
 /** Projects moved to Consolidated where this build offers it (local/dev desktop), and to Customize elsewhere. */
 export function resolveSidebarOrganize(
   value: Settings["general"]["sidebarOrganize"] | undefined,
@@ -372,6 +375,8 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
     const [store, setStore, , ready] = persisted({ key: "settings.v3" }, settingsPersistence, defaultSettings)
 
     const prototypes = recentSessionsAvailable(usePlatform().platform, import.meta.env.VITE_OPENCODE_CHANNEL)
+
+    const questionComposer = questionComposerAvailable(import.meta.env.VITE_OPENCODE_CHANNEL)
 
     const sidebarOrganizeOptions: SidebarOrganize[] = prototypes
       ? ["list", "customize", "recent", "consolidated"]
@@ -465,6 +470,10 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
         setNewTimeline(value: boolean) {
           setStore("general", "newTimeline", value)
         },
+        newCodeModeTimeline: withFallback(() => store.general?.newCodeModeTimeline, false),
+        setNewCodeModeTimeline(value: boolean) {
+          setStore("general", "newCodeModeTimeline", value)
+        },
         tabGroups: withFallback(
           () => store.general?.tabGroups,
           import.meta.env.DEV && import.meta.env.VITE_OPENCODE_TEST_FIXTURES !== "1",
@@ -476,9 +485,14 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
         setSharedSidePanel(value: boolean) {
           setStore("general", "sharedSidePanel", value)
         },
-        newQuestionUI: withFallback(() => store.general?.newQuestionUI, defaultSettings.general.newQuestionUI),
-        setNewQuestionUI(value: boolean) {
-          setStore("general", "newQuestionUI", value)
+        questionComposerAvailable: questionComposer,
+        // Test fixtures keep the classic dock unless a test opts in.
+        questionComposer: withFallback(
+          () => (questionComposer ? store.general?.questionComposer : false),
+          questionComposer && import.meta.env.VITE_OPENCODE_TEST_FIXTURES !== "1",
+        ),
+        setQuestionComposer(value: boolean) {
+          setStore("general", "questionComposer", value)
         },
         sidebarOrganizeOptions,
         sidebarOrganize,

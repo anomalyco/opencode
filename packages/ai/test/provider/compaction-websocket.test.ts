@@ -5,6 +5,7 @@ import { LLMClient, WebSocketTransport } from "../../src/route.js"
 import { OpenAI } from "../../src/providers.js"
 import { testEffect } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
+import { generateResponse } from "../lib/response.js"
 
 testEffect(fixedResponse("unexpected HTTP fallback")).effect(
   "WebSocket responses preserve compaction options and replay state",
@@ -38,7 +39,7 @@ testEffect(fixedResponse("unexpected HTTP fallback")).effect(
         prompt: "hello",
         providerOptions: { contextManagement: [{ type: "compaction", compactThreshold: 100000 }] },
       })
-      const first = yield* LLMClient.generate(request, { webSocket })
+      const first = yield* generateResponse(request, { webSocket })
       expect(first.message.content).toHaveLength(1)
       expect(first.message.content[0]?.type).toBe("compaction")
       yield* LLMClient.generate(

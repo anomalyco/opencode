@@ -15,23 +15,21 @@ const model = OpenAI.configure({
 // `prompt_cache_key` routing hint, which keeps repeated calls on the same shard
 // so cache hits are observable.
 const cacheRequest = ai.request({
-  id: "recorded_openai_responses_cache",
   model,
   system: LARGE_CACHEABLE_SYSTEM,
   prompt: "Say hi.",
   maxTokens: 16,
   temperature: 0,
-  promptCacheKey: "recorded-cache-test",
+  affinity: "recorded-cache-test",
 })
 
 // GPT-6.2 never caches top-level `instructions`; a system prompt this size caches only as a developer message.
 const frontierRequest = ai.request({
-  id: "recorded_openai_responses_cache_gpt_6_2",
   model: OpenAI.configure({ apiKey: process.env.OPENAI_API_KEY ?? "fixture" }).responses("gpt-6.2-sol"),
   system: LARGE_CACHEABLE_SYSTEM,
   prompt: "Say hi.",
   maxTokens: 64,
-  promptCacheKey: "recorded-cache-test-gpt-6-2",
+  affinity: "recorded-cache-test-gpt-6-2",
   providerOptions: { reasoningEffort: "low" },
 })
 

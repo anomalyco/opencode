@@ -1,22 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Layer } from "effect"
-import {
-  ai,
-  AIClient,
-  AIError,
-  DecisionClient,
-  EmbeddingClient,
-  Generation,
-  ImageClient,
-  VideoClient,
-  LanguageModel,
-  LLMClient,
-  LLMEvent,
-  Media,
-  RawEvent,
-} from "@opencode/ai/effect"
-import { AI } from "@opencode/ai"
-import { Speech, SpeechClient, SpeechEvent, TranscriptionClient } from "@opencode/ai/experimental"
+import { ai, AI, AIError, Generation, LanguageModel, LLMClient, LLMEvent, Media, RawEvent } from "@opencode/ai/effect"
+import { Speech, SpeechEvent } from "@opencode/ai/experimental"
 import { Route, Protocol, RequestExecutor, WebSocketTransport } from "@opencode/ai/route"
 import {
   Alibaba,
@@ -67,7 +52,8 @@ describe("public exports", () => {
     expect(results.filter((result) => result.exitCode !== 0)).toEqual([])
   })
 
-  test("root exposes app-facing runtime APIs", () => {
+  test("root exposes app-facing runtime APIs", async () => {
+    const promise = await import("@opencode/ai")
     expect(ai.request).toBeFunction()
     expect(LLMClient.Service).toBeFunction()
     expect(LLMClient.layer).toBeDefined()
@@ -79,31 +65,30 @@ describe("public exports", () => {
     expect(ai.video.status).toBeFunction()
     expect(ai.video.result).toBeFunction()
     expect(ai.video.cancel).toBeFunction()
-    expect(VideoClient.layer).toBeDefined()
-    expect(AI.ai.video.start).toBeFunction()
+    expect(AI.Service).toBeFunction()
+    expect(AI.layer).toBeDefined()
+    expect(AI.fetchLayer).toBeDefined()
+    expect(promise.ai.video.start).toBeFunction()
     expect(Speech.generate).toBeFunction()
     expect(Speech.stream).toBeFunction()
-    expect(SpeechClient.layer).toBeDefined()
     expect(SpeechEvent.is.audioDelta).toBeFunction()
     expect(Generation).toBeFunction()
     expect(TestLLM.testLayer).toBeFunction()
     expect(TestLLM.Test.of).toBeFunction()
     expect(ai.decision.generate).toBeFunction()
-    expect(DecisionClient.layer).toBeDefined()
-    expect(DecisionClient.fetchLayer).toBeDefined()
     expect(ai.embedding.generate).toBeFunction()
-    expect(EmbeddingClient.layer).toBeDefined()
-    expect(AI.ai.embedding.generate).toBeFunction()
+    expect(promise.ai.embedding.generate).toBeFunction()
   })
 
-  test("both entry points export the raw event type", () => {
+  test("both entry points export the raw event type", async () => {
+    const promise = await import("@opencode/ai")
     const event: RawEvent = LLMEvent.raw({ data: { type: "ping" } })
-    const promiseEvent: AI.RawEvent = event
-    expect(RawEvent).toBe(AI.RawEvent)
+    const promiseEvent: InstanceType<typeof promise.RawEvent> = event
+    expect(RawEvent).toBe(promise.RawEvent)
     expect(LLMEvent.is.raw(promiseEvent)).toBe(true)
   })
 
-  test("AIClient.layerWith shares one executor across every client", async () => {
+  test("AI.layerWith shares one executor across every client", async () => {
     let built = 0
     const counting = Layer.effect(
       RequestExecutor.Service,
@@ -115,14 +100,9 @@ describe("public exports", () => {
     await Effect.runPromise(
       Effect.gen(function* () {
         yield* LLMClient.Service
-        yield* ImageClient.Service
-        yield* VideoClient.Service
-        yield* SpeechClient.Service
-        yield* TranscriptionClient.Service
-        yield* DecisionClient.Service
-        yield* EmbeddingClient.Service
+        yield* AI.Service
         yield* RequestExecutor.Service
-      }).pipe(Effect.provide(AIClient.layerWith(counting))),
+      }).pipe(Effect.provide(AI.layerWith(counting))),
     )
     expect(built).toBe(1)
   })

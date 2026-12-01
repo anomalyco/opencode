@@ -23,7 +23,8 @@ use crate::local::Local;
 use crate::prelude::*;
 
 /// `INTEGRATION_PRIORITY`: these come first, as "Popular".
-const PRIORITY: [&str; 6] = ["opencode", "opencode-go", "openai", "github-copilot", "anthropic", "google"];
+const PRIORITY: [&str; 7] =
+    ["opencode", "opencode-go", "openai", "anthropic", "claude-agent", "github-copilot", "google"];
 const SIGN_IN: &str = "Sign in required →";
 const POLL: Duration = Duration::from_millis(500);
 
@@ -46,7 +47,7 @@ pub fn install(tui: &Rc<Tui>) {
 }
 
 pub fn show_models() -> OnConnected {
-    Rc::new(crate::dialogs::model::show)
+    Rc::new(crate::dialogs::model::show_after_sign_in)
 }
 
 /// Opens `DialogIntegration`. Without `on_connected`, a connect closes the dialog.
@@ -300,8 +301,10 @@ fn list_options(
         .map(|integration| {
             let methods = connect_methods(&integration);
             let status = integration.connections.first().is_some_and(signed_out);
+            // Matches the ID too, so "google" finds the Google integration that shows as "Gemini API key".
             let mut option = SelectOption::new(integration.name.clone(), integration.id.clone())
-                .category(if PRIORITY.contains(&integration.id.0.as_str()) { "Popular" } else { "Services" });
+                .category(if PRIORITY.contains(&integration.id.0.as_str()) { "Popular" } else { "Services" })
+                .search_text(integration.id.0.clone());
             if methods.is_empty() {
                 option.description = Some("Environment only".into());
             }
@@ -1368,13 +1371,26 @@ mod tests {
         assert_eq!(
             ids(vec![
                 integration("mistral", "Mistral", ""),
+                integration("github-copilot", "GitHub Copilot", ""),
                 integration("openai", "OpenAI", ""),
                 integration("custom-z", "Zebra", ""),
+                integration("claude-agent", "Claude Agent", ""),
                 integration("anthropic", "Anthropic", ""),
+                integration("google", "Google", ""),
                 integration("opencode", "OpenCode Zen", ""),
                 integration("opencode-go", "OpenCode Go", go),
             ]),
-            ["opencode", "opencode-go", "openai", "anthropic", "mistral", "custom-z"]
+            [
+                "opencode",
+                "opencode-go",
+                "openai",
+                "anthropic",
+                "claude-agent",
+                "github-copilot",
+                "google",
+                "mistral",
+                "custom-z",
+            ]
         );
     }
 

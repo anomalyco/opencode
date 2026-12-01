@@ -1,17 +1,16 @@
 import { Effect } from "effect"
 import {
   Media,
-  VideoClient,
   VideoModel,
   VideoResponse,
   ai,
+  AI,
   type VideoJob,
   type VideoModelOptions,
   type VideoOptions,
   type VideoRequest,
   type VideoStatus,
 } from "../src/effect.js"
-import type { Service } from "../src/video-client.js"
 import { Anthropic, OpenAI, XAI } from "../src/providers.js"
 
 type Requirements<T> = T extends Effect.Effect<infer _A, infer _E, infer R> ? R : never
@@ -96,8 +95,8 @@ const request = ai.video.request({
 const typedRequest: VideoRequest<VideoModel<CustomOptions>> = request
 void typedRequest
 
-const started = VideoClient.start(request)
-type StartRequirements = Assert<Equal<Requirements<typeof started>, Service>>
+const started = AI.Service.use((client) => client.video.start(request))
+type StartRequirements = Assert<Equal<Requirements<typeof started>, AI.Service>>
 type StartSuccess = Assert<Equal<Success<typeof started>, VideoJob>>
 void (true satisfies StartRequirements)
 void (true satisfies StartSuccess)
