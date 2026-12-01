@@ -1555,6 +1555,8 @@ function ComposerEditorSubmitButton(props: {
   onSubmit: () => void
   onStop: () => void
 }) {
+  let sent = Number.NEGATIVE_INFINITY
+
   return (
     <Tooltip
       placement="top"
@@ -1582,17 +1584,23 @@ function ComposerEditorSubmitButton(props: {
           event.stopPropagation()
 
           if (props.stopping) {
-            props.onStop()
+            if (event.timeStamp - sent >= STOP_AFTER_SEND_MS) props.onStop()
 
             return
           }
 
+          sent = event.timeStamp
           props.onSubmit()
         }}
       />
     </Tooltip>
   )
 }
+
+// Stop takes Send's place as soon as a send leaves the composer blank, so the second click of a double click on Send
+// would stop the session it just prompted. A Stop this soon after a Send is ignored; the keyboard stop is its own
+// shortcut and is not delayed.
+const STOP_AFTER_SEND_MS = 400
 
 // The composer's actions on a touch device, where Return only adds a line: this bar is the one way to send, steer,
 // queue or stop, and every target is at least 44px. Docked, it spans the bottom of the shell, which is the top of the
@@ -1637,6 +1645,7 @@ function ComposerEditorTouchBar(props: { controller: ComposerEditorModel; docked
   }
 
   const busy = () => (view.submit.busy?.() ?? false) && !view.submit.stopping()
+  let sent = Number.NEGATIVE_INFINITY
 
   return (
     <div
@@ -1707,7 +1716,9 @@ function ComposerEditorTouchBar(props: { controller: ComposerEditorModel; docked
             variant="neutral"
             class="h-11 gap-2 rounded-xl px-4 text-[15px] leading-5"
             onMouseDown={keep}
-            onClick={props.controller.stop}
+            onClick={(event: MouseEvent) => {
+              if (event.timeStamp - sent >= STOP_AFTER_SEND_MS) props.controller.stop()
+            }}
           >
             <Icon name="stop" />
             {i18n.t("ui.promptInput.stop")}
@@ -1721,7 +1732,10 @@ function ComposerEditorTouchBar(props: { controller: ComposerEditorModel; docked
               variant="neutral"
               class="h-11 rounded-xl px-4 text-[15px] leading-5"
               onMouseDown={keep}
-              onClick={() => props.controller.submit({ alternate: true })}
+              onClick={(event: MouseEvent) => {
+                sent = event.timeStamp
+                props.controller.submit({ alternate: true })
+              }}
             >
               {delivery === "steer" ? i18n.t("ui.promptInput.steer") : i18n.t("ui.promptInput.queue")}
             </Button>
@@ -1734,7 +1748,10 @@ function ComposerEditorTouchBar(props: { controller: ComposerEditorModel; docked
           disabled={!props.controller.canSubmit()}
           aria-busy={busy()}
           onMouseDown={keep}
-          onClick={() => props.controller.submit()}
+          onClick={(event: MouseEvent) => {
+            sent = event.timeStamp
+            props.controller.submit()
+          }}
         >
           {label()}
           <Show when={busy()} fallback={<Icon name={props.controller.mode() === "shell" ? "enter" : "arrow-up"} />}>
