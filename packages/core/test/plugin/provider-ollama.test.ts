@@ -46,6 +46,8 @@ describe("OllamaPlugin", () => {
             port: 0,
             fetch: async (request) => {
               const path = new URL(request.url).pathname
+              // Servers and proxies that do not serve `/api/ps`.
+              if (path === "/api/ps") return new Response("Not found", { status: 404 })
               if (request.method === "GET") {
                 requests.push({ method: request.method, path })
                 return Response.json({
@@ -159,6 +161,7 @@ describe("OllamaPlugin", () => {
           server: Bun.serve({
             port: 0,
             fetch: async (request) => {
+              if (new URL(request.url).pathname === "/api/ps") return Response.json({ models: [] })
               if (request.method === "GET") {
                 requests.tags++
                 if (state.fail) return new Response("unavailable", { status: 503 })
@@ -194,6 +197,73 @@ describe("OllamaPlugin", () => {
           state.fail = true
           yield* Effect.promise(() => Bun.sleep(30))
           expect((yield* modelState.get(providerID, modelID))?.limit.context).toBe(65_536)
+        }),
+      ({ server }) => Effect.promise(() => server.stop(true)),
+    ),
+  )
+
+  it.live("uses the window a loaded model runs with and keeps it after the model unloads", () =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const state = { loaded: [] as Array<{ digest: string; context_length: number }>, polls: 0 }
+        return {
+          state,
+          server: Bun.serve({
+            port: 0,
+            fetch: async (request) => {
+              const path = new URL(request.url).pathname
+              if (path === "/api/ps") {
+                state.polls++
+                return Response.json({ models: state.loaded })
+              }
+              if (request.method === "GET")
+                return Response.json({
+                  models: [
+                    summary("qwen3.8:27b", "qwen-digest"),
+                    summary("qwen3.8:16k", "capped-digest"),
+                    summary("qwen3.5:mlx", "mlx-digest", "qwen3_5"),
+                  ],
+                })
+              const body = decodeShowRequest(await request.json())
+              return Response.json(
+                show({
+                  family: body.model === "qwen3.5:mlx" ? "qwen3_5" : "qwen38",
+                  capabilities: ["completion", "tools"],
+                  context: 262_144,
+                  runner: body.model === "qwen3.5:mlx" ? "mlx" : undefined,
+                  parameters: body.model === "qwen3.8:16k" ? "num_ctx 16384" : undefined,
+                }),
+              )
+            },
+          }),
+        }
+      }),
+      ({ state, server }) =>
+        Effect.gen(function* () {
+          const modelState = yield* Model.Service
+          const providerID = Provider.ID.make("ollama")
+          const modelID = Model.ID.make("qwen3.8:27b")
+          yield* addPlugin(server.url.origin, "5 millis")
+          yield* eventually(modelState.get(providerID, modelID), (model) => model?.limit.context === 262_144)
+
+          state.loaded = [
+            { digest: "qwen-digest", context_length: 32_768 },
+            { digest: "capped-digest", context_length: 8192 },
+            { digest: "mlx-digest", context_length: 4096 },
+          ]
+          yield* eventually(modelState.get(providerID, modelID), (model) => model?.limit.context === 32_768)
+          // The MLX runner reports its memory hint but accepts prompts up to the trained length.
+          expect((yield* modelState.get(providerID, Model.ID.make("qwen3.5:mlx")))?.limit.context).toBe(262_144)
+          // Another client loaded it with its own `num_ctx`; OpenCode's requests still run with the Modelfile's.
+          expect((yield* modelState.get(providerID, Model.ID.make("qwen3.8:16k")))?.limit.context).toBe(16_384)
+
+          state.loaded = []
+          const polls = state.polls
+          yield* eventually(
+            Effect.sync(() => state.polls),
+            (count) => count >= polls + 3,
+          )
+          expect((yield* modelState.get(providerID, modelID))?.limit.context).toBe(32_768)
         }),
       ({ server }) => Effect.promise(() => server.stop(true)),
     ),
