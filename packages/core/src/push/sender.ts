@@ -21,7 +21,7 @@ export interface Notification {
   readonly title: string
   readonly body: string
   readonly data: Push.Data
-  /** True when the session waits on the person, so phones at level `attention` get it. */
+  /** True when the notification needs the person. Phones at the `attention` level get only these. */
   readonly attention: boolean
 }
 
