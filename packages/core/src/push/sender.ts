@@ -10,10 +10,10 @@ import { PushCrypto } from "./crypto.js"
 import { PushList } from "./list.js"
 
 export interface Notification {
-  /** What a later `clear` names: the permission request, the form, or the session for a finished turn. */
+  /** What a later `clear` names: the permission request, the form, the session for a finished turn, or a plugin's id. */
   readonly id: string
-  readonly type: "turn" | "form" | "permission"
-  /** The top-level session, and the folder it works in. */
+  readonly type: "turn" | "form" | "permission" | "plugin"
+  /** The session to open: the top-level one, or the one a plugin named. And the folder it works in. */
   readonly sessionID: string
   readonly directory: string
   /** When the event happened, in ms since the epoch. */
@@ -30,7 +30,7 @@ export interface Interface {
   readonly send: (notification: Notification) => Effect.Effect<void>
   /** Removes the notifications sent under these ids from the phones that got them, in the background. */
   readonly clear: (ids: ReadonlyArray<string>, time: number) => Effect.Effect<void>
-  /** Removes every notification sent for this top-level session, for when the session is deleted. */
+  /** Removes every notification sent for this session, for when the session is deleted. */
   readonly clearSession: (sessionID: string, time: number) => Effect.Effect<void>
 }
 
