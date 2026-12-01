@@ -49,8 +49,8 @@ impl Placing {
 }
 
 pub enum Event {
-    /// This frame's place.
-    Placed { place: Place, at: [f32; 2] },
+    /// This frame's place; `glide` is false under reduced motion so side flips land at once.
+    Placed { place: Place, at: [f32; 2], glide: bool },
     /// The glide's spring came to rest.
     Rested,
 }
@@ -65,15 +65,15 @@ pub enum Effect {
 
 pub fn step(state: &mut Placing, event: Event) -> Effects<Effect> {
     match (*state, event) {
-        (Placing::Riding { place: was, .. }, Event::Placed { place, at }) if crosses(was, place) => {
+        (Placing::Riding { place: was, .. }, Event::Placed { place, at, glide: true }) if crosses(was, place) => {
             *state = Placing::Gliding { place, at };
             Effects::one(Effect::Glide(at))
         }
-        (Placing::Gliding { .. }, Event::Placed { place, at }) => {
+        (Placing::Gliding { .. }, Event::Placed { place, at, glide: true }) => {
             *state = Placing::Gliding { place, at };
             Effects::one(Effect::Glide(at))
         }
-        (_, Event::Placed { place, at }) => {
+        (_, Event::Placed { place, at, .. }) => {
             *state = Placing::Riding { place, at };
             Effects::one(Effect::Land(at))
         }

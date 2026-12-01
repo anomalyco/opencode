@@ -336,6 +336,7 @@ struct ViewMeasure {
     vw: f32,
     vh: f32,
     origin: [f32; 2],
+    scale: f32,
     measured: Option<f32>,
     chip: Option<[f32; 4]>,
     scroll: Option<[f32; 4]>,
@@ -348,6 +349,7 @@ struct ViewMeasure {
 struct EditorLayout {
     width: f32,
     band: [f32; 4],
+    contain: Option<[f32; 2]>,
     available: f32,
     place: Place,
     measured: bool,
@@ -388,18 +390,21 @@ fn resolve_editor_layout(host: &dyn QuoteHost, m: &ViewMeasure) -> EditorLayout 
             ([0.0, 0.0, m.vw, m.vh], rect[0], bottom, (bottom - GAP).max(0.0), Place::Card)
         }
     };
-    let left = left.max(GAP).min(m.vw - width - GAP);
-    let top = if band[1] == 0.0 { GAP.max(bottom - height) } else { bottom - height };
+    let left = crate::snap_device_px(left.max(GAP).min(m.vw - width - GAP), ox, m.scale);
+    let top = crate::snap_device_px(if band[1] == 0.0 { GAP.max(bottom - height) } else { bottom - height }, oy, m.scale);
     let mut next = was;
-    for effect in place::step(&mut next, place::Event::Placed { place, at: [left - band[0], top - band[1]] }) {
+    let event = place::Event::Placed { place, at: [left - band[0], top - band[1]], glide: !m.reduced_motion };
+    for effect in place::step(&mut next, event) {
         place::AT.with(|at| match effect {
-            place::Effect::Glide(to) if !m.reduced_motion => at.set(to),
-            place::Effect::Land(to) | place::Effect::Glide(to) => at.snap(to),
+            place::Effect::Glide(to) => at.set(to),
+            place::Effect::Land(to) => at.snap(to),
         });
     }
     q.placing.set(next);
+    let contain = (m.measured.is_some() && matches!(next, Placing::Riding { .. }) && left.is_finite() && top.is_finite())
+        .then_some([ox + left, oy + top]);
     let preview_lines = if q.comment.anchor().is_some() { 2 } else { 4 };
-    EditorLayout { width, band, available, place, measured: m.measured.is_some(), preview_lines }
+    EditorLayout { width, band, contain, available, place, measured: m.measured.is_some(), preview_lines }
 }
 
 fn on_edit_draft(host: &mut dyn QuoteHost) -> &mut TextEdit {
@@ -452,10 +457,13 @@ fn on_press_anywhere(host: &mut dyn QuoteHost, size: [f32; 2], chip: Option<[f32
 }
 
 fn on_rested(host: &mut dyn QuoteHost, tx: &mut Tx) {
-    let mut placing = host.quotes().placing.get();
+    let was = host.quotes().placing.get();
+    let mut placing = was;
     place::step(&mut placing, place::Event::Rested);
     host.quotes().placing.set(placing);
-    tx.live_only();
+    if placing == was {
+        tx.live_only();
+    }
 }
 
 fn on_field_event(host: &mut dyn QuoteHost, event: FieldEvent, tx: &mut Tx) {
@@ -536,21 +544,11 @@ pub fn view<H: QuoteHost + 'static>(s: &H, p: &Pal, cx: &mut Cx<H>) -> Option<El
         },
         None => (None, None, None),
     };
-    let layout = resolve_editor_layout(
-        s,
-        &ViewMeasure {
-            vw,
-            vh,
-            origin,
-            measured,
-            chip,
-            scroll,
-            dock,
-            anchor_origin,
-            reduced_motion: cx.is_reduced_motion(),
-            hover_none: cx.hover_none(),
-        },
-    );
+    let m = ViewMeasure {
+        vw, vh, origin, scale: cx.env().scale, measured, chip, scroll, dock, anchor_origin,
+        reduced_motion: cx.is_reduced_motion(), hover_none: cx.hover_none(),
+    };
+    let layout = resolve_editor_layout(s, &m);
 
     let size = [layout.width, measured.unwrap_or(0.0)];
     let preview = preview_shell(p, &quote.text, layout.preview_lines);
@@ -573,10 +571,11 @@ pub fn view<H: QuoteHost + 'static>(s: &H, p: &Pal, cx: &mut Cx<H>) -> Option<El
     let body = session_view::scroller::scroller("quote-comment-scroll")
         .bar(session_view::scroller::Bar::MenuScroll)
         .build::<H>(p, col().w_full().max_h(layout.available), col().w_full().child(shell_col).children(alert));
-    let editor = col()
+    let mut editor = col()
         .key("quote-comment")
         // Placed by its live offset, which glides when it changes side.
         .absolute(0.0, 0.0)
+        .unmirrored()
         .live_offset(place::AT.with(|at| at.smooth(place::spring(s.knobs()))))
         .on_drawn_layout_tx(|s: &mut H, _, tx: &mut Tx| on_rested(s, tx))
         .w(layout.width)
@@ -594,7 +593,8 @@ pub fn view<H: QuoteHost + 'static>(s: &H, p: &Pal, cx: &mut Cx<H>) -> Option<El
         .on_press(|_: &mut H| {})
         .on_any_press(move |s: &mut H, _, at, _: &mut Tx| on_press_anywhere(s, size, chip, at))
         .child(body);
-    let layer = el().key("quote-comment-band").absolute(layout.band[0], layout.band[1]);
+    if let Some(at) = layout.contain { editor = editor.paint_contained(at); }
+    let layer = el().key("quote-comment-band").absolute(layout.band[0], layout.band[1]).unmirrored();
     let layer = if layout.place == Place::Card {
         layer.w_full().h_full()
     } else {
