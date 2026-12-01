@@ -7,6 +7,7 @@ import { AddressField, BrowserNavigation, PageRow, type AddressControls } from "
 
 import { bare } from "./history/page"
 import type definition from "./index"
+import type { SessionMessageInfo } from "@opencode/client/promise"
 import type { Model } from "./model"
 import { ConsoleIcon, PrStatusIcon } from "./pr-status-icon"
 import { cachedSessionLinks, resolveSessionLinks, sessionLinkKey, syncSessionLinks } from "./session-links"
@@ -78,14 +79,8 @@ export function NewTabRecent(props: { model: Model; session: SessionRef; open: (
     () => {
       const list = messages()
       const last = list[list.length - 1]
-      const tail =
-        last?.type === "assistant"
-          ? last.content.reduce((sum, part) => sum + (part.type === "text" ? part.text.length : 0), 0)
-          : last?.type === "user"
-            ? last.text.length
-            : 0
 
-      return `${props.session.key}\n${list.length}\n${last?.id ?? ""}\n${tail}`
+      return `${props.session.key}\n${list.length}\n${last?.id ?? ""}\n${messageTailLength(last)}`
     },
     () => props.model.syncSessionLinks(props.session, messages()),
   )
@@ -98,6 +93,7 @@ export function NewTabRecent(props: { model: Model; session: SessionRef; open: (
       builtinServer: props.session.server.builtin,
       limit: ADDRESS_SUGGESTIONS,
     }
+
     const store = props.model.sessionLinksStore()
     const next = syncSessionLinks(store, props.session.key, messages(), options)
     const cached = cachedSessionLinks(next ?? store, props.session.key)
@@ -137,10 +133,12 @@ export function NewTabRecent(props: { model: Model; session: SessionRef; open: (
           <For each={fromSession()}>
             {(item) => {
               const pr = () => (item.kind === "github" ? props.model.githubPR(item.url) : undefined)
+
               const leadingIcon = () => {
                 const info = pr()
 
                 if (info) return <PrStatusIcon status={info.status} />
+
                 if (item.kind === "console" && !item.icon) return <ConsoleIcon />
 
                 return undefined
@@ -174,4 +172,14 @@ export function NewTabRecent(props: { model: Model; session: SessionRef; open: (
       </Show>
     </>
   )
+}
+
+function messageTailLength(message: SessionMessageInfo | undefined) {
+  if (!message) return 0
+
+  if (message.type === "user") return message.text.length
+
+  if (message.type !== "assistant") return 0
+
+  return message.content.reduce((sum, part) => sum + (part.type === "text" ? part.text.length : 0), 0)
 }

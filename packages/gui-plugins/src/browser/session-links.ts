@@ -1,6 +1,6 @@
 import type { SessionMessageAssistantTool, SessionMessageInfo } from "@opencode/client/promise"
 import type { IconName } from "@opencode/plugin/gui"
-import { Schema } from "effect"
+import { Predicate, Schema } from "effect"
 import { artifactAddress, artifactLink } from "./artifact-link"
 import { bare, MAX_URL_LENGTH, pageKey } from "./history/page"
 import type { Visit } from "./history/visits"
@@ -70,7 +70,9 @@ type Candidate = ClassifiedLink & {
 }
 
 const DEFAULT_LIMIT = 8
+
 const MAX_CACHED_SESSIONS = 50
+
 const MAX_CACHED_LINKS = 20
 
 /** When a session has no cached links yet, scan at most this many recent assistant messages. */
@@ -292,9 +294,11 @@ export function syncSessionLinks(
   if (messages.length === 0) return undefined
 
   const existing = store.sessions.find((item) => item.session === sessionKey)
+
   const lastIndex = existing?.lastMessageID
     ? messages.findIndex((message) => message.id === existing.lastMessageID)
     : -1
+
   const slice = lastIndex >= 0 ? messages.slice(lastIndex) : coldMessageSlice(messages, COLD_ASSISTANT_LIMIT)
 
   const merged = new Map<string, CachedSessionLink>()
@@ -402,6 +406,7 @@ export function resolveSessionLinks(
 
   const limit = options.limit ?? DEFAULT_LIMIT
   const newestFirst = [...candidates.values()].reverse()
+
   const prioritized = [
     ...newestFirst.filter((item) => item.kind === "github"),
     ...newestFirst.filter((item) => item.kind !== "github"),
@@ -411,8 +416,10 @@ export function resolveSessionLinks(
     .slice(0, limit)
     .map((item) => {
       const visit = visitByKey.get(item.key)
+
       const originIcon =
         (item.kind === "local" || item.kind === "preview") && item.origin ? iconByOrigin.get(item.origin) : undefined
+
       const title = pickTitle(item.detail, [visit?.title, item.tabTitle, item.label, item.title])
 
       return {
@@ -480,7 +487,7 @@ function extractToolLinks(tool: SessionMessageAssistantTool): Array<{ url: strin
   if (tool.state.status === "streaming" || tool.state.status === "error") return []
   const inputUrl = tool.state.input.url
 
-  return typeof inputUrl === "string" ? [{ url: inputUrl }] : []
+  return Predicate.isString(inputUrl) ? [{ url: inputUrl }] : []
 }
 
 function matchConsole(parsed: URL, host: string, url: string, key: string, detail: string): ClassifiedLink | undefined {
@@ -504,24 +511,7 @@ function matchGitHub(parsed: URL, host: string, url: string, key: string, detail
 
   if (segments.length < 2 || GITHUB_CHROME_PATHS.includes(segments[0].toLowerCase())) return undefined
   const repo = `${segments[0]}/${segments[1]}`
-  const section = segments[2]
-  const id = segments[3]
-
-  const title = (() => {
-    if (section === "pull" && id && /^\d+$/.test(id)) return `PR #${id} · ${repo}`
-    if (section === "issues" && id && /^\d+$/.test(id)) return `Issue #${id} · ${repo}`
-    if (section === "discussions" && id && /^\d+$/.test(id)) return `Discussion #${id} · ${repo}`
-    if (section === "actions" && id === "runs") return `Actions run · ${repo}`
-    if (section === "actions") return `Actions · ${repo}`
-    if (section === "commit" && id) return `Commit ${id.slice(0, 7)} · ${repo}`
-    if (section === "releases" && id === "tag" && segments[4]) return `Release ${decodeURISafe(segments[4])} · ${repo}`
-    if (section === "compare") return `Compare · ${repo}`
-    if ((section === "blob" || section === "tree") && segments.length > 4) {
-      return `${decodeURISafe(segments[segments.length - 1])} · ${repo}`
-    }
-
-    return repo
-  })()
+  const title = githubTitle(repo, segments)
 
   return {
     url,
@@ -531,6 +521,33 @@ function matchGitHub(parsed: URL, host: string, url: string, key: string, detail
     detail,
     fallbackIcon: "github",
   }
+}
+
+function githubTitle(repo: string, segments: readonly string[]) {
+  const section = segments[2]
+  const id = segments[3]
+
+  if (section === "pull" && id && /^\d+$/.test(id)) return `PR #${id} · ${repo}`
+
+  if (section === "issues" && id && /^\d+$/.test(id)) return `Issue #${id} · ${repo}`
+
+  if (section === "discussions" && id && /^\d+$/.test(id)) return `Discussion #${id} · ${repo}`
+
+  if (section === "actions" && id === "runs") return `Actions run · ${repo}`
+
+  if (section === "actions") return `Actions · ${repo}`
+
+  if (section === "commit" && id) return `Commit ${id.slice(0, 7)} · ${repo}`
+
+  if (section === "releases" && id === "tag" && segments[4]) return `Release ${decodeURISafe(segments[4])} · ${repo}`
+
+  if (section === "compare") return `Compare · ${repo}`
+
+  if ((section === "blob" || section === "tree") && segments.length > 4) {
+    return `${decodeURISafe(segments[segments.length - 1])} · ${repo}`
+  }
+
+  return repo
 }
 
 function isLocalHost(host: string) {
@@ -563,8 +580,10 @@ function isTailscaleOrPrivateIPv4(host: string) {
 
   // Tailscale CGNAT (100.64.0.0/10)
   if (a === 100 && b >= 64 && b <= 127) return true
+
   // Private LAN ranges
   if (a === 10) return true
+
   if (a === 192 && b === 168) return true
 
   return a === 172 && b >= 16 && b <= 31

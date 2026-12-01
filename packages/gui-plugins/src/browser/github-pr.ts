@@ -21,8 +21,11 @@ type CacheEntry = {
 }
 
 const TTL_MS = 5 * 60 * 1000
+
 const OWNER_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/
+
 const REPO_PATTERN = /^[A-Za-z0-9._-]{1,100}$/
+
 const NUMBER_PATTERN = /^[1-9]\d{0,9}$/
 
 const RESERVED_OWNERS = [
@@ -64,7 +67,7 @@ const PullRequestPayload = Schema.Struct({
   draft: Schema.optional(Schema.Boolean),
 })
 
-const decodePayload = Schema.decodeUnknownOption(PullRequestPayload)
+const decodePayload = Schema.decodeUnknownOption(Schema.fromJsonString(PullRequestPayload))
 
 /** Strictly parses a GitHub PR URL into owner, repo, and number; never forwards query strings or credentials. */
 export function parseGitHubPR(url: string): PullRequestRef | undefined {
@@ -108,9 +111,9 @@ export function parseGitHubPR(url: string): PullRequestRef | undefined {
   }
 }
 
-/** Decodes GitHub's `/repos/{owner}/{repo}/pulls/{number}` JSON payload into status and title. */
-export function decodeGitHubPR(data: unknown): PullRequestInfo | undefined {
-  const payload = Option.getOrUndefined(decodePayload(data))
+/** Decodes GitHub's `/repos/{owner}/{repo}/pulls/{number}` JSON response body into status and title. */
+export function decodeGitHubPR(body: string): PullRequestInfo | undefined {
+  const payload = Option.getOrUndefined(decodePayload(body))
 
   if (!payload) return undefined
 
@@ -139,9 +142,9 @@ const defaultFetcher: GitHubPRFetcher = async (ref) => {
   }).catch(() => undefined)
 
   if (!response?.ok) return undefined
-  const json: unknown = await response.json().catch(() => undefined)
+  const body = await response.text().catch(() => undefined)
 
-  return decodeGitHubPR(json)
+  return body ? decodeGitHubPR(body) : undefined
 }
 
 /** Reactive, TTL-cached GitHub PR metadata lookup with in-flight deduplication and negative caching for private repos. */

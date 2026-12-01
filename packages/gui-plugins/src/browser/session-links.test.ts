@@ -12,6 +12,7 @@ import {
 } from "./session-links"
 
 const userMessage = (id: string, text: string): SessionMessageUser => ({
+  // SAFETY: test fixture constructs synthetic branded SessionMessageID values.
   id: id as SessionMessageUser["id"],
   type: "user",
   text,
@@ -22,9 +23,11 @@ const assistantMessage = (
   id: string,
   content: SessionMessageAssistant["content"],
 ): SessionMessageAssistant => ({
+  // SAFETY: test fixture constructs synthetic branded SessionMessageID values.
   id: id as SessionMessageAssistant["id"],
   type: "assistant",
   agent: "build",
+  // SAFETY: test fixture constructs synthetic branded ModelRef values.
   model: { providerID: "opencode", id: "test" } as SessionMessageAssistant["model"],
   content,
   time: { created: 2 },
@@ -256,6 +259,7 @@ describe("sessionLinks", () => {
         { type: "text", text: "Check [the PR](https://github.com/org/repo/pull/42)" },
       ]),
     ]
+
     const visits: Visit[] = [
       {
         url: "https://github.com/org/repo/pull/42",
@@ -303,6 +307,7 @@ describe("syncSessionLinks cache", () => {
     const msg1Updated = assistantMessage("msg_1", [
       { type: "text", text: "Early https://github.com/org/repo/pull/1 and https://share.opncd.ai/abc123" },
     ])
+
     const streamed = syncSessionLinks(first, "sidecar\nses_1", [msg1Updated])!
     expect(cachedSessionLinks(streamed, "sidecar\nses_1").map((item) => item.url)).toEqual([
       "https://share.opncd.ai/abc123",

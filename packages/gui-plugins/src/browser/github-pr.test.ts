@@ -27,23 +27,23 @@ describe("parseGitHubPR", () => {
 
 describe("decodeGitHubPR", () => {
   test("decodes open, draft, merged, and closed PR states", () => {
-    expect(decodeGitHubPR({ state: "open", draft: false, merged: false, title: "Fix bug" })).toEqual({
+    expect(decodeGitHubPR(JSON.stringify({ state: "open", draft: false, merged: false, title: "Fix bug" }))).toEqual({
       status: "open",
       title: "Fix bug",
     })
-    expect(decodeGitHubPR({ state: "open", draft: true, merged: false, title: "WIP" })).toEqual({
+    expect(decodeGitHubPR(JSON.stringify({ state: "open", draft: true, merged: false, title: "WIP" }))).toEqual({
       status: "draft",
       title: "WIP",
     })
-    expect(decodeGitHubPR({ state: "closed", merged: true, title: "Shipped" })).toEqual({
+    expect(decodeGitHubPR(JSON.stringify({ state: "closed", merged: true, title: "Shipped" }))).toEqual({
       status: "merged",
       title: "Shipped",
     })
-    expect(decodeGitHubPR({ state: "closed", merged: false, title: "Dropped" })).toEqual({
+    expect(decodeGitHubPR(JSON.stringify({ state: "closed", merged: false, title: "Dropped" }))).toEqual({
       status: "closed",
       title: "Dropped",
     })
-    expect(decodeGitHubPR({ message: "Not Found" })).toBeUndefined()
+    expect(decodeGitHubPR(JSON.stringify({ message: "Not Found" }))).toBeUndefined()
   })
 })
 
@@ -51,9 +51,11 @@ describe("createGitHubPRCache", () => {
   test("deduplicates in-flight requests, caches results within TTL, and refreshes after TTL", async () => {
     let time = 1_000
     const calls: PullRequestRef[] = []
+
     const cache = createGitHubPRCache(
       async (ref) => {
         calls.push(ref)
+
         return { status: "merged", title: `PR ${ref.number}` }
       },
       () => time,
@@ -83,9 +85,11 @@ describe("createGitHubPRCache", () => {
   test("negative-caches 404/private repos within TTL", async () => {
     let time = 1_000
     let count = 0
+
     const cache = createGitHubPRCache(
       async () => {
         count += 1
+
         return undefined
       },
       () => time,
