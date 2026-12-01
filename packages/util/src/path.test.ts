@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test"
-import { encodeFilePath, getDirectory, getFilename, getFilenameTruncated, truncateMiddle } from "./path.js"
+import {
+  comparablePathKey,
+  encodeFilePath,
+  getDirectory,
+  getFilename,
+  getFilenameTruncated,
+  truncateMiddle,
+} from "./path.js"
 
 describe("client paths", () => {
   test("reads POSIX and Windows paths with the same rules", () => {
@@ -85,5 +92,15 @@ describe("encodeFilePath", () => {
       expect(url.protocol).toBe("file:")
       expect(url.searchParams.get("start")).toBe("10")
     })
+  })
+})
+
+describe("comparablePathKey", () => {
+  test("lowercases Windows drive and UNC paths while preserving POSIX case", () => {
+    expect(comparablePathKey("C:\\Repo\\Sub\\")).toBe("c:/repo/sub")
+    expect(comparablePathKey("c:/REPO/sub")).toBe("c:/repo/sub")
+    expect(comparablePathKey("\\\\Server\\Share\\Repo\\")).toBe("//server/share/repo")
+    expect(comparablePathKey("/Users/Example/Repo/")).toBe("/Users/Example/Repo")
+    expect(comparablePathKey("/")).toBe("/")
   })
 })

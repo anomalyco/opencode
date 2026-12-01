@@ -16,7 +16,6 @@ const model = Google.configure({
 // pin the usage-parsing path: `cachedContentTokenCount` should surface as
 // `cacheReadInputTokens` on the second identical call.
 const cacheRequest = ai.request({
-  id: "recorded_gemini_cache",
   model,
   system: LARGE_CACHEABLE_SYSTEM,
   prompt: "Say hi.",

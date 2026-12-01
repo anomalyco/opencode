@@ -124,16 +124,7 @@ const layer = Layer.effect(
 
     const changed = bus.publish(Push.Event.Updated, {}, { global: true }).pipe(Effect.asVoid)
 
-    const scan = Effect.fn("PushList.scan")(function* (prefix: string) {
-      const entries: KV.Entry[] = []
-      let after: string | undefined
-      while (true) {
-        const page = yield* kv.scan({ prefix, after, limit: 1000 })
-        entries.push(...page.entries)
-        if (!page.next) return entries
-        after = page.next
-      }
-    })
+    const scan = Effect.fn("PushList.scan")((prefix: string) => KV.scanAll(kv, prefix, 1000))
 
     const readDevice = Effect.fn("PushList.readDevice")(function* (id: Push.DeviceID) {
       return decodeStored(yield* kv.get(deviceKey(id)))

@@ -18,6 +18,8 @@ const patterns = [
   /input is too long for (?:the )?(?:requested|selected) model/i,
   // OpenCode Go
   /too large for the model'?s configured input limit/i,
+  // Tencent TokenHub code 400003, which OpenCode Go passes through for Hy models.
+  /input tokens exceeds? the model'?s? context limit/i,
   // Cloudflare Workers AI reports this as HTTP 413.
   /exceeded this model context window limit/i,
   /exceeds the context window/i,
@@ -68,6 +70,10 @@ const exclusions = [
   /max[_ ]tokens must be less than/i,
   // Bedrock phrases throttling as "Too many tokens[, per day], please wait..."; it is a 429 to retry, not overflow.
   /too many tokens(?: per day)?, please wait/i,
+  // Throttle wording that must not read as overflow when a gateway wraps it in an HTTP 200 body,
+  // where the 429 guard below does not apply (Cerebras: "too many tokens processed").
+  /too many tokens processed/i,
+  /too many tokens per (?:second|minute|hour|day)/i,
 ]
 
 export const isContextOverflow = (message: string) =>

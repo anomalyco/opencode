@@ -11,6 +11,7 @@ import { BlobStore } from "@opencode/core/blob-store"
 import { KV } from "@opencode/core/kv"
 import { VideoGeneration } from "@opencode/core/video-generation"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
+import { SessionSchema } from "@opencode/core/session/schema"
 import { VideoID, type VideoJob } from "@opencode/schema/generate"
 import { Model } from "@opencode/schema/model"
 import { Provider } from "@opencode/schema/provider"
@@ -86,10 +87,11 @@ it.effect("keeps video jobs across restarts and forgets them a day after they fi
   Effect.gen(function* () {
     const dir = (yield* tmpdirScoped("opencode-generation-")).path
     const state = provider()
+    const sessionID = SessionSchema.ID.create()
     const first = yield* Effect.gen(function* () {
       const generations = yield* VideoGeneration.Service
       const done = yield* generations.start({ model, prompt: "a cat" })
-      const slow = yield* generations.start({ model, prompt: "a snail" })
+      const slow = yield* generations.start({ model, prompt: "a snail" }, { sessionID, name: "snail.mp4" })
       state.status.set("remote_1", { status: "completed" })
       const job = yield* settled(done.id)
       if (job.status !== "completed") throw new Error(`expected completed, got ${job.status}`)
@@ -104,9 +106,14 @@ it.effect("keeps video jobs across restarts and forgets them a day after they fi
 
     yield* Effect.gen(function* () {
       const generations = yield* VideoGeneration.Service
+      const blobs = yield* BlobStore.Service
       expect(yield* generations.get(first.job.id)).toEqual(first.job)
       state.status.set("remote_2", { status: "completed" })
       expect(yield* settled(first.slow)).toMatchObject({ status: "completed" })
+      expect((yield* blobs.list({ sessionID })).data).toMatchObject([
+        { sessionID, name: "snail-1.mp4" },
+        { sessionID, name: "snail.mp4" },
+      ])
 
       yield* TestClock.adjust("25 hours")
       // A poll already past its clock read when the day passes removes nothing, so keep advancing until one does.

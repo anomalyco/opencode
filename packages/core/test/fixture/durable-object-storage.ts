@@ -51,6 +51,9 @@ export const makeDurableObjectStorage = () => {
     async setAlarm(scheduledTime: number | Date): Promise<void> {
       alarmAt = scheduledTime instanceof Date ? scheduledTime.getTime() : scheduledTime
     },
+    async deleteAlarm(): Promise<void> {
+      alarmAt = null
+    },
     async getAlarm(): Promise<number | null> {
       return alarmAt
     },

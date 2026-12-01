@@ -38,11 +38,12 @@ const UnforwardOutput = Schema.Struct({ removed: Schema.Boolean })
 export const Plugin = {
   id: "opencode.tool.machine",
   effect: Effect.fn("MachineTools.Plugin")(function* (ctx: Context) {
+    const environment = yield* Environment.Service
     const machines = yield* Machines.Service
     const access = yield* FileAccess.Service
     const fileWrite = yield* FileWrite.Service
     const permission = yield* Permission.Service
-    if (!(yield* Flag.enabled("machines"))) return
+    if (!(yield* Flag.enabled("machines")) || environment.id !== Environment.localID) return
 
     // Copies a file between two machines with the approvals the file tools ask for: read on the source and edit on the
     // target, and for a move edit on the source too, which is removed once the copy is written.
@@ -89,7 +90,7 @@ export const Plugin = {
         editor.add({
           name: "list",
           description:
-            "List the machines: each one's name (`id`), whether it is connected (`online`), whether it has joined (`paired`, false while it is still waiting to join), and its system and chip (`os`, `arch`) while it is connected.",
+            "List the machines: each one's name (`id`) and `status`: `online` with its system and chip (`os`, `arch`), `offline`, `unpaired` while it is still waiting to join, or `incompatible` with the `reason` its worker was refused.",
           input: Schema.Struct({}),
           output: ListOutput,
           options: { namespace: "machine", codemode: true },

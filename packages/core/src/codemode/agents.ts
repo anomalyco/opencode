@@ -14,7 +14,6 @@ import {
   SchemaIssue,
   SchemaRepresentation,
   Scope,
-  Semaphore,
 } from "effect"
 import { Instructions } from "../instructions/index.js"
 import { CodeModeExecution } from "./execution.js"
@@ -117,14 +116,6 @@ export const node = makeLocationNode({ service: Service, layer, deps: [] })
 /** For runs without the `agents` extension, whose environment still names this service. */
 export const unavailable = Service.of({ register: () => Effect.void, current: Effect.succeed(undefined) })
 
-/** Per-run limits. A script that needs more should be split into several runs. */
-export const LIMITS = {
-  agentConcurrency: 16,
-  agentTotal: 100,
-  llmConcurrency: 32,
-  llmTotal: 500,
-}
-
 // prettier-ignore
 const guide = `## agent() and llm() in Code Mode
 
@@ -132,7 +123,7 @@ Scripts you run with \`execute\` also have these globals:
 - \`await agent(prompt, { schema?, agent?, model?, effort?, label?, retries? })\` starts a subagent (default \`"general"\`, use \`"explore"\` for read-only work) in its own child session, waits for it, and returns its final text — or a value checked against \`schema\` (a JSON Schema object).
 - \`await llm(prompt, { schema?, system?, model?, effort?, label?, retries? })\` makes one fast model call with no tools and no history (defaults to low reasoning effort). Use it whenever the script already has the text to classify, extract, summarize or verify.
 
-For speed, put scouting, per-item pipelining (\`Promise.all(items.map(async (item) => { const a = await ...; const b = a.flagged ? await ... : null; return ... }))\`), and writing final files in ONE \`execute\` call instead of bouncing intermediate results back to the main session between turns. Read small shared files once in the script and include them in prompts instead of having every worker re-read them. Pass \`effort: "low"\` to \`agent()\` for mechanical stages; omit or pass \`"high"\` for harder reasoning. Up to ${LIMITS.agentConcurrency} agents and ${LIMITS.llmConcurrency} \`llm()\` calls run at once (caps: ${LIMITS.agentTotal} agents, ${LIMITS.llmTotal} \`llm()\`); after any usage/rate limit, no more calls start.
+For speed, put scouting, per-item pipelining (\`Promise.all(items.map(async (item) => { const a = await ...; const b = a.flagged ? await ... : null; return ... }))\`), and writing final files in ONE \`execute\` call instead of bouncing intermediate results back to the main session between turns. Read small shared files once in the script and include them in prompts instead of having every worker re-read them. Pass \`effort: "low"\` to \`agent()\` for mechanical stages; omit or pass \`"high"\` for harder reasoning. After any usage/rate limit, no more calls start.
 
 Each \`agent()\` is a full subagent run. Start agents only when the user asks for parallel agents, multi-agent work or a workflow; otherwise describe what a script would do and ask. Load the \`codemode-agents\` skill only if you need advanced multi-stage patterns.`
 
@@ -174,7 +165,7 @@ export const extension = Extension.make({
           },
           execution,
         )
-        return yield* limited(run, "agent", input.options?.retries ?? 0, call)
+        return yield* runCall(run, "agent", input.options?.retries ?? 0, call)
       }),
     ),
     llm: Extension.async((prompt: unknown, options?: unknown) =>
@@ -194,7 +185,7 @@ export const extension = Extension.make({
           },
           execution,
         )
-        return yield* limited(run, "llm", input.options?.retries ?? 0, call)
+        return yield* runCall(run, "llm", input.options?.retries ?? 0, call)
       }),
     ),
   },
@@ -265,25 +256,17 @@ const path = (output: Output, segments: ReadonlyArray<PropertyKey | { readonly k
       "",
     )
 
-type Gate = { readonly semaphore: Semaphore.Semaphore; started: number; readonly total: number }
-
 type RunState = {
-  readonly agent: Gate
-  readonly llm: Gate
   stopped: string | undefined
 }
 
-// Keyed by the execution's context object, which each execute call makes anew, so limits are per script run.
+// Keyed by the execution's context object, which each execute call makes anew, so stops are per script run.
 const runs = new WeakMap<object, RunState>()
 
 const runState = Effect.map(CodeModeExecution.Service, (execution) => {
   const existing = runs.get(execution)
   if (existing) return existing
-  const created: RunState = {
-    agent: { semaphore: Semaphore.makeUnsafe(LIMITS.agentConcurrency), started: 0, total: LIMITS.agentTotal },
-    llm: { semaphore: Semaphore.makeUnsafe(LIMITS.llmConcurrency), started: 0, total: LIMITS.llmTotal },
-    stopped: undefined,
-  }
+  const created: RunState = { stopped: undefined }
   runs.set(execution, created)
   return created
 })
@@ -295,33 +278,26 @@ const requireImplementation = Effect.gen(function* () {
   return yield* Effect.fail(new Error("agent() and llm() are not available in this session."))
 })
 
-// Queues behind the run's concurrency limit, counts toward its total, and retries failures that are not limits. A
-// usage or rate limit stops the run from starting more calls of either kind: they would fail the same way.
-const limited = (run: RunState, kind: "agent" | "llm", retries: number, call: Effect.Effect<unknown, CallError>) =>
+// Runs the call unless the run already hit a limit, and retries failures that are not limits. A usage or rate limit
+// stops the run from starting more calls of either kind: they would fail the same way.
+const runCall = (run: RunState, kind: "agent" | "llm", retries: number, call: Effect.Effect<unknown, CallError>) =>
   Effect.gen(function* () {
-    const gate = run[kind]
     if (run.stopped !== undefined)
       return yield* Effect.fail(new Error(`${kind}() was not started: an earlier call hit a limit (${run.stopped}).`))
-    if (gate.started >= gate.total)
-      return yield* Effect.fail(
-        new Error(`${kind}() was not started: this script already started ${gate.total}, the most one run may start.`),
-      )
-    gate.started++
     const attempt = Effect.suspend(() =>
       run.stopped === undefined
         ? call
         : Effect.fail(new CallError({ message: `an earlier call hit a limit (${run.stopped})`, limit: true })),
     )
-    return yield* gate.semaphore
-      .withPermits(1)(attempt.pipe(Effect.retry({ times: retries, while: (error) => !error.limit })))
-      .pipe(
-        Effect.tapError((error) =>
-          Effect.sync(() => {
-            if (error.limit) run.stopped ??= error.message
-          }),
-        ),
-        Effect.mapError((error) => new Error(error.message)),
-      )
+    return yield* attempt.pipe(
+      Effect.retry({ times: retries, while: (error) => !error.limit }),
+      Effect.tapError((error) =>
+        Effect.sync(() => {
+          if (error.limit) run.stopped ??= error.message
+        }),
+      ),
+      Effect.mapError((error) => new Error(error.message)),
+    )
   })
 
 const Retries = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 3 }))

@@ -1,12 +1,13 @@
 import { describe, expect } from "bun:test"
 import { Deferred, Effect, Fiber, Stream } from "effect"
-import { ai, isRetryable, Media, Message } from "../../src/effect.js"
+import { ai, isRetryable, Media, Message, MediaPart } from "../../src/effect.js"
 import { Google } from "../../src/providers.js"
 import { LLMClient } from "../../src/route.js"
 import { compileRequest } from "../../src/testing.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { generateResponse } from "../lib/response.js"
 
 const model = Google.configure({ apiKey: "test", baseURL: "https://generativelanguage.test/v1beta" }).interactions(
   "gemini-3.8-flash",
@@ -55,7 +56,7 @@ describe("Google Interactions", () => {
     Effect.gen(function* () {
       const docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
       const docm = "application/vnd.ms-word.document.macroenabled.12"
-      const request = (mime: string) => ai.request({ model, prompt: Message.media(Media.base64("UEsDBA==", mime)) })
+      const request = (mime: string) => ai.request({ model, prompt: MediaPart.make(Media.base64("UEsDBA==", mime)) })
 
       const compiled = yield* compileRequest(request(docx))
       expect(compiled.body.input).toEqual([
@@ -84,7 +85,7 @@ describe("Google Interactions", () => {
         message: "The provider response ended unexpectedly.",
         classification: "incomplete-stream",
       })
-      expect(error.partial?.text).toBe("Partial")
+      expect(error.partial && Message.text(error.partial.message)).toBe("Partial")
       expect(isRetryable(error)).toBe(true)
     }),
   )
@@ -107,9 +108,11 @@ describe("Google Interactions", () => {
         { event_type: "interaction.completed", interaction: { id: "int_2", status: "completed" } },
       )
 
-      expect(withToolCall.toolCalls).toMatchObject([{ id: "call_1", name: "lookup", input: { query: "weather" } }])
-      expect(withToolCall.finishReason).toEqual({ normalized: "tool-calls", raw: "completed" })
-      expect(textOnly.finishReason).toEqual({ normalized: "stop", raw: "completed" })
+      expect(Message.toolCalls(withToolCall.message)).toMatchObject([
+        { id: "call_1", name: "lookup", input: { query: "weather" } },
+      ])
+      expect(withToolCall.finish).toEqual({ reason: "tool-calls", raw: "completed" })
+      expect(textOnly.finish).toEqual({ reason: "stop", raw: "completed" })
     }),
   )
 
@@ -139,7 +142,7 @@ describe("Google Interactions", () => {
           classification: "incomplete-stream",
           body: JSON.stringify(completedEvent),
         })
-        expect(fromCompleted.partial?.reasoning).toBe("Planning tool call")
+        expect(fromCompleted.partial && Message.reasoning(fromCompleted.partial.message)).toBe("Planning tool call")
         expect(isRetryable(fromCompleted)).toBe(true)
 
         const streamEvent = { event_type: "error", error: { code, message: `Stream error: ${code}` } }
@@ -249,6 +252,42 @@ describe("Google Interactions", () => {
       }
     }),
   )
+
+  it.effect("ignores text_annotation_delta on model_output while rejecting unknown delta modalities", () =>
+    Effect.gen(function* () {
+      const response = yield* generate(
+        { event_type: "step.start", index: 0, step: { type: "model_output", content: [] } },
+        { event_type: "step.delta", index: 0, delta: { type: "text", text: "Hello " } },
+        {
+          event_type: "step.delta",
+          index: 0,
+          delta: {
+            type: "text_annotation_delta",
+            annotations: [
+              { type: "url_citation", url: "https://example.com", title: "Example", start_index: 0, end_index: 5 },
+            ],
+          },
+        },
+        { event_type: "step.delta", index: 0, delta: { type: "text", text: "world." } },
+        { event_type: "step.stop", index: 0 },
+        { event_type: "interaction.completed", interaction: { id: "int_ann", status: "completed" } },
+      )
+
+      expect(Message.text(response.message)).toBe("Hello world.")
+      expect(response.finish).toEqual({ reason: "stop", raw: "completed" })
+
+      const unknown = yield* generate(
+        { event_type: "step.start", index: 0, step: { type: "model_output", content: [] } },
+        { event_type: "step.delta", index: 0, delta: { type: "image", mime_type: "image/png", data: "AA==" } },
+      ).pipe(Effect.flip)
+
+      expect(unknown.reason).toMatchObject({
+        _tag: "InvalidProviderOutput",
+        route: "google-interactions",
+        message: "Unsupported Interactions delta: image",
+      })
+    }),
+  )
 })
 
 describe("Google Interactions response continuation", () => {
@@ -354,7 +393,7 @@ describe("Google Interactions response continuation", () => {
           }),
         ),
       )
-      const result = yield* LLMClient.generate(request).pipe(Effect.provide(server.layer))
+      const result = yield* generateResponse(request).pipe(Effect.provide(server.layer))
 
       expect(server.bodies).toHaveLength(2)
       expect(server.bodies[0]).toMatchObject({ store: false, generation_config: { max_output_tokens: 66000 } })
@@ -372,8 +411,7 @@ describe("Google Interactions response continuation", () => {
         },
       ])
       expect(result.events.filter((event) => event.type === "finish")).toHaveLength(1)
-      expect(result.events.filter((event) => event.type === "step-start")).toHaveLength(1)
-      expect(result.finishReason).toEqual({ normalized: "tool-calls", raw: "completed" })
+      expect(result.finish).toEqual({ reason: "tool-calls", raw: "completed" })
       expect(result.events.find((event) => event.type === "finish")).toMatchObject({
         providerMetadata: { google: { interactionId: "final-hop" } },
       })
@@ -414,7 +452,7 @@ describe("Google Interactions response continuation", () => {
           completed({ usage: { total_input_tokens: 11, total_output_tokens: 2 } }),
         ),
       )
-      const result = yield* LLMClient.generate(request).pipe(Effect.provide(server.layer))
+      const result = yield* generateResponse(request).pipe(Effect.provide(server.layer))
 
       expect(server.bodies).toHaveLength(2)
       expect(server.bodies[1]).toEqual({ ...server.bodies[0], continuation_token: "resume" })
@@ -431,7 +469,7 @@ describe("Google Interactions response continuation", () => {
       const error = yield* LLMClient.generate(request).pipe(Effect.provide(server.layer), Effect.flip)
 
       expect(server.bodies).toHaveLength(1)
-      expect(error.partial?.text).toBe("One, two")
+      expect(error.partial && Message.text(error.partial.message)).toBe("One, two")
       expect(error.reason).toMatchObject({ _tag: "InvalidProviderOutput", classification: "incomplete-stream" })
       expect(isRetryable(error)).toBe(true)
     }),
@@ -559,7 +597,7 @@ describe("Google Interactions response continuation", () => {
         empty,
         sseEvents(completed()),
       )
-      const result = yield* LLMClient.generate(request).pipe(Effect.provide(server.layer))
+      const result = yield* generateResponse(request).pipe(Effect.provide(server.layer))
 
       expect(server.bodies.map((body) => body.continuation_token)).toEqual([
         undefined,
@@ -572,7 +610,7 @@ describe("Google Interactions response continuation", () => {
         "new",
         "new",
       ])
-      expect(result.finishReason.normalized).toBe("stop")
+      expect(result.finish.reason).toBe("stop")
     }),
   )
 

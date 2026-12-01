@@ -2,6 +2,7 @@ import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import type { Media } from "@opencode/ai/effect"
+import { BlobStore } from "@opencode/core/blob-store"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
 import { Generate } from "@opencode/core/generate"
@@ -201,6 +202,11 @@ describe("generate_video", () => {
       )
       expect(new Uint8Array(yield* Effect.promise(() => fs.readFile(file)))).toEqual(Uint8Array.of(...MP4, 0))
       expect(new Uint8Array(yield* Effect.promise(() => fs.readFile(second)))).toEqual(Uint8Array.of(...MP4, 1))
+      const blobs = yield* BlobStore.Service
+      expect((yield* blobs.list({ sessionID: session.id })).data).toMatchObject([
+        { sessionID: session.id, name: "kite-1.mp4" },
+        { sessionID: session.id, name: "kite.mp4" },
+      ])
 
       const start = fixture.starts[0]
       expect(start).toMatchObject({

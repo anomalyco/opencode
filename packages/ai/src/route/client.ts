@@ -20,7 +20,7 @@ import {
   CompactionResponse,
   CompactionCheckpointResponse,
   AIErrorReason,
-  LLMResponse,
+  type TextResponse,
   ResponseFold,
   LanguageModel,
   Message,
@@ -153,7 +153,7 @@ export interface StreamMethod {
 }
 
 export interface GenerateMethod {
-  (request: LLMRequest, options?: StreamOptions): Effect.Effect<LLMResponse, AIError>
+  (request: LLMRequest, options?: StreamOptions): Effect.Effect<TextResponse, AIError>
 }
 
 export type CompactOperation = (
@@ -248,11 +248,13 @@ const resolveRequestOptions = (request: LLMRequest): LLMRequest => {
   const messages = normalizeToolHistory(request.messages)
   const normalized = messages === request.messages ? request : { ...request, messages }
   const options = normalized.model.options
+  const http = mergeTransport(options, normalized).http
   return {
     ...normalized,
     ...mergeGeneration(options, normalized),
     providerOptions: mergeProviderOptions(options?.providerOptions, normalized.providerOptions),
-    ...mergeTransport(options, normalized),
+    // Only a request carries `fetch`; the merge keeps the settings models and routes share.
+    http: normalized.http?.fetch === undefined ? http : { ...http, fetch: normalized.http.fetch },
   }
 }
 
@@ -405,7 +407,7 @@ function makeFromTransport<Body, Prepared, Frame, Event, State>(
           endpoint: routeInput.endpoint,
           auth: routeInput.auth ?? Auth.none,
           encodeBody: ProviderShared.encodeJson,
-          middleware: RequestExecutor.withFetch(request.fetch, options?.http),
+          middleware: RequestExecutor.withFetch(request.http?.fetch, options?.http),
           webSocket: options?.webSocket,
         }),
       streamPrepared: (prepared: Prepared, request: LLMRequest, runtime: TransportRuntime, options?: StreamOptions) => {
@@ -556,7 +558,9 @@ const prepareRequest = (request: LLMRequest): LLMRequest => {
     applyEffortUpdates(mapToolUpdates({ ...updated, tools: project(updated.tools) }, project)),
   )
   const headers = resolved.model.route.headers?.({ request: resolved })
-  return headers === undefined ? resolved : { ...resolved, headers: { ...headers, ...resolved.headers } }
+  return headers === undefined
+    ? resolved
+    : { ...resolved, http: { ...resolved.http, headers: { ...headers, ...resolved.http?.headers } } }
 }
 
 // Sanitizing copies changed class instances into plain records; rebuild them so protocols see the canonical classes.
@@ -600,7 +604,6 @@ const compile = Effect.fn("LLM.compile")(function* (request: LLMRequest, options
 export const compileRequest = Effect.fn("LLM.compileRequest")(function* (request: LLMRequest) {
   const compiled = yield* compile(request)
   return {
-    id: compiled.request.id ?? "request",
     route: compiled.route.id,
     protocol: compiled.route.protocol,
     model: compiled.request.model,
@@ -624,8 +627,7 @@ export const generateWith = (stream: Interface["stream"]) =>
       Stream.runForEach((event) => Effect.sync(() => (state = ResponseFold.reduce(state, event)))),
       Effect.mapError((error) => withPartial(error, ResponseFold.partial(state))),
     )
-    const response = ResponseFold.complete(state)
-    if (response) return response
+    if (state.finish) return ResponseFold.result(state.message, state.usage, state.finish)
     return yield* withPartial(
       incompleteStreamError(`${request.model.provider}/${request.model.route.id}`),
       ResponseFold.partial(state),
@@ -640,7 +642,7 @@ export function stream(request: LLMRequest, options?: StreamOptions): Stream.Str
   )
 }
 
-export function generate(request: LLMRequest, options?: StreamOptions): Effect.Effect<LLMResponse, AIError, Service> {
+export function generate(request: LLMRequest, options?: StreamOptions): Effect.Effect<TextResponse, AIError, Service> {
   return Effect.gen(function* () {
     return yield* (yield* Service).generate(request, options)
   })

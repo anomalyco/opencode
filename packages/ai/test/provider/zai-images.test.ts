@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { ai, ImageClient } from "../../src/effect.js"
+import { AI, ai } from "../../src/effect.js"
 import { ZAI } from "../../src/providers.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
@@ -13,8 +13,11 @@ describe("Z.ai Images", () => {
         model: ZAI.configure({
           apiKey: "test",
           baseURL: "https://api.z.ai.test/api/paas/v4",
-          headers: { "x-default": "yes" },
-          http: { body: { configured: true, quality: "configured" }, query: { trace: "default" } },
+          http: {
+            headers: { "x-default": "yes" },
+            body: { configured: true, quality: "configured" },
+            query: { trace: "default" },
+          },
         }).image("glm-image"),
         prompt: "A red circle on a white background",
         providerOptions: {
@@ -23,8 +26,11 @@ describe("Z.ai Images", () => {
           user_id: "raw-user",
           future_option: true,
         },
-        headers: { "x-request": "yes" },
-        http: { query: { trace: "request" }, body: { quality: "final", user_id: "final-user" } },
+        http: {
+          headers: { "x-request": "yes" },
+          query: { trace: "request" },
+          body: { quality: "final", user_id: "final-user" },
+        },
       })
 
       expect(response.images).toHaveLength(1)
@@ -45,7 +51,7 @@ describe("Z.ai Images", () => {
       })
     }).pipe(
       Effect.provide(
-        ImageClient.layer.pipe(
+        AI.layer.pipe(
           Layer.provide(
             dynamicResponse((input) =>
               Effect.gen(function* () {
@@ -90,7 +96,7 @@ describe("Z.ai Images", () => {
       })
       .pipe(
         Effect.provide(
-          ImageClient.layer.pipe(
+          AI.layer.pipe(
             Layer.provide(
               dynamicResponse((input) => {
                 expect(JSON.parse(input.text)).toMatchObject({
@@ -118,7 +124,7 @@ describe("Z.ai Images", () => {
       })
       .pipe(
         Effect.provide(
-          ImageClient.layer.pipe(
+          AI.layer.pipe(
             Layer.provide(
               dynamicResponse((input) => {
                 expect(JSON.parse(input.text)).toMatchObject({ quality: "future-quality", user_id: "raw-user" })
@@ -148,7 +154,7 @@ describe("Z.ai Images", () => {
       yield* Effect.forEach(payloads, (payload) =>
         ai.image.generate({ model, prompt: "test" }).pipe(
           Effect.provide(
-            ImageClient.layer.pipe(
+            AI.layer.pipe(
               Layer.provide(
                 fixedResponse(JSON.stringify(payload), { headers: { "content-type": "application/json" } }),
               ),

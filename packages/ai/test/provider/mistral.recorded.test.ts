@@ -2,9 +2,9 @@ import { configure } from "@opencode/ai/providers/mistral"
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, LLMEvent, Message, SystemPart, ToolChoice, ToolDefinition } from "../../src/effect.js"
-import { LLMClient } from "../../src/route.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
+import { generateResponse } from "../lib/response.js"
 
 const apiKey = process.env.MISTRAL_API_KEY ?? "fixture"
 const recorded = recordedTests({
@@ -37,7 +37,7 @@ describe("Mistral recorded", () => {
     { tags: ["text", "usage"], metadata: { model: "mistral-small-latest" } },
     () =>
       Effect.gen(function* () {
-        const response = yield* LLMClient.generate(
+        const response = yield* generateResponse(
           ai.request({
             model: configure({ apiKey, providerOptions: { reasoningEffort: "none" } }).model("mistral-small-latest"),
             prompt: "Reply with exactly one word: hello",
@@ -47,7 +47,7 @@ describe("Mistral recorded", () => {
         )
 
         expect(response.text.trim()).toMatch(/^(?:hello|hi)[!.]?$/i)
-        expect(response.finishReason.normalized).toBe("stop")
+        expect(response.finish.reason).toBe("stop")
         expect(response.usage?.inputTokens).toBeGreaterThan(0)
         expect(response.usage?.outputTokens).toBeGreaterThan(0)
       }),
@@ -66,7 +66,7 @@ describe("Mistral recorded", () => {
           maxTokens: 512,
           temperature: 0,
         })
-        const first = yield* LLMClient.generate(firstRequest)
+        const first = yield* generateResponse(firstRequest)
 
         expect(first.text.trim()).toBe("391")
         expect(first.reasoning.length).toBeGreaterThan(0)
@@ -86,9 +86,9 @@ describe("Mistral recorded", () => {
           }),
         )
 
-        const second = yield* LLMClient.generate(followUp)
+        const second = yield* generateResponse(followUp)
         expect(second.text.trim()).toMatch(/Done\.?$/)
-        expect(second.finishReason.normalized).toBe("stop")
+        expect(second.finish.reason).toBe("stop")
       }),
     60_000,
   )
@@ -111,9 +111,9 @@ describe("Mistral recorded", () => {
           maxTokens: 160,
           temperature: 0,
         })
-        const first = yield* LLMClient.generate(firstRequest)
+        const first = yield* generateResponse(firstRequest)
 
-        expect(first.finishReason.normalized).toBe("tool-calls")
+        expect(first.finish.reason).toBe("tool-calls")
         expect(first.toolCalls).toMatchObject([{ name: "lookup_weather", input: { city: "Paris" } }])
         expect(first.events.filter(LLMEvent.is.toolCall)).toHaveLength(1)
 
@@ -130,9 +130,9 @@ describe("Mistral recorded", () => {
           maxTokens: 160,
           temperature: 0,
         }
-        const second = yield* LLMClient.generate(followUp)
+        const second = yield* generateResponse(followUp)
 
-        expect(second.finishReason.normalized).toBe("stop")
+        expect(second.finish.reason).toBe("stop")
         expect(second.toolCalls).toHaveLength(0)
         expect(second.text.toLowerCase()).toContain("sunny")
       }),
@@ -146,7 +146,7 @@ describe("Mistral hosted GLM recorded", () => {
     { tags: ["hosted-model", "tool", "tool-call"], metadata: { model: "zai-glm-5-2" } },
     () =>
       Effect.gen(function* () {
-        const response = yield* LLMClient.generate(
+        const response = yield* generateResponse(
           ai.request({
             model: configure({ apiKey }).model("zai-glm-5-2"),
             system: "Call lookup_weather exactly once with Paris.",
@@ -158,7 +158,7 @@ describe("Mistral hosted GLM recorded", () => {
           }),
         )
 
-        expect(response.finishReason.normalized).toBe("tool-calls")
+        expect(response.finish.reason).toBe("tool-calls")
         expect(response.toolCalls).toMatchObject([{ name: "lookup_weather", input: { city: "Paris" } }])
         expect(response.events.filter(LLMEvent.is.toolInputStart)).toHaveLength(1)
         expect(response.events.filter(LLMEvent.is.toolInputDelta).length).toBeGreaterThan(0)

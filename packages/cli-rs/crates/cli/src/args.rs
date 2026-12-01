@@ -15,6 +15,9 @@ pub struct Spec {
     pub commands: &'static [Spec],
     /// `Command.unlisted`: still parses, but stays out of its parent's help, completions, typo suggestions and wizard.
     pub hidden: bool,
+    /// opencode-native's own subcommand, which the TypeScript CLI does not have: the tests that hold the table,
+    /// help, wizard and completions to TypeScript's leave it out (as `Flag::own` does; `F16-script-plugins`).
+    pub own: bool,
 }
 
 pub enum Param {
@@ -169,11 +172,15 @@ impl Kind {
 
 impl Spec {
     const fn new(name: &'static str, description: &'static str) -> Spec {
-        Spec { name, alias: None, description, globals: &[], params: &[], commands: &[], hidden: false }
+        Spec { name, alias: None, description, globals: &[], params: &[], commands: &[], hidden: false, own: false }
     }
 
     const fn hidden(self) -> Spec {
         Spec { hidden: true, ..self }
+    }
+
+    const fn own(self) -> Spec {
+        Spec { own: true, ..self }
     }
 
     const fn alias(self, alias: &'static str) -> Spec {
@@ -281,7 +288,8 @@ const DANGEROUSLY: Param = Param::Flag(boolean("dangerously-skip-permissions", "
 const CONTINUE: Param = Param::Flag(boolean("continue", "Continue the last session").alias(&["c"]));
 const SESSION: Param = Param::Flag(string("session", SESSION_TEXT).alias(&["s"]));
 const PROMPT: Param = Param::Flag(string("prompt", "Prompt to use"));
-const NO_PLUGINS: Param = Param::Flag(boolean("no-plugins", "Start with no external plugins (Luau, TypeScript)").own());
+const NO_PLUGINS: Param =
+    Param::Flag(boolean("no-plugins", "Start with no external plugins (script, TypeScript)").own());
 const AGENT: Param = Param::Flag(string("agent", "Agent to use"));
 const FORMAT: Param = Param::Flag(
     choice("format", "Output format", OutputFormat::CHOICES).count(Count::Default(Default::Text("default"))),
@@ -398,6 +406,12 @@ pub static ROOT: Spec = Spec::new("opencode", "OpenCode command line interface")
                 .params(&[Param::Arg(optional("target", "Configured package target; omit to update all outdated plugins"))]),
             Spec::new("remove", "Remove a plugin from global configuration")
                 .params(&[Param::Arg(arg("package", "configured package specifier"))]),
+            Spec::new("types", "Write or print TypeScript types for script plugins")
+                .own()
+                .params(&[Param::Arg(optional(
+                    "dir",
+                    "Plugin directory to write opencode-plugin.d.ts and psychoscript.d.ts into; omit to print to stdout",
+                ))]),
         ]),
         Spec::new("models", "List all available models").globals(SERVER_FLAGS),
         Spec::new("stats", "Show shareable usage statistics").globals(SERVER_FLAGS).params(&[
@@ -782,9 +796,10 @@ pub struct PluginArgs {
 pub enum PluginCommand {
     List,
     Add,
-    Check,
+    Check { target: Option<String> },
     Update,
     Remove,
+    Types { dir: Option<String> },
 }
 
 #[derive(Debug)]
@@ -1051,8 +1066,9 @@ fn command(path: &[&str], v: &mut Values) -> Option<Command> {
                 [] => None,
                 ["list"] => Some(PluginCommand::List),
                 ["add"] => Some(PluginCommand::Add),
-                ["check"] => Some(PluginCommand::Check),
+                ["check"] => Some(PluginCommand::Check { target: v.string("target") }),
                 ["update"] => Some(PluginCommand::Update),
+                ["types"] => Some(PluginCommand::Types { dir: v.string("dir") }),
                 _ => Some(PluginCommand::Remove),
             },
         }),

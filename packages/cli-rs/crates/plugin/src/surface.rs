@@ -276,7 +276,9 @@ pub(crate) struct Surface {
     fail: Fail,
     /// The slot it renders in; empty for a route.
     path: String,
-    slot_input: SlotInput,
+    slot_input: RefCell<SlotInput>,
+    /// The slot it renders into, if it is a slot's, which the slots its view nests mount inside.
+    within: Option<crate::WeakSlot>,
     palette: bool,
     pub(crate) id: v2::MountId,
     /// The plugin's `layout` and scroll handler, what `layout` is told about, and what the behaviors hold.
@@ -299,7 +301,6 @@ pub(crate) struct Surface {
     /// the solve that gave it ([`behave`]): the first frame after a resize shows the view of the new size.
     sized: Cell<bool>,
     pub(crate) state: RefCell<State>,
-    live: RefCell<Option<Rc<slot::Live>>>,
     watch: RefCell<Option<Disposer>>,
     /// The host's [`Host::local_revision`] when the view last ran.
     revision: Cell<Option<u64>>,
@@ -610,7 +611,7 @@ impl Surface {
         plugin: Rc<str>,
         surface: &Place,
         (key, path): (&str, &str),
-        slot_input: &SlotInput,
+        (slot_input, within): (&SlotInput, Option<crate::WeakSlot>),
         alive: Rc<()>,
         viewer: Rc<dyn Viewer>,
         fail: Fail,
@@ -639,7 +640,8 @@ impl Surface {
             drawer: std::cell::OnceCell::new(),
             fail,
             path: path.to_owned(),
-            slot_input: slot_input.clone(),
+            slot_input: RefCell::new(slot_input.clone()),
+            within,
             palette: surface.palette,
             id,
             alive,
@@ -650,7 +652,6 @@ impl Surface {
             resized: Cell::new(0),
             sized: Cell::new(false),
             state: RefCell::default(),
-            live: RefCell::new(None),
             watch: RefCell::new(None),
             revision: Cell::new(host.local_revision()),
             viewed: RefCell::default(),
@@ -892,14 +893,10 @@ impl Surface {
 
     /// [`abi::interact::Event::Mount`] for this mount, with a slot surface's input.
     fn mount_event(&self, mounted: bool) -> abi::interact::Event {
-        let slot = (!self.path.is_empty()).then(|| abi::SlotInput {
-            session_id: self.slot_input.session_id.clone(),
-            prompt: self
-                .slot_input
-                .prompt
-                .as_ref()
-                .map(|prompt| abi::PromptInput { shell: prompt.shell, show_details: prompt.show_details }),
-            ..abi::SlotInput::default()
+        let slot = (!self.path.is_empty()).then(|| {
+            let mut slot = abi::SlotInput::default();
+            crate::node::take_input(&mut slot, &self.slot_input.borrow());
+            slot
         });
         abi::interact::Event::Mount { mount: self.id.clone(), mounted, slot }
     }
@@ -1006,12 +1003,7 @@ impl Surface {
         input.changed.local |= local;
         if !self.path.is_empty() {
             let slot = input.slot.get_or_insert_with(abi::SlotInput::default);
-            slot.session_id.clone_from(&self.slot_input.session_id);
-            slot.prompt = self
-                .slot_input
-                .prompt
-                .as_ref()
-                .map(|prompt| abi::PromptInput { shell: prompt.shell, show_details: prompt.show_details });
+            crate::node::take_input(slot, &self.slot_input.borrow());
             (slot.width, slot.height) = (width, height);
         }
         let owner = self.holder().unwrap_or_else(|| Owner::activation(&self.input.plugin, self.owner.clone()));
@@ -1144,15 +1136,10 @@ impl Surface {
         }
         limits::recharge(&self.plugin, limits::Kind::Content, 0, admitted);
         self.measures.retain(|handle| content.contains_key(handle));
-        let slots_changed = tree.slots_changed();
         drop(state);
         self.repaint(restyled);
         if let (Some(owner), Some(focused)) = (self.holder(), focused) {
             owner.restore_focus(host, focused.node.as_deref());
-        }
-        let live = self.live.borrow().clone();
-        if let (true, Some(live)) = (slots_changed, live) {
-            crate::settle(host, &live);
         }
         host.app().request_redraw();
         Ok(())
@@ -1179,16 +1166,15 @@ impl Surface {
     ) -> R {
         let owner = self.owner.clone();
         let act: Act = Rc::new(move |action| crate::node::act(&owner, action));
-        let slot = |parent: &View, path: &str| {
-            if self.path.is_empty() || !slot::PATHS.contains(&path) || !slot::contains(&self.path, path) {
-                log::warn!("surface {} cannot show slot {path}: it is not a slot inside its own", self.id.surface);
-                return None;
+        let slot = |path: &str| {
+            let within = self.within.as_ref().filter(|_| slot::PATHS.contains(&path));
+            match within.map(|within| within.mount(path, self.slot_input.borrow().clone())) {
+                Some(Ok(mounted)) => Some(crate::SlotMount(mounted)),
+                _ => {
+                    log::warn!("surface {} cannot show slot {path}: it is not a slot inside its own", self.id.surface);
+                    None
+                }
             }
-            let mounted = host.slot(parent, path, &self.slot_input)?;
-            if let Some(live) = mounted.live() {
-                *self.live.borrow_mut() = Some(live.clone());
-            }
-            Some(mounted)
         };
         let held = |handle: &ContentRef| content.get(handle).or_else(|| staged.given.get(handle));
         let source = |source: &Source| match source {
@@ -1393,6 +1379,14 @@ impl Shows for Surface {
 impl Claimed for Rc<Surface> {
     fn root(&self) -> View {
         self.root.clone()
+    }
+
+    /// It views again with the slot's new input, and keeps its mount.
+    fn set_input(&self, input: &SlotInput) -> bool {
+        let Some(host) = self.owner.upgrade() else { return false };
+        *self.slot_input.borrow_mut() = input.clone();
+        self.sync(&*host, &abi::Changed::everything());
+        true
     }
 
     fn sync(&self, host: &dyn Host, changed: &abi::Changed) {

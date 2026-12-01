@@ -2,9 +2,9 @@ import { expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, LLMEvent, Media, Message } from "../../src/effect.js"
 import { Meta } from "../../src/providers/meta.js"
-import { LLMClient } from "../../src/route.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
+import { generateResponse } from "../lib/response.js"
 
 const meta = Meta.configure({ apiKey: process.env.META_API_KEY ?? "fixture" })
 const modelID = "muse-image-1.0"
@@ -87,7 +87,7 @@ recorded.effect.with(
       expect(compiled.body.tools).toMatchObject([
         { type: "image_generation", reasoning_strength: "low", enable_web_search: false, size: "1024x1024" },
       ])
-      const first = yield* LLMClient.generate(request)
+      const first = yield* generateResponse(request)
       const image = first.events.filter(LLMEvent.is.toolResult).find((event) => event.name === "image_generation")
       expect(image?.providerExecuted).toBe(true)
       expect(structuredClone(image?.result)).toMatchObject({
@@ -107,13 +107,13 @@ recorded.effect.with(
         expect.arrayContaining([{ type: "image_generation_call", id: image?.id, status: "completed", result: null }]),
       )
       expect(JSON.stringify(replay.body.input)).not.toContain("data:image")
-      const second = yield* LLMClient.generate(next)
+      const second = yield* generateResponse(next)
       expect(
         second.events.some(
           (event) => LLMEvent.is.toolResult(event) && event.name === "image_generation" && event.providerExecuted,
         ),
       ).toBe(true)
-      expect(second.finishReason.normalized).toBe("stop")
+      expect(second.finish.reason).toBe("stop")
     }),
   240_000,
 )

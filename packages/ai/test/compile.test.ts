@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Ref, Schema } from "effect"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
-import { ai, Message, ToolCallPart, ToolDefinition, ToolNamespace } from "../src/effect.js"
+import { ai, Message, ToolCallPart, ToolDefinition, ToolNamespace, TextPart } from "../src/effect.js"
 import {
   AnthropicMessages,
   BedrockConverse,
@@ -331,8 +331,8 @@ describe("request option precedence", () => {
           .with({
             endpoint: { baseURL: "https://api.openai.test/v1/" },
             auth: Auth.bearer("fresh-key"),
-            headers: { "x-route": "route", "x-shared": "route" },
             http: {
+              headers: { "x-route": "route", "x-shared": "route" },
               body: { metadata: { route: true, shared: "route" }, value: "route" },
               query: { route: "1", shared: "route" },
             },
@@ -340,16 +340,19 @@ describe("request option precedence", () => {
           .model({
             id: "gpt-4o-mini",
             options: {
-              headers: { "x-model": "model", "x-shared": "model" },
               http: {
+                headers: { "x-model": "model", "x-shared": "model" },
                 body: { metadata: { model: true, shared: "model" }, value: "model" },
                 query: { model: "1", shared: "model" },
               },
             },
           }),
         prompt: "Say hello.",
-        headers: { "x-request": "request" },
-        http: { body: { metadata: { request: true }, value: null }, query: { request: "1" } },
+        http: {
+          headers: { "x-request": "request" },
+          body: { metadata: { request: true }, value: null },
+          query: { request: "1" },
+        },
       }),
     ).pipe(
       Effect.provide(
@@ -449,7 +452,7 @@ describe("request option precedence", () => {
         ),
       )
 
-      expect(response.text).toBe("hooked")
+      expect(Message.text(response.message)).toBe("hooked")
     }),
   )
 
@@ -486,7 +489,7 @@ describe("request option precedence", () => {
         ),
       )
 
-      expect(response.text).toBe("retried")
+      expect(Message.text(response.message)).toBe("retried")
       expect(yield* Ref.get(attempts)).toBe(2)
     }),
   )
@@ -525,7 +528,7 @@ describe("request option precedence", () => {
         messages: [
           Message.user("user \uDC00"),
           Message.assistant([
-            Message.text("assistant \uD800"),
+            TextPart.make("assistant \uD800"),
             ToolCallPart.make({ id: "call_1", name: "lookup", input: { query: "input \uDC00" } }),
           ]),
           Message.tool({ id: "call_1", name: "lookup", result: { output: "result \uD800" } }),
