@@ -947,7 +947,7 @@ describe("ShellTool", () => {
             const text = truncated.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
             const shell = JSON.parse(result.output.output)
             expect(text).toStartWith(
-              `{"exitCode":3,"outputPath":${JSON.stringify(shell.outputPath)},"wallTimeSeconds":${shell.wallTimeSeconds},"output":"`,
+              `{"exitCode":3,"fullOutputPath":${JSON.stringify(shell.fullOutputPath)},"wallTimeSeconds":${shell.wallTimeSeconds},"output":"`,
             )
           }),
         )
@@ -1011,7 +1011,7 @@ describe("ShellTool", () => {
             exitCode: null,
             shellID: expect.stringMatching(/^sh_/),
             pid: expect.any(Number),
-            outputPath: expect.any(String),
+            fullOutputPath: expect.any(String),
             wallTimeSeconds: expect.any(Number),
           })
           expect(timeouts.toSorted((a, b) => a - b)).toEqual([10, 600_000])
@@ -1463,8 +1463,8 @@ describe("ShellTool", () => {
                 truncated: true,
               })
               expect(settled.output).toEqual({
-                output: expect.stringContaining(`full output saved to ${settled.output.outputPath}]`),
-                outputPath: expect.any(String),
+                output: expect.stringContaining(`full output saved to ${settled.output.fullOutputPath}]`),
+                fullOutputPath: expect.any(String),
                 exitCode: 3,
                 wallTimeSeconds: expect.any(Number),
               })
@@ -1513,7 +1513,7 @@ describe("ShellTool", () => {
           expect(result.output).toEqual({
             shellID: id,
             pid: info.pid,
-            outputPath: info.file,
+            fullOutputPath: info.file,
             exitCode: null,
             output: expect.any(String),
             wallTimeSeconds: expect.any(Number),
