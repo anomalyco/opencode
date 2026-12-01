@@ -258,7 +258,11 @@ const authorize = (http: HttpClient.HttpClient, storage: Context["storage"]) =>
         if (error) {
           response
             .writeHead(400, { "Content-Type": "text/html" })
-            .end(OauthCallbackPage.error(error, { provider: name }))
+            .end(
+              url.searchParams.get("error") === "access_denied"
+                ? OauthCallbackPage.cancelled({ provider: name })
+                : OauthCallbackPage.error(error, { provider: name }),
+            )
           Deferred.doneUnsafe(callback, Exit.fail(new Error(error)))
           return
         }
