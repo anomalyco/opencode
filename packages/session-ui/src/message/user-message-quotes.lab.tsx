@@ -655,7 +655,7 @@ function Page(props: { args: Args; children: JSX.Element }) {
     >
       <style>{STORY_CSS}</style>
       <section
-        class="flex min-h-full w-max min-w-full flex-col gap-10 p-6"
+        class="flex min-h-full w-max min-w-full shrink-0 flex-col gap-10 p-6"
         data-story-page
         data-story-touch={props.args.touch ? "" : undefined}
         data-color-scheme={props.args.scheme === "lab" ? undefined : props.args.scheme}
