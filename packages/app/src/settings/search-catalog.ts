@@ -325,6 +325,13 @@ export const serverSettings: Entry<SettingsServerTab | "servers">[] = [
     description: "settings.general.row.shell.description",
     keywords: "bash zsh powershell",
   },
+  {
+    tab: "servers",
+    label: "settings.server.row.compaction.title",
+    target: "settings-compaction",
+    description: "settings.server.row.compaction.description",
+    keywords: "compact context window summary buffer tokens",
+  },
 ]
 
 export const projectSettings: Entry<SettingsProjectTab>[] = [

@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, onMount, untrack, type Accessor } from "solid-js"
-import type { ConfigShellOption } from "@opencode/client/promise"
+import type { ConfigEntry, ConfigShellOption } from "@opencode/client/promise"
 import type { ColorScheme } from "@opencode/ui/theme/context"
 import { useTheme } from "@opencode/ui/theme/context"
 import {
@@ -18,7 +18,7 @@ import {
 import { usePlatform } from "@/runtime/platform/platform"
 import { desktopZoomLevels, type DesktopZoomLevel } from "@/shell/commands/desktop-menu"
 import { playSoundById, SOUND_OPTIONS } from "@/shell/notifications/sound"
-import { createSoundPreviewController } from "./behavior"
+import { createCompactionOptions, createSoundPreviewController } from "./behavior"
 import { ServerConnection } from "@/runtime/server/registry"
 import { useServerCtx } from "@/runtime/server/runtime"
 import { useLanguage } from "@/runtime/i18n/language"
@@ -112,29 +112,15 @@ export function createServerShellController(server: Accessor<ServerConnection.An
         context.sdk.api.config.shells().catch(() => []),
       ])
 
-      const boundary = entries.findIndex((entry) => entry.type === "directory")
-      const global = boundary === -1 ? entries : entries.slice(0, boundary)
-
       return {
         meta: shells,
-        value:
-          global
-            .flatMap((entry) => (entry.type === "document" && entry.info.shell !== undefined ? [entry.info.shell] : []))
-            .at(-1) ?? "",
+        value: globalConfig(entries).findLast((info) => info.shell !== undefined)?.shell ?? "",
       }
     },
     write: async (value, context) => {
       await context.sdk.api.experimental.config.update({ shell: value || null })
     },
-    onError: (failure) =>
-      showToast({
-        variant: "error",
-        title: language.t("common.requestFailed"),
-        description:
-          failure.kind === "timeout"
-            ? language.t("home.sessions.load.timeout")
-            : failure.message || language.t("common.requestFailed"),
-      }),
+    onError: (failure) => notifyServerSettingFailure(language, failure),
   })
 
   return {
@@ -142,6 +128,67 @@ export function createServerShellController(server: Accessor<ServerConnection.An
     current: setting.value,
     select: setting.select,
   }
+}
+
+export function createServerCompactionController(server: Accessor<ServerConnection.Any>) {
+  const language = useLanguage()
+
+  const setting = createOptimisticSetting({
+    source: useServerCtx(server),
+    initial: null,
+    initialMeta: undefined,
+    load: async (context) => ({
+      meta: undefined,
+      value:
+        globalConfig(await context.sdk.api.config.get()).findLast((info) => info.compaction?.buffer !== undefined)
+          ?.compaction?.buffer ?? null,
+    }),
+    write: async (value, context) => {
+      await context.sdk.api.experimental.config.update({ compaction: { buffer: value } })
+    },
+    onError: (failure) => notifyServerSettingFailure(language, failure),
+  })
+
+  const options = createMemo(() => createCompactionOptions(setting.value()))
+
+  return {
+    options,
+    current: () => options().find((option) => option.value === setting.value()),
+    // Options name how full the context gets, while config stores the room kept free.
+    label: (option: CompactionSelectOption) => {
+      if (option.value === null) return language.t("settings.server.row.compaction.default")
+
+      if (typeof option.value === "number")
+        return language.plural("settings.server.row.compaction.tokens", option.value, {
+          tokens: new Intl.NumberFormat(language.intl()).format(option.value),
+        })
+
+      return new Intl.NumberFormat(language.intl(), { style: "percent", maximumFractionDigits: 2 }).format(
+        (100 - parseFloat(option.value)) / 100,
+      )
+    },
+    select: (option: CompactionSelectOption) => setting.select(option.value),
+  }
+}
+
+// Documents before the first directory entry are the server's global config, lowest to highest priority.
+function globalConfig(entries: readonly ConfigEntry[]) {
+  const boundary = entries.findIndex((entry) => entry.type === "directory")
+
+  return (boundary === -1 ? entries : entries.slice(0, boundary)).flatMap((entry) =>
+    entry.type === "document" ? [entry.info] : [],
+  )
+}
+
+function notifyServerSettingFailure(language: ReturnType<typeof useLanguage>, failure: SettingWriteFailure) {
+  showToast({
+    variant: "error",
+    title: language.t("common.requestFailed"),
+    description:
+      failure.kind === "timeout"
+        ? language.t("home.sessions.load.timeout")
+        : failure.message || language.t("common.requestFailed"),
+  })
 }
 
 export function createAppearanceSettingsController() {
@@ -264,7 +311,11 @@ export function createSoundSettingsController() {
   }
 }
 
+type CompactionSelectOption = ReturnType<typeof createCompactionOptions>[number]
+
 export type ShellSettingsController = ReturnType<typeof createServerShellController>
+
+export type CompactionSettingsController = ReturnType<typeof createServerCompactionController>
 
 export type AppearanceSettingsController = ReturnType<typeof createAppearanceSettingsController>
 

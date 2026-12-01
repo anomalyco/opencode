@@ -1173,6 +1173,12 @@ export const dict = {
   "settings.servers.description": "Manage server connections",
   "settings.server.description": "Manage this server’s connection and preferences",
   "settings.server.section.connection": "Connection",
+  "settings.server.row.compaction.title": "Auto-compaction threshold",
+  "settings.server.row.compaction.description":
+    "Compact the conversation automatically once the context window is this full",
+  "settings.server.row.compaction.default": "Default",
+  "settings.server.row.compaction.tokens.one": "{{tokens}} token free",
+  "settings.server.row.compaction.tokens.other": "{{tokens}} tokens free",
   "settings.server.switcher.label": "Server",
   "settings.server.switcher.unreachable": "Unreachable",
   "settings.server.switcher.manage": "Manage servers…",
