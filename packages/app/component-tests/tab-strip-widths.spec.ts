@@ -1,12 +1,12 @@
 import type { Page } from "@playwright/test"
-import { expect, sourceURL, story } from "../../stories/playwright/story"
+import { expect, sourceURL, test } from "../../lab/playwright/test"
 
 const fixture = sourceURL(new URL("./tab-strip-widths.fixture.tsx", import.meta.url))
 
 const long = (name: string) => `a-file-name-long-enough-to-truncate-${name}.md`
 
-story.beforeEach(async ({ mount }) => {
-  // Any story loads the app's styles; the fixture mounts the strip beside it.
+test.beforeEach(async ({ mount }) => {
+  // Any page loads the app's styles; the fixture mounts the strip beside it.
   await mount("ui-line-comment--editor")
 })
 
@@ -49,7 +49,7 @@ const hold = (page: Page) => strip(page).evaluate((el) => el.style.paddingInline
 const tabWidth = async (page: Page, title: string) =>
   (await strip(page).locator(`[data-pane-tab="${title}"]`).boundingBox())!.width
 
-story(
+test(
   "a mouse close keeps the next close button under the pointer until the pointer leaves the strip",
   async ({ page }) => {
     const titles = [long("alpha"), "a.md", long("beta"), long("gamma"), "b.md", long("delta")]
@@ -84,7 +84,7 @@ story(
   },
 )
 
-story("a middle click close holds the strip, and resizing the strip releases it", async ({ page }) => {
+test("a middle click close holds the strip, and resizing the strip releases it", async ({ page }) => {
   const titles = [long("alpha"), long("beta"), long("gamma"), long("delta")]
   await mountStrip(page, { titles, width: 700 })
   const width = await tabWidth(page, long("gamma"))
@@ -104,7 +104,7 @@ story("a middle click close holds the strip, and resizing the strip releases it"
   expect(await hold(page)).toBe("")
 })
 
-story("closing from the keyboard, or a middle click that closes nothing, resizes the tabs", async ({ page }) => {
+test("closing from the keyboard, or a middle click that closes nothing, resizes the tabs", async ({ page }) => {
   const titles = [long("alpha"), "pinned.md", long("beta"), long("gamma")]
   await mountStrip(page, { titles, width: 700 })
   const width = await tabWidth(page, long("gamma"))
@@ -123,7 +123,7 @@ story("closing from the keyboard, or a middle click that closes nothing, resizes
   await expect.poll(() => tabWidth(page, long("gamma"))).toBeGreaterThan(next + 1)
 })
 
-story("in a right-to-left strip the next close button slides under the pointer", async ({ page }) => {
+test("in a right-to-left strip the next close button slides under the pointer", async ({ page }) => {
   const titles = [long("alpha"), long("beta"), long("gamma"), long("delta")]
   await mountStrip(page, { titles, width: 700, dir: "rtl" })
 
@@ -133,7 +133,7 @@ story("in a right-to-left strip the next close button slides under the pointer",
   await expect.poll(() => under(page, middle)).toBe(long("gamma"))
 })
 
-story(
+test(
   "an overflowing strip is never held, so closing its last tab keeps the other tabs at their width",
   async ({ page }) => {
     const titles = Array.from({ length: 8 }, (_, index) => long(String(index)))
@@ -150,10 +150,10 @@ story(
   },
 )
 
-story.describe("touch", () => {
-  story.use({ hasTouch: true })
+test.describe("touch", () => {
+  test.use({ hasTouch: true })
 
-  story("a tap on a close button never holds the strip", async ({ page }) => {
+  test("a tap on a close button never holds the strip", async ({ page }) => {
     const titles = [long("alpha"), long("beta"), long("gamma"), long("delta")]
     await mountStrip(page, { titles, width: 700 })
     const width = await tabWidth(page, long("gamma"))
