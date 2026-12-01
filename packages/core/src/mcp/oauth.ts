@@ -516,7 +516,9 @@ export const authorize = (input: {
         response
           .writeHead(400, { "Content-Type": "text/html" })
           .end(
-            failure === "authorization_error" && url.searchParams.get("error") === "access_denied"
+            failure === "authorization_error" &&
+              url.searchParams.get("state") === state &&
+              url.searchParams.get("error") === "access_denied"
               ? OauthCallbackPage.cancelled({ provider: input.name })
               : OauthCallbackPage.error(reason, { provider: input.name }),
           )

@@ -146,7 +146,7 @@ const signIn = (app: App.Info, active: () => Credential.OAuth | undefined, stora
             response
               .writeHead(400, { "Content-Type": "text/html" })
               .end(
-                url.searchParams.get("error") === "access_denied"
+                url.searchParams.get("state") === state && url.searchParams.get("error") === "access_denied"
                   ? OauthCallbackPage.cancelled({ provider: "ChatGPT" })
                   : OauthCallbackPage.error(error, { provider: "ChatGPT" }),
               )
