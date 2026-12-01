@@ -98,6 +98,8 @@ export function ToolDisplay(
   )
 
   const codeAction = () => {
+    if (!local.flattenCodeMode) return undefined
+
     const source = local.sourceExecute
 
     if (toolProps.tool === "execute" && !scriptError()) return undefined

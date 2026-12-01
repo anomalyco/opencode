@@ -435,7 +435,11 @@ function GroupItem(props: {
       <Match when={tool().state.status !== "error" && ["glob", "grep", "list"].includes(name())}>
         <SearchItem
           tool={tool()}
-          action={canViewExecuteCode(sourceExecute()) ? <ExecuteCodeAction tool={sourceExecute()!} /> : undefined}
+          action={
+            props.flattenCodeMode && canViewExecuteCode(sourceExecute()) ? (
+              <ExecuteCodeAction tool={sourceExecute()!} />
+            ) : undefined
+          }
         />
       </Match>
       <Match when={props.tools.length > 1 && props.tools.every(loadsSkill)}>

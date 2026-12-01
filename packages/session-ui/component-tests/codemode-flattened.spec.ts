@@ -65,6 +65,18 @@ story.describe("New timeline flattened Code Mode", () => {
     await expect(dialog).toBeVisible()
     await expect(dialog).toContainText("bun test src/client/config.test.ts")
     await expect(dialog).toContainText("3 pass, 0 fail")
+
+    // With flattenCodeMode off and full_codemode off, flattened rows do not render the hover </> button.
+    await root
+      .page()
+      .goto(
+        `${origin}/?id=codemode-flattened-scenarios--scenarios&scenario=builtins&preset=everything&flag=off&flatten=off`,
+      )
+    await root.page().waitForSelector('[data-component="session-timeline"]')
+    await expect(
+      timeline.locator('[data-component="tool-part-wrapper"][data-timeline-part-id="exec_builtins_2:call:2"]'),
+    ).toHaveCount(1)
+    await expect(timeline.locator('[data-slot="basic-tool-action"]')).toHaveCount(0)
   })
 
   story("renders MCP namespace chips grouped in Compact and separate in Everything", async ({ mount }) => {
