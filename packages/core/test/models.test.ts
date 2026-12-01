@@ -7,6 +7,7 @@ import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNodePlatform } from "@opencode/util/effect/app-node-platform"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Bus } from "@opencode/core/bus"
+import { Flag } from "@opencode/core/flag"
 import { KV } from "@opencode/core/kv"
 import { Location } from "@opencode/core/location"
 import { Model } from "@opencode/core/model"
@@ -209,6 +210,15 @@ const makeMockKV = (cache: MockCache, failWrite = false) =>
       ? () => Effect.die(new Error('Failed query: insert into "kv"'))
       : (key, value) => Effect.sync(() => cache.values.set(key, value)).pipe(Effect.asVoid),
     remove: (key) => Effect.sync(() => cache.values.delete(key)).pipe(Effect.asVoid),
+    scan: (options) =>
+      Effect.sync(() => {
+        const entries = [...cache.values.entries()]
+          .filter(([key]) => key.startsWith(options.prefix) && (!options.after || key > options.after))
+          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+          .slice(0, options.limit ?? 100)
+          .map(([key, value]) => ({ key, value }))
+        return { entries }
+      }),
   })
 
 const buildLayer = (
@@ -1611,6 +1621,358 @@ describe("ModelsDev Service", () => {
         expect((yield* Ref.get(state)).calls.map((call) => call.ifNoneMatch)).toEqual([undefined])
         expect(yield* svc.get()).toEqual(fixture2Snapshot)
       }).pipe(Effect.provide(buildLayer(state, cache)))
+    }),
+  )
+})
+
+describe("ModelsDev Service (sparse)", () => {
+  const sparsePrefix = "models-dev:v5"
+  const sparseIndexKey = `${sparsePrefix}:index`
+  const sparseMetaKey = `${sparsePrefix}:index:meta`
+
+  type ProviderSource = {
+    id: string
+    name: string
+    env: string[]
+    models: Record<string, ReturnType<typeof sourceModel>>
+  }
+
+  const makeSparseServer = (
+    initialProviders: Record<string, ProviderSource>,
+    options: { indexEtag?: string; index404?: boolean; emptyIndex?: boolean } = {},
+  ) => {
+    const providers = { ...initialProviders }
+    let indexEtag = options.indexEtag ?? 'W/"idx-1"'
+    let index304 = false
+    let index404 = options.index404 ?? false
+    let emptyIndex = options.emptyIndex ?? false
+    const shardEtags = new Map<string, string>()
+    const calls: Array<{ url: string; ifNoneMatch?: string }> = []
+
+    const buildIndex = () => {
+      if (emptyIndex) return JSON.stringify({ version: 1, providers: {} })
+      const entries: Record<string, unknown> = {}
+      for (const [id, provider] of Object.entries(providers)) {
+        const json = JSON.stringify(provider)
+        const types = [...new Set(Object.values(provider.models).map((m) => String(m.type)))].sort()
+        entries[id] = {
+          id: provider.id,
+          name: provider.name,
+          env: provider.env,
+          hash: bodyDigest(json).slice(0, 16),
+          bytes: Buffer.byteLength(json, "utf8"),
+          model_count: Object.keys(provider.models).length,
+          types,
+        }
+      }
+      return JSON.stringify({ version: 1, providers: entries })
+    }
+
+    const client = HttpClient.make((request) =>
+      Effect.sync(() => {
+        const ifNoneMatch = request.headers["if-none-match"]
+        calls.push({ url: request.url, ifNoneMatch })
+        const url = new URL(request.url)
+        if (url.pathname === "/experimental/v2.0/index.json") {
+          if (index404) return HttpClientResponse.fromWeb(request, new Response(null, { status: 404 }))
+          if (index304 && ifNoneMatch === indexEtag) {
+            return HttpClientResponse.fromWeb(request, new Response(null, { status: 304, headers: { etag: indexEtag } }))
+          }
+          return HttpClientResponse.fromWeb(
+            request,
+            new Response(buildIndex(), { status: 200, headers: { etag: indexEtag } }),
+          )
+        }
+        const match = url.pathname.match(/^\/experimental\/v2\.0\/providers\/(.+)\.json$/)
+        if (match) {
+          const id = decodeURIComponent(match[1]!)
+          const provider = providers[id]
+          if (!provider) {
+            return HttpClientResponse.fromWeb(
+              request,
+              new Response(JSON.stringify({ error: "Provider not found" }), { status: 404 }),
+            )
+          }
+          const body = JSON.stringify(provider)
+          const hash = bodyDigest(body).slice(0, 16)
+          const etag = shardEtags.get(id) ?? `W/"${hash}"`
+          if (ifNoneMatch && ifNoneMatch === etag) {
+            return HttpClientResponse.fromWeb(request, new Response(null, { status: 304, headers: { etag } }))
+          }
+          return HttpClientResponse.fromWeb(request, new Response(body, { status: 200, headers: { etag } }))
+        }
+        if (url.pathname === "/experimental/v2.0/api.json") {
+          return HttpClientResponse.fromWeb(
+            request,
+            new Response(JSON.stringify(providers), { status: 200, headers: { etag: 'W/"monolith"' } }),
+          )
+        }
+        return HttpClientResponse.fromWeb(request, new Response(null, { status: 404 }))
+      }),
+    )
+
+    return {
+      client,
+      calls,
+      providers,
+      setIndexEtag: (etag: string) => (indexEtag = etag),
+      setIndex304: (value: boolean) => (index304 = value),
+      setEmptyIndex: (value: boolean) => (emptyIndex = value),
+    }
+  }
+
+  const buildSparseLayer = (
+    client: HttpClient.HttpClient,
+    cache: MockCache,
+    options: ModelsDev.Options = { fetch: true, poll: false, snapshot: true },
+    failWrite = false,
+  ) =>
+    Layer.fresh(
+      AppNodeBuilder.build(LayerNode.group([ModelsDev.node, Bus.node]), [
+        ModelsDev.node.replace(ModelsDev.configured(options)),
+        LayerNodePlatform.httpClient.replace(Layer.succeed(HttpClient.HttpClient, client)),
+        KV.node.replace(makeMockKV(cache, failWrite)),
+      ]),
+    ).pipe(Layer.provide(Layer.succeed(Flag.Overrides, "models_dev_sparse")))
+
+  it.effect("polls index.json, fetches only active changed shards, caches v5 rows, and removes legacy v4", () =>
+    Effect.gen(function* () {
+      const cache = makeCache()
+      writeCache(cache, fixture)
+      const anthropicV1: ProviderSource = {
+        id: "anthropic",
+        name: "Anthropic",
+        env: ["ANTHROPIC_API_KEY"],
+        models: { "claude-test-1": sourceModel("claude-test-1", { name: "Claude Test 1" }) },
+      }
+      const deepinfraV1: ProviderSource = {
+        id: "deepinfra",
+        name: "DeepInfra",
+        env: ["DEEPINFRA_API_KEY"],
+        models: { "di-1": sourceModel("di-1", { name: "DI 1" }) },
+      }
+      const server = makeSparseServer({ anthropic: anthropicV1, deepinfra: deepinfraV1 })
+
+      yield* Effect.gen(function* () {
+        const svc = yield* ModelsDev.Service
+        const bus = yield* Bus.Service
+        // Hydrate only anthropic before refresh; deepinfra stays inactive.
+        const anthropicID = Provider.ID.make("anthropic")
+        const initial = yield* svc.models!(new Set([anthropicID]), false)
+        expect(initial.get(anthropicID)?.length).toBeGreaterThan(0)
+        expect(server.calls).toEqual([])
+
+        // Refresh fetches index.json + ONLY active anthropic.json (not deepinfra.json).
+        yield* svc.refresh(true)
+        const paths = server.calls.map((call) => new URL(call.url).pathname)
+        expect(paths).toEqual(["/experimental/v2.0/index.json", "/experimental/v2.0/providers/anthropic.json"])
+        expect(cache.values.has(cacheKey)).toBe(false)
+        expect(cache.values.has(sparseIndexKey)).toBe(true)
+        expect(cache.values.has(`${sparsePrefix}:provider:anthropic`)).toBe(true)
+        expect(cache.values.has(`${sparsePrefix}:provider:deepinfra`)).toBe(false)
+
+        const updated = yield* svc.models!(new Set([anthropicID]), false)
+        expect(updated.get(anthropicID)?.map((m) => m.id)).toEqual([Model.ID.make("claude-test-1")])
+
+        const refreshedEvents: unknown[] = []
+        yield* bus.subscribe(ModelsDev.Event.Refreshed).pipe(
+          Stream.runForEach((event) => Effect.sync(() => refreshedEvents.push(event))),
+          Effect.forkScoped({ startImmediately: true }),
+        )
+
+        // 304 on index.json stays quiet: 0 shard fetches, 0 Refreshed events.
+        yield* svc.headers!(false)
+        server.calls.length = 0
+        server.setIndex304(true)
+        yield* TestClock.adjust("6 minutes")
+        yield* svc.refresh(false)
+        yield* Effect.yieldNow
+        expect(refreshedEvents).toEqual([])
+        expect(server.calls.map((c) => [new URL(c.url).pathname, c.ifNoneMatch])).toEqual([
+          ["/experimental/v2.0/index.json", 'W/"idx-1"'],
+        ])
+
+        // Changing only inactive deepinfra updates v5:index without fetching deepinfra.json or publishing Refreshed.
+        server.calls.length = 0
+        server.setIndex304(false)
+        server.setIndexEtag('W/"idx-2"')
+        server.providers.deepinfra = {
+          ...deepinfraV1,
+          models: {
+            ...deepinfraV1.models,
+            "di-2": sourceModel("di-2", { name: "DI 2" }),
+          },
+        }
+        yield* TestClock.adjust("6 minutes")
+        yield* svc.refresh(false)
+        yield* Effect.yieldNow
+        expect(refreshedEvents).toEqual([])
+        expect(server.calls.map((c) => new URL(c.url).pathname)).toEqual(["/experimental/v2.0/index.json"])
+        expect(cache.values.has(`${sparsePrefix}:provider:deepinfra`)).toBe(false)
+
+        // When deepinfra later becomes active, models() fetches ONLY deepinfra.json on demand.
+        server.calls.length = 0
+        const deepinfraID = Provider.ID.make("deepinfra")
+        const diModels = yield* svc.models!(new Set([deepinfraID]), false)
+        expect(diModels.get(deepinfraID)?.map((m) => m.id).sort()).toEqual([
+          Model.ID.make("di-1"),
+          Model.ID.make("di-2"),
+        ])
+        expect(server.calls.map((c) => new URL(c.url).pathname)).toEqual(["/experimental/v2.0/providers/deepinfra.json"])
+      }).pipe(Effect.provide(buildSparseLayer(server.client, cache)))
+
+      // Warm boot reuses cached v5 index + per-provider shards with zero HTTP calls.
+      server.calls.length = 0
+      yield* Effect.gen(function* () {
+        const svc = yield* ModelsDev.Service
+        const anthropicID = Provider.ID.make("anthropic")
+        const loaded = yield* svc.models!(new Set([anthropicID]), false)
+        expect(loaded.get(anthropicID)?.map((m) => m.id)).toEqual([Model.ID.make("claude-test-1")])
+        expect(server.calls).toEqual([])
+      }).pipe(Effect.provide(buildSparseLayer(server.client, cache)))
+    }),
+  )
+
+  it.effect("discovers brand-new providers and updates OpenAI subscriptions from hidden shards", () =>
+    Effect.gen(function* () {
+      const cache = makeCache()
+      const server = makeSparseServer({
+        openai: {
+          id: "openai",
+          name: "OpenAI",
+          env: ["OPENAI_API_KEY"],
+          models: { "gpt-new": sourceModel("gpt-new", { name: "GPT New" }) },
+        },
+        "openai-codex": {
+          id: "openai-codex",
+          name: "OpenAI Codex",
+          env: ["CHATGPT_ACCESS_TOKEN"],
+          models: { "gpt-codex-9": sourceModel("gpt-codex-9", { name: "GPT Codex 9" }) },
+        },
+        newcloud: {
+          id: "newcloud",
+          name: "NewCloud",
+          env: ["NEWCLOUD_API_KEY"],
+          models: { "nc-1": sourceModel("nc-1", { name: "NC 1" }) },
+        },
+      })
+
+      yield* Effect.gen(function* () {
+        const svc = yield* ModelsDev.Service
+        yield* svc.refresh(true)
+        const headers = yield* svc.headers!(false)
+        const ids = headers.map((header) => header.info.id)
+        expect(ids).toContain(Provider.ID.make("newcloud"))
+        expect(ids).not.toContain(Provider.ID.make("openai-codex"))
+        const openai = headers.find((header) => header.info.id === Provider.ID.openai)
+        expect(openai?.subscriptions?.["openai-codex"]).toEqual(["gpt-codex-9"])
+      }).pipe(Effect.provide(buildSparseLayer(server.client, cache)))
+    }),
+  )
+
+  it.effect("falls back to monolith api.json when mirror returns 404 for index.json", () =>
+    Effect.gen(function* () {
+      const cache = makeCache()
+      const server = makeSparseServer(
+        {
+          acme: {
+            id: "acme",
+            name: "Acme",
+            env: ["ACME_API_KEY"],
+            models: { "acme-1": sourceModel("acme-1", { name: "Acme One" }) },
+          },
+        },
+        { index404: true },
+      )
+
+      yield* Effect.gen(function* () {
+        const svc = yield* ModelsDev.Service
+        yield* svc.refresh(true)
+        const all = yield* svc.get(false)
+        expect(all.map((snapshot) => snapshot.info.id)).toEqual([Provider.ID.make("acme")])
+        expect(server.calls.map((c) => new URL(c.url).pathname)).toEqual([
+          "/experimental/v2.0/index.json",
+          "/experimental/v2.0/api.json",
+        ])
+      }).pipe(Effect.provide(buildSparseLayer(server.client, cache, { url: "https://mirror.example", fetch: true, poll: false, snapshot: false })))
+    }),
+  )
+
+  it.effect("ignores empty index.json and survives KV write failures", () =>
+    Effect.gen(function* () {
+      const cache = makeCache()
+      const server = makeSparseServer(
+        {
+          anthropic: {
+            id: "anthropic",
+            name: "Anthropic",
+            env: ["ANTHROPIC_API_KEY"],
+            models: { "claude-mem": sourceModel("claude-mem", { name: "Claude Mem" }) },
+          },
+        },
+        { emptyIndex: true },
+      )
+
+      yield* Effect.gen(function* () {
+        const svc = yield* ModelsDev.Service
+        const anthropicID = Provider.ID.make("anthropic")
+        yield* svc.models!(new Set([anthropicID]), false)
+        yield* svc.refresh(true)
+        // Empty index was ignored, so bundled anthropic remains intact.
+        expect((yield* svc.models!(new Set([anthropicID]), false)).get(anthropicID)?.length).toBeGreaterThan(0)
+
+        // Valid index succeeds in memory even when KV writes fail.
+        server.setEmptyIndex(false)
+        yield* svc.refresh(true)
+        expect((yield* svc.models!(new Set([anthropicID]), false)).get(anthropicID)?.map((m) => m.id)).toEqual([
+          Model.ID.make("claude-mem"),
+        ])
+        expect(cache.values.size).toBe(0)
+      }).pipe(Effect.provide(buildSparseLayer(server.client, cache, { fetch: true, poll: false, snapshot: true }, true)))
+    }),
+  )
+
+  it.effect("refreshProvider() fetches a single shard in 1 request, enforces cooldown, and respects fetch: false", () =>
+    Effect.gen(function* () {
+      const cache = makeCache()
+      const server = makeSparseServer({
+        anthropic: {
+          id: "anthropic",
+          name: "Anthropic",
+          env: ["ANTHROPIC_API_KEY"],
+          models: { "claude-launch": sourceModel("claude-launch", { name: "Claude Launch" }) },
+        },
+      })
+
+      // Respects fetch: false when force is not set.
+      yield* Effect.gen(function* () {
+        const svc = yield* ModelsDev.Service
+        expect(yield* svc.refreshProvider!(Provider.ID.make("anthropic"))).toBe(false)
+        expect(server.calls).toEqual([])
+      }).pipe(Effect.provide(buildSparseLayer(server.client, cache, { fetch: false, poll: false, snapshot: true })))
+
+      // With fetch: true, fetches ONLY anthropic.json (1 request), updates models, and throttles repeats.
+      yield* Effect.gen(function* () {
+        const svc = yield* ModelsDev.Service
+        const anthropicID = Provider.ID.make("anthropic")
+        const changed = yield* svc.refreshProvider!(anthropicID)
+        expect(changed).toBe(true)
+        expect(server.calls.map((c) => new URL(c.url).pathname)).toEqual(["/experimental/v2.0/providers/anthropic.json"])
+        const loaded = yield* svc.models!(new Set([anthropicID]), false)
+        expect(loaded.get(anthropicID)?.map((m) => m.id)).toEqual([Model.ID.make("claude-launch")])
+
+        // Within 60s cooldown -> no HTTP call.
+        server.calls.length = 0
+        expect(yield* svc.refreshProvider!(anthropicID)).toBe(false)
+        expect(server.calls).toEqual([])
+
+        // After 60s -> revalidates with ETag and gets 304 -> returns false.
+        yield* TestClock.adjust("61 seconds")
+        expect(yield* svc.refreshProvider!(anthropicID)).toBe(false)
+        expect(server.calls).toHaveLength(1)
+        expect(server.calls[0]?.ifNoneMatch).toBeDefined()
+        expect(cache.values.has(sparseMetaKey)).toBe(false)
+      }).pipe(Effect.provide(buildSparseLayer(server.client, cache, { fetch: true, poll: false, snapshot: true })))
     }),
   )
 })

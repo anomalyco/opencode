@@ -519,6 +519,10 @@ export const layer = Layer.effect(
     const integrations = yield* Integration.Service
     const npm = yield* Npm.Service
     const aisdk = yield* AISDK.Service
+    const refreshOnMiss = Effect.fnUntraced(function* (providerID: Provider.ID) {
+      if (!Object.hasOwn(providers, "refresh") || !providers.refresh) return false
+      return yield* providers.refresh(providerID)
+    })
     const dependencies: Dependencies = {
       loadPackage: (specifier) => Provider.loadPackage(specifier, npm),
       loadAISDK: (model) => aisdk.model(model),
@@ -563,14 +567,17 @@ export const layer = Layer.effect(
         chunkTimeout: Provider.timeout(provider?.settings?.chunkTimeout),
       }
     })
+    const findMedia = (ref: Ref, type: Model.Type) =>
+      models
+        .available([type])
+        .pipe(Effect.map((list) => list.find((model) => model.providerID === ref.providerID && model.id === ref.id)))
     const loadMedia = Effect.fnUntraced(function* <Runtime>(
       ref: Ref,
       type: Model.Type,
       is: (value: unknown) => value is Runtime,
     ) {
-      const info = (yield* models.available([type])).find(
-        (model) => model.providerID === ref.providerID && model.id === ref.id,
-      )
+      const initial = yield* findMedia(ref, type)
+      const info = initial ?? ((yield* refreshOnMiss(ref.providerID)) ? yield* findMedia(ref, type) : undefined)
       if (!info) return undefined
       const { provider, credential, runtimeInfo } = yield* prepare(info, ref.variant)
       // Same no-key rule as chat in `load`. A built image or decision model can't have its auth swapped like chat,
@@ -594,9 +601,18 @@ export const layer = Layer.effect(
     })
     return Service.of({
       resolve: Effect.fn("ModelResolver.resolve")(function* (requested) {
-        const selected = requested ? yield* models.get(requested.providerID, requested.id) : yield* fallback()
+        if (!requested) {
+          const selected = yield* fallback()
+          return selected ? yield* load(selected) : undefined
+        }
+        const initial = yield* models.get(requested.providerID, requested.id)
+        const selected =
+          initial ??
+          ((yield* refreshOnMiss(requested.providerID))
+            ? yield* models.get(requested.providerID, requested.id)
+            : undefined)
         if (!selected) return undefined
-        return yield* load(selected, requested?.variant)
+        return yield* load(selected, requested.variant)
       }),
       fallback,
       resolveModel: load,

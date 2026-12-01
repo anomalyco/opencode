@@ -322,6 +322,8 @@ export type Definition = {
 
 export type Hydrator = (ids: ReadonlySet<ID>) => Effect.Effect<boolean>
 
+export type Refresher = (id: ID) => Effect.Effect<boolean>
+
 export interface Editor {
   readonly list: () => readonly Definition[]
   readonly get: (providerID: ID) => Definition | undefined
@@ -331,6 +333,8 @@ export interface Editor {
     readonly sourceConnection?: IntegrationConnection.Info
     /** Populates models on demand when this provider becomes available or a transform reads its models. */
     readonly hydrate?: Hydrator
+    /** Refreshes a single provider's inventory on demand (e.g. after a model miss). */
+    readonly refresh?: Refresher
   }) => void
   readonly update: (providerID: ID, update: (provider: MutableInfo) => void) => void
   readonly remove: (providerID: ID) => void
@@ -353,6 +357,8 @@ export interface Interface extends State.Transformable<Editor> {
   readonly available: () => Effect.Effect<readonly Info[]>
   /** Internal definition/access snapshot; raw model inventories never cross the HTTP API. */
   readonly snapshot: () => Effect.Effect<Snapshot>
+  /** Refreshes a single available provider's models on demand. Returns true when updated. */
+  readonly refresh?: (providerID: ID) => Effect.Effect<boolean>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Provider") {}
@@ -423,6 +429,7 @@ type ProviderRecord = {
 type ProviderState = {
   readonly records: Map<ID, ProviderRecord>
   readonly hydrators: Map<ID, Hydrator>
+  readonly refreshers: Map<ID, Refresher>
   readonly touched: Set<ID>
   frozen: boolean
 }
@@ -438,12 +445,14 @@ const layer = Layer.effect(
       initial: () => ({
         records: new Map(),
         hydrators: new Map(),
+        refreshers: new Map(),
         touched: new Set(),
         frozen: false,
       }),
       editor: (current) => {
         const records = current.records
         const hydrators = current.hydrators
+        const refreshers = current.refreshers
         const touched = current.touched
         const maps = new WeakSet<ReadonlyMap<Model.ID, Model.Info>>()
         const models = new WeakSet<Model.Info>()
@@ -468,6 +477,8 @@ const layer = Layer.effect(
           get: (id) => records.get(id),
           add: (definition) => {
             const id = definition.info.id
+            if (definition.refresh) refreshers.set(id, definition.refresh)
+            if (!definition.refresh) refreshers.delete(id)
             if (definition.hydrate) {
               hydrators.set(id, definition.hydrate)
               touched.delete(id)
@@ -502,6 +513,7 @@ const layer = Layer.effect(
           remove: (id) => {
             records.delete(id)
             hydrators.delete(id)
+            refreshers.delete(id)
             touched.delete(id)
           },
           models: {
@@ -632,6 +644,16 @@ const layer = Layer.effect(
       ),
       available: Effect.fn("Provider.available")(() => snapshot().pipe(Effect.map((value) => value.providers))),
       snapshot,
+      refresh: Effect.fn("Provider.refresh")(function* (providerID) {
+        const snap = yield* snapshot()
+        if (!snap.available.some((record) => record.provider.id === providerID)) return false
+        const refresher = state.get().refreshers.get(providerID)
+        if (!refresher) return false
+        const updated = yield* refresher(providerID)
+        if (!updated) return false
+        yield* state.reload()
+        return true
+      }),
     })
   }),
 )

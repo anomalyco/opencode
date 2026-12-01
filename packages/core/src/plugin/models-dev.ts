@@ -46,18 +46,21 @@ export const ModelsDevPlugin = define({
       modelsDev.headers !== undefined &&
       modelsDev.models !== undefined
     const speeds = () => flags.current().model_speeds.enabled
+    const revision = () => (Object.hasOwn(modelsDev, "revision") && modelsDev.revision ? modelsDev.revision() : 0)
 
     // Filtering and definition indexes are shared across Locations. Only Model materialization
     // makes mutable copies, after provider configuration and access have been resolved.
     const state: {
       sparse: boolean
       speeds: boolean
+      revision: number
       headers: readonly ModelsDev.Header[]
       eager: readonly ModelsDev.Snapshot[]
-      hydrated: Map<Provider.ID, readonly Model.Info[]>
+      hydrated: Map<Provider.ID, { readonly revision: number; readonly models: readonly Model.Info[] }>
     } = {
       sparse: false,
       speeds: false,
+      revision: 0,
       headers: [],
       eager: [],
       hydrated: new Map(),
@@ -65,18 +68,28 @@ export const ModelsDevPlugin = define({
 
     const hydrateLock = Semaphore.makeUnsafe(1)
 
+    const refreshProvider: Provider.Refresher = (id) =>
+      Object.hasOwn(modelsDev, "refreshProvider") && modelsDev.refreshProvider
+        ? modelsDev.refreshProvider(id)
+        : Effect.succeed(false)
+
     const hydrate: Provider.Hydrator = (ids) =>
       hydrateLock.withPermit(
         Effect.gen(function* () {
           if (!state.sparse || !Object.hasOwn(modelsDev, "models") || !modelsDev.models) return false
+          const currentRevision = revision()
           const missing = new Set<Provider.ID>()
           for (const id of ids) {
-            if (!state.hydrated.has(id)) missing.add(id)
+            const existing = state.hydrated.get(id)
+            if (!existing || existing.revision !== currentRevision) missing.add(id)
           }
           if (missing.size === 0) return false
           const fetched = yield* modelsDev.models(missing, speeds())
           for (const id of missing) {
-            state.hydrated.set(id, filterModels(id, fetched.get(id) ?? []))
+            state.hydrated.set(id, {
+              revision: currentRevision,
+              models: filterModels(id, fetched.get(id) ?? []),
+            })
           }
           return true
         }),
@@ -84,21 +97,36 @@ export const ModelsDevPlugin = define({
 
     const load = Effect.fnUntraced(function* (refreshed = false) {
       const currentSpeeds = speeds()
+      const currentRevision = revision()
       if (isSparse() && modelsDev.headers && modelsDev.models) {
         const nextHeaders = filterHeaders(yield* modelsDev.headers(currentSpeeds))
-        if (!refreshed && state.sparse && nextHeaders === state.headers && currentSpeeds === state.speeds) return false
+        if (
+          !refreshed &&
+          state.sparse &&
+          nextHeaders === state.headers &&
+          currentSpeeds === state.speeds &&
+          currentRevision === state.revision
+        )
+          return false
         const existingIDs = new Set(state.hydrated.keys())
         const fetched = existingIDs.size > 0 ? yield* modelsDev.models(existingIDs, currentSpeeds) : new Map()
-        const nextHydrated = new Map<Provider.ID, readonly Model.Info[]>()
+        const nextHydrated = new Map<Provider.ID, { readonly revision: number; readonly models: readonly Model.Info[] }>()
         for (const id of existingIDs) {
-          nextHydrated.set(id, filterModels(id, fetched.get(id) ?? []))
+          nextHydrated.set(id, {
+            revision: currentRevision,
+            models: filterModels(id, fetched.get(id) ?? []),
+          })
         }
         const changed =
           !state.sparse ||
           nextHeaders !== state.headers ||
           currentSpeeds !== state.speeds ||
           !sameHydrated(state.hydrated, nextHydrated)
-        if (!changed) return false
+        state.revision = currentRevision
+        if (!changed) {
+          state.hydrated = nextHydrated
+          return false
+        }
         state.sparse = true
         state.speeds = currentSpeeds
         state.headers = nextHeaders
@@ -110,6 +138,7 @@ export const ModelsDevPlugin = define({
       if (!state.sparse && next === state.eager) return false
       state.sparse = false
       state.speeds = currentSpeeds
+      state.revision = currentRevision
       state.headers = next
       state.eager = next
       state.hydrated = new Map()
@@ -140,12 +169,15 @@ export const ModelsDevPlugin = define({
 
     yield* providers.transform((editor) => {
       if (state.sparse) {
+        const currentRevision = revision()
         for (const provider of state.headers) {
-          const models = state.hydrated.get(provider.info.id)
+          const entry = state.hydrated.get(provider.info.id)
+          const fresh = entry !== undefined && entry.revision === currentRevision
           editor.add({
             info: { ...provider.info, integrationID: Integration.ID.make(provider.info.id) },
-            models: models ?? [],
-            ...(models === undefined ? { hydrate } : {}),
+            models: entry?.models ?? [],
+            ...(!fresh ? { hydrate } : {}),
+            refresh: refreshProvider,
           })
         }
         return
@@ -228,12 +260,12 @@ function snapshots(data: readonly ModelsDev.Snapshot[]) {
 }
 
 function sameHydrated(
-  left: ReadonlyMap<Provider.ID, readonly Model.Info[]>,
-  right: ReadonlyMap<Provider.ID, readonly Model.Info[]>,
+  left: ReadonlyMap<Provider.ID, { readonly models: readonly Model.Info[] }>,
+  right: ReadonlyMap<Provider.ID, { readonly models: readonly Model.Info[] }>,
 ) {
   if (left.size !== right.size) return false
-  for (const [id, models] of left) {
-    if (right.get(id) !== models) return false
+  for (const [id, entry] of left) {
+    if (right.get(id)?.models !== entry.models) return false
   }
   return true
 }

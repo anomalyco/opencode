@@ -9,8 +9,11 @@ import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Bus } from "@opencode/core/bus"
 import { Flag } from "@opencode/core/flag"
 import { Location } from "@opencode/core/location"
+import { AISDK } from "@opencode/core/aisdk"
 import { Model } from "@opencode/core/model"
+import { ModelResolver } from "@opencode/core/model-resolver"
 import { ModelsDev } from "@opencode/core/models-dev"
+import { Npm } from "@opencode/util/npm"
 import { ModelsDevPlugin } from "@opencode/core/plugin/models-dev"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
@@ -1712,6 +1715,106 @@ describe("ModelsDevPlugin", () => {
       )
       expect(seenSpeeds.length).toBeGreaterThan(0)
       expect(seenSpeeds.every((value) => value === true)).toBe(true)
+    }),
+  )
+
+  isolated.effect("ModelResolver.resolve() refreshes a single connected provider on model miss and resolves immediately", () =>
+    Effect.gen(function* () {
+      const alphaID = Provider.ID.make("alpha")
+      const offlineID = Provider.ID.make("offline-only")
+      const oldModelID = Model.ID.make("alpha-1")
+      const launchModelID = Model.ID.make("alpha-launch")
+      let rev = 0
+      const refreshedIDs: Provider.ID[] = []
+      const makeModel = (id: Model.ID): Model.Info => ({
+        id,
+        modelID: id,
+        providerID: alphaID,
+        name: id,
+        capabilities: { tools: true, input: ["text"], output: ["text"] },
+        variants: [],
+        time: { released: Date.parse("2026-01-01") },
+        cost: [],
+        status: "active",
+        enabled: true,
+        limit: { context: 128_000, output: 16_000 },
+      })
+      const headers: readonly ModelsDev.Header[] = [
+        {
+          info: {
+            id: alphaID,
+            name: "Alpha",
+            activation: "enabled",
+            package: "@opencode/ai/providers/openai-compatible",
+            settings: { baseURL: "https://api.alpha.test/v1" },
+          },
+          environment: [],
+        },
+        {
+          info: {
+            id: offlineID,
+            name: "Offline Only",
+            activation: "auto",
+            package: "@opencode/ai/providers/openai-compatible",
+          },
+          environment: ["OFFLINE_ONLY_API_KEY"],
+        },
+      ]
+      const source = ModelsDev.Service.of({
+        get: () => Effect.die("unexpected eager get"),
+        headers: () => Effect.succeed(headers),
+        models: (ids) =>
+          Effect.sync(() => {
+            const out = new Map<Provider.ID, readonly Model.Info[]>()
+            if (ids.has(alphaID)) {
+              out.set(alphaID, rev === 0 ? [makeModel(oldModelID)] : [makeModel(oldModelID), makeModel(launchModelID)])
+            }
+            return out
+          }),
+        refresh: () => Effect.void,
+        refreshProvider: (id) =>
+          Effect.sync(() => {
+            refreshedIDs.push(id)
+            if (id !== alphaID || rev > 0) return false
+            rev++
+            return true
+          }),
+        revision: () => rev,
+      })
+
+      const loc = yield* owner
+      const sparseFlags = yield* Layer.build(Flag.testLayer([], { overrides: "models_dev_sparse" }))
+      yield* ModelsDevPlugin.effect(loc.host).pipe(
+        Effect.provideService(ModelsDev.Service, source),
+        Effect.provideService(Flag.Service, Context.get(sparseFlags, Flag.Service)),
+        Effect.provideContext(loc.context),
+      )
+
+      const resolverLayer = ModelResolver.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.succeed(Provider.Service, loc.providers),
+            Layer.succeed(Model.Service, Context.get(loc.context, Model.Service)),
+            Layer.succeed(Integration.Service, Context.get(loc.context, Integration.Service)),
+            Layer.mock(Npm.Service, {}),
+            Layer.mock(AISDK.Service, {
+              hook: { sdk: () => Effect.die("unused"), language: () => Effect.die("unused") },
+              model: () => Effect.die("unused"),
+            }),
+          ),
+        ),
+      )
+      const resolverCtx = yield* Layer.build(resolverLayer)
+      const resolver = Context.get(resolverCtx, ModelResolver.Service)
+
+      // Disconnected provider miss does NOT trigger refreshProvider.
+      expect(yield* resolver.resolve(Model.Ref.make({ providerID: offlineID, id: Model.ID.make("missing") }))).toBeUndefined()
+      expect(refreshedIDs).toEqual([])
+
+      // Connected provider miss triggers refreshProvider("alpha") and resolves the brand-new model on the first call.
+      const resolved = yield* resolver.resolve(Model.Ref.make({ providerID: alphaID, id: launchModelID }))
+      expect(resolved?.ref.id).toBe(launchModelID)
+      expect(refreshedIDs).toEqual([alphaID])
     }),
   )
 })
