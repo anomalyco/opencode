@@ -157,7 +157,7 @@ export namespace FSUtil {
                 ? yield* isFile(search)
                 : options.type === "directory"
                   ? yield* isDir(search)
-                  : yield* fs.exists(search)
+                  : yield* fs.exists(search).pipe(Effect.catchIf(isAccessDenied, () => Effect.succeed(false)))
             if (found) {
               result.push(search)
               if (options.mode === "first") return result

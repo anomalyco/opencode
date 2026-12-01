@@ -1,11 +1,12 @@
 import path from "path"
 import fs from "fs/promises"
 import { describe, expect } from "bun:test"
-import { Effect, Layer } from "effect"
+import { Effect, FileSystem, Layer, PlatformError } from "effect"
 import { ConfigDiscovery } from "@opencode/core/config/discovery"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Location } from "@opencode/core/location"
 import { AbsolutePath } from "@opencode/core/schema"
+import { filesystem } from "@opencode/util/effect/app-node-platform"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 import { location } from "../fixture/location"
@@ -122,6 +123,73 @@ describe("ConfigDiscovery.discover", () => {
             path: AbsolutePath.make(path.join(guarded, ".opencode")),
             present: true,
           })
+        }),
+      ),
+    ),
+  )
+
+  it.live("skips ancestor directories when exists fails with access denied during upward traversal", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const root = yield* Effect.promise(() => fs.realpath(tmp.path))
+          const parentA = path.join(root, "a")
+          const parentB = path.join(parentA, "b")
+          const project = path.join(parentB, "c")
+          yield* Effect.promise(async () => {
+            await fs.mkdir(path.join(project, ".opencode"), { recursive: true })
+            await fs.writeFile(path.join(project, "opencode.json"), "{}")
+          })
+
+          const denied = new Set([parentA, parentB])
+          const rawFsLayer = Layer.effect(
+            FileSystem.FileSystem,
+            Effect.map(FileSystem.FileSystem, (base) =>
+              FileSystem.FileSystem.of({
+                ...base,
+                exists: (target) =>
+                  denied.has(target)
+                    ? Effect.fail(
+                        PlatformError.systemError({
+                          _tag: "PermissionDenied",
+                          module: "FileSystem",
+                          method: "access",
+                          pathOrDescriptor: target,
+                          cause: Object.assign(new Error("EACCES"), { code: "EACCES" }),
+                        }),
+                      )
+                    : base.exists(target),
+              }),
+            ),
+          ).pipe(Layer.provide(AppNodeBuilder.build(filesystem)))
+
+          const globalDir = path.join(root, "global")
+          const sources = yield* ConfigDiscovery.discover({ system: false }).pipe(
+            Effect.provide(
+              Layer.mergeAll(
+                FSUtil.layer.pipe(Layer.provide(rawFsLayer)),
+                Global.layerWith({ config: globalDir, home: path.join(globalDir, "home") }),
+                Layer.succeed(
+                  Location.Service,
+                  Location.Service.of(
+                    location(
+                      { directory: AbsolutePath.make(project) },
+                      { projectDirectory: AbsolutePath.make(project) },
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          )
+
+          expect(sources.direct).toContain(AbsolutePath.make(path.join(project, "opencode.json")))
+          expect(sources.project).toContainEqual({
+            path: AbsolutePath.make(path.join(project, ".opencode")),
+            present: true,
+          })
+          expect(sources.project.map((entry) => entry.path)).not.toContain(
+            AbsolutePath.make(path.join(parentB, ".opencode")),
+          )
         }),
       ),
     ),
