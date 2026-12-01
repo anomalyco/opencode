@@ -31,7 +31,12 @@ describe("session deep links", () => {
     })
 
     expect(checked).toEqual([`${first}:ses_child`, `${second}:ses_child`, `${second}:ses_parent`])
-    expect(result).toEqual({ status: "found", server: second, session: session("ses_child"), rootID: "ses_parent" })
+    expect(result).toEqual({
+      status: "found",
+      server: second,
+      session: { id: "ses_child", parentID: "ses_parent" },
+      rootID: "ses_parent",
+    })
   })
 
   test("reads a known session before asking its server", async () => {
@@ -74,17 +79,71 @@ describe("session deep links", () => {
     expect(result).toMatchObject({ status: "found", server: second })
   })
 
-  test("gives up on a server that never answers, and aborts the lookup", async () => {
-    const checked: string[] = []
+  test("a hanging server doesn't hide a session on another server", async () => {
     const signals: AbortSignal[] = []
 
     const result = await findSession(
       {
-        sessionID: "ses_child",
+        sessionID: "ses_root",
         servers: [first, second],
         cached: () => undefined,
-        fetch: (server, _id, signal) => {
-          checked.push(`${server}`)
+        fetch: (server, id, signal) => {
+          signals.push(signal)
+
+          return server === first ? new Promise(() => undefined) : Promise.resolve(session(id))
+        },
+      },
+      undefined,
+      10,
+    )
+
+    expect(result).toMatchObject({ status: "found", server: second, rootID: "ses_root" })
+    // The server that never answered is cancelled once the winner is known.
+    expect(signals[0]?.aborted).toBe(true)
+  })
+
+  test("the first server in the list wins even when a later one answers first", async () => {
+    let release = () => {}
+
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+
+    let markAnswered = () => {}
+
+    const secondAnswered = new Promise<void>((resolve) => {
+      markAnswered = resolve
+    })
+
+    const pending = findSession({
+      sessionID: "ses_root",
+      servers: [first, second],
+      cached: () => undefined,
+      fetch: (server, id) => {
+        if (server !== second) return gate.then(() => session(id))
+
+        markAnswered()
+
+        return Promise.resolve(session(id))
+      },
+    })
+
+    await secondAnswered
+
+    release()
+
+    expect(await pending).toMatchObject({ status: "found", server: first })
+  })
+
+  test("reports not-found when every server hangs", async () => {
+    const signals: AbortSignal[] = []
+
+    const result = await findSession(
+      {
+        sessionID: "ses_root",
+        servers: [first, second],
+        cached: () => undefined,
+        fetch: (_server, _id, signal) => {
           signals.push(signal)
 
           return new Promise(() => undefined)
@@ -96,11 +155,9 @@ describe("session deep links", () => {
 
     expect(result).toEqual({ status: "not-found" })
     expect(signals[0]?.aborted).toBe(true)
-    // The timeout ends the lookup, so the servers after the hanging one are never asked.
-    expect(checked).toEqual([`${first}`])
   })
 
-  test("an aborted lookup stops without asking again", async () => {
+  test("an aborted lookup stops without opening anything", async () => {
     const controller = new AbortController()
     const checked: string[] = []
 
@@ -121,6 +178,7 @@ describe("session deep links", () => {
     controller.abort()
 
     expect(await pending).toEqual({ status: "not-found" })
-    expect(checked).toEqual([`${first}`])
+    // Every server is asked at once, so the abort cancels all of them.
+    expect(checked).toEqual([`${first}`, `${second}`])
   })
 })

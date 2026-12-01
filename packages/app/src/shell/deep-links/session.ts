@@ -30,8 +30,10 @@ export type SessionLookupResult =
   | { readonly status: "not-found" }
 
 /**
- * Finds the first server that has a session, reading each in turn and stopping when the timeout aborts the lookup.
- * `not-found` covers a session no server has and a lookup that ran out of time, so the caller can say so once.
+ * Finds the session on the first server in the list that has it. Every server is asked at once, so one that hangs
+ * can't hide the session on another; a hit wins once each server before it has answered without it, and the overall
+ * timeout ends the lookup with the best hit found so far. `not-found` covers both a session no server has and a
+ * lookup that ran out of time, so the caller can say so once.
  */
 export async function findSession(
   lookup: SessionLookup,
@@ -39,22 +41,83 @@ export async function findSession(
   timeoutMs = SESSION_LOOKUP_TIMEOUT_MS,
 ): Promise<SessionLookupResult> {
   return withTimeoutSignal(signal, timeoutMs, async (timeout) => {
-    for (const server of lookup.servers) {
-      const session =
-        lookup.cached(server, lookup.sessionID) ?? (await fetchOrAbort(lookup, server, lookup.sessionID, timeout))
+    // The running requests are cancelled together once the winner is known; the timeout stays for the root lookup.
+    const probing = new AbortController()
+    const onTimeout = () => probing.abort()
 
-      if (timeout.aborted) return { status: "not-found" }
+    if (timeout.aborted) probing.abort()
+    else timeout.addEventListener("abort", onTimeout, { once: true })
 
-      if (!session) continue
+    let found: SessionFound | undefined
 
-      const rootID = await resolveRootSessionID(server, session, lookup, timeout)
-
-      if (timeout.aborted || !rootID) return { status: "not-found" }
-
-      return { status: "found", server, session, rootID }
+    try {
+      found = await probeInOrder(lookup, probing.signal)
+    } finally {
+      timeout.removeEventListener("abort", onTimeout)
+      probing.abort()
     }
 
-    return { status: "not-found" }
+    // A hit found before the timeout still opens: the caller only skips the tab when the window itself went away.
+    if (!found) return { status: "not-found" }
+
+    const rootID = await resolveRootSessionID(found.server, found.session, lookup, timeout)
+
+    if (!rootID) return { status: "not-found" }
+
+    return { status: "found", server: found.server, session: found.session, rootID }
+  })
+}
+
+type SessionFound = { readonly server: ServerConnection.Key; readonly session: SessionParent }
+
+// Asks every server at once and keeps the list's order: the first server that has the session wins, once no server
+// before it is still to answer. A lookup that runs out of time settles with the first hit it has.
+function probeInOrder(lookup: SessionLookup, signal: AbortSignal): Promise<SessionFound | undefined> {
+  const servers = lookup.servers
+
+  if (servers.length === 0) return Promise.resolve(undefined)
+
+  return new Promise((resolve) => {
+    const sessions = new Array<SessionParent | undefined>(servers.length)
+    const answered = new Array<boolean>(servers.length).fill(false)
+    let settled = false
+
+    const finish = (found: SessionFound | undefined) => {
+      settled = true
+      resolve(found)
+    }
+
+    const check = () => {
+      if (settled) return
+
+      for (const [index, server] of servers.entries()) {
+        if (!answered[index]) return
+        const session = sessions[index]
+
+        if (session) return finish({ server, session })
+      }
+
+      finish(undefined)
+    }
+
+    for (const [index, server] of servers.entries()) {
+      if (settled) break
+      const cached = lookup.cached(server, lookup.sessionID)
+
+      if (cached) {
+        sessions[index] = cached
+        answered[index] = true
+        check()
+
+        continue
+      }
+
+      void fetchOrAbort(lookup, server, lookup.sessionID, signal).then((session) => {
+        sessions[index] = session
+        answered[index] = true
+        check()
+      })
+    }
   })
 }
 

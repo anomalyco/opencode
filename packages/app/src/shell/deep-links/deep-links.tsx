@@ -98,8 +98,9 @@ export function useDeepLinks() {
     await tabs.newDraft({ server: own, directory: project.worktree }, prompt)
   }
 
-  // The app's own server first, then the others in list order; the first that has the session opens it, and a
-  // subagent's session opens under its root session's tab. A lookup that finds nothing, or runs out of time, says so.
+  // The app's own server first, then the others, all asked at once; the first in that list that has the session
+  // opens it, and a subagent's session opens under its root session's tab. A lookup that finds nothing, or runs
+  // out of time, says so.
   const openSession = async (own: ServerConnection.Key, sessionID: string, signal: AbortSignal) => {
     const others = untrack(() => servers.list)
       .map(ServerConnection.key)
