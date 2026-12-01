@@ -31,7 +31,7 @@ export type Beat =
       description: string
       shellID: string
     }
-  | { kind: "model"; id: string }
+  | { kind: "model"; id: string; agent?: string }
   | { kind: "step" }
   | { kind: "think"; text: string }
   | { kind: "say"; text: string }
@@ -482,7 +482,7 @@ const featureWork: Beat[] = [
   },
   { kind: "tool", name: "shell", input: { command: "bun run build", description: "Build the app" }, hold: true },
   { kind: "interrupt" },
-  { kind: "model", id: "fast-nano" },
+  { kind: "model", id: "fast-nano", agent: "build" },
   { kind: "user", text: "Skip the build, just add the changelog entry." },
   {
     kind: "think",
@@ -983,6 +983,9 @@ export function replayScript(script: Beat[], limit: number, start: number) {
         previous: STORY_MODEL,
         time: { created: at() },
       })
+
+      if (beat.agent)
+        messages.push({ id: id("msg_agent"), type: "agent-switched", agent: beat.agent, time: { created: at() } })
     }
 
     if (beat.kind === "step") closeStep()

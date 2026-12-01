@@ -1078,9 +1078,9 @@
     "@lydell/node-pty": "1.2.0-beta.12",
     "@npmcli/arborist": "9.4.0",
     "@octokit/rest": "22.0.0",
-    "@opentui/core": "0.9.10",
-    "@opentui/keymap": "0.9.10",
-    "@opentui/solid": "0.9.10",
+    "@opentui/core": "0.9.12",
+    "@opentui/keymap": "0.9.12",
+    "@opentui/solid": "0.9.12",
     "@pierre/diffs": "1.6.1",
     "@pierre/highlights": "0.2.0",
     "@playwright/test": "1.60.0",
@@ -1983,27 +1983,27 @@
 
     "@opentelemetry/semantic-conventions": ["@opentelemetry/semantic-conventions@1.43.0", "", {}, "sha512-eSYWTm620tTk45EKSedaUL8MFYI8hW164hIXsgIHyxu3VobUB3fFCu5t0hQby6OoWRPsG1KkKUG2M5UadiLiVg=="],
 
-    "@opentui/core": ["@opentui/core@0.9.10", "", { "dependencies": { "bun-ffi-structs": "0.3.1", "diff": "9.0.0", "string-width": "7.2.0" }, "optionalDependencies": { "@opentui/core-darwin-arm64": "0.9.10", "@opentui/core-darwin-x64": "0.9.10", "@opentui/core-linux-arm64": "0.9.10", "@opentui/core-linux-arm64-musl": "0.9.10", "@opentui/core-linux-x64": "0.9.10", "@opentui/core-linux-x64-musl": "0.9.10", "@opentui/core-win32-arm64": "0.9.10", "@opentui/core-win32-x64": "0.9.10" }, "peerDependencies": { "web-tree-sitter": "0.25.10" } }, "sha512-8UHXjVP/bJdr96JApV7q+dMnVJOwZCdJtvXcO4uCUt5SONS3sz7W9Rn84FI0t3anM4C//1fBqn6PqlwjMfsrBw=="],
+    "@opentui/core": ["@opentui/core@0.9.12", "", { "dependencies": { "bun-ffi-structs": "0.3.1", "diff": "9.0.0", "string-width": "7.2.0" }, "optionalDependencies": { "@opentui/core-darwin-arm64": "0.9.12", "@opentui/core-darwin-x64": "0.9.12", "@opentui/core-linux-arm64": "0.9.12", "@opentui/core-linux-arm64-musl": "0.9.12", "@opentui/core-linux-x64": "0.9.12", "@opentui/core-linux-x64-musl": "0.9.12", "@opentui/core-win32-arm64": "0.9.12", "@opentui/core-win32-x64": "0.9.12" }, "peerDependencies": { "web-tree-sitter": "0.25.10" } }, "sha512-2nmFVIQEjqaAmAHCCnU22R6rB521++Kh9bxlwXoqPX4Cx5gvtSS0enHEgt7kz32M9gSrpciD/KIWzJSOyvDpAg=="],
 
-    "@opentui/core-darwin-arm64": ["@opentui/core-darwin-arm64@0.9.10", "", { "os": "darwin", "cpu": "arm64" }, "sha512-LEr8g+eco+qisQMHfOPhIUA3CPmdBy2ey//C5R8RiDV0qUIkXMjLkFdt66nHFUOgtNU9r55ExXN79NxYUj0u8Q=="],
+    "@opentui/core-darwin-arm64": ["@opentui/core-darwin-arm64@0.9.12", "", { "os": "darwin", "cpu": "arm64" }, "sha512-xDBNOdZsqGxlNUzJ6bc2uQ8UfLJz5epuU4h/mn6c9yQA5WL8QWfzzezB9fHSo3cx3Tr/NOkHqGPFHJwVBcDXAw=="],
 
-    "@opentui/core-darwin-x64": ["@opentui/core-darwin-x64@0.9.10", "", { "os": "darwin", "cpu": "x64" }, "sha512-Zy0ZXxEsWXoJcHeEThxudSoejUNKmxtVr3OOE3uehvbEZell28BAKeJP0Et9a77iH6c4Oc1LOw/WbaXSJia1hw=="],
+    "@opentui/core-darwin-x64": ["@opentui/core-darwin-x64@0.9.12", "", { "os": "darwin", "cpu": "x64" }, "sha512-vYX014WClF/CQVgf0syVyQs9k2XkZUg0chLSlfEdwRdhaSQ48lAb0SNixA3MaQY55zPxsh+8lOUj9xeGQ8+60A=="],
 
-    "@opentui/core-linux-arm64": ["@opentui/core-linux-arm64@0.9.10", "", { "os": "linux", "cpu": "arm64" }, "sha512-SC7//Dlxp98+cqqb9dDf8MYX1eHb9b8onr+SYMx7Hlg3RNvbT2zGCBF5MaqcABNOGGa7cJGCgUj9Pu/7uHMcdA=="],
+    "@opentui/core-linux-arm64": ["@opentui/core-linux-arm64@0.9.12", "", { "os": "linux", "cpu": "arm64" }, "sha512-TPDRJGII7LdXKPsnyYmyAiMM37zLMsRIBdxDr2sK968rW6Hp1bmg0PffziEIrhk71W9VLW11GpYHOnVJ4ytVEA=="],
 
-    "@opentui/core-linux-arm64-musl": ["@opentui/core-linux-arm64-musl@0.9.10", "", { "os": "linux", "cpu": "arm64", "libc": "musl" }, "sha512-dpx8BKQPHR8lbQTHtLQULI5eamEATD5Qt9OGuBqmNJ2Xm77JTjxtgZBHiuBUR58CYZc77g7IqP+pUKUAPykHBA=="],
+    "@opentui/core-linux-arm64-musl": ["@opentui/core-linux-arm64-musl@0.9.12", "", { "os": "linux", "cpu": "arm64", "libc": "musl" }, "sha512-bOtr2OT8XVicv29zTVRUkacSwNb6AUKPmiCXbEwCzIlguNDnIScefaPQQZ6b7y13X3VXqm+1cPSYcaPLl4PeMA=="],
 
-    "@opentui/core-linux-x64": ["@opentui/core-linux-x64@0.9.10", "", { "os": "linux", "cpu": "x64" }, "sha512-524RN82FdkgnDb1CYNjPVHMtYTsAamK6fyVMwPZKV0Nc6IUQZ7eYJ8Qq/hP6TGhO67cJyemwyatccFSiRSLviQ=="],
+    "@opentui/core-linux-x64": ["@opentui/core-linux-x64@0.9.12", "", { "os": "linux", "cpu": "x64" }, "sha512-uNUQVbv+myH58NT93PTurZvrarjl+2nIM6Gy3ES9PzA5BxzoAju5X38zVfDEfl+uH/Sbs6MOrKOf+Y01dYXGpQ=="],
 
-    "@opentui/core-linux-x64-musl": ["@opentui/core-linux-x64-musl@0.9.10", "", { "os": "linux", "cpu": "x64", "libc": "musl" }, "sha512-SlBOllwoD6300y/b/MqN111UfREeNn8Utn2nIg5Dre+9HkAOCPmGFV+xlQm+iB7KAvBYsfNMFGIu6GSkijL5Qw=="],
+    "@opentui/core-linux-x64-musl": ["@opentui/core-linux-x64-musl@0.9.12", "", { "os": "linux", "cpu": "x64", "libc": "musl" }, "sha512-EEjxwdbgqjv9nv5Y7joayiYOiyfWk8YwVFXIxfQk+DJrcejT92AY+iiniOeJ/jvNMF6A4OdWt2r5c6eJFo53Ww=="],
 
-    "@opentui/core-win32-arm64": ["@opentui/core-win32-arm64@0.9.10", "", { "os": "win32", "cpu": "arm64" }, "sha512-IXnzhkgiQF5cZuy6yoH9VUKcW5nPvn39fsJKQLugl/M/pRdXtOxutUuew/vAKXpIVN8BiIyeTzPEK0kB3PIo1A=="],
+    "@opentui/core-win32-arm64": ["@opentui/core-win32-arm64@0.9.12", "", { "os": "win32", "cpu": "arm64" }, "sha512-wz0PZsZu7POpk4cwLayONhP/ewkTxbHVaoSW/ek5IOJJPysxBlSkd6Tn956VQBvL8wOUHx/BaRbJmXYpaqSQDg=="],
 
-    "@opentui/core-win32-x64": ["@opentui/core-win32-x64@0.9.10", "", { "os": "win32", "cpu": "x64" }, "sha512-uFyV6IFOvDhWrwcoZU0Cxsc/eLGa4fdjkp87E/T4Mz5aZfUKtJIi6CNfD5H8GV9L+0bzfsF89UegCqI7KUP6Zg=="],
+    "@opentui/core-win32-x64": ["@opentui/core-win32-x64@0.9.12", "", { "os": "win32", "cpu": "x64" }, "sha512-LHdYeh4hVJ/YUhpsZWNQ8P910UgQi7FvZxgS5gTzmMYei7pa1pBDcb608PM+iium/IKHOsFhxUB3SGQ5vumcTQ=="],
 
-    "@opentui/keymap": ["@opentui/keymap@0.9.10", "", { "dependencies": { "@opentui/core": "0.9.10" }, "peerDependencies": { "@opentui/react": "0.9.10", "@opentui/solid": "0.9.10", "react": ">=19.2.0", "solid-js": "^1.9.12" }, "optionalPeers": ["@opentui/react", "@opentui/solid", "react", "solid-js"] }, "sha512-2I2A+TGL3Uins07DnPy72HkaxWbTELYNOGEdVaafDsWjjk9hhCjXBp81aPid1IDSxNlP0N8Mr1+RuqUAoF8BAg=="],
+    "@opentui/keymap": ["@opentui/keymap@0.9.12", "", { "dependencies": { "@opentui/core": "0.9.12" }, "peerDependencies": { "@opentui/react": "0.9.12", "@opentui/solid": "0.9.12", "react": ">=19.2.0", "solid-js": "^1.9.12" }, "optionalPeers": ["@opentui/react", "@opentui/solid", "react", "solid-js"] }, "sha512-ovH9IstJ2NwXnsxVCnWmPEZeFcVhMmuBkxMJpx6Kfxb7dOebA5e47d5kveAJgrd8zypzgwdrbefQeXfp+G/T3A=="],
 
-    "@opentui/solid": ["@opentui/solid@0.9.10", "", { "dependencies": { "@babel/core": "7.29.7", "@babel/preset-typescript": "7.27.1", "@opentui/core": "0.9.10", "babel-preset-solid": "1.9.16", "entities": "7.0.1", "s-js": "^0.4.9" }, "peerDependencies": { "solid-js": "^1.9.12" } }, "sha512-MPSpyo1PPTu/jh8SnpRWEohCIoG4lyrwNQ92jmac801ZMAaJBnapC8aZ8C1mt3QRA2Fh4U+At/aNOxZGKcBBhQ=="],
+    "@opentui/solid": ["@opentui/solid@0.9.12", "", { "dependencies": { "@babel/core": "7.29.7", "@babel/preset-typescript": "7.27.1", "@opentui/core": "0.9.12", "babel-preset-solid": "1.9.16", "entities": "7.0.1", "s-js": "^0.4.9" }, "peerDependencies": { "solid-js": "^1.9.12" } }, "sha512-kZQ+DyEcq3rbhWVjpmL4e8i8MEQpzCoE7W3IJ9OGVc7XHna2hJfUlYr+4AVFuPwQrFncGHsT6bI5n4LeFMXIAA=="],
 
     "@opentunnel/client": ["@opentunnel/client@0.6.1", "", { "dependencies": { "@opentunnel/protocol": "0.6.1" }, "peerDependencies": { "effect": "^4.0.0", "undici": ">=7.0.0" }, "optionalPeers": ["undici"] }, "sha512-OuVNlWywQebIXCtkixjVHebOsR3KFRxJ0DSZry6Dzj4hHaHIf3eTVmQ7VwLCjuVmw+ctU2qHIP6RxuAPr07WDw=="],
 

@@ -534,7 +534,7 @@ story("a stored image that fails to load shows a failed tile that retries", asyn
   expect(await failed.boundingBox()).toMatchObject(tileSize)
 })
 
-story("shows note selectors and keeps annotation subtitles with or without comments", async ({ mount, page }) => {
+story("shows note selectors, kinds and comments", async ({ mount, page }) => {
   const gallery = await mount("current-session-timeline-rows--note-attachments")
 
   const cases = [
@@ -543,7 +543,7 @@ story("shows note selectors and keeps annotation subtitles with or without comme
     { name: "Legacy", heading: "Legacy element", secondary: "Legacy element" },
     { name: "Whitespace", heading: "Fallback element", secondary: "Fallback element" },
     { name: "Title only", heading: "button#save", secondary: "Original label" },
-    { name: "Commented", heading: "Fix this", secondary: "Browser annotation" },
+    { name: "Commented", heading: "Fix this", secondary: "#delete" },
     { name: "RTL subtitle", heading: "button#save", secondary: "تعليق المتصفح" },
     { name: "RTL legacy", heading: "العنصر الأصلي", secondary: "العنصر الأصلي" },
     {

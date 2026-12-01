@@ -164,7 +164,7 @@ export function flattenExecuteParts(tool: Tool, scriptDiffs = true, executeBlock
           status: "error",
           input: {},
           error: { type: "ToolExecutionError", message: errorText },
-          metadata: { fromExecute: true, scriptError: true },
+          metadata: { fromExecute: true, sourceCallID: tool.id, scriptError: true },
         },
         time: tool.time,
       },
@@ -179,8 +179,9 @@ const executeCallPattern = /^(.*?):call:(\d+)$/
 const executeErrorSuffix = ":error"
 
 /**
- * Resolves a synthetic flattened call or script error partID back to its synthetic tool part. Scripts flatten only
- * without `full_codemode`, where no call is deduplicated against `metadata.files`, so this resolves them that way.
+ * Resolves a synthetic flattened call or script error partID back to its synthetic tool part.
+ * Falls back to `scriptDiffs = false` when a call was deduplicated against `metadata.files`,
+ * so every caller resolves projected `edit`/`write`/`patch` rows identically regardless of flag state.
  */
 export function resolveExecutePart(content: readonly Content[], partID: string): Tool | undefined {
   const scriptID = partID.endsWith(executeErrorSuffix)
@@ -195,7 +196,21 @@ export function resolveExecutePart(content: readonly Content[], partID: string):
 
   if (!tool) return undefined
 
-  return flattenExecuteParts(tool, false).parts.find((part) => part.partID === partID)?.content
+  return (
+    flattenExecuteParts(tool, true).parts.find((part) => part.partID === partID)?.content ??
+    flattenExecuteParts(tool, false).parts.find((part) => part.partID === partID)?.content
+  )
+}
+
+/** Finds the parent `execute` tool part that emitted a flattened synthetic tool part, if any. */
+export function findSourceExecute(content: readonly Content[], tool: Tool): Tool | undefined {
+  const metadata = currentToolMetadata(tool)
+
+  if (metadata.fromExecute !== true || !Predicate.isString(metadata.sourceCallID)) return undefined
+
+  return content.find(
+    (item): item is Tool => item.type === "tool" && item.name === "execute" && item.id === metadata.sourceCallID,
+  )
 }
 
 /**

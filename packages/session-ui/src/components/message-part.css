@@ -2154,11 +2154,6 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-
-  [data-slot="user-message-quote-reference-detail"] {
-    flex: none;
-    color: var(--v2-text-text-faint);
-  }
 }
 
 /* Only delivery animates. A steer can render once before its admission marks it pending, and must not fade from the

@@ -619,8 +619,8 @@ export const NoteAttachments = {
       { name: "Title only", label: "Original label", title: "button#save" },
       {
         name: "Commented",
-        label: "Original selector",
-        title: "Ignored title",
+        label: "button#delete.danger",
+        title: "#delete",
         subtitle: "Browser annotation",
         comment: "Fix this",
       },

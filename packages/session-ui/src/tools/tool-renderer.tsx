@@ -1415,6 +1415,8 @@ export interface ToolProps {
   pendingFiles?: readonly string[]
   forceOpen?: boolean
   locked?: boolean
+  /** Rendered beside the trigger rather than inside it, so it can be its own button. Shown on hover or focus. */
+  action?: JSX.Element
 }
 
 type ToolComponent = Component<ToolProps>

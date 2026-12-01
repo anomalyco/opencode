@@ -14,6 +14,25 @@ import { useNewDesigns } from "../config"
 import { DialogFreeModels } from "./dialog-model-free"
 import { FavoriteMarker, isFreeModel, prioritizeFavorites, sortModelOptions } from "./model-options"
 
+const signInDefaults = new Map([["google-ai-plan", { modelID: "gemini-4-hydrogen", variant: "high" }]])
+
+/** After a sign-in: selects the provider's recommended model, or lists the models the integration just connected. */
+export function openAfterSignIn(
+  local: ReturnType<typeof useLocal>,
+  dialog: ReturnType<typeof useDialog>,
+  integrationID?: string,
+) {
+  const preset = integrationID ? signInDefaults.get(integrationID) : undefined
+  const model = integrationID && preset ? { providerID: integrationID, modelID: preset.modelID } : undefined
+  if (!preset || !model || !local.model.available(model)) {
+    dialog.replace(() => <DialogModel integrationID={integrationID} />)
+    return
+  }
+  local.model.set(model, { recent: true })
+  if (local.model.variant.list().includes(preset.variant)) local.model.variant.set(preset.variant)
+  dialog.clear()
+}
+
 export function DialogModel(props: { integrationID?: string }) {
   const local = useLocal()
   const dialog = useDialog()
@@ -37,9 +56,7 @@ export function DialogModel(props: { integrationID?: string }) {
 
   function connect() {
     dialog.replace(() => (
-      <DialogIntegration
-        onConnected={(integrationID) => dialog.replace(() => <DialogModel integrationID={integrationID} />)}
-      />
+      <DialogIntegration onConnected={(integrationID) => openAfterSignIn(local, dialog, integrationID)} />
     ))
   }
 
