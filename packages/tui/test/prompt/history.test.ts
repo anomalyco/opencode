@@ -4,6 +4,7 @@ import {
   appendPrompt,
   isDuplicateEntry,
   MAX_HISTORY_ENTRIES,
+  MAX_STORED_HISTORY_ENTRIES,
   parsePromptHistory,
   type PromptInfo,
 } from "../../src/prompt/history"
@@ -35,6 +36,24 @@ describe("prompt history", () => {
     const result = parsePromptHistory(input)
     expect(result).toHaveLength(MAX_HISTORY_ENTRIES)
     expect(result[0]?.text).toBe("5")
+  })
+
+  test("retains the newest entries of each session within the stored limit", () => {
+    const sessions = MAX_STORED_HISTORY_ENTRIES / MAX_HISTORY_ENTRIES + 1
+    const lines = Array.from({ length: sessions }, (_, session) =>
+      Array.from({ length: MAX_HISTORY_ENTRIES + 1 }, (_, index) =>
+        JSON.stringify({ ...entry(`${session}-${index}`), sessionID: `ses_${session}` }),
+      ),
+    ).flat()
+    const result = parsePromptHistory(lines.join("\n"))
+
+    expect(result).toHaveLength(MAX_STORED_HISTORY_ENTRIES)
+    expect(result[0]).toEqual({ ...entry("1-1"), sessionID: "ses_1" })
+    expect(result.at(-1)).toEqual({
+      ...entry(`${sessions - 1}-${MAX_HISTORY_ENTRIES}`),
+      sessionID: `ses_${sessions - 1}`,
+    })
+    expect(result.filter((item) => item.sessionID === "ses_1")).toHaveLength(MAX_HISTORY_ENTRIES)
   })
 
   test("dedupes only identical consecutive entries", () => {
