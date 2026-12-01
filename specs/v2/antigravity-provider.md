@@ -72,9 +72,19 @@ runs the turn, and asks the user when a rule says to. The agent's kind of tool m
 anything else to `antigravity`. A request is refused when the rules deny it, when the user rejects it, or when it comes
 from a request outside a session.
 
+## Prompts
+
+Each turn sends the agent the latest user message: its text and its images. Images go as ACP image content when the
+agent says it accepts them, and as a note that one was attached otherwise. A linked image the agent cannot fetch is sent
+as its link.
+
 ## Cost
 
 A consumer Antigravity subscription covers the usage, so no cost is shown.
+
+The context size OpenCode shows, and compacts on, is the agent's own count from its usage updates. The usage the agent
+reports for a turn sums every model request it made during the turn, so it is not used as the context size. When the
+agent sends no count, the context reads as empty rather than inflated.
 
 ## Capability limits
 

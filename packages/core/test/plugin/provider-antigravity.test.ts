@@ -35,6 +35,7 @@ describe("AntigravityCatalog", () => {
       const model = yield* Effect.sync(() => AntigravityCatalog.toModel(flash!))
       expect(String(model.id)).toBe("gemini-3.8-flash")
       expect(model.name).toBe("Gemini 3.8 Flash")
+      expect(model.capabilities.input).toEqual(["text", "image"])
       expect(model.variants.map((variant) => String(variant.id))).toEqual(["high", "medium", "low"])
       expect(model.variants.map((variant) => variant.settings?.effort)).toEqual(["high", "medium", "low"])
     }),
@@ -159,7 +160,62 @@ describe("AntigravityCatalog", () => {
           { role: "user", content: [{ type: "text", text: "say hi" }] },
         ],
       })
-      expect(text).toBe("say hi")
+      expect(text).toEqual([{ kind: "text", text: "say hi" }])
+    }),
+  )
+
+  it.effect("passes images in the user's message on as base64, and skips other files", () =>
+    Effect.sync(() => {
+      const parts = AntigravityLanguageModel.readPrompt({
+        prompt: [
+          {
+            role: "user",
+            content: [
+              { type: "text", text: "what is this?" },
+              { type: "file", mediaType: "image/png", data: new Uint8Array([104, 105]) },
+              { type: "file", mediaType: "image/jpeg", data: new URL("data:image/jpeg;base64,AAEC") },
+              { type: "file", mediaType: "image/png", data: new URL("https://example.com/a.png") },
+              { type: "file", mediaType: "application/pdf", data: new Uint8Array([1]) },
+            ],
+          },
+        ],
+      })
+      expect(parts).toEqual([
+        { kind: "text", text: "what is this?" },
+        { kind: "image", data: "aGk=", mimeType: "image/png" },
+        { kind: "image", data: "AAEC", mimeType: "image/jpeg" },
+        { kind: "text", text: "[image: https://example.com/a.png]" },
+      ])
+    }),
+  )
+
+  it.effect("sends an image on its own, and continues when the message is empty", () =>
+    Effect.sync(() => {
+      const image = AntigravityLanguageModel.readPrompt({
+        prompt: [{ role: "user", content: [{ type: "file", mediaType: "image/gif", data: "R0lG" }] }],
+      })
+      expect(image).toEqual([{ kind: "image", data: "R0lG", mimeType: "image/gif" }])
+      const empty = AntigravityLanguageModel.readPrompt({
+        prompt: [{ role: "user", content: [{ type: "text", text: "" }] }],
+      })
+      expect(empty).toEqual([{ kind: "text", text: "[continue]" }])
+    }),
+  )
+
+  it.effect("reports the agent's context count as input, not the turn's summed usage", () =>
+    Effect.sync(() => {
+      const summed = { input: 900_000, output: 50, thought: 7, cacheRead: 800_000, cacheWrite: 0, total: 1_700_057 }
+      const reported = AntigravityLanguageModel.usage({ usage: summed, context: 42_000 })
+      expect(reported.inputTokens).toEqual({ total: 42_000, noCache: 42_000, cacheRead: 0, cacheWrite: 0 })
+      expect(reported.outputTokens).toEqual({ total: 50, text: 50, reasoning: 7 })
+      const unknown = AntigravityLanguageModel.usage({ usage: summed, context: undefined })
+      expect(unknown.inputTokens).toEqual({ total: 0, noCache: 0, cacheRead: 0, cacheWrite: 0 })
+    }),
+  )
+
+  it.effect("ignores context updates when rendering", () =>
+    Effect.sync(() => {
+      expect(AntigravityLanguageModel.makeRenderer().push({ kind: "context", used: 10, size: 100 })).toEqual([])
     }),
   )
 })
@@ -247,7 +303,7 @@ const fakeCLI = (
       prompt: async (sessionId) => {
         calls.push(`prompt ${sessionId}`)
         await onPrompt?.(cli, sessionId)
-        return { stopReason: "end_turn", usage: undefined }
+        return { stopReason: "end_turn", usage: undefined, context: undefined }
       },
       close: async () => {
         calls.push("exit")
@@ -281,7 +337,7 @@ const turn = (sessionID: string | undefined, model = "gemini-3.8-flash", effort?
   agent: "build",
   model,
   effort,
-  prompt: "hi",
+  prompt: [{ kind: "text" as const, text: "hi" }],
 })
 
 describe("AntigravitySession", () => {

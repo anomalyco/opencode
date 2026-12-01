@@ -68,6 +68,7 @@ export function toModel(group: Group): Model.Info {
     ...defaults,
     name: only ? only.name : group.name,
     family: Model.Family.make(group.family),
+    capabilities: { ...defaults.capabilities, input: ["text", "image"] },
     variants: only
       ? []
       : group.variants.map((variant) => ({

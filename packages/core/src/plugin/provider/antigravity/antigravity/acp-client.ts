@@ -12,7 +12,15 @@ import { spawn } from "node:child_process"
 import type { ChildProcess } from "node:child_process"
 import { Readable, Writable } from "node:stream"
 import { Schema } from "effect"
-import { Failed, type AgentInfo, type Options, type Session, type Turn, type Update } from "./acp.js"
+import {
+  Failed,
+  type AgentInfo,
+  type Options,
+  type PromptPart,
+  type Session,
+  type Turn,
+  type Update,
+} from "./acp.js"
 
 // The CLI answers `session/new` and `session/resume` with the session and the models it may use.
 const SessionPayload = Schema.Struct({
@@ -33,6 +41,8 @@ export class Client {
     private readonly listeners: Map<string, (update: Update) => void>,
     private readonly info: AgentInfo,
     readonly closed: Promise<void>,
+    /** Whether the agent accepts image content in a prompt. */
+    private readonly images: boolean,
   ) {}
 
   static async start(options: Options = {}): Promise<Client> {
@@ -84,6 +94,7 @@ export class Client {
         version: initialize.agentInfo?.version ?? "unknown",
       },
       closed,
+      initialize.agentCapabilities?.promptCapabilities?.image === true,
     )
   }
 
@@ -112,11 +123,17 @@ export class Client {
 
   async prompt(
     sessionId: string,
-    prompt: string,
+    prompt: readonly PromptPart[],
     onUpdate: (update: Update) => void,
     signal?: AbortSignal,
   ): Promise<Turn> {
-    this.listeners.set(sessionId, onUpdate)
+    // The turn's usage sums every model request the agent made, so the context size is taken from
+    // the agent's own usage updates instead.
+    let context: number | undefined
+    this.listeners.set(sessionId, (update) => {
+      if (update.kind === "context") context = update.used
+      else onUpdate(update)
+    })
     try {
       // The SDK's prompt takes no options, so a cancelled turn is cancelled the
       // way the protocol says: the client sends the cancel notification.
@@ -135,7 +152,7 @@ export class Client {
         throw new Failed({ message: "Antigravity: the CLI exited during the turn", cause: "exited" })
       })
       const response = await Promise.race([
-        this.connection.prompt({ sessionId, prompt: [{ type: "text", text: prompt }] }),
+        this.connection.prompt({ sessionId, prompt: prompt.map((part) => toContent(part, this.images)) }),
         died,
         ...(cancelled ? [cancelled] : []),
       ])
@@ -151,6 +168,7 @@ export class Client {
               total: response.usage.totalTokens,
             }
           : undefined,
+        context,
       }
     } finally {
       this.listeners.delete(sessionId)
@@ -245,7 +263,16 @@ function toUpdate(update: SessionUpdate): Update | undefined {
       },
     }
   }
+  if (update.sessionUpdate === "usage_update") {
+    return { kind: "context", used: update.used, size: update.size }
+  }
   return undefined
+}
+
+function toContent(part: PromptPart, images: boolean): ContentBlock {
+  if (part.kind === "text") return { type: "text", text: part.text }
+  if (images) return { type: "image", data: part.data, mimeType: part.mimeType }
+  return { type: "text", text: "[an image was attached, but this agent does not accept images]" }
 }
 
 function textOf(content: ContentBlock) {

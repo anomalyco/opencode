@@ -77,7 +77,7 @@ export class Model implements LanguageModelV3 {
               flush()
               controller.enqueue({
                 type: "finish",
-                usage: usage(turn.usage),
+                usage: usage(turn),
                 finishReason: finishReason(turn.stopReason),
               })
               controller.close()
@@ -103,18 +103,35 @@ export class Model implements LanguageModelV3 {
  * The host's system prompt is not forwarded: it describes OpenCode's tools, which the agent does
  * not have, and the agent reads the project's instruction files itself.
  */
-export function readPrompt(options: LanguageModelV3CallOptions): string {
+export function readPrompt(options: LanguageModelV3CallOptions): AntigravityACP.PromptPart[] {
   for (let index = options.prompt.length - 1; index >= 0; index -= 1) {
     const message = options.prompt[index]
     if (message.role !== "user") continue
-    const parts = message.content
-      .filter((part) => part.type === "text")
-      .map((part) => part.text)
-      .filter((text) => text.length > 0)
-    const text = parts.join("\n")
-    if (text.length > 0) return text
+    const parts = message.content.flatMap((part): AntigravityACP.PromptPart[] => {
+      if (part.type === "text") return part.text.length > 0 ? [{ kind: "text", text: part.text }] : []
+      if (part.type === "file" && part.mediaType.startsWith("image/")) return [imagePart(part.data, part.mediaType)]
+      return []
+    })
+    if (parts.length > 0) return parts
   }
-  return "[continue]"
+  return [{ kind: "text", text: "[continue]" }]
+}
+
+/** The agent takes images as base64 data, so a link it cannot fetch is passed on as text. */
+function imagePart(data: Uint8Array | string | URL, mediaType: string): AntigravityACP.PromptPart {
+  if (data instanceof Uint8Array) return { kind: "image", data: base64(data), mimeType: mediaType }
+  if (typeof data === "string") return { kind: "image", data, mimeType: mediaType }
+  const inline = /^data:([^;,]+)?(?:;[^,]*)?;base64,(.*)$/s.exec(data.href)
+  if (inline) return { kind: "image", data: inline[2], mimeType: inline[1] ?? mediaType }
+  return { kind: "text", text: `[image: ${data.href}]` }
+}
+
+function base64(bytes: Uint8Array) {
+  let binary = ""
+  for (let index = 0; index < bytes.length; index += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000))
+  }
+  return btoa(binary)
 }
 
 export interface Renderer {
@@ -160,6 +177,7 @@ export function makeRenderer(): Renderer {
     push: (update) => {
       if (update.kind === "message") return [{ type: "text-delta", id: "text", delta: update.text }]
       if (update.kind === "thought") return [{ type: "reasoning-delta", id: "reasoning", delta: update.text }]
+      if (update.kind === "context") return []
       const reported = update.call
       let call = calls.get(reported.toolCallId)
       if (!call) {
@@ -196,18 +214,24 @@ export function finishReason(stopReason: string): LanguageModelV3FinishReason {
   return { unified, raw: stopReason }
 }
 
-function usage(reported: AntigravityACP.Usage | undefined) {
+/**
+ * The turn's usage sums every model request the agent made, each resending its context, so it is no
+ * measure of the context. Input is the agent's own context count instead, and zero when it sent none:
+ * an inflated count would make OpenCode compact a conversation the agent keeps itself.
+ */
+export function usage(turn: Pick<AntigravityACP.Turn, "usage" | "context">) {
+  const context = turn.context ?? 0
   return {
     inputTokens: {
-      total: reported?.input ?? 0,
-      noCache: reported?.input ?? 0,
-      cacheRead: reported?.cacheRead ?? 0,
-      cacheWrite: reported?.cacheWrite ?? 0,
+      total: context,
+      noCache: context,
+      cacheRead: 0,
+      cacheWrite: 0,
     },
     outputTokens: {
-      total: reported?.output ?? 0,
-      text: reported?.output ?? 0,
-      reasoning: reported?.thought ?? 0,
+      total: turn.usage?.output ?? 0,
+      text: turn.usage?.output ?? 0,
+      reasoning: turn.usage?.thought ?? 0,
     },
   }
 }

@@ -32,6 +32,13 @@ export type Update =
   | { readonly kind: "thought"; readonly text: string }
   | { readonly kind: "tool-call"; readonly call: ToolCall }
   | { readonly kind: "tool-call-update"; readonly call: ToolCall }
+  /** The agent's own count of the tokens now in its context, and the size of its window. */
+  | { readonly kind: "context"; readonly used: number; readonly size: number }
+
+/** A piece of the user's message. Images carry base64 data. */
+export type PromptPart =
+  | { readonly kind: "text"; readonly text: string }
+  | { readonly kind: "image"; readonly data: string; readonly mimeType: string }
 
 export interface Usage {
   readonly input: number
@@ -46,6 +53,8 @@ export interface Turn {
   /** Why the agent stopped: "end_turn", "max_tokens", "max_turn_requests", "refusal" or "cancelled". */
   readonly stopReason: string
   readonly usage: Usage | undefined
+  /** The tokens in the agent's context after the turn, when the agent reported them. */
+  readonly context: number | undefined
 }
 
 export interface AgentInfo {

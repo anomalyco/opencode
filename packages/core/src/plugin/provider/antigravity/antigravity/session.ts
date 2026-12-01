@@ -33,7 +33,7 @@ export interface Request {
   readonly slug?: string
   /** The effort level the variant names, when one was picked. */
   readonly effort?: string
-  readonly prompt: string
+  readonly prompt: readonly AntigravityACP.PromptPart[]
 }
 
 export interface PermissionCheck {
@@ -52,7 +52,7 @@ export interface Connection {
   readonly closeSession: (sessionId: string) => Promise<void>
   readonly prompt: (
     sessionId: string,
-    prompt: string,
+    prompt: readonly AntigravityACP.PromptPart[],
     onUpdate: (update: AntigravityACP.Update) => void,
     signal?: AbortSignal,
   ) => Promise<AntigravityACP.Turn>
