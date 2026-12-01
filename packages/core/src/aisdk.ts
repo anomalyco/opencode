@@ -687,7 +687,7 @@ function tool(input: ToolDefinition): LanguageModelV3FunctionTool {
 
 function toolChoice(input: LLMRequest["toolChoice"]): LanguageModelV3ToolChoice | undefined {
   if (!input) return undefined
-  if (input.type === "tool") return input.name === undefined ? undefined : { type: "tool", toolName: input.name }
+  if (input.type === "tool") return { type: "tool", toolName: input.name }
   return { type: input.type }
 }
 

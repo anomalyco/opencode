@@ -17,7 +17,9 @@ import {
   mergeGeneration,
   AIError,
   LLMEvent,
-  LLMResponse,
+  AssistantMessage,
+  type LLMResponse,
+  type TextResponse,
   ResponseFold,
   Message,
   LanguageModel,
@@ -34,30 +36,60 @@ import {
   type LLMRequest,
   type ToolEntryInput,
   withPartial,
+  TextPart,
 } from "./schema/index.js"
+import { encodeJson } from "./utils/json.js"
 import { compiled, isTool, toEntry, tool, type ExecutableTool, type Tool, type ToolSchema } from "./tool.js"
 import { runTools } from "./tool-runtime.js"
 import { addUsage, nextRequest, pendingCalls } from "./loop.js"
 import { foldTools } from "./tool-updates.js"
 
 /** Input accepted by `ai.request`, `ai.generate`, `ai.stream` and `ai.compact`. An `LLMRequest` is also a valid input. */
-export type LLMRequestInput<Model extends LanguageModel = LanguageModel> = TextRequestFields<Model> & PromptOrMessages
+export type LLMRequestInput<
+  Model extends LanguageModel = LanguageModel,
+  Tools extends RequestTools = RequestTools,
+  Choice extends ToolChoice.Input = ToolChoice.Input,
+> = TextRequestFields<Model, Tools, Choice> & PromptOrMessages
+
+/** What a request's `tools` takes. */
+export type RequestTools = ReadonlyArray<Tool | ToolEntryInput>
+
+/**
+ * The names a request's `toolChoice` may force: the literal name of each `tool(...)`, or any string when a tool's name
+ * is not known statically (raw definitions, dynamic arrays).
+ */
+export type ToolNames<Tools> =
+  Tools extends ReadonlyArray<infer Entry> ? (Entry extends Tool<any, any, infer Name> ? Name : string) : string
+
+// A forced name typed as a literal must be one of `Tools`; a plain `string` name, such as a built request's, is
+// checked when the request is sent.
+type CheckedChoice<Choice, Tools> = Choice extends { readonly type: "tool"; readonly name: infer Name }
+  ? string extends Name
+    ? unknown
+    : Name extends ToolNames<Tools>
+      ? unknown
+      : { readonly name: ToolNames<Tools> }
+  : unknown
 
 /** Exactly one of `prompt`, a single user message, or `messages`, the full conversation. */
 export type PromptOrMessages =
   | { readonly prompt: Message.UserContentInput; readonly messages?: never }
   | { readonly messages: ReadonlyArray<Message | Message.Input>; readonly prompt?: never }
 
-interface TextRequestFields<Model extends LanguageModel>
-  extends BaseRequest<Model, NoInfer<LanguageModelProviderOptions<Model>>>,
+interface TextRequestFields<
+  Model extends LanguageModel,
+  Tools extends RequestTools = RequestTools,
+  Choice extends ToolChoice.Input = ToolChoice.Input,
+> extends BaseRequest<Model, NoInfer<LanguageModelProviderOptions<Model>>>,
     GenerationOptionsFields {
   readonly system?: string | SystemPart | ReadonlyArray<SystemPart>
   /**
    * Sent in array order. Pass `tool(...)` values or wire entries such as hosted provider tools. The same as a
    * `Message.tools({ add: tools })` leading the history.
    */
-  readonly tools?: ReadonlyArray<Tool | ToolEntryInput>
-  readonly toolChoice?: ToolChoice.Input
+  readonly tools?: Tools
+  /** A mode, or `{ type: "tool", name }` to force one of `tools`. A string is always a mode. */
+  readonly toolChoice?: Choice & CheckedChoice<NoInfer<Choice>, NoInfer<Tools>>
   readonly cache?: CachePolicy
   /** Stable cache affinity for protocols that support provider-managed prompt caching. */
   readonly affinity?: string
@@ -70,7 +102,7 @@ export type OutputSchema = ToolSchema<any> | JsonSchema.JsonSchema
 
 export type OutputType<S extends OutputSchema> = S extends Schema.Top ? Schema.Schema.Type<S> : unknown
 
-export type ObjectResponse<T> = LLMResponse & { readonly object: T }
+export type ObjectResponse<T> = TextResponse & { readonly object: T }
 
 /** Stream events for a request with `schema`: the `finish` event carries the decoded `object`. */
 export type ObjectEvent<T> = Exclude<LLMEvent, Finish> | (Finish & { readonly object: T })
@@ -78,15 +110,25 @@ export type ObjectEvent<T> = Exclude<LLMEvent, Finish> | (Finish & { readonly ob
 /** Loop events for a request with `schema`: the loop's `finish` event carries the decoded `object`. */
 export type LoopObjectEvent<T> = Exclude<LLMEvent, Finish> | (Finish & { readonly object?: T })
 
-/** Run one model call. With `schema`, the model must answer through a forced tool call decoded into `object`. */
-export function generate<const Model extends LanguageModel, S extends OutputSchema>(
-  input: LLMRequestInput<Model> & { readonly schema: S },
+/**
+ * Run one model call and return its assistant `message`, `usage` and `finish`. With `schema`, the model must answer
+ * through a forced tool call decoded into `object`; in `message` that call becomes the JSON text of the answer, so the
+ * message can go straight into the history.
+ */
+export function generate<
+  const Model extends LanguageModel,
+  S extends OutputSchema,
+  Tools extends RequestTools = RequestTools,
+  const Choice extends ToolChoice.Input = ToolChoice.Input,
+>(
+  input: LLMRequestInput<Model, Tools, Choice> & { readonly schema: S },
   options?: StreamOptions,
 ): Effect.Effect<ObjectResponse<OutputType<S>>, AIError, Service>
-export function generate<const Model extends LanguageModel>(
-  input: LLMRequestInput<Model>,
-  options?: StreamOptions,
-): Effect.Effect<LLMResponse, AIError, Service>
+export function generate<
+  const Model extends LanguageModel,
+  Tools extends RequestTools = RequestTools,
+  const Choice extends ToolChoice.Input = ToolChoice.Input,
+>(input: LLMRequestInput<Model, Tools, Choice>, options?: StreamOptions): Effect.Effect<TextResponse, AIError, Service>
 export function generate(input: Input, options?: StreamOptions) {
   return prepare(input).pipe(
     Effect.flatMap(({ request, output }) =>
@@ -94,25 +136,54 @@ export function generate(input: Input, options?: StreamOptions) {
         Effect.flatMap((response) =>
           output === undefined
             ? Effect.succeed(response)
-            : decodeObject(output, response).pipe(Effect.map((object) => Object.assign(response, { object }))),
+            : decodeObject(output, response).pipe(
+                Effect.map((object) => ({ ...response, message: answerAsText(response.message), object })),
+              ),
         ),
       ),
     ),
   )
 }
 
+/** Run one model call and return the text of its answer. */
+export const text = <
+  const Model extends LanguageModel,
+  Tools extends RequestTools = RequestTools,
+  const Choice extends ToolChoice.Input = ToolChoice.Input,
+>(
+  input: LLMRequestInput<Model, Tools, Choice>,
+  options?: StreamOptions,
+) => generate(input, options).pipe(Effect.map((response) => Message.text(response.message)))
+
+/** Run one model call that must answer with `schema`, and return the decoded value. */
+export const object = <
+  const Model extends LanguageModel,
+  S extends OutputSchema,
+  Tools extends RequestTools = RequestTools,
+  const Choice extends ToolChoice.Input = ToolChoice.Input,
+>(
+  input: LLMRequestInput<Model, Tools, Choice> & { readonly schema: S },
+  options?: StreamOptions,
+) => generate(input, options).pipe(Effect.map((response) => response.object))
+
 /**
  * Stream one model call. The `finish` event carries the assistant `message` and `usage`; with `schema`, also the
  * decoded `object`.
  */
-export function stream<const Model extends LanguageModel, S extends OutputSchema>(
-  input: LLMRequestInput<Model> & { readonly schema: S },
+export function stream<
+  const Model extends LanguageModel,
+  S extends OutputSchema,
+  Tools extends RequestTools = RequestTools,
+  const Choice extends ToolChoice.Input = ToolChoice.Input,
+>(
+  input: LLMRequestInput<Model, Tools, Choice> & { readonly schema: S },
   options?: StreamOptions,
 ): Stream.Stream<ObjectEvent<OutputType<S>>, AIError, Service>
-export function stream<const Model extends LanguageModel>(
-  input: LLMRequestInput<Model>,
-  options?: StreamOptions,
-): Stream.Stream<LLMEvent, AIError, Service>
+export function stream<
+  const Model extends LanguageModel,
+  Tools extends RequestTools = RequestTools,
+  const Choice extends ToolChoice.Input = ToolChoice.Input,
+>(input: LLMRequestInput<Model, Tools, Choice>, options?: StreamOptions): Stream.Stream<LLMEvent, AIError, Service>
 export function stream(input: Input, options?: StreamOptions) {
   return Stream.unwrap(
     prepare(input).pipe(
@@ -125,11 +196,18 @@ export function stream(input: Input, options?: StreamOptions) {
   )
 }
 
-export type LLMLoopInput<Model extends LanguageModel = LanguageModel> = Omit<TextRequestFields<Model>, "tools"> &
+export type LLMLoopInput<
+  Model extends LanguageModel = LanguageModel,
+  Tools extends ReadonlyArray<ExecutableTool> = ReadonlyArray<ExecutableTool>,
+  Choice extends ToolChoice.Input = ToolChoice.Input,
+> = Omit<TextRequestFields<Model, Tools, Choice>, "tools"> &
   PromptOrMessages & {
-    readonly tools: ReadonlyArray<ExecutableTool>
-    /** Called after each step that has tool calls; returning `true` ends the loop without running them. */
-    readonly until?: (state: { readonly steps: ReadonlyArray<LLMResponse> }) => boolean
+    readonly tools: Tools
+    /**
+     * Called after each step that has tool calls, with every step's response; returning `true` ends the loop without
+     * running them.
+     */
+    readonly until?: (state: { readonly steps: ReadonlyArray<TextResponse> }) => boolean
   }
 
 /**
@@ -139,14 +217,20 @@ export type LLMLoopInput<Model extends LanguageModel = LanguageModel> = Omit<Tex
  * the loop with the final step's reason and `message` and the usage summed across steps. With `schema`, the model ends
  * by calling the hidden answer tool, decoded into `object` on the `finish`.
  */
-export function loop<const Model extends LanguageModel, S extends OutputSchema>(
-  input: LLMLoopInput<Model> & { readonly schema: S },
+export function loop<
+  const Model extends LanguageModel,
+  S extends OutputSchema,
+  Tools extends ReadonlyArray<ExecutableTool> = ReadonlyArray<ExecutableTool>,
+  const Choice extends ToolChoice.Input = ToolChoice.Input,
+>(
+  input: LLMLoopInput<Model, Tools, Choice> & { readonly schema: S },
   options?: StreamOptions,
 ): Stream.Stream<LoopObjectEvent<OutputType<S>>, AIError, Service>
-export function loop<const Model extends LanguageModel>(
-  input: LLMLoopInput<Model>,
-  options?: StreamOptions,
-): Stream.Stream<LLMEvent, AIError, Service>
+export function loop<
+  const Model extends LanguageModel,
+  Tools extends ReadonlyArray<ExecutableTool> = ReadonlyArray<ExecutableTool>,
+  const Choice extends ToolChoice.Input = ToolChoice.Input,
+>(input: LLMLoopInput<Model, Tools, Choice>, options?: StreamOptions): Stream.Stream<LLMEvent, AIError, Service>
 export function loop(input: LLMLoopInput & { readonly schema?: OutputSchema }, options?: StreamOptions) {
   const { tools, until, ...rest } = input
   return Stream.unwrap(
@@ -245,7 +329,9 @@ const finishStep = (
 ): Effect.Effect<LLMEvent, AIError> => {
   const event: Finish = { ...step.finish, usage, message: step.response.message }
   if (output === undefined) return Effect.succeed(event)
-  return decodeObject(output, step.response).pipe(Effect.map((object) => ({ ...event, object })))
+  return decodeObject(output, stepResult(step.response)).pipe(
+    Effect.map((object) => ({ ...event, message: answerAsText(step.response.message), object })),
+  )
 }
 
 interface LoopContext {
@@ -258,13 +344,13 @@ interface LoopContext {
 const driveLoop = (
   context: LoopContext,
   request: LLMRequest,
-  steps: ReadonlyArray<LLMResponse>,
+  steps: ReadonlyArray<TextResponse>,
   usage: Usage | undefined,
 ): Stream.Stream<LLMEvent, AIError, Service> =>
   stepStream(request, steps.length, context.options, (step) => {
     const total = addUsage(usage, step.response.usage)
     const calls = pendingCalls(step.response, context.output && OBJECT_TOOL)
-    const done = [...steps, step.response]
+    const done = [...steps, stepResult(step.response)]
     if (calls.length === 0 || context.until?.({ steps: done }))
       return Stream.fromEffect(finishStep(step, total, calls.length === 0 ? context.output : undefined))
     return Stream.unwrap(
@@ -303,7 +389,7 @@ const prepare = (input: Input) => {
         : {
             ...rest,
             tools: [...tools, output],
-            toolChoice: tools.length === 0 ? ToolChoice.named(OBJECT_TOOL) : new ToolChoice({ type: "required" }),
+            toolChoice: tools.length === 0 ? { type: "tool", name: OBJECT_TOOL } : { type: "required" },
           },
     )
     const duplicate = built.tools.find(
@@ -314,8 +400,20 @@ const prepare = (input: Input) => {
   })
 }
 
-const decodeObject = (output: Tool, response: LLMResponse) => {
-  const call = response.toolCalls.find((event) => event.name === OBJECT_TOOL)
+const stepResult = (response: LLMResponse) => ResponseFold.result(response.message, response.usage, response.finish)
+
+// The answer tool's call becomes the JSON text a native JSON mode would have written, in the same place, so the
+// history holds the answer without a tool call that never gets a result.
+const answerAsText = (message: AssistantMessage) =>
+  new AssistantMessage({
+    ...message,
+    content: message.content.map((part) =>
+      part.type === "tool-call" && part.name === OBJECT_TOOL ? TextPart.make(encodeJson(part.input)) : part,
+    ),
+  })
+
+const decodeObject = (output: Tool, response: TextResponse) => {
+  const call = Message.toolCalls(response.message).find((part) => part.name === OBJECT_TOOL)
   const invalid = (message: string, cause?: unknown) =>
     new AIError({ reason: new InvalidProviderOutputError({ message, cause }), partial: response })
   // A cut-off call arrives with truncated or empty input, so its decode error would hide the real cause.
@@ -329,17 +427,23 @@ const decodeObject = (output: Tool, response: LLMResponse) => {
 }
 
 /** Normalize text request input into a plain `LLMRequest`, with `prompt` turned into the one user message. */
-export const request = <const Model extends LanguageModel>(input: LLMRequestInput<Model>): LLMRequest<Model> => {
+export const request = <
+  const Model extends LanguageModel,
+  Tools extends RequestTools = RequestTools,
+  const Choice extends ToolChoice.Input = ToolChoice.Input,
+>(
+  input: LLMRequestInput<Model, Tools, Choice>,
+): LLMRequest<Model> => {
   if ((input.prompt === undefined) === (input.messages === undefined))
     throw new AIError({
       reason: new InvalidRequestError({ message: "Pass exactly one of `prompt` or `messages`, not both or neither" }),
     })
   return {
     model: input.model,
-    system: SystemPart.content(input.system),
+    system: systemParts(input.system),
     messages: input.prompt === undefined ? (input.messages ?? []).map(Message.make) : [Message.user(input.prompt)],
     tools: input.tools?.map(toEntry) ?? [],
-    toolChoice: input.toolChoice ? ToolChoice.make(input.toolChoice) : undefined,
+    toolChoice: input.toolChoice === undefined ? undefined : toolChoice(input.toolChoice),
     ...mergeGeneration(input),
     providerOptions: input.providerOptions,
     http: input.http,
@@ -347,6 +451,23 @@ export const request = <const Model extends LanguageModel>(input: LLMRequestInpu
     affinity: input.affinity,
     includeRaw: input.includeRaw,
   }
+}
+
+// A string is always a mode, so a tool named `auto` can only be forced with `{ type: "tool", name: "auto" }`.
+const toolChoice = (input: ToolChoice.Input): ToolChoice => {
+  if (typeof input !== "string") return input
+  if (input === "auto" || input === "none" || input === "required") return { type: input }
+  throw new AIError({
+    reason: new InvalidRequestError({
+      message: `Unknown tool choice mode "${input}"; force a tool with { type: "tool", name: "${input}" }`,
+    }),
+  })
+}
+
+const systemParts = (input: TextRequestFields<LanguageModel>["system"]): ReadonlyArray<SystemPart> => {
+  if (input === undefined) return []
+  if (typeof input === "string") return [SystemPart.make(input)]
+  return "type" in input ? [input] : [...input]
 }
 
 /** Compact a text request: a replacement window, or a checkpoint with `mechanism: "trigger"`. */

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Layer, Schema, Stream } from "effect"
-import { ai, LanguageModel, LLMEvent, ProviderInternalError, tool } from "../src/effect.js"
+import { ai, LanguageModel, LLMEvent, ProviderInternalError, tool, Message } from "../src/effect.js"
 import { AI, AIError } from "../src/index.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
 import { OpenAI } from "../src/providers.js"
@@ -35,7 +35,7 @@ describe("AIError.partial", () => {
       const error = yield* ai.generate({ model, prompt: "Hello" }).pipe(Effect.flip)
 
       expect(error.reason).toBe(overloaded.reason)
-      expect(error.partial?.text).toBe("Partial answer")
+      expect(error.partial && Message.text(error.partial.message)).toBe("Partial answer")
       expect(error.partial?.message.content).toEqual([{ type: "text", text: "Partial answer" }])
       expect(error.partial?.usage?.outputTokens).toBe(2)
       expect(error.partial?.finish).toEqual({ reason: "error" })
@@ -71,8 +71,8 @@ describe("AIError.partial", () => {
         .pipe(Effect.flip)
 
       expect(error.message).toContain("token limit")
-      expect(error.partial?.text).toBe("Thinking about the answer")
-      expect(error.partial?.finish.reason).toBe("length")
+      expect(error.partial && Message.text(error.partial.message)).toBe("Thinking about the answer")
+      expect(error.partial?.finish?.reason).toBe("length")
     }),
   )
 
@@ -84,7 +84,7 @@ describe("AIError.partial", () => {
       const error = yield* ai.stream({ model, prompt: "Hello" }).pipe(Stream.runDrain, Effect.flip)
 
       expect(error.reason).toBe(overloaded.reason)
-      expect(error.partial?.text).toBe("Partial answer")
+      expect(error.partial && Message.text(error.partial.message)).toBe("Partial answer")
     }),
   )
 
@@ -103,8 +103,8 @@ describe("AIError.partial", () => {
       })
       const error = yield* ai.loop({ model, prompt: "Echo hi.", tools: [echo] }).pipe(Stream.runDrain, Effect.flip)
 
-      expect(error.partial?.text).toBe("Partial answer")
-      expect(error.partial?.toolCalls).toEqual([])
+      expect(error.partial && Message.text(error.partial.message)).toBe("Partial answer")
+      expect(error.partial && Message.toolCalls(error.partial.message)).toEqual([])
     }),
   )
 })
@@ -134,7 +134,7 @@ describe("AIError.partial from the promise client", () => {
       .catch((error: unknown) => error)
 
     expect(error).toBeInstanceOf(AIError)
-    expect(error instanceof AIError && error.partial?.text).toBe("Partial answer")
+    expect(error instanceof AIError && error.partial && Message.text(error.partial.message)).toBe("Partial answer")
     await client.dispose()
   })
 })

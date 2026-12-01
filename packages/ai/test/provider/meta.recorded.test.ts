@@ -1,10 +1,11 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, LLMEvent, LLMResponse, Message, ToolDefinition } from "../../src/effect.js"
+import { ai, LLMEvent, Message, ToolDefinition } from "../../src/effect.js"
+import { LLMResponse } from "../../src/schema/index.js"
 import { Meta } from "../../src/providers/meta.js"
-import { LLMClient } from "../../src/route.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
+import { generateResponse } from "../lib/response.js"
 
 const meta = Meta.configure({ apiKey: process.env.META_API_KEY ?? "fixture" })
 const modelID = "muse-spark-1.3"
@@ -65,7 +66,7 @@ for (const api of ["responses", "chat"] as const) {
               expect(compiled.body.store).toBeUndefined()
             }
 
-            const response = yield* LLMClient.generate(request)
+            const response = yield* generateResponse(request)
             expect(response.text.replaceAll(",", "").trim()).toBe("37887")
             expect(response.finish.reason).toBe("stop")
             expect(response.events.some(LLMEvent.is.textDelta)).toBe(true)
@@ -97,7 +98,7 @@ for (const api of ["responses", "chat"] as const) {
           const compiled = yield* compileRequest(request)
           expect(compiled.body.tool_choice).toBe("auto")
           expect(compiled.body.tools).toHaveLength(1)
-          const first = yield* LLMClient.generate(request)
+          const first = yield* generateResponse(request)
           expect(first.finish.reason).toBe("tool-calls")
           expect(first.toolCalls).toHaveLength(1)
           expect(first.toolCalls[0]).toMatchObject({ name: "lookup_weather", input: { city: "Paris" } })
@@ -161,7 +162,7 @@ for (const api of ["responses", "chat"] as const) {
             )
           }
 
-          const second = yield* LLMClient.generate(followUp)
+          const second = yield* generateResponse(followUp)
           expect(second.finish.reason).toBe("stop")
           expect(second.toolCalls).toHaveLength(0)
           expect(second.text).toContain("Paris")

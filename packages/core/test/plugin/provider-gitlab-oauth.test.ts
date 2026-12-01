@@ -358,8 +358,14 @@ describe("GitLabPlugin OAuth", () => {
   for (const invalid of [
     { params: { state: "" }, message: "Invalid OAuth state" },
     { params: { code: "" }, message: "Missing authorization code" },
-    { params: { error: "access_denied", error_description: "User declined access" }, message: "User declined access" },
-    { params: { error: "access_denied" }, message: "access_denied" },
+    { params: { state: "", error: "access_denied" }, message: "Invalid OAuth state" },
+    { params: { error: "server_error" }, message: "server_error" },
+    {
+      params: { error: "access_denied", error_description: "User declined access" },
+      message: "User declined access",
+      page: "Authorization cancelled",
+    },
+    { params: { error: "access_denied" }, message: "access_denied", page: "Authorization cancelled" },
   ]) {
     it.live(`rejects invalid or denied callbacks (${JSON.stringify(invalid.params)})`, () =>
       Effect.gen(function* () {
@@ -368,7 +374,9 @@ describe("GitLabPlugin OAuth", () => {
         Object.entries(invalid.params).forEach(([key, value]) => login.callback.searchParams.set(key, value))
         const response = yield* Effect.promise(() => fetch(login.callback, { headers: { Connection: "close" } }))
         expect(response.status).toBe(400)
-        expect(yield* Effect.promise(() => response.text())).toContain("Authorization failed")
+        const html = yield* Effect.promise(() => response.text())
+        expect(html).toContain(invalid.page ?? "Authorization failed")
+        if (invalid.page) expect(html).not.toContain("Authorization failed")
         expect(yield* test.status(login.attempt.attemptID)).toMatchObject({
           status: "failed",
           message: invalid.message,

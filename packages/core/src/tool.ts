@@ -3,7 +3,7 @@ export { CallID, Content, Error, FileContent, TextContent } from "@opencode/sche
 export type { Calls, Context, Info, Metadata, Namespace, Options, Result } from "@opencode/schema/tool"
 
 import { ToolDefinition, type ToolCall } from "@opencode/ai/effect"
-import type { CodeMode } from "@opencode/codemode"
+import { CodeMode } from "@opencode/codemode"
 import { Tool } from "@opencode/schema/tool"
 import { Identifier } from "@opencode/schema/identifier"
 import { isRecord } from "@opencode/util/record"
@@ -448,7 +448,11 @@ const layer = Layer.effect(
                     ? executeTool(found.registration, found.id, event.input, { ...ctx, codemode: true }, reachable)
                     : executeTool(codemode.tool, name, event.input, ctx, reachable)
                 const background = yield* CodeModeJob.Current
-                return yield* background
+                // Parse before starting a job, so bad code fails on this call instead of in the background.
+                const validInput = full ? Schema.is(CodeModeTool.FullInput) : Schema.is(CodeMode.Input)
+                const startable =
+                  found !== undefined || (validInput(event.input) && CodeMode.parse(event.input.code) === undefined)
+                return yield* background && startable
                   ? background(context, run, full && !found ? executeOptions(event.input) : undefined)
                   : run(context)
               }

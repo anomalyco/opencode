@@ -28,32 +28,35 @@ const systemPartSchema = Schema.Struct({
 }).annotate({ identifier: "LLM.SystemPart" })
 export type SystemPart = Schema.Schema.Type<typeof systemPartSchema>
 
-const makeSystemPart = (text: string): SystemPart => ({ type: "text", text })
-
-export const SystemPart = withStatics(systemPartSchema, {
-  make: makeSystemPart,
-  content: (input?: string | SystemPart | ReadonlyArray<SystemPart>) => {
-    if (input === undefined) return []
-    return typeof input === "string" ? [makeSystemPart(input)] : Array.isArray(input) ? [...input] : [input]
-  },
+// Typed as a plain codec so the schema's own object `make` doesn't overload this one.
+export const SystemPart: Schema.Codec<SystemPart, typeof systemPartSchema.Encoded> & {
+  readonly make: (text: string, options?: Omit<SystemPart, "type" | "text">) => SystemPart
+} = withStatics(systemPartSchema, {
+  make: (text: string, options?: Omit<SystemPart, "type" | "text">): SystemPart => ({ type: "text", text, ...options }),
 })
 
-export const TextPart = Schema.Struct({
+const textPartSchema = Schema.Struct({
   type: Schema.Literal("text"),
   text: Schema.String,
   cache: Schema.optional(CacheHint),
   providerMetadata: Schema.optional(ProviderMetadata),
 }).annotate({ identifier: "LLM.Content.Text" })
-export type TextPart = Schema.Schema.Type<typeof TextPart>
+export type TextPart = Schema.Schema.Type<typeof textPartSchema>
 
-export const MediaPart = Schema.Struct({
+export const TextPart: Schema.Codec<TextPart, typeof textPartSchema.Encoded> & {
+  readonly make: (text: string, options?: Omit<TextPart, "type" | "text">) => TextPart
+} = withStatics(textPartSchema, {
+  make: (text: string, options?: Omit<TextPart, "type" | "text">): TextPart => ({ type: "text", text, ...options }),
+})
+
+const mediaPartSchema = Schema.Struct({
   type: Schema.Literal("media"),
   media: Media.AssetSchema,
   filename: Schema.optional(Schema.String),
   cache: Schema.optional(CacheHint),
   providerMetadata: Schema.optional(ProviderMetadata),
 }).annotate({ identifier: "LLM.Content.Media" })
-export type MediaPart = Schema.Schema.Type<typeof MediaPart>
+export type MediaPart = Schema.Schema.Type<typeof mediaPartSchema>
 
 /** A media part as input: `media` may be plain data, with `mediaType` naming its type when the content can't. */
 export type MediaPartInput = Omit<MediaPart, "media"> & {
@@ -65,6 +68,12 @@ const mediaPart = (input: MediaPartInput): MediaPart => {
   const { mediaType, ...part } = input
   return { ...part, media: Media.make(input.media, mediaType) }
 }
+
+export const MediaPart = withStatics(mediaPartSchema, {
+  // Typed through `MediaPartInput` so packages that infer types from `MediaPart` can still emit declarations.
+  make: (media: MediaPartInput["media"], options?: Omit<MediaPartInput, "type" | "media">): MediaPart =>
+    mediaPart({ type: "media", media, ...options }),
+})
 
 const toolResultValueSchema = Schema.Union([
   Schema.Struct({
@@ -83,12 +92,19 @@ const toolResultValueSchema = Schema.Union([
     type: Schema.Literal("content"),
     value: Schema.Array(Tool.Content),
   }),
-]).annotate({ identifier: "LLM.ToolResult" })
+])
+  .annotate({ identifier: "LLM.ToolResult" })
+  .pipe(Schema.toTaggedUnion("type"))
 export type ToolResultValue = Schema.Schema.Type<typeof toolResultValueSchema>
 const isToolResultValue = Schema.is(toolResultValueSchema)
 
 export const ToolResultValue = withStatics(toolResultValueSchema, {
-  is: isToolResultValue,
+  is: {
+    json: toolResultValueSchema.guards.json,
+    text: toolResultValueSchema.guards.text,
+    error: toolResultValueSchema.guards.error,
+    content: toolResultValueSchema.guards.content,
+  },
   make: (value: unknown, type: ToolResultValue["type"] = "json"): ToolResultValue => {
     if (isToolResultValue(value)) return value
     if (type === "content") return { type, value: Array.isArray(value) ? value : [] }
@@ -184,14 +200,24 @@ export const ToolResultPart = withStatics(
 )
 export type ToolResultPart = Schema.Schema.Type<typeof ToolResultPart>
 
-export const ReasoningPart = Schema.Struct({
+const reasoningPartSchema = Schema.Struct({
   type: Schema.Literal("reasoning"),
   text: Schema.String,
   encrypted: Schema.optional(Schema.String),
   cache: Schema.optional(CacheHint),
   providerMetadata: Schema.optional(ProviderMetadata),
 }).annotate({ identifier: "LLM.Content.Reasoning" })
-export type ReasoningPart = Schema.Schema.Type<typeof ReasoningPart>
+export type ReasoningPart = Schema.Schema.Type<typeof reasoningPartSchema>
+
+export const ReasoningPart: Schema.Codec<ReasoningPart, typeof reasoningPartSchema.Encoded> & {
+  readonly make: (text: string, options?: Omit<ReasoningPart, "type" | "text">) => ReasoningPart
+} = withStatics(reasoningPartSchema, {
+  make: (text: string, options?: Omit<ReasoningPart, "type" | "text">): ReasoningPart => ({
+    type: "reasoning",
+    text,
+    ...options,
+  }),
+})
 
 /** A provider-generated context checkpoint, distinct from visible assistant text. */
 type CompactionContent =
@@ -220,14 +246,20 @@ export const CompactionPart = withStatics(compactionPartSchema, {
 })
 
 /** Reasoning effort changed here, from `previous` to `effort`; `undefined` is the model default. */
-export const EffortPart = Schema.Struct({
+const effortPartSchema = Schema.Struct({
   type: Schema.Literal("effort"),
   effort: Schema.optional(ReasoningEffort),
   previous: Schema.optional(ReasoningEffort),
 }).annotate({ identifier: "LLM.Content.Effort" })
-export type EffortPart = Schema.Schema.Type<typeof EffortPart>
+export type EffortPart = Schema.Schema.Type<typeof effortPartSchema>
 
-export const ContentPart = Schema.Union([
+export const EffortPart: Schema.Codec<EffortPart, typeof effortPartSchema.Encoded> & {
+  readonly make: (input?: Omit<EffortPart, "type">) => EffortPart
+} = withStatics(effortPartSchema, {
+  make: (input: Omit<EffortPart, "type"> = {}): EffortPart => ({ type: "effort", ...input }),
+})
+
+const contentPartSchema = Schema.Union([
   TextPart,
   MediaPart,
   ToolCallPart,
@@ -236,7 +268,19 @@ export const ContentPart = Schema.Union([
   CompactionPart,
   EffortPart,
 ]).pipe(Schema.toTaggedUnion("type"))
-export type ContentPart = Schema.Schema.Type<typeof ContentPart>
+export type ContentPart = Schema.Schema.Type<typeof contentPartSchema>
+
+export const ContentPart = withStatics(contentPartSchema, {
+  is: {
+    text: contentPartSchema.guards.text,
+    media: contentPartSchema.guards.media,
+    toolCall: contentPartSchema.guards["tool-call"],
+    toolResult: contentPartSchema.guards["tool-result"],
+    reasoning: contentPartSchema.guards.reasoning,
+    compaction: contentPartSchema.guards.compaction,
+    effort: contentPartSchema.guards.effort,
+  },
+})
 
 /** Tools changed here: `add` appends or redefines tools by name, `remove` drops them by name. */
 export const ToolChanges = Schema.Struct({
@@ -309,19 +353,17 @@ const messageSchema = Schema.Union([SystemMessage, UserMessage, AssistantMessage
   Schema.annotate({ identifier: "LLM.Message" }),
 )
 
-const text = (value: string): TextPart => ({ type: "text", text: value })
-
 const isParts = <Part extends { readonly type: string }>(
   input: Part | ReadonlyArray<Part>,
 ): input is ReadonlyArray<Part> => Array.isArray(input)
 
 const content = <Part extends { readonly type: string }>(
   input: string | Part | ReadonlyArray<Part>,
-): Array<TextPart | Part> => (typeof input === "string" ? [text(input)] : isParts(input) ? [...input] : [input])
+): Array<TextPart | Part> =>
+  typeof input === "string" ? [TextPart.make(input)] : isParts(input) ? [...input] : [input]
 
 function contentWithMedia(input: Message.UserContentInput): UserMessage["content"]
 function contentWithMedia(input: Message.AssistantContentInput): AssistantMessage["content"]
-function contentWithMedia(input: Message.ContentInput): ReadonlyArray<ContentPart>
 function contentWithMedia(input: Message.ContentInput): ReadonlyArray<ContentPart> {
   return content(input).map((part) => (part.type === "media" ? mediaPart(part) : part))
 }
@@ -359,12 +401,20 @@ function make(input: Message | Message.Input): Message {
   return Schema.decodeUnknownSync(messageSchema)(input)
 }
 
+const contentOf = (message: Message): ReadonlyArray<Message["content"][number]> => message.content
+
 export const Message = withStatics(messageSchema, {
-  text,
-  // Typed through `MediaPartInput` so packages that infer types from `Message` can still emit declarations.
-  media: (media: MediaPartInput["media"], options?: Omit<MediaPartInput, "type" | "media">): MediaPart =>
-    mediaPart({ type: "media", media, ...options }),
-  content: contentWithMedia,
+  /** Concatenated text of a message's text parts. */
+  text: (message: Message) =>
+    contentOf(message)
+      .flatMap((part) => (part.type === "text" ? [part.text] : []))
+      .join(""),
+  /** Concatenated text of an assistant message's reasoning parts. */
+  reasoning: (message: AssistantMessage) =>
+    message.content.flatMap((part) => (part.type === "reasoning" ? [part.text] : [])).join(""),
+  /** The tool calls in an assistant message, provider-executed ones included. */
+  toolCalls: (message: AssistantMessage) =>
+    message.content.filter((part): part is ToolCallPart => part.type === "tool-call"),
   make,
   user: (input: Message.UserContentInput) => make({ role: "user", content: input }),
   assistant: (input: Message.AssistantContentInput) => make({ role: "assistant", content: input }),
@@ -485,29 +535,25 @@ export const ToolEntry: Schema.Codec<ToolEntry> & {
   },
 )
 
-export class ToolChoice extends Schema.Class<ToolChoice>("LLM.ToolChoice")({
-  type: Schema.Literals(["auto", "none", "required", "tool"]),
-  name: Schema.optional(Schema.String),
-  disableParallelToolUse: Schema.optional(Schema.Boolean),
-}) {}
+const disableParallelToolUse = Schema.optional(Schema.Boolean)
+
+const toolChoiceSchema = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("auto"), disableParallelToolUse }),
+  Schema.Struct({ type: Schema.Literal("none"), disableParallelToolUse }),
+  Schema.Struct({ type: Schema.Literal("required"), disableParallelToolUse }),
+  Schema.Struct({ type: Schema.Literal("tool"), name: Schema.String, disableParallelToolUse }),
+]).pipe(Schema.toTaggedUnion("type"), Schema.annotate({ identifier: "LLM.ToolChoice" }))
+
+/** How the model may use tools: a mode (`auto`, `none`, `required`) or one tool forced by name. */
+export type ToolChoice = typeof toolChoiceSchema.Type
 
 export namespace ToolChoice {
   export type Mode = Exclude<ToolChoice["type"], "tool">
-  export type Input = ToolChoice | ConstructorParameters<typeof ToolChoice>[0] | ToolDefinition | string
-
-  const isMode = (value: string): value is Mode => value === "auto" || value === "none" || value === "required"
-
-  /** Select a specific named tool. */
-  export const named = (value: string) => new ToolChoice({ type: "tool", name: value })
-
-  /** Normalize ergonomic tool-choice inputs into the canonical `ToolChoice` class. */
-  export const make = (input: Input) => {
-    if (input instanceof ToolChoice) return input
-    if (input instanceof ToolDefinition) return named(input.name)
-    if (typeof input === "string") return isMode(input) ? new ToolChoice({ type: input }) : named(input)
-    return new ToolChoice(input)
-  }
+  /** What a request's `toolChoice` takes: a mode, or `{ type: "tool", name }` to force one of the request's tools. */
+  export type Input = Mode | ToolChoice
 }
+
+export const ToolChoice: Schema.Codec<ToolChoice> = toolChoiceSchema
 
 /**
  * A normalized text request, the plain object `ai.request(...)` returns. Edit it with a spread, such as

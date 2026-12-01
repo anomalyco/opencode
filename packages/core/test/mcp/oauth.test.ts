@@ -270,6 +270,29 @@ const signIns: ReadonlyArray<{
       }),
   },
   {
+    // A denial replayed from an earlier attempt fails this sign-in but isn't shown as the user cancelling.
+    name: "shows a cancelled page only for a denial carrying this sign-in's state",
+    run: (server) =>
+      Effect.gen(function* () {
+        const deny = (state?: string) =>
+          Effect.gen(function* () {
+            const { authorization, redirect } = yield* signIn(server.url, { client_id: "client" })
+            const back = redirect()
+            back.searchParams.delete("code")
+            back.searchParams.set("error", "access_denied")
+            if (state !== undefined) back.searchParams.set("state", state)
+            const response = yield* Effect.promise(() => fetch(back))
+            expect(response.status).toBe(400)
+            expect((yield* Effect.flip(authorization.callback)).message).toBe("access_denied")
+            return yield* Effect.promise(() => response.text())
+          })
+        expect(yield* deny()).toContain("Authorization cancelled")
+        const stale = yield* deny("another-sign-in")
+        expect(stale).toContain("Authorization failed")
+        expect(stale).not.toContain("Authorization cancelled")
+      }),
+  },
+  {
     name: "shows a rejected token exchange on the callback page",
     run: (server) =>
       Effect.gen(function* () {

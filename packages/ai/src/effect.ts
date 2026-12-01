@@ -10,6 +10,8 @@ import { Video } from "./video.js"
 export const ai = {
   request: LLM.request,
   generate: LLM.generate,
+  text: LLM.text,
+  object: LLM.object,
   stream: LLM.stream,
   loop: LLM.loop,
   collect: LLM.collect,
@@ -28,13 +30,9 @@ export const ai = {
 
 export { AI } from "./ai.js"
 export { LLMClient } from "./route/client.js"
-export { Auth } from "./route/auth.js"
-export { ProviderPackage } from "./provider-package.js"
 export type { LLMClientService } from "./route/client.js"
-export { DecisionRoute } from "./route/decision.js"
-export { EmbeddingRoute } from "./route/embedding.js"
 export { Generation } from "./generation.js"
-export { ToolFailure, emptyInputJsonSchema, toDefinitions, tool } from "./tool.js"
+export { ToolFailure, toDefinitions, tool } from "./tool.js"
 export { ToolRuntime } from "./tool-runtime.js"
 export type { ToolSettlement } from "./tool-runtime.js"
 export * from "./public.js"

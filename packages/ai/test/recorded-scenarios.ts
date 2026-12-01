@@ -8,13 +8,12 @@ import {
   type LLM,
   LLMEvent,
   type LLMRequest,
-  LLMResponse,
   Media,
   Message,
-  ToolChoice,
   ToolDefinition,
 } from "../src/effect.js"
-import { LLMClient } from "../src/route.js"
+import { LLMResponse } from "../src/schema/index.js"
+import { generateResponse } from "./lib/response.js"
 import { tool } from "../src/tool.js"
 
 export const weatherToolName = "get_weather"
@@ -127,7 +126,7 @@ export interface GoldenScenarioContext {
   readonly temperature?: number | false
 }
 
-const generate = (request: LLMRequest) => LLMClient.generate(request)
+const generate = (request: LLMRequest) => generateResponse(request)
 
 const generation = (context: GoldenScenarioContext, maxTokens: number) =>
   context.temperature === false ? { maxTokens } : { maxTokens, temperature: context.temperature ?? 0 }
@@ -270,7 +269,7 @@ const runToolCallScenario = (context: GoldenScenarioContext) =>
       {
         system: "Call tools exactly as requested.",
         tools: [weatherTool],
-        toolChoice: ToolChoice.make(weatherTool),
+        toolChoice: { type: "tool", name: weatherTool.name },
         maxTokens: context.maxTokens ?? 80,
       },
     ),

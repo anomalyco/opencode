@@ -1,40 +1,93 @@
-import { expect, story } from "../../stories/playwright/story"
+import { expect, test } from "../../lab/playwright/test"
 
-// These scenarios flatten scripts, which the New timeline does only without `full_codemode` (`flag=off`).
-story.describe("New timeline flattened Code Mode", () => {
-  story("flattens built-in scripts with no Execute header or inline Output row", async ({ mount }) => {
-    const root = await mount("codemode-flattened-scenarios--scenarios", {
-      args: {},
-    })
+test.describe("New timeline flattened Code Mode", () => {
+  test(
+    "with flattenCodeMode and full_codemode, flattens built-in scripts with file diff cards and no Execute header or Output row",
+    async ({ mount }) => {
+      const root = await mount("codemode-flattened-scenarios--scenarios", {
+        args: {},
+      })
 
-    // Switch to Everything preset via URL
-    await root
-      .page()
-      .goto(
-        `${new URL(root.page().url()).origin}/?id=codemode-flattened-scenarios--scenarios&scenario=builtins&preset=everything&flag=off`,
+      // Switch to Everything preset with full_codemode=on and flattenCodeMode=on
+      await root
+        .page()
+        .goto(
+          `${new URL(root.page().url()).origin}/?id=codemode-flattened-scenarios--scenarios&scenario=builtins&preset=everything&flag=on&flatten=on`,
+        )
+      await root.page().waitForSelector('[data-component="session-timeline"]')
+
+      const timeline = root.page().locator('[data-component="session-timeline"]')
+      await expect(timeline.locator('[data-component="tool-loaded-item"]')).toHaveAttribute(
+        "aria-label",
+        "Loaded opencode tools",
       )
-    await root.page().waitForSelector('[data-component="session-timeline"]')
+      await expect(timeline).toContainText("Read")
+      await expect(timeline).toContainText("config.ts")
+      await expect(timeline).toContainText("Fetch")
+      await expect(timeline).toContainText("Shell")
+      // Script file diff cards remain visible with full_codemode on, with no inline Output row.
+      await expect(timeline.locator("[data-script-changes]")).toHaveCount(1)
+      await expect(timeline.locator("[data-script-output]")).toHaveCount(0)
+      await expect(timeline).not.toContainText("Execute")
+      await expect(timeline).not.toContainText("Output")
+    },
+  )
 
-    const timeline = root.page().locator('[data-component="session-timeline"]')
-    await expect(timeline.locator('[data-component="tool-loaded-item"]')).toHaveAttribute(
-      "aria-label",
-      "Loaded opencode tools",
-    )
-    await expect(timeline).toContainText("Read")
-    await expect(timeline).toContainText("config.ts")
-    await expect(timeline).toContainText("Fetch")
-    await expect(timeline).toContainText("Shell")
-    await expect(timeline).not.toContainText("Execute")
-    await expect(timeline).not.toContainText("Output")
-  })
-
-  story("renders MCP namespace chips grouped in Compact and separate in Everything", async ({ mount }) => {
+  test("shows hover-only </> button on flattened rows that opens ExecuteDetails modal", async ({ mount }) => {
     const root = await mount("codemode-flattened-scenarios--scenarios")
     const origin = new URL(root.page().url()).origin
 
     await root
       .page()
-      .goto(`${origin}/?id=codemode-flattened-scenarios--scenarios&scenario=mcp-tools&preset=compact&flag=off`)
+      .goto(
+        `${origin}/?id=codemode-flattened-scenarios--scenarios&scenario=builtins&preset=everything&flag=on&flatten=on`,
+      )
+    await root.page().waitForSelector('[data-component="session-timeline"]')
+
+    const timeline = root.page().locator('[data-component="session-timeline"]')
+
+    const shellRow = timeline.locator(
+      '[data-component="tool-part-wrapper"][data-timeline-part-id="exec_builtins_2:call:2"]',
+    )
+
+    const actionSlot = shellRow.locator('[data-slot="basic-tool-action"]')
+    const viewCodeButton = actionSlot.getByRole("button", { name: "View code" })
+
+    // Invisible at rest
+    await expect(actionSlot).toHaveCSS("opacity", "0")
+
+    // Fades in on row hover and opens ExecuteDetails with the parent script's code and output
+    await shellRow.hover()
+    await expect(actionSlot).toHaveCSS("opacity", "1")
+    await viewCodeButton.click()
+
+    const dialog = root.page().locator('[data-component="execute-details"]')
+    await expect(dialog).toBeVisible()
+    await expect(dialog).toContainText("bun test src/client/config.test.ts")
+    await expect(dialog).toContainText("3 pass, 0 fail")
+
+    // With flattenCodeMode off and full_codemode off, flattened rows do not render the hover </> button.
+    await root
+      .page()
+      .goto(
+        `${origin}/?id=codemode-flattened-scenarios--scenarios&scenario=builtins&preset=everything&flag=off&flatten=off`,
+      )
+    await root.page().waitForSelector('[data-component="session-timeline"]')
+    await expect(
+      timeline.locator('[data-component="tool-part-wrapper"][data-timeline-part-id="exec_builtins_2:call:2"]'),
+    ).toHaveCount(1)
+    await expect(timeline.locator('[data-slot="basic-tool-action"]')).toHaveCount(0)
+  })
+
+  test("renders MCP namespace chips grouped in Compact and separate in Everything", async ({ mount }) => {
+    const root = await mount("codemode-flattened-scenarios--scenarios")
+    const origin = new URL(root.page().url()).origin
+
+    await root
+      .page()
+      .goto(
+        `${origin}/?id=codemode-flattened-scenarios--scenarios&scenario=mcp-tools&preset=compact&flag=on&flatten=on`,
+      )
     await root.page().waitForSelector('[data-component="session-timeline"]')
 
     const timeline = root.page().locator('[data-component="session-timeline"]')
@@ -53,7 +106,9 @@ story.describe("New timeline flattened Code Mode", () => {
     // Switch to Everything -> separate rows, no collapsed tool group
     await root
       .page()
-      .goto(`${origin}/?id=codemode-flattened-scenarios--scenarios&scenario=mcp-tools&preset=everything&flag=off`)
+      .goto(
+        `${origin}/?id=codemode-flattened-scenarios--scenarios&scenario=mcp-tools&preset=everything&flag=on&flatten=on`,
+      )
     await root.page().waitForSelector('[data-component="session-timeline"]')
     await expect(timeline.locator('[data-component="collapsed-tool-group"]')).toHaveCount(0)
     await expect(timeline).toContainText("Called")
@@ -70,7 +125,7 @@ story.describe("New timeline flattened Code Mode", () => {
     await expect(card).toContainText("timeline-before.png")
   })
 
-  story(
+  test(
     "collapses polling loops with ×N badges and keeps pure JS & fan-out loops as Script rows",
     async ({ mount }) => {
       const root = await mount("codemode-flattened-scenarios--scenarios")
@@ -78,7 +133,9 @@ story.describe("New timeline flattened Code Mode", () => {
 
       await root
         .page()
-        .goto(`${origin}/?id=codemode-flattened-scenarios--scenarios&scenario=polling-loop&preset=everything&flag=off`)
+        .goto(
+          `${origin}/?id=codemode-flattened-scenarios--scenarios&scenario=polling-loop&preset=everything&flag=on&flatten=on`,
+        )
       await root.page().waitForSelector('[data-component="session-timeline"]')
       const timeline = root.page().locator('[data-component="session-timeline"]')
       await expect(timeline.locator('[data-slot="codemode-repeat-badge"]')).toHaveText(["×100", "×5"])
@@ -86,7 +143,7 @@ story.describe("New timeline flattened Code Mode", () => {
       await root
         .page()
         .goto(
-          `${origin}/?id=codemode-flattened-scenarios--scenarios&scenario=fanout-and-pure-js&preset=everything&flag=off`,
+          `${origin}/?id=codemode-flattened-scenarios--scenarios&scenario=fanout-and-pure-js&preset=everything&flag=on&flatten=on`,
         )
       await root.page().waitForSelector('[data-component="session-timeline"]')
       await expect(timeline).toContainText("Script")
@@ -98,15 +155,17 @@ story.describe("New timeline flattened Code Mode", () => {
     },
   )
 
-  story(
-    "with full_codemode, draws each script as one flat Execute block, Output after its changes",
+  test(
+    "with full_codemode and flattenCodeMode off, draws each script as one flat Execute block, Output after its changes",
     async ({ mount }) => {
       const root = await mount("codemode-flattened-scenarios--scenarios")
       const origin = new URL(root.page().url()).origin
 
       await root
         .page()
-        .goto(`${origin}/?id=codemode-flattened-scenarios--scenarios&scenario=builtins&preset=everything&flag=on`)
+        .goto(
+          `${origin}/?id=codemode-flattened-scenarios--scenarios&scenario=builtins&preset=everything&flag=on&flatten=off`,
+        )
       await root.page().waitForSelector('[data-component="session-timeline"]')
 
       const timeline = root.page().locator('[data-component="session-timeline"]')

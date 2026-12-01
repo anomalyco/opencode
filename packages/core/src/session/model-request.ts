@@ -4,7 +4,6 @@ import {
   ai,
   AssistantMessage,
   type ContentPart,
-  GENERATION_KEYS,
   type GenerationOptionsFields,
   LanguageModel,
   type LLM,
@@ -16,8 +15,9 @@ import {
   ToolMessage,
   type ToolResultPart,
   UserMessage,
+  TextPart,
 } from "@opencode/ai/effect"
-import type { StreamOptions } from "@opencode/ai/route"
+import { GENERATION_KEYS, type StreamOptions } from "@opencode/ai/route"
 import type {
   SessionCompaction,
   SessionContext,
@@ -176,7 +176,7 @@ const replaceMedia = (
 ) => {
   const media = (part: MediaPart) => {
     const text = replace({ mime: part.media.mediaType, name: part.filename, bytes: () => mediaBytes(part.media) })
-    return text === undefined ? part : Message.text(text)
+    return text === undefined ? part : TextPart.make(text)
   }
   const toolResult = (part: ToolResultPart) => {
     if (part.result.type !== "content") return part

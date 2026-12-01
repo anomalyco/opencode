@@ -1,6 +1,7 @@
-import { Schema } from "effect"
+import { Effect, Option, Schema } from "effect"
 import { Persistence } from "@/runtime/persistence/schema"
 import {
+  createComputed,
   createContext,
   createEffect,
   createMemo,
@@ -37,6 +38,7 @@ import { SessionCopyMenu } from "@/session/session-copy-menu"
 import { SessionReadMenuItem } from "@/session/session-read-menu-item"
 import { RenameDialog } from "./project-session-row"
 import { createSessionInbox, inboxArchived, inboxWaiting, type InboxEntry, type InboxStatus } from "./inbox-model"
+import { inboxArchivedPassesCutoff, inboxPassesCutoff, reconcileInboxServerCutoffs } from "./inbox-cutoff"
 import { compareWorking, workingSince } from "./inbox-working"
 import { useGlobal } from "@/runtime/server/runtime"
 import { useLayout } from "@/shell/state/layout"
@@ -55,6 +57,12 @@ const InboxState = Persistence.struct({
   recentExpanded: Schema.Boolean,
   archivedExpanded: Schema.Boolean,
   workingPlacement: Schema.Literals(["shelf", "inline"]),
+  serverCutoffs: Persistence.optional(
+    Schema.Record(
+      Schema.String,
+      Schema.mutableKey(Schema.Finite.pipe(Schema.catchDecoding(() => Effect.succeed(Option.none())))),
+    ),
+  ),
 })
 
 const InboxNavigation = createContext<Accessor<string | undefined>>()
@@ -78,6 +86,17 @@ export function SidebarInbox() {
   })
 
   const shelf = () => state.workingPlacement === "shelf"
+
+  // Record per-server cutoffs once storage and servers have hydrated. Existing servers start at 0 (no cutoff);
+  // servers added afterwards start at `Date.now()` so their older history does not flood the inbox.
+  createComputed(() => {
+    if (!ready() || !servers.hydrated()) return
+
+    const scopes = servers.list.map((conn) => servers.scope(ServerConnection.key(conn)))
+    const next = reconcileInboxServerCutoffs(state.serverCutoffs, scopes, Date.now())
+
+    if (next) setState("serverCutoffs", next)
+  })
 
   const [announcement, setAnnouncement] = createStore({ text: "" })
 
@@ -144,9 +163,15 @@ export function SidebarInbox() {
 
     const active = rest.filter((entry) => !inboxArchived(entry))
 
+    const cutoff = (entry: InboxEntry) => state.serverCutoffs?.[entry.ctx.sdk.scope]
+
     // Unread results stay in Recent at their own place, so reading one doesn't move it.
     const settled = active
-      .filter((entry) => entry.status === "done" || entry.status === "failed" || entry.status === "ready")
+      .filter(
+        (entry) =>
+          (entry.status === "done" || entry.status === "failed" || entry.status === "ready") &&
+          inboxPassesCutoff(entry.session, entry.since, cutoff(entry)),
+      )
       .toSorted((a, b) => (b.since ?? 0) - (a.since ?? 0))
 
     const recent = [...top, ...(state.recentExpanded ? settled : settled.slice(0, RECENT_LIMIT))]
@@ -155,7 +180,12 @@ export function SidebarInbox() {
     const working = active.filter((entry) => entry.status === "working").toSorted(compareWorking)
 
     const archived = rest
-      .filter((entry) => inboxArchived(entry) && !inboxWaiting(entry))
+      .filter(
+        (entry) =>
+          inboxArchived(entry) &&
+          !inboxWaiting(entry) &&
+          (inbox.selected(entry) || inboxArchivedPassesCutoff(entry.session, cutoff(entry))),
+      )
       .toSorted((a, b) => (b.session.time.archived ?? 0) - (a.session.time.archived ?? 0))
 
     const current = list.find((entry) => inbox.selected(entry))

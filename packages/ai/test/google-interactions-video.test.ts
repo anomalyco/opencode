@@ -224,9 +224,9 @@ describe("ai.video.status / result / cancel / Google Interactions", () => {
     Effect.gen(function* () {
       const response = yield* ai.video.result(model, id)
       expect(response.videos).toHaveLength(1)
-      expect(response.video.source.type).toBe("bytes")
-      expect(response.video.mediaType).toBe("video/mp4")
-      expect(response.video.inline()?.base64).toBe("AAAAIGZ0eXBpc29t")
+      expect(response.videos[0].source.type).toBe("bytes")
+      expect(response.videos[0].mediaType).toBe("video/mp4")
+      expect(response.videos[0].inline()?.base64).toBe("AAAAIGZ0eXBpc29t")
       expect(response.usage).toMatchObject({ type: "tokens", input: 17, output: 5793, total: 6171 })
       expect(response.providerMetadata).toEqual({
         google: { interactionId: "v1_abc", model: "gemini-omni-1.2-flash", status: "completed" },
@@ -237,7 +237,7 @@ describe("ai.video.status / result / cancel / Google Interactions", () => {
   it.effect("keeps a Files API video URI as a Google reference", () =>
     Effect.gen(function* () {
       const response = yield* ai.video.result(model, id)
-      expect(response.video.source).toEqual({
+      expect(response.videos[0].source).toEqual({
         type: "ref",
         provider: "google",
         id: "https://generativelanguage.googleapis.com/v1beta/files/out:download?alt=media",

@@ -379,7 +379,7 @@ export const fromRequest = Effect.fn("MistralChat.fromRequest")(function* (reque
       "Mistral Chat reasoningEffort and promptMode provider options are mutually exclusive",
     )
   const toolChoice = request.toolChoice
-    ? yield* ProviderShared.matchToolChoice("Mistral Chat", request.toolChoice, {
+    ? ProviderShared.matchToolChoice(request.toolChoice, {
         auto: () => "auto" as const,
         none: () => "none" as const,
         required: () => "any" as const,

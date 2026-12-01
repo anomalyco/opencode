@@ -107,15 +107,20 @@ type MessageTimelineProps = {
 export function MessageTimeline(props: MessageTimelineProps) {
   const settings = useSettings()
 
-  // The New timeline experiment builds its own projection and rows, so turning it on or off mounts the timeline again.
+  // The New timeline experiment (and its flattened Code Mode layout) builds its own projection and rows, so toggling
+  // either mounts the timeline again.
   return (
-    <Show when={settings.general.newTimeline()} fallback={<MountedTimeline {...props} next={false} />}>
-      <MountedTimeline {...props} next />
+    <Show
+      when={settings.general.newTimeline() ? (settings.general.newCodeModeTimeline() ? "flatten" : "next") : false}
+      keyed
+      fallback={<MountedTimeline {...props} next={false} flattenCodeMode={false} />}
+    >
+      {(mode) => <MountedTimeline {...props} next flattenCodeMode={mode === "flatten"} />}
     </Show>
   )
 }
 
-function MountedTimeline(props: MessageTimelineProps & { next: boolean }) {
+function MountedTimeline(props: MessageTimelineProps & { next: boolean; flattenCodeMode: boolean }) {
   const data = useData()
 
   const controller = createTimelineController({
@@ -123,6 +128,7 @@ function MountedTimeline(props: MessageTimelineProps & { next: boolean }) {
     active: () => props.active !== false,
     next: props.next,
     scriptDiffs: () => data.flag("full_codemode"),
+    flattenCodeMode: () => props.flattenCodeMode,
   })
 
   const tail = props.follow.following() ? controller.data.projection.rows().at(-1) : undefined
@@ -148,6 +154,7 @@ function MountedTimeline(props: MessageTimelineProps & { next: boolean }) {
 function MessageTimelineView(
   props: MessageTimelineProps & {
     next: boolean
+    flattenCodeMode: boolean
     data: TimelineController["data"]
     action: TimelineController["action"]
     title: TimelineController["title"]
@@ -215,7 +222,8 @@ function MessageTimelineView(
     active: () => props.active !== false,
     sessionKey: () => `${server.key}/${props.data.sessionID()}`,
     // Each timeline measures and opens its own rows, so they keep separate caches.
-    presentationKey: () => `${props.next ? "next:" : ""}${JSON.stringify(props.data.timelineDetail())}`,
+    presentationKey: () =>
+      `${props.next ? (props.flattenCodeMode ? "next-cm:" : "next:") : ""}${JSON.stringify(props.data.timelineDetail())}`,
     keepsDisclosure: props.next,
     projection,
     showHeader,
@@ -362,7 +370,12 @@ function MessageTimelineView(
     revealPart: virtualized.revealPart,
   }
 
-  const nextRenderer = props.next ? createNextTimelineRowRenderer(rowInput) : undefined
+  const nextRenderer = props.next
+    ? createNextTimelineRowRenderer({
+        ...rowInput,
+        flattenCodeMode: () => props.flattenCodeMode,
+      })
+    : undefined
 
   const rowRenderer =
     nextRenderer ??

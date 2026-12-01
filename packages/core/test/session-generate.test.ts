@@ -1,14 +1,15 @@
 import { expect } from "bun:test"
 import {
   AIError,
+  AssistantMessage,
   LLMClient,
   LLMEvent,
-  LLMResponse,
   LanguageModel,
   Message,
   SystemPart,
   ToolDefinition,
   TransportError,
+  Usage,
   type LLMRequest,
 } from "@opencode/ai/effect"
 import { OpenAIChat } from "@opencode/ai/protocols"
@@ -72,23 +73,17 @@ const client = Layer.mock(LLMClient.Service)({
     Effect.sync(() => {
       requests.push(request)
       options.push(requestOptions)
-      const response = LLMResponse.fromEvents([
-        LLMEvent.textStart({ id: "generate" }),
-        LLMEvent.textDelta({ id: "generate", text: "Transient answer" }),
-        LLMEvent.textEnd({ id: "generate" }),
-        LLMEvent.finish({
-          reason: "stop",
-          usage: {
-            inputTokens: 100,
-            outputTokens: 10,
-            nonCachedInputTokens: 60,
-            cacheReadInputTokens: 30,
-            cacheWriteInputTokens: 10,
-          },
+      return {
+        message: new AssistantMessage({ role: "assistant", content: [{ type: "text", text: "Transient answer" }] }),
+        usage: new Usage({
+          inputTokens: 100,
+          outputTokens: 10,
+          nonCachedInputTokens: 60,
+          cacheReadInputTokens: 30,
+          cacheWriteInputTokens: 10,
         }),
-      ])
-      if (!response) throw new Error("Incomplete generate response")
-      return response
+        finish: { reason: "stop" as const },
+      }
     }),
 })
 const models = Layer.mock(SessionRunnerModel.Service)({

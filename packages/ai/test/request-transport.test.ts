@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Layer } from "effect"
-import { AI } from "../src/index.js"
+import { AI, Message } from "../src/index.js"
 import { OpenAI } from "../src/providers.js"
 import { RequestExecutor } from "../src/route.js"
 import { handlerLayer } from "./lib/http.js"
@@ -42,7 +42,7 @@ describe("request transport fields", () => {
       http: { fetch: recorder.fetch, headers: { "x-shared": "call" }, query: { trace: "1" } },
     })
 
-    expect(response.text).toBe("Hello")
+    expect(Message.text(response.message)).toBe("Hello")
     expect(recorder.seen.map((request) => request.url)).toEqual(["https://openai.test/v1/chat/completions?trace=1"])
     expect(recorder.seen[0]?.headers.get("x-shared")).toBe("call")
     await ai.dispose()
