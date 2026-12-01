@@ -542,7 +542,10 @@ export function SidebarCustomized(props: {
   }
 
   function GroupHeader(headerProps: { groupKey: string }) {
-    return <Show when={groupByKey().get(headerProps.groupKey)}>{(group) => <GroupHeaderView group={group()} />}</Show>
+
+    return (
+      <Show when={groupByKey().get(headerProps.groupKey)}>{(group) => <GroupHeaderView group={group()} />}</Show>
+    )
   }
 
   function GroupHeaderView(headerProps: { group: SidebarGroup<Row> }) {
@@ -611,7 +614,10 @@ export function SidebarCustomized(props: {
             <Show
               when={project()}
               fallback={
-                <Icon name={group().kind === "server" ? "server" : "outline-dots"} class="text-v2-icon-icon-muted" />
+                <Icon
+                  name={group().kind === "server" ? "server" : "outline-dots"}
+                  class="text-v2-icon-icon-muted"
+                />
               }
             >
               {(value) => <ProjectIcon project={value()} />}

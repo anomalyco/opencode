@@ -296,7 +296,10 @@ export function recentReloadsOn(event: OpenCodeEvent) {
 }
 
 /** One server's page lifecycle. I/O lives in the driver; this only says what to fetch and what the rows become. */
-export function transitionRecentPage(state: RecentPageState, event: RecentPageEvent): RecentPageTransition {
+export function transitionRecentPage(
+  state: RecentPageState,
+  event: RecentPageEvent,
+): RecentPageTransition {
   if (event.type === "removed") {
     return { state: INITIAL_RECENT_PAGE_STATE, effects: [{ type: "timer.cancel" }] }
   }
