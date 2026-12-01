@@ -59,7 +59,11 @@ export const PoePlugin = define({
                 if (error) {
                   response
                     .writeHead(400, { "Content-Type": "text/html" })
-                    .end(OauthCallbackPage.error(error, { provider: "Poe" }))
+                    .end(
+                      cancelled(url.searchParams, state)
+                        ? OauthCallbackPage.cancelled({ provider: "Poe" })
+                        : OauthCallbackPage.error(error, { provider: "Poe" }),
+                    )
                   Deferred.doneUnsafe(callback, Exit.fail(new Error(error)))
                   return
                 }
@@ -119,6 +123,15 @@ function callbackError(params: URLSearchParams, state: string) {
     return detail.includes(state) ? "Poe authorization failed" : detail
   }
   return params.get("code")?.trim() ? undefined : "Missing authorization code"
+}
+
+// Only a redirect that passes callbackError's state and issuer checks shows the cancelled page.
+function cancelled(params: URLSearchParams, state: string) {
+  return (
+    params.get("state") === state &&
+    (!params.has("iss") || params.get("iss") === issuer) &&
+    params.get("error") === "access_denied"
+  )
 }
 
 function exchangeCode(http: HttpClient.HttpClient, input: { code: string; redirect: string; verifier: string }) {
