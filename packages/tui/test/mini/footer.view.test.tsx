@@ -609,6 +609,29 @@ test.each([56, 160])("exit confirmation replaces routine footer details at %i co
   }
 })
 
+test("direct footer shows the message a plugin attached to a permission request", async () => {
+  const app = await renderFooter({
+    height: 16,
+    view: {
+      type: "permission",
+      request: {
+        id: "per_flagged",
+        sessionID: "ses_child",
+        action: "shell",
+        resources: ["echo hello"],
+        message: "Flagged by policy",
+      },
+    },
+  })
+
+  try {
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("Flagged by policy")
+  } finally {
+    app.cleanup()
+  }
+})
+
 test("direct footer preserves a partial multi-field form draft across permission preemption", async () => {
   const request: FormInfo = {
     id: "frm_preempted",

@@ -253,6 +253,18 @@ test("permission layers leave the focused peer's Enter and navigation alone unti
   }
 })
 
+test("permission prompt shows the message a plugin attached to the request", async () => {
+  await using tmp = await tmpdir()
+  const panes = await mountPanes(tmp.path, () => (
+    <PermissionPrompt request={{ ...request, message: "Flagged by policy (score 0.68 >= 0.40)" }} />
+  ))
+  try {
+    await panes.app.waitForFrame((frame) => frame.includes("Flagged by policy (score 0.68 >= 0.40)"))
+  } finally {
+    panes.app.renderer.destroy()
+  }
+})
+
 test("permission rejection text keeps its draft and regains focus when its scope resumes", async () => {
   await using tmp = await tmpdir()
   const panes = await mountPanes(tmp.path, () => <PermissionPrompt request={request} />, "ses_parent")
