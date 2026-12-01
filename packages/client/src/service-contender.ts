@@ -10,6 +10,8 @@ export type ServiceContender = {
 }
 
 const stderrLimit = 8 * 1024
+// Set by the AppImage runtime for Desktop itself. Tools that inherit them can mistake Desktop's AppImage for their own.
+const appImageEnv = Object.fromEntries(["APPIMAGE", "APPDIR", "ARGV0", "OWD"].map((key) => [key, undefined]))
 
 export function spawnServiceContender(
   command: string,
@@ -20,7 +22,7 @@ export function spawnServiceContender(
     detached: true,
     windowsHide: true,
     stdio: ["ignore", "ignore", "pipe"],
-    env: { ...process.env, ...env },
+    env: { ...process.env, ...appImageEnv, ...env },
   })
   let error: Error | undefined
   let closed = false
