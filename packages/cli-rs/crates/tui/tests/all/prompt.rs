@@ -559,6 +559,59 @@ fn the_session_history_experiment_scopes_an_open_sessions_recall() {
     assert_eq!(setup.textarea().text(), "own");
 }
 
+/// Turning the `session-history` experiment on mid-recall restarts recall at the session's newest entry, keeping the
+/// draft; an edited recalled entry still blocks it.
+#[test]
+fn recall_restarts_when_the_session_history_experiment_changes() {
+    let home = opencode_util::temp::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("state")).unwrap();
+    let lines: String = [("own", "ses_a"), ("elsewhere 1", "ses_other"), ("elsewhere 2", "ses_other")]
+        .map(|(text, session)| format!("{{\"text\":\"{text}\",\"pasted\":[],\"sessionID\":\"{session}\"}}\n"))
+        .concat();
+    std::fs::write(home.path().join("state/prompt-history.jsonl"), lines).unwrap();
+    let setup = Setup::with_home(session_route(), home);
+    setup.ready();
+    let history = &setup.tui.prompt.history;
+    let empty = opencode_local::jsonl::empty_prompt;
+    setup.wait("the history", || history.step(None, &Cursor::default(), -1, "", empty).is_some());
+
+    setup.app.type_text("draft");
+    setup.app.press("ctrl+a");
+    setup.app.press("up");
+    setup.app.press("up");
+    assert_eq!(setup.textarea().text(), "elsewhere 1");
+
+    setup.session_history(true);
+    setup.app.type_text("x");
+    setup.app.press("up");
+    setup.app.press("up");
+    assert_eq!(setup.textarea().text(), "xelsewhere 1");
+    setup.app.press("right");
+    setup.app.press("backspace");
+    setup.app.press("up");
+    assert_eq!(setup.textarea().text(), "own");
+    setup.app.press("ctrl+e");
+    setup.app.press("down");
+    assert_eq!(setup.textarea().text(), "draft");
+}
+
+/// A home clear records the prompt under no session, even one carrying a `sessionID`.
+#[test]
+fn a_home_clear_drops_a_carried_session() {
+    let home = opencode_util::temp::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("state")).unwrap();
+    let text = "a prompt long enough to keep";
+    let stashed = json!({ "prompt": { "text": text, "sessionID": "ses_other", "pasted": [] }, "timestamp": 1 });
+    std::fs::write(home.path().join("state/prompt-stash.jsonl"), format!("{stashed}\n")).unwrap();
+    let setup = Setup::with_home(Route::Home, home);
+    setup.ready();
+    setup.wait("the stash", || !setup.tui.prompt.stash.is_empty());
+    setup.tui.keymap.dispatch("prompt.stash.pop", None);
+    assert_eq!(setup.textarea().text(), text);
+    setup.app.press("ctrl+c");
+    assert_eq!(setup.wait_history(1), format!("{}\n", json!({ "text": text, "pasted": [], "mode": "normal" })));
+}
+
 #[test]
 fn drafts_survive_route_changes() {
     let setup = Setup::new(session_route());

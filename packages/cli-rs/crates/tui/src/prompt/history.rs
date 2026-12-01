@@ -57,14 +57,17 @@ impl History {
         current: impl FnOnce() -> Value,
     ) -> Option<Value> {
         let memory = self.memory.lock().ok()?;
-        cursor.step(&memory.history.entries(session.map(SessionID::as_str)), direction, input, current)
+        cursor.step(&memory.history, session, direction, input, current)
     }
 
     /// `append(target, entry)`: records `entry` under the session `target`, which for a home submit is the session
     /// it creates. In memory at once, and written after the load and every earlier entry.
     pub fn append(&self, _app: &App, target: Option<&SessionID>, mut entry: Value) {
-        if let (Some(target), Some(fields)) = (target, entry.as_object_mut()) {
-            fields.insert("sessionID".into(), Value::String(target.0.clone()));
+        if let Some(fields) = entry.as_object_mut() {
+            match target {
+                Some(target) => fields.insert("sessionID".into(), Value::String(target.0.clone())),
+                None => fields.shift_remove("sessionID"),
+            };
         }
         let Ok(mut memory) = self.memory.lock() else { return };
         let added = memory.history.append(entry.clone());
@@ -85,6 +88,7 @@ impl History {
 pub struct Cursor {
     index: Cell<i64>,
     draft: RefCell<Option<Value>>,
+    walked: RefCell<Option<SessionID>>,
 }
 
 impl Cursor {
@@ -93,14 +97,28 @@ impl Cursor {
         self.draft.take();
     }
 
-    fn step(&self, entries: &[&Value], direction: i64, input: &str, current: impl FnOnce() -> Value) -> Option<Value> {
+    fn step(
+        &self,
+        history: &jsonl::History,
+        scope: Option<&SessionID>,
+        direction: i64,
+        input: &str,
+        current: impl FnOnce() -> Value,
+    ) -> Option<Value> {
         let index = self.index.get();
-        let next = index + direction;
-        if next < -(entries.len() as i64) || next > 0 {
+        let walked = self.walked.borrow().clone();
+        let entries = |scope: Option<&SessionID>| history.entries(scope.map(SessionID::as_str));
+        if index < 0
+            && !input.is_empty()
+            && at(&entries(walked.as_ref()), index).and_then(|entry| entry["text"].as_str()) != Some(input)
+        {
             return None;
         }
-        if index < 0 && !input.is_empty() && at(entries, index).and_then(|entry| entry["text"].as_str()) != Some(input)
-        {
+        // The index counts back through the scope it walked; another scope restarts recall at its newest entry.
+        let from = if walked.as_ref() == scope { index } else { 0 };
+        let entries = entries(scope);
+        let next = from + direction;
+        if next < -(entries.len() as i64) || next > 0 {
             return None;
         }
         if index == 0 {
@@ -108,12 +126,13 @@ impl Cursor {
             draft["text"] = Value::String(input.to_owned());
             *self.draft.borrow_mut() = Some(draft);
         }
+        *self.walked.borrow_mut() = scope.cloned();
         self.index.set(next);
         if next == 0 {
             return self.draft.take();
         }
         let mut prompt = empty_prompt();
-        if let (Some(prompt), Some(Value::Object(entry))) = (prompt.as_object_mut(), at(entries, next)) {
+        if let (Some(prompt), Some(Value::Object(entry))) = (prompt.as_object_mut(), at(&entries, next)) {
             let fields = entry.iter().filter(|(key, _)| *key != "sessionID");
             prompt.extend(fields.map(|(key, value)| (key.clone(), value.clone())));
         }

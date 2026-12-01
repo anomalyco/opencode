@@ -165,15 +165,14 @@ impl History {
     }
 }
 
-/// `append(sessionID, item)`'s write, under the `Flock` lock in `<state>/locks`: skips a repeat of the file's
-/// last entry of the same session, else appends the line. It never rewrites the file, because the TypeScript TUI
-/// appends without the lock and a rename can drop a line it is writing; [`History::load`] trims the file instead.
+/// `append(sessionID, item)`'s write, under the `Flock` lock in `<state>/locks`: skips a repeat of the file's last
+/// entry, else appends the line. It never rewrites the file, because the TypeScript TUI appends without the lock and
+/// a rename can drop a line it is writing; [`History::load`] trims the file instead.
 pub fn save_history(state: &Path, entry: &Value) -> Result<(), lock::Error> {
     let file = history_file(state);
     let line = jsonc::stringify(entry);
     with_lock(state, &file, || {
-        let same = |line: Value| (is_prompt(&line) && session(&line) == session(entry)).then_some(line);
-        let previous = last_line(&file, TAIL_CHUNK, same).ok().flatten();
+        let previous = last_line(&file, TAIL_CHUNK, |entry| is_prompt(&entry).then_some(entry)).ok().flatten();
         let repeat = previous.is_some_and(|previous| jsonc::stringify(&previous) == line);
         if !repeat {
             append_text(&file, &(line.clone() + "\n"))?;
@@ -563,13 +562,31 @@ mod tests {
     }
 
     #[test]
-    fn a_save_skips_a_repeat_of_its_sessions_last_line() {
+    fn a_save_skips_a_repeat_of_the_files_last_line() {
         let state = opencode_util::temp::tempdir().unwrap();
-        for entry in [sent("sent", "ses_a"), sent("other", "ses_b"), sent("sent", "ses_a"), prompt("sent")] {
-            save_history(state.path(), &entry).unwrap();
+        let (a, b) = (sent("sent", "ses_a"), sent("sent", "ses_b"));
+        for entry in [&a, &a, &b, &a, &prompt("sent")] {
+            save_history(state.path(), entry).unwrap();
         }
         let saved = parse_history(&fs::read_to_string(state.path().join("prompt-history.jsonl")).unwrap());
-        assert_eq!(saved, [sent("sent", "ses_a"), sent("other", "ses_b"), prompt("sent")]);
+        assert_eq!(saved, [a.clone(), b, a, prompt("sent")]);
+    }
+
+    /// Memory trims a session's last entry at the stored limit before the file does, so a repeat of it is new to both.
+    #[test]
+    fn a_repeat_of_an_entry_the_stored_limit_trimmed_is_saved() {
+        let state = opencode_util::temp::tempdir().unwrap();
+        let text: String = std::iter::once(sent("continue", "ses_a"))
+            .chain((1..MAX_STORED_HISTORY_ENTRIES).map(|index| sent("other", &format!("ses_{}", index % 4))))
+            .map(|entry| jsonc::stringify(&entry) + "\n")
+            .collect();
+        fs::write(state.path().join("prompt-history.jsonl"), text).unwrap();
+        let mut history = History::load(state.path());
+        for entry in [sent("next", "ses_b"), sent("continue", "ses_a")] {
+            assert!(history.append(entry.clone()));
+            save_history(state.path(), &entry).unwrap();
+        }
+        assert_eq!(texts(History::load(state.path()).entries(Some("ses_a"))), ["continue"]);
     }
 
     #[test]
