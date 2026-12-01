@@ -1432,7 +1432,6 @@ describe("ModelsDevPlugin", () => {
             rev++
             return true
           }),
-        revision: () => rev,
       })
 
       const loc = yield* owner
@@ -1442,12 +1441,12 @@ describe("ModelsDevPlugin", () => {
         Effect.provideService(Flag.Service, Context.get(sparseFlags, Flag.Service)),
         Effect.provideContext(loc.context),
       )
-      // Touch beta.models + re-add alpha (like Azure); leave gamma disconnected.
+      // Touch beta.models + re-add alpha with a derived model (like Copilot/GitLab/Azure); leave gamma disconnected.
       yield* loc.providers.transform((editor) => {
         editor.get(betaID)?.models.get(Model.ID.make("beta-1"))
         void editor.get(gammaID)?.models.size
         const alpha = editor.get(alphaID)
-        if (alpha) editor.add({ info: alpha.provider, models: Array.from(alpha.models.values()) })
+        if (alpha) editor.add({ info: alpha.provider, models: [...alpha.models.values(), makeModel(alphaID, "derived")] })
       })
 
       const snap = yield* loc.providers.snapshot()

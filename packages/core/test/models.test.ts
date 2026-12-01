@@ -196,8 +196,6 @@ const makeMockClient = (state: Ref.Ref<MockState>) =>
                 name: provider.name ?? id,
                 env: provider.env ?? [],
                 hash: bodyDigest(json).slice(0, 16),
-                bytes: json.length,
-                model_count: Object.keys(provider.models ?? {}).length,
                 types: [...new Set(Object.values(provider.models ?? {}).map((m) => m.type ?? "chat"))].sort(),
               },
             ]
@@ -245,14 +243,6 @@ const makeMockKV = (cache: MockCache, failWrite = false) =>
       ? () => Effect.die(new Error('Failed query: insert into "kv"'))
       : (key, value) => Effect.sync(() => cache.values.set(key, value)).pipe(Effect.asVoid),
     remove: (key) => Effect.sync(() => cache.values.delete(key)).pipe(Effect.asVoid),
-    scan: (options) =>
-      Effect.sync(() => ({
-        entries: [...cache.values.entries()]
-          .filter(([key]) => key.startsWith(options.prefix) && (!options.after || key > options.after))
-          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-          .slice(0, options.limit ?? 100)
-          .map(([key, value]) => ({ key, value })),
-      })),
   })
 
 const buildLayer = (

@@ -31,6 +31,8 @@ const BEDROCK_PROFILE_ONLY_IDS = [
   "writer.palmyra-x5-v1:0",
 ]
 
+const EMPTY: readonly Model.Info[] = []
+
 export const ModelsDevPlugin = define({
   id: "opencode.models.dev",
   effect: Effect.fn(function* (ctx) {
@@ -46,103 +48,97 @@ export const ModelsDevPlugin = define({
       modelsDev.headers !== undefined &&
       modelsDev.models !== undefined
     const speeds = () => flags.current().model_speeds.enabled
-    const revision = () => (Object.hasOwn(modelsDev, "revision") && modelsDev.revision ? modelsDev.revision() : 0)
 
     // Filtering and definition indexes are shared across Locations. Only Model materialization
     // makes mutable copies, after provider configuration and access have been resolved.
     const state: {
       sparse: boolean
       speeds: boolean
-      revision: number
       headers: readonly ModelsDev.Header[]
-      eager: readonly ModelsDev.Snapshot[]
-      hydrated: Map<Provider.ID, { readonly revision: number; readonly models: readonly Model.Info[] }>
+      hydrated: Map<Provider.ID, readonly Model.Info[]>
     } = {
       sparse: false,
       speeds: false,
-      revision: 0,
       headers: [],
-      eager: [],
       hydrated: new Map(),
     }
 
     const hydrateLock = Semaphore.makeUnsafe(1)
 
     const refreshProvider: Provider.Refresher = (id) =>
-      Object.hasOwn(modelsDev, "refreshProvider") && modelsDev.refreshProvider
-        ? modelsDev.refreshProvider(id)
-        : Effect.succeed(false)
+      hydrateLock.withPermit(
+        Effect.gen(function* () {
+          if (!state.sparse || !Object.hasOwn(modelsDev, "refreshProvider") || !modelsDev.refreshProvider) return false
+          const updated = yield* modelsDev.refreshProvider(id)
+          if (!updated) return false
+          const currentSpeeds = speeds()
+          const [nextHeaders, fetched] = yield* Effect.all([
+            modelsDev.headers!(currentSpeeds),
+            modelsDev.models!(new Set([id]), currentSpeeds),
+          ])
+          state.headers = filterHeaders(nextHeaders)
+          state.hydrated.set(id, filterModels(id, fetched.get(id) ?? EMPTY))
+          return true
+        }),
+      )
 
     const hydrate: Provider.Hydrator = (ids) =>
       hydrateLock.withPermit(
         Effect.gen(function* () {
           if (!state.sparse || !Object.hasOwn(modelsDev, "models") || !modelsDev.models) return false
-          const currentRevision = revision()
           const missing = new Set<Provider.ID>()
           for (const id of ids) {
-            const existing = state.hydrated.get(id)
-            if (!existing || existing.revision !== currentRevision) missing.add(id)
+            if (!state.hydrated.has(id)) missing.add(id)
           }
           if (missing.size === 0) return false
-          const fetched = yield* modelsDev.models(missing, speeds())
+          const currentSpeeds = speeds()
+          const fetched = yield* modelsDev.models(missing, currentSpeeds)
           for (const id of missing) {
-            state.hydrated.set(id, {
-              revision: currentRevision,
-              models: filterModels(id, fetched.get(id) ?? []),
-            })
+            state.hydrated.set(id, filterModels(id, fetched.get(id) ?? EMPTY))
+          }
+          // Re-read headers so on-demand KV/network shards pair their live info (package/baseURL/voices) with models.
+          if (Object.hasOwn(modelsDev, "headers") && modelsDev.headers) {
+            state.headers = filterHeaders(yield* modelsDev.headers(currentSpeeds))
           }
           return true
         }),
       )
 
     const load = Effect.fnUntraced(function* (refreshed = false) {
-      const currentSpeeds = speeds()
-      const currentRevision = revision()
-      if (isSparse() && modelsDev.headers && modelsDev.models) {
-        const nextHeaders = filterHeaders(yield* modelsDev.headers(currentSpeeds))
-        if (
-          !refreshed &&
-          state.sparse &&
-          nextHeaders === state.headers &&
-          currentSpeeds === state.speeds &&
-          currentRevision === state.revision
-        )
-          return false
-        const existingIDs = new Set(state.hydrated.keys())
-        const fetched = existingIDs.size > 0 ? yield* modelsDev.models(existingIDs, currentSpeeds) : new Map()
-        const nextHydrated = new Map<Provider.ID, { readonly revision: number; readonly models: readonly Model.Info[] }>()
-        for (const id of existingIDs) {
-          nextHydrated.set(id, {
-            revision: currentRevision,
-            models: filterModels(id, fetched.get(id) ?? []),
-          })
-        }
-        const changed =
-          !state.sparse ||
-          nextHeaders !== state.headers ||
-          currentSpeeds !== state.speeds ||
-          !sameHydrated(state.hydrated, nextHydrated)
-        state.revision = currentRevision
-        if (!changed) {
-          state.hydrated = nextHydrated
-          return false
-        }
-        state.sparse = true
-        state.speeds = currentSpeeds
-        state.headers = nextHeaders
-        state.eager = []
-        state.hydrated = nextHydrated
-        return true
-      }
-      const next = snapshots(yield* modelsDev.get(currentSpeeds))
-      if (!state.sparse && next === state.eager) return false
-      state.sparse = false
-      state.speeds = currentSpeeds
-      state.revision = currentRevision
-      state.headers = next
-      state.eager = next
-      state.hydrated = new Map()
-      return true
+      return yield* hydrateLock.withPermit(
+        Effect.gen(function* () {
+          const currentSpeeds = speeds()
+          if (isSparse() && modelsDev.headers && modelsDev.models) {
+            const nextHeaders = filterHeaders(yield* modelsDev.headers(currentSpeeds))
+            if (!refreshed && state.sparse && nextHeaders === state.headers && currentSpeeds === state.speeds)
+              return false
+            const existingIDs = new Set(state.hydrated.keys())
+            const fetched = existingIDs.size > 0 ? yield* modelsDev.models(existingIDs, currentSpeeds) : new Map()
+            const nextHydrated = new Map<Provider.ID, readonly Model.Info[]>()
+            for (const id of existingIDs) {
+              nextHydrated.set(id, filterModels(id, fetched.get(id) ?? EMPTY))
+            }
+            const unchanged =
+              state.sparse &&
+              nextHeaders === state.headers &&
+              currentSpeeds === state.speeds &&
+              [...state.hydrated].every(([id, models]) => nextHydrated.get(id) === models)
+            if (unchanged) return false
+            state.sparse = true
+            state.speeds = currentSpeeds
+            state.headers = nextHeaders
+            state.hydrated = nextHydrated
+            return true
+          }
+          const next = snapshots(yield* modelsDev.get(currentSpeeds))
+          if (!state.sparse && next === state.headers) return false
+          state.sparse = false
+          state.speeds = currentSpeeds
+          state.headers = next
+          state.hydrated = new Map()
+          return true
+        }),
+      )
     })
 
     yield* load()
@@ -168,24 +164,13 @@ export const ModelsDevPlugin = define({
     })
 
     yield* providers.transform((editor) => {
-      if (state.sparse) {
-        const currentRevision = revision()
-        for (const provider of state.headers) {
-          const entry = state.hydrated.get(provider.info.id)
-          const fresh = entry !== undefined && entry.revision === currentRevision
-          editor.add({
-            info: { ...provider.info, integrationID: Integration.ID.make(provider.info.id) },
-            models: entry?.models ?? [],
-            ...(!fresh ? { hydrate } : {}),
-            refresh: refreshProvider,
-          })
-        }
-        return
-      }
-      for (const provider of state.eager) {
+      for (const provider of state.headers) {
+        const models = state.sparse ? state.hydrated.get(provider.info.id) : (provider as ModelsDev.Snapshot).models
         editor.add({
           info: { ...provider.info, integrationID: Integration.ID.make(provider.info.id) },
-          models: provider.models,
+          models: models ?? EMPTY,
+          ...(state.sparse && models === undefined ? { hydrate } : {}),
+          ...(state.sparse ? { refresh: refreshProvider } : {}),
         })
       }
     })
@@ -214,7 +199,7 @@ export const ModelsDevPlugin = define({
 })
 
 const preparedHeaders = new WeakMap<readonly ModelsDev.Header[], readonly ModelsDev.Header[]>()
-const preparedModels = new WeakMap<readonly Model.Info[], Map<Provider.ID, readonly Model.Info[]>>()
+const preparedModels = new WeakMap<readonly Model.Info[], readonly Model.Info[]>()
 const prepared = new WeakMap<readonly ModelsDev.Snapshot[], readonly ModelsDev.Snapshot[]>()
 
 function isLegacyAlias(id: Provider.ID) {
@@ -231,8 +216,8 @@ function filterHeaders(data: readonly ModelsDev.Header[]) {
 }
 
 function filterModels(providerID: Provider.ID, models: readonly Model.Info[]) {
-  const byProvider = preparedModels.get(models) ?? new Map<Provider.ID, readonly Model.Info[]>()
-  const cached = byProvider.get(providerID)
+  if (models.length === 0) return EMPTY
+  const cached = preparedModels.get(models)
   if (cached) return cached
   const result = models.filter(
     (model) =>
@@ -241,8 +226,7 @@ function filterModels(providerID: Provider.ID, models: readonly Model.Info[]) {
       ((model.type ?? "chat") !== "chat" || Model.supportsText(model)) &&
       !(providerID === Provider.ID.amazonBedrock && BEDROCK_PROFILE_ONLY_IDS.includes(model.modelID ?? model.id)),
   )
-  byProvider.set(providerID, result)
-  preparedModels.set(models, byProvider)
+  preparedModels.set(models, result)
   return result
 }
 
@@ -257,15 +241,4 @@ function snapshots(data: readonly ModelsDev.Snapshot[]) {
     }))
   prepared.set(data, result)
   return result
-}
-
-function sameHydrated(
-  left: ReadonlyMap<Provider.ID, { readonly models: readonly Model.Info[] }>,
-  right: ReadonlyMap<Provider.ID, { readonly models: readonly Model.Info[] }>,
-) {
-  if (left.size !== right.size) return false
-  for (const [id, entry] of left) {
-    if (right.get(id)?.models !== entry.models) return false
-  }
-  return true
 }

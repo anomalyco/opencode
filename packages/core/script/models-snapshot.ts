@@ -70,33 +70,23 @@ async function compile(text: string) {
     Effect.runPromise(ModelsDev.decodeSnapshotForCompile(text, false)),
     Effect.runPromise(ModelsDev.decodeSnapshotForCompile(text, true)),
   ])
-  const headers: ModelsDev.Header[] = base.snapshots.map((snapshot) => ({
-    info: snapshot.info,
-    environment: snapshot.environment,
-    ...(snapshot.voices ? { voices: snapshot.voices } : {}),
-    ...(snapshot.subscriptions ? { subscriptions: snapshot.subscriptions } : {}),
-  }))
-  const baseJsonByID = new Map<string, string>()
-  const compiledBase: Record<string, string> = {}
-  for (const snapshot of base.snapshots) {
-    const serialized = JSON.stringify(snapshot.models)
-    baseJsonByID.set(snapshot.info.id, serialized)
-    compiledBase[snapshot.info.id] = gzipSync(serialized, { level: 9 }).toString("base64")
-  }
-  const compiledSpeeds: Record<string, string> = {}
-  for (const snapshot of withSpeeds.snapshots) {
-    const serialized = JSON.stringify(snapshot.models)
-    if (baseJsonByID.get(snapshot.info.id) === serialized) continue
-    compiledSpeeds[snapshot.info.id] = gzipSync(serialized, { level: 9 }).toString("base64")
-  }
+  const pack = (value: unknown) => gzipSync(JSON.stringify(value), { level: 9 }).toString("base64")
+  const baseByProvider = new Map(
+    base.snapshots.map((s) => [s.info.id, new Map(s.models.map((m) => [m.id, JSON.stringify(m)] as const))] as const),
+  )
+  const compiledSpeeds = Object.fromEntries(
+    withSpeeds.snapshots.flatMap((snapshot) => {
+      const baseModels = baseByProvider.get(snapshot.info.id)
+      const entries = snapshot.models.map((m) => (baseModels?.get(m.id) === JSON.stringify(m) ? m.id : m))
+      if (baseModels && entries.length === baseModels.size && entries.every((e) => typeof e === "string")) return []
+      return [[snapshot.info.id, pack(entries)] as const]
+    }),
+  )
   const compiled: ModelsDev.CompiledSnapshot = {
-    index: gzipSync(JSON.stringify(headers), { level: 9 }).toString("base64"),
-    base: compiledBase,
+    index: pack(base.snapshots.map(({ models: _, ...header }) => header)),
+    base: Object.fromEntries(base.snapshots.map((s) => [s.info.id, pack(s.models)] as const)),
     speeds: compiledSpeeds,
-    dateCosts: {
-      base: base.dateCosts,
-      speeds: withSpeeds.dateCosts,
-    },
+    dateCosts: { base: base.dateCosts, speeds: withSpeeds.dateCosts },
   }
   return { compiled, providers: base.snapshots.length }
 }

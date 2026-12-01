@@ -1,6 +1,6 @@
 export * as Provider from "./provider.js"
 
-import { Context, Effect, Layer, Option, Schema, Stream, Struct } from "effect"
+import { Context, Effect, Layer, Option, Schema, Semaphore, Stream, Struct } from "effect"
 import { Provider } from "@opencode/schema/provider"
 import { Model } from "@opencode/schema/model"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
@@ -379,45 +379,19 @@ function index(providerID: ID, models: readonly Model.Info[]) {
   return result
 }
 
-// Empty Map sentinel for unhydrated providers: checking `.size` stays passive, while any
-// lookup or iteration records the provider ID so snapshot() hydrates it before publishing.
-class UnhydratedModelsMap extends Map<Model.ID, Model.Info> {
-  readonly #onRead: () => void
-  constructor(onRead: () => void) {
-    super()
-    this.#onRead = onRead
-  }
-  override get(key: Model.ID) {
-    this.#onRead()
-    return super.get(key)
-  }
-  override has(key: Model.ID) {
-    this.#onRead()
-    return super.has(key)
-  }
-  override entries() {
-    this.#onRead()
-    return super.entries()
-  }
-  override keys() {
-    this.#onRead()
-    return super.keys()
-  }
-  override values() {
-    this.#onRead()
-    return super.values()
-  }
-  override forEach(
-    callbackfn: (value: Model.Info, key: Model.ID, map: Map<Model.ID, Model.Info>) => void,
-    thisArg?: unknown,
-  ) {
-    this.#onRead()
-    super.forEach(callbackfn, thisArg)
-  }
-  override [Symbol.iterator]() {
-    this.#onRead()
-    return super[Symbol.iterator]()
-  }
+const EMPTY_MODELS: ReadonlyMap<Model.ID, Model.Info> = Object.freeze(new Map<Model.ID, Model.Info>())
+
+// Empty Map proxy for unhydrated providers: checking `.size` stays passive, while any lookup or
+// iteration before freeze records the provider ID so snapshot() hydrates it. Because EMPTY_MODELS is
+// already frozen, immer.freeze() skips it without iterating.
+function unhydratedModels(records: Map<ID, ProviderRecord>, touched: Set<ID>, id: ID): ReadonlyMap<Model.ID, Model.Info> {
+  return new Proxy(EMPTY_MODELS, {
+    get(target, prop) {
+      if (prop !== "size" && !Object.isFrozen(records)) touched.add(id)
+      const value = (target as unknown as Record<PropertyKey, unknown>)[prop]
+      return typeof value === "function" ? value.bind(target) : value
+    },
+  })
 }
 
 type ProviderRecord = {
@@ -431,7 +405,6 @@ type ProviderState = {
   readonly hydrators: Map<ID, Hydrator>
   readonly refreshers: Map<ID, Refresher>
   readonly touched: Set<ID>
-  frozen: boolean
 }
 
 const layer = Layer.effect(
@@ -447,7 +420,6 @@ const layer = Layer.effect(
         hydrators: new Map(),
         refreshers: new Map(),
         touched: new Set(),
-        frozen: false,
       }),
       editor: (current) => {
         const records = current.records
@@ -478,25 +450,23 @@ const layer = Layer.effect(
           add: (definition) => {
             const id = definition.info.id
             if (definition.refresh) refreshers.set(id, definition.refresh)
-            // Keep a pending lazy hydrator if a downstream transform (e.g. Azure) read an unhydrated
-            // provider's empty map and passed those empty models back into editor.add().
-            const keepHydrator =
-              definition.hydrate === undefined && definition.models.length === 0 && hydrators.has(id) && touched.has(id)
-            const nextHydrator = definition.hydrate ?? (keepHydrator ? hydrators.get(id) : undefined)
-            if (nextHydrator) {
-              hydrators.set(id, nextHydrator)
-              if (!keepHydrator) touched.delete(id)
+            // Keep a pending lazy hydrator if a downstream transform (e.g. Azure, Copilot, GitLab, Modal,
+            // or config overlays) read an unhydrated map and then re-added the provider with derived models.
+            const keepHydrator = definition.hydrate === undefined && hydrators.has(id) && touched.has(id)
+            if (definition.hydrate) {
+              hydrators.set(id, definition.hydrate)
+              touched.delete(id)
               records.set(id, {
                 provider: structuredClone(definition.info) as MutableInfo,
-                models: new UnhydratedModelsMap(() => {
-                  if (!current.frozen) touched.add(id)
-                }),
+                models: unhydratedModels(records, touched, id),
                 sourceConnection: definition.sourceConnection,
               })
               return
             }
-            hydrators.delete(id)
-            touched.delete(id)
+            if (!keepHydrator) {
+              hydrators.delete(id)
+              touched.delete(id)
+            }
             records.set(id, {
               provider: structuredClone(definition.info) as MutableInfo,
               models: index(id, definition.models),
@@ -522,8 +492,10 @@ const layer = Layer.effect(
           },
           models: {
             set: (id, values) => {
-              hydrators.delete(id)
-              touched.delete(id)
+              if (!touched.has(id)) {
+                hydrators.delete(id)
+                touched.delete(id)
+              }
               entry(id).models = index(id, values)
             },
             update: (providerID, modelID, update) => {
@@ -563,6 +535,7 @@ const layer = Layer.effect(
     // Registrations may outlive a borrowed service layer; their later disposal must
     // not query dependencies that have already closed.
     yield* Effect.addFinalizer(() => State.shutdown(state.reload()))
+    const hydrateLock = Semaphore.makeUnsafe(1)
     let cached: { records: Snapshot["records"]; value: Snapshot } | undefined
     const snapshot = Effect.fn("Provider.snapshot")(function* () {
       const attempted = new Set<ID>()
@@ -603,9 +576,18 @@ const layer = Layer.effect(
         for (const record of available) enqueue(record.provider.id)
         for (const id of current.touched) enqueue(id)
         if (pending.size > 0) {
-          const results = yield* Effect.forEach(pending, ([hydrator, ids]) => hydrator(ids))
-          if (results.some(Boolean)) state.invalidate()
-          if (results.some(Boolean) || current !== state.get()) continue
+          const replay = yield* hydrateLock.withPermit(
+            Effect.gen(function* () {
+              if (current !== state.get()) return true
+              const results = yield* Effect.forEach(pending, ([hydrator, ids]) => hydrator(ids))
+              if (results.some(Boolean)) {
+                state.invalidate()
+                return true
+              }
+              return current !== state.get()
+            }),
+          )
+          if (replay) continue
         }
         // A credential change that leaves the same definitions available is not a catalog change.
         if (
@@ -614,9 +596,6 @@ const layer = Layer.effect(
           cached.value.available.every((record, index) => record === available[index])
         )
           return cached.value
-        // Mark frozen before immer's freeze() walks every Map via forEach(), so freezing
-        // disconnected records doesn't look like a transform reading their models.
-        current.frozen = true
         const value = freeze({ records, available, providers: available.map((record) => record.provider) }, true)
         cached = { records, value }
         return value

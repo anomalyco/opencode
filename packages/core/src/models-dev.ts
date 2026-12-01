@@ -375,18 +375,6 @@ const normalize = Effect.fnUntraced(function* (
   return snapshots as readonly Snapshot[]
 })
 
-const normalizeSingleProvider = Effect.fnUntraced(function* (
-  value: unknown,
-  speeds: boolean,
-  today: string,
-  subscriptions: Readonly<Record<string, readonly string[]>>,
-) {
-  const failed: { readonly model: string; readonly issue: unknown }[] = []
-  const unknown = new Set<string>()
-  const snapshot = normalizeProvider(value, speeds, today, subscriptions, failed, unknown)
-  yield* logNormalizeDiagnostics(failed, unknown)
-  return snapshot
-})
 
 // The service tiers models.dev names, slowest first. Any other tier counts as faster than the standard one.
 const TIERS = ["standby", "flex", "priority", "fast", "ultrafast"]
@@ -787,8 +775,6 @@ export interface Interface {
   readonly refresh: (force?: boolean) => Effect.Effect<void>
   /** Fetch a single provider shard on demand (e.g. after a model miss). Returns true when that provider changed. */
   readonly refreshProvider?: (providerID: Provider.ID, force?: boolean) => Effect.Effect<boolean>
-  /** Monotonic revision bumped whenever cached catalog data changes. */
-  readonly revision?: () => number
 }
 
 export const Options = Schema.Struct({
@@ -817,15 +803,11 @@ const MonolithCache = Schema.Struct({ ...CacheMeta.fields, body: CatalogJson })
 const SourceIndexEntry = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
-  doc: Schema.optional(Schema.String),
   env: Schema.Array(Schema.String),
   hash: Schema.String,
-  bytes: Schema.Number,
-  model_count: Schema.Number,
   types: Schema.Array(Schema.String),
 })
 const SourceIndex = Schema.Struct({
-  version: Schema.Number,
   providers: Schema.Record(Schema.String, SourceIndexEntry),
 })
 type SourceIndex = typeof SourceIndex.Type
@@ -835,7 +817,6 @@ const IndexCache = Schema.Struct({ ...CacheMeta.fields, body: SourceIndexJson })
 const ShardCache = Schema.Struct({
   hash: Schema.String,
   etag: Schema.optional(Schema.String),
-  updatedAt: Schema.Number,
   body: Schema.String,
 })
 type ShardCache = typeof ShardCache.Type
@@ -889,10 +870,20 @@ function applyProviderDateCosts(
   })
 }
 
-function compiledPayload(compiled: CompiledSnapshot, providerID: string, speeds: boolean) {
-  if (speeds && Object.hasOwn(compiled.speeds, providerID)) return compiled.speeds[providerID]
-  if (Object.hasOwn(compiled.base, providerID)) return compiled.base[providerID]
-  return undefined
+async function decodeProviderModelsRaw(compiled: CompiledSnapshot, providerID: string, speeds: boolean, today: string) {
+  if (!Object.hasOwn(compiled.base, providerID)) return undefined
+  const base = (await gunzipJson(compiled.base[providerID]!)) as readonly Model.Info[]
+  let models = base
+  if (speeds && Object.hasOwn(compiled.speeds, providerID)) {
+    const baseByID = new Map(base.map((model) => [model.id, model] as const))
+    const delta = (await gunzipJson(compiled.speeds[providerID]!)) as readonly (string | Model.Info)[]
+    models = delta.flatMap((entry) => {
+      if (typeof entry !== "string") return [entry]
+      const found = baseByID.get(Model.ID.make(entry))
+      return found ? [found] : []
+    })
+  }
+  return applyProviderDateCosts(providerID, models, compiled.dateCosts[speeds ? "speeds" : "base"], today)
 }
 
 export const decodeCompiledHeaders = (compiled: CompiledSnapshot) =>
@@ -903,86 +894,82 @@ export const decodeCompiledProviderModels = (
   providerID: string,
   speeds = false,
   today = utcDay(),
-) =>
-  Effect.promise(async () => {
-    const payload = compiledPayload(compiled, providerID, speeds)
-    if (payload === undefined) return undefined
-    const models = (await gunzipJson(payload)) as readonly Model.Info[]
-    return applyProviderDateCosts(providerID, models, compiled.dateCosts[speeds ? "speeds" : "base"], today)
-  })
+) => Effect.promise(() => decodeProviderModelsRaw(compiled, providerID, speeds, today))
 
+// Sequential decode keeps eager-boot peak RSS low instead of inflating 329 gzip streams concurrently.
 export const decodeCompiledSnapshot = (compiled: CompiledSnapshot, speeds = false, today = utcDay()) =>
   Effect.promise(async (): Promise<readonly Snapshot[]> => {
     const headers = (await gunzipJson(compiled.index)) as readonly Header[]
-    const overrides = compiled.dateCosts[speeds ? "speeds" : "base"]
-    return Promise.all(
-      headers.map(async (header) => {
-        const payload = compiledPayload(compiled, header.info.id, speeds)
-        const raw = payload === undefined ? [] : ((await gunzipJson(payload)) as readonly Model.Info[])
-        return {
-          ...header,
-          models: applyProviderDateCosts(header.info.id, raw, overrides, today),
-        } satisfies Snapshot
-      }),
-    )
+    const snapshots: Snapshot[] = []
+    for (const header of headers) {
+      const models = (await decodeProviderModelsRaw(compiled, header.info.id, speeds, today)) ?? []
+      snapshots.push({ ...header, models })
+    }
+    return snapshots
   })
 
-// Bundled snapshot of the catalog at `catalogPath`, committed at
-// packages/core/src/models-dev/snapshot.txt and refreshed via
-// `bun run script/update-models-snapshot.ts`. Production builds pre-normalize
-// and gzip each provider separately into `models-dev/bundled.ts`, while dev
-// and tests decode the raw snapshot directly. Cached per isolate (invalidated
-// on UTC day rollover for date-scoped promo prices) because one isolate can
-// host many runtimes (Cloudflare colocates Durable Object instances).
-const bundledCache: { day?: string; readonly values: Map<boolean, readonly Snapshot[]> } = { values: new Map() }
-const bundledCompiledCache: {
+// Module-level cache for the bundled snapshot, invalidated on UTC day rollover for date-scoped promo prices
+// and shared across runtimes in one isolate (Cloudflare colocates Durable Object instances).
+const bundledState: {
   day?: string
   headers?: readonly Header[]
+  readonly snapshots: Map<boolean, readonly Snapshot[]>
   readonly models: Map<string, readonly Model.Info[]>
-} = { models: new Map() }
+} = { snapshots: new Map(), models: new Map() }
 
-const resetCompiledDay = (day: string) => {
-  if (bundledCompiledCache.day === day) return
-  bundledCompiledCache.day = day
-  bundledCompiledCache.models.clear()
+function bundledDay() {
+  const day = utcDay()
+  if (bundledState.day !== day) {
+    bundledState.day = day
+    bundledState.snapshots.clear()
+    bundledState.models.clear()
+  }
+  return day
 }
-
-const bundledCompiledHeaders = (compiled: CompiledSnapshot) =>
-  Effect.suspend(() => {
-    if (bundledCompiledCache.headers) return Effect.succeed(bundledCompiledCache.headers)
-    return decodeCompiledHeaders(compiled).pipe(
-      Effect.tap((headers) => Effect.sync(() => (bundledCompiledCache.headers = headers))),
-    )
-  })
-
-const bundledCompiledProviderModels = (compiled: CompiledSnapshot, providerID: string, speeds: boolean) =>
-  Effect.suspend(() => {
-    const day = utcDay()
-    resetCompiledDay(day)
-    const slot = `${speeds ? "1" : "0"}:${providerID}`
-    const cached = bundledCompiledCache.models.get(slot)
-    if (cached) return Effect.succeed(cached)
-    return decodeCompiledProviderModels(compiled, providerID, speeds, day).pipe(
-      Effect.tap((models) => Effect.sync(() => models && bundledCompiledCache.models.set(slot, models))),
-    )
-  })
 
 const bundledSnapshot = (speeds: boolean) =>
   Effect.suspend(() => {
-    const day = utcDay()
-    if (bundledCache.day !== day) {
-      bundledCache.day = day
-      bundledCache.values.clear()
-    }
-    const cached = bundledCache.values.get(speeds)
+    const day = bundledDay()
+    const cached = bundledState.snapshots.get(speeds)
     if (cached) return Effect.succeed(cached)
     const load =
-      typeof bundled === "string" ? decodeSnapshot(bundled, speeds) : decodeCompiledSnapshot(bundled, speeds, day)
-    return load.pipe(Effect.tap((snapshot) => Effect.sync(() => bundledCache.values.set(speeds, snapshot))))
+      typeof bundled === "string"
+        ? decodeSnapshot(bundled, speeds).pipe(Effect.orDie)
+        : decodeCompiledSnapshot(bundled, speeds, day)
+    return load.pipe(
+      Effect.tap((snapshot) =>
+        Effect.sync(() => {
+          if (bundledState.day === day) bundledState.snapshots.set(speeds, snapshot)
+        }),
+      ),
+    )
   })
 
-// Versioned so an entry cached for another format is never read: v1-v4 stored monolith catalogs;
-// v5 stores a compact index plus one row per active provider shard.
+const bundledHeaders = () =>
+  Effect.suspend(() => {
+    if (bundledState.headers) return Effect.succeed(bundledState.headers)
+    const load =
+      typeof bundled === "string" ? Effect.map(bundledSnapshot(false), toHeaders) : decodeCompiledHeaders(bundled)
+    return load.pipe(Effect.tap((headers) => Effect.sync(() => (bundledState.headers = headers))))
+  })
+
+const bundledProviderModels = (providerID: Provider.ID, speeds: boolean) =>
+  Effect.suspend(() => {
+    if (typeof bundled === "string")
+      return Effect.map(bundledSnapshot(speeds), (list) => list.find((s) => s.info.id === providerID)?.models)
+    const day = bundledDay()
+    const slot = `${speeds ? "1" : "0"}:${providerID}`
+    const cached = bundledState.models.get(slot)
+    if (cached) return Effect.succeed(cached)
+    return decodeCompiledProviderModels(bundled, providerID, speeds, day).pipe(
+      Effect.tap((models) =>
+        Effect.sync(() => {
+          if (models && bundledState.day === day) bundledState.models.set(slot, models)
+        }),
+      ),
+    )
+  })
+
 const sparsePrefix = (source: string) =>
   source === defaultSource ? "models-dev:v5" : `models-dev:v5:${Hash.fast(source)}`
 
@@ -999,7 +986,41 @@ const metaEntry = (updatedAt: number, digest?: string, etag?: string): typeof Ca
   ...(etag ? { etag } : {}),
 })
 
+function toHeader(snapshot: Snapshot): Header {
+  return {
+    info: snapshot.info,
+    environment: snapshot.environment,
+    ...(snapshot.voices ? { voices: snapshot.voices } : {}),
+    ...(snapshot.subscriptions ? { subscriptions: snapshot.subscriptions } : {}),
+  }
+}
 
+function indexHeadersChanged(prev: SourceIndex, next: SourceIndex) {
+  const prevEntries = Object.values(prev.providers).filter(
+    (e) => !OPENAI_SUBSCRIPTIONS.includes(e.id) && e.types.some((t) => TYPES.includes(t)),
+  )
+  const nextEntries = Object.values(next.providers).filter(
+    (e) => !OPENAI_SUBSCRIPTIONS.includes(e.id) && e.types.some((t) => TYPES.includes(t)),
+  )
+  if (prevEntries.length !== nextEntries.length) return true
+  for (const item of nextEntries) {
+    const old = prev.providers[item.id]
+    if (!old || old.name !== item.name || old.env.length !== item.env.length || old.env.some((v, i) => v !== item.env[i]))
+      return true
+  }
+  return false
+}
+
+type ShardEntry = {
+  readonly hash: string
+  readonly etag?: string
+  /** Retained in memory only when KV write failed; otherwise re-read from KV on day rollover or speeds toggle. */
+  body?: string
+  header?: Header | null
+  subscription?: readonly string[] | null
+  day?: string
+  readonly models: Map<boolean, readonly Model.Info[]>
+}
 
 const SHARD_FETCH_CONCURRENCY = 4
 const PROVIDER_REFRESH_COOLDOWN_MS = Duration.toMillis(Duration.seconds(60))
@@ -1012,6 +1033,7 @@ export const layer = (options?: Options) =>
       const bus = yield* Bus.Service
       const app = yield* App.Service
       const kv = yield* KV.Service
+      const scope = yield* Effect.scope
       const http = (yield* HttpClient.HttpClient).pipe(
         HttpClient.retryTransient({
           retryOn: "errors-and-responses",
@@ -1023,20 +1045,19 @@ export const layer = (options?: Options) =>
       const source = options?.url || defaultSource
       const fetch = options?.fetch ?? true
       const poll = options?.poll ?? fetch
-      const useKV = !options?.file
       const userAgent = App.useragent(app)
       const prefix = sparsePrefix(source)
       const indexKey = `${prefix}:index`
       const metaKey = `${prefix}:index:meta`
       const monolithKey = legacyKey(source, "models-dev:v4:")
       const monolithMetaKey = `${monolithKey}:meta`
-      const providerPrefix = `${prefix}:provider:`
-      const providerKey = (id: string) => `${providerPrefix}${id}`
+      const providerKey = (id: string) => `${prefix}:provider:${id}`
       const ttl = Duration.minutes(5)
       const lock = Semaphore.makeUnsafe(1)
+      const indexLock = Semaphore.makeUnsafe(1)
 
       // Free the multi-MB monolith rows cached under earlier keys.
-      if (useKV) {
+      if (!options?.file) {
         yield* Effect.forEach(
           ["models-dev:", "models-dev:v2:", "models-dev:v3:"].map((p) => legacyKey(source, p)),
           (old) => Effect.andThen(kv.remove(old), kv.remove(`${old}:meta`)),
@@ -1044,30 +1065,28 @@ export const layer = (options?: Options) =>
         )
       }
 
-      let revisionCounter = 0
-      let monolithMirror = false
-      let eagerUsed = false
-      let invalidateCaches: Effect.Effect<void> = Effect.void
+      let initialPollStarted = false
 
       const state: {
+        // "auto" transitions to "sparse" on headers()/models(), or "monolith" on get() or 404 on index.json.
+        mode: "auto" | "sparse" | "monolith"
         indexLoaded: boolean
         index?: SourceIndex
         meta?: typeof CacheMeta.Type
         monolith?: Record<string, unknown>
         monolithMeta?: typeof CacheMeta.Type
         cachedHeaders?: readonly Header[]
-        shards: Map<string, ShardCache>
-        shardHeaders: Map<string, { readonly hash: string; readonly header?: Header; readonly subscription?: readonly string[] }>
-        normalizedModels: Map<string, { readonly hash: string; readonly day: string; readonly models: readonly Model.Info[] }>
+        shards: Map<string, ShardEntry>
         activeProviders: Set<Provider.ID>
         providerCooldown: Map<Provider.ID, number>
+        failedHashes: Map<string, string>
       } = {
+        mode: "auto",
         indexLoaded: false,
         shards: new Map(),
-        shardHeaders: new Map(),
-        normalizedModels: new Map(),
         activeProviders: new Set(),
         providerCooldown: new Map(),
+        failedHashes: new Map(),
       }
 
       const tryKV = <A>(message: string, effect: Effect.Effect<A>) =>
@@ -1106,22 +1125,8 @@ export const layer = (options?: Options) =>
         )
       })
 
-      const loadFloorHeaders = Effect.fnUntraced(function* () {
-        if (options?.snapshot === false) return [] as readonly Header[]
-        if (typeof bundled !== "string") return yield* bundledCompiledHeaders(bundled)
-        return toHeaders(yield* bundledSnapshot(false).pipe(Effect.orDie))
-      })
-
-      const floorProviderModels = Effect.fnUntraced(function* (id: Provider.ID, speeds: boolean) {
-        if (options?.snapshot === false) return undefined
-        if (typeof bundled !== "string") return yield* bundledCompiledProviderModels(bundled, id, speeds)
-        const snapshots = yield* bundledSnapshot(speeds).pipe(Effect.orDie)
-        return snapshots.find((snapshot) => snapshot.info.id === id)?.models
-      })
-
       const readKV = <A>(targetKey: string, decode: (value: unknown) => Option.Option<A>, cleanMeta?: string) =>
         Effect.gen(function* () {
-          if (!useKV) return undefined
           const value = yield* kv.get(targetKey)
           if (value === undefined) return undefined
           const decoded = decode(value)
@@ -1133,9 +1138,15 @@ export const layer = (options?: Options) =>
 
       const loadIndex = Effect.fnUntraced(function* () {
         if (state.indexLoaded) return state.index
-        state.indexLoaded = true
-        state.index = (yield* readKV(indexKey, Schema.decodeUnknownOption(IndexCache), metaKey))?.body
-        return state.index
+        return yield* indexLock.withPermit(
+          Effect.gen(function* () {
+            if (state.indexLoaded) return state.index
+            const loaded = (yield* readKV(indexKey, Schema.decodeUnknownOption(IndexCache), metaKey))?.body
+            state.index = loaded
+            state.indexLoaded = true
+            return state.index
+          }),
+        )
       })
 
       const loadMonolith = Effect.fnUntraced(function* () {
@@ -1146,44 +1157,46 @@ export const layer = (options?: Options) =>
         const cached = state.shards.get(id)
         if (cached) return cached
         const loaded = yield* readKV(providerKey(id), Schema.decodeUnknownOption(ShardCache))
-        if (loaded) state.shards.set(id, loaded)
-        return loaded
-      })
-
-      const deriveShardHeader = Effect.fnUntraced(function* (id: string, shard: ShardCache) {
-        const memo = state.shardHeaders.get(id)
-        if (memo && memo.hash === shard.hash) return memo
-        const parsed = yield* decodeUnknownJson(shard.body).pipe(Effect.option)
-        if (Option.isNone(parsed)) return undefined
-        const entry = OPENAI_SUBSCRIPTIONS.includes(id)
-          ? { hash: shard.hash, subscription: extractSubscription(parsed.value) }
-          : {
-              hash: shard.hash,
-              header: Option.getOrUndefined(
-                Option.map(
-                  Option.fromNullishOr(yield* normalizeSingleProvider(parsed.value, false, utcDay(), {})),
-                  (snapshot): Header => ({
-                    info: snapshot.info,
-                    environment: snapshot.environment,
-                    ...(snapshot.voices ? { voices: snapshot.voices } : {}),
-                  }),
-                ),
-              ),
-            }
-        state.shardHeaders.set(id, entry)
+        if (!loaded) return undefined
+        const existing = state.shards.get(id)
+        if (existing) return existing
+        const entry: ShardEntry = { hash: loaded.hash, etag: loaded.etag, body: loaded.body, models: new Map() }
+        state.shards.set(id, entry)
+        state.cachedHeaders = undefined
         return entry
       })
 
-      const effectiveSubscriptions = Effect.fnUntraced(function* () {
-        const floorHeaders = yield* loadFloorHeaders()
-        const floorOpenAI = floorHeaders.find((header) => header.info.id === Provider.ID.openai)
-        const result: Record<string, readonly string[]> = { ...(floorOpenAI?.subscriptions ?? {}) }
-        for (const subID of OPENAI_SUBSCRIPTIONS) {
-          const shard = yield* loadShard(subID)
-          const derived = shard ? yield* deriveShardHeader(subID, shard) : undefined
-          if (derived?.subscription) result[subID] = derived.subscription
+      // Single-pass shard decode: parses JSON once and caches both Header and Model.Info[] (and drops raw body if in KV).
+      const decodeShard = Effect.fnUntraced(function* (id: string, entry: ShardEntry, speeds: boolean, persisted = true) {
+        const day = utcDay()
+        if (entry.day !== day) {
+          entry.day = day
+          entry.models.clear()
         }
-        return result
+        if (OPENAI_SUBSCRIPTIONS.includes(id)) {
+          if (entry.subscription !== undefined) return entry
+          const raw = entry.body ?? (yield* readKV(providerKey(id), Schema.decodeUnknownOption(ShardCache)))?.body
+          const parsed = raw ? yield* decodeUnknownJson(raw).pipe(Effect.option) : Option.none()
+          entry.subscription = Option.isSome(parsed) ? (extractSubscription(parsed.value) ?? null) : null
+          if (persisted) entry.body = undefined
+          return entry
+        }
+        if (entry.header !== undefined && entry.models.has(speeds)) return entry
+        const raw = entry.body ?? (yield* readKV(providerKey(id), Schema.decodeUnknownOption(ShardCache)))?.body
+        const parsed = raw ? yield* decodeUnknownJson(raw).pipe(Effect.option) : Option.none()
+        if (Option.isNone(parsed)) {
+          entry.header = null
+          entry.models.set(speeds, [])
+          return entry
+        }
+        const failed: { readonly model: string; readonly issue: unknown }[] = []
+        const unknown = new Set<string>()
+        const snapshot = normalizeProvider(parsed.value, speeds, day, {}, failed, unknown)
+        yield* logNormalizeDiagnostics(failed, unknown)
+        entry.header = snapshot ? toHeader(snapshot) : null
+        entry.models.set(speeds, snapshot?.models ?? [])
+        if (persisted) entry.body = undefined
+        return entry
       })
 
       const fetchShard = Effect.fn("ModelsDev.fetchShard")(function* (id: string, force = false) {
@@ -1197,62 +1210,54 @@ export const layer = (options?: Options) =>
             Effect.logWarning(`Failed to fetch models.dev shard ${id}`, { error }).pipe(Effect.as(undefined)),
           ),
         )
-        const now = yield* Clock.currentTimeMillis
-        if (!response) {
-          if (!existing) return undefined
-          const touched: ShardCache = { ...existing, updatedAt: now }
-          state.shards.set(id, touched)
-          return { shard: touched, changed: false }
-        }
+        if (!response) return existing ? { shard: existing, changed: false } : undefined
         const parsed = yield* decodeUnknownJson(response.text).pipe(Effect.option)
         if (Option.isNone(parsed)) return undefined
         if (!OPENAI_SUBSCRIPTIONS.includes(id) && Option.isNone(decodeProvider(parsed.value))) return undefined
         const hash = shardHash(response.text)
-        const nextShard: ShardCache = {
-          hash,
-          ...(response.etag ? { etag: response.etag } : {}),
-          updatedAt: now,
-          body: response.text,
-        }
         const changed = !existing || existing.hash !== hash
-        state.shards.set(id, nextShard)
-        if (useKV) yield* tryKV(`Failed to cache models.dev shard ${id}`, kv.set(providerKey(id), nextShard))
-        if (changed) {
-          state.shardHeaders.delete(id)
-          state.normalizedModels.delete(`0:${id}`)
-          state.normalizedModels.delete(`1:${id}`)
-          state.cachedHeaders = undefined
+        const cacheRow: ShardCache = { hash, ...(response.etag ? { etag: response.etag } : {}), body: response.text }
+        const saved = yield* tryKV(`Failed to cache models.dev shard ${id}`, kv.set(providerKey(id), cacheRow))
+        const entry: ShardEntry = { hash, etag: response.etag, body: response.text, models: new Map() }
+        // Decode immediately from the already-parsed object so we never JSON.parse a second time, then drop raw body if saved.
+        if (OPENAI_SUBSCRIPTIONS.includes(id)) {
+          entry.subscription = extractSubscription(parsed.value) ?? null
         }
-        return { shard: nextShard, changed }
-      })
-
-      const normalizeShardModels = Effect.fnUntraced(function* (id: Provider.ID, shard: ShardCache, speeds: boolean) {
-        const day = utcDay()
-        const slot = `${speeds ? "1" : "0"}:${id}`
-        const cached = state.normalizedModels.get(slot)
-        if (cached && cached.hash === shard.hash && cached.day === day) return cached.models
-        const parsed = yield* decodeUnknownJson(shard.body).pipe(Effect.option)
-        if (Option.isNone(parsed)) return [] as readonly Model.Info[]
-        const subscriptions = id === Provider.ID.openai ? yield* effectiveSubscriptions() : {}
-        const snapshot = yield* normalizeSingleProvider(parsed.value, speeds, day, subscriptions)
-        const models = snapshot?.models ?? ([] as readonly Model.Info[])
-        state.normalizedModels.set(slot, { hash: shard.hash, day, models })
-        return models
+        if (!OPENAI_SUBSCRIPTIONS.includes(id)) {
+          const day = utcDay()
+          const failed: { readonly model: string; readonly issue: unknown }[] = []
+          const unknown = new Set<string>()
+          const snapshot = normalizeProvider(parsed.value, false, day, {}, failed, unknown)
+          yield* logNormalizeDiagnostics(failed, unknown)
+          entry.day = day
+          entry.header = snapshot ? toHeader(snapshot) : null
+          entry.models.set(false, snapshot?.models ?? [])
+        }
+        if (saved) entry.body = undefined
+        state.shards.set(id, entry)
+        if (changed) state.cachedHeaders = undefined
+        return { shard: entry, changed }
       })
 
       const buildHeaders = Effect.fnUntraced(function* () {
         if (state.cachedHeaders) return state.cachedHeaders
-        const [floorHeaders, index, subscriptions] = yield* Effect.all([
-          loadFloorHeaders(),
+        const [floorHeaders, index] = yield* Effect.all([
+          options?.snapshot === false ? Effect.succeed([] as readonly Header[]) : bundledHeaders(),
           loadIndex(),
-          effectiveSubscriptions(),
         ])
         const floorByID = new Map(floorHeaders.map((header) => [header.info.id, header] as const))
+        const subscriptions: Record<string, readonly string[]> = { ...(floorByID.get(Provider.ID.openai)?.subscriptions ?? {}) }
+        if (index || state.shards.has("openai-codex") || state.shards.has("openai-chatgpt")) {
+          for (const subID of OPENAI_SUBSCRIPTIONS) {
+            const shard = yield* loadShard(subID)
+            const decoded = shard ? yield* decodeShard(subID, shard, false) : undefined
+            if (decoded?.subscription) subscriptions[subID] = decoded.subscription
+          }
+        }
         const withSubs = (header: Header): Header =>
           header.info.id === Provider.ID.openai && Object.keys(subscriptions).length > 0
             ? { ...header, subscriptions }
             : header
-        const result: Header[] = []
         const ids = index
           ? Object.values(index.providers)
               .filter((e) => !OPENAI_SUBSCRIPTIONS.includes(e.id) && e.types.some((t) => TYPES.includes(t)))
@@ -1260,13 +1265,17 @@ export const layer = (options?: Options) =>
           : [...new Set([...floorHeaders.map((h) => h.info.id), ...state.shards.keys()])].filter(
               (id) => !OPENAI_SUBSCRIPTIONS.includes(id),
             )
+        const result: Header[] = []
         for (const rawID of ids) {
           const id = Provider.ID.make(rawID)
           const floor = floorByID.get(id)
-          const shard = state.shards.get(rawID) ?? (index && !floor ? yield* loadShard(rawID) : undefined)
-          const base = (shard ? (yield* deriveShardHeader(rawID, shard))?.header : undefined) ?? floor
-          if (!base) continue
           const entry = index?.providers[rawID]
+          // Load cached KV shard for non-floor providers and realtime providers (so voices stay fresh on warm boot).
+          const shard =
+            state.shards.get(rawID) ?? (index && (!floor || entry?.types.includes("realtime")) ? yield* loadShard(rawID) : undefined)
+          const decoded = shard ? yield* decodeShard(rawID, shard, false) : undefined
+          const base = decoded?.header ?? floor
+          if (!base) continue
           result.push(
             withSubs(entry ? { ...base, info: { ...base.info, name: entry.name }, environment: [...entry.env] } : base),
           )
@@ -1274,6 +1283,12 @@ export const layer = (options?: Options) =>
         state.cachedHeaders = result
         return result
       })
+
+      const kickInitialPoll = () => {
+        if (!poll || initialPollStarted || options?.file || process.argv.includes("--get-yargs-completions")) return Effect.void
+        initialPollStarted = true
+        return Effect.forkIn(scope)(refresh())
+      }
 
       const populate = Effect.fn("ModelsDev.populate")(function* (speeds: boolean): Effect.fn.Return<readonly Snapshot[]> {
         if (options?.file) {
@@ -1285,11 +1300,8 @@ export const layer = (options?: Options) =>
         }
         const monolith = yield* loadMonolith()
         if (monolith) return yield* normalize(monolith, speeds)
-        const bundled = options?.snapshot === false ? undefined : yield* bundledSnapshot(speeds).pipe(Effect.orDie)
-        if (bundled) {
-          if (state.index && state.activeProviders.size === 0 && fetch) yield* Effect.forkDetach(refresh(true))
-          return bundled
-        }
+        const bundled = options?.snapshot === false ? undefined : yield* bundledSnapshot(speeds)
+        if (bundled) return bundled
         if (!fetch) return []
         yield* refresh(false)
         const fetched = yield* loadMonolith()
@@ -1299,18 +1311,28 @@ export const layer = (options?: Options) =>
       const caches = yield* Effect.forEach([false, true], (speeds) =>
         Effect.cachedInvalidateWithTTL(populate(speeds), Duration.infinity),
       )
-      invalidateCaches = Effect.forEach(caches, ([, invalidate]) => invalidate, { discard: true })
+
       const get = (speeds = false) =>
         Effect.suspend(() => {
-          eagerUsed = true
-          return caches[Number(speeds)][0]
+          state.mode = "monolith"
+          return kickInitialPoll().pipe(Effect.andThen(caches[Number(speeds)][0]))
         })
 
+      const isMonolith = () => state.mode === "monolith"
+
+      const ensureMirrorMode = Effect.fnUntraced(function* () {
+        if (isMonolith() || source === defaultSource) return
+        if ((yield* loadIndex()) === undefined && (yield* loadMonolith()) !== undefined) state.mode = "monolith"
+      })
+
       const headers = Effect.fn("ModelsDev.headers")(function* (speeds = false) {
-        if (options?.file || monolithMirror || eagerUsed) return toHeaders(yield* caches[Number(speeds)][0])
-        const existing = yield* loadIndex()
-        if (!existing && options?.snapshot === false && fetch) yield* refresh(false)
-        if (monolithMirror || eagerUsed) return toHeaders(yield* caches[Number(speeds)][0])
+        if (options?.file) return toHeaders(yield* caches[Number(speeds)][0])
+        yield* ensureMirrorMode()
+        if (state.mode === "auto") state.mode = "sparse"
+        yield* kickInitialPoll()
+        if (isMonolith()) return toHeaders(yield* caches[Number(speeds)][0])
+        if ((yield* loadIndex()) === undefined && options?.snapshot === false && fetch) yield* refresh(false)
+        if (isMonolith()) return toHeaders(yield* caches[Number(speeds)][0])
         return yield* buildHeaders()
       })
 
@@ -1319,13 +1341,16 @@ export const layer = (options?: Options) =>
         speeds = false,
       ) {
         if (providerIDs.size === 0) return new Map<Provider.ID, readonly Model.Info[]>()
-        if (options?.file || monolithMirror) {
-          const catalog = yield* get(speeds)
-          return new Map(
-            catalog
-              .filter((snapshot) => providerIDs.has(snapshot.info.id))
-              .map((snapshot) => [snapshot.info.id, snapshot.models] as const),
-          )
+        if (options?.file) {
+          const catalog = yield* caches[Number(speeds)][0]
+          return new Map(catalog.filter((s) => providerIDs.has(s.info.id)).map((s) => [s.info.id, s.models] as const))
+        }
+        yield* ensureMirrorMode()
+        if (state.mode === "auto") state.mode = "sparse"
+        yield* kickInitialPoll()
+        if (state.mode === "monolith") {
+          const catalog = yield* caches[Number(speeds)][0]
+          return new Map(catalog.filter((s) => providerIDs.has(s.info.id)).map((s) => [s.info.id, s.models] as const))
         }
         for (const id of providerIDs) state.activeProviders.add(id)
         const index = yield* loadIndex()
@@ -1335,21 +1360,15 @@ export const layer = (options?: Options) =>
             Effect.gen(function* () {
               if (index && !Object.hasOwn(index.providers, id)) return [id, [] as readonly Model.Info[]] as const
               const targetHash = index?.providers[id]?.hash
-              const day = utcDay()
-              const slot = `${speeds ? "1" : "0"}:${id}`
-              const memo = state.normalizedModels.get(slot)
-              if (memo && memo.day === day && (!targetHash || memo.hash === targetHash)) return [id, memo.models] as const
-
               const existing = yield* loadShard(id)
-              if (existing && (!targetHash || existing.hash === targetHash)) {
-                return [id, yield* normalizeShardModels(id, existing, speeds)] as const
-              }
-              if (targetHash && fetch) {
-                const fetched = yield* fetchShard(id, false)
-                if (fetched) return [id, yield* normalizeShardModels(id, fetched.shard, speeds)] as const
-              }
-              if (existing) return [id, yield* normalizeShardModels(id, existing, speeds)] as const
-              const fromFloor = yield* floorProviderModels(id, speeds)
+              const shard =
+                existing && (!targetHash || existing.hash === targetHash)
+                  ? existing
+                  : targetHash && fetch
+                    ? ((yield* fetchShard(id, false))?.shard ?? existing)
+                    : existing
+              if (shard) return [id, (yield* decodeShard(id, shard, speeds)).models.get(speeds) ?? []] as const
+              const fromFloor = options?.snapshot === false ? undefined : yield* bundledProviderModels(id, speeds)
               return fromFloor ? ([id, fromFloor] as const) : undefined
             }),
           { concurrency: SHARD_FETCH_CONCURRENCY },
@@ -1359,52 +1378,108 @@ export const layer = (options?: Options) =>
 
       const publishRefreshed = Effect.fnUntraced(function* () {
         state.cachedHeaders = undefined
-        revisionCounter++
-        yield* invalidateCaches
+        yield* Effect.forEach(caches, ([, invalidate]) => invalidate, { discard: true })
         yield* bus.publish(ModelsDev.Event.Refreshed, {}, { global: true })
       })
 
-      const readMeta = (inMemory: typeof CacheMeta.Type | undefined, mKey: string, bKey: string) =>
-        Effect.gen(function* () {
-          return (
-            inMemory ??
-            Option.getOrUndefined(Schema.decodeUnknownOption(CacheMeta)((yield* kv.get(mKey)) ?? (yield* kv.get(bKey))))
+      // Shared TTL / ETag / digest revalidation + KV write for both index.json and api.json.
+      const revalidate = Effect.fnUntraced(function* (input: {
+        readonly bKey: string
+        readonly mKey: string
+        readonly inMemory: typeof CacheMeta.Type | undefined
+        readonly setInMemory: (entry: typeof CacheMeta.Type | undefined) => void
+        readonly force: boolean
+        readonly doFetch: (etag?: string) => Effect.Effect<{ readonly text: string; readonly etag?: string } | undefined, unknown>
+      }) {
+        const stored =
+          input.inMemory ??
+          Option.getOrUndefined(
+            Schema.decodeUnknownOption(CacheMeta)((yield* kv.get(input.mKey)) ?? (yield* kv.get(input.bKey))),
           )
-        })
-
-      const writePair = (bKey: string, mKey: string, text: string, entry: typeof CacheMeta.Type) =>
-        useKV
-          ? tryKV(
-              `Failed to cache ${bKey}`,
-              kv.set(bKey, { updatedAt: entry.updatedAt, digest: entry.digest ?? "", body: text }).pipe(
-                Effect.andThen(kv.set(mKey, entry)),
-              ),
-            )
-          : Effect.succeed(false)
-
-      const refreshMonolith = Effect.fn("ModelsDev.refreshMonolith")(function* (force: boolean) {
-        const stored = yield* readMeta(state.monolithMeta, monolithMetaKey, monolithKey)
-        if (!force && stored && (yield* Clock.currentTimeMillis) - stored.updatedAt < Duration.toMillis(ttl)) return
-        const response = yield* fetchMonolithApi(!force && stored?.digest ? stored.etag : undefined)
+        if (!input.force && stored && (yield* Clock.currentTimeMillis) - stored.updatedAt < Duration.toMillis(ttl))
+          return { _tag: "fresh" as const }
+        const response = yield* input.doFetch(!input.force && stored?.digest ? stored.etag : undefined)
         const digest = response && bodyDigest(response.text)
         const now = yield* Clock.currentTimeMillis
-        if (!force && stored && (!response || stored.digest === digest)) {
+        if (!input.force && stored && (!response || stored.digest === digest)) {
           const entry = metaEntry(now, stored.digest, response?.etag ?? stored.etag)
-          if (state.monolithMeta) {
-            state.monolithMeta = entry
-            return
+          if (input.inMemory) {
+            input.setInMemory(entry)
+            return { _tag: "unchanged" as const }
           }
-          if (useKV) yield* tryKV("Failed to cache models.dev metadata", kv.set(monolithMetaKey, entry))
-          return
+          yield* tryKV(`Failed to cache ${input.mKey}`, kv.set(input.mKey, entry))
+          return { _tag: "unchanged" as const }
         }
-        if (!response) return
-        const catalog = yield* decodeCatalog(response.text)
-        if (Object.keys(catalog).length === 0) return yield* Effect.logWarning("Ignored empty models.dev catalog")
+        if (!response) return { _tag: "empty" as const }
         const entry = metaEntry(now, digest ?? bodyDigest(response.text), response.etag)
-        const saved = yield* writePair(monolithKey, monolithMetaKey, response.text, entry)
-        state.monolith = catalog
-        state.monolithMeta = saved ? undefined : entry
+        return { _tag: "changed" as const, text: response.text, entry }
+      })
+
+      const savePair = (bKey: string, mKey: string, text: string, entry: typeof CacheMeta.Type) =>
+        tryKV(
+          `Failed to cache ${bKey}`,
+          kv.set(bKey, { updatedAt: entry.updatedAt, digest: entry.digest ?? "", body: text }).pipe(
+            Effect.andThen(kv.set(mKey, entry)),
+          ),
+        )
+
+      const reconcileShards = Effect.fnUntraced(function* (index: SourceIndex, force: boolean) {
+        const floorHeaders = options?.snapshot === false ? [] : yield* bundledHeaders()
+        const floorIDs = new Set<string>(floorHeaders.map((h) => h.info.id))
+        const toFetch = new Set<string>()
+        for (const id of [...state.activeProviders, ...OPENAI_SUBSCRIPTIONS]) {
+          const target = index.providers[id]
+          if (!target || (!force && state.failedHashes.get(id) === target.hash)) continue
+          if (force || (yield* loadShard(id))?.hash !== target.hash) toFetch.add(id)
+        }
+        // Discover brand-new providers added since the build; skip if snapshot is disabled on a full 329-provider index.
+        if (floorIDs.size > 0 || Object.keys(index.providers).length <= 20) {
+          for (const item of Object.values(index.providers)) {
+            if (OPENAI_SUBSCRIPTIONS.includes(item.id) || floorIDs.has(item.id)) continue
+            if (!item.types.some((t) => TYPES.includes(t))) continue
+            if (!force && state.failedHashes.get(item.id) === item.hash) continue
+            if (!(yield* loadShard(item.id))) toFetch.add(item.id)
+          }
+        }
+        if (toFetch.size === 0) return false
+        const results = yield* Effect.forEach(
+          toFetch,
+          (id) =>
+            fetchShard(id, force).pipe(
+              Effect.tap((res) =>
+                Effect.sync(() => {
+                  const targetHash = index.providers[id]?.hash
+                  if (!res && targetHash) state.failedHashes.set(id, targetHash)
+                  if (res) state.failedHashes.delete(id)
+                }),
+              ),
+            ),
+          { concurrency: SHARD_FETCH_CONCURRENCY },
+        )
+        return results.some((item) => item?.changed)
+      })
+
+      const refreshMonolith = Effect.fn("ModelsDev.refreshMonolith")(function* (force: boolean) {
+        const res = yield* revalidate({
+          bKey: monolithKey,
+          mKey: monolithMetaKey,
+          inMemory: state.monolithMeta,
+          setInMemory: (entry) => (state.monolithMeta = entry),
+          force,
+          doFetch: (etag) => fetchMonolithApi(etag),
+        })
+        if (res._tag !== "changed") return false
+        const catalog = yield* decodeCatalog(res.text)
+        if (Object.keys(catalog).length === 0) {
+          yield* Effect.logWarning("Ignored empty models.dev catalog")
+          return false
+        }
+        const saved = yield* savePair(monolithKey, monolithMetaKey, res.text, res.entry)
+        // Retain parsed raw catalog in memory only when KV write fails (e.g. DO SQLite row cap).
+        state.monolith = saved ? undefined : catalog
+        state.monolithMeta = saved ? undefined : res.entry
         yield* publishRefreshed()
+        return true
       })
 
       const refresh: (force?: boolean) => Effect.Effect<void> = Effect.fn("ModelsDev.refresh")(function* (force = false) {
@@ -1412,63 +1487,59 @@ export const layer = (options?: Options) =>
         yield* lock
           .withPermit(
             Effect.gen(function* () {
-              // Eager consumers (models_dev_sparse off) and monolith-only mirrors refresh via api.json.
-              const sparseActive = !eagerUsed && !monolithMirror && (state.activeProviders.size > 0 || (yield* loadIndex()) !== undefined)
-              if (!sparseActive) return yield* refreshMonolith(force)
-
-              const stored = yield* readMeta(state.meta, metaKey, indexKey)
-              if (!force && stored && (yield* Clock.currentTimeMillis) - stored.updatedAt < Duration.toMillis(ttl)) return
-              const etag = !force && stored?.digest ? stored.etag : undefined
-              const indexAttempt = yield* requestPath(indexPath, etag).pipe(
-                Effect.map((response) => ({ _tag: "sparse" as const, response })),
-                Effect.catchIf(
-                  (error) => HttpClientError.isHttpClientError(error) && error.response?.status === 404,
-                  () => Effect.succeed({ _tag: "monolith" as const }),
-                ),
-              )
-              if (indexAttempt._tag === "monolith" || eagerUsed) {
-                if (indexAttempt._tag === "monolith") monolithMirror = true
-                return yield* refreshMonolith(force)
-              }
-
-              const response = indexAttempt.response
-              const digest = response && bodyDigest(response.text)
-              const now = yield* Clock.currentTimeMillis
-              if (!force && stored && (!response || stored.digest === digest)) {
-                const entry = metaEntry(now, stored.digest, response?.etag ?? stored.etag)
-                if (state.meta) {
-                  state.meta = entry
-                  return
-                }
-                if (useKV) yield* tryKV("Failed to cache models.dev metadata", kv.set(metaKey, entry))
+              const useSparse = state.mode === "sparse" || (state.mode === "auto" && (yield* loadIndex()) !== undefined)
+              if (!useSparse) {
+                yield* refreshMonolith(force)
                 return
               }
-              if (!response) return
-              const index = yield* decodeSourceIndex(response.text)
+              let mirror404 = false
+              const res = yield* revalidate({
+                bKey: indexKey,
+                mKey: metaKey,
+                inMemory: state.meta,
+                setInMemory: (entry) => (state.meta = entry),
+                force,
+                doFetch: (etag) =>
+                  requestPath(indexPath, etag).pipe(
+                    Effect.catchIf(
+                      (error) => HttpClientError.isHttpClientError(error) && error.response?.status === 404,
+                      () => {
+                        mirror404 = true
+                        return Effect.undefined
+                      },
+                    ),
+                  ),
+              })
+              if (mirror404 || state.mode === "monolith") {
+                const switched = mirror404 && state.mode !== "monolith"
+                if (mirror404) state.mode = "monolith"
+                const updated = yield* refreshMonolith(force)
+                if (switched && !updated && (yield* loadMonolith()) !== undefined) yield* publishRefreshed()
+                return
+              }
+              if (res._tag === "fresh") return
+              if (res._tag === "unchanged") {
+                const currentIndex = yield* loadIndex()
+                if (currentIndex && (yield* reconcileShards(currentIndex, false))) yield* publishRefreshed()
+                return
+              }
+              if (res._tag !== "changed") return
+              const index = yield* decodeSourceIndex(res.text)
               if (Object.keys(index.providers).length === 0) return yield* Effect.logWarning("Ignored empty models.dev index")
-              const entry = metaEntry(now, digest ?? bodyDigest(response.text), response.etag)
-              const saved = yield* writePair(indexKey, metaKey, response.text, entry)
+              const prevIndex = state.index
+              const saved = yield* savePair(indexKey, metaKey, res.text, res.entry)
               state.indexLoaded = true
               state.index = index
-              state.meta = saved ? undefined : entry
+              state.meta = saved ? undefined : res.entry
               if (saved && state.activeProviders.size > 0) {
                 state.monolith = undefined
                 state.monolithMeta = undefined
                 yield* tryKV("Failed to remove models.dev monolith catalog", Effect.andThen(kv.remove(monolithKey), kv.remove(monolithMetaKey)))
               }
-
-              const floorIDs = new Set<string>((yield* loadFloorHeaders()).map((header) => header.info.id))
-              const toFetch = new Set<string>()
-              for (const id of [...state.activeProviders, ...OPENAI_SUBSCRIPTIONS]) {
-                const target = index.providers[id]
-                if (target && (force || (yield* loadShard(id))?.hash !== target.hash)) toFetch.add(id)
+              const shardsChanged = yield* reconcileShards(index, force)
+              if (force || !prevIndex || indexHeadersChanged(prevIndex, index) || shardsChanged) {
+                yield* publishRefreshed()
               }
-              for (const item of Object.values(index.providers)) {
-                if (!OPENAI_SUBSCRIPTIONS.includes(item.id) && !floorIDs.has(item.id) && item.types.some((t) => TYPES.includes(t)) && !(yield* loadShard(item.id)))
-                  toFetch.add(item.id)
-              }
-              if (toFetch.size > 0) yield* Effect.forEach(toFetch, (id) => fetchShard(id, force), { concurrency: SHARD_FETCH_CONCURRENCY })
-              yield* publishRefreshed()
             }),
           )
           .pipe(
@@ -1481,27 +1552,35 @@ export const layer = (options?: Options) =>
         providerID: Provider.ID,
         force = false,
       ) {
-        if (options?.file || monolithMirror || (!fetch && !force)) return false
+        if (options?.file || state.mode === "monolith" || (!fetch && !force)) return false
         const now = yield* Clock.currentTimeMillis
         const last = state.providerCooldown.get(providerID)
         if (!force && last !== undefined && now - last < PROVIDER_REFRESH_COOLDOWN_MS) return false
         state.providerCooldown.set(providerID, now)
-        const before = (yield* loadShard(providerID))?.hash
-        const result = yield* fetchShard(providerID, force)
-        if (!result?.changed || (before !== undefined && result.shard.hash === before)) return false
-        const current = state.index?.providers[providerID]
-        if (state.index && current && current.hash !== result.shard.hash) {
-          state.index = { ...state.index, providers: { ...state.index.providers, [providerID]: { ...current, hash: result.shard.hash } } }
+        const targets = providerID === Provider.ID.openai ? [providerID, ...OPENAI_SUBSCRIPTIONS] : [providerID]
+        const results = yield* Effect.forEach(targets, (id) => fetchShard(id, force), {
+          concurrency: SHARD_FETCH_CONCURRENCY,
+        })
+        const primary = results[0]
+        if (!results.some((item) => item?.changed)) return false
+        if (primary && state.index && Object.hasOwn(state.index.providers, providerID)) {
+          const current = state.index.providers[providerID]!
+          if (current.hash !== primary.shard.hash) {
+            state.index = { ...state.index, providers: { ...state.index.providers, [providerID]: { ...current, hash: primary.shard.hash } } }
+          }
         }
         state.activeProviders.add(providerID)
         yield* publishRefreshed()
         return true
       })
 
-      if (poll && !process.argv.includes("--get-yargs-completions"))
-        yield* Effect.forkScoped(refresh().pipe(Effect.repeat(Schedule.spaced(ttl)), Effect.ignore))
+      // Periodic 5-minute poll; initial refresh is kicked off on the first get()/headers()/models() read
+      // so cold boot never races ahead of ModelsDevPlugin to choose sparse vs monolith.
+      if (poll && !options?.file && !process.argv.includes("--get-yargs-completions")) {
+        yield* Effect.forkScoped(Effect.sleep(ttl).pipe(Effect.andThen(refresh()), Effect.forever, Effect.ignore))
+      }
 
-      return Service.of({ get, headers, models, refresh, refreshProvider, revision: () => revisionCounter })
+      return Service.of({ get, headers, models, refresh, refreshProvider })
     }),
   )
 
