@@ -85,6 +85,8 @@ export const GoogleAIPlanPlugin = define({
   effect: Effect.fn(function* (ctx) {
     if (!(yield* Flag.enabled("google_ai_plan"))) return
     const http = yield* HttpClient.HttpClient
+    const integrations = yield* Integration.Service
+    const credentials = yield* Credential.Service
     yield* ctx.integration.transform((editor) => {
       editor.update(integrationID, (integration) => {
         integration.name = name
@@ -187,10 +189,10 @@ export const GoogleAIPlanPlugin = define({
         // 402 and a "usage limit" 429 are quota errors, which OpenCode shows once and doesn't retry. Any other 429 is
         // a per-minute limit and keeps its headers, so OpenCode waits Retry-After and retries.
         const keep = status === 429 && !unavailable
-        event.response = Response.json(
-          { error: { message: copy } },
-          { status: keep ? 429 : 402, headers: keep ? event.response.headers : undefined },
-        )
+        const headers = keep ? new Headers(event.response.headers) : undefined
+        // Google's guidance: without a Retry-After, wait 15 seconds (or the time the message gives).
+        if (headers && !headers.has("retry-after")) headers.set("retry-after", String(Math.ceil(wait) || 15))
+        event.response = Response.json({ error: { message: copy } }, { status: keep ? 429 : 402, headers })
       }),
       { providerID },
     )
@@ -204,6 +206,27 @@ export const GoogleAIPlanPlugin = define({
           event.decision =
             event.attempt > 3 ? { retry: false } : { retry: true, delay: 2000 * 2 ** (event.attempt - 2) }
         }),
+      { providerID },
+    )
+    // Google's guidance: on a 401, refresh the access token and replay the request once.
+    yield* ctx.session.hook(
+      "retry",
+      Effect.fn(function* (event) {
+        if (event.error.status !== 401 || event.attempt !== 2) return
+        const connection = yield* integrations.connection.active(integrationID)
+        if (connection?.type !== "credential") return
+        const current = yield* credentials.get(connection.id)
+        if (current?.value.type !== "oauth" || current.value.methodID !== methodID) return
+        const rejected = current.value.access
+        // Another request may have refreshed it already; then replay with that token.
+        const refreshed = yield* credentials
+          .refresh(current.id, {
+            stale: (value) => value.access === rejected,
+            refresh: (value) => refresh(http, value),
+          })
+          .pipe(Effect.orElseSucceed(() => undefined))
+        if (refreshed) event.decision = { retry: true, delay: 0 }
+      }),
       { providerID },
     )
   }),
@@ -346,13 +369,21 @@ const refresh = (http: HttpClient.HttpClient, value: Credential.OAuth) =>
     const metadata = Option.getOrUndefined(decodeMetadata(value.metadata))
     if (!metadata) return yield* Effect.fail(new Error(`Sign in again to keep using your ${name}.`))
     const form = { grant_type: "refresh_token", refresh_token: value.refresh }
-    const key = metadata.dpopKey
-    const first = yield* post(http, form, { key, jti: random(24), nonce: metadata.dpopNonce })
-    // Sign-in and refresh use separate nonces, so the first refresh always asks for one; retry once with it.
-    const result =
-      first.status === 400 && first.error === "use_dpop_nonce" && first.nonce
-        ? yield* post(http, form, { key, jti: random(24), nonce: first.nonce })
-        : first
+    const proof: { key: OauthDPoP.Key; nonce?: string; iat?: number } = {
+      key: metadata.dpopKey,
+      nonce: metadata.dpopNonce,
+    }
+    let result = yield* post(http, form, { ...proof, jti: random(24) })
+    // Two rejections are fixed by retrying once each, in either order. A stale nonce (and none at all after sign-in,
+    // since sign-in and refresh use separate nonces) gets `use_dpop_nonce` with a fresh nonce. A clock more than 10s
+    // ahead of Google's gets `invalid_dpop_proof`; the retry takes the proof time from the response's `Date` header.
+    for (let retry = 0; retry < 2; retry++) {
+      if (result.error === "use_dpop_nonce" && result.nonce && proof.nonce !== result.nonce) proof.nonce = result.nonce
+      else if (result.error === "invalid_dpop_proof" && proof.iat === undefined && result.serverTime)
+        proof.iat = result.serverTime
+      else break
+      result = yield* post(http, form, { ...proof, jti: random(24) })
+    }
     if (result.error === "invalid_grant" || result.error === "unauthorized_client")
       return yield* Effect.fail(new Error(`Your ${name} sign-in expired. Sign in with Google again.`))
     const tokens = result.tokens
@@ -363,7 +394,7 @@ const refresh = (http: HttpClient.HttpClient, value: Credential.OAuth) =>
       access: tokens.access_token,
       refresh: tokens.refresh_token ?? value.refresh,
       expires: (yield* Clock.currentTimeMillis) + tokens.expires_in * 1000,
-      metadata: { ...metadata, dpopNonce: result.nonce ?? first.nonce ?? metadata.dpopNonce },
+      metadata: { ...metadata, dpopNonce: result.nonce ?? proof.nonce },
     })
   })
 
@@ -381,10 +412,10 @@ const revoke = (http: HttpClient.HttpClient, value: Credential.OAuth) =>
 const post = (
   http: HttpClient.HttpClient,
   form: Record<string, string>,
-  proof: { key: OauthDPoP.Key; jti: string; nonce?: string },
+  proof: { key: OauthDPoP.Key; jti: string; nonce?: string; iat?: number },
 ) =>
   Effect.gen(function* () {
-    const iat = Math.floor((yield* Clock.currentTimeMillis) / 1000)
+    const iat = proof.iat ?? Math.floor((yield* Clock.currentTimeMillis) / 1000)
     const dpop = yield* Effect.promise(() => OauthDPoP.proof({ ...proof, url: tokenURL, iat }))
     const response = yield* http
       .execute(
@@ -396,11 +427,13 @@ const post = (
       .pipe(Effect.mapError(() => new Error("Couldn't reach Google. Check your connection and try again.")))
     const text = yield* response.text.pipe(Effect.orElseSucceed(() => ""))
     const error = Option.getOrUndefined(decodeError(text))?.error
+    const serverTime = Date.parse(response.headers["date"] ?? "")
     return {
       status: response.status,
       tokens: response.status === 200 ? Option.getOrUndefined(decodeTokens(text)) : undefined,
       error: typeof error === "string" ? error : undefined,
       nonce: response.headers["dpop-nonce"],
+      serverTime: Number.isNaN(serverTime) ? undefined : Math.floor(serverTime / 1000),
     }
   })
 
