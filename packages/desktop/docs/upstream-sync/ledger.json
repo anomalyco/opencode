@@ -5,7 +5,7 @@
   "upstream_head": "c31dca429a353902e85e40043813353dafc9be02",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "731ccce4bd",
+  "rune_desktop_head": "2a66c109bf",
   "post_1114_commit_count": 1053,
   "post_1114_in_ledger": 379,
   "post_1114_skipped": 674,
@@ -20,11 +20,11 @@
   "pre_1114_carryover_rows": 15,
   "total_ledger_rows": 400,
   "status_counts": {
-    "have it": 291,
+    "have it": 293,
     "not applicable": 105,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 2
+    "missing": 0
   },
   "rows": [
     {
@@ -10182,7 +10182,7 @@
       ],
       "summary": "Extracts high-signal links (Console artifacts, GitHub repos/PRs/issues, local dev servers, preview tunnels) from recent session messages, open browser tabs, and session visits; displays a 'From this session' section above deduplicated 'Recent' visits on the side panel's New tab page with live public GitHub PR status icons and titles.",
       "size": "L",
-      "status": "missing",
+      "status": "have it",
       "rune_files": [
         "apps/desktop/src/plugin_host/native/browser/{github_pr,session_links,web}.rs",
         "apps/desktop/src/plugin_host/native/browser.rs",
@@ -10191,11 +10191,10 @@
         "plugins/browser/icons/{pr-open,pr-draft,pr-merged,pr-closed,console-logo,github}.svg",
         "apps/desktop/src/stories/shell/side.rs"
       ],
-      "status_evidence": "Open PR #2054 ports session-links extraction/caching/prioritization, TTL-cached public GitHub PR lookup (github_pr.rs via net_trust), PR status + Console + GitHub SVG icons, 'From this session' + deduplicated 'Recent' sections on New tab, and --scene browser-new-tab-links; awaiting CI and merge.",
+      "status_evidence": "PR #2054 (dev 2a66c109bf) ports session-links extraction/caching/prioritization (session_links/{mod,classify}.rs), TTL-cached public GitHub PR lookup (github_pr.rs via net_trust), 6 official SVG icons (PR status + Console + GitHub), 'From this session' + deduplicated 'Recent' sections in plugins/browser/panel.luau, and --scene browser-new-tab-links (verified 2/2 PASS in headless UI proof).",
       "depends_on": "none",
       "risks": "none",
-      "workstream": "UPSTREAM",
-      "open_pr_note": "open PR #2054"
+      "workstream": "UPSTREAM"
     },
     {
       "id": "UP-379",
@@ -10212,15 +10211,14 @@
       ],
       "summary": "Strips APPIMAGE, APPDIR, ARGV0, and OWD inherited from Desktop's Linux AppImage runtime before spawning the background opencode service so child tools do not mistake Desktop's AppImage for their own.",
       "size": "XS",
-      "status": "missing",
+      "status": "have it",
       "rune_files": [
         "apps/desktop/src/workspace/servers/sidecar/shell_env.rs"
       ],
-      "status_evidence": "Open PR #2062 strips APPIMAGE, APPDIR, ARGV0, and OWD in apps/desktop/src/workspace/servers/sidecar/shell_env.rs (service_env, cached_service_env, login_env, and probe_shell); awaiting CI and merge.",
+      "status_evidence": "PR #2062 (dev c7bf7318ef) strips APPIMAGE, APPDIR, ARGV0, and OWD in apps/desktop/src/workspace/servers/sidecar/shell_env.rs (service_env, cached_service_env, login_env, and probe_shell), confirmed with .env_clear() before .envs(env) in sidecar/process.rs:22 and opencode-plugin-runtime/src/process/mod.rs:319.",
       "depends_on": "none",
       "risks": "none",
-      "workstream": "UPSTREAM",
-      "open_pr_note": "open PR #2062"
+      "workstream": "UPSTREAM"
     }
   ],
   "browser_security_review": {

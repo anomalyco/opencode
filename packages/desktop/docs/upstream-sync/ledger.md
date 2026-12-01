@@ -2,8 +2,8 @@
 
 - **Updated:** 2026-12-01
 - **Upstream `origin/dev` audited:** `f6e0c2d083` -> `c31dca429a` (**1053** post-14 Nov commits: **379** in ledger + **674** skipped) plus **15** pre-14 Nov carry-over rows (`3751be8138..f6e0c2d083`) and 6 owner-split sub-rows of `UP-095`.
-- **`opencode-rune` `origin/dev` checked:** `731ccce4bd`.
-- **Total ledger rows:** **400** - **291** have it, **105** not applicable, **1** differs on purpose, **1** partly, **2** missing.
+- **`opencode-rune` `origin/dev` checked:** `2a66c109bf`.
+- **Total ledger rows:** **400** - **293** have it, **105** not applicable, **1** differs on purpose, **1** partly, **0** missing.
 - **Machine-readable twin:** `docs/upstream-sync/ledger.json` (generated together; identical rows).
 - **Status vs. Reviewed:** a row is **have it** only when its code is merged on `dev`; security-review tracking for browser rows lives in the separate **Reviewed** column.
 - **Open PR note column:** informational only (lists unmerged open PRs on `anomalyco/opencode-rune` that touch the same upstream PR; does not change row status).
@@ -27,8 +27,8 @@
 | **SCREENS-A** | 0 | 0 | 0 | _done_ |
 | **SCREENS-B** | 0 | 0 | 0 | _done_ |
 | **UPDATER** | 0 | 0 | 0 | _done_ |
-| **UPSTREAM** | 2 | 0 | 2 | `UP-378`, `UP-379` |
-| **Total** | **2** | **1** | **3** | |
+| **UPSTREAM** | 0 | 0 | 0 | _done_ |
+| **Total** | **0** | **1** | **1** | |
 
 ## Browser Security Review Status (Tracked Separately in `Reviewed` Column)
 
@@ -444,5 +444,5 @@
 | UP-375 | #67565 (`544ff79bf1`)<br>fix(app): stop remembering every @-mention session search result | 2026-12-01 | **app**<br>`packages/app/src/composer/model.ts` | Keeps `@`-mention session search results in a local map instead of calling `data.session.remember` for every result, remembering only on selection. | XS | **have it** | `features/mentions/src/{lib,badge,refs}.rs` | Satisfied by construction: `features/mentions/src/lib.rs:568-577` stores search results strictly in local `Mentions.found` without touching `App.sessions`; `push_session_info` runs only on `open_mentioned` (`badge.rs:47-59`). [verified-hunks] | none | none | UPSTREAM | |
 | UP-376 | #67460 (`20cd1c12f2`)<br>feat(plugin): let plugins edit or drop phone notifications | 2026-12-01 | **core, plugin, schema**<br>`packages/plugin/src/{effect,promise}/push.ts`, `packages/core/src/push/*` | Adds server plugin SDK `experimental.push.hook('send')` so server plugins can edit or skip mobile push notifications. | XS | **not applicable** | | Server-side mobile push plugin hook only; zero app/ui/session-ui/gui-plugins/desktop changes. | none | none | UPSTREAM | |
 | UP-377 | #67461 (`8f9c5ac79e`)<br>feat(plugin): let plugins send and clear phone notifications | 2026-12-01 | **core, plugin**<br>`packages/plugin/src/{effect,promise}/push.ts`, `packages/core/src/{plugin/host,push/sender}.ts` | Adds server plugin SDK `experimental.push.send` and `experimental.push.clear` for mobile push notifications. | XS | **not applicable** | | Server-side mobile push plugin API only; zero app/ui/session-ui/gui-plugins/desktop changes. | none | none | UPSTREAM | |
-| UP-378 | #67580 (`e97c190252`)<br>feat(browser): show session links and PR status on New tab | 2026-12-02 | **gui-plugins**<br>`packages/gui-plugins/src/browser/{session-links.ts,github-pr.ts,pr-status-icon.tsx,new-tab.tsx}` | Shows a `From this session` section (GitHub PRs with live status icons & titles, Console artifacts, localhost/preview links) above deduplicated `Recent` visits on the browser New tab page. | L | **missing** | `apps/desktop/src/plugin_host/native/browser/{github_pr,session_links,web}.rs`, `plugins/browser/{panel,init}.luau`, `plugins/browser/icons/*.svg` | Open PR #2054 ports session links, TTL-cached GitHub PR status, PR/Console icons, `From this session` + deduplicated `Recent`, and `--scene browser-new-tab-links`; awaiting CI and merge. | none | none | UPSTREAM | open PR #2054 |
-| UP-379 | #67594 (`18f5774097`)<br>fix(client): keep AppImage runtime env out of the background service | 2026-12-01 | **client**<br>`packages/client/src/service-contender.ts` | Strips `APPIMAGE`, `APPDIR`, `ARGV0`, and `OWD` from inherited env when spawning the background service. | XS | **missing** | `apps/desktop/src/workspace/servers/sidecar/shell_env.rs` | Open PR #2062 strips AppImage env vars in `shell_env.rs` (`service_env`, `cached_service_env`, `login_env`, `probe_shell`); awaiting CI and merge. | none | none | UPSTREAM | open PR #2062 |
+| UP-378 | #67580 (`e97c190252`)<br>feat(browser): show session links and PR status on New tab | 2026-12-02 | **gui-plugins**<br>`packages/gui-plugins/src/browser/{session-links.ts,github-pr.ts,pr-status-icon.tsx,new-tab.tsx}` | Shows a `From this session` section (GitHub PRs with live status icons & titles, Console artifacts, localhost/preview links) above deduplicated `Recent` visits on the browser New tab page. | L | **have it** | `apps/desktop/src/plugin_host/native/browser/{github_pr,session_links/*,web}.rs`, `plugins/browser/{panel,init}.luau`, `plugins/browser/icons/*.svg` | PR #2054 (`2a66c109bf`) ports session links, TTL-cached GitHub PR status, PR/Console icons, `From this session` + deduplicated `Recent`, and `--scene browser-new-tab-links` (verified 2/2 PASS). | none | none | UPSTREAM | |
+| UP-379 | #67594 (`18f5774097`)<br>fix(client): keep AppImage runtime env out of the background service | 2026-12-01 | **client**<br>`packages/client/src/service-contender.ts` | Strips `APPIMAGE`, `APPDIR`, `ARGV0`, and `OWD` from inherited env when spawning the background service. | XS | **have it** | `apps/desktop/src/workspace/servers/sidecar/shell_env.rs` | PR #2062 (`c7bf7318ef`) strips AppImage env vars in `shell_env.rs` (`service_env`, `cached_service_env`, `login_env`, `probe_shell`). | none | none | UPSTREAM | |
