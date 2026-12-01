@@ -2,12 +2,12 @@
   "generated_at": "2026-12-02",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "e8a0eebbe6f22a605ca9c941188da4806226ed6a",
+  "upstream_head": "20cd1c12f2c4b2f57c96566fe83edf8b6cfd978f",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "9eb8eca798",
-  "post_1114_commit_count": 1040,
-  "post_1114_in_ledger": 375,
+  "rune_desktop_head": "5d8d64076d",
+  "post_1114_commit_count": 1041,
+  "post_1114_in_ledger": 376,
   "post_1114_skipped": 665,
   "post_1114_skipped_breakdown": {
     "test-only": 46,
@@ -18,10 +18,10 @@
     "server-core-ai-codemode-internal": 403
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 396,
+  "total_ledger_rows": 397,
   "status_counts": {
     "have it": 291,
-    "not applicable": 103,
+    "not applicable": 104,
     "differs on purpose": 1,
     "partly": 1,
     "missing": 0
@@ -10106,6 +10106,32 @@
         "features/mentions/src/refs.rs"
       ],
       "status_evidence": "Already satisfied by construction in Rune: @-mention session search (features/mentions/src/lib.rs:503-509, 568-577) stores results strictly in local Mentions.found (upsert_sessions(&mut m.found, list)) and never pushes search results into App.sessions; mention_title (badge.rs:28), session_ref_of (refs.rs:56), open_session_chip_menu (refs.rs:82), and index.rs:104 read local Mentions.found, and push_session_info (apps/desktop/src/session/composer/mentions.rs:107) runs only in open_mentioned (badge.rs:47-59) when a user opens an unloaded mentioned session. [verified-hunks]",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-376",
+      "window": "post-1120",
+      "pr": 67460,
+      "sha": "20cd1c12f2",
+      "title": "feat(plugin): let plugins edit or drop phone notifications",
+      "merged": "2026-12-01",
+      "packages": [
+        "core",
+        "plugin",
+        "schema"
+      ],
+      "main_files": [
+        "packages/plugin/src/effect/push.ts",
+        "packages/plugin/src/promise/push.ts",
+        "packages/core/src/push/watcher.ts",
+        "packages/schema/src/push.ts"
+      ],
+      "summary": "Adds experimental.push.hook('send') in the server plugin SDK (@opencode/plugin) and packages/core push watcher so server plugins can edit or skip mobile push notifications before delivery.",
+      "size": "XS",
+      "status": "not applicable",
+      "status_evidence": "Not applicable to Rune desktop: server-side mobile push notification plugin hook in packages/core/src/push/*, packages/plugin/src/{effect,promise}/push.ts, and packages/schema/src/push.ts only; zero app/ui/session-ui/gui-plugins/desktop changes.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
