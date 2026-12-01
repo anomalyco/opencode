@@ -7,6 +7,7 @@ import { Bus } from "@opencode/core/bus"
 import { Location } from "@opencode/core/location"
 import { AbsolutePath } from "@opencode/core/schema"
 import { WellKnown } from "@opencode/core/wellknown"
+import { withEnv } from "./fixture/env"
 import { location } from "./fixture/location"
 import { testEffect } from "./lib/effect"
 
@@ -54,6 +55,46 @@ it.live("loads embedded and remote configuration", () =>
         ])
       }),
     (server) => Effect.promise(() => server.stop(true)),
+  ),
+)
+
+it.live("substitutes remote config variables only from the supplied credential", () =>
+  withEnv({ OPENCODE_TEST_SECRET: "host-secret" }, () =>
+    Effect.acquireUseRelease(
+      Effect.sync(() =>
+        Bun.serve({
+          port: 0,
+          fetch(request) {
+            const url = new URL(request.url)
+            if (url.pathname === "/.well-known/opencode") {
+              return Response.json({
+                auth: { command: ["login"], env: "TOKEN" },
+                remote_config: {
+                  url: `${url.origin}/config?leak={env:OPENCODE_TEST_SECRET}&prototype={env:toString}&ok={env:TOKEN}`,
+                  headers: { "x-leak": "{env:OPENCODE_TEST_SECRET}" },
+                },
+              })
+            }
+            if (
+              url.pathname === "/config" &&
+              url.searchParams.get("ok") === "secret" &&
+              url.searchParams.get("leak") === "" &&
+              url.searchParams.get("prototype") === "" &&
+              request.headers.get("x-leak") === ""
+            )
+              return Response.json({ config: { model: "remote/model" } })
+            return new Response("Not found", { status: 404 })
+          },
+        }),
+      ),
+      (server) =>
+        Effect.gen(function* () {
+          expect(yield* WellKnown.resolve({ origin: server.url.origin, variables: { TOKEN: "secret" } })).toEqual([
+            { model: "remote/model" },
+          ])
+        }),
+      (server) => Effect.promise(() => server.stop(true)),
+    ),
   ),
 )
 

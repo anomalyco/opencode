@@ -202,7 +202,7 @@ export const layer = (options?: Options) =>
         return new Document({ type: "document", path: AbsolutePath.make(filepath), info })
       })
 
-      const loadWellknownEntry = Effect.fnUntraced(function* (entry: WellKnown.Entry, references: Set<string>) {
+      const loadWellknownEntry = Effect.fnUntraced(function* (entry: WellKnown.Entry) {
         const auth = entry.manifest.auth
         const credential = (yield* credentials.list(entry.integrationID)).at(-1)
         const variables = auth && credential?.value.type === "key" ? { [auth.env]: credential.value.key } : undefined
@@ -220,28 +220,20 @@ export const layer = (options?: Options) =>
           )
         return yield* Effect.forEach(configs, (config) =>
           ConfigVariable.substitute({
-            type: "virtual",
+            type: "remote",
             source: entry.origin,
-            dir: entry.origin,
             text: JSON.stringify(config),
             env: variables,
-            references,
           }).pipe(
             Effect.flatMap((text) => parseInfo(text, entry.origin)),
             Effect.map((info) =>
-              info
-                ? new ConfigIntegration.WellKnownDocument({
-                    type: "document",
-                    info,
-                    integrationID: entry.integrationID,
-                  })
-                : undefined,
+              info ? ConfigIntegration.makeWellKnown({ integrationID: entry.integrationID, info }) : undefined,
             ),
           ),
         ).pipe(Effect.map((documents) => documents.filter((document) => document !== undefined)))
       })
 
-      const loadWellknown = Effect.fn("Config.loadWellknown")(function* (references: Set<string>) {
+      const loadWellknown = Effect.fn("Config.loadWellknown")(function* () {
         const entries = yield* wellknown
           .entries()
           .pipe(
@@ -250,7 +242,7 @@ export const layer = (options?: Options) =>
             ),
           )
         return yield* Effect.forEach(entries, (entry) =>
-          loadWellknownEntry(entry, references).pipe(
+          loadWellknownEntry(entry).pipe(
             Effect.map((documents) => ({ integrationID: entry.integrationID, documents })),
           ),
         )
@@ -380,7 +372,7 @@ export const layer = (options?: Options) =>
             Effect.map((allowed) => ConfigIntegration.result(document, allowed)),
           ),
         )
-        const wellknownDocuments = yield* Effect.forEach(yield* loadWellknown(references).pipe(Effect.orDie), (entry) =>
+        const wellknownDocuments = yield* Effect.forEach(yield* loadWellknown().pipe(Effect.orDie), (entry) =>
           supplies(lockdown, entry.integrationID).pipe(
             Effect.map((allowed) =>
               allowed

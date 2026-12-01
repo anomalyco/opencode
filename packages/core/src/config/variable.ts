@@ -6,7 +6,7 @@ import { Effect } from "effect"
 import { type ParseError, parse } from "jsonc-parser"
 import { FSUtil } from "@opencode/util/fs-util"
 
-type ParseSource =
+type FileSource =
   | {
       type: "path"
       path: string
@@ -17,6 +17,8 @@ type ParseSource =
       dir: string
     }
 
+type ParseSource = FileSource | { type: "remote"; source: string }
+
 type SubstituteInput = ParseSource & {
   text: string
   env?: Record<string, string | undefined>
@@ -24,34 +26,55 @@ type SubstituteInput = ParseSource & {
   references?: Set<string>
 }
 
-const replaceEnv = (text: string, env: Record<string, string | undefined> | undefined, escape: boolean) =>
+const replaceEnv = (text: string, rawValue: (name: string) => string | undefined, escape: boolean) =>
   text.replace(/\{env:([^}]+)\}/g, (_, name: string) => {
-    const value = (env?.[name] ?? process.env[name]) || ""
+    const value = rawValue(name) || ""
     return escape ? JSON.stringify(value).slice(1, -1) : value
   })
+
+const hostEnv = (env: Record<string, string | undefined> | undefined) => (name: string) =>
+  env?.[name] ?? process.env[name]
 
 /** Apply {env:VAR} substitutions to JSON/JSONC config text, escaping only when raw values break JSON. */
 export function substituteEnv(text: string, env?: Record<string, string | undefined>): string {
   if (!text.includes("{env:")) return text
-  const raw = replaceEnv(text, env, false)
+  const rawValue = hostEnv(env)
+  const raw = replaceEnv(text, rawValue, false)
   const errors: ParseError[] = []
   parse(raw, errors, { allowTrailingComma: true })
   if (!errors.length) return raw
-  return replaceEnv(text, env, true)
+  return replaceEnv(text, rawValue, true)
 }
 
 /** Apply {env:VAR} and {file:path} substitutions to config text. */
 export const substitute = Effect.fn("ConfigVariable.substitute")(function* (input: SubstituteInput) {
+  if (input.type === "remote") {
+    if (/\{file:[^}]+\}/.test(input.text))
+      yield* Effect.logWarning("remote config cannot read local files", { source: input.source })
+    return substituteRemoteEnv(input.text, input.env)
+  }
   if (!input.text.includes("{file:")) return substituteEnv(input.text, input.env)
+  const rawValue = hostEnv(input.env)
   // Escape only when raw values break the JSON (e.g. Windows paths), so configs that parse today keep their meaning.
-  const raw = yield* substituteFiles(input, replaceEnv(input.text, input.env, false))
+  const raw = yield* substituteFiles(input, replaceEnv(input.text, rawValue, false))
   const errors: ParseError[] = []
   if (input.text.includes("{env:")) parse(raw, errors, { allowTrailingComma: true })
   if (!errors.length) return raw
-  return yield* substituteFiles(input, replaceEnv(input.text, input.env, true))
+  return yield* substituteFiles(input, replaceEnv(input.text, rawValue, true))
 })
 
-const substituteFiles = Effect.fnUntraced(function* (input: SubstituteInput, text: string) {
+/** Remote config may only read the credential it was fetched with, never this machine's environment or files. */
+function substituteRemoteEnv(text: string, env: Record<string, string | undefined> | undefined) {
+  if (!text.includes("{env:")) return text
+  const rawValue = (name: string) => (env && Object.hasOwn(env, name) ? env[name] : "")
+  const raw = replaceEnv(text, rawValue, false)
+  const errors: ParseError[] = []
+  parse(raw, errors, { allowTrailingComma: true })
+  if (!errors.length) return raw
+  return replaceEnv(text, rawValue, true)
+}
+
+const substituteFiles = Effect.fnUntraced(function* (input: SubstituteInput & FileSource, text: string) {
   const fs = yield* FSUtil.Service
   const configDir = input.type === "path" ? path.dirname(input.path) : input.dir
   const configSource = input.type === "path" ? input.path : input.source

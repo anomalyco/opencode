@@ -87,7 +87,7 @@ const resolveEntry = Effect.fnUntraced(function* (entry: Entry, variables: Reado
   if (!entry.manifest.remote_config) return configs
 
   const substitute = (value: string) =>
-    value.replace(/\{env:([^}]+)\}/g, (_, name: string) => variables[name] ?? process.env[name] ?? "")
+    value.replace(/\{env:([^}]+)\}/g, (_, name: string) => (Object.hasOwn(variables, name) ? variables[name]! : ""))
   const url = substitute(entry.manifest.remote_config.url)
   const headers = Object.fromEntries(
     Object.entries(entry.manifest.remote_config.headers ?? {}).map(([key, value]) => [key, substitute(value)]),

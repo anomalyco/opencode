@@ -91,50 +91,69 @@ export function make(input: {
   readonly organization?: string
   readonly info: Remote
 }) {
-  const servers = input.info.mcp?.servers
   return new Document({
     type: "document",
     integrationID: input.integrationID,
     connection: input.connection,
     organization: input.organization,
-    info: new Config.Info({
-      providers:
-        input.info.providers &&
-        Object.fromEntries(
-          Object.entries(input.info.providers).map(([id, provider]) => [
-            id,
-            new ConfigProvider.Info({
-              ...provider,
-              // The connection supplies credentials; `env` would read local variables as this provider's key.
-              env: undefined,
-              settings: withoutCredentials(provider.settings),
-              models:
-                provider.models &&
-                Object.fromEntries(
-                  Object.entries(provider.models).map(([modelID, model]) => [
-                    modelID,
-                    {
-                      ...model,
-                      settings: withoutCredentials(model.settings),
-                      variants: model.variants?.map((variant) => ({
-                        ...variant,
-                        settings: withoutCredentials(variant.settings),
-                      })),
-                    },
-                  ]),
-                ),
-            }),
-          ]),
-        ),
-      // Local servers would run a command on this machine.
-      mcp:
-        servers &&
-        new ConfigMCP.Info({
-          servers: Object.fromEntries(Object.entries(servers).filter(([, server]) => server.type === "remote")),
-        }),
-      policies: input.info.policies,
-      websearch: input.info.websearch,
-    }),
+    info: remoteInfo(input.info, false),
+  })
+}
+
+/**
+ * Builds a well-known origin's document from the same allow-listed keys. Its providers keep their settings because
+ * `{env:<auth.env>}` was substituted from the credential, but they cannot declare `env` variables that read this
+ * machine's environment.
+ */
+export function makeWellKnown(input: { readonly integrationID: IntegrationID; readonly info: Remote }) {
+  return new WellKnownDocument({
+    type: "document",
+    integrationID: input.integrationID,
+    info: remoteInfo(input.info, true),
+  })
+}
+
+function remoteInfo(input: Remote, keepSettings: boolean) {
+  const servers = input.mcp?.servers
+  const settings = <Value>(value: Readonly<Record<string, Value>> | undefined) =>
+    keepSettings ? value : withoutCredentials(value)
+  return new Config.Info({
+    providers:
+      input.providers &&
+      Object.fromEntries(
+        Object.entries(input.providers).map(([id, provider]) => [
+          id,
+          new ConfigProvider.Info({
+            ...provider,
+            // `env` would read local variables as this provider's key.
+            env: undefined,
+            settings: settings(provider.settings),
+            models:
+              provider.models &&
+              Object.fromEntries(
+                Object.entries(provider.models).map(([modelID, model]) => [
+                  modelID,
+                  {
+                    ...model,
+                    settings: settings(model.settings),
+                    variants: model.variants?.map((variant) => ({
+                      ...variant,
+                      settings: settings(variant.settings),
+                    })),
+                  },
+                ]),
+              ),
+          }),
+        ]),
+      ),
+    // Local servers would run a command on this machine.
+    mcp:
+      servers &&
+      new ConfigMCP.Info({
+        servers: Object.fromEntries(Object.entries(servers).filter(([, server]) => server.type === "remote")),
+      }),
+    policies: input.policies,
+    websearch: input.websearch,
   })
 }
 
