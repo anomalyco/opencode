@@ -23,7 +23,7 @@ test("down rejects at the newest history item with an empty prompt", async () =>
   }
 })
 
-test("a session recalls only the prompts sent to it", async () => {
+test("a session-scoped history recalls only the prompts sent to it", async () => {
   await using tmp = await tmpdir()
   const setup = await renderHistory(tmp.path)
   try {
@@ -155,7 +155,11 @@ async function renderHistory(root: string, persisted?: string) {
   let histories: Record<"home" | "a" | "b", ReturnType<typeof usePromptHistory>>
 
   function Consumer() {
-    histories = { home: usePromptHistory(undefined), a: usePromptHistory("ses_a"), b: usePromptHistory("ses_b") }
+    histories = {
+      home: usePromptHistory(() => undefined),
+      a: usePromptHistory(() => "ses_a"),
+      b: usePromptHistory(() => "ses_b"),
+    }
     return <box />
   }
 

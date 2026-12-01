@@ -49,7 +49,7 @@ import { useConnected } from "../use-connected"
 import { useToast } from "../../ui/toast"
 import { createFadeIn } from "../../util/signal"
 import { DialogSkill } from "../dialog-skill"
-import { useConfig, useCursorStyle, useNewDesigns } from "../../config"
+import { useConfig, useCursorStyle, useNewDesigns, useSessionHistoryExperiment } from "../../config"
 import { usePromptMove } from "./move"
 import { promptFilesForServer, resolvePastedAttachments } from "./local-attachment"
 import { locationKey, useData } from "../../context/data"
@@ -364,7 +364,11 @@ export function Prompt(props: PromptProps) {
     extmarkToPart: new Map(),
     interrupt: 0,
   })
-  const history = usePromptHistory(props.sessionID, () => ({ ...unwrap(store.prompt), mode: store.mode }))
+  const sessionHistory = useSessionHistoryExperiment()
+  const history = usePromptHistory(
+    () => (sessionHistory() ? props.sessionID : undefined),
+    () => ({ ...unwrap(store.prompt), mode: store.mode }),
+  )
   let disposed = false
   let pasteQueue = Promise.resolve()
 

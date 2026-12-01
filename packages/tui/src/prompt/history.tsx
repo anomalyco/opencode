@@ -133,7 +133,6 @@ const { use: useHistoryEntries, provider: PromptHistoryProvider } = createSimple
     const [store, setStore] = createStore({ history: [] as PromptHistoryEntry[] })
 
     return {
-      // A session recalls only its own prompts; the home composer recalls every session's.
       entries(sessionID: string | undefined) {
         if (!sessionID) return store.history
         return store.history.filter((entry) => entry.sessionID === sessionID)
@@ -166,7 +165,7 @@ const { use: useHistoryEntries, provider: PromptHistoryProvider } = createSimple
 
 export { PromptHistoryProvider }
 
-export function usePromptHistory(sessionID: string | undefined, currentDraft = emptyPrompt) {
+export function usePromptHistory(scope: () => string | undefined, currentDraft = emptyPrompt) {
   const history = useHistoryEntries()
   let index = 0
   let draft: PromptInfo | undefined
@@ -176,7 +175,7 @@ export function usePromptHistory(sessionID: string | undefined, currentDraft = e
   }
   return {
     move(direction: 1 | -1, input: string) {
-      const entries = history.entries(sessionID)
+      const entries = history.entries(scope())
       const next = index + direction
       if (next < -entries.length || next > 0) return
       if (index < 0 && input && entries.at(index)?.text !== input) return
