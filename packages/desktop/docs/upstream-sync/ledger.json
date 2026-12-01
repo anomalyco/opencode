@@ -2,12 +2,12 @@
   "generated_at": "2026-12-02",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "7f13a1b5f5be883e50c540c9f53bb1559d003765",
+  "upstream_head": "18f5774097cdc2ac48ed96fa7eb1559f902d775b",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "5f3c308970",
-  "post_1114_commit_count": 1051,
-  "post_1114_in_ledger": 378,
+  "rune_desktop_head": "f35c288beb",
+  "post_1114_commit_count": 1052,
+  "post_1114_in_ledger": 379,
   "post_1114_skipped": 673,
   "post_1114_skipped_breakdown": {
     "test-only": 46,
@@ -18,13 +18,13 @@
     "server-core-ai-codemode-internal": 406
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 399,
+  "total_ledger_rows": 400,
   "status_counts": {
     "have it": 291,
     "not applicable": 105,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 1
+    "missing": 2
   },
   "rows": [
     {
@@ -10196,6 +10196,31 @@
       "risks": "none",
       "workstream": "UPSTREAM",
       "open_pr_note": "open PR #2054"
+    },
+    {
+      "id": "UP-379",
+      "window": "post-1120",
+      "pr": 67594,
+      "sha": "18f5774097",
+      "title": "fix(client): keep AppImage runtime env out of the background service",
+      "merged": "2026-12-01",
+      "packages": [
+        "client"
+      ],
+      "main_files": [
+        "packages/client/src/service-contender.ts"
+      ],
+      "summary": "Strips APPIMAGE, APPDIR, ARGV0, and OWD inherited from Desktop's Linux AppImage runtime before spawning the background opencode service so child tools do not mistake Desktop's AppImage for their own.",
+      "size": "XS",
+      "status": "missing",
+      "rune_files": [
+        "apps/desktop/src/workspace/servers/sidecar/shell_env.rs"
+      ],
+      "status_evidence": "Open PR #2062 strips APPIMAGE, APPDIR, ARGV0, and OWD in apps/desktop/src/workspace/servers/sidecar/shell_env.rs (service_env, cached_service_env, login_env, and probe_shell); awaiting CI and merge.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM",
+      "open_pr_note": "open PR #2062"
     }
   ],
   "browser_security_review": {

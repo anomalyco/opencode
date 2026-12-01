@@ -1,9 +1,9 @@
 # Upstream Sync Ledger: `anomalyco/opencode` -> `anomalyco/opencode-rune`
 
 - **Updated:** 2026-12-01
-- **Upstream `origin/dev` audited:** `f6e0c2d083` -> `7f13a1b5f5` (**1051** post-14 Nov commits: **378** in ledger + **673** skipped) plus **15** pre-14 Nov carry-over rows (`3751be8138..f6e0c2d083`) and 6 owner-split sub-rows of `UP-095`.
-- **`opencode-rune` `origin/dev` checked:** `5f3c308970`.
-- **Total ledger rows:** **399** - **291** have it, **105** not applicable, **1** differs on purpose, **1** partly, **1** missing.
+- **Upstream `origin/dev` audited:** `f6e0c2d083` -> `18f5774097` (**1052** post-14 Nov commits: **379** in ledger + **673** skipped) plus **15** pre-14 Nov carry-over rows (`3751be8138..f6e0c2d083`) and 6 owner-split sub-rows of `UP-095`.
+- **`opencode-rune` `origin/dev` checked:** `f35c288beb`.
+- **Total ledger rows:** **400** - **291** have it, **105** not applicable, **1** differs on purpose, **1** partly, **2** missing.
 - **Machine-readable twin:** `docs/upstream-sync/ledger.json` (generated together; identical rows).
 - **Status vs. Reviewed:** a row is **have it** only when its code is merged on `dev`; security-review tracking for browser rows lives in the separate **Reviewed** column.
 - **Open PR note column:** informational only (lists unmerged open PRs on `anomalyco/opencode-rune` that touch the same upstream PR; does not change row status).
@@ -27,8 +27,8 @@
 | **SCREENS-A** | 0 | 0 | 0 | _done_ |
 | **SCREENS-B** | 0 | 0 | 0 | _done_ |
 | **UPDATER** | 0 | 0 | 0 | _done_ |
-| **UPSTREAM** | 1 | 0 | 1 | `UP-378` |
-| **Total** | **1** | **1** | **2** | |
+| **UPSTREAM** | 2 | 0 | 2 | `UP-378`, `UP-379` |
+| **Total** | **2** | **1** | **3** | |
 
 ## Browser Security Review Status (Tracked Separately in `Reviewed` Column)
 
@@ -445,3 +445,4 @@
 | UP-376 | #67460 (`20cd1c12f2`)<br>feat(plugin): let plugins edit or drop phone notifications | 2026-12-01 | **core, plugin, schema**<br>`packages/plugin/src/{effect,promise}/push.ts`, `packages/core/src/push/*` | Adds server plugin SDK `experimental.push.hook('send')` so server plugins can edit or skip mobile push notifications. | XS | **not applicable** | | Server-side mobile push plugin hook only; zero app/ui/session-ui/gui-plugins/desktop changes. | none | none | UPSTREAM | |
 | UP-377 | #67461 (`8f9c5ac79e`)<br>feat(plugin): let plugins send and clear phone notifications | 2026-12-01 | **core, plugin**<br>`packages/plugin/src/{effect,promise}/push.ts`, `packages/core/src/{plugin/host,push/sender}.ts` | Adds server plugin SDK `experimental.push.send` and `experimental.push.clear` for mobile push notifications. | XS | **not applicable** | | Server-side mobile push plugin API only; zero app/ui/session-ui/gui-plugins/desktop changes. | none | none | UPSTREAM | |
 | UP-378 | #67580 (`e97c190252`)<br>feat(browser): show session links and PR status on New tab | 2026-12-02 | **gui-plugins**<br>`packages/gui-plugins/src/browser/{session-links.ts,github-pr.ts,pr-status-icon.tsx,new-tab.tsx}` | Shows a `From this session` section (GitHub PRs with live status icons & titles, Console artifacts, localhost/preview links) above deduplicated `Recent` visits on the browser New tab page. | L | **missing** | `apps/desktop/src/plugin_host/native/browser/{github_pr,session_links,web}.rs`, `plugins/browser/{panel,init}.luau`, `plugins/browser/icons/*.svg` | Open PR #2054 ports session links, TTL-cached GitHub PR status, PR/Console icons, `From this session` + deduplicated `Recent`, and `--scene browser-new-tab-links`; awaiting CI and merge. | none | none | UPSTREAM | open PR #2054 |
+| UP-379 | #67594 (`18f5774097`)<br>fix(client): keep AppImage runtime env out of the background service | 2026-12-01 | **client**<br>`packages/client/src/service-contender.ts` | Strips `APPIMAGE`, `APPDIR`, `ARGV0`, and `OWD` from inherited env when spawning the background service. | XS | **missing** | `apps/desktop/src/workspace/servers/sidecar/shell_env.rs` | Open PR #2062 strips AppImage env vars in `shell_env.rs` (`service_env`, `cached_service_env`, `login_env`, `probe_shell`); awaiting CI and merge. | none | none | UPSTREAM | open PR #2062 |
