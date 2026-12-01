@@ -5,7 +5,7 @@
   "upstream_head": "4f1b1661c9e0983d17645a66dd2f7c5f6a60f089",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "8d59cf7cb2",
+  "rune_desktop_head": "432454d168",
   "post_1114_commit_count": 999,
   "post_1114_in_ledger": 361,
   "post_1114_skipped": 638,
@@ -20,11 +20,11 @@
   "pre_1114_carryover_rows": 15,
   "total_ledger_rows": 382,
   "status_counts": {
-    "have it": 280,
+    "have it": 281,
     "not applicable": 99,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 1
+    "missing": 0
   },
   "rows": [
     {
@@ -9701,7 +9701,7 @@
       ],
       "summary": "When full_codemode is enabled, keeps each Code Mode execute call as one flat Execute block (disabling flattening, restoring ScriptOutputPlacement after adjacent script file changes, drawing stopped scripts as completed, and trimming execute line spacing); when full_codemode is off, keeps flattened calls without script diffs.",
       "size": "M",
-      "status": "missing",
+      "status": "have it",
       "rune_files": [
         "crates/session-view/src/turns/codemode.rs",
         "crates/session-view/src/turns/mod.rs",
@@ -9710,11 +9710,11 @@
         "crates/session-view/src/tools/script.rs",
         "crates/session-view/src/timeline/rhythm.rs"
       ],
-      "status_evidence": "Open PR #1941 ports opencode#67434 (execute_block = full_codemode disabling flattening, flat Execute block with stopped->completed and --execute-line-trim, script_output_for_{steps,blocks} changesAfter placement, M-2 Output spacing, and rhythm before_own_changes S gap); awaiting CI and merge.",
+      "status_evidence": "Merged in #1941 (dev 432454d168, CI run 46559388707 green; Linux arm64 skipped): disables execute flattening when full_codemode is true (execute_block = script_diffs), restores the flat Execute block with stopped->completed status override and --execute-line-trim (-2 pt), restores script_output_for_{steps,blocks} (changesAfter on standalone Calls::One execute) with M-2 (18 pt) Output spacing, and limits S (16 pt) spacing to standalone execute parts followed directly by their own script changes.",
       "depends_on": "UP-354",
       "risks": "none",
       "workstream": "UPSTREAM",
-      "open_pr_note": "open PR #1941"
+      "rune_pr": "#1941"
     }
   ],
   "browser_security_review": {
