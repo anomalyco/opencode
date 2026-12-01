@@ -4,6 +4,7 @@ import { parse, scanProgram, scanTools } from "./scan.js"
 import { hooked, type Services, type ToolDescription, ToolRuntime } from "./tool-runtime.js"
 import type { Tools } from "./tools.js"
 import {
+  formatLocation,
   fromBytes,
   globalNames,
   Host,
@@ -17,7 +18,7 @@ import {
 
 export const SuspendError: typeof Language.SuspendError = Language.SuspendError
 export type SuspendError = Language.SuspendError
-export { fromBytes, parse, scanProgram, scanTools, SnapshotError, toBytes }
+export { formatLocation, fromBytes, parse, scanProgram, scanTools, SnapshotError, toBytes }
 export type { Snapshot, SnapshotHeader }
 
 /** A tool call admitted during an execution. */
