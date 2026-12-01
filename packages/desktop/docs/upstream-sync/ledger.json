@@ -2,20 +2,20 @@
   "generated_at": "2026-12-01",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "edc7fad96b83c9a7ec1c0f44fee10b0dafea2602",
+  "upstream_head": "0edead793ce21867354fe50385dd4f853beddb3e",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "e682fb3bd0",
-  "post_1114_commit_count": 997,
+  "rune_desktop_head": "41036852d0",
+  "post_1114_commit_count": 998,
   "post_1114_in_ledger": 361,
-  "post_1114_skipped": 636,
+  "post_1114_skipped": 637,
   "post_1114_skipped_breakdown": {
     "test-only": 45,
     "ci-bench-deps": 36,
     "docs-site-data": 111,
     "tui-only": 36,
     "cli-acp-only": 24,
-    "server-core-ai-codemode-internal": 384
+    "server-core-ai-codemode-internal": 385
   },
   "pre_1114_carryover_rows": 15,
   "total_ledger_rows": 382,
@@ -9710,10 +9710,11 @@
         "crates/session-view/src/tools/script.rs",
         "crates/session-view/src/timeline/rhythm.rs"
       ],
-      "status_evidence": "Not yet ported: Rune currently flattens 1..=10 execute calls even when full_codemode is true and always uses ScriptTool instead of the flat Execute block with ScriptOutputPlacement.",
+      "status_evidence": "Open PR #1941 ports opencode#67434 (execute_block = full_codemode disabling flattening, flat Execute block with stopped->completed and --execute-line-trim, script_output_for_{steps,blocks} changesAfter placement, M-2 Output spacing, and rhythm before_own_changes S gap); awaiting CI and merge.",
       "depends_on": "UP-354",
       "risks": "none",
-      "workstream": "UPSTREAM"
+      "workstream": "UPSTREAM",
+      "open_pr_note": "open PR #1941"
     }
   ],
   "browser_security_review": {
