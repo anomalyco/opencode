@@ -1,10 +1,8 @@
 //! Shell tab and its output dialog.
 
+use super::{Inner, Page, Row, RowState, Tab, window};
 use opencode_api::generated::{LocationQueryInput, SessionMessageShellStatus, ShellRemoveInput};
 use opencode_store::Shell;
-use opentui::prelude::Container;
-
-use super::{Inner, Label, RowState, Tab, empty, row, window};
 
 use crate::prelude::*;
 
@@ -98,49 +96,59 @@ fn open(inner: &Inner, tui: &Tui) {
     }
 }
 
-pub(super) fn draw(inner: &Rc<Inner>, tui: &Tui, theme: &Theme) -> Vec<(String, String)> {
+pub(super) fn hover(inner: &Rc<Inner>, tui: &Tui, slot: usize) {
+    let changed = {
+        let mut state = inner.shell.borrow_mut();
+        let range = window(&state.entries, state.offset);
+        let index = range.start + slot;
+        index < range.end && std::mem::replace(&mut state.selected, index) != index
+    };
+    if changed {
+        inner.redraw_later(tui);
+    }
+}
+
+pub(super) fn click(inner: &Rc<Inner>, tui: &Tui, slot: usize) {
+    {
+        let mut state = inner.shell.borrow_mut();
+        let range = window(&state.entries, state.offset);
+        let index = range.start + slot;
+        if index >= range.end {
+            return;
+        }
+        state.selected = index;
+    }
+    tui.app.defer(bind!(inner, |inner, _| {
+        if let Some(tui) = inner.tui.upgrade() {
+            open(&inner, &tui);
+        }
+    }));
+}
+
+pub(super) fn page(inner: &Rc<Inner>, tui: &Tui) -> Page {
     let (entries, selected, offset) = {
         let state = inner.shell.borrow();
         (state.entries.clone(), state.selected, state.offset)
     };
-    if entries.is_empty() {
-        inner.body.add(&empty(tui, theme, " No shell commands".to_owned()));
-    }
-    for index in window(&entries, offset) {
-        let hover = {
-            bind!(inner, |inner| {
-                let Some(tui) = inner.tui.upgrade() else { return };
-                if std::mem::replace(&mut inner.shell.borrow_mut().selected, index) != index {
-                    inner.redraw_later(&tui);
-                }
-            })
-        };
-        let click = {
-            bind!(inner, |inner| {
-                let Some(tui) = inner.tui.upgrade() else { return };
-                inner.shell.borrow_mut().selected = index;
-                tui.app.defer(bind!(inner, |inner, _| {
-                    if let Some(tui) = inner.tui.upgrade() {
-                        open(&inner, &tui);
-                    }
-                }));
-            })
-        };
-        let command = entries[index].info.command.split('\n').next().unwrap_or_default();
-        inner.body.add(&row(
-            tui,
-            theme,
-            if index == selected { RowState::Focused } else { RowState::Base },
-            Label { text: command.to_owned(), status: None, truncate: false, gap: 0 },
-            hover,
-            click,
-        ));
-    }
-    if entries.get(selected).is_none() {
-        return Vec::new();
-    }
-    vec![
-        ("output".to_owned(), tui.keymap.shortcut("composer.shell.select").unwrap_or_default()),
-        ("kill".to_owned(), tui.keymap.shortcut("composer.shell.kill").unwrap_or_default()),
-    ]
+    let empty = entries.is_empty().then(|| " No shell commands".to_owned());
+    let rows = window(&entries, offset)
+        .map(|index| {
+            let command = entries[index].info.command.split('\n').next().unwrap_or_default();
+            Row {
+                state: if index == selected { RowState::Focused } else { RowState::Base },
+                text: command.to_owned(),
+                status: None,
+                clickable: true,
+            }
+        })
+        .collect();
+    let hints = if entries.get(selected).is_none() {
+        Vec::new()
+    } else {
+        vec![
+            ("output".to_owned(), tui.keymap.shortcut("composer.shell.select").unwrap_or_default()),
+            ("kill".to_owned(), tui.keymap.shortcut("composer.shell.kill").unwrap_or_default()),
+        ]
+    };
+    Page { empty, rows, hints }
 }
