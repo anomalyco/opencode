@@ -1,8 +1,8 @@
-commit 793d4cd1906093f3d1ccc27905232addb40e8bac
-rune 1f3a963069563315d5488fd8d3c26270d870f40c
+commit 341713e2dc0e40600066791532adf0f308b78d64
+rune 7515dc3932a810ffd8f5621b499ec7f6f3ba247c
 rustc rustc 1.99.1 (58cf8f9c3 2026-10-13)
 processes 53
 launches 26 (weight 1)
 built by PR CI: #1350 at 0e347b89d1f38fb5f98b5ea0eeb63ffa7737c142
-Total functions: 15312
-re-keyed: 15312 of 15362 functions kept, 24 dropped (their code changed), 26 gone
+Total functions: 15255
+re-keyed: 15255 of 15312 functions kept, 11 dropped (their code changed), 46 gone
