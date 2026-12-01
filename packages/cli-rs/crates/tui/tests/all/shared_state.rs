@@ -313,6 +313,22 @@ fn a_recalled_entry_leaves_its_session_behind() {
 }
 
 #[test]
+fn down_in_another_scope_returns_to_the_draft_only_while_recalling() {
+    let app = TestApp::new(20, 5);
+    let history = History::default();
+    history.append(&app, Some(&SessionID("ses_other".into())), json!({ "text": "elsewhere", "pasted": [] }));
+    let session = SessionID("ses_a".into());
+    let cursor = Cursor::default();
+    let step = |scope, direction, input| {
+        let prompt = history.step(scope, &cursor, direction, input, opencode_local::jsonl::empty_prompt);
+        prompt.map(|prompt| prompt["text"].clone())
+    };
+    assert_eq!(step(None, -1, "draft"), Some(json!("elsewhere")));
+    assert_eq!(step(Some(&session), 1, "elsewhere"), Some(json!("draft")));
+    assert_eq!(step(None, 1, "draft"), None);
+}
+
+#[test]
 fn a_save_past_the_limit_keeps_lines_another_client_appended() {
     let full: String =
         (0..50).map(|n| format!("{{\"text\":\"{n}\",\"pasted\":[],\"sessionID\":\"ses_b\"}}\n")).collect();

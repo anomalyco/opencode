@@ -595,6 +595,82 @@ fn recall_restarts_when_the_session_history_experiment_changes() {
     assert_eq!(setup.textarea().text(), "draft");
 }
 
+/// Turning the `session-history` experiment on mid-recall in a session without prompts of its own leaves Up nothing to
+/// recall, and Down returns to the draft.
+#[test]
+fn down_returns_to_the_draft_when_the_session_history_experiment_leaves_nothing_to_recall() {
+    let home = opencode_util::temp::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("state")).unwrap();
+    let lines = "{\"text\":\"elsewhere 1\",\"pasted\":[],\"sessionID\":\"ses_other\"}\n\
+                 {\"text\":\"elsewhere 2\",\"pasted\":[],\"sessionID\":\"ses_other\"}\n";
+    std::fs::write(home.path().join("state/prompt-history.jsonl"), lines).unwrap();
+    let setup = Setup::with_home(session_route(), home);
+    setup.ready();
+    let history = &setup.tui.prompt.history;
+    let empty = opencode_local::jsonl::empty_prompt;
+    setup.wait("the history", || history.step(None, &Cursor::default(), -1, "", empty).is_some());
+
+    setup.app.type_text("draft");
+    setup.app.press("ctrl+a");
+    setup.app.press("up");
+    setup.app.press("up");
+    assert_eq!(setup.textarea().text(), "elsewhere 1");
+
+    setup.session_history(true);
+    setup.app.press("up");
+    assert_eq!(setup.textarea().text(), "elsewhere 1");
+    setup.app.press("ctrl+e");
+    setup.app.press("down");
+    assert_eq!(setup.textarea().text(), "draft");
+}
+
+/// Sends "continue" from `ses_a`'s composer after it sent "older" and "continue" and `ses_b` then sent "fix tests".
+fn resend_after_another_sessions_prompt(session_history: bool) -> Setup {
+    let home = opencode_util::temp::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("state")).unwrap();
+    let lines: String = [("older", "ses_a"), ("continue", "ses_a"), ("fix tests", "ses_b")]
+        .map(|(text, session)| {
+            let entry = json!({
+                "text": text, "files": [], "agents": [], "skills": [], "pasted": [], "mode": "normal",
+                "sessionID": session,
+            });
+            format!("{entry}\n")
+        })
+        .concat();
+    std::fs::write(home.path().join("state/prompt-history.jsonl"), lines).unwrap();
+    let setup = Setup::with_home(session_route(), home);
+    setup.ready();
+    let history = &setup.tui.prompt.history;
+    let empty = opencode_local::jsonl::empty_prompt;
+    setup.wait("the history", || history.step(None, &Cursor::default(), -1, "", empty).is_some());
+    setup.session_history(session_history);
+    setup.app.type_text("continue");
+    setup.app.press("return");
+    setup.wait_history(4);
+    setup
+}
+
+/// A prompt a session sends again after another session's prompt is recorded again, so Up recalls it first.
+#[test]
+fn a_prompt_resent_after_another_sessions_is_recalled_first() {
+    let setup = resend_after_another_sessions_prompt(false);
+    setup.app.press("up");
+    assert_eq!(setup.textarea().text(), "continue");
+    setup.app.press("up");
+    assert_eq!(setup.textarea().text(), "fix tests");
+}
+
+/// With the `session-history` experiment, a prompt a session sends again around another session's prompt is recalled
+/// there once.
+#[test]
+fn a_session_recalls_a_resent_prompt_once() {
+    let setup = resend_after_another_sessions_prompt(true);
+    setup.app.press("up");
+    assert_eq!(setup.textarea().text(), "continue");
+    setup.app.press("up");
+    assert_eq!(setup.textarea().text(), "older");
+}
+
 /// A home clear records the prompt under no session, even one carrying a `sessionID`.
 #[test]
 fn a_home_clear_drops_a_carried_session() {

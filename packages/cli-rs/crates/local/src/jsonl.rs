@@ -146,17 +146,26 @@ impl History {
         Self { entries: parse_history(&crate::read_lossy(&file).unwrap_or_default()) }
     }
 
-    /// `entries(sessionID)`: the entries sent to `session_id`, or every entry for `None`.
+    /// `entries(sessionID)`: the entries sent to `session_id`, or every entry for `None`, less each one identical to
+    /// the entry before it apart from its `sessionID`, so a prompt sent again is recalled once.
     pub fn entries(&self, session_id: Option<&str>) -> Vec<&Value> {
-        self.entries.iter().filter(|entry| session_id.is_none() || session(entry) == session_id).collect()
+        let mut entries: Vec<&Value> =
+            self.entries.iter().filter(|entry| session_id.is_none() || session(entry) == session_id).collect();
+        entries.dedup_by_key(|entry| {
+            let mut prompt = (*entry).clone();
+            if let Some(fields) = prompt.as_object_mut() {
+                fields.shift_remove("sessionID");
+            }
+            jsonc::stringify(&prompt)
+        });
+        entries
     }
 
-    /// `append(sessionID, item)` in memory, for an entry that carries its `sessionID`: skips a repeat of the
-    /// session's last entry and trims to the limits. Returns whether the entry is new, so the caller saves it.
-    /// Each prompt keeps its own place in the entries.
+    /// `append(sessionID, item)` in memory, for an entry that carries its `sessionID`: skips a repeat of the newest
+    /// entry and trims to the limits. Returns whether the entry is new, so the caller saves it. Each prompt keeps its
+    /// own place in the entries.
     pub fn append(&mut self, entry: Value) -> bool {
-        let previous = self.entries.iter().rfind(|previous| session(previous) == session(&entry));
-        if previous.is_some_and(|previous| jsonc::stringify(previous) == jsonc::stringify(&entry)) {
+        if self.entries.last().is_some_and(|previous| jsonc::stringify(previous) == jsonc::stringify(&entry)) {
             return false;
         }
         self.entries.push(entry);
@@ -522,13 +531,36 @@ mod tests {
     }
 
     #[test]
-    fn a_repeat_is_skipped_only_within_its_session() {
+    fn only_a_repeat_of_the_newest_entry_is_skipped() {
         let mut history = History::default();
-        assert!(history.append(sent("sent", "ses_a")));
-        assert!(history.append(sent("sent", "ses_b")));
-        assert!(!history.append(sent("sent", "ses_a")));
-        assert!(history.append(prompt("sent")));
-        assert_eq!(history.entries(None).len(), 3);
+        assert!(history.append(sent("continue", "ses_a")));
+        assert!(!history.append(sent("continue", "ses_a")));
+        assert!(history.append(sent("fix tests", "ses_b")));
+        assert!(history.append(sent("continue", "ses_a")));
+        assert!(history.append(sent("continue", "ses_b")));
+        assert!(history.append(prompt("continue")));
+        assert_eq!(history.entries.len(), 5);
+    }
+
+    #[test]
+    fn recall_skips_a_repeat_of_the_entry_before_it() {
+        let shell = json!({"text": "continue", "pasted": [], "mode": "shell"});
+        let history = History {
+            entries: vec![
+                sent("older", "ses_a"),
+                sent("continue", "ses_a"),
+                sent("fix tests", "ses_b"),
+                sent("continue", "ses_a"),
+                sent("continue", "ses_b"),
+                json!({"text": "continue", "pasted": []}),
+                shell.clone(),
+            ],
+        };
+        assert_eq!(texts(history.entries(Some("ses_a"))), ["older", "continue"]);
+        assert_eq!(texts(history.entries(Some("ses_b"))), ["fix tests", "continue"]);
+        let every = history.entries(None);
+        assert_eq!(texts(every.iter().copied()), ["older", "continue", "fix tests", "continue", "continue"]);
+        assert_eq!(every.last(), Some(&&shell));
     }
 
     #[test]

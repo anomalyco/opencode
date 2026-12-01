@@ -114,10 +114,16 @@ impl Cursor {
         {
             return None;
         }
-        // The index counts back through the scope it walked; another scope restarts recall at its newest entry.
-        let from = if walked.as_ref() == scope { index } else { 0 };
+        // The index counts back through the scope it walked. In another scope, Up restarts recall at its newest entry
+        // and Down returns to the draft.
+        let next = if walked.as_ref() == scope {
+            index + direction
+        } else if index < 0 && direction > 0 {
+            0
+        } else {
+            direction
+        };
         let entries = entries(scope);
-        let next = from + direction;
         if next < -(entries.len() as i64) || next > 0 {
             return None;
         }
