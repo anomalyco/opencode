@@ -411,6 +411,7 @@ fn codemode_script_cards_scene(s: &mut App) {
     let Some(t) = s.transcripts.get_mut(sid) else { return };
     let patch_a = "--- a/src/config.ts\n+++ b/src/config.ts\n@@ -1,2 +1,3 @@\n export const timeout = 5000;\n+export const retries = 3;\n export const host = \"api\";\n";
     let patch_b = "--- a/src/client.ts\n+++ b/src/client.ts\n@@ -1,2 +1,2 @@\n-export const mode = \"old\";\n+export const mode = \"next\";\n export const ready = true;\n";
+    let patch_add = "--- /dev/null\n+++ b/src/helper.ts\n@@ -0,0 +1,2 @@\n+export const version = 2;\n+export const ok = true;\n";
     let exec = Part::Tool {
         id: "call_cm_cards".into(),
         name: "execute".into(),
@@ -448,6 +449,7 @@ fn codemode_script_cards_scene(s: &mut App) {
             "files": [
                 { "file": "src/config.ts", "status": "modified", "additions": 1, "deletions": 0, "patch": patch_a },
                 { "file": "src/client.ts", "status": "modified", "additions": 1, "deletions": 1, "patch": patch_b },
+                { "file": "src/helper.ts", "status": "added", "additions": 2, "deletions": 0, "patch": patch_add },
                 { "file": "assets/banner.png", "status": "added", "additions": 0, "deletions": 0 },
                 { "file": "dist/bundle.min.js", "status": "modified", "additions": 420, "deletions": 18 }
             ]

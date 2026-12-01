@@ -12,8 +12,8 @@
 //!
 //! Dividers, compactions, Changed files, the running turn's tail and a tool's pictures keep their
 //! own room; a row under one of them stands the room it was built with below it. A finished
-//! turn's tail (`tail::settled_tail`, its Copy shown under the pointer) counts toward the gap
-//! under its words.
+//! turn's footer (`TurnFooter`) holds its own height above the `L` (32 pt) inter-turn gap
+//! (`timeline-next/spacing.ts`, `timeline-next.css:20-22`).
 //!
 //! A row holds the room over what it shows, so a row that arrives brings its own room and the
 //! settled row above it never grows after the fact; only a prompt's room is held by the row
@@ -66,11 +66,10 @@ pub struct Edges {
     assistant_part: bool,
     /// A `Calls::Files` row beginning with a script's own `Step::Change` (`TimelineRow.scriptChanges`).
     script_changes: bool,
-    footer: f32,
 }
 
 const fn edges(who: Who, item: Item, inset: f32) -> Edges {
-    Edges { who, item, top: inset, bottom: inset, reports: false, assistant_part: false, script_changes: false, footer: 0.0 }
+    Edges { who, item, top: inset, bottom: inset, reports: false, assistant_part: false, script_changes: false }
 }
 
 /// A 28 pt trigger around a 16 pt line.
@@ -134,12 +133,7 @@ fn prose(body: &str) -> Edges {
     Edges { top: prose_top_inset(body), ..edges(Who::Agent, Item::Prose, 0.0) }
 }
 
-/// A finished turn's footer under `last_text`: the agent's, holding its footer height
-/// (`parts::footer_top` + Copy), which counts toward the gap under it.
-fn footer_edges(last_text: Option<&str>, sources: bool) -> Edges {
-    let footer = super::parts::footer_top(last_text, sources) + crate::working::COPY;
-    Edges { footer, ..edges(Who::Agent, Item::Prose, 0.0) }
-}
+
 
 /// Block `b`'s place in the rhythm, which its row keeps from the fold that made it
 /// (`RowContent::Turn`'s `edges`), so spacing a turn never folds it again.
@@ -195,8 +189,8 @@ fn edges_of(t: &Transcript, row: &RowContent) -> Option<Edges> {
             _ => prose(""),
         },
         RowContent::Turn { edges, .. } => *edges,
-        // The running turn's tail spaces itself; a finished one holds its footer.
-        RowContent::TurnFooter { reply, sources, .. } => footer_edges(reply.and_then(|i| super::parts::last_reply_text(&t.messages[i])), *sources),
+        // The running turn's tail spaces itself; a finished turn's footer sits above the full `L` gap.
+        RowContent::TurnFooter { .. } => edges(Who::Agent, Item::Prose, 0.0),
         _ => return None,
     })
 }
@@ -237,7 +231,7 @@ pub(super) fn space_at(t: &Transcript, out: &mut [RowSpec], at: std::ops::Range<
         let here = edges_of(t, &out[i].content);
         let Some((up, prev)) = above.replace((i, here)) else { continue };
         if let (Some(prev), Some(h)) = (prev, here) {
-            let room = (gap(prev, h) - prev.bottom - prev.footer - h.top).max(0.0);
+            let room = (gap(prev, h) - prev.bottom - h.top).max(0.0);
             match &mut out[i].content {
                 // Consecutive prompts hold together as a run (`TurnGap`), which spaces them.
                 RowContent::User { top, .. } | RowContent::Pending { top, .. } => if prev.who != Who::User && room > 0.0 { *top = room },

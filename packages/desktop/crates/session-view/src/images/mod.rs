@@ -690,8 +690,9 @@ pub fn gallery<S: TimelineHost>(s: &S, p: &Pal, key: &str, files: &[Attachment],
     let strip: Arc<[Attachment]> = images.iter().map(|&f| f.clone()).collect();
     let store = s.media_store();
     enum TileState { Ready(Image), Loading, Failed }
-    // Pictures (ready, loading, or failed) go in the bento block; server-unavailable placeholders
-    // show as named chips (`tool-result-images.tsx:78-94`, `message-part.css:821`).
+    // Pictures (ready, loading, or failed) intentionally render in the bento block (differs on
+    // purpose from official's 88 px strip); server-unavailable placeholders show as named chips
+    // (`tool-result-images.tsx:78-94`, `message-part.css:821`).
     let mut shown = Vec::new();
     let mut chips = Vec::new();
     for (i, f) in images.into_iter().enumerate() {

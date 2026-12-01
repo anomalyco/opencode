@@ -51,48 +51,10 @@ pub struct OutputPlacement<'a> {
     pub output_after: std::collections::HashMap<String, (&'a str, String)>,
 }
 
-/// One run inside [`changes`] (`ScriptChangeRun`, `tool-renderer.tsx:1155-1170`, `opencode#66751`):
-/// consecutive diff-bearing changes of the same script share one stacked patch group; each
-/// non-diff change stands alone as a counts row.
-enum Run {
-    Patch(std::ops::Range<usize>),
-    Counts(usize),
-}
-
-fn runs(
-    list: &[(&str, &str, usize, &Value)],
-    output_after: &std::collections::HashMap<String, (&str, String)>,
-) -> Vec<Run> {
-    let mut out: Vec<Run> = Vec::new();
-    let mut i = 0;
-    while i < list.len() {
-        let (msg, script, index, file) = list[i];
-        if !is_card(file) {
-            out.push(Run::Counts(i));
-            i += 1;
-            continue;
-        }
-        let start = i;
-        i += 1;
-        // Keep grouping consecutive diff-bearing changes of the same script, stopping after any
-        // change that places the script's Output row directly below it.
-        let mut prev_id = change_id(msg, script, index);
-        while i < list.len() && !output_after.contains_key(&prev_id) {
-            let (m, s, idx, f) = list[i];
-            if m != msg || s != script || !is_card(f) {
-                break;
-            }
-            prev_id = change_id(m, s, idx);
-            i += 1;
-        }
-        out.push(Run::Patch(start..i));
-    }
-    out
-}
-
-/// A script's changes, `(msg, script, index, file)` in order (`ScriptChanges`,
-/// `timeline-next.css:48-88`, `opencode#67341`). Each diff-bearing file and each non-diff counts
-/// card renders as its own rounded card separated by [`CARD_GAP`] (`16 pt`).
+/// A script's changes, `(msg, script, index, file)` in order (`timeline-next/row.tsx:70-85`,
+/// `timeline-next.css:48-88`). Each entry in `metadata.files` renders as its own individual
+/// rounded card (diff accordion or 32 pt bordered counts card), separated by [`CARD_GAP`] (`16 pt`),
+/// without merging multiple edits to the same path across separate script steps.
 pub fn changes<S: TimelineHost>(
     s: &S,
     p: &Pal,
@@ -102,46 +64,29 @@ pub fn changes<S: TimelineHost>(
 ) -> El {
     let mut out = col().key("script-changes").w_full();
     let mut has_above = false;
-    for run in runs(list, output_after) {
-        let (item, last_id) = match run {
-            Run::Patch(range) => {
-                let slice = &list[range];
-                let ids: Vec<String> = slice.iter().map(|&(m, sc, idx, _)| change_id(m, sc, idx)).collect();
-                let probes: Vec<Call> = slice
-                    .iter()
-                    .zip(&ids)
-                    .map(|(&(_, _, _, file), id)| Call {
-                        id,
-                        name: "patch",
-                        status: &ToolStatus::Completed,
-                        input: &Value::Null,
-                        metadata: file,
-                    })
-                    .collect();
-                let drawn = super::cached(s, p, cx, &probes, || {
-                    let payloads: Vec<Value> = slice.iter().map(|&(_, _, _, file)| payload(file)).collect();
-                    let calls: Vec<Call> = probes
-                        .iter()
-                        .zip(&payloads)
-                        .map(|(probe, metadata)| Call { metadata, ..*probe })
-                        .collect();
-                    super::files::group(s, p, cx, &calls)
-                });
-                let first_id = ids[0].clone();
-                let last_id = ids.last().cloned().unwrap_or_default();
-                (col().key(format!("change-{first_id}")).w_full().child(drawn), last_id)
-            }
-            Run::Counts(at) => {
-                let (msg, script, index, file) = list[at];
-                let id = change_id(msg, script, index);
-                let row = super::files::counts_row(s, p, cx, format!("change-{id}"), file);
-                (row, id)
-            }
+    for &(msg, script, index, file) in list {
+        let id = change_id(msg, script, index);
+        let item = if is_card(file) {
+            let probe = Call {
+                id: &id,
+                name: "patch",
+                status: &ToolStatus::Completed,
+                input: &Value::Null,
+                metadata: file,
+            };
+            let drawn = super::cached(s, p, cx, &[probe], || {
+                let metadata = payload(file);
+                let call = Call { metadata: &metadata, ..probe };
+                super::files::group(s, p, cx, &[call])
+            });
+            col().key(format!("change-{id}")).w_full().child(drawn)
+        } else {
+            super::files::counts_row(s, p, cx, format!("change-{id}"), file)
         };
         // Both patch cards and 32 pt bordered counts cards separate by CARD_GAP (timeline-next.css:48-51).
         out = out.child(if has_above { item.mt(CARD_GAP) } else { item });
         has_above = true;
-        if let Some((script_id, text)) = output_after.get(&last_id).filter(|(_, t)| !t.is_empty()) {
+        if let Some((script_id, text)) = output_after.get(&id).filter(|(_, t)| !t.is_empty()) {
             out = out.child(super::execute::output_row(s, p, cx.session, script_id, text, true).mt(CARD_GAP));
         }
     }

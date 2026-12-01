@@ -32,29 +32,33 @@ struct Look {
     font: rune::TextStyle,
     ch: f32,
     numbers: f32,
+    /// Newly created file (`[data-slot="accordion-item"][data-type="add"]`, `timeline-next.css:89-96`):
+    /// renders plain syntax-highlighted code on neutral `code_bg` without green addition fills or bars.
+    plain_add: bool,
 }
 
 impl Look {
-    fn new(p: &Pal, fd: &FileDiff) -> Look {
+    fn new(p: &Pal, fd: &FileDiff, plain_add: bool) -> Look {
         let font = CODE.lh(ROW);
         let ch = rune::text::measure("0", &[], font, None).0;
         let most = fd.hunks.iter().map(|h| (h.old_start + h.old_count).max(h.new_start + h.new_count)).max().unwrap_or(1);
         // Numbers sit 2ch in (room for the bar), right-aligned in at least 3ch; code starts 2ch on.
         let numbers = ch * (2.0 + most.to_string().len().max(3) as f32);
-        Look { p: *p, theme: syntax(p), font, ch, numbers }
+        Look { p: *p, theme: syntax(p), font, ch, numbers, plain_add }
     }
 
     /// Line `li` of hunk `hi`, `highlights` its syntax colours from its line's start.
     fn line(&self, l: &Line, hi: usize, li: usize, highlights: &[Highlight]) -> El {
         let p = &self.p;
         let (fill, ink, bar, number) = match l.kind {
+            LineKind::Added if self.plain_add => (None, p.faint, None, l.new),
             LineKind::Added => (Some(p.diff.add_line), p.diff.add_bar, Some(p.diff.add_bar), l.new),
             LineKind::Removed => (Some(p.diff.del_line), p.diff.del_bar, Some(p.diff.del_bar), l.old),
             _ => (None, p.faint, None, l.new),
         };
         let mut spans = self.theme.spans(highlights, 0);
         if let Some(word) = match l.kind {
-            LineKind::Added => Some((p.diff.add_word, p.diff.add_word_text)),
+            LineKind::Added if !self.plain_add => Some((p.diff.add_word, p.diff.add_word_text)),
             LineKind::Removed => Some((p.diff.del_word, p.diff.del_word_text)),
             _ => None,
         } {
@@ -90,9 +94,10 @@ impl Look {
     }
 }
 
-/// `fd`'s hunks, each line on its own row.
-pub fn view<S: 'static>(p: &Pal, fd: FileDiff) -> El {
-    let look = Look::new(p, &fd);
+/// `fd`'s hunks, each line on its own row; pass `plain_add = true` for newly created files
+/// (`timeline-next.css:89-96`) so code reads plain without green addition washes.
+pub fn view<S: 'static>(p: &Pal, fd: FileDiff, plain_add: bool) -> El {
+    let look = Look::new(p, &fd, plain_add);
     let lang = language(&fd);
     // Code reads left to right in any window: numbers and bars at the left.
     let out = col().key("diff").dir(rune::Direction::Ltr).w_full().fill(p.code_bg);

@@ -59,8 +59,10 @@ pub fn namespace_chip(p: &Pal, name: &str) -> El {
         .center_y()
         .radius(5.0)
         .fill(p.layer2)
-        // Multiply existing border alpha by 0.7 (`color-mix(in srgb, border-base 70%, transparent)`).
+        // Multiply existing border alpha by 0.7 (`color-mix(in srgb, border-base 70%, transparent)`),
+        // and lay out the 1 pt border outside the 5 pt horizontal padding (`timeline-next.css:713-726`).
         .border(1.0, p.border.alpha(p.border.a * 0.7))
+        .border_layout()
         .child(text(name.to_owned()).font(CHIP_FONT).color(p.text))
 }
 
@@ -347,6 +349,7 @@ pub fn mcp_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
             .role("button")
             .label(copy_label)
             .help(copy_label)
+            .help_above()
             .help_open(done)
             .size(24.0, 24.0)
             .center()
@@ -432,12 +435,15 @@ pub fn mcp_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
             .py(8.0)
             .radius(6.0)
             .fill(p.layer1)
-            .border(0.5, p.border)
+            .border(crate::scroller::border_width(0.5), p.border)
+            .border_layout()
             .hover_group()
             .hover_motion(INSTANT, INSTANT)
             .child(grid)
             .child(el().key("copy").pin(None, Some(4.0), Some(4.0), None).child(copy_btn.group_opacity(0.0, 1.0)));
-        body(card, false, 4.0)
+        // Open nested content starts the small gap below the trigger's 16 pt line (16 - 6 = 10 pt,
+        // `timeline-next.css:479-484`, matching `tools/console.rs:62`).
+        body(card, false, crate::timeline::rhythm::S - 6.0)
     })
 }
 

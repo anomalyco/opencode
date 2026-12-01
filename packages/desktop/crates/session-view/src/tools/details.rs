@@ -38,11 +38,20 @@ pub fn overlay<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
         s.expanded_mut().retain(|k| !k.starts_with("execute-details:"));
     };
     let lines = |t: &str| t.split('\n').count();
+    // Gate JSON parsing/formatting and the code-vs-console renderer on the raw output size so
+    // oversized outputs never allocate a full JSON tree and indentation never drops line numbers.
+    let large_out = d.output.len() > 4096;
+    let (formatted_out, out_is_json) = if d.error.is_none() && !d.output.is_empty() && !large_out {
+        format_execute_output(&d.output)
+    } else {
+        (String::new(), false)
+    };
+    let shown_out = if formatted_out.is_empty() { d.output.as_str() } else { formatted_out.as_str() };
     // Code and output or error share one number gutter, sized to the longer block, so their
     // content starts on the same column (`numberDigits`, opencode#66295).
     let under = match &d.error {
         Some(e) => lines(e),
-        None if !d.output.is_empty() => lines(&d.output),
+        None if !shown_out.is_empty() && !large_out => lines(shown_out),
         None => 0,
     };
     let digits = lines(&d.code).max(under).to_string().len();
@@ -55,14 +64,13 @@ pub fn overlay<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
             let view = super::diff::code(p, e, None, digits, Some(p.danger));
             sections = sections.child(section(s, p, &d.id, "error", opencode_i18n::t!("ui.tool.execute.error"), e, opencode_i18n::t!("ui.toolErrorCard.copyError"), view));
         }
-        None if !d.output.is_empty() => {
-            let view = if d.output.len() > 4096 {
-                super::console::output_view::<S>(p,session,id,&d.output,true)
+        None if !shown_out.is_empty() => {
+            let view = if large_out {
+                super::console::output_view::<S>(p, session, id, shown_out, true)
             } else {
-                let json = serde_json::from_str::<serde_json::Value>(&d.output).is_ok();
-                super::diff::code(p, &d.output, json.then_some("json"), digits, None)
+                super::diff::code(p, shown_out, out_is_json.then_some("json"), digits, None)
             };
-            sections = sections.child(section(s, p, &d.id, "output", opencode_i18n::t!("ui.tool.execute.output"), &d.output, opencode_i18n::t!("ui.tool.execute.copyOutput"), view));
+            sections = sections.child(section(s, p, &d.id, "output", opencode_i18n::t!("ui.tool.execute.output"), shown_out, opencode_i18n::t!("ui.tool.execute.copyOutput"), view));
         }
         None => {}
     }
@@ -116,6 +124,31 @@ pub fn overlay<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
     let scrim = el().key("execute-scrim").absolute(0.0, 0.0).w_full().h_full().fill(p.scrim).transition(Transition::none());
     let modal = col().key("execute-modal").absolute(0.0, 0.0).w_full().h_full().items_center().pt(size.top(win_h)).transition(Transition::none()).child(dialog).raise();
     vec![scrim, modal]
+}
+
+/// Pretty-prints compact JSON results from Code Mode `execute` output while preserving any
+/// trailing `Warnings:` / `Logs:` section (`packages/util/src/execute-output.ts`).
+fn format_execute_output(output: &str) -> (String, bool) {
+    let split_at = output
+        .find("\n\nWarnings:\n")
+        .into_iter()
+        .chain(output.find("\n\nLogs:\n"))
+        .min();
+    let (result, rest) = match split_at {
+        Some(at) => (&output[..at], Some(output[at..].trim())),
+        None => (output, None),
+    };
+    let pretty = (result.starts_with('{') || result.starts_with('['))
+        .then(|| serde_json::from_str::<serde_json::Value>(result).ok())
+        .flatten()
+        .and_then(|v| serde_json::to_string_pretty(&v).ok());
+    let is_bare_json = pretty.is_some() && rest.is_none();
+    let head = pretty.as_deref().unwrap_or(result);
+    let text = match rest {
+        Some(r) => format!("{head}\n\n{r}"),
+        None => head.to_owned(),
+    };
+    (text, is_bare_json)
 }
 
 /// Call `id` of the transcript, as the dialog shows it.

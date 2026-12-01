@@ -298,7 +298,8 @@ fn file_item<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, group: &str, item: &Item,
     if open {
         let corner = if end { RADIUS } else { 0.0 };
         let diffs = item.diffs();
-        let views = col().key("views").w_full().children(diffs.into_iter().map(|fd| super::diff::view::<S>(p, fd)));
+        let plain_add = item.kind() == Kind::Add;
+        let views = col().key("views").w_full().children(diffs.into_iter().map(|fd| super::diff::view::<S>(p, fd, plain_add)));
         // Flush under the row, a hairline over the change (`edit-content`); the row's bottom
         // border is the content's top, which has none of its own (`border-top: 0`). No reveal
         // transition: official mounts the diff directly (`patch.tsx:157-167`, `accordion.css`)

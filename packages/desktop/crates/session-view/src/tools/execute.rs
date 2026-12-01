@@ -90,24 +90,28 @@ pub(crate) fn output_row<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &st
     }
 }
 
-/// View code: a 20 pt ghost icon button (`timeline-next.css:557`) that opens the script modal.
+/// View code: a 20 pt ghost icon button (`timeline-next.css:557`, `script.tsx:66-76`) revealed
+/// whenever the enclosing `Script` row is hovered, with top tooltip placement.
 pub(super) fn view_code_button<S: TimelineHost>(p: &Pal, session: &str, id: &str) -> El {
     let open = super::details::key(session, id);
-    row()
-        .key("view-code")
-        .role("button")
-        .label_static(opencode_i18n::t!("ui.tool.execute.viewCode"))
-        .help(opencode_i18n::t!("ui.tool.execute.viewCode"))
-        .size(20.0, 20.0)
-        .center()
-        .radius(5.0)
-        .focus_default(p)
-        .hover(p.hover)
-        .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT)
-        .on_press_tx(move |s: &mut S, tx: &mut Tx| {
-            tx.instant();
-            s.expanded_mut().insert(open.clone());
-        })
-        .child(crate::style::hover_reveal(icon(&rune_theme_opencode::icons::CODE_SLASH, 14.0).color(p.text)))
+    crate::style::hover_reveal(
+        row()
+            .key("view-code")
+            .role("button")
+            .label_static(opencode_i18n::t!("ui.tool.execute.viewCode"))
+            .help(opencode_i18n::t!("ui.tool.execute.viewCode"))
+            .help_above()
+            .size(20.0, 20.0)
+            .center()
+            .radius(5.0)
+            .focus_default(p)
+            .hover(p.hover)
+            .press(p.pressed)
+            .hover_motion(INSTANT, INSTANT)
+            .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+                tx.instant();
+                s.expanded_mut().insert(open.clone());
+            })
+            .child(icon(&rune_theme_opencode::icons::CODE_SLASH, 14.0).color(p.text)),
+    )
 }
