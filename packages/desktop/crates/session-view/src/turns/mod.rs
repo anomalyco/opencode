@@ -152,8 +152,8 @@ pub enum Block<'a> {
     /// row (`groupContent`'s `events`, `groupNotices`): "Started 2 shells".
     Events { key: String, steps: Vec<Step<'a>> },
     /// One subagent event, a call or a report, on a row of its own (`groupContent`'s
-    /// `subagent`, anomalyco/opencode#64017).
-    Subagent { key: String, step: Step<'a> },
+    /// `subagent`, anomalyco/opencode#64017); `at` locates its step directly inside the turn.
+    Subagent { key: String, step: Step<'a>, at: Loc },
     /// A question call, once answered, dismissed or failed (`question_row`).
     Question { id: &'a str, status: &'a ToolStatus, input: &'a serde_json::Value, metadata: &'a serde_json::Value },
     /// Thoughts on a row of their own, one after another with nothing between (`groupContent`'s
@@ -310,7 +310,7 @@ pub fn fold_with_flags<'a>(entries: &[Entry<'a>], live: bool, detail: &Detail, s
                 if let Some(ev) = events::notice_event(n) {
                     if ev.kind == events::Kind::Subagent {
                         flush(&mut out, &mut group, &mut at, &mut key);
-                        out.push(Block::Subagent { key: notice_row_key(n, detail), step: Step::Notice(n) });
+                        out.push(Block::Subagent { key: notice_row_key(n, detail), step: Step::Notice(n), at: Loc { entry: mi as u32, part: 0, kind: LocKind::Notice } });
                     } else if !ev.failed && launched(&group, &ev) {
                         group.push(Step::Notice(n));
                         at.push(Loc { entry: mi as u32, part: 0, kind: LocKind::Notice });
@@ -508,7 +508,7 @@ fn place_tool<'a>(
     if rule.category == Category::Subagents {
         if placement != Placement::Hidden {
             flush(out, group, at, key);
-            out.push(Block::Subagent { key: format!("a-{id}"), step });
+            out.push(Block::Subagent { key: format!("a-{id}"), step, at: Loc { entry: mi as u32, part: pi as u32, kind: loc_kind } });
         }
         return;
     }

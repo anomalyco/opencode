@@ -281,7 +281,7 @@ fn message_hash(m: &Message, edits: bool, script_diffs: bool, trailing_from: Opt
                         }
                     }
                 }
-                Part::Reasoning { text, completed, .. } => (1u8, text.len(), completed).hash(&mut h),
+                Part::Reasoning { text, started, completed } => (1u8, text, started, completed).hash(&mut h),
                 // Final-answer text after the turn's last tool stays outside `c-` groups, so
                 // streaming token deltas needn't bust group memos once the text is non-empty.
                 Part::Text { text } => {

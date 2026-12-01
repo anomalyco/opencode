@@ -22,7 +22,7 @@ use crate::focus::FocusExt;
 use crate::palette::Pal;
 use crate::style::{HOVER_FADE, INSTANT, TOOL_CODE, UI, arrow, readable};
 use crate::turns::codemode::{
-    CODEMODE_LLM_TOOL, CODEMODE_SEARCH_TOOL, collapse_execute_calls, repeat_count_of, script_runtime_error, split_tool_namespace,
+    CODEMODE_LLM_TOOL, CODEMODE_SEARCH_TOOL, normalized_tool_name, repeat_count_of, script_runtime_error, split_tool_namespace,
 };
 
 const CHIP_FONT: TextStyle = TextStyle::new(12.0, 440.0).mono().lh(16.0);
@@ -94,25 +94,26 @@ fn script_summary(metadata: &Value, status: &ToolStatus) -> Option<String> {
     {
         return Some(opencode_i18n::t!("ui.timeline.script.backgrounded").to_owned());
     }
-    let total = metadata["toolCalls"].as_array().map_or(0, Vec::len);
+    let raw = metadata["toolCalls"].as_array()?;
+    let total = raw.len();
     if total == 0 {
         return None;
     }
-    let collapsed = collapse_execute_calls(metadata);
-    if collapsed.is_empty() {
-        return Some(opencode_i18n::plural!("ui.tool.execute.calls", total));
-    }
-    let (mut reads, mut searches, mut commands, mut model_calls, mut subagents, mut edits) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
+    let (mut valid, mut reads, mut searches, mut commands, mut model_calls, mut subagents, mut edits) =
+        (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
     let mut namespaces: Vec<String> = Vec::new();
-    for call in &collapsed {
-        let n = call.count as usize;
-        match call.tool.as_str() {
-            "read" => reads += n,
-            "glob" | "grep" | "list" | CODEMODE_SEARCH_TOOL => searches += n,
-            "shell" => commands += n,
-            CODEMODE_LLM_TOOL => model_calls += n,
-            "subagent" => subagents += n,
-            "edit" | "write" | "patch" => edits += n,
+    for item in raw {
+        let Some((tool, _)) = normalized_tool_name(item) else {
+            continue;
+        };
+        valid += 1;
+        match tool.as_ref() {
+            "read" => reads += 1,
+            "glob" | "grep" | "list" | CODEMODE_SEARCH_TOOL => searches += 1,
+            "shell" => commands += 1,
+            CODEMODE_LLM_TOOL => model_calls += 1,
+            "subagent" => subagents += 1,
+            "edit" | "write" | "patch" => edits += 1,
             other => {
                 if let Some((ns, _)) = split_tool_namespace(other)
                     && !namespaces.iter().any(|seen| seen == ns)
@@ -121,6 +122,9 @@ fn script_summary(metadata: &Value, status: &ToolStatus) -> Option<String> {
                 }
             }
         }
+    }
+    if valid == 0 {
+        return Some(opencode_i18n::plural!("ui.tool.execute.calls", total));
     }
     let mut parts: Vec<String> = Vec::new();
     if reads > 0 {

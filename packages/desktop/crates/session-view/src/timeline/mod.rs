@@ -62,8 +62,9 @@ pub enum RowContent {
     TurnDivider(Run),
     TurnText { message: usize, part: usize, live: bool, pt: f32 },
     /// Block `block` of the turn in messages `start..end`, and its place in the rhythm from the
-    /// fold that made it, so spacing the rows never folds the turn again.
-    Turn { start: usize, end: usize, block: usize, live: bool, shimmers: bool, pt: f32, edges: rhythm::Edges },
+    /// fold that made it, so spacing the rows never folds the turn again. `loc` directly addresses
+    /// a single-step block (such as `Block::Subagent`) without re-folding the turn.
+    Turn { start: usize, end: usize, block: usize, live: bool, shimmers: bool, pt: f32, edges: rhythm::Edges, loc: Option<turns::Loc> },
     /// The running turn's tail (`tail::turn_tail`): the status line while it runs (`busy`),
     /// sealing in place as the reply's footer when it ends. `run`: the run's first prompt, which
     /// keys its fades, so a steer delivered mid-run keeps them and a new run lands at once.
@@ -259,8 +260,8 @@ impl RowSpec {
                         });
                     }
                 }
-                // A live thought group (`Thinking`) reads the turn's working state every build.
-                RowContent::Turn { start, end, block, live, shimmers, pt, .. } if self.key.starts_with("c-") && !*shimmers => {
+                // Live thoughts and expanded standalone thoughts (async math/diagrams) stay unmemoized.
+                RowContent::Turn { start, end, block, live, shimmers, pt, .. } if !*shimmers && (self.key.starts_with("c-") || self.key.strip_prefix("th-").is_some_and(|r| !s.expanded().contains(&format!("r-{r}")))) => {
                     let open = s.expanded().contains(&self.key);
                     let fold = crate::disclosure::fold(k).duration.to_bits();
                     let feather = k.get(&crate::disclosure::FOLD_FEATHER).to_bits();
@@ -394,9 +395,15 @@ impl RowSpec {
                 },
                 _ => unreachable!(),
             },
-            RowContent::Turn { start, end, block, live, pt, .. } => {
+            RowContent::Turn { start, end, block, live, pt, loc, .. } => {
                 let detail = s.timeline_detail();
                 let script_diffs = s.full_codemode(&t.session);
+                if self.key.starts_with("a-")
+                    && let Some(at) = loc
+                    && let Some(step) = at.step(&t.messages[*start..*end], script_diffs)
+                {
+                    return self.wrap(s, turns::subagent_row(s, p, &t.session, &step).pt(*pt));
+                }
                 let blocks = turns::fold_with_flags(&entries(&t.messages[*start..*end], &detail), *live, &detail, script_diffs);
                 match blocks.get(*block) {
                     Some(Block::Text { key, body, live, msg, part }) => {
@@ -716,7 +723,7 @@ pub fn turn_rows(out: &mut Vec<RowSpec>, steps: &[Entry], start: usize, end: usi
         let tool = !matches!(b, Block::Text { .. });
         let pt = part_gap(prev, tool);
         let shimmers = match &b {
-            Block::Thought { live: true, .. } => true,
+            Block::Thought { live: thinking, steps, .. } => *thinking || (live && steps.iter().any(|st| matches!(st, Step::Thought { secs: None, .. }))),
             Block::Group { steps, .. } => {
                 live && !steps.is_empty()
                     && steps.iter().all(|st| matches!(st, Step::Thought { .. }))
@@ -724,7 +731,11 @@ pub fn turn_rows(out: &mut Vec<RowSpec>, steps: &[Entry], start: usize, end: usi
             }
             _ => false,
         };
-        let content = RowContent::Turn { start, end, block: i, live, shimmers, pt, edges: rhythm::block_edges(&b) };
+        let loc = match &b {
+            Block::Subagent { at, .. } if end - start == steps.len() => Some(*at),
+            _ => None,
+        };
+        let content = RowContent::Turn { start, end, block: i, live, shimmers, pt, edges: rhythm::block_edges(&b), loc };
         match b {
             Block::Group { key, steps, .. } => {
                 // An open group's steps arrive whole: as a streaming row, opening one paced its

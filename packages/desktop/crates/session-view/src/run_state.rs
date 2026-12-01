@@ -207,9 +207,14 @@ fn is_waiting_shell(p: &Part) -> bool {
     }
     name == "execute"
         && *status == ToolStatus::Running
-        && crate::turns::codemode::collapse_execute_calls(metadata)
-            .iter()
-            .any(|c| c.tool == "shell" && c.status == ToolStatus::Running)
+        && metadata["toolCalls"]
+            .as_array()
+            .is_some_and(|calls| {
+                calls.iter().any(|item| {
+                    crate::turns::codemode::normalized_tool_name(item)
+                        .is_some_and(|(tool, st)| tool == "shell" && st == ToolStatus::Running)
+                })
+            })
 }
 
 fn running(p: &Part) -> Option<Call> {
