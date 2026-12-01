@@ -87,6 +87,9 @@ export const GoogleAIPlanPlugin = define({
     const http = yield* HttpClient.HttpClient
     const integrations = yield* Integration.Service
     const credentials = yield* Credential.Service
+    // The last few access tokens Google answered 401 to, so the retry hook refreshes only a stored token Google
+    // rejected and reuses one another request already refreshed.
+    const rejected = new Set<string>()
     yield* ctx.integration.transform((editor) => {
       editor.update(integrationID, (integration) => {
         integration.name = name
@@ -176,6 +179,12 @@ export const GoogleAIPlanPlugin = define({
       "http.response",
       Effect.fn(function* (event) {
         const status = event.response.status
+        if (status === 401) {
+          const token = event.request.headers.get("authorization")?.replace(/^Bearer /, "")
+          if (token) rejected.add(token)
+          if (rejected.size > 8) rejected.delete(rejected.values().next().value!)
+          return
+        }
         if (status !== 400 && status !== 402 && status !== 403 && status !== 429) return
         const text = yield* Effect.promise(() => event.response.clone().text())
         const error = Option.getOrUndefined(decodeError(text))?.error
@@ -217,12 +226,9 @@ export const GoogleAIPlanPlugin = define({
         if (connection?.type !== "credential") return
         const current = yield* credentials.get(connection.id)
         if (current?.value.type !== "oauth" || current.value.methodID !== methodID) return
-        const rejected = current.value.access
-        // The retry event doesn't carry the token the request sent, so this only skips a refresh that another request
-        // finished while this one waited for the lock; one that finished before the hook ran is refreshed again.
         const refreshed = yield* credentials
           .refresh(current.id, {
-            stale: (value) => value.access === rejected,
+            stale: (value) => rejected.has(value.access),
             refresh: (value) => refresh(http, value),
           })
           .pipe(Effect.orElseSucceed(() => undefined))

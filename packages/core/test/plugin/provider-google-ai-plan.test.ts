@@ -460,11 +460,17 @@ it.effect("retries a refresh for a new nonce and for clock skew in one refresh",
   }),
 )
 
-it.effect("refreshes the token and replays the request once after a 401", () =>
+it.effect("refreshes a rejected token once after a 401, and reuses one another request refreshed", () =>
   Effect.gen(function* () {
     const test = yield* fixture
     yield* signedIn(test)
     const hooks = yield* PluginHooks.Service
+    const unauthorized = (token: string) =>
+      hooks.trigger("session", "http.response", {
+        ...context,
+        request: new Request("https://example.com", { headers: { authorization: `Bearer ${token}` } }),
+        response: Response.json({ error: { status: "UNAUTHENTICATED" } }, { status: 401 }),
+      })
     const decision = (attempt: number) =>
       hooks
         .trigger("session", "retry", {
@@ -474,12 +480,22 @@ it.effect("refreshes the token and replays the request once after a 401", () =>
           decision: { retry: false },
         })
         .pipe(Effect.map((event) => event.decision))
+    const access = Effect.map(test.credentials.list(integrationID), (list) => {
+      const value = list[0]?.value
+      return value?.type === "oauth" ? value.access : undefined
+    })
+
+    yield* unauthorized("access")
     test.replies.push(refreshed())
     expect(yield* decision(2)).toEqual({ retry: true, delay: 0 })
     expect(test.requests).toHaveLength(1)
-    const saved = (yield* test.credentials.list(integrationID))[0]?.value
-    expect(saved?.type === "oauth" && saved.access).toBe("refreshed-access")
+    expect(yield* access).toBe("refreshed-access")
     expect(yield* decision(3)).toEqual({ retry: false })
+    expect(test.requests).toHaveLength(1)
+
+    // Another request that sent the old token replays with the refreshed one, without asking Google again.
+    yield* unauthorized("access")
+    expect(yield* decision(2)).toEqual({ retry: true, delay: 0 })
     expect(test.requests).toHaveLength(1)
   }),
 )
