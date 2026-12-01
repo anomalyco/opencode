@@ -543,6 +543,27 @@ fn open_group_menu(s: &mut App, key: &str, at: rune::PopupAnchor, tx: &mut Tx) {
     });
 }
 
+/// Builds a `drag::Event::Move` in the list's zoomed view-point coordinate space
+/// (`packages/app/src/shell/titlebar/tab-groups-ui.tsx`: `moveEvent.clientY - listRect.top`).
+/// `d.start_y` is element-local (`0..h`), whereas `on_layout_tx` rects and `d.window_point()`
+/// share zoomed view points; `drag::step` computes `content_y = y - list_top` and compensates
+/// `offset_y` for pre-slop and mid-drag scrolls via `press_top - list_top`.
+fn drag_move(s: &App, d: &Drag, now: f64) -> drag::Event {
+    let pt = d.window_point();
+    let (geometry, list_top) = if tg::state(s).drag.needs_geometry(d.dx, d.dy) {
+        let geom = measure_geometry(s);
+        let top = geom.as_ref().map(|g| g.list_top);
+        (geom, top)
+    } else {
+        (None, current_list_top(s))
+    };
+    drag::Event::Move { x: pt[0], y: pt[1], dx: d.dx, dy: d.dy, list_top, geometry, now }
+}
+
+fn current_list_top(s: &App) -> Option<f32> {
+    s.kernel.slots.untracked(&tg::LAYOUT).rects.borrow().get("list").map(|r| r[1])
+}
+
 fn header_drag(s: &mut App, key: &str, d: &mut Drag, tx: &mut Tx) {
     if !tg::state(s).filter.text.trim().is_empty() {
         return;
@@ -552,13 +573,9 @@ fn header_drag(s: &mut App, key: &str, d: &mut Drag, tx: &mut Tx) {
         Phase::Down => drag::Event::Down {
             source: drag::Source::Group { group_key: key.to_owned() },
             touch: session_view::style::touch_controls(),
+            list_top: current_list_top(s),
         },
-        Phase::Move => {
-            let pending = matches!(tg::state(s).drag, drag::State::Pending { .. });
-            let (geom, top) = if pending { measure_geometry(s) } else { (None, 0.0) };
-            let grab = if pending { d.start_y - top } else { 0.0 };
-            drag::Event::Move { x: d.window_point()[0], dx: d.dx, dy: d.dy, grab, geometry: geom, now }
-        }
+        Phase::Move => drag_move(s, d, now),
         Phase::Up if d.cancelled() => drag::Event::Cancel,
         Phase::Up => drag::Event::Up,
     };
@@ -591,28 +608,21 @@ fn tab_drag(
         Phase::Down => drag::Event::Down {
             source: drag::Source::Tab { tab_key: tkey.to_owned(), group_key, manual_id },
             touch: session_view::style::touch_controls(),
+            list_top: current_list_top(s),
         },
-        Phase::Move => {
-            let pending = matches!(tg::state(s).drag, drag::State::Pending { .. });
-            let (geom, top) = if pending { measure_geometry(s) } else { (None, 0.0) };
-            let grab = if pending { d.start_y - top } else { 0.0 };
-            drag::Event::Move { x: d.window_point()[0], dx: d.dx, dy: d.dy, grab, geometry: geom, now }
-        }
+        Phase::Move => drag_move(s, d, now),
         Phase::Up if d.cancelled() => drag::Event::Cancel,
         Phase::Up => drag::Event::Up,
     };
     tg::drag_step(s, event, tx);
 }
 
-fn measure_geometry(s: &App) -> (Option<drag::Geometry>, f32) {
+fn measure_geometry(s: &App) -> Option<drag::Geometry> {
     let items = tg::metas(s);
-    let Some(groups) = tg::groups(s, &items) else { return (None, 0.0) };
+    let Some(groups) = tg::groups(s, &items) else { return None };
     let rects = s.kernel.slots.untracked(&tg::LAYOUT).rects.borrow();
-    let list_rect = rects.get("list").copied().unwrap_or([0.0; 4]);
-    let top = groups
-        .first()
-        .and_then(|g| rects.get(&format!("section:{}", g.key)))
-        .map_or(list_rect[1], |r| r[1]);
+    let list_rect = rects.get("list").copied()?;
+    let top = list_rect[1];
     let mut blocks = Vec::new();
     let mut rows = Vec::new();
     for g in &groups {
@@ -667,14 +677,14 @@ fn measure_geometry(s: &App) -> (Option<drag::Geometry>, f32) {
         }
     }
     let next_color = tg::model::next_manual_color(&tg::state(s).doc.manual_groups);
-    let geom = drag::Geometry {
+    Some(drag::Geometry {
         list_left: list_rect[0],
+        list_top: top,
         freeform: tg::effective_mode(s) == Mode::None,
         next_color: Some(next_color),
         blocks,
         rows,
-    };
-    (Some(geom), top)
+    })
 }
 
 rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
