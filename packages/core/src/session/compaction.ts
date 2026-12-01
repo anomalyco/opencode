@@ -5,7 +5,7 @@ import {
   AIError,
   type ContentPart,
   InvalidProviderOutputError,
-  isContextOverflowFailure,
+  isContextOverflow,
   LLMClient,
   LLMEvent,
   type LLMRequest,
@@ -710,7 +710,7 @@ export const layer = Layer.effect(
           continue
         }
 
-        if (tooLarge || isContextOverflowFailure(cause)) {
+        if (tooLarge || isContextOverflow(cause)) {
           const step = SHRINK_STEPS[rejections]
           if (step === undefined) return yield* Effect.fail<Failure>({ error })
           rejected ??= size ? total(size) : estimateRequest(request)

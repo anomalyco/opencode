@@ -13,7 +13,7 @@ import {
   CompactionPart,
   HttpContext,
   InvalidRequestError,
-  isContextOverflowFailure,
+  isContextOverflow,
   LLMEvent,
   Media,
   Message,
@@ -1154,7 +1154,7 @@ it.effect("detects context overflow from data-only AI SDK errors", () =>
       }),
     )
     expect(error.reason).toMatchObject({ _tag: "InvalidRequest", classification: "context-overflow" })
-    expect(isContextOverflowFailure(error)).toBeTrue()
+    expect(isContextOverflow(error)).toBeTrue()
   }),
 )
 
