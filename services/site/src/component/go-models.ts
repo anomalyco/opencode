@@ -77,12 +77,12 @@ export const goModels: GoModel[] = [
     regions: true,
   },
   {
-    id: "beam-free",
-    name: "Beam Free",
+    id: "beam-contributor",
+    name: "Beam Contributor",
     requests: Infinity,
     allowance: Infinity,
     featured: true,
-    limitedTime: true,
+    fresh: true,
   },
   {
     id: "iceman-contributor-free",
@@ -123,7 +123,7 @@ const plusLimits: Record<string, [number, number]> = {
   "mimo-v2.6-flash": [60200, 120],
   "muse-spark-1.3-contributor": [90600, 120],
   "muse-spark-1.2-contributor": [90600, 120],
-  "beam-free": [Infinity, Infinity],
+  "beam-contributor": [Infinity, Infinity],
   "iceman-contributor-free": [Infinity, Infinity],
 }
 
@@ -156,7 +156,7 @@ const teamsLimits: Record<string, [number, number]> = {
   "mimo-v2.6-flash": [32608, 65],
   "muse-spark-1.3-contributor": [49075, 65],
   "muse-spark-1.2-contributor": [49075, 65],
-  "beam-free": [Infinity, Infinity],
+  "beam-contributor": [Infinity, Infinity],
   "iceman-contributor-free": [Infinity, Infinity],
 }
 
