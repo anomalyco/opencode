@@ -1,4 +1,7 @@
 import { Effect, Schema } from "effect"
+import { toStandardJsonSchema } from "@valibot/to-json-schema"
+import * as v from "valibot"
+import { z } from "zod"
 import { ai, type ExecutableTool, toDefinitions, tool, ToolRuntime } from "../src/effect.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
 import { Auth } from "../src/route.js"
@@ -133,3 +136,41 @@ AI.tool({ name: "old", description: "Old option.", input: raw, outputSchema: { t
 tool({ name: "mixed", description: "Mixed.", input: Schema.String, output: { type: "object" } })
 // @ts-expect-error An Effect Schema `output` goes with an Effect Schema `input`; a JSON Schema `input` takes a JSON Schema `output`.
 AI.tool({ name: "mixed", description: "Mixed.", input: raw, output: Schema.String })
+
+const zodCity = z.object({ city: z.string(), unit: z.string().default("C") })
+
+tool({
+  name: "zod",
+  description: "Type Zod input and output.",
+  input: zodCity,
+  output: z.object({ forecast: z.string() }),
+  execute: (input) => Effect.succeed({ forecast: input.city + input.unit.toUpperCase() }),
+  toModelOutput: ({ input, output }) => [{ type: "text", text: `${input.city}:${output.forecast}` }],
+})
+
+tool({
+  name: "zod",
+  description: "Check Zod output.",
+  input: zodCity,
+  output: z.object({ forecast: z.string() }),
+  // @ts-expect-error The output schema needs a string forecast.
+  execute: () => Effect.succeed({ forecast: 1 }),
+})
+
+AI.tool({
+  name: "zod_code",
+  description: "Run JavaScript.",
+  input: z.object({ code: z.string() }),
+  freeform: { type: "text" },
+  // @ts-expect-error Zod input is typed.
+  execute: (input) => input.missing,
+})
+
+AI.tool({
+  name: "valibot",
+  description: "Type Valibot input and output.",
+  input: toStandardJsonSchema(v.object({ city: v.string() })),
+  output: toStandardJsonSchema(v.object({ temperature: v.number() })),
+  // @ts-expect-error The output schema needs a number.
+  execute: async (input) => ({ temperature: input.city }),
+})

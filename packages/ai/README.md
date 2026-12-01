@@ -65,10 +65,11 @@ as an error result so it can retry. A step that hits the output token limit ends
 calls, which may be cut off. A forced `toolChoice` applies to the first step only; later steps use `auto`. `tool` takes
 a plain `async` execute; a throw or rejection goes back to the model as an error result, and `signal` aborts when the
 loop is interrupted.
-`input` is an Effect Schema that decodes and types the arguments, or a raw JSON Schema object, such as an MCP tool's,
-whose arguments arrive as `unknown`. An optional `output` describes the result with the same kind of schema as `input`;
-an Effect Schema `output` also validates it. `tool` from `@opencode/ai/effect` takes the same options with an Effect
-execute:
+`input` is an Effect Schema or a [Standard Schema](https://standardschema.dev) (Zod, Valibot, ArkType, ...) that
+validates and types the arguments, or a raw JSON Schema object, such as an MCP tool's, whose arguments arrive as
+`unknown`. An optional `output` describes the result: an Effect Schema or Standard Schema next to a typed `input`,
+which also validates it, or a JSON Schema next to a raw one. `tool` from `@opencode/ai/effect` takes the same options
+with an Effect execute:
 
 ```ts
 import { readFile } from "node:fs/promises"
@@ -91,6 +92,22 @@ const events = ai.loop({
 for await (const event of events) {
   if (event.type === "text-delta") process.stdout.write(event.text)
 }
+```
+
+A Standard Schema must also implement [Standard JSON Schema](https://standardschema.dev/json-schema), which the tool
+sends to the model; `tool` throws when it doesn't. Zod 4.2+ and ArkType 2.1.28+ schemas implement it as is; wrap a
+Valibot schema with `toStandardJsonSchema` from `@valibot/to-json-schema`:
+
+```ts
+import { z } from "zod"
+
+const weather = tool({
+  name: "weather",
+  description: "Get current weather.",
+  input: z.object({ city: z.string() }),
+  output: z.object({ temperature: z.number() }),
+  execute: async ({ city }) => ({ temperature: await lookup(city) }),
+})
 ```
 
 The terminal `finish` carries the final assistant `message`, `usage`, and why the model stopped: `reason` (`stop`,
