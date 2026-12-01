@@ -4,6 +4,7 @@ import { CodeMode } from "@opencode/codemode"
 import { Automation } from "@opencode/schema/automation"
 import { Array, Effect, Option, Result, Schema } from "effect"
 import { Agent } from "../agent.js"
+import { CodeModeInputBlocks } from "../codemode/input-blocks.js"
 import { CodeModeTool } from "../codemode/tool.js"
 import { Permission } from "../permission.js"
 import { Plugin } from "../plugin/service.js"
@@ -75,9 +76,13 @@ function scan(code: string) {
   return scanned
 }
 
+// Input blocks are always taken out, as `Tool.check` does when the program runs, so authorization at creation and
+// every run see the same program whatever the flags.
 function scanProgram(code: string): Result.Result<ProgramScan, string> {
-  const scanned = CodeMode.scanProgram(code, ["fetch", "Bun"], ["slice"])
-  if (Result.isFailure(scanned)) return Result.fail(scanned.failure.message)
+  const blocks = CodeModeInputBlocks.parse(code)
+  if (!blocks.ok) return Result.fail(blocks.error.message)
+  const scanned = CodeMode.scanProgram(blocks.code, ["fetch", "Bun"], ["slice"])
+  if (Result.isFailure(scanned)) return Result.fail(CodeModeInputBlocks.explain(blocks, scanned.failure).message)
   const forbidden = scanned.success.tools.find((path) => FORBIDDEN_TOOLS.has(path))
   if (forbidden !== undefined) return Result.fail(`Tool ${forbidden} cannot be used inside an automation`)
   return Result.succeed({ tools: scanned.success.tools, actions: extensionActions(scanned.success) })
