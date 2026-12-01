@@ -235,27 +235,46 @@ pub fn activity_with<'s>(steps: &[Step<'s>], script_steps: bool) -> Option<Activ
 pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: bool) -> Option<Activity> {
     use opencode_i18n::{plural, t};
     let mut counts = Counts::default();
+    let mut fallback_scripts: Vec<&str> = Vec::new();
+    let mut non_fallback_calls = false;
     for st in steps {
         let Some(t) = st.tool_ref() else { continue };
         let rule = rules::rule(t.name, t.input);
         if rule.layout == Layout::Event {
             continue;
         }
-        if script_steps && rule.name == "execute" && counts.record_script_calls(t.metadata) {
+        if script_steps && rule.name == "execute" {
+            if counts.record_script_calls(t.metadata) {
+                non_fallback_calls = true;
+            } else {
+                // A stepless script counts as itself only when nothing else in its group counts,
+                // other than its own script file changes (`withoutFallbacks`,
+                // `packages/session-ui/src/timeline/facts.ts:313-323`, `opencode#67428`).
+                fallback_scripts.push(t.id);
+            }
             continue;
         }
+        non_fallback_calls = true;
         counts.record(t.name, t.input, t.metadata, rule, false, script_steps);
     }
     let (buckets, _) = events::summarize_shells(work);
     let launched: Vec<String> = buckets.iter().map(|b| events::launch_count(b.verb, b.count)).collect();
     // The files a script changed count as files where they are placed in the group, after direct
     // edits (`activityFacts`), and name the group as edits do.
+    let mut other_script_files = false;
     for st in steps {
-        if let &Step::Change { file, .. } = st
+        if let &Step::Change { script, file, .. } = st
             && let Some(p) = file["file"].as_str()
         {
             counts.add_file(p);
+            if !fallback_scripts.contains(&script) {
+                other_script_files = true;
+            }
         }
+    }
+    if !fallback_scripts.is_empty() && !non_fallback_calls && !other_script_files && buckets.is_empty() {
+        counts.has_run = true;
+        counts.runs += fallback_scripts.len();
     }
     // Counting a script's steps, an edit step leads only once its files have landed
     // (`packages/session-ui/src/timeline-next/tools/activity-label.ts:53-59`).
