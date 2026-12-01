@@ -242,12 +242,15 @@ const makeLayer = (options: Options = {}) =>
           ),
         )
         if (!directory) return yield* new InvalidCwdError({ cwd, message: `cwd is not a directory: ${cwd}` })
+        const program = input.command ?? ShellSelect.environment(global.bin)
+        // Like Pty.create: a login shell sources /etc/profile, which MSYS2 needs to put /usr/bin on PATH.
+        const args = ShellSelect.login(program) ? [...input.args, "-l"] : input.args
         const response = yield* request(
           daemon,
           {
             op: "create_pty",
-            program: input.command ?? ShellSelect.environment(global.bin),
-            args: input.args,
+            program,
+            args,
             cwd,
             title: input.title,
             group_id: sessionID,

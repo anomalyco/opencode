@@ -111,6 +111,32 @@ describe("PersistentPty rename", () => {
   )
 })
 
+describe("PersistentPty shell arguments", () => {
+  it.live("starts login-capable shells as login shells", () =>
+    Effect.gen(function* () {
+      const daemon = yield* fakeDaemon()
+      yield* Effect.gen(function* () {
+        const pty = yield* PersistentPty.Service
+        const directory = yield* tmpdirScoped()
+        const sessionID = Session.ID.make("ses_login")
+        const create = (command: string, args: string[]) =>
+          pty.create(sessionID, { command, args, cwd: directory.path, title: "test", env: {} })
+
+        yield* create("/usr/bin/zsh", [])
+        yield* create("/bin/bash", ["--norc"])
+        yield* create("pwsh", [])
+
+        const created = daemon.requests.filter((request) => request.op === "create_pty")
+        expect(created.map((request) => [request.program, request.args])).toEqual([
+          ["/usr/bin/zsh", ["-l"]],
+          ["/bin/bash", ["--norc", "-l"]],
+          ["pwsh", []],
+        ])
+      }).pipe(Effect.provide(layer(daemon)))
+    }),
+  )
+})
+
 const pipeInput = (cwd: string) => ({
   program: process.execPath,
   args: ["--version"],
