@@ -5,7 +5,7 @@
   "upstream_head": "468da170680d171168c8f7f3a2f5d4a0402e1c91",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "59e1794747",
+  "rune_desktop_head": "2560b09779",
   "post_1114_commit_count": 1019,
   "post_1114_in_ledger": 368,
   "post_1114_skipped": 651,
@@ -20,11 +20,11 @@
   "pre_1114_carryover_rows": 15,
   "total_ledger_rows": 389,
   "status_counts": {
-    "have it": 285,
+    "have it": 286,
     "not applicable": 101,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 1
+    "missing": 0
   },
   "rows": [
     {
@@ -9901,16 +9901,15 @@
       ],
       "summary": "Simplifies deep-link delivery and adds opencode://session/<id> links that bypass folder confirmation, wait until tabs hydrate and the own server is ready, and probe the own server then other listed servers in order to open the session.",
       "size": "M",
-      "status": "missing",
+      "status": "have it",
       "rune_files": [
         "apps/desktop/src/workspace/system/deep_links/{mod,dialog,parse}.rs",
         "apps/desktop/src/kernel.rs"
       ],
-      "status_evidence": "Open PR #1999 ports DeepLink::Session, session/<id> parsing, confirmation bypass, restore-hydration readiness gating, sequential cross-server /api/session/{id} lookup (SessionLookups), and --scene deep-link-session; awaiting CI and merge.",
+      "status_evidence": "PR #1999 (dev 2560b09779) splits apps/desktop/src/workspace/system/deep_links/{mod,dialog,parse}.rs, adds DeepLink::Session and <scheme>://session/<id> parsing without folder confirmation, gates ready_servers on restore hydration, registers SessionLookups in apps/desktop/src/kernel.rs for sequential own-then-listed-server /api/session/{id} lookups, and adds --scene deep-link-session.",
       "depends_on": "none",
       "risks": "none",
-      "workstream": "UPSTREAM",
-      "open_pr_note": "open PR #1999"
+      "workstream": "UPSTREAM"
     }
   ],
   "browser_security_review": {
