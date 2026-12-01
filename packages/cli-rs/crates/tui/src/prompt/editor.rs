@@ -1142,15 +1142,10 @@ fn install_layers(tui: &Tui, inner: &Rc<Inner>) {
             .bindings(["prompt.clear"]),
         // History moves the cursor first, then steps (`prompt.history.*`).
         KeymapLayer::new(vec![
-            TuiCommand::new(
-                "prompt.history.previous",
-                run(|prompt, tui| history::previous(prompt, &tui.prompt.history)),
-            )
-            .title("Previous prompt history")
-            .group("Prompt"),
-            TuiCommand::new("prompt.history.next", run(|prompt, tui| history::next(prompt, &tui.prompt.history)))
-                .title("Next prompt history")
+            TuiCommand::new("prompt.history.previous", run(history::previous))
+                .title("Previous prompt history")
                 .group("Prompt"),
+            TuiCommand::new("prompt.history.next", run(history::next)).title("Next prompt history").group("Prompt"),
         ])
         .target(target)
         .priority(1),

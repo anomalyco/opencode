@@ -1,8 +1,8 @@
 // P-FILE helper for E.2, driven by crates/tui/tests/all/prompt.rs. Run it from
 // <ts-root>/packages/tui with OpenTUI's Solid preload, as parity/lib/provider.ts says.
 //
-//   bun E.2-history.ts <ts-root> <state> [session]    stdin: [op]; the real PromptHistoryProvider on <state>, and the
-//                                                      composer of <session>, or of home without one
+//   bun E.2-history.ts <ts-root> <state> [session]    stdin: [op]; the real PromptHistoryProvider on <state>, and a
+//                                                      composer that recalls only <session>'s entries, if given
 //
 // An op is {move: [direction, input]}, which prints the entry's text or null, or {append: entry, target?}, which
 // records the entry under the session <target>. The provider loads <state>/prompt-history.jsonl first, which rewrites
@@ -32,7 +32,7 @@ const { app, value: history } = await mount<{
   "PromptHistoryProvider",
   "usePromptHistory",
   { cwd: state, home: state, state, worktree: state },
-  [session],
+  [() => session],
 )
 // The provider rewrites a file with entries once it has loaded them: wait until that write has ended.
 if (before.trim()) await until("the load's rewrite", () => writes.started > 0 && writes.pending === 0)

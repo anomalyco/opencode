@@ -9,6 +9,7 @@ use std::time::Duration;
 use opencode_api::generated::SessionID;
 use opencode_api::transport::{BoxFuture, Request, Response, Transport};
 use opencode_tui::dialogs::settings;
+use opencode_tui::prompt::history::Cursor;
 use opencode_tui::{Deps, Route};
 use opentui::prelude::*;
 use serde_json::{Value, json};
@@ -210,6 +211,13 @@ impl Setup {
         let found = self.app.wait_until(WAIT, || self.history().lines().count() >= lines);
         assert!(found, "history has {:?}", self.history());
         self.history()
+    }
+
+    fn session_history(&self, on: bool) {
+        settings::update(&self.tui, move |draft| {
+            settings::set_path(draft, &["experimental", "session-history"], json!(on));
+        });
+        self.wait("the session-history experiment", || self.tui.settings.experiment("session-history") == on);
     }
 }
 
@@ -486,8 +494,8 @@ fn ctrl_c_clears_then_exits_and_long_prompts_go_to_history() {
     assert!(setup.app.app().is_quitting());
 }
 
-/// A session's Up recalls only the prompts sent to it, including the home submit that created it; home recalls every
-/// session's.
+/// With the `session-history` experiment, a session's Up recalls only the prompts sent to it, including the home submit
+/// that created it; home recalls every session's.
 #[test]
 fn a_session_recalls_only_its_own_prompts_while_home_recalls_every_sessions() {
     let home = opencode_util::temp::tempdir().unwrap();
@@ -496,6 +504,7 @@ fn a_session_recalls_only_its_own_prompts_while_home_recalls_every_sessions() {
     std::fs::write(home.path().join("state/prompt-history.jsonl"), elsewhere).unwrap();
     let setup = Setup::with_home(Route::Home, home);
     setup.ready();
+    setup.session_history(true);
     setup.app.type_text("hello");
     setup.app.press("return");
     let created = setup.wait_request("POST", "/api/session", 1);
@@ -521,6 +530,33 @@ fn a_session_recalls_only_its_own_prompts_while_home_recalls_every_sessions() {
     assert_eq!(setup.textarea().text(), "hello");
     setup.app.press("up");
     assert_eq!(setup.textarea().text(), "elsewhere");
+}
+
+/// Without the `session-history` experiment, a session's Up recalls every session's prompts; turning it on scopes the
+/// open session's recall to its own.
+#[test]
+fn the_session_history_experiment_scopes_an_open_sessions_recall() {
+    let home = opencode_util::temp::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("state")).unwrap();
+    let lines = "{\"text\":\"own\",\"pasted\":[],\"sessionID\":\"ses_a\"}\n\
+                 {\"text\":\"elsewhere\",\"pasted\":[],\"sessionID\":\"ses_other\"}\n";
+    std::fs::write(home.path().join("state/prompt-history.jsonl"), lines).unwrap();
+    let setup = Setup::with_home(session_route(), home);
+    setup.ready();
+    let history = &setup.tui.prompt.history;
+    let empty = opencode_local::jsonl::empty_prompt;
+    setup.wait("the history", || history.step(None, &Cursor::default(), -1, "", empty).is_some());
+
+    setup.app.press("up");
+    assert_eq!(setup.textarea().text(), "elsewhere");
+    // Down moves to the end of the line, then back to the empty draft.
+    setup.app.press("down");
+    setup.app.press("down");
+    assert_eq!(setup.textarea().text(), "");
+
+    setup.session_history(true);
+    setup.app.press("up");
+    assert_eq!(setup.textarea().text(), "own");
 }
 
 #[test]
@@ -676,7 +712,7 @@ fn an_early_enter_is_dropped_when_the_text_changes_before_the_catalog_loads() {
 }
 
 /// Check history-file interoperability in both directions: each client recalls the other's entries in the session
-/// they were sent to, and only there.
+/// they were sent to, and with the `session-history` experiment only there.
 #[test]
 fn history_file_is_shared_with_typescript() {
     let Some(root) = support::ts_root() else { return };
@@ -724,6 +760,7 @@ fn history_file_is_shared_with_typescript() {
     std::fs::copy(state.join("prompt-history.jsonl"), home.path().join("state/prompt-history.jsonl")).unwrap();
     let again = Setup::with_home(session_route(), home);
     again.ready();
+    again.session_history(true);
     // The newer entry TypeScript sent to `ses_other` is not recalled in `ses_a`.
     let loaded = again.app.wait_until(WAIT, || {
         again.app.press("up");

@@ -12,6 +12,7 @@ use serde_json::Value;
 use std::cell::{Cell, RefCell};
 
 use super::editor::Inner;
+use crate::app::Tui;
 
 /// The app's prompt history. Without a state directory it lives in memory only.
 #[derive(Clone, Default)]
@@ -46,7 +47,7 @@ impl History {
         Self { memory, file: Some((state, writer)) }
     }
 
-    /// `move` in the composer of `session`, or of home (`None`), which walks every session's entries.
+    /// `move` through the entries of `session`, or of every session for `None`.
     pub fn step(
         &self,
         session: Option<&SessionID>,
@@ -125,7 +126,7 @@ fn at<'a>(entries: &[&'a Value], index: i64) -> Option<&'a Value> {
     entries.get(entries.len().checked_sub(index.unsigned_abs() as usize)?).copied()
 }
 
-pub fn previous(prompt: &Inner, history: &History) -> bool {
+pub fn previous(prompt: &Inner, tui: &Tui) -> bool {
     let textarea = &prompt.textarea;
     if textarea.cursor_offset() != 0 {
         if visual_row(textarea) == 0 {
@@ -135,7 +136,8 @@ pub fn previous(prompt: &Inner, history: &History) -> bool {
         textarea.perform(EditorAction::MoveUp);
         return true;
     }
-    let Some(item) = history.step(prompt.session.as_ref(), &prompt.history, -1, &textarea.text(), || prompt.snapshot())
+    let Some(item) =
+        tui.prompt.history.step(scope(prompt, tui), &prompt.history, -1, &textarea.text(), || prompt.snapshot())
     else {
         return false;
     };
@@ -144,7 +146,7 @@ pub fn previous(prompt: &Inner, history: &History) -> bool {
     true
 }
 
-pub fn next(prompt: &Inner, history: &History) -> bool {
+pub fn next(prompt: &Inner, tui: &Tui) -> bool {
     let textarea = &prompt.textarea;
     let end = prompt.text_end();
     if textarea.cursor_offset() != end {
@@ -155,13 +157,19 @@ pub fn next(prompt: &Inner, history: &History) -> bool {
         textarea.perform(EditorAction::MoveDown);
         return true;
     }
-    let Some(item) = history.step(prompt.session.as_ref(), &prompt.history, 1, &textarea.text(), || prompt.snapshot())
+    let Some(item) =
+        tui.prompt.history.step(scope(prompt, tui), &prompt.history, 1, &textarea.text(), || prompt.snapshot())
     else {
         return false;
     };
     prompt.restore(item);
     textarea.set_cursor_offset(prompt.text_end());
     true
+}
+
+/// The session the composer recalls: its own with the `session-history` experiment on, else every session's.
+fn scope<'a>(prompt: &'a Inner, tui: &Tui) -> Option<&'a SessionID> {
+    prompt.session.as_ref().filter(|_| tui.settings.experiment("session-history"))
 }
 
 /// Whether the cursor sits above the prompt's last visual line, so Down moves it.

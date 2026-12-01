@@ -146,8 +146,7 @@ impl History {
         Self { entries: parse_history(&crate::read_lossy(&file).unwrap_or_default()) }
     }
 
-    /// `entries(sessionID)`: a session recalls only its own entries; the home composer (`None`) recalls every
-    /// session's.
+    /// `entries(sessionID)`: the entries sent to `session_id`, or every entry for `None`.
     pub fn entries(&self, session_id: Option<&str>) -> Vec<&Value> {
         self.entries.iter().filter(|entry| session_id.is_none() || session(entry) == session_id).collect()
     }
