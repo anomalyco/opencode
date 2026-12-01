@@ -161,8 +161,9 @@ const res = await ai.generate({ model, prompt: "Pick a city.", schema: City }) /
 res.object.city
 ```
 
-`stream` puts `object` on its `finish` event; `loop` runs tools first and puts it on the loop's `finish`. A
-decode failure is an `AIError` whose `partial` holds the response.
+`stream` puts `object` on its `finish` event; `loop` runs tools first and puts it on the loop's `finish`. Tool calls
+the model makes beside the answer are not run: each gets an error `tool-result` before the `finish`, and `collect`'s
+(or `generate`'s) `messages` keep them answered, so the history replays. A decode failure is an `AIError` whose `partial` holds the response.
 
 ### Errors
 

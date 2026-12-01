@@ -15,6 +15,7 @@ import {
   type FinishDetails,
   type LLMRequest,
   type ToolInputError,
+  type ToolResult,
 } from "./schema/index.js"
 import type { DispatchResult, PendingCall } from "./tool-runtime.js"
 
@@ -148,12 +149,16 @@ export function collect<E, R>(
     // The last step's assistant message, and its calls with invalid input that the loop may answer.
     let assistant = -1
     let invalid: ReadonlyArray<ToolCallPart> = []
+    // Without step events, results for client calls (the not-run ones beside a `schema` answer) arrive before the
+    // `finish` that closes the step, so they wait to follow its assistant message.
+    let results: ReadonlyArray<Message> = []
     let finish: Finish | undefined
     const close = (finish: FinishDetails, usage: Usage | undefined) => {
       steps.push(ResponseFold.result(step.message, usage ?? step.usage, finish))
-      assistant = messages.push(step.message) - 1
+      assistant = messages.push(step.message, ...results) - 1 - results.length
       invalid = step.events.filter(LLMEvent.is.toolInputError).map(invalidCall)
       step = ResponseFold.empty()
+      results = []
     }
     return Stream.runForEach(events, (event) =>
       Effect.sync(() => {
@@ -162,19 +167,15 @@ export function collect<E, R>(
           finish = event
           return
         }
+        if (event.type === "tool-result" && !betweenSteps && event.providerExecuted !== true) {
+          results = [...results, toolMessage(event)]
+          return
+        }
         if (event.type === "tool-result" && betweenSteps) {
           const call = invalid.find((item) => item.id === event.id)
           const previous = messages[assistant]
           if (call && previous.role === "assistant") messages[assistant] = withInvalidCalls(previous, [call])
-          messages.push(
-            Message.tool({
-              id: event.id,
-              name: event.name,
-              namespace: event.namespace,
-              result: event.result,
-              providerMetadata: event.providerMetadata,
-            }),
-          )
+          messages.push(toolMessage(event))
           return
         }
         if (event.type === "step-start") betweenSteps = false
@@ -195,7 +196,7 @@ export function collect<E, R>(
             }),
           )
         // A `finish` always closes a step first. With `schema`, it carries the final message with the answer tool's
-        // call turned into JSON text, so that one replaces the folded message.
+        // call turned into JSON text, so that one replaces the folded message; the not-run results stay after it.
         const last = steps.length - 1
         if ("object" in finish && finish.message !== undefined) {
           messages[assistant] = finish.message
@@ -214,3 +215,12 @@ export function collect<E, R>(
     )
   })
 }
+
+const toolMessage = (event: ToolResult) =>
+  Message.tool({
+    id: event.id,
+    name: event.name,
+    namespace: event.namespace,
+    result: event.result,
+    providerMetadata: event.providerMetadata,
+  })

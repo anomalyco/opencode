@@ -74,7 +74,11 @@ export type OutputSchema = ToolSchema<any> | JsonSchema.JsonSchema
 
 export type OutputType<S extends OutputSchema> = S extends Schema.Top ? Schema.Schema.Type<S> : unknown
 
-export type ObjectResponse<T> = TextResponse & { readonly object: T }
+/**
+ * `messages` is `message` followed by one tool message per client tool call made beside the answer: those calls are
+ * not run, and each gets an error result so the history can be replayed.
+ */
+export type ObjectResponse<T> = TextResponse & { readonly object: T; readonly messages: ReadonlyArray<Message> }
 
 /** Stream events for a request with `schema`: the `finish` event carries the decoded `object`. */
 export type ObjectEvent<T> = Exclude<LLMEvent, Finish> | (Finish & { readonly object: T })
@@ -84,8 +88,8 @@ export type LoopObjectEvent<T> = Exclude<LLMEvent, Finish> | (Finish & { readonl
 
 /**
  * Run one model call and return its assistant `message`, `usage` and `finish`. With `schema`, the model must answer
- * through a forced tool call decoded into `object`; in `message` that call becomes the JSON text of the answer, so the
- * message can go straight into the history.
+ * through a forced tool call decoded into `object`; in `message` that call becomes the JSON text of the answer. Other
+ * client tool calls beside it are not run; `messages` adds an error result for each, ready to append to the history.
  */
 export function generate<const Model extends LanguageModel, S extends OutputSchema>(
   input: LLMRequestInput<Model> & { readonly schema: S },
@@ -103,7 +107,15 @@ export function generate(input: Input, options?: StreamOptions) {
           output === undefined
             ? Effect.succeed(response)
             : decodeObject(output, response).pipe(
-                Effect.map((object) => ({ ...response, message: answerAsText(response.message), object })),
+                Effect.map((object) => {
+                  const message = answerAsText(response.message)
+                  return {
+                    ...response,
+                    message,
+                    messages: [message, ...notRun(response.message).map(Message.tool)],
+                    object,
+                  }
+                }),
               ),
         ),
       ),
@@ -137,9 +149,7 @@ export function stream(input: Input, options?: StreamOptions) {
   return Stream.unwrap(
     prepare(input).pipe(
       Effect.map(({ request, output }) =>
-        stepStream(request, undefined, options, (step) =>
-          Stream.fromEffect(finishStep(step, step.response.usage, output)),
-        ),
+        stepStream(request, undefined, options, (step) => finishStep(step, step.response.usage, output)),
       ),
     ),
   )
@@ -160,7 +170,8 @@ export type LLMLoopInput<Model extends LanguageModel = LanguageModel> = Omit<Tex
  * hits the output token limit, or `until` returns `true`. Tool calls whose input is not valid JSON get an error result
  * so the model can retry. A forced `toolChoice` applies to the first step only. Each step is wrapped in `step-start` and `step-finish`, which carry its step index and usage; one `finish` ends
  * the loop with the final step's reason and `message` and the usage summed across steps. With `schema`, the model ends
- * by calling the hidden answer tool, decoded into `object` on the `finish`.
+ * by calling the hidden answer tool, decoded into `object` on the `finish`. Tool calls made beside it are not run: each
+ * gets an error `tool-result` before the `finish`.
  */
 export function loop<const Model extends LanguageModel, S extends OutputSchema>(
   input: LLMLoopInput<Model> & { readonly schema: S },
@@ -260,16 +271,26 @@ const stepStream = (
     )
   })
 
-/** The `finish` that ends a stream or loop: the final step's `message`, the given `usage`, and the decoded `object`. */
+/**
+ * The `finish` that ends a stream or loop: the final step's `message`, the given `usage`, and the decoded `object`.
+ * With `object`, the not-run results for calls beside the answer come first.
+ */
 const finishStep = (
   step: Step,
   usage: Usage | undefined,
   output: Tool | undefined,
-): Effect.Effect<LLMEvent, AIError> => {
+): Stream.Stream<LLMEvent, AIError> => {
   const event: Finish = { ...step.finish, usage, message: step.response.message }
-  if (output === undefined) return Effect.succeed(event)
-  return decodeObject(output, stepResult(step.response)).pipe(
-    Effect.map((object) => ({ ...event, message: answerAsText(step.response.message), object })),
+  if (output === undefined) return Stream.succeed(event)
+  return Stream.unwrap(
+    decodeObject(output, stepResult(step.response)).pipe(
+      Effect.map((object) =>
+        Stream.fromIterable([
+          ...notRun(step.response.message),
+          { ...event, message: answerAsText(step.response.message), object },
+        ]),
+      ),
+    ),
   )
 }
 
@@ -291,7 +312,7 @@ const driveLoop = (
     const calls = pendingCalls(step.response, context.output && OBJECT_TOOL)
     const done = [...steps, stepResult(step.response)]
     if (calls.length === 0 || context.until?.({ steps: done }))
-      return Stream.fromEffect(finishStep(step, total, calls.length === 0 ? context.output : undefined))
+      return finishStep(step, total, calls.length === 0 ? context.output : undefined)
     return Stream.unwrap(
       runTools(context.tools, calls).pipe(
         Effect.map((results) =>
@@ -350,6 +371,21 @@ const answerAsText = (message: AssistantMessage) =>
       part.type === "tool-call" && part.name === OBJECT_TOOL ? TextPart.make(encodeJson(part.input)) : part,
     ),
   })
+
+// Client calls made beside the answer are not run. Each gets an error result so every call in the history has one;
+// provider-executed calls already carry theirs.
+const notRun = (message: AssistantMessage) =>
+  Message.toolCalls(message)
+    .filter((call) => call.name !== OBJECT_TOOL && call.providerExecuted !== true)
+    .map((call) =>
+      LLMEvent.toolResult({
+        id: call.id,
+        name: call.name,
+        namespace: call.namespace,
+        result: { type: "error", value: "Not run: the final answer was already given." },
+        providerMetadata: call.providerMetadata,
+      }),
+    )
 
 const decodeObject = (output: Tool, response: TextResponse) => {
   const call = Message.toolCalls(response.message).find((part) => part.name === OBJECT_TOOL)
