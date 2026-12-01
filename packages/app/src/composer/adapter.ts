@@ -20,7 +20,8 @@ export type ComposerControls = {
     selection: ModelSelection
     providerName?: string
     label?: ComposerModelLabel
-    paid: boolean
+    /** Undefined while the provider catalog is still loading. */
+    paid: boolean | undefined
     /** What the model trigger says about the selected model's limits. */
     badge?: ModelBadge
     loading: boolean
@@ -98,9 +99,7 @@ export type ComposerSession = {
     }
   }
   file: {
-    list: (
-      input: Parameters<ServerSDK["api"]["file"]["list"]>[0],
-    ) => Promise<{ data: readonly { path: string }[] }>
+    list: (input: Parameters<ServerSDK["api"]["file"]["list"]>[0]) => Promise<{ data: readonly { path: string }[] }>
   }
   data: {
     location: { command: Pick<Data["location"]["command"], "list"> }

@@ -599,10 +599,7 @@ export function ActiveSessionComposerRegion(props: {
     return props.session.data.info()?.outcome
   }
 
-  const freeLimit = useFreeLimit(
-    () => props.model.composer.model.paid,
-    () => !props.model.composer.model.loading,
-  )
+  const freeLimit = useFreeLimit(() => props.model.composer.model.paid)
 
   return (
     <SessionComposerRegion

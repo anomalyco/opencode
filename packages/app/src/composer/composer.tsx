@@ -97,7 +97,7 @@ export function Composer(props: {
 function ComposerModelControl(props: {
   loading: boolean
   preview: boolean
-  paid: boolean
+  paid: boolean | undefined
   badge?: ModelBadge
   title: string
   keybind: string[]
@@ -127,7 +127,7 @@ function ComposerModelControl(props: {
   }
 
   const open = (detail: number) => {
-    if (!props.paid) return props.onUnpaidClick()
+    if (props.paid === false) return props.onUnpaidClick()
     // A pointer open keeps focus in the composer, so the dialog returns it to the caret. A keyboard open
     // (a click with no pointer presses) returns focus to this trigger instead of moving it to the editor.
     void dialog.show(() => <DialogSelectModel model={props.model} />, detail === 0 ? undefined : props.onClose)
