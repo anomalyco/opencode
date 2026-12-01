@@ -2,12 +2,12 @@
   "generated_at": "2026-12-02",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "c31dca429a353902e85e40043813353dafc9be02",
+  "upstream_head": "4afcc8e6beff067eff9e73fed5a30b6bbd54b36c",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "2a66c109bf",
-  "post_1114_commit_count": 1053,
-  "post_1114_in_ledger": 379,
+  "rune_desktop_head": "884bf7190a",
+  "post_1114_commit_count": 1054,
+  "post_1114_in_ledger": 380,
   "post_1114_skipped": 674,
   "post_1114_skipped_breakdown": {
     "test-only": 46,
@@ -18,13 +18,13 @@
     "server-core-ai-codemode-internal": 407
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 400,
+  "total_ledger_rows": 401,
   "status_counts": {
     "have it": 293,
     "not applicable": 105,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 0
+    "missing": 1
   },
   "rows": [
     {
@@ -10219,6 +10219,33 @@
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-380",
+      "window": "post-1120",
+      "pr": 67608,
+      "sha": "4afcc8e6be",
+      "title": "feat(app): time out session deep-link lookups and toast when not found",
+      "merged": "2026-12-01",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/shell/deep-links/session.ts",
+        "packages/app/src/shell/deep-links/deep-links.tsx",
+        "packages/app/src/shell/deep-links/machine.ts"
+      ],
+      "summary": "Tightens session/<id> deep-link validation (^ses[A-Za-z0-9._-]+$, <= 256, no ..), probes all servers in parallel in [own, ...others] priority order with a 15-second timeout, resolves subagent parent chains to their root session tab, and shows a 'This session cannot be found' toast on miss or timeout.",
+      "size": "M",
+      "status": "missing",
+      "rune_files": [
+        "apps/desktop/src/workspace/system/deep_links/{mod,parse,session}.rs"
+      ],
+      "status_evidence": "Open PR #2070 ports strict session_link validation, parallel priority-ordered lookup with 15 s timeout and root-chain resolution in deep_links/session.rs, session.error.notFound toast, and --scene deep-link-session-not-found; awaiting CI and merge.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM",
+      "open_pr_note": "open PR #2070"
     }
   ],
   "browser_security_review": {

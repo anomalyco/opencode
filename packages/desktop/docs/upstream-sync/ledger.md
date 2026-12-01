@@ -1,9 +1,9 @@
 # Upstream Sync Ledger: `anomalyco/opencode` -> `anomalyco/opencode-rune`
 
 - **Updated:** 2026-12-01
-- **Upstream `origin/dev` audited:** `f6e0c2d083` -> `c31dca429a` (**1053** post-14 Nov commits: **379** in ledger + **674** skipped) plus **15** pre-14 Nov carry-over rows (`3751be8138..f6e0c2d083`) and 6 owner-split sub-rows of `UP-095`.
-- **`opencode-rune` `origin/dev` checked:** `2a66c109bf`.
-- **Total ledger rows:** **400** - **293** have it, **105** not applicable, **1** differs on purpose, **1** partly, **0** missing.
+- **Upstream `origin/dev` audited:** `f6e0c2d083` -> `4afcc8e6be` (**1054** post-14 Nov commits: **380** in ledger + **674** skipped) plus **15** pre-14 Nov carry-over rows (`3751be8138..f6e0c2d083`) and 6 owner-split sub-rows of `UP-095`.
+- **`opencode-rune` `origin/dev` checked:** `884bf7190a`.
+- **Total ledger rows:** **401** - **293** have it, **105** not applicable, **1** differs on purpose, **1** partly, **1** missing.
 - **Machine-readable twin:** `docs/upstream-sync/ledger.json` (generated together; identical rows).
 - **Status vs. Reviewed:** a row is **have it** only when its code is merged on `dev`; security-review tracking for browser rows lives in the separate **Reviewed** column.
 - **Open PR note column:** informational only (lists unmerged open PRs on `anomalyco/opencode-rune` that touch the same upstream PR; does not change row status).
@@ -27,8 +27,8 @@
 | **SCREENS-A** | 0 | 0 | 0 | _done_ |
 | **SCREENS-B** | 0 | 0 | 0 | _done_ |
 | **UPDATER** | 0 | 0 | 0 | _done_ |
-| **UPSTREAM** | 0 | 0 | 0 | _done_ |
-| **Total** | **0** | **1** | **1** | |
+| **UPSTREAM** | 1 | 0 | 1 | `UP-380` |
+| **Total** | **1** | **1** | **2** | |
 
 ## Browser Security Review Status (Tracked Separately in `Reviewed` Column)
 
@@ -446,3 +446,4 @@
 | UP-377 | #67461 (`8f9c5ac79e`)<br>feat(plugin): let plugins send and clear phone notifications | 2026-12-01 | **core, plugin**<br>`packages/plugin/src/{effect,promise}/push.ts`, `packages/core/src/{plugin/host,push/sender}.ts` | Adds server plugin SDK `experimental.push.send` and `experimental.push.clear` for mobile push notifications. | XS | **not applicable** | | Server-side mobile push plugin API only; zero app/ui/session-ui/gui-plugins/desktop changes. | none | none | UPSTREAM | |
 | UP-378 | #67580 (`e97c190252`)<br>feat(browser): show session links and PR status on New tab | 2026-12-02 | **gui-plugins**<br>`packages/gui-plugins/src/browser/{session-links.ts,github-pr.ts,pr-status-icon.tsx,new-tab.tsx}` | Shows a `From this session` section (GitHub PRs with live status icons & titles, Console artifacts, localhost/preview links) above deduplicated `Recent` visits on the browser New tab page. | L | **have it** | `apps/desktop/src/plugin_host/native/browser/{github_pr,session_links/*,web}.rs`, `plugins/browser/{panel,init}.luau`, `plugins/browser/icons/*.svg` | PR #2054 (`2a66c109bf`) ports session links, TTL-cached GitHub PR status, PR/Console icons, `From this session` + deduplicated `Recent`, and `--scene browser-new-tab-links` (verified 2/2 PASS). | none | none | UPSTREAM | |
 | UP-379 | #67594 (`18f5774097`)<br>fix(client): keep AppImage runtime env out of the background service | 2026-12-01 | **client**<br>`packages/client/src/service-contender.ts` | Strips `APPIMAGE`, `APPDIR`, `ARGV0`, and `OWD` from inherited env when spawning the background service. | XS | **have it** | `apps/desktop/src/workspace/servers/sidecar/shell_env.rs` | PR #2062 (`c7bf7318ef`) strips AppImage env vars in `shell_env.rs` (`service_env`, `cached_service_env`, `login_env`, `probe_shell`). | none | none | UPSTREAM | |
+| UP-380 | #67608 (`4afcc8e6be`)<br>feat(app): time out session deep-link lookups and toast when not found | 2026-12-01 | **app**<br>`packages/app/src/shell/deep-links/{session.ts,deep-links.tsx,machine.ts}` | Tightens `session/<id>` validation, probes servers in parallel with a 15 s timeout, resolves subagent root tabs, and shows `session.error.notFound` toast on miss/timeout. | M | **missing** | `apps/desktop/src/workspace/system/deep_links/{mod,parse,session}.rs` | Open PR #2070 ports strict validation, parallel 15 s timeout probe + root chain, not-found toast, and `--scene deep-link-session-not-found`; awaiting CI and merge. | none | none | UPSTREAM | open PR #2070 |
