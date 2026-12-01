@@ -151,6 +151,8 @@ export interface Interface {
   readonly connected: Effect.Effect<Hello, NotSent>
   /** The hello of the connection being served, if there is one. */
   readonly hello: () => Hello | undefined
+  /** Whether file paths on this machine ignore case by default (`darwin` or `win32`), from its newest hello; `undefined` before any hello. */
+  readonly caseInsensitive: () => boolean | undefined
   readonly status: () => Status
   /** Sends one peer request on the current connection and waits for its answer. */
   readonly peer: (request: PeerRequest) => Effect.Effect<void, PeerFailed | NotSent | Unknown>
@@ -659,6 +661,7 @@ export const make = (id: Environment.ID): Interface => {
     connected,
     links: () => link()?.links ?? new Set(),
     hello: () => link()?.hello,
+    caseInsensitive: () => (reported ? reported.os === "darwin" || reported.os === "win32" : undefined),
     status: () => {
       if (state._tag !== "Connected") return state
       const connection = state.link.describe?.()

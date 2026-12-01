@@ -30,7 +30,9 @@ const layer = (overrides: string, list: () => Machines.Info[], environment?: Env
   AppNodeBuilder.build(MachineInstructions.node, [
     flag(overrides),
     environment ? Environment.node.replace(Layer.succeed(Environment.Service, environment)) : localLocation,
-    Machines.node.replace(Layer.mock(Machines.Service, { list: () => Effect.succeed(list()) })),
+    Machines.node.replace(
+      Layer.mock(Machines.Service, { list: () => Effect.succeed(list()), caseInsensitive: () => undefined }),
+    ),
   ])
 
 const load = Effect.gen(function* () {
