@@ -1,4 +1,4 @@
-import type { Component } from "solid-js"
+import { Show, type Component } from "solid-js"
 import { Switch } from "@opencode/ui/switch"
 import { Select } from "@opencode/ui/select"
 import { useLanguage } from "@/runtime/i18n/language"
@@ -72,19 +72,36 @@ export const SettingsExperimental: Component = () => {
               </div>
             </SettingsRow>
             <SettingsRow
-              title={language.t("settings.experimental.row.newQuestionUI.title")}
-              description={language.t("settings.experimental.row.newQuestionUI.description")}
+              title={language.t("settings.experimental.row.newCodeModeTimeline.title")}
+              description={language.t("settings.experimental.row.newCodeModeTimeline.description")}
             >
-              <div data-action="settings-new-question-ui">
+              <div data-action="settings-new-code-mode-timeline">
                 <Switch
-                  checked={settings.general.newQuestionUI()}
-                  onChange={(checked) => settings.general.setNewQuestionUI(checked)}
+                  checked={settings.general.newTimeline() && settings.general.newCodeModeTimeline()}
+                  disabled={!settings.general.newTimeline()}
+                  onChange={(checked) => settings.general.setNewCodeModeTimeline(checked)}
                   hideLabel
                 >
-                  {language.t("settings.experimental.row.newQuestionUI.title")}
+                  {language.t("settings.experimental.row.newCodeModeTimeline.title")}
                 </Switch>
               </div>
             </SettingsRow>
+            <Show when={settings.general.questionComposerAvailable}>
+              <SettingsRow
+                title={language.t("settings.experimental.row.questionComposer.title")}
+                description={language.t("settings.experimental.row.questionComposer.description")}
+              >
+                <div data-action="settings-question-composer">
+                  <Switch
+                    checked={settings.general.questionComposer()}
+                    onChange={(checked) => settings.general.setQuestionComposer(checked)}
+                    hideLabel
+                  >
+                    {language.t("settings.experimental.row.questionComposer.title")}
+                  </Switch>
+                </div>
+              </SettingsRow>
+            </Show>
           </SettingsList>
         </div>
       </div>

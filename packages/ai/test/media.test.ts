@@ -3,7 +3,7 @@ import { NodeFileSystem } from "@effect/platform-node"
 import { Effect, Ref, Schema } from "effect"
 import { FileSystem } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { ai, AIError, Media, Message, ToolCallPart } from "../src/effect.js"
+import { ai, AIError, Media, Message, ToolCallPart, MediaPart } from "../src/effect.js"
 import { OpenAI } from "../src/providers.js"
 import { compileRequest } from "../src/route/client.js"
 import { it } from "./lib/effect.js"
@@ -51,7 +51,7 @@ describe("Media", () => {
         Media.ref("openai", "file:///Users/example/clip.mp4", "video/mp4"),
         restored,
       ]) {
-        const error = yield* compileRequest(ai.request({ model, prompt: [Message.media(asset)] })).pipe(Effect.flip)
+        const error = yield* compileRequest(ai.request({ model, prompt: [MediaPart.make(asset)] })).pipe(Effect.flip)
         expect(error.reason._tag).toBe("InvalidRequest")
         expect(error.message).toContain("Media.file(path)")
       }
@@ -209,8 +209,8 @@ describe("Media", () => {
     Effect.sync(() => {
       const codec = Schema.fromJsonString(Message)
       const message = Message.user([
-        Message.media(Media.base64("AQID", "image/png", { info: { width: 1, height: 1 } }), { filename: "a.png" }),
-        Message.media(Media.url("https://example.test/b.pdf", { mediaType: "application/pdf", expiresAt: 7 })),
+        MediaPart.make(Media.base64("AQID", "image/png", { info: { width: 1, height: 1 } }), { filename: "a.png" }),
+        MediaPart.make(Media.url("https://example.test/b.pdf", { mediaType: "application/pdf", expiresAt: 7 })),
       ])
       const json = Schema.encodeSync(codec)(message)
       expect(json).not.toContain("null")

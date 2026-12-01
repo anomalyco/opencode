@@ -3,10 +3,10 @@ import { Effect } from "effect"
 import { ai, LLMEvent } from "../../src/effect.js"
 import { OpenResponses } from "../../src/protocols/open-responses.js"
 import { configure } from "../../src/providers/openai-compatible-responses.js"
-import { LLMClient } from "../../src/route.js"
 import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { generateResponse } from "../lib/response.js"
 
 const request = ai.request({
   model: configure({ apiKey: "test-key", baseURL: "https://responses.example.test/v1" }).model("example-model"),
@@ -14,7 +14,7 @@ const request = ai.request({
 })
 const completed = { type: "response.completed", response: { id: "resp_1" } }
 const generate = (...events: OpenResponses.Event[]) =>
-  LLMClient.generate(request).pipe(Effect.provide(fixedResponse(sseEvents(...events))))
+  generateResponse(request).pipe(Effect.provide(fixedResponse(sseEvents(...events))))
 
 describe("Open Responses completed item text", () => {
   ;["Draft expanded", "D", "Replacement", ""].forEach((text) => {

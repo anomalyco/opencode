@@ -106,7 +106,7 @@ it.live("adds, invites, lists, protects paired machines, and removes machines", 
     expect(decoded.reach).toEqual([{ type: "iroh" }, ...reach])
     expect(first.reach).toEqual(decoded.reach)
     expect(yield* Effect.promise(() => server.api.experimental.machine.list())).toEqual([
-      { id: "gpu", online: false, paired: false },
+      { id: "gpu", status: { type: "unpaired" } },
     ])
 
     // Adding an unpaired machine again issues a fresh join string.
@@ -125,7 +125,7 @@ it.live("adds, invites, lists, protects paired machines, and removes machines", 
         })
         linked.send({
           type: "hello",
-          protocol: 2,
+          protocol: 3,
           os: "linux",
           arch: "x64",
           home: "/home/worker",
@@ -135,8 +135,9 @@ it.live("adds, invites, lists, protects paired machines, and removes machines", 
         yield* Effect.gen(function* () {
           while (true) {
             const listed = yield* Effect.promise(() => server.api.experimental.machine.list())
-            if (listed[0].online) {
-              expect(listed[0].connection).toEqual({ kind: "websocket" })
+            const status = listed[0].status
+            if (status.type === "online") {
+              expect(status.connection).toEqual({ type: "websocket" })
               return
             }
             yield* Effect.sleep("10 millis")

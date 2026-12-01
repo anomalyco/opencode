@@ -1,12 +1,13 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Layer } from "effect"
-import { HttpClientResponse } from "effect/http"
-import { AI, AIError, Media } from "../src/index.js"
-import { RequestExecutor, type HttpMiddleware } from "../src/route.js"
+import { HttpClientRequest, HttpClientResponse } from "effect/http"
+import { AI, AIError, LLMEvent, Media, Message, type FetchMiddleware } from "../src/index.js"
+import { RequestExecutor } from "../src/route.js"
 import { AssemblyAI, OpenAI, XAI } from "../src/providers.js"
 import { handlerLayer } from "./lib/http.js"
+import { sseEvents } from "./lib/sse.js"
 
-// Every Promise method that talks to a provider must send its requests through the caller's `http` middleware. The
+// Every Promise method that talks to a provider must send its requests through the caller's `middleware`. The
 // Promise client runs the Effect API under `RequestExecutor.withMiddleware`, so this covers the Effect side too.
 // Adding a method to the client fails "lists every method" until it is listed here: as a provider call, with a way to
 // call it, or as a local helper.
@@ -21,46 +22,49 @@ const image = openai.image("gpt-image-2")
 const chat = { model: openai.chat("gpt-4o-mini"), prompt: "Hello" }
 
 type Client = ReturnType<typeof AI.make>
-type Call = (ai: Client, http: HttpMiddleware) => Promise<unknown> | AsyncIterable<unknown>
+type Call = (ai: Client, middleware: FetchMiddleware) => Promise<unknown> | AsyncIterable<unknown>
 
 const providerCalls: Record<string, Call> = {
-  generate: (ai, http) => ai.generate(chat, { http }),
-  stream: (ai, http) => ai.stream(chat, { http }),
-  loop: (ai, http) => ai.loop(chat, { http }),
-  compact: (ai, http) => ai.compact(ai.request({ model: openai.responses("gpt-5"), prompt: "Hello" }), { http }),
-  "image.generate": (ai, http) => ai.image.generate({ model: image, prompt: "A lighthouse" }, { http }),
-  "image.stream": (ai, http) => ai.image.stream({ model: image, prompt: "A lighthouse" }, { http }),
-  "image.start": (ai, http) => ai.image.start({ model: image, prompt: "A lighthouse" }, { http }),
-  "image.status": (ai, http) => ai.image.status(image, "job", { http }),
-  "image.result": (ai, http) => ai.image.result(image, "job", { http }),
-  "image.cancel": (ai, http) => ai.image.cancel(image, "job", { http }),
-  "decision.generate": (ai, http) =>
+  generate: (ai, middleware) => ai.generate(chat, { middleware }),
+  text: (ai, middleware) => ai.text(chat, { middleware }),
+  object: (ai, middleware) => ai.object({ ...chat, schema: { type: "object" } }, { middleware }),
+  stream: (ai, middleware) => ai.stream(chat, { middleware }),
+  loop: (ai, middleware) => ai.loop(chat, { middleware }),
+  compact: (ai, middleware) =>
+    ai.compact(ai.request({ model: openai.responses("gpt-5"), prompt: "Hello" }), { middleware }),
+  "image.generate": (ai, middleware) => ai.image.generate({ model: image, prompt: "A lighthouse" }, { middleware }),
+  "image.stream": (ai, middleware) => ai.image.stream({ model: image, prompt: "A lighthouse" }, { middleware }),
+  "image.start": (ai, middleware) => ai.image.start({ model: image, prompt: "A lighthouse" }, { middleware }),
+  "image.status": (ai, middleware) => ai.image.status(image, "job", { middleware }),
+  "image.result": (ai, middleware) => ai.image.result(image, "job", { middleware }),
+  "image.cancel": (ai, middleware) => ai.image.cancel(image, "job", { middleware }),
+  "decision.generate": (ai, middleware) =>
     ai.decision.generate(
       {
         model: openai.decision("gpt-6-luna"),
         input: "Is this a greeting? hello",
         questions: [{ name: "greeting", type: "choice", instructions: "Greeting?", choices: [{ value: true }] }],
       },
-      { http },
+      { middleware },
     ),
-  "embedding.generate": (ai, http) =>
-    ai.embedding.generate({ model: openai.embedding("text-embedding-3-small"), values: ["hello"] }, { http }),
-  "video.start": (ai, http) => ai.video.start({ model: video, prompt: "A balloon" }, { http }),
-  "video.status": (ai, http) => ai.video.status(video, "job", { http }),
-  "video.result": (ai, http) => ai.video.result(video, "job", { http }),
-  "video.cancel": (ai, http) => ai.video.cancel(video, "job", { http }),
-  "experimental.speech.generate": (ai, http) =>
-    ai.experimental.speech.generate({ model: openai.speech("gpt-4o-mini-tts"), text: "Hello" }, { http }),
-  "experimental.speech.stream": (ai, http) =>
-    ai.experimental.speech.stream({ model: openai.speech("gpt-4o-mini-tts"), text: "Hello" }, { http }),
-  "experimental.transcription.generate": (ai, http) =>
-    ai.experimental.transcription.generate({ model: transcription, audio }, { http }),
-  "experimental.transcription.stream": (ai, http) =>
-    ai.experimental.transcription.stream({ model: transcription, audio }, { http }),
-  "experimental.transcription.start": (ai, http) =>
-    ai.experimental.transcription.start({ model: transcription, audio }, { http }),
-  "experimental.transcription.resume": (ai, http) =>
-    ai.experimental.transcription.resume(transcription, { transcriptID: "tr_1" }, { http }),
+  "embedding.generate": (ai, middleware) =>
+    ai.embedding.generate({ model: openai.embedding("text-embedding-3-small"), values: ["hello"] }, { middleware }),
+  "video.start": (ai, middleware) => ai.video.start({ model: video, prompt: "A balloon" }, { middleware }),
+  "video.status": (ai, middleware) => ai.video.status(video, "job", { middleware }),
+  "video.result": (ai, middleware) => ai.video.result(video, "job", { middleware }),
+  "video.cancel": (ai, middleware) => ai.video.cancel(video, "job", { middleware }),
+  "experimental.speech.generate": (ai, middleware) =>
+    ai.experimental.speech.generate({ model: openai.speech("gpt-4o-mini-tts"), text: "Hello" }, { middleware }),
+  "experimental.speech.stream": (ai, middleware) =>
+    ai.experimental.speech.stream({ model: openai.speech("gpt-4o-mini-tts"), text: "Hello" }, { middleware }),
+  "experimental.transcription.generate": (ai, middleware) =>
+    ai.experimental.transcription.generate({ model: transcription, audio }, { middleware }),
+  "experimental.transcription.stream": (ai, middleware) =>
+    ai.experimental.transcription.stream({ model: transcription, audio }, { middleware }),
+  "experimental.transcription.start": (ai, middleware) =>
+    ai.experimental.transcription.start({ model: transcription, audio }, { middleware }),
+  "experimental.transcription.resume": (ai, middleware) =>
+    ai.experimental.transcription.resume(transcription, { transcriptID: "tr_1" }, { middleware }),
 }
 
 // No provider request of their own: request builders, local folds and asset helpers. Downloads use the asset's own
@@ -99,14 +103,14 @@ const settle = async (result: Promise<unknown> | AsyncIterable<unknown>) => {
   await result
 }
 
-describe("http middleware", () => {
+describe("fetch middleware", () => {
   test("lists every method", () => {
     const ai = AI.make()
     expect(methods(ai).toSorted()).toEqual([...Object.keys(providerCalls), ...local].toSorted())
   })
 
   for (const [name, call] of Object.entries(providerCalls))
-    test(`${name} sends its requests through the caller's http`, async () => {
+    test(`${name} sends its requests through the caller's middleware`, async () => {
       const hooked: Array<string> = []
       const unhooked: Array<string> = []
       const ai = AI.make({
@@ -119,12 +123,11 @@ describe("http middleware", () => {
         ),
       })
       // Answers 400 so the call stops at once: a transport failure would be retried.
-      const http: HttpMiddleware = (request) =>
-        Effect.sync(() => {
-          hooked.push(request.url)
-          return HttpClientResponse.fromWeb(request, new Response("{}", { status: 400 }))
-        })
-      const error = await settle(call(ai, http)).then(
+      const middleware: FetchMiddleware = async (request) => {
+        hooked.push(request.url)
+        return new Response("{}", { status: 400 })
+      }
+      const error = await settle(call(ai, middleware)).then(
         () => undefined,
         (error: unknown) => error,
       )
@@ -134,4 +137,96 @@ describe("http middleware", () => {
       if (error instanceof AIError && error.reason._tag === "UnsupportedOperation") return
       expect(hooked.length).toBeGreaterThan(0)
     })
+
+  test("forwards a changed request and returns the provider's response for inspection", async () => {
+    const headers: Array<string | null> = []
+    const ai = AI.make({
+      layer: chatLayer((request) => {
+        headers.push(request.headers.get("x-user"))
+        return new Response(chatBody, { headers: { "content-type": "text/event-stream", "x-request-id": "req_1" } })
+      }),
+    })
+    const seen: Array<string> = []
+    const response = await ai.generate(chat, {
+      middleware: async (request, next) => {
+        request.headers.set("x-user", "user-1")
+        const response = await next(request)
+        seen.push(`${response.status} ${response.headers.get("x-request-id")}`)
+        return response
+      },
+    })
+    await ai.dispose()
+    expect(headers).toEqual(["user-1"])
+    expect(seen).toEqual(["200 req_1"])
+    expect(Message.text(response.message)).toBe("Hello world")
+  })
+
+  test("streams the response body through without buffering it", async () => {
+    // Sends one delta and never finishes, so a buffered body would never yield it.
+    const ai = AI.make({
+      layer: chatLayer(
+        () =>
+          new Response(
+            new ReadableStream({
+              start: (controller) =>
+                controller.enqueue(
+                  new TextEncoder().encode(
+                    `data: ${JSON.stringify({ choices: [{ delta: { content: "Hello" } }] })}\n\n`,
+                  ),
+                ),
+            }),
+            { headers: { "content-type": "text/event-stream" } },
+          ),
+      ),
+    })
+    const deltas: Array<string> = []
+    for await (const event of ai.stream(chat, { middleware: (request, next) => next(request) })) {
+      if (!LLMEvent.is.textDelta(event)) continue
+      deltas.push(event.text)
+      break
+    }
+    await ai.dispose()
+    expect(deltas).toEqual(["Hello"])
+  })
+
+  test("aborts the request it hands the middleware when the call is aborted", async () => {
+    const ai = AI.make({ layer: chatLayer(() => new Response(chatBody)) })
+    const controller = new AbortController()
+    const reason = new Error("mine")
+    const observed = Promise.withResolvers<boolean>()
+    const failure = await ai
+      .generate(chat, {
+        signal: controller.signal,
+        middleware: (request) =>
+          new Promise((_, reject) => {
+            request.signal.addEventListener("abort", () => {
+              observed.resolve(request.signal.aborted)
+              reject(request.signal.reason)
+            })
+            controller.abort(reason)
+          }),
+      })
+      .catch((error: unknown) => error)
+    expect(failure).toBe(reason)
+    expect(await observed.promise).toBe(true)
+    await ai.dispose()
+  })
 })
+
+const chatBody = sseEvents(
+  { choices: [{ delta: { content: "Hello" } }] },
+  { choices: [{ delta: { content: " world" } }] },
+  { choices: [{ delta: {}, finish_reason: "stop" }] },
+)
+
+const chatLayer = (respond: (request: Request) => Response) =>
+  RequestExecutor.layer.pipe(
+    Layer.provide(
+      handlerLayer((input) =>
+        HttpClientRequest.toWeb(input.request).pipe(
+          Effect.orDie,
+          Effect.map((request) => HttpClientResponse.fromWeb(input.request, respond(request))),
+        ),
+      ),
+    ),
+  )

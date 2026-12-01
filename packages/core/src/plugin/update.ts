@@ -36,11 +36,13 @@ const layer = Layer.effect(
     const changes = yield* PubSub.unbounded<Change>()
     const intervals = yield* PubSub.unbounded<number>()
     let cycle = 0
-    yield* Effect.sleep(interval).pipe(
-      Effect.andThen(Effect.suspend(() => PubSub.publish(intervals, ++cycle))),
-      Effect.forever,
-      Effect.forkScoped,
-    )
+    if (npm !== Npm.unsupportedService) {
+      yield* Effect.sleep(interval).pipe(
+        Effect.andThen(Effect.suspend(() => PubSub.publish(intervals, ++cycle))),
+        Effect.forever,
+        Effect.forkScoped,
+      )
+    }
 
     return Service.of({
       check: (target, options) =>

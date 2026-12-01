@@ -1,13 +1,11 @@
 export * as PluginInternal from "./internal.js"
 
-import { LLMClient } from "@opencode/ai/effect"
 import type { Plugin } from "@opencode/plugin/effect/plugin"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import type { Generation } from "./service.js"
 import { httpClient, httpFetch } from "@opencode/util/effect/app-node-platform"
 import { AppProcess } from "@opencode/util/process"
 import { Context, Effect, Scope } from "effect"
-import { FetchHttpClient, HttpClient } from "effect/http"
 import { Agent } from "../agent.js"
 import { App } from "../app.js"
 import { Artifact } from "../artifact.js"
@@ -20,23 +18,15 @@ import { Credential } from "../credential.js"
 import { llmClient } from "../effect/app-node-platform.js"
 import { ConfigAgentPlugin } from "../config/plugin/agent.js"
 import { ConfigCommandPlugin } from "../config/plugin/command.js"
-import { ConfigCompactionPlugin } from "../config/plugin/compaction.js"
 import { ConfigFormatterPlugin } from "../config/plugin/formatter.js"
-import { ConfigImagePlugin } from "../config/plugin/image.js"
 import { ConfigInstructionPlugin } from "../config/plugin/instruction.js"
-import { ConfigLocationWatcherPlugin } from "../config/plugin/location-watcher.js"
 import { ConfigMcpPlugin } from "../config/plugin/mcp.js"
+import { ConfigObservers } from "../config/plugin/observers.js"
 import { ConfigProviderPlugin } from "../config/plugin/provider.js"
 import { ConfigPolicyPlugin } from "../config/plugin/policy.js"
 import { ConfigReferencePlugin } from "../config/plugin/reference.js"
-import { ConfigShellPlugin } from "../config/plugin/shell.js"
 import { ConfigSessionSearchPlugin } from "../config/plugin/session-search.js"
-import { ConfigSnapshotPlugin } from "../config/plugin/snapshot.js"
 import { ConfigSkillPlugin } from "../config/plugin/skill.js"
-import { ConfigCompatibilityPlugin } from "../config/plugin/compatibility.js"
-import { ConfigToolOutputPlugin } from "../config/plugin/tool-output.js"
-import { ConfigWebSearchPlugin } from "../config/plugin/websearch.js"
-import { ConfigWorktreePlugin } from "../config/plugin/worktree.js"
 import { VideoGeneration } from "../video-generation.js"
 import { Worktree } from "../worktree.js"
 import { WorktreeStrategies } from "../worktree/strategies.js"
@@ -101,6 +91,8 @@ import { SessionSearchTools } from "../tool/plugin/session-search.js"
 import { ShellTool } from "../tool/plugin/shell.js"
 import { SkillTool } from "../tool/plugin/skill.js"
 import { SubagentTool } from "../tool/plugin/subagent.js"
+import { CodeModeAgentsPlugin } from "../tool/plugin/codemode-agents.js"
+import { CodeModeAgents } from "../codemode/agents.js"
 import { TodoTool } from "../tool/plugin/todo.js"
 import { Tool } from "../tool.js"
 import { ToolOutput } from "../tool-output.js"
@@ -110,6 +102,8 @@ import { WellKnown } from "../wellknown.js"
 import { WriteTool } from "../tool/plugin/write.js"
 import { AgentPlugin } from "./agent.js"
 import BrowserPlugin from "@opencode/plugin-browser"
+import { BrowserTunnelHost } from "@opencode/plugin-browser/experimental/tunnel-host"
+import { BrowserTunnelGateway } from "../experimental/browser-tunnel.js"
 import { CommandPlugin } from "./command.js"
 import { IdentityPlugin } from "./identity.js"
 import { ForkNoticePlugin } from "./fork-notice.js"
@@ -123,6 +117,7 @@ import { DynamicProviderPlugin } from "./provider/dynamic.js"
 import { OpencodePlugin } from "./provider/opencode.js"
 import { WebSearchPlugins } from "./websearch/index.js"
 import { SkillPlugin } from "./skill.js"
+import { McpSkillPlugin } from "./mcp-skill.js"
 import { VcsHgPlugin } from "./vcs/hg.js"
 import { ToolInputRepairPlugin } from "./tool-input-repair.js"
 import { OptimizePlugin } from "./optimize.js"
@@ -131,78 +126,15 @@ import { VerbosityPlugin } from "./verbosity.js"
 import { WarmingPlugin } from "./warming.js"
 import { WellKnownPlugin } from "../wellknown/plugin.js"
 
-const services = [
-  Agent.Service,
-  // Activation clears the ambient context, so built-ins see the configured build channel only through this.
-  App.Service,
-  FetchHttpClient.Fetch,
-  Artifact.Service,
-  AppProcess.Service,
-  BlobStore.Service,
-  Provider.Service,
-  Model.Service,
-  Command.Service,
-  Config.Service,
-  Credential.Service,
-  Bus.Service,
-  Environment.Service,
-  FileAccess.Service,
-  FileMutation.Service,
-  FileWrite.Service,
-  Flag.Service,
-  Formatter.Service,
-  Generate.Service,
-  LocationWatcherPolicy.Service,
-  FileSystem.Service,
-  FSUtil.Service,
-  Global.Service,
-  HttpClient.HttpClient,
-  Image.Service,
-  InstructionDiscovery.Service,
-  Integration.Service,
-  Job.Service,
-  KV.Service,
-  LLMClient.Service,
-  Location.Service,
-  Machines.Service,
-  ModelsDev.Service,
-  Mcp.Service,
-  Npm.Service,
-  Permission.Service,
-  Form.Service,
-  Reference.Service,
-  WebSearch.Service,
-  Ripgrep.Service,
-  Automation.Service,
-  Session.Service,
-  SessionCompaction.Service,
-  SessionInstructions.Service,
-  SessionSearch.Service,
-  SessionSearchBuild.Service,
-  SubagentJob.Service,
-  SharedCache.Service,
-  Shell.Service,
-  ShellSelect.Service,
-  Snapshot.Service,
-  Skill.Service,
-  SkillDiscovery.Service,
-  Tool.Service,
-  ToolOutput.Service,
-  Watcher.Service,
-  WellKnown.Service,
-  VideoGeneration.Service,
-  Worktree.Service,
-  WorktreeStrategies.Service,
-] as const
-
-export type Requirements = Context.Service.Identifier<(typeof services)[number]>
-
-export const requirements = LayerNode.group([
+const nodes = [
   Agent.node,
+  // Activation clears the ambient context, so built-ins see the configured build channel only through this.
   App.node,
   Artifact.node,
   AppProcess.node,
+  BrowserTunnelGateway.node,
   BlobStore.node,
+  CodeModeAgents.node,
   Provider.node,
   Model.node,
   Command.node,
@@ -226,7 +158,6 @@ export const requirements = LayerNode.group([
   InstructionDiscovery.node,
   Integration.node,
   Job.node,
-  Shell.daemonNode,
   KV.node,
   llmClient,
   Location.node,
@@ -259,13 +190,18 @@ export const requirements = LayerNode.group([
   VideoGeneration.node,
   Worktree.node,
   WorktreeStrategies.node,
-])
+] as const
+
+// Built-in plugins see exactly these nodes' services, each declared with its `service` so it can be picked.
+export const requirements = LayerNode.group(nodes)
+
+export type Requirements = LayerNode.Output<typeof requirements>
 
 export type InternalPlugin = Plugin<Requirements | Scope.Scope>
 
 const pre = [
   ToolInputRepairPlugin.Plugin,
-  ConfigWorktreePlugin.Plugin,
+  ConfigObservers.worktree,
   ConfigMcpPlugin.Plugin,
   McpCodeModeDefaultsPlugin.Plugin,
   WellKnownPlugin.Plugin,
@@ -304,6 +240,7 @@ const pre = [
   ShellTool.Plugin,
   SkillTool.Plugin,
   SubagentTool.Plugin,
+  CodeModeAgentsPlugin.Plugin,
   TodoTool.Plugin,
   WebFetchTool.Plugin,
   WebSearchTool.Plugin,
@@ -317,20 +254,21 @@ const post = [
   ConfigAgentPlugin.Plugin,
   BrowserPlugin,
   ConfigCommandPlugin.Plugin,
-  ConfigCompactionPlugin.Plugin,
+  ConfigObservers.compaction,
   ConfigFormatterPlugin.Plugin,
-  ConfigImagePlugin.Plugin,
-  ConfigLocationWatcherPlugin.Plugin,
-  ConfigShellPlugin.Plugin,
+  ConfigObservers.image,
+  ConfigObservers.locationWatcher,
+  ConfigObservers.shell,
   ConfigSessionSearchPlugin.Plugin,
-  ConfigSnapshotPlugin.Plugin,
-  ConfigToolOutputPlugin.Plugin,
-  ConfigCompatibilityPlugin.Plugin,
+  ConfigObservers.snapshot,
+  ConfigObservers.toolOutput,
+  ConfigSkillPlugin.CompatibilityPlugin,
   ConfigSkillPlugin.Plugin,
+  McpSkillPlugin.Plugin,
   ConfigProviderPlugin.Plugin,
   // Run the dynamic npm SDK loader after SDK, instance, and external plugins register their `sdk` hooks.
   DynamicProviderPlugin,
-  ConfigWebSearchPlugin.Plugin,
+  ConfigObservers.websearch,
   ConfigPolicyPlugin.Plugin,
 ] as const satisfies readonly InternalPlugin[]
 
@@ -340,13 +278,21 @@ export const guarded: ReadonlySet<string> = new Set([OpencodePlugin.id, ConfigPo
 
 export const list = Effect.fn("PluginInternal.list")(function* () {
   // Capture only services; activation supplies the child Scope and batching context.
-  const context = Context.pick(...services)(yield* Effect.context<Requirements>())
+  const context = Context.pick(...nodes.map((node) => node.service))(yield* Effect.context<Requirements>())
+  const gateway = Context.get(context, BrowserTunnelGateway.Service)
+  const flags = Context.get(context, Flag.Service)
+  const browserContext = Context.add(
+    context,
+    BrowserTunnelHost.Reference,
+    gateway.hostForLocation(flags.enabled("browser_stream_tunnel")),
+  )
   const resolve = (plugins: readonly InternalPlugin[]) =>
     plugins.map(
       (plugin) =>
         ({
           id: plugin.id,
-          effect: (host) => plugin.effect(host).pipe(Effect.provide(context)),
+          effect: (host) =>
+            plugin.effect(host).pipe(Effect.provide(plugin.id === BrowserPlugin.id ? browserContext : context)),
           revision: "internal",
           source: { type: "builtin" },
         }) satisfies Generation,

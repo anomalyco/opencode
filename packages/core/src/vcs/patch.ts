@@ -76,7 +76,7 @@ const fileFromGitHeader = (header: string) => {
   return fileFromDiffPath(header.slice(separator + 1))
 }
 
-export const fileFromPatchChunk = (chunk: string) => {
+const fileFromPatchChunk = (chunk: string) => {
   const next = /^\+\+\+ (.+)$/m.exec(chunk)?.[1]
   const before = /^--- (.+)$/m.exec(chunk)?.[1]
   const file = fileFromDiffPath(next) ?? fileFromDiffPath(before)

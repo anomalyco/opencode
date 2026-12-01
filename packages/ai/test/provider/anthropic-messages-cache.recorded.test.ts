@@ -14,7 +14,6 @@ const model = Anthropic.configure({
 // Anthropic's cache; the second should report a cache read against the same
 // prefix. Cassette captures both interactions in order.
 const cacheRequest = ai.request({
-  id: "recorded_anthropic_cache",
   model,
   system: [{ type: "text", text: LARGE_CACHEABLE_SYSTEM, cache: new CacheHint({ type: "ephemeral" }) }],
   prompt: "Say hi.",
@@ -50,7 +49,6 @@ const longToolTurn = [
   }).flat(),
 ]
 const longToolTurnRequest = ai.request({
-  id: "recorded_anthropic_cache_long_tool_turn",
   model,
   system: LARGE_CACHEABLE_SYSTEM,
   messages: longToolTurn,

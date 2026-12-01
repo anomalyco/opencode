@@ -14,8 +14,10 @@ import { safeWebContentsOrigin } from "../windows/state"
 import { getLastFocusedWindow, mainWindows } from "../windows"
 import type { Scope } from "@opencode/plugin/gui/host"
 import { marks } from "./marks"
+import { createBackgroundNotice } from "./background-notice"
 import {
   createDriver,
+  isQuitting,
   preventsQuit,
   quitsWhenAllWindowsClosed,
   restoresWindows,
@@ -104,7 +106,7 @@ const runtime = Layer.effect(
       win.focus()
     }
 
-    const deepLinks = yield* DeepLinks.make(focusWindow)
+    const deepLinks = DeepLinks.make(focusWindow)
 
     // A development build's jump list would start Electron without the app, so only installed builds set one.
     if (process.platform === "win32" && app.isPackaged) {
@@ -138,12 +140,9 @@ const runtime = Layer.effect(
 
       const urls = deepLinkArguments(argv)
 
-      if (urls.length) {
-        runFork(Effect.logInfo("deep link received via second-instance", { urls }))
-        deepLinks.receive(urls)
-      }
-
-      if (!urls.length) focusWindow(getLastFocusedWindow())
+      if (!urls.length) return focusWindow(getLastFocusedWindow())
+      runFork(Effect.logInfo("deep link received via second-instance", { urls }))
+      deepLinks.receive(urls)
     }
 
     const openUrl = (event: Event, url: string) => {
@@ -152,7 +151,24 @@ const runtime = Layer.effect(
       deepLinks.receive([url])
     }
 
+    const notice = createBackgroundNotice({
+      parent: () => getLastFocusedWindow() ?? undefined,
+      quit: () => app.quit(),
+      openSettings: () => {
+        const win = getLastFocusedWindow() ?? restoreWindows()[0] ?? createWindow()
+        focusWindow(win)
+        sendMenuCommand(win, "settings.open", false)
+      },
+    })
+
     const beforeQuit = (event: Event) => {
+      // Only a quit the user starts gets the notice: relaunches, update handoffs and OS signals are already stopping.
+      if (!isQuitting(driver.state()) && notice.holdsQuit()) {
+        event.preventDefault()
+
+        return
+      }
+
       if (preventsQuit(driver.state())) event.preventDefault()
       driver.dispatch({ type: "before.quit" })
     }

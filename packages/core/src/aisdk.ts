@@ -134,7 +134,7 @@ function prepareOptions(model: RuntimeInfo, pkg: string, outbound: Fetch) {
   }
 
   const customFetch = settings.fetch
-  const timeouts = Provider.timeouts(settings)
+  const timeouts = Provider.timeouts(settings, model.family)
   const tls = Provider.tls(settings)
   options.fetch = async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
     const opts = { ...(init ?? {}) }
@@ -397,8 +397,7 @@ function modelFromLanguage(info: RuntimeInfo, language: LanguageModelV3) {
       execute: () => Effect.succeed({ frames: Stream.empty }),
     },
     options: {
-      headers: info.headers,
-      http: projected.body === undefined ? undefined : { body: { ...projected.body } },
+      http: { headers: info.headers, body: projected.body === undefined ? undefined : { ...projected.body } },
       providerOptions: projected.settings,
     },
     body: {
@@ -501,7 +500,7 @@ function callOptions(
     seed: request.seed,
     tools: ProviderShared.flattenTools(flat.tools).map(tool),
     toolChoice: toolChoice(flat.toolChoice),
-    headers: request.headers,
+    headers: request.http?.headers,
     providerOptions: requestProviderOptions(request.providerOptions, packageName, modelID, optionKey),
   }
 }
@@ -688,7 +687,7 @@ function tool(input: ToolDefinition): LanguageModelV3FunctionTool {
 
 function toolChoice(input: LLMRequest["toolChoice"]): LanguageModelV3ToolChoice | undefined {
   if (!input) return undefined
-  if (input.type === "tool") return input.name === undefined ? undefined : { type: "tool", toolName: input.name }
+  if (input.type === "tool") return { type: "tool", toolName: input.name }
   return { type: input.type }
 }
 
@@ -711,26 +710,23 @@ function metadataProviderOptions(input: ProviderMetadata | undefined): SharedV3P
 }
 
 function streamLanguage(language: LanguageModelV3, options: LanguageModelV3CallOptions, http?: HttpMiddleware) {
-  const state: StreamState = { step: 0, toolNames: {}, open: {} }
-  return Stream.concat(
-    Stream.make(LLMEvent.stepStart({ index: state.step })),
-    Stream.unwrap(
-      Effect.gen(function* () {
-        const context = yield* Effect.context<never>()
-        return yield* Effect.tryPromise({
-          try: () =>
-            http ? httpMiddleware.run({ http, context }, () => language.doStream(options)) : language.doStream(options),
-          catch: (error) => llmError(error, "request"),
-        })
-      }).pipe(
-        Effect.map((result) =>
-          Stream.fromReadableStream({
-            evaluate: () => result.stream,
-            onError: (error) => llmError(error, "read"),
-          }).pipe(
-            Stream.mapEffect((event) => streamPartEvents(state, event)),
-            Stream.flatMap((events) => Stream.fromIterable(events)),
-          ),
+  const state: StreamState = { toolNames: {}, open: {} }
+  return Stream.unwrap(
+    Effect.gen(function* () {
+      const context = yield* Effect.context<never>()
+      return yield* Effect.tryPromise({
+        try: () =>
+          http ? httpMiddleware.run({ http, context }, () => language.doStream(options)) : language.doStream(options),
+        catch: (error) => llmError(error, "request"),
+      })
+    }).pipe(
+      Effect.map((result) =>
+        Stream.fromReadableStream({
+          evaluate: () => result.stream,
+          onError: (error) => llmError(error, "read"),
+        }).pipe(
+          Stream.mapEffect((event) => streamPartEvents(state, event)),
+          Stream.flatMap((events) => Stream.fromIterable(events)),
         ),
       ),
     ),
@@ -740,7 +736,6 @@ function streamLanguage(language: LanguageModelV3, options: LanguageModelV3CallO
 type Fragment = "text" | "reasoning"
 
 type StreamState = {
-  step: number
   toolNames: Record<string, string>
   open: Partial<Record<Fragment, string>>
 }
@@ -840,14 +835,15 @@ function streamPartEvents(
           providerMetadata: providerMetadata(event.providerMetadata),
         }),
       ])
-    case "finish": {
-      const finish = {
-        reason: { normalized: finishReason(event.finishReason), raw: event.finishReason.raw },
-        usage: usage(event.usage),
-        providerMetadata: providerMetadata(event.providerMetadata),
-      }
-      return Effect.succeed([LLMEvent.stepFinish({ index: state.step++, ...finish }), LLMEvent.finish(finish)])
-    }
+    case "finish":
+      return Effect.succeed([
+        LLMEvent.finish({
+          reason: finishReason(event.finishReason),
+          raw: event.finishReason.raw,
+          usage: usage(event.usage),
+          providerMetadata: providerMetadata(event.providerMetadata),
+        }),
+      ])
     case "error":
       return Effect.fail(llmError(event.error, "read"))
   }
@@ -907,7 +903,9 @@ function jsonObject(input: Record<string, unknown>) {
 function jsonValue(input: unknown): JSONValue {
   try {
     const encoded = JSON.stringify(input)
-    return encoded === undefined ? null : (JSON.parse(encoded) as JSONValue)
+    return encoded === undefined
+      ? null
+      : (Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json))(encoded) as JSONValue)
   } catch {
     return stringify(input)
   }

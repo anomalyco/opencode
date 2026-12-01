@@ -1,12 +1,10 @@
 export * as ReadTool from "./read.js"
 
 import type { Context } from "@opencode/plugin/effect/plugin"
-import path, { basename, dirname, extname, isAbsolute, join, relative } from "path"
+import { dirname, extname, isAbsolute, join, relative } from "path"
 import { ToolFailure } from "@opencode/ai/effect"
 import { Effect, Schema } from "effect"
 import { FSUtil } from "@opencode/util/fs-util"
-import { Config } from "../../config.js"
-import { ConfigEntryObserver } from "../../config/plugin/entry-observer.js"
 import { Flag } from "../../flag.js"
 import { FileAccess } from "../../file-access.js"
 import { InstructionDiscovery } from "../../instruction-discovery.js"
@@ -14,7 +12,6 @@ import { Permission } from "../../permission.js"
 import { SessionInstructions } from "../../session/instructions.js"
 import { AbsolutePath } from "../../schema.js"
 import { Skill } from "../../skill.js"
-import { SkillDiscovery } from "../../skill/discovery.js"
 import { ReadToolFileSystem } from "../read-filesystem.js"
 import { Environment } from "../../environment/index.js"
 
@@ -32,13 +29,18 @@ export const Input = LocationInput
 type Missing = { input: string; requested: FileAccess.Target; context: FileAccess.Invocation }
 
 const description = (codemode: boolean) =>
-  [
-    "Read the contents of a file or directory. Supports text files, images, and PDFs.",
-    codemode
-      ? "Reading an image or PDF automatically attaches it to the execute result, even if the program doesn't return or print the media reference."
-      : "Each text line is prefixed by its 1-based line number as <line>: <content>. The prefix is for reference and is not part of the file content. Directory entries are returned one per line.",
-    "Use offset and limit to read large files or directories in sections. Prefer one larger read over many small slices, and use grep to find specific content in large files.",
-  ].join(" ")
+  codemode
+    ? [
+        "Read a file or directory: text, images, and PDFs.",
+        "An image or PDF is attached to the execute result even if the program doesn't return it.",
+        `A call returns one page, at most ${ReadToolFileSystem.MAX_READ_LINES} lines or ${ReadToolFileSystem.MAX_READ_BYTES / 1024} KB, and \`next\` is where the following page starts.`,
+        "Use `Bun.file` to read files without these limits.",
+      ].join(" ")
+    : [
+        "Read the contents of a file or directory. Supports text files, images, and PDFs.",
+        "Each text line is prefixed by its 1-based line number as <line>: <content>. The prefix is for reference and is not part of the file content. Directory entries are returned one per line.",
+        "Use offset and limit to read large files or directories in sections. Prefer one larger read over many small slices, and use grep to find specific content in large files.",
+      ].join(" ")
 
 export const Plugin = {
   id: "opencode.tool.read",
@@ -47,11 +49,8 @@ export const Plugin = {
     const permission = yield* Permission.Service
     const skills = yield* Skill.Service
     const sessionInstructions = yield* SessionInstructions.Service
-    const fs = yield* FSUtil.Service
     const environment = yield* Environment.Service
     const currentWorkingDirectory = yield* Environment.workingDirectoryResolver
-    const config = yield* Config.Service
-    const loaded = yield* ConfigEntryObserver.observe(config, ctx.event, ctx.tool.reload())
     const flags = yield* Flag.Service
     const discovery = yield* InstructionDiscovery.Service
 
@@ -59,7 +58,7 @@ export const Plugin = {
       .transform((editor) =>
         editor.add({
           name,
-          options: flags.resolve(loaded.entries).full_codemode.enabled
+          options: flags.current().full_codemode.enabled
             ? { codemode: { pinned: true, description: description(true) } }
             : { codemode: false },
           description: description(false),
@@ -70,17 +69,16 @@ export const Plugin = {
               const workingDirectory = yield* currentWorkingDirectory
               if (input.limit === 0) return yield* new ToolFailure({ message: "Limit must be a positive integer" })
               if (Skill.isUri(input.path)) {
-                const parsed = parseSkillUri(input.path)
+                const parsed = Skill.parseAddress(input.path)
                 if (!parsed) return yield* new ToolFailure({ message: `File not found: ${input.path}` })
-                const id = Skill.ID.make(parsed.id)
+                const id = parsed.id
                 const skill = yield* skills.get(id)
-                if (!skill || !Skill.isUri(skill.path))
+                if (!skill || Skill.locate(skill)._tag !== "virtual")
                   return yield* new ToolFailure({ message: `File not found: ${input.path}` })
-                const extra = yield* skills.files(id)
+                const files = [Skill.manifest, ...((yield* skills.files(id)) ?? [])]
                 yield* permission.assert({
                   action: "skill",
-                  resources: [skill.id],
-                  save: [skill.id],
+                  ...(yield* skills.approval(skill.id)),
                   ...Permission.invocation(context),
                 })
                 yield* permission.assert({
@@ -90,17 +88,33 @@ export const Plugin = {
                   ...Permission.invocation(context),
                 })
                 const virtualFs = Environment.makeFiles(Environment.makeMemoryDriver())
-                const encoder = new TextEncoder()
-                yield* virtualFs.write(AbsolutePath.make("/SKILL.md"), encoder.encode(skill.content))
+                // Only the requested file is loaded. The rest stay empty, which is enough for directory listings.
                 yield* Effect.forEach(
-                  extra ? Array.from(extra) : [],
-                  ([rel, text]) => virtualFs.write(AbsolutePath.make(`/${rel}`), encoder.encode(text)),
+                  files,
+                  (file) =>
+                    (file === parsed.file ? skills.read(id, file) : Effect.succeed(new Uint8Array())).pipe(
+                      Effect.mapError(
+                        (error) =>
+                          new ToolFailure({
+                            message:
+                              error._tag === "Skill.LoadError"
+                                ? `Unable to read ${input.path}: ${error.message}`
+                                : `File not found: ${input.path}`,
+                          }),
+                      ),
+                      Effect.flatMap((bytes) => virtualFs.write(AbsolutePath.make(`/${file}`), bytes)),
+                    ),
                   { discard: true },
                 )
-                const output = yield* ReadToolFileSystem.read(virtualFs, AbsolutePath.make(parsed.target), input.path, {
-                  offset: input.offset,
-                  limit: input.limit,
-                }).pipe(
+                const output = yield* ReadToolFileSystem.read(
+                  virtualFs,
+                  AbsolutePath.make(`/${parsed.file ?? ""}`),
+                  input.path,
+                  {
+                    offset: input.offset,
+                    limit: input.limit,
+                  },
+                ).pipe(
                   Effect.catchIf(
                     (error) => error instanceof Environment.NotFound,
                     () => Effect.fail(new ToolFailure({ message: `File not found: ${input.path}` })),
@@ -132,59 +146,47 @@ export const Plugin = {
                         ),
                       )
                       if (content.type === "directory") return yield* missing({ input: input.path, requested, context })
+                      // Shown as written, by the rules of the machine the file is on.
+                      const rules = requested.environment.path
                       return {
                         content,
                         target,
-                        path: join(dirname(input.path), basename(alternate)),
+                        path: rules.join(rules.dirname(input.path), rules.basename(alternate)),
                       }
                     }),
                 ),
               )
-              // After a successful read, discover nearby AGENTS.md (or CLAUDE.md) walking up to the Location
-              // root exclusive and inject them as durable synthetic instructions. For a
-              // directory listing the walk starts at the directory itself (so its own AGENTS.md
-              // is discovered); for a file it starts at the file's dirname. External reads are
-              // skipped, and discovery failures never fail the read.
-              yield* Effect.gen(function* () {
-                if (result.target.externalDirectory !== undefined) return
-                // Discovery walks this server's files, so it follows only a target on the Location's own environment.
-                // A cwd on a paired machine brings its instructions with it in a later change.
-                if (result.target.environment.id !== environment.id) return
-                const resolved = yield* fs.resolve(result.target.absolute)
-                const root = yield* fs.resolve(workingDirectory.absolute)
-                // The Location and its ancestors are already supplied by initial instructions,
-                // even when an upward walk from elsewhere in the project cannot reach root.
-                const discovered = yield* fs.up({
-                  targets: InstructionDiscovery.filenames(discovery),
-                  start: result.content.type === "directory" ? resolved : dirname(resolved),
-                  stop: root,
-                  type: "file",
+              // After a successful read, discover nearby AGENTS.md (or CLAUDE.md) walking up the
+              // target environment's ancestors and inject them as durable synthetic instructions.
+              // Discovery failures never fail the read.
+              yield* sessionInstructions
+                .discover({
+                  sessionID: context.sessionID,
+                  target: result.target,
+                  workingDirectory,
+                  isDirectory: result.content.type === "directory",
+                  names: InstructionDiscovery.filenames(discovery),
                 })
-                const candidates = (yield* Effect.forEach(
-                  InstructionDiscovery.preferAgents(discovered),
-                  fs.resolve,
-                )).filter((file) => !FSUtil.contains(dirname(file), root) && file !== resolved)
-                if (candidates.length === 0) return
-                yield* sessionInstructions.load({ sessionID: context.sessionID, paths: candidates })
-              }).pipe(
-                Effect.catch(() => Effect.void),
-                Effect.catchDefect(() => Effect.void),
-              )
+                .pipe(
+                  Effect.catch(() => Effect.void),
+                  Effect.catchDefect(() => Effect.void),
+                )
               return { output: result.content, path: result.path }
             }).pipe(
-              Effect.map((result) => ({
-                output:
-                  result.output.type === "media"
-                    ? {
-                        type: result.output.type,
-                        uri: result.output.uri,
-                        mime: result.output.mime,
-                        name: result.output.name,
-                      }
-                    : result.output,
-                content: toModelContent(result.path, input.offset, result.output),
-                metadata: { truncated: result.output.type !== "media" && result.output.next !== undefined },
-              })),
+              Effect.flatMap((result) => {
+                const page = result.output.type === "text" ? result.output : undefined
+                // A script gets exact file text, so a line too large for a page fails its read instead.
+                if (page?.oversized && context.codemode)
+                  return Effect.fail(new ToolFailure({ message: tooLarge(page.oversized, page.next) }))
+                return Effect.succeed({
+                  output: toOutput(result.output),
+                  content: toModelContent(result.path, input.offset, result.output),
+                  metadata: {
+                    truncated:
+                      result.output.type !== "media" && (result.output.next !== undefined || !!page?.oversized),
+                  },
+                })
+              }),
               Effect.mapError((error) => {
                 if (error instanceof ToolFailure) return error
                 const message =
@@ -203,13 +205,13 @@ export const Plugin = {
       .pipe(Effect.orDie)
 
     const alternatePath = Effect.fn("ReadTool.alternatePath")(function* (target: FileAccess.Target) {
-      const base = canonical(basename(target.absolute))
-      const matches = (yield* target.environment.files.list(AbsolutePath.make(dirname(target.absolute)))).filter(
+      // The path follows its environment's rules, whatever this server's platform joins with.
+      const rules = target.environment.path
+      const base = canonical(rules.basename(target.absolute))
+      const matches = (yield* target.environment.files.list(AbsolutePath.make(rules.dirname(target.absolute)))).filter(
         (entry) => entry.type === "file" && canonical(entry.name) === base,
       )
       if (matches.length !== 1) return
-      // The path follows its environment's rules, whatever this server's platform joins with.
-      const rules = target.environment.path ?? path
       return rules.join(rules.dirname(target.absolute), matches[0].name)
     })
 
@@ -251,13 +253,17 @@ export const Plugin = {
       folder: string,
       moved: string[],
     ) {
+      const rules = miss.requested.environment.path
       let child = folder
-      let parent = dirname(folder)
+      let parent = rules.dirname(folder)
       while (parent !== child) {
         const found = yield* listing(miss.requested.environment.files, parent)
         if (found.type === "unknown") break
         if (found.type === "found") {
-          const suggestions = [...moved, ...similar(found.names, basename(child)).map((entry) => join(parent, entry))]
+          const suggestions = [
+            ...moved,
+            ...similar(found.names, rules.basename(child)).map((entry) => rules.join(parent, entry)),
+          ]
           const message = [
             `File not found: ${miss.input}`,
             `The folder ${child} does not exist. The nearest folder that does is ${parent}.`,
@@ -266,7 +272,7 @@ export const Plugin = {
           return yield* new ToolFailure({ message })
         }
         child = parent
-        parent = dirname(parent)
+        parent = rules.dirname(parent)
       }
       return yield* new ToolFailure({
         message: [`File not found: ${miss.input}`, ...didYouMean(moved)].join("\n\n"),
@@ -275,13 +281,17 @@ export const Plugin = {
 
     const missing = Effect.fn("ReadTool.missing")(function* (miss: Missing) {
       const moved = yield* reroot(miss).pipe(Effect.orElseSucceed(() => []))
-      const folder = dirname(miss.requested.absolute)
+      // The folders are the requested machine's, by its own path rules.
+      const rules = miss.requested.environment.path
+      const folder = rules.dirname(miss.requested.absolute)
       const found = yield* listing(miss.requested.environment.files, folder)
       if (found.type === "missing") return yield* missingFolder(miss, folder, moved)
       const suggestions = [
         ...moved,
         ...(found.type === "found"
-          ? similar(found.names, basename(miss.input)).map((entry) => join(dirname(miss.input), entry))
+          ? similar(found.names, rules.basename(miss.input)).map((entry) =>
+              rules.join(rules.dirname(miss.input), entry),
+            )
           : []),
       ]
       return yield* new ToolFailure({
@@ -341,21 +351,32 @@ const editDistance = (a: string, b: string) => {
   return previous[b.length]
 }
 
-function parseSkillUri(value: string) {
-  const trimmed = value.slice("skill://".length).replace(/\/+$/, "")
-  const slash = trimmed.indexOf("/")
-  const id = slash === -1 ? trimmed : trimmed.slice(0, slash)
-  const rest = slash === -1 ? "" : trimmed.slice(slash + 1)
-  if (!SkillDiscovery.isSafeSegment(id)) return undefined
-  if (rest !== "" && !rest.split("/").every(SkillDiscovery.isSafeSegment)) return undefined
-  // Permission checks use the canonical URI, so `skill://id/file/` can't slip past a rule for `skill://id/file`.
-  return { id, target: rest === "" ? "/" : `/${rest}`, uri: Skill.uri(id, rest || undefined) }
+const toOutput = (
+  output: ReadToolFileSystem.TextPage | ReadToolFileSystem.DirectoryContent | ReadToolFileSystem.Media,
+): ReadToolFileSystem.Output => {
+  if (output.type === "media") return { type: output.type, uri: output.uri, mime: output.mime, name: output.name }
+  if (output.type === "directory") return output
+  return {
+    type: output.type,
+    offset: output.offset,
+    content: output.content,
+    ...(output.next === undefined ? {} : { next: output.next }),
+  }
 }
+
+const excerptChars = ReadToolFileSystem.EXCERPT_CHARS.toLocaleString("en-US")
+
+const size = (bytes: number) =>
+  bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.ceil(bytes / 1024)} KB`
+
+const tooLarge = (line: ReadToolFileSystem.OversizedLine, next: number | undefined) =>
+  `Line ${line.line} is ${size(line.bytes)}, more than the ${size(ReadToolFileSystem.MAX_READ_BYTES)} one read returns, so it isn't shown.` +
+  (next === undefined ? "" : ` Continue reading with offset: ${next}.`)
 
 export const toModelContent = (
   path: string,
   offset: number | undefined,
-  output: ReadToolFileSystem.TextContent | ReadToolFileSystem.DirectoryContent | ReadToolFileSystem.Media,
+  output: ReadToolFileSystem.TextPage | ReadToolFileSystem.DirectoryContent | ReadToolFileSystem.Media,
 ) => {
   if (output.type === "media")
     return [
@@ -381,12 +402,25 @@ export const toModelContent = (
   }
 
   const start = output.offset
+  // A page that starts before the requested offset is the file's tail, returned for an offset past the end.
+  const pastEnd = offset !== undefined && start < offset
+  if (output.oversized) {
+    const oversized = output.oversized
+    const content = [
+      `Read file ${path}, line ${oversized.line}` +
+        (pastEnd
+          ? ` (offset ${offset} is past the end; the file has ${oversized.line} ${oversized.line === 1 ? "line" : "lines"})`
+          : ""),
+      `${oversized.line}: [line ${oversized.line} is ${size(oversized.bytes)}; only its first ${excerptChars} characters are shown below]`,
+      oversized.excerpt,
+    ]
+    if (output.next !== undefined) content.push(`[Output truncated. Continue reading with offset: ${output.next}]`)
+    return content.join("\n")
+  }
   // Whole-file content keeps its final newline and a selected trailing blank line is an empty last
   // line, so the line count decides which pieces are lines.
   const lines = output.lineCount === 0 ? [] : output.content.split("\n").slice(0, output.lineCount)
-  // A page that starts before the requested offset is the file's tail, returned for an offset past the end.
   const total = start + lines.length - 1
-  const pastEnd = offset !== undefined && start < offset
   const content = [
     (lines.length === 0 ? `Read file ${path}, 0 lines` : `Read file ${path}, lines ${start}-${total}`) +
       (pastEnd ? ` (offset ${offset} is past the end; the file has ${total} ${total === 1 ? "line" : "lines"})` : ""),

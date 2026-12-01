@@ -6,6 +6,7 @@ import { Context, Effect, Layer } from "effect"
 import { ChildProcessSpawner } from "effect/process/ChildProcessSpawner"
 import { Machines } from "../machine/machines.js"
 import { Workspace } from "../workspace.js"
+import { EnvironmentHost } from "./host.js"
 import { Environment } from "./index.js"
 
 export interface Interface {
@@ -20,25 +21,36 @@ export interface Interface {
    * Fails immediately with NotFound when a machine or workspace does not exist, without waking lazy sandboxes.
    */
   readonly lookup: (id: Environment.ID) => Effect.Effect<Environment.Interface, Machines.NotFound | Workspace.NotFound>
-  /** Whether an environment is currently reachable in memory without waking a cold/lazy sandbox. */
-  readonly ready: (id: Environment.ID) => Effect.Effect<boolean>
+  /** Whether an environment prefix is known (local, a registered workspace, or a registered paired machine). */
+  readonly has: (id: Environment.ID) => Effect.Effect<boolean>
+  /** Whether an environment can take work right now, asked without waking a cold sandbox. */
+  readonly availability: (id: Environment.ID) => Effect.Effect<Availability>
 }
+
+export type Availability =
+  | { readonly _tag: "Ready" }
+  /** Not running now, and woken by its first operation. */
+  | { readonly _tag: "Cold" }
+  /** Cannot take work, as `error` says: a machine whose worker is offline, or one that does not exist. */
+  | { readonly _tag: "Unavailable"; readonly error: Error }
+
+const ready: Availability = { _tag: "Ready" }
+const cold: Availability = { _tag: "Cold" }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Environments") {}
 
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
+    const host = yield* EnvironmentHost.Service
     const spawner = yield* ChildProcessSpawner
     const machines = yield* Machines.Service
     const workspaces = yield* Workspace.Service
-    const local = Environment.local(spawner)
+    const local = host.available ? Environment.local(spawner) : Environment.bare(spawner)
 
-    const sandbox = Effect.fnUntraced(function* (id: Workspace.ID) {
-      // Workspace.connect builds a lazy per-operation driver without waking or provisioning here.
-      const driver = yield* workspaces.connect(id).pipe(Effect.orDie)
-      return Environment.workspace(id, driver)
-    })
+    // Workspace.connect builds a lazy per-operation driver without waking or provisioning here.
+    const sandbox = (id: Workspace.ID) =>
+      Effect.map(workspaces.connect(id), (driver) => Environment.workspace(id, driver))
 
     return Service.of({
       get: Effect.fn("Environments.get")(function* (id: Environment.ID) {
@@ -56,10 +68,25 @@ const layer = Layer.effect(
         }
         return yield* machines.get(id)
       }),
-      ready: Effect.fn("Environments.ready")(function* (id: Environment.ID) {
+      has: Effect.fn("Environments.has")(function* (id: Environment.ID) {
         if (id === Environment.localID) return true
-        if (Workspace.isID(id)) return yield* workspaces.connected(id)
-        return true
+        if (Workspace.isID(id)) return yield* workspaces.exists(id)
+        return yield* machines.get(id).pipe(
+          Effect.as(true),
+          Effect.catchTag("Machines.NotFound", () => Effect.succeed(false)),
+        )
+      }),
+      availability: Effect.fn("Environments.availability")(function* (id: Environment.ID) {
+        if (id === Environment.localID) return ready
+        if (Workspace.isID(id)) {
+          if (yield* workspaces.connected(id)) return ready
+          if (yield* workspaces.exists(id)) return cold
+          return { _tag: "Unavailable", error: new Workspace.NotFound({ workspaceID: id }) }
+        }
+        return yield* machines.ready(id).pipe(
+          Effect.as(ready),
+          Effect.catch((error) => Effect.succeed<Availability>({ _tag: "Unavailable", error })),
+        )
       }),
     })
   }),
@@ -68,5 +95,5 @@ const layer = Layer.effect(
 export const node = makeGlobalNode({
   service: Service,
   layer,
-  deps: [CrossSpawnSpawner.node, Machines.node, Workspace.node],
+  deps: [EnvironmentHost.node, CrossSpawnSpawner.node, Machines.node, Workspace.node],
 })

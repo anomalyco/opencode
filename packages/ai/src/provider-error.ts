@@ -18,6 +18,8 @@ const patterns = [
   /input is too long for (?:the )?(?:requested|selected) model/i,
   // OpenCode Go
   /too large for the model'?s configured input limit/i,
+  // Tencent TokenHub code 400003, which OpenCode Go passes through for Hy models.
+  /input tokens exceeds? the model'?s? context limit/i,
   // Cloudflare Workers AI reports this as HTTP 413.
   /exceeded this model context window limit/i,
   /exceeds the context window/i,
@@ -69,22 +71,22 @@ const exclusions = [
   /too many tokens(?: per day)?, please wait/i,
 ]
 
-export const isContextOverflow = (message: string) =>
+export const isContextOverflowMessage = (message: string) =>
   !exclusions.some((pattern) => pattern.test(message)) &&
   (patterns.some((pattern) => pattern.test(message)) || /^4(?:00|13)\s*(status code)?\s*\(no body\)/i.test(message))
 
 const isPayloadTooLarge = (message: string) => payloadPatterns.some((pattern) => pattern.test(message))
 
-export const isContextOverflowFailure = (failure: unknown) =>
-  failure instanceof AIError &&
-  failure.reason._tag === "InvalidRequest" &&
-  failure.reason.classification === "context-overflow"
+/** Whether a failure is an `AIError` the provider rejected because the request exceeds the model's context window. */
+export const isContextOverflow = (error: unknown) =>
+  error instanceof AIError && error.reason._tag === "InvalidRequest" && error.reason.classification === "context-overflow"
 
 /**
- * Whether a failed call may succeed when sent again: rate limits, provider-side failures, transport failures that did
- * not deliver an accepted write, and unrecognized failures. Callers decide which calls are safe to repeat.
+ * Whether a failure is an `AIError` that may succeed when sent again: rate limits, provider-side failures, transport
+ * failures that did not deliver an accepted write, and unrecognized failures. Callers decide which calls are safe to
+ * repeat.
  */
-export const isRetryable = (error: AIError) => error.isRetryable
+export const isRetryable = (error: unknown) => error instanceof AIError && error.isRetryable
 
 // OpenCode Zen reports account caps as typed 429/402 errors that are not throttles.
 const QUOTA_CODES = new Set([
@@ -237,7 +239,7 @@ export function classifyProviderFailure(input: ProviderFailure): AIError["reason
       codes.includes("request_too_large") ||
       // 429 bodies are throttles even when their wording matches an overflow phrase, e.g. Cerebras's
       // "too many tokens processed". Text matching stays on for 4xx and mid-stream errors without a status.
-      (input.status !== 429 && !codes.includes("throttlingexception") && isContextOverflow(text)))
+      (input.status !== 429 && !codes.includes("throttlingexception") && isContextOverflowMessage(text)))
   )
     return new InvalidRequestError({ ...details, classification: "context-overflow" })
   if (input.status === 413 || isPayloadTooLarge(text))
