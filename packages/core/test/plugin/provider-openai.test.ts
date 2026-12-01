@@ -4,6 +4,8 @@ import { Session } from "@opencode/core/session"
 import { OpenAIResponses } from "@opencode/ai/protocols/openai-responses"
 import { describe, expect } from "bun:test"
 import { DateTime, Effect } from "effect"
+import { HttpClient, HttpClientResponse, UrlParams } from "effect/http"
+import { TestClock } from "effect/testing"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
 import { Location } from "@opencode/core/location"
@@ -27,11 +29,37 @@ import { PluginTestLayer } from "./fixture"
 
 const it = testEffect(PluginTestLayer)
 
-const addPlugin = Effect.fn(function* () {
+// The account's live model list; 404 by default, so the models.dev list decides.
+const accountModels = (models?: readonly { slug: string; service_tiers?: { id: string }[]; visibility?: string }[]) =>
+  HttpClient.make((request) =>
+    Effect.succeed(
+      HttpClientResponse.fromWeb(
+        request,
+        models
+          ? Response.json({
+              models: models.map((model) => ({ visibility: "list", supported_in_api: true, ...model })),
+            })
+          : Response.json({}, { status: 404 }),
+      ),
+    ),
+  )
+
+const addPlugin = Effect.fn(function* (http = accountModels()) {
   const plugin = yield* Plugin.Service
   const host = yield* PluginHost.make(plugin, "test")
-  yield* OpenAIPlugin.effect(host)
+  yield* OpenAIPlugin.effect(host).pipe(Effect.provideService(HttpClient.HttpClient, http))
 })
+
+// Account lists arrive through a background load and a provider reload.
+const until = <E, R>(check: Effect.Effect<boolean, E, R>) =>
+  Effect.gen(function* () {
+    const deadline = performance.now() + 15_000
+    while (!(yield* check)) {
+      if (performance.now() > deadline) return yield* Effect.die(new Error("condition never became true within 15s"))
+      yield* TestClock.withLive(Effect.sleep("1 millis"))
+    }
+  })
+
 
 
 // A catalog whose OpenAI entry carries the given subscription model lists; `lists.current` can be swapped before a refresh.
@@ -253,7 +281,10 @@ describe("OpenAIPlugin", () => {
       const lists = { current: { "openai-codex": ["gpt-5.5", "gpt-6-sol", "gpt-6-sol-fast", "gpt-image-2"] } }
       const plugin = yield* Plugin.Service
       const host = yield* PluginHost.make(plugin, "test")
-      yield* OpenAIPlugin.effect(host).pipe(Effect.provideService(ModelsDev.Service, subscriptionCatalog(lists)))
+      yield* OpenAIPlugin.effect(host).pipe(
+        Effect.provideService(ModelsDev.Service, subscriptionCatalog(lists)),
+        Effect.provideService(HttpClient.HttpClient, accountModels()),
+      )
       const enabled = (id: string) =>
         models.get(Provider.ID.openai, Model.ID.make(id)).pipe(Effect.map((model) => required(model).enabled))
 
@@ -271,6 +302,77 @@ describe("OpenAIPlugin", () => {
       yield* drain
       expect(yield* enabled("gpt-7")).toBe(true)
       expect(yield* enabled("gpt-5.5")).toBe(false)
+    }),
+  )
+
+  it.effect("lets the account's Codex list decide its models and their speeds", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Provider.Service
+      const models = yield* Model.Service
+      const credentials = yield* Credential.Service
+      yield* catalog.transform((catalog) => {
+        catalog.update(Provider.ID.openai, (draft) => {
+          draft.package = "@opencode/ai/providers/openai"
+        })
+        for (const id of ["gpt-6-sol", "gpt-6.2-sol", "gpt-7"])
+          catalog.models.update(Provider.ID.openai, Model.ID.make(id), () => {})
+        for (const [base, mode] of [
+          ["gpt-6-sol", "fast"],
+          ["gpt-6-sol", "ultrafast"],
+          ["gpt-6.2-sol", "fast"],
+          ["gpt-6.2-sol", "ultrafast"],
+          ["gpt-6.2-sol", "pro"],
+        ])
+          catalog.models.update(Provider.ID.openai, Model.ID.make(`${base}-${mode}`), (model) => {
+            model.modelID = Model.ID.make(base)
+          })
+        catalog.models.update(Provider.ID.openai, Model.ID.make("gpt-image-2"), (model) => {
+          model.type = "image"
+        })
+      })
+      yield* credentials.create({
+        integrationID: Integration.ID.make("openai"),
+        value: Credential.OAuth.make({
+          type: "oauth",
+          methodID: Integration.MethodID.make("chatgpt-browser"),
+          access: "chatgpt-token",
+          refresh: "refresh",
+          expires: Date.now() + 60 * 60_000,
+          metadata: { accountID: "acct_123" },
+        }),
+      })
+      const requests: string[] = []
+      const listed = accountModels([
+        { slug: "gpt-6-sol" },
+        { slug: "gpt-6.2-sol", service_tiers: [{ id: "priority" }, { id: "ultrafast" }] },
+        { slug: "gpt-reserve", visibility: "hide" },
+      ])
+      yield* addPlugin(
+        HttpClient.make((request) => {
+          requests.push(`${request.url}?${UrlParams.toString(request.urlParams)} ${request.headers.authorization} ${request.headers["chatgpt-account-id"]}`)
+          return listed.execute(request)
+        }),
+      )
+      const available = models.available().pipe(
+        Effect.map((all) =>
+          all
+            .filter((model) => model.providerID === Provider.ID.openai && model.type !== "image")
+            .map((model) => String(model.id))
+            .sort()
+            .join(),
+        ),
+      )
+      // Speeds only where the account offers them, never pro, and gpt-7 isn't on the account's list.
+      yield* until(
+        available.pipe(
+          Effect.map((ids) => ids === "gpt-6-sol,gpt-6.2-sol,gpt-6.2-sol-fast,gpt-6.2-sol-ultrafast"),
+        ),
+      )
+      expect(requests[0]).toBe(
+        "https://chatgpt.com/backend-api/codex/models?client_version=99.0.0 Bearer chatgpt-token acct_123",
+      )
+      const images = (yield* models.available(["image"])).filter((model) => model.providerID === Provider.ID.openai)
+      expect(images.map((model) => model.id)).toEqual([Model.ID.make("gpt-image-2")])
     }),
   )
 
