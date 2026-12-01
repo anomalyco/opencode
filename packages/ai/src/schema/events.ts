@@ -89,7 +89,7 @@ export class Usage extends Schema.Class<Usage>("AI.Usage")({
     return Math.max(0, (usage.outputTokens ?? 0) - (usage.reasoningTokens ?? 0))
   }
 
-  static from(input: UsageInput) {
+  static override make(input: UsageInput) {
     return input instanceof Usage ? input : new Usage(input)
   }
 }
@@ -373,12 +373,12 @@ export const LLMEvent = Object.assign(llmEventTagged, {
   stepFinish: (input: WithUsage<StepFinish>) =>
     StepFinish.make({
       ...input,
-      usage: input.usage === undefined ? undefined : Usage.from(input.usage),
+      usage: input.usage === undefined ? undefined : Usage.make(input.usage),
     }),
   finish: (input: WithUsage<Finish>) =>
     Finish.make({
       ...input,
-      usage: input.usage === undefined ? undefined : Usage.from(input.usage),
+      usage: input.usage === undefined ? undefined : Usage.make(input.usage),
     }),
   raw: RawEvent.make,
   is: {

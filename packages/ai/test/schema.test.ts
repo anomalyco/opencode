@@ -7,6 +7,7 @@ import {
   AuthenticationError,
   ContentPart,
   ContentPolicyError,
+  EffortPart,
   HttpContext,
   InvalidProviderOutputError,
   InvalidRequestError,
@@ -17,6 +18,9 @@ import {
   ProviderInternalError,
   QuotaExceededError,
   RateLimitError,
+  ReasoningPart,
+  SystemPart,
+  TextPart,
   TimeoutError,
   ToolOutput,
   ToolResultValue,
@@ -51,6 +55,42 @@ describe("llm schema", () => {
     expect(ContentPart.guards.text({ type: "text", text: "hi" })).toBe(true)
     expect(ContentPart.guards.media({ type: "text", text: "hi" })).toBe(false)
   })
+
+  test("content part guards are exposed per variant under is", () => {
+    expect(ContentPart.is.text({ type: "text", text: "hi" })).toBe(true)
+    expect(ContentPart.is.toolCall({ type: "text", text: "hi" })).toBe(false)
+    expect(ContentPart.is.effort({ type: "effort", effort: "high" })).toBe(true)
+  })
+
+  test("usage make reuses usage instances", () => {
+    const usage = Usage.make({ inputTokens: 1 })
+    expect(usage).toBeInstanceOf(Usage)
+    expect(Usage.make(usage)).toBe(usage)
+  })
+
+  test("part makers accept optional fields", () => {
+    expect(TextPart.make("hi", { providerMetadata: { openai: { id: "x" } } })).toEqual({
+      type: "text",
+      text: "hi",
+      providerMetadata: { openai: { id: "x" } },
+    })
+    expect(SystemPart.make("rules", { metadata: { source: "agent" } })).toEqual({
+      type: "text",
+      text: "rules",
+      metadata: { source: "agent" },
+    })
+    expect(ReasoningPart.make("think", { encrypted: "abc" })).toEqual({
+      type: "reasoning",
+      text: "think",
+      encrypted: "abc",
+    })
+    expect(EffortPart.make({ effort: "high", previous: "low" })).toEqual({
+      type: "effort",
+      effort: "high",
+      previous: "low",
+    })
+    expect(EffortPart.make()).toEqual({ type: "effort" })
+  })
 })
 
 describe("ToolResultValue", () => {
@@ -68,14 +108,20 @@ describe("ToolResultValue", () => {
 
     for (const item of cases) {
       expect(Schema.is(ToolResultValue)(item.value)).toBe(item.expected)
-      expect(ToolResultValue.is(item.value)).toBe(item.expected)
     }
   })
 
+  test("exposes per-variant guards under is", () => {
+    expect(ToolResultValue.is.json({ type: "json", value: { ok: true } })).toBe(true)
+    expect(ToolResultValue.is.text({ type: "json", value: { ok: true } })).toBe(false)
+    expect(ToolResultValue.is.content({ type: "content", value: [{ type: "text", text: "done" }] })).toBe(true)
+    expect(ToolResultValue.is.error({ type: "error", value: "failed" })).toBe(true)
+  })
+
   test("accepts canonical results with extra fields", () => {
-    expect(ToolResultValue.is({ type: "json", value: { ok: true }, metadata: { source: "tool" } })).toBe(true)
+    expect(Schema.is(ToolResultValue)({ type: "json", value: { ok: true }, metadata: { source: "tool" } })).toBe(true)
     expect(
-      ToolResultValue.is({
+      Schema.is(ToolResultValue)({
         type: "content",
         value: [{ type: "file", uri: "https://example.test/result.txt", mime: "text/plain", checksum: "abc" }],
         metadata: { source: "tool" },
