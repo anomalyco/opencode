@@ -3,9 +3,10 @@ import { Effect, Schema } from "effect"
 import { HttpClientRequest } from "effect/http"
 import { ai, LLMEvent, Message } from "../../src/effect.js"
 import { Google } from "../../src/providers.js"
-import { LLMClient, RequestExecutor } from "../../src/route.js"
+import { RequestExecutor } from "../../src/route.js"
 import { recordedTests } from "../recorded-test.js"
 import { weatherTool } from "../recorded-scenarios.js"
+import { generateResponse } from "../lib/response.js"
 
 const model = Google.configure({ apiKey: process.env.GEMINI_API_KEY ?? "fixture" }).interactions("gemini-3.8-flash")
 const recorded = recordedTests({
@@ -19,7 +20,7 @@ const InteractionMetadata = Schema.Struct({ interactionId: Schema.String })
 describe("Google Interactions recorded", () => {
   recorded.effect("streams text and reports usage", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({
           model,
           prompt: "Reply with exactly one word: hello",
@@ -42,7 +43,7 @@ describe("Google Interactions recorded", () => {
     "streams reasoning and retains thought signatures",
     () =>
       Effect.gen(function* () {
-        const response = yield* LLMClient.generate(
+        const response = yield* generateResponse(
           ai.request({
             model,
             prompt:
@@ -80,7 +81,7 @@ describe("Google Interactions recorded", () => {
           maxTokens: 2048,
           providerOptions: { thinkingLevel: "low", thinkingSummaries: "auto" },
         })
-        const first = yield* LLMClient.generate(request)
+        const first = yield* generateResponse(request)
 
         expect(first.toolCalls).toHaveLength(1)
         expect(first.events.some(LLMEvent.is.toolInputDelta)).toBe(true)
@@ -90,7 +91,7 @@ describe("Google Interactions recorded", () => {
         expect(call.name).toBe(weatherTool.name)
         expect(call.input).toEqual({ city: "Paris" })
         expect(call.providerMetadata?.google).toHaveProperty("interactionSignature")
-        const second = yield* LLMClient.generate(
+        const second = yield* generateResponse(
           ai.request({
             model,
             system: request.system,
@@ -127,7 +128,7 @@ describe("Google Interactions recorded", () => {
           maxTokens: 2048,
           providerOptions: { thinkingLevel: "low", store: true },
         })
-        const first = yield* LLMClient.generate(request)
+        const first = yield* generateResponse(request)
         const metadata = yield* Schema.decodeUnknownEffect(InteractionMetadata)(
           first.events.find(LLMEvent.is.finish)?.providerMetadata?.google,
         )
@@ -144,7 +145,7 @@ describe("Google Interactions recorded", () => {
           expect(first.toolCalls).toHaveLength(1)
           const call = first.toolCalls[0]
           if (!call) throw new Error("Missing recorded weather tool call")
-          const second = yield* LLMClient.generate(
+          const second = yield* generateResponse(
             ai.request({
               model,
               system: request.system,

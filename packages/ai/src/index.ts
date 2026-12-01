@@ -19,10 +19,10 @@ import {
   AIError,
   InvalidRequestError,
   LanguageModel,
+  type AssistantMessage,
   type CompactionCheckpointResponse,
   type CompactionResponse,
   type LLMEvent,
-  type LLMResponse,
 } from "./schema/index.js"
 import type {
   LoopObjectEvent,
@@ -147,7 +147,7 @@ export const make = (options: Options = {}) => {
   function generate<const Model extends LanguageModel>(
     input: LLMRequestInput<Model>,
     options?: PromiseOptions<StreamOptions>,
-  ): Promise<LLMResponse>
+  ): Promise<AssistantMessage>
   // `run` and `iterate` apply `middleware` around the whole call, so the LLM call gets none of its own.
   function generate(
     input: LLMRequestInput & { readonly schema?: OutputSchema },

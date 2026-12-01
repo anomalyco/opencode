@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Effect, Layer, Schema } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { AIError, LLMEvent, Media } from "../src/effect.js"
+import { AIError, LLMEvent, Media, Message } from "../src/effect.js"
 import { SpeechEvent, TranscriptionEvent } from "../src/experimental.js"
 import { RequestExecutor } from "../src/route.js"
 import { AI } from "../src/index.js"
@@ -140,8 +140,10 @@ describe("AI promise client", () => {
 
     const request = ai.request({ model: openai.chat("gpt-4o-mini"), prompt: "Say hello." })
     const text = await ai.generate(request)
-    expect(text.text).toBe("Hello world")
-    expect((await ai.generate({ model: openai.chat("gpt-4o-mini"), prompt: "Say hello." })).text).toBe("Hello world")
+    expect(Message.text(text)).toBe("Hello world")
+    expect(Message.text(await ai.generate({ model: openai.chat("gpt-4o-mini"), prompt: "Say hello." }))).toBe(
+      "Hello world",
+    )
 
     const image = await ai.image.generate({ model: openai.image("gpt-image-2"), prompt: "A lighthouse" })
     expect(image.images[0]).toBeInstanceOf(Media.Asset)
@@ -244,7 +246,7 @@ describe("AI promise client", () => {
     }
     const request = { model: openai.chat("gpt-4o-mini"), prompt: "Say hello." }
 
-    expect((await ai.generate(request, options)).text).toBe("Hello world")
+    expect(Message.text(await ai.generate(request, options))).toBe("Hello world")
     await Array.fromAsync(ai.stream(request, options))
     await Array.fromAsync(ai.loop({ ...request, tools: [] }, options))
     expect(seen).toEqual(Array(3).fill("https://openai.test/v1/chat/completions"))
@@ -543,7 +545,8 @@ describe("AI promise client", () => {
 
     const streamed = await ai.collect(ai.stream({ model, prompt: "Read the file." }))
     expect(streamed.steps).toHaveLength(1)
-    expect(streamed.messages).toEqual([streamed.steps[0].message])
+    expect(streamed.messages).toHaveLength(1)
+    expect(streamed.messages[0]).toMatchObject({ role: "assistant", content: streamed.steps[0].content })
     expect(streamed.finish.reason).toBe("tool-calls")
     await ai.dispose()
   })

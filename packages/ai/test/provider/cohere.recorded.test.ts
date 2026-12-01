@@ -2,9 +2,9 @@ import { expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, LLMEvent, SystemPart } from "../../src/effect.js"
 import { Cohere } from "../../src/providers/cohere.js"
-import { LLMClient } from "../../src/route.js"
 import { expectWeatherToolLoop, goldenWeatherToolLoopRequest, runWeatherToolLoop } from "../recorded-scenarios.js"
 import { recordedTests } from "../recorded-test.js"
+import { generateResponse } from "../lib/response.js"
 
 const recorded = recordedTests({ prefix: "cohere", provider: "cohere", requires: ["COHERE_API_KEY"] })
 const cohere = Cohere.configure({ apiKey: process.env.COHERE_API_KEY ?? "fixture" })
@@ -13,7 +13,7 @@ recorded.effect(
   "streams native text and usage",
   () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({
           model: cohere.model("command-a-03-2025"),
           prompt: "Reply exactly: OK",
@@ -33,7 +33,7 @@ recorded.effect(
   "streams native thinking with a budget",
   () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({
           model: cohere.model("command-a-reasoning-08-2025"),
           prompt: "What is 17 times 23? Answer briefly.",
@@ -75,7 +75,7 @@ recorded.effect(
   "streams compatible chat reasoning",
   () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({
           model: cohere.chat("command-a-reasoning-08-2025"),
           prompt: "What is 17 times 23? Answer briefly.",

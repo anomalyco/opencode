@@ -3,7 +3,7 @@ import {
   AIError,
   AssistantMessage,
   InvalidProviderOutputError,
-  LLMResponse,
+  type LLMResponse,
   ResponseFold,
   Message,
   Usage,
@@ -114,8 +114,8 @@ export const addUsage = (total: Usage | undefined, step: Usage | undefined) => {
 export interface Collected {
   /** Text of the final step. */
   readonly text: string
-  /** One response per model call, in order. */
-  readonly steps: ReadonlyArray<LLMResponse>
+  /** One assistant message per model call, in order, each with its call's `usage` and `finish`. */
+  readonly steps: ReadonlyArray<AssistantMessage>
   /** Each step's assistant message followed by its tool results, ready to append to the request's messages. */
   readonly messages: ReadonlyArray<Message>
   /** Usage from the terminal `finish`, summed across steps for a loop. */
@@ -138,7 +138,7 @@ export function collect<E, R>(
   events: Stream.Stream<LLMEvent, E, R>,
 ): Effect.Effect<Collected & { readonly object?: unknown }, E | AIError, R> {
   return Effect.suspend(() => {
-    const steps: LLMResponse[] = []
+    const steps: AssistantMessage[] = []
     const messages: Message[] = []
     let step = ResponseFold.empty()
     // Only `loop` emits step events. Between a `step-finish` and the next `step-start`, tool results come from the
@@ -149,14 +149,8 @@ export function collect<E, R>(
     let invalid: ReadonlyArray<ToolCallPart> = []
     let finish: Finish | undefined
     const close = (finish: FinishDetails, usage: Usage | undefined) => {
-      const response = new LLMResponse({
-        message: step.message,
-        events: step.events,
-        usage: usage ?? step.usage,
-        finish,
-      })
-      steps.push(response)
-      assistant = messages.push(response.message) - 1
+      steps.push(ResponseFold.result(step.message, usage ?? step.usage, finish))
+      assistant = messages.push(step.message) - 1
       invalid = step.events.filter(LLMEvent.is.toolInputError).map(invalidCall)
       step = ResponseFold.empty()
     }
@@ -199,8 +193,9 @@ export function collect<E, R>(
               }),
             }),
           )
+        const last = steps.at(-1)
         const result = {
-          text: steps.at(-1)?.text ?? "",
+          text: last === undefined ? "" : Message.text(last),
           steps,
           messages,
           usage: finish.usage,

@@ -1,6 +1,7 @@
 import { Effect, Schema, Stream } from "effect"
 import {
   ai,
+  type AssistantMessage,
   type Finish,
   type LanguageModel,
   type LanguageModelProviderOptions,
@@ -61,7 +62,7 @@ const generatedObject = ai.generate({
 })
 type StructuredOutputRequirements = Assert<Equal<Requirements<typeof generatedObject>, LLMClientService>>
 type StructuredOutputValue = Assert<Equal<Success<typeof generatedObject>["object"], { readonly answer: string }>>
-type StructuredOutputText = Assert<Equal<Success<typeof generatedObject>["text"], string>>
+type StructuredOutputContent = Assert<Equal<Success<typeof generatedObject>["content"], AssistantMessage["content"]>>
 
 const generatedDynamicObject = ai.generate({
   model,
@@ -100,7 +101,7 @@ void (true satisfies InputStreamRequirements)
 void (true satisfies StructuredOutputRequirements)
 void (true satisfies GenerateDynamicObjectRequirements)
 void (true satisfies StructuredOutputValue)
-void (true satisfies StructuredOutputText)
+void (true satisfies StructuredOutputContent)
 void (true satisfies GenerateDynamicObjectValue)
 void (true satisfies StreamObjectValue)
 void (true satisfies LoopObjectValue)

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Schema, Stream } from "effect"
-import { ai, LLMEvent } from "../src/effect.js"
+import { ai, LLMEvent, Message } from "../src/effect.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
 import { Auth } from "../src/route.js"
 import { toDefinitions, tool } from "../src/tool.js"
@@ -92,7 +92,7 @@ describe("ai.generate with schema", () => {
         .pipe(Effect.provide(layer))
 
       expect(response.object).toEqual({ city: "Paris", temp: 22 })
-      expect(response.toolCalls).toHaveLength(1)
+      expect(Message.toolCalls(response)).toHaveLength(1)
       expect(bodies).toHaveLength(1)
       expect(bodies[0].tool_choice).toEqual({ type: "function", function: { name: "generate_object" } })
       const tool = bodies[0].tools?.[0]
@@ -192,7 +192,7 @@ describe("ai.generate with schema", () => {
         .pipe(Effect.provide(layer), Effect.flip)
 
       expect(error.message).toContain("schema decode failed")
-      expect(error.partial?.toolCalls[0]?.input).toEqual({ value: "not-a-number" })
+      expect(error.partial && Message.toolCalls(error.partial)[0]?.input).toEqual({ value: "not-a-number" })
     }),
   )
 })
@@ -218,7 +218,7 @@ describe("schema on ai.stream and ai.loop", () => {
 
       expect(error.message).toContain("output hit the token limit")
       expect(error.message).not.toContain("schema decode failed")
-      expect(error.partial?.toolCalls[0]?.name).toBe("generate_object")
+      expect(error.partial && Message.toolCalls(error.partial)[0]?.name).toBe("generate_object")
     }),
   )
 

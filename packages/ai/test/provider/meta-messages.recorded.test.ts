@@ -2,9 +2,9 @@ import { expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, LLMEvent, Message, ToolChoice, ToolDefinition } from "../../src/effect.js"
 import { Meta } from "../../src/providers/meta.js"
-import { LLMClient } from "../../src/route.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
+import { generateResponse } from "../lib/response.js"
 
 const model = Meta.configure({ apiKey: process.env.META_API_KEY ?? "fixture" }).messages("muse-spark-1.3")
 const recorded = recordedTests({
@@ -41,7 +41,7 @@ for (const mode of ["adaptive", "enabled"] as const) {
           output_config: { effort: "low" },
         })
         if (mode === "enabled") expect(compiled.body.thinking.budget_tokens).toBe(1024)
-        const response = yield* LLMClient.generate(request)
+        const response = yield* generateResponse(request)
         expect(response.text.replaceAll(",", "").trim()).toBe("37887")
         expect(response.finish.reason).toBe("stop")
         expect(response.events.some(LLMEvent.is.textDelta)).toBe(true)
@@ -82,7 +82,7 @@ recorded.effect.with(
       })
       const compiled = yield* compileRequest(request)
       expect(compiled.body.tool_choice).toEqual({ type: "auto" })
-      const first = yield* LLMClient.generate(request)
+      const first = yield* generateResponse(request)
       expect(first.finish.reason).toBe("tool-calls")
       expect(first.toolCalls).toHaveLength(1)
       expect(first.toolCalls[0]).toMatchObject({ name: "lookup_weather", input: { city: "Paris" } })
@@ -112,7 +112,7 @@ recorded.effect.with(
         { type: "tool_result", tool_use_id: first.toolCalls[0]?.id, content: '{"condition":"sunny"}' },
       ])
       expect(replay.body.tool_choice).toEqual({ type: "none" })
-      const second = yield* LLMClient.generate(next)
+      const second = yield* generateResponse(next)
       expect(second.text.toLowerCase()).toContain("sunny")
       expect(second.toolCalls).toHaveLength(0)
       expect(second.finish.reason).toBe("stop")

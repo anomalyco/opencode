@@ -2,7 +2,7 @@ import { Schema } from "effect"
 import { NonNegativeInt } from "@opencode/schema"
 import { Tool } from "@opencode/schema/tool"
 import { ProviderID, RouteID } from "./ids.js"
-import type { LLMResponse } from "./events.js"
+import type { AssistantMessage } from "./messages.js"
 import { awsErrorType, providerCodes } from "../utils/provider-codes.js"
 
 export const ProviderFailureClassification = Schema.Literals(["context-overflow", "payload-too-large"])
@@ -157,8 +157,11 @@ export class AIError extends Schema.TaggedError<AIError>()("AI.Error", {
   reason: AIErrorReason,
 }) {
   override readonly cause = this.reason
-  /** Output that arrived before `generate` (including its `schema` decode) or a `loop` step failed. Not in the schema, so encoding omits it. */
-  readonly partial?: LLMResponse
+  /**
+   * The assistant message that arrived before `generate` (including its `schema` decode) or a `loop` step failed,
+   * with its `usage` and `finish`. Not in the schema, so encoding omits it.
+   */
+  readonly partial?: AssistantMessage
 
   constructor(props: Pick<AIError, "reason" | "partial">) {
     super({ reason: props.reason })
@@ -243,7 +246,7 @@ export class AIError extends Schema.TaggedError<AIError>()("AI.Error", {
 }
 
 /** Return `error` with `partial` attached, or unchanged when there is no partial output. */
-export const withPartial = (error: AIError, partial: LLMResponse | undefined) =>
+export const withPartial = (error: AIError, partial: AssistantMessage | undefined) =>
   partial === undefined ? error : new AIError({ reason: error.reason, partial })
 
 /**

@@ -11,12 +11,12 @@ import * as OpenAICompatibleResponses from "../../src/providers/openai-compatibl
 import * as OpenRouter from "../../src/providers/openrouter.js"
 import * as Venice from "../../src/providers/venice.js"
 import * as VercelAIGateway from "../../src/providers/vercel-ai-gateway.js"
-import { LLMClient } from "../../src/route.js"
 import { compileRequest } from "../../src/route/client.js"
 import { tool } from "../../src/tool.js"
 import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { generateResponse } from "../lib/response.js"
 
 const GRAMMAR = 'start: "ZZ" /[0-9]{3}/'
 
@@ -153,7 +153,7 @@ describe("freeform tools", () => {
   it.effect("streams Responses custom calls as JSON argument deltas", () =>
     Effect.gen(function* () {
       const item = { type: "custom_tool_call", id: "ctc_1", call_id: "call_1", name: "run", input: "" }
-      const response = yield* LLMClient.generate(ai.request({ model: responses, prompt: "Run it.", tools: lark })).pipe(
+      const response = yield* generateResponse(ai.request({ model: responses, prompt: "Run it.", tools: lark })).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -195,7 +195,7 @@ describe("freeform tools", () => {
   it.effect("parses a Responses custom call that arrives only when done", () =>
     Effect.gen(function* () {
       const item = { type: "custom_tool_call", id: "ctc_1", call_id: "call_1", name: "run", input: "ZZ123" }
-      const response = yield* LLMClient.generate(ai.request({ model: responses, prompt: "Run it.", tools: lark })).pipe(
+      const response = yield* generateResponse(ai.request({ model: responses, prompt: "Run it.", tools: lark })).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -217,7 +217,7 @@ describe("freeform tools", () => {
         id: "chatcmpl_1",
         choices: [{ index: 0, delta: { tool_calls: [{ index: 0, ...call }] }, finish_reason: finish }],
       })
-      const response = yield* LLMClient.generate(ai.request({ model: chat, prompt: "Run it.", tools: lark })).pipe(
+      const response = yield* generateResponse(ai.request({ model: chat, prompt: "Run it.", tools: lark })).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -333,7 +333,7 @@ describe("freeform tools", () => {
   const INPUT = { code: "await build()", background: true, timeout: 5 }
   const item = { type: "custom_tool_call", id: "ctc_1", call_id: "call_1", name: "run", input: "" }
   const generate = (events: ReadonlyArray<unknown>, model: LanguageModel = responses) =>
-    LLMClient.generate(ai.request({ model, prompt: "Run it.", tools: optionsTool })).pipe(
+    generateResponse(ai.request({ model, prompt: "Run it.", tools: optionsTool })).pipe(
       Effect.provide(fixedResponse(sseEvents(...events))),
     )
 

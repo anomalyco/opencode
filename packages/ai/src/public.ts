@@ -69,7 +69,6 @@ export {
   MediaEvent,
   RawEvent,
   LLMEvent,
-  LLMResponse,
   HttpContext,
   HttpRateLimitDetails,
   InvalidRequestError,

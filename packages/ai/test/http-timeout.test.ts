@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Deferred, Effect, Fiber, Layer, Redacted, Stream } from "effect"
 import * as TestClock from "effect/testing/TestClock"
-import { AI, ai, type AIError, Media } from "../src/effect.js"
+import { AI, ai, type AIError, Media, Message } from "../src/effect.js"
 import { Realtime } from "../src/experimental.js"
 import { LLMClient, mergeTransport, RequestExecutor } from "../src/route.js"
 import { AssemblyAI, BytePlus, OpenAI } from "../src/providers.js"
@@ -111,7 +111,7 @@ describe("HTTP transport timeouts", () => {
       yield* TestClock.adjust("10 minutes")
       const response = yield* Fiber.join(fiber)
 
-      expect(response.text).toBe("Hi")
+      expect(Message.text(response)).toBe("Hi")
     }),
   )
 
@@ -127,7 +127,7 @@ describe("HTTP transport timeouts", () => {
       server.resume()
       const response = yield* Fiber.join(fiber)
 
-      expect(response.text).toBe("Hi")
+      expect(Message.text(response)).toBe("Hi")
     }),
   )
 
