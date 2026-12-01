@@ -430,7 +430,10 @@ function unsupported(status: number, message: string, retryAfter: number) {
 }
 
 function describe(status: number, message: string, body: string, retryAfter: number) {
-  if (status === 400) return
+  if (status === 400)
+    return /location is not supported|not available in your current location/i.test(message)
+      ? "Gemini API access isn't available in your region. See https://ai.google.dev/gemini-api/docs/available-regions."
+      : undefined
   if (status === 429) {
     // A neutral message, so wording such as "quota exceeded" can't make OpenCode treat it as a quota error.
     if (!/today's .*limit|per day|daily limit/i.test(message))

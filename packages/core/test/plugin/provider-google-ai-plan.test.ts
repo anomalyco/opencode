@@ -347,6 +347,12 @@ it.effect("rewrites plan errors and daily limits into Google's copy, and keeps p
       expect(unsupported.body).toContain("isn't available on the Google AI Ultra plan")
       expect(unsupported.body).not.toContain("one.google.com")
     }
+    const region = yield* respond(
+      Response.json({ error: { message: "User location is not supported for the API use." } }, { status: 400 }),
+    )
+    expect(region.status).toBe(402)
+    expect(region.body).toContain("isn't available in your region")
+
     const otherBadRequest = yield* respond(
       Response.json({ error: { message: "Invalid JSON payload." } }, { status: 400 }),
     )
@@ -430,6 +436,10 @@ it.effect("lists the plan models with Hydrogen first, whatever the catalog's ord
     yield* providers.transform((editor) => {
       for (const id of ["gemini-4-neon", "gemini-2.5-pro", "gemini-4-hydrogen", "gemini-4-carbon"])
         editor.models.update(Provider.ID.make("google"), Model.ID.make(id), () => {})
+      // OpenCode titles sessions with the provider's Flash-Lite model, picked by family (Model.small).
+      editor.models.update(Provider.ID.make("google"), Model.ID.make("gemini-3.5-flash-lite"), (model) => {
+        model.family = Model.Family.make("gemini-flash-lite")
+      })
     })
     const plugin = yield* Plugin.Service
     yield* GoogleAIPlanPlugin.effect(yield* PluginHost.make(plugin, "test")).pipe(
@@ -440,6 +450,10 @@ it.effect("lists the plan models with Hydrogen first, whatever the catalog's ord
       "gemini-4-hydrogen",
       "gemini-4-neon",
       "gemini-4-carbon",
+      "gemini-3.5-flash-lite",
     ])
+    expect(plan?.models.get(Model.ID.make("gemini-3.5-flash-lite"))?.family).toBe(
+      Model.Family.make("gemini-flash-lite"),
+    )
   }),
 )
