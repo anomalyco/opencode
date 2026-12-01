@@ -867,7 +867,7 @@ export function createNextTimelineRowRenderer(input: {
     </div>
   )
 
-  function Notice(props: { messageID: string; grouped?: boolean }) {
+  function Notice(props: { messageID: string; alongside?: string; from?: string; grouped?: boolean }) {
     const inset = () => (props.grouped ? "" : padding())
     const message = createMemo(() => input.projection.messageByID().get(props.messageID))
 
@@ -891,35 +891,49 @@ export function createNextTimelineRowRenderer(input: {
       return value?.type === "location-switched" ? value : undefined
     })
 
-    // Switching the agent or the model changes who answers next, so both draw as the same separator.
+    // Switching the agent or the model changes who answers next, so both draw as the same separator. Switching both
+    // before one prompt draws one, naming the agent and then the model the next turn runs with. After several model
+    // switches, the change is the one since the first of them.
     const switched = createMemo(() => {
-      const value = message()
+      const messages = [message(), props.alongside ? input.projection.messageByID().get(props.alongside) : undefined]
+      const agent = messages.find((value) => value?.type === "agent-switched")
+      const model = messages.find((value) => value?.type === "model-switched")
 
-      if (value?.type === "agent-switched")
+      const lead =
+        agent?.type === "agent-switched"
+          ? i18n.t("ui.timeline.notice.agentSwitched", { agent: capitalizeAgent(agent.agent) })
+          : undefined
+
+      if (model?.type !== "model-switched")
+        return lead ? { label: lead, lead: undefined, providerID: undefined, variant: undefined } : undefined
+      const match = data.store.provider?.all?.get(model.model.providerID)
+      const info = match?.models?.[model.model.id]
+
+      if (lead)
         return {
-          label: i18n.t("ui.timeline.notice.agentSwitched", { agent: capitalizeAgent(value.agent) }),
-          providerID: undefined,
-          variant: undefined,
+          lead,
+          label: info?.name ?? model.model.id,
+          providerID: model.model.providerID,
+          variant: model.model.variant,
         }
-
-      if (value?.type !== "model-switched") return undefined
-      const match = data.store.provider?.all?.get(value.model.providerID)
-      const variantOnly = value.previous?.providerID === value.model.providerID && value.previous.id === value.model.id
-      const variant = value.model.variant ?? "default"
+      const start = props.from ? input.projection.messageByID().get(props.from) : model
+      const previous = start?.type === "model-switched" ? start.previous : undefined
+      const variantOnly = previous?.providerID === model.model.providerID && previous.id === model.model.id
+      const variant = model.model.variant ?? "default"
 
       // A model's faster and slower speeds are models of their own ("gpt-5.5-fast"), so moving between them is a
       // change of speed.
-      const info = match?.models?.[value.model.id]
-      const before = value.previous?.providerID === value.model.providerID && match?.models?.[value.previous.id]
+      const before = previous?.providerID === model.model.providerID && match?.models?.[previous.id]
 
       if (
         info &&
         before &&
         !variantOnly &&
-        (before.speed?.base ?? value.previous?.id) === (info.speed?.base ?? value.model.id)
+        (before.speed?.base ?? previous?.id) === (info.speed?.base ?? model.model.id)
       )
         return {
-          providerID: value.model.providerID,
+          lead: undefined,
+          providerID: model.model.providerID,
           variant: undefined,
           label: info.speed
             ? i18n.t("ui.sessionTimeline.notice.speedSwitched", { speed: info.speed.id })
@@ -927,14 +941,15 @@ export function createNextTimelineRowRenderer(input: {
         }
 
       return {
-        providerID: value.model.providerID,
-        variant: variantOnly ? undefined : value.model.variant,
+        lead: undefined,
+        providerID: model.model.providerID,
+        variant: variantOnly ? undefined : model.model.variant,
         label: variantOnly
           ? variant === "default"
             ? i18n.t("ui.sessionTimeline.notice.variantDefault")
             : i18n.t("ui.sessionTimeline.notice.variantSwitched", { variant })
           : i18n.t("ui.sessionTimeline.notice.modelSwitched", {
-              model: match?.models?.[value.model.id]?.name ?? value.model.id,
+              model: info?.name ?? model.model.id,
             }),
       }
     })
@@ -1106,7 +1121,12 @@ export function createNextTimelineRowRenderer(input: {
             >
               {(switched) => (
                 <div data-slot="session-timeline-notice" data-type={message()?.type} class={`w-full ${inset()}`}>
-                  <Separator label={switched().label} providerID={switched().providerID} variant={switched().variant} />
+                  <Separator
+                    lead={switched().lead}
+                    label={switched().label}
+                    providerID={switched().providerID}
+                    variant={switched().variant}
+                  />
                 </div>
               )}
             </Show>
@@ -1348,7 +1368,7 @@ export function createNextTimelineRowRenderer(input: {
 
       return (
         <Frame row={current()}>
-          <Notice messageID={current().messageID} />
+          <Notice messageID={current().messageID} alongside={current().alongside} from={current().from} />
         </Frame>
       )
     }
