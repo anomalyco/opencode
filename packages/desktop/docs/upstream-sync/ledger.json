@@ -2,12 +2,12 @@
   "generated_at": "2026-12-01",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "fc18f0a280e3dc94f1d183a05154d8f54cf2cd4f",
+  "upstream_head": "2c17863be2f7034f7c728e12666b49884c70c040",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "0f4694fea3",
-  "post_1114_commit_count": 1020,
-  "post_1114_in_ledger": 369,
+  "rune_desktop_head": "829216808c",
+  "post_1114_commit_count": 1021,
+  "post_1114_in_ledger": 370,
   "post_1114_skipped": 651,
   "post_1114_skipped_breakdown": {
     "test-only": 45,
@@ -18,13 +18,13 @@
     "server-core-ai-codemode-internal": 392
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 390,
+  "total_ledger_rows": 391,
   "status_counts": {
     "have it": 287,
     "not applicable": 101,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 0
+    "missing": 1
   },
   "rows": [
     {
@@ -9940,6 +9940,45 @@
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-370",
+      "window": "post-1120",
+      "pr": 67515,
+      "sha": "2c17863be2",
+      "title": "feat(session-ui): gate flattened Code Mode timeline behind New Code Mode timeline experiment",
+      "merged": "2026-12-01",
+      "packages": [
+        "app",
+        "session-ui"
+      ],
+      "main_files": [
+        "packages/app/src/settings/experimental/experimental.tsx",
+        "packages/app/src/settings/model.tsx",
+        "packages/session-ui/src/timeline-next/projection.ts",
+        "packages/session-ui/src/timeline-next/row.tsx",
+        "packages/session-ui/src/timeline-next/timeline-next.css",
+        "packages/session-ui/src/timeline-next/tools/script.tsx",
+        "packages/session-ui/src/timeline-next/tools/tool-display.tsx"
+      ],
+      "summary": "Adds the Experimental 'New Code Mode timeline' toggle (newCodeModeTimeline, default false) that flattens Code Mode execute scripts into native timeline rows even under full_codemode (keeping script file diff cards and edit deduplication), adds hover-only </> ExecuteDetails actions on flattened rows, and tightens open context-group spacing to 12 px.",
+      "size": "L",
+      "status": "missing",
+      "rune_files": [
+        "crates/opencode-i18n/locales/official/en.json",
+        "features/settings/src/{lib,prefs,pages/experimental,search/mod}.rs",
+        "crates/session-view/src/{lib,traits}.rs",
+        "crates/session-view/src/turns/{codemode,mod,view}.rs",
+        "crates/session-view/src/tools/{details,mod,codemode,error}.rs",
+        "crates/session-view/src/timeline/{span,projection,group_hash,mod}.rs",
+        "apps/desktop/src/shell/view/session/host.rs",
+        "apps/desktop/src/stories/timeline/tool_group.rs"
+      ],
+      "status_evidence": "Open PR #2012 ports newCodeModeTimeline setting/UI/search/i18n, TimelineHost::flatten_code_mode, projection/folding/memo gating, 12 pt uniform group spacing, hover </> ExecuteDetails actions across flattened tool rows, and --scene codemode-flattened-experiment; awaiting CI and merge.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM",
+      "open_pr_note": "open PR #2012"
     }
   ],
   "browser_security_review": {

@@ -1,9 +1,9 @@
 # Upstream Sync Ledger: `anomalyco/opencode` -> `anomalyco/opencode-rune`
 
 - **Updated:** 2026-12-01
-- **Upstream `origin/dev` audited:** `f6e0c2d083` -> `fc18f0a280` (**1020** post-14 Nov commits: **369** in ledger + **651** skipped) plus **15** pre-14 Nov carry-over rows (`3751be8138..f6e0c2d083`) and 6 owner-split sub-rows of `UP-095`.
-- **`opencode-rune` `origin/dev` checked:** `0f4694fea3`.
-- **Total ledger rows:** **390** - **287** have it, **101** not applicable, **1** differs on purpose, **1** partly, **0** missing.
+- **Upstream `origin/dev` audited:** `f6e0c2d083` -> `2c17863be2` (**1021** post-14 Nov commits: **370** in ledger + **651** skipped) plus **15** pre-14 Nov carry-over rows (`3751be8138..f6e0c2d083`) and 6 owner-split sub-rows of `UP-095`.
+- **`opencode-rune` `origin/dev` checked:** `829216808c`.
+- **Total ledger rows:** **391** - **287** have it, **101** not applicable, **1** differs on purpose, **1** partly, **1** missing.
 - **Machine-readable twin:** `docs/upstream-sync/ledger.json` (generated together; identical rows).
 - **Status vs. Reviewed:** a row is **have it** only when its code is merged on `dev`; security-review tracking for browser rows lives in the separate **Reviewed** column.
 - **Open PR note column:** informational only (lists unmerged open PRs on `anomalyco/opencode-rune` that touch the same upstream PR; does not change row status).
@@ -27,8 +27,8 @@
 | **SCREENS-A** | 0 | 0 | 0 | _done_ |
 | **SCREENS-B** | 0 | 0 | 0 | _done_ |
 | **UPDATER** | 0 | 0 | 0 | _done_ |
-| **UPSTREAM** | 0 | 0 | 0 | _done_ |
-| **Total** | **0** | **1** | **1** | |
+| **UPSTREAM** | 1 | 0 | 1 | `UP-370` |
+| **Total** | **1** | **1** | **2** | |
 
 ## Browser Security Review Status (Tracked Separately in `Reviewed` Column)
 
@@ -436,3 +436,4 @@
 | UP-367 | #67499 (`0389cad1b3`)<br>feat(app): close pinned tabs from their right-click menu | 2026-12-01 | **app**<br>`packages/app/src/shell/titlebar/pinned-area.tsx` | Adds a separator and Close tab item calling pins.close(props.pin) to the pinned session right-click menu. | XS | **have it** | `apps/desktop/src/shell/view/sidebar/pinned_area.rs` | PR #1991 (`7014d216e5`) adds separator + common.closeTab calling pins::close in open_pin_menu for vertical and horizontal pinned tabs. | none | none | UPSTREAM | |
 | UP-368 | #64180 (`43a85e81ee`)<br>refactor(desktop): simplify deep links and open sessions by id | 2026-12-01 | **app, desktop**<br>`packages/app/src/shell/deep-links/{machine.ts,deep-links.tsx}` | Simplifies deep links and adds `session/<id>` links that bypass confirmation, wait for tab hydration, and probe own server then listed servers to open the session. | M | **have it** | `apps/desktop/src/workspace/system/deep_links/{mod,dialog,parse}.rs`, `apps/desktop/src/kernel.rs` | PR #1999 (`2560b09779`) ports `session/<id>` deep links, restore-hydration gating, sequential cross-server `SessionLookups`, and `--scene deep-link-session`. | none | none | UPSTREAM | |
 | UP-369 | #67505 (`fc18f0a280`)<br>fix(session-ui): show browser note selectors instead of repeating 'Browser annotation' | 2026-12-01 | **app, session-ui**<br>`packages/session-ui/src/message/{comment-card.tsx,user-message-quotes.tsx}` | Shows the browser note selector as the card subtitle when commented and heading when uncommented, updates the card tooltip, and drops the repeated subtitle from inline user-message note references. | S | **have it** | `crates/session-view/src/{user_parts,user_quotes}.rs`, `apps/desktop/src/surfaces/browser/scene.rs` | PR #2005 (`0f4694fea3`) updates `note_card`, removes duplicate subtitle in `user_quotes::note`, and adds `--scene browser-note-cards`. | none | none | UPSTREAM | |
+| UP-370 | #67515 (`2c17863be2`)<br>feat(session-ui): gate flattened Code Mode timeline behind New Code Mode timeline experiment | 2026-12-01 | **app, session-ui**<br>`packages/app/src/settings/experimental/experimental.tsx`, `packages/session-ui/src/timeline-next/{projection.ts,row.tsx,timeline-next.css,tools/*}` | Adds Experimental `New Code Mode timeline` toggle (`newCodeModeTimeline`, default false) flattening scripts under `full_codemode` with hover `</>` `ExecuteDetails` actions and 12 px open-group spacing. | L | **missing** | `features/settings/src/*`, `crates/session-view/src/{turns,tools,timeline}/*`, `apps/desktop/src/shell/view/session/host.rs` | Open PR #2012 ports toggle, flattening projection, hover `</>` actions, 12 pt group gap, and `--scene codemode-flattened-experiment`; awaiting CI and merge. | none | none | UPSTREAM | open PR #2012 |
