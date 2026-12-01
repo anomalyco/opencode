@@ -2,12 +2,12 @@
   "generated_at": "2026-12-02",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "82fba138b072613a7e450a4407a8eb5ee9baf2cb",
+  "upstream_head": "40ce89c032d204f6dd5e0f0c59e4d4ade59aff2b",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "7e27f9e8a7",
-  "post_1114_commit_count": 1057,
-  "post_1114_in_ledger": 381,
+  "rune_desktop_head": "66bc3031f5",
+  "post_1114_commit_count": 1058,
+  "post_1114_in_ledger": 382,
   "post_1114_skipped": 676,
   "post_1114_skipped_breakdown": {
     "test-only": 46,
@@ -18,13 +18,13 @@
     "server-core-ai-codemode-internal": 409
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 402,
+  "total_ledger_rows": 403,
   "status_counts": {
     "have it": 295,
     "not applicable": 105,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 0
+    "missing": 1
   },
   "rows": [
     {
@@ -10275,6 +10275,32 @@
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-382",
+      "window": "post-1120",
+      "pr": 67612,
+      "sha": "40ce89c032",
+      "title": "fix(app): disable touch composer on desktop",
+      "merged": "2026-12-01",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/composer/editor/editor.tsx"
+      ],
+      "summary": "Disables the touch composer dock on native desktop (keeping it on web phones and tablets) so Windows remote desktop sessions, 2-in-1s, and pen displays keep the desktop composer.",
+      "size": "XS",
+      "status": "missing",
+      "rune_files": [
+        "apps/desktop/src/shell/view/composer/touch.rs",
+        "apps/desktop/src/shell/view/composer.rs"
+      ],
+      "status_evidence": "Open PR #2082 gates composer::touch::mounted and composer_dock touch memo input behind cfg!(target_arch = \"wasm32\") so native desktop never mounts the touch composer dock while web phones/tablets keep it; awaiting CI and merge.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM",
+      "open_pr_note": "open PR #2082"
     }
   ],
   "browser_security_review": {
