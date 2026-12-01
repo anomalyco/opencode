@@ -9,9 +9,6 @@ export type { PromptHistoryComment, PromptHistoryEntry } from "../schema"
 // recent entries may carry them; older entries are kept only when they are attachment-free.
 const MAX_RECENT_HISTORY = 100
 
-// Per session, so one busy session cannot push out every other session's entries.
-const MAX_SESSION_HISTORY = 50
-
 const MAX_HISTORY = 200
 
 export type PromptHistoryStoredEntry = PromptHistoryEntry
@@ -72,17 +69,8 @@ export function prependHistoryEntry(
   const last = entries[0]
 
   if (last && last.sessionID === sessionID && isPromptEqual(last, entry)) return entries
-  const counts = new Map<string, number>()
 
   return [entry, ...entries]
-    .filter((item) => {
-      // An entry without a session shares no limit; the total limit ages it out.
-      if (item.sessionID === undefined) return true
-      const count = (counts.get(item.sessionID) ?? 0) + 1
-      counts.set(item.sessionID, count)
-
-      return count <= MAX_SESSION_HISTORY
-    })
     .filter((item, index) => index < MAX_RECENT_HISTORY || !item.prompt.some(isAttachment))
     .slice(0, MAX_HISTORY)
 }

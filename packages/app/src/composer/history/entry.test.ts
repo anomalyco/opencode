@@ -134,14 +134,13 @@ describe("Composer history", () => {
     expect(removeHistoryEntry(shared, text("earlier"), [], "ses_b")).toEqual(earlier)
   })
 
-  test("prependHistoryEntry keeps 100 recent entries and up to 100 older attachment-free ones", () => {
+  test("prependHistoryEntry keeps 100 recent entries and up to 100 older attachment-free ones, all from one session", () => {
     const sent = Array.from({ length: 300 }, (_, index) => (index % 3 ? text(`prompt ${index}`) : attached(index)))
     const newest = sent.toReversed()
 
-    // Six sessions of 50 each, so no session reaches its own limit.
     const mixed = send(
       [],
-      sent.map((prompt, index): [string, Prompt] => [`ses_${index % 6}`, prompt]),
+      sent.map((prompt): [string, Prompt] => ["ses_a", prompt]),
     )
 
     expect(prompts(mixed.slice(0, 100))).toEqual(newest.slice(0, 100))
@@ -151,28 +150,6 @@ describe("Composer history", () => {
         .filter((prompt) => prompt.length === 1)
         .slice(0, 100),
     )
-  })
-
-  test("a busy session keeps its newest 50 entries and pushes out no other session's", () => {
-    const legacy = Array.from({ length: 60 }, (_, index) => ({ prompt: text(`legacy ${index}`), comments: [] }))
-
-    const other = send(legacy, [
-      ["ses_other", text("other")],
-      ["ses_other", attached(1)],
-    ])
-
-    const busy = Array.from({ length: 120 }, (_, index) => text(`busy ${index}`))
-
-    const entries = send(
-      other,
-      busy.map((prompt): [string, Prompt] => ["ses_busy", prompt]),
-    )
-
-    expect(prompts(sessionHistoryEntries(entries, "ses_busy"))).toEqual(busy.toReversed().slice(0, 50))
-    // Still inside the 100 newest entries, so it keeps its attachment.
-    expect(prompts(sessionHistoryEntries(entries, "ses_other"))).toEqual([attached(1), text("other")])
-    // Entries that name no session share no session's limit.
-    expect(entries.slice(52)).toEqual(legacy)
   })
 
   test("insertion isolates canonical entries from source mutations", () => {
