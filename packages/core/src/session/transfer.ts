@@ -3,7 +3,7 @@ export * as SessionTransfer from "./transfer.js"
 import { SessionTransfer } from "@opencode/schema/session-transfer"
 import { Tool } from "@opencode/schema/tool"
 import { Skill } from "@opencode/schema/skill"
-import { eq } from "drizzle-orm"
+import { eq, sql } from "drizzle-orm"
 import { Clock, Context, DateTime, Effect, Layer, Schema } from "effect"
 import { map } from "effect/Array"
 import path from "path"
@@ -145,9 +145,29 @@ const layer = Layer.effect(
                       )
                     yield* Bus.reserveSequence(db, sessionID, seq + messages.length)
                   }
+                  const fork = input.data.info.fork
+                  // A fork may arrive before its source. Keep that link unless it would close a cycle.
+                  const cycle =
+                    fork &&
+                    (yield* db
+                      .get<{ id: string }>(
+                        sql`
+                    WITH RECURSIVE origins(id) AS (
+                      SELECT ${fork.sessionID}
+                      UNION
+                      SELECT session.fork_session_id FROM ${SessionTable} AS session
+                      JOIN origins ON session.id = origins.id
+                      WHERE session.fork_session_id IS NOT NULL
+                    )
+                    SELECT id FROM origins WHERE id = ${sessionID} LIMIT 1
+                  `,
+                      )
+                      .pipe(Effect.orDie))
                   yield* db
                     .update(SessionTable)
                     .set({
+                      fork_session_id: cycle ? null : fork?.sessionID,
+                      fork_boundary: cycle ? null : fork?.boundary,
                       cost: input.data.info.cost,
                       tokens_input: input.data.info.tokens.input,
                       tokens_output: input.data.info.tokens.output,

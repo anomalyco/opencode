@@ -30,6 +30,7 @@ import { SessionInbox } from "@opencode/core/session/inbox"
 import { InstructionEntry } from "@opencode/core/session/instruction-entry"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionTable } from "@opencode/core/session/sql"
+import { SessionStats } from "@opencode/core/session/stats"
 import { SessionStore } from "@opencode/core/session/store"
 import { SessionTransfer } from "@opencode/core/session/transfer"
 import { Workspace } from "@opencode/core/workspace"
@@ -1357,6 +1358,82 @@ describe("Session.create", () => {
 })
 
 describe("SessionTransfer", () => {
+  it.effect("restores a fork without counting its inherited prompts as new work", () =>
+    Effect.gen(function* () {
+      const session = yield* Session.Service
+      const transfer = yield* SessionTransfer.Service
+      const bus = yield* Bus.Service
+      const { db } = yield* Database.Service
+      yield* TestClock.setTime(1_000)
+      const source = yield* session.create({ location })
+      yield* session.prompt({ sessionID: source.id, text: "Inherited", resume: false })
+      yield* SessionInbox.promote(db, bus, source.id, "steer")
+      const last = yield* session.prompt({ sessionID: source.id, text: "Last source prompt", resume: false })
+      yield* SessionInbox.promote(db, bus, source.id, "steer")
+
+      yield* TestClock.setTime(2_000)
+      const fork = yield* session.fork({ sessionID: source.id, before: last.id })
+      yield* session.prompt({ sessionID: fork.id, text: "New work", resume: false })
+      yield* SessionInbox.promote(db, bus, fork.id, "steer")
+      const data = yield* transfer.export({ sessionID: fork.id })
+      const range = { from: 0, to: 3_000 }
+      expect((yield* SessionStats.get(range)).prompts).toBe(3)
+
+      yield* session.remove(fork.id)
+      yield* transfer.import({ data, location })
+      expect((yield* SessionStats.get(range)).prompts).toBe(3)
+      expect((yield* session.get(fork.id)).fork).toEqual({
+        sessionID: source.id,
+        boundary: { type: "before", messageID: last.id },
+      })
+    }),
+  )
+
+  it.effect("restores a fork before its source session is imported", () =>
+    Effect.gen(function* () {
+      const session = yield* Session.Service
+      const transfer = yield* SessionTransfer.Service
+      const bus = yield* Bus.Service
+      const { db } = yield* Database.Service
+      const source = yield* session.create({ location })
+      const last = yield* session.prompt({ sessionID: source.id, text: "Source prompt", resume: false })
+      yield* SessionInbox.promote(db, bus, source.id, "steer")
+      const fork = yield* session.fork({ sessionID: source.id })
+      const data = yield* transfer.export({ sessionID: fork.id })
+      yield* session.remove(fork.id)
+      yield* session.remove(source.id)
+
+      const restored = yield* transfer.import({ data, location })
+      expect(restored.fork).toEqual({ sessionID: source.id, boundary: { type: "through", messageID: last.id } })
+    }),
+  )
+
+  it.effect("imports the transcript without a fork link that would make its own descendant its source", () =>
+    Effect.gen(function* () {
+      const session = yield* Session.Service
+      const transfer = yield* SessionTransfer.Service
+      const bus = yield* Bus.Service
+      const { db } = yield* Database.Service
+      const source = yield* session.create({ location })
+      yield* session.prompt({ sessionID: source.id, text: "Source prompt", resume: false })
+      yield* SessionInbox.promote(db, bus, source.id, "steer")
+      const fork = yield* session.fork({ sessionID: source.id })
+      const data = yield* transfer.export({ sessionID: source.id })
+      const [copied] = yield* session.context(fork.id)
+      yield* session.remove(source.id)
+
+      const restored = yield* transfer.import({
+        data: {
+          ...data,
+          info: { ...data.info, fork: { sessionID: fork.id, boundary: { type: "through", messageID: copied!.id } } },
+        },
+        location,
+      })
+      expect(restored.fork).toBeUndefined()
+      expect(yield* session.context(restored.id)).toMatchObject([Expected.user("Source prompt")])
+    }),
+  )
+
   it.effect("exports only settled projected messages", () =>
     Effect.gen(function* () {
       const session = yield* Session.Service
