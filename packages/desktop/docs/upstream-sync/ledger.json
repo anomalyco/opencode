@@ -2,12 +2,12 @@
   "generated_at": "2026-12-02",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "4afcc8e6beff067eff9e73fed5a30b6bbd54b36c",
+  "upstream_head": "eaffc676b1cc07a43f51608ba33e1e1a14eed1cc",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "884bf7190a",
-  "post_1114_commit_count": 1054,
-  "post_1114_in_ledger": 380,
+  "rune_desktop_head": "2e15aca268",
+  "post_1114_commit_count": 1055,
+  "post_1114_in_ledger": 381,
   "post_1114_skipped": 674,
   "post_1114_skipped_breakdown": {
     "test-only": 46,
@@ -18,13 +18,13 @@
     "server-core-ai-codemode-internal": 407
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 401,
+  "total_ledger_rows": 402,
   "status_counts": {
     "have it": 293,
     "not applicable": 105,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 1
+    "missing": 2
   },
   "rows": [
     {
@@ -10246,6 +10246,37 @@
       "risks": "none",
       "workstream": "UPSTREAM",
       "open_pr_note": "open PR #2070"
+    },
+    {
+      "id": "UP-381",
+      "window": "post-1120",
+      "pr": 66907,
+      "sha": "eaffc676b1",
+      "title": "chore(app): update OpenMono to 1.001",
+      "merged": "2026-12-02",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/public/assets/OpenMono-OFL.txt",
+        "packages/app/src/assets/fonts/OpenMono-Regular-latin.woff2",
+        "packages/app/src/index.css"
+      ],
+      "summary": "Updates bundled OpenMono font subsets from 1.000 to 1.001 (adding the U+10C0DE OpenCode logo glyph in Regular/Bold/Italic and updating OpenMono-OFL.txt).",
+      "size": "S",
+      "status": "missing",
+      "rune_files": [
+        "apps/desktop/assets/fonts/OpenMono-Regular.ttf",
+        "apps/desktop/assets/fonts/OpenMono-Bold.ttf",
+        "apps/desktop/assets/fonts/OpenMono-Italic.ttf",
+        "apps/desktop/assets/fonts/OpenMono-Icons.ttf",
+        "apps/desktop/assets/fonts/OpenMono-OFL.txt"
+      ],
+      "status_evidence": "Open PR #2073 rebuilds OpenMono-{Regular,Bold,Italic,Icons}.ttf from official eaffc676b1 woff2 subsets (Version 1.001, U+10C0DE present, exact OpenMono / OpenMono Icons family names) and updates OpenMono-OFL.txt; awaiting CI and merge.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM",
+      "open_pr_note": "open PR #2073"
     }
   ],
   "browser_security_review": {

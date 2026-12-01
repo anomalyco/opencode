@@ -1,9 +1,9 @@
 # Upstream Sync Ledger: `anomalyco/opencode` -> `anomalyco/opencode-rune`
 
 - **Updated:** 2026-12-01
-- **Upstream `origin/dev` audited:** `f6e0c2d083` -> `4afcc8e6be` (**1054** post-14 Nov commits: **380** in ledger + **674** skipped) plus **15** pre-14 Nov carry-over rows (`3751be8138..f6e0c2d083`) and 6 owner-split sub-rows of `UP-095`.
-- **`opencode-rune` `origin/dev` checked:** `884bf7190a`.
-- **Total ledger rows:** **401** - **293** have it, **105** not applicable, **1** differs on purpose, **1** partly, **1** missing.
+- **Upstream `origin/dev` audited:** `f6e0c2d083` -> `eaffc676b1` (**1055** post-14 Nov commits: **381** in ledger + **674** skipped) plus **15** pre-14 Nov carry-over rows (`3751be8138..f6e0c2d083`) and 6 owner-split sub-rows of `UP-095`.
+- **`opencode-rune` `origin/dev` checked:** `2e15aca268`.
+- **Total ledger rows:** **402** - **293** have it, **105** not applicable, **1** differs on purpose, **1** partly, **2** missing.
 - **Machine-readable twin:** `docs/upstream-sync/ledger.json` (generated together; identical rows).
 - **Status vs. Reviewed:** a row is **have it** only when its code is merged on `dev`; security-review tracking for browser rows lives in the separate **Reviewed** column.
 - **Open PR note column:** informational only (lists unmerged open PRs on `anomalyco/opencode-rune` that touch the same upstream PR; does not change row status).
@@ -27,8 +27,8 @@
 | **SCREENS-A** | 0 | 0 | 0 | _done_ |
 | **SCREENS-B** | 0 | 0 | 0 | _done_ |
 | **UPDATER** | 0 | 0 | 0 | _done_ |
-| **UPSTREAM** | 1 | 0 | 1 | `UP-380` |
-| **Total** | **1** | **1** | **2** | |
+| **UPSTREAM** | 2 | 0 | 2 | `UP-380`, `UP-381` |
+| **Total** | **2** | **1** | **3** | |
 
 ## Browser Security Review Status (Tracked Separately in `Reviewed` Column)
 
@@ -447,3 +447,4 @@
 | UP-378 | #67580 (`e97c190252`)<br>feat(browser): show session links and PR status on New tab | 2026-12-02 | **gui-plugins**<br>`packages/gui-plugins/src/browser/{session-links.ts,github-pr.ts,pr-status-icon.tsx,new-tab.tsx}` | Shows a `From this session` section (GitHub PRs with live status icons & titles, Console artifacts, localhost/preview links) above deduplicated `Recent` visits on the browser New tab page. | L | **have it** | `apps/desktop/src/plugin_host/native/browser/{github_pr,session_links/*,web}.rs`, `plugins/browser/{panel,init}.luau`, `plugins/browser/icons/*.svg` | PR #2054 (`2a66c109bf`) ports session links, TTL-cached GitHub PR status, PR/Console icons, `From this session` + deduplicated `Recent`, and `--scene browser-new-tab-links` (verified 2/2 PASS). | none | none | UPSTREAM | |
 | UP-379 | #67594 (`18f5774097`)<br>fix(client): keep AppImage runtime env out of the background service | 2026-12-01 | **client**<br>`packages/client/src/service-contender.ts` | Strips `APPIMAGE`, `APPDIR`, `ARGV0`, and `OWD` from inherited env when spawning the background service. | XS | **have it** | `apps/desktop/src/workspace/servers/sidecar/shell_env.rs` | PR #2062 (`c7bf7318ef`) strips AppImage env vars in `shell_env.rs` (`service_env`, `cached_service_env`, `login_env`, `probe_shell`). | none | none | UPSTREAM | |
 | UP-380 | #67608 (`4afcc8e6be`)<br>feat(app): time out session deep-link lookups and toast when not found | 2026-12-01 | **app**<br>`packages/app/src/shell/deep-links/{session.ts,deep-links.tsx,machine.ts}` | Tightens `session/<id>` validation, probes servers in parallel with a 15 s timeout, resolves subagent root tabs, and shows `session.error.notFound` toast on miss/timeout. | M | **missing** | `apps/desktop/src/workspace/system/deep_links/{mod,parse,session}.rs` | Open PR #2070 ports strict validation, parallel 15 s timeout probe + root chain, not-found toast, and `--scene deep-link-session-not-found`; awaiting CI and merge. | none | none | UPSTREAM | open PR #2070 |
+| UP-381 | #66907 (`eaffc676b1`)<br>chore(app): update OpenMono to 1.001 | 2026-12-02 | **app**<br>`packages/app/src/assets/fonts/OpenMono-*.woff2`, `OpenMono-OFL.txt` | Updates bundled OpenMono font faces from 1.000 to 1.001 (adding `U+10C0DE` OpenCode logo glyph) and `OpenMono-OFL.txt`. | S | **missing** | `apps/desktop/assets/fonts/OpenMono-{Regular,Bold,Italic,Icons}.ttf`, `OpenMono-OFL.txt` | Open PR #2073 rebuilds OpenMono 1.001 TTFs with `U+10C0DE` and updates `OpenMono-OFL.txt`; awaiting CI and merge. | none | none | UPSTREAM | open PR #2073 |
