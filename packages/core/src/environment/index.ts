@@ -33,3 +33,4 @@ export {
   workspace,
   workingDirectoryResolver,
 } from "./environment.js"
+export * as ProjectEnvironment from "./manifest.js"

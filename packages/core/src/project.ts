@@ -96,6 +96,8 @@ export interface Interface {
   readonly update: (input: UpdateInput) => Effect.Effect<Info, NotFoundError>
   /** Records Project activity for recency ordering, at most once per minute per Project. */
   readonly activate: (projectID: ID, options?: ActivateOptions) => Effect.Effect<void>
+  /** Records that the Project's environment was initialized, without treating it as a metadata edit. */
+  readonly markInitialized: (projectID: ID) => Effect.Effect<void>
   /** Resolves the owning Project, persisting it unless `persist` is false. */
   readonly resolve: (input: AbsolutePath, options?: ResolveOptions) => Effect.Effect<Resolved>
   /** Archives Projects whose known directories are all gone; resolving a Project unarchives it. */
@@ -319,6 +321,16 @@ const layer = Layer.effect(
         return options?.forkIn ? write.pipe(Effect.forkIn(options.forkIn), Effect.asVoid) : write
       })
 
+    // Environment initialization is not a metadata edit, so keep time_updated out of the implicit bump.
+    const markInitialized = Effect.fn("Project.markInitialized")(function* (projectID: ID) {
+      yield* db
+        .update(ProjectTable)
+        .set({ time_initialized: now(), time_updated: sql`${ProjectTable.time_updated}` })
+        .where(eq(ProjectTable.id, projectID))
+        .run()
+        .pipe(Effect.orDie)
+    })
+
     const cached = Effect.fnUntraced(function* (dir: string) {
       return yield* fs.readFileString(path.join(dir, "opencode")).pipe(
         Effect.map((value) => value.trim()),
@@ -528,7 +540,7 @@ const layer = Layer.effect(
       )
     })
 
-    return Service.of({ list, update, activate, resolve, sweep })
+    return Service.of({ list, update, activate, markInitialized, resolve, sweep })
   }),
 )
 
