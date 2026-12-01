@@ -3,6 +3,7 @@
 out/**
 node_modules/**
 src/**
+test/**
 script/**
 .gitignore
 .yarnrc
@@ -10,6 +11,7 @@ bun.lock
 esbuild.js
 vsc-extension-quickstart.md
 **/tsconfig.json
+**/tsconfig.test.json
 **/eslint.config.mjs
 **/*.map
 **/*.ts

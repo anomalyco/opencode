@@ -1,12 +1,12 @@
 {
   "name": "opencode",
-  "displayName": "opencode",
-  "description": "opencode for VS Code",
+  "displayName": "OpenCode",
+  "description": "Official OpenCode AI coding agent for VS Code — native sidebar & editor panel, live streaming, inline permissions, diffs, and CLI integration",
   "version": "2.3.0",
   "publisher": "sst-dev",
   "repository": {
     "type": "git",
-    "url": "https://github.com/sst/opencode"
+    "url": "https://github.com/anomalyco/opencode"
   },
   "license": "MIT",
   "icon": "images/icon.png",
@@ -18,15 +18,84 @@
     "vscode": "^1.94.0"
   },
   "categories": [
-    "Other"
+    "AI",
+    "Chat",
+    "Programming Languages"
   ],
-  "activationEvents": [],
+  "keywords": [
+    "opencode",
+    "ai",
+    "agent",
+    "coding-assistant",
+    "chat"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
   "main": "./dist/extension.js",
   "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "opencode",
+          "title": "OpenCode",
+          "icon": "images/activity-icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "opencode": [
+        {
+          "type": "webview",
+          "id": "opencode.chatView",
+          "name": "OpenCode"
+        }
+      ]
+    },
     "commands": [
       {
+        "command": "opencode.openSidebar",
+        "title": "OpenCode: Open Sidebar",
+        "icon": {
+          "light": "images/button-dark.svg",
+          "dark": "images/button-light.svg"
+        }
+      },
+      {
+        "command": "opencode.openPanel",
+        "title": "OpenCode: Open in Editor Tab",
+        "icon": {
+          "light": "images/button-dark.svg",
+          "dark": "images/button-light.svg"
+        }
+      },
+      {
+        "command": "opencode.newSession",
+        "title": "OpenCode: New Session",
+        "icon": "$(add)"
+      },
+      {
+        "command": "opencode.interruptSession",
+        "title": "OpenCode: Stop Active Run",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "opencode.sendSelection",
+        "title": "Send to OpenCode"
+      },
+      {
+        "command": "opencode.selectServer",
+        "title": "OpenCode: Select Server Connection",
+        "icon": "$(plug)"
+      },
+      {
+        "command": "opencode.openSettings",
+        "title": "OpenCode: Open Settings",
+        "icon": "$(gear)"
+      },
+      {
         "command": "opencode.openTerminal",
-        "title": "Open opencode",
+        "title": "Open opencode (Terminal)",
         "icon": {
           "light": "images/button-dark.svg",
           "dark": "images/button-light.svg"
@@ -34,7 +103,7 @@
       },
       {
         "command": "opencode.openNewTerminal",
-        "title": "Open opencode in new tab",
+        "title": "Open opencode in new terminal tab",
         "icon": {
           "light": "images/button-dark.svg",
           "dark": "images/button-light.svg"
@@ -42,29 +111,55 @@
       },
       {
         "command": "opencode.addFilepathToTerminal",
-        "title": "Add Filepath to Terminal"
+        "title": "OpenCode: Insert File Reference"
       }
     ],
     "menus": {
       "editor/title": [
         {
-          "command": "opencode.openNewTerminal",
+          "command": "opencode.openSidebar",
+          "group": "navigation"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "opencode.sendSelection",
+          "group": "navigation"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "opencode.newSession",
+          "when": "view == opencode.chatView",
+          "group": "navigation"
+        },
+        {
+          "command": "opencode.selectServer",
+          "when": "view == opencode.chatView",
+          "group": "navigation"
+        },
+        {
+          "command": "opencode.openPanel",
+          "when": "view == opencode.chatView",
+          "group": "navigation"
+        },
+        {
+          "command": "opencode.openSettings",
+          "when": "view == opencode.chatView",
           "group": "navigation"
         }
       ]
     },
     "keybindings": [
       {
-        "command": "opencode.openTerminal",
-        "title": "Run opencode",
+        "command": "opencode.openSidebar",
         "key": "cmd+escape",
         "mac": "cmd+escape",
         "win": "ctrl+escape",
         "linux": "ctrl+escape"
       },
       {
-        "command": "opencode.openNewTerminal",
-        "title": "Run opencode",
+        "command": "opencode.openPanel",
         "key": "cmd+shift+escape",
         "mac": "cmd+shift+escape",
         "win": "ctrl+shift+escape",
@@ -72,13 +167,77 @@
       },
       {
         "command": "opencode.addFilepathToTerminal",
-        "title": "opencode: Insert At-Mentioned",
         "key": "cmd+alt+k",
         "mac": "cmd+alt+k",
         "win": "ctrl+alt+K",
         "linux": "ctrl+alt+K"
       }
-    ]
+    ],
+    "configuration": {
+      "title": "OpenCode",
+      "properties": {
+        "opencode.serverMode": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "external",
+            "terminal"
+          ],
+          "enumDescriptions": [
+            "Discover or start the local OpenCode background service automatically",
+            "Connect to an already running OpenCode server URL (for containers or remote servers)",
+            "Launch OpenCode CLI inside the integrated terminal"
+          ],
+          "default": "auto",
+          "description": "How the OpenCode extension connects to the OpenCode backend."
+        },
+        "opencode.serverUrl": {
+          "type": "string",
+          "default": "",
+          "description": "External OpenCode server URL (for example http://127.0.0.1:49374) used when opencode.serverMode is 'external'."
+        },
+        "opencode.serverPassword": {
+          "type": "string",
+          "default": "",
+          "description": "Optional Basic auth password for connecting to an external OpenCode server."
+        },
+        "opencode.binaryPath": {
+          "type": "string",
+          "default": "opencode",
+          "description": "Executable name or full path for the OpenCode CLI (for example 'opencode' or 'opencode-cli')."
+        },
+        "opencode.autoStartServer": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically start the local OpenCode background service when none is running in 'auto' mode."
+        },
+        "opencode.defaultTarget": {
+          "type": "string",
+          "enum": [
+            "sidebar",
+            "panel",
+            "terminal"
+          ],
+          "default": "sidebar",
+          "description": "Default UI surface opened by Cmd/Ctrl+Esc and the editor title button."
+        },
+        "opencode.sendWorkspaceContext": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically associate sessions and model/agent lookups with the active VS Code workspace folder."
+        },
+        "opencode.defaultAgent": {
+          "type": "string",
+          "default": "",
+          "description": "Default agent ID selected when creating a new session from VS Code."
+        },
+        "opencode.defaultModel": {
+          "type": "string",
+          "default": "",
+          "description": "Default model reference (providerID/modelID or providerID/modelID#variant) for new sessions."
+        }
+      }
+    }
   },
   "scripts": {
     "vscode:prepublish": "bun run package",
@@ -86,12 +245,12 @@
     "watch:esbuild": "node esbuild.js --watch",
     "watch:tsc": "tsc --noEmit --watch --project tsconfig.json",
     "package": "bun run check-types && bun run lint && node esbuild.js --production",
-    "compile-tests": "tsc -p . --outDir out",
-    "watch-tests": "tsc -p . -w --outDir out",
-    "pretest": "bun run compile-tests && bun run compile && bun run lint",
+    "compile-tests": "tsc -p tsconfig.test.json --outDir out",
+    "watch-tests": "tsc -p tsconfig.test.json -w --outDir out",
+    "pretest": "bun run compile-tests && bun run compile",
     "check-types": "tsc --noEmit",
-    "lint": "eslint src",
-    "test": "vscode-test"
+    "lint": "eslint src test",
+    "test": "bun test test/"
   },
   "devDependencies": {
     "@types/vscode": "^1.94.0",

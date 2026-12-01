@@ -1,34 +1,31 @@
-# opencode VS Code Extension
+# OpenCode for VS Code
 
-A Visual Studio Code extension that integrates [opencode](https://opencode.ai) directly into your development workflow.
+The official VS Code extension for [OpenCode](https://opencode.ai) — run OpenCode natively inside VS Code's sidebar or editor panel alongside a configurable background service or CLI terminal.
 
 ## Prerequisites
 
-This extension requires the [opencode CLI](https://opencode.ai) to be installed on your system. Visit [opencode.ai](https://opencode.ai) for installation instructions.
+- [OpenCode CLI](https://opencode.ai) (`opencode` or `opencode-cli`) installed locally, **or** a running OpenCode server (for example inside a Dev Container or remote host) configured via `opencode.serverUrl`.
 
 ## Features
 
-- **Quick Launch**: Use `Cmd+Esc` (Mac) or `Ctrl+Esc` (Windows/Linux) to open opencode in a split terminal view, or focus an existing terminal session if one is already running.
-- **New Session**: Use `Cmd+Shift+Esc` (Mac) or `Ctrl+Shift+Esc` (Windows/Linux) to start a new opencode terminal session, even if one is already open. You can also click the opencode button in the UI.
-- **Context Awareness**: Automatically share your current selection or tab with opencode.
-- **File Reference Shortcuts**: Use `Cmd+Option+K` (Mac) or `Alt+Ctrl+K` (Linux/Windows) to insert file references. For example, `@File#37-42`.
-
-## Support
-
-This is an early release. If you encounter issues or have feedback, please create an issue at https://github.com/anomalyco/opencode/issues.
+- **Native Sidebar & Editor Panel**: Persistent Activity Bar view (`OpenCode`) and side-by-side editor panel (`Cmd/Ctrl+Shift+Esc`) that survive layout changes, resizing, and tab switches.
+- **Full OpenCode V2 Client**: Create, switch, fork, and delete sessions; share sessions seamlessly with the OpenCode TUI/CLI; stream Markdown responses, reasoning blocks, and tool calls live over SSE.
+- **Model, Agent, & Slash Commands**: Switch agents and models/variants from the composer, autocomplete `/` slash commands, and search workspace files with `@`.
+- **Inline Permissions & Forms**: Approve or reject permission prompts (`Allow Once`, `Always Allow`, `Reject`) and answer interactive forms directly inside VS Code.
+- **Native Diff Review & File Links**: Inspect session file edits in VS Code's built-in side-by-side diff view (`Changes` tab) and jump straight to referenced `@file#line` locations.
+- **Flexible Backend Modes (`opencode.serverMode`)**:
+  - `auto` (default): Discovers or starts the local OpenCode background service automatically.
+  - `external`: Connects directly to `opencode.serverUrl` (ideal for Docker/Dev Container or remote workflows).
+  - `terminal`: Opens `opencode` in VS Code's integrated terminal.
+- **Keybindings & Status Bar**:
+  - `Cmd+Esc` (Mac) / `Ctrl+Esc` (Windows/Linux): Open or focus OpenCode.
+  - `Cmd+Shift+Esc` / `Ctrl+Shift+Esc`: Open OpenCode in an editor tab.
+  - `Cmd+Alt+K` / `Ctrl+Alt+K`: Insert the active file or line selection (`@path#start-end`).
+  - Bottom Status Bar indicator showing connection, running state, or pending permissions.
 
 ## Development
 
-1. `code sdks/vscode` - Open the `sdks/vscode` directory in VS Code. **Do not open from repo root.**
-2. `bun install` - Run inside the `sdks/vscode` directory.
-3. Press `F5` to start debugging - This launches a new VS Code window with the extension loaded.
-
-#### Making Changes
-
-`tsc` and `esbuild` watchers run automatically during debugging (visible in the Terminal tab). Changes to the extension are automatically rebuilt in the background.
-
-To test your changes:
-
-1. In the debug VS Code window, press `Cmd+Shift+P`
-2. Search for `Developer: Reload Window`
-3. Reload to see your changes without restarting the debug session
+1. `cd sdks/vscode && bun install`
+2. `bun run compile` — runs typecheck (`tsc --noEmit`), ESLint, and esbuild for both `dist/extension.js` and `dist/webview.js`.
+3. `bun test test/` — runs unit and live HTTP+SSE integration tests.
+4. Press `F5` in VS Code (with `sdks/vscode` open) to launch an Extension Development Host window.
