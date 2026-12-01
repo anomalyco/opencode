@@ -10,8 +10,8 @@ expected="opencode-rune $version (${OPENCODE_RUNE_BUILD_CHANNEL:?})"
 
 machine=$(uname -m)
 case $machine in
-  x86_64) arch=x64 deb_arch=amd64 runtime_sha=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d ;;
-  aarch64) arch=arm64 deb_arch=arm64 runtime_sha=00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444 ;;
+  x86_64) arch=x64 deb_arch=amd64 runtime_asset_id=326011592 runtime_sha=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d ;;
+  aarch64) arch=arm64 deb_arch=arm64 runtime_asset_id=326011362 runtime_sha=00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444 ;;
   *) echo "Unsupported machine: $machine" >&2; exit 1 ;;
 esac
 stem="$out/OpenCode-Rune-$version-linux-$arch"
@@ -103,7 +103,71 @@ MimeType=x-scheme-handler/$scheme;
 EOF
 
 # Type 2 AppImage: a pinned architecture-specific runtime followed by the AppDir as squashfs.
-curl --fail --location --retry 3 "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-$machine" -o "$work/runtime"
+# Reuse a verified cached runtime if present; otherwise retry across the release URL and the GitHub
+# REST API asset endpoint (curl's built-in --retry ignores non-standard status codes like HTTP 618).
+fetch_appimage_runtime() {
+  local dest=$1
+  local cache_file=${OPENCODE_RUNE_APPIMAGE_RUNTIME:-"${XDG_CACHE_HOME:-$HOME/.cache}/opencode-rune/appimage-runtime/20251108/runtime-$machine"}
+  if [[ -f "$cache_file" ]] && echo "$runtime_sha  $cache_file" | sha256sum --check --status 2>/dev/null; then
+    cp "$cache_file" "$dest"
+    return 0
+  fi
+
+  local release_url="https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-$machine"
+  local api_url="https://api.github.com/repos/AppImage/type2-runtime/releases/assets/$runtime_asset_id"
+  local token=${GH_TOKEN:-${GITHUB_TOKEN:-}}
+  local tmp="$work/runtime.part"
+  local err_file="$work/runtime.err"
+
+  try_fetch() {
+    local label=$1 url=$2; shift 2
+    local attempt http_info http_code eff_url rc size snippet curl_err
+    for attempt in 1 2 3; do
+      rm -f "$tmp" "$err_file"
+      set +e
+      http_info=$(curl --silent --show-error --location --max-time 60 \
+        --user-agent "opencode-rune-package-linux" "$@" \
+        --write-out '%{http_code} %{url_effective}' -o "$tmp" "$url" 2>"$err_file")
+      rc=$?
+      set -e
+      http_code=${http_info%% *}
+      eff_url=${http_info#* }
+      if [[ $rc -eq 0 && $http_code == "200" ]] && echo "$runtime_sha  $tmp" | sha256sum --check --status 2>/dev/null; then
+        mv "$tmp" "$dest"
+        if mkdir -p "$(dirname "$cache_file")" 2>/dev/null; then
+          cp "$dest" "$cache_file" 2>/dev/null || true
+        fi
+        return 0
+      fi
+      snippet=""
+      if [[ -s "$tmp" ]]; then
+        size=$(stat -c %s "$tmp" 2>/dev/null || echo 9999)
+        if [[ $size -le 4096 ]]; then
+          snippet=$(tr '\r\n' ' ' <"$tmp" | cut -c1-300)
+        fi
+      fi
+      curl_err=""
+      if [[ -s "$err_file" ]]; then
+        curl_err=$(tr '\r\n' ' ' <"$err_file" | cut -c1-200)
+      fi
+      echo "package-linux: runtime fetch ($label, attempt $attempt/3) failed: curl=$rc http=${http_code:-?} url=${eff_url:-$url}${curl_err:+ err=$curl_err}${snippet:+ body=$snippet}" >&2
+      sleep $((attempt * 2))
+    done
+    return 1
+  }
+
+  local -a api_headers=(-H "Accept: application/octet-stream")
+  if [[ -n "$token" ]]; then
+    api_headers+=(-H "Authorization: Bearer $token")
+  fi
+
+  try_fetch "release-url" "$release_url" \
+    || try_fetch "github-api" "$api_url" "${api_headers[@]}" \
+    || try_fetch "release-http1.1" "$release_url" --http1.1 \
+    || try_fetch "github-api-http1.1" "$api_url" --http1.1 "${api_headers[@]}"
+}
+
+fetch_appimage_runtime "$work/runtime"
 echo "$runtime_sha  $work/runtime" | sha256sum --check --status
 mkdir "$work/AppDir"
 cp -al "$root/usr" "$work/AppDir/"
