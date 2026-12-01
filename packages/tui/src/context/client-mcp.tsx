@@ -7,6 +7,7 @@ import { useLocation } from "./location"
 import { useRoute } from "./route"
 import { useSessionTabs } from "./session-tabs"
 import { useSessionTerminals } from "./session-terminals"
+import { useStorage } from "./storage"
 
 // Serves TUI tools to the server as the client MCP server "tui", so the model sees them as `tui_<tool>`.
 export function ClientMcp() {
@@ -18,8 +19,12 @@ export function ClientMcp() {
   const tabs = useSessionTabs()
   const terminals = useSessionTerminals()
   const state: { key?: string; connection?: ClientMcpConnection } = {}
+  const storage = useStorage()
   // Terminals this tool created: a shell the user opened is theirs to end, so it is never closed on their behalf.
-  const owned = new Set<string>()
+  // Kept in stored state rather than memory, because the terminal outlives the TUI that opened it.
+  const [owned, updateOwned] = storage.store<{ sessions: Record<string, string[]> }>("client-mcp-terminals", {
+    initial: { sessions: {} },
+  })
 
   const openTerminal = async (calledBy: string | undefined) => {
     const result = await terminalFor(calledBy)
@@ -40,10 +45,16 @@ export function ClientMcp() {
     if (typeof target !== "string") return target
     const current = terminals.get(target)
     if (!current.terminals.length) return failure("No terminal is open for this session")
-    const mine = current.terminals.filter((terminal) => owned.has(terminal.id))
+    const mine = current.terminals.filter((terminal) => owned.sessions[target]?.includes(terminal.id))
     const ptyID = mine.find((terminal) => terminal.id === current.selectedTerminalID)?.id ?? mine.at(-1)?.id
     if (!ptyID) return failure("Only a terminal this tool opened can be closed")
     await terminals.close(target, ptyID)
+    const remaining = terminals.get(target).terminals.map((terminal) => terminal.id)
+    await updateOwned((draft) => {
+      const rest = (draft.sessions[target] ?? []).filter((id) => remaining.includes(id))
+      if (rest.length) draft.sessions[target] = rest
+      else delete draft.sessions[target]
+    })
     return { content: [{ type: "text" as const, text: `Closed terminal ${ptyID}` }] }
   }
 
@@ -80,7 +91,9 @@ export function ClientMcp() {
       await terminals.selectTerminal(target, existing, { focus: false })
     if (existing) return existing
     const terminal = await terminals.newTerminal(target, { focus: false })
-    owned.add(terminal.id)
+    await updateOwned((draft) => {
+      draft.sessions[target] = [...(draft.sessions[target] ?? []), terminal.id]
+    })
     return terminal.id
   }
 
