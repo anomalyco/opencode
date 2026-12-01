@@ -1400,6 +1400,8 @@ return plugin.defineWindow(function(ctx)
         end,
     })
 
+    -- Pane-scoped commands (`packages/gui-plugins/src/browser/renderer.tsx`, `scope: "#browser-panel"`):
+    -- only offered while a browser tab has focus so chords like `mod+shift+c` stay the terminal's copy outside the pane.
     local function scoped(id: string, bind: string, hidden: boolean, title: string, handler: (tab: BrowserTab) -> boolean, follows: string?)
         ctx:AddCommand({
             id = id,
@@ -1410,6 +1412,9 @@ return plugin.defineWindow(function(ctx)
             hidden = hidden,
             editable = true,
             requiresSession = true,
+            enabled = function()
+                return Browser:Focused() ~= nil
+            end,
             run = function()
                 local tab = Browser:Focused()
                 if tab == nil or not handler(tab) then

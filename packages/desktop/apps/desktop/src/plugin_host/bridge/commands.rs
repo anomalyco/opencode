@@ -265,14 +265,23 @@ pub fn expire_calls(app: &mut App, tx: &mut Tx) -> bool {
     any
 }
 
+/// Effective keybind for plugin command `c`: Settings › Shortcuts override if set, else its default.
+fn effective_keybind(c: &Cmd) -> Option<&Keybind> {
+    crate::keymap::overrides::command(c.id).or(c.keybind.as_ref())
+}
+
 /// A Luau command's keybind.
 pub fn key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let plain = !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt);
     if !plain {
         crate::plugin_host::runtime::boot::adopt_later_kinds(app, &["Command"]);
     }
-    let hit = all(app).into_iter().find(|c| offered(app, c) && c.keybind.as_ref().is_some_and(|k| k.matches_tx(ev, tx)) && (!plain || c.editable || tx.focused().is_none()));
-    hit.is_some_and(|c| run(app, c.id, None, tx))
+    let hits: Vec<&'static str> = all(app)
+        .into_iter()
+        .filter(|c| offered(app, c) && effective_keybind(c).is_some_and(|k| k.matches_tx(ev, tx)) && (!plain || c.editable || tx.focused().is_none()))
+        .map(|c| c.id)
+        .collect();
+    hits.into_iter().any(|id| run(app, id, None, tx))
 }
 
 /// Whether `ev` is the chord (with Ctrl, Alt or the primary key) of a command a plugin offers
@@ -280,7 +289,17 @@ pub fn key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// keymap takes a modified chord on the document's capture phase before the terminal sees it
 /// (`command.tsx` `handleKeyDown`).
 pub fn takes_chord(app: &App, ev: &KeyEvent, tx: &Tx) -> bool {
-    (ev.mods.cmd || ev.mods.ctrl || ev.mods.alt) && all(app).iter().any(|c| offered(app, c) && c.keybind.as_ref().is_some_and(|k| k.matches_tx(ev, tx)))
+    if !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt) {
+        return false;
+    }
+    all(app).iter().any(|c| {
+        // Dormant browser pane-scoped commands (`enabled = function() return Browser:Focused() ~= nil end`)
+        // cannot fire while the browser plugin is asleep; `browser.open` has no `enabled` fn and still wakes it.
+        if c.id.starts_with("browser.") && dormant::recorded_fn(app, "browser", "commands", c.id, "enabled") {
+            return false;
+        }
+        offered(app, c) && effective_keybind(c).is_some_and(|k| k.matches_tx(ev, tx))
+    })
 }
 
 /// A chord (with Ctrl, Alt or the primary key) of a command of a plugin with panels, ahead of the
@@ -291,8 +310,16 @@ pub fn panel_key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     let panels: Vec<&str> = panels::providers(app).iter().map(|p| p.plugin).collect();
-    let hit = all(app).into_iter().find(|c| offered(app, c) && panels.iter().any(|p| c.id.strip_prefix(*p).is_some_and(|r| r.starts_with('.'))) && c.keybind.as_ref().is_some_and(|k| k.matches_tx(ev, tx)));
-    hit.is_some_and(|c| run(app, c.id, None, tx))
+    let hits: Vec<&'static str> = all(app)
+        .into_iter()
+        .filter(|c| {
+            offered(app, c)
+                && panels.iter().any(|p| c.id.strip_prefix(*p).is_some_and(|r| r.starts_with('.')))
+                && effective_keybind(c).is_some_and(|k| k.matches_tx(ev, tx))
+        })
+        .map(|c| c.id)
+        .collect();
+    hits.into_iter().any(|id| run(app, id, None, tx))
 }
 
 // ---- Menu items, links, code blocks, MCP and the app menu ------------------------------------------

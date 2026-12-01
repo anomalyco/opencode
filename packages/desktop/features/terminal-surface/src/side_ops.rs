@@ -123,11 +123,9 @@ pub fn key_terminal(host: &mut dyn TerminalSurfaceHost, ev: &KeyEvent, tx: &mut 
     if [Bind::PaneTabPrev, Bind::PaneTabNext].iter().any(|b| b.matches_tx(ev, tx)) {
         return false;
     }
-    if host.plugin_takes_chord(ev, tx) {
-        return false;
-    }
 
     let option_meta = host.terminal_option_meta();
+    let plugin_takes_chord = host.plugin_takes_chord(ev, tx);
     let blink = {
         let Some(ws) = host.terminal().workspaces.get(&wk) else { return false };
         let Some(tab) = ws.tabs.iter().find(|t| t.id == id) else { return false };
@@ -138,6 +136,7 @@ pub fn key_terminal(host: &mut dyn TerminalSurfaceHost, ev: &KeyEvent, tx: &mut 
             ev,
             rows,
             option_meta,
+            plugin_takes_chord,
             tx,
         )
     };

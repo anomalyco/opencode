@@ -25,6 +25,7 @@ pub fn dispatch_key(
     ev: &KeyEvent,
     viewport_rows: u16,
     option_meta: bool,
+    plugin_takes_chord: bool,
     tx: &mut Tx,
 ) -> KeyOutcome {
     // macOS Option as Meta (a setting): the chord is the key it's on, unmodified, with Alt, which
@@ -45,7 +46,8 @@ pub fn dispatch_key(
         return KeyOutcome::ConsumedResetBlink;
     }
     // ⌘C, and Ctrl+Shift+C everywhere (Desktop `terminal.tsx:477`), copy the selection; ⌘C with
-    // none leaves the key to the app. Off macOS Ctrl+C stays the shell's interrupt.
+    // none leaves the key to the app, while Ctrl+Shift+C with none is consumed without sending
+    // SIGINT (matching Desktop's `return true`).
     if Bind::TerminalCopy.matches_tx(ev, tx) {
         if session.selected_text().is_some() {
             copy_selection(session, tx);
@@ -54,6 +56,19 @@ pub fn dispatch_key(
         if logo_held(m) {
             return KeyOutcome::Ignored;
         }
+        return KeyOutcome::Consumed;
+    }
+
+    // On Windows, Ctrl+C with an active selection copies and clears the selection (matching
+    // Windows Terminal, VS Code, and the app menu's Edit › Copy), while Ctrl+C with no selection
+    // still sends SIGINT to the shell. Off Windows Ctrl+C stays the shell's interrupt.
+    if cfg!(target_os = "windows")
+        && Bind::CopySelection.matches_tx(ev, tx)
+        && session.selected_text().is_some()
+    {
+        copy_selection(session, tx);
+        session.select(SelectionOp::Clear);
+        return KeyOutcome::Consumed;
     }
 
     // A character the layout made with AltGr or Option is text, even where its chord is also an
@@ -126,7 +141,7 @@ pub fn dispatch_key(
     // Ctrl chord leaves only when it is one of the app's commands (Ctrl+T, Ctrl+K, Ctrl+`). Alt
     // chords do the same: Desktop's keymap listens on the document's capture phase, so its
     // Alt+Up and Alt+Down switch sessions before the terminal sees them.
-    if logo_held(m) || ((m.cmd || m.alt) && takes_from_pane(ev, tx)) {
+    if logo_held(m) || ((m.cmd || m.alt) && takes_from_pane(ev, tx)) || plugin_takes_chord {
         return KeyOutcome::Ignored;
     }
 

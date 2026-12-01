@@ -643,7 +643,14 @@ pub fn version(app: &App) -> u64 {
     // Only the composer's focus: a region reading the composer would build again per keystroke.
     // The side region passes it in (`panels::view::side_region`).
     let side = app.kernel.slots.get(&crate::panels::SIDE);
-    (rune::Tracked::untracked(&app.composer).focused, side.focus.is_focused(), format!("{:?}", side.active_pane_focus), app.active_browser_tab_id()).hash(&mut h);
+    (
+        rune::Tracked::untracked(&app.composer).focused,
+        side.focus.is_focused(),
+        format!("{:?}", side.active_pane_focus),
+        app.active_browser_tab_id(),
+        super::super::editors::plugin_focused(app, "browser"),
+    )
+        .hash(&mut h);
     app.panel_session_id().and_then(|sid| side.sessions.get(sid)).map(|st| st.visibility.open()).hash(&mut h);
     h.finish()
 }
