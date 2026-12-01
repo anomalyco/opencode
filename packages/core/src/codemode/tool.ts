@@ -156,7 +156,7 @@ const description = (full: boolean) =>
       ? [
           "Scripts still running after their timeout move to the background and keep running. Background scripts return a job ID immediately, and you will be notified when they complete; do not poll for them.",
           // Only described with full Code Mode, where scripts can call write, edit and shell.
-          "Put multi-line text (a file body, a patch, a multi-line command) in an input block before the program, and read it as `inputs.<name>`, with no escaping. The block ends at the first line equal to its tag, so pick a tag the text doesn't contain. Leave an empty line before the tag to end the text with a newline.",
+          "Put multi-line text in an input block and read it as `inputs.<name>`; nothing in it needs escaping. Pick a tag that doesn't appear in the text. To end the text with a newline, leave an empty line before the closing tag.",
           "// @input: readme <<'END'",
           "Run `npm run ${task}` from C:\\work\\app",
           "END",
