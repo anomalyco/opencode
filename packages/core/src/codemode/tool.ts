@@ -86,6 +86,24 @@ export const Parent = Context.Reference<CallID | undefined>("@opencode/CodeModeT
   defaultValue: () => undefined,
 })
 
+/** What `prepare` made of a program: its input blocks taken out and the rest compiled, or why it can't run. */
+export type Prepared =
+  | { readonly ok: true; readonly compiled: CodeMode.Compiled; readonly inputs: Record<string, string> | undefined }
+  | { readonly ok: false; readonly error: CodeMode.Diagnostic }
+
+/** The `execute` call's program, prepared before deciding whether it runs as a background job. */
+export const Prepared = Context.Reference<Prepared | undefined>("@opencode/CodeModeTool/Prepared", {
+  defaultValue: () => undefined,
+})
+
+export function prepare(code: string): Prepared {
+  const blocks = CodeModeInputBlocks.parse(code)
+  if (!blocks.ok) return blocks
+  const compiled = CodeMode.compile(blocks.code)
+  if (!compiled.ok) return { ok: false, error: CodeModeInputBlocks.explain(blocks, compiled.error) }
+  return { ok: true, compiled: compiled.compiled, inputs: blocks.inputs }
+}
+
 /** The session's Location and file services, which a run with the experimental `path` and `Bun` globals acts through. */
 export type Services = Location.Service | CodeModeBun.Services
 
@@ -197,9 +215,9 @@ export const create = (
     output: ExecuteOutput,
     execute: ({ code }, context) =>
       Effect.gen(function* () {
-        const blocks = CodeModeInputBlocks.parse(code)
-        if (!blocks.ok) {
-          const output = formatResult({ ok: false, error: blocks.error, toolCalls: [] }, [])
+        const prepared = (yield* Prepared) ?? prepare(code)
+        if (!prepared.ok) {
+          const output = formatResult({ ok: false, error: prepared.error, toolCalls: [] }, [])
           return {
             output: { output, toolCalls: [], files: [], error: true as const },
             content: [{ type: "text" as const, text: output }],
@@ -240,7 +258,7 @@ export const create = (
         // or stopped one keeps them too, since they really changed.
         const diffs = CodeModeDiffs.make(record(() => {}))
         const executed = yield* runtime(inventory)
-          .execute(blocks.code, blocks.inputs && { inputs: blocks.inputs }, {
+          .execute(prepared.compiled, prepared.inputs && { inputs: prepared.inputs }, {
             extensions: runExtensions(services !== undefined, agents !== undefined),
           })
           .pipe(
@@ -283,19 +301,16 @@ export const create = (
             Effect.provide(yield* executionServices(context, permission, services, api, agents)),
             Effect.provideService(CodeModeDiffs.Service, diffs),
           )
-        const result = executed.ok
-          ? executed
-          : { ...executed, error: CodeModeInputBlocks.explain(blocks, executed.error) }
         const toolCalls = calls.slice()
         const collected = (yield* Ref.get(files))
           .toSorted((left, right) => left.index - right.index)
           .flatMap((item) => item.files)
-        const output = formatResult(result, toolCalls)
+        const output = formatResult(executed, toolCalls)
         const value: typeof ExecuteOutput.Type = {
           output,
           toolCalls,
           files: collected,
-          ...(result.ok ? {} : { error: true }),
+          ...(executed.ok ? {} : { error: true }),
         }
         const content: Array<Content> = [
           { type: "text", text: value.output },
@@ -443,15 +458,15 @@ export const check = (
   },
   executeTool: (name: string, tool: Info, input: unknown) => Effect.Effect<Result, Error>,
 ) => {
-  const blocks = CodeModeInputBlocks.parse(input.code)
-  if (!blocks.ok) return Effect.succeed<CodeMode.Result>({ ok: false, error: blocks.error, toolCalls: [] })
+  const prepared = prepare(input.code)
+  if (!prepared.ok) return Effect.succeed<CodeMode.Result>({ ok: false, error: prepared.error, toolCalls: [] })
   return CodeMode.make({
     tools: inventoryTools(inventory),
     extensions,
     hooks: runHooks,
     limits: input.limits,
   })
-    .execute(blocks.code, blocks.inputs ? { ...input.bindings, inputs: blocks.inputs } : input.bindings, {
+    .execute(prepared.compiled, prepared.inputs ? { ...input.bindings, inputs: prepared.inputs } : input.bindings, {
       extensions: runExtensions(input.services !== undefined, false),
     })
     .pipe(
@@ -463,10 +478,6 @@ export const check = (
         Effect.flatMap(executionServices(input.context, input.permission, input.services), (services) =>
           Effect.provide(program, services),
         ),
-      Effect.map(
-        (result): CodeMode.Result =>
-          result.ok ? result : { ...result, error: CodeModeInputBlocks.explain(blocks, result.error) },
-      ),
       Effect.scoped,
     )
 }

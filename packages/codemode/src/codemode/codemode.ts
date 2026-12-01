@@ -1,6 +1,6 @@
 import { Effect, Schema } from "effect"
 import { type Extension, isAsync, isConstructible } from "./extension.js"
-import { parse, scanProgram, scanTools } from "./scan.js"
+import { scanProgram, scanTools } from "./scan.js"
 import { hooked, type Services, type ToolDescription, ToolRuntime } from "./tool-runtime.js"
 import type { Tools } from "./tools.js"
 import {
@@ -17,8 +17,19 @@ import {
 
 export const SuspendError: typeof Language.SuspendError = Language.SuspendError
 export type SuspendError = Language.SuspendError
-export { fromBytes, parse, scanProgram, scanTools, SnapshotError, toBytes }
+export { fromBytes, scanProgram, scanTools, SnapshotError, toBytes }
 export type { Snapshot, SnapshotHeader }
+
+/** A program parsed and compiled once by `compile`, which `execute` and `program` run as they run its source. */
+export type Compiled = Language.Compiled
+
+const compiler = Language.make()
+
+/** Compiles a program without running it, or gives the `Diagnostic` `execute` would fail with first. */
+export const compile = (code: string) =>
+  compiler.compile(code) as
+    | { readonly ok: true; readonly compiled: Compiled }
+    | { readonly ok: false; readonly error: Diagnostic }
 
 /** A tool call admitted during an execution. */
 export type {
@@ -176,13 +187,13 @@ export type Outcome = Result | Suspended
 export type Runtime<R = never> = {
   readonly catalog: ReadonlyArray<ToolDescription>
   readonly execute: (
-    code: string,
+    code: string | Compiled,
     bindings?: Readonly<Record<string, DataValue>>,
     options?: RunOptions,
   ) => Effect.Effect<Result, never, R>
   /** A program ready to run once; nothing runs until `program.run()`. */
   readonly program: (
-    code: string,
+    code: string | Compiled,
     bindings?: Readonly<Record<string, DataValue>>,
     options?: ProgramOptions,
   ) => Program<R>
@@ -283,8 +294,11 @@ export function make<
     runtimes.set(key, made)
     return made
   }
-  const program = (code: string, bindings?: Readonly<Record<string, DataValue>>, programOptions?: ProgramOptions) =>
-    reported(runtimeFor(programOptions?.extensions).program(code, { bindings, runId: programOptions?.runId }))
+  const program = (
+    code: string | Compiled,
+    bindings?: Readonly<Record<string, DataValue>>,
+    programOptions?: ProgramOptions,
+  ) => reported(runtimeFor(programOptions?.extensions).program(code, { bindings, runId: programOptions?.runId }))
   return {
     get catalog() {
       return prepared.catalog
