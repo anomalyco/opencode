@@ -36,9 +36,9 @@ const lark = tools({ type: "lark", grammar: GRAMMAR })
 const plain = tools()
 
 const body = (model: LanguageModel, freeform = lark) =>
-  compileRequest(ai.request({ model, prompt: "Run it.", tools: freeform, toolChoice: "run" })).pipe(
-    Effect.map((prepared) => prepared.body),
-  )
+  compileRequest(
+    ai.request({ model, prompt: "Run it.", tools: freeform, toolChoice: { type: "tool", name: "run" } }),
+  ).pipe(Effect.map((prepared) => prepared.body))
 
 // A model only takes freeform tools in the formats its capabilities list.
 const withFreeform = <Model extends LanguageModel>(model: Model) =>

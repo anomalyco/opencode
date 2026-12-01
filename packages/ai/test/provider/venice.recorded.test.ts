@@ -1,6 +1,6 @@
 import { expect } from "bun:test"
 import { Effect, Schema } from "effect"
-import { ai, LLMEvent, Message, ToolChoice, ToolDefinition } from "../../src/effect.js"
+import { ai, LLMEvent, Message, ToolDefinition } from "../../src/effect.js"
 import { Venice } from "../../src/providers.js"
 import { LLMClient } from "../../src/route.js"
 import { compileRequest } from "../../src/route/client.js"
@@ -55,7 +55,7 @@ for (const item of [
         expect(first.events.filter(LLMEvent.is.finish)).toHaveLength(1)
         const continuation = {
           ...request,
-          toolChoice: ToolChoice.make("none"),
+          toolChoice: { type: "none" },
           messages: [
             ...request.messages,
             first.message,
@@ -148,7 +148,7 @@ recorded.effect.with(
       expect(first.toolCalls).toHaveLength(2)
       const continuation = {
         ...request,
-        toolChoice: ToolChoice.make("none"),
+        toolChoice: { type: "none" },
         messages: [
           ...request.messages,
           first.message,

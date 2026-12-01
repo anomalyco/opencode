@@ -1,6 +1,6 @@
 import { expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, LLMEvent, Message, ToolChoice, ToolDefinition } from "../../src/effect.js"
+import { ai, LLMEvent, Message, ToolDefinition } from "../../src/effect.js"
 import { Meta } from "../../src/providers/meta.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
@@ -92,7 +92,7 @@ recorded.effect.with(
       expect(encrypted).toEqual(expect.stringMatching(/\S/))
       const next = {
         ...request,
-        toolChoice: ToolChoice.make("none"),
+        toolChoice: { type: "none" },
         messages: [
           ...request.messages,
           first.message,

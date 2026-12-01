@@ -148,7 +148,7 @@ describe("OpenAI Responses route", () => {
           model,
           prompt: "Show me a rooftop garden.",
           tools: [OpenAI.imageGeneration({ action: "generate", quality: "high", size: "1024x1024" })],
-          toolChoice: "image_generation",
+          toolChoice: { type: "tool", name: "image_generation" },
         }),
       )
 
