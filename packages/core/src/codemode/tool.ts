@@ -155,7 +155,7 @@ const description = (full: boolean) =>
     ...(full
       ? [
           "Scripts still running after their timeout move to the background and keep running. Background scripts return a job ID immediately, and you will be notified when they complete; do not poll for them.",
-          // Only with full Code Mode, where scripts can call write, edit and shell.
+          // Only described with full Code Mode, where scripts can call write, edit and shell.
           "Put multi-line text (a file body, a patch, a multi-line command) in an input block before the program, and read it as `inputs.<name>`, with no escaping. The block ends at the first line equal to its tag, so pick a tag the text doesn't contain. Leave an empty line before the tag to end the text with a newline.",
           "// @input: readme <<'END'",
           "Run `npm run ${task}` from C:\\work\\app",
@@ -197,9 +197,8 @@ export const create = (
     output: ExecuteOutput,
     execute: ({ code }, context) =>
       Effect.gen(function* () {
-        // Input blocks are a full Code Mode feature: without it, the code runs as written.
-        const blocks = services === undefined ? undefined : CodeModeInputBlocks.parse(code)
-        if (blocks?.ok === false) {
+        const blocks = CodeModeInputBlocks.parse(code)
+        if (!blocks.ok) {
           const output = formatResult({ ok: false, error: blocks.error, toolCalls: [] }, [])
           return {
             output: { output, toolCalls: [], files: [], error: true as const },
@@ -241,7 +240,7 @@ export const create = (
         // or stopped one keeps them too, since they really changed.
         const diffs = CodeModeDiffs.make(record(() => {}))
         const executed = yield* runtime(inventory)
-          .execute(blocks?.code ?? code, blocks?.inputs && { inputs: blocks.inputs }, {
+          .execute(blocks.code, blocks.inputs && { inputs: blocks.inputs }, {
             extensions: runExtensions(services !== undefined, agents !== undefined),
           })
           .pipe(
@@ -284,10 +283,9 @@ export const create = (
             Effect.provide(yield* executionServices(context, permission, services, api, agents)),
             Effect.provideService(CodeModeDiffs.Service, diffs),
           )
-        const result =
-          executed.ok || !blocks
-            ? executed
-            : { ...executed, error: CodeModeInputBlocks.explain(blocks, executed.error) }
+        const result = executed.ok
+          ? executed
+          : { ...executed, error: CodeModeInputBlocks.explain(blocks, executed.error) }
         const toolCalls = calls.slice()
         const collected = (yield* Ref.get(files))
           .toSorted((left, right) => left.index - right.index)
@@ -445,7 +443,6 @@ export const check = (
   },
   executeTool: (name: string, tool: Info, input: unknown) => Effect.Effect<Result, Error>,
 ) => {
-  // Always, unlike `execute`: automations run through here, and their code was scanned for approval without its blocks.
   const blocks = CodeModeInputBlocks.parse(input.code)
   if (!blocks.ok) return Effect.succeed<CodeMode.Result>({ ok: false, error: blocks.error, toolCalls: [] })
   return CodeMode.make({

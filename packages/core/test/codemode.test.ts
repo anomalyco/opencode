@@ -178,8 +178,10 @@ describe("CodeMode", () => {
         "return { note: await tools.echo({ text: inputs.note }), crlf: inputs.crlf, empty: inputs.empty }",
       ].join("\n")
       expect(yield* run(program)).toBe(JSON.stringify({ note: body, crlf: "a\r\nb", empty: "" }))
-      // Without full Code Mode, the code reaches the runtime as written.
-      expect(yield* run(program, yield* tools.snapshot())).toContain("SyntaxError: Unexpected token")
+      // Blocks work without full Code Mode too; only the description is gated.
+      expect(yield* run(program, yield* tools.snapshot())).toBe(
+        JSON.stringify({ note: body, crlf: "a\r\nb", empty: "" }),
+      )
       expect(yield* run(["// @input: note <<'EOF'", "a", "b", "EOF", "const x = ;"].join("\n"))).toContain(
         "(line 5, col",
       )
