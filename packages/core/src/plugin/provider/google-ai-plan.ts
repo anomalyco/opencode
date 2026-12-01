@@ -159,19 +159,22 @@ export const GoogleAIPlanPlugin = define({
       "http.response",
       Effect.fn(function* (event) {
         const status = event.response.status
-        if (status !== 402 && status !== 403 && status !== 429) return
+        if (status !== 400 && status !== 402 && status !== 403 && status !== 429) return
         const text = yield* Effect.promise(() => event.response.clone().text())
         const error = Option.getOrUndefined(decodeError(text))?.error
         if (!error) return
         const message = typeof error === "string" ? error : (error.message ?? "")
-        const copy = describe(status, message, text, retryAfter(event.response.headers.get("retry-after")))
+        const wait = retryAfter(event.response.headers.get("retry-after"))
+        const unavailable = unsupported(status, message, wait)
+        const copy = unavailable ?? describe(status, message, text, wait)
         if (!copy) return
         yield* Effect.promise(() => event.response.body?.cancel() ?? Promise.resolve())
         // 402 and a "usage limit" 429 are quota errors, which OpenCode shows once and doesn't retry. Any other 429 is
         // a per-minute limit and keeps its headers, so OpenCode waits Retry-After and retries.
+        const keep = status === 429 && !unavailable
         event.response = Response.json(
           { error: { message: copy } },
-          { status: status === 429 ? 429 : 402, headers: status === 429 ? event.response.headers : undefined },
+          { status: keep ? 429 : 402, headers: keep ? event.response.headers : undefined },
         )
       }),
       { providerID },
@@ -365,13 +368,13 @@ const refresh = (http: HttpClient.HttpClient, value: Credential.OAuth) =>
 // Disconnect Google Account: Google's /revoke takes the refresh token without a DPoP proof. OpenCode deletes the local
 // credential even when this fails.
 const revoke = (http: HttpClient.HttpClient, value: Credential.OAuth) =>
-  http
-    .execute(HttpClientRequest.post(revokeURL).pipe(HttpClientRequest.bodyUrlParams({ token: value.refresh })))
-    .pipe(
-      Effect.flatMap((response) =>
-        response.status === 200 ? Effect.void : Effect.fail(new Error(`Google revoke failed: HTTP ${response.status}`)),
-      ),
-    )
+  http.execute(HttpClientRequest.post(revokeURL).pipe(HttpClientRequest.bodyUrlParams({ token: value.refresh }))).pipe(
+    Effect.flatMap((response) =>
+      response.status === 200 ? Effect.void : Effect.fail(new Error(`Google revoke failed: HTTP ${response.status}`)),
+    ),
+    // Removal waits on this, so give up quickly.
+    Effect.timeout("5 seconds"),
+  )
 
 const post = (
   http: HttpClient.HttpClient,
@@ -414,7 +417,20 @@ function callbackError(params: URLSearchParams) {
 }
 
 // Copy from Google's partner guide: no upgrade link on daily limits, an upgrade link on plan errors.
+// A model or feature the plan doesn't include: a 400 naming per-user quota, or a daily-limit 429 that asks to upgrade the
+// tier with no retry time or a zero limit. Retrying never helps.
+function unsupported(status: number, message: string, retryAfter: number) {
+  const copy = `This model or feature isn't available on the ${name}. Switch to another Gemini model or use a Gemini API key.`
+  if (status === 400)
+    return /not supported for per-user quota|(?:isn't|aren't) supported for this request/i.test(message)
+      ? copy
+      : undefined
+  if (status !== 429 || !/per day|today's .*limit|daily limit/i.test(message)) return
+  if ((/please upgrade your tier/i.test(message) && retryAfter <= 0) || /limit: 0\b/i.test(message)) return copy
+}
+
 function describe(status: number, message: string, body: string, retryAfter: number) {
+  if (status === 400) return
   if (status === 429) {
     // A neutral message, so wording such as "quota exceeded" can't make OpenCode treat it as a quota error.
     if (!/today's .*limit|per day|daily limit/i.test(message))

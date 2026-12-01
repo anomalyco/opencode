@@ -295,6 +295,50 @@ it.effect("rewrites plan errors and daily limits into Google's copy, and keeps p
     expect(burst).toMatchObject({ status: 429, retryAfter: "15" })
     expect(burst.body).not.toContain("Quota exceeded")
 
+    // Google's daily-limit wording also names a tier upgrade, but with a retry time.
+    const sanitized = yield* respond(
+      Response.json(
+        {
+          error: {
+            message:
+              "Rate limit exceeded for model gemini-4-hydrogen (tokens per day). Please retry in 5h18m24s or upgrade your tier at https://ai.dev/rate-limit.",
+          },
+        },
+        { status: 429, headers: { "Retry-After": "19104" } },
+      ),
+    )
+    expect(sanitized.status).toBe(429)
+    expect(sanitized.body).toContain("usage limit")
+
+    // A model or feature the plan doesn't include is never retried and never reads as a missing plan.
+    const unsupportedModel = yield* respond(
+      Response.json(
+        {
+          error: {
+            message:
+              "Rate limit exceeded for model gemini-2.5-pro (limit: 0 tokens per day). Please upgrade your tier.",
+          },
+        },
+        { status: 429 },
+      ),
+    )
+    const unsupportedFeature = yield* respond(
+      Response.json(
+        { error: { message: "google_search is not supported for per-user quota requests." } },
+        { status: 400 },
+      ),
+    )
+    for (const unsupported of [unsupportedModel, unsupportedFeature]) {
+      expect(unsupported.status).toBe(402)
+      expect(unsupported.body).toContain("isn't available on the Google AI Ultra plan")
+      expect(unsupported.body).not.toContain("one.google.com")
+    }
+    const otherBadRequest = yield* respond(
+      Response.json({ error: { message: "Invalid JSON payload." } }, { status: 400 }),
+    )
+    expect(otherBadRequest).toMatchObject({ status: 400 })
+    expect(otherBadRequest.body).toContain("Invalid JSON payload.")
+
     const disabled = yield* respond(
       Response.json(
         { error: { message: "Permission denied.", details: [{ reason: "SERVICE_DISABLED" }] } },
