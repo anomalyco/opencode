@@ -2,29 +2,29 @@
   "generated_at": "2026-12-02",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "4893de4daf877d084b1ae42092f0e1ccd881ec97",
+  "upstream_head": "ec1c269ff43bee3a793bd156689318eb08d0a9d1",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "793d4cd190",
-  "post_1114_commit_count": 1025,
-  "post_1114_in_ledger": 372,
-  "post_1114_skipped": 653,
+  "rune_desktop_head": "c59f2b3f57",
+  "post_1114_commit_count": 1028,
+  "post_1114_in_ledger": 374,
+  "post_1114_skipped": 654,
   "post_1114_skipped_breakdown": {
     "test-only": 46,
     "ci-bench-deps": 37,
     "docs-site-data": 114,
     "tui-only": 39,
-    "cli-acp-only": 25,
+    "cli-acp-only": 26,
     "server-core-ai-codemode-internal": 392
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 393,
+  "total_ledger_rows": 395,
   "status_counts": {
     "have it": 288,
-    "not applicable": 102,
+    "not applicable": 103,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 1
+    "missing": 2
   },
   "rows": [
     {
@@ -10034,6 +10034,54 @@
       "size": "XS",
       "status": "not applicable",
       "status_evidence": "Not applicable to Rune desktop: pure web Lab / Playwright harness rename (packages/stories -> packages/lab, *.lab.tsx, *.spec.ts, tailwind @source path, and 8 comment-only edits 'stories' -> 'pages'); zero runtime behavior changes.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-373",
+      "window": "post-1120",
+      "pr": 67542,
+      "sha": "387ef23e2d",
+      "title": "fix(app): ignore Stop right after a Send click",
+      "merged": "2026-12-01",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/composer/editor/editor.tsx"
+      ],
+      "summary": "Ignores pointer clicks on Stop within 400 ms of a Send/Steer/Queue click in ComposerEditorSubmitButton and ComposerEditorTouchBar so double-clicking Send does not cancel the run it just started; keyboard Stop stays undelayed.",
+      "size": "XS",
+      "status": "missing",
+      "rune_files": [
+        "crates/session-view/src/composer/mod.rs",
+        "apps/desktop/src/shell/view/composer/touch.rs"
+      ],
+      "status_evidence": "Open PR #2026 ports STOP_AFTER_SEND_SECS (0.4 s) via explicit StopGuardState (record_send_click / stop_from_click) on composer submit button and touch bar while keeping keyboard Stop undelayed; awaiting CI and merge.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM",
+      "open_pr_note": "open PR #2026"
+    },
+    {
+      "id": "UP-374",
+      "window": "post-1120",
+      "pr": 67543,
+      "sha": "ec1c269ff4",
+      "title": "feat(session-ui): add execute details variants lab page",
+      "merged": "2026-12-01",
+      "packages": [
+        "session-ui"
+      ],
+      "main_files": [
+        "packages/session-ui/src/tools/execute-details-variants.lab.tsx",
+        "packages/session-ui/src/tools/execute-details-variants.css"
+      ],
+      "summary": "Adds a standalone web Lab exploration page (execute-details-variants.lab.tsx and execute-details-variants.css) comparing visual mockups for ExecuteDetails; zero production code touched.",
+      "size": "XS",
+      "status": "not applicable",
+      "status_evidence": "Not applicable to Rune desktop: standalone web Lab mockup page (execute-details-variants.lab.tsx + execute-details-variants.css only; 0 production session-ui/app files touched).",
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
