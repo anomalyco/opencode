@@ -2,29 +2,29 @@
   "generated_at": "2026-12-01",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "b605335893b91a67bf84b8037e2fbfbffdcb2a23",
+  "upstream_head": "edc7fad96b83c9a7ec1c0f44fee10b0dafea2602",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "921041c12c",
-  "post_1114_commit_count": 995,
-  "post_1114_in_ledger": 360,
-  "post_1114_skipped": 635,
+  "rune_desktop_head": "e682fb3bd0",
+  "post_1114_commit_count": 997,
+  "post_1114_in_ledger": 361,
+  "post_1114_skipped": 636,
   "post_1114_skipped_breakdown": {
     "test-only": 45,
     "ci-bench-deps": 36,
     "docs-site-data": 111,
     "tui-only": 36,
-    "cli-acp-only": 23,
+    "cli-acp-only": 24,
     "server-core-ai-codemode-internal": 384
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 381,
+  "total_ledger_rows": 382,
   "status_counts": {
     "have it": 280,
     "not applicable": 99,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 0
+    "missing": 1
   },
   "rows": [
     {
@@ -9678,6 +9678,40 @@
       "rune_files": [],
       "status_evidence": "Not applicable to Rune desktop: internal simulation harness protocol schemas under packages/protocol/src/simulation*, packages/simulation/*, and packages/cli-rs/* only (0 app/ui/session-ui/desktop/client hunks).",
       "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-361",
+      "window": "post-1120",
+      "pr": 67434,
+      "sha": "3ce0e3bcce",
+      "title": "feat(session-ui): keep Code Mode scripts one flat Execute block in New timeline with full_codemode",
+      "merged": "2026-11-30",
+      "packages": [
+        "session-ui"
+      ],
+      "main_files": [
+        "packages/session-ui/src/timeline-next/codemode.ts",
+        "packages/session-ui/src/timeline-next/projection.ts",
+        "packages/session-ui/src/timeline-next/row.tsx",
+        "packages/session-ui/src/timeline-next/timeline-next.css",
+        "packages/session-ui/src/timeline-next/tools/tool-display.tsx",
+        "packages/session-ui/src/timeline/script-output.ts"
+      ],
+      "summary": "When full_codemode is enabled, keeps each Code Mode execute call as one flat Execute block (disabling flattening, restoring ScriptOutputPlacement after adjacent script file changes, drawing stopped scripts as completed, and trimming execute line spacing); when full_codemode is off, keeps flattened calls without script diffs.",
+      "size": "M",
+      "status": "missing",
+      "rune_files": [
+        "crates/session-view/src/turns/codemode.rs",
+        "crates/session-view/src/turns/mod.rs",
+        "crates/session-view/src/tools/execute.rs",
+        "crates/session-view/src/tools/mod.rs",
+        "crates/session-view/src/tools/script.rs",
+        "crates/session-view/src/timeline/rhythm.rs"
+      ],
+      "status_evidence": "Not yet ported: Rune currently flattens 1..=10 execute calls even when full_codemode is true and always uses ScriptTool instead of the flat Execute block with ScriptOutputPlacement.",
+      "depends_on": "UP-354",
       "risks": "none",
       "workstream": "UPSTREAM"
     }
