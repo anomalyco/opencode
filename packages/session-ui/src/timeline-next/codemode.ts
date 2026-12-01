@@ -179,9 +179,8 @@ const executeCallPattern = /^(.*?):call:(\d+)$/
 const executeErrorSuffix = ":error"
 
 /**
- * Resolves a synthetic flattened call or script error partID back to its synthetic tool part.
- * Falls back to `scriptDiffs = false` when a call was deduplicated against `metadata.files`,
- * so every caller resolves projected `edit`/`write`/`patch` rows identically regardless of flag state.
+ * Resolves a synthetic flattened call or script error partID back to its synthetic tool part. Scripts flatten only
+ * without `full_codemode`, where no call is deduplicated against `metadata.files`, so this resolves them that way.
  */
 export function resolveExecutePart(content: readonly Content[], partID: string): Tool | undefined {
   const scriptID = partID.endsWith(executeErrorSuffix)
@@ -196,10 +195,7 @@ export function resolveExecutePart(content: readonly Content[], partID: string):
 
   if (!tool) return undefined
 
-  return (
-    flattenExecuteParts(tool, true).parts.find((part) => part.partID === partID)?.content ??
-    flattenExecuteParts(tool, false).parts.find((part) => part.partID === partID)?.content
-  )
+  return flattenExecuteParts(tool, false).parts.find((part) => part.partID === partID)?.content
 }
 
 /**

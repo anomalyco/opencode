@@ -104,6 +104,8 @@ export const Playground = {
       sessionMessages: () => replay().document.messages,
       status: () => replay().document.status,
       timelineDetail: detail,
+      // The timelines below draw without `full_codemode`.
+      scriptDiffs: () => false,
     })
 
     // Where the status line sits: the space the turn's next row would take, as the app computes it.

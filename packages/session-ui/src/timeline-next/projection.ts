@@ -118,9 +118,14 @@ export function createNextTimelineProjection(input: {
   queuedCompactionIDs?: Accessor<readonly string[]>
   /** Summarize each finished turn's changed files after it. */
   turnDiffs?: Accessor<boolean>
-  /** The server's `full_codemode` flag: without it, a script's changes neither show nor count. */
+  /**
+   * The server's `full_codemode` flag, off when left out: with it, each script is one Execute block whose changes show
+   * and count; without it, scripts flatten into their calls and their changes neither show nor count.
+   */
   scriptDiffs?: Accessor<boolean>
 }) {
+  const scriptDiffs = () => input.scriptDiffs?.() ?? false
+
   const sessionMessageByID = createMemo(
     () => new Map(input.sessionMessages().map((message) => [message.id, message] as const)),
   )
@@ -151,7 +156,7 @@ export function createNextTimelineProjection(input: {
   )
 
   const textVisible = createMemo(() => new Map<Content, Accessor<boolean>>(textParts()))
-  const factOf = placeFacts(input.sessionMessages, input.scriptDiffs)
+  const factOf = placeFacts(input.sessionMessages, scriptDiffs)
 
   // Track each execute part's flattening signature through a signal so progress that keeps the same flattened rows
   // (e.g. polling ×N increments or > K fan-out loops) never rebuilds the projection.
@@ -168,12 +173,14 @@ export function createNextTimelineProjection(input: {
             : [],
         ),
     (tool) => {
-      const diffs = () => input.scriptDiffs?.() ?? true
-      const block = () => input.scriptDiffs?.() ?? false
-      const [signature, setSignature] = createSignal(untrack(() => executeFlattenedSignature(tool, diffs(), block())))
-      createComputed(() => setSignature(executeFlattenedSignature(tool, diffs(), block())))
+      const signatureOf = () => executeFlattenedSignature(tool, scriptDiffs(), scriptDiffs())
+      const [signature, setSignature] = createSignal(untrack(signatureOf))
+      createComputed(() => setSignature(signatureOf()))
 
-      return [tool, () => (signature(), untrack(() => flattenExecuteParts(tool, diffs(), block())))] as const
+      return [
+        tool,
+        () => (signature(), untrack(() => flattenExecuteParts(tool, scriptDiffs(), scriptDiffs()))),
+      ] as const
     },
   )
 
@@ -184,11 +191,10 @@ export function createNextTimelineProjection(input: {
   const projection = createMemo(() => {
     const detail = input.timelineDetail()
     const place = placer(detail, "next", factOf)
-    const diffs = input.scriptDiffs?.() ?? true
-    const block = input.scriptDiffs?.() ?? false
+    const diffs = scriptDiffs()
 
     const flatten = (tool: Extract<Content, { type: "tool" }>) =>
-      executeByTool().get(tool)?.() ?? flattenExecuteParts(tool, diffs, block)
+      executeByTool().get(tool)?.() ?? flattenExecuteParts(tool, diffs, diffs)
 
     return constructRows({
       messages: input.sessionMessages(),

@@ -261,6 +261,33 @@ describe("Code Mode flattening in New timeline", () => {
     }
   })
 
+  test("without full_codemode, flattens a failed script into its call, then its error", () => {
+    const exec = storyTool(
+      "exec_err_order",
+      "execute",
+      "completed",
+      { code: "await tools.edit(...); throw new Error('post-edit failure')" },
+      {
+        output: "Error: post-edit failure",
+        metadata: {
+          error: true,
+          toolCalls: [{ tool: "edit", status: "completed", input: { path: "/repo/app.ts" } }],
+          files: [{ file: "app.ts", status: "modified", additions: 1, deletions: 1, patch: "@@ -1 +1 @@\n-a\n+b\n" }],
+        },
+      },
+    )
+
+    const refs = project(sessionWith(exec), preset("everything"), false)
+      .rows()
+      .flatMap((row) => {
+        if (!Predicate.isTagged(row, "AssistantPart")) return []
+
+        return row.group.type === "part" ? [row.group.ref.partID] : row.group.refs.map((ref) => ref.partID)
+      })
+
+    expect(refs).toEqual(["exec_err_order:call:0", "exec_err_order:error"])
+  })
+
   test("with full_codemode, never flattens; without it, flattening is unchanged", () => {
     const exec = storyTool(
       "exec_block",
