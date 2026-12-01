@@ -406,8 +406,8 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     b.schedule(stage::INGEST_SESSION_PRE, "turn_errors.poll", |s, _, tx| {
         crate::turn_errors::poll(s, tx)
     });
-    b.schedule(stage::INGEST_SESSION_PRE, "flags.poll", |s, _, _| {
-        crate::session::meta::flags::poll(s)
+    b.schedule(stage::INGEST_SESSION_PRE, "flags.poll", |s, _, tx| {
+        crate::session::meta::flags::poll(s, tx)
     });
 
     b.schedule(stage::INGEST_PAGES, "session_pages.poll", |s, _, tx| {

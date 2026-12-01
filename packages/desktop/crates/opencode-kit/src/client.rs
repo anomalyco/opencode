@@ -786,12 +786,15 @@ fn event_line(line: &str) -> Option<Incoming> {
         if ty.starts_with("session.compaction.") || crate::model::is_notice_event(&ty) { data["eventID"] = id.into(); }
         else if ty.starts_with("session.execution.") { data["executionEventID"] = id.into(); }
     }
-    // When a request was asked, for the inbox's waiting age; and a branch change's folder.
+    // When a request was asked, for the inbox's waiting age.
     if ty.starts_with("session.execution.") || matches!(ty.as_str(), "session.created" | "permission.asked" | "form.created" | "session.archived") {
         data["eventCreated"] = v["created"].clone();
     }
-    if matches!(ty.as_str(), "vcs.branch.updated" | "filesystem.changed" | "plugin.updated" | "config.updated") {
-        data["eventLocation"] = v["location"].clone();
+    // The location an event is about (a branch change's folder, the location `location.shutdown`
+    // evicted, a location-scoped catalog update).
+    let location = v["location"].take();
+    if !location.is_null() && (data.is_object() || data.is_null()) {
+        data["eventLocation"] = location;
     }
     Some(Incoming::Event { ty, data })
 }

@@ -496,9 +496,9 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
                             Some(location) => send(Incoming::DefaultDirectory(location.directory)),
                             None => true,
                         },
-                        Request::Flags { directory } => {
+                        Request::Flags { directory, req } => {
                             let outcome = server.flags(directory.as_deref());
-                            send(Incoming::Flags { directory, outcome })
+                            send(Incoming::Flags { directory, req, outcome })
                         }
                         Request::Info(id) => match server.get(&format!("/api/session/{id}")) {
                             Ok(v) => send(Incoming::Info(model::parse_session(v.get("data").unwrap_or(&v)))),

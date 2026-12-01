@@ -740,6 +740,7 @@ fn refit(s: &mut App) {
         s.checkout.parked.retain(|(k, ..)| *k != key);
         s.launch.forget(key.as_str());
         s.services.server_links.forget(key.as_str());
+        crate::session::meta::flags::connection_replaced(s, &key);
     }
     let key = s.checkout.active.clone();
     let probing_own = key.is_sidecar() && matches!(s.launch.phase(key.as_str()), Some(crate::launch::Phase::Probing { .. }));
@@ -753,6 +754,7 @@ fn refit(s: &mut App) {
         peer::keep_reading(s, kept);
         s.checkout.meta = meta;
         peer::enter(s);
+        crate::session::meta::flags::connection_replaced(s, &key);
     }
     if let Some(l) = listed.iter().find(|l| l.key == key) {
         s.checkout.meta.listing = Listing::Listed(l.attempt);

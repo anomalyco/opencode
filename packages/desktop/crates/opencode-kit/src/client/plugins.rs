@@ -132,9 +132,7 @@ impl Server {
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned);
-                let Some(obj) = v.get("data").and_then(Value::as_object).or_else(|| {
-                    v.as_object().filter(|m| !m.contains_key("data") && !m.contains_key("_tag"))
-                }) else {
+                let Some(obj) = v.get("data").and_then(Value::as_object) else {
                     return super::FlagsOutcome::Failed;
                 };
                 let flags = obj

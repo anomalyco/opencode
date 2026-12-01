@@ -2,10 +2,12 @@
 //! `packages/client/src/solid/data.ts:147-173,237-265`, `packages/client/test/solid-flag.test.ts`).
 //!
 //! Explicit per-`(server, canonical_dir)` state machine:
-//! `Idle -> Pending -> Loaded(map) | Retry { at_ms, attempt, previous }`, plus `Dormant(map)`
-//! after `location.shutdown` (kept until `config.updated` or an explicit sync, never woken by
-//! reconnect). Directory keys normalize Windows separators/drive-letter case and alias requested
-//! paths to the server-returned canonical `location.directory`.
+//! `Pending -> Loaded(map) | Retry { due, attempt, previous }`, plus `Dormant(map)` after
+//! `location.shutdown` (kept until `config.updated` or opening the location again from
+//! elsewhere; never woken by reconnect or by staying on it). Directory keys normalize Windows
+//! separators/drive-letter case and alias requested paths (and the server's default location) to
+//! the server-returned canonical `location.directory`. Each fetch carries a request id; a reply
+//! whose id no longer matches a pending entry is stale and ignored.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -17,42 +19,37 @@ use crate::{App, Route, Source};
 /// Per-window resolved server UI feature flags, stored in `opencode_kernel::StateSlots`.
 pub(crate) static FLAGS: opencode_kernel::Slot<LocationFlags> = opencode_kernel::Slot::new();
 
-const BASE_RETRY_MS: i64 = 2_000;
-const MAX_RETRY_MS: i64 = 30_000;
+/// Backoff bounds, in seconds of the app clock.
+const BASE_RETRY: f64 = 2.0;
+const MAX_RETRY: f64 = 30.0;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+type Flags = BTreeMap<String, bool>;
+
+#[derive(Clone, Debug, PartialEq)]
 enum FlagEntry {
-    #[default]
-    Idle,
-    Pending {
-        attempt: u8,
-        previous: Option<BTreeMap<String, bool>>,
-    },
-    Loaded(BTreeMap<String, bool>),
-    /// Invalidated by `location.shutdown`; keeps last values without refetching on reconnect.
-    Dormant(BTreeMap<String, bool>),
-    /// Transient transport/5xx/location error; retries with bounded exponential backoff.
-    Retry {
-        at_ms: i64,
-        attempt: u8,
-        previous: Option<BTreeMap<String, bool>>,
-    },
+    /// Request `req` is in flight. `shut` lists canonical directories shut down meanwhile, so
+    /// a reply that resolves to one of them (an alias not learned yet) lands dormant.
+    Pending { req: u64, attempt: u8, previous: Option<Flags>, shut: Vec<String> },
+    Loaded(Flags),
+    /// Invalidated by `location.shutdown`; keeps last values (if any) without refetching on reconnect.
+    Dormant(Option<Flags>),
+    /// Transient transport/5xx/location error; retried at app clock time `due`.
+    Retry { due: f64, attempt: u8, previous: Option<Flags> },
 }
 
 impl FlagEntry {
-    fn map(&self) -> Option<&BTreeMap<String, bool>> {
+    fn map(&self) -> Option<&Flags> {
         match self {
-            FlagEntry::Loaded(m) | FlagEntry::Dormant(m) => Some(m),
+            FlagEntry::Loaded(m) => Some(m),
+            FlagEntry::Dormant(m) => m.as_ref(),
             FlagEntry::Pending { previous, .. } | FlagEntry::Retry { previous, .. } => previous.as_ref(),
-            FlagEntry::Idle => None,
         }
     }
 
-    fn take_previous(self) -> Option<BTreeMap<String, bool>> {
+    fn take_previous(self) -> Option<Flags> {
         match self {
-            FlagEntry::Loaded(m) | FlagEntry::Dormant(m) => Some(m),
-            FlagEntry::Pending { previous, .. } | FlagEntry::Retry { previous, .. } => previous,
-            FlagEntry::Idle => None,
+            FlagEntry::Loaded(m) => Some(m),
+            FlagEntry::Pending { previous, .. } | FlagEntry::Retry { previous, .. } | FlagEntry::Dormant(previous) => previous,
         }
     }
 }
@@ -60,6 +57,7 @@ impl FlagEntry {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Key {
     server: ServerKey,
+    /// `None` only for the server's default location before its canonical directory is known.
     directory: Option<String>,
 }
 
@@ -68,143 +66,233 @@ pub(crate) struct LocationFlags {
     entries: HashMap<Key, FlagEntry>,
     /// Maps normalized requested directory -> normalized canonical `location.directory`.
     aliases: HashMap<(ServerKey, String), String>,
+    /// Each server's default location (a fetch without a directory), once it answered.
+    defaults: HashMap<ServerKey, String>,
     /// Preserves raw directory string to send back to the server on refresh.
     raw_dirs: HashMap<Key, String>,
+    /// The location each server's window shows, so reopening a dormant one wakes it. Absent while
+    /// the window shows no location (Home, Automations).
+    shown: HashMap<ServerKey, Key>,
+    /// The id the next fetch carries.
+    next_req: u64,
 }
 
 impl LocationFlags {
     fn resolve_key(&self, server: &ServerKey, dir: Option<&str>) -> Key {
-        let Some(norm) = dir.and_then(normalize_dir) else {
-            return Key { server: server.clone(), directory: None };
+        let directory = match dir.and_then(normalize_dir) {
+            Some(norm) => Some(self.aliases.get(&(server.clone(), norm.clone())).cloned().unwrap_or(norm)),
+            None => self.defaults.get(server).cloned(),
         };
-        let canonical = self.aliases.get(&(server.clone(), norm.clone())).cloned().unwrap_or(norm);
-        Key { server: server.clone(), directory: Some(canonical) }
+        Key { server: server.clone(), directory }
+    }
+
+    fn fetch(&mut self, key: Key, dir: Option<String>, attempt: u8, previous: Option<Flags>, shut: Vec<String>) -> Effect {
+        let req = self.next_req;
+        self.next_req += 1;
+        self.entries.insert(key, FlagEntry::Pending { req, attempt, previous, shut });
+        Effect::Fetch { req, dir }
+    }
+
+    fn refresh(&mut self, key: Key) -> Effect {
+        let (previous, shut) = match self.entries.remove(&key) {
+            Some(FlagEntry::Pending { previous, shut, .. }) => (previous, shut),
+            other => (other.and_then(FlagEntry::take_previous), Vec::new()),
+        };
+        let dir = self.raw_dirs.get(&key).cloned().or_else(|| key.directory.clone());
+        self.fetch(key, dir, 0, previous, shut)
+    }
+
+    fn keys(&self, server: &ServerKey, pick: impl Fn(&FlagEntry) -> bool) -> Vec<Key> {
+        self.entries.iter().filter(|(k, v)| k.server == *server && pick(v)).map(|(k, _)| k.clone()).collect()
+    }
+
+    fn any(&self, server: &ServerKey, pick: impl Fn(&FlagEntry) -> bool) -> bool {
+        self.entries.iter().any(|(k, v)| k.server == *server && pick(v))
+    }
+
+    /// What `Event::Ensure` would do, without changing anything.
+    fn plan(&self, server: &ServerKey, raw_dir: Option<&str>, now: f64) -> (Key, bool, Plan) {
+        let key = self.resolve_key(server, raw_dir);
+        let reopened = self.shown.get(server) != Some(&key);
+        let plan = match self.entries.get(&key) {
+            None => Plan::Fetch(0),
+            Some(FlagEntry::Retry { due, attempt, .. }) if now >= *due => Plan::Fetch(*attempt),
+            Some(FlagEntry::Retry { due, .. }) if reopened => Plan::Wake(*due),
+            Some(FlagEntry::Dormant(_)) if reopened => Plan::Fetch(0),
+            Some(_) => Plan::Nothing,
+        };
+        (key, reopened, plan)
+    }
+
+    /// Whether `event` would change anything, so callers only take the tracked slot then.
+    fn touches(&self, event: &Event, now: f64) -> bool {
+        let pending = |e: &FlagEntry| matches!(e, FlagEntry::Pending { .. });
+        let active = |e: &FlagEntry| !matches!(e, FlagEntry::Dormant(_));
+        match event {
+            Event::Ensure { server, raw_dir, .. } => {
+                let (_, reopened, plan) = self.plan(server, raw_dir.as_deref(), now);
+                reopened || plan != Plan::Nothing
+            }
+            Event::Hidden(server) => self.shown.contains_key(server),
+            Event::Answered { .. } => true,
+            Event::ConfigUpdated { server, raw_dir: Some(raw) } => {
+                self.entries.contains_key(&self.resolve_key(server, Some(raw))) || self.any(server, pending)
+            }
+            Event::ConfigUpdated { server, raw_dir: None } | Event::ServerReconnected(server) | Event::ConnectionReplaced(server) => {
+                self.any(server, active)
+            }
+            Event::LocationShutdown { server, raw_dir } => {
+                self.entries.contains_key(&self.resolve_key(server, Some(raw_dir))) || self.any(server, pending)
+            }
+        }
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Plan {
+    Nothing,
+    Fetch(u8),
+    Wake(f64),
+}
+
 enum Event {
-    Ensure { server: ServerKey, raw_dir: Option<String>, now_ms: i64 },
-    Answered { server: ServerKey, raw_dir: Option<String>, outcome: FlagsOutcome, now_ms: i64 },
+    Ensure { server: ServerKey, raw_dir: Option<String> },
+    /// The window shows no location on `server` (Home, Automations, a tab not known yet).
+    Hidden(ServerKey),
+    Answered { server: ServerKey, req: u64, raw_dir: Option<String>, outcome: FlagsOutcome },
     ConfigUpdated { server: ServerKey, raw_dir: Option<String> },
     LocationShutdown { server: ServerKey, raw_dir: String },
     ServerReconnected(ServerKey),
+    /// The server's connection was replaced: replies to its in-flight fetches went to the old inbox.
+    ConnectionReplaced(ServerKey),
 }
 
+#[derive(Debug, PartialEq)]
 enum Effect {
-    Fetch(Option<String>),
+    Fetch { req: u64, dir: Option<String> },
+    WakeAt(f64),
 }
 
-fn retry_delay_ms(attempt: u8) -> i64 {
-    let shift = u32::from(attempt.saturating_sub(1).min(4));
-    (BASE_RETRY_MS << shift).min(MAX_RETRY_MS)
+fn retry_delay(attempt: u8) -> f64 {
+    let shift = i32::from(attempt.saturating_sub(1).min(4));
+    (BASE_RETRY * 2f64.powi(shift)).min(MAX_RETRY)
 }
 
-fn step(state: &mut LocationFlags, event: Event) -> Vec<Effect> {
+fn step(state: &mut LocationFlags, event: Event, now: f64) -> Vec<Effect> {
     match event {
-        Event::Ensure { server, raw_dir, now_ms } => {
-            let key = state.resolve_key(&server, raw_dir.as_deref());
-            let retry_attempt = match state.entries.get(&key) {
-                None | Some(FlagEntry::Idle) => Some(0),
-                Some(FlagEntry::Retry { at_ms, attempt, .. }) if now_ms >= *at_ms => Some(*attempt),
-                Some(FlagEntry::Pending { .. } | FlagEntry::Loaded(_) | FlagEntry::Dormant(_) | FlagEntry::Retry { .. }) => None,
-            };
-            let Some(attempt) = retry_attempt else {
+        Event::Ensure { server, raw_dir } => {
+            let (key, _, plan) = state.plan(&server, raw_dir.as_deref(), now);
+            state.shown.insert(server, key.clone());
+            match plan {
+                Plan::Nothing => Vec::new(),
+                Plan::Wake(due) => vec![Effect::WakeAt(due)],
+                Plan::Fetch(attempt) => {
+                    let previous = state.entries.remove(&key).and_then(FlagEntry::take_previous);
+                    if let Some(raw) = &raw_dir {
+                        state.raw_dirs.entry(key.clone()).or_insert_with(|| raw.clone());
+                    }
+                    let dir = raw_dir.or_else(|| state.raw_dirs.get(&key).cloned());
+                    vec![state.fetch(key, dir, attempt, previous, Vec::new())]
+                }
+            }
+        }
+        Event::Hidden(server) => {
+            state.shown.remove(&server);
+            Vec::new()
+        }
+        Event::Answered { server, req, raw_dir, outcome } => {
+            let Some(req_key) = state
+                .entries
+                .iter()
+                .find(|(k, v)| k.server == server && matches!(v, FlagEntry::Pending { req: r, .. } if *r == req))
+                .map(|(k, _)| k.clone())
+            else {
+                // Superseded by a newer fetch, or shut down while in flight (dormant until reopened).
                 return Vec::new();
             };
-            let previous = state.entries.remove(&key).and_then(FlagEntry::take_previous);
-            if let Some(raw) = &raw_dir {
-                state.raw_dirs.insert(key.clone(), raw.clone());
-            }
-            state.entries.insert(key, FlagEntry::Pending { attempt, previous });
-            vec![Effect::Fetch(raw_dir)]
-        }
-        Event::Answered { server, raw_dir, outcome, now_ms } => {
-            let req_norm = raw_dir.as_deref().and_then(normalize_dir);
-            let req_key = state.resolve_key(&server, raw_dir.as_deref());
-            let prev_entry = state.entries.remove(&req_key);
-            let (attempt, previous) = match prev_entry {
-                Some(FlagEntry::Pending { attempt, previous }) => (attempt, previous),
-                Some(other) => (0, other.take_previous()),
-                None => (0, None),
+            let Some(FlagEntry::Pending { attempt, previous, shut, .. }) = state.entries.remove(&req_key) else {
+                return Vec::new();
             };
             match outcome {
                 FlagsOutcome::Loaded { canonical, flags } => {
                     let canon_norm = canonical.as_deref().and_then(normalize_dir);
-                    match (&req_norm, &canon_norm) {
-                        (Some(req), Some(canon)) => {
-                            if req != canon {
-                                state.aliases.insert((server.clone(), req.clone()), canon.clone());
-                            }
-                            let store_key = Key { server: server.clone(), directory: Some(canon.clone()) };
-                            if let Some(raw) = canonical.or(raw_dir) {
-                                state.raw_dirs.insert(store_key.clone(), raw);
-                            }
-                            state.entries.insert(store_key, FlagEntry::Loaded(flags));
+                    let store_key = match &canon_norm {
+                        Some(c) => Key { server: server.clone(), directory: Some(c.clone()) },
+                        None => req_key.clone(),
+                    };
+                    if store_key != req_key {
+                        if let Some(c) = &canon_norm {
+                            match &req_key.directory {
+                                Some(r) => state.aliases.insert((server.clone(), r.clone()), c.clone()),
+                                None => state.defaults.insert(server.clone(), c.clone()),
+                            };
                         }
-                        (None, Some(canon)) => {
-                            // Keep the default (None) entry populated so route-less polls don't refetch,
-                            // and also seed the server's canonical directory entry.
-                            let canon_key = Key { server: server.clone(), directory: Some(canon.clone()) };
-                            if let Some(raw) = canonical {
-                                state.raw_dirs.insert(canon_key.clone(), raw);
-                            }
-                            state.entries.insert(canon_key, FlagEntry::Loaded(flags.clone()));
-                            state.entries.insert(req_key, FlagEntry::Loaded(flags));
-                        }
-                        _ => {
-                            if let Some(raw) = canonical.or(raw_dir) {
-                                state.raw_dirs.insert(req_key.clone(), raw);
-                            }
-                            state.entries.insert(req_key, FlagEntry::Loaded(flags));
+                        state.raw_dirs.remove(&req_key);
+                        if state.shown.get(&server) == Some(&req_key) {
+                            state.shown.insert(server.clone(), store_key.clone());
                         }
                     }
+                    if let Some(raw) = canonical.or(raw_dir) {
+                        state.raw_dirs.insert(store_key.clone(), raw);
+                    }
+                    let shut_down = canon_norm.as_ref().is_some_and(|c| shut.contains(c));
+                    let entry = match state.entries.remove(&store_key) {
+                        Some(FlagEntry::Dormant(kept)) => FlagEntry::Dormant(kept.or(previous)),
+                        other if shut_down => FlagEntry::Dormant(other.and_then(FlagEntry::take_previous).or(previous)),
+                        _ => FlagEntry::Loaded(flags),
+                    };
+                    state.entries.insert(store_key, entry);
+                    Vec::new()
                 }
                 FlagsOutcome::Unsupported => {
                     state.entries.insert(req_key, FlagEntry::Loaded(BTreeMap::new()));
+                    Vec::new()
                 }
                 FlagsOutcome::Failed => {
-                    let next_attempt = attempt.saturating_add(1);
-                    let at_ms = now_ms.saturating_add(retry_delay_ms(next_attempt));
-                    state.entries.insert(req_key, FlagEntry::Retry { at_ms, attempt: next_attempt, previous });
+                    let attempt = attempt.saturating_add(1);
+                    let due = now + retry_delay(attempt);
+                    state.entries.insert(req_key, FlagEntry::Retry { due, attempt, previous });
+                    vec![Effect::WakeAt(due)]
                 }
             }
-            Vec::new()
         }
-        Event::ConfigUpdated { server, raw_dir } => {
-            if let Some(raw) = raw_dir {
-                let key = state.resolve_key(&server, Some(&raw));
-                let previous = state.entries.remove(&key).and_then(FlagEntry::take_previous);
-                state.raw_dirs.insert(key.clone(), raw.clone());
-                state.entries.insert(key, FlagEntry::Pending { attempt: 0, previous });
-                return vec![Effect::Fetch(Some(raw))];
+        Event::ConfigUpdated { server, raw_dir: Some(raw) } => {
+            // Only locations this window tracks (a dormant one is tracked, so it wakes), plus fetches
+            // in flight, which may be aliases of it and may have read the old config.
+            let key = state.resolve_key(&server, Some(&raw));
+            let mut keys = state.keys(&server, |e| matches!(e, FlagEntry::Pending { .. }));
+            if state.entries.contains_key(&key) && !keys.contains(&key) {
+                state.raw_dirs.entry(key.clone()).or_insert(raw);
+                keys.push(key);
             }
-            // Global config update: refresh every non-dormant tracked location on this server.
-            let keys: Vec<Key> = state
-                .entries
-                .iter()
-                .filter(|(k, v)| k.server == server && !matches!(v, FlagEntry::Dormant(_)))
-                .map(|(k, _)| k.clone())
-                .collect();
-            let mut effects = Vec::with_capacity(keys.len());
-            for key in keys {
-                let previous = state.entries.remove(&key).and_then(FlagEntry::take_previous);
-                let fetch_dir = state.raw_dirs.get(&key).cloned().or_else(|| key.directory.clone());
-                state.entries.insert(key, FlagEntry::Pending { attempt: 0, previous });
-                effects.push(Effect::Fetch(fetch_dir));
-            }
-            effects
+            keys.into_iter().map(|key| state.refresh(key)).collect()
+        }
+        Event::ConfigUpdated { server, raw_dir: None } | Event::ServerReconnected(server) => {
+            // Refetch active entries, keeping their last values meanwhile; Dormant entries stay
+            // untouched so an evicted location is not booted again (`solid-flag.test.ts:95-113`).
+            let keys = state.keys(&server, |e| !matches!(e, FlagEntry::Dormant(_)));
+            keys.into_iter().map(|key| state.refresh(key)).collect()
         }
         Event::LocationShutdown { server, raw_dir } => {
             let key = state.resolve_key(&server, Some(&raw_dir));
-            if let Some(prev) = state.entries.remove(&key).and_then(FlagEntry::take_previous) {
-                state.entries.insert(key, FlagEntry::Dormant(prev));
+            if let Some(entry) = state.entries.remove(&key) {
+                state.entries.insert(key, FlagEntry::Dormant(entry.take_previous()));
+            } else if let Some(dir) = key.directory {
+                for entry in state.entries.iter_mut().filter(|(k, _)| k.server == server).map(|(_, v)| v) {
+                    if let FlagEntry::Pending { shut, .. } = entry
+                        && !shut.contains(&dir)
+                    {
+                        shut.push(dir.clone());
+                    }
+                }
             }
             Vec::new()
         }
-        Event::ServerReconnected(server) => {
-            // Reset active entries so reconnect reads fresh flags, while keeping Dormant entries
-            // untouched so an evicted location is not booted again (`solid-flag.test.ts:95-113`).
-            state.entries.retain(|k, v| k.server != server || matches!(v, FlagEntry::Dormant(_)));
+        Event::ConnectionReplaced(server) => {
+            for key in state.keys(&server, |e| !matches!(e, FlagEntry::Dormant(_))) {
+                let previous = state.entries.remove(&key).and_then(FlagEntry::take_previous);
+                state.entries.insert(key, FlagEntry::Retry { due: now, attempt: 0, previous });
+            }
             Vec::new()
         }
     }
@@ -233,75 +321,99 @@ fn normalize_dir(dir: &str) -> Option<String> {
     Some(s)
 }
 
-fn dispatch(s: &mut App, effects: Vec<Effect>) {
-    if effects.is_empty() {
+/// Steps the store for `event`, taking the tracked slot only when something changes, and sends
+/// the resulting fetches and wakes.
+fn apply(s: &mut App, event: Event, tx: Option<&mut rune::Tx>) {
+    let now = *s.clock;
+    if !s.kernel.slots.untracked(&FLAGS).touches(&event, now) {
         return;
     }
+    let effects = step(s.kernel.slots.get_mut(&FLAGS), event, now);
     let requests = match &*s.source {
-        Source::Live { requests: Some(r), .. } => r.clone(),
-        _ => return,
+        Source::Live { requests: Some(r), .. } => Some(r.clone()),
+        _ => None,
     };
-    for Effect::Fetch(dir) in effects {
-        requests.send(Request::Flags { directory: dir }).ok();
+    let mut tx = tx;
+    for effect in effects {
+        match effect {
+            Effect::Fetch { req, dir } => {
+                if let Some(r) = &requests {
+                    r.send(Request::Flags { directory: dir, req }).ok();
+                }
+            }
+            Effect::WakeAt(due) => {
+                if let Some(tx) = tx.as_deref_mut() {
+                    tx.wake_at(due);
+                }
+            }
+        }
     }
 }
 
-/// Polls flag loading (and backoff retries) for the active session's directory on the active live server.
-pub(crate) fn poll(s: &mut App) -> bool {
-    if !matches!(&*s.source, Source::Live { requests: Some(_), .. }) {
+/// Polls flag loading (and backoff retries) for the routed location on the active live server.
+pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
+    if !matches!(&*s.source, Source::Live { requests: Some(_), .. }) || s.settings_open() {
         return false;
     }
-    let raw_dir = match &*s.route {
-        Route::Session { id, .. } => s.session(id).map(|info| info.directory.clone()).filter(|d| !d.is_empty()),
-        Route::Draft(_) => {
-            let d = s.draft_dir();
-            (!d.is_empty()).then(|| d.to_owned())
-        }
-        _ => None,
-    };
     let server = crate::servers::runtime::active(s).clone();
-    let now_ms = *s.now_ms;
-    let effects = step(s.kernel.slots.get_mut(&FLAGS), Event::Ensure { server, raw_dir, now_ms });
-    dispatch(s, effects);
+    let raw_dir = match &*s.route {
+        Route::Session { id, server: routed } => {
+            if *routed != server {
+                return false;
+            }
+            match s.session(id) {
+                Some(info) => Some((!info.directory.is_empty()).then(|| info.directory.clone())),
+                None => s.tab(id).map(|t| t.directory.clone()).filter(|d| !d.is_empty()).map(Some),
+            }
+        }
+        Route::Draft(id) => {
+            if s.tab(id).is_some_and(|t| t.server != server) {
+                return false;
+            }
+            let d = s.draft_dir();
+            (!d.is_empty()).then(|| Some(d.to_owned()))
+        }
+        Route::Home | Route::Automations => None,
+    };
+    let event = match raw_dir {
+        Some(raw_dir) => Event::Ensure { server, raw_dir },
+        None => Event::Hidden(server),
+    };
+    apply(s, event, Some(tx));
     false
 }
 
-/// Records a `Request::Flags` reply for the active server.
-pub(crate) fn answered(s: &mut App, directory: Option<String>, outcome: FlagsOutcome) {
+/// Records reply `req` to a `Request::Flags` for the active server, arming the retry wake on failure.
+pub(crate) fn answered(s: &mut App, req: u64, directory: Option<String>, outcome: FlagsOutcome, tx: &mut rune::Tx) {
     let server = crate::servers::runtime::active(s).clone();
-    let now_ms = *s.now_ms;
-    let effects = step(
-        s.kernel.slots.get_mut(&FLAGS),
-        Event::Answered { server, raw_dir: directory, outcome, now_ms },
-    );
-    dispatch(s, effects);
+    apply(s, Event::Answered { server, req, raw_dir: directory, outcome }, Some(tx));
 }
 
 /// Handles `config.updated` and `location.shutdown` SSE events (`packages/client/src/solid/data.ts:147-173`).
 pub(crate) fn on_sse_event(s: &mut App, ty: &str, data: &serde_json::Value) -> bool {
+    if !matches!(ty, "config.updated" | "location.shutdown") {
+        return false;
+    }
     let loc = data["eventLocation"]["directory"].as_str().filter(|d| !d.is_empty()).map(str::to_owned);
     let server = crate::servers::runtime::active(s).clone();
-    match ty {
-        "config.updated" => {
-            let effects = step(s.kernel.slots.get_mut(&FLAGS), Event::ConfigUpdated { server, raw_dir: loc });
-            let triggered = !effects.is_empty();
-            dispatch(s, effects);
-            triggered
-        }
-        "location.shutdown" => {
-            if let Some(raw_dir) = loc {
-                let _ = step(s.kernel.slots.get_mut(&FLAGS), Event::LocationShutdown { server, raw_dir });
-            }
-            false
-        }
-        _ => false,
-    }
+    let event = match (ty, loc) {
+        ("config.updated", raw_dir) => Event::ConfigUpdated { server, raw_dir },
+        (_, Some(raw_dir)) => Event::LocationShutdown { server, raw_dir },
+        (_, None) => return false,
+    };
+    apply(s, event, None);
+    false
 }
 
-/// Drops active cached flags for the active server so reconnect reads fresh values (skipping dormant ones).
+/// Refetches the active server's flags after a reconnect, keeping last values meanwhile (skipping dormant ones).
 pub(crate) fn reset_server(s: &mut App) {
     let server = crate::servers::runtime::active(s).clone();
-    let _ = step(s.kernel.slots.get_mut(&FLAGS), Event::ServerReconnected(server));
+    apply(s, Event::ServerReconnected(server), None);
+}
+
+/// `server`'s connection was replaced: its non-dormant entries retry at once, keeping their values.
+pub(crate) fn connection_replaced(s: &mut App, server: &ServerKey) {
+    apply(s, Event::ConnectionReplaced(server.clone()), None);
 }
 
 /// Sets a feature flag directly for stories and headless verification scenes.
@@ -322,15 +434,20 @@ pub(crate) fn set_fixture(s: &mut App, directory: Option<String>, name: &str, en
 }
 
 /// Reads boolean flag `name` for `session`'s directory on the active server (`false` if unset).
+/// Before the session loads its tab's directory stands in; with neither known it reads `false`
+/// rather than the default location's flags.
 pub(crate) fn flag(s: &App, session: &str, name: &str) -> bool {
-    let directory = s.session(session).map(|info| info.directory.as_str()).filter(|d| !d.is_empty());
+    let directory = match s.session(session) {
+        Some(info) => (!info.directory.is_empty()).then_some(info.directory.as_str()),
+        None => match s.tab(session).map(|t| t.directory.as_str()).filter(|d| !d.is_empty()) {
+            Some(dir) => Some(dir),
+            None => return false,
+        },
+    };
     let server = crate::servers::runtime::active(s);
     let store = s.kernel.slots.get(&FLAGS);
-    let lookup = |dir: Option<&str>| {
-        let key = store.resolve_key(server, dir);
-        store.entries.get(&key).and_then(FlagEntry::map).and_then(|m| m.get(name).copied())
-    };
-    lookup(directory).or_else(|| lookup(None)).unwrap_or(false)
+    let key = store.resolve_key(server, directory);
+    store.entries.get(&key).and_then(FlagEntry::map).and_then(|m| m.get(name).copied()).unwrap_or(false)
 }
 
 /// The server's `full_codemode` flag (`packages/app/src/session/timeline/message-timeline.tsx:126`).

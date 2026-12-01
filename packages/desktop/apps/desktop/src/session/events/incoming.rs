@@ -101,6 +101,7 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             s.reconnected_starts(tx);
             s.resync_view();
             crate::settings::pages::extensions::on_server_reconnected(s, &active_server);
+            crate::session::meta::flags::reset_server(s);
             #[cfg(not(target_arch = "wasm32"))]
             crate::surfaces::browser::rpc::on_sse_connected(s, &active_server);
             // A restarted server forgets its file watches (`server.connected` in Desktop), and a
@@ -351,7 +352,6 @@ fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
         // Only the stream sends this in the app (`windows::peer::heard`); a test's or the fuzz
         // link's inbox gets the same resync.
         Incoming::Reconnected => {
-            crate::session::meta::flags::reset_server(s);
             s.resync_shared();
             return message(s, Incoming::Reconnected, tx);
         }
@@ -393,7 +393,7 @@ fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             s.list_unlisted_worktrees();
         }
         Incoming::DefaultDirectory(directory) => crate::start_location::answered(s, directory),
-        Incoming::Flags { directory, outcome } => crate::session::meta::flags::answered(s, directory, outcome),
+        Incoming::Flags { directory, req, outcome } => crate::session::meta::flags::answered(s, req, directory, outcome, tx),
         Incoming::ProjectOpened { location, projects, session } => {
             s.apply_project_opened(location, projects, session, tx);
         }

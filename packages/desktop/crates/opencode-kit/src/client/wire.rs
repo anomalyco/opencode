@@ -78,7 +78,8 @@ pub enum Incoming {
     /// `Request::DefaultDirectory`).
     DefaultDirectory(String),
     /// Resolved UI feature flags for `directory` (the reply to `Request::Flags`).
-    Flags { directory: Option<String>, outcome: FlagsOutcome },
+    /// `req` is the id the request carried.
+    Flags { directory: Option<String>, req: u64, outcome: FlagsOutcome },
     /// A folder resolved and registered as a project (`Write::OpenProject`), with the updated
     /// project list and, when `start_session` was set, the new session opened in it.
     ProjectOpened { location: model::LocationInfo, projects: Vec<model::Project>, session: Option<SessionInfo> },
@@ -128,7 +129,8 @@ pub enum Request {
     DefaultDirectory,
     /// Resolved UI feature flags for `directory` (`GET /api/experimental/flag`,
     /// `packages/protocol/src/groups/flag.ts`), replied as `Incoming::Flags`.
-    Flags { directory: Option<String> },
+    /// `req` identifies the request, so overlapping fetches for one directory stay apart.
+    Flags { directory: Option<String>, req: u64 },
     /// One session's info (`time.idle`/`time.viewed` after it finishes or someone views it).
     Info(String),
     /// [`Request::Info`] for a session named in a message, which may not exist: replied as
