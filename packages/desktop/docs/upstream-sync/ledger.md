@@ -2,8 +2,8 @@
 
 - **Updated:** 2026-12-01
 - **Upstream `origin/dev` audited:** `f6e0c2d083` -> `c0f4b80323` (**1014** post-14 Nov commits: **365** in ledger + **649** skipped) plus **15** pre-14 Nov carry-over rows (`3751be8138..f6e0c2d083`) and 6 owner-split sub-rows of `UP-095`.
-- **`opencode-rune` `origin/dev` checked:** `9caa1774c8`.
-- **Total ledger rows:** **386** - **283** have it, **100** not applicable, **1** differs on purpose, **1** partly, **1** missing.
+- **`opencode-rune` `origin/dev` checked:** `92090b8dc8`.
+- **Total ledger rows:** **386** - **284** have it, **100** not applicable, **1** differs on purpose, **1** partly, **0** missing.
 - **Machine-readable twin:** `docs/upstream-sync/ledger.json` (generated together; identical rows).
 - **Status vs. Reviewed:** a row is **have it** only when its code is merged on `dev`; security-review tracking for browser rows lives in the separate **Reviewed** column.
 - **Open PR note column:** informational only (lists unmerged open PRs on `anomalyco/opencode-rune` that touch the same upstream PR; does not change row status).
@@ -27,8 +27,8 @@
 | **SCREENS-A** | 0 | 0 | 0 | _done_ |
 | **SCREENS-B** | 0 | 0 | 0 | _done_ |
 | **UPDATER** | 0 | 0 | 0 | _done_ |
-| **UPSTREAM** | 1 | 0 | 1 | `UP-365` |
-| **Total** | **1** | **1** | **2** | |
+| **UPSTREAM** | 0 | 0 | 0 | _done_ |
+| **Total** | **0** | **1** | **1** | |
 
 ## Browser Security Review Status (Tracked Separately in `Reviewed` Column)
 
@@ -431,4 +431,4 @@
 | UP-362 | #67016 (`6b05ffaad2`)<br>feat(core): experimental blob API | 2026-12-01 | **core, server, protocol, client, cli-rs**<br>`packages/core/src/blob-store.ts`, `packages/server/src/handlers/blob.ts`, `packages/protocol/src/groups/blob.ts`, `packages/client/src/{effect,promise}/generated/*` | Server-side experimental blob storage API and regenerated OpenAPI/client/cli-rs bindings. | XS | **not applicable** |  | Not applicable to Rune desktop: server-side blob store and generated bindings only (0 app/ui/session-ui/desktop hunks). | none | none | UPSTREAM |  |
 | UP-363 | #66897 (`f43da2c5ca`)<br>fix(app): keep popular order among connected integrations | 2026-12-01 | **app**<br>`packages/app/src/providers/connect/dialog.tsx` | Sorts connected integrations in the Connect dialog by Popular order first, then alphabetically. | XS | **have it** | `features/connect/src/view.rs` | Merged in #1956 (dev 206c2f4ad4, CI run 46582699486 green; Linux arm64 skipped): ports popular_rank sorting to connected_rows in features/connect/src/view.rs. | none | none | UPSTREAM | #1956 |
 | UP-364 | #67447 (`3df2df7160`)<br>feat(core): Sign in with Google to use your Google AI Ultra plan | 2026-12-01 | **core, app, ui, tui, cli-rs**<br>`packages/app/src/providers/{catalog/order.ts,connect/{controller,dialog-machine}.ts}`, `packages/ui/src/assets/icons/provider/google-ai-plan.svg` | Adds google-ai-plan to popularProviders, adds the google-ai-plan icon, and auto-selects gemini-2.5-pro (high variant) on sign-in. | S | **have it** | `crates/opencode-ui/src/{provider_mark,widgets}.rs`, `features/connect/src/*`, `features/settings/src/pages/{models,providers}.rs`, `apps/desktop/src/dialogs/connect.rs` | Merged in #1967 (dev 123ce373e7, CI run 46598248609 green; Linux arm64 skipped): GOOGLE_AI_PLAN icon, POPULAR order, and signInDefaults auto-select of gemini-2.5-pro + high variant. Verified headless on Windows x64 PR build (3/3 scenes PASS). | none | none | UPSTREAM | #1967 |
-| UP-365 | #67442 (`5225062b7c`)<br>fix(app): track inbox session cutoff per server | 2026-12-01 | **app**<br>`packages/app/src/shell/titlebar/{inbox-cutoff.ts,inbox.tsx}` | Persists per-server inbox cutoffs so existing servers start at 0 while newly added servers start at now and filter older settled/archived sessions. | S | **missing** | `features/restore/src/{lib,persist,state}.rs`, `apps/desktop/src/session/inbox/{cutoff,mod,model,order}.rs` | Open PR #1979 ports per-server inbox cutoffs, persistence, hydration sync, and --scene inbox-server-cutoff; awaiting CI and merge. | none | none | UPSTREAM | open PR #1979 |
+| UP-365 | #67442 (`5225062b7c`)<br>fix(app): track inbox session cutoff per server | 2026-12-01 | **app**<br>`packages/app/src/shell/titlebar/{inbox-cutoff.ts,inbox.tsx}` | Persists per-server inbox cutoffs so existing servers start at 0 while newly added servers start at now and filter older settled/archived sessions. | S | **have it** | `features/restore/src/{lib,persist,state}.rs`, `apps/desktop/src/session/inbox/{cutoff,mod,model,order}.rs` | PR #1983 (`92090b8dc8`) ports ServerScope-keyed serverCutoffs persistence, reconcile_app hydration sync, settled/archived cutoff filtering, and order-key hashing. | none | none | UPSTREAM | |

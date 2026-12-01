@@ -5,7 +5,7 @@
   "upstream_head": "c0f4b80323f7a146c893fa8a969bb14bce9929e3",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "9caa1774c8",
+  "rune_desktop_head": "92090b8dc8",
   "post_1114_commit_count": 1014,
   "post_1114_in_ledger": 365,
   "post_1114_skipped": 649,
@@ -20,11 +20,11 @@
   "pre_1114_carryover_rows": 15,
   "total_ledger_rows": 386,
   "status_counts": {
-    "have it": 283,
+    "have it": 284,
     "not applicable": 100,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 1
+    "missing": 0
   },
   "rows": [
     {
@@ -9828,16 +9828,15 @@
       ],
       "summary": "Persists per-server inbox activity cutoffs under sidebar.inbox.serverCutoffs so existing servers keep cutoff 0 while newly added servers start at Date.now() and hide older settled/archived sessions (except a selected archived session).",
       "size": "S",
-      "status": "missing",
+      "status": "have it",
       "rune_files": [
         "features/restore/src/{lib,persist,state}.rs",
         "apps/desktop/src/session/inbox/{cutoff,mod,model,order}.rs"
       ],
-      "status_evidence": "Open PR #1979 ports reconcile/passes_cutoff/archived_passes_cutoff, sidebar.inbox.serverCutoffs persistence, hydration sync, and settled/archived filtering plus --scene inbox-server-cutoff; awaiting CI and merge.",
+      "status_evidence": "PR #1983 (dev 92090b8dc8) ports reconcile/reconcile_app/for_server/passes/archived_passes in apps/desktop/src/session/inbox/cutoff.rs, ServerScope-keyed sidebar.inbox.serverCutoffs persistence in features/restore/src/{state,persist,lib}.rs, hydration sync and settled/archived cutoff filtering in model.rs, and inbox_order_key hashing in order.rs.",
       "depends_on": "none",
       "risks": "none",
-      "workstream": "UPSTREAM",
-      "open_pr_note": "open PR #1979"
+      "workstream": "UPSTREAM"
     }
   ],
   "browser_security_review": {
