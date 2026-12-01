@@ -336,8 +336,8 @@ export class Usage extends Schema.Class<Usage>("AI.Usage")({
    * means a provider reporting `reasoningTokens > outputTokens` produces a
    * harmless zero rather than a negative that crashes downstream schemas.
    */
-  get visibleOutputTokens() {
-    return Math.max(0, (this.outputTokens ?? 0) - (this.reasoningTokens ?? 0))
+  static visibleOutputTokens(usage: Usage) {
+    return Math.max(0, (usage.outputTokens ?? 0) - (usage.reasoningTokens ?? 0))
   }
 
   static from(input: UsageInput) {
@@ -458,16 +458,21 @@ function make(input: Message | Message.Input): Message {
   return Schema.decodeUnknownSync(messageSchema)(input)
 }
 
+const contentOf = (message: Message): ReadonlyArray<Message["content"][number]> => message.content
+
 export const Message = withStatics(messageSchema, {
-  /** Concatenated text of an assistant message's text parts. */
-  text: (message: AssistantMessage) =>
-    message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join(""),
-  /** Concatenated text of an assistant message's reasoning parts. */
-  reasoning: (message: AssistantMessage) =>
-    message.content.flatMap((part) => (part.type === "reasoning" ? [part.text] : [])).join(""),
-  /** The tool calls in an assistant message, provider-executed ones included. */
-  toolCalls: (message: AssistantMessage) =>
-    message.content.filter((part): part is ToolCallPart => part.type === "tool-call"),
+  /** Concatenated text of a message's text parts. */
+  text: (message: Message) =>
+    contentOf(message)
+      .flatMap((part) => (part.type === "text" ? [part.text] : []))
+      .join(""),
+  /** Concatenated text of a message's reasoning parts; only assistant messages have them. */
+  reasoning: (message: Message) =>
+    contentOf(message)
+      .flatMap((part) => (part.type === "reasoning" ? [part.text] : []))
+      .join(""),
+  /** The tool calls in a message, provider-executed ones included; only assistant messages have them. */
+  toolCalls: (message: Message) => contentOf(message).filter((part): part is ToolCallPart => part.type === "tool-call"),
   make,
   user: (input: Message.UserContentInput) => make({ role: "user", content: input }),
   assistant: (input: Message.AssistantContentInput) => make({ role: "assistant", content: input }),

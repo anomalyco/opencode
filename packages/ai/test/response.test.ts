@@ -204,6 +204,14 @@ describe("LLMResponse reducer", () => {
     expect(Message.toolCalls(response.message)).toEqual(response.toolCalls)
   })
 
+  test("message helpers read any message role", () => {
+    const messages = [Message.user("Hi"), Message.system("Be brief"), Message.assistant("Hello")]
+
+    expect(messages.map(Message.text)).toEqual(["Hi", "Be brief", "Hello"])
+    expect(messages.map(Message.reasoning)).toEqual(["", "", ""])
+    expect(messages.map(Message.toolCalls)).toEqual([[], [], []])
+  })
+
   test("clears malformed tool input without appending an executable call", () => {
     const state = reduce([
       LLMEvent.toolInputStart({ id: "call_1", name: "lookup" }),
