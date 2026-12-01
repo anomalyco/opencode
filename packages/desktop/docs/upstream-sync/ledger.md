@@ -1,9 +1,9 @@
 # Upstream Sync Ledger: `anomalyco/opencode` -> `anomalyco/opencode-rune`
 
 - **Updated:** 2026-12-01
-- **Upstream `origin/dev` audited:** `f6e0c2d083` -> `2c17863be2` (**1021** post-14 Nov commits: **370** in ledger + **651** skipped) plus **15** pre-14 Nov carry-over rows (`3751be8138..f6e0c2d083`) and 6 owner-split sub-rows of `UP-095`.
-- **`opencode-rune` `origin/dev` checked:** `829216808c`.
-- **Total ledger rows:** **391** - **287** have it, **101** not applicable, **1** differs on purpose, **1** partly, **1** missing.
+- **Upstream `origin/dev` audited:** `f6e0c2d083` -> `92f399384e` (**1022** post-14 Nov commits: **371** in ledger + **651** skipped) plus **15** pre-14 Nov carry-over rows (`3751be8138..f6e0c2d083`) and 6 owner-split sub-rows of `UP-095`.
+- **`opencode-rune` `origin/dev` checked:** `49846737d5`.
+- **Total ledger rows:** **392** - **287** have it, **101** not applicable, **1** differs on purpose, **1** partly, **2** missing.
 - **Machine-readable twin:** `docs/upstream-sync/ledger.json` (generated together; identical rows).
 - **Status vs. Reviewed:** a row is **have it** only when its code is merged on `dev`; security-review tracking for browser rows lives in the separate **Reviewed** column.
 - **Open PR note column:** informational only (lists unmerged open PRs on `anomalyco/opencode-rune` that touch the same upstream PR; does not change row status).
@@ -27,8 +27,8 @@
 | **SCREENS-A** | 0 | 0 | 0 | _done_ |
 | **SCREENS-B** | 0 | 0 | 0 | _done_ |
 | **UPDATER** | 0 | 0 | 0 | _done_ |
-| **UPSTREAM** | 1 | 0 | 1 | `UP-370` |
-| **Total** | **1** | **1** | **2** | |
+| **UPSTREAM** | 2 | 0 | 2 | `UP-370`, `UP-371` |
+| **Total** | **2** | **1** | **3** | |
 
 ## Browser Security Review Status (Tracked Separately in `Reviewed` Column)
 
@@ -437,3 +437,4 @@
 | UP-368 | #64180 (`43a85e81ee`)<br>refactor(desktop): simplify deep links and open sessions by id | 2026-12-01 | **app, desktop**<br>`packages/app/src/shell/deep-links/{machine.ts,deep-links.tsx}` | Simplifies deep links and adds `session/<id>` links that bypass confirmation, wait for tab hydration, and probe own server then listed servers to open the session. | M | **have it** | `apps/desktop/src/workspace/system/deep_links/{mod,dialog,parse}.rs`, `apps/desktop/src/kernel.rs` | PR #1999 (`2560b09779`) ports `session/<id>` deep links, restore-hydration gating, sequential cross-server `SessionLookups`, and `--scene deep-link-session`. | none | none | UPSTREAM | |
 | UP-369 | #67505 (`fc18f0a280`)<br>fix(session-ui): show browser note selectors instead of repeating 'Browser annotation' | 2026-12-01 | **app, session-ui**<br>`packages/session-ui/src/message/{comment-card.tsx,user-message-quotes.tsx}` | Shows the browser note selector as the card subtitle when commented and heading when uncommented, updates the card tooltip, and drops the repeated subtitle from inline user-message note references. | S | **have it** | `crates/session-view/src/{user_parts,user_quotes}.rs`, `apps/desktop/src/surfaces/browser/scene.rs` | PR #2005 (`0f4694fea3`) updates `note_card`, removes duplicate subtitle in `user_quotes::note`, and adds `--scene browser-note-cards`. | none | none | UPSTREAM | |
 | UP-370 | #67515 (`2c17863be2`)<br>feat(session-ui): gate flattened Code Mode timeline behind New Code Mode timeline experiment | 2026-12-01 | **app, session-ui**<br>`packages/app/src/settings/experimental/experimental.tsx`, `packages/session-ui/src/timeline-next/{projection.ts,row.tsx,timeline-next.css,tools/*}` | Adds Experimental `New Code Mode timeline` toggle (`newCodeModeTimeline`, default false) flattening scripts under `full_codemode` with hover `</>` `ExecuteDetails` actions and 12 px open-group spacing. | L | **missing** | `features/settings/src/*`, `crates/session-view/src/{turns,tools,timeline}/*`, `apps/desktop/src/shell/view/session/host.rs` | Open PR #2012 ports toggle, flattening projection, hover `</>` actions, 12 pt group gap, and `--scene codemode-flattened-experiment`; awaiting CI and merge. | none | none | UPSTREAM | open PR #2012 |
+| UP-371 | #67519 (`92f399384e`)<br>fix(session-ui): one separator for switches and failed compactions | 2026-12-01 | **session-ui**<br>`packages/session-ui/src/timeline-next/{projection.ts,row.tsx,separator.tsx,compaction.tsx}` | Collapses consecutive agent/model/location switch notices into one agent+model separator and one move separator (cancelling round-trip switches) and omits the start divider on failed compactions. | M | **missing** | `crates/opencode-kit/src/model/{notice,preview}.rs`, `crates/session-view/src/{compaction,turn_errors,timeline/*}.rs` | Open PR #2015 ports `pair_switches`, paired `switched_divider`, failed-compaction single divider, and `--scene switch-compaction-separators`; awaiting CI and merge. | none | none | UPSTREAM | open PR #2015 |
