@@ -76,7 +76,7 @@ const MAX_CACHED_LINKS = 20
 /** When a session has no cached links yet, scan at most this many recent assistant messages. */
 export const COLD_ASSISTANT_LIMIT = 10
 
-const GENERIC_LABELS = new Set([
+const GENERIC_LABELS = [
   "here",
   "link",
   "this link",
@@ -86,9 +86,9 @@ const GENERIC_LABELS = new Set([
   "url",
   "page",
   "preview",
-])
+]
 
-const GITHUB_CHROME_PATHS = new Set([
+const GITHUB_CHROME_PATHS = [
   "login",
   "signup",
   "logout",
@@ -114,7 +114,7 @@ const GITHUB_CHROME_PATHS = new Set([
   "customer-stories",
   "readme",
   "search",
-])
+]
 
 const PREVIEW_SUFFIXES = [
   ".trycloudflare.com",
@@ -502,7 +502,7 @@ function matchGitHub(parsed: URL, host: string, url: string, key: string, detail
   if (host !== "github.com" && host !== "www.github.com") return undefined
   const segments = parsed.pathname.split("/").filter(Boolean)
 
-  if (segments.length < 2 || GITHUB_CHROME_PATHS.has(segments[0].toLowerCase())) return undefined
+  if (segments.length < 2 || GITHUB_CHROME_PATHS.includes(segments[0].toLowerCase())) return undefined
   const repo = `${segments[0]}/${segments[1]}`
   const section = segments[2]
   const id = segments[3]
@@ -612,7 +612,7 @@ function cleanRawURL(raw: string) {
 function cleanLabel(label: string, url: string) {
   const trimmed = label.replace(/[`*_~]/g, "").trim()
 
-  if (!trimmed || GENERIC_LABELS.has(trimmed.toLowerCase())) return undefined
+  if (!trimmed || GENERIC_LABELS.includes(trimmed.toLowerCase())) return undefined
 
   const stripped = bare(trimmed).replace(/\/+$/, "")
   const target = bare(cleanRawURL(url)).replace(/\/+$/, "")

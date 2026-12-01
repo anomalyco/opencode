@@ -4,7 +4,7 @@ import { createMemo, createUniqueId, For, onCleanup, onMount, Show } from "solid
 import { createKeyed, usePlugin, type SessionRef } from "@opencode/plugin/gui"
 import { ADDRESS_SUGGESTIONS, type AddressPage } from "./address-machine"
 import { AddressField, BrowserNavigation, PageRow, type AddressControls } from "./address-field"
-import { githubPRCache } from "./github-pr"
+
 import { bare } from "./history/page"
 import type definition from "./index"
 import type { Model } from "./model"
@@ -112,7 +112,7 @@ export function NewTabRecent(props: { model: Model; session: SessionRef; open: (
         .join("\n"),
     (urls) => {
       for (const url of urls.split("\n")) {
-        if (url) githubPRCache.load(url)
+        if (url) props.model.loadGitHubPR(url)
       }
     },
   )
@@ -136,7 +136,7 @@ export function NewTabRecent(props: { model: Model; session: SessionRef; open: (
           </h2>
           <For each={fromSession()}>
             {(item) => {
-              const pr = () => (item.kind === "github" ? githubPRCache.read(item.url) : undefined)
+              const pr = () => (item.kind === "github" ? props.model.githubPR(item.url) : undefined)
               const leadingIcon = () => {
                 const info = pr()
 

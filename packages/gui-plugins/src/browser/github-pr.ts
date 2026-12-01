@@ -25,7 +25,7 @@ const OWNER_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/
 const REPO_PATTERN = /^[A-Za-z0-9._-]{1,100}$/
 const NUMBER_PATTERN = /^[1-9]\d{0,9}$/
 
-const RESERVED_OWNERS = new Set([
+const RESERVED_OWNERS = [
   "about",
   "codespaces",
   "collections",
@@ -55,7 +55,7 @@ const RESERVED_OWNERS = new Set([
   "topics",
   "trending",
   "users",
-])
+]
 
 const PullRequestPayload = Schema.Struct({
   title: Schema.optional(Schema.String),
@@ -89,7 +89,7 @@ export function parseGitHubPR(url: string): PullRequestRef | undefined {
 
   if (
     !OWNER_PATTERN.test(owner) ||
-    RESERVED_OWNERS.has(owner.toLowerCase()) ||
+    RESERVED_OWNERS.includes(owner.toLowerCase()) ||
     !REPO_PATTERN.test(repo) ||
     repo === "." ||
     repo === ".." ||
@@ -177,5 +177,3 @@ export function createGitHubPRCache(fetcher: GitHubPRFetcher = defaultFetcher, n
 
   return { read, load }
 }
-
-export const githubPRCache = createGitHubPRCache()

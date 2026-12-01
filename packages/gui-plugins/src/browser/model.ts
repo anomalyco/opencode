@@ -26,6 +26,7 @@ import { HISTORY_ANSWER } from "./history/suggest"
 import { recordable, remember, withIcon } from "./history/visits"
 import type { SessionMessageInfo } from "@opencode/client/promise"
 import { forgetTabs, saveIcon, saveTabs } from "./saved-tabs"
+import { createGitHubPRCache } from "./github-pr"
 import { syncSessionLinks } from "./session-links"
 import type definition from "./index"
 import { workspaceFileURL } from "./link"
@@ -149,6 +150,7 @@ export function createModel(ctx: SetupContext<typeof definition>) {
   const history = ctx.stores.history
   const saved = ctx.stores.tabs
   const links = ctx.stores.links
+  const githubPRs = createGitHubPRCache()
   const [state, setState] = createStore<ModelState>({ machine: createInitialState(untrack(ipc)), pages: {}, chrome: {} })
   const machine = () => state.machine
   const [panes, setPanes] = createSignal<readonly PaneHandle[]>([])
@@ -1090,6 +1092,10 @@ export function createModel(ctx: SetupContext<typeof definition>) {
 
       if (next) links.set(next)
     },
+    /** Cached public GitHub PR status and title, when loaded. */
+    githubPR: (url: string) => githubPRs.read(url),
+    /** Fetches public GitHub PR status and title into the model's TTL cache. */
+    loadGitHubPR: (url: string) => githubPRs.load(url),
     /** The last failure's identity, which changes with every new one; the address field counts them as rejections. */
     error(session: Session) {
       const failure = sessionFailure(machine(), session.key)
