@@ -5,6 +5,8 @@
 //! before the first frame, as a snapshot needs, and connect from `setup`.
 
 mod boot;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod drive;
 #[cfg(target_os = "windows")]
 pub mod compat_layer;
 #[cfg(target_os = "windows")]

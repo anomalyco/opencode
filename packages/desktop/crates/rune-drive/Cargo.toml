@@ -1,0 +1,16 @@
+[package]
+name = "rune-drive"
+version = "0.0.1"
+description = "OpenCode Drive's simulation frontend endpoint (OPENCODE_DRIVE) for a Rune app run headless"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+base64.workspace = true
+png = "0.18"
+rune.workspace = true
+serde_json.workspace = true
+tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
+
+[lints]
+workspace = true

@@ -689,6 +689,8 @@ pub(super) fn connect(s: &mut App, tx: &mut Tx) {
             s.sync_catalogs(None);
         }
         super::onboarding::first_launch(s, tx);
+        #[cfg(not(target_arch = "wasm32"))]
+        super::drive::connected(s, tx);
         // The session open at last quit (see `restore`) subscribes like a click on its tab.
         if let Route::Session { id, server } = (*s.route).clone()
             && server == *crate::servers::runtime::active(s)

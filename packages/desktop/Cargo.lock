@@ -3194,6 +3194,7 @@ dependencies = [
  "procwatch",
  "project-icon",
  "rune",
+ "rune-drive",
  "rune-kit",
  "rune-knobs",
  "rune-luau",
@@ -4770,6 +4771,17 @@ dependencies = [
  "web-sys",
  "web-time",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rune-drive"
+version = "0.0.1"
+dependencies = [
+ "base64 0.22.1",
+ "png 0.18.1",
+ "rune",
+ "serde_json",
+ "tungstenite",
 ]
 
 [[package]]
