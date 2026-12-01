@@ -197,6 +197,9 @@ export type {
   ToolInputType,
   ToolModelOutputInput,
   ToolOptions,
+  ToolOutputEncoded,
+  ToolOutputSchema,
+  ToolOutputValue,
   ToolSchema,
   ToolToModelOutput,
 } from "./tool.js"
