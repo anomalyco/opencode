@@ -2,8 +2,8 @@
 
 - **Updated:** 2026-12-01
 - **Upstream `origin/dev` audited:** `f6e0c2d083` -> `40ce89c032` (**1058** post-14 Nov commits: **382** in ledger + **676** skipped) plus **15** pre-14 Nov carry-over rows (`3751be8138..f6e0c2d083`) and 6 owner-split sub-rows of `UP-095`.
-- **`opencode-rune` `origin/dev` checked:** `66bc3031f5`.
-- **Total ledger rows:** **403** - **295** have it, **105** not applicable, **1** differs on purpose, **1** partly, **1** missing.
+- **`opencode-rune` `origin/dev` checked:** `05e482f685`.
+- **Total ledger rows:** **403** - **296** have it, **105** not applicable, **1** differs on purpose, **1** partly, **0** missing.
 - **Machine-readable twin:** `docs/upstream-sync/ledger.json` (generated together; identical rows).
 - **Status vs. Reviewed:** a row is **have it** only when its code is merged on `dev`; security-review tracking for browser rows lives in the separate **Reviewed** column.
 - **Open PR note column:** informational only (lists unmerged open PRs on `anomalyco/opencode-rune` that touch the same upstream PR; does not change row status).
@@ -27,8 +27,8 @@
 | **SCREENS-A** | 0 | 0 | 0 | _done_ |
 | **SCREENS-B** | 0 | 0 | 0 | _done_ |
 | **UPDATER** | 0 | 0 | 0 | _done_ |
-| **UPSTREAM** | 1 | 0 | 1 | `UP-382` |
-| **Total** | **1** | **1** | **2** | |
+| **UPSTREAM** | 0 | 0 | 0 | _done_ |
+| **Total** | **0** | **1** | **1** | |
 
 ## Browser Security Review Status (Tracked Separately in `Reviewed` Column)
 
@@ -448,4 +448,4 @@
 | UP-379 | #67594 (`18f5774097`)<br>fix(client): keep AppImage runtime env out of the background service | 2026-12-01 | **client**<br>`packages/client/src/service-contender.ts` | Strips `APPIMAGE`, `APPDIR`, `ARGV0`, and `OWD` from inherited env when spawning the background service. | XS | **have it** | `apps/desktop/src/workspace/servers/sidecar/shell_env.rs` | PR #2062 (`c7bf7318ef`) strips AppImage env vars in `shell_env.rs` (`service_env`, `cached_service_env`, `login_env`, `probe_shell`). | none | none | UPSTREAM | |
 | UP-380 | #67608 (`4afcc8e6be`)<br>feat(app): time out session deep-link lookups and toast when not found | 2026-12-01 | **app**<br>`packages/app/src/shell/deep-links/{session.ts,deep-links.tsx,machine.ts}` | Tightens `session/<id>` validation, probes servers in parallel with a 15 s timeout, resolves subagent root tabs, and shows `session.error.notFound` toast on miss/timeout. | M | **have it** | `apps/desktop/src/workspace/system/deep_links/{mod,parse,session}.rs` | PR #2070 (`14afb0389a`) ports strict validation, parallel 15 s timeout probe + root chain, not-found toast, and `--scene deep-link-session-not-found`. | none | none | UPSTREAM | |
 | UP-381 | #66907 (`eaffc676b1`)<br>chore(app): update OpenMono to 1.001 | 2026-12-02 | **app**<br>`packages/app/src/assets/fonts/OpenMono-*.woff2`, `OpenMono-OFL.txt` | Updates bundled OpenMono font faces from 1.000 to 1.001 (adding `U+10C0DE` OpenCode logo glyph) and `OpenMono-OFL.txt`. | S | **have it** | `apps/desktop/assets/fonts/OpenMono-{Regular,Bold,Italic,Icons}.ttf`, `OpenMono-OFL.txt` | PR #2073 (`7e27f9e8a7`) rebuilds OpenMono 1.001 TTFs with `U+10C0DE` and updates `OpenMono-OFL.txt`. | none | none | UPSTREAM | |
-| UP-382 | #67612 (`40ce89c032`)<br>fix(app): disable touch composer on desktop | 2026-12-01 | **app**<br>`packages/app/src/composer/editor/editor.tsx` | Disables the touch composer dock on native desktop (keeping it for web phones and tablets) so Windows RDP, 2-in-1s, and pen displays keep the desktop composer. | XS | **missing** | `apps/desktop/src/shell/view/composer/{touch.rs,../composer.rs}` | Open PR #2082 gates `composer::touch::mounted` and `composer_dock` touch memo input behind `cfg!(target_arch = "wasm32")`; awaiting CI and merge. | none | none | UPSTREAM | open PR #2082 |
+| UP-382 | #67612 (`40ce89c032`)<br>fix(app): disable touch composer on desktop | 2026-12-01 | **app**<br>`packages/app/src/composer/editor/editor.tsx` | Disables the touch composer dock on native desktop (keeping it for web phones and tablets) so Windows RDP, 2-in-1s, and pen displays keep the desktop composer. | XS | **have it** | `apps/desktop/src/shell/view/composer/{touch.rs,../composer.rs}` | PR #2082 (`05e482f685`) gates `composer::touch::mounted` and `composer_dock` touch memo input behind `cfg!(target_arch = "wasm32")`. | none | none | UPSTREAM | |

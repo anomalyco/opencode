@@ -5,7 +5,7 @@
   "upstream_head": "40ce89c032d204f6dd5e0f0c59e4d4ade59aff2b",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "66bc3031f5",
+  "rune_desktop_head": "05e482f685",
   "post_1114_commit_count": 1058,
   "post_1114_in_ledger": 382,
   "post_1114_skipped": 676,
@@ -20,11 +20,11 @@
   "pre_1114_carryover_rows": 15,
   "total_ledger_rows": 403,
   "status_counts": {
-    "have it": 295,
+    "have it": 296,
     "not applicable": 105,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 1
+    "missing": 0
   },
   "rows": [
     {
@@ -10291,16 +10291,15 @@
       ],
       "summary": "Disables the touch composer dock on native desktop (keeping it on web phones and tablets) so Windows remote desktop sessions, 2-in-1s, and pen displays keep the desktop composer.",
       "size": "XS",
-      "status": "missing",
+      "status": "have it",
       "rune_files": [
         "apps/desktop/src/shell/view/composer/touch.rs",
         "apps/desktop/src/shell/view/composer.rs"
       ],
-      "status_evidence": "Open PR #2082 gates composer::touch::mounted and composer_dock touch memo input behind cfg!(target_arch = \"wasm32\") so native desktop never mounts the touch composer dock while web phones/tablets keep it; awaiting CI and merge.",
+      "status_evidence": "PR #2082 (dev 05e482f685) gates apps/desktop/src/shell/view/composer/touch.rs::mounted and apps/desktop/src/shell/view/composer.rs::composer_dock touch memo input behind cfg!(target_arch = \"wasm32\") so native desktop never mounts the touch composer dock while web phones/tablets keep it.",
       "depends_on": "none",
       "risks": "none",
-      "workstream": "UPSTREAM",
-      "open_pr_note": "open PR #2082"
+      "workstream": "UPSTREAM"
     }
   ],
   "browser_security_review": {
