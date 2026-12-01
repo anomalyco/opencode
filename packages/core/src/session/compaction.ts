@@ -530,7 +530,7 @@ export const layer = Layer.effect(
           const prompted = fitOutput(
             {
               ...request,
-              messages: [...request.messages, Message.user([{ ...Message.text(prompt), transient: true }])],
+              messages: [...request.messages, Message.user([{ type: "text", text: prompt, transient: true }])],
             },
             context.model.limit,
             size && { ...size, estimated: size.estimated + Token.estimate(prompt) },
@@ -541,7 +541,7 @@ export const layer = Layer.effect(
           const nudged = fitOutput(
             {
               ...prompted,
-              messages: [...prompted.messages, Message.user([{ ...Message.text(NUDGE), transient: true }])],
+              messages: [...prompted.messages, Message.user([{ type: "text", text: NUDGE, transient: true }])],
             },
             context.model.limit,
             size && { ...size, estimated: size.estimated + Token.estimate(prompt) + Token.estimate(NUDGE) },

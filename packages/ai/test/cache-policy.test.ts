@@ -569,7 +569,7 @@ describe("applyCachePolicy", () => {
 
   it.effect("keeps message breakpoints before request-local text", () =>
     Effect.gen(function* () {
-      const reminder = { ...Message.text("Keep working on the goal"), transient: true }
+      const reminder = { type: "text" as const, text: "Keep working on the goal", transient: true }
       type Body = {
         messages: Array<{ role: string; content: Array<{ type?: string; text?: string; cache_control?: unknown }> }>
       }
@@ -583,7 +583,7 @@ describe("applyCachePolicy", () => {
           messages: [
             Message.user("First"),
             Message.assistant("Answer"),
-            Message.user([Message.text("Second"), reminder]),
+            Message.user([{ type: "text", text: "Second" }, reminder]),
           ],
         }),
       )).body as Body
@@ -621,7 +621,7 @@ describe("applyCachePolicy", () => {
           messages: [
             Message.user("Task"),
             Message.system("Updated instructions"),
-            Message.user([{ ...Message.text("Keep-alive"), transient: true }]),
+            Message.user([{ type: "text", text: "Keep-alive", transient: true }]),
           ],
         }),
       )

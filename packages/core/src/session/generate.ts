@@ -112,9 +112,9 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
               ...transcript.messages,
               // Neither is part of the history later requests repeat, so cache breakpoints stay before them.
               ...(history.instructionUpdate
-                ? [Message.system([{ ...Message.text(history.instructionUpdate), transient: true }])]
+                ? [Message.system([{ type: "text", text: history.instructionUpdate, transient: true }])]
                 : []),
-              Message.user([{ ...Message.text(input.prompt), transient: true }]),
+              Message.user([{ type: "text", text: input.prompt, transient: true }]),
             ],
             ...(input.output === undefined ? {} : { toolChoice: OUTPUT_TOOL }),
           })
