@@ -29,6 +29,7 @@ export interface SessionMarker {
   readonly structured: boolean
   readonly schema?: JsonSchema.JsonSchema
   readonly wrapped?: boolean
+  readonly tools?: boolean
 }
 
 /** Reads the marker written on a child session created by `agent()`, ignoring inherited parent markers. */
@@ -43,6 +44,7 @@ export function sessionMarker(
     structured: entry.structured,
     ...(isRecord(entry.schema) ? { schema: entry.schema as JsonSchema.JsonSchema } : {}),
     ...(typeof entry.wrapped === "boolean" ? { wrapped: entry.wrapped } : {}),
+    ...(typeof entry.tools === "boolean" ? { tools: entry.tools } : {}),
   }
 }
 
@@ -261,6 +263,28 @@ export function output(schema: unknown): Result.Result<Output, string> {
     ? { type: "object", properties: { value: json }, required: ["value"], additionalProperties: false }
     : json
   return compile(root, wrapped)
+}
+
+/** Returns the unwrapped user schema for prompt-JSON mode (so non-object roots aren't wrapped in `{ value }`). */
+export function rawSchema(output: Output): JsonSchema.JsonSchema {
+  if (!output.wrapped) return output.json
+  const properties = output.json.properties
+  if (isRecord(properties) && isRecord(properties.value)) return properties.value as JsonSchema.JsonSchema
+  return output.json
+}
+
+/**
+ * Checks a JSON value extracted from text against `output`.
+ * When `unwrapped` is true (prompt-JSON mode), non-object roots are expected directly rather than inside `{ value }`.
+ * When `unwrapped` is false (text fallback from tool mode), accepts either `{ value }` or the unwrapped value.
+ */
+export function checkValue(output: Output, value: unknown, unwrapped: boolean): Result.Result<unknown, string> {
+  if (unwrapped) return check(output, output.wrapped ? { value } : value)
+  const direct = check(output, value)
+  if (Result.isSuccess(direct) || !output.wrapped) return direct
+  const fallback = check(output, { value })
+  if (Result.isSuccess(fallback)) return fallback
+  return isRecord(value) && "value" in value ? direct : fallback
 }
 
 /** Checks a model's answer against `output`; the failure lists what to fix, for the model to try again. */

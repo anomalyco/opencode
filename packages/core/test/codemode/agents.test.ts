@@ -78,13 +78,20 @@ describe("output and check", () => {
   })
 
   test("wraps a non-object root for the model and unwraps it for the script", () => {
-    const schema = output({
+    const raw = {
       type: "array",
       items: { type: "object", properties: { file: { type: "string" } }, required: ["file"] },
-    })
+    }
+    const schema = output(raw)
     expect(schema.wrapped).toBe(true)
     expect(schema.json.required).toEqual(["value"])
+    expect(CodeModeAgents.rawSchema(schema)).toEqual(raw)
     expect(CodeModeAgents.check(schema, { value: [{ file: "a.ts" }] })).toEqual(Result.succeed([{ file: "a.ts" }]))
+    expect(CodeModeAgents.checkValue(schema, [{ file: "a.ts" }], true)).toEqual(Result.succeed([{ file: "a.ts" }]))
+    expect(CodeModeAgents.checkValue(schema, [{ file: "a.ts" }], false)).toEqual(Result.succeed([{ file: "a.ts" }]))
+    expect(CodeModeAgents.checkValue(schema, { value: [{ file: "a.ts" }] }, false)).toEqual(
+      Result.succeed([{ file: "a.ts" }]),
+    )
   })
 
   test("keeps pattern in JSON Schema for the model without failing compilation", () => {

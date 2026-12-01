@@ -5,15 +5,18 @@ export * as CodeModeAgentsPlugin from "./codemode-agents.js"
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
-import { Effect, Result, type Schema } from "effect"
+import { Effect, type JsonSchema, Result, type Schema } from "effect"
 import { Agent } from "../../agent.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
+import { extractJson } from "../../codemode/json-extract.js"
 import { Config } from "../../config.js"
 import { Flag } from "../../flag.js"
 import { Model } from "../../model.js"
 import { Permission } from "../../permission.js"
 import { AbsolutePath } from "../../schema.js"
 import { Session } from "../../session.js"
+import type { SessionGenerate } from "../../session/generate.js"
+import type { SessionMessage } from "../../session/message.js"
 import { SessionSchema } from "../../session/schema.js"
 import { SubagentCompletion } from "../../session/subagent-completion.js"
 import { SubagentDepth } from "../../session/subagent-depth.js"
@@ -27,6 +30,7 @@ export const OUTPUT_TOOL = CodeModeAgents.OUTPUT_TOOL
 
 const DEFAULT_AGENT = "general"
 const LLM_ATTEMPTS = 3
+const AGENT_JSON_REPAIRS = 2
 
 export const SkillDescription =
   "Read before writing a Code Mode script that calls agent() or llm(): the full API, schemas, and patterns for fanning work out, verifying it and combining the results."
@@ -43,14 +47,18 @@ export const Plugin = {
     const registry = yield* CodeModeAgents.Service
     const skills = yield* Skill.Service
 
-    const expectedOutput = (sessionID: SessionSchema.ID) =>
+    const sessionMarkerFor = (sessionID: SessionSchema.ID) =>
       sessions.get(sessionID).pipe(
-        Effect.map((session) => {
-          const marker = CodeModeAgents.sessionMarker(session.id, session.metadata)
+        Effect.map((session) => CodeModeAgents.sessionMarker(session.id, session.metadata)),
+        Effect.orElseSucceed(() => undefined),
+      )
+
+    const expectedOutput = (sessionID: SessionSchema.ID) =>
+      sessionMarkerFor(sessionID).pipe(
+        Effect.map((marker) => {
           if (!marker?.structured || marker.schema === undefined) return undefined
           return { schema: marker.schema, wrapped: marker.wrapped === true }
         }),
-        Effect.orElseSucceed(() => undefined),
       )
 
     yield* ctx.tool
@@ -85,14 +93,19 @@ export const Plugin = {
 
     const shape = (event: SessionHooks["context"]) =>
       Effect.gen(function* () {
+        if (Object.keys(event.tools).length === 0) return
+        const marker = yield* sessionMarkerFor(event.sessionID)
+        if (marker?.tools === false) {
+          for (const name of Object.keys(event.tools)) delete event.tools[name]
+          return
+        }
         const tool = event.tools[OUTPUT_TOOL]
         if (tool === undefined) return
-        const expected = yield* expectedOutput(event.sessionID)
-        if (expected === undefined) {
+        if (!marker?.structured || marker.schema === undefined) {
           delete event.tools[OUTPUT_TOOL]
           return
         }
-        tool.input = expected.schema
+        tool.input = marker.schema
       })
     yield* ctx.session.hook("context", shape)
     yield* ctx.session.hook("compaction", shape)
@@ -138,13 +151,15 @@ export const Plugin = {
       const baseModel =
         input.model === undefined ? (info.model ?? parent.model) : yield* resolveModelRef(models, input.model)
       const model = yield* applyEffort(models, baseModel, input.effort, false)
+      const workerInfo = yield* resolveModelInfo(models, model)
+      const supportsTools = workerInfo?.capabilities.tools !== false
       const output = input.output
+      const useToolOutput = output !== undefined && supportsTools
       const id = SessionSchema.ID.create()
       // Stored durably on the child so schema validation and restart handling never depend on process memory.
-      const marker: Record<string, Schema.Json> =
-        output === undefined
-          ? { childID: id, structured: false }
-          : { childID: id, structured: true, schema: output.json as Schema.Json, wrapped: output.wrapped }
+      const marker: Record<string, Schema.Json> = useToolOutput
+        ? { childID: id, structured: true, schema: output.json as Schema.Json, wrapped: output.wrapped }
+        : { childID: id, structured: false, ...(supportsTools ? {} : { tools: false }) }
       const child = yield* sessions.create({
         id,
         parentID: parent.id,
@@ -153,12 +168,12 @@ export const Plugin = {
         model,
         metadata: { ...(parent.metadata ?? {}), [CodeModeAgents.METADATA_KEY]: marker },
         // Deny-by-default subagents such as `explore` strip tools outside their allowlist; let them return their answer.
-        ...(output === undefined
-          ? {}
-          : { permissions: [...(parent.permissions ?? []), { action: OUTPUT_TOOL, resource: "*", effect: "allow" }] }),
+        ...(useToolOutput
+          ? { permissions: [...(parent.permissions ?? []), { action: OUTPUT_TOOL, resource: "*", effect: "allow" }] }
+          : {}),
       })
       // Wake it now, so it keeps running while the script waits, and across a suspend.
-      yield* sessions.prompt({ sessionID: child.id, text: frame(input.prompt, output !== undefined) })
+      yield* sessions.prompt({ sessionID: child.id, text: taskPrompt(input.prompt, output, supportsTools) })
       return { childSessionID: child.id }
     })
 
@@ -172,7 +187,9 @@ export const Plugin = {
       const childID = SessionSchema.ID.make(data.childSessionID)
       const output = input.output
       const retries = input.retries ?? 0
-      const task = frame(input.prompt, output !== undefined)
+      const marker = yield* sessionMarkerFor(childID)
+      const supportsTools = marker?.tools !== false
+      const task = taskPrompt(input.prompt, output, supportsTools)
 
       // Counts what the child's durable history already recorded, so a retry after a resume does not start over.
       // Every attempt sends exactly one task prompt, so this is also the total attempt budget for errors and
@@ -185,6 +202,15 @@ export const Plugin = {
               (messages) => messages.filter((message) => message.type === "user" && message.text === task).length,
             ),
           )
+
+      // Counts repair turns already sent since the latest task prompt so a resumed wait does not exceed the budget.
+      const repairsInAttempt = () =>
+        sessions.messages({ sessionID: childID, type: "user" }).pipe(
+          Effect.map((messages) => {
+            const lastTask = messages.findLastIndex((message) => message.type === "user" && message.text === task)
+            return lastTask === -1 ? messages.length : messages.length - 1 - lastTask
+          }),
+        )
 
       const reminderText = `You ended without calling ${OUTPUT_TOOL}. Call it now with your result, and do nothing else.`
 
@@ -204,11 +230,13 @@ export const Plugin = {
         })
 
       // A schema miss is a failed attempt too: run the task again while retries remain.
-      const schemaMiss = (): Effect.Effect<unknown, unknown> =>
+      const schemaMiss = (details?: string): Effect.Effect<unknown, unknown> =>
         Effect.gen(function* () {
           if ((yield* taskPrompts()) > retries)
             return yield* fail(
-              `The agent finished without returning a result that matches the schema (session ${childID}).`,
+              details === undefined
+                ? `The agent finished without returning a result that matches the schema (session ${childID}).`
+                : `The agent finished without returning a result that matches the schema (session ${childID}):\n${details}`,
             )
           yield* sessions.prompt({ sessionID: childID, text: task })
           return yield* attempt()
@@ -223,27 +251,44 @@ export const Plugin = {
           if (last?.type === "assistant" && last.error !== undefined) return yield* failed(callError(last.error))
           if (Result.isFailure(resumed)) return yield* Effect.fail(resumed.failure)
           if (output === undefined) return SubagentCompletion.text(last)
+          if (!supportsTools) {
+            const checked = checkAssistantText(last, output, true)
+            if (Result.isSuccess(checked)) return checked.success
+            if ((yield* repairsInAttempt()) < AGENT_JSON_REPAIRS) {
+              yield* sessions.prompt({ sessionID: childID, text: repairPrompt(checked.failure, true) })
+              return yield* attempt()
+            }
+            return yield* schemaMiss(checked.failure)
+          }
           const recorded = yield* recordedOutput(childID, output)
           if (recorded !== undefined) return recorded.value
-          // One reminder per attempt: a model that answered in text usually calls the tool when told. A resumed wait
+          // One reminder per attempt: a model that answered in prose usually calls the tool when told. A resumed wait
           // finds that reminder as the latest user turn already, and resume above waited for its answer to settle.
           const [lastUser] = yield* sessions.messages({ sessionID: childID, limit: 1, order: "desc", type: "user" })
-          if (lastUser?.type === "user" && lastUser.text === reminderText) return yield* schemaMiss()
+          if (lastUser?.type === "user" && lastUser.text === reminderText) {
+            const remindedText = checkAssistantText(last, output, false, true)
+            if (Result.isSuccess(remindedText)) return remindedText.success
+            return yield* schemaMiss()
+          }
+          // Smart text fallback: before reminding, only accept direct raw JSON or a fenced JSON block so stray
+          // code snippets inside a prose answer don't skip the reminder turn.
+          const firstText = checkAssistantText(last, output, false, false)
+          if (Result.isSuccess(firstText)) return firstText.success
           yield* sessions.prompt({ sessionID: childID, text: reminderText })
           const reminder = yield* Effect.result(sessions.resume(childID))
           const reminded = yield* recordedOutput(childID, output)
           if (reminded !== undefined) return reminded.value
-          if (Result.isFailure(reminder)) {
-            const [lastReminder] = yield* sessions.messages({
-              sessionID: childID,
-              limit: 1,
-              order: "desc",
-              type: "assistant",
-            })
-            if (lastReminder?.type === "assistant" && lastReminder.error !== undefined)
-              return yield* failed(callError(lastReminder.error))
-            return yield* Effect.fail(reminder.failure)
-          }
+          const [lastReminder] = yield* sessions.messages({
+            sessionID: childID,
+            limit: 1,
+            order: "desc",
+            type: "assistant",
+          })
+          if (lastReminder?.type === "assistant" && lastReminder.error !== undefined)
+            return yield* failed(callError(lastReminder.error))
+          if (Result.isFailure(reminder)) return yield* Effect.fail(reminder.failure)
+          const secondText = checkAssistantText(lastReminder, output, false, true)
+          if (Result.isSuccess(secondText)) return secondText.success
           return yield* schemaMiss()
         })
       return yield* attempt()
@@ -278,28 +323,36 @@ export const Plugin = {
       }
       const output = input.output
       if (output === undefined) return (yield* sessions.generate({ ...request, prompt: input.prompt })).text
-      // Each attempt tells the model what was wrong with the last answer.
-      const attempt = (issues: string | undefined, remaining: number): Effect.Effect<unknown, unknown> =>
+      const rawOutput = CodeModeAgents.rawSchema(output)
+      // Conversational repair: pass previous bad output as an assistant turn plus a user repair turn with exact errors.
+      const attempt = (
+        turns: ReadonlyArray<SessionGenerate.Turn>,
+        prompt: string,
+        remaining: number,
+      ): Effect.Effect<unknown, unknown> =>
         Effect.gen(function* () {
           const result = yield* sessions.generate({
             ...request,
             output: output.json,
-            prompt:
-              issues === undefined
-                ? input.prompt
-                : `${input.prompt}\n\nYour previous answer did not match the required schema:\n${issues}\nAnswer again, fixing these.`,
+            rawOutput,
+            prompt,
+            ...(turns.length > 0 ? { turns } : {}),
           })
-          const checked =
-            result.output === undefined
-              ? Result.fail("- the answer did not use the required output tool")
-              : CodeModeAgents.check(output, result.output)
+          const checked = checkGenerateResult(output, result)
           if (Result.isSuccess(checked)) return checked.success
-          if (remaining > 1) return yield* attempt(checked.failure, remaining - 1)
+          if (remaining > 1) {
+            const nextTurns: ReadonlyArray<SessionGenerate.Turn> = [
+              ...turns,
+              { role: "user", text: prompt },
+              { role: "assistant", text: previousAnswer(result) },
+            ]
+            return yield* attempt(nextTurns, repairPrompt(checked.failure, result.promptJson === true), remaining - 1)
+          }
           return yield* fail(
             `llm() did not return a value that matches the schema after ${LLM_ATTEMPTS} attempts:\n${checked.failure}`,
           )
         })
-      return yield* attempt(undefined, LLM_ATTEMPTS)
+      return yield* attempt([], input.prompt, LLM_ATTEMPTS)
     })
 
     yield* registry.register({
@@ -324,6 +377,16 @@ export const Plugin = {
     })
   }),
 }
+
+const resolveModelInfo = Effect.fn("CodeModeAgents.resolveModelInfo")(function* (
+  models: Model.Interface,
+  ref: Model.Ref | undefined,
+) {
+  if (ref !== undefined) return yield* models.get(ref.providerID, ref.id)
+  const fallback = yield* models.default()
+  if (fallback !== undefined) return fallback
+  return (yield* models.available())[0]
+})
 
 // Maps a requested effort level onto the model's supported variants (exact match, else nearest lower variant).
 // For `defaultLow`, prefers `low` (then `minimal`/`none`) so fast `llm()` calls don't burn heavy reasoning tokens.
@@ -351,6 +414,49 @@ const applyEffort = Effect.fn("CodeModeAgents.applyEffort")(function* (
   return Model.Ref.make({ providerID: ref.providerID, id: ref.id, variant: Model.VariantID.make(pick) })
 })
 
+const checkGenerateResult = (output: CodeModeAgents.Output, result: SessionGenerate.Result) => {
+  if (result.output !== undefined) return CodeModeAgents.check(output, result.output)
+  const extracted = extractJson(result.text)
+  if (Result.isFailure(extracted))
+    return Result.fail(
+      result.promptJson
+        ? `- invalid JSON: ${extracted.failure}`
+        : `- the answer did not use the required output tool and was not valid JSON (${extracted.failure})`,
+    )
+  return CodeModeAgents.checkValue(output, extracted.success, result.promptJson === true)
+}
+
+const assistantText = (message: SessionMessage.Info | undefined) => {
+  if (message?.type !== "assistant") return ""
+  return message.content
+    .filter((part) => part.type === "text")
+    .map((part) => part.text)
+    .filter((text) => text.length > 0)
+    .join("\n\n")
+}
+
+const checkAssistantText = (
+  message: SessionMessage.Info | undefined,
+  output: CodeModeAgents.Output,
+  unwrapped: boolean,
+  balanced = true,
+) => {
+  const extracted = extractJson(assistantText(message), { balanced })
+  if (Result.isFailure(extracted)) return Result.fail(`- invalid JSON: ${extracted.failure}`)
+  return CodeModeAgents.checkValue(output, extracted.success, unwrapped)
+}
+
+const previousAnswer = (result: SessionGenerate.Result) => {
+  if (result.output !== undefined) return JSON.stringify(result.output)
+  const trimmed = result.text.trim()
+  return trimmed.length > 0 ? trimmed : "(empty response)"
+}
+
+const repairPrompt = (issues: string, promptJson: boolean) =>
+  promptJson
+    ? `Your previous answer did not match the required schema:\n${issues}\nRespond ONLY with a single corrected raw JSON value matching the schema. No markdown fences, no commentary.`
+    : `Your previous answer did not match the required schema:\n${issues}\nAnswer again, fixing these.`
+
 const fail = (message: string) => Effect.fail(new CodeModeAgents.CallError({ message, limit: false }))
 
 const isLimit = (type: string) => /rate-limit|quota|-limit$/.test(type)
@@ -366,6 +472,12 @@ const title = (prompt: string) => {
   return line.length > 60 ? `${line.slice(0, 59)}…` : line
 }
 
+const taskPrompt = (prompt: string, output: CodeModeAgents.Output | undefined, supportsTools: boolean) => {
+  if (output === undefined) return frame(prompt, false)
+  if (!supportsTools) return frameJson(prompt, CodeModeAgents.rawSchema(output))
+  return frame(prompt, true)
+}
+
 const frame = (prompt: string, structured: boolean) =>
   [
     "You are a subagent started by a Code Mode script. The script reads your result as data; no person reads it.",
@@ -373,6 +485,17 @@ const frame = (prompt: string, structured: boolean) =>
     structured
       ? `- When you are done, call the \`${OUTPUT_TOOL}\` tool once with your result. Its input schema is the shape the script needs; your turn ends as soon as it is accepted. Do not put the result in a text reply.`
       : "- End with the result itself as your final message: no greetings, confirmations or summary of what you did. If asked for JSON, reply with only the JSON, with no code fence.",
+    "",
+    "Task:",
+    prompt,
+  ].join("\n")
+
+const frameJson = (prompt: string, schema: JsonSchema.JsonSchema) =>
+  [
+    "You are a subagent started by a Code Mode script. The script reads your result as data; no person reads it.",
+    "- Do the task below, and only that task.",
+    "- End with ONLY a single raw JSON value matching this JSON Schema. No markdown fences, no commentary.",
+    JSON.stringify(schema),
     "",
     "Task:",
     prompt,

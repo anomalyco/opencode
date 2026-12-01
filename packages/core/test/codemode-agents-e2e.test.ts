@@ -94,24 +94,24 @@ const nodes = LayerNode.group([
   KV.node,
 ])
 
-// Each agent gets a model named after it, so a responder can answer the parent and its children apart.
-const modelLayer = Layer.succeed(
-  SessionRunnerModel.Service,
-  SessionRunnerModel.Service.of({
-    select: (session) => Effect.fail(new SessionRunnerModel.ModelNotSelectedError({ sessionID: session.id })),
-    resolve: (_session, _available, request) =>
-      Effect.succeed(
-        SessionRunnerModel.resolved(
-          LanguageModel.make({ id: request.agent, provider: "test", route: OpenAIChat.route }),
-          {
-            capabilities: { tools: true, input: ["text"], output: ["text"] },
+// Each agent gets a model named after it unless an explicit non-default model was selected.
+const makeModelLayer = (capabilities: Record<string, Partial<Model.Capabilities>> = {}) =>
+  Layer.succeed(
+    SessionRunnerModel.Service,
+    SessionRunnerModel.Service.of({
+      select: (session) => Effect.fail(new SessionRunnerModel.ModelNotSelectedError({ sessionID: session.id })),
+      resolve: (session, _available, request) => {
+        const id = session.model && session.model.id !== "build" ? session.model.id : request.agent
+        return Effect.succeed(
+          SessionRunnerModel.resolved(LanguageModel.make({ id, provider: "test", route: OpenAIChat.route }), {
+            capabilities: { tools: true, input: ["text"], output: ["text"], ...(capabilities[id] ?? {}) },
             cost: [],
             limit: { context: 200_000, output: 32_000 },
-          },
-        ),
-      ),
-  }),
-)
+          }),
+        )
+      },
+    }),
+  )
 
 type Response = TestLLM.Response
 
@@ -121,7 +121,7 @@ const script = (responses: Record<string, ReadonlyArray<Response>>) => {
     queues.get(request.model.id)?.shift() ?? TestLLM.text("unexpected request", "unexpected")
 }
 
-const harness = Effect.fnUntraced(function* () {
+const harness = Effect.fnUntraced(function* (capabilities: Record<string, Partial<Model.Capabilities>> = {}) {
   const dir = yield* tmpdirScoped()
   yield* Effect.promise(() =>
     Bun.write(path.join(dir.path, "opencode.json"), JSON.stringify({ experimental: { codemode_agents: true } })),
@@ -141,12 +141,32 @@ const harness = Effect.fnUntraced(function* () {
       offlineModels,
       PluginSupervisor.node.replace(pluginSupervisor(captured)),
       LayerNodePlatform.llmClient.replace(Layer.succeedContext(llmContext as Context.Context<LLMClientService>)),
-      SessionRunnerModel.node.replace(modelLayer),
+      SessionRunnerModel.node.replace(makeModelLayer(capabilities)),
     ]),
     scope,
   )
   const locations = Context.get(context, LocationServiceMap.Service)
   yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(locations.get(location)))
+  if (Object.keys(capabilities).length > 0) {
+    const providerID = Provider.ID.make("test")
+    yield* Provider.Service.use((providers) =>
+      providers.transform((editor) => {
+        editor.update(providerID, (provider) => {
+          provider.name = "Test"
+          provider.activation = "enabled"
+        })
+      }),
+    ).pipe(Effect.provide(locations.get(location)))
+    yield* Model.Service.use((models) =>
+      models.transform((editor) => {
+        for (const [id, caps] of Object.entries(capabilities)) {
+          editor.update(providerID, Model.ID.make(id), (model) => {
+            model.capabilities = Model.mergeCapabilities(caps, model.capabilities)
+          })
+        }
+      }),
+    ).pipe(Effect.provide(locations.get(location)))
+  }
   yield* Agent.Service.use((agents) =>
     agents.transform((editor) => {
       editor.update(Agent.ID.make("build"), (agent) => {
@@ -198,6 +218,14 @@ const harness = Effect.fnUntraced(function* () {
 
 const toolNames = (request: LLMRequest) => request.tools.map((tool) => tool.name)
 const text = (request: LLMRequest) => JSON.stringify(request.messages)
+const messageTexts = (request: LLMRequest) =>
+  request.messages
+    .flatMap((message) =>
+      message.role === "user" || message.role === "assistant"
+        ? message.content.flatMap((part) => (part.type === "text" ? [part.text] : []))
+        : [],
+    )
+    .join("\n")
 
 describe("agent()", () => {
   e2e.live("returns the value a child recorded through structured_output, after it fixed what failed the schema", () =>
@@ -386,6 +414,85 @@ describe("agent()", () => {
       expect(messages.some((message) => message.type === "assistant" && message.error !== undefined)).toBe(true)
     }),
   )
+
+  e2e.live("accepts valid JSON text from a tool-capable child without sending a reminder turn", () =>
+    Effect.gen(function* () {
+      const h = yield* harness()
+      const result = yield* h.run(
+        `return await agent("List tags", { agent: "reviewer", schema: { type: "array", items: { type: "string" } } })`,
+        {
+          reviewer: [TestLLM.text('Here are the tags:\n```json\n["alpha", "beta"]\n```', "child-json")],
+        },
+      )
+      expect(JSON.parse(result)).toEqual(["alpha", "beta"])
+      const child = (yield* h.llm.requests()).filter((request) => request.model.id === "reviewer")
+      expect(child).toHaveLength(1)
+    }),
+  )
+
+  e2e.live(
+    "sends a reminder when a tool-capable child answers in non-JSON prose and accepts JSON text after reminder",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* harness()
+        const result = yield* h.run(
+          `return await agent("Check build", { agent: "reviewer", schema: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"], additionalProperties: false } })`,
+          {
+            reviewer: [TestLLM.text("Everything looks good to me.", "prose-1"), TestLLM.text('{"ok": true}', "json-2")],
+          },
+        )
+        expect(JSON.parse(result)).toEqual({ ok: true })
+        const child = (yield* h.llm.requests()).filter((request) => request.model.id === "reviewer")
+        expect(child).toHaveLength(2)
+        expect(messageTexts(child[1]!)).toContain("You ended without calling structured_output")
+      }),
+  )
+
+  e2e.live("reminds a tool-capable child instead of accepting a stray JSON snippet from prose", () =>
+    Effect.gen(function* () {
+      const h = yield* harness()
+      const result = yield* h.run(
+        `return await agent("Find real tags", { agent: "reviewer", schema: { type: "array" } })`,
+        {
+          reviewer: [
+            TestLLM.text("I checked [1, 2, 3] in the fixture and found the real tags.", "prose-with-array"),
+            TestLLM.toolCall("call-real", "structured_output", { value: ["real-tag"] }),
+          ],
+        },
+      )
+      expect(JSON.parse(result)).toEqual(["real-tag"])
+      const child = (yield* h.llm.requests()).filter((request) => request.model.id === "reviewer")
+      expect(child).toHaveLength(2)
+      expect(messageTexts(child[1]!)).toContain("You ended without calling structured_output")
+    }),
+  )
+
+  e2e.live("runs prompt-JSON and conversational repair without structured_output for tools: false models", () =>
+    Effect.gen(function* () {
+      const h = yield* harness({ "no-tools-agent": { tools: false } })
+      const result = yield* h.run(
+        `return await agent("Extract status", { agent: "reviewer", model: "test/no-tools-agent", schema: { type: "object", properties: { status: { enum: ["ok", "fail"] }, count: { type: "integer" } }, required: ["status", "count"], additionalProperties: false } })`,
+        {
+          "no-tools-agent": [
+            TestLLM.text('{"status": "maybe", "count": "two"}', "bad-1"),
+            TestLLM.text('```json\n{"status": "ok", "count": 2}\n```', "good-2"),
+          ],
+        },
+      )
+      expect(JSON.parse(result)).toEqual({ status: "ok", count: 2 })
+      const child = (yield* h.llm.requests()).filter((request) => request.model.id === "no-tools-agent")
+      expect(child).toHaveLength(2)
+      // No tools (including structured_output) are exposed on the wire to a tools: false model.
+      expect(child[0]?.tools).toEqual([])
+      expect(child[1]?.tools).toEqual([])
+      expect(messageTexts(child[0]!)).not.toContain("structured_output")
+      expect(messageTexts(child[0]!)).toContain('"enum":["ok","fail"]')
+      // Conversational repair on the same child session includes the prior bad answer and exact schema errors.
+      expect(messageTexts(child[1]!)).toContain('{"status": "maybe", "count": "two"}')
+      expect(messageTexts(child[1]!)).toContain("status")
+      expect(messageTexts(child[1]!)).toContain("count")
+    }),
+  )
 })
 
 describe("llm()", () => {
@@ -431,6 +538,190 @@ describe("llm()", () => {
       expect(calls).toHaveLength(2)
       expect(calls[0]?.toolChoice?.type).toBe("tool")
       expect(calls[1]?.toolChoice?.type).toBe("auto")
+    }),
+  )
+
+  e2e.live("sends prior bad output as an assistant turn during conversational repair", () =>
+    Effect.gen(function* () {
+      const h = yield* harness()
+      const result = yield* h.run(
+        `return await llm("Pick level", { schema: { type: "object", properties: { level: { enum: ["low", "high"] } }, required: ["level"], additionalProperties: false } })`,
+        {
+          build: [
+            TestLLM.toolCall("call-bad", "respond", { level: "medium" }),
+            TestLLM.toolCall("call-good", "respond", { level: "high" }),
+          ],
+        },
+      )
+      expect(JSON.parse(result)).toEqual({ level: "high" })
+      const calls = (yield* h.llm.requests()).filter((request) => toolNames(request).includes("respond"))
+      expect(calls).toHaveLength(2)
+      expect(calls[1]?.messages.map((message) => message.role)).toEqual(["user", "assistant", "user"])
+      expect(messageTexts(calls[1]!)).toContain('{"level":"medium"}')
+    }),
+  )
+
+  e2e.live("uses prompt-JSON with unwrapped schema and conversational repair for tools: false models", () =>
+    Effect.gen(function* () {
+      const h = yield* harness({ "no-tools-llm": { tools: false } })
+      const result = yield* h.run(
+        `return await llm("Return 2 tags", { model: "test/no-tools-llm", schema: { type: "array", items: { type: "string" } } })`,
+        {
+          "no-tools-llm": [
+            TestLLM.text("not valid json at all", "bad-1"),
+            TestLLM.text("[1, 2]", "bad-2"),
+            TestLLM.text('["a", "b"]', "good-3"),
+          ],
+        },
+      )
+      expect(JSON.parse(result)).toEqual(["a", "b"])
+      const calls = (yield* h.llm.requests()).filter((request) => request.model.id === "no-tools-llm")
+      expect(calls).toHaveLength(3)
+      for (const call of calls) {
+        expect(call.tools).toEqual([])
+        expect(call.toolChoice).toBeUndefined()
+      }
+      const systemText = calls[0]?.system.map((part) => part.text).join("\n") ?? ""
+      expect(systemText).toContain('{"type":"array","items":{"type":"string"}}')
+      expect(systemText).not.toContain('"value"')
+      expect(calls[1]?.messages.map((message) => message.role)).toEqual(["user", "assistant", "user"])
+      expect(text(calls[1]!)).toContain("not valid json at all")
+      expect(calls[2]?.messages.map((message) => message.role)).toEqual([
+        "user",
+        "assistant",
+        "user",
+        "assistant",
+        "user",
+      ])
+      expect(text(calls[2]!)).toContain("[1, 2]")
+    }),
+  )
+
+  e2e.live("latches toolChoice auto per Location after a provider rejects named tool_choice", () =>
+    Effect.gen(function* () {
+      const h = yield* harness({ "auto-only-llm": { tools: true } })
+      const result = yield* h.run(
+        [
+          'const schema = { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] }',
+          'const first = await llm("First check", { model: "test/auto-only-llm", schema })',
+          'const second = await llm("Second check", { model: "test/auto-only-llm", schema })',
+          "return [first, second]",
+        ].join("\n"),
+        {
+          "auto-only-llm": [
+            TestLLM.failAfter(
+              new AIError({
+                reason: new InvalidRequestError({ message: "Only tool_choice: auto is supported by this gateway" }),
+              }),
+            ),
+            TestLLM.toolCall("call-auto-1", "respond", { ok: true }),
+            TestLLM.toolCall("call-auto-2", "respond", { ok: false }),
+          ],
+        },
+      )
+      expect(JSON.parse(result)).toEqual([{ ok: true }, { ok: false }])
+      const calls = (yield* h.llm.requests()).filter((request) => request.model.id === "auto-only-llm")
+      // 1st call: named tool_choice (400) + auto retry; 2nd call: straight to auto (latched for this Location).
+      expect(calls).toHaveLength(3)
+      expect(calls[0]?.toolChoice).toEqual({ type: "tool", name: "respond" })
+      expect(calls[1]?.toolChoice).toEqual({ type: "auto" })
+      expect(calls[1]?.system.map((part) => part.text).join("\n")).toContain("respond")
+      expect(calls[2]?.toolChoice).toEqual({ type: "auto" })
+      expect(calls[2]?.system.map((part) => part.text).join("\n")).toContain("respond")
+    }),
+  )
+
+  e2e.live("accepts valid JSON text when a tool-capable model ignores the respond tool", () =>
+    Effect.gen(function* () {
+      const h = yield* harness()
+      const result = yield* h.run(
+        `return await llm("Classify", { schema: { type: "object", properties: { kind: { enum: ["bug", "docs"] } }, required: ["kind"], additionalProperties: false } })`,
+        {
+          build: [TestLLM.text('Sure: {"kind": "docs"}', "text-only")],
+        },
+      )
+      expect(JSON.parse(result)).toEqual({ kind: "docs" })
+      const calls = (yield* h.llm.requests()).filter((request) => toolNames(request).includes("respond"))
+      expect(calls).toHaveLength(1)
+    }),
+  )
+
+  e2e.live("auto-downgrades and latches prompt-JSON per Location when a gateway rejects tools as unsupported", () =>
+    Effect.gen(function* () {
+      const h = yield* harness({ "lying-gateway-llm": { tools: true } })
+      const result = yield* h.run(
+        [
+          'const schema = { type: "object", properties: { n: { type: "integer" } }, required: ["n"], additionalProperties: false }',
+          'const first = await llm("First", { model: "test/lying-gateway-llm", schema })',
+          'const second = await llm("Second", { model: "test/lying-gateway-llm", schema })',
+          "return [first, second]",
+        ].join("\n"),
+        {
+          "lying-gateway-llm": [
+            TestLLM.failAfter(
+              new AIError({
+                reason: new InvalidRequestError({ message: "This model does not support tools" }),
+              }),
+            ),
+            TestLLM.text('{"n": 1}', "downgraded-1"),
+            TestLLM.text('{"n": 2}', "latched-2"),
+          ],
+        },
+      )
+      expect(JSON.parse(result)).toEqual([{ n: 1 }, { n: 2 }])
+      const calls = (yield* h.llm.requests()).filter((request) => request.model.id === "lying-gateway-llm")
+      // 1st call: initial tool request (400) + downgraded prompt-JSON retry; 2nd call: straight to prompt-JSON (latched).
+      expect(calls).toHaveLength(3)
+      expect(toolNames(calls[0]!)).toEqual(["respond"])
+      expect(calls[1]?.tools).toEqual([])
+      expect(calls[1]?.toolChoice).toBeUndefined()
+      expect(calls[2]?.tools).toEqual([])
+      expect(calls[2]?.toolChoice).toBeUndefined()
+    }),
+  )
+
+  e2e.live("falls back to prompt-JSON once without latching when a provider rejects a tool schema", () =>
+    Effect.gen(function* () {
+      const h = yield* harness({ "schema-picky-llm": { tools: true } })
+      const result = yield* h.run(
+        [
+          'const schema = { type: "object", properties: { n: { type: "integer" } }, required: ["n"], additionalProperties: false }',
+          'const first = await llm("First", { model: "test/schema-picky-llm", schema })',
+          'const second = await llm("Second", { model: "test/schema-picky-llm", schema })',
+          'const third = await llm("Third", { model: "test/schema-picky-llm", schema })',
+          "return [first, second, third]",
+        ].join("\n"),
+        {
+          "schema-picky-llm": [
+            TestLLM.failAfter(
+              new AIError({
+                reason: new InvalidRequestError({
+                  message: "tools[0].function.parameters: unsupported keyword 'patternProperties'",
+                }),
+              }),
+            ),
+            TestLLM.text('{"n": 1}', "fallback-1"),
+            TestLLM.failAfter(
+              new AIError({
+                reason: new InvalidRequestError({
+                  message: "'strict' is not supported with this model for function tools",
+                }),
+              }),
+            ),
+            TestLLM.text('{"n": 2}', "fallback-2"),
+            TestLLM.toolCall("call-3", "respond", { n: 3 }),
+          ],
+        },
+      )
+      expect(JSON.parse(result)).toEqual([{ n: 1 }, { n: 2 }, { n: 3 }])
+      const calls = (yield* h.llm.requests()).filter((request) => request.model.id === "schema-picky-llm")
+      expect(calls).toHaveLength(5)
+      expect(toolNames(calls[0]!)).toEqual(["respond"])
+      expect(calls[1]?.tools).toEqual([])
+      // Not latched: subsequent calls still offer the output tool.
+      expect(toolNames(calls[2]!)).toEqual(["respond"])
+      expect(calls[3]?.tools).toEqual([])
+      expect(toolNames(calls[4]!)).toEqual(["respond"])
     }),
   )
 })
