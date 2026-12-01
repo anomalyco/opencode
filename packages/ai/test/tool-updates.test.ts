@@ -5,6 +5,7 @@ import {
   LanguageModel,
   LLMEvent,
   Message,
+  SystemMessage,
   tool,
   ToolCallPart,
   ToolDefinition,
@@ -94,8 +95,9 @@ describe("Message.tools", () => {
   })
 
   test("stores definitions for tool objects and names for removals", () => {
-    const message = Message.make(Message.tools({ add: [lookup], remove: [lookup, read, "edit"] }))
+    const message = Message.tools({ add: [lookup], remove: [lookup, read, "edit"] })
 
+    expect(message).toBeInstanceOf(SystemMessage)
     expect(message.tools).toEqual({ add: toDefinitions([lookup]), remove: ["lookup", "read", "edit"] })
     expect(Message.make(Message.system("Note.")).tools).toBeUndefined()
   })

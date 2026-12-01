@@ -220,6 +220,7 @@ export interface CompiledTool {
 }
 
 const compiledTools = new WeakMap<Tool, CompiledTool>()
+const definitionTools = new WeakMap<ToolEntryInput, Tool>()
 
 /** @internal A tool's codecs and `ToolDefinition`, derived from its fields once per tool object. */
 export const compiled = (tool: Tool): CompiledTool => {
@@ -227,8 +228,15 @@ export const compiled = (tool: Tool): CompiledTool => {
   if (cached) return cached
   const next = compile(tool)
   compiledTools.set(tool, next)
+  definitionTools.set(next.definition, tool)
   return next
 }
+
+/**
+ * @internal The tool itself, or the tool a `ToolDefinition` was compiled from, so `ai.loop` can run a tool that a
+ * `Message.tools` message stores only as its definition.
+ */
+export const toolOf = (entry: Tool | ToolEntryInput) => (isTool(entry) ? entry : definitionTools.get(entry))
 
 /** @internal Whether a request or `Message.tools` entry is a `Tool` rather than a tool definition or namespace. */
 export const isTool = (item: Tool | ToolEntryInput): item is Tool => "input" in item

@@ -11,6 +11,7 @@ import {
   ToolCallPart,
   ToolChoice,
   ToolDefinition,
+  ToolMessage,
   ToolResultPart,
   UserMessage,
   LLMResponse,
@@ -231,6 +232,17 @@ describe("llm constructors", () => {
     expect(Message.assistant([call]).content).toEqual([call])
     expect(Message.tool(result).content).toEqual([
       { type: "tool-result", id: "call_1", name: "lookup", result: { type: "json", value: { temperature: 72 } } },
+    ])
+  })
+
+  test("builds one tool message from several results", () => {
+    const first = ToolResultPart.make({ id: "call_1", name: "lookup", result: "a", resultType: "text" })
+    const message = Message.tool([first, { id: "call_2", name: "lookup", result: "b", resultType: "text" }])
+
+    expect(message).toBeInstanceOf(ToolMessage)
+    expect(message.content).toEqual([
+      first,
+      ToolResultPart.make({ id: "call_2", name: "lookup", result: "b", resultType: "text" }),
     ])
   })
 

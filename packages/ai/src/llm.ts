@@ -39,7 +39,7 @@ import {
   TextPart,
 } from "./schema/index.js"
 import { encodeJson } from "./utils/json.js"
-import { compiled, isTool, toEntry, tool, type ExecutableTool, type Tool, type ToolSchema } from "./tool.js"
+import { compiled, toEntry, toolOf, tool, type ExecutableTool, type Tool, type ToolSchema } from "./tool.js"
 import { runTools } from "./tool-runtime.js"
 import { addUsage, nextRequest, pendingCalls } from "./loop.js"
 import { foldTools } from "./tool-updates.js"
@@ -201,7 +201,7 @@ const runnableTools = (tools: ReadonlyArray<Tool>, messages: ReadonlyArray<Messa
           : current,
       tools,
     )
-    .filter(isTool)
+    .flatMap((item) => toolOf(item) ?? [])
 
 export { collect, type Collected, type CollectResult } from "./loop.js"
 

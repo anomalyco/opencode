@@ -306,6 +306,7 @@ export namespace Message {
     ToolResultPart | ReadonlyArray<ToolResultPart>
   >
   export type Input = SystemInput | UserInput | AssistantInput | ToolInput
+  export type ToolResultInput = ToolResultPart | Parameters<typeof ToolResultPart.make>[0]
 }
 
 const messageSchema = Schema.Union([SystemMessage, UserMessage, AssistantMessage, ToolMessage]).pipe(
@@ -389,12 +390,18 @@ export const Message = withStatics(messageSchema, {
     make({ role: "system", content: [{ type: "effort", effort: input.effort, previous: input.previous }] }),
   /**
    * Change the available tools at this point. A route sends the change in place when the model's `tools.updates`
-   * allows it, and otherwise folds it into the top-level `tools`. Returns message input that keeps the tool objects,
-   * so `ai.loop` can run an executable tool added here.
+   * allows it, and otherwise folds it into the top-level `tools`. `ai.loop` can still run an executable tool added
+   * here, since the stored definition maps back to its tool.
    */
-  tools: (input: ToolChangesInput) => ({ role: "system" as const, content: [], tools: input }),
-  tool: (result: ToolResultPart | Parameters<typeof ToolResultPart.make>[0]) =>
-    make({ role: "tool", content: ["type" in result ? result : ToolResultPart.make(result)] }),
+  tools: (input: ToolChangesInput) => make({ role: "system", content: [], tools: input }),
+  /** One tool message holding the given results, in order. */
+  tool: (input: Message.ToolResultInput | ReadonlyArray<Message.ToolResultInput>) =>
+    make({
+      role: "tool",
+      content: ("id" in input ? [input] : input).map((result) =>
+        "type" in result ? result : ToolResultPart.make(result),
+      ),
+    }),
 })
 
 const toolChanges = (input: ToolChangesInput): ToolChanges => ({
