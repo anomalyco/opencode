@@ -96,6 +96,42 @@ describe("acp permissions over the wire", () => {
     ])
   })
 
+  test("asks for each call a Code Mode script makes with that call's own ID, action and input", async () => {
+    const source = { type: "tool", messageID: "msg_script", id: "call_execute" } as const
+    await using acp = await startSession({
+      onPrompt: ({ sessionID, id }) =>
+        turn(
+          sessionID,
+          id,
+          toolStarted(sessionID, "call_execute", "execute"),
+          toolCalled(sessionID, "call_execute", {
+            code: "await Promise.all([probe.echo({ value: 'first' }), probe.echo({ value: 'second' })])",
+          }),
+          permissionAsked(sessionID, "perm_first", {
+            action: "probe_echo",
+            metadata: { input: { value: "first" } },
+            source,
+          }),
+          permissionAsked(sessionID, "perm_second", {
+            action: "probe_echo",
+            metadata: { input: { value: "second" } },
+            source,
+          }),
+        ),
+      permission: allowOnce,
+    })
+
+    expect(await acp.prompt(acp.sessionId, "hello")).toMatchObject({ stopReason: "end_turn" })
+    expect(acp.permissions.map((request) => request.toolCall)).toMatchObject([
+      { toolCallId: "perm_first", name: "probe_echo", rawInput: { input: { value: "first" } } },
+      { toolCallId: "perm_second", name: "probe_echo", rawInput: { input: { value: "second" } } },
+    ])
+    expect(decisions(acp)).toEqual([
+      ["perm_first", "once"],
+      ["perm_second", "once"],
+    ])
+  })
+
   test.each<[string, string, string, (sessionID: string, id: string) => OpenCodeEventEncoded]>([
     ["session/request_permission", "perm", "reject", (sessionID, id) => permissionAsked(sessionID, id)],
     ["elicitation/create", "frm", "cancelled", (sessionID, id) => question(sessionID, id)],
@@ -305,4 +341,3 @@ function question(sessionID: string, id: string) {
 function decisions(acp: Wire) {
   return acp.server.replies.map((reply) => [reply.requestID, reply.decision])
 }
-

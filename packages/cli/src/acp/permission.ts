@@ -45,14 +45,18 @@ const options: PermissionOption[] = [
 const decodeFiles = Schema.decodeUnknownOption(Schema.Array(FileDiff.Info))
 
 export const ask = Effect.fnUntraced(function* (input: Input) {
-  const toolName = input.tool?.name ?? input.event.data.action
-  const toolInput = input.tool?.input ?? input.event.data.metadata ?? {}
+  // Core shows a call a Code Mode script makes on the script's `execute` row; the request is for the nested call, so
+  // it takes its own ID, action and input rather than the script's.
+  const nested = input.tool !== undefined && canonicalName(input.tool.name) === "execute"
+  const tool = nested ? undefined : input.tool
+  const toolName = tool?.name ?? input.event.data.action
+  const toolInput = tool?.input ?? input.event.data.metadata ?? {}
   const previews = yield* permissionPreviews(toolName, toolInput, input.event.data.metadata, input.cwd).pipe(
     Effect.orElseSucceed((): Preview[] => []),
   )
   const title = permissionTitle(toolName, toolInput, previews)
   const toolCall = pendingToolCall({
-    toolCallId: ACPChild.toolCallID(input.child, input.tool?.id ?? input.event.data.id),
+    toolCallId: ACPChild.toolCallID(input.child, tool?.id ?? input.event.data.id),
     toolName,
     state: { input: toolInput, title: title ? ACPChild.prefixTitle(input.child, title) : input.child?.title },
     cwd: input.cwd,
@@ -61,8 +65,8 @@ export const ask = Effect.fnUntraced(function* (input: Input) {
     sessionId: input.clientSessionID,
     toolCall: {
       ...toolCall,
-      name: input.tool?.name,
-      rawInput: input.tool ? toolCall.rawInput : undefined,
+      name: tool || nested ? toolName : undefined,
+      rawInput: tool || nested ? toolCall.rawInput : undefined,
       locations: permissionLocations(toolName, toolInput, input.event.data, input.cwd),
       ...(previews.length > 0 ? { content: previews } : {}),
       ...(input.child ? { _meta: ACPChild.meta(input.child) } : {}),
