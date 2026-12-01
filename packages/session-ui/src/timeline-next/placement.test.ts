@@ -12,13 +12,14 @@ import { diffOpens, placeContent } from "../timeline/place"
 
 const messageByID = new Map(placementMessages.map((message) => [message.id, message]))
 
-function describeRows(detail: TimelineDetail, scriptDiffs: boolean) {
+function describeRows(detail: TimelineDetail, scriptDiffs: boolean, flattenCodeMode = false) {
   return createRoot((dispose) => {
     const projection = createNextTimelineProjection({
       sessionMessages: () => placementMessages,
       status: () => ({ type: "idle" }),
       timelineDetail: () => detail,
       scriptDiffs: () => scriptDiffs,
+      flattenCodeMode: () => flattenCodeMode,
     })
 
     const rows = projection.rows().map((row) => {
@@ -50,5 +51,15 @@ describe.each([
 ] as const)("New timeline placement, %s", (_, scriptDiffs) => {
   test.each(Object.entries(placementDetails))("%s", (_, detail) => {
     expect(describeRows(detail, scriptDiffs)).toMatchSnapshot()
+  })
+})
+
+describe("New timeline placement, full_codemode on + flattenCodeMode on", () => {
+  test("flattens scripts into native calls while keeping script file diff rows", () => {
+    const everything = Object.entries(placementDetails).find(([name]) => name === "everything")![1]
+    const rows = describeRows(everything, true, true)
+
+    expect(rows.some((row) => row.includes(":call:"))).toBe(true)
+    expect(rows.some((row) => row.includes(":file:"))).toBe(true)
   })
 })
