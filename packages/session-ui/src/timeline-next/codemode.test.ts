@@ -207,19 +207,19 @@ describe("Code Mode flattening in New timeline", () => {
     const messages = sessionWith(mcp)
 
     // Everything (tools: separate) -> 3 separate part rows
-    const everything = project(messages, preset("everything"))
+    const everything = project(messages, preset("everything"), false)
     const everythingParts = everything.rows().filter((row) => Predicate.isTagged(row, "AssistantPart"))
     expect(everythingParts).toHaveLength(3)
     expect(everythingParts.every((row) => row.group.type === "part")).toBe(true)
 
     // Detailed (tools: grouped) -> 1 context group row containing all 3 MCP calls
-    const detailed = project(messages, preset("detailed"))
+    const detailed = project(messages, preset("detailed"), false)
     const detailedParts = detailed.rows().filter((row) => Predicate.isTagged(row, "AssistantPart"))
     expect(detailedParts).toHaveLength(1)
     expect(detailedParts[0]?.group.type).toBe("context")
 
     // Quiet (tools: hidden) -> 0 assistant part rows
-    const quiet = project(messages, preset("quiet"))
+    const quiet = project(messages, preset("quiet"), false)
     const quietParts = quiet.rows().filter((row) => Predicate.isTagged(row, "AssistantPart"))
     expect(quietParts).toHaveLength(0)
 
@@ -232,7 +232,7 @@ describe("Code Mode flattening in New timeline", () => {
     expect(activityText(label)?.text).toBe("Used figma agent-canvas browser")
   })
 
-  test("orders script runtime :error chronologically after scriptChangeItems", () => {
+  test("with full_codemode, keeps a failed script one Execute block before its changes", () => {
     const exec = storyTool(
       "exec_err_order",
       "execute",
@@ -253,12 +253,74 @@ describe("Code Mode flattening in New timeline", () => {
       .filter((row) => Predicate.isTagged(row, "AssistantPart"))
 
     expect(rows).toHaveLength(2)
-    expect(rows[0]?.group.type).toBe("file")
-    expect(rows[1]?.group.type).toBe("part")
+    expect(rows[0]?.group.type).toBe("part")
+    expect(rows[1]?.group.type).toBe("file")
 
-    if (rows[1]?.group.type === "part") {
-      expect(rows[1].group.ref.partID).toBe("exec_err_order:error")
+    if (rows[0]?.group.type === "part") {
+      expect(rows[0].group.ref.partID).toBe("exec_err_order")
     }
+  })
+
+  test("without full_codemode, flattens a failed script into its call, then its error", () => {
+    const exec = storyTool(
+      "exec_err_order",
+      "execute",
+      "completed",
+      { code: "await tools.edit(...); throw new Error('post-edit failure')" },
+      {
+        output: "Error: post-edit failure",
+        metadata: {
+          error: true,
+          toolCalls: [{ tool: "edit", status: "completed", input: { path: "/repo/app.ts" } }],
+          files: [{ file: "app.ts", status: "modified", additions: 1, deletions: 1, patch: "@@ -1 +1 @@\n-a\n+b\n" }],
+        },
+      },
+    )
+
+    const refs = project(sessionWith(exec), preset("everything"), false)
+      .rows()
+      .flatMap((row) => {
+        if (!Predicate.isTagged(row, "AssistantPart")) return []
+
+        return row.group.type === "part" ? [row.group.ref.partID] : row.group.refs.map((ref) => ref.partID)
+      })
+
+    expect(refs).toEqual(["exec_err_order:call:0", "exec_err_order:error"])
+  })
+
+  test("with full_codemode, never flattens; without it, flattening is unchanged", () => {
+    const exec = storyTool(
+      "exec_block",
+      "execute",
+      "completed",
+      { code: "await tools.shell({ command: 'ls' }); await tools.shell({ command: 'git status' })" },
+      {
+        metadata: {
+          toolCalls: [
+            { tool: "shell", status: "completed", input: { command: "ls" } },
+            { tool: "shell", status: "completed", input: { command: "git status" } },
+          ],
+        },
+      },
+    )
+
+    expect(flattenExecuteParts(exec, true, true)).toEqual({ flattened: false, parts: [] })
+    expect(executeFlattenedSignature(exec, true, true)).toBe("script")
+    expect(flattenExecuteParts(exec, false).parts.map((part) => part.partID)).toEqual([
+      "exec_block:call:0",
+      "exec_block:call:1",
+    ])
+    expect(flattenExecuteParts(exec, false, false)).toEqual(flattenExecuteParts(exec, false))
+
+    const refs = (scriptDiffs: boolean) =>
+      project(sessionWith(exec), preset("everything"), scriptDiffs)
+        .rows()
+        .flatMap((row) =>
+          Predicate.isTagged(row, "AssistantPart") && row.group.type === "part" ? [row.group.ref.partID] : [],
+        )
+
+    expect(refs(true)).toEqual(["exec_block"])
+    expect(refs(false)).toEqual(["exec_block:call:0", "exec_block:call:1"])
   })
 
   test("emits 'used [ns]' in otherChips when MCP calls accompany higher-priority work", () => {

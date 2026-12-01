@@ -100,8 +100,12 @@ export function shouldFlattenExecute(tool: Tool, collapsed: readonly CollapsedEx
   return collapsed.length > 0 && collapsed.length <= FLATTEN_THRESHOLD
 }
 
-/** Flattens an execute part into synthetic timeline tool parts when 1..K collapsed calls are present. */
-export function flattenExecuteParts(tool: Tool, scriptDiffs = true): FlattenedExecuteResult {
+/**
+ * Flattens an execute part into synthetic timeline tool parts when 1..K collapsed calls are present. With
+ * `executeBlock` (`full_codemode`), every script stays one Execute block, so nothing flattens.
+ */
+export function flattenExecuteParts(tool: Tool, scriptDiffs = true, executeBlock = false): FlattenedExecuteResult {
+  if (executeBlock) return { flattened: false, parts: [] }
   const collapsed = collapseExecuteCalls(tool)
 
   if (!shouldFlattenExecute(tool, collapsed)) return { flattened: false, parts: [] }
@@ -175,9 +179,8 @@ const executeCallPattern = /^(.*?):call:(\d+)$/
 const executeErrorSuffix = ":error"
 
 /**
- * Resolves a synthetic flattened call or script error partID back to its synthetic tool part.
- * Falls back to `scriptDiffs = false` when a call was deduplicated against `metadata.files`,
- * so every caller resolves projected `edit`/`write`/`patch` rows identically regardless of flag state.
+ * Resolves a synthetic flattened call or script error partID back to its synthetic tool part. Scripts flatten only
+ * without `full_codemode`, where no call is deduplicated against `metadata.files`, so this resolves them that way.
  */
 export function resolveExecutePart(content: readonly Content[], partID: string): Tool | undefined {
   const scriptID = partID.endsWith(executeErrorSuffix)
@@ -192,10 +195,7 @@ export function resolveExecutePart(content: readonly Content[], partID: string):
 
   if (!tool) return undefined
 
-  return (
-    flattenExecuteParts(tool, true).parts.find((part) => part.partID === partID)?.content ??
-    flattenExecuteParts(tool, false).parts.find((part) => part.partID === partID)?.content
-  )
+  return flattenExecuteParts(tool, false).parts.find((part) => part.partID === partID)?.content
 }
 
 /**
@@ -203,8 +203,8 @@ export function resolveExecutePart(content: readonly Content[], partID: string):
  * Changes only when the projected row structure changes (e.g. a new distinct call arrives or status flips),
  * never when a polling loop increments ×N or a > K fan-out loop adds more calls.
  */
-export function executeFlattenedSignature(tool: Tool, scriptDiffs = true): string {
-  const result = flattenExecuteParts(tool, scriptDiffs)
+export function executeFlattenedSignature(tool: Tool, scriptDiffs = true, executeBlock = false): string {
+  const result = flattenExecuteParts(tool, scriptDiffs, executeBlock)
 
   if (!result.flattened) return "script"
 

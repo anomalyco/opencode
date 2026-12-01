@@ -68,9 +68,16 @@
   }
 }
 
-/* A script's Output row after its last change sits as far below it as its changes sit from each other. */
+/* A script's steps sit on taller lines than a row's text. Trimming the half-leading below its last step, and above an
+   Output row drawn after its changes, sets the text around a script as far from what is next to it as any row's text,
+   and its Output row stands as far below its last change as the next block would. */
+[data-timeline="next"] [data-component="execute-tool-calls"][data-execute-layout="flat"] {
+  --execute-line-trim: calc((var(--line-height-base) - var(--line-height-compact)) / 2);
+  margin-bottom: calc(-1 * var(--execute-line-trim));
+}
+
 [data-timeline="next"] [data-script-changes] > [data-script-output] {
-  margin-top: var(--timeline-gap-s);
+  margin-top: calc(var(--timeline-gap-m) - var(--execute-line-trim));
 }
 
 /* Each changed file is its own accordion, rather than one stacked group, as far from the next
