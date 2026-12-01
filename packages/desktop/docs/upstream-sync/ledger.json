@@ -2,29 +2,29 @@
   "generated_at": "2026-12-01",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "8ab661f6f28ee1a6f5c397a628a9dc7ea5a41eb4",
+  "upstream_head": "cf64dc5da4d92bee909ebe8a4c98730a89706cad",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "06600bed1e",
-  "post_1114_commit_count": 989,
-  "post_1114_in_ledger": 358,
-  "post_1114_skipped": 631,
+  "rune_desktop_head": "6e7880ccae",
+  "post_1114_commit_count": 991,
+  "post_1114_in_ledger": 359,
+  "post_1114_skipped": 632,
   "post_1114_skipped_breakdown": {
     "test-only": 45,
     "ci-bench-deps": 36,
     "docs-site-data": 108,
     "tui-only": 36,
     "cli-acp-only": 23,
-    "server-core-ai-codemode-internal": 383
+    "server-core-ai-codemode-internal": 384
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 379,
+  "total_ledger_rows": 380,
   "status_counts": {
     "have it": 279,
     "not applicable": 98,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 0
+    "missing": 1
   },
   "rows": [
     {
@@ -9625,6 +9625,33 @@
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-359",
+      "window": "post-1120",
+      "pr": 67428,
+      "sha": "cf64dc5da4",
+      "title": "fix(session-ui): count a stepless script only when its group has nothing else",
+      "merged": "2026-11-30",
+      "packages": [
+        "session-ui"
+      ],
+      "main_files": [
+        "packages/session-ui/src/timeline/facts.ts",
+        "packages/session-ui/src/timeline-next/tools/activity-label.ts",
+        "packages/session-ui/src/tools/context-group-label.ts"
+      ],
+      "summary": "Under full_codemode step counting, drops fallback self-counts for stepless execute scripts (such as backgrounded scripts) whenever anything else in the activity group counts, other than the script's own file changes.",
+      "size": "XS",
+      "status": "missing",
+      "rune_files": [
+        "crates/session-view/src/activity/label.rs"
+      ],
+      "status_evidence": "Open PR #1925 ports withoutFallbacks to crates/session-view/src/activity/label.rs so stepless execute scripts count as commands only when nothing else in the group counts (excluding their own script changes); awaiting CI and merge.",
+      "depends_on": "UP-305",
+      "risks": "none",
+      "workstream": "UPSTREAM",
+      "open_pr_note": "open PR #1925"
     }
   ],
   "browser_security_review": {
