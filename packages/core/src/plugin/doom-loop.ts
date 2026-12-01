@@ -368,8 +368,7 @@ export function makePlugin(options?: { maxTrackedSessions?: number }) {
           return
         }
         // Unobserved layer (background shell — registered under the name "shell"; question):
-        // A/B/C and cycle detection do not count it — the receipt text is fixed, so counting it
-        // would false-positive signal A immediately.
+        // A/B/C/D do not count it — the fixed receipt text would false-positive signal A immediately.
         const unobserved =
           event.tool === "question" ||
           (event.tool === "shell" && event.result.metadata !== undefined && event.result.metadata.status === "running")

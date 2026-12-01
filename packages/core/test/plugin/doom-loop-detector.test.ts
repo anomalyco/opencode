@@ -775,7 +775,8 @@ describe("doom loop detector", () => {
     it("classifies combined warnings and retains the unknown fallback", () => {
       const a = DoomLoopDetector.copy.warnA("grep", 3)
       expect(DoomLoopDetector.warningSignal("grep", `${a}\n\n${DoomLoopDetector.copy.warnB3}`)).toBe("a+b")
-      expect(DoomLoopDetector.warningSignal("grep", `${a}\n\n${DoomLoopDetector.copy.warnCycle}`)).toBe("a+cycle")
+      expect(DoomLoopDetector.warningSignal("grep", DoomLoopDetector.copy.warnCycle)).toBe("d")
+      expect(DoomLoopDetector.warningSignal("grep", `${a}\n\n${DoomLoopDetector.copy.warnCycle}`)).toBe("a+d")
       expect(DoomLoopDetector.warningSignal("grep", "unrecognized warning combination")).toBe("a+b")
     })
   })

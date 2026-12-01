@@ -1,7 +1,7 @@
 export * as DoomLoopDetector from "./detector.js"
 
 // Pure doom-loop detection core: no Effect, no opencode imports, portable across hosts.
-// Four permission-backed detectors, plus a soft-only short-output cycle detector:
+// Four permission-backed detectors, plus soft-only Signal D for short-output cycles:
 // - Signal A: per-signature (tool + canonical input) identical-output streak. Warn 3, block 6.
 // - Signal B: global line-level information novelty. Warn 3/5, surgical block 8 (needs A streak >= 3
 //   as corroboration), circuit breaker 12 (hard stop until the user speaks).
@@ -10,8 +10,8 @@ export * as DoomLoopDetector from "./detector.js"
 //   tool does.
 // - Same-message repeat guard: identical (tool, input) emitted 3 times within one assistant message
 //   asks exactly once (== 3, not >= 3, so later high-tier prompts cannot be starved by it).
-// - Short-output cycle: a bounded recent-hash window detects at least three complete periods of
-//   period >= 2. This is always a soft warning and never feeds B/C or a permission prompt.
+// - Signal D (short-output cycle): a bounded recent-hash window detects at least three complete
+//   periods of period >= 2. This is always a soft warning and never feeds B/C or a permission prompt.
 // Thresholds are accounted in after hooks and read in before hooks: "block at N" means the call
 // emitted after the Nth accounting (the N+1th emission) is the one challenged in before.
 
@@ -216,12 +216,12 @@ export function injectedWarnings(tool: string): ReadonlyArray<string> {
 
 export const injectedFailureSuffix = (tool: string): string => `\n\n${copy.warnC(tool, C_WARN)}`
 
-export function warningSignal(tool: string, warning: string): "a" | "b" | "c" | "cycle" | "a+b" | "a+cycle" {
+export function warningSignal(tool: string, warning: string): "a" | "b" | "c" | "d" | "a+b" | "a+d" {
   if (warning === copy.warnC(tool, C_WARN)) return "c"
-  if (warning === copy.warnCycle) return "cycle"
+  if (warning === copy.warnCycle) return "d"
   if (warning === copy.warnA(tool, A_WARN)) return "a"
   if (warning === copy.warnB3 || warning === copy.warnB5) return "b"
-  if (warning === `${copy.warnA(tool, A_WARN)}\n\n${copy.warnCycle}`) return "a+cycle"
+  if (warning === `${copy.warnA(tool, A_WARN)}\n\n${copy.warnCycle}`) return "a+d"
   return "a+b"
 }
 

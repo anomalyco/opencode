@@ -777,7 +777,7 @@ describe("doom loop plugin", () => {
     }),
   )
 
-  it.effect("delivers short-output cycles as one soft-only synthetic warning", () =>
+  it.effect("delivers Signal D as one soft-only synthetic warning", () =>
     Effect.gen(function* () {
       const h = yield* run()
       for (let i = 1; i <= 16; i++) {
@@ -791,13 +791,16 @@ describe("doom loop plugin", () => {
         expect(h.synthetics).toHaveLength(i >= 6 ? 1 : 0)
       }
       expect(h.synthetics[0]).toMatchObject({
-        description: "Doom-loop detector warning: signal cycle",
-        metadata: { source: "opencode-doom-loop-detector", signal: "cycle" },
+        description: "Doom-loop detector warning: signal d",
+        metadata: { source: "opencode-doom-loop-detector", signal: "d" },
         delivery: "steer",
         resume: false,
       })
       expect(h.asserted).toEqual([])
       expect(h.interrupts()).toBe(0)
+      expect(h.logs.find((log) => log.message[0] === "doom loop synthetic warning delivered")?.message[1]).toMatchObject({
+        signal: "d",
+      })
     }),
   )
 
@@ -1174,7 +1177,7 @@ describe("doom loop plugin", () => {
       yield* partial.after(sixth)
       expect(sixth).toMatchObject({ status: "completed", result })
       expect(partial.synthetics).toHaveLength(1)
-      expect(partial.synthetics[0]?.metadata).toMatchObject({ signal: "cycle" })
+      expect(partial.synthetics[0]?.metadata).toMatchObject({ signal: "d" })
 
       const complete = yield* run({ history: history(6, "fold_cycle_complete") })
       yield* emit(complete, "shell", { command: "fold-cycle-complete-live" }, "fold_cycle_live_7", text("alpha"))
