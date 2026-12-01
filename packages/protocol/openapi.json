@@ -19418,6 +19418,18 @@
         "required": ["template"],
         "additionalProperties": false
       },
+      "Config.Compaction.Buffer": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/Config.Compaction.Percent"
+          },
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        ]
+      },
       "Config.Compaction.Percent": {
         "type": "string",
         "pattern": "^([1-9]\\d?(\\.\\d+)?)%$"
@@ -19757,16 +19769,7 @@
                 "additionalProperties": false
               },
               "buffer": {
-                "anyOf": [
-                  {
-                    "$ref": "#/components/schemas/Config.Compaction.Percent"
-                  },
-                  {
-                    "type": "integer",
-                    "minimum": 0,
-                    "maximum": 9007199254740991
-                  }
-                ]
+                "$ref": "#/components/schemas/Config.Compaction.Buffer"
               }
             },
             "additionalProperties": false
@@ -20371,9 +20374,24 @@
                 "type": "null"
               }
             ]
+          },
+          "compaction": {
+            "type": "object",
+            "properties": {
+              "buffer": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/Config.Compaction.Buffer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false
           }
         },
-        "required": ["shell"],
         "additionalProperties": false
       },
       "Config.Plugin.EntryEncoded": {

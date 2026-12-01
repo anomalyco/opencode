@@ -2283,7 +2283,12 @@ pub fn config_shells() -> Call<ConfigShellsOutput> {
 pub fn experimental_config_update(input: &ExperimentalConfigUpdateInput) -> Call<()> {
     let mut call = Call::new("PATCH", "/api/experimental/config".to_owned(), Reply::Empty, 204, &[400, 401, 404]);
     call.object();
-    call.field("shell", &input.shell);
+    if let Some(value) = &input.shell {
+        call.field("shell", value);
+    }
+    if let Some(value) = &input.compaction {
+        call.field("compaction", value);
+    }
     call
 }
 
@@ -3436,7 +3441,11 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
         "config.get" => Some((|| Ok(config_get(&ConfigGetInput { location: field(input, "location")? }).cast()))()),
         "config.shells" => Some((|| Ok(config_shells().cast()))()),
         "experimental.config.update" => Some((|| {
-            Ok(experimental_config_update(&ExperimentalConfigUpdateInput { shell: field(input, "shell")? }).cast())
+            Ok(experimental_config_update(&ExperimentalConfigUpdateInput {
+                shell: field(input, "shell")?,
+                compaction: field(input, "compaction")?,
+            })
+            .cast())
         })()),
         _ => None,
     }

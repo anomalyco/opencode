@@ -532,6 +532,10 @@ export const layer = (options?: Options) =>
 
       const update = Effect.fn("Config.update")(
         function* (patch: Patch) {
+          const edits = [
+            { path: ["shell"], value: patch.shell },
+            { path: ["compaction", "buffer"], value: patch.compaction?.buffer },
+          ].filter((edit) => edit.value !== undefined)
           const directory = initial.global ?? AbsolutePath.make(globalService.config)
           const candidates = ConfigDiscovery.names.map((name) => path.join(directory, name))
           const filepath =
@@ -539,11 +543,15 @@ export const layer = (options?: Options) =>
           const text = (yield* fs.readFileStringSafe(filepath)) ?? "{}\n"
           const updated = yield* Effect.try({
             try: () =>
-              applyEdits(
+              edits.reduce(
+                (current, edit) =>
+                  applyEdits(
+                    current,
+                    modify(current, edit.path, edit.value ?? undefined, {
+                      formattingOptions: { tabSize: 2, insertSpaces: true },
+                    }),
+                  ),
                 text,
-                modify(text, ["shell"], patch.shell ?? undefined, {
-                  formattingOptions: { tabSize: 2, insertSpaces: true },
-                }),
               ),
             catch: (cause) => new FSUtil.FileSystemError({ method: "config.update", cause }),
           })
