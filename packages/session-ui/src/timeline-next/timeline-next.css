@@ -478,14 +478,10 @@
     padding-top: 0;
   }
 
-  /* An opened group spaces its items as the timeline spaces blocks, a script's first change included; the rest of its
-     changes stay together, as a direct patch's files do. */
+  /* An opened group spaces its items as the timeline spaces blocks; a script's changes stay by the script. */
   [data-component="context-tool-group-list"]
     > [data-slot="context-tool-group-item"]
-    + [data-slot="context-tool-group-item"]:not([data-script-change]),
-  [data-component="context-tool-group-list"]
-    > [data-slot="context-tool-group-item"]:not([data-script-change])
-    + [data-slot="context-tool-group-item"][data-script-change] {
+    + [data-slot="context-tool-group-item"]:not([data-script-change]) {
     margin-top: calc(var(--timeline-gap-m) - var(--timeline-gap-s));
   }
 
