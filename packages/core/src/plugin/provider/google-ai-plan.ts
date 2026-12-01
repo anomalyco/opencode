@@ -164,7 +164,7 @@ export const GoogleAIPlanPlugin = define({
         const error = Option.getOrUndefined(decodeError(text))?.error
         if (!error) return
         const message = typeof error === "string" ? error : (error.message ?? "")
-        const wait = retryAfter(event.response.headers.get("retry-after"))
+        const wait = retryAfter(event.response.headers.get("retry-after")) || retryIn(message)
         const unavailable = unsupported(status, message, wait)
         const copy = unavailable ?? describe(status, message, text, wait)
         if (!copy) return
@@ -426,11 +426,7 @@ function unsupported(status: number, message: string, retryAfter: number) {
       ? copy
       : undefined
   if (status !== 429 || !/per day|today's .*limit|daily limit/i.test(message)) return
-  if (
-    (/please upgrade your tier/i.test(message) && retryAfter <= 0 && !/retry in/i.test(message)) ||
-    /limit: 0\b/i.test(message)
-  )
-    return copy
+  if ((/please upgrade your tier/i.test(message) && retryAfter <= 0) || /limit: 0\b/i.test(message)) return copy
 }
 
 function describe(status: number, message: string, body: string, retryAfter: number) {
@@ -456,6 +452,17 @@ function retryAfter(value: string | null) {
   if (Number.isFinite(seconds)) return seconds
   const date = Date.parse(value)
   return Number.isNaN(date) ? 0 : (date - Date.now()) / 1000
+}
+
+// Google can put the reset time in the message instead ("Please retry in 5h18m24s").
+function retryIn(message: string) {
+  const match = /retry in ((?:\d+(?:\.\d+)?[hms])+)/i.exec(message)?.[1]
+  if (!match) return 0
+  const unit = { h: 3600, m: 60, s: 1 }
+  return [...match.matchAll(/(\d+(?:\.\d+)?)([hms])/gi)].reduce(
+    (sum, part) => sum + Number(part[1]) * unit[part[2]!.toLowerCase() as keyof typeof unit],
+    0,
+  )
 }
 
 function duration(seconds: number) {

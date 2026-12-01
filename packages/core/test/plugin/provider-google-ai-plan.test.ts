@@ -322,6 +322,7 @@ it.effect("rewrites plan errors and daily limits into Google's copy, and keeps p
       ),
     )
     expect(inMessage.body).toContain("usage limit")
+    expect(inMessage.body).toContain("It resets in 5h 18m.")
 
     // A model or feature the plan doesn't include is never retried and never reads as a missing plan.
     const unsupportedModel = yield* respond(
