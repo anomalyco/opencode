@@ -5,7 +5,7 @@
   "upstream_head": "d69ee1e8c3570ec7a86cb30197dc1c3e1eb53fc6",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "841325f784",
+  "rune_desktop_head": "388e2dc43c",
   "post_1114_commit_count": 1015,
   "post_1114_in_ledger": 366,
   "post_1114_skipped": 649,
@@ -9854,7 +9854,7 @@
       "summary": "Adds shrink-0 to the <section data-story-page> wrapper in packages/session-ui/src/message/user-message-quotes.lab.tsx so the web Lab story background does not shrink vertically under tall cases.",
       "size": "XS",
       "status": "not applicable",
-      "status_evidence": "Not applicable to Rune desktop: 1-line CSS change (+shrink-0 on line 658) inside packages/session-ui/src/message/user-message-quotes.lab.tsx (web Lab story harness Page wrapper only; 0 production session-ui files touched, 0 matching Rune desktop story). Awaiting independent hunk verification.",
+      "status_evidence": "Not applicable to Rune desktop: 1-line CSS change (+shrink-0 on line 658) inside packages/session-ui/src/message/user-message-quotes.lab.tsx (web Lab story harness Page wrapper only; 0 production session-ui files touched, 0 matching Rune desktop story). [verified-hunks]",
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
