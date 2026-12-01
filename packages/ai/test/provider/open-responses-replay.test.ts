@@ -3,10 +3,11 @@ import { Effect } from "effect"
 import { ai, LLMEvent, Message } from "../../src/effect.js"
 import { Meta, OpenAI } from "../../src/providers.js"
 import { configure } from "../../src/providers/openai-compatible-responses.js"
-import { compileRequest, LLMClient } from "../../src/route/client.js"
+import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { generateResponse } from "../lib/response.js"
 
 for (const model of [
   OpenAI.configure({ apiKey: "test-key" }).responses("example-model"),
@@ -73,7 +74,7 @@ for (const model of [
 
     it.effect("replays truncated text as completed while retaining the response finish reason", () =>
       Effect.gen(function* () {
-        const response = yield* LLMClient.generate(ai.request({ model, prompt: "Respond" })).pipe(
+        const response = yield* generateResponse(ai.request({ model, prompt: "Respond" })).pipe(
           Effect.provide(
             fixedResponse(
               sseEvents(

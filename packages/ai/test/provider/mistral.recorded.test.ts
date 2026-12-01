@@ -2,9 +2,9 @@ import { configure } from "@opencode/ai/providers/mistral"
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, LLMEvent, Message, SystemPart, ToolChoice, ToolDefinition } from "../../src/effect.js"
-import { LLMClient } from "../../src/route.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
+import { generateResponse } from "../lib/response.js"
 
 const apiKey = process.env.MISTRAL_API_KEY ?? "fixture"
 const recorded = recordedTests({
@@ -37,7 +37,7 @@ describe("Mistral recorded", () => {
     { tags: ["text", "usage"], metadata: { model: "mistral-small-latest" } },
     () =>
       Effect.gen(function* () {
-        const response = yield* LLMClient.generate(
+        const response = yield* generateResponse(
           ai.request({
             model: configure({ apiKey, providerOptions: { reasoningEffort: "none" } }).model("mistral-small-latest"),
             prompt: "Reply with exactly one word: hello",
@@ -66,7 +66,7 @@ describe("Mistral recorded", () => {
           maxTokens: 512,
           temperature: 0,
         })
-        const first = yield* LLMClient.generate(firstRequest)
+        const first = yield* generateResponse(firstRequest)
 
         expect(first.text.trim()).toBe("391")
         expect(first.reasoning.length).toBeGreaterThan(0)
@@ -86,7 +86,7 @@ describe("Mistral recorded", () => {
           }),
         )
 
-        const second = yield* LLMClient.generate(followUp)
+        const second = yield* generateResponse(followUp)
         expect(second.text.trim()).toMatch(/Done\.?$/)
         expect(second.finish.reason).toBe("stop")
       }),
@@ -111,7 +111,7 @@ describe("Mistral recorded", () => {
           maxTokens: 160,
           temperature: 0,
         })
-        const first = yield* LLMClient.generate(firstRequest)
+        const first = yield* generateResponse(firstRequest)
 
         expect(first.finish.reason).toBe("tool-calls")
         expect(first.toolCalls).toMatchObject([{ name: "lookup_weather", input: { city: "Paris" } }])
@@ -130,7 +130,7 @@ describe("Mistral recorded", () => {
           maxTokens: 160,
           temperature: 0,
         }
-        const second = yield* LLMClient.generate(followUp)
+        const second = yield* generateResponse(followUp)
 
         expect(second.finish.reason).toBe("stop")
         expect(second.toolCalls).toHaveLength(0)
@@ -146,7 +146,7 @@ describe("Mistral hosted GLM recorded", () => {
     { tags: ["hosted-model", "tool", "tool-call"], metadata: { model: "zai-glm-5-2" } },
     () =>
       Effect.gen(function* () {
-        const response = yield* LLMClient.generate(
+        const response = yield* generateResponse(
           ai.request({
             model: configure({ apiKey }).model("zai-glm-5-2"),
             system: "Call lookup_weather exactly once with Paris.",

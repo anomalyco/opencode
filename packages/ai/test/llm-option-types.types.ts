@@ -1,6 +1,8 @@
 import { Effect, Schema, Stream } from "effect"
 import {
   ai,
+  type AssistantMessage,
+  Message,
   type Finish,
   type LanguageModel,
   type LanguageModelProviderOptions,
@@ -61,7 +63,7 @@ const generatedObject = ai.generate({
 })
 type StructuredOutputRequirements = Assert<Equal<Requirements<typeof generatedObject>, LLMClientService>>
 type StructuredOutputValue = Assert<Equal<Success<typeof generatedObject>["object"], { readonly answer: string }>>
-type StructuredOutputText = Assert<Equal<Success<typeof generatedObject>["text"], string>>
+type StructuredOutputMessage = Assert<Equal<Success<typeof generatedObject>["message"], AssistantMessage>>
 
 const generatedDynamicObject = ai.generate({
   model,
@@ -100,7 +102,7 @@ void (true satisfies InputStreamRequirements)
 void (true satisfies StructuredOutputRequirements)
 void (true satisfies GenerateDynamicObjectRequirements)
 void (true satisfies StructuredOutputValue)
-void (true satisfies StructuredOutputText)
+void (true satisfies StructuredOutputMessage)
 void (true satisfies GenerateDynamicObjectValue)
 void (true satisfies StreamObjectValue)
 void (true satisfies LoopObjectValue)
@@ -154,3 +156,10 @@ const knobs = ai.request({ model, prompt: "Hello", maxTokens: 256, temperature: 
 ai.generate({ ...knobs, maxTokens: 512 })
 // @ts-expect-error The nested `generation` object was removed.
 ai.request({ model, prompt: "Hello", generation: { maxTokens: 256 } })
+
+// Text exists on any message; reasoning and tool calls only on an assistant message.
+Message.text(Message.user("Hi"))
+// @ts-expect-error Only assistant messages have tool calls.
+Message.toolCalls(Message.user("Hi"))
+// @ts-expect-error Only assistant messages have reasoning.
+Message.reasoning(Message.system("Be brief"))

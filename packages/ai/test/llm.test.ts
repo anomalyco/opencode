@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Schema, Stream } from "effect"
-import { ai, CacheHint, GENERATION_KEYS, LLMEvent, LLMResponse, ToolEntry, ToolNamespace } from "../src/effect.js"
+import { ai, CacheHint, GENERATION_KEYS, LLMEvent, ToolEntry, ToolNamespace } from "../src/effect.js"
 import { OpenAI } from "../src/providers.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
 import * as OpenAIResponses from "../src/protocols/openai-responses.js"
@@ -13,6 +13,7 @@ import {
   ToolDefinition,
   ToolResultPart,
   UserMessage,
+  LLMResponse,
 } from "../src/schema/index.js"
 import { fixedResponse } from "./lib/http.js"
 import { sseEvents } from "./lib/sse.js"
@@ -261,8 +262,8 @@ describe("llm constructors", () => {
     const request = ai.request(input)
     const generated = await Effect.runPromise(ai.generate(input).pipe(Effect.provide(layer)))
     const generatedFromRequest = await Effect.runPromise(ai.generate(request).pipe(Effect.provide(layer)))
-    expect(generated.text).toBe("Hello")
-    expect(generatedFromRequest.text).toBe(generated.text)
+    expect(Message.text(generated.message)).toBe("Hello")
+    expect(Message.text(generatedFromRequest.message)).toBe(Message.text(generated.message))
 
     const streamed = await Effect.runPromise(ai.stream(input).pipe(Stream.runCollect, Effect.provide(layer)))
     const streamedFromRequest = await Effect.runPromise(

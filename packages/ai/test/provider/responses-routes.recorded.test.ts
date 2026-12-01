@@ -2,10 +2,10 @@ import { expect } from "bun:test"
 import { Effect, Schema } from "effect"
 import { ai, LanguageModel, LLMEvent, toDefinitions } from "../../src/effect.js"
 import { DigitalOcean, OpenRouter, Venice } from "../../src/providers.js"
-import { LLMClient } from "../../src/route.js"
 import { tool } from "../../src/tool.js"
 import { expectWeatherToolLoop, runWeatherToolLoop, weatherToolLoopRequest } from "../recorded-scenarios.js"
 import { recordedTests } from "../recorded-test.js"
+import { generateResponse } from "../lib/response.js"
 
 const run = toDefinitions([
   tool({
@@ -48,7 +48,7 @@ for (const item of [
 
   recorded.effect.with("streams text", { tags: ["text", "usage"] }, () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({ model: item.model, prompt: "Reply exactly: OK", maxTokens: 64 }),
       )
       expect(response.text.trim()).toMatch(/^OK\.?$/)
@@ -73,7 +73,7 @@ for (const item of [
 
   recorded.effect.with("calls a freeform text tool", { tags: ["tool", "freeform"] }, () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({
           model: LanguageModel.update(item.model, { capabilities: { tools: { freeform: ["text"] } } }),
           prompt: "Use the run tool to execute exactly this code: print(1)",

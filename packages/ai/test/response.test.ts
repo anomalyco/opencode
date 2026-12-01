@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { LLMEvent, LLMResponse } from "../src/effect.js"
-import { ResponseFold } from "../src/schema/index.js"
+import { LLMEvent, Message } from "../src/effect.js"
+import { ResponseFold, LLMResponse } from "../src/schema/index.js"
 
 const reduce = (events: ReadonlyArray<LLMEvent>) => events.reduce(ResponseFold.reduce, ResponseFold.empty())
 const finishEvents = (events: ReadonlyArray<LLMEvent>) => events.filter(LLMEvent.is.finish)
@@ -84,7 +84,7 @@ describe("LLMResponse reducer", () => {
     ResponseFold.reduce(state, LLMEvent.textDelta({ id: "t1", text: "b" }))
 
     expect(response?.events).toHaveLength(3)
-    expect(partial?.events).toHaveLength(3)
+    expect(partial?.message.content).toEqual([{ type: "text", text: "a" }])
     expect(ResponseFold.empty().events).not.toBe(ResponseFold.empty().events)
   })
 
@@ -182,6 +182,32 @@ describe("LLMResponse reducer", () => {
 
     expect(response?.message.content).toEqual([{ type: "text", text: "Hello!" }])
     expect(response?.text).toBe("Hello!")
+  })
+
+  test("message helpers read the same text, reasoning and tool calls as the events", () => {
+    const response = LLMResponse.fromEvents([
+      LLMEvent.reasoningDelta({ id: "r1", text: "Think" }),
+      LLMEvent.reasoningEnd({ id: "r1", text: "Thought." }),
+      LLMEvent.textDelta({ id: "t1", text: "Hel" }),
+      LLMEvent.textEnd({ id: "t1", text: "Hello" }),
+      LLMEvent.textEnd({ id: "t2", text: " there" }),
+      LLMEvent.toolCall({ id: "call_1", name: "lookup", input: { query: "weather" } }),
+      LLMEvent.toolCall({ id: "call_2", name: "web_search", input: {}, providerExecuted: true }),
+      LLMEvent.textDelta({ id: "t1", text: "!" }),
+      LLMEvent.finish({ reason: "tool-calls" }),
+    ])
+    if (!response) throw new Error("expected a completed response")
+
+    expect(Message.text(response.message)).toBe("Hello! there")
+    expect(Message.text(response.message)).toBe(response.text)
+    expect(Message.reasoning(response.message)).toBe(response.reasoning)
+    expect(Message.toolCalls(response.message)).toEqual(response.toolCalls)
+  })
+
+  test("Message.text reads any message role", () => {
+    const messages = [Message.user("Hi"), Message.system("Be brief"), Message.assistant("Hello")]
+
+    expect(messages.map(Message.text)).toEqual(["Hi", "Be brief", "Hello"])
   })
 
   test("clears malformed tool input without appending an executable call", () => {

@@ -1,13 +1,14 @@
 import { describe, expect } from "bun:test"
 import { Effect, Schema } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { ai, LLMEvent, Media, Message, ToolCallPart, ToolChoice, ToolDefinition } from "../../src/effect.js"
+import { ai, LLMEvent, Media, Message, ToolCallPart, ToolChoice, ToolDefinition, MediaPart } from "../../src/effect.js"
 import { Auth, LLMClient } from "../../src/route.js"
 import { compileRequest } from "../../src/route/client.js"
 import * as OpenAICompatibleChat from "../../src/protocols/openai-compatible-chat.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { generateResponse } from "../lib/response.js"
 
 const Json = Schema.fromJsonString(Schema.Unknown)
 const decodeJson = Schema.decodeUnknownSync(Json)
@@ -57,8 +58,8 @@ describe("OpenAI-compatible Chat route", () => {
             .model({ id: "video-model" }),
           messages: [
             Message.user([
-              Message.media(Media.fromDataUrl(inline)),
-              Message.media(Media.url(url, { mediaType: "video/mp4" })),
+              MediaPart.make(Media.fromDataUrl(inline)),
+              MediaPart.make(Media.url(url, { mediaType: "video/mp4" })),
             ]),
             Message.assistant(ToolCallPart.make({ id: "call_video", name: "read", input: {} })),
             Message.tool({
@@ -408,7 +409,7 @@ describe("OpenAI-compatible Chat route", () => {
 
   it.effect("posts to the configured compatible endpoint and parses text usage", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           dynamicResponse((input) =>
             Effect.gen(function* () {
@@ -453,7 +454,7 @@ describe("OpenAI-compatible Chat route", () => {
         deltaChunk({ content: "Hello" }),
         deltaChunk({}, "stop"),
       )}data: ${JSON.stringify(deltaChunk({ content: " late" }))}\n\n`
-      const response = yield* LLMClient.generate(request).pipe(Effect.provide(fixedResponse(body)))
+      const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(body)))
 
       expect(response.text).toBe("Hello")
       expect(response.finish).toEqual({ reason: "stop", raw: "stop" })
@@ -462,7 +463,7 @@ describe("OpenAI-compatible Chat route", () => {
 
   it.effect("ignores bare null frames between deltas", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -525,7 +526,7 @@ describe("OpenAI-compatible Chat route", () => {
 
   it.effect("assembles indexless parallel tool calls across sparse chunks", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate({
+      const response = yield* generateResponse({
         ...request,
         tools: [ToolDefinition.make({ name: "weather", description: "Get weather", inputSchema: { type: "object" } })],
       }).pipe(
@@ -704,7 +705,7 @@ describe("OpenAI-compatible Chat route", () => {
   it.effect("preserves late text and reasoning for replay without changing the finished tool call", () =>
     Effect.gen(function* () {
       const details = [{ type: "reasoning.encrypted", data: "opaque", id: "late-reasoning" }]
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -745,7 +746,7 @@ describe("OpenAI-compatible Chat route", () => {
 
   it.effect("replays the latest reasoning_opaque with the concatenated reasoning text", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(copilotRequest).pipe(
+      const response = yield* generateResponse(copilotRequest).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -786,7 +787,7 @@ describe("OpenAI-compatible Chat route", () => {
 
   it.effect("keeps a reasoning_opaque that arrives without reasoning text", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(copilotRequest).pipe(
+      const response = yield* generateResponse(copilotRequest).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(

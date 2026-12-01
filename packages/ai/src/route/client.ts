@@ -20,7 +20,7 @@ import {
   CompactionResponse,
   CompactionCheckpointResponse,
   AIErrorReason,
-  LLMResponse,
+  type TextResponse,
   ResponseFold,
   LanguageModel,
   Message,
@@ -153,7 +153,7 @@ export interface StreamMethod {
 }
 
 export interface GenerateMethod {
-  (request: LLMRequest, options?: StreamOptions): Effect.Effect<LLMResponse, AIError>
+  (request: LLMRequest, options?: StreamOptions): Effect.Effect<TextResponse, AIError>
 }
 
 export type CompactOperation = (
@@ -627,8 +627,7 @@ export const generateWith = (stream: Interface["stream"]) =>
       Stream.runForEach((event) => Effect.sync(() => (state = ResponseFold.reduce(state, event)))),
       Effect.mapError((error) => withPartial(error, ResponseFold.partial(state))),
     )
-    const response = ResponseFold.complete(state)
-    if (response) return response
+    if (state.finish) return ResponseFold.result(state.message, state.usage, state.finish)
     return yield* withPartial(
       incompleteStreamError(`${request.model.provider}/${request.model.route.id}`),
       ResponseFold.partial(state),
@@ -643,7 +642,7 @@ export function stream(request: LLMRequest, options?: StreamOptions): Stream.Str
   )
 }
 
-export function generate(request: LLMRequest, options?: StreamOptions): Effect.Effect<LLMResponse, AIError, Service> {
+export function generate(request: LLMRequest, options?: StreamOptions): Effect.Effect<TextResponse, AIError, Service> {
   return Effect.gen(function* () {
     return yield* (yield* Service).generate(request, options)
   })

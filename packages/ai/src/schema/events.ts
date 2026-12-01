@@ -85,8 +85,8 @@ export class Usage extends Schema.Class<Usage>("AI.Usage")({
    * means a provider reporting `reasoningTokens > outputTokens` produces a
    * harmless zero rather than a negative that crashes downstream schemas.
    */
-  get visibleOutputTokens() {
-    return Math.max(0, (this.outputTokens ?? 0) - (this.reasoningTokens ?? 0))
+  static visibleOutputTokens(usage: Usage) {
+    return Math.max(0, (usage.outputTokens ?? 0) - (usage.reasoningTokens ?? 0))
   }
 
   static from(input: UsageInput) {
@@ -554,13 +554,15 @@ const reduceContentDelta = (
 }
 
 const reduceContentEnd = (state: ResponseState, type: ContentKind, event: TextEnd | ReasoningEnd): ResponseState => {
-  const parts = contentParts(state, type)
+  // An end that carries the final text still counts when no start or delta came before it.
+  const started = event.text === undefined ? state : ensureContent(state, type, event.id, event.providerMetadata)
+  const parts = contentParts(started, type)
   const current = parts[event.id]
-  if (!current) return state
+  if (!current) return started
   const text = event.text ?? current.text
   const providerMetadata = event.providerMetadata ?? current.providerMetadata
   return withContentParts(
-    replaceContent(state, current.contentIndex, contentPart(type, text, providerMetadata)),
+    replaceContent(started, current.contentIndex, contentPart(type, text, providerMetadata)),
     type,
     {
       ...parts,
@@ -675,6 +677,14 @@ const reduceResponseState = (state: ResponseState, event: LLMEvent): ResponseSta
   }
 }
 
+/** The result of one model call: its assistant message, its usage, and why it stopped. */
+export interface TextResponse {
+  readonly message: AssistantMessage
+  readonly usage?: Usage
+  readonly finish: FinishDetails
+}
+
+/** One call's folded output and the events it came from. Internal: `generate` returns a `TextResponse`. */
 export class LLMResponse extends Schema.Class<LLMResponse>("LLM.Response")({
   message: AssistantMessage,
   events: Schema.Array(LLMEvent),
@@ -724,11 +734,15 @@ export namespace ResponseFold {
           finish: state.finish,
         })
 
+  /** The `TextResponse` for a call, as `generate` returns it. */
+  export const result = (message: AssistantMessage, usage: Usage | undefined, finish: FinishDetails): TextResponse =>
+    usage === undefined ? { message, finish } : { message, usage, finish }
+
   /** Output that arrived before a failure, or `undefined` if only `step-start` did; an unfinished response reports `error`. */
   export const partial = (state: State) =>
     state.events.every(LLMEvent.is.stepStart)
       ? undefined
-      : complete({ ...state, finish: state.finish ?? { reason: "error" } })
+      : result(state.message, state.usage, state.finish ?? { reason: "error" })
 }
 
 export namespace LLMResponse {

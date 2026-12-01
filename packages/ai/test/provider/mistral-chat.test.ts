@@ -9,6 +9,7 @@ import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { generateResponse } from "../lib/response.js"
 
 const model = Mistral.configure({ apiKey: "fixture" }).model("mistral-large-latest")
 const request = ai.request({ model, prompt: "Hello" })
@@ -326,7 +327,7 @@ describe("Mistral Chat", () => {
 
   it.effect("streams ordered thinking and text and replays native thinking metadata", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -394,7 +395,7 @@ describe("Mistral Chat", () => {
 
   it.effect("replays metadata-only native thinking", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(chunk({ content: [{ type: "thinking", thinking: [], marker: "opaque" }] }), chunk({}, "stop")),
@@ -426,7 +427,7 @@ describe("Mistral Chat", () => {
 
   it.effect("merges indexed argument fragments with missing continuation identity", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -486,7 +487,7 @@ describe("Mistral Chat", () => {
 
   it.effect("normalizes stop to tool calls when a hosted model emits indexed tool fragments", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -514,7 +515,7 @@ describe("Mistral Chat", () => {
 
   it.effect("generates a stable ID when the first indexed fragment has null identity", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -534,7 +535,7 @@ describe("Mistral Chat", () => {
 
   it.effect("generates distinct IDs for parallel null and literal-null identities", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -559,7 +560,7 @@ describe("Mistral Chat", () => {
 
   it.effect("keeps parallel indexed calls independent", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -589,7 +590,7 @@ describe("Mistral Chat", () => {
 
   it.effect("correlates parallel identity-less fragments by batch position", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -672,7 +673,7 @@ describe("Mistral Chat", () => {
         })
       }
 
-      const truncated = yield* LLMClient.generate(request).pipe(
+      const truncated = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -692,7 +693,7 @@ describe("Mistral Chat", () => {
 
   it.effect("ignores non-text output parts and rejects invalid stream endings", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -711,13 +712,13 @@ describe("Mistral Chat", () => {
       )
       expect(response.text).toBe("Answer")
 
-      const missingFinish = yield* LLMClient.generate(request).pipe(
+      const missingFinish = yield* generateResponse(request).pipe(
         Effect.provide(fixedResponse(sseEvents(chunk({ content: "partial" })))),
         Effect.flip,
       )
       expect(missingFinish.message).toContain("without finish_reason")
 
-      const lateContent = yield* LLMClient.generate(request).pipe(
+      const lateContent = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(sseEvents(chunk({}, "stop"), chunk({ content: [{ type: "text", text: "late" }] }))),
         ),

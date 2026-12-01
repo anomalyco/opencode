@@ -1,6 +1,6 @@
 export * as SessionUsage from "./usage.js"
 
-import type { Usage } from "@opencode/ai/effect"
+import { Usage } from "@opencode/ai/effect"
 import { Money } from "@opencode/schema/money"
 import type { TokenUsage } from "@opencode/schema/token-usage"
 import type { Model } from "@opencode/schema/model"
@@ -10,7 +10,7 @@ const safe = (value: number | undefined) => Math.max(0, finite(value ?? 0))
 
 export const tokens = (usage: Usage | undefined): TokenUsage.Info => ({
   input: safe(usage?.nonCachedInputTokens),
-  output: safe(usage?.visibleOutputTokens),
+  output: safe(usage && Usage.visibleOutputTokens(usage)),
   reasoning: safe(usage?.reasoningTokens),
   cache: {
     read: safe(usage?.cacheReadInputTokens),

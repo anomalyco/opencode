@@ -3,7 +3,8 @@ import {
   AIError,
   AssistantMessage,
   InvalidProviderOutputError,
-  LLMResponse,
+  type LLMResponse,
+  type TextResponse,
   ResponseFold,
   Message,
   Usage,
@@ -112,10 +113,10 @@ export const addUsage = (total: Usage | undefined, step: Usage | undefined) => {
 
 /** The result of `collect`: every step of a stream from `stream` or `loop`, folded into one value. */
 export interface Collected {
-  /** Text of the final step. */
-  readonly text: string
+  /** The final step's assistant message, the same one the terminal `finish` carries. */
+  readonly message: AssistantMessage
   /** One response per model call, in order. */
-  readonly steps: ReadonlyArray<LLMResponse>
+  readonly steps: ReadonlyArray<TextResponse>
   /** Each step's assistant message followed by its tool results, ready to append to the request's messages. */
   readonly messages: ReadonlyArray<Message>
   /** Usage from the terminal `finish`, summed across steps for a loop. */
@@ -138,7 +139,7 @@ export function collect<E, R>(
   events: Stream.Stream<LLMEvent, E, R>,
 ): Effect.Effect<Collected & { readonly object?: unknown }, E | AIError, R> {
   return Effect.suspend(() => {
-    const steps: LLMResponse[] = []
+    const steps: TextResponse[] = []
     const messages: Message[] = []
     let step = ResponseFold.empty()
     // Only `loop` emits step events. Between a `step-finish` and the next `step-start`, tool results come from the
@@ -149,14 +150,8 @@ export function collect<E, R>(
     let invalid: ReadonlyArray<ToolCallPart> = []
     let finish: Finish | undefined
     const close = (finish: FinishDetails, usage: Usage | undefined) => {
-      const response = new LLMResponse({
-        message: step.message,
-        events: step.events,
-        usage: usage ?? step.usage,
-        finish,
-      })
-      steps.push(response)
-      assistant = messages.push(response.message) - 1
+      steps.push(ResponseFold.result(step.message, usage ?? step.usage, finish))
+      assistant = messages.push(step.message) - 1
       invalid = step.events.filter(LLMEvent.is.toolInputError).map(invalidCall)
       step = ResponseFold.empty()
     }
@@ -199,8 +194,15 @@ export function collect<E, R>(
               }),
             }),
           )
+        // A `finish` always closes a step first. With `schema`, it carries the final message with the answer tool's
+        // call turned into JSON text, so that one replaces the folded message.
+        const last = steps.length - 1
+        if ("object" in finish && finish.message !== undefined) {
+          messages[assistant] = finish.message
+          steps[last] = { ...steps[last], message: finish.message }
+        }
         const result = {
-          text: steps.at(-1)?.text ?? "",
+          message: steps[last].message,
           steps,
           messages,
           usage: finish.usage,

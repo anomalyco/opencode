@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Effect, Layer, Schema } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { AIError, LLMEvent, Media } from "../src/effect.js"
+import { AIError, LLMEvent, Media, Message } from "../src/effect.js"
 import { SpeechEvent, TranscriptionEvent } from "../src/experimental.js"
 import { RequestExecutor } from "../src/route.js"
 import { AI } from "../src/index.js"
@@ -140,8 +140,10 @@ describe("AI promise client", () => {
 
     const request = ai.request({ model: openai.chat("gpt-4o-mini"), prompt: "Say hello." })
     const text = await ai.generate(request)
-    expect(text.text).toBe("Hello world")
-    expect((await ai.generate({ model: openai.chat("gpt-4o-mini"), prompt: "Say hello." })).text).toBe("Hello world")
+    expect(Message.text(text.message)).toBe("Hello world")
+    expect(Message.text((await ai.generate({ model: openai.chat("gpt-4o-mini"), prompt: "Say hello." })).message)).toBe(
+      "Hello world",
+    )
 
     const image = await ai.image.generate({ model: openai.image("gpt-image-2"), prompt: "A lighthouse" })
     expect(image.images[0]).toBeInstanceOf(Media.Asset)
@@ -244,7 +246,7 @@ describe("AI promise client", () => {
     }
     const request = { model: openai.chat("gpt-4o-mini"), prompt: "Say hello." }
 
-    expect((await ai.generate(request, options)).text).toBe("Hello world")
+    expect(Message.text((await ai.generate(request, options)).message)).toBe("Hello world")
     await Array.fromAsync(ai.stream(request, options))
     await Array.fromAsync(ai.loop({ ...request, tools: [] }, options))
     expect(seen).toEqual(Array(3).fill("https://openai.test/v1/chat/completions"))
@@ -536,7 +538,7 @@ describe("AI promise client", () => {
     const model = openai.chat("gpt-4o-mini")
 
     const looped = await ai.collect(ai.loop({ model, prompt: "Read the file.", tools: [read_file] }))
-    expect(looped.text).toBe("Hello world")
+    expect(Message.text(looped.message)).toBe("Hello world")
     expect(looped.steps).toHaveLength(2)
     expect(looped.messages.map((message) => message.role)).toEqual(["assistant", "tool", "assistant"])
     expect(looped.finish.reason).toBe("stop")

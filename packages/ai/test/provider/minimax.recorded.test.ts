@@ -1,10 +1,11 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, type LanguageModel, LLMEvent, LLMResponse, Message, ToolChoice, ToolDefinition } from "../../src/effect.js"
+import { ai, type LanguageModel, LLMEvent, Message, ToolChoice, ToolDefinition } from "../../src/effect.js"
+import { LLMResponse } from "../../src/schema/index.js"
 import { MiniMax } from "../../src/providers.js"
-import { LLMClient } from "../../src/route.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
+import { generateResponse } from "../lib/response.js"
 
 const apiKey = process.env.MINIMAX_API_KEY ?? "fixture"
 const minimax = MiniMax.configure({ apiKey })
@@ -91,7 +92,7 @@ describe("MiniMax recorded", () => {
           const compiled = yield* compileRequest(request)
           expect(compiled.body).toMatchObject(item.body)
 
-          const response = yield* LLMClient.generate(request)
+          const response = yield* generateResponse(request)
           expect(response.text.replaceAll(",", "").trim()).toBe("37887")
           expect(response.text).not.toContain("<think>")
           expect(response.reasoning.length > 0).toBe(item.reasoning)
@@ -116,7 +117,7 @@ describe("MiniMax recorded", () => {
     { tags: ["tool", "thinking-off", "usage"] },
     () =>
       Effect.gen(function* () {
-        const response = yield* LLMClient.generate(
+        const response = yield* generateResponse(
           ai.request({
             model: minimax.model("MiniMax-M3"),
             prompt: "Use get_weather to look up the current weather in Paris.",
@@ -176,7 +177,7 @@ describe("MiniMax recorded", () => {
             toolChoice: "auto",
             maxTokens: 1536,
           })
-          const first = yield* LLMClient.generate(request)
+          const first = yield* generateResponse(request)
           expect(first.finish.reason).toBe("tool-calls")
           expect(first.toolCalls).toHaveLength(1)
           expect(first.toolCalls).toMatchObject([{ name: "get_weather", input: { city: "Paris" } }])
@@ -238,7 +239,7 @@ describe("MiniMax recorded", () => {
             )
           }
 
-          const second = yield* LLMClient.generate(followUp)
+          const second = yield* generateResponse(followUp)
           expect(second.finish.reason).toBe("stop")
           expect(second.toolCalls).toHaveLength(0)
           expect(second.text).toContain("Paris")

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { LanguageModel, LLMEvent, LLMResponse, Message, Usage } from "../src/effect.js"
+import { LanguageModel, LLMEvent, Message, Usage } from "../src/effect.js"
+import { LLMResponse } from "../src/schema/index.js"
 import { addUsage, nextRequest, pendingCalls } from "../src/loop.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
 import { LLM } from "../src/llm.js"

@@ -19,10 +19,10 @@ import {
   AIError,
   InvalidRequestError,
   LanguageModel,
+  type TextResponse,
   type CompactionCheckpointResponse,
   type CompactionResponse,
   type LLMEvent,
-  type LLMResponse,
 } from "./schema/index.js"
 import type {
   LoopObjectEvent,
@@ -147,7 +147,7 @@ export const make = (options: Options = {}) => {
   function generate<const Model extends LanguageModel>(
     input: LLMRequestInput<Model>,
     options?: PromiseOptions<StreamOptions>,
-  ): Promise<LLMResponse>
+  ): Promise<TextResponse>
   // `run` and `iterate` apply `middleware` around the whole call, so the LLM call gets none of its own.
   function generate(
     input: LLMRequestInput & { readonly schema?: OutputSchema },
@@ -263,6 +263,14 @@ export const make = (options: Options = {}) => {
     },
     request: LLM.request,
     generate,
+    /** Run one model call and return the text of its answer. */
+    text: <const Model extends LanguageModel>(input: LLMRequestInput<Model>, options?: PromiseOptions<StreamOptions>) =>
+      run(LLM.text(input, { ...options, http: undefined }), options),
+    /** Run one model call that must answer with `schema`, and return the decoded value. */
+    object: <const Model extends LanguageModel, S extends OutputSchema>(
+      input: LLMRequestInput<Model> & { readonly schema: S },
+      options?: PromiseOptions<StreamOptions>,
+    ): Promise<OutputType<S>> => run(LLM.object(input, { ...options, http: undefined }), options),
     stream,
     /** Stream model calls, running their tool calls, until the model stops calling tools or `until` is true. */
     loop,

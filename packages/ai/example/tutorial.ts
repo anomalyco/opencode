@@ -59,13 +59,13 @@ const request = ai.request({
   affinity: "tutorial-joke",
 })
 
-// 3. `generate` sends the request and collects the event stream into one
-// response object. `response.text` is the collected text output.
+// 3. `generate` sends the request and folds the event stream into one result:
+// the assistant `message`, `usage` and `finish`. `ai.text` returns just the text.
 const generateOnce = Effect.gen(function* () {
   const response = yield* ai.generate(request)
 
   console.log("\n== generate ==")
-  console.log("generated text:", response.text)
+  console.log("generated text:", Message.text(response.message))
   console.log("usage", Formatter.formatJson(response.usage, { space: 2 }))
 })
 
@@ -235,7 +235,7 @@ const fakeExecutor = RequestExecutor.middleware((request) =>
 const generateFake = Effect.gen(function* () {
   const response = yield* ai.generate({ model: FakeEcho.configure().model("echo-1"), prompt: "Say hello." })
   console.log("\n== fake provider ==")
-  console.log("generated text:", response.text)
+  console.log("generated text:", Message.text(response.message))
 })
 
 // 8. Image generation uses the same facade and the same request/generate shape.

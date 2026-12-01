@@ -9,6 +9,7 @@ import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { generateResponse } from "../lib/response.js"
 
 it.effect("Meta selects Messages and lowers native search alongside ordinary functions", () =>
   Effect.gen(function* () {
@@ -153,7 +154,7 @@ for (const streamed of [false, true]) {
           model: Meta.configure({ apiKey: "fixture" }).responses("muse-image-1.0"),
           prompt: "Draw",
         })
-        const response = yield* ai.generate(request).pipe(
+        const response = yield* generateResponse(request).pipe(
           Effect.provide(
             fixedResponse(
               sseEvents(

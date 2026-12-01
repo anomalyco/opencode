@@ -9,13 +9,12 @@ import {
   AIError,
   AssistantMessage,
   type LLMRequest,
-  Message,
   SystemMessage,
   ToolChoice,
   ToolDefinition,
   ToolMessage,
   type ContentPart,
-  type MediaPart,
+  MediaPart,
   type OpenString,
   type ProviderID,
   type RequestEncoding,
@@ -313,7 +312,7 @@ export const toolFileMedia = (item: Tool.FileContent): MediaPart => {
     : item.uri.includes("://")
       ? Media.url(item.uri, { mediaType: item.mime })
       : Media.base64(item.uri, item.mime)
-  return Message.media(asset, { filename: item.name })
+  return MediaPart.make(asset, { filename: item.name })
 }
 
 export const toolResultText = (part: ToolResultPart) => {

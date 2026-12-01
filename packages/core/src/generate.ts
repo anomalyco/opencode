@@ -6,6 +6,7 @@ import {
   AIError,
   LLMClient,
   Media,
+  Message,
   type VideoAspectRatio,
   type VideoModel,
   type VideoStatus,
@@ -164,7 +165,7 @@ export const layer = Layer.effect(
           ModelRetry.retryOneShot,
           Effect.mapError((error) => providerError(resolved.ref, error)),
         )
-      return response.text
+      return Message.text(response.message)
     })
 
     // A ref no model of this type has: another type's model (422) or no model at all (404).
