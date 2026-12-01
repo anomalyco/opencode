@@ -410,13 +410,13 @@ export const layer = (options?: Options) =>
           return false
         }
 
+        if (yield* execution.isActive(recovery.childSessionID)) return false
+
         if (child.time.archived !== undefined || parent.time.archived !== undefined) {
           yield* store.release(recovery.childSessionID)
           yield* jobs.completeBackground(background.notificationID)
           return false
         }
-
-        if (yield* execution.isActive(recovery.childSessionID)) return false
         // prepareResume publishes Execution.Failed directly on the bus outside the
         // coordinator, so the settle hook never reports an exhausted child.
         if (!(yield* prepareResume(recovery.childSessionID))) {
