@@ -1129,6 +1129,23 @@ on.effect("names the machine when its working directory does not exist", () =>
   }),
 )
 
+on.effect("does not blame the session directory for the same path missing on a machine", () =>
+  withTempDir((tmp) => {
+    const tools = fixture(tmp.path)
+    return Effect.gen(function* () {
+      const machines = yield* Machines.Service
+      const { worker } = yield* connected(machines, "gpu")
+      const result = yield* executeTool(
+        yield* Tool.Service,
+        call("shell", { command: "pwd", workdir: `gpu:${tmp.path}` }),
+      )
+      expect(result.status).toBe("error")
+      expect(result.error?.message).toBe(`Working directory does not exist on gpu: ${slash(tmp.path)}`)
+      expect(worker.runs).toEqual([])
+    }).pipe(Effect.provide(graph(tools)))
+  }),
+)
+
 on.effect("fails a shell on an offline machine with the driver's message", () =>
   withTempDir((tmp) => {
     const tools = fixture(tmp.path)

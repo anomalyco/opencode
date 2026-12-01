@@ -360,7 +360,8 @@ export const Plugin = {
               (target.machine === undefined
                 ? `Working directory does not exist: ${target.absolute}`
                 : `Working directory does not exist on ${target.machine}: ${target.absolute}`) +
-                (target.absolute === workingDirectory.absolute
+                (target.environment.id === workingDirectory.environment.id &&
+                target.absolute === workingDirectory.absolute
                   ? ". The session directory was removed; set workdir to an existing directory or move the session."
                   : ""),
             ),
