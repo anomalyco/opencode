@@ -5,7 +5,7 @@
   "upstream_head": "fc18f0a280e3dc94f1d183a05154d8f54cf2cd4f",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "60b4e14ae8",
+  "rune_desktop_head": "0f4694fea3",
   "post_1114_commit_count": 1020,
   "post_1114_in_ledger": 369,
   "post_1114_skipped": 651,
@@ -20,11 +20,11 @@
   "pre_1114_carryover_rows": 15,
   "total_ledger_rows": 390,
   "status_counts": {
-    "have it": 286,
+    "have it": 287,
     "not applicable": 101,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 1
+    "missing": 0
   },
   "rows": [
     {
@@ -9930,17 +9930,16 @@
       ],
       "summary": "Shows the browser note's title (selector) as the CommentCard subtitle when commented and as the heading when uncommented, updates the card tooltip to show heading + detail, and removes the duplicate subtitle from inline user-message note references.",
       "size": "S",
-      "status": "missing",
+      "status": "have it",
       "rune_files": [
         "crates/session-view/src/user_parts.rs",
         "crates/session-view/src/user_quotes.rs",
         "apps/desktop/src/surfaces/browser/scene.rs"
       ],
-      "status_evidence": "Open PR #2005 updates note_card (detail/heading/tooltip/LTR) in crates/session-view/src/user_parts.rs, removes the repeated subtitle in crates/session-view/src/user_quotes.rs::note, and adds --scene browser-note-cards; awaiting CI and merge.",
+      "status_evidence": "PR #2005 (dev 0f4694fea3) updates crates/session-view/src/user_parts.rs::note_card (detail shows title || label when commented and subtitle || label when empty; heading falls back to title || label; tooltip shows heading\\ndetail when distinct; LTR subtitle), removes the repeated subtitle in crates/session-view/src/user_quotes.rs::note, and adds --scene browser-note-cards.",
       "depends_on": "none",
       "risks": "none",
-      "workstream": "UPSTREAM",
-      "open_pr_note": "open PR #2005"
+      "workstream": "UPSTREAM"
     }
   ],
   "browser_security_review": {
