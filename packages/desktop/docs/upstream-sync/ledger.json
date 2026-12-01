@@ -1,13 +1,13 @@
 {
-  "generated_at": "2026-12-01",
+  "generated_at": "2026-12-02",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "dd6800dfd565ca371bdf5e206cedc868a462da66",
+  "upstream_head": "4893de4daf877d084b1ae42092f0e1ccd881ec97",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "4dbb8b0bde",
-  "post_1114_commit_count": 1024,
-  "post_1114_in_ledger": 371,
+  "rune_desktop_head": "793d4cd190",
+  "post_1114_commit_count": 1025,
+  "post_1114_in_ledger": 372,
   "post_1114_skipped": 653,
   "post_1114_skipped_breakdown": {
     "test-only": 46,
@@ -18,10 +18,10 @@
     "server-core-ai-codemode-internal": 392
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 392,
+  "total_ledger_rows": 393,
   "status_counts": {
     "have it": 288,
-    "not applicable": 101,
+    "not applicable": 102,
     "differs on purpose": 1,
     "partly": 1,
     "missing": 1
@@ -10011,6 +10011,32 @@
       "risks": "none",
       "workstream": "UPSTREAM",
       "open_pr_note": "open PR #2015"
+    },
+    {
+      "id": "UP-372",
+      "window": "post-1120",
+      "pr": 66619,
+      "sha": "4893de4daf",
+      "title": "refactor(app): rename the Lab test harness and fixtures",
+      "merged": "2026-12-01",
+      "packages": [
+        "app",
+        "gui-plugins",
+        "session-ui",
+        "ui"
+      ],
+      "main_files": [
+        "packages/lab/src/lab.tsx",
+        "packages/app/src/lab/catalog.ts",
+        "packages/app/playwright.components.config.ts"
+      ],
+      "summary": "Renames official's web Lab / Playwright component-test harness from packages/stories to packages/lab, renames story helper/fixture files and Playwright imports, and updates comments ('stories' -> 'pages') across app/ui/session-ui.",
+      "size": "XS",
+      "status": "not applicable",
+      "status_evidence": "Not applicable to Rune desktop: pure web Lab / Playwright harness rename (packages/stories -> packages/lab, *.lab.tsx, *.spec.ts, tailwind @source path, and 8 comment-only edits 'stories' -> 'pages'); zero runtime behavior changes.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
     }
   ],
   "browser_security_review": {
