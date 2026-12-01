@@ -73,25 +73,15 @@ describe("classifySessionLink", () => {
       url: "artifact://art_abc123/index.html",
       title: "index.html",
     })
-    expect(classifySessionLink("https://opencode.ai/console/acme/artifacts/pr-audit-briefing")).toMatchObject({
-      kind: "console",
-      title: "pr-audit-briefing",
-      fallbackIcon: "file-document",
-    })
-    expect(classifySessionLink("https://console.opencode.ai/artifacts/release-notes")).toMatchObject({
-      kind: "console",
-      title: "release-notes",
-    })
-    expect(classifySessionLink("https://artifacts.opencode.ai/my-dashboard")).toMatchObject({
-      kind: "console",
-      title: "my-dashboard",
-    })
     expect(classifySessionLink("https://share.opncd.ai/R7TMdJZbCwaU")).toMatchObject({
       kind: "console",
       title: "Artifact",
       detail: "share.opncd.ai/R7TMdJZbCwaU",
       fallbackIcon: "file-document",
     })
+    expect(classifySessionLink("https://share.opncd.ai/")).toBeUndefined()
+    expect(classifySessionLink("https://opencode.ai/console/acme/go")).toBeUndefined()
+    expect(classifySessionLink("https://opencode.ai/auth/authorize")).toBeUndefined()
   })
 
   test("classifies local, Tailscale, LAN, workspace, and file links", () => {
@@ -222,7 +212,7 @@ describe("sessionLinks", () => {
         },
         {
           type: "text",
-          text: "Local preview is live at http://localhost:3000/settings and [PR audit](https://opencode.ai/console/acme/artifacts/pr-audit).",
+          text: "Local preview is live at http://localhost:3000/settings and [PR audit](https://share.opncd.ai/R7TMdJZbCwaU).",
         },
       ]),
     ]
@@ -246,7 +236,7 @@ describe("sessionLinks", () => {
     expect(links.map((item) => item.url)).toEqual([
       "https://github.com/org/repo/pull/42",
       "https://github.com/org/repo/issues/10",
-      "https://opencode.ai/console/acme/artifacts/pr-audit",
+      "https://share.opncd.ai/R7TMdJZbCwaU",
       "http://localhost:3000/settings",
     ])
 

@@ -76,8 +76,6 @@ const MAX_CACHED_LINKS = 20
 /** When a session has no cached links yet, scan at most this many recent assistant messages. */
 export const COLD_ASSISTANT_LIMIT = 10
 
-// Only tools that explicitly navigate or open a URL contribute via input.url; raw shell/read stdout is too noisy.
-
 const GENERIC_LABELS = new Set([
   "here",
   "link",
@@ -477,6 +475,7 @@ function cachedLinksEqual(a: readonly CachedSessionLink[], b: readonly CachedSes
   return a.length === b.length && a.every((item, index) => item.url === b[index].url && item.label === b[index].label)
 }
 
+// Only tools that explicitly navigate or open a URL contribute via input.url; raw shell/read stdout is too noisy.
 function extractToolLinks(tool: SessionMessageAssistantTool): Array<{ url: string; label?: string }> {
   if (tool.state.status === "streaming" || tool.state.status === "error") return []
   const inputUrl = tool.state.input.url
@@ -486,26 +485,14 @@ function extractToolLinks(tool: SessionMessageAssistantTool): Array<{ url: strin
 
 function matchConsole(parsed: URL, host: string, url: string, key: string, detail: string): ClassifiedLink | undefined {
   const segments = parsed.pathname.split("/").filter(Boolean)
-  const isShareHost = host === "opncd.ai" || host.endsWith(".opncd.ai")
-  const isConsoleHost = host === "console.opencode.ai" || host === "artifacts.opencode.ai"
-  const isOpencodeRoot = host === "opencode.ai" || host === "www.opencode.ai"
-  const isConsolePath = isOpencodeRoot && (segments[0] === "console" || segments[0] === "artifacts" || segments[0] === "s")
 
-  if (!isShareHost && !isConsoleHost && !isConsolePath) return undefined
-
-  const artifactIdx = segments.indexOf("artifacts")
-  const slug =
-    artifactIdx >= 0 && segments[artifactIdx + 1]
-      ? segments[artifactIdx + 1]
-      : host === "artifacts.opencode.ai" && segments[0]
-        ? segments[0]
-        : undefined
+  if ((host !== "opncd.ai" && !host.endsWith(".opncd.ai")) || segments.length === 0) return undefined
 
   return {
     url,
     key,
     kind: "console",
-    title: slug ? decodeURISafe(slug) : isShareHost ? "Artifact" : "OpenCode Console",
+    title: "Artifact",
     detail,
     fallbackIcon: "file-document",
   }
