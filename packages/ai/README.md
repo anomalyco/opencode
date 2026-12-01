@@ -150,8 +150,9 @@ history works with or without `freeform`.
 ### Structured output
 
 Pass `schema` to `object`, `generate`, `stream` or `loop`. The model must answer through a hidden tool call, decoded
-into `object` (typed from an Effect Schema, or an unvalidated `unknown` for a raw JSON Schema object). The hidden call
-is left out of the returned `message`, so it can go straight into the history:
+into `object` (typed from an Effect Schema, or an unvalidated `unknown` for a raw JSON Schema object). In the returned
+`message` the hidden call becomes a text part holding the answer's JSON, as a native JSON mode would have written it,
+so the message can go straight into the history and later turns can refer to the answer:
 
 ```ts
 const City = Schema.Struct({ city: Schema.String })

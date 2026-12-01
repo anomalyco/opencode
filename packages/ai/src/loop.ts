@@ -194,8 +194,8 @@ export function collect<E, R>(
               }),
             }),
           )
-        // A `finish` always closes a step first. With `schema`, it carries the final message without the answer
-        // tool's call, so that one replaces the folded message.
+        // A `finish` always closes a step first. With `schema`, it carries the final message with the answer tool's
+        // call turned into JSON text, so that one replaces the folded message.
         const last = steps.length - 1
         if ("object" in finish && finish.message !== undefined) {
           messages[assistant] = finish.message

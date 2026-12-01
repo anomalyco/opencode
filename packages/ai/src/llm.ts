@@ -36,7 +36,9 @@ import {
   type LLMRequest,
   type ToolEntryInput,
   withPartial,
+  TextPart,
 } from "./schema/index.js"
+import { encodeJson } from "./utils/json.js"
 import { compiled, isTool, toEntry, tool, type ExecutableTool, type Tool, type ToolSchema } from "./tool.js"
 import { runTools } from "./tool-runtime.js"
 import { addUsage, nextRequest, pendingCalls } from "./loop.js"
@@ -82,8 +84,8 @@ export type LoopObjectEvent<T> = Exclude<LLMEvent, Finish> | (Finish & { readonl
 
 /**
  * Run one model call and return its assistant `message`, `usage` and `finish`. With `schema`, the model must answer
- * through a forced tool call decoded into `object`; that call is left out of `message`, so it can go straight into
- * the history.
+ * through a forced tool call decoded into `object`; in `message` that call becomes the JSON text of the answer, so the
+ * message can go straight into the history.
  */
 export function generate<const Model extends LanguageModel, S extends OutputSchema>(
   input: LLMRequestInput<Model> & { readonly schema: S },
@@ -101,7 +103,7 @@ export function generate(input: Input, options?: StreamOptions) {
           output === undefined
             ? Effect.succeed(response)
             : decodeObject(output, response).pipe(
-                Effect.map((object) => ({ ...response, message: withoutAnswer(response.message), object })),
+                Effect.map((object) => ({ ...response, message: answerAsText(response.message), object })),
               ),
         ),
       ),
@@ -267,7 +269,7 @@ const finishStep = (
   const event: Finish = { ...step.finish, usage, message: step.response.message }
   if (output === undefined) return Effect.succeed(event)
   return decodeObject(output, stepResult(step.response)).pipe(
-    Effect.map((object) => ({ ...event, message: withoutAnswer(step.response.message), object })),
+    Effect.map((object) => ({ ...event, message: answerAsText(step.response.message), object })),
   )
 }
 
@@ -339,11 +341,14 @@ const prepare = (input: Input) => {
 
 const stepResult = (response: LLMResponse) => ResponseFold.result(response.message, response.usage, response.finish)
 
-// The answer tool's call is how the model returns `object`, not part of the conversation.
-const withoutAnswer = (message: AssistantMessage) =>
+// The answer tool's call becomes the JSON text a native JSON mode would have written, in the same place, so the
+// history holds the answer without a tool call that never gets a result.
+const answerAsText = (message: AssistantMessage) =>
   new AssistantMessage({
     ...message,
-    content: message.content.filter((part) => part.type !== "tool-call" || part.name !== OBJECT_TOOL),
+    content: message.content.map((part) =>
+      part.type === "tool-call" && part.name === OBJECT_TOOL ? TextPart.make(encodeJson(part.input)) : part,
+    ),
   })
 
 const decodeObject = (output: Tool, response: TextResponse) => {

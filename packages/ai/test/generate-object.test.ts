@@ -3,6 +3,8 @@ import { Effect, Schema, Stream } from "effect"
 import { ai, LLMEvent, Message } from "../src/effect.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
 import { Auth } from "../src/route.js"
+import { compileRequest } from "../src/route/client.js"
+import { Anthropic, OpenAI } from "../src/providers.js"
 import { toDefinitions, tool } from "../src/tool.js"
 import { TestLLM } from "../src/testing.js"
 import { it, testEffect } from "./lib/effect.js"
@@ -25,6 +27,7 @@ const model = OpenAIChat.route
 
 const Json = Schema.fromJsonString(Schema.Unknown)
 const decodeJson = Schema.decodeUnknownSync(Json)
+const encodeJson = Schema.encodeSync(Json)
 const decodeBody = (text: string): OpenAIChatBody => decodeJson(text) as OpenAIChatBody
 
 describe("tool (dynamic JSON Schema)", () => {
@@ -92,8 +95,8 @@ describe("ai.generate with schema", () => {
         .pipe(Effect.provide(layer))
 
       expect(response.object).toEqual({ city: "Paris", temp: 22 })
-      // The answer tool's call stays out of the message, so it can go straight into the history.
-      expect(Message.toolCalls(response.message)).toEqual([])
+      // The answer tool's call becomes the answer's JSON text, so the message can go straight into the history.
+      expect(response.message.content).toEqual([{ type: "text", text: '{"city":"Paris","temp":22}' }])
       expect(bodies).toHaveLength(1)
       expect(bodies[0].tool_choice).toEqual({ type: "function", function: { name: "generate_object" } })
       const tool = bodies[0].tools?.[0]
@@ -234,7 +237,7 @@ describe("schema on ai.stream and ai.loop", () => {
 
       const finish = events.at(-1)
       expect(finish?.type === "finish" && finish.object).toEqual({ city: "Paris" })
-      expect(finish?.type === "finish" && finish.message && Message.toolCalls(finish.message)).toEqual([])
+      expect(finish?.type === "finish" && finish.message?.content).toEqual([{ type: "text", text: '{"city":"Paris"}' }])
     }),
   )
 
@@ -247,8 +250,42 @@ describe("schema on ai.stream and ai.loop", () => {
 
       expect(result.object).toEqual({ city: "Paris" })
       expect(result.messages).toEqual([result.message])
-      expect(Message.toolCalls(result.message)).toEqual([])
+      expect(result.message.content).toEqual([{ type: "text", text: '{"city":"Paris"}' }])
       expect(result.steps[0]?.message).toBe(result.message)
+    }),
+  )
+
+  scripted.effect("the hidden tool and native JSON text leave the same history", () =>
+    Effect.gen(function* () {
+      const client = yield* TestLLM.Test
+      yield* client.push(TestLLM.toolCall("call-1", "generate_object", { city: "Paris" }))
+      yield* client.push(TestLLM.text('{"city":"Paris"}', "text-1"))
+
+      const hidden = yield* ai.generate({ model, prompt: "Pick a city.", schema: City })
+      const native = yield* ai.generate({ model, prompt: "Pick a city. Answer in JSON." })
+
+      expect(hidden.object).toEqual({ city: "Paris" })
+      expect(native.message.content).toEqual([{ type: "text", text: '{"city":"Paris"}' }])
+      expect(hidden.message.content).toEqual(native.message.content)
+    }),
+  )
+
+  scripted.effect("a follow-up request replays the answer as text, with no tool call", () =>
+    Effect.gen(function* () {
+      const client = yield* TestLLM.Test
+      yield* client.push(TestLLM.toolCall("call-1", "generate_object", { city: "Paris" }))
+      const answer = yield* ai.generate({ model, prompt: "Pick a city.", schema: City })
+      const messages = [Message.user("Pick a city."), answer.message, Message.user("Why that one?")]
+
+      for (const target of [
+        OpenAI.configure({ apiKey: "test" }).chat("gpt-4o-mini"),
+        OpenAI.configure({ apiKey: "test" }).responses("gpt-5"),
+        Anthropic.configure({ apiKey: "test" }).model("claude-sonnet-4-5"),
+      ]) {
+        const body = encodeJson((yield* compileRequest(ai.request({ model: target, messages }))).body)
+        expect(body).not.toContain("generate_object")
+        expect(body).toContain(encodeJson('{"city":"Paris"}').slice(1, -1))
+      }
     }),
   )
 
