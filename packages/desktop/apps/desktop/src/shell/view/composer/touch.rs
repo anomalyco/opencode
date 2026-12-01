@@ -68,7 +68,10 @@ pub(in crate::shell::view) fn bar(s: &App, p: &Pal) -> Option<El> {
     bar = bar.child(spacer().min_w(0.0));
     if let Some(alt) = alternate {
         bar = bar.child(control(p, "alternate", alt.label()).radius(12.0).px(16.0).fill(p.layer1)
-            .on_press_tx(|s: &mut App, tx| s.submit(true, tx)).child(text(alt.label()).font(LABEL).color(p.text)));
+            .on_press_tx(|s: &mut App, tx| {
+                session_view::composer::record_send_click(s);
+                s.submit(true, tx);
+            }).child(text(alt.label()).font(LABEL).color(p.text)));
     }
     let submit = control(p, "touch-submit", action.label()).radius(12.0).px(16.0).gap(6.0);
     let stop = matches!(action, Delivery::Stop);
@@ -77,7 +80,18 @@ pub(in crate::shell::view) fn bar(s: &App, p: &Pal) -> Option<El> {
     let mark = icon(if stop { &ic::STOP } else if shell { &ic::ARROW_UNDO_DOWN } else { &ic::ARROW_UP }, 16.0).color(ink);
     let submit = if stop { submit.child(mark).child(text(action.label()).font(LABEL).color(ink)) }
         else { submit.child(text(action.label()).font(LABEL).color(ink)).child(mark) };
-    Some(bar.child(if sendable || stop { submit.on_press_tx(session_view::composer::submit_or_stop::<App>) } else { submit.disabled(true) }))
+    Some(bar.child(if sendable || stop {
+        submit.on_press_tx(move |s: &mut App, tx| {
+            if stop {
+                session_view::composer::stop_from_click(s, tx);
+            } else {
+                session_view::composer::record_send_click(s);
+                session_view::composer::submit_or_stop(s, tx);
+            }
+        })
+    } else {
+        submit.disabled(true)
+    }))
 }
 
 fn control(p: &Pal, key: &'static str, label: &'static str) -> El {
