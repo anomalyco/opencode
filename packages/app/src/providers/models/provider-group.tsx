@@ -9,6 +9,7 @@ import { createMemo, For, Match, Show, Switch } from "solid-js"
 import { consoleProviderGroup, consoleProviderName } from "@/providers/catalog/console"
 import { OpenCodeLogo } from "@/providers/opencode-logo"
 import { useLanguage } from "@/runtime/i18n/language"
+import { splitFreeModels } from "@/providers/models/picker-sections"
 import customManagedProvider from "@/providers/custom-managed-provider.svg"
 import "@/settings/settings.css"
 
@@ -25,6 +26,7 @@ function CustomManagedProviderIcon(props: { class?: string }) {
 }
 
 export function ProviderModelIcon(props: { provider: ModelProvider; class?: string }) {
+  // SAFETY: the cast only lets `includes` look up any string; the type guard narrows on the result.
   const icon = () =>
     [
       props.provider.canonical,
@@ -52,7 +54,10 @@ export function consoleModelGroup<T extends ModelItem>(items: readonly T[]) {
   return consoleProviderGroup([...new Map(items.map((item) => [item.provider.id, item.provider])).values()])
 }
 
-/** Provider sections for a model list, with Console workspace providers nested under one OpenCode Console section. */
+/**
+ * Provider sections for a model list, with Console workspace providers nested under one OpenCode Console section and
+ * free models in a section of their own, last.
+ */
 export function ProviderModelSections<T extends ModelItem>(props: {
   groups: ModelGroup<T>[]
   managed: ReturnType<typeof consoleModelGroup<T>>
@@ -62,11 +67,15 @@ export function ProviderModelSections<T extends ModelItem>(props: {
   rows: (items: T[]) => JSX.Element
   /** Trailing control in a direct provider's header. */
   action?: (group: ModelGroup<T>) => JSX.Element
-  onSetVisibility?: (providerID: string, visible: boolean) => void
+  /** Shows direct providers as cards like the Console's providers, instead of section headers. */
+  cards?: boolean
+  /** `free`: the free models' section, which holds the provider's free models and only them. */
+  onSetVisibility?: (providerID: string, visible: boolean, free: boolean) => void
   ref?: (providerID: string, element: HTMLElement) => void
 }) {
   type Section = {
     group?: ModelGroup<T>
+    free?: boolean
     managed?: { group: NonNullable<ReturnType<typeof consoleModelGroup<T>>>; providers: ModelGroup<T>[] }
   }
 
@@ -74,26 +83,28 @@ export function ProviderModelSections<T extends ModelItem>(props: {
 
   const sections = createMemo<Section[]>(() => {
     const managed = props.managed
+    const split = splitFreeModels(props.groups)
+    const free = split.free ? [{ group: split.free, free: true }] : []
     const ids = new Set(managed?.providers.map((provider) => provider.id))
-    const nested = props.groups.filter((group) => ids.has(group.category))
+    const nested = split.groups.filter((group) => ids.has(group.category))
 
-    if (!managed || nested.length === 0) return props.groups.map((group) => ({ group }))
-    const first = props.groups.findIndex((group) => ids.has(group.category))
+    if (!managed || nested.length === 0) return [...split.groups.map((group) => ({ group })), ...free]
+    const first = split.groups.findIndex((group) => ids.has(group.category))
 
-    return props.groups.flatMap<Section>((group, index) => {
-      if (!ids.has(group.category)) return [{ group }]
+    return [
+      ...split.groups.flatMap<Section>((group, index) => {
+        if (!ids.has(group.category)) return [{ group }]
 
-      if (index !== first) return []
+        if (index !== first) return []
 
-      return [{ managed: { group: managed, providers: nested } }]
-    })
+        return [{ managed: { group: managed, providers: nested } }]
+      }),
+      ...free,
+    ]
   })
 
-  // Only the keyless catalog is free; a Zen key or Console account keeps the provider's own name.
-  const name = (group: ModelGroup<T>) =>
-    group.category === "opencode" && group.items.every((item) => !item.cost?.input)
-      ? language.t("provider.connect.opencode.freeName")
-      : group.items[0].provider.name
+  const name = (section: Section, group: ModelGroup<T>) =>
+    section.free ? language.t("provider.connect.opencode.freeName") : group.items[0].provider.name
 
   function Header(input: { id: string; icon: JSX.Element; title: JSX.Element; badge?: string; action?: JSX.Element }) {
     return (
@@ -106,7 +117,7 @@ export function ProviderModelSections<T extends ModelItem>(props: {
           onClick={() => props.onExpandedChange(input.id, !props.expanded(input.id))}
         >
           <span class="settings-models-group-chevron">
-            <Icon name="chevron-down" size="small" classList={{ collapsed: !props.expanded(input.id) }} />
+            <Icon name="chevron-down" classList={{ collapsed: !props.expanded(input.id) }} />
           </span>
           <span class="settings-models-group-label">
             {input.icon}
@@ -127,20 +138,41 @@ export function ProviderModelSections<T extends ModelItem>(props: {
           fallback={
             <Show when={section.group}>
               {(group) => (
-                <section
-                  ref={(element) => props.ref?.(group().category, element)}
-                  class="settings-section"
-                  data-component="settings-models-provider"
-                  data-expanded={props.expanded(group().category) ? "" : undefined}
+                <Show
+                  when={props.cards}
+                  fallback={
+                    <section
+                      ref={(element) => props.ref?.(group().category, element)}
+                      class="settings-section"
+                      data-component="settings-models-provider"
+                      data-expanded={props.expanded(group().category) ? "" : undefined}
+                    >
+                      <Header
+                        id={group().category}
+                        icon={<ProviderModelIcon provider={group().items[0].provider} class="shrink-0" />}
+                        title={name(section, group())}
+                        action={props.action?.(group())}
+                      />
+                      <Show when={props.expanded(group().category)}>{props.rows(group().items)}</Show>
+                    </section>
+                  }
                 >
-                  <Header
-                    id={group().category}
-                    icon={<ProviderModelIcon provider={group().items[0].provider} class="shrink-0" />}
-                    title={name(group())}
-                    action={props.action?.(group())}
-                  />
-                  <Show when={props.expanded(group().category)}>{props.rows(group().items)}</Show>
-                </section>
+                  <ProviderModelGroup
+                    ref={(element) => props.ref?.(group().category, element)}
+                    provider={group().items[0].provider}
+                    name={name(section, group())}
+                    expanded={props.expanded(group().category)}
+                    disabled={props.disabled}
+                    onSetVisibility={
+                      props.onSetVisibility
+                        ? (visible) => props.onSetVisibility?.(group().items[0].provider.id, visible, !!section.free)
+                        : undefined
+                    }
+                    onExpandedChange={(value) => props.onExpandedChange(group().category, value)}
+                  >
+                    {props.rows(group().items)}
+                  </ProviderModelGroup>
+                </Show>
               )}
             </Show>
           }
@@ -159,6 +191,16 @@ export function ProviderModelSections<T extends ModelItem>(props: {
               />
               <Show when={props.expanded(CONSOLE_GROUP_KEY)}>
                 <div class="provider-model-groups settings-models-console-groups">
+                  {/* The header button already collapses the Console for the keyboard and screen readers. */}
+                  <button
+                    type="button"
+                    class="settings-models-console-rail"
+                    tabIndex={-1}
+                    aria-hidden="true"
+                    disabled={props.disabled}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => props.onExpandedChange(CONSOLE_GROUP_KEY, false)}
+                  />
                   <For each={managed().providers}>
                     {(group) => (
                       <ProviderModelGroup
@@ -169,7 +211,7 @@ export function ProviderModelSections<T extends ModelItem>(props: {
                         disabled={props.disabled}
                         onSetVisibility={
                           props.onSetVisibility
-                            ? (visible) => props.onSetVisibility?.(group.category, visible)
+                            ? (visible) => props.onSetVisibility?.(group.category, visible, false)
                             : undefined
                         }
                         onExpandedChange={(value) => props.onExpandedChange(group.category, value)}
@@ -221,7 +263,6 @@ export function ProviderModelGroup(props: {
             <bdi class="provider-model-group-title">{props.name ?? props.provider.name}</bdi>
             <Icon
               name="chevron-down"
-              size="small"
               classList={{ "provider-model-group-chevron": true, collapsed: !props.expanded }}
             />
           </span>

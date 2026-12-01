@@ -8,6 +8,7 @@ import type { HttpMiddleware, Transport, TransportRuntime, WebSocketChannelExecu
 import type { Protocol } from "./protocol.js"
 import { applyCachePolicy } from "../cache-policy.js"
 import { applyEffortUpdates } from "../effort-updates.js"
+import { mapToolUpdates, planToolUpdates, type ToolUpdateEncoding } from "../tool-updates.js"
 import { normalizeToolHistory } from "../tool-history.js"
 import { sanitizeSurrogates } from "../utils/sanitize.js"
 import * as ProviderShared from "../protocols/shared.js"
@@ -19,7 +20,7 @@ import {
   CompactionResponse,
   CompactionCheckpointResponse,
   AIErrorReason,
-  LLMResponse,
+  type TextResponse,
   ResponseFold,
   LanguageModel,
   Message,
@@ -65,6 +66,7 @@ export interface Route<
   readonly options?: RequestOptions
   readonly body: RouteBody<Body>
   readonly supportsEffortUpdates?: (request: LLMRequest) => boolean
+  readonly toolUpdates?: ToolUpdateEncoding
   readonly sanitizer?: LanguageModelSanitizerCompatibility
   readonly with: {
     <Next extends CompactionOperations | undefined>(
@@ -151,7 +153,7 @@ export interface StreamMethod {
 }
 
 export interface GenerateMethod {
-  (request: LLMRequest, options?: StreamOptions): Effect.Effect<LLMResponse, AIError>
+  (request: LLMRequest, options?: StreamOptions): Effect.Effect<TextResponse, AIError>
 }
 
 export type CompactOperation = (
@@ -246,11 +248,13 @@ const resolveRequestOptions = (request: LLMRequest): LLMRequest => {
   const messages = normalizeToolHistory(request.messages)
   const normalized = messages === request.messages ? request : { ...request, messages }
   const options = normalized.model.options
+  const http = mergeTransport(options, normalized).http
   return {
     ...normalized,
     ...mergeGeneration(options, normalized),
     providerOptions: mergeProviderOptions(options?.providerOptions, normalized.providerOptions),
-    ...mergeTransport(options, normalized),
+    // Only a request carries `fetch`; the merge keeps the settings models and routes share.
+    http: normalized.http?.fetch === undefined ? http : { ...http, fetch: normalized.http.fetch },
   }
 }
 
@@ -376,6 +380,7 @@ function makeFromTransport<Body, Prepared, Frame, Event, State>(
       options: routeInput.options,
       body: protocol.body,
       supportsEffortUpdates: protocol.supportsEffortUpdates,
+      toolUpdates: protocol.toolUpdates,
       sanitizer: protocol.sanitizer,
       with: (patch: RoutePatch<Body, Prepared>) => {
         const { compact, id, provider, providerMetadataKey, auth, transport, endpoint, ...options } = patch
@@ -402,7 +407,7 @@ function makeFromTransport<Body, Prepared, Frame, Event, State>(
           endpoint: routeInput.endpoint,
           auth: routeInput.auth ?? Auth.none,
           encodeBody: ProviderShared.encodeJson,
-          middleware: RequestExecutor.withFetch(request.fetch, options?.http),
+          middleware: RequestExecutor.withFetch(request.http?.fetch, options?.http),
           webSocket: options?.webSocket,
         }),
       streamPrepared: (prepared: Prepared, request: LLMRequest, runtime: TransportRuntime, options?: StreamOptions) => {
@@ -547,11 +552,15 @@ const prepareRequest = (request: LLMRequest): LLMRequest => {
     [...new Map(tools.map((tool) => [`${tool.type}:${tool.name}`, tool])).values()].map((tool) =>
       tool.type === "tool" ? tool : { ...tool, tools: dedupe(tool.tools) },
     )
+  const project = (tools: LLMRequest["tools"]) => ToolSchemaProjection.tools(dedupe(tools), sanitized.model)
+  const updated = planToolUpdates(sanitized)
   const resolved = applyCachePolicy(
-    applyEffortUpdates({ ...sanitized, tools: ToolSchemaProjection.tools(dedupe(sanitized.tools), sanitized.model) }),
+    applyEffortUpdates(mapToolUpdates({ ...updated, tools: project(updated.tools) }, project)),
   )
   const headers = resolved.model.route.headers?.({ request: resolved })
-  return headers === undefined ? resolved : { ...resolved, headers: { ...headers, ...resolved.headers } }
+  return headers === undefined
+    ? resolved
+    : { ...resolved, http: { ...resolved.http, headers: { ...headers, ...resolved.http?.headers } } }
 }
 
 // Sanitizing copies changed class instances into plain records; rebuild them so protocols see the canonical classes.
@@ -595,7 +604,6 @@ const compile = Effect.fn("LLM.compile")(function* (request: LLMRequest, options
 export const compileRequest = Effect.fn("LLM.compileRequest")(function* (request: LLMRequest) {
   const compiled = yield* compile(request)
   return {
-    id: compiled.request.id ?? "request",
     route: compiled.route.id,
     protocol: compiled.route.protocol,
     model: compiled.request.model,
@@ -619,8 +627,7 @@ export const generateWith = (stream: Interface["stream"]) =>
       Stream.runForEach((event) => Effect.sync(() => (state = ResponseFold.reduce(state, event)))),
       Effect.mapError((error) => withPartial(error, ResponseFold.partial(state))),
     )
-    const response = ResponseFold.complete(state)
-    if (response) return response
+    if (state.finish) return ResponseFold.result(state.message, state.usage, state.finish)
     return yield* withPartial(
       incompleteStreamError(`${request.model.provider}/${request.model.route.id}`),
       ResponseFold.partial(state),
@@ -635,7 +642,7 @@ export function stream(request: LLMRequest, options?: StreamOptions): Stream.Str
   )
 }
 
-export function generate(request: LLMRequest, options?: StreamOptions): Effect.Effect<LLMResponse, AIError, Service> {
+export function generate(request: LLMRequest, options?: StreamOptions): Effect.Effect<TextResponse, AIError, Service> {
   return Effect.gen(function* () {
     return yield* (yield* Service).generate(request, options)
   })

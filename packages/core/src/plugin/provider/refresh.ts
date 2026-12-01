@@ -49,32 +49,50 @@ export const start = Effect.fnUntraced(function* <A>(input: {
   readonly initial: A
   readonly interval?: Duration.Input
   readonly active: Effect.Effect<Connection>
-  readonly load: (current: A, options: Options) => Effect.Effect<{ readonly connection: Connection; readonly value: A }>
+  readonly load: (
+    current: A,
+    options: Options,
+  ) => Effect.Effect<{ readonly connection: Connection; readonly value: A; readonly poll?: boolean }>
   readonly reload: Effect.Effect<void>
-}): Effect.fn.Return<{ readonly current: A }, never, Bus.Service | Scope.Scope> {
+}): Effect.fn.Return<{ readonly current: A; readonly refresh: Effect.Effect<void> }, never, Bus.Service | Scope.Scope> {
   const interval = input.interval ?? SharedCache.interval
   const lock = Semaphore.makeUnsafe(1)
   const loading = yield* FiberHandle.make<void, never>()
+  const polling = yield* FiberHandle.make<void, never>()
   const state = { current: input.initial }
-  const apply = (next: { readonly connection: Connection; readonly value: A }) =>
+  const load = (options: Options) => Effect.suspend(() => input.load(state.current, { interval, ...options }))
+  const apply = (next: {
+    readonly connection: Connection
+    readonly value: A
+    readonly poll?: boolean
+  }): Effect.Effect<void> =>
     lock
       .withPermit(
         Effect.gen(function* () {
           if (IntegrationConnection.key(next.connection) !== IntegrationConnection.key(yield* input.active)) return
+          yield* (next.poll ?? next.connection !== undefined)
+            ? FiberHandle.run(
+                polling,
+                Effect.sleep(interval).pipe(
+                  Effect.andThen(FiberHandle.run(loading, refresh, { onlyIfMissing: true })),
+                  Effect.forever,
+                ),
+                { onlyIfMissing: true },
+              )
+            : FiberHandle.clear(polling)
           if (Equal.equals(next.value, state.current)) return
           state.current = next.value
           yield* input.reload
         }),
       )
       .pipe(Effect.uninterruptible)
-  const load = (options: Options) => Effect.suspend(() => input.load(state.current, { interval, ...options }))
   const refresh = load({}).pipe(Effect.flatMap(apply))
   yield* onSwitch(input.integrationID, FiberHandle.run(loading, switched(load, apply)))
   yield* FiberHandle.run(loading, refresh, { onlyIfMissing: true }).pipe(Effect.forkScoped)
-  yield* Effect.sleep(interval).pipe(
-    Effect.andThen(FiberHandle.run(loading, refresh, { onlyIfMissing: true })),
-    Effect.forever,
-    Effect.forkScoped,
-  )
-  return state
+  return {
+    get current() {
+      return state.current
+    },
+    refresh: FiberHandle.run(loading, refresh).pipe(Effect.asVoid),
+  }
 })

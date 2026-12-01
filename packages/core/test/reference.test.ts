@@ -1,5 +1,6 @@
 import { describe, expect } from "bun:test"
-import { Deferred, Effect, Exit, Layer, Scope } from "effect"
+import { Clock, Deferred, Effect, Exit, Layer, Scope } from "effect"
+import { TestClock } from "effect/testing"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Bus } from "@opencode/core/bus"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -9,6 +10,7 @@ import { Global } from "@opencode/util/global"
 import { Reference } from "@opencode/core/reference"
 import { Repository } from "@opencode/core/repository"
 import { RepositoryCache } from "@opencode/core/repository-cache"
+import { trackSleeps } from "./lib/clock"
 import { it } from "./lib/effect"
 
 const cache = Layer.mock(RepositoryCache.Service, {
@@ -207,25 +209,68 @@ describe("Reference", () => {
     }).pipe(Effect.scoped, Effect.provide(referenceLayer)),
   )
 
-  it.effect("preserves configured Git descriptions", () =>
+  it.effect("polls hourly only while a Git reference exists", () =>
     Effect.gen(function* () {
-      const references = yield* Reference.Service
-      const repository = Repository.parseRemote("owner/repo")
-      const source = Reference.GitSource.make({
-        type: "git",
-        repository: "owner/repo",
-        description: "Use for SDK implementation details",
+      const sleeps = yield* trackSleeps
+      let refreshes = 0
+      const trackingCache = Layer.succeed(RepositoryCache.Service, {
+        ensure: (input) =>
+          Effect.sync(() => {
+            refreshes++
+            return {
+              repository: input.reference.label,
+              host: input.reference.host,
+              remote: input.reference.remote,
+              localPath: Repository.cachePath(Global.Path.repos, input.reference, input.branch),
+              status: "cached" as const,
+            }
+          }),
       })
-      yield* references.transform((editor) => editor.add("sdk", source))
-
-      expect(yield* references.list()).toEqual([
-        Reference.Info.make({
-          name: "sdk",
-          path: AbsolutePath.make(Repository.cachePath(Global.Path.repos, repository)),
-          description: "Use for SDK implementation details",
-          source,
-        }),
+      const layer = AppNodeBuilder.build(LayerNode.group([Reference.node, Bus.node]), [
+        RepositoryCache.node.replace(trackingCache),
       ])
-    }).pipe(Effect.scoped, Effect.provide(referenceLayer)),
+
+      yield* Effect.gen(function* () {
+        const references = yield* Reference.Service
+        yield* Effect.yieldNow
+        expect(sleeps.pending()).toBe(0)
+        expect(sleeps.total()).toBe(0)
+
+        // Local-only references do not arm the Git refresh timer.
+        yield* references.transform((editor) =>
+          editor.add("local", Reference.LocalSource.make({ type: "local", path: AbsolutePath.make("/docs") })),
+        )
+        yield* TestClock.adjust("2 hours")
+        expect(sleeps.pending()).toBe(0)
+        expect(sleeps.total()).toBe(0)
+        expect(refreshes).toBe(0)
+
+        // Adding a Git reference arms hourly polling and refreshes on schedule.
+        const gitScope = yield* Scope.make()
+        yield* references
+          .transform((editor) =>
+            editor.add("sdk", Reference.GitSource.make({ type: "git", repository: "owner/repo", branch: "main" })),
+          )
+          .pipe(Scope.provide(gitScope))
+        yield* Effect.yieldNow
+        expect(sleeps.pending()).toBe(1)
+        expect(refreshes).toBe(1)
+
+        yield* TestClock.adjust("1 hour")
+        expect(refreshes).toBe(2)
+        expect(sleeps.pending()).toBe(1)
+
+        // Removing the last Git reference immediately cancels the hourly timer.
+        yield* Scope.close(gitScope, Exit.void)
+        yield* Effect.yieldNow
+        expect(sleeps.pending()).toBe(0)
+
+        const before = sleeps.total()
+        yield* TestClock.adjust("3 hours")
+        expect(sleeps.pending()).toBe(0)
+        expect(sleeps.total()).toBe(before)
+        expect(refreshes).toBe(2)
+      }).pipe(Effect.scoped, Effect.provide(layer), Effect.provideService(Clock.Clock, sleeps.clock))
+    }),
   )
 })

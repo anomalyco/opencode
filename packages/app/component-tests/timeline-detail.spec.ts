@@ -1,6 +1,6 @@
-import { expect, story } from "../../stories/playwright/story"
+import { expect, test } from "../../lab/playwright/test"
 
-story("maps grouped and collapsed switches to the timeline settings", async ({ mount }) => {
+test("maps grouped and collapsed switches to the timeline settings", async ({ mount }) => {
   const component = await mount("settings-timeline-detail--interactive")
   await component.getByRole("button", { name: "Advanced", exact: true }).click()
   const shell = component.getByRole("group", { name: "Shell", exact: true })
@@ -23,7 +23,7 @@ story("maps grouped and collapsed switches to the timeline settings", async ({ m
   await expect(component.getByRole("group", { name: "Subagents", exact: true }).getByRole("switch")).toHaveCount(1)
 })
 
-story("replaces hidden switches with solid lines and restores options", async ({ mount, page }) => {
+test("replaces hidden switches with solid lines and restores options", async ({ mount, page }) => {
   const component = await mount("settings-timeline-detail--interactive")
   await component.getByRole("button", { name: "Advanced", exact: true }).click()
   const shell = component.getByRole("group", { name: "Shell", exact: true })
@@ -67,7 +67,7 @@ story("replaces hidden switches with solid lines and restores options", async ({
 
   await expect(visibility).toHaveAttribute("aria-pressed", "true")
   await expect(label).toHaveCSS("color", color)
-  await expect(visibility.locator("use")).toHaveAttribute("href", "#opencode-v2-icon-outline-eye")
+  await expect(visibility.locator("use")).toHaveAttribute("href", "#opencode-v2-icon-eye")
   await expect(shell.locator('[data-slot="timeline-detail-unavailable"]')).toHaveCount(0)
   await expect(shell.getByRole("switch", { name: "Shell grouped", exact: true })).toBeEnabled()
   await expect(shell.getByRole("switch", { name: "Shell collapsed", exact: true })).toBeEnabled()
@@ -75,7 +75,7 @@ story("replaces hidden switches with solid lines and restores options", async ({
   await expect(shell.getByRole("switch", { name: "Shell collapsed", exact: true })).not.toBeChecked()
 })
 
-story("toggles visibility by clicking the activity label", async ({ mount }) => {
+test("toggles visibility by clicking the activity label", async ({ mount }) => {
   const component = await mount("settings-timeline-detail--interactive")
   await component.getByRole("button", { name: "Advanced", exact: true }).click()
   const shell = component.getByRole("group", { name: "Shell", exact: true })
@@ -93,7 +93,7 @@ story("toggles visibility by clicking the activity label", async ({ mount }) => 
   await expect(shell.getByRole("switch", { name: "Shell collapsed", exact: true })).toBeChecked()
 })
 
-story("only highlights the eye when hovering the icon, not its activity label", async ({ mount }) => {
+test("only highlights the eye when hovering the icon, not its activity label", async ({ mount }) => {
   const component = await mount("settings-timeline-detail--interactive")
   await component.getByRole("button", { name: "Advanced", exact: true }).click()
   const shell = component.getByRole("group", { name: "Shell", exact: true })
@@ -103,13 +103,13 @@ story("only highlights the eye when hovering the icon, not its activity label", 
   for (const hidden of [false, true]) {
     if (hidden) await label.click()
     await visibility.hover()
-    await expect(visibility).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)")
+    await expect(visibility).not.toHaveCSS("background-image", "none")
     await label.hover()
-    await expect(visibility).toHaveCSS("background-color", "rgba(0, 0, 0, 0)")
+    await expect(visibility).toHaveCSS("background-image", "none")
   }
 })
 
-story("opens advanced on returning to custom settings but not presets", async ({ mount }) => {
+test("opens advanced on returning to custom settings but not presets", async ({ mount }) => {
   const component = await mount("settings-timeline-detail--interactive")
   const advanced = component.getByRole("button", { name: "Advanced", exact: true })
   await expect(advanced).toHaveAttribute("aria-expanded", "false")
@@ -131,7 +131,7 @@ story("opens advanced on returning to custom settings but not presets", async ({
   await expect(advanced).toHaveAttribute("aria-expanded", "false")
 })
 
-story("keeps visibility and switches in sync with the preset slider", async ({ mount }) => {
+test("keeps visibility and switches in sync with the preset slider", async ({ mount }) => {
   const component = await mount("settings-timeline-detail--interactive")
   await component.getByRole("button", { name: "Advanced", exact: true }).click()
   const slider = component.getByRole("slider", { name: "Timeline detail" })
@@ -156,10 +156,10 @@ story("keeps visibility and switches in sync with the preset slider", async ({ m
 
 for (const direction of ["ltr", "rtl"]) {
   for (const theme of ["light", "dark"]) {
-    story(`fits narrow and wide layouts in ${direction}, ${theme}`, async ({ mount, page }, testInfo) => {
+    test(`fits narrow and wide layouts in ${direction}, ${theme}`, async ({ mount, page }, testInfo) => {
       await page.setViewportSize({ width: 900, height: 900 })
       const component = await mount("settings-timeline-detail--interactive", { globals: { direction, theme } })
-      await expect(component.locator('[data-slot="timeline-detail-scale"]')).toHaveCSS("margin-top", "16px")
+      await expect(component.locator('[data-slot="timeline-detail-scale"]')).toHaveCSS("margin-top", "4px")
       const advanced = component.locator('[data-slot="timeline-detail-advanced"]')
       await expect(advanced).toHaveCSS("margin-top", "0px")
       await expect(advanced).toHaveCSS("padding-top", "8px")
@@ -176,23 +176,23 @@ for (const direction of ["ltr", "rtl"]) {
         await track.evaluate(
           (element, theme) =>
             getComputedStyle(element)
-              .getPropertyValue(theme === "light" ? "--v2-background-bg-layer-04" : "--v2-background-bg-layer-03")
+              .getPropertyValue(theme === "light" ? "--v2-background-bg-layer-04" : "--v2-background-bg-layer-02")
               .trim(),
           theme,
         ),
       )
 
-      if (theme === "light") {
-        await expect(track.locator("span").last()).toHaveCSS("background-image", "none")
-        await expect(track).toHaveCSS(
-          "--timeline-detail-marker-background",
-          await track.evaluate((element) => getComputedStyle(element).getPropertyValue("--v2-grey-500").trim()),
-        )
-      }
-
-      if (theme === "dark") {
-        await expect(track.locator("span").last()).not.toHaveCSS("background-image", "none")
-      }
+      await expect(track.locator("span").last()).toHaveCSS("background-image", "none")
+      await expect(track).toHaveCSS(
+        "--timeline-detail-marker-background",
+        await track.evaluate(
+          (element, theme) =>
+            getComputedStyle(element)
+              .getPropertyValue(theme === "light" ? "--v2-grey-500" : "--v2-grey-700")
+              .trim(),
+          theme,
+        ),
+      )
 
       await page.screenshot({ path: testInfo.outputPath(`timeline-${theme}-${direction}.png`) })
       const list = component.locator('[data-slot="timeline-detail-list"]')
@@ -243,7 +243,7 @@ for (const direction of ["ltr", "rtl"]) {
         expect(Math.abs(heading - toggle)).toBeLessThan(1)
       }
 
-      await expect(component.locator('[data-slot="timeline-detail-activity"]').first()).toHaveCSS("gap", "8px")
+      await expect(component.locator('[data-slot="timeline-detail-activity"]').first()).toHaveCSS("gap", "12px")
 
       for (const width of [900, 320]) {
         await page.setViewportSize({ width, height: 900 })

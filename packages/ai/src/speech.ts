@@ -1,5 +1,5 @@
 import { Effect, Schema, Stream } from "effect"
-import { ProgressEvent, QueuedEvent } from "./generation.js"
+import { ProgressEvent } from "./generation.js"
 import { Media } from "./media.js"
 import { MediaModel, composeRoute, tryRequest } from "./media-model.js"
 import { MediaRoute } from "./route/media.js"
@@ -11,7 +11,7 @@ import {
   type OpenString,
   type BaseRequest,
 } from "./schema/index.js"
-import { SpeechClient, Service } from "./speech-client.js"
+import { AI } from "./ai.js"
 
 // ---------------------------------------------------------------------------
 // Model
@@ -51,7 +51,7 @@ export class SpeechModel<Options extends SpeechOptions = SpeechOptions> extends 
     return new SpeechModel<Options>({
       id: input.id,
       provider: route.protocol.provider,
-      http: input.http,
+      transport: input.transport,
       providerOptions: input.providerOptions,
       route: composeRoute(route, input, collectResponse) as SpeechRoute,
     })
@@ -142,7 +142,6 @@ export const SpeechFinishEvent = Schema.Struct({
 }).annotate({ identifier: "Speech.Event.Finish" })
 
 const speechEventTagged = Schema.Union([
-  QueuedEvent,
   ProgressEvent,
   SpeechAudioDeltaEvent,
   SpeechTimestampsEvent,
@@ -150,7 +149,6 @@ const speechEventTagged = Schema.Union([
 ]).pipe(Schema.toTaggedUnion("type"))
 export const SpeechEvent = Object.assign(speechEventTagged, {
   is: {
-    generationQueued: speechEventTagged.guards["generation-queued"],
     generationProgress: speechEventTagged.guards["generation-progress"],
     audioDelta: speechEventTagged.guards["audio-delta"],
     timestamps: speechEventTagged.guards.timestamps,
@@ -194,16 +192,18 @@ const requestEffect = (input: SpeechRequestInput) =>
 
 export function generate<const Model extends SpeechModel>(
   input: SpeechRequestInput<Model>,
-): Effect.Effect<SpeechResponse, AIError, Service>
+): Effect.Effect<SpeechResponse, AIError, AI.Service>
 export function generate(input: SpeechRequestInput) {
-  return requestEffect(input).pipe(Effect.flatMap((request) => SpeechClient.generate(request)))
+  return requestEffect(input).pipe(Effect.flatMap((request) => AI.Service.use((ai) => ai.speech.generate(request))))
 }
 
 export function stream<const Model extends SpeechModel>(
   input: SpeechRequestInput<Model>,
-): Stream.Stream<SpeechEvent, AIError, Service>
+): Stream.Stream<SpeechEvent, AIError, AI.Service>
 export function stream(input: SpeechRequestInput) {
-  return Stream.unwrap(requestEffect(input).pipe(Effect.map((request) => SpeechClient.stream(request))))
+  return Stream.unwrap(
+    requestEffect(input).pipe(Effect.flatMap((request) => AI.Service.useSync((ai) => ai.speech.stream(request)))),
+  )
 }
 
 export const Speech = {

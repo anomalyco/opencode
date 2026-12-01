@@ -1,10 +1,14 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
+import { Database } from "@opencode/core/database/database"
 import { KV } from "@opencode/core/kv"
+import { LeaderLease } from "@opencode/core/kv/lease"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { testEffect } from "./lib/effect"
 
 const it = testEffect(LayerNode.compile(KV.node))
+// The lease writes the kv table directly, so its test needs the database itself.
+const leaseIt = testEffect(LayerNode.compile(LayerNode.group([KV.node, Database.node])))
 
 describe("KV", () => {
   it.effect("stores, replaces, and removes JSON values", () =>
@@ -51,6 +55,53 @@ describe("KV", () => {
         entries: [{ key: `${prefix}éclair`, value: { order: 3 } }],
       })
       expect(yield* kv.scan({ prefix: `${prefix}%_` })).toEqual({ entries: [] })
+    }),
+  )
+
+  it.effect("scans every entry under a prefix across pages", () =>
+    Effect.gen(function* () {
+      const kv = yield* KV.Service
+      const prefix = "scan:all/"
+      yield* Effect.forEach(["delta", "alpha", "charlie", "bravo"], (key) => kv.set(prefix + key, { key }), {
+        discard: true,
+      })
+      yield* kv.set("scan:elsewhere", { key: "elsewhere" })
+
+      expect(yield* KV.scanAll(kv, prefix, 2)).toEqual([
+        { key: `${prefix}alpha`, value: { key: "alpha" } },
+        { key: `${prefix}bravo`, value: { key: "bravo" } },
+        { key: `${prefix}charlie`, value: { key: "charlie" } },
+        { key: `${prefix}delta`, value: { key: "delta" } },
+      ])
+      expect(yield* KV.scanAll(kv, "scan:none/")).toEqual([])
+
+      // An empty key is a valid cursor: the page after it still comes back.
+      yield* kv.set("", { key: "root" })
+      expect(yield* KV.scanAll(kv, "", 1)).toEqual([
+        { key: "", value: { key: "root" } },
+        { key: "scan:all/alpha", value: { key: "alpha" } },
+        { key: "scan:all/bravo", value: { key: "bravo" } },
+        { key: "scan:all/charlie", value: { key: "charlie" } },
+        { key: "scan:all/delta", value: { key: "delta" } },
+        { key: "scan:elsewhere", value: { key: "elsewhere" } },
+      ])
+    }),
+  )
+
+  leaseIt.effect("gives a lease up only while it is ours", () =>
+    Effect.gen(function* () {
+      const lease = (owner: string) => LeaderLease.make({ key: "test:lease", owner, ttl: 60_000 })
+      const a = yield* lease("a")
+      const b = yield* lease("b")
+
+      expect(yield* a.claim(1_000)).toBe(true)
+      expect(yield* a.claim(2_000)).toBe(true)
+      expect(yield* b.claim(2_000)).toBe(false)
+      expect(yield* b.claim(62_001)).toBe(true)
+      yield* a.release
+      expect(yield* b.claim(62_002)).toBe(true)
+      yield* b.release
+      expect(yield* a.claim(62_003)).toBe(true)
     }),
   )
 

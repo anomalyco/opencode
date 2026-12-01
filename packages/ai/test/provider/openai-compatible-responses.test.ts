@@ -11,6 +11,7 @@ import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { generateResponse } from "../lib/response.js"
 
 describe("Open Responses-compatible route", () => {
   it.effect("uses the Open Responses baseline for a configured deployment", () =>
@@ -47,8 +48,10 @@ describe("Open Responses-compatible route", () => {
       })
       expect(prepared.body).toEqual({
         model: "example-model",
-        input: [{ type: "message", role: "user", content: [{ type: "input_text", text: "Say hello." }] }],
-        instructions: "You are concise.",
+        input: [
+          { type: "message", role: "developer", content: "You are concise." },
+          { type: "message", role: "user", content: [{ type: "input_text", text: "Say hello." }] },
+        ],
         stream: true,
         store: false,
         include: ["reasoning.encrypted_content"],
@@ -87,8 +90,9 @@ describe("Open Responses-compatible route", () => {
         }),
       )
 
-      expect(prepared.body.instructions).toBe("Initial instructions.")
+      expect(prepared.body).not.toHaveProperty("instructions")
       expect(prepared.body.input).toEqual([
+        { type: "message", role: "developer", content: "Initial instructions." },
         { type: "message", role: "user", content: [{ type: "input_text", text: "Before." }] },
         { type: "message", role: "developer", content: "Operator update." },
         { type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: "After." }] },
@@ -381,7 +385,7 @@ describe("Open Responses-compatible route", () => {
         apiKey: "test-key",
         baseURL: "https://responses.example.test/v1",
       }).model("example-model")
-      const response = yield* LLMClient.generate(ai.request({ model, prompt: "Say hello." })).pipe(
+      const response = yield* generateResponse(ai.request({ model, prompt: "Say hello." })).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -403,7 +407,7 @@ describe("Open Responses-compatible route", () => {
   it.effect("keeps one item when GitHub Copilot sends a new item id on every event", () =>
     Effect.gen(function* () {
       const model = configure({ apiKey: "test-key", baseURL: "https://api.githubcopilot.test" }).model("gpt-5")
-      const response = yield* LLMClient.generate(ai.request({ model, prompt: "Say hello." })).pipe(
+      const response = yield* generateResponse(ai.request({ model, prompt: "Say hello." })).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -469,7 +473,7 @@ describe("Open Responses-compatible route", () => {
         ),
       )
 
-      expect(response.finishReason).toMatchObject({ normalized: "content-filter", category: "TextCopyright" })
+      expect(response.finish).toMatchObject({ reason: "content-filter", detail: "TextCopyright" })
     }),
   )
 
@@ -498,7 +502,7 @@ describe("Open Responses-compatible route", () => {
         apiKey: "test-key",
         baseURL: "https://responses.example.test/v1",
       }).model("example-model")
-      const response = yield* LLMClient.generate(ai.request({ model, prompt: "Say hello." })).pipe(
+      const response = yield* generateResponse(ai.request({ model, prompt: "Say hello." })).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -567,7 +571,7 @@ describe("Open Responses-compatible route", () => {
           it.effect(`${event.type} preserves content with ${routing.name}`, () =>
             Effect.gen(function* () {
               const item = { ...fixture.item, id: routing.id }
-              const response = yield* LLMClient.generate(request).pipe(
+              const response = yield* generateResponse(request).pipe(
                 Effect.provide(
                   fixedResponse(
                     sseEvents(
@@ -621,7 +625,7 @@ describe("Open Responses-compatible route", () => {
       it.effect(`preserves reasoning summary boundaries without terminal reconciliation with ${routing.name}`, () =>
         Effect.gen(function* () {
           const address = { item_id: routing.item_id, output_index: routing.output_index }
-          const response = yield* LLMClient.generate(request).pipe(
+          const response = yield* generateResponse(request).pipe(
             Effect.provide(
               fixedResponse(
                 sseEvents(
@@ -676,7 +680,7 @@ describe("Open Responses-compatible route", () => {
     it.effect("reconciles pending empty-ID function arguments from completed output", () =>
       Effect.gen(function* () {
         const item = { type: "function_call", id: "", call_id: "call_1", name: "lookup" }
-        const response = yield* LLMClient.generate(request).pipe(
+        const response = yield* generateResponse(request).pipe(
           Effect.provide(
             fixedResponse(
               sseEvents(
@@ -704,7 +708,7 @@ describe("Open Responses-compatible route", () => {
 
     it.effect("treats null output items as no-ops without disturbing registered items", () =>
       Effect.gen(function* () {
-        const response = yield* LLMClient.generate(request).pipe(
+        const response = yield* generateResponse(request).pipe(
           Effect.provide(
             fixedResponse(
               sseEvents(
@@ -726,12 +730,10 @@ describe("Open Responses-compatible route", () => {
           { type: "text", text: "Before after", providerMetadata: { "openai-compatible": { itemId: "msg_1" } } },
         ])
         expect(response.events.map((event) => event.type)).toEqual([
-          "step-start",
           "text-start",
           "text-delta",
           "text-delta",
           "text-end",
-          "step-finish",
           "finish",
         ])
       }),
@@ -741,7 +743,7 @@ describe("Open Responses-compatible route", () => {
       Effect.gen(function* () {
         const call = { type: "function_call", id: null, call_id: "call_1", name: "lookup", namespace: null }
         const message = { type: "message", id: "msg_1", role: "assistant" }
-        const response = yield* LLMClient.generate(request).pipe(
+        const response = yield* generateResponse(request).pipe(
           Effect.provide(
             fixedResponse(
               sseEvents(
@@ -867,7 +869,7 @@ describe("Open Responses-compatible route", () => {
         baseURL: "https://responses.example.test/v1",
         provider: "example",
       }).model("example-model")
-      const response = yield* LLMClient.generate(ai.request({ model, prompt: "Look it up." })).pipe(
+      const response = yield* generateResponse(ai.request({ model, prompt: "Look it up." })).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -908,7 +910,7 @@ describe("Open Responses-compatible route", () => {
         apiKey: "test-key",
         baseURL: "https://responses.example.test/v1",
       }).model("example-model")
-      const response = yield* LLMClient.generate(ai.request({ model, prompt: "Think it through." })).pipe(
+      const response = yield* generateResponse(ai.request({ model, prompt: "Think it through." })).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -941,7 +943,7 @@ describe("Open Responses-compatible route", () => {
         apiKey: "test-key",
         baseURL: "https://responses.example.test/v1",
       }).model("example-model")
-      const response = yield* LLMClient.generate(ai.request({ model, prompt: "Think it through." })).pipe(
+      const response = yield* generateResponse(ai.request({ model, prompt: "Think it through." })).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -1005,7 +1007,7 @@ describe("Open Responses-compatible route", () => {
         baseURL: "https://responses.example.test/v1",
         provider: "example",
       }).model("example-model")
-      const response = yield* LLMClient.generate(ai.request({ model, prompt: "Unsafe request" })).pipe(
+      const response = yield* generateResponse(ai.request({ model, prompt: "Unsafe request" })).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -1113,7 +1115,7 @@ describe("Open Responses-compatible route", () => {
         baseURL: "https://responses.example.test/v1",
         provider: "example",
       }).model("example-model")
-      const response = yield* LLMClient.generate(ai.request({ model, prompt: "Search." })).pipe(
+      const response = yield* generateResponse(ai.request({ model, prompt: "Search." })).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(

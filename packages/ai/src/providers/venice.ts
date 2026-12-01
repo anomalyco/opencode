@@ -84,8 +84,7 @@ function config({
     apiKey,
     baseURL,
     queryParams,
-    headers,
-    http: body === undefined ? undefined : { body },
+    http: { headers, body },
     providerOptions,
   }
 }

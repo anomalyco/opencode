@@ -59,8 +59,7 @@ export const model: ProviderPackage.Model<Settings, AnthropicMessages.ProviderOp
   return configure({
     ...(authToken === undefined ? { apiKey: apiKey } : { auth: Auth.bearer(authToken) }),
     baseURL,
-    headers,
-    http: body === undefined ? undefined : { body },
+    http: { headers, body },
     providerOptions,
   }).model(modelID)
 }

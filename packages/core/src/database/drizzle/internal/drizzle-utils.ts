@@ -26,15 +26,6 @@ export function getViewSelectedFieldsRuntime(view: SQLiteViewBase) {
   return (view as unknown as Record<symbol, { selectedFields: Record<string, unknown>; name: string }>)[ViewBaseConfig]
 }
 
-export function jitCompatCheck(isEnabled: boolean | undefined) {
-  if (!isEnabled) return false
-  try {
-    return new Function("input", '"use strict"; return input;')(true) === true
-  } catch {
-    return false
-  }
-}
-
 export function orderSelectedFields<TColumn extends Column>(
   fields: Record<string, unknown>,
   pathPrefix?: string[],
@@ -48,25 +39,6 @@ export function orderSelectedFields<TColumn extends Column>(
     if (is(field, Table)) return orderSelectedFields(getTableColumnsRuntime(field as SQLiteTable), path)
     return orderSelectedFields(field as Record<string, unknown>, path)
   }) as SelectedFieldsOrdered
-}
-
-export function resolveNullableObjectPaths(
-  columns: SelectedFieldsOrdered,
-  joinsNotNullableMap: Record<string, boolean> | undefined,
-) {
-  if (!joinsNotNullableMap) return undefined
-  const tableOf = columns
-    .filter((column) => column.path.length > 1 && column.fieldType === "Column")
-    .reduce<Record<string, string | false>>((result, column) => {
-      const key = column.path[0]!
-      const tableName = getTableName(getColumnTable(column.field as Column))
-      const current = result[key]
-      result[key] = current === undefined ? tableName : current === tableName ? current : false
-      return result
-    }, {})
-  return Object.entries(tableOf)
-    .filter(([, tableName]) => typeof tableName === "string" && !joinsNotNullableMap[tableName])
-    .map(([key]) => key)
 }
 
 export function mapUpdateSet<TTable extends SQLiteTable>(table: TTable, values: SQLiteUpdateSetSource<TTable>) {

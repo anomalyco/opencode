@@ -15,6 +15,7 @@ import { SessionError } from "@opencode/schema/session-error"
 import { Money } from "@opencode/schema/money"
 import { contentFilterError } from "../to-session-error.js"
 import type { Tool } from "../../tool.js"
+import { LiveToolMetadata } from "./live-tool-metadata.js"
 import { stringify } from "../../tool/runtime.js"
 
 type Input = {
@@ -73,10 +74,10 @@ export interface StepRecord {
   readonly failure?: SessionError.Error
   /** Present once the provider finished the step normally. */
   readonly finish?: {
-    readonly finish: Extract<LLMEvent, { type: "step-finish" }>["reason"]["normalized"]
+    readonly finish: Extract<LLMEvent, { type: "finish" }>["reason"]
     readonly rawFinish?: string
     readonly native?: SessionMessage.Native
-    readonly usage: Extract<LLMEvent, { type: "step-finish" }>["usage"]
+    readonly usage: Extract<LLMEvent, { type: "finish" }>["usage"]
   }
   readonly needsContinuation: boolean
 }
@@ -368,6 +369,7 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
     const tool = tools.get(id)
     if (!tool || tool.settled) return false
     tool.settled = true
+    LiveToolMetadata.clear(assistantMessageID, id)
     yield* bus.publish(SessionEvent.Tool.Failed, {
       sessionID: input.sessionID,
       assistantMessageID,
@@ -432,9 +434,6 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
   const publish = Effect.fnUntraced(function* (event: LLMEvent) {
     if (beginsOutput(event)) yield* firstToken()
     switch (event.type) {
-      case "step-start":
-        yield* startAssistant()
-        return
       case "text-start":
         outputStarted = true
         const startedTextOrdinal = yield* text.start(event.id, native(event.providerMetadata))
@@ -520,6 +519,7 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
           return yield* Effect.die(new Error(`Duplicate tool result: ${event.id}`))
         }
         tool.settled = true
+        LiveToolMetadata.clear(assistantMessageID, event.id)
         const executed = event.providerExecuted === true || tool.providerExecuted
         if (event.result.type === "error") {
           yield* bus.publish(SessionEvent.Tool.Failed, {
@@ -543,22 +543,21 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
         })
         return
       }
-      case "step-finish":
+      case "finish":
+        yield* startAssistant()
         yield* flushFragments()
         if (stepSettlement) return yield* Effect.die(new Error("Duplicate step finish"))
         stepSettlement = {
-          finish: event.reason.normalized,
-          rawFinish: event.reason.raw,
+          finish: event.reason,
+          rawFinish: event.raw,
           native: native(event.providerMetadata),
           usage: event.usage,
         }
-        if (event.reason.normalized === "content-filter") {
+        if (event.reason === "content-filter") {
           providerFailed = true
-          yield* failAssistant(contentFilterError("Provider blocked the response", event.reason))
+          yield* failAssistant(contentFilterError("Provider blocked the response", event.detail))
           return
         }
-        return
-      case "finish":
         return
     }
   }, Effect.uninterruptible)
@@ -567,6 +566,7 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
     const tool = tools.get(id)
     if (!tool?.called || tool.settled) return yield* Effect.die(new Error(`Tool progress outside running call: ${id}`))
     tool.progress = update
+    LiveToolMetadata.set(assistantMessageID, id, update)
     yield* bus.publish(SessionEvent.Tool.Progress, {
       sessionID: input.sessionID,
       assistantMessageID,
@@ -583,6 +583,7 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
       return yield* Effect.die(new Error(`Tool execution name changed for ${id}: ${tool.name} -> ${name}`))
     if (tool.settled) return yield* Effect.die(new Error(`Duplicate tool execution: ${id}`))
     tool.settled = true
+    LiveToolMetadata.clear(assistantMessageID, id)
     const content = result.content
     if (!isReadonlyArrayNonEmpty(content)) return yield* Effect.die(new Error(`Tool execution has no content: ${id}`))
     yield* bus.publish(SessionEvent.Tool.Success, {
