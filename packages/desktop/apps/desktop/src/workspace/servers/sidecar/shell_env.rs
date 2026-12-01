@@ -19,11 +19,23 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 #[cfg(unix)]
 static SHELL_ENV: OnceLock<Option<BTreeMap<String, String>>> = OnceLock::new();
 
+/// Set by the AppImage runtime for Desktop itself. Tools that inherit them can mistake Desktop's
+/// AppImage for their own (`packages/client/src/service-contender.ts:13-14`, `opencode#67594`).
+const APPIMAGE_ENV: &[&str] = &["APPIMAGE", "APPDIR", "ARGV0", "OWD"];
+
+fn strip_appimage_env(env: &mut BTreeMap<String, String>) {
+    for key in APPIMAGE_ENV {
+        env.remove(*key);
+    }
+}
+
 /// Builds the full environment map for spawning `opencode serve --service`, matching official
-/// Desktop's `preferApplicationEnvironment` + `ensureLoopbackNoProxy`
-/// (`packages/desktop/src/main/lifecycle/environment.ts:49-60,136-147`).
+/// Desktop's `preferApplicationEnvironment` + `ensureLoopbackNoProxy` + AppImage env stripping
+/// (`packages/desktop/src/main/lifecycle/environment.ts:49-60,136-147`,
+/// `packages/client/src/service-contender.ts:13-25`, `opencode#67594`).
 pub(super) fn service_env(isolated: bool) -> BTreeMap<String, String> {
     let mut env: BTreeMap<String, String> = std::env::vars().collect();
+    strip_appimage_env(&mut env);
     #[cfg(unix)]
     if let Some(shell_env) = SHELL_ENV.get_or_init(load_unix_shell_env) {
         apply_unix_shell_env(&mut env, shell_env);
@@ -36,6 +48,7 @@ pub(super) fn service_env(isolated: bool) -> BTreeMap<String, String> {
 /// been probed so quitting the app never blocks on a shell subprocess.
 pub(super) fn cached_service_env(isolated: bool) -> BTreeMap<String, String> {
     let mut env: BTreeMap<String, String> = std::env::vars().collect();
+    strip_appimage_env(&mut env);
     #[cfg(unix)]
     if let Some(Some(shell_env)) = SHELL_ENV.get() {
         apply_unix_shell_env(&mut env, shell_env);
@@ -76,6 +89,7 @@ pub(super) fn login_env() -> Option<BTreeMap<String, String>> {
     {
         let shell_env = SHELL_ENV.get_or_init(load_unix_shell_env).as_ref()?;
         let mut env: BTreeMap<String, String> = std::env::vars().collect();
+        strip_appimage_env(&mut env);
         for (k, v) in shell_env {
             env.insert(k.clone(), v.clone());
         }
@@ -151,7 +165,11 @@ fn probe_shell(shell: &str, mode: &str) -> Probe {
     use std::process::{Command, Stdio};
     use std::sync::mpsc;
 
-    let mut child = match Command::new(shell)
+    let mut cmd = Command::new(shell);
+    for key in APPIMAGE_ENV {
+        cmd.env_remove(key);
+    }
+    let mut child = match cmd
         .args([mode, "-c", "env -0"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
