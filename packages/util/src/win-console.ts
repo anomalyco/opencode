@@ -35,13 +35,13 @@ export async function ensureHiddenConsole(): Promise<boolean> {
   state = { ready: false }
   try {
     const ffi = (await import("bun:ffi")) as typeof import("bun:ffi")
+    // GetConsoleWindow/AllocConsole live in kernel32; ShowWindow lives in user32.
+    // (A single dlopen validates every symbol up front, so they must be split.)
     const kernel = ffi.dlopen("kernel32.dll", {
       GetConsoleWindow: { args: [], returns: "ptr" },
       AllocConsole: { args: [], returns: "bool" },
-      ShowWindow: { args: ["ptr", "i32"], returns: "bool" },
     })
     try {
-      const SW_HIDE = 0
       const existing = kernel.symbols.GetConsoleWindow() as unknown as number | null
       if (existing) {
         // Already have a console (user terminal or inherited): descendants
@@ -50,8 +50,16 @@ export async function ensureHiddenConsole(): Promise<boolean> {
       } else if ((kernel.symbols.AllocConsole() as unknown as boolean) === true) {
         const created = kernel.symbols.GetConsoleWindow() as unknown as number | null
         if (created) {
-          kernel.symbols.ShowWindow(created as never, SW_HIDE)
-          state.ready = true
+          const user32 = ffi.dlopen("user32.dll", {
+            ShowWindow: { args: ["ptr", "i32"], returns: "bool" },
+          })
+          try {
+            const SW_HIDE = 0
+            user32.symbols.ShowWindow(created as never, SW_HIDE)
+            state.ready = true
+          } finally {
+            user32.close()
+          }
         }
       }
     } finally {

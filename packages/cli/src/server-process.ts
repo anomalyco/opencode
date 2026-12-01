@@ -65,7 +65,10 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
   // flashing a new visible console window per spawned exe. Never hides a
   // console the user already gave us. Failures fall back to windowsHide.
   if (process.platform === "win32") {
-    yield* Effect.promise(() => ensureHiddenConsole().catch(() => false)).pipe(Effect.asVoid)
+    const ready = yield* Effect.promise(() => ensureHiddenConsole().catch(() => false)).pipe(
+      Effect.orElseSucceed(() => false),
+    )
+    yield* Effect.logInfo(`Windows hidden-console bootstrap: ${ready ? "ready" : "unavailable, using windowsHide"}`)
   }
   // A sandbox may deny $HOME; the service then keeps the cwd it was launched from.
   if (options.mode === "service")
