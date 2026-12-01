@@ -1,6 +1,6 @@
 ---
 title: "Providers"
-description: "Connect OpenCode to model providers such as OpenCode Go, ChatGPT, Amazon Bedrock, Google Vertex, GitHub Copilot, and Ollama, or add a custom one."
+description: "Connect OpenCode to model providers such as OpenCode Go, ChatGPT, a Google AI Ultra plan, Amazon Bedrock, Google Vertex, GitHub Copilot, and Ollama, or add a custom one."
 ---
 
 OpenCode includes a provider and model catalog from [models.dev](https://models.dev). For most providers, connect an
@@ -76,6 +76,17 @@ as `claude-agent/opus#high`.
 ```
 
 See [Claude Agent](/claude-agent) for details.
+
+## Google
+
+OpenCode supports Gemini models from Google with a Google AI Ultra plan or a Gemini API key. Run `/connect`, pick
+Google AI Ultra plan and choose Sign in with Google (AI Ultra), or pick Gemini API key and paste a key from
+[Google AI Studio](https://aistudio.google.com/apikey).
+
+Signing in with your Google AI Ultra plan is a pilot, and plan limits apply. These requests follow Google's
+[Unpaid Services Terms](https://ai.google.dev/gemini-api/terms#unpaid-services): Google logs prompts, code, tool calls
+and responses to improve its models, including through human review. Use a Gemini API key if you need Google's paid
+data terms.
 
 ## Custom
 
@@ -667,6 +678,7 @@ ID before changing packages.
 | Vertex does not appear | Set a resolvable project in provider settings or a supported project variable. ADC alone does not activate the provider. |
 | Bedrock does not appear | Provide a profile or another supported AWS credential-chain input. `AWS_REGION` by itself only selects a region. |
 | Ollama has no models | Confirm the server exposes `/api/tags` and `/api/show` at the path derived from `baseURL`, and that `/api/show` reports the `completion` capability. |
+| `Your Google account doesn't have an eligible Google AI Ultra plan` | Sign in with the Google Account that has the plan, or check it at [one.google.com/ai](https://one.google.com/ai). |
 | Copilot has no models | Confirm the active OAuth account has Copilot Chat access. A failed model sync is logged as `failed to sync GitHub Copilot models`. |
 | `Claude Code is not installed` | Install Claude Code, or set `OPENCODE_CLAUDE_PATH` to its path. |
 | `Claude Code is not logged in` | Run `claude auth login`, then connect Claude Agent again. With `configDir`, run the command the error shows for that folder. |
