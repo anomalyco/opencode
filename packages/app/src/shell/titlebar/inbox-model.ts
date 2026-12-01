@@ -1,4 +1,4 @@
-import { isSessionNotFoundError, type SessionInfo } from "@opencode/client/promise"
+import { isSessionNotFoundError, type JobInfo, type SessionInfo } from "@opencode/client/promise"
 import { useQueries, useQueryClient } from "@tanstack/solid-query"
 import { createStore } from "solid-js/store"
 import { createComputed, createEffect, createMemo, createSignal, onCleanup, startTransition, untrack } from "solid-js"
@@ -24,7 +24,8 @@ import { notifySessionTabsRemoved } from "./session-events"
 import { errorMessage } from "@/shell/layout/helpers"
 import { showToast } from "@/shell/notifications/toast"
 import { createSessionRenamer } from "@/session/commands/rename-session"
-import { workingSince } from "./inbox-working"
+import { mergeJobList } from "@/session/requests/background"
+import { runningScriptRoots, workingSince } from "./inbox-working"
 import {
   INITIAL_INBOX_BRANCH_STATE,
   selectBranchLoading,
@@ -83,6 +84,27 @@ export function createSessionInbox(options: { archived?: boolean } = {}) {
 
   const [requestTimes, setRequestTimes] = createStore<Record<string, number | undefined>>({})
 
+  // Running background scripts per server: listed on connect/reconnect, then kept current by `experimental.job.updated`.
+  const [scripts, setScripts] = createSignal<ReadonlyMap<ServerConnection.Key, ReadonlyMap<string, JobInfo>>>(new Map())
+  const scriptUpdates = new Map<ServerConnection.Key, Map<string, JobInfo>>()
+
+  const updateServerScripts = (
+    server: ServerConnection.Key,
+    update: (previous: ReadonlyMap<string, JobInfo>) => ReadonlyMap<string, JobInfo>,
+  ) => {
+    setScripts((current) => {
+      const previous = current.get(server) ?? new Map<string, JobInfo>()
+      const next = update(previous)
+
+      if (next === previous) return current
+
+      const result = new Map(current)
+      result.set(server, next)
+
+      return result
+    })
+  }
+
   // A server that rejects our credentials has no controller, so it lists nothing until it signs in again.
   const connections = createMemo(() =>
     servers.visible.flatMap((conn) => {
@@ -123,6 +145,62 @@ export function createSessionInbox(options: { archived?: boolean } = {}) {
       onCleanup(
         item.ctx.data.on("form.cancelled", (event) => setRequestTimes(`${server}\0${event.data.id}`, undefined)),
       )
+      onCleanup(
+        item.ctx.data.on("experimental.job.updated", (event) => {
+          const info = event.data.info
+
+          if (info.kind !== "codemode") return
+          scriptUpdates.get(server)?.set(info.id, info)
+
+          if (info.status === "running" && !item.ctx.data.session.get(info.sessionID)) {
+            void item.ctx.data.session.sync(info.sessionID).catch(() => undefined)
+          }
+
+          updateServerScripts(server, (previous) => {
+            if (info.status === "running") return new Map(previous).set(info.id, info)
+
+            if (!previous.has(info.id)) return previous
+
+            const next = new Map(previous)
+            next.delete(info.id)
+
+            return next
+          })
+        }),
+      )
+    })
+  })
+
+  createEffect(() => {
+    connections().forEach((item) => {
+      if (item.ctx.sdk.connection.status() !== "connected") return
+      const server = ServerConnection.key(item.conn)
+      let active = true
+      const updates = new Map<string, JobInfo>()
+      scriptUpdates.set(server, updates)
+      onCleanup(() => {
+        active = false
+
+        if (scriptUpdates.get(server) === updates) scriptUpdates.delete(server)
+      })
+
+      void item.ctx.sdk.api.experimental.job
+        .list({ kind: "codemode", status: "running" })
+        .then((list) => {
+          if (!active || scriptUpdates.get(server) !== updates) return
+          const merged = mergeJobList(list, updates)
+
+          merged.forEach((job) => {
+            if (!item.ctx.data.session.get(job.sessionID)) {
+              void item.ctx.data.session.sync(job.sessionID).catch(() => undefined)
+            }
+          })
+          updateServerScripts(server, () => merged)
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          if (scriptUpdates.get(server) === updates) scriptUpdates.delete(server)
+        })
     })
   })
 
@@ -168,12 +246,15 @@ export function createSessionInbox(options: { archived?: boolean } = {}) {
         const notification = item.ctx.notification.session
         const server = ServerConnection.key(item.conn)
 
-        // A root session counts as working while any session in its family is busy.
-        const busyRoots = new Set(
-          [...data.session.list().map((session) => session.id), ...data.session.active()].flatMap((id) =>
+        const scriptRoots = runningScriptRoots(scripts().get(server)?.values() ?? [], (id) => data.session.root(id))
+
+        // A root session counts as working while any session in its family is busy or runs a background script.
+        const busyRoots = new Set([
+          ...[...data.session.list().map((session) => session.id), ...data.session.active()].flatMap((id) =>
             sessionBusy(data, id) ? [data.session.root(id)] : [],
           ),
-        )
+          ...scriptRoots.keys(),
+        ])
 
         const status = (session: SessionInfo, requests: SessionRequests): InboxStatus => {
           if (requests.permission) return "approval"
@@ -189,41 +270,41 @@ export function createSessionInbox(options: { archived?: boolean } = {}) {
 
         // A waiting session ages from the request it shows, not from one auto-approve still answers.
         const since = (value: InboxStatus, session: SessionInfo, requests: SessionRequests) => {
-          if (value === "working") return workingSince(session)
+          if (value === "working") return workingSince(session) ?? scriptRoots.get(session.id)
 
           if (!inboxBusy(value)) return session.time.idle ?? session.time.updated
 
           const request = value === "approval" ? requests.permission : requests.form
 
-          return (request && requestTimes[`${server}\0${request.id}`]) ?? workingSince(session) ?? session.time.updated
+          return (
+            (request && requestTimes[`${server}\0${request.id}`]) ??
+            workingSince(session) ??
+            scriptRoots.get(session.id) ??
+            session.time.updated
+          )
         }
 
         // Locally known sessions come last so live archive and unarchive events win over cached indexes.
         const sessions = mergeRootSessionIndex(
-          [
-            ...(queries[index]?.data?.() ?? []),
-            ...(options.archived ? (archivedQueries[index]?.data?.() ?? []) : []),
-          ],
+          [...(queries[index]?.data?.() ?? []), ...(options.archived ? (archivedQueries[index]?.data?.() ?? []) : [])],
           data.session.known(),
         )
 
-        return data.session
-          .apply(sessions)
-          .map((session): InboxEntry => {
-            const project = projectSettingsKey(item.ctx.sdk.scope, session.projectID)
-            const requests = sessionRequests(item.ctx, session.id, true, settings.permissions.autoApproves(project))
-            const value = status(session, requests)
+        return data.session.apply(sessions).map((session): InboxEntry => {
+          const project = projectSettingsKey(item.ctx.sdk.scope, session.projectID)
+          const requests = sessionRequests(item.ctx, session.id, true, settings.permissions.autoApproves(project))
+          const value = status(session, requests)
 
-            return {
-              key: `${server}\0${session.id}`,
-              conn: item.conn,
-              server,
-              ctx: item.ctx,
-              session,
-              status: value,
-              since: since(value, session, requests),
-            }
-          })
+          return {
+            key: `${server}\0${session.id}`,
+            conn: item.conn,
+            server,
+            ctx: item.ctx,
+            session,
+            status: value,
+            since: since(value, session, requests),
+          }
+        })
       })
       .toSorted((a, b) => b.session.time.updated - a.session.time.updated),
   )
