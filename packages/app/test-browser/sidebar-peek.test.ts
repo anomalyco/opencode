@@ -122,6 +122,25 @@ it("a press released outside the window no longer holds the peek open", () => {
   expect(view.peek.shown()).toBe(true)
 })
 
+it("Escape that closes a peek is taken, and once it has closed Escape is left to the page", () => {
+  const view = mount()
+
+  const escape = () => {
+    const event = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })
+    view.content.dispatchEvent(event)
+
+    return event.defaultPrevented
+  }
+
+  restOnEdge(view.content)
+  afterDwell()
+  expect(escape()).toBe(true)
+  // The slide out settles by its 800ms fallback when no frame lands it first.
+  jest.advanceTimersByTime(1_000)
+  expect(view.peek.shown()).toBe(false)
+  expect(escape()).toBe(false)
+})
+
 it("a dock from a peek ends the hand-off once the docked sidebar lands", async () => {
   const view = mount()
   restOnEdge(view.content)

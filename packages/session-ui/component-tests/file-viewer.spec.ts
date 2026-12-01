@@ -106,6 +106,28 @@ test("comments on the lines a selection covers, not the next one it ends at", as
     ])
 })
 
+test("Escape that dismisses the selection's toolbar is taken, and then left to the page", async ({ mount, page }) => {
+  await mount("components-markdown--compact-result")
+  await page.evaluate(async (fixture) => (await import(fixture)).mountTextViewer(40), fixture)
+  const root = page.getByTestId("file-viewer-fixture")
+  const toolbar = page.getByRole("toolbar", { name: "Selection actions" })
+  await expect(root.locator('[data-line="40"]')).toHaveCount(1)
+
+  const escape = () =>
+    page.evaluate(() => {
+      const event = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })
+      document.body.dispatchEvent(event)
+
+      return event.defaultPrevented
+    })
+
+  await root.locator('[data-line="3"]').click({ clickCount: 3 })
+  await expect(toolbar).toBeVisible()
+  expect(await escape()).toBe(true)
+  await expect(toolbar).toHaveCount(0)
+  expect(await escape()).toBe(false)
+})
+
 test("releases the pinned height when a diff becomes empty", async ({ mount, page }) => {
   await mount("components-markdown--compact-result")
   await page.evaluate(async (fixture) => (await import(fixture)).mountChangingDiff(40), fixture)

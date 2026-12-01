@@ -430,6 +430,8 @@ export function createSidebarPeek(input: {
     keyboard = true
 
     if (event.key !== "Escape" || event.defaultPrevented || held()) return
+
+    if (shown()) event.preventDefault()
     dispatch(PEEK_ESCAPE_EVENT)
   })
   makeEventListener(window, "blur", () => {
