@@ -451,7 +451,7 @@ function retryAfter(value: string | null) {
   const seconds = Number(value)
   if (Number.isFinite(seconds)) return seconds
   const date = Date.parse(value)
-  return Number.isNaN(date) ? 0 : (date - Date.now()) / 1000
+  return Number.isNaN(date) ? 0 : Math.max(0, (date - Date.now()) / 1000)
 }
 
 // Google can put the reset time in the message instead ("Please retry in 5h18m24s").
