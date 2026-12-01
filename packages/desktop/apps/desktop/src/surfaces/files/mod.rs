@@ -232,7 +232,8 @@ impl FilesHost for App {
             return browsing.then(|| sid.to_owned());
         }
         let (sid, path) = self.active_file_tab()?;
-        let opened = self.workspace_panes.panel_sidebar.opened || path.is_none();
+        let pane_w = crate::plugin_host::native::sidebar::current_panel_width(self);
+        let opened = self.workspace_panes.panel_sidebar.is_opened(pane_w) || path.is_none();
         opened.then_some(sid)
     }
 
@@ -289,6 +290,12 @@ impl FilesHost for App {
         remove_open_tab: bool,
         tx: &mut Tx,
     ) {
+        if tab_key != data::OPEN_TAB_KEY
+            && self.workspace_panes.panel_sidebar.narrow_pane
+                == crate::plugin_host::native::sidebar::NarrowPane::Sidebar
+        {
+            self.workspace_panes.panel_sidebar.close_narrow();
+        }
         let saved_focus = (self.composer.focused, self.kernel.slots.get(&crate::panels::SIDE).focus.mode());
         let strip = self.panel_root(sid).to_owned();
         if remove_open_tab && let Some(st) = self.kernel.slots.get_mut(&crate::panels::SIDE).sessions.get_mut(&strip) {

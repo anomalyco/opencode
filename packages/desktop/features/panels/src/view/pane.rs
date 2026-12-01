@@ -238,6 +238,8 @@ fn empty_pane_view(p: &Pal) -> El {
             text(opencode_i18n::t!("session.files.selectToOpen"))
                 .font(rune::TextStyle::new(14.0, 400.0).lh(25.2))
                 .color(p.v1_text_weak)
+                .wrap()
+                .align(rune::Align::Center)
                 .max_w(224.0),
         )
 }

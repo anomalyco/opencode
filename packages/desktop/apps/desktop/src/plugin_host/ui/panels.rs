@@ -248,7 +248,14 @@ pub fn render(app: &App, p: &Pal, ctx: &PanelViewCtx) -> El {
             self.0.replace(self.1);
         }
     }
+    struct RestoreWidth<'a>(&'a std::cell::Cell<f32>, f32);
+    impl Drop for RestoreWidth<'_> {
+        fn drop(&mut self) {
+            self.0.set(self.1);
+        }
+    }
     let _restore_scale = RestoreScale(&app.plugins.panel_scale, app.plugins.panel_scale.replace(ctx.env_scale));
+    let _restore_width = RestoreWidth(&app.plugins.panel_width, app.plugins.panel_width.replace(ctx.pane_size.0));
     let mut data = props(app, &all[k], ctx.session_id, &ctx.tab.id, ctx.visible, placement, ctx.pane_size);
     // The nested view it opened in the More drawer (`Layout:OpenDrawerView`).
     let more = &app.layout.narrow.more;

@@ -242,6 +242,11 @@ pub struct PluginHost {
     pub(crate) last_usage: RefCell<HashMap<String, services::CachedUsage>>,
     /// Display scale of the panel currently rendering (`ui.terminalSurface`, `ui.browserSurface`).
     pub(crate) panel_scale: PanelScale,
+    /// Logical width of the panel currently rendering (`PanelViewCtx.pane_size.0`); `0.0` outside a render.
+    pub(crate) panel_width: Cell<f32>,
+    /// Last rendered width of `ui.panelSidebar`, so keyboard/button toggles outside a render know
+    /// whether the active panel sidebar is in single-pane mode.
+    pub(crate) last_sidebar_panel_w: Cell<f32>,
     /// In-flight MCP tool calls owned by this window's plugin VMs, with their deadlines.
     pub(crate) mcp_calls: RefCell<HashMap<u64, (opencode_kit::client_mcp::McpCall, rune::time::Instant)>>,
     /// Next MCP tool call id for this window.

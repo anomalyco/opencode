@@ -359,7 +359,7 @@ end
 local function message(words: string): ui.Node
     return ui.text(
         words,
-        { size = FONT.size, weight = FONT.weight, lineHeight = FONT.lineHeight, color = "text-faint", px = 12, py = 6 }
+        { size = FONT.size, weight = FONT.weight, lineHeight = FONT.lineHeight, color = "text-faint", wrap = true, px = 12, py = 6 }
     )
 end
 
@@ -718,6 +718,7 @@ local function body(env: Env, view: View, service: Service, load: Load, director
                     weight = FONT.weight,
                     lineHeight = FONT.lineHeight,
                     color = "text-faint",
+                    wrap = true,
                     px = 12,
                     py = 8,
                 }),

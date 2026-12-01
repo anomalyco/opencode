@@ -408,9 +408,10 @@ fn layout(lua: &Lua, p: &Rc<str>, t: &Table) -> mlua::Result<()> {
     method(lua, t, "PanelSidebar", |lua, ()| {
         cx::read(Dep::Sidebar);
         with_app("Layout:PanelSidebar", |app| {
+            let pane_w = crate::plugin_host::native::sidebar::current_panel_width(app);
             let s = &app.workspace_panes.panel_sidebar;
             let width = s.width.unwrap_or(crate::plugin_host::native::sidebar::DEFAULT_W);
-            mlua::IntoLua::into_lua(super::map([("opened", Data::Bool(s.opened)), ("width", Data::Number(f64::from(width))), ("side", Data::String(s.side.name().into()))]), lua)
+            mlua::IntoLua::into_lua(super::map([("opened", Data::Bool(s.is_opened(pane_w))), ("width", Data::Number(f64::from(width))), ("side", Data::String(s.side.name().into()))]), lua)
         })
     })?;
     method(lua, t, "RegionOpen", |_, session: Option<String>| {
@@ -432,7 +433,8 @@ fn layout(lua: &Lua, p: &Rc<str>, t: &Table) -> mlua::Result<()> {
         with_app("Layout:TogglePanelSidebar", |app| {
             app.later(Box::new(|s: &mut App, tx: &mut rune::Tx| {
                 tx.instant();
-                s.workspace_panes.panel_sidebar.toggle();
+                let pane_w = crate::plugin_host::native::sidebar::current_panel_width(s);
+                s.workspace_panes.panel_sidebar.toggle_for(pane_w);
                 crate::plugin_host::bump();
             }));
             Ok(())

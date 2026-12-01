@@ -143,11 +143,9 @@ local function empty(env: Env, view: View): ui.Node
             ui.col({ key = "files-placeholder", w = "full", grow = 1, align = "center", pad = 24 }, {
                 ui.icon("file-tree", { size = 20, color = "text-weak" }),
                 ui.col({ h = 16 }, {}),
-                ui.text(env.I18n:T("command.open"), { size = 13, weight = "medium", lineHeight = 13, color = "text-strong" }),
+                ui.text(env.I18n:T("command.open"), { size = 13, weight = "medium", lineHeight = 16, color = "text-strong", wrap = true, textAlign = "center" }),
                 ui.col({ h = 8 }, {}),
-                ui.row({ h = 20, align = "center" }, {
-                    ui.text(env.I18n:T("selectToOpen"), { size = 13, lineHeight = 20, tracking = -0.04, color = "text-weak" }),
-                }),
+                ui.text(env.I18n:T("selectToOpen"), { size = 13, lineHeight = 20, tracking = -0.04, color = "text-weak", wrap = true, textAlign = "center" }),
             }),
         })
     end)

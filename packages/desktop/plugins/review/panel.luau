@@ -160,7 +160,7 @@ function panel.title(env: Env, view: View, sid: string, key: string): ui.Node
         return ui.row({ key = `{key}-held`, h = 24 }, {})
     end
     local current = doc:Source()
-    local label = ui.text(sourceLabel(env, current), { size = 13, weight = "medium", lineHeight = 16, tracking = -0.04, color = "text-chrome", fadeOut = true })
+    local label = ui.text(sourceLabel(env, current), { size = 13, weight = "medium", lineHeight = 16, tracking = -0.04, color = "text-chrome", fadeOut = true, shrink = true, minW = 0 })
     if #sources <= 1 then
         return ui.row({ key = `{key}-static`, h = 24, pl = 8, pr = 4, align = "center" }, { label })
     end
@@ -235,15 +235,15 @@ end
 local function emptyChanges(env: Env): ui.Node
     return ui.col({ key = "review-empty", w = "full", grow = 1, align = "center", justify = "center", gap = 8, pad = 24, pb = 160 }, {
         ui.icon("review", { size = 20, color = "icon-weak", mb = 8 }),
-        ui.text(env.I18n:T("ui.sessionReviewV2.empty.changes.title"), { size = 13, weight = "medium", lineHeight = 13, tracking = -0.04, color = "text", textAlign = "center" }),
-        ui.text(env.I18n:T("ui.sessionReviewV2.empty.changes.description"), { size = 13, weight = "regular", lineHeight = 20, tracking = -0.04, color = "text-muted", maxW = 282, textAlign = "center" }),
+        ui.text(env.I18n:T("ui.sessionReviewV2.empty.changes.title"), { size = 13, weight = "medium", lineHeight = 16, tracking = -0.04, color = "text", wrap = true, textAlign = "center" }),
+        ui.text(env.I18n:T("ui.sessionReviewV2.empty.changes.description"), { size = 13, weight = "regular", lineHeight = 20, tracking = -0.04, color = "text-muted", maxW = 282, wrap = true, textAlign = "center" }),
     })
 end
 
 -- Before the changes load (`ReviewPanelEmpty`'s loading).
 local function loading(env: Env): ui.Node
     return ui.col({ key = "review-loading", w = "full", grow = 1, px = 24, py = 16 }, {
-        ui.text(env.I18n:T("loadingChanges"), { size = 14, lineHeight = 20, color = "text-weak" }),
+        ui.text(env.I18n:T("loadingChanges"), { size = 14, lineHeight = 20, color = "text-weak", wrap = true }),
     })
 end
 
@@ -251,8 +251,8 @@ end
 -- Try again, where the empty view stands.
 local function failed(env: Env, view: View, doc: DiffDocument, why: string): ui.Node
     return ui.col({ key = "review-failed", w = "full", grow = 1, align = "center", justify = "center", gap = 8, pad = 24, pb = 160 }, {
-        ui.text(env.I18n:T("rune.review.readFailed"), { size = 13, weight = "medium", lineHeight = 16, tracking = -0.04, color = "text", textAlign = "center" }),
-        ui.text(why, { size = 13, weight = "regular", lineHeight = 20, tracking = -0.04, color = "text-muted", maxW = 360, textAlign = "center", mb = 4 }),
+        ui.text(env.I18n:T("rune.review.readFailed"), { size = 13, weight = "medium", lineHeight = 16, tracking = -0.04, color = "text", wrap = true, textAlign = "center" }),
+        ui.text(why, { size = 13, weight = "regular", lineHeight = 20, tracking = -0.04, color = "text-muted", maxW = 360, wrap = true, textAlign = "center", mb = 4 }),
         ui.row({
             key = "review-retry",
             h = 28,
@@ -276,13 +276,13 @@ end
 local function noGit(env: Env): ui.Node
     return ui.col({ key = "review-no-git", w = "full", grow = 1, align = "center", justify = "center", gap = 16, pad = 24, pb = 160 }, {
         ui.icon("file:.gitignore", { size = 20, color = "icon-weak" }),
-        ui.text(env.I18n:T("ui.sessionReviewV2.empty.noGit.title"), { size = 13, weight = "medium", lineHeight = 16, tracking = -0.04, color = "text", textAlign = "center" }),
-        ui.text(env.I18n:T("ui.sessionReviewV2.empty.noGit.description"), { size = 13, weight = "regular", lineHeight = 20, tracking = -0.04, color = "text-muted", maxW = 360, textAlign = "center", mb = 4 }),
+        ui.text(env.I18n:T("ui.sessionReviewV2.empty.noGit.title"), { size = 13, weight = "medium", lineHeight = 16, tracking = -0.04, color = "text", wrap = true, textAlign = "center" }),
+        ui.text(env.I18n:T("ui.sessionReviewV2.empty.noGit.description"), { size = 13, weight = "regular", lineHeight = 20, tracking = -0.04, color = "text-muted", maxW = 360, wrap = true, textAlign = "center", mb = 4 }),
     })
 end
 
 -- The sidebar: its header (source, totals, Open in without changes), the filter and the tree.
-local function sidebar(env: Env, view: View, sid: string, doc: DiffDocument, marks: { [string]: ChangeKind }, active: string?, treeVer: number, side: PanelSidebarSide): ui.Node
+local function sidebar(env: Env, view: View, sid: string, doc: DiffDocument, marks: { [string]: ChangeKind }, active: string?, treeVer: number, side: PanelSidebarSide, compact: boolean): ui.Node
     local totals = doc:Totals()
     local status = doc:Status()
     local query = env.filter:Text()
@@ -313,7 +313,7 @@ local function sidebar(env: Env, view: View, sid: string, doc: DiffDocument, mar
         })
     end)
     local listVer = if query == "" then treeVer else doc:Version()
-    local list = view:Memo("review-tree-slot", `{sid}:{status}:{totals.files}:{query}:{active or ""}:{listVer}:{look}`, function()
+    local list = view:Memo("review-tree-slot", `{sid}:{status}:{totals.files}:{query}:{active or ""}:{listVer}:{tostring(compact)}:{look}`, function()
         -- `session-review-v2-sidebar-viewport` (`padding: 4px 8px 12px`) + `px-2 py-2 text-12-regular text-text-weak`
         -- (`panel.tsx:448-462`; `.text-12-regular` resolves via `utilities.css:21-28` + `theme.css:8,16` to `--font-size-small: 13px`, `--line-height-large: 150%` = `19.5px`).
         local function sidebarMessage(key: string, words: string, isStatus: boolean): ui.Node
@@ -346,6 +346,9 @@ local function sidebar(env: Env, view: View, sid: string, doc: DiffDocument, mar
                 onSelect = view:Handler(function(event)
                     if event.path then
                         panel.focus(env, sid, event.path)
+                        if compact and env.Layout:PanelSidebar().opened then
+                            env.Layout:TogglePanelSidebar()
+                        end
                     end
                 end),
             }),
@@ -356,7 +359,7 @@ end
 
 -- The toolbar: with the sidebar shut its title, totals and the file's place; the file arrows;
 -- then Open in, the line folding and the layout, 12 apart.
-local function toolbar(env: Env, view: View, sid: string, doc: DiffDocument, order: { string }, active: string?, opened: boolean, treeVer: number, side: PanelSidebarSide): ui.Node
+local function toolbar(env: Env, view: View, sid: string, doc: DiffDocument, order: { string }, active: string?, opened: boolean, treeVer: number, side: PanelSidebarSide, compact: boolean): ui.Node
     local index = 0
     for i, path in order do
         if path == active then
@@ -371,7 +374,7 @@ local function toolbar(env: Env, view: View, sid: string, doc: DiffDocument, ord
         local totals = doc:Totals()
         shutMeta = `{doc:Source()}:{#doc:Sources()}:{totals.added}:{totals.removed}`
     end
-    return view:Memo("review-toolbar-slot", `{sid}:{active or ""}:{#order}:{index}:{treeVer}:{tostring(opened)}:{side}:{expandMode}:{diffStyle}:{shutMeta}:{look}`, function()
+    return view:Memo("review-toolbar-slot", `{sid}:{active or ""}:{#order}:{index}:{treeVer}:{tostring(opened)}:{side}:{tostring(compact)}:{expandMode}:{diffStyle}:{shutMeta}:{look}`, function()
         local start: { ui.Node } = {}
         if not opened then
             local totals = doc:Totals()
@@ -379,7 +382,7 @@ local function toolbar(env: Env, view: View, sid: string, doc: DiffDocument, ord
             if #order > 0 then
                 table.insert(meta, ui.text(`{math.max(index, 1)}/{#order}`, { size = 11, lineHeight = 13, tracking = 0.05, tabular = true, color = "text-faint", noWrap = true }))
             end
-            table.insert(start, ui.row({ key = "review-collapsed-meta", gap = 8, pr = 8, align = "center", shrink = true, minW = 0 }, meta))
+            table.insert(start, ui.row({ key = "review-collapsed-meta", gap = if compact then 4 else 8, pr = if compact then 4 else 8, align = "center", shrink = true, minW = 0 }, meta))
         end
         local function step(by: number): (() -> ())?
             if #order == 0 then
@@ -422,10 +425,10 @@ local function toolbar(env: Env, view: View, sid: string, doc: DiffDocument, ord
         -- leaves the toggle 46: at its start, or at its end with the sidebar on the end edge.
         local shutEnd = not opened and side == "end"
         return ui.col({ w = "full", h = 48 }, {
-            ui.row({ key = "review-toolbar", w = "full", grow = 1, minH = 0, pl = if opened or shutEnd then 8 else 46, pr = if shutEnd then 46 else 12, gap = 8, align = "center", fill = "bg-base" }, {
+            ui.row({ key = "review-toolbar", w = "full", grow = 1, minH = 0, pl = if opened or shutEnd then 8 else 46, pr = if shutEnd then 46 elseif compact then 8 else 12, gap = if compact then 4 else 8, align = "center", fill = "bg-base", clip = true }, {
                 ui.row({ key = "review-toolbar-start", align = "center", shrink = true, minW = 0 }, start),
                 ui.spacer(),
-                ui.row({ key = "review-toolbar-segments", gap = 12, align = "center" }, segments),
+                ui.row({ key = "review-toolbar-segments", gap = if compact then 6 else 12, align = "center" }, segments),
             }),
             ui.divider({ color = "border-base" }),
         })
@@ -441,10 +444,11 @@ function panel.wide(env: Env, view: View, props: PanelProps): ui.Node
     local order = cur.order
     local active = doc:Active()
     local bar = env.Layout:PanelSidebar()
+    local compact = props.width > 0 and props.width < 420
     local main: { ui.Node } = {}
     local hasRows = doc:Totals().files > 0
     if hasRows or not bar.opened then
-        table.insert(main, toolbar(env, view, sid, doc, order, active, bar.opened, cur.treeVersion, bar.side))
+        table.insert(main, toolbar(env, view, sid, doc, order, active, bar.opened, cur.treeVersion, bar.side, compact))
     end
     if status == "loading" and #order == 0 then
         table.insert(main, loading(env))
@@ -465,7 +469,7 @@ function panel.wide(env: Env, view: View, props: PanelProps): ui.Node
     end
     local maxW = math.clamp(props.width * 0.6, 200, 480)
     return ui.panelSidebar({ id = "review", maxWidth = maxW }, {
-        if bar.opened then sidebar(env, view, sid, doc, cur.marks, active, cur.treeVersion, bar.side) else ui.col({}, {}),
+        if bar.opened then sidebar(env, view, sid, doc, cur.marks, active, cur.treeVersion, bar.side, compact) else ui.col({}, {}),
         ui.col({ w = "full", h = "full" }, main),
     })
 end

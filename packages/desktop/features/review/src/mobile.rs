@@ -208,11 +208,13 @@ fn toggle_all_button_shell(p: &Pal, empty_open: bool) -> El {
         .px(9.0)
         .gap(6.0)
         .center_y()
+        .shrink()
+        .min_w(0.0)
         .radius(4.0)
         .fill(p.q.neutral)
         .elevate(neutral_ring(p))
         .child(icon(&GRABBER, 16.0).color(p.icon))
-        .child(text(label).font(BUTTON).color(p.text))
+        .child(text(label).font(BUTTON).color(p.text).truncate().shrink().min_w(0.0))
 }
 
 /// `session-review-header` (`!px-2 !h-10 !pb-0`, a 1 px `border-base` rule along its foot):
@@ -227,9 +229,9 @@ fn header_shell(p: &Pal, has: bool, adds: u32, dels: u32, scope: El, toggle: Opt
         .px(8.0)
         .center_y()
         .child(el().key("rule").pin(Some(0.0), None, Some(0.0), Some(0.0)).h(1.0).fill(p.border))
-        .child(side(row().key("title").child(scope)))
+        .child(side(row().key("title").shrink().min_w(0.0).child(scope)))
         .children(has.then(|| counts(p, adds, dels)))
-        .child(side(row().w_full().justify_end().children(toggle)))
+        .child(side(row().w_full().min_w(0.0).justify_end().children(toggle)))
 }
 
 /// `button-v2` neutral's ring and drop (`--v2-elevation-button`'s two shadows).
@@ -256,7 +258,7 @@ fn empty_state(p: &Pal, sr: &SessionReview) -> El {
         _ if sr.load.no_git() => t!("rune.review.noGit"),
         _ => sr.mode.empty_label(),
     };
-    col().key("narrow-review-empty").w_full().px(8.0).py(8.0).child(text(msg).font(UI).color(p.faint))
+    col().key("narrow-review-empty").w_full().px(8.0).py(8.0).child(text(msg).font(UI).color(p.faint).wrap())
 }
 
 fn list_container(p: &Pal, id: &str, items: El) -> El {
