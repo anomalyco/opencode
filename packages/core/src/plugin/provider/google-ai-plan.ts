@@ -218,7 +218,8 @@ export const GoogleAIPlanPlugin = define({
         const current = yield* credentials.get(connection.id)
         if (current?.value.type !== "oauth" || current.value.methodID !== methodID) return
         const rejected = current.value.access
-        // Another request may have refreshed it already; then replay with that token.
+        // The retry event doesn't carry the token the request sent, so this only skips a refresh that another request
+        // finished while this one waited for the lock; one that finished before the hook ran is refreshed again.
         const refreshed = yield* credentials
           .refresh(current.id, {
             stale: (value) => value.access === rejected,
