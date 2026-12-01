@@ -1,6 +1,7 @@
 import { Database } from "@opencode/core/database/database"
 import { ModelsDev } from "@opencode/core/models-dev"
 import { PersistentPty } from "@opencode/core/persistent-pty"
+import { PushList } from "@opencode/core/push/list"
 import { Schema } from "effect"
 import type { LayerNodePlatform } from "@opencode/util/effect/app-node-platform"
 
@@ -51,6 +52,12 @@ export const AppOptions = Schema.Struct({
     Schema.Struct({
       filewatcher: Schema.optional(Schema.Boolean),
       fff: Schema.optional(Schema.Boolean),
+    }),
+  ),
+  /** Experimental: may change without compatibility guarantees. */
+  experimental: Schema.optional(
+    Schema.Struct({
+      push: Schema.optional(PushList.Options),
     }),
   ),
 })
