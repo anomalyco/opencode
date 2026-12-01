@@ -5,6 +5,7 @@ import { useI18n } from "../context/i18n"
 import { IconButton } from "@opencode/ui/icon-button"
 import { Icon } from "@opencode/ui/icon"
 import { Tooltip } from "@opencode/ui/tooltip"
+import { writeClipboard } from "../hooks/copy-machine"
 import {
   INITIAL_TEXT_FIELD_COPY_STATE,
   selectTextFieldCopied,
@@ -167,30 +168,4 @@ export function TextField(props: TextFieldProps) {
       <Kobalte.ErrorMessage data-slot="input-error">{local.error}</Kobalte.ErrorMessage>
     </Kobalte>
   )
-}
-
-// `navigator.clipboard` exists only in secure contexts, so plain-HTTP LAN origins copy through a selected textarea.
-async function writeClipboard(text: string) {
-  const written = await navigator.clipboard?.writeText(text).then(
-    () => true,
-    () => false,
-  )
-
-  if (written) return true
-  const active = document.activeElement instanceof HTMLElement ? document.activeElement : undefined
-  const textarea = document.createElement("textarea")
-  textarea.value = text
-  textarea.setAttribute("readonly", "")
-  textarea.setAttribute("aria-hidden", "true")
-  textarea.tabIndex = -1
-  textarea.style.position = "fixed"
-  textarea.style.opacity = "0"
-  textarea.style.pointerEvents = "none"
-  document.body.appendChild(textarea)
-  textarea.select()
-  const copied = document.execCommand("copy")
-  textarea.remove()
-  active?.focus({ preventScroll: true })
-
-  return copied
 }

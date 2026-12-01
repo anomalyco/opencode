@@ -325,6 +325,7 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
       unqueueable: () => showToast({ title: language.t("prompt.toast.unqueueable.title") }),
       failed: (kind, error) =>
         showToast({
+          variant: "error",
           title: language.t(sendFailedTitle[kind]),
           description:
             kind === "command"

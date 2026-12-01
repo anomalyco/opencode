@@ -345,6 +345,8 @@ const source = {
   "ui.common.cancel": "Cancel",
   "ui.common.confirm": "Confirm",
   "ui.common.dismiss": "Dismiss",
+  "ui.toast.copyError": "Copy error message",
+  "ui.toast.copied": "Copied",
   "ui.common.close": "Close",
   "ui.common.next": "Next",
   "ui.common.continue": "Continue",

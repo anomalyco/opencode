@@ -200,7 +200,7 @@ function CopyButton(props: { text?: string; label: string; copiedLabel: string }
       {(text) => {
         const copy = createCopyFeedback({
           write: system.copy,
-          onError: () => showToast({ title: ctx.t("common.requestFailed") }),
+          onError: () => showToast({ variant: "error", title: ctx.t("common.requestFailed") }),
         })
 
         const label = () => (copy.copied() ? props.copiedLabel : props.label)

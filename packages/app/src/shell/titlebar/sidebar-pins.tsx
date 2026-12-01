@@ -389,6 +389,7 @@ export function PinnedSessionRow(props: {
       )
       .catch((cause) =>
         showToast({
+          variant: "error",
           title: language.t("session.delete.failed.title"),
           description: errorMessage(cause, language.t("session.delete.failed.title")),
         }),

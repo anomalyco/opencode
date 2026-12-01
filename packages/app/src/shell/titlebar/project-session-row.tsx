@@ -99,6 +99,7 @@ export function ProjectSessionRow(props: {
         })
         .catch((cause) => {
           showToast({
+            variant: "error",
             title: language.t("session.delete.failed.title"),
             description: errorMessage(cause, language.t("session.delete.failed.title")),
           })
@@ -279,7 +280,11 @@ export function RenameDialog(props: { title: string; onRename: (title: string) =
     if (effect.type === "toast.failed") {
       const fallback = language.t("common.requestFailed")
 
-      return showToast({ title: fallback, description: effect.error ? errorMessage(effect.error, fallback) : fallback })
+      return showToast({
+        variant: "error",
+        title: fallback,
+        description: effect.error ? errorMessage(effect.error, fallback) : fallback,
+      })
     }
 
     timers.set(

@@ -182,7 +182,7 @@ export function createSessionRevert(input: {
       return
     }
 
-    showToast({ title: language.t("common.requestFailed"), description: effect.error })
+    showToast({ variant: "error", title: language.t("common.requestFailed"), description: effect.error })
   }
 
   function run(sessionID: string, attempt: number, operation: SessionRevertOperation) {

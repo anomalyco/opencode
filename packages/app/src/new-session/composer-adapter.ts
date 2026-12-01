@@ -248,7 +248,7 @@ export function createNewSessionComposerAdapter(props: {
 
             if (effect.type === "toast" || effect.type === "toast.timed-out") {
               showToast({
-                variant: effect.title === "session.summary.mcp.prepareFailed" ? "error" : undefined,
+                variant: "error",
                 title: language.t(effect.title),
                 description: effect.type === "toast" ? effect.message : language.t("session.new.timedOut"),
               })

@@ -128,6 +128,7 @@ export function createProjectActions() {
 
     if (effect.type === "toast.failed")
       return showToast({
+        variant: "error",
         title: language.t("common.requestFailed"),
         description: errorMessage(effect.cause, language.t("common.requestFailed")),
       })

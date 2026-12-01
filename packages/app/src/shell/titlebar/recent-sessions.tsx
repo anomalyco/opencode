@@ -894,6 +894,7 @@ export function RecentSessions(
 
   const requestFailed = (cause: unknown) =>
     showToast({
+      variant: "error",
       title: language.t("common.requestFailed"),
       description: errorMessage(cause, language.t("common.requestFailed")),
     })
@@ -960,6 +961,7 @@ export function RecentSessions(
       })
       .catch((cause) =>
         showToast({
+          variant: "error",
           title: language.t("session.delete.failed.title"),
           description: errorMessage(cause, language.t("session.delete.failed.title")),
         }),

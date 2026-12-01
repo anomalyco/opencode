@@ -2,14 +2,25 @@ import { Toaster, toast, type ToasterProps } from "solid-sonner"
 import { boundToastDescription } from "./description"
 import { isRTL } from "@kobalte/core/i18n"
 import type { ComponentProps, JSX } from "solid-js"
-import { createContext, onCleanup, splitProps, useContext } from "solid-js"
+import { createContext, createSignal, onCleanup, splitProps, untrack, useContext } from "solid-js"
 import { Portal } from "solid-js/web"
 import { useI18n } from "../../context/i18n"
+import { Icon } from "../../icons/icon/icon"
+import { Tooltip } from "../../overlays/tooltip/tooltip"
+import {
+  INITIAL_COPY_STATE,
+  selectCopied,
+  transitionCopy,
+  writeClipboard,
+  type CopyEffect,
+  type CopyEvent,
+} from "../../hooks/copy-machine"
 import "../../actions/button/button.css"
 import "./toast.css"
 import { prefersReducedMotion } from "../../motion"
 import {
   createToastRegistryState,
+  formatToastCopyText,
   selectToastOptions,
   transitionToastRegistry,
   type ToastRegistryEvent,
@@ -40,10 +51,80 @@ function ToastRegion(props: ToastRegionProps) {
       })
     }
 
+    let selecting = false
+    let leftList: HTMLOListElement | undefined
+
+    const flushLeave = () => {
+      if (!leftList || selecting || hasSelectionIn(container)) return
+      const list = leftList
+      leftList = undefined
+
+      if (!list.isConnected || list.matches(":hover")) return
+      list.dispatchEvent(new MouseEvent("mouseleave"))
+    }
+
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.pointerType === "touch" || event.button !== 0) return
+      const element = targetElement(event.target)
+
+      if (!element?.closest(SELECTABLE_TOAST_REGION) || element.closest("button, a")) return
+      // Stop before `document` so solid-sonner's delegated swipe handler cannot capture the pointer while selecting
+      // toast text (this also intentionally keeps document-level popover dismiss listeners from firing during copy).
+      event.stopPropagation()
+      selecting = true
+    }
+
+    const onPointerEnd = () => {
+      if (!selecting) return
+      selecting = false
+      flushLeave()
+    }
+
+    const onPointerMove = (event: PointerEvent) => {
+      // Recover if the button was released over an iframe or webview that swallowed `pointerup`.
+      if (selecting && event.buttons === 0) onPointerEnd()
+    }
+
+    const onMouseLeave = (event: MouseEvent) => {
+      if (!(event.target instanceof HTMLOListElement)) return
+
+      if (!selecting && !hasSelectionIn(container)) return
+      // Keep the stack expanded and auto-close paused while dragging a selection or holding one to copy.
+      event.stopImmediatePropagation()
+      leftList = event.target
+    }
+
+    const onMouseEnter = (event: MouseEvent) => {
+      if (event.target === leftList) leftList = undefined
+    }
+
     const observer = new MutationObserver(sync)
-    observer.observe(container, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-visible", "data-removed"] })
+    observer.observe(container, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ["data-visible", "data-removed"],
+    })
+    container.addEventListener("pointerdown", onPointerDown)
+    container.addEventListener("mouseleave", onMouseLeave, true)
+    container.addEventListener("mouseenter", onMouseEnter, true)
+    window.addEventListener("pointermove", onPointerMove)
+    window.addEventListener("pointerup", onPointerEnd)
+    window.addEventListener("pointercancel", onPointerEnd)
+    window.addEventListener("blur", onPointerEnd)
+    document.addEventListener("selectionchange", flushLeave)
     sync()
-    onCleanup(() => observer.disconnect())
+    onCleanup(() => {
+      observer.disconnect()
+      container.removeEventListener("pointerdown", onPointerDown)
+      container.removeEventListener("mouseleave", onMouseLeave, true)
+      container.removeEventListener("mouseenter", onMouseEnter, true)
+      window.removeEventListener("pointermove", onPointerMove)
+      window.removeEventListener("pointerup", onPointerEnd)
+      window.removeEventListener("pointercancel", onPointerEnd)
+      window.removeEventListener("blur", onPointerEnd)
+      document.removeEventListener("selectionchange", flushLeave)
+    })
   }
 
   return (
@@ -246,6 +327,7 @@ export function showToast(options: ToastOptions | string) {
 function publishToast(id: number, options: ToastOptions) {
   // solid-sonner calls these as the toast starts to leave, 200ms before it drops the toast from `getToasts()`.
   const release = () => void dispatchRegistry({ type: "toast.released", id })
+  const copyText = options.variant === "error" ? formatToastCopyText(options) : ""
   // `toast.message` updates a toast with the same id in place; `toast()` would append a duplicate record.
   toast.message(options.title ?? "", {
     id,
@@ -253,8 +335,10 @@ function publishToast(id: number, options: ToastOptions) {
     // SAFETY: solid-sonner inserts `icon` as a JSX child, and Solid calls a function child under the toast's render
     // owner; solid-sonner's type omits function children.
     icon: options.icon as JSX.Element,
+    // Render copy and dismiss together in `cancel` so visual order matches DOM tab order (copy → dismiss).
+    cancel: copyText ? createToastControls(id, copyText) : undefined,
     action: createToastActions(id, options.actions),
-    closeButton: true,
+    closeButton: !copyText,
     duration: options.persistent ? Number.POSITIVE_INFINITY : options.duration,
     className: `toast-v2 toast-v2--${options.variant ?? "default"}`,
     testId: `toast-v2-${id}`,
@@ -314,4 +398,109 @@ export interface ToastPromiseOptions<T, U = unknown> {
   loading?: JSX.Element
   success?: (data: T) => JSX.Element
   error?: (error: U) => JSX.Element
+}
+
+// Match standard showToast content (leaving custom toast chrome swipeable) plus explicit Toast title/description slots.
+const SELECTABLE_TOAST_REGION =
+  '.toast-v2:has(> [data-close-button], > [data-slot="toast-v2-controls"]) > [data-content], .toast-v2 [data-slot="toast-v2-title"], .toast-v2 [data-slot="toast-v2-description"]'
+
+function targetElement(target: EventTarget | null) {
+  if (target instanceof Element) return target
+
+  return target instanceof Node ? target.parentElement : null
+}
+
+function hasSelectionIn(root: HTMLElement) {
+  const selection = document.getSelection()
+
+  if (!selection || selection.isCollapsed || !selection.toString()) return false
+
+  return (
+    (selection.anchorNode !== null && root.contains(selection.anchorNode)) ||
+    (selection.focusNode !== null && root.contains(selection.focusNode))
+  )
+}
+
+function createToastControls(id: number, text: string) {
+  // SAFETY: solid-sonner renders a non-action `cancel` value inside <Show>, and Solid evaluates a function child
+  // under the toast's own render owner instead of creating an ownerless computation at `showToast` call time.
+  // oxlint-disable-next-line anti-slop/no-chained-type-assertions -- see SAFETY above
+  return (() => <ToastErrorControls toastId={id} text={text} />) as unknown as JSX.Element
+}
+
+function ToastErrorControls(props: { toastId: number; text: string }) {
+  const i18n = useI18n()
+  const [state, setState] = createSignal(INITIAL_COPY_STATE)
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  const dispatch = (event: CopyEvent) => {
+    const next = transitionCopy(untrack(state), event)
+
+    if (next.state !== untrack(state)) setState(next.state)
+    next.effects.forEach(run)
+  }
+
+  const run = (effect: CopyEffect) => {
+    if (effect.type === "timer.clear") {
+      clearTimeout(timer)
+      timer = undefined
+
+      return
+    }
+
+    if (effect.type === "reset.schedule") {
+      timer = setTimeout(() => dispatch({ type: "reset.elapsed", attempt: effect.attempt }), effect.delayMs)
+
+      return
+    }
+
+    timer = setTimeout(() => dispatch({ type: "copy.timed-out", attempt: effect.attempt }), effect.timeoutMs)
+    void writeClipboard(effect.value).then(
+      (written) => dispatch({ type: written ? "copy.succeeded" : "copy.failed", attempt: effect.attempt }),
+      () => dispatch({ type: "copy.failed", attempt: effect.attempt }),
+    )
+  }
+
+  onCleanup(() => dispatch({ type: "disposed" }))
+
+  const copied = () => selectCopied(state())
+  const label = () => i18n.t(copied() ? "ui.toast.copied" : "ui.toast.copyError")
+
+  return (
+    <div data-slot="toast-v2-controls">
+      <Tooltip
+        appearance="compact"
+        value={label()}
+        placement="top"
+        gutter={4}
+        forceOpen={copied() || undefined}
+        skipDelayDuration={0}
+      >
+        <button
+          type="button"
+          data-slot="toast-v2-copy-button"
+          aria-label={label()}
+          onMouseDown={(event) => event.preventDefault()}
+          onPointerDown={(event) => event.stopPropagation()}
+          onPointerUp={(event) => event.stopPropagation()}
+          onClick={() => dispatch({ type: "copy.requested", value: props.text, enabled: props.text.length > 0 })}
+        >
+          <Icon name={copied() ? "check" : "copy"} />
+        </button>
+      </Tooltip>
+      <span class="sr-only" role="status" aria-live="polite">
+        {copied() ? i18n.t("ui.toast.copied") : ""}
+      </span>
+      <button
+        type="button"
+        data-close-button=""
+        aria-label={i18n.t("ui.common.dismiss")}
+        onPointerDown={(event) => event.stopPropagation()}
+        onPointerUp={(event) => event.stopPropagation()}
+        onClick={() => toast.dismiss(props.toastId)}
+      >
+        <CloseIcon />
+      </button>
+    </div>
+  )
 }

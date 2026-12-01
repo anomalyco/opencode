@@ -109,7 +109,11 @@ export const SettingsProviders: Component<{
           : accountActions.remove({ ...input, final: effect.final }),
       )
         .catch((error) =>
-          showToast({ title: language.t("common.requestFailed"), description: formatServerError(error, language.t) }),
+          showToast({
+            variant: "error",
+            title: language.t("common.requestFailed"),
+            description: formatServerError(error, language.t),
+          }),
         )
         .finally(() => dispatch({ type: "account.settled", attempt: effect.attempt }))
 
@@ -157,6 +161,7 @@ export const SettingsProviders: Component<{
     }
 
     showToast({
+      variant: "error",
       title: language.t("common.requestFailed"),
       description:
         effect.reason.kind === "no-credentials"

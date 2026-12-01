@@ -232,6 +232,7 @@ function SessionTabEntry(
         notifySessionTabsRemoved({ server: props.tab.server, directory: value.location.directory, sessionIDs: ids })
       } catch (cause) {
         showToast({
+          variant: "error",
           title: language.t("session.delete.failed.title"),
           description: errorMessage(cause, language.t("session.delete.failed.title")),
         })

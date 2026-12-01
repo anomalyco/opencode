@@ -35,6 +35,14 @@
     grid-template-columns: 16px minmax(0, 1fr) 20px;
   }
 
+  &:has(> [data-slot="toast-v2-controls"]) {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  &:has(> [data-icon]):has(> [data-slot="toast-v2-controls"]) {
+    grid-template-columns: 16px minmax(0, 1fr) auto;
+  }
+
   &:focus-visible {
     box-shadow:
       var(--v2-elevation-floating),
@@ -80,7 +88,7 @@
   }
 
   /* Custom toasts render no close button, so their content takes the whole width. */
-  &:not(:has(> [data-close-button])) > [data-content] {
+  &:not(:has(> [data-close-button], > [data-slot="toast-v2-controls"])) > [data-content] {
     grid-column: 1 / -1;
   }
 
@@ -88,11 +96,25 @@
     display: none;
   }
 
-  > [data-close-button] {
-    grid-column: 2;
+  > [data-slot="toast-v2-controls"] {
+    grid-column: -2;
     grid-row: 1;
-    position: static;
     align-self: start;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  > [data-close-button] {
+    grid-column: -2;
+    grid-row: 1;
+    align-self: start;
+  }
+
+  > [data-close-button],
+  [data-slot="toast-v2-controls"] [data-close-button],
+  [data-slot="toast-v2-controls"] [data-slot="toast-v2-copy-button"] {
+    position: static;
     width: 20px;
     height: 20px;
     min-width: 20px;
@@ -109,27 +131,31 @@
     justify-content: center;
   }
 
-  &:has(> [data-icon]) > [data-close-button] {
-    grid-column: 3;
-  }
-
-  > [data-close-button]:hover {
+  > [data-close-button]:hover,
+  [data-slot="toast-v2-controls"] [data-close-button]:hover,
+  [data-slot="toast-v2-controls"] [data-slot="toast-v2-copy-button"]:hover {
     background: var(--v2-overlay-simple-overlay-hover);
     color: var(--v2-icon-icon-base);
   }
 
-  > [data-close-button]:active {
+  > [data-close-button]:active,
+  [data-slot="toast-v2-controls"] [data-close-button]:active,
+  [data-slot="toast-v2-controls"] [data-slot="toast-v2-copy-button"]:active {
     background: var(--v2-overlay-simple-overlay-pressed);
   }
 
-  > [data-close-button]:focus-visible {
+  > [data-close-button]:focus-visible,
+  [data-slot="toast-v2-controls"] [data-close-button]:focus-visible,
+  [data-slot="toast-v2-controls"] [data-slot="toast-v2-copy-button"]:focus-visible {
     outline: 2px solid var(--v2-border-border-focus);
     outline-offset: 2px;
   }
 
   > [data-icon] > *,
   > [data-icon] svg,
-  > [data-close-button] svg {
+  > [data-close-button] svg,
+  [data-slot="toast-v2-controls"] [data-close-button] svg,
+  [data-slot="toast-v2-controls"] [data-slot="toast-v2-copy-button"] svg {
     width: 16px;
     height: 16px;
     display: block;
@@ -164,6 +190,16 @@
     letter-spacing: -0.04px;
     font-synthesis: none;
     margin: 0;
+  }
+
+  /* Custom toasts render their entire JSX inside [data-title]; opt in only standard toasts and explicit text slots. */
+  &:has(> [data-close-button], > [data-slot="toast-v2-controls"]) > [data-content] > [data-title],
+  &:has(> [data-close-button], > [data-slot="toast-v2-controls"]) > [data-content] > [data-description],
+  [data-slot="toast-v2-title"],
+  [data-slot="toast-v2-description"] {
+    user-select: text;
+    -webkit-user-select: text;
+    cursor: text;
   }
 
   [data-slot="toast-v2-actions"] {

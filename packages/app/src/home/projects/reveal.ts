@@ -30,6 +30,7 @@ export function useRevealProject() {
         })
         .catch((cause: unknown) =>
           showToast({
+            variant: "error",
             title: language.t("common.requestFailed"),
             description: errorMessage(cause, language.t("common.requestFailed")),
           }),

@@ -113,3 +113,12 @@ function remove<O>(state: ToastRegistryState<O>, id: number) {
 
   return { nextId: state.nextId, entries: state.entries.filter((entry) => entry.id !== id) }
 }
+
+export function formatToastCopyText(options: { readonly title?: string; readonly description?: string }) {
+  const title = options.title?.trim()
+  const description = options.description?.trim()
+
+  if (title && description && title !== description) return `${title}\n${description}`
+
+  return description || title || ""
+}

@@ -61,7 +61,8 @@ export function useProviderAccountActions(directory: () => string | undefined) {
     return (await settler.settle()) !== "cancelled"
   }
 
-  const fail = (message: string) => showToast({ title: language.t("common.requestFailed"), description: message })
+  const fail = (message: string) =>
+    showToast({ variant: "error", title: language.t("common.requestFailed"), description: message })
 
   const activate = (input: { integrationID: string; provider: string; account: ProviderAccount }) =>
     sdk.api.credential.activate({ credentialID: input.account.id }).then(

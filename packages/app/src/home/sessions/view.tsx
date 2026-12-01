@@ -199,6 +199,7 @@ export function HomeSessionsView(props: HomeSessionsViewProps) {
 
     if (effect.type === "toast.rename-timeout") {
       showToast({
+        variant: "error",
         title: props.language.t("common.requestFailed"),
         description: props.language.t("home.sessions.load.timeout"),
       })

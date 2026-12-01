@@ -149,6 +149,19 @@ export const AllExamples = {
       >
         Show unsaved changes toast
       </Button>
+      <Button
+        class="w-fit"
+        variant="neutral"
+        onClick={() =>
+          showToast({
+            variant: "error",
+            title: "Request failed",
+            description: "Failed to connect to MCP server at http://127.0.0.1:8765 (ECONNREFUSED)",
+          })
+        }
+      >
+        Show error toast
+      </Button>
     </div>
   ),
 }

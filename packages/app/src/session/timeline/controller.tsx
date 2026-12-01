@@ -290,6 +290,7 @@ export function createTimelineController(input: {
 
     if (effect.type === "toast.rename-failed")
       return showToast({
+        variant: "error",
         title: language.t("common.requestFailed"),
         description: effect.cause === undefined ? undefined : errorMessage(effect.cause),
       })
@@ -373,6 +374,7 @@ export function createTimelineController(input: {
 
       if (effect.type === "toast.delete-failed")
         return showToast({
+          variant: "error",
           title: language.t("session.delete.failed.title"),
           description: effect.cause === undefined ? undefined : errorMessage(effect.cause),
         })

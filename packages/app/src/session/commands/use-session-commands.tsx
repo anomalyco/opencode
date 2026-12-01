@@ -294,7 +294,10 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
       return
     }
 
-    showToast({ title: formatServerError(effect.cause, language.t, language.t("common.requestFailed")) })
+    showToast({
+      variant: "error",
+      title: formatServerError(effect.cause, language.t, language.t("common.requestFailed")),
+    })
   }
 
   createEffect(

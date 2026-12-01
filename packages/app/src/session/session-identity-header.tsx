@@ -201,6 +201,7 @@ export function SessionLocation(props: {
     if (!canReveal() || !platform.revealPath || !directory) return
     void platform.revealPath(directory).catch((cause: unknown) =>
       showToast({
+        variant: "error",
         title: language.t("common.requestFailed"),
         description: errorMessage(cause, language.t("common.requestFailed")),
       }),

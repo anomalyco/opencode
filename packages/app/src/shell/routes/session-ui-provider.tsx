@@ -146,9 +146,13 @@ export function SessionUIProvider(
       return
     }
 
-    if (effect.type === "toast.not-found") return showToast({ title: language.t("session.error.notFound") })
+    if (effect.type === "toast.not-found")
+      return showToast({ variant: "error", title: language.t("session.error.notFound") })
 
-    showToast({ title: formatServerError(effect.cause, language.t, language.t("common.requestFailed")) })
+    showToast({
+      variant: "error",
+      title: formatServerError(effect.cause, language.t, language.t("common.requestFailed")),
+    })
   }
 
   createEffect(

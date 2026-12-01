@@ -63,4 +63,21 @@ describe("showToast", () => {
 
     toaster.dismiss(id)
   })
+
+  test("creates no ownerless computations for an error toast copy button", () => {
+    const warnings: unknown[][] = []
+    const warn = console.warn
+    console.warn = (...args: unknown[]) => {
+      warnings.push(args)
+    }
+
+    try {
+      const id = showToast({ variant: "error", title: "Request failed", description: "ECONNREFUSED" })
+
+      expect(warnings).toEqual([])
+      toaster.dismiss(id)
+    } finally {
+      console.warn = warn
+    }
+  })
 })

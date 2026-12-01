@@ -309,7 +309,9 @@ export default function SessionBrowserPane(props: {
     if (!tab || !current) return () => undefined
 
     return (value: PromptAnswer) =>
-      void props.model.answer(session, tab.id, current.id, value).catch(() => showToast({ title: plugin.t("prompt.failed") }))
+      void props.model
+        .answer(session, tab.id, current.id, value)
+        .catch(() => showToast({ variant: "error", title: plugin.t("prompt.failed") }))
   }
 
   const inspectable = () => !!address() && !failed() && !suspended()
@@ -359,7 +361,7 @@ export default function SessionBrowserPane(props: {
 
     if (!effect) return
 
-    if (effect.type === "notify-failed") return showToast({ title: plugin.t("viewport.error") })
+    if (effect.type === "notify-failed") return showToast({ variant: "error", title: plugin.t("viewport.error") })
     const { attempt, target, open } = effect
     toggleTimeout(attempt)
     void props.model.toggleViewport({ key: target.sessionKey }, target.tabID, open).then(
@@ -542,7 +544,7 @@ export default function SessionBrowserPane(props: {
     if (!url || serverFile()) return
     void system.copy(url).then(
       () => showToast({ title: plugin.t("common.copied") }),
-      () => showToast({ title: plugin.t("link.copyFailed") }),
+      () => showToast({ variant: "error", title: plugin.t("link.copyFailed") }),
     )
   }
 
@@ -776,7 +778,8 @@ export default function SessionBrowserPane(props: {
                 void props.model
                   .setViewport(props.session, tab.id, { mode: "fixed", width, height, scale: fixedViewport()?.scale })
                   .catch(() => {
-                    if (embed() === id && !page()?.viewportNotice) showToast({ title: plugin.t("viewport.error") })
+                    if (embed() === id && !page()?.viewportNotice)
+                      showToast({ variant: "error", title: plugin.t("viewport.error") })
                   })
               }}
             />
@@ -1469,7 +1472,8 @@ function SiteInformation(props: {
   }
 
   const run = (effect: SiteEffect) => {
-    if (effect.type === "notify-clear-failed") return showToast({ title: plugin.t("site.clearFailed") })
+    if (effect.type === "notify-clear-failed")
+      return showToast({ variant: "error", title: plugin.t("site.clearFailed") })
     const attempt = effect.attempt
     const phase = effect.type === "load" ? "loading" : "clearing"
     clearTimeout(timer)

@@ -235,6 +235,7 @@ export function createSessionRequestModel() {
     if (!sessionID) return
     await serverSDK.api.session.background({ sessionID }).catch((error) => {
       showToast({
+        variant: "error",
         title: language.t("common.requestFailed"),
         description: error instanceof Error ? error.message : String(error),
       })
@@ -274,7 +275,7 @@ export function createSessionRequestModel() {
 
   function execute(requestID: string, effect: PermissionReplyEffect) {
     if (effect.type === "toast-failed") {
-      showToast({ title: language.t("common.requestFailed"), description: effect.error })
+      showToast({ variant: "error", title: language.t("common.requestFailed"), description: effect.error })
 
       return
     }

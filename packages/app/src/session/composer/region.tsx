@@ -288,7 +288,7 @@ export function createActiveSessionRegion(input: {
   )
 
   const notifyFailed = () => {
-    showToast({ title: language.t("common.requestFailed") })
+    showToast({ variant: "error", title: language.t("common.requestFailed") })
   }
 
   const handoffs = useServer().ctx.handoff
@@ -538,6 +538,7 @@ export function ActiveSessionComposerRegion(props: {
       () => true,
       (error) => {
         showToast({
+          variant: "error",
           title: language.t("common.requestFailed"),
           description: errorMessage(error, language.t("common.requestFailed")),
         })

@@ -231,7 +231,7 @@ export default function DebugBar(props: {
         case "reset":
           return void desktop.forceFocus(false).catch(() => undefined)
         case "notify-failed":
-          return void showToast({ title: ctx.t("common.requestFailed") })
+          return void showToast({ variant: "error", title: ctx.t("common.requestFailed") })
       }
     })
   }

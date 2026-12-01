@@ -364,6 +364,7 @@ export function createHomeSessionsController(home: HomeController) {
       .catch((cause) => {
         if (signal?.aborted) return false
         showToast({
+          variant: "error",
           title: language.t("common.requestFailed"),
           description: errorMessage(cause, language.t("common.requestFailed")),
         })
@@ -440,6 +441,7 @@ export function createHomeSessionsController(home: HomeController) {
 
       if (effect.type === "toast.delete-failed")
         return showToast({
+          variant: "error",
           title: language.t("session.delete.failed.title"),
           description:
             effect.cause === undefined
@@ -560,6 +562,7 @@ export function createHomeSessionsController(home: HomeController) {
           remove() {},
           onError: (cause) =>
             showToast({
+              variant: "error",
               title: language.t("common.requestFailed"),
               description: errorMessage(cause, language.t("common.requestFailed")),
             }),

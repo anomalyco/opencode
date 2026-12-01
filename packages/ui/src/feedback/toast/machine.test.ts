@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import {
   createToastRegistryState,
+  formatToastCopyText,
   selectToastOptions,
   transitionToastRegistry,
   type ToastRegistryState,
@@ -102,5 +103,17 @@ describe("toast registry machine", () => {
     const first = show(createToastRegistryState(), "saved", [])
 
     expect(transitionToastRegistry(first.state, { type: "toast.released", id: -9 }).state).toBe(first.state)
+  })
+})
+
+describe("formatToastCopyText", () => {
+  test.each([
+    [{ title: "Request failed", description: "ECONNREFUSED" }, "Request failed\nECONNREFUSED"],
+    [{ title: "Request failed", description: "Request failed" }, "Request failed"],
+    [{ title: "Request failed" }, "Request failed"],
+    [{ description: "ECONNREFUSED" }, "ECONNREFUSED"],
+    [{ title: "  ", description: " " }, ""],
+  ])("formats %o", (input, expected) => {
+    expect(formatToastCopyText(input)).toBe(expected)
   })
 })

@@ -22,6 +22,7 @@ export function AccountNameInput(props: {
     onClose: () => props.onClose(),
     onTimeout: () =>
       showToast({
+        variant: "error",
         title: language.t("common.requestFailed"),
         description: language.t("home.sessions.load.timeout"),
       }),

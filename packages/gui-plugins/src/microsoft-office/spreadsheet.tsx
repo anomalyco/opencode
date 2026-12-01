@@ -166,7 +166,7 @@ function SpreadsheetWorkbook(props: { opened: Opened }) {
       return
     }
 
-    showToast({ title: ctx.t("sheet.openFailed") })
+    showToast({ variant: "error", title: ctx.t("sheet.openFailed") })
   }
 
   const requestShow = (attempt: number, sheet: number, timeoutMs: number) => {
@@ -1028,7 +1028,7 @@ function SpreadsheetGrid(props: {
       return showToast({ title: ctx.t("sheet.copyTooLarge") })
 
     const failed = () => {
-      if (!controller.signal.aborted) showToast({ title: ctx.t("sheet.copyFailed") })
+      if (!controller.signal.aborted) showToast({ variant: "error", title: ctx.t("sheet.copyFailed") })
     }
 
     void props.client.call("copy", { sheet: sheet(), range: clipped }, { signal: controller.signal }).then(

@@ -63,7 +63,7 @@ export async function check(ctx: Context, client: Client) {
         ],
       })
     case "error":
-      return void showToast({ title: ctx.t("common.requestFailed"), description: state.message })
+      return void showToast({ variant: "error", title: ctx.t("common.requestFailed"), description: state.message })
   }
 }
 
@@ -71,6 +71,7 @@ function requestFailed(ctx: Context, cause: unknown) {
   if (ctx.signal.aborted) return
 
   showToast({
+    variant: "error",
     title: ctx.t("common.requestFailed"),
     description: cause instanceof Error && cause.message ? cause.message : undefined,
   })

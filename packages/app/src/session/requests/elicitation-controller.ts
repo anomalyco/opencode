@@ -72,7 +72,11 @@ export function createElicitationDock(input: {
       if (effect.type === "timeout.clear") return clearTimeout(timeout)
 
       if (effect.type === "toast.fail")
-        return showToast({ title: input.language.t("common.requestFailed"), description: effect.error })
+        return showToast({
+          variant: "error",
+          title: input.language.t("common.requestFailed"),
+          description: effect.error,
+        })
 
       const request = untrack(input.request)
       const attempt = effect.attempt

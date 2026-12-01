@@ -118,6 +118,7 @@ export const SettingsExtensions: Component<{
 
     if (effect.type === "failed")
       return showToast({
+        variant: "error",
         title: language.t("common.requestFailed"),
         description: effect.message,
       })

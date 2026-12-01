@@ -101,7 +101,7 @@ export function createSessionForkController(options: SessionForkControllerOption
     if (effect.type === "dialog.close") return options.surface === "dialog" ? options.onClose() : undefined
 
     settle(effect.attempt, false)
-    showToast({ title: language.t("common.requestFailed"), description: effect.message })
+    showToast({ variant: "error", title: language.t("common.requestFailed"), description: effect.message })
   }
 
   const fork = (input: { sessionID: string; messageID: string }) => {

@@ -65,7 +65,11 @@ export function createQuestionDock(
       if (effect.type === "request.abort") return abort()
 
       if (effect.type === "toast.fail")
-        return showToast({ title: input.language.t("common.requestFailed"), description: effect.error })
+        return showToast({
+          variant: "error",
+          title: input.language.t("common.requestFailed"),
+          description: effect.error,
+        })
 
       if (!serverSDK) {
         dispatch({ type: "request.succeeded", attempt: effect.attempt })

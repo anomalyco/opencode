@@ -353,6 +353,7 @@ export function TabNavItem(
     if (effect.type === "save.clear-timers") return [...saves.keys()].forEach(clearSave)
 
     showToast({
+      variant: "error",
       title: language.t("common.requestFailed"),
       description: effect.error instanceof Error ? effect.error.message : undefined,
     })
