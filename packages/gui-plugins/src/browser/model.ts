@@ -24,7 +24,9 @@ import { BrowserHistory } from "./history/ipc"
 import { pageKey } from "./history/page"
 import { HISTORY_ANSWER } from "./history/suggest"
 import { recordable, remember, withIcon } from "./history/visits"
+import type { SessionMessageInfo } from "@opencode/client/promise"
 import { forgetTabs, saveIcon, saveTabs } from "./saved-tabs"
+import { syncSessionLinks } from "./session-links"
 import type definition from "./index"
 import { workspaceFileURL } from "./link"
 import { workspacePrefix } from "./remote-address"
@@ -146,6 +148,7 @@ export function createModel(ctx: SetupContext<typeof definition>) {
   const owner = getOwner()
   const history = ctx.stores.history
   const saved = ctx.stores.tabs
+  const links = ctx.stores.links
   const [state, setState] = createStore<ModelState>({ machine: createInitialState(untrack(ipc)), pages: {}, chrome: {} })
   const machine = () => state.machine
   const [panes, setPanes] = createSignal<readonly PaneHandle[]>([])
@@ -1067,6 +1070,26 @@ export function createModel(ctx: SetupContext<typeof definition>) {
      * inventory arrives, the stored tabs, so a restored selection holds; that inventory then prunes the ones it lacks.
      */
     tabs: (session: SessionRef, open: readonly string[]) => sessionTabs(machine(), session, open),
+    /** Pages currently open in this session's browser, with their last reported icons. */
+    openPages: (session: Session) =>
+      (sessionBrowser(machine(), session.key)?.tabs ?? []).map((item) => ({
+        url: item.url,
+        title: item.title,
+        icon: state.pages[session.key]?.[item.id]?.icon,
+      })),
+    /** Persisted per-session link cache. */
+    sessionLinksStore: () => links.value,
+    /** Incrementally caches links extracted from a session's messages. */
+    syncSessionLinks: (session: SessionRef, messages: readonly SessionMessageInfo[]) => {
+      const next = syncSessionLinks(links.value, session.key, messages, {
+        sessionKey: session.key,
+        sessionID: session.id,
+        serverUrl: session.server.url,
+        builtinServer: session.server.builtin,
+      })
+
+      if (next) links.set(next)
+    },
     /** The last failure's identity, which changes with every new one; the address field counts them as rejections. */
     error(session: Session) {
       const failure = sessionFailure(machine(), session.key)

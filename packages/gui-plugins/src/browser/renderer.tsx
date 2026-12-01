@@ -440,7 +440,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       <Show when={openable(input.session) && model()}>
         {(value) => (
           <Suspense>
-            <NewTabRecent model={value()} open={opener(input)} />
+            <NewTabRecent model={value()} session={input.session} open={opener(input)} />
           </Suspense>
         )}
       </Show>
