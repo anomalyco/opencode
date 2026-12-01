@@ -95,10 +95,17 @@ export const layer = (options?: Options) =>
 
       const wake = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
         const owner = yield* store.get(sessionID)
-        if (owner && !owner.revert) yield* execution.wake(sessionID)
+        if (owner && !owner.revert && owner.time.archived === undefined) yield* execution.wake(sessionID)
       })
 
       const prepareResume = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
+        const session = yield* store.get(sessionID)
+        if (!session) return false
+        if (session.time.archived !== undefined) {
+          // Archiving opts out of unattended recovery, even if shutdown left a claim.
+          yield* store.release(sessionID)
+          return false
+        }
         // Durable before the resume runs, so a crash inside the resumed turn is
         // counted by the next sweep and the budget cannot be dodged.
         const attempts = yield* store.countResume(sessionID)
@@ -391,7 +398,8 @@ export const layer = (options?: Options) =>
         notices: Notices,
       ): Effect.fn.Return<boolean> {
         const child = yield* store.get(recovery.childSessionID)
-        if (!child || child.parentID !== recovery.parentSessionID || !(yield* store.get(recovery.parentSessionID))) {
+        const parent = yield* store.get(recovery.parentSessionID)
+        if (!child || child.parentID !== recovery.parentSessionID || !parent) {
           yield* jobs.completeBackground(background.notificationID)
           return false
         }
@@ -399,6 +407,12 @@ export const layer = (options?: Options) =>
         if (background.status !== "running") {
           // Replay the settled report using the work captured with it.
           yield* deliverSubagentSafe(notices, background.notificationID, recovery, background)
+          return false
+        }
+
+        if (child.time.archived !== undefined || parent.time.archived !== undefined) {
+          yield* store.release(recovery.childSessionID)
+          yield* jobs.completeBackground(background.notificationID)
           return false
         }
 
