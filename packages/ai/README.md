@@ -1145,7 +1145,7 @@ const program = Effect.gen(function* () {
   status.progress // 0..1, only when the provider reports it
 
   const response = yield* ai.video.result(model, job.id)
-  yield* Media.write(response.video, "./kitten.mp4") // streams the download to disk
+  yield* Media.write(response.videos[0], "./kitten.mp4") // streams the download to disk
 })
 ```
 
@@ -1220,7 +1220,7 @@ import { ai } from "@opencode/ai"
 
 const job = await ai.video.start({ model, prompt })
 const status = await ai.video.status(model, job.id)
-if (status.status === "completed") await ai.write((await ai.video.result(model, job.id)).video, "./kite.mp4")
+if (status.status === "completed") await ai.write((await ai.video.result(model, job.id)).videos[0], "./kite.mp4")
 ```
 
 ## Public API
