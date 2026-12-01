@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import type { SessionMessageAssistant, SessionMessageInfo } from "@opencode/client/promise"
 import { TimelineRow } from "../timeline/timeline-row"
-import { timelineGaps } from "./spacing"
+import { laneGap, timelineGaps } from "./spacing"
 
 const assistant = {
   id: "assistant",
@@ -171,5 +171,27 @@ describe("timelineGaps", () => {
     loaded.forEach((page) =>
       expect(gaps([...older, ...page.with, ...page.rows]).slice(-page.rows.length)).toEqual(gaps(page.rows)),
     )
+  })
+})
+
+describe("laneGap", () => {
+  test("live status sits where the working turn's next line of activity would", () => {
+    expect(
+      laneGap([new TimelineRow.UserMessage({ userMessageID: "user" }), context("context:explored")], messages),
+    ).toBe("s")
+  })
+
+  test("below input still waiting for delivery, live status takes its gap from that input", () => {
+    expect(
+      laneGap(
+        [
+          new TimelineRow.UserMessage({ userMessageID: "user" }),
+          context("context:explored"),
+          new TimelineRow.TurnGap({ userMessageID: "next" }),
+          new TimelineRow.UserMessage({ userMessageID: "next" }),
+        ],
+        messages,
+      ),
+    ).toBe("l")
   })
 })
