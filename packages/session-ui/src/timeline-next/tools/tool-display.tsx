@@ -95,9 +95,11 @@ export function ToolDisplay(
             {(stopped) => <Dynamic component={render()} {...props} output={stopped().output} />}
           </Match>
           <Match when={props.stopped}>
+            {/* A call the user stopped ran rather than failed; a flat Execute block draws as one that finished. */}
             <Dynamic
               component={render()}
               {...props}
+              status={props.tool === "execute" && data.flag("full_codemode") ? "completed" : props.status}
               error={undefined}
               metadata={props.tool === "shell" ? { ...props.metadata, interrupted: true } : props.metadata}
             />
