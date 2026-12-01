@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, onMount, untrack, type Accessor } from "solid-js"
+import { Predicate } from "effect"
 import type { ConfigEntry, ConfigShellOption } from "@opencode/client/promise"
 import type { ColorScheme } from "@opencode/ui/theme/context"
 import { useTheme } from "@opencode/ui/theme/context"
@@ -158,7 +159,7 @@ export function createServerCompactionController(server: Accessor<ServerConnecti
     label: (option: CompactionSelectOption) => {
       if (option.value === null) return language.t("settings.server.row.compaction.default")
 
-      if (typeof option.value === "number")
+      if (Predicate.isNumber(option.value))
         return language.plural("settings.server.row.compaction.tokens", option.value, {
           tokens: new Intl.NumberFormat(language.intl()).format(option.value),
         })
