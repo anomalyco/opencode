@@ -19,7 +19,7 @@ export function detectMedia(bytes: Uint8Array) {
   if (startsWith(bytes, [0x25, 0x50, 0x44, 0x46, 0x2d])) return "application/pdf"
   if (startsWith(bytes, [0x52, 0x49, 0x46, 0x46]) && startsWith(bytes.subarray(8), [0x57, 0x45, 0x42, 0x50]))
     return "image/webp"
-  if (bytes.length >= 12 && ascii(bytes, 4, 8) === "ftyp") {
+  if (bytes.length >= 12 && ascii(bytes, 4, 8) === "ftyp" && !isText(bytes.subarray(0, 16))) {
     // AVIF, HEIC, QuickTime and M4A share MP4's container; the major brand tells them apart, and generic HEIF brands
     // list `avif`/`avis` among the compatible brands that follow the minor version.
     const brand = ascii(bytes, 8, 12)

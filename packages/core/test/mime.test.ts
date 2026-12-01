@@ -17,6 +17,12 @@ describe("Mime.detect", () => {
     for (const text of ["BM", "BMW service schedule\n"]) expect(Mime.detect(Buffer.from(text))).toBe("text/plain")
   })
 
+  test("keeps source with ftyp at offset four as text", () => {
+    const source = Buffer.from('let ftype = "text/plain"\n')
+    expect(Mime.detectMedia(source)).toBeUndefined()
+    expect(Mime.detect(source)).toBe("text/plain")
+  })
+
   test("detects Windows and OS/2 bitmaps from a prefix", () => {
     // 1x1, 24-bit bitmaps with a four-byte padded pixel row.
     const windows = "424d3a000000000000003600000028000000010000000100000001001800" + "00".repeat(28)
