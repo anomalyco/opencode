@@ -583,6 +583,25 @@ export type ExperimentalSessionSkillOperation<E = never> = (
   input: ExperimentalSessionSkillInput,
 ) => Effect.Effect<ExperimentalSessionSkillOutput, E>
 
+export type ExperimentalSessionSyntheticConditionalInput = {
+  readonly sessionID: Session.ID
+  readonly id?: SessionMessage.ID | undefined
+  readonly text: string
+  readonly description?: string | undefined
+  readonly metadata?: { readonly [x: string]: unknown } | undefined
+  readonly delivery?: SessionInbox.Delivery | undefined
+  readonly experimental: { readonly wakeIfIdle: { readonly agent: Agent.ID } }
+}
+export type ExperimentalSessionSyntheticConditionalOutput = {
+  readonly admitted: SessionInbox.Synthetic
+  readonly wake:
+    | { readonly started: true }
+    | { readonly started: false; readonly reason: "busy" | "agent_mismatch" | "revert_staged" | "already_admitted" }
+}
+export type ExperimentalSessionSyntheticConditionalOperation<E = never> = (
+  input: ExperimentalSessionSyntheticConditionalInput,
+) => Effect.Effect<ExperimentalSessionSyntheticConditionalOutput, E>
+
 export type ExperimentalSessionWaitInput = { readonly sessionID: Session.ID }
 export type ExperimentalSessionWaitOutput = void
 export type ExperimentalSessionWaitOperation<E = never> = (
@@ -1447,6 +1466,7 @@ export interface ExperimentalSessionApi<E = never> {
   readonly import: ExperimentalSessionImportOperation<E>
   readonly export: ExperimentalSessionExportOperation<E>
   readonly skill: ExperimentalSessionSkillOperation<E>
+  readonly syntheticConditional: ExperimentalSessionSyntheticConditionalOperation<E>
   readonly wait: ExperimentalSessionWaitOperation<E>
   readonly instructions: {
     readonly entry: {

@@ -9,6 +9,7 @@ import { Instance } from "../instance/service.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { SessionEvent } from "./event.js"
 import { SessionInbox } from "./inbox.js"
+import { SessionOperationLock } from "./operation-lock.js"
 import { SubagentReport } from "./execution/subagent-report.js"
 import { SessionRunCoordinator } from "./run-coordinator.js"
 import { SessionRunner } from "./runner/index.js"
@@ -25,7 +26,13 @@ export interface Interface {
   /** Starts execution while idle or joins the active execution. */
   readonly resume: (sessionID: SessionSchema.ID) => Effect.Effect<void, SessionRunner.RunError>
   /** Registers newly recorded work. Repeated wakeups may coalesce. */
-  readonly wake: (sessionID: SessionSchema.ID) => Effect.Effect<void>
+  readonly wake: (
+    sessionID: SessionSchema.ID,
+    scope?: SessionInbox.Promotable,
+    options?: { readonly locked?: boolean },
+  ) => Effect.Effect<void>
+  /** Internal: caller already holds the Session operation lock. */
+  readonly wakeIfIdle?: (sessionID: SessionSchema.ID) => Effect.Effect<boolean>
   /**
    * Interrupt active work owned by this process. Idle interruption is a no-op. Resolves once
    * the interruption is accepted; cleanup settles asynchronously in the execution fiber.
@@ -89,7 +96,10 @@ export const layer = Layer.effect(
       coordinator?: SessionRunCoordinator.Coordinator<SessionSchema.ID, SessionRunner.RunError, InterruptReason>
     } = {}
     const wake = (sessionID: SessionSchema.ID) =>
-      Effect.suspend(() => (holder.coordinator ? holder.coordinator.wake(sessionID) : Effect.void))
+      SessionOperationLock.serialized(
+        sessionID,
+        Effect.suspend(() => (holder.coordinator ? holder.coordinator.wake(sessionID) : Effect.void)),
+      )
     const background = CodeModeJob.make(jobs, SessionSynthetic.make(store, inbox, wake), scope)
     const subagentReport = SubagentReport.make({
       store,
@@ -148,6 +158,7 @@ export const layer = Layer.effect(
           }),
         ),
       drain: (sessionID, force, promotable) => drain(sessionID, { _tag: "Fresh", forced: force }, promotable),
+      transition: SessionOperationLock.serialized,
       // One terminal observation per busy period, covering every coalesced drain.
       settled: (sessionID, exit, reason) =>
         reportLifecycle(
@@ -179,7 +190,7 @@ export const layer = Layer.effect(
       active: coordinator.active,
       isActive: coordinator.isActive,
       interrupt: (sessionID, options) =>
-        Effect.gen(function* () {
+        SessionOperationLock.serialized(sessionID, Effect.gen(function* () {
           const interrupted = yield* coordinator.interrupt(sessionID, "user")
           if (!options?.resume) return interrupted
           // Resume steering input and between-turn control work from the interrupted
@@ -193,9 +204,19 @@ export const layer = Layer.effect(
           const next = yield* SessionInbox.boundary(db, sessionID, "control")
           if (next._tag === "Control" || next._tag === "Promote") yield* coordinator.wake(sessionID, "steer")
           return interrupted
-        }),
-      resume: coordinator.run,
-      wake: coordinator.wake,
+        })),
+      resume: (sessionID) => {
+        const attempt = (): Effect.Effect<void, SessionRunner.RunError> =>
+          SessionOperationLock.serialized(sessionID, coordinator.begin(sessionID)).pipe(
+            Effect.flatMap((result) => result.wait.pipe(Effect.andThen(result.retry ? attempt() : Effect.void))),
+          )
+        return attempt()
+      },
+      wake: (sessionID, promotable, options) =>
+        options?.locked
+          ? coordinator.wake(sessionID, promotable)
+          : SessionOperationLock.serialized(sessionID, coordinator.wake(sessionID, promotable)),
+      wakeIfIdle: coordinator.wakeIfIdle,
       awaitIdle: coordinator.awaitIdle,
     })
   }),
@@ -229,6 +250,7 @@ export const noopLayer = Layer.succeed(
     isActive: () => Effect.succeed(false),
     resume: () => Effect.void,
     wake: () => Effect.void,
+    wakeIfIdle: () => Effect.succeed(false),
     interrupt: () => Effect.succeed(false),
     awaitIdle: () => Effect.void,
   }),

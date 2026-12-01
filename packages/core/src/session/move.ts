@@ -153,9 +153,9 @@ const layer = Layer.effect(
                 item,
               })
               .pipe(Effect.orDie)
+            yield* execution.wake(input.sessionID, undefined, { locked: true })
           }),
         )
-        yield* execution.wake(input.sessionID)
         const children = yield* store.list({ directory: session.location.directory, parentID: session.id })
         yield* Effect.forEach(
           children.filter((child) => child.location.workspaceID === session.location.workspaceID),

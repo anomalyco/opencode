@@ -13,8 +13,12 @@ export interface Coordinator<Key, E, Reason = never> {
   readonly isActive: (key: Key) => Effect.Effect<boolean>
   /** Starts an execution while idle, or joins the active execution and returns its exit. */
   readonly run: (key: Key) => Effect.Effect<void, E>
+  /** Starts or joins synchronously, returning a wait effect without holding the caller's lock. */
+  readonly begin: (key: Key) => Effect.Effect<{ readonly wait: Effect.Effect<void, E>; readonly retry: boolean }>
   /** Rings the doorbell: an idle key starts an execution; an active one drains again before settling. */
   readonly wake: (key: Key, scope?: Promotable) => Effect.Effect<void>
+  /** Starts only when the key has no execution; a busy key is left untouched, including its doorbell. */
+  readonly wakeIfIdle: (key: Key, scope?: Promotable) => Effect.Effect<boolean>
   /**
    * Stops the active execution and clears its doorbell. No-op when idle. Resolves once the
    * interruption is accepted, not when cleanup settles: the execution fiber finishes its
@@ -65,6 +69,8 @@ export const make = <Key, E, Reason = never>(options: {
    * drain and before the execution settles (waiters resolve after it completes).
    */
   readonly settled?: (key: Key, exit: Exit.Exit<void, E>, reason?: Reason) => Effect.Effect<void>
+  /** Serializes the final ownership transition with external per-key operations. */
+  readonly transition?: (key: Key, effect: Effect.Effect<void>) => Effect.Effect<void>
 }): Effect.Effect<Coordinator<Key, E, Reason>, never, Scope.Scope> =>
   Effect.gen(function* () {
     const executions = new Map<Key, Execution<E, Reason>>()
@@ -102,7 +108,10 @@ export const make = <Key, E, Reason = never>(options: {
               execution.owner = undefined
             }).pipe(Effect.andThen(options.settled?.(key, exit, execution.interruptionReason) ?? Effect.void)),
           ),
-          Effect.onExit((exit) => Effect.sync(() => settle(key, execution, exit))),
+          Effect.onExit((exit) =>
+            options.transition?.(key, Effect.sync(() => settle(key, execution, exit))) ??
+            Effect.sync(() => settle(key, execution, exit)),
+          ),
           Effect.exit,
           Effect.asVoid,
         ),
@@ -120,17 +129,18 @@ export const make = <Key, E, Reason = never>(options: {
 
     const isActive = (key: Key) => Effect.sync(() => executions.has(key))
 
-    const run = (key: Key): Effect.Effect<void, E> =>
-      Effect.suspend(() => {
+    const begin = (key: Key): Effect.Effect<{ readonly wait: Effect.Effect<void, E>; readonly retry: boolean }> =>
+      Effect.sync(() => {
         const execution = executions.get(key)
         if (execution !== undefined) {
           // A stopping execution refuses joiners: wait out its cleanup, then run fresh.
-          if (execution.stopping)
-            return Deferred.await(execution.done).pipe(Effect.ignoreCause, Effect.andThen(run(key)))
-          return Deferred.await(execution.done)
+          if (execution.stopping) return { wait: Deferred.await(execution.done).pipe(Effect.ignoreCause), retry: true }
+          return { wait: Deferred.await(execution.done), retry: false }
         }
-        return Deferred.await(start(key, true, "input").done)
+        return { wait: Deferred.await(start(key, true, "input").done), retry: false }
       })
+    const run = (key: Key): Effect.Effect<void, E> =>
+      begin(key).pipe(Effect.flatMap((result) => result.wait.pipe(Effect.andThen(result.retry ? run(key) : Effect.void))))
 
     const wake = (key: Key, scope: Promotable = "input") =>
       Effect.sync(() => {
@@ -141,6 +151,13 @@ export const make = <Key, E, Reason = never>(options: {
           return
         }
         start(key, false, scope)
+      })
+
+    const wakeIfIdle = (key: Key, scope: Promotable = "input") =>
+      Effect.sync(() => {
+        if (executions.has(key)) return false
+        start(key, false, scope)
+        return true
       })
 
     const interrupt = (key: Key, reason?: Reason): Effect.Effect<boolean> =>
@@ -190,7 +207,9 @@ export const make = <Key, E, Reason = never>(options: {
       draining,
       isActive,
       run,
+      begin,
       wake,
+      wakeIfIdle,
       interrupt,
       interruption,
       awaitIdle,
