@@ -19,6 +19,7 @@ import { ServiceRegistration } from "./services/service-registration"
 import { RemoteTunnel } from "./services/remote-tunnel"
 import { WebUi } from "./services/web-ui"
 import { databasePath } from "./database-path"
+import { ensureHiddenConsole } from "@opencode/util/win-console"
 
 export type Mode = "default" | "service" | "stdio"
 
@@ -59,6 +60,13 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
           ),
         )
   const global = yield* Global.Service
+  // Windows: own a (hidden if newly allocated) console before serving, so
+  // console-subsystem descendants of shell tools inherit it instead of
+  // flashing a new visible console window per spawned exe. Never hides a
+  // console the user already gave us. Failures fall back to windowsHide.
+  if (process.platform === "win32") {
+    yield* Effect.promise(() => ensureHiddenConsole().catch(() => false)).pipe(Effect.asVoid)
+  }
   // A sandbox may deny $HOME; the service then keeps the cwd it was launched from.
   if (options.mode === "service")
     yield* Effect.try(() => process.chdir(global.home)).pipe(

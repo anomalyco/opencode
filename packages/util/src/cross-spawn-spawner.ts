@@ -28,6 +28,7 @@ import {
 import * as NodeChildProcess from "node:child_process"
 import { PassThrough } from "node:stream"
 import launch from "cross-spawn"
+import { hiddenConsoleReady } from "./win-console.js"
 import { makeGlobalNode } from "./effect/app-node.js"
 import { filesystem, path } from "./effect/app-node-platform.js"
 import { Teardown } from "./teardown.js"
@@ -561,7 +562,11 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
               stdio: stdios(sin, sout, serr, extra),
               detached: command.options.detached ?? process.platform !== "win32",
               shell: command.options.shell,
-              windowsHide: process.platform === "win32",
+              // Windows: when this process owns a (visible or hidden) console,
+              // let children inherit it — console-subsystem grandchildren then
+              // attach to it instead of flashing new windows. windowsHide only
+              // hides the direct child; it cannot stop grandchildren flashes.
+              windowsHide: process.platform === "win32" && !hiddenConsoleReady(),
             }),
             Effect.fnUntraced(
               function* ([proc, closed, exited, stopOutput]) {
