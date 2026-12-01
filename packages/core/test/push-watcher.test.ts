@@ -572,6 +572,66 @@ describe("PushWatcher", () => {
     }),
   )
 
+  it.live("does not send a notification that is cleared while its hook runs", () =>
+    Effect.gen(function* () {
+      const bus = yield* Bus.Service
+      const locations = yield* LocationServiceMap.Service
+      const key = yield* phone()
+      const ask = (id: string) =>
+        bus.publish(Permission.Event.Asked, {
+          id: Permission.ID.make(id),
+          sessionID: childID,
+          action: "bash",
+          resources: ["git push"],
+        })
+      const hooks = Context.get(yield* Effect.scoped(locations.contextEffect(running)), PluginHooks.Service)
+      const gates = new Map<string, Deferred.Deferred<void>>([
+        ["per_slow", yield* Deferred.make<void>()],
+        [parentID, yield* Deferred.make<void>()],
+      ])
+      const started: string[] = []
+      const returned: string[] = []
+      yield* hooks.register("push", "send", (event) =>
+        Effect.gen(function* () {
+          started.push(event.id)
+          const gate = gates.get(event.id)
+          if (gate) yield* Deferred.await(gate)
+          returned.push(event.id)
+        }),
+      )
+
+      // A request answered while its hook runs, cleared by id.
+      yield* ask("per_slow")
+      yield* waitUntil(Effect.sync(() => started.includes("per_slow")))
+      yield* bus.publish(Permission.Event.Replied, {
+        sessionID: childID,
+        requestID: Permission.ID.make("per_slow"),
+        reply: "once",
+      })
+      yield* Deferred.succeed(gates.get("per_slow")!, undefined)
+      yield* waitUntil(Effect.sync(() => returned.includes("per_slow")))
+      yield* ask("per_1")
+      yield* waitUntil(Effect.sync(() => boxes.length === 1))
+
+      // A finished turn whose session is archived while its hook runs, cleared by session. The archive also clears per_1.
+      yield* step(parentID)
+      yield* bus.publish(SessionEvent.Execution.Succeeded, { sessionID: parentID })
+      yield* waitUntil(Effect.sync(() => started.includes(parentID)))
+      yield* bus.publish(SessionEvent.Archived, { sessionID: parentID })
+      yield* waitUntil(Effect.sync(() => boxes.length === 2))
+      yield* Deferred.succeed(gates.get(parentID)!, undefined)
+      yield* waitUntil(Effect.sync(() => returned.includes(parentID)))
+      yield* ask("per_2")
+      yield* waitUntil(Effect.sync(() => boxes.length === 3))
+
+      expect(boxes.map((box) => open(key, box)).map((item) => [item.type, item.id ?? item.ids[0]])).toEqual([
+        ["permission", "per_1"],
+        ["clear", "per_1"],
+        ["permission", "per_2"],
+      ])
+    }),
+  )
+
   it.live("sends a notification unchanged when its session's Location is not running", () =>
     Effect.gen(function* () {
       const bus = yield* Bus.Service

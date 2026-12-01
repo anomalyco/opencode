@@ -42,11 +42,28 @@ const layer = Layer.effectDiscard(
     // Permission requests each session is waiting on. An interrupted request gets no reply, so the end of the
     // session's execution clears its notification instead.
     const asking = new Map<Session.ID, Set<string>>()
+    // Notifications whose push hooks are still running. Nothing has been sent for them yet, so the sender can't clear
+    // them; a clear marks them instead, and a marked one isn't sent when its hook returns.
+    const hooking = new Set<{ readonly notification: PushSender.Notification; cleared: boolean }>()
+
+    const clear = Effect.fnUntraced(function* (ids: ReadonlyArray<string>, time: number) {
+      for (const entry of hooking) {
+        if (ids.includes(entry.notification.id)) entry.cleared = true
+      }
+      yield* sender.clear(ids, time)
+    })
+
+    const clearSession = Effect.fnUntraced(function* (sessionID: string, time: number) {
+      for (const entry of hooking) {
+        if (entry.notification.sessionID === sessionID) entry.cleared = true
+      }
+      yield* sender.clearSession(sessionID, time)
+    })
 
     // Lets the push hooks of the session's Location edit or drop the notification, when that Location is running, then
     // sends it. A hook runs on its own fiber, so a slow one doesn't hold up other notifications, and keeps the Location
-    // borrowed until it returns, like any other hook. Without one the send stays inline, so a clear that follows still
-    // finds what was sent.
+    // borrowed until it returns, like any other hook. A clear that comes while the hook runs stops the send. Without a
+    // hook the send stays inline, so a clear that follows still finds what was sent.
     const sendThroughHooks = Effect.fnUntraced(function* (
       location: Location.Ref,
       notification: PushSender.Notification,
@@ -62,10 +79,13 @@ const layer = Layer.effectDiscard(
         yield* Scope.close(borrow, Exit.void)
         return yield* sender.send(notification)
       }
+      const entry = { notification, cleared: false }
+      hooking.add(entry)
       yield* hooks.value.trigger("push", "send", { ...notification, skip: false }).pipe(
         Scope.use(borrow),
-        Effect.flatMap((event) => (event.skip ? Effect.void : sender.send(event))),
+        Effect.flatMap((event) => (event.skip || entry.cleared ? Effect.void : sender.send(event))),
         Effect.ignoreCause({ log: "Warn", message: "Failed to notify phones" }),
+        Effect.ensuring(Effect.sync(() => hooking.delete(entry))),
         Effect.forkIn(scope),
       )
     })
@@ -238,23 +258,23 @@ const layer = Layer.effectDiscard(
       ])
       .pipe(
         Stream.runForEach((event) => {
-          if (event.type === "session.archived") return sender.clearSession(event.data.sessionID, event.created)
+          if (event.type === "session.archived") return clearSession(event.data.sessionID, event.created)
           if (event.type === "session.deleted") {
             stepped.delete(event.data.sessionID)
             asking.delete(event.data.sessionID)
-            return sender.clearSession(event.data.sessionID, event.created)
+            return clearSession(event.data.sessionID, event.created)
           }
           if (event.type === "permission.replied") {
             asking.get(event.data.sessionID)?.delete(event.data.requestID)
-            return sender.clear([event.data.requestID], event.created)
+            return clear([event.data.requestID], event.created)
           }
           if (event.type === "session.viewed") {
             if (event.created - event.data.idle < viewedAfter) return Effect.void
-            return sender.clear([event.data.sessionID], event.created)
+            return clear([event.data.sessionID], event.created)
           }
-          if (event.type !== "session.inbox.enqueued") return sender.clear([event.data.id], event.created)
+          if (event.type !== "session.inbox.enqueued") return clear([event.data.id], event.created)
           if (event.data.item.type !== "user") return Effect.void
-          return sender.clear([event.data.sessionID], event.created)
+          return clear([event.data.sessionID], event.created)
         }),
         Effect.forkScoped({ startImmediately: true }),
       )
@@ -277,18 +297,16 @@ const layer = Layer.effectDiscard(
           const ran = stepped.delete(sessionID)
           const unanswered = Array.from(asking.get(sessionID) ?? [])
           asking.delete(sessionID)
-          if (event.type === "session.execution.interrupted") return sender.clear(unanswered, event.created)
-          if (event.type === "session.execution.succeeded" && !ran) return sender.clear(unanswered, event.created)
+          if (event.type === "session.execution.interrupted") return clear(unanswered, event.created)
+          if (event.type === "session.execution.succeeded" && !ran) return clear(unanswered, event.created)
           const outcome = event.type === "session.execution.succeeded" ? "succeeded" : "failed"
           const error = event.type === "session.execution.failed" ? event.data.error : undefined
-          return sender
-            .clear(unanswered, event.created)
-            .pipe(
-              Effect.andThen(
-                finished(sessionID, outcome, ran, event.created, SessionMessage.ID.fromEvent(event.id), error),
-              ),
-              Effect.ignoreCause({ log: "Warn", message: "Failed to notify phones" }),
-            )
+          return clear(unanswered, event.created).pipe(
+            Effect.andThen(
+              finished(sessionID, outcome, ran, event.created, SessionMessage.ID.fromEvent(event.id), error),
+            ),
+            Effect.ignoreCause({ log: "Warn", message: "Failed to notify phones" }),
+          )
         }),
         Effect.forkScoped({ startImmediately: true }),
       )

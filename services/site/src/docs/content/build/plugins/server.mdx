@@ -1808,9 +1808,8 @@ Push hooks follow these rules:
 - Only `title`, `body`, and `skip` can be changed. Set `skip` to `true` to not send the notification.
 - The hook runs before pause and notification level checks, so it can run for a notification no phone ends up receiving.
 - A hook that throws drops that notification.
-- Clearing a notification while its hook is still running does not cancel it. This happens when a request is
-  answered, or a finished turn is viewed or followed by a new prompt. A slow hook should check for that itself
-  and set `skip`.
+- A notification cleared while its hook is still running is not sent: its request was answered, its finished turn was
+  viewed or followed by a new prompt, or its session was archived or deleted.
 
 #### Reference
 
