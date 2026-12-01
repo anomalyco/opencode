@@ -58,9 +58,7 @@ export const ask = Effect.fnUntraced(function* (input: Input) {
   const previews = yield* permissionPreviews(toolName, toolInput, input.event.data.metadata, input.cwd).pipe(
     Effect.orElseSucceed((): Preview[] => []),
   )
-  const title = nested
-    ? (permissionTitle(input.event.data.action, nested, previews) ?? input.event.data.action)
-    : permissionTitle(toolName, toolInput, previews)
+  const title = permissionTitle(toolName, toolInput, previews)
   const toolCall = pendingToolCall({
     toolCallId: ACPChild.toolCallID(input.child, input.tool?.id ?? input.event.data.id),
     toolName,
@@ -79,7 +77,13 @@ export const ask = Effect.fnUntraced(function* (input: Input) {
         : nested
           ? {
               content: [
-                { type: "content" as const, content: { type: "text" as const, text: JSON.stringify(nested, null, 2) } },
+                {
+                  type: "content" as const,
+                  content: {
+                    type: "text" as const,
+                    text: `${input.event.data.action}\n${JSON.stringify(nested, null, 2)}`,
+                  },
+                },
               ],
             }
           : {}),

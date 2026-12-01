@@ -134,8 +134,14 @@ describe("acp permissions over the wire", () => {
         expect(acp.permissions[index]?.toolCall).toMatchObject({
           toolCallId: child ? "ses_child:outer_execute" : "outer_execute",
           name: "execute",
+          title: child ? "Explore" : "execute",
           rawInput: { code: "return await Promise.all(calls);" },
-          content: [{ type: "content", content: { type: "text", text: JSON.stringify(call.input, null, 2) } }],
+          content: [
+            {
+              type: "content",
+              content: { type: "text", text: `probe_echo_with_dot\n${JSON.stringify(call.input, null, 2)}` },
+            },
+          ],
           _meta: {
             "opencode/codemode-permission": {
               requestID: call.id,
@@ -145,7 +151,6 @@ describe("acp permissions over the wire", () => {
             },
           },
         })
-        expect(acp.permissions[index]?.toolCall.title).toContain("probe_echo_with_dot")
       }
       expect(decisions(acp)).toEqual([
         [calls[0].id, "once"],
