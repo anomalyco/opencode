@@ -2,26 +2,26 @@
   "generated_at": "2026-12-02",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "20cd1c12f2c4b2f57c96566fe83edf8b6cfd978f",
+  "upstream_head": "8f9c5ac79e0ffb4000be4c847fee08dc9876bad3",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "5d8d64076d",
-  "post_1114_commit_count": 1041,
-  "post_1114_in_ledger": 376,
-  "post_1114_skipped": 665,
+  "rune_desktop_head": "9183adc86a",
+  "post_1114_commit_count": 1043,
+  "post_1114_in_ledger": 377,
+  "post_1114_skipped": 666,
   "post_1114_skipped_breakdown": {
     "test-only": 46,
     "ci-bench-deps": 37,
     "docs-site-data": 114,
     "tui-only": 39,
     "cli-acp-only": 26,
-    "server-core-ai-codemode-internal": 403
+    "server-core-ai-codemode-internal": 404
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 397,
+  "total_ledger_rows": 398,
   "status_counts": {
     "have it": 291,
-    "not applicable": 104,
+    "not applicable": 105,
     "differs on purpose": 1,
     "partly": 1,
     "missing": 0
@@ -10132,6 +10132,31 @@
       "size": "XS",
       "status": "not applicable",
       "status_evidence": "Not applicable to Rune desktop: server-side mobile push notification plugin hook in packages/core/src/push/*, packages/plugin/src/{effect,promise}/push.ts, and packages/schema/src/push.ts only; zero app/ui/session-ui/gui-plugins/desktop changes.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-377",
+      "window": "post-1120",
+      "pr": 67461,
+      "sha": "8f9c5ac79e",
+      "title": "feat(plugin): let plugins send and clear phone notifications",
+      "merged": "2026-12-01",
+      "packages": [
+        "core",
+        "plugin"
+      ],
+      "main_files": [
+        "packages/plugin/src/effect/push.ts",
+        "packages/plugin/src/promise/push.ts",
+        "packages/core/src/plugin/host.ts",
+        "packages/core/src/push/sender.ts"
+      ],
+      "summary": "Adds experimental.push.send and experimental.push.clear to the server plugin SDK (@opencode/plugin) and packages/core push sender so server plugins can send and dismiss mobile push notifications directly.",
+      "size": "XS",
+      "status": "not applicable",
+      "status_evidence": "Not applicable to Rune desktop: server-side mobile push notification API in packages/core/src/{plugin/host,push/sender}.ts and packages/plugin/src/{effect,promise}/push.ts only; zero app/ui/session-ui/gui-plugins/desktop changes.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"

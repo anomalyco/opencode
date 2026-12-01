@@ -1,9 +1,9 @@
 # Upstream Sync Ledger: `anomalyco/opencode` -> `anomalyco/opencode-rune`
 
 - **Updated:** 2026-12-01
-- **Upstream `origin/dev` audited:** `f6e0c2d083` -> `20cd1c12f2` (**1041** post-14 Nov commits: **376** in ledger + **665** skipped) plus **15** pre-14 Nov carry-over rows (`3751be8138..f6e0c2d083`) and 6 owner-split sub-rows of `UP-095`.
-- **`opencode-rune` `origin/dev` checked:** `5d8d64076d`.
-- **Total ledger rows:** **397** - **291** have it, **104** not applicable, **1** differs on purpose, **1** partly, **0** missing.
+- **Upstream `origin/dev` audited:** `f6e0c2d083` -> `8f9c5ac79e` (**1043** post-14 Nov commits: **377** in ledger + **666** skipped) plus **15** pre-14 Nov carry-over rows (`3751be8138..f6e0c2d083`) and 6 owner-split sub-rows of `UP-095`.
+- **`opencode-rune` `origin/dev` checked:** `9183adc86a`.
+- **Total ledger rows:** **398** - **291** have it, **105** not applicable, **1** differs on purpose, **1** partly, **0** missing.
 - **Machine-readable twin:** `docs/upstream-sync/ledger.json` (generated together; identical rows).
 - **Status vs. Reviewed:** a row is **have it** only when its code is merged on `dev`; security-review tracking for browser rows lives in the separate **Reviewed** column.
 - **Open PR note column:** informational only (lists unmerged open PRs on `anomalyco/opencode-rune` that touch the same upstream PR; does not change row status).
@@ -443,3 +443,4 @@
 | UP-374 | #67543 (`ec1c269ff4`)<br>feat(session-ui): add execute details variants lab page | 2026-12-01 | **session-ui**<br>`packages/session-ui/src/tools/execute-details-variants.{lab.tsx,css}` | Standalone web Lab mockup page exploring ExecuteDetails variants (0 production files touched). | XS | **not applicable** | | Web Lab exploration page only; 0 production session-ui/app files touched. | none | none | UPSTREAM | |
 | UP-375 | #67565 (`544ff79bf1`)<br>fix(app): stop remembering every @-mention session search result | 2026-12-01 | **app**<br>`packages/app/src/composer/model.ts` | Keeps `@`-mention session search results in a local map instead of calling `data.session.remember` for every result, remembering only on selection. | XS | **have it** | `features/mentions/src/{lib,badge,refs}.rs` | Satisfied by construction: `features/mentions/src/lib.rs:568-577` stores search results strictly in local `Mentions.found` without touching `App.sessions`; `push_session_info` runs only on `open_mentioned` (`badge.rs:47-59`). [verified-hunks] | none | none | UPSTREAM | |
 | UP-376 | #67460 (`20cd1c12f2`)<br>feat(plugin): let plugins edit or drop phone notifications | 2026-12-01 | **core, plugin, schema**<br>`packages/plugin/src/{effect,promise}/push.ts`, `packages/core/src/push/*` | Adds server plugin SDK `experimental.push.hook('send')` so server plugins can edit or skip mobile push notifications. | XS | **not applicable** | | Server-side mobile push plugin hook only; zero app/ui/session-ui/gui-plugins/desktop changes. | none | none | UPSTREAM | |
+| UP-377 | #67461 (`8f9c5ac79e`)<br>feat(plugin): let plugins send and clear phone notifications | 2026-12-01 | **core, plugin**<br>`packages/plugin/src/{effect,promise}/push.ts`, `packages/core/src/{plugin/host,push/sender}.ts` | Adds server plugin SDK `experimental.push.send` and `experimental.push.clear` for mobile push notifications. | XS | **not applicable** | | Server-side mobile push plugin API only; zero app/ui/session-ui/gui-plugins/desktop changes. | none | none | UPSTREAM | |
