@@ -1539,7 +1539,7 @@ return plugin.defineWindow(function(ctx)
             local sid = props.sessionId
             local pane = props.pane
             local width = props.width or 480
-            return panel.newTabRecent(env, view, width, function(url: string)
+            return panel.newTabRecent(env, view, sid, width, function(url: string)
                 openFromNewTab(sid, pane, url)
             end)
         end,

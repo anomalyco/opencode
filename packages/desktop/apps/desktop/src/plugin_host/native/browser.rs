@@ -30,9 +30,13 @@ mod extensions;
 #[cfg(not(target_arch = "wasm32"))]
 mod devtools;
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod github_pr;
+#[cfg(not(target_arch = "wasm32"))]
 mod history;
 #[cfg(not(target_arch = "wasm32"))]
 mod scope;
+#[cfg(not(target_arch = "wasm32"))]
+mod session_links;
 #[cfg(not(target_arch = "wasm32"))]
 mod viewport;
 #[cfg(target_arch = "wasm32")]
@@ -219,6 +223,7 @@ pub fn build(lua: &Lua, vmx: &std::rc::Rc<Vmx>, t: &Table) -> mlua::Result<()> {
     })?;
     chrome::service_methods(lua, t)?;
     history::service_methods(lua, vmx, t)?;
+    session_links::service_methods(lua, vmx, t)?;
     cookies::service_methods(lua, vmx, t)?;
     extensions::service_methods(lua, vmx, t)?;
     let raw: Function = vmx.asyncs.raw_get("Browser.OpenAsync")?;
@@ -615,6 +620,7 @@ pub fn version(app: &App) -> u64 {
     app.workspace_panes.browser.app_icons.finished().hash(&mut h);
     app.workspace_panes.browser.app_icons.sources.generation().hash(&mut h);
     app.workspace_panes.browser.cookies.counted().hash(&mut h);
+    github_pr::generation().hash(&mut h);
     for t in app.workspace_panes.browser.host.tabs().iter().filter(|t| !super::embeds::is_embed_tab(app, t.id)) {
         if let Some(d) = &t.device { (&d.preset, d.width, d.height, d.scale.map(f32::to_bits)).hash(&mut h); }
         (t.id, &t.url, &t.title, t.loading, t.can_go_back, t.can_go_forward, t.zoom.to_bits(), t.inspecting, &t.load_error, &t.favicon, &t.refusal, t.rejected).hash(&mut h);

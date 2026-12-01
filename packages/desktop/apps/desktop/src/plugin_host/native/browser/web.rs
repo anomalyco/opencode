@@ -57,6 +57,11 @@ pub fn build(lua: &Lua, vmx: &std::rc::Rc<Vmx>, t: &Table) -> mlua::Result<()> {
         cx::read(Dep::Browser);
         Ok(false)
     })?;
+    method(lua, t, "SessionLinks", |lua, (_sid, _visits): (String, Option<Value>)| {
+        cx::read(Dep::Browser);
+        lua.create_table()
+    })?;
+    method(lua, t, "SessionLinkKey", |_, url: String| Ok(url))?;
     method(lua, t, "Engine", |lua, ()| {
         cx::read(Dep::Browser);
         mlua::IntoLua::into_lua(

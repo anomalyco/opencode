@@ -332,6 +332,68 @@ fn scene_side_new_tab(s: &mut App) {
     s.open_side_new_tab(SessionPane::Side);
 }
 
+/// Headless verification scene for `opencode#67580`: side panel New tab page with "From this
+/// session" links (4 GitHub PRs showing open/draft/merged/closed status icons & live titles, a
+/// Console artifact link with Console logo, a normalized 0.0.0.0 -> localhost link, and a preview
+/// link) plus deduplicated "Recent" visits below.
+fn scene_browser_new_tab_links(s: &mut App) {
+    use opencode_kit::model::{Assistant, Message, Part};
+    crate::stories::scenes::open_scene(s);
+    s.finish_stream();
+    *s.kernel.slots.get_mut(&crate::panels::SIDE) = Default::default();
+    s.workspace_panes.browser = Default::default();
+    s.workspace_panes.browser.host.set_mock_status(EngineStatus::Ready);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use crate::plugin_host::native::browser::github_pr::{PullRequestInfo, PullRequestStatus, seed_fixture};
+        seed_fixture(
+            "https://github.com/anomalyco/opencode/pull/67580",
+            PullRequestInfo { status: PullRequestStatus::Open, title: Some("Show session links and PR status on New tab".into()) },
+        );
+        seed_fixture(
+            "https://github.com/anomalyco/opencode/pull/67581",
+            PullRequestInfo { status: PullRequestStatus::Draft, title: Some("WIP browser link grouping".into()) },
+        );
+        seed_fixture(
+            "https://github.com/anomalyco/opencode/pull/67542",
+            PullRequestInfo { status: PullRequestStatus::Merged, title: Some("Ignore Stop right after a Send click".into()) },
+        );
+        seed_fixture(
+            "https://github.com/anomalyco/opencode/pull/67100",
+            PullRequestInfo { status: PullRequestStatus::Closed, title: Some("Deprecated tab switcher prototype".into()) },
+        );
+    }
+    if let Some(sid) = s.active_session_id().map(str::to_owned)
+        && let Some(t) = s.transcripts.get_mut(&sid)
+    {
+        t.messages.push(Message::Assistant(Assistant {
+            id: "msg_bntl_a1".into(),
+            completed: Some(1),
+            parts: vec![Part::Text {
+                text: [
+                    "Here are the session links:",
+                    "- https://github.com/anomalyco/opencode/pull/67580",
+                    "- https://github.com/anomalyco/opencode/pull/67581",
+                    "- https://github.com/anomalyco/opencode/pull/67542",
+                    "- https://github.com/anomalyco/opencode/pull/67100",
+                    "- [Design doc](https://opncd.ai/s/abc123)",
+                    "- http://0.0.0.0:3000/dashboard",
+                    "- https://pr-42.opencode-preview.vercel.app",
+                ].join("\n"),
+            }],
+            ..Default::default()
+        }));
+    }
+    crate::plugin_host::stores::set(
+        "plugin.browser",
+        "history",
+        r#"{"visits":[{"url":"http://localhost:3000/dashboard","title":"Local Dashboard"},{"url":"https://docs.rs/rune","title":"rune - Rust"}]}"#.into(),
+    );
+    crate::plugin_host::services::store::store_changed("browser", "history");
+    s.open_side_new_tab(SessionPane::Side);
+}
+
 rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("side-new-tab", scene_side_new_tab),
+    ("browser-new-tab-links", scene_browser_new_tab_links),
 ]);
