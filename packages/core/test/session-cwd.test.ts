@@ -1,7 +1,9 @@
 import { describe, expect } from "bun:test"
+import { posix } from "node:path"
 import { eq } from "drizzle-orm"
-import { Effect, Fiber, Layer } from "effect"
-import type { ChildProcess } from "effect/process"
+import { Effect, Fiber, Layer, Sink, Stream } from "effect"
+import { type ChildProcess, ChildProcessSpawner } from "effect/process"
+import { ExitCode, makeHandle, ProcessId } from "effect/process/ChildProcessSpawner"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
@@ -227,7 +229,7 @@ interface Fixture {
   readonly processes: ChildProcess.Command[]
 }
 
-const graph = (fixture: Fixture, realPermissions = false) =>
+const graph = (fixture: Fixture, realPermissions = false, replacements: LayerNode.Replacements = []) =>
   AppNodeBuilder.build(
     LayerNode.group([
       Agent.node,
@@ -282,6 +284,7 @@ const graph = (fixture: Fixture, realPermissions = false) =>
       Session.node.replace(Layer.mock(Session.Service, { revert })),
       Config.node.replace(Config.testLayer()),
       Global.node.replace(tempGlobalLayer),
+      ...replacements,
     ],
   )
 
@@ -485,3 +488,130 @@ on.live("fails loudly instead of falling back to local when a session's cwd mach
     }).pipe(Effect.provide(graph(tools)))
   }),
 )
+
+describe("machines a host gives a workspace sandbox", () => {
+  const wrk = Workspace.ID.make("wrk_sandbox")
+  // A sandbox Location in memory, and the machines its host gave it, if any.
+  const inSandbox = (sandbox: Environment.Interface, drivers?: Record<string, Environment.Driver>) => [
+    Location.node.replace(
+      Layer.succeed(
+        Location.Service,
+        Location.Service.of(location({ directory: AbsolutePath.make("/workspace"), workspaceID: wrk })),
+      ),
+    ),
+    Environment.node.replace(Layer.succeed(Environment.Service, sandbox)),
+    ...(drivers ? [Machines.node.replace(Machines.fixed(drivers))] : []),
+  ]
+  // gpu's files in memory, and its commands recorded instead of run.
+  const gpu = (spawns: ChildProcess.Command[]) => ({
+    ...Environment.makeMemoryDriver(),
+    options: { path: posix, shell: "sh" },
+    spawner: ChildProcessSpawner.make((command) =>
+      Effect.sync(() => {
+        spawns.push(command)
+        return makeHandle({
+          pid: ProcessId(1),
+          exitCode: Effect.succeed(ExitCode(0)),
+          isRunning: Effect.succeed(false),
+          kill: () => Effect.void,
+          stdin: Sink.drain,
+          stdout: Stream.empty,
+          stderr: Stream.empty,
+          all: Stream.empty,
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+          unref: Effect.succeed(Effect.void),
+        })
+      }),
+    ),
+  })
+  const sandboxFile = (sandbox: Environment.Interface, file: string, content: string) =>
+    Effect.gen(function* () {
+      yield* sandbox.files.mkdir(posix.dirname(file))
+      yield* sandbox.files.write(file, bytes(content))
+    })
+
+  on.live("reads and runs on a given machine by name, while local: and other sandboxes stay sandbox paths", () =>
+    withTempDir((tmp) => {
+      const tools = fixture(tmp.path)
+      const spawns: ChildProcess.Command[] = []
+      const sandbox = Environment.workspace(wrk, Environment.makeMemoryDriver())
+      return Effect.gen(function* () {
+        yield* withSessionRow(tmp.path)
+        const machines = yield* Machines.Service
+        yield* sandboxFile(yield* machines.get(gpuCwd.environment.id), "/work/a.txt", "on gpu\n")
+        yield* sandboxFile(sandbox, "/workspace/local:/etc/passwd", "in sandbox\n")
+        yield* sandboxFile(sandbox, "/workspace/wrk_other:/x", "in sandbox too\n")
+        yield* sandboxFile(sandbox, "/workspace/local:notes", "relative in sandbox\n")
+        yield* sandboxFile(sandbox, "/workspace/Build:/x", "typo in sandbox\n")
+        const registry = yield* Tool.Service
+        const read = (path: string) => executeTool(registry, call("read", { path }))
+
+        expect(yield* read("gpu:/work/a.txt")).toMatchObject({ status: "completed", output: { content: "on gpu\n" } })
+        expect(yield* read("local:/etc/passwd")).toMatchObject({ output: { content: "in sandbox\n" } })
+        expect(yield* read("wrk_other:/x")).toMatchObject({ output: { content: "in sandbox too\n" } })
+        expect(yield* read("local:notes")).toMatchObject({ output: { content: "relative in sandbox\n" } })
+        expect(yield* read("Build:/x")).toMatchObject({ output: { content: "typo in sandbox\n" } })
+        expect(yield* read("ghost:/etc/hosts")).toMatchObject({ status: "error" })
+
+        const shell = (workdir: string) => executeTool(registry, call("shell", { command: "pwd", workdir }))
+        expect(yield* shell("gpu:/work")).toMatchObject({ status: "completed" })
+        expect(spawns).toEqual([expect.objectContaining({ options: expect.objectContaining({ cwd: "/work" }) })])
+        expect(yield* shell("local:/")).toMatchObject({ status: "error" })
+        expect(spawns).toHaveLength(1)
+      }).pipe(Effect.provide(graph(tools, false, inSandbox(sandbox, { gpu: gpu(spawns) }))))
+    }),
+  )
+
+  on.live("honors a stored cwd on a given machine, and not on local or another sandbox", () =>
+    withTempDir((tmp) => {
+      const tools = fixture(tmp.path)
+      const spawns: ChildProcess.Command[] = []
+      const sandbox = Environment.workspace(wrk, Environment.makeMemoryDriver())
+      return Effect.gen(function* () {
+        const session = yield* withSessionRow(tmp.path, gpuCwd)
+        const machines = yield* Machines.Service
+        yield* sandboxFile(yield* machines.get(gpuCwd.environment.id), "/work/app/a.txt", "on gpu\n")
+        const registry = yield* Tool.Service
+        const cwd = yield* currentCwd(session)
+        expect(cwd).toMatchObject({ absolute: "/work/app", environment: { id: "gpu" } })
+        const run = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+          effect.pipe(Effect.provideService(Environment.CurrentWorkingDirectory, cwd))
+
+        expect(yield* run(executeTool(registry, call("read", { path: "a.txt" })))).toMatchObject({
+          output: { content: "on gpu\n" },
+        })
+        expect(yield* run(executeTool(registry, call("shell", { command: "pwd" })))).toMatchObject({
+          status: "completed",
+        })
+        expect(spawns).toEqual([expect.objectContaining({ options: expect.objectContaining({ cwd: "/work/app" }) })])
+
+        const db = (yield* Database.Service).db
+        for (const id of [Environment.localID, Environment.ID.make("wrk_other")]) {
+          yield* SessionCwd.write(db, session.id, { absolute: AbsolutePath.make("/"), environment: { id } })
+          expect(yield* currentCwd(session)).toBeUndefined()
+        }
+      }).pipe(Effect.provide(graph(tools, false, inSandbox(sandbox, { gpu: gpu(spawns) }))))
+    }),
+  )
+
+  on.live("keeps a sandbox off the server's paired machines when its host gave it none", () =>
+    withTempDir((tmp) => {
+      const tools = fixture(tmp.path)
+      const sandbox = Environment.workspace(wrk, Environment.makeMemoryDriver())
+      return Effect.gen(function* () {
+        const session = yield* withSessionRow(tmp.path, gpuCwd)
+        const machines = yield* Machines.Service
+        const { id } = yield* connected(machines, "gpu")
+        yield* sandboxFile(yield* machines.get(id), "/work/a.txt", "on gpu\n")
+        yield* sandboxFile(sandbox, "/workspace/gpu:/work/a.txt", "in sandbox\n")
+        const registry = yield* Tool.Service
+
+        expect(yield* currentCwd(session)).toBeUndefined()
+        expect(yield* executeTool(registry, call("read", { path: "gpu:/work/a.txt" }))).toMatchObject({
+          output: { content: "in sandbox\n" },
+        })
+      }).pipe(Effect.provide(graph(tools, false, inSandbox(sandbox))))
+    }),
+  )
+})

@@ -71,7 +71,8 @@ const layer = Layer.effect(
 
     return Service.of({
       load: Effect.fn("MachineInstructions.load")(function* () {
-        const enabled = environment.id === Environment.localID && (yield* flags.enabled("machines"))
+        const enabled =
+          (environment.id === Environment.localID || machines.fixed === true) && (yield* flags.enabled("machines"))
         const entries = enabled
           ? (yield* machines.list())
               .map(

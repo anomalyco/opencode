@@ -10,6 +10,7 @@ import { Environment } from "./environment/index.js"
 import { EnvironmentPath } from "./environment/path.js"
 import { Flag } from "./flag.js"
 import { Location } from "./location.js"
+import { Machines } from "./machine/machines.js"
 import { Permission } from "./permission.js"
 import { Project } from "./project.js"
 import { AbsolutePath } from "./schema.js"
@@ -133,6 +134,7 @@ const layer = Layer.effect(
     const permission = yield* Permission.Service
     const flags = yield* Flag.Service
     const environments = yield* Environments.Service
+    const machines = yield* Machines.Service
     // Checks `id === Environment.localID` rather than `environment.local` so bare server Locations on runtimes without
     // a host OS (such as workerd) can still address remote workspaces and paired machines, while sandboxed workspace
     // Locations (`wrk_...`) stay confined to their own environment.
@@ -156,10 +158,12 @@ const layer = Layer.effect(
     ) {
       // Only text the model typed on the server's own Location can address another environment: a sandboxed workspace
       // Location stays confined to its own environment and cannot escape to `local:/...`, paired machines, or other
-      // sandboxes. Text derived from a target is always a plain path in that target's environment.
-      const crossEnvironment = enabled && isServerLocation
+      // sandboxes, except to the machines its host gave it. Text derived from a target is always a plain path in that
+      // target's environment.
+      const crossEnvironment = enabled && (isServerLocation || machines.fixed === true)
+      // In a sandbox only a machine name is a prefix, so `local:`, `wrk_…:` and typos stay plain paths there.
       const parsed =
-        !base && crossEnvironment
+        !base && crossEnvironment && (isServerLocation || Schema.is(Machines.Name)(text.split(":", 1)[0]))
           ? yield* EnvironmentPath.typed(text, environments.has).pipe(
               Effect.catchTag("Machine.NotAbsolute", (cause) =>
                 Effect.flatMap(environments.get(cause.machine), (known) =>
@@ -391,5 +395,5 @@ const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Environment.node, Environments.node, Flag.node, Location.node, Permission.node],
+  deps: [Environment.node, Environments.node, Flag.node, Location.node, Machines.node, Permission.node],
 })

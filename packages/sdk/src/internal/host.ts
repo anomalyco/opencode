@@ -1,6 +1,8 @@
 export * as EmbeddedHost from "./host"
 
+import type { EnvironmentDriver } from "@opencode/core/environment/driver"
 import { Instance } from "@opencode/core/instance/service"
+import { Machines } from "@opencode/core/machine/machines"
 import { SdkPlugins } from "@opencode/core/plugin/sdk"
 import type { Plugin } from "@opencode/plugin/effect/plugin"
 import { Session } from "@opencode/core/session"
@@ -24,6 +26,11 @@ export interface CreateOptions<R = never> extends AppOptions {
    * `WorkspaceDriver.make` from `@opencode/sdk/effect`.
    */
   readonly workspaceProviders?: Readonly<Record<string, WorkspaceDriver.Interface>>
+  /**
+   * Machines the host already reaches, by name, such as through its own link to each worker: the only machines a path
+   * can name (`gpu:~/src`), from a workspace Location too. Needs the `machines` flag.
+   */
+  readonly machines?: Readonly<Record<string, EnvironmentDriver.Driver>>
   readonly instances?: SdkInstances.Options<R>
   /**
    * @deprecated An HTTP listener option: the embedded host serves no browser, so nothing reads the allowlist but the
@@ -62,13 +69,14 @@ export const create = Effect.fn("EmbeddedHost.create")(function* <R = never>(
   options: CreateOptions<R> = {},
   embed: EmbedOptions = {},
 ) {
-  const { log, plugins, workspaceProviders, instances, ...server } = options
+  const { log, plugins, workspaceProviders, machines, instances, ...server } = options
   const selector = instances ? SdkInstances.provide(instances, yield* Effect.context<R>()) : undefined
   // The runtime builds on its own root fiber, so the host never inherits the caller's services, clock or trace.
   const overrides = [
     ...(selector ? [Instance.node.replace(SdkInstances.node(selector))] : []),
     ...(embed.overrides ?? []),
     ...(workspaceProviders ? [WorkspaceDriver.node.replace(WorkspaceDriver.registryNode(workspaceProviders))] : []),
+    ...(machines ? [Machines.node.replace(Machines.fixed(machines))] : []),
   ]
   const routes = embed.profile
     ? embed.profile.routes(overrides)

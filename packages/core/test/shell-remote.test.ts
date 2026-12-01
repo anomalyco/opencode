@@ -3,6 +3,7 @@ import { stat } from "node:fs/promises"
 import path from "node:path"
 import {
   Cause,
+  Context,
   Deferred,
   Duration,
   Effect,
@@ -203,7 +204,48 @@ const shellLayer = (extra: LayerNode.Replacements = []) =>
     ...extra,
   ])
 
+/** A service the code that creates a command provides, which a target's driver reads, as an embedder's per-call state. */
+const CallerState = Context.Reference<string | undefined>("test/ShellRemote.CallerState", {
+  defaultValue: () => undefined,
+})
+
 describe("Shell unified lifecycle and remote output capture", () => {
+  it.live("gives the target's spawn and the capture's writes the context of the call that created the command", () =>
+    Effect.gen(function* () {
+      const seen: Array<{ readonly op: string; readonly caller: string | undefined }> = []
+      // Over the 128 KiB tail, so the capture spills to the target too.
+      const chunks = Array.from({ length: 40 }, () => Buffer.from("b".repeat(16_383) + "\n"))
+      const remote = makeRemoteEnv("pro", { chunks })
+      const record = (op: string) =>
+        Effect.gen(function* () {
+          seen.push({ op, caller: yield* CallerState })
+        })
+      const env: Environment.Interface = {
+        ...remote.env,
+        spawner: ChildProcessSpawner.make((command) =>
+          record("spawn").pipe(Effect.andThen(remote.env.spawner.spawn(command))),
+        ),
+        files: {
+          ...remote.env.files,
+          write: (file, bytes) => record("write").pipe(Effect.andThen(remote.env.files.write(file, bytes))),
+          append: (file, bytes) => record("append").pipe(Effect.andThen(remote.env.files.append(file, bytes))),
+        },
+      }
+
+      yield* Effect.gen(function* () {
+        const shell = yield* Shell.Service
+        const info = yield* shell
+          .create({ command: "big-build", cwd: "/repo", timeout: 0, environment: env })
+          .pipe(Effect.provideService(CallerState, "call_1"))
+        yield* shell.result(info)
+      }).pipe(Effect.provide(shellLayer()))
+
+      expect(seen.map((entry) => entry.op)).toContain("spawn")
+      expect(seen.map((entry) => entry.op)).toContain("append")
+      expect(seen.filter((entry) => entry.caller !== "call_1")).toEqual([])
+    }),
+  )
+
   it.effect("escalates timeout SIGTERM to SIGKILL on spawned processes via unified lifecycle", () =>
     Effect.gen(function* () {
       const signals: string[] = []
@@ -279,7 +321,9 @@ describe("Shell unified lifecycle and remote output capture", () => {
           expect(res.info.status).toBe("exited")
           expect(res.info.exit).toBe(0)
           expect(res.capture?.truncated).toBe(true)
-          expect(res.capture?.output).toContain(`\n\n[lines 26-615 of 640 cut (590 KB); full output saved to ${info.file}]\n\n`)
+          expect(res.capture?.output).toContain(
+            `\n\n[lines 26-615 of 640 cut (590 KB); full output saved to ${info.file}]\n\n`,
+          )
 
           // Streaming used chunked write + append (bounded chunks, never buffering the whole 640 KiB before writing).
           const writeOps = writes.filter((w) => w.op === "write")
