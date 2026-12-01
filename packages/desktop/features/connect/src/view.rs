@@ -22,11 +22,16 @@ const DESCRIPTION: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.
 /// The list's group labels: 12 on 18 at 440, tracking 0.05, faint.
 const GROUP: TextStyle = TextStyle::new(12.0, 440.0).lh(18.0).tracking(0.05);
 
-/// The integrations the list offers, in the TUI's groups: connected first by name, then the
-/// popular ones in their order, then the rest by name. MCP sign-ins live in the MCPs dialog.
+/// The integrations the list offers, in the TUI's groups: connected first (popular order, then
+/// alphabetical), then the remaining popular ones in their order, then the rest by name. MCP
+/// sign-ins live in the MCPs dialog (`providers/connect/dialog.tsx:288,316`, `opencode#66897`).
 /// Go is listed only with a saved Go key, before OpenCode (`providers/connect/dialog.tsx`, `#65466`).
 // `packages/app/src/providers/catalog/order.ts` (`opencode#66736`).
 const POPULAR: [&str; 9] = ["opencode-go", "opencode", "openai", "anthropic", "claude-agent", "github-copilot", "google", "openrouter", "vercel"];
+
+fn popular_rank(id: &str) -> usize {
+    POPULAR.iter().position(|&p| p == id).unwrap_or(POPULAR.len())
+}
 
 /// Muted note beside OpenCode Go while unconnected (`providerNote`, `#65466`).
 fn provider_note(id: &str) -> Option<&'static str> {
@@ -63,7 +68,12 @@ pub fn groups(host: &dyn ConnectHost) -> Vec<(&'static str, Vec<Row>)> {
         .collect();
     let connected = |r: &Row| r.account.is_some();
     let (mut connected_rows, rest): (Vec<Row>, Vec<Row>) = rows.into_iter().partition(connected);
-    connected_rows.sort_by(|a, b| rune::text::compare_names(&a.name, &b.name));
+    // Popular providers keep their Popular order; the rest are alphabetical after them (opencode#66897).
+    connected_rows.sort_by(|a, b| {
+        popular_rank(&a.id)
+            .cmp(&popular_rank(&b.id))
+            .then_with(|| rune::text::compare_names(&a.name, &b.name))
+    });
     let (mut popular, mut services): (Vec<Row>, Vec<Row>) = rest.into_iter().partition(|r| POPULAR.contains(&r.id.as_str()));
     popular.sort_by_key(|r| POPULAR.iter().position(|p| *p == r.id));
     services.sort_by(|a, b| rune::text::compare_names(&a.name, &b.name));
