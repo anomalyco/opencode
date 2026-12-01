@@ -1,9 +1,9 @@
 # Upstream Sync Ledger: `anomalyco/opencode` -> `anomalyco/opencode-rune`
 
 - **Updated:** 2026-12-01
-- **Upstream `origin/dev` audited:** `f6e0c2d083` -> `e9eccb881c` (**1001** post-14 Nov commits: **361** in ledger + **640** skipped) plus **15** pre-14 Nov carry-over rows (`3751be8138..f6e0c2d083`) and 6 owner-split sub-rows of `UP-095`.
-- **`opencode-rune` `origin/dev` checked:** `328e9f82e9`.
-- **Total ledger rows:** **382** - **281** have it, **99** not applicable, **1** differs on purpose, **1** partly, **0** missing.
+- **Upstream `origin/dev` audited:** `f6e0c2d083` -> `cc49110454` (**1005** post-14 Nov commits: **363** in ledger + **642** skipped) plus **15** pre-14 Nov carry-over rows (`3751be8138..f6e0c2d083`) and 6 owner-split sub-rows of `UP-095`.
+- **`opencode-rune` `origin/dev` checked:** `51dffc2c0b`.
+- **Total ledger rows:** **384** - **281** have it, **100** not applicable, **1** differs on purpose, **1** partly, **1** missing.
 - **Machine-readable twin:** `docs/upstream-sync/ledger.json` (generated together; identical rows).
 - **Status vs. Reviewed:** a row is **have it** only when its code is merged on `dev`; security-review tracking for browser rows lives in the separate **Reviewed** column.
 - **Open PR note column:** informational only (lists unmerged open PRs on `anomalyco/opencode-rune` that touch the same upstream PR; does not change row status).
@@ -27,8 +27,8 @@
 | **SCREENS-A** | 0 | 0 | 0 | _done_ |
 | **SCREENS-B** | 0 | 0 | 0 | _done_ |
 | **UPDATER** | 0 | 0 | 0 | _done_ |
-| **UPSTREAM** | 0 | 0 | 0 | _done_ |
-| **Total** | **0** | **1** | **1** | |
+| **UPSTREAM** | 1 | 0 | 1 | `UP-363` |
+| **Total** | **1** | **1** | **2** | |
 
 ## Browser Security Review Status (Tracked Separately in `Reviewed` Column)
 
@@ -428,3 +428,5 @@
 | UP-359 | #67428 (`cf64dc5da4`)<br>fix(session-ui): count a stepless script only when its group has nothing else | 2026-11-30 | **session-ui**<br>`packages/session-ui/src/timeline/facts.ts`, `packages/session-ui/src/timeline-next/tools/activity-label.ts`, `packages/session-ui/src/tools/context-group-label.ts` | Drops fallback self-counts for stepless execute scripts whenever anything else in the activity group counts (excluding their own file changes). | XS | **have it** | `crates/session-view/src/activity/label.rs` | Merged in #1925 (dev 921041c12c, CI run 46545314820 green; Linux arm64 skipped): ports withoutFallbacks to activity/label.rs so stepless execute scripts count only when nothing else in the group counts. | UP-258 | none | UPSTREAM | #1925 |
 | UP-360 | #67407 (`cbc97db33d`)<br>feat(simulation): per-surface frontend protocol (core + terminal + image modules) | 2026-11-30 | **simulation, protocol, cli-rs**<br>`packages/protocol/src/simulation{,/image,/terminal}.ts`, `packages/simulation/src/frontend/server.ts`, `packages/cli-rs/crates/drive/src/protocol.rs` | Splits the internal simulation test-harness frontend protocol into core, terminal, and image modules. | XS | **not applicable** |  | Not applicable to Rune desktop: internal simulation harness protocol under packages/protocol/src/simulation*, packages/simulation/*, and packages/cli-rs/* only (0 app/ui/session-ui/desktop/client hunks). | none | none | UPSTREAM |  |
 | UP-361 | #67434 (`3ce0e3bcce`)<br>feat(session-ui): keep Code Mode scripts one flat Execute block in New timeline with full_codemode | 2026-11-30 | **session-ui**<br>`packages/session-ui/src/timeline-next/{codemode.ts,projection.ts,row.tsx,timeline-next.css,tools/tool-display.tsx}`, `packages/session-ui/src/timeline/script-output.ts` | Keeps Code Mode scripts as one flat Execute block with ScriptOutputPlacement when full_codemode is on; flattens into calls only when full_codemode is off. | M | **have it** | `crates/session-view/src/turns/{codemode,mod}.rs`, `crates/session-view/src/tools/{execute,mod,script}.rs`, `crates/session-view/src/timeline/rhythm.rs` | Merged in #1941 (dev 432454d168, CI run 46559388707 green; Linux arm64 skipped): flat Execute block under full_codemode, stopped->completed override, script_output_for_{steps,blocks} changesAfter, and --execute-line-trim spacing. | UP-354 | none | UPSTREAM | #1941 |
+| UP-362 | #67016 (`6b05ffaad2`)<br>feat(core): experimental blob API | 2026-12-01 | **core, server, protocol, client, cli-rs**<br>`packages/core/src/blob-store.ts`, `packages/server/src/handlers/blob.ts`, `packages/protocol/src/groups/blob.ts`, `packages/client/src/{effect,promise}/generated/*` | Server-side experimental blob storage API and regenerated OpenAPI/client/cli-rs bindings. | XS | **not applicable** |  | Not applicable to Rune desktop: server-side blob store and generated bindings only (0 app/ui/session-ui/desktop hunks). | none | none | UPSTREAM |  |
+| UP-363 | #66897 (`f43da2c5ca`)<br>fix(app): keep popular order among connected integrations | 2026-12-01 | **app**<br>`packages/app/src/providers/connect/dialog.tsx` | Sorts connected integrations in the Connect dialog by Popular order first, then alphabetically. | XS | **missing** | `features/connect/src/view.rs` | Open PR #1956 ports popular_rank sorting to connected_rows in features/connect/src/view.rs; awaiting CI and merge. | none | none | UPSTREAM | open PR #1956 |
