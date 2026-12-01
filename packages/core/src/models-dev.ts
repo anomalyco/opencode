@@ -1142,11 +1142,6 @@ export const layer = (options?: Options) =>
         return state.monolith ?? (yield* readKV(monolithKey, Schema.decodeUnknownOption(MonolithCache), monolithMetaKey))?.body
       })
 
-      const hasMonolithCache = Effect.fnUntraced(function* () {
-        if (state.monolith || state.monolithMeta) return true
-        return useKV && ((yield* kv.get(monolithMetaKey)) !== undefined || (yield* kv.get(monolithKey)) !== undefined)
-      })
-
       const loadShard = Effect.fnUntraced(function* (id: string) {
         const cached = state.shards.get(id)
         if (cached) return cached
@@ -1281,7 +1276,6 @@ export const layer = (options?: Options) =>
       })
 
       const populate = Effect.fn("ModelsDev.populate")(function* (speeds: boolean): Effect.fn.Return<readonly Snapshot[]> {
-        eagerUsed = true
         if (options?.file) {
           const fromFile = yield* fs.readJson(options.file).pipe(
             Effect.flatMap(Schema.decodeUnknownEffect(Catalog)),
@@ -1306,13 +1300,17 @@ export const layer = (options?: Options) =>
         Effect.cachedInvalidateWithTTL(populate(speeds), Duration.infinity),
       )
       invalidateCaches = Effect.forEach(caches, ([, invalidate]) => invalidate, { discard: true })
-      const get = (speeds = false) => caches[Number(speeds)][0]
+      const get = (speeds = false) =>
+        Effect.suspend(() => {
+          eagerUsed = true
+          return caches[Number(speeds)][0]
+        })
 
       const headers = Effect.fn("ModelsDev.headers")(function* (speeds = false) {
-        if (options?.file || monolithMirror || (yield* hasMonolithCache())) return toHeaders(yield* get(speeds))
+        if (options?.file || monolithMirror || eagerUsed) return toHeaders(yield* caches[Number(speeds)][0])
         const existing = yield* loadIndex()
         if (!existing && options?.snapshot === false && fetch) yield* refresh(false)
-        if (monolithMirror || (yield* hasMonolithCache())) return toHeaders(yield* get(speeds))
+        if (monolithMirror || eagerUsed) return toHeaders(yield* caches[Number(speeds)][0])
         return yield* buildHeaders()
       })
 

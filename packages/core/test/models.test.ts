@@ -1518,14 +1518,18 @@ describe("ModelsDev Service", () => {
       const anthropicID = Provider.ID.make("anthropic")
       const deepinfraID = Provider.ID.make("deepinfra")
 
+      // Upgraded install starts with a leftover v4 row; sparse headers()/models()/refresh() must still migrate to v5 and drop v4.
+      writeCache(cache, fixture)
       yield* Effect.gen(function* () {
         const svc = yield* ModelsDev.Service
+        yield* svc.headers!(false)
         yield* svc.models!(new Set([anthropicID]), false)
         yield* svc.refresh(true)
         expect((yield* Ref.get(state)).calls.map((c) => new URL(c.url).pathname)).toEqual([
           "/experimental/v2.0/index.json",
           "/experimental/v2.0/providers/anthropic.json",
         ])
+        expect(cache.values.has(cacheKey)).toBe(false)
         expect(cache.values.has("models-dev:v5:provider:deepinfra")).toBe(false)
 
         yield* Ref.update(state, (s) => ({ ...s, calls: [] }))
