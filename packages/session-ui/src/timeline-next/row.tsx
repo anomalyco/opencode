@@ -842,6 +842,7 @@ export function createNextTimelineRowRenderer(input: {
       data-timeline="next"
       data-timeline-row={props.row._tag}
       data-timeline-gap={gap(props.row)}
+      data-session-centered={input.centered?.() ? "" : undefined}
       classList={{
         "min-w-0 w-full max-w-full": true,
         "md:max-w-session md:mx-auto": input.centered?.(),

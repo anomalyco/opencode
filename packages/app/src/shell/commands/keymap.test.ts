@@ -118,6 +118,30 @@ test("a focus target's command wins inside the target and is absent outside it",
   expect(ran).toEqual(["prompt.stop", "dialog.close"])
 })
 
+test("a focus target removed from the document is skipped instead of registering a destroyed layer", () => {
+  const ran: string[] = []
+  const errors: { code: string }[] = []
+  const field = editor()
+  field.remove()
+
+  const app = createAppKeymap({ blocked: () => false, editable: () => false })
+  const off = app.keymap.on("error", (event) => errors.push({ code: event.code }))
+  const layers = registerCommandLayers(
+    app.keymap,
+    [command("prompt.stop", "escape", ran, { editable: true, target: () => field })],
+    () => false,
+  )
+
+  press(document.body, { key: "Escape" })
+
+  expect(errors).toEqual([])
+  expect(ran).toEqual([])
+
+  layers()
+  off()
+  app.destroy()
+})
+
 test("chords run from any focus when their first key has a modifier, and only outside text fields otherwise", () => {
   const ran: string[] = []
   setup([command("comment.toggle", "mod+k mod+c", ran), command("inbox.go", "g i", ran)])

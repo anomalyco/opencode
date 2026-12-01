@@ -252,6 +252,57 @@
     visibility: hidden;
   }
 
+  /* User-moved chat list: the width follows --container-session and the left inset replaces the centred auto margin. */
+  :root[data-session-list-margin="custom"] [data-session-centered] {
+    margin-inline-start: var(--session-list-inset, auto) !important;
+    margin-inline-end: auto !important;
+  }
+
+  [data-slot^="session-list-margin-handle"] {
+    position: absolute;
+    inset-block-start: 50%;
+    inset-inline-start: 0;
+    z-index: 20;
+    width: 10px;
+    height: 34px;
+    transform: translateY(-50%);
+    cursor: ew-resize;
+    touch-action: none;
+    opacity: 1;
+    transition: opacity 0.15s ease;
+  }
+
+  [data-slot="session-list-margin-handle-end"] {
+    transform: translate(-100%, -50%);
+  }
+
+  [data-slot^="session-list-margin-handle"]::after {
+    content: "";
+    position: absolute;
+    inset-block-start: 8px;
+    inset-block-end: 8px;
+    inset-inline-start: 3px;
+    width: 2px;
+    border-radius: 2px;
+    background: var(--v2-border-border-muted);
+  }
+
+  [data-slot^="session-list-margin-handle"][data-dragging]::after {
+    background: var(--v2-text-text-accent);
+  }
+
+  @media (hover: hover) {
+    [data-slot^="session-list-margin-handle"] {
+      opacity: 0;
+    }
+  }
+
+  [data-slot="session-chat-panel"]:hover [data-slot^="session-list-margin-handle"],
+  [data-slot^="session-list-margin-handle"]:focus-visible,
+  [data-slot^="session-list-margin-handle"][data-dragging] {
+    opacity: 1;
+  }
+
   /* The timeline scrolls on under the composer region, passing behind its floating pill, and fades out as it reaches
      the region's opaque card. A mask fades the content itself, so the edge works over any theme's background;
      smoothstep stops avoid a visible horizon. */

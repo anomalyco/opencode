@@ -805,6 +805,7 @@ export function createSessionTimelineRowRenderer(input: {
       data-message-id={props.row.userMessageID}
       data-timeline-row={props.row._tag}
       data-timeline-spacing={Predicate.isTagged(props.row, "AssistantPart") ? props.row.spacing : undefined}
+      data-session-centered={input.centered?.() ? "" : undefined}
       classList={{
         "min-w-0 w-full max-w-full": true,
         "md:max-w-session md:mx-auto": input.centered?.(),

@@ -11,7 +11,6 @@ import {
   createUniqueId,
   For,
   onCleanup,
-  type Setter,
   splitProps,
   untrack,
 } from "solid-js"
@@ -75,6 +74,7 @@ import { setupFragmentLinks } from "./markdown-fragment-links"
 import { markSessionLinks, sessionReferenceClipboardText, setupSessionLinks } from "./markdown-session-links"
 import { markdownClipboardHtml } from "./markdown-clipboard"
 import { createCopyFeedback } from "./copy"
+import { createCodeResizeHandle } from "./markdown-code-resize"
 
 type RenderedBlock =
   | (MarkdownCacheEntry & { key: string; mode: Exclude<Block["mode"], "code"> })
@@ -152,10 +152,11 @@ type CodeLabels = {
   maximize: string
   wrap: string
   unwrap: string
+  resize?: string
 }
 
 type CodeButtonState = {
-  setLabels: Setter<CodeLabels>
+  setLabels: (labels: CodeLabels) => void
   /** Only a copy button copies. */
   copy?: (text: string) => void
   dispose: () => void
@@ -271,11 +272,21 @@ function createWrapButton(wrapper: HTMLElement, labels: CodeLabels, wrapDefault:
   return host
 }
 
+function trackCodeHost(host: HTMLElement, dispose: () => void, setLabels: (labels: CodeLabels) => void) {
+  const state: Partial<CodeButtonState> = { dispose, setLabels }
+  codeButtonState.set(host, state as CodeButtonState)
+}
+
 function appendCodeButtons(wrapper: HTMLElement, labels: CodeLabels, wrapDefault: () => boolean) {
   const toolbar = document.createElement("div")
+  const resize = createCodeResizeHandle(wrapper, labels.resize)
+
   toolbar.setAttribute("data-slot", "markdown-code-toolbar")
   toolbar.append(createWrapButton(wrapper, labels, wrapDefault), createCopyButton(labels))
-  wrapper.append(toolbar)
+  wrapper.append(toolbar, resize.host)
+  trackCodeHost(resize.host, resize.dispose, (next) =>
+    resize.host.setAttribute("aria-label", next.resize ?? "Resize code block"),
+  )
   codeOverflow()?.observe(wrapper)
 }
 
@@ -337,7 +348,7 @@ function setupCodeOverflow(root: HTMLDivElement) {
 }
 
 const codeButtons =
-  '[data-slot="markdown-copy-button"], [data-slot="markdown-mermaid-maximize"], [data-slot="markdown-wrap-button"]'
+  '[data-slot="markdown-copy-button"], [data-slot="markdown-mermaid-maximize"], [data-slot="markdown-code-resize-handle"], [data-slot="markdown-wrap-button"]'
 
 const codeHostSelector = `${codeButtons}, [data-component="markdown-code"]`
 
@@ -1209,6 +1220,7 @@ export function Markdown(
       maximize: i18n.t("ui.diagramPreview.open"),
       wrap: i18n.t("ui.message.wrapLines"),
       unwrap: i18n.t("ui.message.unwrapLines"),
+      resize: i18n.t("ui.message.resizeCode"),
     }
 
     const nextCodeKeys = new Set(content.filter((block) => block.mode === "code").map((block) => block.key))

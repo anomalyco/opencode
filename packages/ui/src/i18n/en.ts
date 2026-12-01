@@ -365,6 +365,7 @@ const source = {
   "ui.message.copy": "Copy",
   "ui.message.wrapLines": "Wrap lines",
   "ui.message.unwrapLines": "Don't wrap lines",
+  "ui.message.resizeCode": "Resize code",
   "ui.message.copyMessage": "Copy message",
   "ui.message.copyFullMessage": "Copy full message",
   "ui.message.forkMessage": "Fork from here",

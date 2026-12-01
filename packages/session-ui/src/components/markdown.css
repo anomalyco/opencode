@@ -449,6 +449,60 @@
     pointer-events: auto;
   }
 
+  /* A resized block becomes a fixed-size frame; its content scrolls instead of growing the block. */
+  [data-component="markdown-code"][data-resized] {
+    display: flex;
+    flex-direction: column;
+    max-width: 100%;
+  }
+
+  [data-component="markdown-code"][data-resized] > pre,
+  [data-component="markdown-code"][data-resized] > [data-slot="markdown-code-content"] {
+    flex: 1 1 auto;
+    min-height: 0;
+    margin-top: 0;
+    margin-bottom: 0;
+    overflow: auto;
+  }
+
+  [data-slot="markdown-code-resize-handle"] {
+    position: absolute;
+    inset-inline-end: 0;
+    bottom: 0;
+    z-index: 2;
+    width: 14px;
+    height: 14px;
+    cursor: nwse-resize;
+    touch-action: none;
+    opacity: 1;
+    transition: opacity 0.15s ease;
+  }
+
+  [data-slot="markdown-code-resize-handle"]::after {
+    content: "";
+    position: absolute;
+    inset-inline-end: 3px;
+    bottom: 3px;
+    width: 7px;
+    height: 7px;
+    border-inline-end: 1px solid var(--v2-border-border-muted);
+    border-bottom: 1px solid var(--v2-border-border-muted);
+  }
+
+  @media (hover: hover) {
+    [data-slot="markdown-code-resize-handle"] {
+      opacity: 0;
+      pointer-events: none;
+    }
+  }
+
+  [data-component="markdown-code"]:hover > [data-slot="markdown-code-resize-handle"],
+  [data-slot="markdown-code-resize-handle"]:focus-visible,
+  [data-slot="markdown-code-resize-handle"][data-dragging] {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
   [data-slot="markdown-code-actions"] {
     display: flex;
     gap: 2px;

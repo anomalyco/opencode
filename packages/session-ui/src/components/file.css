@@ -11,6 +11,64 @@
   content-visibility: visible;
 }
 
+[data-slot="file-actions"] {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 5;
+  display: flex;
+  justify-content: flex-end;
+  gap: 2px;
+  padding: 4px 6px;
+  background-color: var(--v2-background-bg-base);
+  border-block-end: 1px solid var(--v2-border-border-muted);
+}
+
+[data-component="file"][data-resized] {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+[data-component="file"][data-resized] > [data-slot="file-content"] {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+[data-slot="file-resize-handle"] {
+  position: absolute;
+  inset-inline-end: 0;
+  bottom: 0;
+  z-index: 6;
+  width: 14px;
+  height: 14px;
+  cursor: nwse-resize;
+  touch-action: none;
+  opacity: 0.6;
+  transition: opacity 0.15s ease;
+}
+
+[data-slot="file-resize-handle"]::after {
+  content: "";
+  position: absolute;
+  inset-inline-end: 3px;
+  bottom: 3px;
+  width: 7px;
+  height: 7px;
+  border-inline-end: 1px solid var(--v2-border-border-muted);
+  border-bottom: 1px solid var(--v2-border-border-muted);
+}
+
+[data-component="file"]:hover [data-slot="file-resize-handle"],
+[data-slot="file-resize-handle"]:focus-visible,
+[data-slot="file-resize-handle"][data-dragging] {
+  opacity: 1;
+}
+
+[data-slot="file-resize-handle"][data-dragging]::after {
+  border-color: var(--v2-text-text-accent);
+}
+
 [data-component="file"][data-mode="text"] {
   overflow: hidden;
 }

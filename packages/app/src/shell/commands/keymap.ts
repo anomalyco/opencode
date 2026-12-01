@@ -85,7 +85,10 @@ export function registerCommandLayers(keymap: AppKeymap, options: CommandOption[
       if (!option.keybind) return
       const target = option.target?.()
 
-      if (option.target && !target) return
+      // A target accessor can keep returning an element after its component unmounts. Registering a layer for a
+      // detached node only emits `destroyed-layer-target`; treat it like a missing target so the keybind comes back
+      // when a live editor mounts again.
+      if (option.target && (!target || !target.isConnected)) return
       layers.set(target, [...(layers.get(target) ?? []), option])
     })
 

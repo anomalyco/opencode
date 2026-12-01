@@ -10,6 +10,7 @@ import {
   createSignal,
   on,
   onCleanup,
+  onMount,
   untrack,
   type Accessor,
 } from "solid-js"
@@ -42,6 +43,7 @@ import { createTimelineSearchController } from "./timeline/search-controller"
 import { TimelineSearchBar } from "./timeline/search-bar"
 import { createTimelineQuote, TimelineQuote } from "./timeline/quote"
 import { createTimelineQuoteHighlight } from "./timeline/quote-highlight"
+import { attachSessionListMarginHandle } from "./timeline/list-margin"
 import { ActiveSessionComposerRegion, createActiveSessionRegion } from "./composer/region"
 import { SessionIdentityHeader, SessionLocation } from "./session-identity-header"
 import { SessionHeaderDrag, windowDragEnabled } from "./header/drag-area"
@@ -163,7 +165,15 @@ function SessionScreenContent(props: {
   // The chat keeps its open width as the far end of a close's travel.
   const chatOpenWidth = createMemo<string>((previous) => (sideVisible() ? screen.panel.width() : previous), "100%")
   let chat: HTMLDivElement | undefined
+  let listMarginHandle: HTMLDivElement | undefined
+  let listMarginEndHandle: HTMLDivElement | undefined
   let sidePresence: HTMLDivElement | undefined
+
+  onMount(() => {
+    if (!listMarginHandle || !listMarginEndHandle) return
+    onCleanup(attachSessionListMarginHandle(listMarginHandle, () => chat, "start"))
+    onCleanup(attachSessionListMarginHandle(listMarginEndHandle, () => chat, "end"))
+  })
 
   // Once opened, the side region stays mounted and is skipped by content-visibility when a close settles, so neither
   // direction mounts its contents mid-flight, and a reopen reuses their style and layout.
@@ -495,6 +505,24 @@ function SessionScreenContent(props: {
                 <ErrorBoundary fallback={sessionErrorFallback}>{sessionPanelContent()}</ErrorBoundary>
               </SessionPanelFrame>
             </Show>
+            <div
+              ref={listMarginHandle}
+              data-slot="session-list-margin-handle"
+              classList={{ hidden: !screen.centered() }}
+              role="button"
+              tabindex="0"
+              aria-label="Adjust chat list left margin"
+              title="Drag to move the chat list; Shift-drag to resize; double-click to reset"
+            />
+            <div
+              ref={listMarginEndHandle}
+              data-slot="session-list-margin-handle-end"
+              classList={{ hidden: !screen.centered() }}
+              role="button"
+              tabindex="0"
+              aria-label="Adjust chat list right margin"
+              title="Drag to move the chat list's right edge; double-click to reset"
+            />
             <Show when={windowDragEnabled(platform)}>
               <SessionHeaderDrag pane={chat} gap={headerGap()} />
             </Show>

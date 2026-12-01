@@ -1,3 +1,7 @@
+import { useI18n } from "@opencode/ui/context/i18n"
+import { Icon } from "@opencode/ui/icon"
+import { IconButton } from "@opencode/ui/icon-button"
+import { Tooltip } from "@opencode/ui/tooltip"
 import { sampledChecksum } from "@opencode/util/encode"
 import {
   areOptionsEqual,
@@ -69,9 +73,12 @@ import {
 import type { CommentSelectionSample } from "../pierre/comment-selection-machine"
 import { acquireVirtualizer, virtualizeLineThreshold, virtualMetrics } from "../pierre/virtualizer"
 import { getWorkerPool } from "../pierre/worker"
+import { createCopyFeedback } from "./copy"
+import { diffPatchText } from "./diff-patch-text"
 import { FileCommentSelection } from "./file-comment-selection"
 import { FileMedia, type FileMediaOptions } from "./file-media"
 import { FileSearchBar } from "./file-search"
+import { createCodeResizeHandle } from "./markdown-code-resize"
 
 const codeMetrics = {
   ...DEFAULT_VIRTUAL_FILE_METRICS,
@@ -140,6 +147,7 @@ const sharedKeys = [
   "media",
   "class",
   "classList",
+  "overflow",
   "annotations",
   "selectedLines",
   "commentedLines",
@@ -884,13 +892,74 @@ function diffSelectionSide(node: Node | null) {
 // Shared JSX shell
 // ---------------------------------------------------------------------------
 
+type FileActionButtonsProps = {
+  copyText: () => string
+  wrapped: boolean
+  onToggleWrap: () => void
+}
+
+function FileActionButtons(props: FileActionButtonsProps) {
+  const i18n = useI18n()
+  const copy = createCopyFeedback()
+  const copyLabel = () => (copy.copied() ? i18n.t("ui.message.copied") : i18n.t("ui.message.copy"))
+  const wrapLabel = () => (props.wrapped ? i18n.t("ui.message.unwrapLines") : i18n.t("ui.message.wrapLines"))
+
+  return (
+    <>
+      <Tooltip placement="top" value={copyLabel()} forceOpen={copy.copied() || undefined}>
+        <IconButton
+          type="button"
+          size="normal"
+          variant="ghost-muted"
+          data-slot="file-copy-button"
+          aria-label={copyLabel()}
+          icon={
+            <>
+              <Icon name="copy" data-copy-icon />
+              <Icon name="check" data-check-icon />
+            </>
+          }
+          onClick={() => copy.copy(props.copyText())}
+        />
+      </Tooltip>
+      <Tooltip placement="top" value={wrapLabel()}>
+        <IconButton
+          type="button"
+          size="normal"
+          variant="ghost-muted"
+          data-slot="file-wrap-button"
+          aria-label={wrapLabel()}
+          icon={<Icon name="text-wrap" />}
+          onClick={props.onToggleWrap}
+        />
+      </Tooltip>
+    </>
+  )
+}
+
 function ViewerShell(props: {
   mode: "text" | "diff"
   viewer: ReturnType<typeof useFileViewer>
   class: string | undefined
   classList: ComponentProps<"div">["classList"] | undefined
   onCommentSelection: ((range: SelectedLineRange) => void) | undefined
+  copyText: () => string
+  wrapped: boolean
+  onToggleWrap: () => void
 }) {
+  let actions!: HTMLDivElement
+  const i18n = useI18n()
+
+  onMount(() => {
+    const resize = createCodeResizeHandle(
+      props.viewer.wrapper,
+      i18n.t("ui.message.resizeCode"),
+      "file-resize-handle",
+    )
+    actions.append(resize.host)
+    onCleanup(resize.dispose)
+  })
+
   return (
     <div
       data-component="file"
@@ -907,31 +976,36 @@ function ViewerShell(props: {
       onPointerDown={props.viewer.find.onPointerDown}
       onFocus={props.viewer.find.onFocus}
     >
-      <Show when={props.viewer.find.open()}>
-        <FileSearchBar
-          pos={props.viewer.find.pos()}
-          query={props.viewer.find.query()}
-          count={props.viewer.find.count()}
-          index={props.viewer.find.index()}
-          setInput={props.viewer.find.setInput}
-          onInput={props.viewer.find.setQuery}
-          onKeyDown={props.viewer.find.onInputKeyDown}
-          onClose={props.viewer.find.close}
-          onPrev={() => props.viewer.find.next(-1)}
-          onNext={() => props.viewer.find.next(1)}
-        />
-      </Show>
-      <div ref={(el) => (props.viewer.container = el)} />
-      <div ref={(el) => (props.viewer.overlay = el)} class="pointer-events-none absolute inset-0 z-0" />
-      <Show when={props.onCommentSelection}>
-        {(onComment) => (
-          <FileCommentSelection
-            wrapper={props.viewer.wrapper}
-            sample={props.viewer.sampleTextSelection}
-            onComment={(range) => onComment()(range)}
+      <div data-slot="file-actions" ref={actions}>
+        <FileActionButtons copyText={props.copyText} wrapped={props.wrapped} onToggleWrap={props.onToggleWrap} />
+      </div>
+      <div data-slot="file-content">
+        <Show when={props.viewer.find.open()}>
+          <FileSearchBar
+            pos={props.viewer.find.pos()}
+            query={props.viewer.find.query()}
+            count={props.viewer.find.count()}
+            index={props.viewer.find.index()}
+            setInput={props.viewer.find.setInput}
+            onInput={props.viewer.find.setQuery}
+            onKeyDown={props.viewer.find.onInputKeyDown}
+            onClose={props.viewer.find.close}
+            onPrev={() => props.viewer.find.next(-1)}
+            onNext={() => props.viewer.find.next(1)}
           />
-        )}
-      </Show>
+        </Show>
+        <div ref={(el) => (props.viewer.container = el)} />
+        <div ref={(el) => (props.viewer.overlay = el)} class="pointer-events-none absolute inset-0 z-0" />
+        <Show when={props.onCommentSelection}>
+          {(onComment) => (
+            <FileCommentSelection
+              wrapper={props.viewer.wrapper}
+              sample={props.viewer.sampleTextSelection}
+              onComment={(range) => onComment()(range)}
+            />
+          )}
+        </Show>
+      </div>
     </div>
   )
 }
@@ -945,6 +1019,7 @@ function TextViewer<T>(props: TextFileProps<T>) {
   let render!: ViewerRender<PierreFile<T> | VirtualizedFile<T>>
 
   const [local, others] = splitProps(props, textKeys)
+  const [wrapped, setWrapped] = createSignal(local.overflow === "wrap")
 
   const lineCount = () => {
     const value = local.file.contents
@@ -1010,6 +1085,7 @@ function TextViewer<T>(props: TextFileProps<T>) {
     ...createDefaultOptions<T>("unified"),
     ...others,
     ...viewer.lineCallbacks,
+    overflow: (wrapped() ? "wrap" : "scroll") as "wrap" | "scroll",
   }))
 
   useSearchHandle({
@@ -1076,6 +1152,9 @@ function TextViewer<T>(props: TextFileProps<T>) {
       class={local.class}
       classList={local.classList}
       onCommentSelection={local.onCommentSelection}
+      copyText={() => local.file.contents}
+      wrapped={wrapped()}
+      onToggleWrap={() => setWrapped((value) => !value)}
     />
   )
 }
@@ -1089,6 +1168,7 @@ function DiffViewer<T>(props: DiffFileProps<T>) {
   let render!: ViewerRender<FileDiff<T>>
 
   const [local, others] = splitProps(props, diffKeys)
+  const [wrapped, setWrapped] = createSignal(local.overflow === "wrap")
 
   const mobile = createMediaQuery("(max-width: 640px)")
 
@@ -1150,6 +1230,7 @@ function DiffViewer<T>(props: DiffFileProps<T>) {
       ...createDefaultOptions(props.diffStyle),
       ...others,
       ...viewer.lineCallbacks,
+      overflow: (wrapped() ? "wrap" : "scroll") as "wrap" | "scroll",
     }
 
     const perf = large() ? { ...base, ...largeOptions } : base
@@ -1283,6 +1364,9 @@ function DiffViewer<T>(props: DiffFileProps<T>) {
       class={local.class}
       classList={local.classList}
       onCommentSelection={local.onCommentSelection}
+      copyText={() => (local.fileDiff ? diffPatchText(local.fileDiff) : (local.after?.contents ?? ""))}
+      wrapped={wrapped()}
+      onToggleWrap={() => setWrapped((value) => !value)}
     />
   )
 }
