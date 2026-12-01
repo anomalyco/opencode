@@ -17,6 +17,8 @@ const MOUSE_SLOP: f32 = 4.0;
 const TOUCH_SLOP: f32 = 8.0;
 /// Half-width of the deadband (`±HYST`) around every hit-test boundary so crossing never flickers.
 const HYST: f32 = 2.0;
+/// How long moved rows stay raised after a drop while their `GLIDE` spring settles (seconds).
+pub const LAND_SETTLE: f64 = 0.35;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Carried {
@@ -82,10 +84,11 @@ pub enum DragState {
         to: Option<usize>,
         shifts: Shifts,
     },
-    /// Released over the pressed element after a drag: swallows the trailing `Press` in this frame.
-    Dropped { uids: Vec<String> },
-    /// Settling after a drag: keeps the moved `uids` raised while their spring finishes.
-    Landed { uids: Vec<String> },
+    /// Released over the pressed element after a drag: swallows the trailing `Press` for `source`
+    /// in this frame without affecting clicks on any other tab or section header.
+    Dropped { source: String, uids: Vec<String>, until: f64 },
+    /// Settling after a drag: keeps the moved `uids` raised until `until` on the app clock.
+    Landed { uids: Vec<String>, until: f64 },
 }
 
 pub enum Event {
@@ -118,10 +121,16 @@ pub enum Event {
     },
     Up {
         on_self: bool,
+        now: f64,
     },
     Cancel,
-    /// The row's or header's `on_press` after `Up`.
-    Press,
+    /// The row's or header's `on_press` after `Up` (`Some(key)` for the pressed tab uid or section
+    /// id; `None` when `poll` flushes an unconsumed `Dropped` state on the next tick).
+    Press(Option<String>),
+    /// Clock tick for clearing `Landed` back to `Idle` once the glide settles.
+    Tick {
+        now: f64,
+    },
 }
 
 #[derive(Debug, PartialEq)]
@@ -148,7 +157,7 @@ pub fn step(state: &mut DragState, event: Event) -> Effect {
             Effect::None
         }
         (DragState::Ignoring, Event::Up { .. } | Event::Cancel) => Effect::None,
-        (DragState::Ignoring, Event::Press) => Effect::Click,
+        (DragState::Ignoring, Event::Press(Some(_))) => Effect::Click,
         (_, Event::Down { lead, uids, items, grab_y, start_scroll, touch }) => {
             *state = DragState::Pending { lead, uids, items, grab_y, start_scroll, touch };
             Effect::None
@@ -194,24 +203,64 @@ pub fn step(state: &mut DragState, event: Event) -> Effect {
             *state = update_section_drag(id, uids, items, start_scroll, vdy, raw_to);
             Effect::Redraw
         }
-        (DragState::Dragging { uids, drop: Some(drop), .. }, Event::Up { on_self }) => {
-            *state = if on_self { DragState::Dropped { uids: uids.clone() } } else { DragState::Landed { uids: uids.clone() } };
+        (DragState::Dragging { lead, uids, drop: Some(drop), .. }, Event::Up { on_self, now }) => {
+            let until = now + LAND_SETTLE;
+            *state = if on_self {
+                DragState::Dropped { source: lead, uids: uids.clone(), until }
+            } else {
+                DragState::Landed { uids: uids.clone(), until }
+            };
             Effect::Commit { uids, drop }
         }
-        (DragState::DraggingSection { id, uids, to: Some(to), .. }, Event::Up { on_self }) => {
-            *state = if on_self { DragState::Dropped { uids } } else { DragState::Landed { uids } };
+        (DragState::DraggingSection { id, uids, to: Some(to), .. }, Event::Up { on_self, now }) => {
+            let until = now + LAND_SETTLE;
+            *state = if on_self {
+                DragState::Dropped { source: id.clone(), uids, until }
+            } else {
+                DragState::Landed { uids, until }
+            };
             Effect::Reorder { id, to }
         }
-        (DragState::Dragging { .. } | DragState::DraggingSection { .. }, Event::Up { on_self }) => {
-            *state = if on_self { DragState::Dropped { uids: Vec::new() } } else { DragState::Idle };
+        (DragState::Dragging { lead, .. }, Event::Up { on_self, now }) => {
+            *state = if on_self {
+                DragState::Dropped { source: lead, uids: Vec::new(), until: now }
+            } else {
+                DragState::Idle
+            };
+            Effect::Redraw
+        }
+        (DragState::DraggingSection { id, .. }, Event::Up { on_self, now }) => {
+            *state = if on_self {
+                DragState::Dropped { source: id, uids: Vec::new(), until: now }
+            } else {
+                DragState::Idle
+            };
             Effect::Redraw
         }
         (DragState::Dragging { .. } | DragState::DraggingSection { .. }, Event::Cancel) => Effect::Redraw,
-        (DragState::Dropped { uids }, Event::Press) => {
-            *state = if uids.is_empty() { DragState::Idle } else { DragState::Landed { uids } };
+        (DragState::Dropped { source, uids, until }, Event::Press(pressed)) => {
+            if pressed.is_none() || pressed.as_deref() == Some(source.as_str()) {
+                *state = if uids.is_empty() { DragState::Idle } else { DragState::Landed { uids, until } };
+                Effect::None
+            } else {
+                // A press on a different tab or header must never be swallowed by a prior drag's `Dropped`.
+                Effect::Click
+            }
+        }
+        (
+            DragState::Idle
+            | DragState::Pending { .. }
+            | DragState::PendingSection { .. }
+            | DragState::Landed { .. }
+            | DragState::Dragging { .. }
+            | DragState::DraggingSection { .. },
+            Event::Press(Some(_)),
+        ) => Effect::Click,
+        (DragState::Landed { until, .. }, Event::Tick { now }) if now >= until => Effect::Redraw,
+        (s @ DragState::Landed { .. }, Event::Tick { .. }) => {
+            *state = s;
             Effect::None
         }
-        (DragState::Idle | DragState::Pending { .. } | DragState::PendingSection { .. } | DragState::Landed { .. }, Event::Press) => Effect::Click,
         (DragState::Pending { .. } | DragState::PendingSection { .. }, Event::Up { .. } | Event::Cancel) => Effect::None,
         (s, _) => {
             *state = s;
@@ -542,7 +591,15 @@ impl DragState {
 
     /// Whether tab `uid` was just moved by a drag, gliding over neighbours until settled.
     pub fn landing(&self, uid: &str) -> bool {
-        matches!(self, DragState::Dropped { uids } | DragState::Landed { uids } if uids.iter().any(|u| u == uid))
+        matches!(self, DragState::Dropped { uids, .. } | DragState::Landed { uids, .. } if uids.iter().any(|u| u == uid))
+    }
+
+    /// Clock deadline when `Landed` returns to `Idle`, so moved rows stop staying raised once settled.
+    pub fn land_due(&self) -> Option<f64> {
+        match self {
+            DragState::Landed { until, .. } => Some(*until),
+            _ => None,
+        }
     }
 
     /// How far section `id`'s whole block is carried by the pointer.

@@ -125,10 +125,11 @@ fn walkthrough(play: &mut rune::Play<'_, App>) {
         play.after(4.0 + k as f64 * 0.12, move |s, play| carry(s, play, Some(dy)));
     }
     play.after(4.85, |s, play| {
-        if let drag::Effect::Reorder { id, to } = drag::step(&mut sec::state_mut(s).drag, drag::Event::Up { on_self: true }) {
+        let now = *s.clock;
+        if let drag::Effect::Reorder { id, to } = drag::step(&mut sec::state_mut(s).drag, drag::Event::Up { on_self: true, now }) {
             sec::reorder_section(s, &id, to);
         }
-        drag::step(&mut sec::state_mut(s).drag, drag::Event::Press);
+        drag::step(&mut sec::state_mut(s).drag, drag::Event::Press(None));
         play.animated();
     });
     play.after(5.8, fold_new);

@@ -126,7 +126,7 @@ pub fn remove_section(s: &mut App, id: &str, tx: &mut Tx) {
 
 /// A press on section `id`'s header (its click): it folds, unless it ended a drag.
 pub fn header_press(s: &mut App, id: &str, tx: &mut Tx) {
-    if drag::step(&mut state_mut(s).drag, drag::Event::Press) == drag::Effect::Click {
+    if drag::step(&mut state_mut(s).drag, drag::Event::Press(Some(id.to_owned()))) == drag::Effect::Click {
         toggle(s, id, tx);
     }
 }
@@ -136,6 +136,7 @@ pub fn header_drag(s: &mut App, id: &str, d: &mut Drag, tx: &mut Tx) {
     if tx.button() != PointerButton::Primary {
         return;
     }
+    let now = tx.clock();
     let event = match d.phase {
         Phase::Down if in_end_slot(d) => drag::Event::Ignore,
         Phase::Down => drag::Event::DownSection {
@@ -152,7 +153,7 @@ pub fn header_drag(s: &mut App, id: &str, d: &mut Drag, tx: &mut Tx) {
             drag::Event::MoveSection { dy: d.dy, scroll_y: scroll_offset(s) }
         }
         Phase::Up if d.cancelled() => drag::Event::Cancel,
-        Phase::Up => drag::Event::Up { on_self: on_element(s, d) },
+        Phase::Up => drag::Event::Up { on_self: on_element(s, d), now },
     };
     let was_active = state(s).drag.is_active();
     match drag::step(&mut state_mut(s).drag, event) {
@@ -167,6 +168,9 @@ pub fn header_drag(s: &mut App, id: &str, d: &mut Drag, tx: &mut Tx) {
             tx.animated();
             reorder_section(s, &id, to);
         }
+    }
+    if let Some(until) = state(s).drag.land_due() {
+        tx.wake_at(until);
     }
 }
 
@@ -292,10 +296,18 @@ pub fn delete(s: &mut App, uids: &[String]) {
     crate::undo::offer(s, &t!("rune.undo.sessionsDeleted", count = n), crate::undo::Undoable::DeletedMany(gone));
 }
 
+/// Opens `uid` when it isn't already the active visible page (including leaving Settings when
+/// clicking the previously active tab).
+fn open_tab(s: &mut App, uid: &str, tx: &mut Tx) {
+    if s.settings_open() || s.current_tab().as_deref() != Some(uid) {
+        s.select_tab(uid, tx);
+    }
+}
+
 /// A press on tab `uid` (its click): ⌘ toggles it in the selection, ⇧ takes the run to it, a
 /// plain click opens it and drops the selection.
 pub fn press(s: &mut App, uid: &str, tx: &mut Tx) {
-    if drag::step(&mut state_mut(s).drag, drag::Event::Press) != drag::Effect::Click {
+    if drag::step(&mut state_mut(s).drag, drag::Event::Press(Some(uid.to_owned()))) != drag::Effect::Click {
         return;
     }
     let live = s.kernel.slots.untracked(&LIVE);
@@ -312,9 +324,7 @@ pub fn press(s: &mut App, uid: &str, tx: &mut Tx) {
     }
     tx.instant();
     clear_selection(s);
-    if s.current_tab().as_deref() != Some(uid) {
-        s.select_tab(uid, tx);
-    }
+    open_tab(s, uid, tx);
 }
 
 /// A drag on tab `uid` (at `index` in the window's tabs).
@@ -322,31 +332,40 @@ pub fn tab_drag(s: &mut App, uid: &str, index: usize, d: &mut Drag, tx: &mut Tx)
     if tx.button() != PointerButton::Primary {
         return;
     }
+    let index = s.tab_at(uid).unwrap_or(index);
+    let now = tx.clock();
     let live = s.kernel.slots.untracked(&LIVE);
-    if d.phase == Phase::Down && (live.cmd.get() || live.shift.get()) {
-        // A ⌘- or ⇧-click picks on release; ignore drag moves and tear-out until up.
-        drag::step(&mut state_mut(s).drag, drag::Event::Ignore);
-        return;
-    }
-    if matches!(state(s).drag, drag::DragState::Ignoring) {
-        drag::step(&mut state_mut(s).drag, if d.phase == Phase::Up { drag::Event::Up { on_self: false } } else { drag::Event::Move { dy: 0.0, scroll_y: 0.0 } });
-        return;
-    }
     if d.phase == Phase::Down {
+        if live.cmd.get() || live.shift.get() {
+            // A ⌘- or ⇧-click picks on release; ignore drag moves and tear-out until up.
+            drag::step(&mut state_mut(s).drag, drag::Event::Ignore);
+            return;
+        }
+        // A fresh plain press must never stay trapped in a stale `Ignoring` or tear-out state.
+        crate::tabs::groups::cancel_tab_tear(s);
+        if matches!(state(s).drag, drag::DragState::Ignoring) {
+            state_mut(s).drag = drag::DragState::Idle;
+        }
         let picked = state(s).selection.contains(uid);
         if !picked {
             clear_selection(s);
-            if !session_view::style::touch_controls() && s.current_tab().as_deref() != Some(uid) {
-                s.select_tab(uid, tx);
+            if !session_view::style::touch_controls() {
+                open_tab(s, uid, tx);
             }
         }
+    } else if matches!(state(s).drag, drag::DragState::Ignoring) {
+        drag::step(
+            &mut state_mut(s).drag,
+            if d.phase == Phase::Up { drag::Event::Up { on_self: false, now } } else { drag::Event::Move { dy: 0.0, scroll_y: 0.0 } },
+        );
+        return;
     }
     // Single-tab horizontal tear-out to a new window: park in-sidebar preview while torn out, and
     // resume seamlessly if dragged back over the sidebar before release.
     if !state(s).drag.multi_dragging() && crate::tabs::groups::handle_tab_tear(s, uid, index, d, tx) {
         if d.phase == Phase::Up {
             state_mut(s).drag = if !d.cancelled() && on_element(s, d) {
-                drag::DragState::Dropped { uids: Vec::new() }
+                drag::DragState::Dropped { source: uid.to_owned(), uids: Vec::new(), until: now }
             } else {
                 drag::DragState::Idle
             };
@@ -355,6 +374,14 @@ pub fn tab_drag(s: &mut App, uid: &str, index: usize, d: &mut Drag, tx: &mut Tx)
         }
         return;
     }
+    // If horizontal pointer jitter (> 4 pt) suppressed Rune's `on_press` while the press stayed
+    // `Pending` (never crossed vertical drag slop or horizontal tear-out), releasing over the tab
+    // still opens it (important for selected tabs and touch taps whose selection defers to release).
+    let pending_horizontal_tap = d.phase == Phase::Up
+        && !d.cancelled()
+        && matches!(&state(s).drag, drag::DragState::Pending { lead, .. } if lead == uid)
+        && on_element(s, d)
+        && d.dx.abs() > 4.0;
     let event = match d.phase {
         Phase::Down => {
             let sel = state(s).selection.uids().to_vec();
@@ -378,7 +405,7 @@ pub fn tab_drag(s: &mut App, uid: &str, index: usize, d: &mut Drag, tx: &mut Tx)
             drag::Event::Move { dy: d.dy, scroll_y: scroll_offset(s) }
         }
         Phase::Up if d.cancelled() => drag::Event::Cancel,
-        Phase::Up => drag::Event::Up { on_self: on_element(s, d) },
+        Phase::Up => drag::Event::Up { on_self: on_element(s, d), now },
     };
     let was_active = state(s).drag.is_active();
     match drag::step(&mut state_mut(s).drag, event) {
@@ -393,6 +420,15 @@ pub fn tab_drag(s: &mut App, uid: &str, index: usize, d: &mut Drag, tx: &mut Tx)
             tx.animated();
             land(s, &uids, &drop);
         }
+    }
+    if pending_horizontal_tap {
+        tx.instant();
+        clear_selection(s);
+        open_tab(s, uid, tx);
+        state_mut(s).drag = drag::DragState::Dropped { source: uid.to_owned(), uids: Vec::new(), until: now };
+    }
+    if let Some(until) = state(s).drag.land_due() {
+        tx.wake_at(until);
     }
 }
 

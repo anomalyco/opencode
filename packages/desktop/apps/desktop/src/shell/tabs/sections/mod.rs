@@ -80,7 +80,7 @@ impl Feature<App> for SidebarSectionsFeature {
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&SECTIONS);
         builder.register_slot(&LIVE);
-        builder.schedule(crate::tick::stage::REACT_SHELL, "sidebar-sections.poll", |s, _, tx| poll(s, tx));
+        builder.schedule(crate::tick::stage::REACT_SHELL, "sidebar-sections.poll", poll);
         // ⌘G gathers the selection before Find reads it as Find next (Find closed); no layer
         // draws here, so it takes the last band (`with_key_in`).
         builder.register_overlay(OverlayRegistration::<App>::new(OVERLAY_ID).with_key_in(crate::overlays::key_band::LOW, key));
@@ -218,18 +218,22 @@ pub fn modifiers(s: &App, mods: rune::Mods) {
     live.shift.set(mods.shift);
 }
 
-/// Resets held modifier flags and cancels any in-flight drag when the window loses focus.
+/// Resets held modifier flags and clears any non-idle drag or tear-out state when the window loses focus.
 pub fn window_left(s: &mut App, tx: &mut Tx) {
     let live = s.kernel.slots.untracked(&LIVE);
     live.cmd.set(false);
     live.shift.set(false);
-    if s.kernel.slots.untracked(&SECTIONS).drag.is_gesture() {
+    crate::tabs::groups::cancel_tab_tear(s);
+    if !s.kernel.slots.untracked(&SECTIONS).drag.is_idle() {
+        let was_gesture = s.kernel.slots.untracked(&SECTIONS).drag.is_gesture();
         state_mut(s).drag = drag::DragState::Idle;
-        tx.animated();
+        if was_gesture {
+            tx.animated();
+        }
     }
 }
 
-fn poll(s: &mut App, tx: &mut Tx) -> bool {
+fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     let active = on(s);
     let mut changed = false;
     if !active {
@@ -254,8 +258,17 @@ fn poll(s: &mut App, tx: &mut Tx) -> bool {
         }
     }
     if matches!(s.kernel.slots.untracked(&SECTIONS).drag, drag::DragState::Dropped { .. }) {
-        drag::step(&mut state_mut(s).drag, drag::Event::Press);
+        drag::step(&mut state_mut(s).drag, drag::Event::Press(None));
         changed = true;
+    }
+    if let Some(until) = s.kernel.slots.untracked(&SECTIONS).drag.land_due() {
+        if now >= until {
+            if drag::step(&mut state_mut(s).drag, drag::Event::Tick { now }) == drag::Effect::Redraw {
+                changed = true;
+            }
+        } else {
+            tx.wake_at(until);
+        }
     }
     let uids: Vec<String> = s.tabs.iter().map(Tab::uid).collect();
     if uids != s.kernel.slots.untracked(&SECTIONS).seen {

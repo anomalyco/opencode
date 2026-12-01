@@ -58,6 +58,15 @@ pub fn torn_out(s: &App) -> bool {
     s.kernel.slots.untracked(&LAYOUT).tearing.get()
 }
 
+/// Clears any stale horizontal tear-out flag (and restores a torn-out preview window) when a
+/// fresh press begins or the window loses focus.
+pub fn cancel_tab_tear(s: &mut App) {
+    if torn_out(s) {
+        s.kernel.slots.untracked(&LAYOUT).tearing.set(false);
+        s.tear_back();
+    }
+}
+
 /// Whether grouped side tabs are active (`isGroupedSidebarList`, `titlebar.tsx:638`).
 pub fn on(s: &App) -> bool {
     s.settings.tab_groups()
@@ -422,6 +431,10 @@ pub fn handle_tab_tear(s: &mut App, uid: &str, tab_index: usize, d: &rune::Drag,
     let was_tearing = torn_out(s);
     let now_tearing = d.dx.abs() >= TEAR_DX;
     match d.phase {
+        rune::Phase::Down if was_tearing => {
+            cancel_tab_tear(s);
+            false
+        }
         rune::Phase::Move if now_tearing || was_tearing => {
             if now_tearing && !was_tearing {
                 state_mut(s).drag = drag::State::Idle;
