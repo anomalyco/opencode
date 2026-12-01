@@ -5,7 +5,7 @@
   "upstream_head": "82fba138b072613a7e450a4407a8eb5ee9baf2cb",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "ac3af17add",
+  "rune_desktop_head": "7e27f9e8a7",
   "post_1114_commit_count": 1057,
   "post_1114_in_ledger": 381,
   "post_1114_skipped": 676,
@@ -20,11 +20,11 @@
   "pre_1114_carryover_rows": 15,
   "total_ledger_rows": 402,
   "status_counts": {
-    "have it": 293,
+    "have it": 295,
     "not applicable": 105,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 2
+    "missing": 0
   },
   "rows": [
     {
@@ -10237,15 +10237,14 @@
       ],
       "summary": "Tightens session/<id> deep-link validation (^ses[A-Za-z0-9._-]+$, <= 256, no ..), probes all servers in parallel in [own, ...others] priority order with a 15-second timeout, resolves subagent parent chains to their root session tab, and shows a 'This session cannot be found' toast on miss or timeout.",
       "size": "M",
-      "status": "missing",
+      "status": "have it",
       "rune_files": [
         "apps/desktop/src/workspace/system/deep_links/{mod,parse,session}.rs"
       ],
-      "status_evidence": "Open PR #2070 ports strict session_link validation, parallel priority-ordered lookup with 15 s timeout and root-chain resolution in deep_links/session.rs, session.error.notFound toast, and --scene deep-link-session-not-found; awaiting CI and merge.",
+      "status_evidence": "PR #2070 (dev 14afb0389a) tightens deep_links/parse.rs::session_link (^ses[A-Za-z0-9._-]+$, <=256, no ..), adds deep_links/session.rs with 15 s SESSION_LOOKUP_TIMEOUT, parallel priority-ordered probing, subagent root-chain resolution, session.error.notFound toast, and --scene deep-link-session-not-found.",
       "depends_on": "none",
       "risks": "none",
-      "workstream": "UPSTREAM",
-      "open_pr_note": "open PR #2070"
+      "workstream": "UPSTREAM"
     },
     {
       "id": "UP-381",
@@ -10264,7 +10263,7 @@
       ],
       "summary": "Updates bundled OpenMono font subsets from 1.000 to 1.001 (adding the U+10C0DE OpenCode logo glyph in Regular/Bold/Italic and updating OpenMono-OFL.txt).",
       "size": "S",
-      "status": "missing",
+      "status": "have it",
       "rune_files": [
         "apps/desktop/assets/fonts/OpenMono-Regular.ttf",
         "apps/desktop/assets/fonts/OpenMono-Bold.ttf",
@@ -10272,11 +10271,10 @@
         "apps/desktop/assets/fonts/OpenMono-Icons.ttf",
         "apps/desktop/assets/fonts/OpenMono-OFL.txt"
       ],
-      "status_evidence": "Open PR #2073 rebuilds OpenMono-{Regular,Bold,Italic,Icons}.ttf from official eaffc676b1 woff2 subsets (Version 1.001, U+10C0DE present, exact OpenMono / OpenMono Icons family names) and updates OpenMono-OFL.txt; awaiting CI and merge.",
+      "status_evidence": "PR #2073 (dev 7e27f9e8a7) rebuilds OpenMono-{Regular,Bold,Italic,Icons}.ttf from official eaffc676b1 woff2 subsets via fontTools (Version 1.001, U+10C0DE present, exact OpenMono / OpenMono Icons family names, hhea 965/-220/65) and updates OpenMono-OFL.txt.",
       "depends_on": "none",
       "risks": "none",
-      "workstream": "UPSTREAM",
-      "open_pr_note": "open PR #2073"
+      "workstream": "UPSTREAM"
     }
   ],
   "browser_security_review": {
