@@ -2,8 +2,8 @@
 
 - **Updated:** 2026-12-01
 - **Upstream `origin/dev` audited:** `f6e0c2d083` -> `ec1c269ff4` (**1028** post-14 Nov commits: **374** in ledger + **654** skipped) plus **15** pre-14 Nov carry-over rows (`3751be8138..f6e0c2d083`) and 6 owner-split sub-rows of `UP-095`.
-- **`opencode-rune` `origin/dev` checked:** `48af5536d1`.
-- **Total ledger rows:** **395** - **289** have it, **103** not applicable, **1** differs on purpose, **1** partly, **1** missing.
+- **`opencode-rune` `origin/dev` checked:** `fc4ed1bb3c`.
+- **Total ledger rows:** **395** - **290** have it, **103** not applicable, **1** differs on purpose, **1** partly, **0** missing.
 - **Machine-readable twin:** `docs/upstream-sync/ledger.json` (generated together; identical rows).
 - **Status vs. Reviewed:** a row is **have it** only when its code is merged on `dev`; security-review tracking for browser rows lives in the separate **Reviewed** column.
 - **Open PR note column:** informational only (lists unmerged open PRs on `anomalyco/opencode-rune` that touch the same upstream PR; does not change row status).
@@ -27,8 +27,8 @@
 | **SCREENS-A** | 0 | 0 | 0 | _done_ |
 | **SCREENS-B** | 0 | 0 | 0 | _done_ |
 | **UPDATER** | 0 | 0 | 0 | _done_ |
-| **UPSTREAM** | 1 | 0 | 1 | `UP-373` |
-| **Total** | **1** | **1** | **2** | |
+| **UPSTREAM** | 0 | 0 | 0 | _done_ |
+| **Total** | **0** | **1** | **1** | |
 
 ## Browser Security Review Status (Tracked Separately in `Reviewed` Column)
 
@@ -439,5 +439,5 @@
 | UP-370 | #67515 (`2c17863be2`)<br>feat(session-ui): gate flattened Code Mode timeline behind New Code Mode timeline experiment | 2026-12-01 | **app, session-ui**<br>`packages/app/src/settings/experimental/experimental.tsx`, `packages/session-ui/src/timeline-next/{projection.ts,row.tsx,timeline-next.css,tools/*}` | Adds Experimental `New Code Mode timeline` toggle (`newCodeModeTimeline`, default false) flattening scripts under `full_codemode` with hover `</>` `ExecuteDetails` actions and 12 px open-group spacing. | L | **have it** | `features/settings/src/*`, `crates/session-view/src/{turns,tools,timeline}/*`, `apps/desktop/src/shell/view/session/host.rs` | PR #2012 (`4dbb8b0bde`) ports toggle, flattening projection, hover `</>` actions, 12 pt group gap, and `--scene codemode-flattened-experiment`. | none | none | UPSTREAM | |
 | UP-371 | #67519 (`92f399384e`)<br>fix(session-ui): one separator for switches and failed compactions | 2026-12-01 | **session-ui**<br>`packages/session-ui/src/timeline-next/{projection.ts,row.tsx,separator.tsx,compaction.tsx}` | Collapses consecutive agent/model/location switch notices into one agent+model separator and one move separator (cancelling round-trip switches) and omits the start divider on failed compactions. | M | **have it** | `crates/opencode-kit/src/model/{notice,preview}.rs`, `crates/session-view/src/{compaction,turn_errors,timeline/*}.rs` | PR #2015 (`48af5536d1`) ports `pair_switches` across all spans, paired `switched_divider`, failed-compaction single divider, and `--scene switch-compaction-separators`. | none | none | UPSTREAM | |
 | UP-372 | #66619 (`4893de4daf`)<br>refactor(app): rename the Lab test harness and fixtures | 2026-12-01 | **app, gui-plugins, session-ui, ui**<br>`packages/stories -> packages/lab`, `*.lab.tsx`, `*.spec.ts` | Renames official's web Lab / Playwright component-test harness (`packages/stories` -> `packages/lab`), fixtures, and comments (`stories` -> `pages`). | XS | **not applicable** | | Web Lab / Playwright harness rename + comment-only edits; zero runtime behavior changes. | none | none | UPSTREAM | |
-| UP-373 | #67542 (`387ef23e2d`)<br>fix(app): ignore Stop right after a Send click | 2026-12-01 | **app**<br>`packages/app/src/composer/editor/editor.tsx` | Ignores pointer Stop clicks within 400 ms of a Send/Steer/Queue click on submit button and touch bar while keeping keyboard Stop undelayed. | XS | **missing** | `crates/session-view/src/composer/mod.rs`, `apps/desktop/src/shell/view/composer/touch.rs` | Open PR #2026 ports explicit 400 ms `StopGuardState` on submit button and touch bar; awaiting CI and merge. | none | none | UPSTREAM | open PR #2026 |
+| UP-373 | #67542 (`387ef23e2d`)<br>fix(app): ignore Stop right after a Send click | 2026-12-01 | **app**<br>`packages/app/src/composer/editor/editor.tsx` | Ignores pointer Stop clicks within 400 ms of a Send/Steer/Queue click on submit button and touch bar while keeping keyboard Stop undelayed. | XS | **have it** | `crates/session-view/src/composer/mod.rs`, `apps/desktop/src/shell/view/composer/touch.rs` | PR #2026 (`fc4ed1bb3c`) ports explicit 400 ms `StopGuardState` on submit button and touch bar while keeping keyboard Stop undelayed (verified 4/4 PASS). | none | none | UPSTREAM | |
 | UP-374 | #67543 (`ec1c269ff4`)<br>feat(session-ui): add execute details variants lab page | 2026-12-01 | **session-ui**<br>`packages/session-ui/src/tools/execute-details-variants.{lab.tsx,css}` | Standalone web Lab mockup page exploring ExecuteDetails variants (0 production files touched). | XS | **not applicable** | | Web Lab exploration page only; 0 production session-ui/app files touched. | none | none | UPSTREAM | |

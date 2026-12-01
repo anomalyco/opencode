@@ -5,7 +5,7 @@
   "upstream_head": "ec1c269ff43bee3a793bd156689318eb08d0a9d1",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "48af5536d1",
+  "rune_desktop_head": "fc4ed1bb3c",
   "post_1114_commit_count": 1028,
   "post_1114_in_ledger": 374,
   "post_1114_skipped": 654,
@@ -20,11 +20,11 @@
   "pre_1114_carryover_rows": 15,
   "total_ledger_rows": 395,
   "status_counts": {
-    "have it": 289,
+    "have it": 290,
     "not applicable": 103,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 1
+    "missing": 0
   },
   "rows": [
     {
@@ -10052,16 +10052,15 @@
       ],
       "summary": "Ignores pointer clicks on Stop within 400 ms of a Send/Steer/Queue click in ComposerEditorSubmitButton and ComposerEditorTouchBar so double-clicking Send does not cancel the run it just started; keyboard Stop stays undelayed.",
       "size": "XS",
-      "status": "missing",
+      "status": "have it",
       "rune_files": [
         "crates/session-view/src/composer/mod.rs",
         "apps/desktop/src/shell/view/composer/touch.rs"
       ],
-      "status_evidence": "Open PR #2026 ports STOP_AFTER_SEND_SECS (0.4 s) via explicit StopGuardState (record_send_click / stop_from_click) on composer submit button and touch bar while keeping keyboard Stop undelayed; awaiting CI and merge.",
+      "status_evidence": "PR #2026 (dev fc4ed1bb3c) adds STOP_AFTER_SEND_SECS (0.4 s) and explicit StopGuardState (record_send_click / stop_from_click) in crates/session-view/src/composer/mod.rs and apps/desktop/src/shell/view/composer/touch.rs while keeping keyboard Stop undelayed; verified 4/4 PASS in headless UI proof (double-click ignored at +150 ms, honored at +550 ms, keyboard Stop immediate).",
       "depends_on": "none",
       "risks": "none",
-      "workstream": "UPSTREAM",
-      "open_pr_note": "open PR #2026"
+      "workstream": "UPSTREAM"
     },
     {
       "id": "UP-374",
