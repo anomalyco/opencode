@@ -2,12 +2,12 @@
   "generated_at": "2026-12-01",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "e2ffc9ea76f246f289aa5ace73da99d6e28d86bf",
+  "upstream_head": "5225062b7cfc52db7aea0c5bb48a225ebf41316b",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "123ce373e7",
-  "post_1114_commit_count": 1012,
-  "post_1114_in_ledger": 364,
+  "rune_desktop_head": "9d6a00498b",
+  "post_1114_commit_count": 1013,
+  "post_1114_in_ledger": 365,
   "post_1114_skipped": 648,
   "post_1114_skipped_breakdown": {
     "test-only": 45,
@@ -18,13 +18,13 @@
     "server-core-ai-codemode-internal": 392
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 385,
+  "total_ledger_rows": 386,
   "status_counts": {
     "have it": 283,
     "not applicable": 100,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 0
+    "missing": 1
   },
   "rows": [
     {
@@ -9811,6 +9811,33 @@
       "risks": "none",
       "workstream": "UPSTREAM",
       "rune_pr": "#1967"
+    },
+    {
+      "id": "UP-365",
+      "window": "post-1120",
+      "pr": 67442,
+      "sha": "5225062b7c",
+      "title": "fix(app): track inbox session cutoff per server",
+      "merged": "2026-12-01",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/shell/titlebar/inbox-cutoff.ts",
+        "packages/app/src/shell/titlebar/inbox.tsx"
+      ],
+      "summary": "Persists per-server inbox activity cutoffs under sidebar.inbox.serverCutoffs so existing servers keep cutoff 0 while newly added servers start at Date.now() and hide older settled/archived sessions (except a selected archived session).",
+      "size": "S",
+      "status": "missing",
+      "rune_files": [
+        "features/restore/src/{lib,persist,state}.rs",
+        "apps/desktop/src/session/inbox/{cutoff,mod,model,order}.rs"
+      ],
+      "status_evidence": "Open PR #1979 ports reconcile/passes_cutoff/archived_passes_cutoff, sidebar.inbox.serverCutoffs persistence, hydration sync, and settled/archived filtering plus --scene inbox-server-cutoff; awaiting CI and merge.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM",
+      "open_pr_note": "open PR #1979"
     }
   ],
   "browser_security_review": {
