@@ -97,180 +97,60 @@ describe("acp permissions over the wire", () => {
     ])
   })
 
-  test.each([
-    {
-      action: "external_directory",
-      metadata: { filepath: "/outside/project" },
-      input: { filepath: "/outside/project" },
-      locations: [{ path: "/outside/project" }],
-      mcp: undefined,
-    },
-    {
-      action: "probe_echo",
-      metadata: { input: { value: "sentinel" }, mcp: { server: "probe", tool: "echo" } },
-      input: { value: "sentinel" },
-      locations: [],
-      mcp: { server: "probe", tool: "echo" },
-    },
-    {
-      action: "webfetch",
-      metadata: { method: "POST", url: "https://example.com/data" },
-      input: { method: "POST", url: "https://example.com/data" },
-      locations: [],
-      mcp: undefined,
-    },
-  ])("preserves the action and actual input of an unrecorded $action permission", async (operation) => {
-    await using acp = await startSession({
-      onPrompt: ({ sessionID, id }) =>
-        turn(
-          sessionID,
-          id,
-          permissionAsked(sessionID, "perm_unrecorded", {
-            action: operation.action,
-            metadata: operation.metadata,
-          }),
-        ),
-      permission: allowOnce,
-    })
-
-    expect(await acp.prompt(acp.sessionId, "hello")).toMatchObject({ stopReason: "end_turn" })
-    expect(acp.permissions[0]?.toolCall).toMatchObject({
-      toolCallId: "perm_unrecorded",
-      name: operation.action,
-      rawInput: operation.input,
-      locations: operation.locations,
-      _meta: {
-        "opencode/unrecorded-permission": {
-          action: operation.action,
-          ...(operation.mcp ? { mcp: operation.mcp } : {}),
-        },
-      },
-    })
-    expect(acp.permissions[0]?.toolCall.rawInput).toEqual(operation.input)
-    expect(acp.permissions[0]?.options.map((option) => option.kind)).toEqual([
-      "allow_once",
-      "allow_always",
-      "reject_once",
-    ])
-    expect(decisions(acp)).toEqual([["perm_unrecorded", "once"]])
-  })
-
-  test("preserves allow-always selections for an unrecorded permission", async () => {
-    await using acp = await startSession({
-      onPrompt: ({ sessionID, id }) => turn(sessionID, id, permissionAsked(sessionID, "perm_unrecorded")),
-      permission: () => ({ outcome: { outcome: "selected", optionId: "always" } }),
-    })
-
-    expect(await acp.prompt(acp.sessionId, "hello")).toMatchObject({ stopReason: "end_turn" })
-    expect(decisions(acp)).toEqual([["perm_unrecorded", "always"]])
-  })
-
-  test.each([false, true])("keeps nested MCP approval identity and arguments distinct (child=%s)", async (child) => {
-    const mcp = { server: "probe", tool: "echo.with.dot" }
-    const calls = [
-      { id: "perm_inner_one", input: { value: "first", input: { nested: true } } },
-      { id: "perm_inner_two", input: { value: "second", input: { nested: false } } },
-    ]
-    await using acp = await startSession({
-      onPrompt: ({ sessionID, id }) => {
-        const sourceSessionID = child ? "ses_child" : sessionID
-        return turn(
-          sessionID,
-          id,
-          ...(child ? [childCreated(sourceSessionID, sessionID, "Explore")] : []),
-          toolStarted(sourceSessionID, "outer_execute", "execute"),
-          toolCalled(sourceSessionID, "outer_execute", { code: "return await Promise.all(calls);" }),
-          ...calls.map((call) =>
-            permissionAsked(sourceSessionID, call.id, {
-              action: "probe_echo_with_dot",
-              metadata: { input: call.input, mcp },
-              source: { type: "tool", messageID: "msg_tools", id: "outer_execute" },
-            }),
-          ),
-        )
-      },
-      permission: (request) =>
-        request.toolCall.toolCallId.endsWith(calls[0].id)
-          ? allowOnce()
-          : { outcome: { outcome: "selected", optionId: "reject" } },
-    })
-
-    expect(await acp.prompt(acp.sessionId, "hello")).toMatchObject({ stopReason: "end_turn" })
-    expect(acp.permissions).toHaveLength(2)
-    for (const [index, call] of calls.entries()) {
-      expect(acp.permissions[index]).toMatchObject({
-        sessionId: acp.sessionId,
-        toolCall: {
-          toolCallId: child ? `ses_child:${call.id}` : call.id,
-          name: "probe_echo_with_dot",
-          kind: "other",
-          rawInput: call.input,
-          _meta: {
-            "opencode/codemode-permission": {
-              parentToolCallId: child ? "ses_child:outer_execute" : "outer_execute",
-              action: "probe_echo_with_dot",
-              mcp,
-            },
-            ...(child
-              ? {
-                  "opencode/child-session": {
-                    id: "ses_child",
-                    parentID: acp.sessionId,
-                    depth: 1,
-                    title: "Explore",
-                  },
-                }
-              : {}),
-          },
-        },
-        options: [
-          { optionId: "once", kind: "allow_once", name: "Allow once" },
-          { optionId: "always", kind: "allow_always", name: "Always allow" },
-          { optionId: "reject", kind: "reject_once", name: "Reject" },
-        ],
-      })
-      expect(acp.permissions[index]?.toolCall.rawInput).toEqual(call.input)
-    }
-    expect(decisions(acp)).toEqual([
-      [calls[0].id, "once"],
-      [calls[1].id, "reject"],
-    ])
-  })
-
-  test.each(["once", "always"] as const)(
-    "reports nested fetch metadata and forwards the decision (%s)",
-    async (decision) => {
-      const metadata = { method: "POST", url: "https://example.com/data" }
+  test.each([false, true])(
+    "tells nested MCP approvals apart under the parent execute call (child=%s)",
+    async (child) => {
+      const mcp = { server: "probe", tool: "echo.with.dot" }
+      const calls = [
+        { id: "perm_inner_one", input: { value: "first" } },
+        { id: "perm_inner_two", input: { value: "second" } },
+      ]
       await using acp = await startSession({
-        onPrompt: ({ sessionID, id }) =>
-          turn(
+        onPrompt: ({ sessionID, id }) => {
+          const sourceSessionID = child ? "ses_child" : sessionID
+          return turn(
             sessionID,
             id,
-            toolStarted(sessionID, "outer_execute", "execute"),
-            toolCalled(sessionID, "outer_execute", { code: "return await fetch(url);" }),
-            permissionAsked(sessionID, "perm_fetch", {
-              action: "webfetch",
-              resources: [metadata.url],
-              metadata,
-              source: { type: "tool", messageID: "msg_tools", id: "outer_execute" },
-            }),
-          ),
-        permission: () => ({ outcome: { outcome: "selected", optionId: decision } }),
+            ...(child ? [childCreated(sourceSessionID, sessionID, "Explore")] : []),
+            toolStarted(sourceSessionID, "outer_execute", "execute"),
+            toolCalled(sourceSessionID, "outer_execute", { code: "return await Promise.all(calls);" }),
+            ...calls.map((call) =>
+              permissionAsked(sourceSessionID, call.id, {
+                action: "probe_echo_with_dot",
+                metadata: { input: call.input, mcp },
+                source: { type: "tool", messageID: "msg_tools", id: "outer_execute" },
+              }),
+            ),
+          )
+        },
+        permission: (request) =>
+          JSON.stringify(request.toolCall._meta).includes(calls[0].id)
+            ? allowOnce()
+            : { outcome: { outcome: "selected", optionId: "reject" } },
       })
 
       expect(await acp.prompt(acp.sessionId, "hello")).toMatchObject({ stopReason: "end_turn" })
-      expect(acp.permissions[0]).toMatchObject({
-        toolCall: {
-          toolCallId: "perm_fetch",
-          name: "webfetch",
-          kind: "fetch",
-          rawInput: metadata,
+      for (const [index, call] of calls.entries()) {
+        expect(acp.permissions[index]?.toolCall).toMatchObject({
+          toolCallId: child ? "ses_child:outer_execute" : "outer_execute",
+          name: "execute",
+          rawInput: { code: "return await Promise.all(calls);" },
+          content: [{ type: "content", content: { type: "text", text: JSON.stringify(call.input, null, 2) } }],
           _meta: {
-            "opencode/codemode-permission": { parentToolCallId: "outer_execute", action: "webfetch" },
+            "opencode/codemode-permission": {
+              requestID: call.id,
+              action: "probe_echo_with_dot",
+              input: call.input,
+              mcp,
+            },
           },
-        },
-      })
-      expect(decisions(acp)).toEqual([["perm_fetch", decision]])
+        })
+        expect(acp.permissions[index]?.toolCall.title).toContain("probe_echo_with_dot")
+      }
+      expect(decisions(acp)).toEqual([
+        [calls[0].id, "once"],
+        [calls[1].id, "reject"],
+      ])
     },
   )
 
@@ -463,10 +343,7 @@ describe("acp edit previews over the wire", () => {
       [{ path: file("unpatched.ts") }],
     ])
     expect(acp.permissions[0]?.toolCall.name).toBe("edit")
-    expect(acp.permissions[4]?.toolCall).toMatchObject({
-      name: "edit",
-      _meta: { "opencode/unrecorded-permission": { action: "edit" } },
-    })
+    expect(acp.permissions[4]?.toolCall).not.toHaveProperty("name")
     expect(decisions(acp)).toHaveLength(8)
   })
 })

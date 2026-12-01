@@ -46,24 +46,23 @@ const options: PermissionOption[] = [
 const decodeFiles = Schema.decodeUnknownOption(Schema.Array(FileDiff.Info))
 
 export const ask = Effect.fnUntraced(function* (input: Input) {
-  const codemode = input.tool && canonicalName(input.tool.name) === "execute" ? input.tool : undefined
+  const toolName = input.tool?.name ?? input.event.data.action
+  const toolInput = input.tool?.input ?? input.event.data.metadata ?? {}
   const metadata = input.event.data.metadata ?? {}
-  const toolName = codemode ? input.event.data.action : (input.tool?.name ?? input.event.data.action)
-  const toolInput =
-    codemode || !input.tool
+  const nested =
+    input.tool && canonicalName(input.tool.name) === "execute"
       ? isRecord(metadata.mcp) && isRecord(metadata.input)
         ? metadata.input
         : metadata
-      : (input.tool?.input ?? metadata)
+      : undefined
   const previews = yield* permissionPreviews(toolName, toolInput, input.event.data.metadata, input.cwd).pipe(
     Effect.orElseSucceed((): Preview[] => []),
   )
-  const title = permissionTitle(toolName, toolInput, previews)
+  const title = nested
+    ? (permissionTitle(input.event.data.action, nested, previews) ?? input.event.data.action)
+    : permissionTitle(toolName, toolInput, previews)
   const toolCall = pendingToolCall({
-    toolCallId: ACPChild.toolCallID(
-      input.child,
-      codemode ? input.event.data.id : (input.tool?.id ?? input.event.data.id),
-    ),
+    toolCallId: ACPChild.toolCallID(input.child, input.tool?.id ?? input.event.data.id),
     toolName,
     state: { input: toolInput, title: title ? ACPChild.prefixTitle(input.child, title) : input.child?.title },
     cwd: input.cwd,
@@ -72,25 +71,28 @@ export const ask = Effect.fnUntraced(function* (input: Input) {
     sessionId: input.clientSessionID,
     toolCall: {
       ...toolCall,
+      name: input.tool?.name,
+      rawInput: input.tool ? toolCall.rawInput : undefined,
       locations: permissionLocations(toolName, toolInput, input.event.data, input.cwd),
-      ...(previews.length > 0 ? { content: previews } : {}),
-      ...(codemode || input.child || !input.tool
+      ...(previews.length > 0
+        ? { content: previews }
+        : nested
+          ? {
+              content: [
+                { type: "content" as const, content: { type: "text" as const, text: JSON.stringify(nested, null, 2) } },
+              ],
+            }
+          : {}),
+      ...(input.child || nested
         ? {
             _meta: {
               ...(input.child ? ACPChild.meta(input.child) : {}),
-              ...(codemode
+              ...(nested
                 ? {
                     "opencode/codemode-permission": {
-                      parentToolCallId: ACPChild.toolCallID(input.child, codemode.id),
+                      requestID: input.event.data.id,
                       action: input.event.data.action,
-                      ...(metadata.mcp === undefined ? {} : { mcp: metadata.mcp }),
-                    },
-                  }
-                : {}),
-              ...(!input.tool
-                ? {
-                    "opencode/unrecorded-permission": {
-                      action: input.event.data.action,
+                      input: nested,
                       ...(metadata.mcp === undefined ? {} : { mcp: metadata.mcp }),
                     },
                   }
