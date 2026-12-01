@@ -267,27 +267,26 @@ impl RowSpec {
                     let feather = k.get(&crate::disclosure::FOLD_FEATHER).to_bits();
                     let detail = s.timeline_detail();
                     let script_diffs = s.full_codemode(&t.session);
-                    // A group of thoughts alone opens by its first thought's key (`r-`); an open
-                    // group's inner row gaps also depend on nested tool toggles (`tool:`),
-                    // while its inner `virtual_rows` closure still builds mounted steps with live `s`.
+                    let flatten_cm = s.flatten_code_mode();
+                    let flat_exec = script_diffs && !flatten_cm;
                     let thoughts = s.expanded().stamp("r-");
                     let tools_exp = open.then(|| s.expanded().stamp("tool:"));
                     let look = (p.theme, p.generation, p.dark, opencode_i18n::locale().id(), crate::style::hover_none());
                     let ver = (
                         &t.session,
-                        group_hash::of(s, t, *start..*end, &detail, script_diffs),
+                        group_hash::of(s, t, *start..*end, &detail, script_diffs, flatten_cm),
                         open.then_some((*start, *end)),
                         *block,
                         *live,
                         [pt.to_bits(), self.room_under(s).to_bits(), fade.to_bits()],
                         look,
                         (self.streaming, open),
-                        (fold, feather, crate::style::content_w().to_bits(), crate::scroller::device_scale().to_bits(), detail, script_diffs, s.shell_output_version(), crate::style::sticky_top().to_bits(), s.reduced_motion(), thoughts, tools_exp, s.smooth_timeline()),
+                        (fold, feather, crate::style::content_w().to_bits(), crate::scroller::device_scale().to_bits(), detail, (script_diffs, flatten_cm), s.shell_output_version(), crate::style::sticky_top().to_bits(), s.reduced_motion(), thoughts, tools_exp, s.smooth_timeline()),
                     );
                     return rune::memo(self.key.clone(), ver, || {
                         ROW_BUILDS.set(ROW_BUILDS.get() + 1);
-                        let blocks = turns::fold_with_flags(&entries(&t.messages[*start..*end], &detail), *live, &detail, script_diffs);
-                        self.wrap(s, turns::block_row(s, p, &t.session, &blocks, *block, *start..*end, *live, fade, *pt, script_diffs))
+                        let blocks = turns::fold_with_flags(&entries(&t.messages[*start..*end], &detail), *live, &detail, script_diffs, flatten_cm);
+                        self.wrap(s, turns::block_row(s, p, &t.session, &blocks, *block, *start..*end, *live, fade, *pt, flat_exec))
                     });
                 }
                 RowContent::User { message, above, below, top, fold } => {
@@ -389,13 +388,15 @@ impl RowSpec {
             RowContent::Turn { start, end, block, live, pt, loc, .. } => {
                 let detail = s.timeline_detail();
                 let script_diffs = s.full_codemode(&t.session);
+                let flatten_cm = s.flatten_code_mode();
+                let flat_exec = script_diffs && !flatten_cm;
                 if self.key.starts_with("a-")
                     && let Some(at) = loc
                     && let Some(step) = at.step(&t.messages[*start..*end], script_diffs)
                 {
                     return self.wrap(s, turns::subagent_row(s, p, &t.session, &step).pt(*pt));
                 }
-                let blocks = turns::fold_with_flags(&entries(&t.messages[*start..*end], &detail), *live, &detail, script_diffs);
+                let blocks = turns::fold_with_flags(&entries(&t.messages[*start..*end], &detail), *live, &detail, script_diffs, flatten_cm);
                 match blocks.get(*block) {
                     Some(Block::Text { key, body, live, msg, part }) => {
                         let message = key.strip_prefix("t-").and_then(|k| k.rsplit_once('-')).map(|(id, _)| id);
@@ -407,7 +408,7 @@ impl RowSpec {
                         }
                         text
                     }
-                    _ => turns::block_row(s, p, &t.session, &blocks, *block, *start..*end, *live, fade, *pt, script_diffs),
+                    _ => turns::block_row(s, p, &t.session, &blocks, *block, *start..*end, *live, fade, *pt, flat_exec),
                 }
             }
         };
@@ -706,8 +707,8 @@ pub fn part_gap(prev: Option<bool>, tool: bool) -> f32 {
 
 /// A turn's rows, `steps` being its messages `start..end` one for one. `live`: these steps end
 /// the transcript and the last one is still running.
-pub fn turn_rows(out: &mut Vec<RowSpec>, steps: &[Entry], start: usize, end: usize, live: bool, detail: &crate::detail::Detail, script_diffs: bool) {
-    let blocks = turns::fold_with_flags(steps, live, detail, script_diffs);
+pub fn turn_rows(out: &mut Vec<RowSpec>, steps: &[Entry], start: usize, end: usize, live: bool, detail: &crate::detail::Detail, script_diffs: bool, flatten_cm: bool) {
+    let blocks = turns::fold_with_flags(steps, live, detail, script_diffs, flatten_cm);
     // Whether the row above was a tool; `None` above the turn's first row.
     let mut prev: Option<bool> = None;
     for (i, b) in blocks.into_iter().enumerate() {

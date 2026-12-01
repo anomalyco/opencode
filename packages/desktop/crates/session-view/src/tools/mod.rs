@@ -179,7 +179,7 @@ pub fn shows_body_with<S: TimelineHost>(s: &S, cx: Ctx, c: &Call, after_changes:
             has_err || matches!(log::Excerpt::new(console::current_output(s, c)), log::Excerpt::Ends { .. }) || Display::of(s, cx, c, true).open()
         }
         "shell" | "bash" => matches!(log::Excerpt::new(console::current_output(s, c)), log::Excerpt::Ends { .. }) || Display::of(s, cx, c, true).open(),
-        "execute" if s.full_codemode(cx.session) => {
+        "execute" if s.full_codemode(cx.session) && !s.flatten_code_mode() => {
             let call = if crate::activity::rules::stopped(c.status, c.metadata) {
                 Call { status: &ToolStatus::Completed, ..*c }
             } else {
@@ -229,7 +229,7 @@ pub fn view_with<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, after_chang
             "shell" | "bash" => console::shell(s, p, cx, c),
             // Under `full_codemode`, keep scripts as one flat Execute block (`tool-display.tsx:84,102`,
             // `opencode#67434`); a stopped flat script draws as completed rather than failed.
-            "execute" if s.full_codemode(cx.session) => {
+            "execute" if s.full_codemode(cx.session) && !s.flatten_code_mode() => {
                 if crate::activity::rules::stopped(c.status, c.metadata) {
                     let call = Call { status: &ToolStatus::Completed, ..*c };
                     execute::execute(s, p, cx, &call, after_changes)
@@ -293,8 +293,9 @@ fn cached_with<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call], after_c
     }
     let mut h = std::hash::DefaultHasher::new();
     (cx.session, cx.live, cx.sticky.to_bits(), crate::scroller::device_scale().to_bits(), p.theme, p.generation, p.dark, opencode_i18n::locale().id(), crate::style::hover_none(), s.reduced_motion(), s.session_directory(cx.session), s.timeline_detail()).hash(&mut h);
-    (s.full_codemode(cx.session), after_changes).hash(&mut h);
-    let flat = s.full_codemode(cx.session);
+    let flatten = s.flatten_code_mode();
+    let flat = s.full_codemode(cx.session) && !flatten;
+    (s.full_codemode(cx.session), flatten, after_changes).hash(&mut h);
     let copied = crate::copied::current(s);
     for c in calls {
         (c.id, c.name, std::mem::discriminant(c.status), s.tool_row_action_version(c.id)).hash(&mut h);
@@ -486,8 +487,9 @@ pub fn trigger<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, d: Display, t
             .hover_motion(HOVER_FADE, HOVER_FADE)
             .on_press_tx(crate::disclosure::set::<S>(k, d.open(), id));
     }
+    let code_act = source_execute_code_action(s, p, cx.session, c);
     let host = s.tool_row_action(p, cx.session, c);
-    let actions: Vec<El> = action.into_iter().chain(host).collect();
+    let actions: Vec<El> = action.into_iter().chain(code_act).chain(host).collect();
     // The subtitle a shell or execute drops while open fades out as the arrow and the buttons
     // beside it slide over.
     let line = row().key("line").w_full().h(28.0).gap(2.0).center_y().animate_layout();
@@ -504,6 +506,25 @@ fn title<S: TimelineHost>(s: &S, p: &Pal, t: &str, font: rune::TextStyle, d: Dis
         return crate::working::shimmer(s, p, t, font, 0.0).key("title");
     }
     text(t.to_owned()).key("title").font(font).color(p.muted)
+}
+
+/// Hover-only `</>` button that opens `ExecuteDetails` for the parent `execute` script of a
+/// flattened row when `flatten_code_mode` is enabled (`ExecuteCodeAction`,
+/// `packages/session-ui/src/timeline-next/tools/script.tsx:52-97`, `opencode#67515`).
+pub(super) fn source_execute_code_action<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call) -> Option<El> {
+    if !s.flatten_code_mode() {
+        return None;
+    }
+    let script_error = c.name == "execute" && c.metadata["scriptError"].as_bool() == Some(true);
+    if c.name == "execute" && !script_error {
+        return None;
+    }
+    if c.metadata["fromExecute"].as_bool() != Some(true) {
+        return None;
+    }
+    let source_id = c.metadata["sourceCallID"].as_str()?;
+    let viewable = s.with_transcript(session, |t| details::can_view_code(t, source_id)).unwrap_or(false);
+    viewable.then(|| execute::view_code_button::<S>(p, session, source_id).ml(4.0))
 }
 
 /// A tool with nothing to open: its trigger line, the hover group its buttons follow.

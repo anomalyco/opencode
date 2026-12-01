@@ -26,6 +26,10 @@ fn toggle_smooth_timeline(s: &mut dyn SettingsHost) {
     change_settings(s, |x| x.smooth_timeline = Some(!x.smooth_timeline()));
 }
 
+fn toggle_new_code_mode_timeline(s: &mut dyn SettingsHost) {
+    change_settings(s, |x| x.new_code_mode_timeline = Some(!x.new_code_mode_timeline()));
+}
+
 fn pick_organize(s: &mut dyn SettingsHost, id: &str, tx: &mut Tx) {
     change_settings(s, |x| x.sidebar_organize = Organize::parse(Some(id)));
     s.sync_tab_layout(tx);
@@ -72,6 +76,16 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
                 t!("settings.experimental.row.questionComposer.title"),
                 t!("settings.experimental.row.questionComposer.description"),
                 switch(p, "question-composer-switch", st.question_composer()).on_press(|s: &mut H| toggle_question_composer(s)),
+            ),
+        ),
+        (
+            "settings-new-code-mode-timeline",
+            setting(
+                p,
+                "settings-new-code-mode-timeline",
+                t!("settings.experimental.row.newCodeModeTimeline.title"),
+                t!("settings.experimental.row.newCodeModeTimeline.description"),
+                switch(p, "new-code-mode-timeline-switch", st.new_code_mode_timeline()).on_press(|s: &mut H| toggle_new_code_mode_timeline(s)),
             ),
         ),
         (

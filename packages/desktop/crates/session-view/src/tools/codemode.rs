@@ -336,11 +336,14 @@ pub fn mcp_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
             .hover_motion(HOVER_FADE, HOVER_FADE)
             .on_press_tx(crate::disclosure::set::<S>(k, d.open(), id));
     }
-    let host = s.tool_row_action(p, cx.session, c);
-    let line = if let Some(act) = host {
-        row().key("line").w_full().h(28.0).gap(2.0).center_y().animate_layout().child(button).child(row().key("actions").gap(2.0).center_y().child(act))
-    } else {
+    let actions: Vec<El> = super::source_execute_code_action(s, p, cx.session, c)
+        .into_iter()
+        .chain(s.tool_row_action(p, cx.session, c))
+        .collect();
+    let line = if actions.is_empty() {
         row().key("line").w_full().h(28.0).gap(2.0).center_y().animate_layout().child(button.grow(1.0))
+    } else {
+        row().key("line").w_full().h(28.0).gap(2.0).center_y().animate_layout().child(button).child(row().key("actions").gap(2.0).center_y().children(actions))
     };
     if !expandable {
         return still(line);
@@ -458,14 +461,23 @@ pub fn mcp_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
 pub fn codemode_search_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
     let d = Display::of(s, cx, c, false);
     let repeat = repeat_badge(p, repeat_count_of(c.metadata));
+    let code_act = super::source_execute_code_action(s, p, cx.session, c);
     if let Some(ns) = field(c.input, "namespace").map(str::trim).filter(|s| !s.is_empty()) {
         let marker = "__OPENCODE_LOADED_TOOLS__";
         let template = opencode_i18n::t!("ui.timeline.codemode.loadedTools", name = marker);
         let (before, after) = template.split_once(marker).unwrap_or(("Loaded", "tools"));
         let item = loaded_item(s, p, before.trim(), &[(ns.to_owned(), d.busy())], Some(after.trim()).filter(|a| !a.is_empty()));
-        let row_el = match repeat {
-            Some(b) => row().key(format!("tool-{}", c.id)).w_full().min_h(28.0).gap(6.0).center_y().child(item.shrink().min_w(0.0)).child(b),
-            None => item.key(format!("tool-{}", c.id)),
+        let row_el = if repeat.is_some() || code_act.is_some() {
+            let mut r = row().key(format!("tool-{}", c.id)).w_full().min_h(28.0).gap(6.0).center_y().child(item.shrink().min_w(0.0));
+            if let Some(b) = repeat {
+                r = r.child(b);
+            }
+            if let Some(act) = code_act {
+                r = r.child(row().key("actions").gap(2.0).center_y().child(act));
+            }
+            r
+        } else {
+            item.key(format!("tool-{}", c.id))
         };
         return still(row_el);
     }
@@ -482,6 +494,9 @@ pub fn codemode_search_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) 
     }
     if let Some(b) = repeat {
         r = r.child(b);
+    }
+    if let Some(act) = code_act {
+        r = r.child(row().key("actions").gap(2.0).center_y().child(act));
     }
     still(r)
 }

@@ -197,8 +197,9 @@ pub fn flatten_execute_parts(
 }
 
 /// Resolves a flattened synthetic call (`call_index`) or script error (`None`) from parent
-/// `execute` part data (`resolveExecutePart`, `opencode#67434`). Scripts flatten only without
-/// `full_codemode`, where no call is deduplicated against `metadata.files`.
+/// `execute` part data (`resolveExecutePart`, `opencode#67434`, `opencode#67515`): tries
+/// `script_diffs = true` first and falls back to `false` when a call was deduplicated against
+/// `metadata.files`.
 pub fn resolve_execute_part(
     parent_id: &str,
     status: &ToolStatus,
@@ -211,9 +212,13 @@ pub fn resolve_execute_part(
         Some(idx) => format!("{parent_id}:call:{idx}"),
         None => format!("{parent_id}:error"),
     };
-    flatten_execute_parts(parent_id, status, metadata, files, false, false)?
-        .into_iter()
-        .find(|p| p.id == target_id)
+    flatten_execute_parts(parent_id, status, metadata, files, true, false)
+        .and_then(|parts| parts.into_iter().find(|p| p.id == target_id))
+        .or_else(|| {
+            flatten_execute_parts(parent_id, status, metadata, files, false, false)?
+                .into_iter()
+                .find(|p| p.id == target_id)
+        })
 }
 
 /// Compact structural signature for an `execute` part's flattening state

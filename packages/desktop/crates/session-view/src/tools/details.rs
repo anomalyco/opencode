@@ -151,6 +151,20 @@ fn format_execute_output(output: &str) -> (String, bool) {
     (text, is_bare_json)
 }
 
+/// Whether parent `execute` call `id` has finished streaming non-empty code (`canViewExecuteCode`,
+/// `packages/session-ui/src/timeline-next/tools/script.tsx:52-56`, `opencode#67515`).
+pub(super) fn can_view_code(t: &opencode_kit::model::Transcript, id: &str) -> bool {
+    t.messages.iter().any(|m| match m {
+        Message::Assistant(a) => a.parts.iter().any(|part| match part {
+            Part::Tool { id: i, name, status, input, .. } if i == id && name == "execute" => {
+                *status != ToolStatus::Pending && !input["code"].as_str().unwrap_or("").trim_end().is_empty()
+            }
+            _ => false,
+        }),
+        _ => false,
+    })
+}
+
 /// Call `id` of the transcript, as the dialog shows it.
 fn find(t: &opencode_kit::model::Transcript, id: &str) -> Option<Details> {
     t.messages.iter().find_map(|m| match m {

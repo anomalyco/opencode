@@ -114,6 +114,9 @@ pub trait TranscriptSource {
     fn full_codemode(&self, _session: &str) -> bool {
         false
     }
+    fn flatten_code_mode(&self) -> bool {
+        false
+    }
     fn for_each_tracked_session(&self, mut f: impl FnMut(&str)) {
         if let Some(id) = Self::active_session_id(self) {
             f(id);
@@ -160,6 +163,10 @@ impl<T: TimelineHost> TranscriptSource for T {
 
     fn full_codemode(&self, session: &str) -> bool {
         TimelineHost::full_codemode(self, session)
+    }
+
+    fn flatten_code_mode(&self) -> bool {
+        TimelineHost::flatten_code_mode(self)
     }
 
     fn is_session_stopped(&self, session: &str) -> bool {

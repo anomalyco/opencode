@@ -224,6 +224,16 @@ impl crate::Settings {
     pub fn question_composer(&self) -> bool {
         self.question_composer_with_default(true)
     }
+
+    /// Experimental › New Code Mode timeline (`general.newCodeModeTimeline`, `opencode#67515`):
+    /// flatten Code Mode scripts into native timeline rows even when `full_codemode` is on.
+    pub fn smooth_timeline(&self) -> bool {
+        self.smooth_timeline.unwrap_or(false)
+    }
+
+    pub fn new_code_mode_timeline(&self) -> bool {
+        self.new_code_mode_timeline.unwrap_or(false)
+    }
 }
 
 /// Desktop's sound effects (`shell/notifications/sound.ts`), by id and label key.

@@ -134,6 +134,7 @@ struct Global {
     detail: crate::detail::Detail,
     turn_diffs: bool,
     full_codemode: bool,
+    flatten_code_mode: bool,
     fold_user: bool,
     viewport: u32,
     revert: Option<String>,
@@ -227,6 +228,7 @@ pub fn rows<S: TimelineHost>(s: &S, t: &Transcript) -> Rc<Projection> {
         detail: inp.detail,
         turn_diffs: inp.turn_diffs,
         full_codemode: inp.full_codemode,
+        flatten_code_mode: inp.flatten_code_mode,
         fold_user,
         viewport: crate::fold::place(s, &t.session)("").viewport.to_bits(),
         revert: inp.revert.map(str::to_owned),
@@ -472,7 +474,7 @@ fn stamps_of(t: &Transcript, inp: &Inputs, ranges: &[Range<usize>], from: usize,
         let mut h = hasher();
         (span::run_at(messages, r.start), (r.start == 0).then_some(inp.older)).hash(&mut h);
         for m in &messages[r.start..end.min(messages.len())] {
-            shape(m, &inp.detail, inp.full_codemode).hash(&mut h);
+            shape(m, &inp.detail, inp.full_codemode, inp.flatten_code_mode).hash(&mut h);
         }
         out[k] = h.finish();
     }
@@ -480,7 +482,8 @@ fn stamps_of(t: &Transcript, inp: &Inputs, ranges: &[Range<usize>], from: usize,
 
 /// What a row shows of message `m`, hashed: its kind and id, what makes its parts show or not
 /// and how they fold, and nothing of what the row draws from it as it builds.
-fn shape(m: &Message, detail: &crate::detail::Detail, script_diffs: bool) -> u64 {
+fn shape(m: &Message, detail: &crate::detail::Detail, script_diffs: bool, flatten_cm: bool) -> u64 {
+    let execute_block = script_diffs && !flatten_cm;
     let mut h = hasher();
     let step = |h: &mut _, a: &model::Assistant| {
         (&a.id, a.completed.is_some(), a.error.is_some(), a.retry.is_some(), a.failure.as_ref().map(|f| super::interrupted(&f.kind)), &a.changed, a.parts.len()).hash(h);
@@ -492,7 +495,7 @@ fn shape(m: &Message, detail: &crate::detail::Detail, script_diffs: bool) -> u64
                     (2u8, id, name, std::mem::discriminant(status), crate::detail::failed(name, status, metadata), metadata["jobID"].as_str(), crate::images::shows(files)).hash(h);
                     // A script's flattened call structure and file changes place as steps of their own.
                     if name == "execute" {
-                        crate::turns::codemode::execute_flattened_signature(id, status, metadata, files, script_diffs, script_diffs).hash(h);
+                        crate::turns::codemode::execute_flattened_signature(id, status, metadata, files, script_diffs, execute_block).hash(h);
                     }
                     if script_diffs && detail.placement(crate::detail::Category::Edit) != crate::detail::Placement::Hidden {
                         crate::activity::rules::script_changes(name, status, metadata).count().hash(h);

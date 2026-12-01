@@ -12,9 +12,10 @@ use crate::focus::FocusExt;
 use crate::palette::Pal;
 use crate::style::{HOVER_FADE, ThoughtPart, UI, arrow, reasoning_at};
 
-/// Between an open group's label and its first step, and between distinct steps: 20 from text to
-/// text (`--timeline-gap-m`, `timeline-next.css:453-458,487-494`, `opencode#66509`).
-const GROUP_GAP: f32 = crate::timeline::rhythm::M;
+/// Between an open group's label and its first step, and between items inside an open group:
+/// 12 from text to text (`--tool-content-gap: 12px`, `context-tool-group-list { gap: 12px }`,
+/// `timeline-next.css:416,475,516`, `opencode#67515`).
+const GROUP_GAP: f32 = 12.0;
 /// Between a script and its own file changes inside an open group: 16 (`--timeline-gap-s`).
 const SCRIPT_CHANGE_GAP: f32 = crate::timeline::rhythm::S;
 /// A 28 pt trigger's empty vertical overhang on each side of its 16 pt line
@@ -127,7 +128,7 @@ pub fn group<S: TimelineHost>(
         let fold = crate::disclosure::fold(s.knobs());
         let edge = rune::StreamEdge { word_fade: 0.0, ..rune::edge::FEATHER };
         let items = std::rc::Rc::new(plan(steps));
-        let flat = s.full_codemode(session);
+        let flat = s.full_codemode(session) && !s.flatten_code_mode();
         let placement = super::script_output_for_steps(steps, flat);
         let mut after_refs: std::collections::HashSet<&str> = placement.after_changes.clone();
         after_refs.extend(extra_after.iter().copied());
@@ -145,16 +146,11 @@ pub fn group<S: TimelineHost>(
             items
                 .iter()
                 .enumerate()
-                .map(|(j, &(i, _))| {
+                .map(|(j, _)| {
                     if j == 0 {
                         return 0.0;
                     }
-                    let target = if matches!(steps.get(i), Some(Step::Change { .. })) {
-                        SCRIPT_CHANGE_GAP
-                    } else {
-                        GROUP_GAP
-                    };
-                    (target - edges[j - 1].1 - edges[j].0).max(0.0)
+                    (GROUP_GAP - edges[j - 1].1 - edges[j].0).max(0.0)
                 })
                 .collect(),
         );
@@ -169,7 +165,8 @@ pub fn group<S: TimelineHost>(
         );
         let keys: std::rc::Rc<Vec<String>> = std::rc::Rc::new(items.iter().map(|&(i, _)| item_key(steps, at, i)).collect());
         let at: std::rc::Rc<[Loc]> = at.into();
-        let version = (key, &*keys, flat);
+        let flatten = s.flatten_code_mode();
+        let version = (key, &*keys, flat, flatten);
         let (count, session, p, group_key) = (items.len(), session.to_owned(), *p, key.to_owned());
         let (row_keys, span) = (keys.clone(), turn);
         let list = col().key("rows").w_full().transition(rune::Transition::none()).growth(rune::GrowthSpec { spring: fold, edge })

@@ -67,6 +67,9 @@ impl session_view::TimelineHost for App {
     fn full_codemode(&self, session: &str) -> bool {
         crate::session::meta::flags::full_codemode(self, session)
     }
+    fn flatten_code_mode(&self) -> bool {
+        self.settings.new_code_mode_timeline()
+    }
     fn wrap_code_blocks(&self) -> bool {
         self.settings.wrap_code_blocks
     }

@@ -346,6 +346,7 @@ rune_register::register!(crate::stories::scenes::SCENE_LIST: crate::stories::sce
     ("codemode-flattened", codemode_flattened_scene),
     ("codemode-script-cards", codemode_script_cards_scene),
     ("codemode-waiting-shell", codemode_waiting_shell_scene),
+    ("codemode-flattened-experiment", codemode_flattened_experiment_scene),
 ]);
 
 fn codemode_flattened_scene(s: &mut App) {
@@ -514,4 +515,53 @@ fn codemode_waiting_shell_scene(s: &mut App) {
     ];
     s.running.insert(sid.into());
     s.timeline_fx.expanded.insert("c-call_cm_wait_shell:call:0".into());
+}
+
+/// Headless verification scene for `opencode#67515`: `full_codemode = true` + Experimental
+/// `New Code Mode timeline` enabled, flattening an `execute` script into native rows (`Read`,
+/// `Grep`, MCP `Called`, deduplicated `edit` -> separate file diff card) with hover `</>`
+/// `ExecuteDetails` action buttons and 12 pt group spacing.
+fn codemode_flattened_experiment_scene(s: &mut App) {
+    use opencode_kit::model::{Assistant, Message, Part, ToolStatus};
+    use serde_json::json;
+    let sid = crate::stories::fixture_ids::TOUR;
+    tour(s, None, &[]);
+    let dir = s.session(sid).map(|i| i.directory.clone());
+    crate::session::meta::flags::set_fixture(s, dir, "full_codemode", true);
+    s.settings.new_code_mode_timeline = Some(true);
+    let Some(t) = s.transcripts.get_mut(sid) else { return };
+    let exec = Part::Tool {
+        id: "call_cm_exp".into(),
+        name: "execute".into(),
+        title: String::new(),
+        status: ToolStatus::Completed,
+        input: json!({
+            "code": "const cfg = await tools.read({ path: \"src/config.ts\" });\nawait tools.grep({ pattern: \"newCodeModeTimeline\" });\nawait tools.edit({ path: \"src/config.ts\", oldString: \"false\", newString: \"true\" });\nawait tools.linear.get_issue({ id: \"ENG-42\" });"
+        }),
+        files: vec![],
+        metadata: json!({
+            "output": "ok",
+            "toolCalls": [
+                { "tool": "read", "status": "completed", "input": { "path": "src/config.ts" } },
+                { "tool": "grep", "status": "completed", "input": { "pattern": "newCodeModeTimeline" }, "metadata": { "matches": 3 } },
+                { "tool": "edit", "status": "completed", "input": { "path": "src/config.ts" } },
+                { "tool": "linear_get_issue", "status": "completed", "input": { "id": "ENG-42" } }
+            ],
+            "files": [
+                {
+                    "file": "src/config.ts",
+                    "status": "modified",
+                    "additions": 1,
+                    "deletions": 1,
+                    "patch": "@@ -1,3 +1,3 @@\n-export const flatten = false\n+export const flatten = true"
+                }
+            ]
+        }),
+    };
+    t.messages = vec![
+        Message::User { id: "msg_cmexp_u1".into(), text: "Enable the Code Mode timeline flag and check ENG-42.".into() },
+        Message::Assistant(Assistant { id: "msg_cmexp_a1".into(), completed: Some(1), parts: vec![exec], ..Default::default() }),
+        Message::Assistant(Assistant { id: "msg_cmexp_a2".into(), completed: Some(2), parts: vec![Part::Text { text: "Updated src/config.ts and fetched ENG-42.".into() }], ..Default::default() }),
+    ];
+    s.timeline_fx.expanded.insert("c-call_cm_exp:call:0".into());
 }

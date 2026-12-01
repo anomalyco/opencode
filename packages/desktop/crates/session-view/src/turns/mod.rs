@@ -272,13 +272,20 @@ fn launched(group: &[Step], e: &events::Event) -> bool {
 /// A turn's `entries` as rows, by `detail`. `live`: the last step is still streaming. A block's
 /// `msg` is its entry's index.
 pub fn fold_with<'a>(entries: &[Entry<'a>], live: bool, detail: &Detail) -> Vec<Block<'a>> {
-    fold_with_flags(entries, live, detail, false)
+    fold_with_flags(entries, live, detail, false, false)
 }
 
 /// Like [`fold_with`], gated by `script_diffs` (the server's `full_codemode` flag,
-/// `packages/session-ui/src/timeline/facts.ts:126,223,283`, `opencode#66509`): without it, a
-/// script's file changes neither show nor count.
-pub fn fold_with_flags<'a>(entries: &[Entry<'a>], live: bool, detail: &Detail, script_diffs: bool) -> Vec<Block<'a>> {
+/// `opencode#66509`) and `flatten_code_mode` (`opencode#67515`): with `flatten_code_mode`,
+/// scripts flatten into native rows while `script_diffs` keeps script file diff cards active.
+pub fn fold_with_flags<'a>(
+    entries: &[Entry<'a>],
+    live: bool,
+    detail: &Detail,
+    script_diffs: bool,
+    flatten_code_mode: bool,
+) -> Vec<Block<'a>> {
+    let execute_block = script_diffs && !flatten_code_mode;
     let commentary = commentary(entries, !live);
     let mut out: Vec<Block<'a>> = Vec::new();
     let mut group: Vec<Step<'a>> = Vec::new();
@@ -425,7 +432,7 @@ pub fn fold_with_flags<'a>(entries: &[Entry<'a>], live: bool, detail: &Detail, s
                     }
                 }
                 Part::Tool { id, name, title, status, input, files, metadata } => {
-                    if name == "execute" && let Some(flat_parts) = codemode::flatten_execute_parts(id, status, metadata, files, script_diffs, script_diffs) {
+                    if name == "execute" && let Some(flat_parts) = codemode::flatten_execute_parts(id, status, metadata, files, script_diffs, execute_block) {
                         let (calls, errors): (Vec<_>, Vec<_>) = flat_parts.into_iter().partition(|p| !p.id.ends_with(":error"));
                         for p in calls {
                             let loc_kind = p.id.rsplit(":call:").next().and_then(|s| s.parse::<u32>().ok()).map_or(LocKind::Direct, LocKind::FlattenedCall);

@@ -502,6 +502,11 @@ pub trait TimelineHost: Sized + 'static {
     fn full_codemode(&self, _session: &str) -> bool {
         false
     }
+    /// Settings › Experimental › New Code Mode timeline (`opencode#67515`): flatten Code Mode
+    /// `execute` scripts into native timeline rows even when `full_codemode` is enabled.
+    fn flatten_code_mode(&self) -> bool {
+        false
+    }
     /// Settings › Preferences › Wrap code blocks (`general.wrapCodeBlocks`, anomalyco/opencode#64545).
     fn wrap_code_blocks(&self) -> bool {
         false

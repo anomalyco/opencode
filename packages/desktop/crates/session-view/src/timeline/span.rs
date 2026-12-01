@@ -33,6 +33,7 @@ pub(super) struct Inputs<'a> {
     pub detail: Detail,
     pub turn_diffs: bool,
     pub full_codemode: bool,
+    pub flatten_code_mode: bool,
 }
 
 impl<'a> Inputs<'a> {
@@ -70,6 +71,7 @@ impl<'a> Inputs<'a> {
             detail: s.timeline_detail(),
             turn_diffs: s.turn_diffs(),
             full_codemode: s.full_codemode(&t.session),
+            flatten_code_mode: s.flatten_code_mode(),
         }
     }
 }
@@ -145,6 +147,7 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
     let messages = &t.messages[..shown];
     let detail = &inp.detail;
     let script_diffs = inp.full_codemode;
+    let flatten_cm = inp.flatten_code_mode;
     // Rows stand above a span that doesn't start the transcript.
     let base = range.start > 0;
     let older = inp.older || base;
@@ -172,7 +175,7 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
             Message::Assistant(a) => {
                 // A reply doesn't join a shell command's turn.
                 if std::mem::take(&mut shell_turn) {
-                    turn_rows(&mut out, &std::mem::take(&mut steps), start, mi, false, detail, script_diffs);
+                    turn_rows(&mut out, &std::mem::take(&mut steps), start, mi, false, detail, script_diffs, flatten_cm);
                 }
                 if let Some(r) = &mut run {
                     r.1.extend(a.changed.iter().cloned());
@@ -189,7 +192,7 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
                 // Interrupted divider: the user stopped the turn, so the timeline confirms it
                 // whatever the setting (`timeline-next/projection.ts`'s `turnRows`).
                 if step_aborted && matches!(messages.get(mi + 1), Some(Message::Assistant(_))) {
-                    turn_rows(&mut out, &std::mem::take(&mut steps), start, mi + 1, false, detail, script_diffs);
+                    turn_rows(&mut out, &std::mem::take(&mut steps), start, mi + 1, false, detail, script_diffs, flatten_cm);
                     out.push(RowSpec { key: format!("d-{}", a.id), content: RowContent::TurnDivider(Run::default()), streaming: false, under: 0.0, divider: None });
                     open.reply = None;
                     open.aborted = false;
@@ -198,7 +201,7 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
             // A run ends: with Changed files on, the files it changed list after its work.
             Message::Notice(n) if n.kind == model::NoticeKind::Idle => match run.take().filter(|r| inp.turn_diffs && !r.1.is_empty()) {
                 Some((from, files)) => {
-                    turn_rows(&mut out, &std::mem::take(&mut steps), start, mi, false, detail, script_diffs);
+                    turn_rows(&mut out, &std::mem::take(&mut steps), start, mi, false, detail, script_diffs, flatten_cm);
                     out.push(RowSpec { key: format!("td-{}", n.id), content: RowContent::TurnDiff { idle: mi, from, files: files.into_iter().collect(), pt: 16.0 }, streaming: false, under: 0.0, divider: None });
                 }
                 None if !steps.is_empty() => steps.push(Entry::Idle),
@@ -212,7 +215,7 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
                     }
                     Placement::Hidden => steps.push(Entry::Skip),
                     _ => {
-                        turn_rows(&mut out, &std::mem::take(&mut steps), start, mi, false, detail, script_diffs);
+                        turn_rows(&mut out, &std::mem::take(&mut steps), start, mi, false, detail, script_diffs, flatten_cm);
                         out.push(RowSpec { key: format!("n-{}", n.id), content: RowContent::Notice(mi, Run::default(), rhythm::NOTICE_PT), streaming: false, under: 0.0, divider: None });
                     }
                 }
@@ -227,7 +230,7 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
                 let end = delivery::end(&steps, messages, mi);
                 // Keep source indices: the virtualizer rebuilds each group from this slice.
                 if !steps.is_empty() { steps.extend(entries(&messages[mi..end], detail)); }
-                turn_rows(&mut out, &std::mem::take(&mut steps), start, end, false, detail, script_diffs);
+                turn_rows(&mut out, &std::mem::take(&mut steps), start, end, false, detail, script_diffs, flatten_cm);
                 seal(s, t, &mut out, &open, &mut shell_gaps);
                 delivery::rows(&mut out, messages, mi..end, older, detail, &fold, inp.pending.first().copied().filter(|_| !inp.runs_off));
                 // The turn is its last prompt's: a steer joining a run of prompts opens its own.
@@ -243,7 +246,7 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
             // group after it (`projection.ts` Shell rows, `groupMessages`). It shows unless
             // Shell is hidden, and a failed one always.
             Message::Note { id, step, .. } => {
-                turn_rows(&mut out, &std::mem::take(&mut steps), start, mi, false, detail, script_diffs);
+                turn_rows(&mut out, &std::mem::take(&mut steps), start, mi, false, detail, script_diffs, flatten_cm);
                 seal(s, t, &mut out, &open, &mut shell_gaps);
                 open = Open { turn: id.clone(), first: out.len(), reply: None, last_step: None, aborted: false };
                 // Desktop's TurnGap over every turn but the first (16), whose row sits 8 lower
@@ -254,7 +257,7 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
                 shell_turn = true;
             }
             Message::Compaction(c) => {
-                turn_rows(&mut out, &std::mem::take(&mut steps), start, mi, false, detail, script_diffs);
+                turn_rows(&mut out, &std::mem::take(&mut steps), start, mi, false, detail, script_diffs, flatten_cm);
                 for piece in crate::compaction::pieces(c) {
                     out.push(RowSpec { key: piece.key(&c.id), content: RowContent::Compaction { message: mi, piece, run: Run::default() }, streaming: false, under: 0.0, divider: None });
                 }
@@ -265,14 +268,14 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
         // The next span's first prompt ends this span's turn, as it would mid-transcript.
         let end = delivery::end(&steps, messages, range.end);
         if !steps.is_empty() { steps.extend(entries(&messages[range.end..end], detail)); }
-        turn_rows(&mut out, &steps, start, end, false, detail, script_diffs);
+        turn_rows(&mut out, &steps, start, end, false, detail, script_diffs, flatten_cm);
         seal(s, t, &mut out, &open, &mut shell_gaps);
         space_shells(&mut out, shell_gaps);
         dividers::stack(t, &mut out);
         rhythm::space(t, &mut out);
         return out;
     }
-    turn_rows(&mut out, &steps, start, shown, inp.busy && inp.revert.is_none(), detail, script_diffs);
+    turn_rows(&mut out, &steps, start, shown, inp.busy && inp.revert.is_none(), detail, script_diffs, flatten_cm);
     // Background shells and subagents that came back wait, each a notice of its own, in the
     // order the server admitted them (`visibleTimelineMessages`): above the run's tail, where
     // each lands as it is delivered, under the same key.
