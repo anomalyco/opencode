@@ -508,6 +508,31 @@ it.live("ignores a stray callback and ends a pasted cancellation with a neutral 
   }),
 )
 
+for (const denied of [
+  { error: "access_denied", message: "Google sign-in was cancelled.", page: "Authorization cancelled" },
+  { error: "server_error", message: "Google sign-in didn't finish. Try again.", page: "Authorization failed" },
+]) {
+  it.live(`answers a ${denied.error} callback with the ${denied.page} page`, () =>
+    Effect.gen(function* () {
+      const test = yield* fixture
+      const attempt = yield* test.integrations.oauth.connect({ integrationID, methodID, label: "Google" })
+      const url = new URL(attempt.url)
+      const callback = new URL(url.searchParams.get("redirect_uri") ?? "")
+      callback.searchParams.set("state", url.searchParams.get("state") ?? "")
+      callback.searchParams.set("error", denied.error)
+      const response = yield* Effect.promise(() => fetch(callback, { headers: { Connection: "close" } }))
+      expect(response.status).toBe(400)
+      const html = yield* Effect.promise(() => response.text())
+      expect(html).toContain(denied.page)
+      expect(html).not.toContain(
+        denied.page === "Authorization cancelled" ? "Authorization failed" : "Authorization cancelled",
+      )
+      expect(yield* test.status(attempt.attemptID)).toMatchObject({ status: "failed", message: denied.message })
+      expect(test.requests).toHaveLength(0)
+    }),
+  )
+}
+
 it.live("asks for consent again after Google returns no refresh token", () =>
   Effect.gen(function* () {
     const test = yield* fixture

@@ -1064,6 +1064,53 @@ describe("ShellTool", () => {
     }),
   )
 
+  codeModeIt.live("runs a multi-line command from an input block exactly, in a script and in an automation", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const text = ['echo "$HOME" `date` ${x} C:\\temp', "EOF", "  last"].join("\n")
+          // A heredoc inside the block needs a different tag than the block's own.
+          const command = isWindows ? ["[Console]::Out.Write(@'", text, "'@)"] : ["cat <<'TXT'", text, "TXT"]
+          const script = [
+            "// @input: cmd <<'END'",
+            ...command,
+            "END",
+            "return (await tools.shell({ command: inputs.cmd })).output",
+          ].join("\n")
+          // Input blocks are a full Code Mode feature, which needs the session's services.
+          const services = yield* CodeModeTool.services
+          const result = yield* executeTool(
+            registry,
+            {
+              sessionID,
+              ...toolIdentity,
+              call: { type: "tool-call", id: "call-block-shell", name: "execute", input: { code: script } },
+            },
+            { services },
+          )
+          expect(result.status).toBe("completed")
+          expect(result.output.output.trimEnd()).toBe(text)
+          const automation = yield* registry.check({
+            code: script,
+            tools: ["shell"],
+            bindings: {},
+            services,
+            policy: Permission.Policy.fromRules([{ action: "*", resource: "*", effect: "allow" }]),
+            limits: { timeoutMs: 30_000, maxOutputBytes: 32 * 1024 },
+            context: {
+              sessionID,
+              ...toolIdentity,
+              progress: () => Effect.void,
+              automation: { id: Automation.ID.make("aut_shell_block") },
+            },
+          })
+          expect(automation).toMatchObject({ ok: true, value: result.output.output })
+        }),
+      )
+    }),
+  )
+
   productionIt.live(
     "registers and returns real successful output from the active Location",
     () =>
