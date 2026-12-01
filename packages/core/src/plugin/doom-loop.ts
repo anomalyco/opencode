@@ -3,8 +3,6 @@ export * as DoomLoopPlugin from "./doom-loop.js"
 import { define } from "@opencode/plugin/effect/plugin"
 import type { Session } from "@opencode/schema/session"
 import type { SessionEvent } from "@opencode/schema/session-event"
-import type { Permission } from "@opencode/schema/permission"
-import type { Event } from "@opencode/schema/event"
 import { Cause, Effect, Exit, Option, Scope, Stream } from "effect"
 import { Tool } from "../tool.js"
 import { DoomLoopDetector } from "./doom-loop/detector.js"
@@ -32,36 +30,28 @@ type Tracked =
   | SessionEvent.Execution.Succeeded
   | SessionEvent.Execution.Failed
   | SessionEvent.Execution.Interrupted
-  | Event.Payload<typeof Permission.Event.Asked>
-  | Event.Payload<typeof Permission.Event.Replied>
 
 interface Entry {
   state: DoomLoopDetector.SessionState
 }
 
 const circuitKey = (sessionID: Session.ID) => `circuit:${sessionID}`
-const approvalKey = (projectID: string, resource: string) => `approval:${projectID}:${resource}`
 const permissionMetadata = { source: "opencode-doom-loop-detector" } as const
 
-const wildcardMatch = (input: string, pattern: string) => {
-  const normalized = input.replaceAll("\\", "/")
-  const escaped = pattern
-    .replaceAll("\\", "/")
-    .replace(/[.+^${}()|[\]\\]/g, "\\$&")
-    .replace(/\*/g, ".*")
-    .replace(/\?/g, ".")
-  const suffix = escaped.endsWith(" .*") ? `${escaped.slice(0, -3)}( .*)?` : escaped
-  return new RegExp(`^${suffix}$`, process.platform === "win32" ? "si" : "s").test(normalized)
-}
-
-// Match the host's last-matching-rule precedence, but do not treat its default */* allow as an
-// intentional doom_loop exemption.
-const explicitlyAllowed = (rules: Permission.Ruleset | undefined, resource: string) => {
-  const rule = [...(rules ?? [])]
-    .reverse()
-    .find((rule) => wildcardMatch("doom_loop", rule.action) && wildcardMatch(resource, rule.resource))
-  return rule?.effect === "allow" && (rule.action !== "*" || rule.resource !== "*")
-}
+// Structured, non-sensitive facts only: never copy raw tool arguments into permission metadata
+// or Permission.Event.Asked. Clients that display the call target read it locally via `source`.
+const promptMetadata = (input: {
+  signal: "a" | "b" | "c" | "guard" | "unobserved" | "circuit"
+  tool: string
+  count: number
+  aStreak?: number
+}) => ({
+  ...permissionMetadata,
+  signal: input.signal,
+  tool: input.tool,
+  count: input.count,
+  ...(input.aStreak === undefined ? {} : { aStreak: input.aStreak }),
+})
 
 const tagOf = (value: unknown): string | undefined =>
   typeof value === "object" && value !== null && "_tag" in value
@@ -89,7 +79,6 @@ export function makePlugin(options?: { maxTrackedSessions?: number }) {
     effect: Effect.fn(function* (ctx) {
     const scope = yield* Scope.Scope
     const sessions = new Map<Session.ID, Promise<Entry>>()
-    const requests = new Map<Permission.ID, { sessionID: Session.ID; resources: ReadonlyArray<string> }>()
 
     const folded = (sessionID: Session.ID): Promise<Entry> =>
       Effect.runPromise(
@@ -176,50 +165,6 @@ export function makePlugin(options?: { maxTrackedSessions?: number }) {
         )
     }
 
-    yield* ctx.permission.hook("evaluate", (event) =>
-      Effect.gen(function* () {
-        // The host settles explicit denies before evaluate. Other actions and non-allow effects pass through.
-        if (event.action !== "doom_loop" || event.effect !== "allow") return
-        const agentPermissions =
-          event.agent === undefined
-            ? undefined
-            : yield* ctx.agent.get({ agentID: event.agent }).pipe(
-                Effect.map((result) => result.data.permissions),
-                Effect.catchCause((cause) =>
-                  Effect.logWarning("doom loop agent permission read failed; treating resources as unapproved", {
-                    sessionID: event.sessionID,
-                    cause: Cause.pretty(cause),
-                  }).pipe(Effect.as(undefined)),
-                ),
-              )
-        const sessionPermissions = yield* ctx.session.get({ sessionID: event.sessionID }).pipe(
-          Effect.map((session) => session.permissions),
-          Effect.catchCause((cause) =>
-            Effect.logWarning("doom loop session permission read failed; treating resources as unapproved", {
-              sessionID: event.sessionID,
-              cause: Cause.pretty(cause),
-            }).pipe(Effect.as(undefined)),
-          ),
-        )
-        const permissions = [...(agentPermissions ?? []), ...(sessionPermissions ?? [])]
-        const uncovered = event.resources.filter((resource) => !explicitlyAllowed(permissions, resource))
-        if (uncovered.length === 0) return
-        const approved = yield* Effect.forEach(uncovered, (resource) =>
-          ctx.storage.get(approvalKey(ctx.location.project.id, resource)).pipe(
-            Effect.map((value) => value === true),
-            Effect.catchCause((cause) =>
-              Effect.logWarning("doom loop approval read failed; treating resource as unapproved", {
-                sessionID: event.sessionID,
-                cause: Cause.pretty(cause),
-              }).pipe(Effect.as(false)),
-            ),
-          ),
-        )
-        if (approved.every(Boolean)) return
-        event.effect = "ask"
-      }),
-    )
-
     yield* ctx.tool.hook("execute.before", (event) =>
       Effect.gen(function* () {
         // The outer Code Mode tool is built per snapshot and re-enters with real tool names; its
@@ -259,7 +204,11 @@ export function makePlugin(options?: { maxTrackedSessions?: number }) {
               action: "doom_loop",
               resources: [resource],
               save: [resource],
-              metadata: permissionMetadata,
+              metadata: promptMetadata({
+                signal: "circuit",
+                tool: event.tool,
+                count: verdict.count,
+              }),
               source: { type: "tool", messageID: event.messageID, id: event.id },
             }),
           )
@@ -319,7 +268,12 @@ export function makePlugin(options?: { maxTrackedSessions?: number }) {
             action: "doom_loop",
             resources: [resource],
             save: [resource],
-            metadata: permissionMetadata,
+            metadata: promptMetadata({
+              signal: verdict.signal,
+              tool: event.tool,
+              count: verdict.count,
+              aStreak: verdict.aStreak,
+            }),
             source: { type: "tool", messageID: event.messageID, id: event.id },
           })
           .pipe(
@@ -392,35 +346,13 @@ export function makePlugin(options?: { maxTrackedSessions?: number }) {
           event.type === "session.compaction.ended" ||
           event.type === "session.execution.succeeded" ||
           event.type === "session.execution.failed" ||
-          event.type === "session.execution.interrupted" ||
-          event.type === "permission.asked" ||
-          event.type === "permission.replied",
+          event.type === "session.execution.interrupted",
       ),
       Stream.runForEach((event) =>
         Effect.gen(function* () {
           const sessionID = event.data.sessionID
-          if (event.type === "permission.asked") {
-            if (event.data.action !== "doom_loop" || event.data.metadata?.source !== permissionMetadata.source) return
-            requests.set(event.data.id, { sessionID, resources: event.data.resources })
-            return
-          }
-          if (event.type === "permission.replied") {
-            const request = requests.get(event.data.requestID)
-            if (request === undefined || request.sessionID !== sessionID) return
-            requests.delete(event.data.requestID)
-            if (event.data.reply !== "always") return
-            yield* Effect.forEach(
-              request.resources,
-              (resource) => ctx.storage.set(approvalKey(ctx.location.project.id, resource), true),
-              { discard: true },
-            )
-            return
-          }
           if (event.type === "session.deleted") {
             sessions.delete(sessionID)
-            for (const [id, request] of requests) {
-              if (request.sessionID === sessionID) requests.delete(id)
-            }
             yield* ctx.storage.remove(circuitKey(sessionID)).pipe(Effect.ignore)
             return
           }

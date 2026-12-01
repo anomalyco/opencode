@@ -1209,4 +1209,66 @@ describe("shell scanner permission impact", () => {
       }),
     )
   }
+
+  it.live("doom_loop defaults to ask under host rules, honors explicit overrides, and uses host PermissionSaved", () =>
+    Effect.gen(function* () {
+      const defaults = Agent.Info.default(Agent.ID.make("test")).permissions
+      yield* setup(defaults)
+      const service = yield* Permission.Service
+      const saved = yield* PermissionSaved.Service
+
+      // Other actions remain allowed by */* -> allow, while doom_loop/* -> ask triggers a prompt.
+      const other = yield* service.ask(assertion({ action: "shell", resources: ["git status"] }))
+      expect(other.effect).toBe("allow")
+
+      const first = yield* service.ask(
+        assertion({
+          id: Permission.ID.create("per_doom_1"),
+          action: "doom_loop",
+          resources: ["shell:0123456789abcdef"],
+          save: ["shell:0123456789abcdef"],
+        }),
+      )
+      expect(first.effect).toBe("ask")
+
+      // Saving Always persists in host PermissionSaved and allows only the saved signal resource.
+      yield* service.reply({ requestID: first.id, reply: "always" })
+      const savedRows = yield* saved.list({ projectID: Project.ID.global })
+      expect(savedRows.some((item) => item.action === "doom_loop" && item.resource === "shell:0123456789abcdef")).toBe(
+        true,
+      )
+      const allowed = yield* service.ask(
+        assertion({ action: "doom_loop", resources: ["shell:0123456789abcdef"] }),
+      )
+      expect(allowed.effect).toBe("allow")
+      const otherSignal = yield* service.ask(
+        assertion({ id: Permission.ID.create("per_doom_2"), action: "doom_loop", resources: ["shell:0123456789abcdef:b"] }),
+      )
+      expect(otherSignal.effect).toBe("ask")
+      yield* service.reply({ requestID: otherSignal.id, reply: "once" })
+
+      // Deleting the host saved permission immediately restores ask (single source of truth).
+      for (const row of savedRows.filter((item) => item.action === "doom_loop")) {
+        yield* saved.remove(row.id)
+      }
+      const revoked = yield* service.ask(
+        assertion({ id: Permission.ID.create("per_doom_3"), action: "doom_loop", resources: ["shell:0123456789abcdef"] }),
+      )
+      expect(revoked.effect).toBe("ask")
+      yield* service.reply({ requestID: revoked.id, reply: "once" })
+
+      // Explicit user allow/deny rules override the host default ask.
+      yield* setRules([...defaults, { action: "doom_loop", resource: "shell:*", effect: "allow" }])
+      const explicitAllow = yield* service.ask(
+        assertion({ action: "doom_loop", resources: ["shell:0123456789abcdef"] }),
+      )
+      expect(explicitAllow.effect).toBe("allow")
+
+      yield* setRules([...defaults, { action: "doom_loop", resource: "shell:*", effect: "deny" }])
+      const explicitDeny = yield* service.ask(
+        assertion({ action: "doom_loop", resources: ["shell:0123456789abcdef"] }),
+      )
+      expect(explicitDeny.effect).toBe("deny")
+    }),
+  )
 })

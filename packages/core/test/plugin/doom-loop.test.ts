@@ -15,7 +15,6 @@ import { SessionInbox } from "@opencode/core/session/inbox"
 import { SessionMessage } from "@opencode/core/session/message"
 import { toSessionError } from "@opencode/core/session/to-session-error"
 import type { AssertInput } from "@opencode/plugin/permission"
-import type { PermissionEvaluation } from "@opencode/plugin/effect/permission"
 import type { ToolHooks } from "@opencode/plugin/effect/tool"
 import { Event } from "@opencode/schema/event"
 import { Money } from "@opencode/schema/money"
@@ -31,7 +30,6 @@ const agent = Agent.ID.make("build")
 
 type BeforeHook = (input: ToolHooks["execute.before"]) => Effect.Effect<void, Tool.Error>
 type AfterHook = (input: ToolHooks["execute.after"]) => Effect.Effect<void>
-type EvaluateHook = (input: PermissionEvaluation) => Effect.Effect<void>
 type Outcome = (input: AssertInput) => Effect.Effect<void, Tool.Error>
 type SyntheticInput = Parameters<ReturnType<typeof host>["session"]["synthetic"]>[0]
 
@@ -43,8 +41,6 @@ type Published =
   | SessionEvent.Execution.Succeeded
   | SessionEvent.Execution.Failed
   | SessionEvent.Execution.Interrupted
-  | Event.Payload<typeof Permission.Event.Asked>
-  | Event.Payload<typeof Permission.Event.Replied>
 
 interface CapturedLog {
   readonly level: string
@@ -54,7 +50,6 @@ interface CapturedLog {
 interface Harness {
   readonly before: BeforeHook
   readonly after: AfterHook
-  readonly evaluate: EvaluateHook
   readonly asserted: AssertInput[]
   readonly synthetics: SyntheticInput[]
   readonly interrupts: () => number
@@ -74,14 +69,8 @@ interface HarnessOptions {
   readonly storage?: Map<string, Schema.Json>
   /** Factory-injected session cap (no global seam). */
   readonly maxTrackedSessions?: number
-  readonly permissions?: Permission.Ruleset
-  readonly sessionPermissions?: Permission.Ruleset
-  readonly projectID?: Project.ID
   readonly syntheticFails?: boolean
   readonly storageFails?: boolean
-  readonly approvalWriteFails?: boolean
-  readonly agentFails?: boolean
-  readonly sessionFails?: boolean
 }
 
 /** Boots the plugin against stubbed domains and returns its registered hooks plus spies. */
@@ -91,15 +80,14 @@ const run = Effect.fnUntraced(function* (options?: HarnessOptions) {
   const location = new Location.Info({
     directory: AbsolutePath.make("/workspace"),
     project: {
-      id: options?.projectID ?? Project.ID.global,
+      id: Project.ID.global,
       directory: AbsolutePath.make("/workspace"),
       canonical: AbsolutePath.make("/workspace"),
     },
   })
-  const defaultAgent = Agent.Info.default(agent)
   let beforeHook: BeforeHook | undefined
   let afterHook: AfterHook | undefined
-  let evaluateHook: EvaluateHook | undefined
+  let evaluateHookRegistered = false
   const asserted: AssertInput[] = []
   const synthetics: SyntheticInput[] = []
   const outcome: { current: Outcome } = { current: () => Effect.void }
@@ -114,27 +102,10 @@ const run = Effect.fnUntraced(function* (options?: HarnessOptions) {
     DoomLoopPlugin.makePlugin({ maxTrackedSessions: options?.maxTrackedSessions }).effect(
       host({
         location,
-        agent: {
-          ...base.agent,
-          get: () =>
-            options?.agentFails === true
-              ? Effect.die(new Error("agent read failed"))
-              : Effect.succeed({
-                  location,
-                  data: {
-                    ...defaultAgent,
-                    permissions: options?.permissions ?? defaultAgent.permissions,
-                  },
-                }),
-        },
         permission: {
           ...base.permission,
-          hook: (name, callback) => {
-            if (name === "evaluate") {
-              // Hook names and callbacks are correlated, but TypeScript does not narrow this generic registration API.
-              // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion
-              evaluateHook = callback as unknown as EvaluateHook
-            }
+          hook: (name) => {
+            if (name === "evaluate") evaluateHookRegistered = true
             return Effect.succeed({ dispose: Effect.void })
           },
           assert: (input) => {
@@ -164,28 +135,12 @@ const run = Effect.fnUntraced(function* (options?: HarnessOptions) {
             options?.storageFails === true
               ? Effect.die(new Error("storage read failed"))
               : Effect.succeed(kv.get(key)),
-          set: (key, value) =>
-            options?.approvalWriteFails === true && key.startsWith("approval:")
-              ? Effect.die(new Error("approval write failed"))
-              : Effect.sync(() => void kv.set(key, value)),
+          set: (key, value) => Effect.sync(() => void kv.set(key, value)),
           remove: (key) => Effect.sync(() => void kv.delete(key)),
           scan: () => Effect.die("unused storage.scan"),
         },
         session: {
-          get: (input) =>
-            options?.sessionFails === true
-              ? Effect.die(new Error("session permission read failed"))
-              : Effect.succeed(
-                  Session.Info.make({
-                    id: input.sessionID,
-                    projectID: location.project.id,
-                    cost: Money.USD.make(0),
-                    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
-                    time: { created: DateTime.makeUnsafe(0), updated: DateTime.makeUnsafe(0) },
-                    location: { directory: AbsolutePath.make("/workspace") },
-                    permissions: options?.sessionPermissions,
-                  }),
-                ),
+          ...base.session,
           synthetic: (input) => {
             synthetics.push(input)
             if (options?.syntheticFails === true) return Effect.die(new Error("synthetic delivery failed"))
@@ -213,7 +168,8 @@ const run = Effect.fnUntraced(function* (options?: HarnessOptions) {
       }),
     ),
   )
-  if (!beforeHook || !afterHook || !evaluateHook) return yield* Effect.die("doom loop plugin did not register hooks")
+  if (!beforeHook || !afterHook) return yield* Effect.die("doom loop plugin did not register hooks")
+  if (evaluateHookRegistered) return yield* Effect.die("built-in doom loop plugin should not hook permission.evaluate")
   const publish = (event: Published) =>
     Effect.gen(function* () {
       yield* Queue.offer(queue, event)
@@ -223,7 +179,6 @@ const run = Effect.fnUntraced(function* (options?: HarnessOptions) {
   return {
     before: (input) => observe(beforeHook!(input)),
     after: (input) => observe(afterHook!(input)),
-    evaluate: (input) => observe(evaluateHook!(input)),
     asserted,
     synthetics,
     interrupts: () => interrupts,
@@ -318,42 +273,6 @@ const sessionDeleted = (id: Session.ID): SessionEvent.Deleted => ({
   type: "session.deleted",
   data: { sessionID: id },
 })
-
-const evaluation = (resource: string, overrides?: Partial<PermissionEvaluation>): PermissionEvaluation => ({
-  sessionID,
-  agent,
-  action: "doom_loop",
-  resources: [resource],
-  effect: "allow",
-  ...overrides,
-})
-
-const permissionAsked = (
-  requestID: string,
-  resources: ReadonlyArray<string>,
-  metadata: Record<string, unknown> | undefined = { source: "opencode-doom-loop-detector" },
-): Event.Payload<typeof Permission.Event.Asked> => ({
-  id: Event.ID.create(),
-  created: 0,
-  type: "permission.asked",
-  data: { id: Permission.ID.make(requestID), sessionID, action: "doom_loop", resources, metadata },
-})
-
-const permissionReplied = (
-  requestID: string,
-  reply: Permission.Reply,
-): Event.Payload<typeof Permission.Event.Replied> => ({
-  id: Event.ID.create(),
-  created: 1,
-  type: "permission.replied",
-  data: { requestID: Permission.ID.make(requestID), sessionID, reply },
-})
-
-const recordReply = (h: Harness, requestID: string, resources: ReadonlyArray<string>, reply: Permission.Reply) =>
-  Effect.gen(function* () {
-    yield* h.publish(permissionAsked(requestID, resources))
-    yield* h.publish(permissionReplied(requestID, reply))
-  })
 
 // History fixtures: what SessionHistory.load("latest") would hand a restarted process.
 const foldedAt = DateTime.makeUnsafe(0)
@@ -602,86 +521,29 @@ describe("doom loop plugin", () => {
     }),
   )
 
-  it.effect("raises default doom_loop allows to ask while preserving explicit rules", () =>
+  it.effect("sends only structured non-sensitive metadata on permission asks and leaves defaults to the host", () =>
     Effect.gen(function* () {
-      const h = yield* run()
-      const doom = evaluation("shell:abc")
-      yield* h.evaluate(doom)
-      expect(doom.effect).toBe("ask")
-      const other = evaluation("src/a.ts", { action: "read" })
-      yield* h.evaluate(other)
-      expect(other.effect).toBe("allow")
-      const denied = evaluation("shell:abc", { effect: "deny" })
-      yield* h.evaluate(denied)
-      expect(denied.effect).toBe("deny")
-
-      const agentAllowed = yield* run({
-        permissions: [
-          { action: "*", resource: "*", effect: "allow" },
-          { action: "doom_loop", resource: "shell:*", effect: "allow" },
-        ],
-      })
-      const allowed = evaluation("shell:abc")
-      yield* agentAllowed.evaluate(allowed)
-      expect(allowed.effect).toBe("allow")
-      const uncovered = evaluation("grep:def")
-      yield* agentAllowed.evaluate(uncovered)
-      expect(uncovered.effect).toBe("ask")
-
-      const sessionAllowed = yield* run({
-        sessionPermissions: [{ action: "doom_loop", resource: "shell:*", effect: "allow" }],
-      })
-      const session = evaluation("shell:session")
-      yield* sessionAllowed.evaluate(session)
-      expect(session.effect).toBe("allow")
-    }),
-  )
-
-  it.effect("persists Always per project and ignores once and reject replies", () =>
-    Effect.gen(function* () {
-      const storage = new Map<string, Schema.Json>()
-      const projectID = Project.ID.make("prj_doom_a")
-      const h = yield* run({ storage, projectID })
-      yield* recordReply(h, "per_once", ["shell:once"], "once")
-      yield* recordReply(h, "per_reject", ["shell:reject"], "reject")
-      yield* recordReply(h, "per_always", ["shell:persisted"], "always")
-      expect(storage.get(`approval:${projectID}:shell:persisted`)).toBe(true)
-      expect([...storage.keys()].filter((key) => key.includes(":shell:once") || key.includes(":shell:reject"))).toEqual([])
-
-      const restarted = yield* run({ storage, projectID })
-      const approved = evaluation("shell:persisted")
-      yield* restarted.evaluate(approved)
-      expect(approved.effect).toBe("allow")
-      for (const resource of ["shell:once", "shell:reject"]) {
-        const event = evaluation(resource)
-        yield* restarted.evaluate(event)
-        expect(event.effect).toBe("ask")
-      }
-      const otherProject = yield* run({ storage, projectID: Project.ID.make("prj_doom_b") })
-      const isolated = evaluation("shell:persisted")
-      yield* otherProject.evaluate(isolated)
-      expect(isolated.effect).toBe("ask")
-    }),
-  )
-
-  it.effect("isolates Always approvals by signal and tracks only this plugin's requests", () =>
-    Effect.gen(function* () {
-      const sig = "0123456789abcdef"
-      const resources = [`shell:${sig}`, `shell:${sig}:b`, `shell:${sig}:c`, `shell:${sig}:circuit`]
-      for (let approvedIndex = 0; approvedIndex < resources.length; approvedIndex++) {
-        const h = yield* run()
-        yield* recordReply(h, `per_signal_${approvedIndex}`, [resources[approvedIndex]!], "always")
-        for (let resourceIndex = 0; resourceIndex < resources.length; resourceIndex++) {
-          const event = evaluation(resources[resourceIndex]!)
-          yield* h.evaluate(event)
-          expect(event.effect).toBe(resourceIndex === approvedIndex ? "allow" : "ask")
-        }
-      }
-
       const storage = new Map<string, Schema.Json>()
       const h = yield* run({ storage })
-      yield* h.publish(permissionAsked("per_foreign", ["shell:foreign"], { source: "another-plugin" }))
-      yield* h.publish(permissionReplied("per_foreign", "always"))
+      const sensitive = {
+        command: "curl -H 'Authorization: Bearer secret-token' https://user:pass@internal.local/api?key=123",
+      }
+      const out = "same output"
+      for (let i = 1; i <= 7; i++) {
+        yield* emit(h, "shell", sensitive, `meta_${i}`, text(out))
+      }
+      expect(h.asserted).toHaveLength(1)
+      expect(h.asserted[0]?.metadata).toEqual({
+        source: "opencode-doom-loop-detector",
+        signal: "a",
+        tool: "shell",
+        count: 6,
+      })
+      const serialized = JSON.stringify(h.asserted[0]?.metadata)
+      expect(serialized).not.toContain("Bearer")
+      expect(serialized).not.toContain("secret-token")
+      expect(serialized).not.toContain("internal.local")
+      // Built-in plugin delegates Always persistence to host PermissionSaved rather than shadow KV.
       expect([...storage.keys()].filter((key) => key.startsWith("approval:"))).toEqual([])
     }),
   )
