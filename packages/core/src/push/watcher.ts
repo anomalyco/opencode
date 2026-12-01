@@ -1,6 +1,6 @@
 export * as PushWatcher from "./watcher.js"
 
-import { Effect, Layer, Option, Schema, Stream } from "effect"
+import { Context, Effect, Exit, Layer, Option, Schema, Scope, Stream } from "effect"
 import { Form } from "@opencode/schema/form"
 import { Permission } from "@opencode/schema/permission"
 import { SessionError } from "@opencode/schema/session-error"
@@ -9,6 +9,9 @@ import { SessionMessage } from "@opencode/schema/session-message"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Bus } from "../bus.js"
 import { Job } from "../job.js"
+import { Location } from "../location.js"
+import { LocationServiceMap } from "../location-service-map.js"
+import { PluginHooks } from "../plugin/hooks.js"
 import { Session } from "../session.js"
 import { SessionBackground } from "../session/background.js"
 import { PushList } from "./list.js"
@@ -33,10 +36,39 @@ const layer = Layer.effectDiscard(
     const jobs = yield* Job.Service
     const list = yield* PushList.Service
     const sender = yield* PushSender.Service
+    const locations = yield* LocationServiceMap.Service
+    const scope = yield* Scope.Scope
     const stepped = new Set<Session.ID>()
     // Permission requests each session is waiting on. An interrupted request gets no reply, so the end of the
     // session's execution clears its notification instead.
     const asking = new Map<Session.ID, Set<string>>()
+
+    // Lets the push hooks of the session's Location edit or drop the notification, when that Location is running, then
+    // sends it. A hook runs on its own fiber, so a slow one doesn't hold up other notifications, and keeps the Location
+    // borrowed until it returns, like any other hook. Without one the send stays inline, so a clear that follows still
+    // finds what was sent.
+    const sendThroughHooks = Effect.fnUntraced(function* (
+      location: Location.Ref,
+      notification: PushSender.Notification,
+    ) {
+      const borrow = yield* Scope.make()
+      const services = yield* locations.contextEffectOption(location).pipe(
+        Scope.provide(borrow),
+        // A Location rebuilding after a reload fails here if the new boot fails; send as if it weren't running.
+        Effect.catchCause(() => Effect.succeedNone),
+      )
+      const hooks = Option.map(services, (services) => Context.get(services, PluginHooks.Service))
+      if (Option.isNone(hooks) || !(yield* hooks.value.has("push", "send"))) {
+        yield* Scope.close(borrow, Exit.void)
+        return yield* sender.send(notification)
+      }
+      yield* hooks.value.trigger("push", "send", { ...notification, skip: false }).pipe(
+        Scope.use(borrow),
+        Effect.flatMap((event) => (event.skip ? Effect.void : sender.send(event))),
+        Effect.ignoreCause({ log: "Warn", message: "Failed to notify phones" }),
+        Effect.forkIn(scope),
+      )
+    })
 
     const topLevel = Effect.fn("PushWatcher.topLevel")(function* (sessionID: Session.ID) {
       let session = yield* sessions.get(sessionID)
@@ -79,7 +111,7 @@ const layer = Layer.effectDiscard(
       )
         .slice(-500)
         .join("")
-      yield* sender.send({
+      yield* sendThroughHooks(session.location, {
         id: sessionID,
         type: "turn",
         sessionID,
@@ -117,7 +149,7 @@ const layer = Layer.effectDiscard(
       const choices = field.type === "string" || field.type === "multiselect" ? field : undefined
       const options = choices?.options ?? []
       const tool = Schema.decodeUnknownOption(Tool)(form.metadata?.tool)
-      yield* sender.send({
+      yield* sendThroughHooks(session.location, {
         id: form.id,
         type: "form",
         sessionID: session.id,
@@ -158,7 +190,7 @@ const layer = Layer.effectDiscard(
       if (!(yield* list.hasDevices())) return
       const session = yield* topLevel(request.sessionID)
       asking.set(request.sessionID, (asking.get(request.sessionID) ?? new Set()).add(request.id))
-      yield* sender.send({
+      yield* sendThroughHooks(session.location, {
         id: request.id,
         type: "permission",
         sessionID: session.id,
@@ -266,5 +298,5 @@ const layer = Layer.effectDiscard(
 export const node = makeGlobalNode({
   name: "push-watcher",
   layer,
-  deps: [Bus.node, Job.node, PushList.node, PushSender.node, Session.node],
+  deps: [Bus.node, Job.node, LocationServiceMap.node, PushList.node, PushSender.node, Session.node],
 })
