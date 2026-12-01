@@ -59,6 +59,35 @@ test("lets users drag-select multi-line error toast text without swiping it away
   expect(selected).toContain("127.0.0.1:8765")
 })
 
+test("keeps swipe-to-dismiss working on non-error toasts", async ({ page }) => {
+  await page.evaluate(async (toastModule) => {
+    const { showToast } = await import(toastModule)
+
+    showToast({
+      title: "Saved",
+      description: "Your changes are stored",
+      persistent: true,
+    })
+  }, toastModule)
+
+  const toast = page.locator(".toast-v2-region .toast-v2--default")
+  const description = toast.locator("[data-description]")
+
+  await expect(toast).toHaveAttribute("data-mounted", "true")
+  await page.evaluate(() => document.fonts.ready.then(() => undefined))
+  await toast.evaluate((element) => Promise.all(element.getAnimations().map((animation) => animation.finished)))
+
+  const box = await description.boundingBox()
+
+  expect(box).not.toBeNull()
+  await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2 + 80, { steps: 6 })
+  await page.mouse.up()
+
+  await expect(toast).toHaveCount(0)
+})
+
 test("keeps an auto-closing toast open while text is selected and dismisses once cleared", async ({ page }) => {
   await page.clock.install()
 

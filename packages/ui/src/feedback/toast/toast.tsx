@@ -400,9 +400,8 @@ export interface ToastPromiseOptions<T, U = unknown> {
   error?: (error: U) => JSX.Element
 }
 
-// Match standard showToast content (leaving custom toast chrome swipeable) plus explicit Toast title/description slots.
-const SELECTABLE_TOAST_REGION =
-  '.toast-v2:has(> [data-close-button], > [data-slot="toast-v2-controls"]) > [data-content], .toast-v2 [data-slot="toast-v2-title"], .toast-v2 [data-slot="toast-v2-description"]'
+// Scope selection handling to error toasts so other toasts keep swipe-to-dismiss.
+const SELECTABLE_TOAST_REGION = ".toast-v2--error > [data-content]"
 
 function targetElement(target: EventTarget | null) {
   if (target instanceof Element) return target

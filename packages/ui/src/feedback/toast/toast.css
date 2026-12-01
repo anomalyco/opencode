@@ -192,11 +192,9 @@
     margin: 0;
   }
 
-  /* Custom toasts render their entire JSX inside [data-title]; opt in only standard toasts and explicit text slots. */
-  &:has(> [data-close-button], > [data-slot="toast-v2-controls"]) > [data-content] > [data-title],
-  &:has(> [data-close-button], > [data-slot="toast-v2-controls"]) > [data-content] > [data-description],
-  [data-slot="toast-v2-title"],
-  [data-slot="toast-v2-description"] {
+  /* Scope text selection to error toasts so other toasts keep swipe-to-dismiss. */
+  &.toast-v2--error > [data-content] > [data-title],
+  &.toast-v2--error > [data-content] > [data-description] {
     user-select: text;
     -webkit-user-select: text;
     cursor: text;
