@@ -342,19 +342,43 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
 
     // The server watches a file for 24 hours from the latest request, so file tabs ask when they open or are shown,
     // and the open tabs ask again on reconnect (a restarted server forgets its watches). Older servers lack the route.
-    const watch = (input: string) => {
+    // Files outside the workspace are watched from their own directory, as they are read.
+    const watchTarget = (input: string) => {
       const file = path.normalize(input)
 
-      if (!file || path.absolute(file)) return
-      void serverSDK.api.experimental.file.watch({ path: file, location: { directory: scope() } }).catch(() => {})
+      if (!file || isVirtualSkill(file)) return
+      if (path.absolute(file)) return { path: getFilename(file), location: { directory: getDirectory(file) } }
+
+      return { path: file, location: { directory: scope() } }
+    }
+
+    const watch = (input: string) => {
+      const target = watchTarget(input)
+
+      if (!target) return
+      void serverSDK.api.experimental.file.watch(target).catch(() => {})
     }
 
     const unwatch = (input: string) => {
-      const file = path.normalize(input)
+      const target = watchTarget(input)
 
-      if (!file || path.absolute(file)) return
-      void serverSDK.api.experimental.file.unwatch({ path: file, location: { directory: scope() } }).catch(() => {})
+      if (!target) return
+      void serverSDK.api.experimental.file.unwatch(target).catch(() => {})
     }
+
+    // A file outside the workspace changes under its own directory's location, which the workspace's event stream
+    // filters out, so its open tab listens on the server's stream.
+    createEffect(() => {
+      const stop = serverSDK.event.on("filesystem.changed", (event) => {
+        const file = path.normalize(event.data.file)
+
+        if (!file || !path.absolute(file)) return
+        if (fileEntry(file) === undefined && !attachment.files.opened().includes(file)) return
+        void load(file, { force: true, silent: true })
+      })
+
+      onCleanup(stop)
+    })
 
     createEffect(() => {
       const stop = serverSDK.event.on("server.connected", () => attachment.files.opened().forEach(watch))
