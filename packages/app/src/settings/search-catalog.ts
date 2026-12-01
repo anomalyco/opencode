@@ -37,6 +37,14 @@ export const clientSettings: Entry<SettingsRootTab>[] = [
   },
   {
     tab: "general",
+    label: "settings.general.row.sidebarDetail.title",
+    description: "settings.general.row.sidebarDetail.description",
+    target: "settings-sidebar-detail",
+    section: "settings.general.section.general",
+    keywords: "sidebar detail inbox server branch worktree date time metadata",
+  },
+  {
+    tab: "general",
     label: "settings.general.row.sharedSidePanel.title",
     description: "settings.general.row.sharedSidePanel.description",
     target: "settings-shared-side-panel",

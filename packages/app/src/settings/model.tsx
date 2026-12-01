@@ -25,6 +25,12 @@ export type TimelineWidth = Settings["general"]["timelineWidth"]
 
 export type SidebarOrganize = Exclude<Settings["general"]["sidebarOrganize"], "projects">
 
+export const sidebarDetailFields = ["server", "branch", "worktree", "date"] as const
+
+export type SidebarDetailField = (typeof sidebarDetailFields)[number]
+
+export type SidebarDetail = Settings["general"]["sidebarDetail"]
+
 export type TabLayout = Settings["appearance"]["tabLayout"]
 
 export type ReduceMotion = Settings["appearance"]["reduceMotion"]
@@ -142,6 +148,12 @@ const generalSchema = Persistence.struct({
   sharedSidePanel: Persistence.optional(Schema.Boolean),
   // "projects" is retired; `resolveSidebarOrganize` moves it to its replacement.
   sidebarOrganize: Schema.Literals(["projects", "list", "customize", "recent", "consolidated"]),
+  sidebarDetail: Persistence.struct({
+    server: Schema.Boolean,
+    branch: Schema.Boolean,
+    worktree: Schema.Boolean,
+    date: Schema.Boolean,
+  }),
   mobileTitlebarPosition: Schema.Literals(["top", "bottom"]),
   // Owned by the review plugin, which copies it out once; kept so settings rewrites cannot drop it first.
   mobileDiffWrap: Persistence.optional(Schema.Boolean),
@@ -322,6 +334,7 @@ export const defaultSettings: Settings = {
     foldUserMessages: false,
     wrapCodeBlocks: false,
     sidebarOrganize: "list",
+    sidebarDetail: { server: true, branch: true, worktree: true, date: true },
     mobileTitlebarPosition: "top",
     followUpBehavior: "steer",
     questionSubmitKey: "enter",
@@ -498,6 +511,14 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
         sidebarOrganize,
         setSidebarOrganize(value: SidebarOrganize) {
           setStore("general", "sidebarOrganize", value)
+        },
+        sidebarDetail: withFallback(() => store.general?.sidebarDetail, defaultSettings.general.sidebarDetail),
+        setSidebarDetailField(field: SidebarDetailField, value: boolean) {
+          setStore("general", "sidebarDetail", (current) => ({
+            ...defaultSettings.general.sidebarDetail,
+            ...current,
+            [field]: value,
+          }))
         },
         mobileTitlebarPosition: withFallback(
           () => store.general?.mobileTitlebarPosition,

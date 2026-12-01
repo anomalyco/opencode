@@ -41,6 +41,7 @@ import { createSessionInbox, inboxArchived, inboxWaiting, type InboxEntry, type 
 import { inboxArchivedPassesCutoff, inboxPassesCutoff, reconcileInboxServerCutoffs } from "./inbox-cutoff"
 import { compareWorking, workingSince } from "./inbox-working"
 import { useGlobal } from "@/runtime/server/runtime"
+import { sidebarDetailFields, useSettings } from "@/settings/model"
 import { useLayout } from "@/shell/state/layout"
 import { tabKey, useTabs, type DraftTab } from "@/shell/tabs/tabs"
 import { createDraftComposerState } from "@/composer/state"
@@ -77,6 +78,8 @@ export function SidebarInbox() {
   const layout = useLayout()
   const global = useGlobal()
   const pins = usePins()
+  const settings = useSettings()
+  const detail = settings.general.sidebarDetail
 
   const [state, setState, , ready] = persisted(Persist.global("sidebar.inbox"), InboxState, {
     workingExpanded: true,
@@ -190,9 +193,7 @@ export function SidebarInbox() {
 
     const current = list.find((entry) => inbox.selected(entry))
 
-    const visibleArchived = state.archivedExpanded
-      ? archived
-      : archived.filter((entry) => entry.key === current?.key)
+    const visibleArchived = state.archivedExpanded ? archived : archived.filter((entry) => entry.key === current?.key)
 
     const shown = [...needs, ...recent, ...working, ...visibleArchived]
 
@@ -351,8 +352,10 @@ export function SidebarInbox() {
     })
   })
 
-  // Git info is not stored on the session, so eagerly load it for every shown row.
+  // Git info is not stored on the session, so eagerly load it for every shown row when branches are visible.
   createEffect(() => {
+    if (!detail().branch) return
+
     const visible = sections()
 
     inbox.loadBranches([...visible.current, ...visible.shown])
@@ -375,12 +378,12 @@ export function SidebarInbox() {
               directory={entry().session.location.directory}
               title={entry().session.title}
               status={entry().status}
-              server={servers.tag(entry().conn)}
-              since={entry().since}
+              server={detail().server ? servers.tag(entry().conn) : undefined}
+              since={detail().date ? entry().since : undefined}
               selected={inbox.selected(entry())}
               now={inbox.now(entry().status)}
-              branch={inbox.branch(entry())}
-              worktree={inbox.inWorktree(entry())}
+              branch={detail().branch ? inbox.branch(entry()) : undefined}
+              worktree={detail().worktree && inbox.inWorktree(entry())}
               archived={inboxArchived(entry())}
               pinned={pinned(entry())}
               actions={
@@ -541,26 +544,47 @@ export function SidebarInbox() {
         onToggle: () => setState("workingExpanded", !state.workingExpanded),
       }}
       menu={() => (
-        <Menu.Sub gutter={4} overflowPadding={16} overlap>
-          <Menu.SubTrigger class="[&_[data-slot=menu-v2-item-chevron]]:text-v2-icon-icon-muted">
-            <span>{language.t("sidebar.inbox.working.placement")}</span>
-          </Menu.SubTrigger>
-          <Menu.Portal>
-            <Menu.SubContent>
-              <Menu.RadioGroup
-                value={state.workingPlacement}
-                onChange={(value) => setState("workingPlacement", value === "inline" ? "inline" : "shelf")}
-              >
-                <Menu.RadioItem value="shelf" closeOnSelect>
-                  {language.t("sidebar.inbox.working.shelf")}
-                </Menu.RadioItem>
-                <Menu.RadioItem value="inline" closeOnSelect>
-                  {language.t("sidebar.inbox.working.inline")}
-                </Menu.RadioItem>
-              </Menu.RadioGroup>
-            </Menu.SubContent>
-          </Menu.Portal>
-        </Menu.Sub>
+        <>
+          <Menu.Sub gutter={4} overflowPadding={16} overlap>
+            <Menu.SubTrigger class="[&_[data-slot=menu-v2-item-chevron]]:text-v2-icon-icon-muted">
+              <span>{language.t("sidebar.inbox.detail.show")}</span>
+            </Menu.SubTrigger>
+            <Menu.Portal>
+              <Menu.SubContent class="w-max min-w-[160px]">
+                <For each={sidebarDetailFields}>
+                  {(field) => (
+                    <Menu.CheckboxItem
+                      checked={detail()[field]}
+                      onChange={(checked) => settings.general.setSidebarDetailField(field, checked)}
+                    >
+                      {language.t(`settings.general.row.sidebarDetail.${field}`)}
+                    </Menu.CheckboxItem>
+                  )}
+                </For>
+              </Menu.SubContent>
+            </Menu.Portal>
+          </Menu.Sub>
+          <Menu.Sub gutter={4} overflowPadding={16} overlap>
+            <Menu.SubTrigger class="[&_[data-slot=menu-v2-item-chevron]]:text-v2-icon-icon-muted">
+              <span>{language.t("sidebar.inbox.working.placement")}</span>
+            </Menu.SubTrigger>
+            <Menu.Portal>
+              <Menu.SubContent>
+                <Menu.RadioGroup
+                  value={state.workingPlacement}
+                  onChange={(value) => setState("workingPlacement", value === "inline" ? "inline" : "shelf")}
+                >
+                  <Menu.RadioItem value="shelf" closeOnSelect>
+                    {language.t("sidebar.inbox.working.shelf")}
+                  </Menu.RadioItem>
+                  <Menu.RadioItem value="inline" closeOnSelect>
+                    {language.t("sidebar.inbox.working.inline")}
+                  </Menu.RadioItem>
+                </Menu.RadioGroup>
+              </Menu.SubContent>
+            </Menu.Portal>
+          </Menu.Sub>
+        </>
       )}
     />
   )
@@ -1075,7 +1099,11 @@ export function InboxSessionCard(props: {
             {/* Announce only the state, not each age update. */}
             <Show when={age()}>
               {(label) => (
-                <span aria-hidden={status() === "ready" ? undefined : "true"} class="text-v2-text-text-faint">
+                <span
+                  data-slot="sidebar-inbox-age"
+                  aria-hidden={status() === "ready" ? undefined : "true"}
+                  class="text-v2-text-text-faint"
+                >
                   {label()}
                 </span>
               )}

@@ -1,5 +1,6 @@
-import { Component, Show, createMemo } from "solid-js"
+import { Component, For, Show, createMemo } from "solid-js"
 import { createMediaQuery } from "@solid-primitives/media"
+import { Checkbox } from "@opencode/ui/checkbox"
 import { Select } from "@opencode/ui/select"
 import { Switch } from "@opencode/ui/switch"
 import { Icon } from "@opencode/ui/icon"
@@ -9,6 +10,7 @@ import { usePlatform } from "@/runtime/platform/platform"
 import { ExternalLink } from "@/runtime/platform/external-link"
 import { PluginSettingsSections } from "@/runtime/plugin/settings-page-view"
 import {
+  sidebarDetailFields,
   type BackgroundActivity,
   type FollowUpBehavior,
   type QuestionSubmitKey,
@@ -23,6 +25,35 @@ import { createShellOptions } from "./behavior"
 import { createOptimisticSetting, type ShellSettingsController } from "./controllers"
 import { InterfaceModeSetting } from "./interface-mode"
 import "@/settings/settings.css"
+
+const SidebarDetailSetting: Component = () => {
+  const language = useLanguage()
+  const settings = useSettings()
+
+  return (
+    <SettingsRow
+      title={language.t("settings.general.row.sidebarDetail.title")}
+      description={language.t("settings.general.row.sidebarDetail.description")}
+      align="start"
+    >
+      <fieldset data-action="settings-sidebar-detail" class="grid grid-cols-2 gap-x-5 gap-y-2.5">
+        <legend class="sr-only">{language.t("settings.general.row.sidebarDetail.title")}</legend>
+        <For each={sidebarDetailFields}>
+          {(field) => (
+            <Checkbox
+              appearance="compact"
+              data-action={`settings-sidebar-detail-${field}`}
+              checked={settings.general.sidebarDetail()[field]}
+              onChange={(checked) => settings.general.setSidebarDetailField(field, checked)}
+            >
+              {language.t(`settings.general.row.sidebarDetail.${field}`)}
+            </Checkbox>
+          )}
+        </For>
+      </fieldset>
+    </SettingsRow>
+  )
+}
 
 const AutoApprovePermissionsSetting: Component = () => {
   const language = useLanguage()
@@ -302,6 +333,7 @@ export const SettingsGeneral: Component = () => {
       <h3 class="settings-section-title">{language.t("settings.general.section.general")}</h3>
       <SettingsList>
         <InterfaceModeSetting />
+        <SidebarDetailSetting />
         <SettingsRow
           title={language.t("settings.general.row.sharedSidePanel.title")}
           description={language.t("settings.general.row.sharedSidePanel.description")}

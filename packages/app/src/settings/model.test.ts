@@ -37,6 +37,25 @@ describe("settings timeline detail migration", () => {
     expect(settings.appearance.fontSize).toBe(16)
     expect(decode(encode(settings))).toEqual(settings)
   })
+
+  test("recovers partial sidebar detail settings and preserves saved toggles", () => {
+    const settings = decode({
+      general: { sidebarDetail: { branch: false, date: false } },
+    })
+
+    expect(settings.general.sidebarDetail).toEqual({
+      server: true,
+      branch: false,
+      worktree: true,
+      date: false,
+    })
+    expect(decode(encode(settings)).general.sidebarDetail).toEqual({
+      server: true,
+      branch: false,
+      worktree: true,
+      date: false,
+    })
+  })
 })
 
 describe("settings schema", () => {
@@ -103,6 +122,7 @@ describe("settings schema", () => {
         foldUserMessages: false,
         wrapCodeBlocks: false,
         sidebarOrganize: "list",
+        sidebarDetail: { server: true, branch: true, worktree: true, date: true },
         mobileTitlebarPosition: "top",
         followUpBehavior: "steer",
         questionSubmitKey: "enter",

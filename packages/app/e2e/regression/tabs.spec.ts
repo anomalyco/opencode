@@ -2545,7 +2545,9 @@ test("archiving the open inbox session opens the row below it, not the next tab"
   await expect(row(first)).toHaveAttribute("data-state", "active")
 })
 
-test("the inbox lists archived sessions in a collapsed section and pins sessions at the top of Recent", async ({ page }) => {
+test("the inbox lists archived sessions in a collapsed section and pins sessions at the top of Recent", async ({
+  page,
+}) => {
   await page.clock.install({ time: T0 + 41 * 60_000 })
   await mockWorkspace(page, {
     name: "ArchivedInbox",
@@ -2635,7 +2637,11 @@ test("opening an archived session peeks it under collapsed Archived instead of l
         title: "Selected archived session",
         time: { created: T0 - 100, updated: T0 - 50, idle: T0 - 50, viewed: T0 - 50, archived: T0 + 10 },
       },
-      { id: "ses_peek_active", title: "Active inbox session", time: { created: T0, updated: T0, idle: T0, viewed: T0 } },
+      {
+        id: "ses_peek_active",
+        title: "Active inbox session",
+        time: { created: T0, updated: T0, idle: T0, viewed: T0 },
+      },
       {
         id: "ses_peek_archived_other",
         title: "Other archived session",
@@ -2845,7 +2851,10 @@ test("the inbox list's own menu moves Working between the bottom shelf and above
   ])
 
   // A card's own menu stays the card's.
-  await list.locator('[data-slot="sidebar-inbox-item"]').filter({ hasText: "Read inbox session" }).click({ button: "right" })
+  await list
+    .locator('[data-slot="sidebar-inbox-item"]')
+    .filter({ hasText: "Read inbox session" })
+    .click({ button: "right" })
   await expect(page.getByRole("menuitemradio")).toHaveCount(0)
   await page.keyboard.press("Escape")
 
@@ -3392,7 +3401,9 @@ test("tab groups reorder without color drift, collapse and auto-expand on naviga
   const sidebar = page.locator('[data-slot="vertical-tabs-sidebar"]')
   const localHeader = sidebar.locator(`[data-tab-group-header][data-group-key="server:${SERVER}"]`)
   const remoteHeader = sidebar.locator(`[data-tab-group-header][data-group-key="server:${REMOTE_SERVER}"]`)
-  const remoteTab = sidebar.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(remoteOne.id, REMOTE_SERVER)}"])`)
+  const remoteTab = sidebar.locator(
+    `[data-titlebar-tab-slot]:has(a[href="${sessionHref(remoteOne.id, REMOTE_SERVER)}"])`,
+  )
 
   await expect(sidebar.locator("[data-tab-group]")).toHaveCount(2)
   await expect(remoteTab).toBeVisible()
@@ -3554,4 +3565,124 @@ test("closing the current tab in server groups selects the next visible row and 
   await expect(groups.nth(0)).toHaveAttribute("data-group-key", `server:${SERVER}`)
   await expect(remoteToggle).toHaveAttribute("aria-expanded", "false")
   await expect(slot(sessionHref(remoteOne.id, REMOTE_SERVER))).toHaveCount(0)
+})
+
+test("sidebar detail toggles hide and show server, branch, worktree, and date on inbox cards", async ({ page }) => {
+  await page.clock.install({ time: T0 + 41 * 60_000 })
+
+  const dirLocal = "C:/OpenCode/InboxDetail"
+  const dirRemote = "/srv/inbox-detail"
+  const remoteWorktree = "/srv/inbox-detail/worktrees/feature"
+  const localRow = session({
+    id: "ses_detail_local",
+    directory: dirLocal,
+    title: "Local detail session",
+    time: { created: T0, updated: T0, idle: T0, viewed: T0 + 100 },
+  })
+  const remoteRow = session({
+    id: "ses_detail_remote",
+    directory: remoteWorktree,
+    title: "Remote worktree session",
+    time: { created: T0, updated: T0 + 10, idle: T0 + 10 },
+  })
+
+  await mockServers(page, {
+    [SERVER]: {
+      hostname: "local",
+      directory: dirLocal,
+      project: project({ id: "proj_detail_local", directory: dirLocal, name: "opencode" }),
+      provider: NO_PROVIDER,
+      sessions: [localRow],
+      vcs: { current: "dev", default: "dev" },
+      pageMessages: () => ({ items: [] }),
+    },
+    [REMOTE_SERVER]: {
+      hostname: "blade",
+      directory: dirRemote,
+      project: project({
+        id: "proj_detail_remote",
+        directory: dirRemote,
+        name: "blade-repo",
+        sandboxes: [remoteWorktree],
+      }),
+      provider: NO_PROVIDER,
+      sessions: [remoteRow],
+      vcs: { current: "feat/detail", default: "main" },
+      pageMessages: () => ({ items: [] }),
+    },
+  })
+
+  await seed(page, {
+    servers: [{ url: REMOTE_SERVER, name: "blade" }],
+    tabs: [],
+    settings: { appearance: { tabLayout: "inbox" } },
+  })
+
+  await page.goto("/")
+
+  const inbox = page.locator('[data-slot="sidebar-inbox"]')
+  const card = inbox.locator('[data-slot="sidebar-inbox-item"]').filter({ hasText: "Remote worktree session" })
+  const serverIcon = card.locator('use[href="#opencode-v2-icon-server"]')
+  const worktreeIcon = card.locator('use[href="#opencode-v2-icon-outline-worktree"]')
+  const branchIcon = card.locator('use[href="#opencode-v2-icon-branch"]')
+  const age = card.locator('[data-slot="sidebar-inbox-age"]')
+
+  await expect(card).toBeVisible()
+  await expect(serverIcon).toHaveCount(1)
+  await expect(worktreeIcon).toHaveCount(1)
+  await expect(branchIcon).toHaveCount(1)
+  await expect(age).toBeVisible()
+
+  // Toggle worktree and date off from Settings → Preferences.
+  await page.getByRole("button", { name: "Settings", exact: true }).click()
+  const detailGroup = page.locator('[data-action="settings-sidebar-detail"]')
+  await expect(detailGroup).toBeVisible()
+
+  for (const label of ["Server", "Branch", "Worktree", "Date"]) {
+    await expect(detailGroup.getByRole("checkbox", { name: label, exact: true })).toBeChecked()
+  }
+
+  await detailGroup.locator('[data-action="settings-sidebar-detail-worktree"]').click()
+  await detailGroup.locator('[data-action="settings-sidebar-detail-date"]').click()
+
+  await expect(serverIcon).toHaveCount(1)
+  await expect(branchIcon).toHaveCount(1)
+  await expect(worktreeIcon).toHaveCount(0)
+  await expect(age).toHaveCount(0)
+
+  // Toggle server and branch off from the Inbox sidebar context menu.
+  await page.locator('[data-slot="sidebar-inbox-scroll"]').click({ button: "right", position: { x: 20, y: 240 } })
+  await page.getByRole("menuitem", { name: "Show details", exact: true }).hover()
+  await page.getByRole("menuitemcheckbox", { name: "Server", exact: true }).click()
+  await page.getByRole("menuitemcheckbox", { name: "Branch", exact: true }).click()
+  await page.keyboard.press("Escape")
+
+  await expect(serverIcon).toHaveCount(0)
+  await expect(branchIcon).toHaveCount(0)
+  await expect(worktreeIcon).toHaveCount(0)
+  await expect(age).toHaveCount(0)
+  await expect(card).toContainText("blade-repo")
+
+  // Persists across reload and stays in sync with Settings.
+  await page.reload()
+  await expect(card).toBeVisible()
+  await expect(serverIcon).toHaveCount(0)
+  await expect(branchIcon).toHaveCount(0)
+  await expect(worktreeIcon).toHaveCount(0)
+  await expect(age).toHaveCount(0)
+
+  await expect(detailGroup).toBeVisible()
+
+  for (const label of ["Server", "Branch", "Worktree", "Date"]) {
+    await expect(detailGroup.getByRole("checkbox", { name: label, exact: true })).not.toBeChecked()
+  }
+
+  for (const field of ["server", "branch", "worktree", "date"]) {
+    await detailGroup.locator(`[data-action="settings-sidebar-detail-${field}"]`).click()
+  }
+
+  await expect(serverIcon).toHaveCount(1)
+  await expect(branchIcon).toHaveCount(1)
+  await expect(worktreeIcon).toHaveCount(1)
+  await expect(age).toBeVisible()
 })
