@@ -9,7 +9,16 @@ const LABEL: TextStyle = TextStyle::new(15.0, 530.0).lh(20.0);
 const SYMBOL: TextStyle = TextStyle::new(17.0, 440.0).mono().lh(20.0);
 
 pub(super) fn mounted(s: &App) -> bool {
-    if !session_view::style::touch_controls() || s.settings_open() || s.fixture_run.stage.is_some() { return false; }
+    // Phones and tablets in the web app only (`packages/app/src/composer/editor/editor.tsx:121-124`):
+    // native desktop never mounts the touch composer dock, even over remote desktop or on
+    // touch-capable 2-in-1s and pen displays that report coarse/no-hover pointers.
+    if !cfg!(target_arch = "wasm32")
+        || !session_view::style::touch_controls()
+        || s.settings_open()
+        || s.fixture_run.stage.is_some()
+    {
+        return false;
+    }
     match &*s.route {
         Route::Home | Route::Automations => false,
         Route::Draft(_) => true,

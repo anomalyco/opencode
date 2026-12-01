@@ -20,7 +20,8 @@ pub(super) fn composer_dock(s: &App, p: &Pal) -> El {
         ),
         _ => (None, false),
     };
-    let touch = session_view::style::touch_controls();
+    // Native desktop never uses the touch composer dock (`packages/app/src/composer/editor/editor.tsx:121-124`).
+    let touch = cfg!(target_arch = "wasm32") && session_view::style::touch_controls();
     let touch_server_ver = touch.then(|| (crate::servers::runtime::version(), crate::servers::health::version()));
     let inputs = (
         (p.theme, p.generation, p.dark),
