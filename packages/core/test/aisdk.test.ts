@@ -25,7 +25,7 @@ import {
 import { LLMClient, RequestExecutor } from "@opencode/ai/route"
 import { compileRequest } from "@opencode/ai/testing"
 import { expect } from "bun:test"
-import { Effect, Layer } from "effect"
+import { Deferred, Effect, Fiber, Layer } from "effect"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNodePlatform } from "@opencode/util/effect/app-node-platform"
@@ -1255,5 +1255,112 @@ it.effect("falls back to the status alone for malformed response bodies", () =>
     expect(error.reason).toMatchObject({ _tag: "ProviderInternal" })
     expect(error.reason.http?.status).toBe(502)
     expect(error.message).toBe("Provider request failed with HTTP 502")
+  }),
+)
+
+it.effect("drops cached SDKs and language models when an sdk hook is disposed", () =>
+  Effect.gen(function* () {
+    const aisdk = yield* AISDK.Service
+    const fallback = streamModel([])
+    const override = streamModel([])
+    let fallbackCalls = 0
+    yield* aisdk.hook.sdk((event) => {
+      fallbackCalls++
+      event.sdk = { languageModel: () => fallback }
+    })
+    const overriding = yield* aisdk.hook.sdk((event) => {
+      event.sdk = { languageModel: () => override }
+    })
+    expect(yield* aisdk.language(model("@ai-sdk/openai"))).toBe(override)
+    expect(fallbackCalls).toBe(1)
+    yield* overriding.dispose
+
+    expect(yield* aisdk.language(model("@ai-sdk/openai"))).toBe(fallback)
+    expect(fallbackCalls).toBe(2)
+  }),
+)
+
+it.effect("retires cached models when the hook's scope closes", () =>
+  Effect.gen(function* () {
+    const aisdk = yield* AISDK.Service
+    const fallback = streamModel([])
+    const override = streamModel([])
+    yield* aisdk.hook.sdk((event) => {
+      event.sdk = { languageModel: () => fallback }
+    })
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        yield* aisdk.hook.sdk((event) => {
+          event.sdk = { languageModel: () => override }
+        })
+        expect(yield* aisdk.language(model("@ai-sdk/openai"))).toBe(override)
+      }),
+    )
+
+    expect(yield* aisdk.language(model("@ai-sdk/openai"))).toBe(fallback)
+  }),
+)
+
+it.effect("drops cached language models when a language hook is disposed", () =>
+  Effect.gen(function* () {
+    const aisdk = yield* AISDK.Service
+    const fromSDK = streamModel([])
+    const hooked = streamModel([])
+    yield* aisdk.hook.sdk((event) => {
+      event.sdk = { languageModel: () => fromSDK }
+    })
+    const override = yield* aisdk.hook.language((event) => {
+      event.language = hooked
+    })
+    expect(yield* aisdk.language(model("@ai-sdk/openai"))).toBe(hooked)
+    yield* override.dispose
+
+    expect(yield* aisdk.language(model("@ai-sdk/openai"))).toBe(fromSDK)
+  }),
+)
+
+it.effect("does not re-cache an SDK resolved before its hook is disposed", () =>
+  Effect.gen(function* () {
+    const aisdk = yield* AISDK.Service
+    const gen1 = streamModel([])
+    const gen2 = streamModel([])
+    const started = yield* Deferred.make<void>()
+    const gate = yield* Deferred.make<void>()
+    const first = yield* aisdk.hook.sdk((event) =>
+      Effect.gen(function* () {
+        yield* Deferred.succeed(started, undefined)
+        yield* Deferred.await(gate)
+        event.sdk = { languageModel: () => gen1 }
+      }),
+    )
+    const pending = yield* aisdk.language(model("@ai-sdk/openai")).pipe(Effect.forkChild)
+    yield* Deferred.await(started)
+    yield* first.dispose
+    yield* aisdk.hook.sdk((event) => {
+      event.sdk = { languageModel: () => gen2 }
+    })
+    yield* Deferred.succeed(gate, undefined)
+    expect(yield* Fiber.join(pending)).toBe(gen1)
+
+    expect(yield* aisdk.language(model("@ai-sdk/openai"))).toBe(gen2)
+    // Same SDK cache key, different language cache key: proves the gen-1 SDK itself was not cached.
+    expect(yield* aisdk.language({ ...model("@ai-sdk/openai"), modelID: Model.ID.make("other-model") })).toBe(gen2)
+  }),
+)
+
+it.effect("uses a later-registered sdk hook over an already cached SDK", () =>
+  Effect.gen(function* () {
+    const aisdk = yield* AISDK.Service
+    const first = streamModel([])
+    const second = streamModel([])
+    yield* aisdk.hook.sdk((event) => {
+      event.sdk = { languageModel: () => first }
+    })
+    expect(yield* aisdk.language(model("@ai-sdk/openai"))).toBe(first)
+    yield* aisdk.hook.sdk((event) => {
+      event.sdk = { languageModel: () => second }
+    })
+
+    expect(yield* aisdk.language(model("@ai-sdk/openai"))).toBe(second)
   }),
 )
