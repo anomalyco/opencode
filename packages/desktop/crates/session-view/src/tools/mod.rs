@@ -444,7 +444,11 @@ pub fn trigger<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, d: Display, t
         // A command reads left to right in any window; a path, a pattern or a task's words read
         // their own way, and fade at their own end.
         let dir = if t.code { rune::Direction::Ltr } else { rune::Direction::Auto };
-        words = words.child(readable(p, text(sub).key("subtitle").dir(dir).font(font).color(p.text).truncate_fade()).shrink().min_w(0.0));
+        let sub_el = readable(p, text(sub).key("subtitle").dir(dir).font(font).color(p.text).truncate_fade()).shrink().min_w(0.0);
+        // Intentionally align the monospace command onto the sans label's baseline (`basic-tool.css:79`,
+        // `shell-submessage.css:5`) rather than copying `timeline-next.css:713-717`'s `vertical-align: top`
+        // CSS line-box workaround, which leaves OpenMono sitting 1-2 px above Inter.
+        words = words.child(if t.code { crate::style::align_baseline(sub_el, UI, font) } else { sub_el });
     }
     for (k, a) in t.args.into_iter().enumerate() {
         let a = plain::one_line_owned(a);

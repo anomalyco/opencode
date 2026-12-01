@@ -270,7 +270,7 @@ pub fn mcp_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
     };
     let mut words = row().key("words").gap(6.0).center_y().shrink().min_w(0.0).child(title);
     if split_tool_namespace(c.name).is_some() {
-        words = words.child(namespace_chip(p, c.name));
+        words = words.child(crate::style::align_baseline(namespace_chip(p, c.name), UI, CHIP_FONT));
     }
     if !entries.is_empty() && !(expandable && d.open()) {
         // Build the entire `(k1: v1, k2: v2, ...)` preview as one styled text run so earlier
@@ -301,7 +301,7 @@ pub fn mcp_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
         let close_at = buf.len();
         buf.push(')');
         spans.push(rune::Span::new(close_at, buf.len()).color(p.faint));
-        words = words.child(
+        words = words.child(crate::style::align_baseline(
             readable(
                 p,
                 text(buf)
@@ -314,7 +314,9 @@ pub fn mcp_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
             )
             .shrink()
             .min_w(0.0),
-        );
+            UI,
+            CHIP_FONT,
+        ));
     }
     if let Some(badge) = repeat_badge(p, repeat) {
         words = words.child(badge);

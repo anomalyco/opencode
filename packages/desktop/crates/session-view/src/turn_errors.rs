@@ -326,8 +326,9 @@ pub fn notice<S: TimelineHost>(s: &S, p: &Pal, n: &Notice, run: crate::compactio
             // The label keeps its width; a long command gives way, cut by its fade.
             let mut kids = vec![text(label).key("label").font(UI_MED).color(ink)];
             if let Some(c) = command {
-                let c = text(c).key("command").dir(rune::Direction::Ltr).font(crate::style::TOOL_CODE.lh(16.0)).color(p.text).truncate_fade();
-                kids.push(readable(p, c).shrink().min_w(0.0));
+                let code_font = crate::style::TOOL_CODE.lh(16.0);
+                let c = text(c).key("command").dir(rune::Direction::Ltr).font(code_font).color(p.text).truncate_fade();
+                kids.push(crate::style::align_baseline(readable(p, c).shrink().min_w(0.0), UI_MED, code_font));
             }
             line(m, &words, kids)
         }

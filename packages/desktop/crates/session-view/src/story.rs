@@ -224,6 +224,7 @@ pub fn is_dark(cx: &Cx<Host>) -> bool {
 /// Renders the read-only session timeline inside a centered panel stage, at `s.zoom` (`Cx::zoom`).
 pub fn view(s: &Host, cx: &mut Cx<Host>) -> El {
     cx.zoom(s.zoom);
+    crate::scroller::set_device_scale(cx.env().scale);
     crate::themes::set_active(&s.theme);
     let p: &Pal = pal(is_dark(cx));
     let body = if s.show_composer {

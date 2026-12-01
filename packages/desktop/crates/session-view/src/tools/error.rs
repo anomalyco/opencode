@@ -41,7 +41,8 @@ pub fn card_with<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call, defau
     let mut words = row().key("words").gap(6.0).center_y().shrink().min_w(0.0).child(text(title.clone()).key("title").font(UI).color(p.muted));
     if let Some(t) = sub.as_deref().filter(|_| !(open && clipped)) {
         let first = t.lines().next().unwrap_or("").to_owned();
-        words = words.child(readable(p, text(first).key("subtitle").font(sub_font).color(p.text).truncate_fade()).shrink().min_w(0.0));
+        let sub_el = readable(p, text(first).key("subtitle").font(sub_font).color(p.text).truncate_fade()).shrink().min_w(0.0);
+        words = words.child(if shell { crate::style::align_baseline(sub_el, UI, sub_font) } else { sub_el });
     }
     if let Some(badge) = super::codemode::repeat_badge(p, crate::turns::codemode::repeat_count_of(c.metadata)) {
         words = words.child(badge);

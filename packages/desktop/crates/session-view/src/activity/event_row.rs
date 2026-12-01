@@ -88,10 +88,11 @@ fn item<S: TimelineHost>(_s: &S, p: &Pal, _session: &str, k: usize, e: &Event) -
     let command = e.title.clone().unwrap_or_default();
     let failed = opencode_i18n::t!("ui.toolErrorCard.failed");
     let said = if e.failed { format!("{shell} {command}, {failed}") } else { format!("{shell} {command}") };
-    let line = text(crate::tools::plain::one_line(&command)).key("title").dir(rune::Direction::Ltr).font(TOOL_CODE.lh(16.0)).color(p.text).truncate_fade();
+    let code_font = TOOL_CODE.lh(16.0);
+    let line = text(crate::tools::plain::one_line(&command)).key("title").dir(rune::Direction::Ltr).font(code_font).color(p.text).truncate_fade();
     row().key(format!("item-{k}")).h(28.0).gap(6.0).center_y().shrink().min_w(0.0).role("group").label(said).help(command)
         .child(text(shell).key("name").font(UI).color(p.muted))
-        .child(readable(p, line).shrink().min_w(0.0))
+        .child(crate::style::align_baseline(readable(p, line).shrink().min_w(0.0), UI, code_font))
         .children(crate::tools::codemode::repeat_badge(p, e.count))
         .children(e.failed.then(|| mark(p, Mark::Failed, failed)))
 }
