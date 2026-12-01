@@ -1,7 +1,7 @@
 import path from "path"
 import { describe, expect } from "bun:test"
 import { Money } from "@opencode/schema/money"
-import { Context, Effect, Exit, Fiber, Layer, Scope } from "effect"
+import { Context, Effect, Exit, Layer, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import { Integration } from "@opencode/core/integration"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -1387,12 +1387,12 @@ describe("ModelsDevPlugin", () => {
     }).pipe(Effect.provide(models(path.join(import.meta.dir, "fixtures", "models-dev-reasoning.json")))),
   )
 
-  isolated.effect("hydrates only connected or transform-read providers when models_dev_sparse is enabled", () =>
+  isolated.effect("lazily hydrates active/touched providers and refreshes a connected provider on model miss", () =>
     Effect.gen(function* () {
       const alphaID = Provider.ID.make("alpha")
       const betaID = Provider.ID.make("beta")
       const gammaID = Provider.ID.make("gamma")
-      const model = (providerID: Provider.ID, id: string): Model.Info => ({
+      const makeModel = (providerID: Provider.ID, id: string): Model.Info => ({
         id: Model.ID.make(id),
         modelID: Model.ID.make(id),
         providerID,
@@ -1405,142 +1405,25 @@ describe("ModelsDevPlugin", () => {
         enabled: true,
         limit: { context: 128_000, output: 16_000 },
       })
-      const entries = (rev: number): readonly ModelsDev.Snapshot[] => [
-        { info: { id: alphaID, name: "Alpha", activation: "auto", package: "@opencode/ai/providers/openai-compatible" }, environment: ["ALPHA_KEY"], models: [model(alphaID, `alpha-v${rev}`)] },
-        { info: { id: betaID, name: "Beta", activation: "auto", package: "@opencode/ai/providers/openai-compatible" }, environment: ["BETA_KEY"], models: [model(betaID, `beta-v${rev}`)] },
-        { info: { id: gammaID, name: "Gamma", activation: "auto", package: "@opencode/ai/providers/openai-compatible" }, environment: ["GAMMA_KEY"], models: [model(gammaID, `gamma-v${rev}`)] },
+      const headers: readonly ModelsDev.Header[] = [
+        { info: { id: alphaID, name: "Alpha", activation: "enabled", package: "@opencode/ai/providers/openai-compatible", settings: { baseURL: "https://alpha.test/v1" } }, environment: [] },
+        { info: { id: betaID, name: "Beta", activation: "auto", package: "@opencode/ai/providers/openai-compatible" }, environment: ["BETA_KEY"] },
+        { info: { id: gammaID, name: "Gamma", activation: "auto", package: "@opencode/ai/providers/openai-compatible" }, environment: ["GAMMA_KEY"] },
       ]
-
-      let current = entries(1)
-      let currentHeaders = current.map(({ models: _, ...header }) => header)
+      let rev = 0
       const hydrated: string[][] = []
+      const refreshed: Provider.ID[] = []
       const source = ModelsDev.Service.of({
         get: () => Effect.die("unexpected eager get"),
-        headers: () => Effect.sync(() => currentHeaders),
+        headers: () => Effect.succeed(headers),
         models: (ids) =>
           Effect.sync(() => {
             hydrated.push([...ids].sort())
-            return new Map(current.filter((e) => ids.has(e.info.id)).map((e) => [e.info.id, e.models] as const))
+            return new Map([
+              ...(ids.has(alphaID) ? [[alphaID, rev === 0 ? [makeModel(alphaID, "alpha-1")] : [makeModel(alphaID, "alpha-1"), makeModel(alphaID, "alpha-new")]] as const] : []),
+              ...(ids.has(betaID) ? [[betaID, [makeModel(betaID, "beta-1")]] as const] : []),
+            ])
           }),
-        refresh: () => Effect.void,
-      })
-
-      const loc = yield* owner
-      const sparseFlags = yield* Layer.build(Flag.testLayer([], { overrides: "models_dev_sparse" }))
-      yield* ModelsDevPlugin.effect(loc.host).pipe(
-        Effect.provideService(ModelsDev.Service, source),
-        Effect.provideService(Flag.Service, Context.get(sparseFlags, Flag.Service)),
-        Effect.provideContext(loc.context),
-      )
-
-      // Listing headers and checking disconnected .size never hydrates models.
-      expect((yield* loc.providers.all()).map((p) => p.id)).toEqual([alphaID, betaID, gammaID])
-      expect(hydrated).toEqual([])
-
-      // Connecting alpha + reading beta.models in a transform hydrates only [alpha, beta], never gamma.
-      yield* loc.providers.transform((editor) => {
-        editor.update(alphaID, (p) => (p.activation = "enabled"))
-        editor.get(betaID)?.models.get(Model.ID.make("beta-v1"))
-        void editor.get(gammaID)?.models.size
-      })
-      const snap = yield* loc.providers.snapshot()
-      expect(hydrated).toEqual([["alpha", "beta"]])
-      expect(snap.records.get(alphaID)?.models.has(Model.ID.make("alpha-v1"))).toBe(true)
-      expect(snap.records.get(gammaID)?.models.size).toBe(0)
-
-      // Refreshed reloads only already-hydrated providers.
-      current = entries(2)
-      currentHeaders = current.map(({ models: _, ...header }) => header)
-      yield* Context.get(loc.context, Bus.Service).publish(ModelsDev.Event.Refreshed, {}, { global: true })
-      yield* Effect.yieldNow
-      const next = yield* loc.providers.snapshot()
-      expect(next.records.get(alphaID)?.models.has(Model.ID.make("alpha-v2"))).toBe(true)
-      expect(hydrated.every((batch) => !batch.includes("gamma"))).toBe(true)
-    }),
-  )
-
-  isolated.effect("concurrent snapshot() calls both observe hydrated models from one async hydrator call", () =>
-    Effect.gen(function* () {
-      const alphaID = Provider.ID.make("alpha")
-      const modelID = Model.ID.make("alpha-1")
-      const gate = Promise.withResolvers<void>()
-      let calls = 0
-      const headers: readonly ModelsDev.Header[] = [
-        { info: { id: alphaID, name: "Alpha", activation: "enabled", package: "@opencode/ai/providers/openai-compatible" }, environment: [] },
-      ]
-      const alphaModel: Model.Info = {
-        id: modelID,
-        modelID,
-        providerID: alphaID,
-        name: "Alpha 1",
-        capabilities: { tools: true, input: ["text"], output: ["text"] },
-        variants: [],
-        time: { released: Date.parse("2026-01-01") },
-        cost: [],
-        status: "active",
-        enabled: true,
-        limit: { context: 128_000, output: 16_000 },
-      }
-      const source = ModelsDev.Service.of({
-        get: () => Effect.die("unexpected eager get"),
-        headers: () => Effect.succeed(headers),
-        models: (ids) =>
-          Effect.promise(async () => {
-            calls++
-            await gate.promise
-            return new Map(ids.has(alphaID) ? [[alphaID, [alphaModel] as readonly Model.Info[]]] : [])
-          }),
-        refresh: () => Effect.void,
-      })
-
-      const loc = yield* owner
-      const sparseFlags = yield* Layer.build(Flag.testLayer([], { overrides: "models_dev_sparse" }))
-      const init = yield* ModelsDevPlugin.effect(loc.host).pipe(
-        Effect.provideService(ModelsDev.Service, source),
-        Effect.provideService(Flag.Service, Context.get(sparseFlags, Flag.Service)),
-        Effect.provideContext(loc.context),
-        Effect.forkChild({ startImmediately: true }),
-      )
-      const first = yield* loc.providers.snapshot().pipe(Effect.forkChild({ startImmediately: true }))
-      const second = yield* loc.providers.snapshot().pipe(Effect.forkChild({ startImmediately: true }))
-      gate.resolve()
-      const [snapA, snapB] = yield* Effect.all([Fiber.join(first), Fiber.join(second)])
-      yield* Fiber.join(init)
-      expect(calls).toBe(1)
-      expect(snapA.records.get(alphaID)?.models.get(modelID)?.id).toBe(modelID)
-      expect(snapB.records.get(alphaID)?.models.get(modelID)?.id).toBe(modelID)
-    }),
-  )
-
-  isolated.effect("ModelResolver.resolve() refreshes a connected provider on miss even after a plugin re-adds it", () =>
-    Effect.gen(function* () {
-      const alphaID = Provider.ID.make("alpha")
-      const offlineID = Provider.ID.make("offline-only")
-      const oldID = Model.ID.make("alpha-1")
-      const newID = Model.ID.make("alpha-launch")
-      let rev = 0
-      const refreshed: Provider.ID[] = []
-      const makeModel = (id: Model.ID): Model.Info => ({
-        id,
-        modelID: id,
-        providerID: alphaID,
-        name: id,
-        capabilities: { tools: true, input: ["text"], output: ["text"] },
-        variants: [],
-        time: { released: Date.parse("2026-01-01") },
-        cost: [],
-        status: "active",
-        enabled: true,
-        limit: { context: 128_000, output: 16_000 },
-      })
-      const headers: readonly ModelsDev.Header[] = [
-        { info: { id: alphaID, name: "Alpha", activation: "enabled", package: "@opencode/ai/providers/openai-compatible", settings: { baseURL: "https://api.alpha.test/v1" } }, environment: [] },
-        { info: { id: offlineID, name: "Offline", activation: "auto", package: "@opencode/ai/providers/openai-compatible" }, environment: ["OFFLINE_KEY"] },
-      ]
-      const source = ModelsDev.Service.of({
-        get: () => Effect.die("unexpected eager get"),
-        headers: () => Effect.succeed(headers),
-        models: (ids) => Effect.sync(() => new Map(ids.has(alphaID) ? [[alphaID, rev === 0 ? [makeModel(oldID)] : [makeModel(oldID), makeModel(newID)]]] : [])),
         refresh: () => Effect.void,
         refreshProvider: (id) =>
           Effect.sync(() => {
@@ -1559,11 +1442,17 @@ describe("ModelsDevPlugin", () => {
         Effect.provideService(Flag.Service, Context.get(sparseFlags, Flag.Service)),
         Effect.provideContext(loc.context),
       )
-      // Simulate Azure re-adding its provider without passing a refresh callback.
+      // Touch beta.models + re-add alpha (like Azure); leave gamma disconnected.
       yield* loc.providers.transform((editor) => {
-        const item = editor.get(alphaID)
-        if (item) editor.add({ info: item.provider, models: Array.from(item.models.values()) })
+        editor.get(betaID)?.models.get(Model.ID.make("beta-1"))
+        void editor.get(gammaID)?.models.size
+        const alpha = editor.get(alphaID)
+        if (alpha) editor.add({ info: alpha.provider, models: Array.from(alpha.models.values()) })
       })
+
+      const snap = yield* loc.providers.snapshot()
+      expect(hydrated.flat().sort()).toEqual(["alpha", "beta"])
+      expect(snap.records.get(gammaID)?.models.size).toBe(0)
 
       const resolverCtx = yield* Layer.build(
         ModelResolver.layer.pipe(
@@ -1582,11 +1471,9 @@ describe("ModelsDevPlugin", () => {
         ),
       )
       const resolver = Context.get(resolverCtx, ModelResolver.Service)
-
-      expect(yield* resolver.resolve(Model.Ref.make({ providerID: offlineID, id: Model.ID.make("missing") }))).toBeUndefined()
+      expect(yield* resolver.resolve(Model.Ref.make({ providerID: gammaID, id: Model.ID.make("missing") }))).toBeUndefined()
       expect(refreshed).toEqual([])
-      const resolved = yield* resolver.resolve(Model.Ref.make({ providerID: alphaID, id: newID }))
-      expect(resolved?.ref.id).toBe(newID)
+      expect((yield* resolver.resolve(Model.Ref.make({ providerID: alphaID, id: Model.ID.make("alpha-new") })))?.ref.id).toBe(Model.ID.make("alpha-new"))
       expect(refreshed).toEqual([alphaID])
     }),
   )

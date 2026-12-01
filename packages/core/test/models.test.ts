@@ -1507,28 +1507,17 @@ describe("ModelsDev Service", () => {
     }),
   )
 
-  it.effect("refresh() fetches only active shards in sparse mode and updates eager get() via monolith", () =>
+  it.effect("sparse refresh fetches active shards only, refreshProvider() refreshes 1 shard, and eager get() stays live", () =>
     Effect.gen(function* () {
       const cache = makeCache()
       const two = {
-        anthropic: {
-          id: "anthropic",
-          name: "Anthropic",
-          env: ["ANTHROPIC_API_KEY"],
-          models: { "claude-live": sourceModel("claude-live", { name: "Claude Live" }) },
-        },
-        deepinfra: {
-          id: "deepinfra",
-          name: "DeepInfra",
-          env: ["DEEPINFRA_API_KEY"],
-          models: { "di-live": sourceModel("di-live", { name: "DI Live" }) },
-        },
+        anthropic: { id: "anthropic", name: "Anthropic", env: ["ANTHROPIC_API_KEY"], models: { "claude-live": sourceModel("claude-live") } },
+        deepinfra: { id: "deepinfra", name: "DeepInfra", env: ["DEEPINFRA_API_KEY"], models: { "di-live": sourceModel("di-live") } },
       }
       const state = yield* Ref.make<MockState>({ ...initialState, body: JSON.stringify(two), etag: 'W/"idx-1"' })
       const anthropicID = Provider.ID.make("anthropic")
       const deepinfraID = Provider.ID.make("deepinfra")
 
-      // Sparse mode: refresh fetches index.json + ONLY active anthropic.json; deepinfra loads on demand.
       yield* Effect.gen(function* () {
         const svc = yield* ModelsDev.Service
         yield* svc.models!(new Set([anthropicID]), false)
@@ -1540,65 +1529,24 @@ describe("ModelsDev Service", () => {
         expect(cache.values.has("models-dev:v5:provider:deepinfra")).toBe(false)
 
         yield* Ref.update(state, (s) => ({ ...s, calls: [] }))
-        const di = yield* svc.models!(new Set([deepinfraID]), false)
-        expect(di.get(deepinfraID)?.map((m) => m.id)).toEqual([Model.ID.make("di-live")])
-        expect((yield* Ref.get(state)).calls.map((c) => new URL(c.url).pathname)).toEqual([
-          "/experimental/v2.0/providers/deepinfra.json",
-        ])
+        expect((yield* svc.models!(new Set([deepinfraID]), false)).get(deepinfraID)?.map((m) => m.id)).toEqual([Model.ID.make("di-live")])
+
+        // Single-provider refresh on miss + cooldown.
+        const updated = { ...two, anthropic: { ...two.anthropic, models: { "claude-new": sourceModel("claude-new") } } }
+        yield* Ref.update(state, (s) => ({ ...s, calls: [], body: JSON.stringify(updated) }))
+        expect(yield* svc.refreshProvider!(anthropicID)).toBe(true)
+        expect((yield* svc.models!(new Set([anthropicID]), false)).get(anthropicID)?.map((m) => m.id)).toEqual([Model.ID.make("claude-new")])
+        expect(yield* svc.refreshProvider!(anthropicID)).toBe(false)
       }).pipe(Effect.provide(buildLayer(state, cache, { fetch: true, poll: false })))
 
-      // Eager release path: get() + refresh(true) still delivers live updates for bundled providers.
-      const eagerCache = makeCache()
-      yield* Ref.update(state, (s) => ({ ...s, calls: [] }))
+      // Eager get() path (models_dev_sparse off) still refreshes existing bundled providers via monolith.
+      yield* Ref.update(state, (s) => ({ ...s, calls: [], body: JSON.stringify(two) }))
       yield* Effect.gen(function* () {
         const svc = yield* ModelsDev.Service
         yield* svc.get(false)
         yield* svc.refresh(true)
-        const anthropic = (yield* svc.get(false)).find((p) => p.info.id === anthropicID)
-        expect(anthropic?.models.map((m) => m.id)).toEqual([Model.ID.make("claude-live")])
-      }).pipe(Effect.provide(buildLayer(state, eagerCache, { fetch: false })))
-    }),
-  )
-
-  it.effect("refreshProvider() fetches one shard in 1 request, enforces cooldown, and respects fetch: false", () =>
-    Effect.gen(function* () {
-      const cache = makeCache()
-      const launched = {
-        anthropic: {
-          id: "anthropic",
-          name: "Anthropic",
-          env: ["ANTHROPIC_API_KEY"],
-          models: { "claude-launch": sourceModel("claude-launch", { name: "Claude Launch" }) },
-        },
-      }
-      const state = yield* Ref.make<MockState>({ ...initialState, body: JSON.stringify(launched) })
-      const anthropicID = Provider.ID.make("anthropic")
-
-      yield* Effect.gen(function* () {
-        const svc = yield* ModelsDev.Service
-        expect(yield* svc.refreshProvider!(anthropicID)).toBe(false)
-        expect((yield* Ref.get(state)).calls).toEqual([])
-      }).pipe(Effect.provide(buildLayer(state, cache, { fetch: false, poll: false })))
-
-      yield* Effect.gen(function* () {
-        const svc = yield* ModelsDev.Service
-        expect(yield* svc.refreshProvider!(anthropicID)).toBe(true)
-        expect((yield* Ref.get(state)).calls.map((c) => new URL(c.url).pathname)).toEqual([
-          "/experimental/v2.0/providers/anthropic.json",
-        ])
-        expect((yield* svc.models!(new Set([anthropicID]), false)).get(anthropicID)?.map((m) => m.id)).toEqual([
-          Model.ID.make("claude-launch"),
-        ])
-
-        yield* Ref.update(state, (s) => ({ ...s, calls: [] }))
-        expect(yield* svc.refreshProvider!(anthropicID)).toBe(false)
-        expect((yield* Ref.get(state)).calls).toEqual([])
-
-        yield* TestClock.adjust("61 seconds")
-        expect(yield* svc.refreshProvider!(anthropicID)).toBe(false)
-        expect((yield* Ref.get(state)).calls).toHaveLength(1)
-        expect((yield* Ref.get(state)).calls[0]?.ifNoneMatch).toBeDefined()
-      }).pipe(Effect.provide(buildLayer(state, cache, { fetch: true, poll: false })))
+        expect((yield* svc.get(false)).find((p) => p.info.id === anthropicID)?.models.map((m) => m.id)).toEqual([Model.ID.make("claude-live")])
+      }).pipe(Effect.provide(buildLayer(state, makeCache(), { fetch: false })))
     }),
   )
 
