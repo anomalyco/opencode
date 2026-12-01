@@ -24,8 +24,11 @@ use rune::machine::Effects;
 mod dialog;
 #[cfg(not(target_arch = "wasm32"))]
 mod parse;
+mod session;
 
 pub(crate) use dialog::{asking, decline_current, dialog, key};
+pub(crate) use session::LOOKUPS;
+use session::{open_session, poll_session_lookups};
 #[cfg(not(target_arch = "wasm32"))]
 use parse::{Jump, console_return, jump, project, session_link};
 
@@ -198,27 +201,6 @@ fn advance_confirm(attempt: u64, mut queued: Vec<Queued>) -> DeepLinkConfirm {
     }
 }
 
-/// Per-window explicit state machine for sequential cross-server session deep-link lookups
-/// (`openSession`, `packages/app/src/shell/deep-links/deep-links.tsx:97-116`, `opencode#64180`).
-#[derive(Default)]
-pub(crate) struct SessionLookups {
-    #[cfg(not(target_arch = "wasm32"))]
-    state: LookupState,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(Default)]
-enum LookupState {
-    #[default]
-    Idle,
-    Probing {
-        rx: std::sync::mpsc::Receiver<Option<(opencode_kit::servers::ServerKey, String)>>,
-        queued: std::collections::VecDeque<String>,
-    },
-}
-
-pub(crate) static LOOKUPS: opencode_kernel::Slot<SessionLookups> = opencode_kernel::Slot::new();
-
 /// `App::on_open_url`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn open(s: &mut App, url: &str, tx: &mut Tx) {
@@ -323,113 +305,6 @@ fn run(s: &mut App, effects: Effects<DeepLinkEffect>, tx: &mut Tx) -> bool {
     changed
 }
 
-/// Resolves `session_id` across servers (own server first, then listed servers in order) and opens
-/// it (`openSession`, `packages/app/src/shell/deep-links/deep-links.tsx:97-116`, `opencode#64180`).
-#[cfg(not(target_arch = "wasm32"))]
-fn open_session(s: &mut App, session_id: String, tx: &mut Tx) -> bool {
-    if !s.live() {
-        let Some(key) = crate::servers::runtime::session_server_key(s, &session_id) else {
-            return false;
-        };
-        s.close_settings();
-        crate::servers::runtime::switch(s, &key);
-        s.open(&session_id, tx);
-        return true;
-    }
-    let start_probe = match &mut s.kernel.slots.get_mut(&LOOKUPS).state {
-        LookupState::Probing { queued, .. } => {
-            queued.push_back(session_id);
-            None
-        }
-        LookupState::Idle => Some(session_id),
-    };
-    if let Some(id) = start_probe {
-        let rx = spawn_session_probe(s, id);
-        s.kernel.slots.get_mut(&LOOKUPS).state =
-            LookupState::Probing { rx, queued: std::collections::VecDeque::new() };
-    }
-    false
-}
-
-#[cfg(target_arch = "wasm32")]
-fn open_session(_: &mut App, _: String, _: &mut Tx) -> bool {
-    false
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn spawn_session_probe(
-    s: &App,
-    session_id: String,
-) -> std::sync::mpsc::Receiver<Option<(opencode_kit::servers::ServerKey, String)>> {
-    use opencode_kit::servers::ServerKey;
-    let own = ServerKey::sidecar();
-    let mut candidates = Vec::new();
-    if let Some(server) = crate::servers::runtime::live_server_for_key(s, &own) {
-        candidates.push((own.clone(), server));
-    }
-    for listed in crate::servers::runtime::listed() {
-        if listed.key != own && !listed.signed_out {
-            candidates.push((listed.key, listed.server));
-        }
-    }
-    let waker = (*s.waker).clone();
-    let (send, recv) = std::sync::mpsc::channel();
-    let _ = rune::task::spawn("deep-link-session", move || {
-        let path = format!("/api/session/{session_id}");
-        let mut found = None;
-        for (key, server) in candidates {
-            if server.get(&path).is_ok() {
-                found = Some((key, session_id.clone()));
-                break;
-            }
-        }
-        if found.is_none() {
-            eprintln!("opencode-rune: [deep-links] no server has session {session_id}");
-        }
-        let _ = send.send(found);
-        if let Some(w) = waker {
-            w();
-        }
-    });
-    recv
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn poll_session_lookups(s: &mut App, tx: &mut Tx) -> bool {
-    let done = match &s.kernel.slots.get(&LOOKUPS).state {
-        LookupState::Idle => return false,
-        LookupState::Probing { rx, .. } => match rx.try_recv() {
-            Ok(result) => Some(result),
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(None),
-            Err(std::sync::mpsc::TryRecvError::Empty) => None,
-        },
-    };
-    let Some(result) = done else { return false };
-    let next = match &mut s.kernel.slots.get_mut(&LOOKUPS).state {
-        LookupState::Probing { queued, .. } => queued.pop_front().map(|id| (id, std::mem::take(queued))),
-        LookupState::Idle => None,
-    };
-    let next_state = match next {
-        Some((id, queued)) => LookupState::Probing { rx: spawn_session_probe(s, id), queued },
-        None => LookupState::Idle,
-    };
-    s.kernel.slots.get_mut(&LOOKUPS).state = next_state;
-    if let Some((key, session_id)) = result
-        && !crate::servers::runtime::signed_out(&key)
-    {
-        s.close_settings();
-        crate::servers::runtime::switch(s, &key);
-        s.open(&session_id, tx);
-        return true;
-    }
-    false
-}
-
-#[cfg(target_arch = "wasm32")]
-fn poll_session_lookups(_: &mut App, _: &mut Tx) -> bool {
-    false
-}
-
 /// The server a link opens on: the app's own (a folder on this machine).
 #[cfg(not(target_arch = "wasm32"))]
 fn server_of(_: &App) -> Option<ServerId> {
@@ -519,9 +394,21 @@ mod scenes {
         );
     }
 
+    /// Exercises `opencode#67608` not-found toast when a `session/<id>` deep link matches no server.
+    fn open_deep_link_session_not_found(s: &mut App) {
+        crate::scenes::open_scene(s);
+        let _ = s.services.deep_links.step(
+            DeepLinkEvent::Received(DeepLink::Session {
+                session_id: "ses_missing_9999999999999999".into(),
+            }),
+            |_| false,
+        );
+    }
+
     rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
         ("deep-link-confirm", open_deep_link_confirm),
         ("deep-link-confirm-prompt", open_deep_link_confirm_prompt),
         ("deep-link-session", open_deep_link_session),
+        ("deep-link-session-not-found", open_deep_link_session_not_found),
     ]);
 }

@@ -39,8 +39,11 @@ pub(crate) fn is_local_directory(directory: &str) -> bool {
     true
 }
 
-/// A session link `<own>://session/<id>` (`parseSessionLink`, `machine.ts:155-161`, `opencode#64180`):
-/// requires `<id>` starting with `"ses"` with no nested `/` or control characters.
+const MAX_SESSION_ID_LENGTH: usize = 256;
+
+/// A session link `<own>://session/<id>` (`parseSessionLink`, `machine.ts:155-168`,
+/// `opencode#64180`, `opencode#67608`): requires `^ses[A-Za-z0-9._-]+$`, length `<= 256`, and no
+/// `..` traversal segments.
 pub(super) fn session_link(url: &str, own: &str) -> Option<String> {
     let (scheme, rest) = url.trim().split_once("://")?;
     if !scheme.eq_ignore_ascii_case(own) {
@@ -51,7 +54,13 @@ pub(super) fn session_link(url: &str, own: &str) -> Option<String> {
     if !host.eq_ignore_ascii_case("session") {
         return None;
     }
-    (id.starts_with("ses") && !id.contains('/') && !id.chars().any(char::is_control)).then(|| id.to_owned())
+    let valid = id.len() <= MAX_SESSION_ID_LENGTH
+        && !id.contains("..")
+        && id.strip_prefix("ses").is_some_and(|tail| {
+            !tail.is_empty()
+                && tail.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        });
+    valid.then(|| id.to_owned())
 }
 
 /// The folder (and `new-session`'s prompt) a project link on the app's scheme `own` names:
