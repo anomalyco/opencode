@@ -2,12 +2,12 @@
   "generated_at": "2026-12-01",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "468da170680d171168c8f7f3a2f5d4a0402e1c91",
+  "upstream_head": "fc18f0a280e3dc94f1d183a05154d8f54cf2cd4f",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "2560b09779",
-  "post_1114_commit_count": 1019,
-  "post_1114_in_ledger": 368,
+  "rune_desktop_head": "60b4e14ae8",
+  "post_1114_commit_count": 1020,
+  "post_1114_in_ledger": 369,
   "post_1114_skipped": 651,
   "post_1114_skipped_breakdown": {
     "test-only": 45,
@@ -18,13 +18,13 @@
     "server-core-ai-codemode-internal": 392
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 389,
+  "total_ledger_rows": 390,
   "status_counts": {
     "have it": 286,
     "not applicable": 101,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 0
+    "missing": 1
   },
   "rows": [
     {
@@ -9910,6 +9910,37 @@
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-369",
+      "window": "post-1120",
+      "pr": 67505,
+      "sha": "fc18f0a280",
+      "title": "fix(session-ui): show browser note selectors instead of repeating 'Browser annotation'",
+      "merged": "2026-12-01",
+      "packages": [
+        "app",
+        "session-ui"
+      ],
+      "main_files": [
+        "packages/session-ui/src/message/comment-card.tsx",
+        "packages/session-ui/src/message/user-message-quotes.tsx",
+        "packages/session-ui/src/components/message-part.css",
+        "packages/app/src/composer/editor/editor.tsx"
+      ],
+      "summary": "Shows the browser note's title (selector) as the CommentCard subtitle when commented and as the heading when uncommented, updates the card tooltip to show heading + detail, and removes the duplicate subtitle from inline user-message note references.",
+      "size": "S",
+      "status": "missing",
+      "rune_files": [
+        "crates/session-view/src/user_parts.rs",
+        "crates/session-view/src/user_quotes.rs",
+        "apps/desktop/src/surfaces/browser/scene.rs"
+      ],
+      "status_evidence": "Open PR #2005 updates note_card (detail/heading/tooltip/LTR) in crates/session-view/src/user_parts.rs, removes the repeated subtitle in crates/session-view/src/user_quotes.rs::note, and adds --scene browser-note-cards; awaiting CI and merge.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM",
+      "open_pr_note": "open PR #2005"
     }
   ],
   "browser_security_review": {
