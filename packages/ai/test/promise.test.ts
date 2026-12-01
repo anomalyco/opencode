@@ -140,8 +140,8 @@ describe("AI promise client", () => {
 
     const request = ai.request({ model: openai.chat("gpt-4o-mini"), prompt: "Say hello." })
     const text = await ai.generate(request)
-    expect(Message.text(text)).toBe("Hello world")
-    expect(Message.text(await ai.generate({ model: openai.chat("gpt-4o-mini"), prompt: "Say hello." }))).toBe(
+    expect(Message.text(text.message)).toBe("Hello world")
+    expect(Message.text((await ai.generate({ model: openai.chat("gpt-4o-mini"), prompt: "Say hello." })).message)).toBe(
       "Hello world",
     )
 
@@ -246,7 +246,7 @@ describe("AI promise client", () => {
     }
     const request = { model: openai.chat("gpt-4o-mini"), prompt: "Say hello." }
 
-    expect(Message.text(await ai.generate(request, options))).toBe("Hello world")
+    expect(Message.text((await ai.generate(request, options)).message)).toBe("Hello world")
     await Array.fromAsync(ai.stream(request, options))
     await Array.fromAsync(ai.loop({ ...request, tools: [] }, options))
     expect(seen).toEqual(Array(3).fill("https://openai.test/v1/chat/completions"))
@@ -538,15 +538,14 @@ describe("AI promise client", () => {
     const model = openai.chat("gpt-4o-mini")
 
     const looped = await ai.collect(ai.loop({ model, prompt: "Read the file.", tools: [read_file] }))
-    expect(looped.text).toBe("Hello world")
+    expect(Message.text(looped.message)).toBe("Hello world")
     expect(looped.steps).toHaveLength(2)
     expect(looped.messages.map((message) => message.role)).toEqual(["assistant", "tool", "assistant"])
     expect(looped.finish.reason).toBe("stop")
 
     const streamed = await ai.collect(ai.stream({ model, prompt: "Read the file." }))
     expect(streamed.steps).toHaveLength(1)
-    expect(streamed.messages).toHaveLength(1)
-    expect(streamed.messages[0]).toMatchObject({ role: "assistant", content: streamed.steps[0].content })
+    expect(streamed.messages).toEqual([streamed.steps[0].message])
     expect(streamed.finish.reason).toBe("tool-calls")
     await ai.dispose()
   })

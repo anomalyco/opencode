@@ -452,7 +452,7 @@ describe("request option precedence", () => {
         ),
       )
 
-      expect(Message.text(response)).toBe("hooked")
+      expect(Message.text(response.message)).toBe("hooked")
     }),
   )
 
@@ -489,7 +489,7 @@ describe("request option precedence", () => {
         ),
       )
 
-      expect(Message.text(response)).toBe("retried")
+      expect(Message.text(response.message)).toBe("retried")
       expect(yield* Ref.get(attempts)).toBe(2)
     }),
   )

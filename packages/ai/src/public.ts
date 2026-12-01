@@ -104,6 +104,7 @@ export type {
   ToolDefinitionInput,
   ToolNamespaceInput,
   ToolNamespaceEntryInput,
+  TextResponse,
   ToolEntryInput,
   TransportOptions,
   UsageInput,

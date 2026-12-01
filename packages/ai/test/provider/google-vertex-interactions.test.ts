@@ -178,7 +178,7 @@ describe("Google Vertex Interactions", () => {
         { event_type: "step.stop", index: 0 },
         { event_type: "interaction.completed", interaction: { status: "completed" } },
       )
-      expect(Message.text(response)).toBe("OK")
+      expect(Message.text(response.message)).toBe("OK")
 
       const error = yield* generate(
         { event_type: "step.delta", delta: { type: "text", text: "OK" } },

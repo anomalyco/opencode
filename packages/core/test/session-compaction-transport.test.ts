@@ -89,7 +89,7 @@ for (const recovery of ["reconnect", "http-fallback", "ambiguous-send"] as const
             providerOptions: { contextManagement: [{ type: "compaction", compactThreshold: 100000 }] },
           })
           const compacted = yield* LLMClient.generate(first, options)
-          const second = { ...first, messages: [...first.messages, compacted, Message.user("second")] }
+          const second = { ...first, messages: [...first.messages, compacted.message, Message.user("second")] }
           yield* LLMClient.generate(second, options)
           expect(sockets).toHaveLength(1)
           expect(websocket[1]?.body).toMatchObject({

@@ -757,7 +757,7 @@ testEffect(Layer.empty).effect("sends AI SDK requests through the embedder's fet
     )
 
     expect(sent).toEqual(["https://example.test/v1/chat/completions"])
-    expect(Message.text(response)).toBe("embedded")
+    expect(Message.text(response.message)).toBe("embedded")
   }),
 )
 

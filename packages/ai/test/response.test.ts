@@ -84,7 +84,7 @@ describe("LLMResponse reducer", () => {
     ResponseFold.reduce(state, LLMEvent.textDelta({ id: "t1", text: "b" }))
 
     expect(response?.events).toHaveLength(3)
-    expect(partial?.content).toEqual([{ type: "text", text: "a" }])
+    expect(partial?.message.content).toEqual([{ type: "text", text: "a" }])
     expect(ResponseFold.empty().events).not.toBe(ResponseFold.empty().events)
   })
 
@@ -204,12 +204,10 @@ describe("LLMResponse reducer", () => {
     expect(Message.toolCalls(response.message)).toEqual(response.toolCalls)
   })
 
-  test("message helpers read any message role", () => {
+  test("Message.text reads any message role", () => {
     const messages = [Message.user("Hi"), Message.system("Be brief"), Message.assistant("Hello")]
 
     expect(messages.map(Message.text)).toEqual(["Hi", "Be brief", "Hello"])
-    expect(messages.map(Message.reasoning)).toEqual(["", "", ""])
-    expect(messages.map(Message.toolCalls)).toEqual([[], [], []])
   })
 
   test("clears malformed tool input without appending an executable call", () => {

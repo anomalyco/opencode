@@ -85,7 +85,7 @@ describe("Google Interactions", () => {
         message: "The provider response ended unexpectedly.",
         classification: "incomplete-stream",
       })
-      expect(error.partial && Message.text(error.partial)).toBe("Partial")
+      expect(error.partial && Message.text(error.partial.message)).toBe("Partial")
       expect(isRetryable(error)).toBe(true)
     }),
   )
@@ -108,7 +108,7 @@ describe("Google Interactions", () => {
         { event_type: "interaction.completed", interaction: { id: "int_2", status: "completed" } },
       )
 
-      expect(Message.toolCalls(withToolCall)).toMatchObject([
+      expect(Message.toolCalls(withToolCall.message)).toMatchObject([
         { id: "call_1", name: "lookup", input: { query: "weather" } },
       ])
       expect(withToolCall.finish).toEqual({ reason: "tool-calls", raw: "completed" })
@@ -142,7 +142,7 @@ describe("Google Interactions", () => {
           classification: "incomplete-stream",
           body: JSON.stringify(completedEvent),
         })
-        expect(fromCompleted.partial && Message.reasoning(fromCompleted.partial)).toBe("Planning tool call")
+        expect(fromCompleted.partial && Message.reasoning(fromCompleted.partial.message)).toBe("Planning tool call")
         expect(isRetryable(fromCompleted)).toBe(true)
 
         const streamEvent = { event_type: "error", error: { code, message: `Stream error: ${code}` } }
@@ -273,7 +273,7 @@ describe("Google Interactions", () => {
         { event_type: "interaction.completed", interaction: { id: "int_ann", status: "completed" } },
       )
 
-      expect(Message.text(response)).toBe("Hello world.")
+      expect(Message.text(response.message)).toBe("Hello world.")
       expect(response.finish).toEqual({ reason: "stop", raw: "completed" })
 
       const unknown = yield* generate(
@@ -469,7 +469,7 @@ describe("Google Interactions response continuation", () => {
       const error = yield* LLMClient.generate(request).pipe(Effect.provide(server.layer), Effect.flip)
 
       expect(server.bodies).toHaveLength(1)
-      expect(error.partial && Message.text(error.partial)).toBe("One, two")
+      expect(error.partial && Message.text(error.partial.message)).toBe("One, two")
       expect(error.reason).toMatchObject({ _tag: "InvalidProviderOutput", classification: "incomplete-stream" })
       expect(isRetryable(error)).toBe(true)
     }),

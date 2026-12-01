@@ -13,8 +13,10 @@ import { OpenAI } from "@opencode/ai/providers"
 const openai = OpenAI.configure({ apiKey: process.env.OPENAI_API_KEY })
 
 const input = { model: openai.responses("gpt-4o-mini"), prompt: "Say hello." }
-const response = await ai.generate(input) // the assistant message, with the call's `usage` and `finish`
-console.log(Message.text(response)) // also Message.reasoning(response), Message.toolCalls(response)
+console.log(await ai.text(input)) // just the answer's text
+const response = await ai.generate(input) // { message, usage?, finish }
+console.log(Message.text(response.message), response.usage?.totalTokens, response.finish.reason)
+// also Message.reasoning(response.message), Message.toolCalls(response.message)
 const generated = await ai.image.generate({ model: openai.image("gpt-image-2"), prompt: "A lighthouse" })
 await ai.write(generated.images[0], "./lighthouse.png") // also ai.file(path), ai.bytes(asset), ai.base64(asset), ai.materialize(asset)
 for await (const event of ai.stream(ai.request(input))) {
@@ -39,7 +41,7 @@ const program = Effect.gen(function* () {
     prompt: "Say hello in one short sentence.",
     maxTokens: 40,
   })
-  console.log(Message.text(response))
+  console.log(Message.text(response.message))
 })
 
 // Every client plus the HTTP request executor; `AI.layerWith(executor)` swaps the executor.
@@ -58,7 +60,7 @@ tools. Events from every step arrive on one stream, with a `tool-result` after e
 it fails). Only `loop` emits step events: each step starts with `step-start` and ends with `step-finish`, which
 carries that step's reason and usage; one `finish` ends the loop, carrying the final step's reason
 and the usage summed across steps. `until` is checked
-after each step that has tool calls, with every step's assistant message; returning `true` ends the loop without running
+after each step that has tool calls, with every step's response (`{ message, usage?, finish }`); returning `true` ends the loop without running
 them. Tools are an array, sent in the order given so the provider can reuse its cached prompt prefix. Each tool has a
 `name`, and two tools with the same name fail the request. Tool arguments that are not valid JSON go back to the model
 as an error result so it can retry. A step that hits the output token limit ends the loop without running its tool
@@ -113,14 +115,14 @@ const weather = tool({
 The terminal `finish` carries the final assistant `message`, `usage`, and why the model stopped: `reason` (`stop`,
 `length`, `tool-calls`, `content-filter`, `error` or `unknown`), an optional human-readable `detail` such as why a
 content filter blocked the response, and the provider's `raw` finish reason. To skip the events, `ai.collect` folds a
-stream from `stream` or `loop` into one result: `text` of the final step, `steps` (each call's assistant message with its `usage` and `finish`),
+stream from `stream` or `loop` into one result: the final step's `message`, `steps` (one `{ message, usage?, finish }` per call),
 `messages` (each step's assistant message and its tool results, ready to append to the next request), the total
 `usage`, `finish` (`{ reason, detail?, raw? }`), and `object` with `schema`.
 
 ```ts
 const result = await ai.collect(ai.loop({ model, prompt: "Summarize package.json.", tools: { read_file } }))
 // Effect: const result = yield* ai.collect(ai.loop({ ... }))
-console.log(result.text, result.usage?.totalTokens)
+console.log(Message.text(result.message), result.usage?.totalTokens)
 ```
 
 ### Freeform tools
@@ -147,11 +149,14 @@ history works with or without `freeform`.
 
 ### Structured output
 
-Pass `schema` to `generate`, `stream` or `loop`. The model must answer through a hidden tool call, decoded into
-`object` (typed from an Effect Schema, or an unvalidated `unknown` for a raw JSON Schema object):
+Pass `schema` to `object`, `generate`, `stream` or `loop`. The model must answer through a hidden tool call, decoded
+into `object` (typed from an Effect Schema, or an unvalidated `unknown` for a raw JSON Schema object). The hidden call
+is left out of the returned `message`, so it can go straight into the history:
 
 ```ts
-const res = await ai.generate({ model, prompt: "Pick a city.", schema: Schema.Struct({ city: Schema.String }) })
+const City = Schema.Struct({ city: Schema.String })
+const city = await ai.object({ model, prompt: "Pick a city.", schema: City }) // just the value
+const res = await ai.generate({ model, prompt: "Pick a city.", schema: City }) // also message, usage and finish
 res.object.city
 ```
 
@@ -325,7 +330,7 @@ const program = Effect.gen(function* () {
       veniceParameters: { includeVeniceSystemPrompt: false },
     },
   })
-  console.log(Message.text(response))
+  console.log(Message.text(response.message))
 })
 ```
 
@@ -730,7 +735,7 @@ const request = ai.request({
 })
 
 const response = await Effect.runPromise(ai.generate(request).pipe(Effect.provide(AI.fetchLayer)))
-console.log(Message.text(response))
+console.log(Message.text(response.message))
 ```
 
 Select `minimax.chat("MiniMax-M3")` or `minimax.responses("MiniMax-M3")` for MiniMax's native Chat Completions
@@ -1082,7 +1087,7 @@ const program = Effect.gen(function* () {
     }),
   )
 
-  return response
+  return response.message
 })
 ```
 
@@ -1584,7 +1589,7 @@ const request = ai.request({
 })
 const continued = Effect.gen(function* () {
   const response = yield* LLMClient.generate(request)
-  return { ...request, messages: [...request.messages, response, Message.user("Continue")] }
+  return { ...request, messages: [...request.messages, response.message, Message.user("Continue")] }
 })
 ```
 

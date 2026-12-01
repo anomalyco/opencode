@@ -151,7 +151,7 @@ it.effect("Cohere ignores unknown stream events but rejects malformed known ones
       { type: "content-end", index: 0 },
       { type: "message-end", delta: { finish_reason: "COMPLETE" } },
     )
-    expect(Message.text(response)).toBe("OK")
+    expect(Message.text(response.message)).toBe("OK")
 
     const error = yield* generate(
       { type: "message-start" },

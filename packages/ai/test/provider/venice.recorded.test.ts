@@ -199,7 +199,7 @@ recorded.effect.with(
       expect((yield* compileRequest(followUp)).body.messages).toEqual(
         expect.arrayContaining([expect.objectContaining({ role: "assistant", thought_signature: signature })]),
       )
-      expect(Message.text(yield* LLMClient.generate(followUp))).toContain("385")
+      expect(Message.text((yield* LLMClient.generate(followUp)).message)).toContain("385")
     }),
   180_000,
 )

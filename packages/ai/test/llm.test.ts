@@ -262,8 +262,8 @@ describe("llm constructors", () => {
     const request = ai.request(input)
     const generated = await Effect.runPromise(ai.generate(input).pipe(Effect.provide(layer)))
     const generatedFromRequest = await Effect.runPromise(ai.generate(request).pipe(Effect.provide(layer)))
-    expect(Message.text(generated)).toBe("Hello")
-    expect(Message.text(generatedFromRequest)).toBe(Message.text(generated))
+    expect(Message.text(generated.message)).toBe("Hello")
+    expect(Message.text(generatedFromRequest.message)).toBe(Message.text(generated.message))
 
     const streamed = await Effect.runPromise(ai.stream(input).pipe(Stream.runCollect, Effect.provide(layer)))
     const streamedFromRequest = await Effect.runPromise(

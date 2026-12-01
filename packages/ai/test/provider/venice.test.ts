@@ -195,7 +195,7 @@ it.effect("Venice encrypted trailers do not change the base OpenAI Chat protocol
       ),
     ),
     Effect.tap((response) =>
-      Effect.sync(() => expect(Message.reasoning(response)).toBe("text __ENCRYPTED_REASONING__payload")),
+      Effect.sync(() => expect(Message.reasoning(response.message)).toBe("text __ENCRYPTED_REASONING__payload")),
     ),
   ),
 )

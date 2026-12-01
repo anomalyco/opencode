@@ -108,7 +108,7 @@ describe("Cloudflare", () => {
           ),
         )
 
-      expect(Message.text(response)).toBe("Hello")
+      expect(Message.text(response.message)).toBe("Hello")
     }),
   )
 
@@ -288,7 +288,7 @@ describe("Cloudflare", () => {
           ),
         )
 
-      expect(Message.text(response)).toBe("Hello")
+      expect(Message.text(response.message)).toBe("Hello")
     }),
   )
 

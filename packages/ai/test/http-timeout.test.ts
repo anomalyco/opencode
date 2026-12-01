@@ -111,7 +111,7 @@ describe("HTTP transport timeouts", () => {
       yield* TestClock.adjust("10 minutes")
       const response = yield* Fiber.join(fiber)
 
-      expect(Message.text(response)).toBe("Hi")
+      expect(Message.text(response.message)).toBe("Hi")
     }),
   )
 
@@ -127,7 +127,7 @@ describe("HTTP transport timeouts", () => {
       server.resume()
       const response = yield* Fiber.join(fiber)
 
-      expect(Message.text(response)).toBe("Hi")
+      expect(Message.text(response.message)).toBe("Hi")
     }),
   )
 
@@ -201,6 +201,8 @@ describe("HTTP transport timeouts", () => {
       // cannot ship without timeout coverage.
       const calls: Record<string, Effect.Effect<unknown, AIError, AI.Services>> = {
         generate: ai.generate(chat),
+        text: ai.text(chat),
+        object: ai.object({ ...chat, schema: { type: "object" } }),
         stream: drain(ai.stream(chat)),
         loop: drain(ai.loop(chat)),
         compact: ai.compact(ai.request({ model: timedOpenAI.responses("gpt-5"), prompt: "Hello" })),

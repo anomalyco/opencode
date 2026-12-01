@@ -120,10 +120,10 @@ describe("llm route", () => {
       expect(events.map((event) => event.type)).toEqual(["text-delta", "finish"])
       expect(reduced).toBeDefined()
       if (!reduced) throw new Error("stream reducer did not produce a completed response")
-      expect(response.content).toEqual(reduced.message.content)
+      expect(response.message.content).toEqual(reduced.message.content)
       expect(response.usage).toEqual(reduced.usage)
       expect(response.finish).toEqual(reduced.finish)
-      expect(response.content).toEqual([{ type: "text", text: 'echo:{"body":"hello"}' }])
+      expect(response.message.content).toEqual([{ type: "text", text: 'echo:{"body":"hello"}' }])
     }),
   )
 

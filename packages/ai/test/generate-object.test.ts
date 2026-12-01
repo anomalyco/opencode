@@ -92,7 +92,8 @@ describe("ai.generate with schema", () => {
         .pipe(Effect.provide(layer))
 
       expect(response.object).toEqual({ city: "Paris", temp: 22 })
-      expect(Message.toolCalls(response)).toHaveLength(1)
+      // The answer tool's call stays out of the message, so it can go straight into the history.
+      expect(Message.toolCalls(response.message)).toEqual([])
       expect(bodies).toHaveLength(1)
       expect(bodies[0].tool_choice).toEqual({ type: "function", function: { name: "generate_object" } })
       const tool = bodies[0].tools?.[0]
@@ -192,7 +193,7 @@ describe("ai.generate with schema", () => {
         .pipe(Effect.provide(layer), Effect.flip)
 
       expect(error.message).toContain("schema decode failed")
-      expect(error.partial && Message.toolCalls(error.partial)[0]?.input).toEqual({ value: "not-a-number" })
+      expect(error.partial && Message.toolCalls(error.partial.message)[0]?.input).toEqual({ value: "not-a-number" })
     }),
   )
 })
@@ -218,7 +219,7 @@ describe("schema on ai.stream and ai.loop", () => {
 
       expect(error.message).toContain("output hit the token limit")
       expect(error.message).not.toContain("schema decode failed")
-      expect(error.partial && Message.toolCalls(error.partial)[0]?.name).toBe("generate_object")
+      expect(error.partial && Message.toolCalls(error.partial.message)[0]?.name).toBe("generate_object")
     }),
   )
 
@@ -233,6 +234,32 @@ describe("schema on ai.stream and ai.loop", () => {
 
       const finish = events.at(-1)
       expect(finish?.type === "finish" && finish.object).toEqual({ city: "Paris" })
+      expect(finish?.type === "finish" && finish.message && Message.toolCalls(finish.message)).toEqual([])
+    }),
+  )
+
+  scripted.effect("collect keeps the answer tool's call out of the history", () =>
+    Effect.gen(function* () {
+      const client = yield* TestLLM.Test
+      yield* client.push(TestLLM.toolCall("call-1", "generate_object", { city: "Paris" }))
+
+      const result = yield* ai.collect(ai.stream({ model, prompt: "Pick a city.", schema: City }))
+
+      expect(result.object).toEqual({ city: "Paris" })
+      expect(result.messages).toEqual([result.message])
+      expect(Message.toolCalls(result.message)).toEqual([])
+      expect(result.steps[0]?.message).toBe(result.message)
+    }),
+  )
+
+  scripted.effect("ai.text and ai.object return the answer alone", () =>
+    Effect.gen(function* () {
+      const client = yield* TestLLM.Test
+      yield* client.push(TestLLM.text("Hello.", "text-1"))
+      yield* client.push(TestLLM.toolCall("call-1", "generate_object", { city: "Paris" }))
+
+      expect(yield* ai.text({ model, prompt: "Say hello." })).toBe("Hello.")
+      expect(yield* ai.object({ model, prompt: "Pick a city.", schema: City })).toEqual({ city: "Paris" })
     }),
   )
 

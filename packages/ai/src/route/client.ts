@@ -20,7 +20,7 @@ import {
   CompactionResponse,
   CompactionCheckpointResponse,
   AIErrorReason,
-  type AssistantMessage,
+  type TextResponse,
   ResponseFold,
   LanguageModel,
   Message,
@@ -153,7 +153,7 @@ export interface StreamMethod {
 }
 
 export interface GenerateMethod {
-  (request: LLMRequest, options?: StreamOptions): Effect.Effect<AssistantMessage, AIError>
+  (request: LLMRequest, options?: StreamOptions): Effect.Effect<TextResponse, AIError>
 }
 
 export type CompactOperation = (
@@ -642,10 +642,7 @@ export function stream(request: LLMRequest, options?: StreamOptions): Stream.Str
   )
 }
 
-export function generate(
-  request: LLMRequest,
-  options?: StreamOptions,
-): Effect.Effect<AssistantMessage, AIError, Service> {
+export function generate(request: LLMRequest, options?: StreamOptions): Effect.Effect<TextResponse, AIError, Service> {
   return Effect.gen(function* () {
     return yield* (yield* Service).generate(request, options)
   })

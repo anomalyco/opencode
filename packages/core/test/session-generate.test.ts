@@ -73,9 +73,8 @@ const client = Layer.mock(LLMClient.Service)({
     Effect.sync(() => {
       requests.push(request)
       options.push(requestOptions)
-      return new AssistantMessage({
-        role: "assistant",
-        content: [{ type: "text", text: "Transient answer" }],
+      return {
+        message: new AssistantMessage({ role: "assistant", content: [{ type: "text", text: "Transient answer" }] }),
         usage: new Usage({
           inputTokens: 100,
           outputTokens: 10,
@@ -83,8 +82,8 @@ const client = Layer.mock(LLMClient.Service)({
           cacheReadInputTokens: 30,
           cacheWriteInputTokens: 10,
         }),
-        finish: { reason: "stop" },
-      })
+        finish: { reason: "stop" as const },
+      }
     }),
 })
 const models = Layer.mock(SessionRunnerModel.Service)({

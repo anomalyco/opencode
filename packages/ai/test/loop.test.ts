@@ -158,7 +158,7 @@ describe("ai.loop", () => {
 
       const events = yield* collect(({ steps }) => {
         seen.push(steps.length)
-        expect(Message.toolCalls(steps[steps.length - 1]).map((call) => call.id)).toEqual(["call-1"])
+        expect(Message.toolCalls(steps[steps.length - 1].message).map((call) => call.id)).toEqual(["call-1"])
         return steps.length >= 2
       })
 
@@ -279,7 +279,7 @@ describe("ai.loop", () => {
 
       expect(yield* client.requests()).toHaveLength(1)
       expect(error.reason.message).toBe("Overloaded")
-      expect(error.partial && Message.toolCalls(error.partial).map((call) => call.id)).toEqual(["call-1"])
+      expect(error.partial && Message.toolCalls(error.partial.message).map((call) => call.id)).toEqual(["call-1"])
     }),
   )
 
@@ -345,13 +345,13 @@ describe("ai.collect", () => {
 
       yield* client.push(TestLLM.textWithUsage("Hello.", "text-1", 7))
       const result = yield* ai.collect(ai.stream({ model, prompt: "Say hello." }))
-      expect(result.text).toBe("Hello.")
+      expect(Message.text(result.message)).toBe("Hello.")
       expect(result.steps).toHaveLength(1)
-      expect(result.messages).toHaveLength(1)
-      expect(result.messages[0]).toMatchObject({ role: "assistant", content: result.steps[0].content })
+      expect(result.messages).toEqual([result.steps[0].message])
+      expect(result.message).toBe(result.steps[0].message)
       expect(result.steps[0].usage?.inputTokens).toBe(7)
       expect(result.steps[0].finish).toEqual({ reason: "stop" })
-      expect(finish?.message?.content).toEqual(result.steps[0].content)
+      expect(finish?.message?.content).toEqual(result.steps[0].message.content)
       expect(result.usage?.inputTokens).toBe(7)
       expect(result.finish.reason).toBe("stop")
     }),
@@ -377,8 +377,8 @@ describe("ai.collect", () => {
       const result = yield* ai.collect(ai.loop({ model, prompt: "Read the file.", tools: [read_file] }))
       const requests = yield* client.requests()
 
-      expect(result.text).toBe("The file says hello.")
-      expect(result.steps.map((step) => Message.text(step))).toEqual(["Reading.", "The file says hello."])
+      expect(Message.text(result.message)).toBe("The file says hello.")
+      expect(result.steps.map((step) => Message.text(step.message))).toEqual(["Reading.", "The file says hello."])
       expect(result.steps.map((step) => step.usage?.inputTokens)).toEqual([10, 20])
       expect(result.usage?.inputTokens).toBe(30)
       expect(result.messages.map((message) => message.role)).toEqual(["assistant", "tool", "assistant"])

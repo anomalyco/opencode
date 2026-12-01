@@ -129,15 +129,15 @@ describe("SessionModelTransport local WebSocket server", () => {
               llm.generate(
                 ai.request({
                   model,
-                  messages: [Message.user("First"), first, Message.user("Be brief")],
+                  messages: [Message.user("First"), first.message, Message.user("Be brief")],
                 }),
                 { webSocket: executor },
               ),
             )
             .pipe(Effect.provide(layer))
 
-          expect(Message.text(first)).toBe("Hello")
-          expect(Message.text(second)).toBe("Brief")
+          expect(Message.text(first.message)).toBe("Hello")
+          expect(Message.text(second.message)).toBe("Brief")
           expect(server.state.opens).toBe(1)
           expect(requests[1]).toMatchObject({
             previous_response_id: "resp_1",
@@ -220,7 +220,7 @@ describe("SessionModelTransport local WebSocket server", () => {
             delivery: "rejected",
             recovery: "retry-full",
           })
-          expect(Message.text(recovered)).toBe("Recovered")
+          expect(Message.text(recovered.message)).toBe("Recovered")
           expect(requests).toHaveLength(3)
           expect(requests[1]).toHaveProperty("previous_response_id", "resp_1")
           expect(requests[2]).not.toHaveProperty("previous_response_id")

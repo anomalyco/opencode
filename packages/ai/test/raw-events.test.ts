@@ -67,7 +67,7 @@ describe("raw provider events", () => {
       const plain = yield* LLMClient.generate(ai.request({ model, prompt: "Hi" })).pipe(Effect.provide(layer))
 
       expect(withRaw).toEqual(plain)
-      expect(Message.text(withRaw)).toBe("Hello")
+      expect(Message.text(withRaw.message)).toBe("Hello")
     }),
   )
 })

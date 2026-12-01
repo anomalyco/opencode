@@ -42,7 +42,7 @@ describe("request transport fields", () => {
       http: { fetch: recorder.fetch, headers: { "x-shared": "call" }, query: { trace: "1" } },
     })
 
-    expect(Message.text(response)).toBe("Hello")
+    expect(Message.text(response.message)).toBe("Hello")
     expect(recorder.seen.map((request) => request.url)).toEqual(["https://openai.test/v1/chat/completions?trace=1"])
     expect(recorder.seen[0]?.headers.get("x-shared")).toBe("call")
     await ai.dispose()

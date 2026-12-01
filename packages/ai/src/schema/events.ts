@@ -1,19 +1,100 @@
 import { Schema } from "effect"
+import { LLM } from "@opencode/schema/llm"
 import { ContentBlockID, ToolCallID } from "./ids.js"
 import {
   AssistantMessage,
-  FinishDetails,
   Message,
   CompactionPart,
   ToolCallPart,
   ToolOutput,
   ToolResultPart,
   ToolResultValue,
-  Usage,
-  type UsageInput,
 } from "./messages.js"
 import { ProviderMetadata } from "./options.js"
 import { Media } from "../media.js"
+
+export const FinishReason = LLM.FinishReason
+export type FinishReason = Schema.Schema.Type<typeof FinishReason>
+
+/**
+ * Token usage reported by an LLM provider.
+ *
+ * **Inclusive totals** (match AI SDK / OpenAI / LangChain convention — a
+ * reader from any of those ecosystems sees the number they expect):
+ *
+ * - `inputTokens` — total prompt tokens, *including* cached reads/writes.
+ * - `outputTokens` — total output tokens, *including* reasoning.
+ * - `totalTokens` — provider-supplied total, or `inputTokens + outputTokens`.
+ *
+ * **Non-overlapping breakdown** (every field is independently meaningful;
+ * consumers never have to subtract):
+ *
+ * - `nonCachedInputTokens` — the "fresh" portion of the prompt.
+ * - `cacheReadInputTokens` — input tokens served from cache.
+ * - `cacheWriteInputTokens` — input tokens written to cache.
+ * - `reasoningTokens` — subset of `outputTokens` spent on hidden reasoning.
+ *
+ * **Invariant**: `nonCachedInputTokens + cacheReadInputTokens +
+ * cacheWriteInputTokens = inputTokens`, and `reasoningTokens ≤ outputTokens`.
+ * Each protocol mapper computes whichever side it doesn't get natively,
+ * with `Math.max(0, …)` clamping for defense against provider bugs. Because
+ * every breakdown field is stored independently, downstream consumers can
+ * read whatever they need (cost-by-category, context-pressure, AI-SDK-style
+ * inclusive total) without ever subtracting — eliminating the underflow
+ * class of bug where a clamped difference would silently store the wrong
+ * value.
+ *
+ * **Semantics by provider**:
+ *
+ * - OpenAI Chat / Responses / Gemini: provider reports inclusive
+ *   `inputTokens` and an inclusive `outputTokens`; mapper subtracts to
+ *   derive the breakdown.
+ * - Anthropic and Bedrock report the input breakdown natively: Anthropic's
+ *   `input_tokens` and Bedrock's `inputTokens` are non-cached only. Their
+ *   mappers sum the breakdown to derive the inclusive `inputTokens`.
+ *   Anthropic's `outputTokens` includes extended thinking. Newer responses
+ *   expose that subset as `output_tokens_details.thinking_tokens`, which maps
+ *   to `reasoningTokens`; older responses leave it undefined.
+ *
+ * `providerMetadata` always carries the provider's raw usage payload —
+ * keyed by provider name (`{ openai: ... }`, `{ anthropic: ... }`, etc.)
+ * — for fields we don't normalize and for billing-level audit trails.
+ * Matches the same escape-hatch field on `LLMEvent`.
+ */
+export class Usage extends Schema.Class<Usage>("AI.Usage")({
+  /** Effective input size of the final message iteration, when reported; not billed totals. */
+  contextTokens: Schema.optional(Schema.Number),
+  inputTokens: Schema.optional(Schema.Number),
+  outputTokens: Schema.optional(Schema.Number),
+  nonCachedInputTokens: Schema.optional(Schema.Number),
+  cacheReadInputTokens: Schema.optional(Schema.Number),
+  cacheWriteInputTokens: Schema.optional(Schema.Number),
+  reasoningTokens: Schema.optional(Schema.Number),
+  totalTokens: Schema.optional(Schema.Number),
+  /**
+   * USD the endpoint says it charged for this request, as OpenRouter, LiteLLM and OpenCode Zen report it in
+   * `usage.cost`. `0` is authoritative: the request was free or a subscription covered it. Absent, callers price the
+   * tokens themselves.
+   */
+  cost: Schema.optional(Schema.Number),
+  providerMetadata: Schema.optional(ProviderMetadata),
+}) {
+  /**
+   * Non-reasoning output tokens (including compaction summaries) — `outputTokens` minus `reasoningTokens`, clamped
+   * to zero. The one place subtraction happens in this contract; the clamp
+   * means a provider reporting `reasoningTokens > outputTokens` produces a
+   * harmless zero rather than a negative that crashes downstream schemas.
+   */
+  static visibleOutputTokens(usage: Usage) {
+    return Math.max(0, (usage.outputTokens ?? 0) - (usage.reasoningTokens ?? 0))
+  }
+
+  static from(input: UsageInput) {
+    return input instanceof Usage ? input : new Usage(input)
+  }
+}
+
+export type UsageInput = Usage | ConstructorParameters<typeof Usage>[0]
 
 /**
  * Usage reported by media routes. Providers bill images, video, speech, and transcription in different units, so
@@ -184,6 +265,15 @@ export const ToolResult = Schema.Struct({
   providerMetadata: Schema.optional(ProviderMetadata),
 }).annotate({ identifier: "LLM.Event.ToolResult" })
 export type ToolResult = Schema.Schema.Type<typeof ToolResult>
+
+/** Why a model call stopped: the normalized `reason`, a human-readable `detail`, and the provider's `raw` finish reason. */
+export const FinishDetails = Schema.Struct({
+  reason: FinishReason,
+  /** The provider's human-readable explanation, such as why a content filter stopped the response. */
+  detail: Schema.optional(Schema.String),
+  raw: Schema.optional(Schema.String),
+}).annotate({ identifier: "LLM.FinishDetails" })
+export type FinishDetails = Schema.Schema.Type<typeof FinishDetails>
 
 export const StepFinish = Schema.Struct({
   type: Schema.tag("step-finish"),
@@ -587,7 +677,14 @@ const reduceResponseState = (state: ResponseState, event: LLMEvent): ResponseSta
   }
 }
 
-/** One call's folded output and the events it came from. Internal: `generate` returns the assistant message. */
+/** The result of one model call: its assistant message, its usage, and why it stopped. */
+export interface TextResponse {
+  readonly message: AssistantMessage
+  readonly usage?: Usage
+  readonly finish: FinishDetails
+}
+
+/** One call's folded output and the events it came from. Internal: `generate` returns a `TextResponse`. */
 export class LLMResponse extends Schema.Class<LLMResponse>("LLM.Response")({
   message: AssistantMessage,
   events: Schema.Array(LLMEvent),
@@ -637,9 +734,9 @@ export namespace ResponseFold {
           finish: state.finish,
         })
 
-  /** The assistant message with its call's `usage` and `finish`, as `generate` returns it. */
-  export const result = (message: AssistantMessage, usage: Usage | undefined, finish: FinishDetails) =>
-    new AssistantMessage({ ...message, ...(usage === undefined ? {} : { usage }), finish })
+  /** The `TextResponse` for a call, as `generate` returns it. */
+  export const result = (message: AssistantMessage, usage: Usage | undefined, finish: FinishDetails): TextResponse =>
+    usage === undefined ? { message, finish } : { message, usage, finish }
 
   /** Output that arrived before a failure, or `undefined` if only `step-start` did; an unfinished response reports `error`. */
   export const partial = (state: State) =>

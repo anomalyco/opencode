@@ -10,6 +10,8 @@ import { Video } from "./video.js"
 export const ai = {
   request: LLM.request,
   generate: LLM.generate,
+  text: LLM.text,
+  object: LLM.object,
   stream: LLM.stream,
   loop: LLM.loop,
   collect: LLM.collect,

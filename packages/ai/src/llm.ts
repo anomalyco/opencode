@@ -17,8 +17,9 @@ import {
   mergeGeneration,
   AIError,
   LLMEvent,
-  type AssistantMessage,
+  AssistantMessage,
   type LLMResponse,
+  type TextResponse,
   ResponseFold,
   Message,
   LanguageModel,
@@ -71,7 +72,7 @@ export type OutputSchema = ToolSchema<any> | JsonSchema.JsonSchema
 
 export type OutputType<S extends OutputSchema> = S extends Schema.Top ? Schema.Schema.Type<S> : unknown
 
-export type ObjectResponse<T> = AssistantMessage & { readonly object: T }
+export type ObjectResponse<T> = TextResponse & { readonly object: T }
 
 /** Stream events for a request with `schema`: the `finish` event carries the decoded `object`. */
 export type ObjectEvent<T> = Exclude<LLMEvent, Finish> | (Finish & { readonly object: T })
@@ -80,8 +81,9 @@ export type ObjectEvent<T> = Exclude<LLMEvent, Finish> | (Finish & { readonly ob
 export type LoopObjectEvent<T> = Exclude<LLMEvent, Finish> | (Finish & { readonly object?: T })
 
 /**
- * Run one model call and return its assistant message, with the call's `usage` and `finish`. With `schema`, the
- * model must answer through a forced tool call decoded into `object`.
+ * Run one model call and return its assistant `message`, `usage` and `finish`. With `schema`, the model must answer
+ * through a forced tool call decoded into `object`; that call is left out of `message`, so it can go straight into
+ * the history.
  */
 export function generate<const Model extends LanguageModel, S extends OutputSchema>(
   input: LLMRequestInput<Model> & { readonly schema: S },
@@ -90,20 +92,32 @@ export function generate<const Model extends LanguageModel, S extends OutputSche
 export function generate<const Model extends LanguageModel>(
   input: LLMRequestInput<Model>,
   options?: StreamOptions,
-): Effect.Effect<AssistantMessage, AIError, Service>
+): Effect.Effect<TextResponse, AIError, Service>
 export function generate(input: Input, options?: StreamOptions) {
   return prepare(input).pipe(
     Effect.flatMap(({ request, output }) =>
       LLMClient.generate(request, options).pipe(
-        Effect.flatMap((message) =>
+        Effect.flatMap((response) =>
           output === undefined
-            ? Effect.succeed(message)
-            : decodeObject(output, message).pipe(Effect.map((object) => Object.assign(message, { object }))),
+            ? Effect.succeed(response)
+            : decodeObject(output, response).pipe(
+                Effect.map((object) => ({ ...response, message: withoutAnswer(response.message), object })),
+              ),
         ),
       ),
     ),
   )
 }
+
+/** Run one model call and return the text of its answer. */
+export const text = <const Model extends LanguageModel>(input: LLMRequestInput<Model>, options?: StreamOptions) =>
+  generate(input, options).pipe(Effect.map((response) => Message.text(response.message)))
+
+/** Run one model call that must answer with `schema`, and return the decoded value. */
+export const object = <const Model extends LanguageModel, S extends OutputSchema>(
+  input: LLMRequestInput<Model> & { readonly schema: S },
+  options?: StreamOptions,
+) => generate(input, options).pipe(Effect.map((response) => response.object))
 
 /**
  * Stream one model call. The `finish` event carries the assistant `message` and `usage`; with `schema`, also the
@@ -133,10 +147,10 @@ export type LLMLoopInput<Model extends LanguageModel = LanguageModel> = Omit<Tex
   PromptOrMessages & {
     readonly tools: ReadonlyArray<ExecutableTool>
     /**
-     * Called after each step that has tool calls, with every step's assistant message and its `usage` and `finish`;
-     * returning `true` ends the loop without running them.
+     * Called after each step that has tool calls, with every step's response; returning `true` ends the loop without
+     * running them.
      */
-    readonly until?: (state: { readonly steps: ReadonlyArray<AssistantMessage> }) => boolean
+    readonly until?: (state: { readonly steps: ReadonlyArray<TextResponse> }) => boolean
   }
 
 /**
@@ -252,7 +266,9 @@ const finishStep = (
 ): Effect.Effect<LLMEvent, AIError> => {
   const event: Finish = { ...step.finish, usage, message: step.response.message }
   if (output === undefined) return Effect.succeed(event)
-  return decodeObject(output, stepResult(step.response)).pipe(Effect.map((object) => ({ ...event, object })))
+  return decodeObject(output, stepResult(step.response)).pipe(
+    Effect.map((object) => ({ ...event, message: withoutAnswer(step.response.message), object })),
+  )
 }
 
 interface LoopContext {
@@ -265,7 +281,7 @@ interface LoopContext {
 const driveLoop = (
   context: LoopContext,
   request: LLMRequest,
-  steps: ReadonlyArray<AssistantMessage>,
+  steps: ReadonlyArray<TextResponse>,
   usage: Usage | undefined,
 ): Stream.Stream<LLMEvent, AIError, Service> =>
   stepStream(request, steps.length, context.options, (step) => {
@@ -323,12 +339,19 @@ const prepare = (input: Input) => {
 
 const stepResult = (response: LLMResponse) => ResponseFold.result(response.message, response.usage, response.finish)
 
-const decodeObject = (output: Tool, result: AssistantMessage) => {
-  const call = Message.toolCalls(result).find((part) => part.name === OBJECT_TOOL)
+// The answer tool's call is how the model returns `object`, not part of the conversation.
+const withoutAnswer = (message: AssistantMessage) =>
+  new AssistantMessage({
+    ...message,
+    content: message.content.filter((part) => part.type !== "tool-call" || part.name !== OBJECT_TOOL),
+  })
+
+const decodeObject = (output: Tool, response: TextResponse) => {
+  const call = Message.toolCalls(response.message).find((part) => part.name === OBJECT_TOOL)
   const invalid = (message: string, cause?: unknown) =>
-    new AIError({ reason: new InvalidProviderOutputError({ message, cause }), partial: result })
+    new AIError({ reason: new InvalidProviderOutputError({ message, cause }), partial: response })
   // A cut-off call arrives with truncated or empty input, so its decode error would hide the real cause.
-  if (result.finish?.reason === "length")
+  if (response.finish.reason === "length")
     return Effect.fail(invalid("output hit the token limit before the forced tool call completed"))
   if (call)
     return compiled(output)

@@ -57,12 +57,14 @@ for (const api of ["chat", "messages", "responses"] as const) {
           }
           const response = yield* generate
           if (toolChoice === "required") {
-            expect(Message.toolCalls(response)).toMatchObject([{ name: "get_weather", input: { city: "Paris" } }])
+            expect(Message.toolCalls(response.message)).toMatchObject([
+              { name: "get_weather", input: { city: "Paris" } },
+            ])
             expect(response.finish?.reason).toBe("tool-calls")
           }
           if (toolChoice === "none") {
-            expect(Message.toolCalls(response)).toHaveLength(0)
-            expect(Message.text(response).length).toBeGreaterThan(0)
+            expect(Message.toolCalls(response.message)).toHaveLength(0)
+            expect(Message.text(response.message).length).toBeGreaterThan(0)
             expect(response.finish?.reason).toBe("stop")
           }
           expect(response.usage?.inputTokens).toBeGreaterThan(0)

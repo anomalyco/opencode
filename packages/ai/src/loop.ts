@@ -4,6 +4,7 @@ import {
   AssistantMessage,
   InvalidProviderOutputError,
   type LLMResponse,
+  type TextResponse,
   ResponseFold,
   Message,
   Usage,
@@ -112,10 +113,10 @@ export const addUsage = (total: Usage | undefined, step: Usage | undefined) => {
 
 /** The result of `collect`: every step of a stream from `stream` or `loop`, folded into one value. */
 export interface Collected {
-  /** Text of the final step. */
-  readonly text: string
-  /** One assistant message per model call, in order, each with its call's `usage` and `finish`. */
-  readonly steps: ReadonlyArray<AssistantMessage>
+  /** The final step's assistant message, the same one the terminal `finish` carries. */
+  readonly message: AssistantMessage
+  /** One response per model call, in order. */
+  readonly steps: ReadonlyArray<TextResponse>
   /** Each step's assistant message followed by its tool results, ready to append to the request's messages. */
   readonly messages: ReadonlyArray<Message>
   /** Usage from the terminal `finish`, summed across steps for a loop. */
@@ -138,7 +139,7 @@ export function collect<E, R>(
   events: Stream.Stream<LLMEvent, E, R>,
 ): Effect.Effect<Collected & { readonly object?: unknown }, E | AIError, R> {
   return Effect.suspend(() => {
-    const steps: AssistantMessage[] = []
+    const steps: TextResponse[] = []
     const messages: Message[] = []
     let step = ResponseFold.empty()
     // Only `loop` emits step events. Between a `step-finish` and the next `step-start`, tool results come from the
@@ -193,9 +194,15 @@ export function collect<E, R>(
               }),
             }),
           )
-        const last = steps.at(-1)
+        // A `finish` always closes a step first. With `schema`, it carries the final message without the answer
+        // tool's call, so that one replaces the folded message.
+        const last = steps.length - 1
+        if ("object" in finish && finish.message !== undefined) {
+          messages[assistant] = finish.message
+          steps[last] = { ...steps[last], message: finish.message }
+        }
         const result = {
-          text: last === undefined ? "" : Message.text(last),
+          message: steps[last].message,
           steps,
           messages,
           usage: finish.usage,
