@@ -5,7 +5,7 @@
   "upstream_head": "ec1c269ff43bee3a793bd156689318eb08d0a9d1",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "c59f2b3f57",
+  "rune_desktop_head": "48af5536d1",
   "post_1114_commit_count": 1028,
   "post_1114_in_ledger": 374,
   "post_1114_skipped": 654,
@@ -20,11 +20,11 @@
   "pre_1114_carryover_rows": 15,
   "total_ledger_rows": 395,
   "status_counts": {
-    "have it": 288,
+    "have it": 289,
     "not applicable": 103,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 2
+    "missing": 1
   },
   "rows": [
     {
@@ -9998,7 +9998,7 @@
       ],
       "summary": "Collapses consecutive agent/model/location switch notices before one prompt into at most one agent+model separator and one location separator (dropping round-trip switches that return to the starting state, resolving multi-model switches from the first switch's previous), and omits the 'Compacting' start separator on failed compactions.",
       "size": "M",
-      "status": "missing",
+      "status": "have it",
       "rune_files": [
         "crates/opencode-kit/src/model/{notice,preview}.rs",
         "crates/session-view/src/compaction.rs",
@@ -10006,11 +10006,10 @@
         "crates/session-view/src/turn_errors.rs",
         "apps/desktop/src/session/timeline/agent_rows/event_marks_stories.rs"
       ],
-      "status_evidence": "Open PR #2015 ports failed-compaction single ending divider, NoticeKind::Moved.previous, dividers::pair_switches (net-switch cancellation + paired alongside/from RowContent::Notice), turn_errors::switched_divider, and --scene switch-compaction-separators; awaiting CI and merge.",
+      "status_evidence": "PR #2015 (dev 48af5536d1) omits Piece::Start on failed compactions (compaction.rs), adds NoticeKind::Moved.previous (opencode-kit/model/{notice,preview}.rs), adds dividers::pair_switches across all spans including the final span (span.rs, dividers.rs, RowContent::Notice alongside/from), adds turn_errors::switched_divider, and adds --scene switch-compaction-separators (verified 4/4 PASS in headless UI proof).",
       "depends_on": "none",
       "risks": "none",
-      "workstream": "UPSTREAM",
-      "open_pr_note": "open PR #2015"
+      "workstream": "UPSTREAM"
     },
     {
       "id": "UP-372",
