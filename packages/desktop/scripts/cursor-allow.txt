@@ -24,7 +24,7 @@ features/settings/src/pages/project.rs | ResizeRow | 1 | the startup script fiel
 crates/session-view/src/compaction.rs | Pointer | 1 | the quiet compaction divider: packages/session-ui/src/components/session-compaction.css:38
 crates/session-view/src/dock/question/classic.rs | Pointer | 1 | the custom answer's mark: packages/session-ui/src/components/question-prompt.css:390 [data-slot=question-custom-toggle]
 crates/session-view/src/fold.rs | Pointer | 1 | a user message's Read more: packages/session-ui/src/components/message-part.css:248 [data-slot=user-message-fold-toggle]
-crates/session-view/src/tools/execute.rs | Pointer | 1 | Execute's output row trigger: packages/session-ui/src/components/message-part.css:1052
+crates/session-view/src/tools/execute.rs | Pointer | 3 | Execute's +N more, call row, and output row triggers: packages/session-ui/src/components/message-part.css:1052,1073
 crates/session-view/src/tools/lists.rs | Pointer | 1 | a long Read group: packages/session-ui/src/components/message-part.css:1900 [data-component=read-tool-group][role=button]
 crates/session-view/src/user_quotes.rs | Pointer | 1 | a quote that expands: packages/session-ui/src/components/message-part.css:2071 [data-expandable]
 features/composer-input/src/attachments/toast.rs | Pointer | 1 | an upload's cancel: packages/app/src/composer/attachments/attachments.css:85

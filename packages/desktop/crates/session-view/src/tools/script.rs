@@ -87,7 +87,8 @@ pub fn changes<S: TimelineHost>(
         out = out.child(if has_above { item.mt(CARD_GAP) } else { item });
         has_above = true;
         if let Some((script_id, text)) = output_after.get(&id).filter(|(_, t)| !t.is_empty()) {
-            out = out.child(super::execute::output_row(s, p, cx.session, script_id, text, true).mt(CARD_GAP));
+            // `margin-top: calc(var(--timeline-gap-m) - var(--execute-line-trim))` (20 - 2 = 18 pt, `timeline-next.css:80`, `opencode#67434`).
+            out = out.child(super::execute::output_row(s, p, cx.session, script_id, text, true).mt(crate::timeline::rhythm::M - 2.0));
         }
     }
     out

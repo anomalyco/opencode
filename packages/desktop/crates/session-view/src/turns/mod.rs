@@ -18,6 +18,7 @@
 pub mod codemode;
 mod view;
 
+pub use codemode::{script_output_for_blocks, script_output_for_steps};
 pub use view::{block_row, calls, events as events_row, file_run_head_is_card, group, subagent as subagent_row, thoughts};
 
 use opencode_kit::model::{Assistant, Attachment, Notice, Part, ToolStatus};
@@ -424,7 +425,7 @@ pub fn fold_with_flags<'a>(entries: &[Entry<'a>], live: bool, detail: &Detail, s
                     }
                 }
                 Part::Tool { id, name, title, status, input, files, metadata } => {
-                    if name == "execute" && let Some(flat_parts) = codemode::flatten_execute_parts(id, status, metadata, files, script_diffs) {
+                    if name == "execute" && let Some(flat_parts) = codemode::flatten_execute_parts(id, status, metadata, files, script_diffs, script_diffs) {
                         let (calls, errors): (Vec<_>, Vec<_>) = flat_parts.into_iter().partition(|p| !p.id.ends_with(":error"));
                         for p in calls {
                             let loc_kind = p.id.rsplit(":call:").next().and_then(|s| s.parse::<u32>().ok()).map_or(LocKind::Direct, LocKind::FlattenedCall);
@@ -765,11 +766,4 @@ fn named_skill(st: &Step) -> bool {
         && call(st).is_some_and(|c| crate::tools::skill_name(&c).is_some())
 }
 
-/// Kept empty in the New timeline (`row.tsx`, `opencode#67341`): Script rows never dump inline Output.
-pub fn script_output_for_steps<'a>(_steps: &[Step<'a>], _flat: bool) -> crate::tools::script::OutputPlacement<'a> {
-    crate::tools::script::OutputPlacement::default()
-}
 
-pub fn script_output_for_blocks<'a>(_blocks: &[Block<'a>], _flat: bool) -> crate::tools::script::OutputPlacement<'a> {
-    crate::tools::script::OutputPlacement::default()
-}

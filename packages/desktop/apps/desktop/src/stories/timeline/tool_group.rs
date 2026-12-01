@@ -365,7 +365,21 @@ fn codemode_flattened_scene(s: &mut App) {
             "opencode-kit.error": "ReferenceError: frame is not defined",
             "toolCalls": [
                 { "tool": "search", "status": "completed", "input": { "namespace": "figma" } },
-                { "tool": "figma.get_frame", "status": "completed", "input": { "id": "1:2", "depth": 2 } },
+                {
+                    "tool": "figma.export_assets",
+                    "status": "completed",
+                    "input": {
+                        "id": "12:34",
+                        "configuration_options": "high-dpi",
+                        "tags": ["hero", "dark", "v2"],
+                        "payload": { "format": "png", "scale": 2, "transparent": true }
+                    }
+                },
+                {
+                    "tool": "browse.wait_for",
+                    "status": "completed",
+                    "input": { "tab": 905677, "selector": "form.usertext.cloneable", "timeout": 10000 }
+                },
                 { "tool": "Bun", "status": "completed", "input": { "method": "file", "path": "src/app.ts" } },
                 { "tool": "Bun", "status": "completed", "input": { "method": "file", "path": "src/app.ts" } },
                 { "tool": "Bun", "status": "completed", "input": { "method": "file", "path": "src/app.ts" } },
@@ -395,6 +409,7 @@ fn codemode_flattened_scene(s: &mut App) {
         Message::Assistant(Assistant { id: "msg_cm_a4".into(), completed: Some(4), parts: vec![Part::Text { text: "Unflattened fan-out Script row above.".into() }], ..Default::default() }),
     ];
     s.timeline_fx.expanded.insert("c-call_cm_flat:call:0".into());
+    s.timeline_fx.expanded.insert("tool:call_cm_flat:call:1".into());
     s.timeline_fx.expanded.insert("c-call_cm_fanout".into());
 }
 
@@ -446,6 +461,7 @@ fn codemode_script_cards_scene(s: &mut App) {
                     "input": { "command": "bun test packages/session-ui" }
                 }
             ],
+            "opencode-kit.output": "{\"updated\":5,\"ok\":true}",
             "files": [
                 { "file": "src/config.ts", "status": "modified", "additions": 1, "deletions": 0, "patch": patch_a },
                 { "file": "src/client.ts", "status": "modified", "additions": 1, "deletions": 1, "patch": patch_b },
@@ -460,9 +476,7 @@ fn codemode_script_cards_scene(s: &mut App) {
         Message::Assistant(Assistant { id: "msg_cmsc_a1".into(), completed: Some(1), parts: vec![exec], ..Default::default() }),
         Message::Assistant(Assistant { id: "msg_cmsc_a2".into(), completed: Some(2), parts: vec![Part::Text { text: "Updated all four files.".into() }], ..Default::default() }),
     ];
-    s.timeline_fx.expanded.insert("c-call_cm_cards:call:0".into());
-    s.timeline_fx.expanded.insert("tool:call_cm_cards:call:0".into());
-    s.timeline_fx.expanded.insert("tool:call_cm_cards:call:2".into());
+    s.timeline_fx.expanded.insert("c-call_cm_cards".into());
 }
 
 fn codemode_waiting_shell_scene(s: &mut App) {

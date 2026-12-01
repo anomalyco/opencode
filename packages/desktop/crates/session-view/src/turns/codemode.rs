@@ -89,14 +89,19 @@ pub fn should_flatten(status: &ToolStatus, collapsed: &[CollapsedCall]) -> bool 
 }
 
 /// Flattens an `execute` part into synthetic timeline tool parts when 1..=K collapsed calls are
-/// present (`flattenExecuteParts`). Returns `None` when the script stays unflattened.
+/// present (`flattenExecuteParts`, `opencode#67434`). With `execute_block` (`full_codemode`),
+/// every script stays one flat Execute block, so nothing flattens.
 pub fn flatten_execute_parts(
     parent_id: &str,
     status: &ToolStatus,
     metadata: &Value,
     files: &[Attachment],
     script_diffs: bool,
+    execute_block: bool,
 ) -> Option<Vec<SyntheticTool>> {
+    if execute_block {
+        return None;
+    }
     let collapsed = collapse_execute_calls(metadata);
     if !should_flatten(status, &collapsed) {
         return None;
@@ -152,30 +157,27 @@ pub fn flatten_execute_parts(
 }
 
 /// Resolves a flattened synthetic call (`call_index`) or script error (`None`) from parent
-/// `execute` part data (`resolveExecutePart`), falling back to `script_diffs = false` when a call
-/// was deduplicated against `metadata.files`.
+/// `execute` part data (`resolveExecutePart`, `opencode#67434`). Scripts flatten only without
+/// `full_codemode`, where no call is deduplicated against `metadata.files`.
 pub fn resolve_execute_part(
     parent_id: &str,
     status: &ToolStatus,
     metadata: &Value,
     files: &[Attachment],
     call_index: Option<u32>,
-    script_diffs: bool,
+    _script_diffs: bool,
 ) -> Option<SyntheticTool> {
     let target_id = match call_index {
         Some(idx) => format!("{parent_id}:call:{idx}"),
         None => format!("{parent_id}:error"),
     };
-    let find_in = |diffs: bool| {
-        flatten_execute_parts(parent_id, status, metadata, files, diffs)?
-            .into_iter()
-            .find(|p| p.id == target_id)
-    };
-    find_in(script_diffs).or_else(|| if script_diffs { find_in(false) } else { None })
+    flatten_execute_parts(parent_id, status, metadata, files, false, false)?
+        .into_iter()
+        .find(|p| p.id == target_id)
 }
 
 /// Compact structural signature for an `execute` part's flattening state
-/// (`executeFlattenedSignature`, `packages/session-ui/src/timeline-next/codemode.ts:173-179`):
+/// (`executeFlattenedSignature`, `packages/session-ui/src/timeline-next/codemode.ts:203-211`):
 /// changes only when the projected row structure changes (new distinct call or status flip),
 /// never when a polling loop increments `×N` or a `> K` fan-out loop adds more calls.
 pub fn execute_flattened_signature(
@@ -184,8 +186,9 @@ pub fn execute_flattened_signature(
     metadata: &Value,
     files: &[Attachment],
     script_diffs: bool,
+    execute_block: bool,
 ) -> String {
-    let Some(parts) = flatten_execute_parts(parent_id, status, metadata, files, script_diffs) else {
+    let Some(parts) = flatten_execute_parts(parent_id, status, metadata, files, script_diffs, execute_block) else {
         return "script".into();
     };
     let mut sig = String::from("flat:");
@@ -342,4 +345,59 @@ fn stable_json(value: &Value) -> String {
         }
         other => serde_json::to_string(other).unwrap_or_default(),
     }
+}
+
+/// Computes in-group Output placement for flat `execute` calls under `full_codemode`
+/// (`packages/session-ui/src/timeline/script-output.ts:57-65`, `opencode#67434`): when a script's
+/// file changes follow it directly inside the group, its Output row moves after its last change.
+pub fn script_output_for_steps<'a>(steps: &[super::Step<'a>], flat: bool) -> crate::tools::script::OutputPlacement<'a> {
+    let mut out = crate::tools::script::OutputPlacement::default();
+    if !flat {
+        return out;
+    }
+    for (i, st) in steps.iter().enumerate() {
+        let super::Step::Tool { id, name: "execute", status, input, metadata, .. } = st else { continue };
+        let mut last: Option<(&str, &str, usize)> = None;
+        for next in &steps[i + 1..] {
+            match next {
+                super::Step::Change { msg, script, index, .. } if *script == *id => last = Some((*msg, *script, *index)),
+                _ => break,
+            }
+        }
+        if let Some((msg, script, index)) = last {
+            let call = crate::tools::Call { id, name: "execute", status, input, metadata };
+            out.after_changes.insert(*id);
+            out.output_after.insert(crate::tools::script::change_id(msg, script, index), (*id, crate::tools::script_output_text(&call)));
+        }
+    }
+    out
+}
+
+/// Computes cross-block Output placement across top-level `blocks` in the New timeline
+/// (`changesAfter`, `packages/session-ui/src/timeline/script-output.ts:75-95`, `opencode#67434`):
+/// only when a standalone `Calls::One` `execute` row is followed directly by a `Calls::Files` row
+/// starting with that script's own changes.
+pub fn script_output_for_blocks<'a>(blocks: &[super::Block<'a>], flat: bool) -> crate::tools::script::OutputPlacement<'a> {
+    let mut out = crate::tools::script::OutputPlacement::default();
+    if !flat {
+        return out;
+    }
+    for (i, b) in blocks.iter().enumerate() {
+        let super::Block::Calls { kind: super::Calls::One, steps, .. } = b else { continue };
+        let Some(super::Step::Tool { id, name: "execute", status, input, metadata, .. }) = steps.first() else { continue };
+        let Some(super::Block::Calls { kind: super::Calls::Files, steps: next_steps, .. }) = blocks.get(i + 1) else { continue };
+        let mut last: Option<(&str, &str, usize)> = None;
+        for next in next_steps {
+            match next {
+                super::Step::Change { msg, script, index, .. } if *script == *id => last = Some((*msg, *script, *index)),
+                _ => break,
+            }
+        }
+        if let Some((msg, script, index)) = last {
+            let call = crate::tools::Call { id, name: "execute", status, input, metadata };
+            out.after_changes.insert(*id);
+            out.output_after.insert(crate::tools::script::change_id(msg, script, index), (*id, crate::tools::script_output_text(&call)));
+        }
+    }
+    out
 }

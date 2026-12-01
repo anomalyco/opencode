@@ -61,15 +61,25 @@ pub struct Edges {
     top: f32,
     bottom: f32,
     reports: bool,
-    /// An `AssistantPart` activity row (`timeline-next/row.tsx:806-816`, `opencode#66509`):
-    /// blocks stand `M` (20 pt) apart except before a script's own changes, which keep `S` (16 pt).
+    /// An `AssistantPart` activity row (`timeline-next/row.tsx:808-830`, `opencode#67434`):
+    /// blocks stand `M` (20 pt) apart except between a standalone `execute` part row and its own
+    /// immediately following script file changes, which keep `S` (16 pt).
     assistant_part: bool,
-    /// A `Calls::Files` row beginning with a script's own `Step::Change` (`TimelineRow.scriptChanges`).
-    script_changes: bool,
+    /// Non-zero hash of the script ID when this row is a standalone `Calls::One` `execute` part.
+    execute_id: u64,
+    /// Non-zero hash of the script ID when this row is `Calls::Files` starting with a `Step::Change`.
+    changes_script_id: u64,
 }
 
 const fn edges(who: Who, item: Item, inset: f32) -> Edges {
-    Edges { who, item, top: inset, bottom: inset, reports: false, assistant_part: false, script_changes: false }
+    Edges { who, item, top: inset, bottom: inset, reports: false, assistant_part: false, execute_id: 0, changes_script_id: 0 }
+}
+
+fn script_tag(id: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    id.hash(&mut h);
+    h.finish().max(1)
 }
 
 /// A 28 pt trigger around a 16 pt line.
@@ -151,10 +161,24 @@ pub fn block_edges(b: &Block) -> Edges {
         Block::Subagent { .. } | Block::Group { .. } | Block::Thought { .. } => Edges { assistant_part: true, ..edges(Who::Agent, Item::Line, LINE_INSET) },
         Block::Calls { kind, steps, .. } => {
             let top = if *kind == turns::Calls::Files && turns::file_run_head_is_card(steps) { 0.0 } else { LINE_INSET };
+            let execute_id = if *kind == turns::Calls::One {
+                steps.first().and_then(turns::Step::tool_ref).filter(|t| t.name == "execute").map_or(0, |t| script_tag(t.id))
+            } else {
+                0
+            };
+            let changes_script_id = if *kind == turns::Calls::Files {
+                match steps.first() {
+                    Some(turns::Step::Change { script, .. }) => script_tag(script),
+                    _ => 0,
+                }
+            } else {
+                0
+            };
             Edges {
                 top,
                 assistant_part: true,
-                script_changes: *kind == turns::Calls::Files && steps.first().is_some_and(|st| matches!(st, turns::Step::Change { .. })),
+                execute_id,
+                changes_script_id,
                 ..edges(Who::Agent, Item::Line, LINE_INSET)
             }
         }
@@ -201,7 +225,8 @@ fn gap(above: Edges, below: Edges) -> f32 {
     if below.reports || above.who != below.who || below.who == Who::User {
         L
     } else if above.item == below.item {
-        if above.assistant_part && !below.script_changes { M } else { S }
+        let before_own_changes = above.execute_id != 0 && above.execute_id == below.changes_script_id;
+        if above.assistant_part && !before_own_changes { M } else { S }
     } else {
         M
     }
