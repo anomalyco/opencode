@@ -1,4 +1,4 @@
-export { isContextOverflowFailure, isRetryable } from "./provider-error.js"
+export { isContextOverflow, isRetryable } from "./provider-error.js"
 export {
   ModelID,
   ProviderID,

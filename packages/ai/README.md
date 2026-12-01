@@ -176,9 +176,18 @@ try {
   if (!(error instanceof AIError)) throw error
   error.status // HTTP status, when the failure came from a response
   error.code // provider error code such as "model_not_found", when known
-  error.isRetryable // whether sending the same request again may succeed
   error.retryAfterMs // delay the provider asked for, when known
 }
+```
+
+`isRetryable` and `isContextOverflow` take any failure and say whether it is an `AIError` worth sending again, or one the
+provider rejected because the request is longer than the model's context window:
+
+```ts
+import { isContextOverflow, isRetryable } from "@opencode/ai"
+
+isContextOverflow(error) // compact the conversation, then send it again
+isRetryable(error) // send the same request again, after error.retryAfterMs when set
 ```
 
 ### Raw provider events
