@@ -11,7 +11,7 @@ import { IntegrationConnection } from "../../integration/connection.js"
 import { Provider } from "../../provider.js"
 import { ModelsDev } from "../../models-dev.js"
 import { SharedCache } from "../../shared-cache.js"
-import { activeCredential } from "./credential-settings.js"
+import { activeCredential, storedCredential } from "./credential-settings.js"
 import { ProviderRefresh } from "./refresh.js"
 
 // Temporary stopgap, OpenAI-only, until opencode moves to the official v2 models.dev API. The Codex and Sign in with
@@ -92,6 +92,7 @@ export const live = Effect.fnUntraced(function* (
   },
 ) {
   const cache = yield* SharedCache.Service
+  const credentials = yield* Credential.Service
   const http = HttpClient.filterStatusOk(yield* HttpClient.HttpClient)
   return yield* ProviderRefresh.start({
     integrationID: "openai",
@@ -99,9 +100,12 @@ export const live = Effect.fnUntraced(function* (
     active: ctx.integration.connection.active("openai"),
     reload: ctx.provider.reload(),
     load: Effect.fn("OpenAISubscriptionModels.live")(function* (_, options) {
+      // Check the method on the stored credential first, so other connections never refresh a token or poll.
+      const stored = yield* storedCredential(ctx, "openai").pipe(Effect.provideService(Credential.Service, credentials))
+      if (!stored.connection || stored.credential?.type !== "oauth" || !input.methods.has(stored.credential.methodID))
+        return { connection: stored.connection, value: undefined, poll: false }
       const { connection, credential } = yield* activeCredential(ctx, "openai")
-      if (!connection || credential?.type !== "oauth" || !input.methods.has(credential.methodID))
-        return { connection, value: undefined }
+      if (!connection || credential?.type !== "oauth") return { connection, value: undefined }
       const value = yield* cache
         .get({
           key: `openai-subscription-models:${credential.methodID}:${IntegrationConnection.key(connection)}`,
@@ -128,6 +132,10 @@ export const live = Effect.fnUntraced(function* (
   })
 })
 
+// The speeds these sign-ins offer, by model ID suffix, and the tier each one asks for. Any other tier the account
+// lists (flex, ...) is never offered.
+const speeds: Readonly<Record<string, string>> = { fast: "priority", ultrafast: "ultrafast" }
+
 /**
  * Whether the account's list allows a model: its base model must be listed, and a speed of it (`gpt-6.2-sol-fast`,
  * `-ultrafast`) only when the account offers that tier for it. Other modes (`-pro`) are never allowed.
@@ -137,7 +145,6 @@ export function allowed(listed: Readonly<Record<string, readonly string[]>>, mod
   const tiers = listed[base]
   if (!tiers) return false
   if (model.id === base) return true
-  const suffix = model.id.startsWith(`${base}-`) ? model.id.slice(base.length + 1) : undefined
-  // "fast" is what the priority tier is called as a speed.
-  return suffix !== undefined && tiers.includes(suffix === "fast" ? "priority" : suffix)
+  const tier = speeds[model.id.slice(base.length + 1)]
+  return model.id.startsWith(`${base}-`) && tier !== undefined && tiers.includes(tier)
 }

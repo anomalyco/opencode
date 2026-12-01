@@ -322,6 +322,7 @@ describe("OpenAIPlugin", () => {
           ["gpt-6.2-sol", "fast"],
           ["gpt-6.2-sol", "ultrafast"],
           ["gpt-6.2-sol", "pro"],
+          ["gpt-6.2-sol", "flex"],
         ])
           catalog.models.update(Provider.ID.openai, Model.ID.make(`${base}-${mode}`), (model) => {
             model.modelID = Model.ID.make(base)
@@ -344,7 +345,7 @@ describe("OpenAIPlugin", () => {
       const requests: string[] = []
       const listed = accountModels([
         { slug: "gpt-6-sol" },
-        { slug: "gpt-6.2-sol", service_tiers: [{ id: "priority" }, { id: "ultrafast" }] },
+        { slug: "gpt-6.2-sol", service_tiers: [{ id: "priority" }, { id: "ultrafast" }, { id: "flex" }] },
         { slug: "gpt-reserve", visibility: "hide" },
       ])
       yield* addPlugin(
@@ -362,7 +363,7 @@ describe("OpenAIPlugin", () => {
             .join(),
         ),
       )
-      // Speeds only where the account offers them, never pro, and gpt-7 isn't on the account's list.
+      // Speeds only where the account offers them, never pro or flex, and gpt-7 isn't on the account's list.
       yield* until(
         available.pipe(
           Effect.map((ids) => ids === "gpt-6-sol,gpt-6.2-sol,gpt-6.2-sol-fast,gpt-6.2-sol-ultrafast"),
