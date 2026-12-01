@@ -2,12 +2,12 @@
   "generated_at": "2026-12-01",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "d69ee1e8c3570ec7a86cb30197dc1c3e1eb53fc6",
+  "upstream_head": "0389cad1b3214d9ea17803cc1caa19717787d65b",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "388e2dc43c",
-  "post_1114_commit_count": 1015,
-  "post_1114_in_ledger": 366,
+  "rune_desktop_head": "735736e03d",
+  "post_1114_commit_count": 1016,
+  "post_1114_in_ledger": 367,
   "post_1114_skipped": 649,
   "post_1114_skipped_breakdown": {
     "test-only": 45,
@@ -18,13 +18,13 @@
     "server-core-ai-codemode-internal": 392
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 387,
+  "total_ledger_rows": 388,
   "status_counts": {
     "have it": 284,
     "not applicable": 101,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 0
+    "missing": 1
   },
   "rows": [
     {
@@ -9858,6 +9858,31 @@
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-367",
+      "window": "post-1120",
+      "pr": 67499,
+      "sha": "0389cad1b3",
+      "title": "feat(app): close pinned tabs from their right-click menu",
+      "merged": "2026-12-01",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/shell/titlebar/pinned-area.tsx"
+      ],
+      "summary": "Adds a separator and Close tab menu item calling pins.close(props.pin) to the pinned session right-click context menu in packages/app/src/shell/titlebar/pinned-area.tsx.",
+      "size": "XS",
+      "status": "missing",
+      "rune_files": [
+        "apps/desktop/src/shell/view/sidebar/pinned_area.rs"
+      ],
+      "status_evidence": "Open PR #1991 adds separator + common.closeTab calling pins::close(s, &pin, tx) in apps/desktop/src/shell/view/sidebar/pinned_area.rs::open_pin_menu; awaiting CI and merge.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM",
+      "open_pr_note": "open PR #1991"
     }
   ],
   "browser_security_review": {
