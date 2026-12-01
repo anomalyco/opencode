@@ -16,7 +16,6 @@ export const serverURLs = Effect.fnUntraced(function* (
 })
 
 export function isLoopback(hostname: string) {
-  return (
-    hostname === "localhost" || hostname.endsWith(".localhost") || hostname.startsWith("127.") || hostname === "[::1]"
-  )
+  const host = hostname.endsWith(".") ? hostname.slice(0, -1) : hostname
+  return host === "localhost" || host.endsWith(".localhost") || host.startsWith("127.") || host === "[::1]"
 }
