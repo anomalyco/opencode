@@ -589,7 +589,7 @@ fn model_items(pk: &Pickers) -> Vec<Item> {
 
 /// Desktop's `popularProviders` (`providers/catalog/order.ts`), which lead the list in this order.
 // `packages/app/src/providers/catalog/order.ts` (`opencode#66736`).
-const POPULAR: [&str; 9] = ["opencode-go", "opencode", "openai", "anthropic", "claude-agent", "github-copilot", "google", "openrouter", "vercel"];
+const POPULAR: [&str; 10] = ["opencode-go", "opencode", "google-ai-plan", "openai", "anthropic", "claude-agent", "github-copilot", "google", "openrouter", "vercel"];
 
 /// Where a model's provider goes: a popular one by its place, the rest after them by name.
 pub(super) fn provider_rank(m: &Model) -> (usize, String) {

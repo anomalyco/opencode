@@ -131,12 +131,20 @@ pub enum Event {
     Disposed,
 }
 
+/// Model (and optional effort/reasoning variant) applied right after sign-in (`ModelChoice`, `opencode#67447`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelChoice {
+    pub key: String,
+    pub variant: Option<String>,
+}
+
 /// The catalogs after a refresh: whether the Console's workspace providers were still loading,
-/// and whether the connection offers any models.
+/// whether the connection offers any models, and an optional preset model to apply immediately.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Snapshot {
     pub pending: bool,
     pub has_models: bool,
+    pub sign_in_model: Option<ModelChoice>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -151,8 +159,8 @@ pub enum Effect {
     Reveal(String),
     Connected(String),
     Toast(String),
-    /// Runs the composer, or a new session, with the model `provider:id`.
-    Apply(String),
+    /// Runs the composer, or a new session, with the model `provider:id` and optional variant.
+    Apply { key: String, variant: Option<String> },
     Close,
 }
 
@@ -458,7 +466,7 @@ fn models(d: &Dialog, p: &Provider, e: Event) -> Transition {
     match e {
         Event::ModelConfirmed(key) => {
             let next = Dialog { completed: true, provider: Some(Provider { closed: true, ..p.clone() }), ..d.clone() };
-            (next, vec![Effect::Close, Effect::Apply(key)])
+            (next, vec![Effect::Close, Effect::Apply { key, variant: None }])
         }
         _ => (d.clone(), vec![]),
     }
@@ -500,6 +508,23 @@ fn connect_transition(d: &Dialog, p: &Provider, step: &Step, (next, effects): co
     if catalog.as_ref().is_some_and(|c| c.pending) {
         let step = Step::NoModels { back, pending: true, connect: next };
         return (with_step(&moved, &moved_p, step), reveal);
+    }
+    // A sign-in with a preset default model selects it and closes instead of opening the Models step
+    // (`packages/app/src/providers/connect/dialog-machine.ts:758-767`, `opencode#67447`).
+    if let Some(choice) = catalog.as_ref().and_then(|c| c.sign_in_model.clone()) {
+        let done = Dialog { completed: true, provider: Some(Provider { closed: true, ..moved_p }), ..moved };
+        return (
+            done,
+            [
+                reveal,
+                vec![
+                    Effect::Toast(p.id.clone()),
+                    Effect::Close,
+                    Effect::Apply { key: choice.key, variant: choice.variant },
+                ],
+            ]
+            .concat(),
+        );
     }
     let (dialog, effects) = finish(&moved, &moved_p, catalog.is_some_and(|c| c.has_models), Some(next), back);
     (dialog, [reveal, effects].concat())

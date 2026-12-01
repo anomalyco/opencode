@@ -168,7 +168,7 @@ impl ConnectHost for App {
         self.composer_ext.pickers.prefs.set_visibility(keys.iter().map(String::as_str), true);
     }
 
-    fn apply_connected_model(&mut self, key: &str, scope: Option<&str>, tx: &mut Tx) {
+    fn apply_connected_model(&mut self, key: &str, variant: Option<&str>, scope: Option<&str>, tx: &mut Tx) {
         let Some(m) = self.composer_ext.pickers.models.iter().find(|m| m.key == key).cloned() else { return };
         if scope.is_none() {
             self.close_settings();
@@ -176,7 +176,11 @@ impl ConnectHost for App {
         }
         let scope = scope.map(str::to_owned).unwrap_or_else(|| crate::pickers::PickerHost::picker_scope(self));
         let mut selection = self.selection();
-        selection.model = opencode_kit::model::ModelRef { id: m.id, provider: m.provider, variant: String::new() };
+        selection.model = opencode_kit::model::ModelRef {
+            id: m.id,
+            provider: m.provider,
+            variant: variant.unwrap_or_default().to_owned(),
+        };
         self.composer_ext.pickers.prefs.picked(key);
         let draft = self.session(&scope).is_none();
         self.composer_ext.pickers.pick(scope.clone(), selection, draft);

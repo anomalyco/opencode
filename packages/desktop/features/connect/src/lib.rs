@@ -358,7 +358,7 @@ pub trait ConnectHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + 
     fn reveal_models(&mut self, keys: &[String]);
     /// Applies the model picked on the final Models step (into `scope`, or starts a new session
     /// when `scope` is `None`).
-    fn apply_connected_model(&mut self, key: &str, scope: Option<&str>, tx: &mut Tx);
+    fn apply_connected_model(&mut self, key: &str, variant: Option<&str>, scope: Option<&str>, tx: &mut Tx);
     /// Notified after catalog/model data changes (optional hook for host picker/UI refreshes).
     fn on_models_changed(&mut self, tx: &mut Tx) {
         let _ = tx;

@@ -412,7 +412,7 @@ pub(crate) fn run_effect(host: &mut dyn ConnectHost, effect: Effect, scope: Opti
             };
             host.toast_succeed(format!("{name} connected"), description);
         }
-        Effect::Apply(key) => host.apply_connected_model(&key, scope, tx),
+        Effect::Apply { key, variant } => host.apply_connected_model(&key, variant.as_deref(), scope, tx),
         Effect::Close => crate::close(host, tx),
     }
 }
@@ -591,12 +591,30 @@ fn finish_refresh_connection(
         });
         return;
     }
-    let catalog = Snapshot { pending: tries == Some(0) && !console_loaded(host), has_models: crate::has_models(host, &provider) };
+    let catalog = Snapshot {
+        pending: tries == Some(0) && !console_loaded(host),
+        has_models: crate::has_models(host, &provider),
+        sign_in_model: (provider != CONSOLE).then(|| sign_in_model(host, &provider)).flatten(),
+    };
     crate::connect_event(
         host,
         Event::Result { session, provider, event: Answer::RefreshSucceeded { attempt }, catalog: Some(catalog) },
         tx,
     );
+}
+
+/// Recommended default model + variant applied right after signing in to a provider
+/// (`signInDefaults`, `packages/app/src/providers/connect/controller.ts:33,113-126`, `opencode#67447`).
+const SIGN_IN_DEFAULTS: &[(&str, &str, &str)] = &[("google-ai-plan", "gemini-2.5-pro", "high")];
+
+fn sign_in_model(host: &dyn ConnectHost, provider: &str) -> Option<crate::dialog::ModelChoice> {
+    let &(_, model_id, preset_variant) = SIGN_IN_DEFAULTS.iter().find(|&&(p, _, _)| p == provider)?;
+    let model = crate::steps::connection_groups(host, provider)
+        .into_iter()
+        .flat_map(|(_, models)| models)
+        .find(|m| m.provider == provider && m.id == model_id)?;
+    let variant = model.variants.iter().any(|v| v == preset_variant).then(|| preset_variant.to_owned());
+    Some(crate::dialog::ModelChoice { key: model.key, variant })
 }
 
 /// A signed-in Console workspace lists its own providers beside the free `opencode` one.

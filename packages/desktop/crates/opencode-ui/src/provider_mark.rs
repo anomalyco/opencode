@@ -7,9 +7,19 @@ use rune_theme_opencode::provider_icons;
 /// The mark for the provider of a row `key` ("provider:model"). A provider with no mark of its
 /// own by id tries its id without a `console-` prefix, hyphens or suffix, then takes Desktop's
 /// stand-in, its custom provider mark ([`CUSTOM`]).
+/// Google AI Ultra plan mark (`packages/ui/src/assets/icons/provider/google-ai-plan.svg`, `opencode#67447`).
+pub static GOOGLE_AI_PLAN: Icon = Icon {
+    name: "google-ai-plan",
+    view: 40.0,
+    body: r#"<path d="M37 20.034C27.8809 20.5837 20.5808 27.8809 20.0326 37H19.966C19.4163 27.8809 12.1177 20.5837 3 20.034V19.9674C12.1191 19.4163 19.4163 12.1191 19.966 3H20.0326C20.5822 12.1191 27.8809 19.4163 37 19.9674V20.034Z" fill="currentColor"/>"#,
+};
+
 pub fn mark(key: &str) -> &'static Icon {
     let id = key.split(':').next().unwrap_or("");
     let bare = id.strip_prefix("console-").unwrap_or(id);
+    if id == "google-ai-plan" || bare == "google-ai-plan" {
+        return &GOOGLE_AI_PLAN;
+    }
     [id, bare, &bare.replace('-', ""), bare.split('-').next().unwrap_or(bare)]
         .into_iter()
         // Desktop never draws its `synthetic` mark for a provider (`provider-group.tsx:33`).
