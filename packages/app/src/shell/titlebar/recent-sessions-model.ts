@@ -296,10 +296,7 @@ export function recentReloadsOn(event: OpenCodeEvent) {
 }
 
 /** One server's page lifecycle. I/O lives in the driver; this only says what to fetch and what the rows become. */
-export function transitionRecentPage(
-  state: RecentPageState,
-  event: RecentPageEvent,
-): RecentPageTransition {
+export function transitionRecentPage(state: RecentPageState, event: RecentPageEvent): RecentPageTransition {
   if (event.type === "removed") {
     return { state: INITIAL_RECENT_PAGE_STATE, effects: [{ type: "timer.cancel" }] }
   }
@@ -397,7 +394,9 @@ export function mergeRecentSessions(
     rows.set(info.id, updated === info.time.updated ? info : { ...info, time: { ...info.time, updated } })
   }
 
-  const sessions = apply([...rows.values()].filter((info) => !info.parentID && info.time.archived === undefined))
+  const sessions = apply(
+    [...rows.values()].filter((info) => !info.parentID && info.time.archived === undefined),
+  ).filter((info) => info.time.archived === undefined)
 
   return sortRecentSessions(sessions.map((session) => ({ key: recentSessionKey(server, session.id), server, session })))
 }

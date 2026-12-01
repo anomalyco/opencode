@@ -102,9 +102,60 @@ export function createSessionInbox(options: { archived?: boolean } = {}) {
     )
   }
 
+  const findSession = (conn: ServerConnection.Any, ctx: ServerCtx, sessionID: string) =>
+    queryClient.getQueryData<SessionInfo[]>(["inbox-sessions", conn])?.find((session) => session.id === sessionID) ??
+    queryClient
+      .getQueryData<SessionInfo[]>(["inbox-archived-sessions", conn])
+      ?.find((session) => session.id === sessionID) ??
+    ctx.data.session.get(sessionID)
+
+  // Move the session between the cached indexes so it changes section before either refetches.
+  const moveSession = (conn: ServerConnection.Any, session: SessionInfo, archivedAt: number | undefined) => {
+    // The cached index goes back through `apply`, so it keeps the server time rather than a send bump.
+    const next = {
+      ...session,
+      time: { ...session.time, updated: rawTime(session), archived: archivedAt },
+    }
+
+    forget(conn, session.id)
+    queryClient.setQueryData<SessionInfo[]>(
+      [archivedAt === undefined ? "inbox-sessions" : "inbox-archived-sessions", conn],
+      (current) => current && [next, ...current],
+    )
+  }
+
   createEffect(() => {
     connections().forEach((item) => {
       onCleanup(item.ctx.data.on("session.deleted", (event) => forget(item.conn, event.data.sessionID)))
+      onCleanup(
+        item.ctx.data.on("session.archived", (event) => {
+          const session = findSession(item.conn, item.ctx, event.data.sessionID)
+
+          if (!session) {
+            forget(item.conn, event.data.sessionID)
+
+            return
+          }
+
+          if (session.parentID) return
+          moveSession(item.conn, session, event.created)
+        }),
+      )
+      onCleanup(
+        item.ctx.data.on("session.unarchived", (event) => {
+          const session = findSession(item.conn, item.ctx, event.data.sessionID)
+
+          if (!session) {
+            // An older archived session outside the cached page has no local snapshot yet, so load it into known().
+            void item.ctx.data.session.sync(event.data.sessionID).catch(() => undefined)
+
+            return
+          }
+
+          if (session.parentID) return
+          moveSession(item.conn, session, undefined)
+        }),
+      )
       const server = ServerConnection.key(item.conn)
 
       // Request snapshots have no timestamp; live events let newly waiting rows show their actual waiting age.
@@ -200,30 +251,25 @@ export function createSessionInbox(options: { archived?: boolean } = {}) {
 
         // Locally known sessions come last so live archive and unarchive events win over cached indexes.
         const sessions = mergeRootSessionIndex(
-          [
-            ...(queries[index]?.data?.() ?? []),
-            ...(options.archived ? (archivedQueries[index]?.data?.() ?? []) : []),
-          ],
+          [...(queries[index]?.data?.() ?? []), ...(options.archived ? (archivedQueries[index]?.data?.() ?? []) : [])],
           data.session.known(),
         )
 
-        return data.session
-          .apply(sessions)
-          .map((session): InboxEntry => {
-            const project = projectSettingsKey(item.ctx.sdk.scope, session.projectID)
-            const requests = sessionRequests(item.ctx, session.id, true, settings.permissions.autoApproves(project))
-            const value = status(session, requests)
+        return data.session.apply(sessions).map((session): InboxEntry => {
+          const project = projectSettingsKey(item.ctx.sdk.scope, session.projectID)
+          const requests = sessionRequests(item.ctx, session.id, true, settings.permissions.autoApproves(project))
+          const value = status(session, requests)
 
-            return {
-              key: `${server}\0${session.id}`,
-              conn: item.conn,
-              server,
-              ctx: item.ctx,
-              session,
-              status: value,
-              since: since(value, session, requests),
-            }
-          })
+          return {
+            key: `${server}\0${session.id}`,
+            conn: item.conn,
+            server,
+            ctx: item.ctx,
+            session,
+            status: value,
+            since: since(value, session, requests),
+          }
+        })
       })
       .toSorted((a, b) => b.session.time.updated - a.session.time.updated),
   )
@@ -418,21 +464,6 @@ export function createSessionInbox(options: { archived?: boolean } = {}) {
       description: errorMessage(cause, language.t("common.requestFailed")),
     })
 
-  // Move the session between the cached indexes so it changes section before either refetches.
-  const move = (entry: InboxEntry, archivedAt: number | undefined) => {
-    // The cached index goes back through `apply`, so it keeps the server time rather than a send bump.
-    const session = {
-      ...entry.session,
-      time: { ...entry.session.time, updated: rawTime(entry.session), archived: archivedAt },
-    }
-
-    forget(entry.conn, entry.session.id)
-    queryClient.setQueryData<SessionInfo[]>(
-      [archivedAt === undefined ? "inbox-sessions" : "inbox-archived-sessions", entry.conn],
-      (current) => current && [session, ...current],
-    )
-  }
-
   // The pending request anywhere in the session's family, for views that answer it inline.
   const family = (entry: InboxEntry) =>
     [...new Set([entry.session.id, ...entry.ctx.data.session.family(entry.session.id)])].flatMap((id) => {
@@ -478,7 +509,8 @@ export function createSessionInbox(options: { archived?: boolean } = {}) {
       entry.ctx.sdk.api.session
         .update({ sessionID: entry.session.id, archived: true })
         .then(() => {
-          move(entry, Date.now())
+          const existing = findSession(entry.conn, entry.ctx, entry.session.id)
+          moveSession(entry.conn, entry.session, existing?.time.archived ?? Date.now())
           notifySessionTabsRemoved({
             server: entry.server,
             directory: entry.session.location.directory,
@@ -489,7 +521,7 @@ export function createSessionInbox(options: { archived?: boolean } = {}) {
     unarchive: (entry: InboxEntry) =>
       entry.ctx.sdk.api.session
         .update({ sessionID: entry.session.id, archived: false })
-        .then(() => move(entry, undefined))
+        .then(() => moveSession(entry.conn, entry.session, undefined))
         .catch(requestFailed),
     remove: (entry: InboxEntry) => {
       const ids = sessionTreeIDs(entry.ctx.data.session.list(), entry.session.id)
