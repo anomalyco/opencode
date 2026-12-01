@@ -379,7 +379,11 @@ fn shifted(r: &RowSpec, by: usize) -> RowSpec {
             if let Some(r) = reply { *r += by; }
             *anchor += by;
         }
-        Notice(i, ..) => *i += by,
+        Notice { message, alongside, from, .. } => {
+            *message += by;
+            if let Some(j) = alongside { *j += by; }
+            if let Some(j) = from { *j += by; }
+        }
         Turn { start, end, .. } | ToolImages { start, end, .. } => {
             *start += by;
             *end += by;

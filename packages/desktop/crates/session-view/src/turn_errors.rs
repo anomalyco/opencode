@@ -260,6 +260,20 @@ pub fn is_divider(n: &Notice) -> bool {
 
 /// A notice row; a divider at `run`.
 pub fn notice<S: TimelineHost>(s: &S, p: &Pal, n: &Notice, run: crate::compaction::Run) -> El {
+    notice_with(s, p, n, None, None, run)
+}
+
+/// Like [`notice`], supporting paired agent+model switch dividers (`alongside`) and multi-switch
+/// model comparison from the first switch's `previous` (`from`, `packages/session-ui/src/timeline-next/row.tsx:894-955`,
+/// `separator.tsx:34-43`, `opencode#67519`).
+pub fn notice_with<S: TimelineHost>(
+    s: &S,
+    p: &Pal,
+    n: &Notice,
+    alongside: Option<&Notice>,
+    from: Option<&Notice>,
+    run: crate::compaction::Run,
+) -> El {
     let faint_med = |key: &'static str, words: String| text(words).key(key).font(UI_MED).color(p.faint).truncate_fade().shrink().min_w(0.0);
     let faint = |key: &'static str, words: String| text(words).key(key).font(UI).color(p.faint).truncate_fade().shrink().min_w(0.0);
     // A notice that only tells leads with a faint bare mark, as the timeline's events do (t1582);
@@ -269,13 +283,11 @@ pub fn notice<S: TimelineHost>(s: &S, p: &Pal, n: &Notice, run: crate::compactio
             .child(crate::activity::event_row::mark(p, m, words)).children(kids)
     };
     use crate::activity::event_row::Mark;
+    if matches!(n.kind, NoticeKind::Agent { .. } | NoticeKind::Model { .. }) {
+        return switched_divider(s, p, n, alongside, from, run);
+    }
     match &n.kind {
-        // Switching the agent changes who answers next, so it draws as the model's separator does
-        // (`timeline-next/row.tsx`'s `switched`).
-        NoticeKind::Agent { agent, .. } => {
-            let words = text(opencode_i18n::t!("ui.timeline.notice.agentSwitched", agent = capitalize(agent))).key("label").font(UI).color(p.faint);
-            crate::compaction::divider_of(s, p, words, run)
-        }
+        NoticeKind::Agent { .. } | NoticeKind::Model { .. } => unreachable!(),
         NoticeKind::Instructions { sources } => {
             let label = opencode_i18n::t!("ui.sessionTimeline.notice.instructionsUpdated");
             let mut kids = vec![faint_med("label", label.into())];
@@ -333,42 +345,88 @@ pub fn notice<S: TimelineHost>(s: &S, p: &Pal, n: &Notice, run: crate::compactio
             line(m, &words, kids)
         }
         NoticeKind::Text(t) | NoticeKind::Job { description: t, .. } => line(Mark::Info, t, vec![faint_med("label", t.clone())]),
-        NoticeKind::Moved { directory } => {
+        NoticeKind::Moved { directory, .. } => {
             let words = row().key("words").gap(6.0).center_y().shrink().min_w(0.0)
                 .child(text(opencode_i18n::t!("ui.sessionTimeline.notice.movedTo")).key("label").font(UI).color(p.faint))
                 .child(faint("value", directory.clone()));
             crate::compaction::divider_of(s, p, words, run)
         }
-        NoticeKind::Model { model, previous } => {
-            let variant_only = previous.as_ref().is_some_and(|x| x.provider == model.provider && x.id == model.id);
-            // A model's faster and slower speeds are models of their own ("gpt-5.5-fast"), so moving
-            // between them is a change of speed (`timeline-next/row.tsx`, opencode#65749).
-            let speed = previous.as_ref().and_then(|x| s.model_speed_switch(model, x));
-            let (label, variant) = if let Some(speed) = speed {
-                let label = match speed {
-                    Some(speed) => opencode_i18n::t!("ui.sessionTimeline.notice.speedSwitched", speed = speed),
-                    None => opencode_i18n::t!("ui.sessionTimeline.notice.speedStandard").to_owned(),
-                };
-                (label, None)
-            } else if variant_only {
-                let label = if model.variant.is_empty() || model.variant == "default" {
-                    opencode_i18n::t!("ui.sessionTimeline.notice.variantDefault").to_owned()
-                } else {
-                    opencode_i18n::t!("ui.sessionTimeline.notice.variantSwitched", variant = model.variant)
-                };
-                (label, None)
-            } else {
-                (opencode_i18n::t!("ui.sessionTimeline.notice.modelSwitched", model = s.model_name(model)), Some(model.variant.as_str()).filter(|v| !v.is_empty() && *v != "default"))
-            };
-            let mut words = row().key("words").gap(6.0).center_y().shrink().min_w(0.0).child(faint("label", label));
-            if let Some(v) = variant {
-                words = words
-                    .child(rune::el().key("dot").size(2.25, 2.25).radius(2.0).fill(p.faint))
-                    .child(text(capitalize(v)).key("variant").font(UI).color(p.faint));
-            }
-            crate::compaction::divider_of(s, p, words, run)
-        }
     }
+}
+
+/// Renders an agent switch, model switch, or paired agent + model switch as a single separator
+/// (`timeline-next/row.tsx:894-955`, `separator.tsx:34-43`, `opencode#67519`).
+fn switched_divider<S: TimelineHost>(
+    s: &S,
+    p: &Pal,
+    n: &Notice,
+    alongside: Option<&Notice>,
+    from: Option<&Notice>,
+    run: crate::compaction::Run,
+) -> El {
+    let pair = [Some(n), alongside];
+    let agent = pair.iter().flatten().find_map(|x| match &x.kind {
+        NoticeKind::Agent { agent, .. } => Some(agent.as_str()),
+        _ => None,
+    });
+    let model = pair.iter().flatten().find_map(|x| match &x.kind {
+        NoticeKind::Model { model, previous } => Some((model, previous.as_ref())),
+        _ => None,
+    });
+    let lead = agent.map(|a| opencode_i18n::t!("ui.timeline.notice.agentSwitched", agent = capitalize(a)));
+    let dot = |key: &'static str| rune::el().key(key).size(2.25, 2.25).radius(2.0).fill(p.faint);
+    let faint = |key: &'static str, words: String| text(words).key(key).font(UI).color(p.faint).truncate_fade().shrink().min_w(0.0);
+    let Some((model, own_previous)) = model else {
+        let words = text(lead.unwrap_or_default()).key("label").font(UI).color(p.faint);
+        return crate::compaction::divider_of(s, p, words, run);
+    };
+    let (lead_text, label, variant) = if let Some(lead) = lead {
+        (
+            Some(lead),
+            s.model_name(model),
+            Some(model.variant.as_str()).filter(|v| !v.is_empty() && *v != "default"),
+        )
+    } else {
+        let previous = from
+            .and_then(|f| match &f.kind {
+                NoticeKind::Model { previous, .. } => previous.as_ref(),
+                _ => None,
+            })
+            .or(own_previous);
+        let variant_only = previous.is_some_and(|x| x.provider == model.provider && x.id == model.id);
+        // A model's faster and slower speeds are models of their own ("gpt-5.5-fast"), so moving
+        // between them is a change of speed (`timeline-next/row.tsx`, opencode#65749).
+        let speed = previous.and_then(|x| s.model_speed_switch(model, x));
+        let (label, variant) = if let Some(speed) = speed {
+            let label = match speed {
+                Some(speed) => opencode_i18n::t!("ui.sessionTimeline.notice.speedSwitched", speed = speed),
+                None => opencode_i18n::t!("ui.sessionTimeline.notice.speedStandard").to_owned(),
+            };
+            (label, None)
+        } else if variant_only {
+            let label = if model.variant.is_empty() || model.variant == "default" {
+                opencode_i18n::t!("ui.sessionTimeline.notice.variantDefault").to_owned()
+            } else {
+                opencode_i18n::t!("ui.sessionTimeline.notice.variantSwitched", variant = model.variant)
+            };
+            (label, None)
+        } else {
+            (
+                opencode_i18n::t!("ui.sessionTimeline.notice.modelSwitched", model = s.model_name(model)),
+                Some(model.variant.as_str()).filter(|v| !v.is_empty() && *v != "default"),
+            )
+        };
+        (None, label, variant)
+    };
+    let mut words = row().key("words").gap(6.0).center_y().shrink().min_w(0.0);
+    if let Some(lead) = lead_text {
+        words = words.child(text(lead).key("lead").font(UI).color(p.faint)).child(dot("lead-dot"));
+    }
+    words = words.child(faint("label", label));
+    if let Some(v) = variant {
+        words = words.child(dot("dot")).child(text(capitalize(v)).key("variant").font(UI).color(p.faint));
+    }
+    crate::compaction::divider_of(s, p, words, run)
 }
 
 /// The first non-blank line of the `execute` call that started script job `id`, on one line, as

@@ -65,7 +65,7 @@ pub enum NoticeKind {
     Agent { agent: String, previous: Option<String> },
     Model { model: ModelRef, previous: Option<ModelRef> },
     /// The session's working directory changed.
-    Moved { directory: String },
+    Moved { directory: String, previous: Option<String> },
     /// Instruction files changed, by their sources.
     Instructions { sources: Vec<String> },
     Restart,
@@ -180,7 +180,10 @@ fn kind(ty: &str, m: &Value) -> Option<NoticeKind> {
         "idle" => NoticeKind::Idle,
         "agent-switched" => NoticeKind::Agent { agent: s(&m["agent"]), previous: m["previous"].as_str().map(str::to_owned) },
         "model-switched" => NoticeKind::Model { model: ModelRef::parse(&m["model"]), previous: model_ref(&m["previous"]) },
-        "location-switched" => NoticeKind::Moved { directory: s(&m["location"]["directory"]) },
+        "location-switched" => NoticeKind::Moved {
+            directory: s(&m["location"]["directory"]),
+            previous: m["previous"]["location"]["directory"].as_str().map(str::to_owned),
+        },
         "system" => {
             let sources: Vec<String> = m["metadata"]["instructionSources"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_owned)).collect();
             if m["metadata"]["notice"] == "instructions" && !sources.is_empty() {

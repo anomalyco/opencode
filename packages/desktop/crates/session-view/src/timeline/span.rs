@@ -216,13 +216,13 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
                     Placement::Hidden => steps.push(Entry::Skip),
                     _ => {
                         turn_rows(&mut out, &std::mem::take(&mut steps), start, mi, false, detail, script_diffs, flatten_cm);
-                        out.push(RowSpec { key: format!("n-{}", n.id), content: RowContent::Notice(mi, Run::default(), rhythm::NOTICE_PT), streaming: false, under: 0.0, divider: None });
+                        out.push(RowSpec { key: format!("n-{}", n.id), content: RowContent::Notice { message: mi, alongside: None, from: None, run: Run::default(), pt: rhythm::NOTICE_PT }, streaming: false, under: 0.0, divider: None });
                     }
                 }
             }
             Message::Notice(n) => {
                 if notice_placement(n, detail) == Placement::Separate {
-                    out.push(RowSpec { key: format!("n-{}", n.id), content: RowContent::Notice(mi, Run::default(), rhythm::NOTICE_PT), streaming: false, under: 0.0, divider: None });
+                    out.push(RowSpec { key: format!("n-{}", n.id), content: RowContent::Notice { message: mi, alongside: None, from: None, run: Run::default(), pt: rhythm::NOTICE_PT }, streaming: false, under: 0.0, divider: None });
                 }
             }
             Message::User { id, .. } => {
@@ -271,6 +271,7 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
         turn_rows(&mut out, &steps, start, end, false, detail, script_diffs, flatten_cm);
         seal(s, t, &mut out, &open, &mut shell_gaps);
         space_shells(&mut out, shell_gaps);
+        dividers::pair_switches(t, &mut out);
         dividers::stack(t, &mut out);
         rhythm::space(t, &mut out);
         return out;
@@ -356,6 +357,7 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
         out.push(RowSpec { key: format!("u-{}", item.id), content: RowContent::Pending { id: item.id.clone(), pending_key, above, below, top, fold: fold(&item.id) }, streaming: false, under: 0.0, divider: None });
         prev = Some(&item.text);
     }
+    dividers::pair_switches(t, &mut out);
     dividers::stack(t, &mut out);
     rhythm::space(t, &mut out);
     out
@@ -387,7 +389,7 @@ fn seal<S: TimelineHost>(s: &S, t: &Transcript, out: &mut Vec<RowSpec>, open: &O
 fn tail_at(t: &Transcript, out: &[RowSpec], first: usize) -> usize {
     let spacer = |r: &RowSpec| match &r.content {
         RowContent::TurnDiff { .. } | RowContent::Compaction { .. } => true,
-        RowContent::Notice(i, ..) => matches!(&t.messages[*i], Message::Notice(n) if crate::turn_errors::is_divider(n)),
+        RowContent::Notice { message, .. } => matches!(&t.messages[*message], Message::Notice(n) if crate::turn_errors::is_divider(n)),
         _ => false,
     };
     let mut at = out.len();

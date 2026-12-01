@@ -191,7 +191,7 @@ pub fn block_edges(b: &Block) -> Edges {
 fn edges_of(t: &Transcript, row: &RowContent) -> Option<Edges> {
     Some(match row {
         RowContent::User { .. } | RowContent::Pending { .. } => edges(Who::User, Item::Line, 0.0),
-        RowContent::Notice(i, ..) => match &t.messages[*i] {
+        RowContent::Notice { message, .. } => match &t.messages[*message] {
             Message::Notice(n) if crate::turn_errors::is_divider(n) => return None,
             Message::Notice(n) if matches!(n.kind, opencode_kit::model::NoticeKind::Finished(ref f) if f.subagent) => Edges { assistant_part: true, ..edges(Who::Agent, Item::Line, LINE_INSET) },
             Message::Notice(n) if matches!(n.kind, opencode_kit::model::NoticeKind::Finished(_)) => Edges { reports: true, assistant_part: true, ..edges(Who::Agent, Item::Line, LINE_INSET) },
@@ -264,7 +264,7 @@ pub(super) fn space_at(t: &Transcript, out: &mut [RowSpec], at: std::ops::Range<
             match &mut out[i].content {
                 // Consecutive prompts hold together as a run (`TurnGap`), which spaces them.
                 RowContent::User { top, .. } | RowContent::Pending { top, .. } => if prev.who != Who::User && room > 0.0 { *top = room },
-                RowContent::Notice(_, _, pt) | RowContent::PendingNotice(_, _, pt) => *pt = room,
+                RowContent::Notice { pt, .. } | RowContent::PendingNotice(_, _, pt) => *pt = room,
                 RowContent::Error { pt, .. } | RowContent::TurnText { pt, .. } | RowContent::Turn { pt, .. } => *pt = room,
                 _ => {}
             }
@@ -291,7 +291,7 @@ pub(super) fn space_at(t: &Transcript, out: &mut [RowSpec], at: std::ops::Range<
 pub(super) fn top_of(row: &mut RowContent) -> Option<&mut f32> {
     match row {
         RowContent::User { top, .. } | RowContent::Pending { top, .. } => Some(top),
-        RowContent::Notice(_, _, pt) | RowContent::PendingNotice(_, _, pt) => Some(pt),
+        RowContent::Notice { pt, .. } | RowContent::PendingNotice(_, _, pt) => Some(pt),
         RowContent::Error { pt, .. } | RowContent::TurnText { pt, .. } | RowContent::Turn { pt, .. } => Some(pt),
         RowContent::UserImages { pt, .. } | RowContent::TurnDiff { pt, .. } => Some(pt),
         _ => None,

@@ -51,12 +51,13 @@ pub fn quiet(c: &Compaction) -> bool {
     c.status != CompactionStatus::Failed
 }
 
-/// The rows `c` takes, top to bottom.
+/// The rows `c` takes, top to bottom. A failed compaction has no summary to open, so it draws
+/// only the divider saying how it ended (`compaction.tsx:95-97`, `opencode#67519`).
 pub fn pieces(c: &Compaction) -> Vec<Piece> {
     if quiet(c) {
         return vec![Piece::Quiet];
     }
-    let mut v = vec![Piece::Start, Piece::End];
+    let mut v = vec![Piece::End];
     if error(c).is_some() {
         v.push(Piece::Error);
     }

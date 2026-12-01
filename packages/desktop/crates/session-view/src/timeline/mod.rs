@@ -49,7 +49,7 @@ pub enum RowContent {
     Pending { id: String, pending_key: String, above: bool, below: bool, top: f32, fold: Fold },
     /// A switched agent or model, a move, updated instructions (`turn_errors`), and what sits
     /// beside it should it draw as a divider, and the room over it as a line (`rhythm`).
-    Notice(usize, Run, f32),
+    Notice { message: usize, alongside: Option<usize>, from: Option<usize>, run: Run, pt: f32 },
     /// A background shell or subagent that came back, its message still waiting in the inbox:
     /// the notice it shows as once delivered, under the same row key, and the room over it.
     PendingNotice(String, bool, f32),
@@ -354,8 +354,18 @@ impl RowSpec {
                     None => col(),
                 }
             }
-            RowContent::Notice(i, run, pt) => match &t.messages[*i] {
-                Message::Notice(n) => col().w_full().pt(*pt).child(crate::turn_errors::notice(s, p, n, *run)),
+            RowContent::Notice { message, alongside, from, run, pt } => match &t.messages[*message] {
+                Message::Notice(n) => {
+                    let along_n = alongside.and_then(|j| match &t.messages[j] {
+                        Message::Notice(x) => Some(x),
+                        _ => None,
+                    });
+                    let from_n = from.and_then(|j| match &t.messages[j] {
+                        Message::Notice(x) => Some(x),
+                        _ => None,
+                    });
+                    col().w_full().pt(*pt).child(crate::turn_errors::notice_with(s, p, n, along_n, from_n, *run))
+                }
                 _ => unreachable!(),
             },
             RowContent::PendingNotice(id, _, pt) => match s.inbox_for(&t.session).and_then(|i| i.waiting_notices().find(|n| &n.id == id)) {
@@ -661,7 +671,7 @@ pub fn row_message<S: TimelineHost>(s: &S, t: &Transcript, key: &str) -> Option<
     match &r.content {
         RowContent::User { message, .. } | RowContent::Error { message, .. } | RowContent::Compaction { message, .. } | RowContent::TurnText { message, .. } => Some(*message),
         RowContent::TurnTail { anchor, .. } | RowContent::TurnFooter { anchor, .. } => Some(*anchor),
-        RowContent::Notice(i, ..) => Some(*i),
+        RowContent::Notice { message, .. } => Some(*message),
         RowContent::Turn { start, .. } | RowContent::ToolImages { start, .. } => Some(*start),
         RowContent::TurnDiff { idle, .. } => Some(*idle),
         RowContent::UserImages { id, .. } => t.messages.iter().position(|m| m.id() == id),

@@ -26,7 +26,7 @@ pub(super) fn rows(out: &mut Vec<RowSpec>, messages: &[Message], span: std::ops:
     older: bool, detail: &Detail, fold: &impl Fn(&str) -> Fold, pending: Option<&InboxItem>) {
     for i in span.clone() {
         if let Message::Notice(n) = &messages[i] && notice_placement(n, detail) == Placement::Separate {
-            out.push(RowSpec { key: format!("n-{}", n.id), content: RowContent::Notice(i, Run::default(), rhythm::NOTICE_PT), streaming: false, under: 0.0, divider: None });
+            out.push(RowSpec { key: format!("n-{}", n.id), content: RowContent::Notice { message: i, alongside: None, from: None, run: Run::default(), pt: rhythm::NOTICE_PT }, streaming: false, under: 0.0, divider: None });
         }
     }
     let at_end = span.end == messages.len();
