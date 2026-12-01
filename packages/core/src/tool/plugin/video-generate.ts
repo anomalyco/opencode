@@ -88,13 +88,6 @@ export function notice(input: { id: string; state: string; body: string }) {
   return BackgroundResult.render(`kind="video" id="${input.id}" state="${input.state}"`, input.body)
 }
 
-/** Where the job's `index`th video is saved: the path itself for the first, then `cat-1.mp4`, `cat-2.mp4`, … */
-export function videoPath(file: string, index: number) {
-  if (index === 0) return file
-  const extension = path.extname(file)
-  return `${file.slice(0, file.length - extension.length)}-${index}${extension}`
-}
-
 /**
  * Wait for a video the server is generating, then copy each of its videos from the blob store into the workspace, as a
  * background Job that a restarted server can take over from the same recovery record.
@@ -118,7 +111,7 @@ export const track = Effect.fnUntraced(function* (input: {
     // The copy is a workspace write, streamed so a video is never held in memory.
     const files = yield* Effect.forEach(job.blobs, (blob, index) =>
       Effect.gen(function* () {
-        const file = videoPath(input.path, index)
+        const file = VideoGeneration.videoPath(input.path, index)
         const content = yield* input.blobs.content(blob.id)
         yield* input.files.write(file, new Uint8Array())
         yield* content.pipe(Stream.runForEach((chunk) => input.files.append(file, chunk)))
@@ -339,7 +332,11 @@ export const Plugin = {
                   resolution: input.resolution,
                   sound: input.sound,
                 },
-                { location: (yield* sessions.get(context.sessionID)).location },
+                {
+                  location: (yield* sessions.get(context.sessionID)).location,
+                  sessionID: context.sessionID,
+                  ...(target ? { name: path.basename(target.absolute) } : {}),
+                },
               )
               const id = started.id
               const file = target?.absolute ?? path.join(global.tmp, "videos", context.sessionID, `${id}.mp4`)
