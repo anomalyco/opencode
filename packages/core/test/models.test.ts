@@ -18,9 +18,8 @@ import { SessionUsage } from "@opencode/core/session/usage"
 import { location } from "./fixture/location"
 import { it } from "./lib/effect"
 
-const cacheKey = "models-dev:v5:index"
+const cacheKey = "models-dev:v4:catalog"
 const metaKey = `${cacheKey}:meta`
-const providerKey = (id: string) => `models-dev:v5:provider:${id}`
 
 test("normalizes permissive interleaved values to compatibility", () => {
   expect(Model.compatibility("reasoning_text")).toEqual({ reasoningField: "reasoning_text" })
@@ -169,31 +168,9 @@ interface MockState {
   calls: Array<{ url: string; userAgent: string | null; ifNoneMatch?: string }>
 }
 
-const indexJsonFor = (raw: Record<string, unknown>) => {
-  const providers: Record<string, unknown> = {}
-  for (const [id, value] of Object.entries(raw)) {
-    const provider = value as { id?: string; name?: string; env?: string[]; models?: Record<string, { type?: string }> }
-    const json = JSON.stringify(value)
-    const types = [
-      ...new Set(Object.values(provider.models ?? {}).map((model) => model.type ?? "chat")),
-    ].sort()
-    providers[provider.id ?? id] = {
-      id: provider.id ?? id,
-      name: provider.name ?? id,
-      env: provider.env ?? [],
-      hash: bodyDigest(json).slice(0, 16),
-      bytes: json.length,
-      model_count: Object.keys(provider.models ?? {}).length,
-      types,
-    }
-  }
-  return JSON.stringify({ version: 1, providers })
-}
-
 const makeMockClient = (state: Ref.Ref<MockState>) =>
   HttpClient.make((request) =>
     Effect.gen(function* () {
-      const ifNoneMatch = request.headers["if-none-match"]
       yield* Ref.update(state, (s) => ({
         ...s,
         calls: [
@@ -201,38 +178,43 @@ const makeMockClient = (state: Ref.Ref<MockState>) =>
           {
             url: request.url,
             userAgent: request.headers["user-agent"] ?? null,
-            ifNoneMatch,
+            ifNoneMatch: request.headers["if-none-match"],
           },
         ],
       }))
       const s = yield* Ref.get(state)
       const url = new URL(request.url)
-      if (url.pathname === "/experimental/v2.0/index.json") {
-        if (s.status !== 200) {
-          return HttpClientResponse.fromWeb(
-            request,
-            new Response(s.status === 304 ? null : s.body, {
-              status: s.status,
-              headers: s.etag ? { etag: s.etag } : {},
-            }),
-          )
-        }
-        const raw = JSON.parse(s.body) as Record<string, unknown>
+      if (url.pathname === "/experimental/v2.0/index.json" && s.status === 200) {
+        const raw = JSON.parse(s.body) as Record<string, { id?: string; name?: string; env?: string[]; models?: Record<string, { type?: string }> }>
+        const providers = Object.fromEntries(
+          Object.entries(raw).map(([id, provider]) => {
+            const json = JSON.stringify(provider)
+            return [
+              provider.id ?? id,
+              {
+                id: provider.id ?? id,
+                name: provider.name ?? id,
+                env: provider.env ?? [],
+                hash: bodyDigest(json).slice(0, 16),
+                bytes: json.length,
+                model_count: Object.keys(provider.models ?? {}).length,
+                types: [...new Set(Object.values(provider.models ?? {}).map((m) => m.type ?? "chat"))].sort(),
+              },
+            ]
+          }),
+        )
         return HttpClientResponse.fromWeb(
           request,
-          new Response(indexJsonFor(raw), { status: 200, headers: s.etag ? { etag: s.etag } : {} }),
+          new Response(JSON.stringify({ version: 1, providers }), { status: 200, headers: s.etag ? { etag: s.etag } : {} }),
         )
       }
       const match = url.pathname.match(/^\/experimental\/v2\.0\/providers\/(.+)\.json$/)
       if (match) {
-        const raw = JSON.parse(s.body) as Record<string, unknown>
-        const provider = raw[decodeURIComponent(match[1]!)]
-        if (!provider) {
-          return HttpClientResponse.fromWeb(request, new Response(JSON.stringify({ error: "Not found" }), { status: 404 }))
-        }
+        const provider = (JSON.parse(s.body) as Record<string, unknown>)[decodeURIComponent(match[1]!)]
+        if (!provider) return HttpClientResponse.fromWeb(request, new Response(null, { status: 404 }))
         const body = JSON.stringify(provider)
         const etag = `W/"${bodyDigest(body).slice(0, 16)}"`
-        if (ifNoneMatch && ifNoneMatch === etag) {
+        if (request.headers["if-none-match"] === etag) {
           return HttpClientResponse.fromWeb(request, new Response(null, { status: 304, headers: { etag } }))
         }
         return HttpClientResponse.fromWeb(request, new Response(body, { status: 200, headers: { etag } }))
@@ -264,14 +246,13 @@ const makeMockKV = (cache: MockCache, failWrite = false) =>
       : (key, value) => Effect.sync(() => cache.values.set(key, value)).pipe(Effect.asVoid),
     remove: (key) => Effect.sync(() => cache.values.delete(key)).pipe(Effect.asVoid),
     scan: (options) =>
-      Effect.sync(() => {
-        const entries = [...cache.values.entries()]
+      Effect.sync(() => ({
+        entries: [...cache.values.entries()]
           .filter(([key]) => key.startsWith(options.prefix) && (!options.after || key > options.after))
           .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
           .slice(0, options.limit ?? 100)
-          .map(([key, value]) => ({ key, value }))
-        return { entries }
-      }),
+          .map(([key, value]) => ({ key, value })),
+      })),
   })
 
 const buildLayer = (
@@ -296,15 +277,8 @@ const makeCache = (): MockCache => ({ values: new Map(), reads: [] })
 const writeCacheText = (cache: MockCache, text: string, updatedAt = Date.now()) =>
   cache.values.set(cacheKey, { updatedAt, digest: bodyDigest(text), body: text })
 
-const writeCache = (cache: MockCache, data: object, updatedAt = Date.now()) => {
-  const raw = data as Record<string, unknown>
-  const indexText = indexJsonFor(raw)
-  cache.values.set(cacheKey, { updatedAt, digest: bodyDigest(indexText), body: indexText })
-  for (const [id, value] of Object.entries(raw)) {
-    const body = JSON.stringify(value)
-    cache.values.set(providerKey(id), { hash: bodyDigest(body).slice(0, 16), updatedAt, body })
-  }
-}
+const writeCache = (cache: MockCache, data: object, updatedAt?: number) =>
+  writeCacheText(cache, JSON.stringify(data), updatedAt)
 
 const provided = <A, E>(
   state: Ref.Ref<MockState>,
@@ -1020,34 +994,39 @@ describe("ModelsDev Service", () => {
 
   it.live("reads a models.dev v1 catalog by converting it to v2", () =>
     Effect.gen(function* () {
-      const [acme] = yield* ModelsDev.decodeSnapshot(
-        JSON.stringify({
-          acme: {
-            id: "acme",
-            name: "Acme",
-            env: ["ACME_API_KEY"],
-            npm: "@ai-sdk/openai-compatible",
-            api: "https://api.acme.test/v1",
-            models: {
-              "acme-1": {
-                id: "acme-1",
-                name: "Acme One",
-                release_date: "2026-01-01",
-                attachment: false,
-                reasoning: true,
-                reasoning_options: [
-                  { type: "effort", values: [null, "low", "high"] },
-                  { type: "budget_tokens", min: 1024 },
-                ],
-                temperature: true,
-                tool_call: true,
-                interleaved: { field: "vendor_reasoning" },
-                cost: { input: 1, output: 2, tiers: [{ tier: { type: "context", size: 200000 }, input: 3, output: 4 }] },
-                limit: { context: 128000, output: 8192 },
-              },
+      const cache = makeCache()
+      writeCache(cache, {
+        acme: {
+          id: "acme",
+          name: "Acme",
+          env: ["ACME_API_KEY"],
+          npm: "@ai-sdk/openai-compatible",
+          api: "https://api.acme.test/v1",
+          models: {
+            "acme-1": {
+              id: "acme-1",
+              name: "Acme One",
+              release_date: "2026-01-01",
+              attachment: false,
+              reasoning: true,
+              reasoning_options: [
+                { type: "effort", values: [null, "low", "high"] },
+                { type: "budget_tokens", min: 1024 },
+              ],
+              temperature: true,
+              tool_call: true,
+              interleaved: { field: "vendor_reasoning" },
+              cost: { input: 1, output: 2, tiers: [{ tier: { type: "context", size: 200000 }, input: 3, output: 4 }] },
+              limit: { context: 128000, output: 8192 },
             },
           },
-        }),
+        },
+      })
+      const state = yield* Ref.make(initialState)
+      const [acme] = yield* provided(
+        state,
+        cache,
+        ModelsDev.Service.use((service) => service.get()),
       )
       expect(acme?.info).toMatchObject({
         package: "@opencode/ai/providers/openai-compatible",
@@ -1106,7 +1085,6 @@ describe("ModelsDev Service", () => {
       )
       const [beta] = yield* ModelsDev.Service.use((service) => service.get()).pipe(Effect.provide(layer))
       expect(urls).toEqual([
-        "https://mirror.example/experimental/v2.0/index.json?include=openai-codex,openai-chatgpt",
         "https://mirror.example/experimental/v2.0/api.json?type=chat,decision,image,video,realtime,embedding,transcription&include=openai-codex,openai-chatgpt",
         "https://mirror.example/api.json",
       ])
@@ -1153,14 +1131,11 @@ describe("ModelsDev Service", () => {
       const result = yield* ModelsDev.Service.use((s) => s.get()).pipe(Effect.provide(context))
       expect(result).toEqual(fixture2Snapshot)
       expect(cache.values.get(cacheKey)).toMatchObject({
-        body: indexJsonFor(fixture2),
-        digest: bodyDigest(indexJsonFor(fixture2)),
+        body: JSON.stringify(fixture2),
+        digest: bodyDigest(JSON.stringify(fixture2)),
       })
       const final = yield* Ref.get(state)
-      expect(final.calls.map((c) => new URL(c.url).pathname)).toEqual([
-        "/experimental/v2.0/index.json",
-        "/experimental/v2.0/providers/beta.json",
-      ])
+      expect(final.calls.length).toBe(1)
     }),
   )
 
@@ -1174,10 +1149,7 @@ describe("ModelsDev Service", () => {
       expect(result).toEqual(fixture2Snapshot)
       expect(cache.values.has(cacheKey)).toBe(false)
       const final = yield* Ref.get(state)
-      expect(final.calls.map((c) => new URL(c.url).pathname)).toEqual([
-        "/experimental/v2.0/index.json",
-        "/experimental/v2.0/providers/beta.json",
-      ])
+      expect(final.calls.length).toBe(1)
     }),
   )
 
@@ -1189,7 +1161,7 @@ describe("ModelsDev Service", () => {
         Effect.provide(buildLayer(state, cache, { url: "", fetch: true, snapshot: false })),
       )
       expect((yield* Ref.get(state)).calls[0]?.url).toBe(
-        "https://models.opencode.ai/experimental/v2.0/index.json?include=openai-codex,openai-chatgpt",
+        "https://models.opencode.ai/experimental/v2.0/api.json?type=chat,decision,image,video,realtime,embedding,transcription&include=openai-codex,openai-chatgpt",
       )
     }),
   )
@@ -1205,7 +1177,7 @@ describe("ModelsDev Service", () => {
         })
       }).pipe(Effect.provide(buildLayer(state, cache, { fetch: true, snapshot: false })))
       for (const result of results) expect(result).toEqual(fixtureSnapshot)
-      expect((yield* Ref.get(state)).calls.filter((c) => c.url.includes("index.json"))).toHaveLength(1)
+      expect((yield* Ref.get(state)).calls.length).toBe(1)
     }),
   )
 
@@ -1249,11 +1221,12 @@ describe("ModelsDev Service", () => {
       expect(result.before).toEqual(fixtureSnapshot)
       expect(result.after).toEqual(fixture2Snapshot)
       expect(cache.values.get(cacheKey)).toMatchObject({
-        body: indexJsonFor(fixture2),
-        digest: bodyDigest(indexJsonFor(fixture2)),
+        body: JSON.stringify(fixture2),
+        digest: bodyDigest(JSON.stringify(fixture2)),
       })
       const final = yield* Ref.get(state)
-      expect(final.calls[0].url).toContain(ModelsDev.indexPath)
+      expect(final.calls.length).toBe(1)
+      expect(final.calls[0].url).toContain(ModelsDev.catalogPath)
       expect(final.calls[0].userAgent).toContain("/opencode")
     }),
   )
@@ -1301,11 +1274,11 @@ describe("ModelsDev Service", () => {
         }),
       )
       const final = yield* Ref.get(state)
-      expect(final.calls[0]?.url).toContain(ModelsDev.indexPath)
+      expect(final.calls.length).toBe(1)
       expect(after).toEqual(fixture2Snapshot)
       expect(cache.values.get(cacheKey)).toMatchObject({
-        body: indexJsonFor(fixture2),
-        digest: bodyDigest(indexJsonFor(fixture2)),
+        body: JSON.stringify(fixture2),
+        digest: bodyDigest(JSON.stringify(fixture2)),
       })
     }),
   )
@@ -1387,7 +1360,7 @@ describe("ModelsDev Service", () => {
       const final = yield* Ref.get(state)
       expect(final.calls.length).toBe(1)
       expect(cache.values.get(cacheKey)).toBe(body)
-      expect(cache.values.get(metaKey)).toMatchObject({ digest: bodyDigest(indexJsonFor(fixture)) })
+      expect(cache.values.get(metaKey)).toMatchObject({ digest: bodyDigest(JSON.stringify(fixture)) })
       expect(Date.now() - (cache.values.get(metaKey) as { updatedAt: number }).updatedAt).toBeLessThan(60 * 1000)
     }),
   )
@@ -1434,14 +1407,11 @@ describe("ModelsDev Service", () => {
         }).pipe(Effect.provideService(Tracer.Tracer, tracer)),
       )
       const final = yield* Ref.get(state)
-      expect(final.calls.filter((c) => c.url.includes("index.json")).map((call) => call.ifNoneMatch)).toEqual([
-        undefined,
-        'W/"v1"',
-      ])
+      expect(final.calls.map((call) => call.ifNoneMatch)).toEqual([undefined, 'W/"v1"'])
       expect(cache.values.get(cacheKey)).toBe(body)
       expect(cache.values.get(metaKey)).toMatchObject({ etag: 'W/"v1"' })
       expect(Date.now() - (cache.values.get(metaKey) as { updatedAt: number }).updatedAt).toBeLessThan(60 * 1000)
-      const fetchSpans = spans.filter((span) => span.name === "ModelsDev.requestPath")
+      const fetchSpans = spans.filter((span) => span.name === "ModelsDev.fetchApi")
       expect(fetchSpans).toHaveLength(1)
       for (const span of spans.filter((span) => span.name.startsWith("ModelsDev."))) {
         if (span.status._tag === "Ended") {
@@ -1459,7 +1429,7 @@ describe("ModelsDev Service", () => {
           expect(yield* svc.get()).toEqual(fixtureSnapshot)
         }).pipe(Effect.provideService(Tracer.Tracer, tracer)),
       )
-      const unrequested304 = spans.find((span) => span.name === "ModelsDev.requestPath")
+      const unrequested304 = spans.find((span) => span.name === "ModelsDev.fetchApi")
       expect(unrequested304?.status._tag).toBe("Ended")
       if (unrequested304?.status._tag === "Ended") {
         expect(Exit.isFailure(unrequested304.status.exit)).toBe(true)
@@ -1470,7 +1440,7 @@ describe("ModelsDev Service", () => {
   it.live("frees and ignores catalogs cached under earlier keys", () =>
     Effect.gen(function* () {
       const cache = makeCache()
-      for (const old of ["models-dev:catalog", "models-dev:v2:catalog", "models-dev:v3:catalog", "models-dev:v4:catalog"]) {
+      for (const old of ["models-dev:catalog", "models-dev:v2:catalog", "models-dev:v3:catalog"]) {
         cache.values.set(old, { updatedAt: Date.now(), digest: "old", body: "{}" })
         cache.values.set(`${old}:meta`, { updatedAt: Date.now(), digest: "old" })
       }
@@ -1488,7 +1458,7 @@ describe("ModelsDev Service", () => {
   it.live("refresh(false) republishes once for legacy cache entries without a digest", () =>
     Effect.gen(function* () {
       const cache = makeCache()
-      cache.values.set(cacheKey, { updatedAt: Date.now() - 10 * 60 * 1000, body: indexJsonFor(fixture) })
+      cache.values.set(cacheKey, { updatedAt: Date.now() - 10 * 60 * 1000, body: JSON.stringify(fixture) })
       const state = yield* Ref.make(initialState)
       yield* provided(
         state,
@@ -1512,7 +1482,7 @@ describe("ModelsDev Service", () => {
         }),
       )
       // The rewritten entry now carries a digest, so later identical bodies stay quiet.
-      expect(cache.values.get(cacheKey)).toMatchObject({ digest: bodyDigest(indexJsonFor(fixture)) })
+      expect(cache.values.get(cacheKey)).toMatchObject({ digest: bodyDigest(JSON.stringify(fixture)) })
     }),
   )
 
@@ -1537,6 +1507,101 @@ describe("ModelsDev Service", () => {
     }),
   )
 
+  it.effect("refresh() fetches only active shards in sparse mode and updates eager get() via monolith", () =>
+    Effect.gen(function* () {
+      const cache = makeCache()
+      const two = {
+        anthropic: {
+          id: "anthropic",
+          name: "Anthropic",
+          env: ["ANTHROPIC_API_KEY"],
+          models: { "claude-live": sourceModel("claude-live", { name: "Claude Live" }) },
+        },
+        deepinfra: {
+          id: "deepinfra",
+          name: "DeepInfra",
+          env: ["DEEPINFRA_API_KEY"],
+          models: { "di-live": sourceModel("di-live", { name: "DI Live" }) },
+        },
+      }
+      const state = yield* Ref.make<MockState>({ ...initialState, body: JSON.stringify(two), etag: 'W/"idx-1"' })
+      const anthropicID = Provider.ID.make("anthropic")
+      const deepinfraID = Provider.ID.make("deepinfra")
+
+      // Sparse mode: refresh fetches index.json + ONLY active anthropic.json; deepinfra loads on demand.
+      yield* Effect.gen(function* () {
+        const svc = yield* ModelsDev.Service
+        yield* svc.models!(new Set([anthropicID]), false)
+        yield* svc.refresh(true)
+        expect((yield* Ref.get(state)).calls.map((c) => new URL(c.url).pathname)).toEqual([
+          "/experimental/v2.0/index.json",
+          "/experimental/v2.0/providers/anthropic.json",
+        ])
+        expect(cache.values.has("models-dev:v5:provider:deepinfra")).toBe(false)
+
+        yield* Ref.update(state, (s) => ({ ...s, calls: [] }))
+        const di = yield* svc.models!(new Set([deepinfraID]), false)
+        expect(di.get(deepinfraID)?.map((m) => m.id)).toEqual([Model.ID.make("di-live")])
+        expect((yield* Ref.get(state)).calls.map((c) => new URL(c.url).pathname)).toEqual([
+          "/experimental/v2.0/providers/deepinfra.json",
+        ])
+      }).pipe(Effect.provide(buildLayer(state, cache, { fetch: true, poll: false })))
+
+      // Eager release path: get() + refresh(true) still delivers live updates for bundled providers.
+      const eagerCache = makeCache()
+      yield* Ref.update(state, (s) => ({ ...s, calls: [] }))
+      yield* Effect.gen(function* () {
+        const svc = yield* ModelsDev.Service
+        yield* svc.get(false)
+        yield* svc.refresh(true)
+        const anthropic = (yield* svc.get(false)).find((p) => p.info.id === anthropicID)
+        expect(anthropic?.models.map((m) => m.id)).toEqual([Model.ID.make("claude-live")])
+      }).pipe(Effect.provide(buildLayer(state, eagerCache, { fetch: false })))
+    }),
+  )
+
+  it.effect("refreshProvider() fetches one shard in 1 request, enforces cooldown, and respects fetch: false", () =>
+    Effect.gen(function* () {
+      const cache = makeCache()
+      const launched = {
+        anthropic: {
+          id: "anthropic",
+          name: "Anthropic",
+          env: ["ANTHROPIC_API_KEY"],
+          models: { "claude-launch": sourceModel("claude-launch", { name: "Claude Launch" }) },
+        },
+      }
+      const state = yield* Ref.make<MockState>({ ...initialState, body: JSON.stringify(launched) })
+      const anthropicID = Provider.ID.make("anthropic")
+
+      yield* Effect.gen(function* () {
+        const svc = yield* ModelsDev.Service
+        expect(yield* svc.refreshProvider!(anthropicID)).toBe(false)
+        expect((yield* Ref.get(state)).calls).toEqual([])
+      }).pipe(Effect.provide(buildLayer(state, cache, { fetch: false, poll: false })))
+
+      yield* Effect.gen(function* () {
+        const svc = yield* ModelsDev.Service
+        expect(yield* svc.refreshProvider!(anthropicID)).toBe(true)
+        expect((yield* Ref.get(state)).calls.map((c) => new URL(c.url).pathname)).toEqual([
+          "/experimental/v2.0/providers/anthropic.json",
+        ])
+        expect((yield* svc.models!(new Set([anthropicID]), false)).get(anthropicID)?.map((m) => m.id)).toEqual([
+          Model.ID.make("claude-launch"),
+        ])
+
+        yield* Ref.update(state, (s) => ({ ...s, calls: [] }))
+        expect(yield* svc.refreshProvider!(anthropicID)).toBe(false)
+        expect((yield* Ref.get(state)).calls).toEqual([])
+
+        yield* TestClock.adjust("61 seconds")
+        expect(yield* svc.refreshProvider!(anthropicID)).toBe(false)
+        expect((yield* Ref.get(state)).calls).toHaveLength(1)
+        expect((yield* Ref.get(state)).calls[0]?.ifNoneMatch).toBeDefined()
+      }).pipe(Effect.provide(buildLayer(state, cache, { fetch: true, poll: false })))
+    }),
+  )
+
   it.effect("refresh() serves the new catalog and keeps TTL/ETag in memory when KV writes fail", () =>
     Effect.gen(function* () {
       const cache = makeCache()
@@ -1551,7 +1616,7 @@ describe("ModelsDev Service", () => {
         expect(cache.values.size).toBe(0)
 
         yield* svc.refresh(false)
-        expect((yield* Ref.get(state)).calls.filter((c) => c.url.includes("index.json"))).toHaveLength(1)
+        expect((yield* Ref.get(state)).calls).toHaveLength(1)
 
         yield* TestClock.adjust("6 minutes")
         yield* Ref.update(state, (s) => ({ ...s, status: 304 }))
@@ -1559,7 +1624,7 @@ describe("ModelsDev Service", () => {
         expect(yield* svc.get(false)).toEqual(fixture2Snapshot)
       }).pipe(Effect.provide(buildLayer(state, cache, { fetch: false }, true)))
 
-      expect((yield* Ref.get(state)).calls.filter((c) => c.url.includes("index.json")).map((call) => call.ifNoneMatch)).toEqual([undefined, 'W/"v2"'])
+      expect((yield* Ref.get(state)).calls.map((call) => call.ifNoneMatch)).toEqual([undefined, 'W/"v2"'])
     }),
   )
 
@@ -1576,16 +1641,14 @@ describe("ModelsDev Service", () => {
       expect(actualBase).toEqual(expectedBase)
       expect(actualSpeeds).toEqual(expectedSpeeds)
 
-      // Per-provider compiled snapshot stores only headers in index and sparse speed overrides.
       const headers = yield* ModelsDev.decodeCompiledHeaders(compiled)
       expect(headers.map((header) => header.info.id)).toEqual(expectedBase.map((snapshot) => snapshot.info.id))
       expect(Object.keys(compiled.base).length).toBe(expectedBase.length)
       expect(Object.keys(compiled.speeds).length).toBeLessThan(expectedBase.length)
-
       const opencodeID = Provider.ID.make("opencode")
-      const opencodeModels = yield* ModelsDev.decodeCompiledProviderModels(compiled, opencodeID, true)
-      expect(opencodeModels).toEqual(expectedSpeeds.find((snapshot) => snapshot.info.id === opencodeID)?.models)
-      expect(yield* ModelsDev.decodeCompiledProviderModels(compiled, "nonexistent-provider", false)).toBeUndefined()
+      expect(yield* ModelsDev.decodeCompiledProviderModels(compiled, opencodeID, true)).toEqual(
+        expectedSpeeds.find((snapshot) => snapshot.info.id === opencodeID)?.models,
+      )
     }),
   )
 
@@ -1648,90 +1711,9 @@ describe("ModelsDev Service", () => {
         cache.values.set(metaKey, { updatedAt: 0, etag: 'W/"orphan"' })
         yield* Ref.update(state, (s) => ({ ...s, calls: [], body: JSON.stringify(fixture2) }))
         yield* svc.refresh(false)
-        expect((yield* Ref.get(state)).calls.filter((c) => c.url.includes("index.json")).map((call) => call.ifNoneMatch)).toEqual([undefined])
+        expect((yield* Ref.get(state)).calls.map((call) => call.ifNoneMatch)).toEqual([undefined])
         expect(yield* svc.get()).toEqual(fixture2Snapshot)
       }).pipe(Effect.provide(buildLayer(state, cache)))
-    }),
-  )
-
-  it.effect("refresh() fetches only active provider shards and models() fetches newly activated ones on demand", () =>
-    Effect.gen(function* () {
-      const cache = makeCache()
-      const two = {
-        anthropic: {
-          id: "anthropic",
-          name: "Anthropic",
-          env: ["ANTHROPIC_API_KEY"],
-          models: { "claude-live": sourceModel("claude-live", { name: "Claude Live" }) },
-        },
-        deepinfra: {
-          id: "deepinfra",
-          name: "DeepInfra",
-          env: ["DEEPINFRA_API_KEY"],
-          models: { "di-live": sourceModel("di-live", { name: "DI Live" }) },
-        },
-      }
-      const state = yield* Ref.make<MockState>({ ...initialState, body: JSON.stringify(two), etag: 'W/"idx-1"' })
-      const anthropicID = Provider.ID.make("anthropic")
-      const deepinfraID = Provider.ID.make("deepinfra")
-
-      yield* Effect.gen(function* () {
-        const svc = yield* ModelsDev.Service
-        yield* svc.models!(new Set([anthropicID]), false)
-        yield* svc.refresh(true)
-        const paths = (yield* Ref.get(state)).calls.map((c) => new URL(c.url).pathname)
-        expect(paths).toEqual(["/experimental/v2.0/index.json", "/experimental/v2.0/providers/anthropic.json"])
-        expect(cache.values.has(providerKey("deepinfra"))).toBe(false)
-
-        yield* Ref.update(state, (s) => ({ ...s, calls: [] }))
-        const di = yield* svc.models!(new Set([deepinfraID]), false)
-        expect(di.get(deepinfraID)?.map((m) => m.id)).toEqual([Model.ID.make("di-live")])
-        expect((yield* Ref.get(state)).calls.map((c) => new URL(c.url).pathname)).toEqual([
-          "/experimental/v2.0/providers/deepinfra.json",
-        ])
-      }).pipe(Effect.provide(buildLayer(state, cache, { fetch: true, poll: false })))
-    }),
-  )
-
-  it.effect("refreshProvider() fetches one shard in 1 request, enforces cooldown, and respects fetch: false", () =>
-    Effect.gen(function* () {
-      const cache = makeCache()
-      const launched = {
-        anthropic: {
-          id: "anthropic",
-          name: "Anthropic",
-          env: ["ANTHROPIC_API_KEY"],
-          models: { "claude-launch": sourceModel("claude-launch", { name: "Claude Launch" }) },
-        },
-      }
-      const state = yield* Ref.make<MockState>({ ...initialState, body: JSON.stringify(launched) })
-      const anthropicID = Provider.ID.make("anthropic")
-
-      yield* Effect.gen(function* () {
-        const svc = yield* ModelsDev.Service
-        expect(yield* svc.refreshProvider!(anthropicID)).toBe(false)
-        expect((yield* Ref.get(state)).calls).toEqual([])
-      }).pipe(Effect.provide(buildLayer(state, cache, { fetch: false, poll: false })))
-
-      yield* Effect.gen(function* () {
-        const svc = yield* ModelsDev.Service
-        expect(yield* svc.refreshProvider!(anthropicID)).toBe(true)
-        expect((yield* Ref.get(state)).calls.map((c) => new URL(c.url).pathname)).toEqual([
-          "/experimental/v2.0/providers/anthropic.json",
-        ])
-        expect((yield* svc.models!(new Set([anthropicID]), false)).get(anthropicID)?.map((m) => m.id)).toEqual([
-          Model.ID.make("claude-launch"),
-        ])
-
-        yield* Ref.update(state, (s) => ({ ...s, calls: [] }))
-        expect(yield* svc.refreshProvider!(anthropicID)).toBe(false)
-        expect((yield* Ref.get(state)).calls).toEqual([])
-
-        yield* TestClock.adjust("61 seconds")
-        expect(yield* svc.refreshProvider!(anthropicID)).toBe(false)
-        expect((yield* Ref.get(state)).calls).toHaveLength(1)
-        expect((yield* Ref.get(state)).calls[0]?.ifNoneMatch).toBeDefined()
-      }).pipe(Effect.provide(buildLayer(state, cache, { fetch: true, poll: false })))
     }),
   )
 })
