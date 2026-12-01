@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { isContextOverflow, isContextOverflowFailure, isRetryable } from "../src/effect.js"
+import { isContextOverflowFailure, isRetryable } from "../src/effect.js"
+import { isContextOverflow } from "../src/provider-error.js"
 import { AIError, HttpContext, RateLimitError, TransportError } from "../src/schema/index.js"
 import { classifyProviderFailure, providerErrorMessage } from "../src/provider-error.js"
 
