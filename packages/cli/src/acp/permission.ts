@@ -42,6 +42,8 @@ const options: PermissionOption[] = [
   { optionId: "reject", kind: "reject_once", name: "Reject" },
 ]
 
+const ParentToolCallMeta = "opencode/parent-tool-call"
+
 const decodeFiles = Schema.decodeUnknownOption(Schema.Array(FileDiff.Info))
 
 export const ask = Effect.fnUntraced(function* (input: Input) {
@@ -61,20 +63,36 @@ export const ask = Effect.fnUntraced(function* (input: Input) {
     state: { input: toolInput, title: title ? ACPChild.prefixTitle(input.child, title) : input.child?.title },
     cwd: input.cwd,
   })
+  const meta = {
+    ...(input.child ? ACPChild.meta(input.child) : {}),
+    ...(nested ? { [ParentToolCallMeta]: ACPChild.toolCallID(input.child, input.tool.id) } : {}),
+  }
   const result = yield* input.connection.requestPermission({
     sessionId: input.clientSessionID,
     toolCall: {
       ...toolCall,
-      name: tool || nested ? toolName : undefined,
-      rawInput: tool || nested ? toolCall.rawInput : undefined,
       locations: permissionLocations(toolName, toolInput, input.event.data, input.cwd),
       ...(previews.length > 0 ? { content: previews } : {}),
-      ...(input.child ? { _meta: ACPChild.meta(input.child) } : {}),
+      ...(Object.keys(meta).length > 0 ? { _meta: meta } : {}),
     },
     options,
   })
   const selected = result.outcome.outcome === "selected" ? result.outcome.optionId : undefined
-  return selected === "once" || selected === "always" ? selected : "reject"
+  const decision = selected === "once" || selected === "always" ? selected : "reject"
+  // No tool update ever closes the nested call's ID, so close it here.
+  if (nested)
+    yield* input.connection
+      .sessionUpdate({
+        sessionId: input.clientSessionID,
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: toolCall.toolCallId,
+          status: decision === "reject" ? "failed" : "completed",
+          ...(Object.keys(meta).length > 0 ? { _meta: meta } : {}),
+        },
+      })
+      .pipe(Effect.catch((error) => Effect.logWarning("ACP permission tool call update failed", error)))
+  return decision
 })
 
 export function respond(input: Input, decision: Permission.Reply) {

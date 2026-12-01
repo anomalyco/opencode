@@ -96,7 +96,7 @@ describe("acp permissions over the wire", () => {
     ])
   })
 
-  test("asks for each call a Code Mode script makes with that call's own ID, action and input", async () => {
+  test("asks for each call a Code Mode script makes with that call's own ID, action and input, then closes it", async () => {
     const source = { type: "tool", messageID: "msg_script", id: "call_execute" } as const
     await using acp = await startSession({
       onPrompt: ({ sessionID, id }) =>
@@ -118,17 +118,31 @@ describe("acp permissions over the wire", () => {
             source,
           }),
         ),
-      permission: allowOnce,
+      permission: (request) =>
+        request.toolCall.toolCallId === "perm_first"
+          ? allowOnce()
+          : { outcome: { outcome: "selected", optionId: "reject" } },
     })
 
     expect(await acp.prompt(acp.sessionId, "hello")).toMatchObject({ stopReason: "end_turn" })
+    const parent = { "opencode/parent-tool-call": "call_execute" }
     expect(acp.permissions.map((request) => request.toolCall)).toMatchObject([
-      { toolCallId: "perm_first", name: "probe_echo", rawInput: { input: { value: "first" } } },
-      { toolCallId: "perm_second", name: "probe_echo", rawInput: { input: { value: "second" } } },
+      { toolCallId: "perm_first", name: "probe_echo", rawInput: { input: { value: "first" } }, _meta: parent },
+      { toolCallId: "perm_second", name: "probe_echo", rawInput: { input: { value: "second" } }, _meta: parent },
+    ])
+    expect(
+      acp.updates.flatMap((item) =>
+        item.update.sessionUpdate === "tool_call_update" && item.update.toolCallId.startsWith("perm_")
+          ? [item.update]
+          : [],
+      ),
+    ).toEqual([
+      { sessionUpdate: "tool_call_update", toolCallId: "perm_first", status: "completed", _meta: parent },
+      { sessionUpdate: "tool_call_update", toolCallId: "perm_second", status: "failed", _meta: parent },
     ])
     expect(decisions(acp)).toEqual([
       ["perm_first", "once"],
-      ["perm_second", "once"],
+      ["perm_second", "reject"],
     ])
   })
 
@@ -321,7 +335,10 @@ describe("acp edit previews over the wire", () => {
       [{ path: file("unpatched.ts") }],
     ])
     expect(acp.permissions[0]?.toolCall.name).toBe("edit")
-    expect(acp.permissions[4]?.toolCall).not.toHaveProperty("name")
+    expect(acp.permissions[4]?.toolCall).toMatchObject({
+      name: "edit",
+      rawInput: { files: [{ file: "gone.ts", status: "deleted" }] },
+    })
     expect(decisions(acp)).toHaveLength(8)
   })
 })
