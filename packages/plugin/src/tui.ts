@@ -1,5 +1,6 @@
 import type {
   AgentPart,
+  AssistantMessage,
   OpencodeClient,
   Event,
   FilePart,
@@ -14,6 +15,7 @@ import type {
   Session,
   SessionStatus,
   TextPart,
+  ToolPart,
   Config as SdkConfig,
 } from "@opencode-ai/sdk/v2"
 import type { CliRenderer, KeyEvent, RGBA, Renderable, SlotMode } from "@opentui/core"
@@ -469,6 +471,15 @@ export type TuiHostSlotMap = {
   }
   session_prompt_right: {
     session_id: string
+  }
+  session_message: {
+    message: Message
+    children?: JSX.Element
+  }
+  session_tool: {
+    message: AssistantMessage
+    part: ToolPart
+    children?: JSX.Element
   }
   home_bottom: {}
   home_footer: {}

@@ -16,6 +16,7 @@ export function createPluginRuntime() {
 
   return {
     Slot: slots.Slot,
+    Wrap: slots.Wrap,
     routes: createPluginRoutes(),
     commands,
     status,
