@@ -16,11 +16,14 @@ const MAX_HISTORY = 200
 
 export type PromptHistoryStoredEntry = PromptHistoryEntry
 
-/** The entries a composer recalls: one session's, or every session's without `sessionID`. */
+/**
+ * The entries a composer recalls: one session's, or every session's without `sessionID`. A prompt repeated in a row,
+ * whichever sessions it was sent to, is recalled once.
+ */
 export function sessionHistoryEntries(entries: PromptHistoryStoredEntry[], sessionID: string | undefined) {
-  if (sessionID === undefined) return entries
+  const recalled = sessionID === undefined ? entries : entries.filter((entry) => entry.sessionID === sessionID)
 
-  return entries.filter((entry) => entry.sessionID === sessionID)
+  return recalled.filter((entry, index) => index === 0 || !isPromptEqual(recalled[index - 1], entry))
 }
 
 function cloneSelection(selection: SelectedLineRange): SelectedLineRange {
@@ -65,9 +68,10 @@ export function prependHistoryEntry(
     sessionID,
   } satisfies PromptHistoryEntry
 
-  const last = entries.find((item) => item.sessionID === sessionID)
+  // Compared with the newest entry of any session, so recall across sessions keeps the order prompts were sent in.
+  const last = entries[0]
 
-  if (last && isPromptEqual(last, entry)) return entries
+  if (last && last.sessionID === sessionID && isPromptEqual(last, entry)) return entries
   const counts = new Map<string, number>()
 
   return [entry, ...entries]

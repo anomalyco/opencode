@@ -86,28 +86,33 @@ function createComposerHistory(platform: Platform) {
   )
 
   const history = createComposerHistoryStore(normal, setNormal, shell, setShell)
+  const queues = { normal: changeQueue(normalInit, reloadNormal), shell: changeQueue(shellInit, reloadShell) }
 
   return {
     ...history,
     reload() {
-      void reloadNormal()
-      void reloadShell()
+      queues.normal()
+      queues.shell()
     },
     add(prompt: Prompt, mode: "normal" | "shell", comments: PromptHistoryComment[], sessionID: string) {
-      const ready = mode === "shell" ? shellInit : normalInit
-
-      if (!(ready instanceof Promise)) return history.add(prompt, mode, comments, sessionID)
       const saved = clonePrompt(prompt)
       const metadata = clonePromptHistoryComments(comments)
-      void ready.then(() => history.add(saved, mode, metadata, sessionID))
+      queues[mode](() => history.add(saved, mode, metadata, sessionID))
     },
     remove(prompt: Prompt, mode: "normal" | "shell", comments: PromptHistoryComment[], sessionID: string) {
-      const ready = mode === "shell" ? shellInit : normalInit
-
-      if (!(ready instanceof Promise)) return history.remove(prompt, mode, comments, sessionID)
       const saved = clonePrompt(prompt)
       const metadata = clonePromptHistoryComments(comments)
-      void ready.then(() => history.remove(saved, mode, metadata, sessionID))
+      queues[mode](() => history.remove(saved, mode, metadata, sessionID))
     },
+  }
+}
+
+// Each change applies to a fresh read of storage. Reads and changes share one queue: a read started before an earlier
+// change applies would make that change's read stale, and the change would overwrite another window's entries.
+function changeQueue(init: Promise<string | null> | string | null, reload: () => Promise<void>) {
+  let last: Promise<unknown> = Promise.resolve(init).catch(() => undefined)
+
+  return (change?: () => void) => {
+    last = last.then(reload).then(change)
   }
 }

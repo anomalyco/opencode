@@ -1729,11 +1729,16 @@ test("a composer recalls and keeps prompts another window sent after this window
   await second.editor.press("ArrowDown")
   await expect(second.editor).toBeEmpty()
 
+  // The other window's draft composer stays mounted, so it has not read this prompt.
+  await first.editor.fill("Sent in A2")
+  await first.editor.press("Enter")
+  await expect.poll(() => readPromptHistory(page)).toEqual(["Sent in A2", "Sent in A"])
+
   await second.editor.fill("Sent in C")
   await second.editor.press("Enter")
   await expect.poll(() => created).toHaveLength(1)
   await expectPath(other, sessionHref(created[0]!))
-  await expect.poll(() => readPromptHistory(other)).toEqual(["Sent in C", "Sent in A"])
+  await expect.poll(() => readPromptHistory(other)).toEqual(["Sent in C", "Sent in A2", "Sent in A"])
 })
 
 test("marks a Console provider with its workspace only when it is also connected directly", async ({ page }) => {

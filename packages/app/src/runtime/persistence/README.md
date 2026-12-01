@@ -114,9 +114,9 @@ use only the current schema's encoder, never the legacy reader's encoder.
 codec for focused tests. Test canonical encoding and decode/encode/decode stability
 as well as historical fixtures.
 
-Reads normalize stored JSON through decoding and encoding, writing back the
-canonical representation when it changed. Invalid documents fall back to initial
-state; malformed individual values can instead be recovered by their schemas.
+The initial load normalizes stored JSON through decoding and encoding, writing back the
+canonical representation when it changed, and falls back to initial state for an invalid
+document; malformed individual values can instead be recovered by their schemas.
 Cross-window values are decoded before entering the store. Writes use the same
 codec's encoder.
 

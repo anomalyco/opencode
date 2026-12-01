@@ -35,7 +35,7 @@ const send = (entries: PromptHistoryEntry[], sends: [session: string, prompt: Pr
 const prompts = (entries: PromptHistoryEntry[]) => entries.map((entry) => entry.prompt)
 
 describe("Composer history", () => {
-  test("prependHistoryEntry skips empty prompt and deduplicates consecutive entries of a session", () => {
+  test("prependHistoryEntry skips empty prompt, and a repeat of the newest entry sent to the same session", () => {
     const first = prependHistoryEntry([], DEFAULT_PROMPT, [], "ses_a")
     expect(first).toEqual([])
 
@@ -51,10 +51,39 @@ describe("Composer history", () => {
     const dedupedComments = prependHistoryEntry(commentsOnly, DEFAULT_PROMPT, [comment("c1")], "ses_a")
     expect(dedupedComments).toBe(commentsOnly)
 
-    // Another session's identical prompt is its own entry, and is not the one its session compares against.
-    const other = prependHistoryEntry(withOne, text("hello"), [], "ses_b")
-    expect(other).toHaveLength(2)
-    expect(prependHistoryEntry(other, text("hello"), [], "ses_a")).toBe(other)
+    expect(prependHistoryEntry(withOne, text("hello"), [], "ses_b")).toHaveLength(2)
+  })
+
+  test("a prompt repeated after another session's is recorded again, so recall keeps the order it was sent in", () => {
+    const entries = send(
+      [],
+      [
+        ["ses_a", text("continue")],
+        ["ses_b", text("fix tests")],
+        ["ses_a", text("continue")],
+      ],
+    )
+
+    expect(prompts(sessionHistoryEntries(entries, undefined))).toEqual([
+      text("continue"),
+      text("fix tests"),
+      text("continue"),
+    ])
+    expect(prompts(sessionHistoryEntries(entries, "ses_a"))).toEqual([text("continue")])
+  })
+
+  test("a prompt sent to two sessions in a row is recalled once across sessions and once in each session", () => {
+    const entries = send(
+      [],
+      [
+        ["ses_a", text("hello")],
+        ["ses_b", text("hello")],
+      ],
+    )
+
+    expect(prompts(sessionHistoryEntries(entries, undefined))).toEqual([text("hello")])
+    expect(prompts(sessionHistoryEntries(entries, "ses_a"))).toEqual([text("hello")])
+    expect(prompts(sessionHistoryEntries(entries, "ses_b"))).toEqual([text("hello")])
   })
 
   test("the entries recalled for a session are only its own, and without a session every session's", () => {
