@@ -556,6 +556,8 @@ export function PinnedSession(props: { pin: PinRef; orientation: Orientation; gr
       >
         {language.t("common.export")}…
       </Menu.Item>
+      <Menu.Separator />
+      <Menu.Item onSelect={() => pins.close(props.pin)}>{language.t("common.closeTab")}</Menu.Item>
     </>
   )
 
