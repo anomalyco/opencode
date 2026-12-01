@@ -3,8 +3,8 @@
 `persisted(target, schema, initial, platformOverride?)` creates a Solid store whose
 type comes from an Effect Schema codec. The required `initial` value supplies
 store defaults and is checked against that type. The function returns the store, setter, storage
-initialization result, readiness accessor, and a `reload` that applies the stored value as if
-another window had written it. Both web and desktop use this boundary, including cross-window updates.
+initialization result, readiness accessor, and a `reload` that applies the stored value unless the
+store has an unsaved edit or is still loading. Both web and desktop use this boundary, including cross-window updates.
 
 ```ts
 const Preferences = Persistence.struct({

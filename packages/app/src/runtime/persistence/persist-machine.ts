@@ -2,14 +2,16 @@
  * Lifecycle of one persisted store. `last` is the serialized value storage is known to hold, so a save
  * that serializes to it writes nothing. `remote` is the newest value another window wrote while a local
  * edit was unsaved. `baseline` is the store serialized just before the first edit made while loading:
- * a save that still serializes to it made no real change, so the loaded or remote value wins.
+ * a save that still serializes to it made no real change, so the loaded or remote value wins. `reading` is
+ * the attempt of the storage read a reload started: an edit, a save or a new value from another window
+ * after it makes the result stale.
  */
 export type PersistStoreState =
   | {
       readonly status: "hydrating"
       readonly edit: { readonly baseline: string; readonly remote: string | undefined } | undefined
     }
-  | { readonly status: "clean"; readonly last: string | undefined }
+  | { readonly status: "clean"; readonly last: string | undefined; readonly reading?: number }
   | {
       readonly status: "dirty"
       readonly last: string | undefined
@@ -29,12 +31,16 @@ export type PersistStoreEvent =
   | { readonly type: "write.failed"; readonly attempted: string; readonly fallback: string | undefined }
   /** `serialized` is present when the store had an unsaved edit at disposal. */
   | { readonly type: "disposed"; readonly serialized: string | undefined }
+  | { readonly type: "read.requested"; readonly attempt: number }
+  /** `raw` is null when storage holds nothing or the read failed. */
+  | { readonly type: "read.resolved"; readonly attempt: number; readonly raw: string | null }
 
 export type PersistStoreEffect =
   | { readonly type: "hydrate"; readonly raw: string }
   | { readonly type: "schedule-save" }
   /** Broadcast to other windows, then write; `fallback` rolls `last` back if the write fails. */
   | { readonly type: "save"; readonly serialized: string; readonly fallback: string | undefined }
+  | { readonly type: "read"; readonly attempt: number }
 
 export type PersistStoreTransition = {
   readonly state: PersistStoreState
@@ -115,6 +121,16 @@ export function transitionPersistStore(state: PersistStoreState, event: PersistS
     if (event.type === "edited") return { state: dirty(state.last, undefined, undefined).state, effects: SCHEDULE }
 
     if (event.type === "remote.received" && event.raw !== state.last) {
+      return { state: clean(event.raw), effects: [{ type: "hydrate", raw: event.raw }] }
+    }
+
+    if (event.type === "read.requested") {
+      return { state: { ...state, reading: event.attempt }, effects: [{ type: "read", attempt: event.attempt }] }
+    }
+
+    if (event.type === "read.resolved" && event.attempt === state.reading) {
+      if (!event.raw || event.raw === state.last) return { state: clean(state.last), effects: EMPTY_EFFECTS }
+
       return { state: clean(event.raw), effects: [{ type: "hydrate", raw: event.raw }] }
     }
 

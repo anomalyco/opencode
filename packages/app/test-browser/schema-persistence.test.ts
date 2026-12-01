@@ -157,6 +157,34 @@ describe("schema-backed persistence", () => {
     }
   })
 
+  test("a reload reads only the current key and leaves an older key in place", async () => {
+    const storage = desktop()
+
+    const root = createRoot((dispose) => ({
+      dispose,
+      state: persisted(
+        { ...Persist.global("schema-reload"), previousKey: "old-reload" },
+        Stored,
+        initial,
+        storage.platform,
+      ),
+    }))
+
+    try {
+      await root.state[3].promise
+      storage.values.set("undefined:old-reload", JSON.stringify({ oldLabel: "older" }))
+      await root.state[4]()
+      expect(storage.values.get("undefined:old-reload")).toBe(JSON.stringify({ oldLabel: "older" }))
+      expect(root.state[0]).toEqual(initial)
+
+      storage.values.set("opencode.global.dat:schema-reload", JSON.stringify({ oldLabel: "current" }))
+      await root.state[4]()
+      expect(root.state[0]).toEqual({ enabled: true, label: "current" })
+    } finally {
+      root.dispose()
+    }
+  })
+
   test("a late desktop read does not overwrite an edit made while loading", async () => {
     const pending = Promise.withResolvers<string | null>()
     const storage = desktop()

@@ -46,14 +46,17 @@ export function persistStore<T extends object>(input: {
   delay?: number
   /** Replaces `storage.setItem` for stores whose storage can take the value itself; rejects when it fails. */
   write?: (value: T, serialized: string) => Promise<void>
+  /** Replaces `storage.getItem` when a reload reads storage again. */
+  readCurrent?: () => Promise<string | null>
 }) {
   const delay = input.delay ?? persistSaveDelay
   const init = input.storage.getItem(input.name)
   const initial = createPersistStoreState(init instanceof Promise ? { async: true } : { raw: init })
   const [persistState, setPersistState] = createSignal(initial.state)
   let timer: ReturnType<typeof setTimeout> | undefined
-  let saves = 0
   let writes: Promise<unknown> = Promise.resolve()
+  let reads = 0
+  let pendingRead: Promise<void> = Promise.resolve()
 
   const stopSave = () => {
     clearTimeout(timer)
@@ -84,7 +87,18 @@ export function persistStore<T extends object>(input: {
       return
     }
 
-    saves++
+    if (effect.type === "read") {
+      // Storage can still hold the value from before this store's own pending writes.
+      pendingRead = writes
+        .then(() => (input.readCurrent ? input.readCurrent() : input.storage.getItem(input.name)))
+        .then(
+          (raw) => dispatch({ type: "read.resolved", attempt: effect.attempt, raw }),
+          () => dispatch({ type: "read.resolved", attempt: effect.attempt, raw: null }),
+        )
+
+      return
+    }
+
     input.sync?.[1](input.name, effect.serialized)
     const failed = () => dispatch({ type: "write.failed", attempted: effect.serialized, fallback: effect.fallback })
 
@@ -112,19 +126,11 @@ export function persistStore<T extends object>(input: {
     dispatch({ type: "flushed", serialized: untrack(() => input.serialize(input.store)) })
   }
 
-  // Reads storage again, as if another window had written it. A read can return the value from before this store's
-  // own save, so it waits for pending writes and is dropped if a save starts meanwhile.
+  // Applies what storage holds now, unless the store has an unsaved edit or is still loading.
   const reload = () => {
-    const started = saves
+    dispatch({ type: "read.requested", attempt: ++reads })
 
-    return writes
-      .then(() => input.storage.getItem(input.name))
-      .then(
-        (raw) => {
-          if (raw && saves === started) dispatch({ type: "remote.received", raw })
-        },
-        () => undefined,
-      )
+    return pendingRead
   }
 
   // SAFETY: Solid's setter overloads are too deep to spread generically; the wrapper only forwards its arguments.
