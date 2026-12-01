@@ -158,6 +158,20 @@ describe("doom loop detector", () => {
       // Rotation does not reset per-signature counters: every signature reached 7 occurrences.
       for (const sig of sigs) expect(state.signatures.get(sig)?.streak).toBe(7)
     })
+
+    it("keeps warning delivery out of A's output hash", () => {
+      const state = DoomLoopDetector.state()
+      const sig = DoomLoopDetector.signature("grep", { pattern: "TODO" })
+      const out = "a.ts:1:TODO\nb.ts:2:TODO\nc.ts:3:TODO"
+      for (let i = 1; i <= 3; i++) {
+        DoomLoopDetector.beforeCall(state, { tool: "grep", sigHash: sig, messageID: `w_${i}` })
+        DoomLoopDetector.recordCompleted(state, { tool: "grep", sigHash: sig, text: out })
+      }
+      DoomLoopDetector.beforeCall(state, { tool: "grep", sigHash: sig, messageID: "w_4" })
+      DoomLoopDetector.recordCompleted(state, { tool: "grep", sigHash: sig, text: out })
+      // Synthetic metadata and the delivery channel are not tool output, so the streak remains 4.
+      expect(state.signatures.get(sig)?.streak).toBe(4)
+    })
   })
 
   describe("signal B", () => {
@@ -355,6 +369,109 @@ describe("doom loop detector", () => {
       // The execution-end sweep must not delete A/C counters.
       expect(state.signatures.get("sig-a")).toEqual({ lastOutputHash: "h", streak: 5 })
       expect(state.failures.get("sig-c")).toEqual({ lastFailureHash: "h", streak: 4 })
+    })
+  })
+
+  describe("short-output cycle detection", () => {
+    const record = (state: State, text: string, index: number) =>
+      DoomLoopDetector.recordCompleted(state, {
+        tool: "shell",
+        sigHash: DoomLoopDetector.signature("shell", { command: `cycle-${index}` }),
+        text,
+      })
+
+    it("detects three complete periods of 0-2 line outputs through period 16", () => {
+      const state = DoomLoopDetector.state()
+      const outputs = ["", "beta\nbravo", "", "beta\nbravo", "", "beta\nbravo"]
+      expect(outputs.map((output, index) => record(state, output, index))).toEqual([
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        DoomLoopDetector.copy.warnCycle,
+      ])
+      expect(state.bStreak).toBe(0)
+      expect(state.failures.size).toBe(0)
+      expect(state.circuitBroken).toBe(false)
+
+      const longPeriod = DoomLoopDetector.state()
+      const warnings = Array.from({ length: 48 }, (_, index) =>
+        record(longPeriod, String.fromCharCode(65 + (index % 16)), index),
+      )
+      expect(warnings.filter((warning) => warning === DoomLoopDetector.copy.warnCycle)).toHaveLength(1)
+      expect(warnings[47]).toBe(DoomLoopDetector.copy.warnCycle)
+    })
+
+    it("rejects repeated single outputs and non-periodic short sequences as cycles", () => {
+      const repeated = DoomLoopDetector.state()
+      const sig = DoomLoopDetector.signature("edit", { filePath: "a.ts" })
+      const repeatedWarnings = Array.from({ length: 8 }, () =>
+        DoomLoopDetector.recordCompleted(repeated, { tool: "edit", sigHash: sig, text: "Edited a.ts" }),
+      )
+      expect(repeatedWarnings.filter((warning) => warning === DoomLoopDetector.copy.warnCycle)).toEqual([])
+      expect(repeatedWarnings[2]).toContain("byte-identical output 3 times")
+      expect(repeated.bStreak).toBe(0)
+      expect(repeated.circuitBroken).toBe(false)
+
+      const nonPeriodic = DoomLoopDetector.state()
+      const outputs = ["a", "b", "a", "c", "b", "a", "d", "c"]
+      expect(outputs.map((output, index) => record(nonPeriodic, output, index))).toEqual(
+        Array.from({ length: outputs.length }, () => undefined),
+      )
+      expect(nonPeriodic.cycleAlerted).toBe(false)
+    })
+
+    it("warns once within a 48-hash window and re-arms after the pattern breaks", () => {
+      const state = DoomLoopDetector.state()
+      const warnings = Array.from({ length: 60 }, (_, index) => record(state, index % 2 === 0 ? "a" : "b", index))
+      expect(warnings.filter((warning) => warning === DoomLoopDetector.copy.warnCycle)).toHaveLength(1)
+      expect(warnings[5]).toBe(DoomLoopDetector.copy.warnCycle)
+      expect(state.cycleWindow).toHaveLength(48)
+      record(state, "break", 60)
+      expect(state.cycleAlerted).toBe(false)
+      expect(Array.from({ length: 6 }, (_, index) => record(state, index % 2 === 0 ? "a" : "b", index + 61))).toEqual([
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        DoomLoopDetector.copy.warnCycle,
+      ])
+    })
+
+    it("clears cycle state on lifecycle resets and across opaque or observable boundaries", () => {
+      const resets = [
+        DoomLoopDetector.userMessage,
+        DoomLoopDetector.compacted,
+        DoomLoopDetector.filesChanged,
+      ] as const
+      for (const reset of resets) {
+        const state = DoomLoopDetector.state()
+        for (let index = 0; index < 5; index++) record(state, index % 2 === 0 ? "a" : "b", index)
+        reset(state)
+        expect(state.cycleWindow).toEqual([])
+        expect(state.cycleAlerted).toBe(false)
+      }
+
+      const interrupts = [
+        (state: State) =>
+          DoomLoopDetector.recordFailed(state, {
+            tool: "shell",
+            sigHash: "failure",
+            errorText: "boom",
+            validation: false,
+          }),
+        (state: State) => DoomLoopDetector.recordUnobserved(state, "unobserved"),
+        (state: State) => record(state, "one\ntwo\nthree", 99),
+      ]
+      for (const interrupt of interrupts) {
+        const state = DoomLoopDetector.state()
+        for (let index = 0; index < 5; index++) record(state, index % 2 === 0 ? "a" : "b", index)
+        interrupt(state)
+        expect(state.cycleWindow).toEqual([])
+        expect(record(state, "b", 100)).toBeUndefined()
+      }
     })
   })
 
@@ -611,6 +728,58 @@ describe("doom loop detector", () => {
     })
   })
 
+  describe("file content normalization", () => {
+    const file = (uri: string, name = "out.png", mime = "image/png") =>
+      DoomLoopDetector.outputText([{ type: "file", uri, mime, name }])
+
+    it("uses the full uri and mime for attachment identity while ignoring returned names", () => {
+      expect(file("file://same", "a.png")).toBe(file("file://same", "b.png"))
+      expect(file("file://same", "a.png", "image/png")).not.toBe(file("file://same", "a.png", "image/jpeg"))
+      expect(file(`data:${"a".repeat(1000)}x${"b".repeat(1000)}`)).not.toBe(
+        file(`data:${"a".repeat(1000)}y${"b".repeat(1000)}`),
+      )
+
+      const state = DoomLoopDetector.state()
+      const sig = DoomLoopDetector.signature("read", { filePath: "assets" })
+      const warnings = Array.from({ length: 3 }, (_, index) =>
+        DoomLoopDetector.recordCompleted(state, {
+          tool: "read",
+          sigHash: sig,
+          text: file("file://same", `out-${index}.png`),
+        }),
+      )
+      expect(warnings[2]).toContain("byte-identical output 3 times")
+      DoomLoopDetector.recordCompleted(state, { tool: "read", sigHash: sig, text: file("file://changed") })
+      expect(state.signatures.get(sig)?.streak).toBe(1)
+    })
+
+    it("counts changed attachment markers as novel B lines", () => {
+      const state = DoomLoopDetector.state()
+      const sig = DoomLoopDetector.signature("read", { filePath: "assets" })
+      const out = (a: string, b: string) =>
+        DoomLoopDetector.outputText([
+          { type: "file", uri: a, mime: "image/png" },
+          { type: "file", uri: b, mime: "image/png" },
+          { type: "text", text: "rendered" },
+        ])
+      DoomLoopDetector.recordCompleted(state, { tool: "read", sigHash: sig, text: out("file://a1", "file://b1") })
+      DoomLoopDetector.recordCompleted(state, { tool: "read", sigHash: sig, text: out("file://a1", "file://b1") })
+      expect(state.bStreak).toBe(1)
+      DoomLoopDetector.recordCompleted(state, { tool: "read", sigHash: sig, text: out("file://a2", "file://b2") })
+      expect(state.bStreak).toBe(0)
+      expect([...state.lines.set].filter((line) => line.startsWith("[file:"))).toHaveLength(4)
+    })
+  })
+
+  describe("warning signal classification", () => {
+    it("classifies combined warnings and retains the unknown fallback", () => {
+      const a = DoomLoopDetector.copy.warnA("grep", 3)
+      expect(DoomLoopDetector.warningSignal("grep", `${a}\n\n${DoomLoopDetector.copy.warnB3}`)).toBe("a+b")
+      expect(DoomLoopDetector.warningSignal("grep", `${a}\n\n${DoomLoopDetector.copy.warnCycle}`)).toBe("a+cycle")
+      expect(DoomLoopDetector.warningSignal("grep", "unrecognized warning combination")).toBe("a+b")
+    })
+  })
+
   describe("hashing and resource strings", () => {
     it("signatures are wildcard-safe 16-char hex of canonical JSON", () => {
       const a = DoomLoopDetector.signature("shell", { command: "ls", flag: true })
@@ -618,6 +787,25 @@ describe("doom loop detector", () => {
       expect(a).toBe(b)
       expect(a).toMatch(/^[0-9a-f]{16}$/)
       expect(DoomLoopDetector.signature("shell", { command: "ls -la" })).not.toBe(a)
+    })
+
+    it("ignores shell description wording without merging different commands", () => {
+      const state = DoomLoopDetector.state()
+      const first = { command: "git status", description: "Check the working tree" }
+      const second = { command: "git status", description: "Inspect repository state" }
+      expect(DoomLoopDetector.signature("shell", first)).toBe(DoomLoopDetector.signature("shell", second))
+      expect(DoomLoopDetector.signature("shell", first)).not.toBe(
+        DoomLoopDetector.signature("shell", { ...second, command: "git diff" }),
+      )
+      expect(DoomLoopDetector.signature("grep", first)).not.toBe(DoomLoopDetector.signature("grep", second))
+
+      emit(state, "shell", first, "description_1", { text: "clean" })
+      emit(state, "shell", second, "description_2", { text: "clean" })
+      const third = emit(state, "shell", first, "description_3", { text: "clean" })
+      expect(third.warning).toContain("byte-identical output 3 times")
+      expect(state.signatures.get(DoomLoopDetector.signature("shell", first))?.streak).toBe(3)
+      emit(state, "shell", { ...second, command: "git diff" }, "description_4", { text: "clean" })
+      expect(state.signatures.get(DoomLoopDetector.signature("shell", { command: "git diff" }))?.streak).toBe(1)
     })
 
     it("falls back to stringified output so output-only tools still hash meaningfully", () => {

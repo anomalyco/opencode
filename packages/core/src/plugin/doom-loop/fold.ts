@@ -12,8 +12,10 @@ import { DoomLoopDetector } from "./detector.js"
 //   because a rejected call never reaches execute.after (tool.ts runs before hooks first). The
 //   plugin marks its own rejections (blockedMetadata) and declines/interrupts/input failures carry
 //   non-execution error types; both are skipped here.
-// - Warnings the after hook injected into results persist with them, while live hashes before
-//   injecting; they are stripped so streaks rebuild exactly.
+// - Versions before 0.3 injected warnings into persisted results while hashing before injection;
+//   those legacy warnings are stripped so old history rebuilds the same streaks.
+// - Short-output cycle hashes and their one-shot alert state replay through the same detector entry
+//   points as live calls, so a partial cycle can continue and a sustained one does not remind again.
 //
 // Declared losses: C's failure streaks from before the latest compaction are invisible (miss
 // direction; the streak self-heals within a few calls); B restarts with a rebuilt line store but
@@ -46,7 +48,7 @@ export function fold(state: DoomLoopDetector.SessionState, messages: ReadonlyArr
           UNEXECUTED_ERROR_TYPES.has(part.state.error.type)
         )
           continue
-        // The live C warning rides the persisted error message; strip it so the failure hash
+        // A legacy C warning rides the persisted error message; strip it so the failure hash
         // matches what live accounted. recordFailed excludes argument-validation rejections via
         // the same message prefix the live path matches on.
         const suffix = DoomLoopDetector.injectedFailureSuffix(part.name)
@@ -66,8 +68,8 @@ export function fold(state: DoomLoopDetector.SessionState, messages: ReadonlyArr
         DoomLoopDetector.recordUnobserved(state, sigHash)
         continue
       }
-      // The persisted content carries any injected warning prepended by the live after hook;
-      // strip a leading warning part so the hash matches what live accounted.
+      // Legacy persisted content can carry a warning prepended by the pre-0.3 after hook;
+      // strip a leading warning part so the hash matches what that live path accounted.
       const first = part.state.content[0]
       const content =
         first !== undefined &&

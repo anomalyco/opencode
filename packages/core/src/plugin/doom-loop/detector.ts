@@ -1,7 +1,7 @@
 export * as DoomLoopDetector from "./detector.js"
 
 // Pure doom-loop detection core: no Effect, no opencode imports, portable across hosts.
-// Four detectors:
+// Four permission-backed detectors, plus a soft-only short-output cycle detector:
 // - Signal A: per-signature (tool + canonical input) identical-output streak. Warn 3, block 6.
 // - Signal B: global line-level information novelty. Warn 3/5, surgical block 8 (needs A streak >= 3
 //   as corroboration), circuit breaker 12 (hard stop until the user speaks).
@@ -10,16 +10,21 @@ export * as DoomLoopDetector from "./detector.js"
 //   tool does.
 // - Same-message repeat guard: identical (tool, input) emitted 3 times within one assistant message
 //   asks exactly once (== 3, not >= 3, so later high-tier prompts cannot be starved by it).
+// - Short-output cycle: a bounded recent-hash window detects at least three complete periods of
+//   period >= 2. This is always a soft warning and never feeds B/C or a permission prompt.
 // Thresholds are accounted in after hooks and read in before hooks: "block at N" means the call
 // emitted after the Nth accounting (the N+1th emission) is the one challenged in before.
 
 const A_WARN = 3
+const A_CORROBORATION = 3
 const A_BLOCK = 6
 const B_WARN_LOW = 3
 const B_WARN_HIGH = 5
 const B_BLOCK = 8
 const B_CIRCUIT = 12
 const B_MIN_LINES = 3
+const CYCLE_WINDOW = 48
+const CYCLE_REPEATS = 3
 const C_WARN = 4
 const C_BLOCK = 6
 const GUARD_TRIGGER = 3
@@ -61,7 +66,13 @@ export function canonical(value: unknown): string {
   return `{${body}}`
 }
 
-export const signature = (tool: string, input: unknown) => fnv64(`${tool}:${canonical(input)}`)
+export const signature = (tool: string, input: unknown) => {
+  const normalized =
+    tool === "shell" && typeof input === "object" && input !== null && !Array.isArray(input)
+      ? Object.fromEntries(Object.entries(input).filter(([key]) => key !== "description"))
+      : input
+  return fnv64(`${tool}:${canonical(normalized)}`)
+}
 
 // Volatile tokens (ids, durations, timestamps, plain numbers) collapse to placeholders so that
 // "in 0.03s" and "in 0.05s" normalize to the same line and the same failure identity.
@@ -91,17 +102,68 @@ const stringify = (value: unknown): string => {
   }
 }
 
+// File URIs can be multi-megabyte data URIs. File identity is uri + mime only: the returned name is
+// deliberately ignored so a renamed attachment still counts toward the same A streak. The hash is
+// a BigInt-free 32-bit FNV variant over the full fields: O(n) time, O(1) extra memory, and no
+// head/tail sampling — sampling would collide for same-length URIs that differ only in the middle
+// and produce a false A block. Two lanes with different seeds/primes form a 64-bit identity; as
+// with any hash, collisions remain theoretically possible.
+const FNV32_PRIME = 0x01000193
+const FNV32_ALT_PRIME = 0x85ebca6b
+
+function hashField(hash: number, text: string, prime: number): number {
+  let next = hash ^ text.length
+  next = Math.imul(next, prime)
+  for (let index = 0; index < text.length; index++) {
+    next ^= text.charCodeAt(index)
+    next = Math.imul(next, prime)
+  }
+  return next
+}
+
+function fileHash(uri: string, mime: string | undefined): string {
+  const lane = (seed: number, prime: number) => {
+    let hash = hashField(seed, uri, prime)
+    hash = hashField(hash, mime ?? "", prime)
+    return (hash >>> 0).toString(16).padStart(8, "0")
+  }
+  return lane(0x811c9dc5, FNV32_PRIME) + lane(0x9e3779b9, FNV32_ALT_PRIME)
+}
+
+function fileMarker(uri: string, mime: unknown): string {
+  const hash = fileHash(uri, typeof mime === "string" ? mime : undefined)
+  // Grouped with underscores so normalizeVolatile's /[0-9a-f]{8,}/ rule cannot collapse every
+  // marker to "<id>"; underscore is a word character, so the numeric rule leaves groups intact.
+  return `[file:${hash.replace(/(.{4})(?=.)/g, "$1_")}]`
+}
+
 // Mirrors the runtime content normalization: a tool result carries either string content, content
 // parts, or (for output-only tools) falls back to the stringified machine output. Hashing must use
 // this normalized view so output-only tools do not all hash as one constant empty string.
+// File parts carry no text, so their uri+mime identity is hashed into a bounded marker line.
+// Without it, every file-only result normalizes to "" and different attachments look identical;
+// the hash also keeps a data URI out of the line store. Pure text results are unchanged.
 export function outputText(
-  content: string | ReadonlyArray<{ readonly type: string; readonly text?: string }> | undefined,
+  content:
+    | string
+    | ReadonlyArray<{
+        readonly type: string
+        readonly text?: string
+        readonly uri?: string
+        readonly mime?: string
+        readonly name?: string
+      }>
+    | undefined,
   output?: unknown,
 ): string {
   if (typeof content === "string") return content
   if (content !== undefined && content.length > 0)
     return content
-      .flatMap((item) => (item.type === "text" && typeof item.text === "string" ? [item.text] : []))
+      .flatMap((item) => {
+        if (item.type === "text" && typeof item.text === "string") return [item.text]
+        if (item.type === "file" && typeof item.uri === "string") return [fileMarker(item.uri, item.mime)]
+        return []
+      })
       .join("\n")
   return stringify(output)
 }
@@ -111,6 +173,7 @@ export const copy = {
     `The ${tool} call with these exact arguments has returned byte-identical output ${streak} times in a row. It is not producing new information. Change approach: inspect the actual current state, or ask the user.`,
   warnB3: `Your recent tool calls have produced no new information. Before making another call, write down what new information you expect the next call to reveal.`,
   warnB5: `These repeated calls keep returning nothing new. Choose one: run a falsification check on your current hypothesis, ask the user for the missing input, or conclude based on the evidence you already have.`,
+  warnCycle: `Recent short tool outputs are repeating in a stable alternating/cycle pattern without new information. Change approach: inspect the actual current state, test a different hypothesis, or ask the user.`,
   warnC: (tool: string, streak: number): string =>
     `The ${tool} tool has failed ${streak} times in a row with the same error. Stop retrying it unchanged. Inspect the target or ask the user before trying again.`,
   blockA: (tool: string, streak: number): string =>
@@ -126,25 +189,41 @@ export const copy = {
   unobserved: `This call's progress cannot be observed from the session output (for example a background shell). If you are running it in a loop: write progress to a file and report from it, report the current status directly to the user, or stop and summarize.`,
 } as const
 
-// Resource/save strings are `${tool}:${sigHash}` with a per-signal suffix so an "always" answer on
-// one prompt never silently exempts another signal's prompt for the same signature.
-export const resourceSuffix = { guard: ":repeat", unobserved: ":unobserved", a: "", b: "", c: "" } as const
+// Resource/save strings are `${tool}:${sigHash}` with a per-signal suffix so a new "always" answer
+// on one prompt does not exempt another signal's prompt for the same signature. A keeps the
+// unsuffixed value so approvals saved before signal isolation still apply (and now only cover A);
+// every other signal, including the circuit breaker, appends its own suffix.
+export const resourceSuffix = {
+  guard: ":repeat",
+  unobserved: ":unobserved",
+  a: "",
+  b: ":b",
+  c: ":c",
+  circuit: ":circuit",
+} as const
 
 // Host-specific strings that mark argument-validation rejections (the tool never executed).
 // Kept in one place so a host copy change is a one-line fix; an unmatched message is treated as a
 // real failure (conservative: counts into C rather than silently exempting it).
 export const VALIDATION_PREFIX = "Invalid arguments for tool"
 
-// Texts the live after hook can inject into a persisted result: warnings prepend to a completed
-// result's content and append to a failed call's error message. They fire only at fixed streaks,
-// so the complete set is enumerable. The fold strips them to hash the same text the live path
-// accounted — live hashes before injecting.
+// Versions before 0.3 prepended warnings to completed content and appended them to error messages.
+// Keep recognizing that legacy A=3 text when folding durable history.
 export function injectedWarnings(tool: string): ReadonlyArray<string> {
   const a = copy.warnA(tool, A_WARN)
   return [a, copy.warnB3, copy.warnB5, `${a}\n\n${copy.warnB3}`, `${a}\n\n${copy.warnB5}`]
 }
 
 export const injectedFailureSuffix = (tool: string): string => `\n\n${copy.warnC(tool, C_WARN)}`
+
+export function warningSignal(tool: string, warning: string): "a" | "b" | "c" | "cycle" | "a+b" | "a+cycle" {
+  if (warning === copy.warnC(tool, C_WARN)) return "c"
+  if (warning === copy.warnCycle) return "cycle"
+  if (warning === copy.warnA(tool, A_WARN)) return "a"
+  if (warning === copy.warnB3 || warning === copy.warnB5) return "b"
+  if (warning === `${copy.warnA(tool, A_WARN)}\n\n${copy.warnCycle}`) return "a+cycle"
+  return "a+b"
+}
 
 // Marker the plugin attaches to Tool.Errors raised by its before hook. It persists on the error
 // part (runner failTool -> Tool.Failed metadata), letting the fold tell a blocked call — never
@@ -177,6 +256,8 @@ export interface SessionState {
   signatures: Map<string, SignatureEntry>
   lines: { set: Set<string>; order: string[] }
   bStreak: number
+  cycleWindow: string[]
+  cycleAlerted: boolean
   failures: Map<string, FailureEntry>
   // Only the current message's bucket is retained; a new messageID drops the old one.
   emitted: { messageID: string; counts: Map<string, number> }
@@ -190,6 +271,8 @@ export function state(): SessionState {
     signatures: new Map(),
     lines: { set: new Set(), order: [] },
     bStreak: 0,
+    cycleWindow: [],
+    cycleAlerted: false,
     failures: new Map(),
     emitted: { messageID: "", counts: new Map() },
     unobserved: new Map(),
@@ -219,7 +302,7 @@ export function beforeCall(current: SessionState, call: Call): Verdict {
   if (emitted === GUARD_TRIGGER) {
     const entry = current.signatures.get(call.sigHash)
     const message =
-      entry !== undefined && entry.streak >= A_WARN
+      entry !== undefined && entry.streak >= A_CORROBORATION
         ? copy.guardMerged(emitted, call.tool, entry.streak)
         : copy.guard(emitted, call.tool)
     return { kind: "assert", signal: "guard", message }
@@ -233,7 +316,7 @@ export function beforeCall(current: SessionState, call: Call): Verdict {
   if (entry !== undefined && entry.streak >= A_BLOCK) {
     return { kind: "assert", signal: "a", message: copy.blockA(call.tool, entry.streak) }
   }
-  if (current.bStreak >= B_BLOCK && entry !== undefined && entry.streak >= A_WARN) {
+  if (current.bStreak >= B_BLOCK && entry !== undefined && entry.streak >= A_CORROBORATION) {
     return { kind: "assert", signal: "b", message: copy.blockB }
   }
   const failure = current.failures.get(call.sigHash)
@@ -262,9 +345,37 @@ function lruSet<V>(map: Map<string, V>, key: string, value: V) {
   if (oldest !== undefined) map.delete(oldest)
 }
 
+function clearCycle(current: SessionState) {
+  current.cycleWindow = []
+  current.cycleAlerted = false
+}
+
+function recordCycle(current: SessionState, outputHash: string): string | undefined {
+  current.cycleWindow.push(outputHash)
+  if (current.cycleWindow.length > CYCLE_WINDOW) current.cycleWindow.splice(0, current.cycleWindow.length - CYCLE_WINDOW)
+
+  for (let period = 2; period * CYCLE_REPEATS <= current.cycleWindow.length; period++) {
+    const start = current.cycleWindow.length - period * CYCLE_REPEATS
+    const cycle = current.cycleWindow.slice(start, start + period)
+    // A single repeated receipt is A's dimension, not an alternating cycle.
+    if (new Set(cycle).size < 2) continue
+    const stable = current.cycleWindow
+      .slice(start)
+      .every((hash, index) => hash === cycle[index % period])
+    if (!stable) continue
+    if (current.cycleAlerted) return undefined
+    current.cycleAlerted = true
+    return copy.warnCycle
+  }
+  // A broken suffix re-arms detection without discarding recent hashes needed by the next cycle.
+  current.cycleAlerted = false
+  return undefined
+}
+
 // Accounts a successful call into A and B. Error events never reach this function: failures feed
 // signal C only, so a run of failed calls cannot masquerade as a run of identical empty outputs.
-// Returns warning text to append to the model-visible output, if any.
+// Short outputs also feed the independent soft-only cycle detector. Returns warning text for the
+// plugin to deliver as a synthetic message, if any.
 export function recordCompleted(current: SessionState, call: Completed): string | undefined {
   // Only a success of the same signature proves the retry loop is over.
   current.failures.delete(call.sigHash)
@@ -282,25 +393,31 @@ export function recordCompleted(current: SessionState, call: Completed): string 
 
   const lines = contentLines(call.text)
   // Outputs shorter than 3 lines are exempt from B: one-line receipts (edit/write) never streak.
-  if (lines.length >= B_MIN_LINES) {
-    // Novelty counts distinct lines: one new line repeated k times inside a single output is still
-    // one new fact and must not inflate the count. The ratio keeps the total line count as its
-    // denominator — "1 new line out of 4" is a decorator variant, not productivity.
-    const distinct = [...new Set(lines)]
-    let novel = 0
-    for (const line of distinct) {
-      if (!current.lines.set.has(line)) novel++
-    }
-    const productive = novel >= 2 || novel / lines.length >= 0.5
-    if (productive) {
-      current.bStreak = 0
-    } else {
-      current.bStreak++
-      if (current.bStreak === B_WARN_LOW) warnings.push(copy.warnB3)
-      if (current.bStreak === B_WARN_HIGH) warnings.push(copy.warnB5)
-    }
-    for (const line of distinct) addLine(current, line)
+  // They alone feed the soft-only cycle window; longer observable output breaks that window.
+  if (lines.length < B_MIN_LINES) {
+    const warning = recordCycle(current, outputHash)
+    if (warning !== undefined) warnings.push(warning)
+    return warnings.length === 0 ? undefined : warnings.join("\n\n")
   }
+
+  clearCycle(current)
+  // Novelty counts distinct lines: one new line repeated k times inside a single output is still
+  // one new fact and must not inflate the count. The ratio keeps the total line count as its
+  // denominator — "1 new line out of 4" is a decorator variant, not productivity.
+  const distinct = [...new Set(lines)]
+  let novel = 0
+  for (const line of distinct) {
+    if (!current.lines.set.has(line)) novel++
+  }
+  const productive = novel >= 2 || novel / lines.length >= 0.5
+  if (productive) {
+    current.bStreak = 0
+  } else {
+    current.bStreak++
+    if (current.bStreak === B_WARN_LOW) warnings.push(copy.warnB3)
+    if (current.bStreak === B_WARN_HIGH) warnings.push(copy.warnB5)
+  }
+  for (const line of distinct) addLine(current, line)
   return warnings.length === 0 ? undefined : warnings.join("\n\n")
 }
 
@@ -329,6 +446,7 @@ export interface Failed {
 // unrelated call of that tool. A different error means progress and resets the streak. Interleaved
 // successes of other tools deliberately do not reset it.
 export function recordFailed(current: SessionState, call: Failed): string | undefined {
+  clearCycle(current)
   if (call.validation) return undefined
   const failureHash = fnv64(normalizeVolatile(call.errorText))
   const previous = current.failures.get(call.sigHash)
@@ -341,36 +459,40 @@ export function recordFailed(current: SessionState, call: Failed): string | unde
   return undefined
 }
 
-// Unobserved layer (background shell, question): A/B/C abstain; only the accounting for the
-// one-time high-tier prompt happens here.
+// Unobserved layer (background shell, question): A/B/C and cycle detection do not count the call.
+// Its opaque boundary breaks the recent cycle window; only the one-time high-tier prompt accrues.
 export function recordUnobserved(current: SessionState, sigHash: string) {
+  clearCycle(current)
   lruSet(current.unobserved, sigHash, (current.unobserved.get(sigHash) ?? 0) + 1)
 }
 
 // Context discontinuity (compaction): A's per-signature streaks reset but keep their output hashes,
-// B's line store and streak reset. C intentionally survives: failure equivalence does not depend on
-// context content.
+// B's line store/streak and the recent cycle window reset. C intentionally survives: failure
+// equivalence does not depend on context content.
 export function compacted(current: SessionState) {
   for (const entry of current.signatures.values()) entry.streak = 0
   current.lines.set.clear()
   current.lines.order = []
   current.bStreak = 0
+  clearCycle(current)
 }
 
-// User message: the circuit breaker's defined escape hatch and the per-turn scope boundary. B and
-// the breaker reset, and A/C counters reset too — a new user turn opens a fresh observation window,
+// User message: the circuit breaker's defined escape hatch and the per-turn scope boundary. B, the
+// recent cycle window, and the breaker reset, and A/C counters reset too — a new user turn opens a fresh observation window,
 // so a periodic legitimate re-check cannot accumulate into a block over days. A real loop
 // re-accumulates within seconds after an interrupt, so detection is preserved.
 export function userMessage(current: SessionState) {
   current.signatures.clear()
   current.failures.clear()
   current.bStreak = 0
+  clearCycle(current)
   current.circuitBroken = false
 }
 
-// Files actually changed on disk: the world-observable escape for B.
+// Files actually changed on disk: the world-observable escape for B and short-output cycles.
 export function filesChanged(current: SessionState) {
   current.bStreak = 0
+  clearCycle(current)
 }
 
 // Execution-end sweep (memory bound): tighten the line store of the session that just finished.

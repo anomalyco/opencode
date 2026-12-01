@@ -4,21 +4,24 @@ import { Model } from "@opencode/core/model"
 import { DoomLoopPlugin } from "@opencode/core/plugin/doom-loop"
 import { DoomLoopDetector } from "@opencode/core/plugin/doom-loop/detector"
 import { DoomLoopFold } from "@opencode/core/plugin/doom-loop/fold"
+import { Location } from "@opencode/core/location"
 import { Permission } from "@opencode/core/permission"
+import { Project } from "@opencode/core/project"
 import { Provider } from "@opencode/core/provider"
-import { RelativePath } from "@opencode/core/schema"
+import { AbsolutePath, RelativePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { SessionMessage } from "@opencode/core/session/message"
 import { toSessionError } from "@opencode/core/session/to-session-error"
 import type { AssertInput } from "@opencode/plugin/permission"
+import type { PermissionEvaluation } from "@opencode/plugin/effect/permission"
 import type { ToolHooks } from "@opencode/plugin/effect/tool"
 import { Event } from "@opencode/schema/event"
 import { Money } from "@opencode/schema/money"
 import { Shell } from "@opencode/schema/shell"
 import { Tool } from "@opencode/schema/tool"
-import { Cause, DateTime, Effect, Exit, Option, Queue, Stream } from "effect"
+import { Cause, DateTime, Effect, Exit, Logger, Option, Queue, Stream } from "effect"
 import type { Schema } from "effect"
 import { it } from "../lib/effect"
 import { host } from "./host"
@@ -28,7 +31,9 @@ const agent = Agent.ID.make("build")
 
 type BeforeHook = (input: ToolHooks["execute.before"]) => Effect.Effect<void, Tool.Error>
 type AfterHook = (input: ToolHooks["execute.after"]) => Effect.Effect<void>
+type EvaluateHook = (input: PermissionEvaluation) => Effect.Effect<void>
 type Outcome = (input: AssertInput) => Effect.Effect<void, Tool.Error>
+type SyntheticInput = Parameters<ReturnType<typeof host>["session"]["synthetic"]>[0]
 
 type Published =
   | SessionEvent.Deleted
@@ -38,14 +43,24 @@ type Published =
   | SessionEvent.Execution.Succeeded
   | SessionEvent.Execution.Failed
   | SessionEvent.Execution.Interrupted
+  | Event.Payload<typeof Permission.Event.Asked>
+  | Event.Payload<typeof Permission.Event.Replied>
+
+interface CapturedLog {
+  readonly level: string
+  readonly message: ReadonlyArray<unknown>
+}
 
 interface Harness {
   readonly before: BeforeHook
   readonly after: AfterHook
+  readonly evaluate: EvaluateHook
   readonly asserted: AssertInput[]
+  readonly synthetics: SyntheticInput[]
   readonly interrupts: () => number
   readonly setOutcome: (outcome: Outcome) => void
   readonly publish: (event: Published) => Effect.Effect<void, Error>
+  readonly logs: ReadonlyArray<CapturedLog>
 }
 
 interface HarnessOptions {
@@ -59,65 +74,146 @@ interface HarnessOptions {
   readonly storage?: Map<string, Schema.Json>
   /** Factory-injected session cap (no global seam). */
   readonly maxTrackedSessions?: number
+  readonly permissions?: Permission.Ruleset
+  readonly sessionPermissions?: Permission.Ruleset
+  readonly projectID?: Project.ID
+  readonly syntheticFails?: boolean
+  readonly storageFails?: boolean
+  readonly approvalWriteFails?: boolean
+  readonly agentFails?: boolean
+  readonly sessionFails?: boolean
 }
 
 /** Boots the plugin against stubbed domains and returns its registered hooks plus spies. */
 const run = Effect.fnUntraced(function* (options?: HarnessOptions) {
   const base = host()
   const kv = options?.storage ?? new Map<string, Schema.Json>()
+  const location = new Location.Info({
+    directory: AbsolutePath.make("/workspace"),
+    project: {
+      id: options?.projectID ?? Project.ID.global,
+      directory: AbsolutePath.make("/workspace"),
+      canonical: AbsolutePath.make("/workspace"),
+    },
+  })
+  const defaultAgent = Agent.Info.default(agent)
   let beforeHook: BeforeHook | undefined
   let afterHook: AfterHook | undefined
+  let evaluateHook: EvaluateHook | undefined
   const asserted: AssertInput[] = []
+  const synthetics: SyntheticInput[] = []
   const outcome: { current: Outcome } = { current: () => Effect.void }
+  const logs: CapturedLog[] = []
+  const logger = Logger.make(({ logLevel, message }) => {
+    logs.push({ level: logLevel, message: Array.isArray(message) ? message : [message] })
+  })
+  const observe = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.withLogger(effect, logger)
   let interrupts = 0
   const queue = yield* Queue.unbounded<Published>()
-  yield* DoomLoopPlugin.makePlugin({ maxTrackedSessions: options?.maxTrackedSessions }).effect(
-    host({
-      permission: {
-        ...base.permission,
-        assert: (input) => {
-          asserted.push(input)
-          return outcome.current(input)
+  yield* observe(
+    DoomLoopPlugin.makePlugin({ maxTrackedSessions: options?.maxTrackedSessions }).effect(
+      host({
+        location,
+        agent: {
+          ...base.agent,
+          get: () =>
+            options?.agentFails === true
+              ? Effect.die(new Error("agent read failed"))
+              : Effect.succeed({
+                  location,
+                  data: {
+                    ...defaultAgent,
+                    permissions: options?.permissions ?? defaultAgent.permissions,
+                  },
+                }),
         },
-      },
-      tool: {
-        ...base.tool,
-        hook: (name, callback) => {
-          if (name === "execute.before") {
-            // Hook names and callbacks are correlated, but TypeScript does not narrow this generic registration API.
-            // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion
-            beforeHook = callback as unknown as BeforeHook
-          }
-          if (name === "execute.after") {
-            // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion
-            afterHook = callback as unknown as AfterHook
-          }
-          return Effect.succeed({ dispose: Effect.void })
+        permission: {
+          ...base.permission,
+          hook: (name, callback) => {
+            if (name === "evaluate") {
+              // Hook names and callbacks are correlated, but TypeScript does not narrow this generic registration API.
+              // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion
+              evaluateHook = callback as unknown as EvaluateHook
+            }
+            return Effect.succeed({ dispose: Effect.void })
+          },
+          assert: (input) => {
+            asserted.push(input)
+            return outcome.current(input)
+          },
         },
-      },
-      event: {
-        subscribe: () => Stream.fromQueue(queue),
-      },
-      storage: {
-        get: (key) => Effect.succeed(kv.get(key)),
-        set: (key, value) => Effect.sync(() => void kv.set(key, value)),
-        remove: (key) => Effect.sync(() => void kv.delete(key)),
-        scan: () => Effect.die("unused storage.scan"),
-      },
-      session: {
-        interrupt: () =>
-          Effect.sync(() => {
-            interrupts++
-            return { interrupted: true }
-          }),
-        context: (input) =>
-          options?.contextFails === true
-            ? Effect.die(new Error("history read failed"))
-            : Effect.succeed(options?.histories?.[input.sessionID] ?? options?.history ?? []),
-      },
-    }),
+        tool: {
+          ...base.tool,
+          hook: (name, callback) => {
+            if (name === "execute.before") {
+              // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion
+              beforeHook = callback as unknown as BeforeHook
+            }
+            if (name === "execute.after") {
+              // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion
+              afterHook = callback as unknown as AfterHook
+            }
+            return Effect.succeed({ dispose: Effect.void })
+          },
+        },
+        event: {
+          subscribe: () => Stream.fromQueue(queue),
+        },
+        storage: {
+          get: (key) =>
+            options?.storageFails === true
+              ? Effect.die(new Error("storage read failed"))
+              : Effect.succeed(kv.get(key)),
+          set: (key, value) =>
+            options?.approvalWriteFails === true && key.startsWith("approval:")
+              ? Effect.die(new Error("approval write failed"))
+              : Effect.sync(() => void kv.set(key, value)),
+          remove: (key) => Effect.sync(() => void kv.delete(key)),
+          scan: () => Effect.die("unused storage.scan"),
+        },
+        session: {
+          get: (input) =>
+            options?.sessionFails === true
+              ? Effect.die(new Error("session permission read failed"))
+              : Effect.succeed(
+                  Session.Info.make({
+                    id: input.sessionID,
+                    projectID: location.project.id,
+                    cost: Money.USD.make(0),
+                    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+                    time: { created: DateTime.makeUnsafe(0), updated: DateTime.makeUnsafe(0) },
+                    location: { directory: AbsolutePath.make("/workspace") },
+                    permissions: options?.sessionPermissions,
+                  }),
+                ),
+          synthetic: (input) => {
+            synthetics.push(input)
+            if (options?.syntheticFails === true) return Effect.die(new Error("synthetic delivery failed"))
+            return Effect.succeed(
+              SessionInbox.Synthetic.make({
+                id: SessionMessage.ID.make(`msg_synthetic_${synthetics.length}`),
+                sessionID: input.sessionID,
+                time: { created: DateTime.makeUnsafe(0) },
+                type: "synthetic",
+                payload: { text: input.text, description: input.description, metadata: input.metadata },
+                delivery: input.delivery ?? "queue",
+              }),
+            )
+          },
+          interrupt: () =>
+            Effect.sync(() => {
+              interrupts++
+              return { interrupted: true }
+            }),
+          context: (input) =>
+            options?.contextFails === true
+              ? Effect.die(new Error("history read failed"))
+              : Effect.succeed(options?.histories?.[input.sessionID] ?? options?.history ?? []),
+        },
+      }),
+    ),
   )
-  if (!beforeHook || !afterHook) return yield* Effect.die("doom loop plugin did not register tool hooks")
+  if (!beforeHook || !afterHook || !evaluateHook) return yield* Effect.die("doom loop plugin did not register hooks")
   const publish = (event: Published) =>
     Effect.gen(function* () {
       yield* Queue.offer(queue, event)
@@ -125,14 +221,17 @@ const run = Effect.fnUntraced(function* (options?: HarnessOptions) {
       yield* drained(queue)
     })
   return {
-    before: beforeHook,
-    after: afterHook,
+    before: (input) => observe(beforeHook!(input)),
+    after: (input) => observe(afterHook!(input)),
+    evaluate: (input) => observe(evaluateHook!(input)),
     asserted,
+    synthetics,
     interrupts: () => interrupts,
     setOutcome: (next: Outcome) => {
       outcome.current = next
     },
     publish,
+    logs,
   } satisfies Harness
 })
 
@@ -220,6 +319,42 @@ const sessionDeleted = (id: Session.ID): SessionEvent.Deleted => ({
   data: { sessionID: id },
 })
 
+const evaluation = (resource: string, overrides?: Partial<PermissionEvaluation>): PermissionEvaluation => ({
+  sessionID,
+  agent,
+  action: "doom_loop",
+  resources: [resource],
+  effect: "allow",
+  ...overrides,
+})
+
+const permissionAsked = (
+  requestID: string,
+  resources: ReadonlyArray<string>,
+  metadata: Record<string, unknown> | undefined = { source: "opencode-doom-loop-detector" },
+): Event.Payload<typeof Permission.Event.Asked> => ({
+  id: Event.ID.create(),
+  created: 0,
+  type: "permission.asked",
+  data: { id: Permission.ID.make(requestID), sessionID, action: "doom_loop", resources, metadata },
+})
+
+const permissionReplied = (
+  requestID: string,
+  reply: Permission.Reply,
+): Event.Payload<typeof Permission.Event.Replied> => ({
+  id: Event.ID.create(),
+  created: 1,
+  type: "permission.replied",
+  data: { requestID: Permission.ID.make(requestID), sessionID, reply },
+})
+
+const recordReply = (h: Harness, requestID: string, resources: ReadonlyArray<string>, reply: Permission.Reply) =>
+  Effect.gen(function* () {
+    yield* h.publish(permissionAsked(requestID, resources))
+    yield* h.publish(permissionReplied(requestID, reply))
+  })
+
 // History fixtures: what SessionHistory.load("latest") would hand a restarted process.
 const foldedAt = DateTime.makeUnsafe(0)
 const foldedModel = { id: Model.ID.make("model"), providerID: Provider.ID.make("provider") }
@@ -250,7 +385,7 @@ const foldedCall = (
       state: SessionMessage.ToolStateCompleted.make({
         status: "completed",
         input,
-        // A warning injected by the live after hook persists as a leading text part.
+        // Legacy plugin versions injected warnings as a leading text part.
         content:
           warning === undefined
             ? [{ type: "text" as const, text: output }]
@@ -326,11 +461,6 @@ const lineTag = (i: number) =>
 const text = (value: string): Tool.Result => ({ content: [{ type: "text", text: value }] })
 
 const findToolError = (exit: Exit.Exit<void, Tool.Error>) => Option.getOrUndefined(Exit.findErrorOption(exit))
-
-const appendedText = (event: ToolHooks["execute.after"]): string => {
-  if (event.status !== "completed" || !Array.isArray(event.result.content)) return ""
-  return event.result.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
-}
 
 const settle = (predicate: () => boolean, remaining = 1000): Effect.Effect<void, Error> =>
   Effect.gen(function* () {
@@ -472,39 +602,133 @@ describe("doom loop plugin", () => {
     }),
   )
 
-  it.effect("prepends the A warning to result.content without disturbing the original content", () =>
+  it.effect("raises default doom_loop allows to ask while preserving explicit rules", () =>
     Effect.gen(function* () {
       const h = yield* run()
-      const input = { pattern: "TODO", path: "src" }
-      const out = "src/a.ts:1:TODO\nsrc/b.ts:2:TODO\nsrc/c.ts:3:TODO"
-      yield* emit(h, "grep", input, "app_1", text(out))
-      yield* emit(h, "grep", input, "app_2", text(out))
-      const third = completedEvent("grep", input, "app_3", text(out))
-      yield* h.before(beforeEvent("grep", input, "app_3"))
-      yield* h.after(third)
-      expect(appendedText(third)).toContain("byte-identical output 3 times")
-      if (third.status !== "completed") return yield* Effect.die("unreachable")
-      const content = third.result.content
-      if (!Array.isArray(content)) return yield* Effect.die("unreachable")
-      // The warning leads the content: the runner's ToolOutput.truncate keeps the head of
-      // oversized outputs, so a tail warning would be cut on huge outputs.
-      if (content[0]?.type !== "text") return yield* Effect.die("unreachable")
-      expect(content[0].text).toContain("byte-identical output 3 times")
-      expect(content[1]).toEqual({ type: "text", text: out })
-      // Hashing happened before the prepend: the 4th identical emission is accounted as
-      // streak 4, so A does not warn a second time.
-      const fourth = completedEvent("grep", input, "app_4", text(out))
-      yield* h.before(beforeEvent("grep", input, "app_4"))
-      yield* h.after(fourth)
-      expect(appendedText(fourth)).not.toContain("byte-identical")
+      const doom = evaluation("shell:abc")
+      yield* h.evaluate(doom)
+      expect(doom.effect).toBe("ask")
+      const other = evaluation("src/a.ts", { action: "read" })
+      yield* h.evaluate(other)
+      expect(other.effect).toBe("allow")
+      const denied = evaluation("shell:abc", { effect: "deny" })
+      yield* h.evaluate(denied)
+      expect(denied.effect).toBe("deny")
+
+      const agentAllowed = yield* run({
+        permissions: [
+          { action: "*", resource: "*", effect: "allow" },
+          { action: "doom_loop", resource: "shell:*", effect: "allow" },
+        ],
+      })
+      const allowed = evaluation("shell:abc")
+      yield* agentAllowed.evaluate(allowed)
+      expect(allowed.effect).toBe("allow")
+      const uncovered = evaluation("grep:def")
+      yield* agentAllowed.evaluate(uncovered)
+      expect(uncovered.effect).toBe("ask")
+
+      const sessionAllowed = yield* run({
+        sessionPermissions: [{ action: "doom_loop", resource: "shell:*", effect: "allow" }],
+      })
+      const session = evaluation("shell:session")
+      yield* sessionAllowed.evaluate(session)
+      expect(session.effect).toBe("allow")
     }),
   )
 
-  it.effect("appends the C warning to the error message of a failed call", () =>
+  it.effect("persists Always per project and ignores once and reject replies", () =>
+    Effect.gen(function* () {
+      const storage = new Map<string, Schema.Json>()
+      const projectID = Project.ID.make("prj_doom_a")
+      const h = yield* run({ storage, projectID })
+      yield* recordReply(h, "per_once", ["shell:once"], "once")
+      yield* recordReply(h, "per_reject", ["shell:reject"], "reject")
+      yield* recordReply(h, "per_always", ["shell:persisted"], "always")
+      expect(storage.get(`approval:${projectID}:shell:persisted`)).toBe(true)
+      expect([...storage.keys()].filter((key) => key.includes(":shell:once") || key.includes(":shell:reject"))).toEqual([])
+
+      const restarted = yield* run({ storage, projectID })
+      const approved = evaluation("shell:persisted")
+      yield* restarted.evaluate(approved)
+      expect(approved.effect).toBe("allow")
+      for (const resource of ["shell:once", "shell:reject"]) {
+        const event = evaluation(resource)
+        yield* restarted.evaluate(event)
+        expect(event.effect).toBe("ask")
+      }
+      const otherProject = yield* run({ storage, projectID: Project.ID.make("prj_doom_b") })
+      const isolated = evaluation("shell:persisted")
+      yield* otherProject.evaluate(isolated)
+      expect(isolated.effect).toBe("ask")
+    }),
+  )
+
+  it.effect("isolates Always approvals by signal and tracks only this plugin's requests", () =>
+    Effect.gen(function* () {
+      const sig = "0123456789abcdef"
+      const resources = [`shell:${sig}`, `shell:${sig}:b`, `shell:${sig}:c`, `shell:${sig}:circuit`]
+      for (let approvedIndex = 0; approvedIndex < resources.length; approvedIndex++) {
+        const h = yield* run()
+        yield* recordReply(h, `per_signal_${approvedIndex}`, [resources[approvedIndex]!], "always")
+        for (let resourceIndex = 0; resourceIndex < resources.length; resourceIndex++) {
+          const event = evaluation(resources[resourceIndex]!)
+          yield* h.evaluate(event)
+          expect(event.effect).toBe(resourceIndex === approvedIndex ? "allow" : "ask")
+        }
+      }
+
+      const storage = new Map<string, Schema.Json>()
+      const h = yield* run({ storage })
+      yield* h.publish(permissionAsked("per_foreign", ["shell:foreign"], { source: "another-plugin" }))
+      yield* h.publish(permissionReplied("per_foreign", "always"))
+      expect([...storage.keys()].filter((key) => key.startsWith("approval:"))).toEqual([])
+    }),
+  )
+
+  it.effect("delivers A warnings as synthetic messages without changing tool results", () =>
+    Effect.gen(function* () {
+      const h = yield* run()
+      const input = { pattern: "TODO", path: "src" }
+      const out = "same output"
+      yield* emit(h, "grep", input, "soft_a_1", text(out))
+      yield* emit(h, "grep", input, "soft_a_2", text(out))
+      expect(h.synthetics).toHaveLength(0)
+      const result = text(out)
+      const third = completedEvent("grep", input, "soft_a_3", result)
+      yield* h.before(beforeEvent("grep", input, "soft_a_3"))
+      yield* h.after(third)
+      expect(third).toMatchObject({ status: "completed", result })
+      expect(h.synthetics).toHaveLength(1)
+      expect(h.synthetics[0]).toMatchObject({
+        sessionID,
+        description: "Doom-loop detector warning: signal a",
+        metadata: { source: "opencode-doom-loop-detector", signal: "a" },
+        delivery: "steer",
+        resume: false,
+      })
+      expect(h.synthetics[0]?.text).toContain("automated warning from the opencode-doom-loop-detector plugin")
+      expect(h.synthetics[0]?.text).toContain("byte-identical output 3 times")
+      const delivered = h.logs.find((log) => log.message[0] === "doom loop synthetic warning delivered")
+      expect(delivered?.level).toBe("Info")
+      expect(delivered?.message[1]).toEqual({
+        sessionID,
+        tool: "grep",
+        signal: "a",
+        sigHash: DoomLoopDetector.signature("grep", input),
+      })
+      expect(JSON.stringify(h.logs)).not.toContain(out)
+      yield* emit(h, "grep", input, "soft_a_4", text(out))
+      expect(h.synthetics).toHaveLength(1)
+    }),
+  )
+
+  it.effect("delivers C warnings synthetically without changing the error", () =>
     Effect.gen(function* () {
       const h = yield* run()
       const input = { filePath: "a.ts", oldString: "x" }
-      const failure = () => new Tool.Error({ message: "String not found in document" })
+      const message = "String not found in document"
+      const failure = () => new Tool.Error({ message })
       for (let i = 1; i <= 3; i++) {
         yield* Effect.exit(h.before(beforeEvent("edit", input, `err_${i}`)))
         yield* h.after(errorEvent("edit", input, `err_${i}`, failure()))
@@ -512,10 +736,68 @@ describe("doom loop plugin", () => {
       const event = errorEvent("edit", input, "err_4", failure())
       yield* h.before(beforeEvent("edit", input, "err_4"))
       yield* h.after(event)
-      expect(event.error.message.startsWith("String not found in document")).toBe(true)
-      expect(event.error.message).toContain("failed 4 times in a row")
-      // C's warn tier is text-only: no permission ask has happened yet.
+      expect(event.error.message).toBe(message)
+      expect(h.synthetics).toHaveLength(1)
+      expect(h.synthetics[0]).toMatchObject({
+        description: "Doom-loop detector warning: signal c",
+        metadata: { source: "opencode-doom-loop-detector", signal: "c" },
+        delivery: "steer",
+        resume: false,
+      })
+      expect(h.synthetics[0]?.text).toContain("failed 4 times in a row")
       expect(h.asserted).toEqual([])
+      expect(JSON.stringify(h.logs)).not.toContain(message)
+    }),
+  )
+
+  it.effect("logs synthetic delivery failures without failing the hook or changing the result", () =>
+    Effect.gen(function* () {
+      const h = yield* run({ syntheticFails: true })
+      const input = { pattern: "delivery-secret" }
+      const result = text("private tool output")
+      yield* emit(h, "grep", input, "delivery_1", result)
+      yield* emit(h, "grep", input, "delivery_2", result)
+      const third = completedEvent("grep", input, "delivery_3", result)
+      yield* h.before(beforeEvent("grep", input, "delivery_3"))
+      const exit = yield* Effect.exit(h.after(third))
+      expect(Exit.isSuccess(exit)).toBe(true)
+      expect(third).toMatchObject({ status: "completed", result })
+      expect(h.synthetics).toHaveLength(1)
+      const failed = h.logs.find((log) => log.message[0] === "doom loop synthetic warning delivery failed")
+      expect(failed?.level).toBe("Warn")
+      expect(failed?.message[1]).toMatchObject({
+        sessionID,
+        tool: "grep",
+        signal: "a",
+        sigHash: DoomLoopDetector.signature("grep", input),
+      })
+      expect(JSON.stringify(h.logs)).not.toContain("delivery-secret")
+      expect(JSON.stringify(h.logs)).not.toContain("private tool output")
+      expect(JSON.stringify(h.logs)).not.toContain("byte-identical")
+    }),
+  )
+
+  it.effect("delivers short-output cycles as one soft-only synthetic warning", () =>
+    Effect.gen(function* () {
+      const h = yield* run()
+      for (let i = 1; i <= 16; i++) {
+        const input = { command: `cycle-command-${i}`, description: `changing description ${i}` }
+        const result = text(i % 2 === 1 ? "cycle-alpha" : "cycle-beta\nsecond line")
+        const event = completedEvent("shell", input, `cycle_${i}`, result)
+        const exit = yield* Effect.exit(h.before(beforeEvent("shell", input, `cycle_${i}`)))
+        expect(Exit.isSuccess(exit)).toBe(true)
+        yield* h.after(event)
+        expect(event).toMatchObject({ status: "completed", result })
+        expect(h.synthetics).toHaveLength(i >= 6 ? 1 : 0)
+      }
+      expect(h.synthetics[0]).toMatchObject({
+        description: "Doom-loop detector warning: signal cycle",
+        metadata: { source: "opencode-doom-loop-detector", signal: "cycle" },
+        delivery: "steer",
+        resume: false,
+      })
+      expect(h.asserted).toEqual([])
+      expect(h.interrupts()).toBe(0)
     }),
   )
 
@@ -555,7 +837,9 @@ describe("doom loop plugin", () => {
       const third = completedEvent("shell", input, "bg_11", text(foreground))
       yield* h.before(beforeEvent("shell", input, "bg_11"))
       yield* h.after(third)
-      expect(appendedText(third)).toContain("byte-identical output 3 times")
+      expect(third).toMatchObject({ status: "completed", result: text(foreground) })
+      expect(h.synthetics).toHaveLength(1)
+      expect(h.synthetics[0]?.metadata).toMatchObject({ signal: "a" })
       expect(h.asserted).toHaveLength(2)
 
       const h3 = yield* run()
@@ -628,6 +912,9 @@ describe("doom loop plugin", () => {
       expect(error?.message).toContain("Stop making tool calls entirely")
       // The denied circuit asks once through doom_loop, then becomes sticky without re-asking.
       expect(h.asserted).toHaveLength(1)
+      expect(h.asserted[0]?.resources).toEqual([
+        `shell:${DoomLoopDetector.signature("shell", input)}${DoomLoopDetector.resourceSuffix.circuit}`,
+      ])
       yield* settle(() => h.interrupts() === 1)
       // A retry during circuit hits the same hard stop and never reaches the repeat guard.
       const retry = yield* Effect.exit(h.before(beforeEvent("shell", input, "ci_14")))
@@ -718,7 +1005,7 @@ describe("doom loop plugin", () => {
       const calm = completedEvent("shell", input, "sf_4", text(zero))
       yield* h.before(beforeEvent("shell", input, "sf_4"))
       yield* h.after(calm)
-      expect(appendedText(calm)).not.toContain("no new information")
+      expect(h.synthetics.map((item) => item.metadata?.signal)).toEqual(["a"])
       // An empty file list is not a file change: the streak keeps climbing and warns at 3.
       const h2 = yield* run()
       yield* emit(h2, "shell", input, "se_1", text(seed))
@@ -728,7 +1015,8 @@ describe("doom loop plugin", () => {
       const warned = completedEvent("shell", input, "se_4", text(zero))
       yield* h2.before(beforeEvent("shell", input, "se_4"))
       yield* h2.after(warned)
-      expect(appendedText(warned)).toContain("no new information")
+      expect(h2.synthetics).toHaveLength(1)
+      expect(h2.synthetics[0]?.text).toContain("no new information")
     }),
   )
 
@@ -749,7 +1037,9 @@ describe("doom loop plugin", () => {
       const third = completedEvent("grep", input, "cp2_3", text(out))
       yield* h.before(beforeEvent("grep", input, "cp2_3"))
       yield* h.after(third)
-      expect(appendedText(third)).toContain("byte-identical output 3 times")
+      expect(third).toMatchObject({ status: "completed", result: text(out) })
+      expect(h.synthetics).toHaveLength(2)
+      expect(h.synthetics[1]?.metadata).toMatchObject({ signal: "a" })
       expect(h.asserted).toEqual([])
     }),
   )
@@ -769,8 +1059,8 @@ describe("doom loop plugin", () => {
         const event = completedEvent("shell", input, `tn_${i}`, text(old))
         yield* h.before(beforeEvent("shell", input, `tn_${i}`))
         yield* h.after(event)
-        expect(appendedText(event)).not.toContain("no new information")
       }
+      expect(h.synthetics.map((item) => item.metadata?.signal)).toEqual(["a"])
     }),
   )
 
@@ -800,7 +1090,8 @@ describe("doom loop plugin", () => {
       const a3 = completedEvent("grep", input, "lru_a3", text(out), sesA)
       yield* h.before(beforeEvent("grep", input, "lru_a3", sesA))
       yield* h.after(a3)
-      expect(appendedText(a3)).toContain("byte-identical output 3 times")
+      expect(h.synthetics).toHaveLength(1)
+      expect(h.synthetics[0]?.metadata).toMatchObject({ signal: "a" })
       // B builds a live streak of two.
       yield* emit(h, "grep", { pattern: "b" }, "lru_b1", text("b one"), sesB)
       yield* emit(h, "grep", { pattern: "b" }, "lru_b2", text("b one"), sesB)
@@ -810,13 +1101,13 @@ describe("doom loop plugin", () => {
       const b3 = completedEvent("grep", { pattern: "b" }, "lru_b3", text("b one"), sesB)
       yield* h.before(beforeEvent("grep", { pattern: "b" }, "lru_b3", sesB))
       yield* h.after(b3)
-      expect(appendedText(b3)).toContain("byte-identical output 3 times")
+      expect(h.synthetics).toHaveLength(2)
       // A re-folds from history on its next touch: the rebuilt streak of two plus this
       // accounting warns at three — a continued live streak would be four and stay silent.
       const a4 = completedEvent("grep", input, "lru_a4", text(out), sesA)
       yield* h.before(beforeEvent("grep", input, "lru_a4", sesA))
       yield* h.after(a4)
-      expect(appendedText(a4)).toContain("byte-identical output 3 times")
+      expect(h.synthetics).toHaveLength(3)
     }),
   )
 
@@ -865,6 +1156,33 @@ describe("doom loop plugin", () => {
     }),
   )
 
+  it.effect("folds partial and alerted short-output cycles consistently", () =>
+    Effect.gen(function* () {
+      const history = (length: number, prefix: string) =>
+        Array.from({ length }, (_, i) =>
+          foldedCall(
+            `${prefix}_${i}`,
+            "shell",
+            { command: `${prefix}-command-${i}` },
+            i % 2 === 0 ? "alpha" : "beta",
+          ),
+        )
+      const partial = yield* run({ history: history(5, "fold_cycle_partial") })
+      const result = text("beta")
+      const sixth = completedEvent("shell", { command: "fold-cycle-live" }, "fold_cycle_live_6", result)
+      yield* partial.before(beforeEvent("shell", { command: "fold-cycle-live" }, "fold_cycle_live_6"))
+      yield* partial.after(sixth)
+      expect(sixth).toMatchObject({ status: "completed", result })
+      expect(partial.synthetics).toHaveLength(1)
+      expect(partial.synthetics[0]?.metadata).toMatchObject({ signal: "cycle" })
+
+      const complete = yield* run({ history: history(6, "fold_cycle_complete") })
+      yield* emit(complete, "shell", { command: "fold-cycle-complete-live" }, "fold_cycle_live_7", text("alpha"))
+      expect(complete.synthetics).toEqual([])
+      expect(complete.asserted).toEqual([])
+    }),
+  )
+
   it.effect("folds durable failures into C so the next failure warns at the 4th accounting", () =>
     Effect.gen(function* () {
       const input = { filePath: "a.ts", oldString: "x" }
@@ -875,7 +1193,9 @@ describe("doom loop plugin", () => {
       const event = errorEvent("edit", input, "fold_c_4", new Tool.Error({ message: "String not found in document" }))
       yield* h.before(beforeEvent("edit", input, "fold_c_4"))
       yield* h.after(event)
-      expect(event.error.message).toContain("failed 4 times in a row")
+      expect(event.error.message).toBe("String not found in document")
+      expect(h.synthetics).toHaveLength(1)
+      expect(h.synthetics[0]?.metadata).toMatchObject({ signal: "c" })
     }),
   )
 
@@ -908,7 +1228,9 @@ describe("doom loop plugin", () => {
       const fourth = errorEvent("edit", input, "sk_f4", new Tool.Error({ message: "String not found in document" }))
       yield* h.before(beforeEvent("edit", input, "sk_f4"))
       yield* h.after(fourth)
-      expect(fourth.error.message).toContain("failed 4 times in a row")
+      expect(fourth.error.message).toBe("String not found in document")
+      expect(h.synthetics).toHaveLength(1)
+      expect(h.synthetics[0]?.metadata).toMatchObject({ signal: "c" })
     }),
   )
 
@@ -937,6 +1259,9 @@ describe("doom loop plugin", () => {
       expect(Exit.isSuccess(exit)).toBe(true)
       expect(h.asserted).toHaveLength(1)
       expect(h.asserted[0]?.action).toBe("doom_loop")
+      expect(h.asserted[0]?.resources).toEqual([
+        `edit:${DoomLoopDetector.signature("edit", input)}${DoomLoopDetector.resourceSuffix.c}`,
+      ])
     }),
   )
 
@@ -1041,6 +1366,7 @@ describe("doom loop plugin", () => {
       expect(h.asserted).toHaveLength(1)
       yield* h.publish(sessionDeleted(sessionID))
       yield* settle(() => !storage.has(`circuit:${sessionID}`))
+      const delivered = h.synthetics.length
       // Deletion dropped both the entry and the persisted breaker: the 7th identical emission is
       // not challenged, and A restarts from zero so its 3rd new accounting warns again.
       const exit = yield* emit(h, "grep", input, "del_7", text(out))
@@ -1050,7 +1376,9 @@ describe("doom loop plugin", () => {
       const third = completedEvent("grep", input, "del_9", text(out))
       yield* h.before(beforeEvent("grep", input, "del_9"))
       yield* h.after(third)
-      expect(appendedText(third)).toContain("byte-identical output 3 times")
+      expect(third).toMatchObject({ status: "completed", result: text(out) })
+      expect(h.synthetics).toHaveLength(delivered + 1)
+      expect(h.synthetics.at(-1)?.metadata).toMatchObject({ signal: "a" })
       expect(h.asserted).toHaveLength(1)
     }),
   )
