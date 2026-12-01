@@ -234,7 +234,7 @@ impl App {
         // then goes back to Archived (`inbox.tsx` `sections`, opencode#66327).
         let mut needs: Vec<_> = rest.iter().filter(|e| e.waiting()).copied().collect();
         needs.sort_by_key(|e| e.since.unwrap_or(i64::MAX));
-        let mut settled: Vec<_> = active().filter(|e| matches!(e.status, InboxStatus::Done | InboxStatus::Failed | InboxStatus::Ready)).collect();
+        let mut settled: Vec<_> = active().filter(|e| matches!(e.status, InboxStatus::Done | InboxStatus::Failed | InboxStatus::Ready) && super::cutoff::passes(e.session, e.since, super::cutoff::for_server(self, e.server))).collect();
         settled.sort_by_key(|e| std::cmp::Reverse(e.since.unwrap_or(0)));
         let more = settled.len() > RECENT_LIMIT;
         if !expanded {
@@ -248,7 +248,7 @@ impl App {
             let start = |e: &Entry<'_>| working_since(e.session).unwrap_or(i64::MAX);
             start(a).cmp(&start(b)).then_with(|| a.session.id.cmp(&b.session.id))
         });
-        let mut filed: Vec<_> = rest.iter().filter(|e| e.session.archived.is_some() && !e.waiting()).copied().collect();
+        let mut filed: Vec<_> = rest.iter().filter(|e| e.session.archived.is_some() && !e.waiting() && (self.inbox_selected(e) || super::cutoff::archived_passes(e.session, super::cutoff::for_server(self, e.server)))).copied().collect();
         filed.sort_by_key(|e| std::cmp::Reverse(e.session.archived.unwrap_or(0)));
         let selected_archived = filed.iter().position(|e| self.inbox_selected(e));
         let listed = peek_slice(&filed, archived, selected_archived);
@@ -622,7 +622,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     {
         tx.focus(key, ring);
     }
-    let mut changed = settle_now(s, tx);
+    let mut changed = super::cutoff::reconcile_app(s) | settle_now(s, tx);
     if s.sidebar_inbox.redraw {
         s.sidebar_inbox.redraw = false;
         changed = true;

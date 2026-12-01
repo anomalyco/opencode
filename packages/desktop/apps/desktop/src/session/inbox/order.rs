@@ -284,6 +284,7 @@ impl App {
         )
             .hash(&mut h);
         self.kernel.slots.version(&crate::tabs::pins::PINS).hash(&mut h);
+        self.kernel.slots.get(&crate::restore::RESTORE).inbox_server_cutoffs.hash(&mut h);
         crate::servers::runtime::active(self).hash(&mut h);
         crate::servers::runtime::version().hash(&mut h);
         let inbox = &*self.sidebar_inbox;

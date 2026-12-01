@@ -76,7 +76,7 @@ fn window_keys(host: &dyn RestoreHost) -> [(&'static str, Value); 6] {
 fn global_keys(host: &dyn RestoreHost) -> [(&'static str, Value); 5] {
     [
         ("layout.sidebar", json!({ "opened": host.sidebar_open(), "width": host.sidebar_width() })),
-        ("sidebar.inbox", host.restore().inbox.to_json()),
+        ("sidebar.inbox", host.restore().inbox.to_json_with_cutoffs(host.restore().inbox_server_cutoffs.as_ref())),
         ("sidebar.organize", organize_json_of(host)),
         ("sidebar.view", host.sidebar_view_json()),
         ("sidebar.recent", host.sidebar_recent_json()),
@@ -161,6 +161,7 @@ pub(crate) fn restore_stamp(host: &dyn RestoreHost) -> u64 {
         host.composer_mode(),
         host.closed_tabs_stamp(),
         r.inbox,
+        &r.inbox_server_cutoffs,
     )
         .hash(&mut h);
     (r.drafts.len(), r.shown.as_deref()).hash(&mut h);

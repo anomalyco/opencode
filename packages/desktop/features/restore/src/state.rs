@@ -159,13 +159,22 @@ impl Default for InboxUi {
 
 impl InboxUi {
     pub fn to_json(self) -> Value {
-        json!({
+        self.to_json_with_cutoffs(None)
+    }
+
+    pub fn to_json_with_cutoffs(self, cutoffs: Option<&BTreeMap<String, i64>>) -> Value {
+        let mut out = json!({
             "workingExpanded": self.working_expanded,
             "recentExpanded": self.recent_expanded,
             "archivedExpanded": self.archived_expanded,
             "workingPlacement": self.working_placement.name(),
             "homeAutomationsExpanded": self.home_automations,
-        })
+        });
+        if let (Some(map), Some(obj)) = (cutoffs, out.as_object_mut()) {
+            let entries: serde_json::Map<String, Value> = map.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
+            obj.insert("serverCutoffs".into(), Value::Object(entries));
+        }
+        out
     }
 
     pub fn from_json(v: &Value) -> InboxUi {
@@ -178,6 +187,19 @@ impl InboxUi {
             home_automations: v["homeAutomationsExpanded"].as_bool().unwrap_or(d.home_automations),
         }
     }
+}
+
+/// Parses `sidebar.inbox`'s persisted `serverCutoffs` map (`opencode#67442`), dropping non-finite
+/// or non-numeric entries while preserving the rest. Returns `None` when the key is absent.
+pub fn parse_inbox_server_cutoffs(v: &Value) -> Option<BTreeMap<String, i64>> {
+    let obj = v.get("serverCutoffs")?.as_object()?;
+    let mut map = BTreeMap::new();
+    for (k, val) in obj {
+        if let Some(ms) = val.as_i64().or_else(|| val.as_f64().filter(|n| n.is_finite()).map(|n| n as i64)) {
+            map.insert(k.clone(), ms);
+        }
+    }
+    Some(map)
 }
 
 /// The rows this window last wrote (or read): its keys and each draft's document by tab key.
@@ -210,6 +232,9 @@ pub struct Restore {
     /// Which draft the host's composer holds.
     pub shown: Option<String>,
     pub inbox: InboxUi,
+    /// Per-server inbox cutoff timestamps in epoch ms (`sidebar.inbox.serverCutoffs`, `opencode#67442`).
+    /// `None` until first initialized; `0` means no cutoff (already-connected server).
+    pub inbox_server_cutoffs: Option<BTreeMap<String, i64>>,
     /// The saved tabs and closed tabs this build can't read, written back after its own
     /// (`WindowDoc::unread_tabs`), so a launch never loses a tab it doesn't show.
     pub unread_tabs: Vec<Value>,

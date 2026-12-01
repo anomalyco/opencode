@@ -118,6 +118,7 @@ pub fn restore_ui(host: &mut dyn RestoreHost, doc: &WindowDoc, server: &str) {
     let recent_v = host.storage_json(GLOBAL, "sidebar.recent").unwrap_or(Value::Null);
     let layout_v = host.storage_json(GLOBAL, "layout").unwrap_or(Value::Null);
     host.restore_mut().inbox = InboxUi::from_json(&inbox_v);
+    host.restore_mut().inbox_server_cutoffs = state::parse_inbox_server_cutoffs(&inbox_v);
     host.apply_organize(parse_organize(&organize_v));
     host.restore_sidebar_view(&view_v);
     host.restore_sidebar_recent(&recent_v);
