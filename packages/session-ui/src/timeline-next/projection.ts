@@ -444,7 +444,11 @@ function constructRows(input: Input) {
 
   const messageByID = new Map(input.messages.map((message) => [message.id, message]))
 
-  return { activeMessageID, turnPhaseByID, rows: groupNotices(rows, input.detail, messageByID) }
+  return {
+    activeMessageID,
+    turnPhaseByID,
+    rows: pairSwitches(groupNotices(rows, input.detail, messageByID), messageByID),
+  }
 }
 
 // Everything since the last idle marker is one turn, including prompts steered in meanwhile. Notices before the first
@@ -775,6 +779,54 @@ function stepEvent(
         ? { interrupted: true }
         : { interrupted: false, info: errorInfo(message) },
   }
+}
+
+// Switches before one prompt, with nothing between, draw as one separator: the agent and the model share it, and a
+// later switch of the same kind replaces the earlier one, since only the last choice runs.
+function pairSwitches(rows: TimelineRow.TimelineRow[], messageByID: ReadonlyMap<string, SessionMessageInfo>) {
+  const switchType = (id: string | undefined) => {
+    const type = id ? messageByID.get(id)?.type : undefined
+
+    return type === "agent-switched" || type === "model-switched" || type === "location-switched" ? type : undefined
+  }
+
+  return rows.reduce<TimelineRow.TimelineRow[]>((result, row) => {
+    const previous = result.at(-1)
+
+    if (
+      !Predicate.isTagged(row, "Notice") ||
+      !Predicate.isTagged(previous, "Notice") ||
+      previous.userMessageID !== row.userMessageID
+    ) {
+      result.push(row)
+
+      return result
+    }
+
+    const type = switchType(row.messageID)
+
+    const types = new Set([switchType(previous.messageID), type])
+
+    const joins =
+      switchType(previous.alongside) === type ||
+      (!previous.alongside && types.has("agent-switched") && types.has("model-switched"))
+
+    if (type && switchType(previous.messageID) === type) {
+      result[result.length - 1] = new TimelineRow.Notice({ ...row, alongside: previous.alongside })
+
+      return result
+    }
+
+    if (type && joins) {
+      result[result.length - 1] = new TimelineRow.Notice({ ...previous, alongside: row.messageID })
+
+      return result
+    }
+
+    result.push(row)
+
+    return result
+  }, [])
 }
 
 function isFailedIdle(message: SessionMessageInfo): message is FailedIdle {
