@@ -478,10 +478,14 @@ const layer = Layer.effect(
           add: (definition) => {
             const id = definition.info.id
             if (definition.refresh) refreshers.set(id, definition.refresh)
-            if (!definition.refresh) refreshers.delete(id)
-            if (definition.hydrate) {
-              hydrators.set(id, definition.hydrate)
-              touched.delete(id)
+            // Keep a pending lazy hydrator if a downstream transform (e.g. Azure) read an unhydrated
+            // provider's empty map and passed those empty models back into editor.add().
+            const keepHydrator =
+              definition.hydrate === undefined && definition.models.length === 0 && hydrators.has(id) && touched.has(id)
+            const nextHydrator = definition.hydrate ?? (keepHydrator ? hydrators.get(id) : undefined)
+            if (nextHydrator) {
+              hydrators.set(id, nextHydrator)
+              if (!keepHydrator) touched.delete(id)
               records.set(id, {
                 provider: structuredClone(definition.info) as MutableInfo,
                 models: new UnhydratedModelsMap(() => {
