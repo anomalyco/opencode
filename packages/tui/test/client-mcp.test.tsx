@@ -120,6 +120,29 @@ test.skipIf(process.platform === "win32")("close_terminal ends the session's ter
   expect(tui.created).toEqual([open.id, open.id])
 })
 
+test.skipIf(process.platform === "win32")("close_terminal leaves a terminal the user opened", async () => {
+  await using tui = await start(true)
+  const call = await initialize(tui)
+  await tui.setup.waitForFrame((frame) => frame.includes("Client MCP message"))
+
+  // The shell on screen is the user's own, so ending it is theirs to do and the tool refuses.
+  tui.userShells.push(open.id)
+  expect(await call("close_terminal", {}, open.id)).toMatchObject({
+    isError: true,
+    content: [{ text: "Only a terminal this tool opened can be closed" }],
+  })
+  expect(tui.closed).toEqual([])
+  expect(tui.created).toEqual([])
+  // The agent can still type into it, and the pane stays.
+  expect(await call("write_terminal", { text: "ls\n" }, open.id)).toMatchObject({
+    content: [{ text: "Wrote to terminal pty_fixture" }],
+  })
+  await tui.setup.waitFor(() => tui.input().includes("ls\n"))
+  expect(tui.created).toEqual([])
+  await tui.setup.waitForVisualIdle()
+  expect(tui.setup.renderer.currentFocusedRenderable instanceof EmbeddedTerminalRenderable).toBe(false)
+})
+
 test.skipIf(process.platform === "win32")("does not connect when the experiment is off", async () => {
   await using tui = await start(false)
   await tui.setup.waitForFrame((frame) => frame.includes("Client MCP message"))
@@ -158,6 +181,8 @@ async function start(enabled: boolean) {
   setup.renderer.start()
   const created: string[] = []
   const closed: string[] = []
+  // Sessions whose terminal the user opened themselves, rather than one the tool created.
+  const userShells: string[] = []
   const input: Buffer[] = []
   const requests: string[] = []
   const message = { id: "message-0", type: "user", text: "Client MCP message", time: { created: 0 } }
@@ -171,7 +196,7 @@ async function start(enabled: boolean) {
       if (url.pathname === `/api/session/${item.id}/permission`) return json({ data: [] })
       if (url.pathname === `/api/experimental/session/${item.id}/terminal`) {
         if (request.method === "POST") created.push(item.id)
-        const running = created.includes(item.id) && !closed.includes(pty.id)
+        const running = (created.includes(item.id) || userShells.includes(item.id)) && !closed.includes(pty.id)
         return json({ data: request.method === "POST" ? pty : running ? [pty] : [] })
       }
     }
@@ -241,6 +266,7 @@ async function start(enabled: boolean) {
     setup,
     created,
     closed,
+    userShells,
     requests,
     input: () => Buffer.concat(input).toString(),
     mcp,

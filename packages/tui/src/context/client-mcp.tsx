@@ -18,6 +18,8 @@ export function ClientMcp() {
   const tabs = useSessionTabs()
   const terminals = useSessionTerminals()
   const state: { key?: string; connection?: ClientMcpConnection } = {}
+  // Terminals this tool created: a shell the user opened is theirs to end, so it is never closed on their behalf.
+  const owned = new Set<string>()
 
   const openTerminal = async (calledBy: string | undefined) => {
     const result = await terminalFor(calledBy)
@@ -37,8 +39,10 @@ export function ClientMcp() {
     const target = await sessionFor(calledBy)
     if (typeof target !== "string") return target
     const current = terminals.get(target)
-    const ptyID = current.selectedTerminalID ?? current.terminals.at(-1)?.id
-    if (!ptyID) return failure("No terminal is open for this session")
+    if (!current.terminals.length) return failure("No terminal is open for this session")
+    const mine = current.terminals.filter((terminal) => owned.has(terminal.id))
+    const ptyID = mine.find((terminal) => terminal.id === current.selectedTerminalID)?.id ?? mine.at(-1)?.id
+    if (!ptyID) return failure("Only a terminal this tool opened can be closed")
     await terminals.close(target, ptyID)
     return { content: [{ type: "text" as const, text: `Closed terminal ${ptyID}` }] }
   }
@@ -74,7 +78,10 @@ export function ClientMcp() {
     const existing = current.selectedTerminalID ?? current.terminals.at(-1)?.id
     if (existing && existing !== current.selectedTerminalID)
       await terminals.selectTerminal(target, existing, { focus: false })
-    return existing ?? (await terminals.newTerminal(target, { focus: false })).id
+    if (existing) return existing
+    const terminal = await terminals.newTerminal(target, { focus: false })
+    owned.add(terminal.id)
+    return terminal.id
   }
 
   // Reconnects when the flag flips, the viewed location changes, or the server endpoint changes after a service reconnect.
@@ -118,7 +125,7 @@ export function ClientMcp() {
                 {
                   name: "close_terminal",
                   description:
-                    "Close the current session's terminal in the user's TUI, ending its shell. Reports an error when the session has no terminal open, and never opens one.",
+                    "Close a terminal this tool opened for the current session in the user's TUI, ending its shell. Leaves a terminal the user opened alone, reports an error when this session has no terminal this tool opened, and never opens one.",
                   inputSchema: { type: "object" },
                   handler: (_args, ctx) => closeTerminal(ctx.sessionID),
                 },
