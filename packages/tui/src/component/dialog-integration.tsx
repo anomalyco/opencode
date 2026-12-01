@@ -140,6 +140,8 @@ export function DialogIntegration(
       return {
         title: integration.name,
         value: integration.id,
+        // Matches the ID too, so "google" finds the Google integration that shows as "Gemini API key".
+        searchText: integration.id,
         description: methods.length === 0 ? "Environment only" : undefined,
         footer: status ? "Sign in required →" : connectionSummary(integration) || undefined,
         footerColor: status ? theme.text.feedback.warning.base : undefined,

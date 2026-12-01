@@ -301,8 +301,10 @@ fn list_options(
         .map(|integration| {
             let methods = connect_methods(&integration);
             let status = integration.connections.first().is_some_and(signed_out);
+            // Matches the ID too, so "google" finds the Google integration that shows as "Gemini API key".
             let mut option = SelectOption::new(integration.name.clone(), integration.id.clone())
-                .category(if PRIORITY.contains(&integration.id.0.as_str()) { "Popular" } else { "Services" });
+                .category(if PRIORITY.contains(&integration.id.0.as_str()) { "Popular" } else { "Services" })
+                .search_text(integration.id.0.clone());
             if methods.is_empty() {
                 option.description = Some("Environment only".into());
             }
