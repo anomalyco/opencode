@@ -46,7 +46,7 @@ const description = (shell?: string, codeMode = false) =>
     ...(shell ? [`Commands run on ${OS} using ${shell}.`] : []),
     "Quote file paths containing spaces or special characters.",
     "Prefer dedicated tools over shell commands when possible.",
-    "When output is large, the full result is saved to a file and a truncated preview is returned.",
+    "When output is large, it is cut and the full output is saved to a file.",
     "Rely on automatic truncation unless filtering the output is more useful.",
     "Commands still running after their timeout move to the background.",
     // Code Mode has no background parameter.
@@ -91,12 +91,8 @@ const StructuredOutput = Schema.Struct({
     description:
       "Why the command ended without an exit code, when the reason is known: the machine's worker restarted or lost the process, or the local process daemon stopped",
   }),
-  outputFile: Schema.optionalKey(Schema.String).annotate({
-    description:
-      "The file holding the command's whole output, when output isn't all of it: it was cut, or the command is still running",
-  }),
-  truncated: Schema.optionalKey(Schema.Literal(true)).annotate({
-    description: "Present when output was cut; the whole output is in outputFile",
+  fullOutputFile: Schema.optionalKey(Schema.String).annotate({
+    description: "Full output, when output was cut or the command is still running",
   }),
   pid: Schema.optionalKey(NonNegativeInt).annotate({
     description: "Process ID while the command is running in the background",
@@ -104,14 +100,14 @@ const StructuredOutput = Schema.Struct({
   wallTimeSeconds: Schema.Number.annotate({ description: "Seconds since the command started" }),
   output: Schema.String.annotate({
     description:
-      "Combined stdout and stderr as one string; there are no separate stdout or stderr fields. While shellID is present it is a notice instead, and the output streams to outputFile.",
+      "Combined stdout and stderr as one string; there are no separate stdout or stderr fields. While shellID is present it is a notice instead, and the full output streams to fullOutputFile.",
   }),
 })
 
 type Output = ReturnType<typeof ShellResult.output> & {
   status: "completed" | "running"
   wallTimeSeconds: number
-  outputFile?: string
+  fullOutputFile?: string
   shellID?: string
   pid?: number
 }
@@ -125,7 +121,6 @@ const toolResult = (output: Output, timeout?: number) => {
   return {
     output: {
       ...Struct.omit(output, ["exit", "status", "truncated", "timeout"]),
-      ...(output.truncated ? { truncated: true as const } : {}),
       exitCode: output.exit ?? null,
     },
     content: resultMessages(output, timeout).map((text) => ({
@@ -160,7 +155,7 @@ const backgroundResult = (info: ShellSchema.Info, now: number, timeout?: number)
   output: backgroundText(info, timeout),
   wallTimeSeconds: wallTimeSeconds(info.time, now),
   shellID: info.id,
-  outputFile: info.file,
+  fullOutputFile: info.file,
   ...(info.pid === undefined ? {} : { pid: info.pid }),
   truncated: false,
   status: "running" as const,
@@ -210,7 +205,7 @@ const finished = Effect.fnUntraced(function* (shell: Shell.Interface, info: Shel
     ...ShellResult.output(result),
     status: "completed" as const,
     wallTimeSeconds: wallTimeSeconds(result.info.time, completed),
-    ...(result.capture.truncated ? { outputFile: result.info.file } : {}),
+    ...(result.capture.truncated ? { fullOutputFile: result.info.file } : {}),
   }
 })
 
