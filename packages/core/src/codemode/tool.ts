@@ -31,6 +31,7 @@ import { CodeModeCatalog } from "./catalog.js"
 import { CodeModeDiffs } from "./diffs.js"
 import { CodeModeExecution } from "./execution.js"
 import { CodeModeFetch } from "./fetch.js"
+import { CodeModeInputBlocks } from "./input-blocks.js"
 import { CodeModePath } from "./path.js"
 
 const ExecuteFile = Schema.Struct({
@@ -154,6 +155,13 @@ const description = (full: boolean) =>
     ...(full
       ? [
           "Scripts still running after their timeout move to the background and keep running. Background scripts return a job ID immediately, and you will be notified when they complete; do not poll for them.",
+          // Only here, where the runtime has the tools that take long text: write, edit and shell.
+          "Any text of more than one line that a call takes (a file body, a patch, replacement text, a multi-line command) goes in an input block before the program, and the program reads it as the string `inputs.<name>`. A body is the exact text between its opener line and the first line that equals its tag: pick a tag no body line uses, and leave an empty line before the tag line when the body must end in a newline.",
+          "// @input: note <<'EOF'",
+          '`${name}` said "it\'s done" in C:\\temp',
+          "EOF",
+          'await tools.write({ path: "note.md", content: inputs.note })',
+          "A command of more than one line is an input block that is the whole command: `tools.shell({ command: inputs.cmd })`; an inline program is a heredoc inside it (`python3 - <<'PY' … PY`), under a block tag no body line uses.",
         ]
       : []),
   ].join("\n")
@@ -189,6 +197,16 @@ export const create = (
     output: ExecuteOutput,
     execute: ({ code }, context) =>
       Effect.gen(function* () {
+        // Input blocks are a full Code Mode feature: without it, the code runs as written.
+        const blocks = services === undefined ? undefined : CodeModeInputBlocks.parse(code)
+        if (blocks?.ok === false) {
+          const output = formatResult({ ok: false, error: blocks.error, toolCalls: [] }, [])
+          return {
+            output: { output, toolCalls: [], files: [], error: true as const },
+            content: [{ type: "text" as const, text: output }],
+            metadata: { toolCalls: [], error: true },
+          }
+        }
         const callIndex = yield* Ref.make(0)
         const files = yield* Ref.make<Array<CollectedFiles>>([])
         // Changed only under the lock; each publish and the result take a copy.
@@ -222,8 +240,8 @@ export const create = (
         // The files the program changes, shown under the call as it runs and when it ends in the foreground. A failed
         // or stopped one keeps them too, since they really changed.
         const diffs = CodeModeDiffs.make(record(() => {}))
-        const result = yield* runtime(inventory)
-          .execute(code, undefined, {
+        const executed = yield* runtime(inventory)
+          .execute(blocks?.code ?? code, blocks?.inputs && { inputs: blocks.inputs }, {
             extensions: runExtensions(services !== undefined, agents !== undefined),
           })
           .pipe(
@@ -266,6 +284,10 @@ export const create = (
             Effect.provide(yield* executionServices(context, permission, services, api, agents)),
             Effect.provideService(CodeModeDiffs.Service, diffs),
           )
+        const result =
+          executed.ok || !blocks
+            ? executed
+            : { ...executed, error: CodeModeInputBlocks.explain(blocks, executed.error) }
         const toolCalls = calls.slice()
         const collected = (yield* Ref.get(files))
           .toSorted((left, right) => left.index - right.index)
@@ -422,14 +444,19 @@ export const check = (
     readonly services?: Context.Context<Services>
   },
   executeTool: (name: string, tool: Info, input: unknown) => Effect.Effect<Result, Error>,
-) =>
-  CodeMode.make({
+) => {
+  // Always, unlike `execute`: automations run through here, and their code was scanned for approval without its blocks.
+  const blocks = CodeModeInputBlocks.parse(input.code)
+  if (!blocks.ok) return Effect.succeed<CodeMode.Result>({ ok: false, error: blocks.error, toolCalls: [] })
+  return CodeMode.make({
     tools: inventoryTools(inventory),
     extensions,
     hooks: runHooks,
     limits: input.limits,
   })
-    .execute(input.code, input.bindings, { extensions: runExtensions(input.services !== undefined, false) })
+    .execute(blocks.code, blocks.inputs ? { ...input.bindings, inputs: blocks.inputs } : input.bindings, {
+      extensions: runExtensions(input.services !== undefined, false),
+    })
     .pipe(
       Effect.provideService(Run, {
         executeTool: (name, tool, input) => executeTool(name, tool, input).pipe(Effect.map(resultValue)),
@@ -439,8 +466,13 @@ export const check = (
         Effect.flatMap(executionServices(input.context, input.permission, input.services), (services) =>
           Effect.provide(program, services),
         ),
+      Effect.map(
+        (result): CodeMode.Result =>
+          result.ok ? result : { ...result, error: CodeModeInputBlocks.explain(blocks, result.error) },
+      ),
       Effect.scoped,
     )
+}
 
 function inventoryTools(inventory: Inventory) {
   // A path may carry namespace metadata, a callable tool, child tools, or all three.

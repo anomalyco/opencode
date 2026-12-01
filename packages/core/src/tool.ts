@@ -11,6 +11,7 @@ import { Context, Effect, Layer, Ref, Result, Schema, SchemaIssue, Stream, Types
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import type { Agent } from "./agent.js"
 import { CodeModeCatalog } from "./codemode/catalog.js"
+import { CodeModeInputBlocks } from "./codemode/input-blocks.js"
 import { CodeModeJob } from "./codemode/job.js"
 import { CodeModeTool } from "./codemode/tool.js"
 import { Flag } from "./flag.js"
@@ -450,8 +451,9 @@ const layer = Layer.effect(
                 const background = yield* CodeModeJob.Current
                 // Parse before starting a job, so bad code fails on this call instead of in the background.
                 const validInput = full ? Schema.is(CodeModeTool.FullInput) : Schema.is(CodeMode.Input)
+                const blocks = validInput(event.input) ? CodeModeInputBlocks.parse(event.input.code) : undefined
                 const startable =
-                  found !== undefined || (validInput(event.input) && CodeMode.parse(event.input.code) === undefined)
+                  found !== undefined || (blocks?.ok === true && CodeMode.parse(blocks.code) === undefined)
                 return yield* background && startable
                   ? background(context, run, full && !found ? executeOptions(event.input) : undefined)
                   : run(context)
