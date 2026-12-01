@@ -95,8 +95,7 @@ export const model: ProviderPackage.Model<Settings, GoogleInteractions.ProviderO
   return configure({
     ...(apiKey === undefined ? { accessToken } : { apiKey }),
     baseURL,
-    headers,
-    http: body === undefined ? undefined : { body },
+    http: { headers, body },
     location,
     project,
     providerOptions,

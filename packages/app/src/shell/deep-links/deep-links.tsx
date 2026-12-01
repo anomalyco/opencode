@@ -1,10 +1,11 @@
-import { createEffect, createMemo, onCleanup, untrack } from "solid-js"
+import { Show, createEffect, createMemo, onCleanup, untrack } from "solid-js"
 import { Button } from "@opencode/ui/button"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { Dialog, DialogFooter, DialogHeader, DialogTitleGroup } from "@opencode/ui/dialog"
 import { getFilename } from "@opencode/util/path"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePlatform } from "@/runtime/platform/platform"
+import { usePluginServers } from "@/runtime/plugin/servers"
 import { ServerConnection, useServers } from "@/runtime/server/registry"
 import { useGlobal } from "@/runtime/server/runtime"
 import { useTabs } from "@/shell/tabs/tabs"
@@ -14,7 +15,9 @@ import {
   type DeepLink,
   type DeepLinkEffect,
   type DeepLinkEvent,
+  type FolderDeepLink,
 } from "./machine"
+import { promptPreview } from "./prompt-preview"
 
 /** Opens the `opencode://` links the desktop app receives, for as long as the shell lives. */
 export function useDeepLinks() {
@@ -23,13 +26,17 @@ export function useDeepLinks() {
   const global = useGlobal()
   const tabs = useTabs()
   const dialog = useDialog()
+  const pluginServers = usePluginServers()
 
   const own = createMemo(() => servers.list.find(ServerConnection.builtin))
 
-  // The app's own server can open projects: connected, with its project list loaded.
+  // The app's own server can open projects: connected, with its project list loaded. Tabs opened before the window's
+  // tabs hydrate would be replaced by them, and a session lookup can only reach plugin servers once they're listed.
   const ready = createMemo(() => {
     const conn = own()
     const ctx = conn && global.serverCtx(ServerConnection.key(conn))
+
+    if (!tabs.ready() || !pluginServers.ready()) return false
 
     return !!ctx && ctx.sdk.connection.status() === "connected" && ctx.sync.project.ready()
   })
@@ -61,27 +68,52 @@ export function useDeepLinks() {
     )
   }
 
-  // A project that can't be added shows the server's error (`projects.add`); one that can opens in a new session.
   const open = (link: DeepLink) => {
     const conn = untrack(own)
 
     if (!conn) return
     const server = ServerConnection.key(conn)
-    const ctx = untrack(() => global.serverCtx(server))
+
+    opening.last = opening.last.then(() => openLink(server, link))
+    // A tab that failed to open must not stop the links after it.
+    opening.last = opening.last.catch((error) => console.error("[deep-links] failed to open", error))
+  }
+
+  const openLink = async (own: ServerConnection.Key, link: DeepLink) => {
+    if (link.type === "session") return openSession(own, link.sessionID)
+    const ctx = untrack(() => global.serverCtx(own))
 
     if (!ctx) return
+    // A project that can't be added shows the server's error (`projects.add`); one that can opens in a new session.
+    const project = await ctx.projects.add(link.directory)
 
-    opening.last = opening.last.then(async () => {
-      const project = await ctx.projects.add(link.directory)
+    if (!project) return
 
-      if (!project) return
+    const prompt = link.type === "new-session" ? link.prompt : undefined
 
-      const prompt = link.type === "new-session" ? link.prompt : undefined
+    await tabs.newDraft({ server: own, directory: project.worktree }, prompt)
+  }
 
-      await tabs.newDraft({ server, directory: project.worktree }, prompt)
-    })
-    // A tab that failed to open must not stop the links after it.
-    opening.last = opening.last.catch(() => undefined)
+  // The app's own server first, then the others in list order; the first that has the session opens it.
+  const openSession = async (own: ServerConnection.Key, sessionID: string) => {
+    const others = untrack(() => servers.list)
+      .map(ServerConnection.key)
+      .filter((key) => key !== own)
+
+    for (const key of [own, ...others]) {
+      const api = untrack(() => global.serverCtx(key))?.sdk.api
+
+      if (!api) continue
+
+      const found = await api.session.get({ sessionID }).then(
+        () => true,
+        () => false,
+      )
+
+      if (found) return tabs.select(tabs.addSessionTab({ server: key, sessionId: sessionID }))
+    }
+
+    console.warn("[deep-links] no server has session", sessionID)
   }
 
   createEffect(() => {
@@ -94,9 +126,10 @@ export function useDeepLinks() {
   if (stop) onCleanup(stop)
 }
 
-function DialogOpenDeepLink(props: { link: DeepLink; onOpen: () => void }) {
+function DialogOpenDeepLink(props: { link: FolderDeepLink; onOpen: () => void }) {
   const dialog = useDialog()
   const language = useLanguage()
+  const prompt = createMemo(() => promptPreview(props.link))
 
   const accept = () => {
     props.onOpen()
@@ -120,6 +153,19 @@ function DialogOpenDeepLink(props: { link: DeepLink; onOpen: () => void }) {
                   {props.link.directory}
                 </code>
               </div>
+              <Show when={prompt()}>
+                {(text) => (
+                  <div class="flex flex-col gap-1">
+                    <span class="text-11-regular text-v2-text-text-faint">{language.t("deepLink.open.prompt")}</span>
+                    <div
+                      dir="auto"
+                      class="line-clamp-4 w-full whitespace-pre-wrap break-words rounded-[4px] bg-[color-mix(in_oklch,var(--v2-text-text-base)_8%,transparent)] px-2 py-1 text-v2-text-text-base"
+                    >
+                      {text()}
+                    </div>
+                  </div>
+                )}
+              </Show>
               <div>{language.t("deepLink.open.warning")}</div>
             </div>
           }

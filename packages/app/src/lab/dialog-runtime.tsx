@@ -1,4 +1,4 @@
-import type { IntegrationInfo, PluginInfo } from "@opencode/client/promise"
+import type { IntegrationInfo, PluginInfo, UsageLimitsInfo } from "@opencode/client/promise"
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query"
 import type { ParentProps } from "solid-js"
 import { LocalProvider } from "@/providers/models/selection"
@@ -499,6 +499,8 @@ type DialogLabRuntimeOptions = {
   platform?: Platform
   /** Replaces fixture integrations with the same id. */
   integrations?: IntegrationInfo[]
+  /** The Console usage limits the location reports; signed out (`null`) by default. */
+  usageLimits?: UsageLimitsInfo | null
 }
 
 const REDIRECT_PASTE = ["openai", "gitlab", "snowflake-cortex"]
@@ -525,7 +527,10 @@ const labPlugins: PluginInfo[] = [
   },
 ]
 
-export function createLabFetch(overrides: IntegrationInfo[] = []): typeof fetch {
+export function createLabFetch(
+  overrides: IntegrationInfo[] = [],
+  usageLimits: UsageLimitsInfo | null = null,
+): typeof fetch {
   const integrations = [
     ...overrides,
     ...fixtureIntegrations.filter((item) => !overrides.some((override) => override.id === item.id)),
@@ -706,7 +711,7 @@ export function createLabFetch(overrides: IntegrationInfo[] = []): typeof fetch 
     if (pathname.startsWith("/api/credential/")) return noContentResponse()
 
     if (pathname === "/api/experimental/usage/limits") {
-      return jsonResponse({ location, data: null })
+      return jsonResponse({ location, data: usageLimits })
     }
 
     if (pathname === "/api/agent") {
@@ -798,7 +803,7 @@ export function DialogLabRuntime(props: ParentProps<DialogLabRuntimeOptions>) {
     restart: async () => {},
     notify: async () => {},
     storage: createMemoryStorage(),
-    fetch: createLabFetch(props.integrations),
+    fetch: createLabFetch(props.integrations, props.usageLimits),
   }
 
   const client = new QueryClient({

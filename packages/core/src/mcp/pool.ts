@@ -1,17 +1,37 @@
 export * as McpPool from "./pool.js"
 
 import type { AuthProvider } from "@modelcontextprotocol/client"
+import type { Mcp } from "@opencode/schema/mcp"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { httpFetch } from "@opencode/util/effect/app-node-platform"
-import { Cause, Context, Deferred, Effect, Exit, Fiber, FiberSet, Layer, Scope, Semaphore } from "effect"
+import {
+  Cause,
+  Context,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  FiberSet,
+  Latch,
+  Layer,
+  Schema,
+  Scope,
+  Semaphore,
+  Stream,
+} from "effect"
 import { FetchHttpClient } from "effect/http"
 import { ChildProcessSpawner } from "effect/process/ChildProcessSpawner"
 import { KeyedMutex } from "../effect/keyed-mutex.js"
+import { Database } from "../database/database.js"
+import { EnvironmentHost } from "../environment/host.js"
 import { Environment } from "../environment/index.js"
 import { SharedCache } from "../shared-cache.js"
+import { canonicalJson } from "../util/canonical-json.js"
 import type { McpClient } from "./client.js"
 import { McpConnection } from "./connection.js"
+import { McpResilience } from "./resilience.js"
+import { McpTarget } from "./target.js"
 
 export interface Input extends Omit<McpConnection.Input, "endpointLoads" | "shared"> {
   /**
@@ -36,6 +56,8 @@ export interface Interface {
    * and every later start for that key skips straight to that.
    */
   readonly connection: (input: Input) => McpConnection.Connection
+  /** Prunes expired saved tool listings once for this pool. The caller decides whether resilience is enabled. */
+  readonly maintenance: Effect.Effect<void>
   /** Serializes unshared remote endpoint handshakes across Locations on the same host. */
   readonly endpointLoads: KeyedMutex.KeyedMutex<string>
 }
@@ -45,46 +67,82 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Mc
 /**
  * Everything that could make two connections behave differently, so only identical ones are shared.
  * The server's name is left out; each Location keeps its own. Secrets appear only as fingerprints.
+ * Each mapping below names every field of what it keys, so a new field fails to compile until it is
+ * keyed or left out on purpose with `null`.
  */
-export const key = (
-  input: Omit<McpConnection.Spec, "name" | "directory"> & {
-    /** Local only: the directory the server runs in, as `McpStdio.resolveCwd` resolves it for the spawn. */
-    readonly cwd?: string
-    /** The active OAuth credential's ID, which a token refresh keeps and a sign-in replaces. */
-    readonly credential?: string
-  },
-) => {
-  const config = input.config
-  const common = [config.protocol, config.timeout ?? null, input.clientInfo ?? null, input.skills ?? false]
-  if (config.type === "remote")
-    return JSON.stringify([
-      "remote",
-      config.url,
-      fingerprint(config.headers),
-      config.oauth ? { ...config.oauth, client_secret: fingerprint(config.oauth.client_secret) } : config.oauth,
-      // A remote server's URL gains ?codemode=false unless Code Mode is off.
-      config.codemode !== false,
-      input.credential ?? null,
-      ...common,
-    ])
-  // Only Locations on this host share local servers, so the execution plane is always the host.
-  return JSON.stringify([
-    "local",
-    "host",
-    config.command,
-    input.cwd ?? null,
-    fingerprint(config.environment),
-    ...common,
-  ])
+type RemoteKey = Omit<McpConnection.Spec, "name" | "directory" | "target"> & {
+  readonly config: Mcp.RemoteConfig
+  /** The active OAuth credential's ID, which a token refresh keeps and a sign-in replaces. */
+  readonly credential: string | undefined
 }
 
-function fingerprint(secret: string | Record<string, string> | undefined) {
-  if (secret === undefined) return null
-  return SharedCache.fingerprint(
-    typeof secret === "string"
-      ? secret
-      : JSON.stringify(Object.entries(secret).toSorted(([a], [b]) => a.localeCompare(b))),
-  )
+type LocalKey = Omit<McpConnection.Spec, "name" | "directory" | "target"> & {
+  readonly config: Mcp.LocalConfig
+  /** The directory the server runs in, as `McpStdio.resolveCwd` resolves it for the spawn. */
+  readonly cwd: string
+}
+
+export const key = (input: RemoteKey | LocalKey) => catalogKey(input)
+
+/** A saved catalog may use a local server's tools from another directory as a fallback until its first listing. */
+export const catalogKey = (input: RemoteKey | (Omit<LocalKey, "cwd"> & { readonly cwd?: string })) => {
+  const spec = {
+    clientInfo: input.clientInfo ?? null,
+    skills: input.skills ?? false,
+  } satisfies Record<keyof Omit<McpConnection.Spec, "name" | "directory" | "target">, Schema.Json>
+  const timeout = {
+    startup: input.config.timeout?.startup ?? null,
+    catalog: input.config.timeout?.catalog ?? null,
+    execution: input.config.timeout?.execution ?? null,
+  } satisfies Record<keyof Mcp.TimeoutConfig, Schema.Json>
+  // `disabled` and `pool` decide whether this connection opens, not how it behaves.
+  const common = {
+    type: input.config.type,
+    timeout,
+    protocol: input.config.protocol ?? "auto",
+    disabled: null,
+    pool: null,
+  }
+  if ("credential" in input) {
+    const oauth = input.config.oauth
+    return canonicalJson({
+      ...spec,
+      ...common,
+      credential: input.credential ?? null,
+      url: input.config.url,
+      headers: fingerprint(input.config.headers),
+      oauth:
+        oauth === false
+          ? false
+          : ({
+              client_id: oauth?.client_id ?? null,
+              client_secret: fingerprint(oauth?.client_secret),
+              scope: oauth?.scope ?? null,
+              callback_port: oauth?.callback_port ?? null,
+              redirect_uri: oauth?.redirect_uri ?? null,
+              auth_server_metadata_url: oauth?.auth_server_metadata_url ?? null,
+            } satisfies Record<keyof Mcp.OAuthConfig, Schema.Json>),
+      // A remote server's URL gains ?codemode=false unless Code Mode is off.
+      codemode: input.config.codemode !== false,
+    } satisfies Record<keyof Mcp.RemoteConfig | "credential", Schema.Json>)
+  }
+  // Only Locations on this host share local servers, so the execution plane is always the host.
+  return canonicalJson({
+    ...spec,
+    ...common,
+    plane: "host",
+    command: input.config.command,
+    // Where the configured `cwd` resolves to, so equal paths written differently still match.
+    cwd: input.cwd ?? null,
+    environment: fingerprint(input.config.environment),
+    // Decides how this Location exposes the tools, not how the connection behaves.
+    codemode: null,
+  } satisfies Record<keyof Mcp.LocalConfig | "plane", Schema.Json>)
+}
+
+function fingerprint(secret: string | Readonly<Record<string, string>> | undefined) {
+  if (secret === undefined || (typeof secret === "object" && Object.keys(secret).length === 0)) return null
+  return SharedCache.fingerprint(typeof secret === "string" ? secret : canonicalJson(secret))
 }
 
 // A Location holding a shared connection. The pool reaches Locations only through the holders
@@ -92,7 +150,7 @@ function fingerprint(secret: string | Record<string, string> | undefined) {
 interface Holder {
   readonly authProvider: Effect.Effect<AuthProvider | undefined>
   readonly elicitation: McpClient.ElicitationHandler["create"]
-  readonly closed: (reason: string) => void
+  readonly closed: (failure: McpConnection.Failure, snapshot: McpConnection.Snapshot) => void
   readonly changed: (kind: McpConnection.Kind) => void
 }
 
@@ -109,11 +167,15 @@ interface Slot {
 
 type Mode =
   | { readonly _tag: "Idle" }
+  | { readonly _tag: "Joining"; readonly claim: Scope.Closeable; readonly holder: Holder }
   | {
       readonly _tag: "Shared"
       readonly claim: Scope.Closeable
+      readonly released: Latch.Latch
       readonly holder: Holder
-      readonly connection?: McpConnection.Connection
+      readonly connection: McpConnection.Connection
+      readonly raw: McpClient.Connection | undefined
+      readonly client: McpClient.Connection | undefined
     }
   | { readonly _tag: "Private"; readonly connection: McpConnection.Connection }
 
@@ -122,15 +184,18 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const scope = yield* Effect.scope
     const run = yield* FiberSet.makeRuntime<never, void, never>()
-    const host = Environment.local(yield* ChildProcessSpawner)
+    const hostCapability = yield* EnvironmentHost.Service
+    const spawner = yield* ChildProcessSpawner
+    const host = hostCapability.available ? Environment.local(spawner) : Environment.bare(spawner)
     const fetch = yield* FetchHttpClient.Fetch
+    const database = yield* Database.Service
+    const maintenance = yield* Effect.cached(McpResilience.prune(database))
     const slots = new Map<string, Slot>()
     const endpointLoads = KeyedMutex.makeUnsafe<string>()
-    // Keys whose server negotiated legacy or refused the pooled handshake. Kept for the life of the process.
-    const unpoolable = new Set<string>()
-    // The subset that negotiated legacy. Their private connections skip the 2026-07-28 probe; a refusal
-    // proves nothing about the protocol, so those keep the configured one.
-    const legacy = new Set<string>()
+    // Keys whose server refused the pooled handshake or negotiated legacy. Kept for the life of the process.
+    // Legacy ones' private connections skip the 2026-07-28 probe; a refusal proves nothing about the
+    // protocol, so those keep the configured one.
+    const unpoolable = new Map<string, "refused" | "legacy">()
     // Names of local servers already warned about for having no cwd, which keeps each project's folder in the key.
     const unfixed = new Set<string>()
 
@@ -174,7 +239,7 @@ export const layer = Layer.effect(
               Effect.gen(function* () {
                 detach(key, slot)
                 if (answered) {
-                  unpoolable.add(key)
+                  unpoolable.set(key, "refused")
                   yield* Effect.logWarning("mcp pool ignored: server refused the shared connection", {
                     server: spec.name,
                     error: failure.error,
@@ -185,8 +250,7 @@ export const layer = Layer.effect(
             legacy: (version) =>
               Effect.gen(function* () {
                 detach(key, slot)
-                unpoolable.add(key)
-                legacy.add(key)
+                unpoolable.set(key, "legacy")
                 yield* Effect.logWarning("mcp pool ignored: server speaks an older protocol", {
                   server: spec.name,
                   version,
@@ -194,13 +258,18 @@ export const layer = Layer.effect(
                 yield* Deferred.succeed(slot.outcome, "private")
               }),
             settled: Effect.void,
-            closed: (reason) =>
+            closed: (failure) =>
               Effect.gen(function* () {
                 detach(key, slot)
                 const holders = Array.from(slot.holders)
                 slot.holders.clear()
+                const snapshot = {
+                  tools: slot.connection.tools,
+                  instructions: slot.connection.client?.instructions,
+                  skills: slot.connection.skills,
+                }
                 yield* slot.connection.stop
-                for (const holder of holders) holder.closed(reason)
+                for (const holder of holders) holder.closed(failure, snapshot)
               }),
             changed: (kind) =>
               Effect.sync(() => {
@@ -249,10 +318,13 @@ export const layer = Layer.effect(
 
     const acquire = Effect.fnUntraced(function* (key: string, spec: McpConnection.Spec, holder: Holder) {
       if (unpoolable.has(key)) return "private" as const
-      const slot = slots.get(key) ?? open(key, spec)
-      yield* Effect.acquireRelease(
-        Effect.sync(() => slot.holders.add(holder)),
-        () => release(key, slot, holder),
+      const slot = yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          const slot = slots.get(key) ?? open(key, spec)
+          slot.holders.add(holder)
+          return slot
+        }),
+        (slot) => release(key, slot, holder),
       )
       // Started once a holder is registered: the attempt reads its OAuth provider from the holders.
       slot.start ??= run(connect(key, slot))
@@ -262,7 +334,7 @@ export const layer = Layer.effect(
 
     const connection = (input: Input): McpConnection.Connection => {
       let mode: Mode = { _tag: "Idle" }
-      const live = () => (mode._tag === "Idle" ? undefined : mode.connection)
+      const live = () => (mode._tag === "Shared" || mode._tag === "Private" ? mode.connection : undefined)
       // The shared connection carries the name of the Location that opened it; forms show this Location's.
       const elicit: McpClient.ElicitationHandler["create"] = (request) =>
         input.elicitation.create({ ...request, server: input.spec.name })
@@ -271,31 +343,50 @@ export const layer = Layer.effect(
       // claim they belong to is the current one.
       const current = (holder: Holder, effect: () => Effect.Effect<void>) =>
         input.callbacks(
-          Effect.suspend(() => (mode._tag === "Shared" && mode.holder === holder ? effect() : Effect.void)).pipe(
-            input.lock,
-            Effect.ignore,
-          ),
+          Effect.suspend(() =>
+            (mode._tag === "Joining" || mode._tag === "Shared") && mode.holder === holder ? effect() : Effect.void,
+          ).pipe(input.lock, Effect.ignore),
         )
 
       const clear = Effect.suspend(() => {
-        if (mode._tag !== "Shared") return Effect.void
+        if (mode._tag !== "Joining" && mode._tag !== "Shared") return Effect.void
         const claim = mode.claim
         mode = { _tag: "Idle" }
         return Scope.close(claim, Exit.void)
       })
+
+      // Requests through a shared connection bring this Location's elicitation handler along, and any
+      // event stream opened on it stops as soon as this Location releases its claim.
+      const bind = (client: McpClient.Connection, released: Latch.Latch): McpClient.Connection => ({
+        ...client,
+        callTool: (request) => client.callTool({ elicitation: elicit, ...request }),
+        prompt: (request) => client.prompt({ elicitation: elicit, ...request }),
+        readResource: (request) => client.readResource({ elicitation: elicit, ...request }),
+        events: client.events
+          ? {
+              ...client.events,
+              stream: (request) => client.events!.stream(request).pipe(Stream.interruptWhen(released.await)),
+            }
+          : undefined,
+      })
+
+      const unwrap = (client: McpClient.Connection) =>
+        mode._tag === "Shared" && client === mode.client && mode.raw ? mode.raw : client
 
       // Resolves false when the key can't be shared, leaving the start to the Location's own connection.
       const join = (selected: Selection) =>
         Effect.gen(function* () {
           yield* input.events.connecting
           const claim = yield* Scope.fork(input.scope)
+          const released = Latch.makeUnsafe()
+          yield* Scope.addFinalizer(claim, released.open)
           const holder: Holder = {
             authProvider: selected.authProvider,
             elicitation: elicit,
-            closed: (reason) => current(holder, () => input.events.closed(reason)),
+            closed: (failure, snapshot) => current(holder, () => input.events.closed(failure, snapshot)),
             changed: (kind) => current(holder, () => input.events.changed(kind)),
           }
-          mode = { _tag: "Shared", claim, holder }
+          mode = { _tag: "Joining", claim, holder }
           const outcome = yield* acquire(selected.key, input.spec, holder).pipe(
             Scope.provide(claim),
             Effect.onInterrupt(() => clear),
@@ -309,21 +400,23 @@ export const layer = Layer.effect(
             yield* input.events.failed(outcome, false)
             return true
           }
-          mode = { _tag: "Shared", claim, holder, connection: outcome }
+          const raw = outcome.client
+          mode = {
+            _tag: "Shared",
+            claim,
+            released,
+            holder,
+            connection: outcome,
+            raw,
+            client: raw ? bind(raw, released) : undefined,
+          }
           yield* input.events.connected
           return true
         }).pipe(Effect.onExit((exit) => (Exit.isSuccess(exit) && !exit.value ? Effect.void : input.events.settled)))
 
-      // Requests through a shared connection bring this Location's elicitation handler along.
-      const bind = (client: McpClient.Connection): McpClient.Connection => ({
-        ...client,
-        callTool: (request) => client.callTool({ elicitation: elicit, ...request }),
-        prompt: (request) => client.prompt({ elicitation: elicit, ...request }),
-        readResource: (request) => client.readResource({ elicitation: elicit, ...request }),
-      })
-
       return {
         get client() {
+          if (mode._tag === "Shared") return mode.connection.client === mode.raw ? mode.client : undefined
           return live()?.client
         },
         get tools() {
@@ -337,8 +430,8 @@ export const layer = Layer.effect(
         },
         start: Effect.gen(function* () {
           if (
-            input.spec.config.type === "local" &&
-            input.spec.config.cwd === undefined &&
+            input.spec.target.type === "local" &&
+            input.spec.target.config.cwd === undefined &&
             !unfixed.has(input.spec.name)
           ) {
             unfixed.add(input.spec.name)
@@ -351,21 +444,15 @@ export const layer = Layer.effect(
           }
           const selected = yield* input.select
           if (!unpoolable.has(selected.key) && (yield* join(selected))) return
-          const config = legacy.has(selected.key)
-            ? { ...input.spec.config, protocol: "legacy" as const }
-            : input.spec.config
+          const target =
+            unpoolable.get(selected.key) === "legacy"
+              ? McpTarget.withProtocol(input.spec.target, "legacy")
+              : input.spec.target
           const own = McpConnection.make({
-            spec: { ...input.spec, config },
+            ...input,
+            spec: { ...input.spec, target },
             authProvider: selected.authProvider,
-            elicitation: input.elicitation,
-            environment: input.environment,
-            fetch: input.fetch,
-            scope: input.scope,
-            lock: input.lock,
             endpointLoads,
-            callbacks: input.callbacks,
-            fork: input.fork,
-            events: input.events,
           })
           mode = { _tag: "Private", connection: own }
           yield* own.start
@@ -378,23 +465,26 @@ export const layer = Layer.effect(
             return yield* own.stop
           }
           yield* clear
-          yield* input.events.changed("tools")
-          yield* input.events.changed("resources")
-          yield* input.events.changed("prompts")
-          yield* input.events.changed("skills")
+          for (const kind of McpConnection.KINDS) yield* input.events.changed(kind)
         }),
         recovering: (client, request) => {
-          if (mode._tag === "Shared" && mode.connection)
-            return mode.connection.recovering(client, (client) => request(bind(client)))
+          if (mode._tag === "Shared") {
+            const released = mode.released
+            return mode.connection.recovering(unwrap(client), (client) => request(bind(client, released)))
+          }
           if (mode._tag === "Private") return mode.connection.recovering(client, request)
           return request(client)
         },
-        catalog: (client) => live()?.catalog(client) ?? McpConnection.readCatalog(client),
+        catalog: (client) => live()?.catalog(unwrap(client)) ?? McpConnection.readCatalog(client),
       }
     }
 
-    return Service.of({ connection, endpointLoads })
+    return Service.of({ connection, endpointLoads, maintenance })
   }),
 )
 
-export const node = makeGlobalNode({ service: Service, layer, deps: [CrossSpawnSpawner.node, httpFetch] })
+export const node = makeGlobalNode({
+  service: Service,
+  layer,
+  deps: [EnvironmentHost.node, CrossSpawnSpawner.node, httpFetch, Database.node],
+})

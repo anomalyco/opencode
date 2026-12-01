@@ -12,6 +12,7 @@ export function NextSessionTimeline(props: {
   document: SessionDocument
   timelineDetail: TimelineDetail
   turnDiffs?: boolean
+  flattenCodeMode?: boolean
 }) {
   const data = useData()
 
@@ -21,6 +22,7 @@ export function NextSessionTimeline(props: {
     timelineDetail: () => props.timelineDetail,
     turnDiffs: () => props.turnDiffs ?? false,
     scriptDiffs: () => data.flag("full_codemode"),
+    flattenCodeMode: () => props.flattenCodeMode ?? false,
   })
 
   const [disclosure, setDisclosure] = createStore<Record<string, boolean | undefined>>({})
@@ -35,6 +37,7 @@ export function NextSessionTimeline(props: {
       value: (key) => disclosure[key],
       set: (key, open) => setDisclosure(key, open),
     },
+    flattenCodeMode: () => props.flattenCodeMode ?? false,
   })
 
   const rowKeys = createMemo(() => projection.rows().map(TimelineRow.key))

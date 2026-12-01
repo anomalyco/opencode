@@ -8,7 +8,6 @@ import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Database } from "@opencode/core/database/database"
 import { Environments } from "@opencode/core/environment/environments"
 import { Environment, makeMemoryDriver } from "@opencode/core/environment/index"
-import { EnvironmentUnavailable } from "@opencode/core/environment/unavailable"
 import { WorkspaceConnector } from "@opencode/core/environment/workspace-connector"
 import { EnvironmentPath } from "@opencode/core/environment/path"
 import { FileAccess } from "@opencode/core/file-access"
@@ -17,6 +16,7 @@ import { InstructionDiscovery } from "@opencode/core/instruction-discovery"
 import { Location } from "@opencode/core/location"
 import { Machines } from "@opencode/core/machine/machines"
 import { Permission } from "@opencode/core/permission"
+import { PermissionPolicy } from "@opencode/core/permission/policy"
 import { PersistentPty } from "@opencode/core/persistent-pty"
 import { Project } from "@opencode/core/project"
 import { ToolSearch } from "@opencode/core/tool/search"
@@ -28,6 +28,7 @@ import { InstructionState } from "@opencode/core/session/instruction-state"
 import { SessionSchema } from "@opencode/core/session/schema"
 import { SessionTable } from "@opencode/core/session/sql"
 import { Shell } from "@opencode/core/shell"
+import { ShellPermissions } from "@opencode/core/shell/permissions"
 import { toSessionError } from "@opencode/core/session/to-session-error"
 import { Workspace } from "@opencode/core/workspace"
 import { WorkspaceDriver } from "@opencode/core/workspace/driver"
@@ -223,7 +224,7 @@ describe("Environments", () => {
 
         const wrkID = yield* workspaces.create({ provider: "fake" })
         const wrkEnvID = Environment.ID.make(wrkID)
-        expect(yield* environments.ready(wrkEnvID)).toBe(false)
+        expect(yield* environments.availability(wrkEnvID)).toEqual({ _tag: "Cold" })
         const sandbox = yield* environments.get(wrkEnvID)
         expect(calls).toEqual([])
 
@@ -250,7 +251,7 @@ describe("Environments", () => {
         yield* target.environment.files.mkdir("/workspace")
         yield* target.environment.files.write("/workspace/hello.txt", bytes("from sandbox"))
         expect(calls).toEqual(["create", "connect"])
-        expect(yield* environments.ready(wrkEnvID)).toBe(true)
+        expect(yield* environments.availability(wrkEnvID)).toEqual({ _tag: "Ready" })
         expect(text((yield* sandbox.files.read("/workspace/hello.txt")).bytes)).toBe("from sandbox")
 
         // Once warm, unknown-kind resolution detects directories cleanly.
@@ -340,6 +341,9 @@ describe("Environments", () => {
           // Stays inside the sandbox environment instead of jumping to the server host.
           expect(target.environment.id).toBe(Environment.ID.make(wrkID))
         }
+        const machineShaped = yield* access.resolve({ path: "gpu:/secret", kind: "file" })
+        expect(machineShaped.environment.id).toBe(Environment.ID.make(wrkID))
+        expect(machineShaped.resource).toBe("./gpu:/secret")
       }).pipe(Effect.provide(layer))
     }),
   )
@@ -359,10 +363,13 @@ describe("Environments", () => {
         const localPrefixed = yield* access.resolve({ path: "local:/x", kind: "file" })
         expect(localPrefixed.environment.id).toBe(Environment.localID)
         expect(`${localPrefixed.absolute}`).toBe(path.join(tmp.path, "local:/x"))
+        // Reserved prefixes stay escaped so a saved rule from when `machines` was off never collides when it turns on.
+        expect(localPrefixed.resource).toBe("./local:/x")
 
         const wrkPrefixed = yield* access.resolve({ path: "wrk_other:/x", kind: "file" })
         expect(wrkPrefixed.environment.id).toBe(Environment.localID)
         expect(`${wrkPrefixed.absolute}`).toBe(path.join(tmp.path, "wrk_other:/x"))
+        expect(wrkPrefixed.resource).toBe("./wrk_other:/x")
         expect(calls).toEqual([])
       }).pipe(Effect.provide(layer))
     }),
@@ -555,7 +562,7 @@ describe("Environments", () => {
           // Once a real operation opens and drops at keepWarm: 0, cached home still resolves `~` with no extra connect.
           yield* sandbox.files.mkdir("/workspace")
           expect(calls).toEqual(["create", "connect"])
-          expect(yield* environments.ready(wrkEnvID)).toBe(false)
+          expect(yield* environments.availability(wrkEnvID)).toEqual({ _tag: "Cold" })
           expect(yield* access.locate(`${wrkID}:~/sub/file.ts`)).toEqual({
             absolute: AbsolutePath.make("/home/worker/sub/file.ts"),
             environment: { id: wrkEnvID },
@@ -605,7 +612,7 @@ describe("Environments", () => {
         directory: AbsolutePath.make("/"),
         dataDirectory: tmp.path,
         driver: makeSandboxDriver(calls),
-        environment: Environment.local(EnvironmentUnavailable.spawner),
+        environment: Environment.bare(),
       })
 
       yield* Effect.gen(function* () {
@@ -619,5 +626,111 @@ describe("Environments", () => {
         expect(calls).toEqual([])
       }).pipe(Effect.provide(layer))
     }),
+  )
+
+  it.live("resolves ~/foo in a sandbox Location against sandbox home and never leaks host Global.Path.home", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const wrkID = Workspace.ID.make("wrk_sandbox_home")
+      const withHome = Environment.workspace(wrkID, {
+        ...makeMemoryDriver(),
+        options: { home: Effect.succeed("/home/sandbox") },
+      })
+      const withHomeLayer = buildLayer({
+        directory: AbsolutePath.make("/workspace"),
+        dataDirectory: tmp.path,
+        workspaceID: wrkID,
+        driver: makeSandboxDriver([]),
+        environment: withHome,
+      })
+
+      yield* Effect.gen(function* () {
+        const access = yield* FileAccess.Service
+        const file = yield* access.resolve({ path: "~/notes.md", kind: "file" })
+        expect(`${file.absolute}`).toBe("/home/sandbox/notes.md")
+        expect(file.resource).toBe("/home/sandbox/notes.md")
+        expect(file.externalDirectory).toMatchObject({
+          directory: "/home/sandbox",
+          resource: "/home/sandbox/*",
+        })
+
+        const cwd = yield* access.resolve({ path: ".", kind: "directory" })
+        const requests = yield* ShellPermissions.requests(access, {
+          command: "cd ~/sub",
+          program: "sh",
+          target: cwd,
+          policy: Effect.succeed(PermissionPolicy.empty),
+        })
+        expect(requests).toMatchObject([{ action: "external_directory", resources: ["/home/sandbox/sub/*"] }])
+
+        // Unexpanded ~other must never read host /etc/passwd or silently resolve under /workspace.
+        const otherErr = yield* ShellPermissions.requests(access, {
+          command: "cd ~other/sub",
+          program: "sh",
+          target: cwd,
+          policy: Effect.succeed(PermissionPolicy.empty),
+        }).pipe(Effect.flip)
+        expect(otherErr).toBeInstanceOf(Environment.Failed)
+        expect((otherErr as Environment.Failed).cause).toBeInstanceOf(EnvironmentPath.NotAbsolute)
+      }).pipe(Effect.provide(withHomeLayer))
+
+      const withoutHomeLayer = buildLayer({
+        directory: AbsolutePath.make("/workspace"),
+        dataDirectory: tmp.path,
+        workspaceID: Workspace.ID.make("wrk_sandbox_no_home"),
+        driver: makeSandboxDriver([]),
+        environment: Environment.workspace(Workspace.ID.make("wrk_sandbox_no_home"), makeMemoryDriver()),
+      })
+
+      yield* Effect.gen(function* () {
+        const access = yield* FileAccess.Service
+        for (const tilde of ["~", "~/notes.md"]) {
+          const err = yield* access.resolve({ path: tilde, kind: "file" }).pipe(Effect.flip)
+          expect(err.cause).toBeInstanceOf(EnvironmentPath.NotAbsolute)
+        }
+        const cwd = yield* access.resolve({ path: ".", kind: "directory" })
+        const shellErr = yield* ShellPermissions.requests(access, {
+          command: "cd ~/sub",
+          program: "sh",
+          target: cwd,
+          policy: Effect.succeed(PermissionPolicy.empty),
+        }).pipe(Effect.flip)
+        expect(shellErr).toBeInstanceOf(Environment.Failed)
+        expect((shellErr as Environment.Failed).cause).toBeInstanceOf(EnvironmentPath.NotAbsolute)
+      }).pipe(Effect.provide(withoutHomeLayer))
+    }),
+  )
+
+  it.live(
+    "reports has=false and Unavailable for non-existent and destroyed workspace IDs without waking cold ones",
+    () =>
+      Effect.gen(function* () {
+        const tmp = yield* tmpdirScoped()
+        const calls: string[] = []
+        const layer = buildLayer({ directory: AbsolutePath.make(tmp.path), driver: makeSandboxDriver(calls) })
+
+        yield* Effect.gen(function* () {
+          const environments = yield* Environments.Service
+          const workspaces = yield* Workspace.Service
+
+          const ghost = Environment.ID.make("wrk_ghost")
+          expect(yield* environments.has(ghost)).toBe(false)
+          const ghostAvail = yield* environments.availability(ghost)
+          expect(ghostAvail._tag).toBe("Unavailable")
+          if (ghostAvail._tag === "Unavailable") expect(ghostAvail.error).toBeInstanceOf(Workspace.NotFound)
+
+          const wrkID = yield* workspaces.create({ provider: "fake" })
+          const wrkEnvID = Environment.ID.make(wrkID)
+          expect(yield* environments.has(wrkEnvID)).toBe(true)
+          expect(yield* environments.availability(wrkEnvID)).toEqual({ _tag: "Cold" })
+          expect(calls).toEqual([])
+
+          yield* workspaces.destroy(wrkID)
+          expect(yield* environments.has(wrkEnvID)).toBe(false)
+          const destroyedAvail = yield* environments.availability(wrkEnvID)
+          expect(destroyedAvail._tag).toBe("Unavailable")
+          if (destroyedAvail._tag === "Unavailable") expect(destroyedAvail.error).toBeInstanceOf(Workspace.NotFound)
+        }).pipe(Effect.provide(layer))
+      }),
   )
 })

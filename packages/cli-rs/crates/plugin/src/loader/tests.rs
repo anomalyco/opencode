@@ -27,8 +27,6 @@ pub(crate) struct TestHost {
     pub attention: RefCell<Vec<abi::Attention>>,
     /// The event handlers of [`Host::on_event`], which [`TestHost::emit`] calls.
     pub events: Rc<RefCell<Vec<Handler>>>,
-    /// The registry nested slots mount from.
-    pub registry: RefCell<std::rc::Weak<crate::Registry>>,
     pub routes: RefCell<Vec<(String, String)>>,
     pub remounts: Cell<usize>,
     /// The mode it reports, whatever the theme's background.
@@ -243,10 +241,6 @@ impl Host for TestHost {
         }))
     }
 
-    fn slot(&self, parent: &View, path: &str, input: &crate::SlotInput) -> Option<crate::SlotMount> {
-        Some(self.registry.borrow().upgrade()?.mount(self, parent, path, input, |_| {}))
-    }
-
     fn open_route(&self, id: &str, name: &str) {
         self.routes.borrow_mut().push((id.to_owned(), name.to_owned()));
     }
@@ -329,6 +323,7 @@ impl TestHost {
     }
 
     /// Answers every fetch sent so far with `{"name": <its path>}`, as the server would.
+    #[cfg(script)]
     pub fn reply(&self) {
         let fetches = std::mem::take(&mut *self.fetches.borrow_mut());
         for (fetch, reply) in fetches {
@@ -345,7 +340,6 @@ pub(crate) fn host() -> Rc<TestHost> {
         toasts: RefCell::default(),
         attention: RefCell::default(),
         events: Rc::default(),
-        registry: RefCell::default(),
         routes: RefCell::default(),
         remounts: Cell::new(0),
         mode: Cell::new(ThemeMode::Dark),
@@ -485,6 +479,7 @@ fn watch_dirs_cover_a_plugins_directory_made_later() {
 }
 
 /// The records of level info and above logged in this process, once this was first called.
+#[cfg(script)]
 pub(crate) fn logged() -> &'static std::sync::Mutex<Vec<String>> {
     struct Capture(std::sync::Mutex<Vec<String>>);
     impl log::Log for Capture {
@@ -1129,16 +1124,17 @@ fn a_build_without_ts_says_it_has_no_typescript_plugin_support() {
     assert_eq!(entry(&registry.entries(), &native).status, Status::Skipped(crate::SKIPPED_NATIVE.to_owned()));
 }
 
-#[cfg(not(luau))]
 #[test]
-fn a_build_without_luau_says_it_has_no_luau_plugin_support() {
+fn a_removed_luau_only_plugin_is_skipped_with_migration_notice() {
     let project = Project::new();
     write(&project.global().join("plugin.toml"), "id = \"hello\"\n");
+    write(&project.global().join("init.luau"), "return {}\n");
     let native = project.plugin("native", "id=native");
     let (host, registry) = (host(), Registry::define(Vec::new(), []));
     project.loader(Vec::new()).reconcile(&dynamic(&host), &registry);
     let skipped = Status::Skipped(crate::SKIPPED_NO_LUAU.to_owned());
     assert_eq!(entry(&registry.entries(), &project.global().to_string_lossy()).status, skipped);
+    assert!(crate::SKIPPED_NO_LUAU.starts_with("Luau plugins are gone: port it to a script plugin"));
     assert_eq!(entry(&registry.entries(), &native).status, Status::Skipped(crate::SKIPPED_NATIVE.to_owned()));
 }
 
@@ -1158,6 +1154,218 @@ fn a_native_library_is_skipped_and_never_asked_about() {
     assert!(asked(&host).is_empty() && loader.held(&native).is_none());
     assert!(matches!(loader.found(&native), Some(Found::Refused(error)) if error.contains(crate::SKIPPED_NATIVE)));
     assert!(!loader.reconcile(&dynamic(&host), &registry), "a second reconcile changes nothing");
+}
+
+#[cfg(not(script))]
+#[test]
+fn a_build_without_script_says_it_has_no_script_plugin_support() {
+    let project = Project::new();
+    write(&project.global().join("plugin.toml"), "id = \"hello\"\n");
+    write(&project.global().join("init.ts"), "export default () => {}\n");
+    let (host, registry) = (host(), Registry::define(Vec::new(), []));
+    project.loader(Vec::new()).reconcile(&dynamic(&host), &registry);
+    let skipped = Status::Skipped(crate::SKIPPED_NO_SCRIPT.to_owned());
+    assert_eq!(entry(&registry.entries(), &project.global().to_string_lossy()).status, skipped);
+}
+
+#[test]
+fn the_loader_picks_carrier_by_entry_extension_and_script_wins_without_entry() {
+    use crate::source::{Carrier, carrier};
+
+    let temp = opencode_util::temp::tempdir().unwrap();
+    let check = |name: &str, files: &[(&str, &str)], expected: Option<Carrier>| {
+        let dir = temp.path().join(name);
+        fs::create_dir_all(&dir).unwrap();
+        for &(file, text) in files {
+            write(&dir.join(file), text);
+        }
+        assert_eq!(carrier(&dir), expected, "{name}");
+    };
+    check("empty", &[], None);
+    check("ts", &[("plugin.toml", "id = \"ts\"\n"), ("init.ts", "")], Some(Carrier::Script));
+    check("js", &[("plugin.toml", "id = \"js\"\n"), ("init.js", "")], Some(Carrier::Script));
+    check("luau-only", &[("plugin.toml", "id = \"luau\"\n"), ("init.luau", "")], Some(Carrier::Luau));
+    check("both", &[("plugin.toml", "id = \"both\"\n"), ("init.luau", ""), ("init.ts", "")], Some(Carrier::Script));
+    check(
+        "explicit-ts",
+        &[("plugin.toml", "id = \"x\"\nentry = \"main.ts\"\n"), ("init.luau", "")],
+        Some(Carrier::Script),
+    );
+    check(
+        "explicit-luau",
+        &[("plugin.toml", "id = \"x\"\nentry = \"main.luau\"\n"), ("init.ts", "")],
+        Some(Carrier::Luau),
+    );
+}
+
+#[cfg(script)]
+pub(crate) mod script_loader_tests {
+    use super::*;
+    use crate::{SlotInput, slot};
+
+    pub(crate) fn script_example(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/script").join(name)
+    }
+
+    pub(crate) fn install_script(name: &str, dir: &Path) {
+        fs::create_dir_all(dir).unwrap();
+        for file in fs::read_dir(script_example(name)).unwrap() {
+            let file = file.unwrap();
+            fs::copy(file.path(), dir.join(file.file_name())).unwrap();
+        }
+    }
+
+    pub(crate) fn settle_script(loader: &Loader, host: &Rc<TestHost>, registry: &Registry) -> bool {
+        let mut changed = false;
+        for round in 0..200 {
+            let now = loader.reconcile(&dynamic(host), registry);
+            changed |= now;
+            while loader.script_walking() {
+                std::thread::yield_now();
+            }
+            if round > 0 && !now && !loader.script_ready() {
+                return changed;
+            }
+        }
+        panic!("the script loader never settled")
+    }
+
+    pub(crate) fn footer_text(host: &Rc<TestHost>, registry: &Registry) -> String {
+        let parent = opentui::prelude::View::new(host.app());
+        parent.add(&registry.mount(&**host, slot::HOME_FOOTER, &SlotInput::default()));
+        host.app().root().clear();
+        host.app().root().add(&parent);
+        host.app.render();
+        host.app.text()
+    }
+
+    #[test]
+    fn a_script_build_reloads_and_a_broken_one_keeps_the_running_version() {
+        let temp = opencode_util::temp::tempdir().unwrap();
+        let config = temp.path().join("config");
+        let dir = config.join("plugins").join("hello");
+        install_script("hello", &dir);
+        let (host, registry) = (host(), Registry::define(Vec::new(), []));
+        let loader = Loader::new(config, temp.path().to_path_buf(), Vec::new()).with_script(|| {});
+        assert!(settle_script(&loader, &host, &registry));
+        assert!(!settle_script(&loader, &host, &registry), "nothing changed");
+        assert!(loader.watch_dirs().contains(&dir));
+        let target = dir.to_string_lossy().into_owned();
+        assert!(footer_text(&host, &registry).contains("hello"));
+
+        // Save a broken edit: previous version stays active, failure reports syntax error.
+        fs::write(
+            dir.join("init.ts"),
+            "export default define((setup) => {
+",
+        )
+        .unwrap();
+        assert!(settle_script(&loader, &host, &registry));
+        let status = entry(&registry.entries(), &target).status.clone();
+        let Status::Failed(error) = status else { panic!("{status:?}") };
+        assert!(
+            error.starts_with("example.script-hello: init.ts:") && error.ends_with("(previous version still active)"),
+            "{error}"
+        );
+        assert!(footer_text(&host, &registry).contains("hello"));
+
+        // Fix it: new version activates and draws updated text.
+        let fixed = fs::read_to_string(script_example("hello").join("init.ts")).unwrap().replace("\"hello\"", "\"hi\"");
+        fs::write(dir.join("init.ts"), fixed).unwrap();
+        assert!(settle_script(&loader, &host, &registry));
+        assert_eq!(entry(&registry.entries(), &target).status, Status::Active);
+        let text = footer_text(&host, &registry);
+        assert!(text.contains("hi") && !text.contains("hello"), "{text}");
+    }
+
+    #[test]
+    fn a_project_script_plugin_waits_for_an_approval_of_its_directory() {
+        let temp = opencode_util::temp::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        let dir = repo.join(".opencode").join("plugins").join("hello");
+        install_script("hello", &dir);
+        fs::write(dir.join("tui.ts"), "export default { id: 'unsandboxed', setup() {} }").unwrap();
+        let target = dir.to_string_lossy().into_owned();
+        let store = temp.path().join("state").join(approval::FILE);
+        let loader = Loader::new(temp.path().join("config"), repo.clone(), Vec::new())
+            .with_script(|| {})
+            .with_approvals(Approvals::open(store.clone(), &repo));
+        let (host, registry) = (host(), Registry::define(Vec::new(), []));
+        let status = || entry(&registry.entries(), &target).status.clone();
+        let unhashed = |settled: &dyn Fn() -> bool| {
+            let before = approval::hashed();
+            let changed = settled();
+            assert_eq!(approval::hashed(), before, "the UI thread hashed or copied a plugin's files");
+            changed
+        };
+        unhashed(&|| settle_script(&loader, &host, &registry));
+        assert_eq!(status(), Status::Pending);
+        assert!(!footer_text(&host, &registry).contains("hello"), "nothing of a pending plugin runs");
+
+        let shown = loader.held(&target).and_then(Result::ok).expect("held for approval");
+        let tree = approval::Artifact::tree(&dir).unwrap();
+        assert!(
+            crate::script::approves(&shown) && shown != tree && crate::script::tree_of(&shown) == tree,
+            "{shown:?}"
+        );
+        let found = loader.found(&target).unwrap();
+        assert!(found.walks());
+        assert_eq!(loader.decide(&target, &shown, Decision::Approved, Some(found.identify())), Ok(true));
+        assert!(unhashed(&|| settle_script(&loader, &host, &registry)));
+        assert_eq!(status(), Status::Active);
+        assert!(footer_text(&host, &registry).contains("hello"));
+
+        // Script approval does not approve the TS tree of the same directory.
+        let decisions = Approvals::open(store, &repo);
+        assert_eq!(decisions.decision(&shown), Some(Decision::Approved));
+        assert_eq!(decisions.decision(&tree), None);
+
+        // Editing after approval holds it back and unloads the running build.
+        fs::write(dir.join("init.ts"), "throw new Error('not approved')").unwrap();
+        assert!(unhashed(&|| settle_script(&loader, &host, &registry)));
+        assert_eq!(status(), Status::Pending);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_out_of_a_script_plugin_directory_is_refused() {
+        let temp = opencode_util::temp::tempdir().unwrap();
+        let dir = temp.path().join("plugin");
+        install_script("hello", &dir);
+        fs::write(
+            temp.path().join("outside.ts"),
+            "export const x = 1
+",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(dir.join("init.ts"), dir.join("inside.ts")).unwrap();
+        assert!(crate::script::read(&dir).is_ok(), "a link inside the directory is read");
+        std::os::unix::fs::symlink(temp.path().join("outside.ts"), dir.join("outside.ts")).unwrap();
+        let error = crate::script::read(&dir).unwrap_err();
+        assert!(error.contains("a link out of the plugin directory"), "{error}");
+    }
+
+    #[test]
+    fn a_script_plugin_is_skipped_when_off_or_no_plugins() {
+        let temp = opencode_util::temp::tempdir().unwrap();
+        let config = temp.path().join("config");
+        let dir = config.join("plugins").join("hello");
+        install_script("hello", &dir);
+        let target = dir.to_string_lossy().into_owned();
+
+        // Without with_script() (OPENCODE_PLUGIN_SCRIPT unset/off): skipped with SKIPPED_SCRIPT_OFF.
+        let (h1, r1) = (host(), Registry::define(Vec::new(), []));
+        let loader_off = Loader::new(config.clone(), temp.path().to_path_buf(), Vec::new());
+        loader_off.reconcile(&dynamic(&h1), &r1);
+        assert_eq!(entry(&r1.entries(), &target).status, Status::Skipped(crate::SKIPPED_SCRIPT_OFF.to_owned()));
+
+        // With --no-plugins (without_plugins()): skipped with SKIPPED_NO_PLUGINS.
+        let (h2, r2) = (host(), Registry::define(Vec::new(), []));
+        let loader_no = Loader::new(config, temp.path().to_path_buf(), Vec::new()).with_script(|| {}).without_plugins();
+        loader_no.reconcile(&dynamic(&h2), &r2);
+        assert_eq!(entry(&r2.entries(), &target).status, Status::Skipped(crate::SKIPPED_NO_PLUGINS.to_owned()));
+    }
 }
 
 /// `text` as the transcript draws Markdown: in the host's theme, with the registry's fence renderers.

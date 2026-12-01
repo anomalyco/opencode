@@ -211,7 +211,9 @@ const until = Effect.fnUntraced(function* (condition: Effect.Effect<boolean>) {
 })
 
 const online = (machines: Machines.Interface) =>
-  Effect.map(machines.list(), (list) => list.filter((machine) => machine.online).map((machine) => machine.id))
+  Effect.map(machines.list(), (list) =>
+    list.filter((machine) => machine.status.type === "online").map((machine) => machine.id),
+  )
 
 const invite = (machines: Machines.Interface, id: Environment.ID) =>
   machines.invite(id, { reach: [] }).pipe(Effect.map((printed) => Option.getOrThrow(Join.decode(printed))))
@@ -400,8 +402,8 @@ it.live("runs a command and reads a file on a machine that joined over a WebSock
     yield* environment.files.write("/big", large)
     expect((yield* gpu.files.read("/big")).bytes).toEqual(large)
     expect((yield* environment.files.read("/big")).bytes).toEqual(large)
-    expect((yield* server.machines.list()).map((machine) => [machine.id, machine.online, machine.paired])).toEqual([
-      [id, true, true],
+    expect((yield* server.machines.list()).map((machine) => [machine.id, machine.status.type])).toEqual([
+      [id, "online"],
     ])
   }),
 )
@@ -449,7 +451,7 @@ it.live("closes a stranger's handshake the same way whatever it lacks, and conne
       expect(yield* Link.connect(peer, stranger).pipe(Effect.flip)).toEqual(new Link.Refused())
       expect(yield* peer.closed).toEqual(CLOSED)
     }
-    expect((yield* server.machines.list()).map((machine) => [machine.online, machine.paired])).toEqual([[false, false]])
+    expect((yield* server.machines.list()).map((machine) => machine.status.type)).toEqual(["unpaired"])
     yield* idle(server)
   }),
 )

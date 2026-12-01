@@ -134,10 +134,10 @@ const generalSchema = Persistence.struct({
   questionComposer: Persistence.optional(Schema.Boolean),
   // The redesigned session timeline, off until it ships.
   newTimeline: Persistence.optional(Schema.Boolean),
+  // Flatten Code Mode scripts into native rows in the New timeline, off until it ships.
+  newCodeModeTimeline: Persistence.optional(Schema.Boolean),
   // Browser-style session tab grouping across vertical and horizontal tabs.
   tabGroups: Persistence.optional(Schema.Boolean),
-  // The Automations view in the sidebar and Home, off in releases until it ships.
-  automations: Persistence.optional(Schema.Boolean),
   // One side panel open state for every session tab, instead of one per tab.
   sharedSidePanel: Persistence.optional(Schema.Boolean),
   // "projects" is retired; `resolveSidebarOrganize` moves it to its replacement.
@@ -470,19 +470,16 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
         setNewTimeline(value: boolean) {
           setStore("general", "newTimeline", value)
         },
+        newCodeModeTimeline: withFallback(() => store.general?.newCodeModeTimeline, false),
+        setNewCodeModeTimeline(value: boolean) {
+          setStore("general", "newCodeModeTimeline", value)
+        },
         tabGroups: withFallback(
           () => store.general?.tabGroups,
           import.meta.env.DEV && import.meta.env.VITE_OPENCODE_TEST_FIXTURES !== "1",
         ),
         setTabGroups(value: boolean) {
           setStore("general", "tabGroups", value)
-        },
-        automations: withFallback(
-          () => store.general?.automations,
-          import.meta.env.DEV && import.meta.env.VITE_OPENCODE_TEST_FIXTURES !== "1",
-        ),
-        setAutomations(value: boolean) {
-          setStore("general", "automations", value)
         },
         sharedSidePanel: withFallback(() => store.general?.sharedSidePanel, false),
         setSharedSidePanel(value: boolean) {

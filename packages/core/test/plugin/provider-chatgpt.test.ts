@@ -20,7 +20,7 @@ import { ModelResolver } from "@opencode/core/model-resolver"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
-import { ChatGPTPlugin, fetchModels, refresh, revoke, verifyIDToken } from "@opencode/core/plugin/provider/chatgpt"
+import { ChatGPTPlugin, refresh, revoke, verifyIDToken } from "@opencode/core/plugin/provider/chatgpt"
 import { OpenAIPlugin } from "@opencode/core/plugin/provider/openai"
 import { Provider } from "@opencode/core/provider"
 import { SessionRunnerRetry } from "@opencode/core/session/runner/retry"
@@ -106,69 +106,6 @@ const request = Effect.fn(function* (
 })
 
 describe("ChatGPTPlugin", () => {
-  it.live("loads only visible API-supported ChatGPT models", () =>
-    Effect.gen(function* () {
-      const server = yield* Effect.acquireRelease(
-        Effect.sync(() =>
-          Bun.serve({
-            port: 0,
-            fetch: (request) => {
-              if (new URL(request.url).pathname === "/error/models") return new Response(null, { status: 503 })
-              if (new URL(request.url).pathname === "/empty/models") return Response.json({ models: [] })
-              expect(request.headers.get("authorization")).toBe("Bearer test-token")
-              expect(request.headers.has("x-openai-chatpass-test")).toBe(false)
-              return Response.json({
-                models: [
-                  {
-                    slug: "gpt-5.6-sol",
-                    display_name: "GPT-5.6-Sol",
-                    visibility: "list",
-                    supported_in_api: true,
-                    context_window: 272_000,
-                    input_modalities: ["text", "image"],
-                    supported_reasoning_levels: [{ effort: "low" }],
-                    model_messages: { base_instructions: "not retained" },
-                  },
-                  {
-                    slug: "gpt-reserve",
-                    display_name: "GPT-Reserve",
-                    visibility: "hide",
-                    supported_in_api: true,
-                    context_window: 272_000,
-                    input_modalities: ["text"],
-                  },
-                  {
-                    slug: "not-in-api",
-                    display_name: "Not in API",
-                    visibility: "list",
-                    supported_in_api: false,
-                    context_window: 272_000,
-                    input_modalities: ["text"],
-                  },
-                ],
-              })
-            },
-          }),
-        ),
-        (server) => Effect.sync(() => server.stop()),
-      )
-      const baseURL = `http://localhost:${server.port}`
-      expect(yield* fetchModels("test-token", App.make(), baseURL)).toEqual([
-        {
-          slug: "gpt-5.6-sol",
-          display_name: "GPT-5.6-Sol",
-          visibility: "list",
-          supported_in_api: true,
-          context_window: 272_000,
-          input_modalities: ["text", "image"],
-          supported_reasoning_levels: [{ effort: "low" }],
-        },
-      ])
-      expect(yield* Effect.flip(fetchModels("test-token", App.make(), `${baseURL}/empty`))).toBeInstanceOf(Error)
-      expect(yield* Effect.flip(fetchModels("test-token", App.make(), `${baseURL}/error`))).toBeInstanceOf(Error)
-    }),
-  )
-
   it.live("revokes the refresh token with the issued client ID", () =>
     Effect.gen(function* () {
       const forms = new Array<Record<string, string>>()

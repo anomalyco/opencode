@@ -35,7 +35,16 @@ export const runTools = (options: RunOptions) =>
         const streamed = Array.from(yield* LLMClient.stream(request).pipe(Stream.runCollect))
         const state = stepState(streamed)
         usage = addUsage(usage, state.usage)
-        events.push(...streamed.filter((event) => event.type !== "finish").map((event) => indexStep(event, step)))
+        events.push(
+          LLMEvent.stepStart({ index: step }),
+          ...streamed.filter((event) => event.type !== "finish"),
+          LLMEvent.stepFinish({
+            index: step,
+            reason: state.reason,
+            usage: state.usage,
+            providerMetadata: state.providerMetadata,
+          }),
+        )
 
         if (state.toolCalls.length === 0) {
           events.push(LLMEvent.finish({ reason: state.reason, usage, providerMetadata: state.providerMetadata }))
@@ -75,16 +84,10 @@ export const runTools = (options: RunOptions) =>
     }),
   )
 
-const indexStep = (event: LLMEvent, index: number): LLMEvent => {
-  if (event.type === "step-start") return LLMEvent.stepStart({ index })
-  if (event.type === "step-finish") return LLMEvent.stepFinish({ ...event, index })
-  return event
-}
-
 const stepState = (events: ReadonlyArray<LLMEvent>) => {
   const assistantContent: Array<AssistantMessage["content"][number]> = []
   const toolCalls: ToolCallPart[] = []
-  let reason: Extract<LLMEvent, { type: "finish" }>["reason"] = { normalized: "unknown" }
+  let reason: Extract<LLMEvent, { type: "finish" }>["reason"] = "unknown"
   let usage: Usage | undefined
   let providerMetadata: ProviderMetadata | undefined
 

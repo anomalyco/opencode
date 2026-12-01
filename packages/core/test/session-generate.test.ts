@@ -1,14 +1,15 @@
 import { expect } from "bun:test"
 import {
   AIError,
+  AssistantMessage,
   LLMClient,
   LLMEvent,
-  LLMResponse,
   LanguageModel,
   Message,
   SystemPart,
   ToolDefinition,
   TransportError,
+  Usage,
   type LLMRequest,
 } from "@opencode/ai/effect"
 import { OpenAIChat } from "@opencode/ai/protocols"
@@ -72,26 +73,17 @@ const client = Layer.mock(LLMClient.Service)({
     Effect.sync(() => {
       requests.push(request)
       options.push(requestOptions)
-      const response = LLMResponse.fromEvents([
-        LLMEvent.stepStart({ index: 0 }),
-        LLMEvent.textStart({ id: "generate" }),
-        LLMEvent.textDelta({ id: "generate", text: "Transient answer" }),
-        LLMEvent.textEnd({ id: "generate" }),
-        LLMEvent.stepFinish({
-          index: 0,
-          reason: { normalized: "stop" },
-          usage: {
-            inputTokens: 100,
-            outputTokens: 10,
-            nonCachedInputTokens: 60,
-            cacheReadInputTokens: 30,
-            cacheWriteInputTokens: 10,
-          },
+      return {
+        message: new AssistantMessage({ role: "assistant", content: [{ type: "text", text: "Transient answer" }] }),
+        usage: new Usage({
+          inputTokens: 100,
+          outputTokens: 10,
+          nonCachedInputTokens: 60,
+          cacheReadInputTokens: 30,
+          cacheWriteInputTokens: 10,
         }),
-        LLMEvent.finish({ reason: { normalized: "stop" } }),
-      ])
-      if (!response) throw new Error("Incomplete generate response")
-      return response
+        finish: { reason: "stop" as const },
+      }
     }),
 })
 const models = Layer.mock(SessionRunnerModel.Service)({
@@ -364,8 +356,8 @@ it.effect(
       expect(requests).toHaveLength(1)
       expect(requests[0]?.model).toBe(model)
       expect(requests[0]?.system.map((part) => part.text)).toContain("Initial context")
-      expect(requests[0]?.headers).toMatchObject({ "X-Session-Id": sessionID })
-      expect(requests[0]?.promptCacheKey).toBe(sessionID)
+      expect(requests[0]?.http?.headers).toMatchObject({ "X-Session-Id": sessionID })
+      expect(requests[0]?.affinity).toBe(sessionID)
       const instructionUpdates = requests[0]?.messages.flatMap((message) =>
         message.role === "system"
           ? message.content.flatMap((content) => (content.type === "text" ? [content.text] : []))

@@ -7,6 +7,7 @@ import { it } from "../lib/effect.js"
 import { dynamicResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { isRetryable } from "../../src/provider-error.js"
+import { generateResponse } from "../lib/response.js"
 
 it.effect("Gateway defaults preserve full model IDs and select the requested families", () =>
   Effect.gen(function* () {
@@ -118,7 +119,7 @@ it.effect("Gateway Responses keeps cache-key and cache controls out of upstream 
       ai.request({
         model: VercelAIGateway.configure({ apiKey: "fixture" }).responses("openai/gpt-6-luna"),
         prompt: "Hello",
-        promptCacheKey: "opaque-session",
+        affinity: "opaque-session",
         providerOptions: { cacheTTL: "1h", cacheAnchorItems: 1 },
       }),
     )
@@ -130,7 +131,7 @@ it.effect("Gateway Responses keeps cache-key and cache controls out of upstream 
 it.effect("Gateway Messages preserves signatures and billing metadata through tool continuation", () =>
   Effect.gen(function* () {
     const model = VercelAIGateway.configure({ apiKey: "fixture" }).messages("anthropic/claude-sonnet-5.5")
-    const response = yield* LLMClient.generate(ai.request({ model, prompt: "Hello" })).pipe(
+    const response = yield* generateResponse(ai.request({ model, prompt: "Hello" })).pipe(
       Effect.provide(
         dynamicResponse((input) =>
           Effect.sync(() => {
@@ -196,7 +197,7 @@ it.effect("Gateway Messages preserves signatures and billing metadata through to
 it.effect("Gateway Responses replays encrypted reasoning alongside tool calls", () =>
   Effect.gen(function* () {
     const model = VercelAIGateway.configure({ apiKey: "fixture" }).responses("openai/gpt-6-luna")
-    const response = yield* LLMClient.generate(ai.request({ model, prompt: "Hello" })).pipe(
+    const response = yield* generateResponse(ai.request({ model, prompt: "Hello" })).pipe(
       Effect.provide(
         dynamicResponse((input) =>
           Effect.sync(() =>
@@ -279,7 +280,7 @@ it.effect("Gateway authentication supports OIDC fallback and affinity without re
         ai.request({
           model: VercelAIGateway.configure()[api]("openai/gpt-6-luna"),
           prompt: "Hello",
-          promptCacheKey: "opaque-session",
+          affinity: "opaque-session",
         }),
       ).pipe(
         Effect.result,

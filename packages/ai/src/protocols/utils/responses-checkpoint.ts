@@ -92,7 +92,7 @@ export const make = <Body>(body: RouteBody<Body>): TriggerCompactOperation =>
             responseID,
             usage: OpenResponses.mapUsage(event.response?.usage, OpenResponses.metadataKey(request.model)),
           })
-          return [next, [LLMEvent.finish({ reason: { normalized: "stop" } })]] as const
+          return [next, [LLMEvent.finish({ reason: "stop" })]] as const
         }),
       },
     })

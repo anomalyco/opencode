@@ -4,7 +4,7 @@ import { makeLocationNode } from "@opencode/util/effect/app-node"
 import path from "path"
 import { isDeepStrictEqual } from "node:util"
 import { applyEdits, modify, type ParseError, parse } from "jsonc-parser"
-import { Context, Effect, FiberMap, Layer, Option, PubSub, Ref, Schema, Semaphore, Stream } from "effect"
+import { Context, Effect, FiberHandle, FiberMap, Layer, Option, PubSub, Ref, Schema, Semaphore, Stream } from "effect"
 import { Directory, Document, Info, type Patch, type Entry, Event } from "@opencode/schema/config"
 import { App } from "./app.js"
 import { Credential } from "./credential.js"
@@ -20,16 +20,28 @@ import { ConfigNormalize } from "./config/normalize.js"
 import { ConfigDiscovery } from "./config/discovery.js"
 import { ConfigWatch } from "./config/watch.js"
 import { ConfigIntegration } from "./config/integration.js"
-import { ConfigManaged } from "./config/managed.js"
 import { ManagedPolicy } from "./managed-policy.js"
 import { Connection } from "@opencode/schema/connection"
 import { WellKnown } from "./wellknown.js"
 import { AppProcess } from "@opencode/util/process"
 import { ChildProcess } from "effect/process"
 
+const decodeOptions = { errors: "all", onExcessProperty: "ignore" } as const
+const decodeInfo = Schema.decodeUnknownOption(Info, decodeOptions)
+
 export function latest<K extends keyof Info>(entries: readonly Entry[], key: K): Info[K] | undefined {
   return entries.findLast((entry): entry is Document => entry.type === "document" && entry.info[key] !== undefined)
     ?.info[key]
+}
+
+/** Parses an inline JSON/JSONC config string into a Document without filesystem or Location services. */
+export function parseInline(text: string): Option.Option<Document> {
+  const errors: ParseError[] = []
+  const input: unknown = parse(ConfigVariable.substituteEnv(text), errors, { allowTrailingComma: true })
+  if (errors.length) return Option.none()
+  const result = ConfigNormalize.normalize(input)
+  if (result.type === "rejected") return Option.none()
+  return Option.map(decodeInfo(result.encoded), (info) => new Document({ type: "document", info }))
 }
 
 export type IntegrationResult = ConfigIntegration.IntegrationResult
@@ -145,8 +157,6 @@ export const layer = (options?: Options) =>
       const context = yield* Effect.context<FSUtil.Service | Global.Service | Location.Service>()
       const reloadLock = Semaphore.makeUnsafe(1)
       const updateLock = Semaphore.makeUnsafe(1)
-      const decodeOptions = { errors: "all", onExcessProperty: "ignore" } as const
-      const decodeInfo = Schema.decodeUnknownOption(Info, decodeOptions)
       const parseInfo = Effect.fn("Config.parseInfo")(function* (text: string, source: string) {
         const errors: ParseError[] = []
         const input: unknown = parse(text, errors, { allowTrailingComma: true })
@@ -337,7 +347,7 @@ export const layer = (options?: Options) =>
           .flatMap((entry) =>
             entry.type === "document" && entry.info.policies
               ? [
-                  new ConfigManaged.Document({
+                  new Document({
                     type: "document",
                     path: entry.path,
                     info: new Info({ policies: entry.info.policies }),
@@ -348,7 +358,7 @@ export const layer = (options?: Options) =>
           .toReversed()
         const managedSettings = managed.map((entry) =>
           entry.type === "document"
-            ? new ConfigManaged.Document({ ...entry, info: new Info({ ...entry.info, policies: undefined }) })
+            ? new Document({ ...entry, info: new Info({ ...entry.info, policies: undefined }) })
             : entry,
         )
         // Integration documents load right after managed policies: every remote, user, and project layer overrides
@@ -486,31 +496,38 @@ export const layer = (options?: Options) =>
         ),
         Effect.forkScoped({ startImmediately: true }),
       )
+      const wellknownPolling = yield* FiberHandle.make<void, never>()
+      const wellknownLoop = Effect.gen(function* () {
+        while (wellknown.snapshot().length > 0) {
+          yield* Effect.sleep("10 minutes")
+          if (!wellknown.snapshot().length) return
+          yield* Effect.gen(function* () {
+            const changed = yield* wellknown
+              .refresh()
+              .pipe(
+                Effect.catch((error) =>
+                  Effect.logWarning("failed to refresh wellknown manifests", { error }).pipe(Effect.as(false)),
+                ),
+              )
+            if (!changed) yield* reload()
+          }).pipe(Effect.catchCause((cause) => Effect.logWarning("failed to refresh wellknown config", { cause })))
+        }
+      })
+      const syncWellknownPoll = Effect.suspend(() =>
+        wellknown.snapshot().length > 0
+          ? FiberHandle.run(wellknownPolling, wellknownLoop, { onlyIfMissing: true })
+          : FiberHandle.clear(wellknownPolling),
+      )
       yield* bus.subscribe(WellKnown.Event.Updated).pipe(
         Stream.runForEach(() =>
-          reload().pipe(Effect.catchCause((cause) => Effect.logError("failed to reload wellknown sources", { cause }))),
+          reload().pipe(
+            Effect.catchCause((cause) => Effect.logError("failed to reload wellknown sources", { cause })),
+            Effect.andThen(syncWellknownPoll),
+          ),
         ),
         Effect.forkScoped({ startImmediately: true }),
       )
-      yield* Effect.sleep("10 minutes").pipe(
-        Effect.andThen(
-          Effect.suspend(() => {
-            if (!wellknown.snapshot().length) return Effect.void
-            return Effect.gen(function* () {
-              const changed = yield* wellknown
-                .refresh()
-                .pipe(
-                  Effect.catch((error) =>
-                    Effect.logWarning("failed to refresh wellknown manifests", { error }).pipe(Effect.as(false)),
-                  ),
-                )
-              if (!changed) yield* reload()
-            }).pipe(Effect.catchCause((cause) => Effect.logWarning("failed to refresh wellknown config", { cause })))
-          }),
-        ),
-        Effect.forever,
-        Effect.forkScoped({ startImmediately: true }),
-      )
+      yield* syncWellknownPoll
       yield* reloadLock.withPermit(reconcile(sources))
 
       const update = Effect.fn("Config.update")(

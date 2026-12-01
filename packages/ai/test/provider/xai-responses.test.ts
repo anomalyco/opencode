@@ -17,6 +17,7 @@ import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { generateResponse } from "../lib/response.js"
 
 const model = XAI.configure({ apiKey: "test", baseURL: "https://api.x.ai/v1" }).responses("grok-4.6")
 
@@ -101,7 +102,7 @@ describe("xAI Responses route", () => {
 
   it.effect("parses xAI reasoning summaries", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(ai.request({ model, prompt: "Think" })).pipe(
+      const response = yield* generateResponse(ai.request({ model, prompt: "Think" })).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -136,7 +137,7 @@ describe("xAI Responses route", () => {
 
   it.effect("routes xAI reasoning summaries by output index", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(ai.request({ model, prompt: "Think" })).pipe(
+      const response = yield* generateResponse(ai.request({ model, prompt: "Think" })).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -301,7 +302,7 @@ describe("xAI Responses route", () => {
   it.effect("parses xAI hosted tool items", () =>
     Effect.gen(function* () {
       const item = { type: "x_search_call", id: "x_search_1", status: "completed", action: { query: "news" } }
-      const response = yield* LLMClient.generate(ai.request({ model, prompt: "Search X" })).pipe(
+      const response = yield* generateResponse(ai.request({ model, prompt: "Search X" })).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(

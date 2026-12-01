@@ -1,4 +1,4 @@
-import { Effect, Schema } from "effect"
+import { Effect, Option, Schema, Stream } from "effect"
 
 export const FileType = Schema.Literals(["file", "directory", "symlink", "other"])
 export type FileType = typeof FileType.Type
@@ -51,7 +51,18 @@ export interface FilesImpl {
   readonly append: (path: string, bytes: Uint8Array) => Effect.Effect<void, Failed>
 }
 
-export interface Files extends FilesImpl {}
+export interface Files extends FilesImpl {
+  /**
+   * Canonicalizes symlinks when the backend enforces host symlink containment (currently `EnvironmentLocal`).
+   * Remote environments enforce isolation at the sandbox or worker boundary instead.
+   */
+  readonly realpath?: (path: string) => Effect.Effect<string, NotFound | Failed>
+  /**
+   * Streams bytes over one open handle when the backend supports it (currently `EnvironmentLocal`).
+   * Callers fall back to chunked `read` pagination when absent.
+   */
+  readonly stream?: (path: string, options?: StreamOptions) => Stream.Stream<Uint8Array, NotFound | WrongKind | Failed>
+}
 
 /**
  * Derives a follow-stat kind from the lstat-like Files contract. A dangling
@@ -75,5 +86,42 @@ export const exists = (files: Files, path: string) =>
     Effect.as(true),
     Effect.catchTag("Environment.NotFound", () => Effect.succeed(false)),
   )
+
+export interface StreamOptions {
+  readonly offset?: number
+  readonly bytesToRead?: number
+}
+
+const REMOTE_CHUNK_BYTES = 4 * 1024 * 1024
+
+export const paginate = <E>(
+  options: StreamOptions | undefined,
+  chunkBytes: number,
+  read: (offset: number, length: number) => Effect.Effect<Uint8Array, E>,
+): Stream.Stream<Uint8Array, E> => {
+  const start = Math.max(0, options?.offset ?? 0)
+  const end = options?.bytesToRead === undefined ? Infinity : start + Math.max(0, options.bytesToRead)
+  if (end <= start) return Stream.empty
+  return Stream.paginate(start, (offset) => {
+    const length = Math.min(chunkBytes, end - offset)
+    return Effect.map(read(offset, length), (bytes) => {
+      const next = offset + bytes.length
+      const done = bytes.length < length || next >= end
+      return [bytes.length > 0 ? [bytes] : [], done ? Option.none() : Option.some(next)] as const
+    })
+  })
+}
+
+/** Streams a file using the backend's native handle stream when available, or chunked `read` pagination otherwise. */
+export const stream = (
+  files: Files,
+  path: string,
+  options?: StreamOptions,
+): Stream.Stream<Uint8Array, NotFound | WrongKind | Failed> =>
+  files.stream
+    ? files.stream(path, options)
+    : paginate(options, REMOTE_CHUNK_BYTES, (offset, length) =>
+        Effect.map(files.read(path, { offset, length }), (result) => result.bytes),
+      )
 
 export * as EnvironmentFiles from "./files.js"
