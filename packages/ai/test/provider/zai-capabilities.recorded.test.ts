@@ -45,7 +45,7 @@ for (const modelID of ["glm-4.7", "glm-5.2"]) {
           )
           expect(response.text.replaceAll(",", "")).toContain("37887")
           expect(response.reasoning.length > 0).toBe(type === "enabled")
-          expect(response.finishReason.normalized).toBe("stop")
+          expect(response.finish.reason).toBe("stop")
           expect(response.usage?.inputTokens).toBeGreaterThan(0)
           expect(response.usage?.outputTokens).toBeGreaterThan(0)
         }),
@@ -70,7 +70,7 @@ for (const effort of ["none", "minimal", "low", "medium", "high", "xhigh", "max"
         expect(response.text.replaceAll(",", "")).toContain("37887")
         // The direct API still returned reasoning for none/minimal in these recordings.
         expect(response.reasoning.length).toBeGreaterThan(0)
-        expect(response.finishReason.normalized).toBe("stop")
+        expect(response.finish.reason).toBe("stop")
         expect(response.usage?.inputTokens).toBeGreaterThan(0)
         expect(response.usage?.outputTokens).toBeGreaterThan(0)
       }),
@@ -99,7 +99,7 @@ recorded.effect.with(
         }),
       )
       expect(response.text.toLowerCase()).toContain("jiggling restroom prison")
-      expect(response.finishReason.normalized).toBe("stop")
+      expect(response.finish.reason).toBe("stop")
       expect(response.events.filter(LLMEvent.is.finish)).toHaveLength(1)
     }),
   120_000,
@@ -121,7 +121,7 @@ recorded.effect.with(
         }),
       )
       expect(JSON.parse(response.text)).toEqual({ city: "Paris" })
-      expect(response.finishReason.normalized).toBe("stop")
+      expect(response.finish.reason).toBe("stop")
     }),
   120_000,
 )
@@ -150,7 +150,7 @@ recorded.effect.with(
         }),
       )
       expect(response.toolCalls).toMatchObject([{ name: "get_weather", input: { city: "Paris" } }])
-      expect(response.finishReason.normalized).toBe("tool-calls")
+      expect(response.finish.reason).toBe("tool-calls")
     }),
   120_000,
 )

@@ -26,7 +26,7 @@ const tools = (freeform?: Freeform) =>
       name: "run",
       description: "Run code",
       input: Schema.Struct({ code: Schema.String }),
-      success: Schema.String,
+      output: Schema.String,
       freeform,
     }),
   ])
@@ -179,7 +179,7 @@ describe("freeform tools", () => {
           providerMetadata: { openai: { itemId: "ctc_1", custom: true } },
         }),
       ])
-      expect(response.finishReason.normalized).toBe("tool-calls")
+      expect(response.finish.reason).toBe("tool-calls")
 
       const replay = yield* compileRequest(ai.request({ model: responses, messages: [response.message], tools: lark }))
       expect(replay.body.input[0]).toEqual({
@@ -235,7 +235,7 @@ describe("freeform tools", () => {
       expect(response.events.filter(LLMEvent.is.toolCall)).toEqual([
         expect.objectContaining({ id: "call_1", name: "run", input: { code: 'ZZ"1\n' } }),
       ])
-      expect(response.finishReason.normalized).toBe("tool-calls")
+      expect(response.finish.reason).toBe("tool-calls")
     }),
   )
 
@@ -310,7 +310,7 @@ describe("freeform tools", () => {
       expect(() => make(Schema.Struct({ code: Schema.Number }))).toThrow("exactly one parameter, a required string")
       expect(() => make(Schema.Struct({ code: Schema.optional(Schema.String) }))).toThrow()
       expect(() => make(Schema.Struct({ code: Schema.String, lang: Schema.String }))).toThrow()
-      expect(make(Schema.Struct({ code: Schema.String }))._definition.freeform).toEqual({ type: "text" })
+      expect(toDefinitions([make(Schema.Struct({ code: Schema.String }))])[0]?.freeform).toEqual({ type: "text" })
     }),
   )
 
@@ -324,7 +324,7 @@ describe("freeform tools", () => {
         timeout: Schema.optionalKey(Schema.Number.check(Schema.isInt())),
         background: Schema.optionalKey(Schema.Boolean),
       }),
-      success: Schema.String,
+      output: Schema.String,
       freeform: { type: "text", field: "code" },
     }),
   ])

@@ -1213,7 +1213,7 @@ const onOutputItemAdded = (state: ParserState, event: NormalizedEvent): StepResu
   const custom = item.type === "custom_tool_call"
   const metadata = providerMetadata(state, OpenAIFreeform.metadata(item.id, custom))
   const events: LLMEvent[] = []
-  const lifecycle = Lifecycle.stepStart(state.lifecycle, events)
+  const lifecycle = Lifecycle.start(state.lifecycle)
   const tools = ToolStream.start(state.tools, item.id, {
     id: item.call_id,
     name: item.name ?? "",
@@ -1292,7 +1292,7 @@ const onFunctionCallArgumentsDelta = Effect.fnUntraced(function* (state: ParserS
   )
   if (ToolStream.isError(result)) return yield* result
   const events: LLMEvent[] = []
-  const lifecycle = result.events.length ? Lifecycle.stepStart(state.lifecycle, events) : state.lifecycle
+  const lifecycle = result.events.length ? Lifecycle.start(state.lifecycle) : state.lifecycle
   events.push(...result.events)
   return [{ ...state, lifecycle, tools: result.tools }, events] satisfies StepResult
 })
@@ -1305,7 +1305,7 @@ const onOutputItemDone = Effect.fnUntraced(function* (state: ParserState, item: 
       return yield* ProviderShared.eventError(state.id, "Compaction output is missing its encrypted content")
     if (state.completedCompactions.has(item.id)) return [state, NO_EVENTS] satisfies StepResult
     const events: LLMEvent[] = []
-    const lifecycle = Lifecycle.stepStart(state.lifecycle, events)
+    const lifecycle = Lifecycle.start(state.lifecycle)
     events.push(
       LLMEvent.compaction({
         provider: state.provider,
@@ -1382,7 +1382,7 @@ const onOutputItemDone = Effect.fnUntraced(function* (state: ParserState, item: 
             }),
             ...finished,
           ]
-    const lifecycle = resultEvents.length ? Lifecycle.stepStart(state.lifecycle, events) : state.lifecycle
+    const lifecycle = resultEvents.length ? Lifecycle.start(state.lifecycle) : state.lifecycle
     events.push(...resultEvents)
     return [
       {
@@ -1428,7 +1428,7 @@ const onOutputItemDone = Effect.fnUntraced(function* (state: ParserState, item: 
       delete reasoningItems[item.id]
       return [{ ...state, lifecycle, reasoningItems }, events] satisfies StepResult
     }
-    const lifecycle = Lifecycle.stepStart(state.lifecycle, events)
+    const lifecycle = Lifecycle.start(state.lifecycle)
     events.push(LLMEvent.reasoningStart({ id: item.id, providerMetadata: metadata }))
     events.push(LLMEvent.reasoningEnd({ id: item.id, providerMetadata: metadata, text: itemText }))
     return [{ ...state, lifecycle }, events] satisfies StepResult
@@ -1444,7 +1444,7 @@ const onResponseFinish = Effect.fnUntraced(function* (state: ParserState, event:
     // An output item's array position is its output index.
     for (const item of (event.response?.output ?? []).map((item, index) => resolveItem(state, item, index))) {
       // Terminal recovery cannot insert a checkpoint before already-emitted content.
-      if (item.type === "compaction" && state.lifecycle.stepStarted && !state.completedCompactions.has(item.id))
+      if (item.type === "compaction" && state.lifecycle.started && !state.completedCompactions.has(item.id))
         return yield* ProviderShared.eventError(
           state.id,
           "Cannot recover a compaction checkpoint after output has been emitted",
@@ -1477,13 +1477,11 @@ const onResponseFinish = Effect.fnUntraced(function* (state: ParserState, event:
     }
     events.push(...pending.events)
   }
-  const normalized = mapFinishReason(event, current.hasFunctionCall)
+  const reason = mapFinishReason(event, current.hasFunctionCall)
   const lifecycle = Lifecycle.finish(current.lifecycle, events, {
-    reason: {
-      normalized,
-      raw: event.response?.incomplete_details?.reason,
-      ...(normalized === "content-filter" ? { category: contentFilterCategory(event.response?.content_filters) } : {}),
-    },
+    reason,
+    raw: event.response?.incomplete_details?.reason,
+    ...(reason === "content-filter" ? { detail: contentFilterCategory(event.response?.content_filters) } : {}),
     // Copilot reports its billing on the terminal event, beside `response`.
     usage: mapUsage(event.response?.usage, current.providerMetadataKey, event, event.response),
     providerMetadata:

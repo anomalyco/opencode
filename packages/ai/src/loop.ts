@@ -11,7 +11,7 @@ import {
   ToolCallPart,
   ToolChoice,
   type Finish,
-  type FinishReasonDetails,
+  type FinishDetails,
   type LLMRequest,
   type ToolInputError,
 } from "./schema/index.js"
@@ -23,7 +23,7 @@ import type { DispatchResult, PendingCall } from "./tool-runtime.js"
  * the output token limit, which may have cut its calls off.
  */
 export const pendingCalls = (response: LLMResponse, answerTool?: string): ReadonlyArray<PendingCall> => {
-  if (response.finishReason.normalized === "length") return []
+  if (response.finish.reason === "length") return []
   if (answerTool !== undefined && response.toolCalls.some((call) => call.name === answerTool)) return []
   return [
     ...response.toolCalls.filter((call) => call.providerExecuted !== true).map((call) => ({ call })),
@@ -120,7 +120,7 @@ export interface Collected {
   readonly messages: ReadonlyArray<Message>
   /** Usage from the terminal `finish`, summed across steps for a loop. */
   readonly usage?: Usage
-  readonly finishReason: FinishReasonDetails
+  readonly finish: FinishDetails
 }
 
 type FinishOf<Event> = Extract<Event, { readonly type: "finish" }>
@@ -141,19 +141,19 @@ export function collect<E, R>(
     const steps: LLMResponse[] = []
     const messages: Message[] = []
     let step = ResponseFold.empty()
-    // Between a `step-finish` and the next `step-start`, tool results come from the loop running tools.
+    // Only `loop` emits step events. Between a `step-finish` and the next `step-start`, tool results come from the
+    // loop running tools, and the terminal `finish` follows a step that is already closed.
     let betweenSteps = false
     // The last step's assistant message, and its calls with invalid input that the loop may answer.
     let assistant = -1
     let invalid: ReadonlyArray<ToolCallPart> = []
     let finish: Finish | undefined
-    const close = (reason: FinishReasonDetails, usage: Usage | undefined) => {
-      if (step.events.length === 0) return
+    const close = (finish: FinishDetails, usage: Usage | undefined) => {
       const response = new LLMResponse({
         message: step.message,
         events: step.events,
         usage: usage ?? step.usage,
-        finishReason: reason,
+        finish,
       })
       steps.push(response)
       assistant = messages.push(response.message) - 1
@@ -163,7 +163,7 @@ export function collect<E, R>(
     return Stream.runForEach(events, (event) =>
       Effect.sync(() => {
         if (event.type === "finish") {
-          close(event.reason, event.usage)
+          if (!betweenSteps) close(ResponseFold.finish(event), event.usage)
           finish = event
           return
         }
@@ -185,7 +185,7 @@ export function collect<E, R>(
         if (event.type === "step-start") betweenSteps = false
         step = ResponseFold.reduce(step, event)
         if (event.type !== "step-finish") return
-        close(event.reason, event.usage)
+        close(ResponseFold.finish(event), event.usage)
         betweenSteps = true
       }),
     ).pipe(
@@ -204,7 +204,7 @@ export function collect<E, R>(
           steps,
           messages,
           usage: finish.usage,
-          finishReason: finish.reason,
+          finish: ResponseFold.finish(finish),
           ...("object" in finish ? { object: finish.object } : {}),
         }
         return Effect.succeed(result)

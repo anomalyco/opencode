@@ -116,7 +116,7 @@ for (const model of [
           const request = ai.request({
             model,
             prompt: "hello",
-            headers: { "anthropic-beta": "existing-beta" },
+            http: { headers: { "anthropic-beta": "existing-beta" } },
             providerOptions: {
               contextManagement: {
                 edits: [
@@ -130,7 +130,7 @@ for (const model of [
             },
           })
           const first = yield* LLMClient.generate(request)
-          expect(first.finishReason.raw).toBe("compaction")
+          expect(first.finish.raw).toBe("compaction")
           expect(first.message.content).toEqual([{ type: "compaction", provider: model.provider, text: summary }])
           expect(first.text).toBe("")
           expect(first.usage?.inputTokens).toBe(51010)

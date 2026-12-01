@@ -99,7 +99,7 @@ for (const model of [
             ),
           ),
         )
-        expect(response.finishReason.normalized).toBe("length")
+        expect(response.finish.reason).toBe("length")
         expect(response.events.filter(LLMEvent.is.textEnd)).toHaveLength(1)
         const prepared = yield* compileRequest(
           ai.request({ model, messages: [response.message, Message.user("Continue")] }),

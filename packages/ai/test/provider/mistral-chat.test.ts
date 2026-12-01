@@ -62,7 +62,7 @@ describe("Mistral Chat", () => {
             ToolDefinition.make({ name: "other", description: "Other operation", inputSchema: {} }),
           ],
           toolChoice: "lookup",
-          promptCacheKey: "session-1",
+          affinity: "session-1",
           maxTokens: 64,
           seed: 7,
           temperature: 0.2,
@@ -162,7 +162,7 @@ describe("Mistral Chat", () => {
       const prepared = yield* compileRequest(
         ai.request({
           model,
-          promptCacheKey: "common-key",
+          affinity: "common-key",
           messages: [Message.assistant("Earlier"), Message.user("Continue"), Message.assistant("Prefix")],
           providerOptions: { promptCacheKey: "native-key", promptMode: "reasoning" },
         }),
@@ -194,7 +194,7 @@ describe("Mistral Chat", () => {
         ai.request({
           model,
           prompt: "Hello",
-          promptCacheKey: "common-key",
+          affinity: "common-key",
           cache: "none",
           providerOptions: { promptCacheKey: "native-key" },
         }),
@@ -203,9 +203,9 @@ describe("Mistral Chat", () => {
 
       const unsupported = yield* compileRequest(
         ai.request({
-          model: LanguageModel.update(model, { capabilities: { promptCacheKey: false } }),
+          model: LanguageModel.update(model, { capabilities: { cache: { affinity: false } } }),
           prompt: "Hello",
-          promptCacheKey: "common-key",
+          affinity: "common-key",
           providerOptions: { promptCacheKey: "native-key" },
         }),
       )
@@ -216,7 +216,7 @@ describe("Mistral Chat", () => {
         ai.request({
           model,
           prompt: "Hello",
-          promptCacheKey: longKey,
+          affinity: longKey,
         }),
       )
       expect(unbounded.body.prompt_cache_key).toBe(longKey)
@@ -506,7 +506,7 @@ describe("Mistral Chat", () => {
         ),
       )
 
-      expect(response.finishReason).toEqual({ normalized: "tool-calls", raw: "stop" })
+      expect(response.finish).toEqual({ reason: "tool-calls", raw: "stop" })
       expect(response.toolCalls).toMatchObject([{ name: "lookup", input: { city: "Paris" } }])
       expect(response.events.filter(LLMEvent.is.toolCall)).toHaveLength(1)
     }),
@@ -653,7 +653,7 @@ describe("Mistral Chat", () => {
         const response = yield* LLMClient.generate(request).pipe(
           Effect.provide(fixedResponse(sseEvents(chunk({}, raw)))),
         )
-        expect(response.finishReason).toEqual({ normalized, raw })
+        expect(response.finish).toEqual({ reason: normalized, raw })
       }
 
       for (const [raw, tag] of [
@@ -684,7 +684,7 @@ describe("Mistral Chat", () => {
           ),
         ),
       )
-      expect(truncated.finishReason).toEqual({ normalized: "length", raw: "length" })
+      expect(truncated.finish).toEqual({ reason: "length", raw: "length" })
       expect(truncated.events.some(LLMEvent.is.toolCall)).toBe(false)
       expect(truncated.events.some(LLMEvent.is.toolInputEnd)).toBe(false)
     }),

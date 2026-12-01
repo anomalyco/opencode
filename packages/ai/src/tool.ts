@@ -8,6 +8,7 @@ import type {
 } from "./schema/index.js"
 import {
   ToolDefinition,
+  ToolEntry,
   ToolFailure,
   ToolOutput,
   type ToolDefinitionInput,
@@ -16,7 +17,7 @@ import {
 import { isRecord } from "./utils/record.js"
 
 /**
- * Schema constraint for tool input / success values: no decoding or
+ * Schema constraint for tool input / output values: no decoding or
  * encoding services are allowed. Tools should be self-contained — anything
  * beyond pure data conversion belongs in the handler closure.
  */
@@ -78,36 +79,25 @@ export type FreeformOption<Input extends ToolInput> =
 
 /**
  * A type-safe LLM tool. Each tool bundles its own description, input
- * Schema and success Schema. The execute handler is optional: omit it when you
+ * Schema and output Schema. The execute handler is optional: omit it when you
  * only want to expose a tool schema to the model and handle tool calls outside
  * this package.
  *
  * Errors must be expressed as `ToolFailure`. Unmapped errors and defects fail
  * the stream.
  *
- * Internally each tool also carries memoized codecs and a precomputed
- * `ToolDefinition` so callers do not rebuild them per invocation.
+ * A tool holds only its options. Its codecs and `ToolDefinition` are derived
+ * once per tool object and cached outside it.
  */
 export interface Tool<Input extends ToolInput = any, Success extends ToolSchema<any> = any> {
   /** The tool name the model sees and calls. */
   readonly name: string
   readonly description: string
   readonly input: Input
-  readonly success: Success
+  readonly output?: Input extends ToolSchema<any> ? Success : JsonSchema.JsonSchema
   readonly execute?: ToolExecute<Input, Success>
   readonly toModelOutput?: ToolToModelOutput<Input, Success>
-  readonly toStructuredOutput?: (output: Success["Encoded"]) => unknown
-  /** @internal */
-  readonly _decode: (input: unknown) => Effect.Effect<ToolInputType<Input>, Schema.SchemaError>
-  // Method syntax keeps these parameters bivariant, so a concrete tool stays assignable to `ExecutableTool`.
-  /** @internal */
-  _encode(value: Schema.Schema.Type<Success>): Effect.Effect<unknown, Schema.SchemaError>
-  /** @internal */
-  _project(input: ToolInputType<Input>, id: ToolCallPart["id"], output: unknown): ToolOutputType
-  /** @internal */
-  readonly _legacyResult: boolean
-  /** @internal */
-  readonly _definition: ToolDefinitionClass
+  readonly freeform?: Freeform
 }
 
 /** Tool changes for `Message.tools`: `add` takes what a request's `tools` takes, `remove` the same tools or their names. */
@@ -126,9 +116,9 @@ export type ExecutableTool<Input extends ToolInput = any, Success extends ToolSc
 
 /**
  * Options for `tool`, where `Execute` is the only part that differs between the Effect and Promise clients. Pass an
- * Effect Schema `input` (and optionally a `success` schema that validates the result, otherwise it is sent as is with
+ * Effect Schema `input` (and optionally an `output` schema that validates the result, otherwise it is sent as is with
  * `undefined` as `null`), or a raw JSON Schema `input` known only at runtime, such as an MCP tool's, with an optional
- * JSON Schema `outputSchema`. Omit `execute` to declare a tool the model can call without running it here.
+ * JSON Schema `output`. Omit `execute` to declare a tool the model can call without running it here.
  */
 export type ToolOptions<
   Input extends ToolInput,
@@ -141,8 +131,7 @@ export type ToolOptions<
   readonly freeform?: FreeformOption<Input>
   readonly execute?: Execute
   readonly toModelOutput?: ToolToModelOutput<Input, Success>
-  readonly toStructuredOutput?: (output: Success["Encoded"]) => unknown
-} & (Input extends ToolSchema<any> ? { readonly success?: Success } : { readonly outputSchema?: JsonSchema.JsonSchema })
+} & { readonly output?: Input extends ToolSchema<any> ? Success : JsonSchema.JsonSchema }
 
 /**
  * Constructs a tool whose `execute` returns an Effect that fails with `ToolFailure`.
@@ -152,7 +141,7 @@ export type ToolOptions<
  *   name: "weather",
  *   description: "Get current weather",
  *   input: Schema.Struct({ city: Schema.String }),
- *   success: Schema.Struct({ temperature: Schema.Number }),
+ *   output: Schema.Struct({ temperature: Schema.Number }),
  *   execute: ({ city }) => Effect.succeed({ temperature: 22 }),
  * })
  * ```
@@ -179,58 +168,92 @@ export function build<Input extends ToolInput, Success extends ToolSchema<any>, 
     ? Tool<Input, Success>
     : ExecutableTool<Input, Success>
 export function build(
-  config: Omit<ToolOptions<ToolInput, ToolSchema<any>, unknown>, "success" | "outputSchema"> & {
-    readonly success?: ToolSchema<any>
-    readonly outputSchema?: JsonSchema.JsonSchema
+  config: Omit<ToolOptions<ToolInput, ToolSchema<any>, unknown>, "output"> & {
+    readonly output?: ToolSchema<any> | JsonSchema.JsonSchema
   },
   execute: ((input: any, context?: ToolExecuteContext) => any) | undefined,
 ): Tool {
-  const shared = {
+  const result: Tool = {
     name: config.name,
     description: config.description,
+    input: config.input,
+    output: config.output,
     execute,
     toModelOutput: config.toModelOutput,
-    toStructuredOutput: config.toStructuredOutput,
-    _project: (input: unknown, id: ToolCallPart["id"], output: unknown) =>
-      project(config.toModelOutput, config.toStructuredOutput, input, id, output),
+    freeform: config.freeform,
   }
-  const input = config.input
-  if (!Schema.isSchema(input))
-    return {
-      ...shared,
-      input,
-      success: Schema.Unknown,
-      _decode: Effect.succeed,
-      _encode: Effect.succeed,
-      _legacyResult: config.toModelOutput === undefined && config.toStructuredOutput === undefined,
-      _definition: definition({
-        name: config.name,
-        description: config.description,
-        inputSchema: input,
-        outputSchema: config.outputSchema,
-        freeform: config.freeform,
-      }),
-    }
-  return {
-    ...shared,
-    input,
-    success: config.success ?? Schema.Unknown,
-    _decode: Schema.decodeUnknownEffect(input),
-    _encode: config.success ? Schema.encodeEffect(config.success) : (value) => Effect.succeed(value ?? null),
-    _legacyResult: false,
-    _definition: definition({
-      name: config.name,
-      description: config.description,
-      inputSchema: emptyInputJsonSchema(input) ?? toJsonSchema(input),
-      outputSchema: config.success && toJsonSchema(config.success),
-      freeform: config.freeform,
-    }),
-  }
+  // Compiling now rejects an invalid `freeform` when the tool is built.
+  compiled(result)
+  return result
 }
+
+/** @internal What a tool's fields compile to. */
+export interface CompiledTool {
+  readonly decode: (input: unknown) => Effect.Effect<unknown, Schema.SchemaError>
+  readonly encode: (value: unknown) => Effect.Effect<unknown, Schema.SchemaError>
+  readonly legacyResult: boolean
+  readonly definition: ToolDefinitionClass
+}
+
+const compiledTools = new WeakMap<Tool, CompiledTool>()
+
+/** @internal A tool's codecs and `ToolDefinition`, derived from its fields once per tool object. */
+export const compiled = (tool: Tool): CompiledTool => {
+  const cached = compiledTools.get(tool)
+  if (cached) return cached
+  const next = compile(tool)
+  compiledTools.set(tool, next)
+  return next
+}
+
+/** @internal Whether a request or `Message.tools` entry is a `Tool` rather than a tool definition or namespace. */
+export const isTool = (item: Tool | ToolEntryInput): item is Tool => "input" in item
+
+/** @internal The wire entry for a `Tool` or tool entry input. */
+export const toEntry = (item: Tool | ToolEntryInput) =>
+  isTool(item) ? compiled(item).definition : ToolEntry.make(item)
 
 /** The `ToolDefinition[]` that `LLMRequest.tools` expects, in array order. */
 export const toDefinitions = (tools: ReadonlyArray<Tool>): ReadonlyArray<ToolDefinitionClass> =>
-  tools.map((item) => item._definition)
+  tools.map((item) => compiled(item).definition)
+
+/** @internal The `ToolOutput` for a tool's encoded result: `toModelOutput`'s content, or a string result as text. */
+export const project = (tool: Tool, input: unknown, id: ToolCallPart["id"], output: unknown): ToolOutputType =>
+  ToolOutput.make(
+    output,
+    tool.toModelOutput?.({ id, input, output }) ?? (typeof output === "string" ? [{ type: "text", text: output }] : []),
+  )
+
+const compile = (tool: Tool): CompiledTool => {
+  const input: ToolInput = tool.input
+  const output: ToolSchema<any> | JsonSchema.JsonSchema | undefined = tool.output
+  const outputSchema = Schema.isSchema(output) ? toJsonSchema(output) : output
+  if (!Schema.isSchema(input))
+    return {
+      decode: Effect.succeed,
+      encode: Effect.succeed,
+      legacyResult: tool.toModelOutput === undefined,
+      definition: definition({
+        name: tool.name,
+        description: tool.description,
+        inputSchema: input,
+        outputSchema,
+        freeform: tool.freeform,
+      }),
+    }
+  return {
+    decode: Schema.decodeUnknownEffect(input),
+    encode: Schema.isSchema(output) ? Schema.encodeEffect(output) : (value) => Effect.succeed(value ?? null),
+    legacyResult: false,
+    definition: definition({
+      name: tool.name,
+      description: tool.description,
+      inputSchema: emptyInputJsonSchema(input) ?? toJsonSchema(input),
+      outputSchema,
+      freeform: tool.freeform,
+    }),
+  }
+}
 
 /**
  * Describes a no-argument Effect tool input as an empty object, or returns
@@ -265,17 +288,5 @@ const toJsonSchema = (schema: Schema.Top): JsonSchema.JsonSchema => {
   if (Object.keys(document.definitions).length === 0) return document.schema
   return { ...document.schema, $defs: document.definitions }
 }
-
-const project = (
-  toModelOutput: ((input: ToolModelOutputInput<any, any>) => ReadonlyArray<Content>) | undefined,
-  toStructuredOutput: ((output: unknown) => unknown) | undefined,
-  input: unknown,
-  id: ToolCallPart["id"],
-  output: unknown,
-): ToolOutputType =>
-  ToolOutput.make(
-    toStructuredOutput?.(output) ?? output,
-    toModelOutput?.({ id, input, output }) ?? (typeof output === "string" ? [{ type: "text", text: output }] : []),
-  )
 
 export { ToolFailure }

@@ -67,7 +67,7 @@ for (const api of ["responses", "chat"] as const) {
 
             const response = yield* LLMClient.generate(request)
             expect(response.text.replaceAll(",", "").trim()).toBe("37887")
-            expect(response.finishReason.normalized).toBe("stop")
+            expect(response.finish.reason).toBe("stop")
             expect(response.events.some(LLMEvent.is.textDelta)).toBe(true)
             expectUsage(response)
             if (api === "chat") expect(response.reasoning).toBe("")
@@ -98,7 +98,7 @@ for (const api of ["responses", "chat"] as const) {
           expect(compiled.body.tool_choice).toBe("auto")
           expect(compiled.body.tools).toHaveLength(1)
           const first = yield* LLMClient.generate(request)
-          expect(first.finishReason.normalized).toBe("tool-calls")
+          expect(first.finish.reason).toBe("tool-calls")
           expect(first.toolCalls).toHaveLength(1)
           expect(first.toolCalls[0]).toMatchObject({ name: "lookup_weather", input: { city: "Paris" } })
           expect(first.events.some(LLMEvent.is.toolInputDelta)).toBe(true)
@@ -162,7 +162,7 @@ for (const api of ["responses", "chat"] as const) {
           }
 
           const second = yield* LLMClient.generate(followUp)
-          expect(second.finishReason.normalized).toBe("stop")
+          expect(second.finish.reason).toBe("stop")
           expect(second.toolCalls).toHaveLength(0)
           expect(second.text).toContain("Paris")
           expect(second.text.toLowerCase()).toContain("sunny")
@@ -178,5 +178,4 @@ function expectUsage(response: LLMResponse) {
   expect(response.usage?.outputTokens).toBeGreaterThan(0)
   expect(response.usage?.reasoningTokens).toBeGreaterThan(0)
   expect(response.events.filter(LLMEvent.is.finish)).toHaveLength(1)
-  expect(response.events.filter(LLMEvent.is.stepFinish)).toHaveLength(1)
 }

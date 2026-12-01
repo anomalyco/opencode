@@ -589,11 +589,8 @@ const finish = (state: ParserState): ReadonlyArray<LLMEvent> => {
       signatureMetadata(state.providerMetadataKey, state.textSignature),
     )
   Lifecycle.finish(lifecycle, events, {
-    reason: {
-      normalized:
-        promptBlockReason === undefined ? mapFinishReason(finishReason, state.hasToolCalls) : "content-filter",
-      raw: finishReason,
-    },
+    reason: promptBlockReason === undefined ? mapFinishReason(finishReason, state.hasToolCalls) : "content-filter",
+    raw: finishReason,
     usage:
       state.continuedUsage === undefined
         ? mapUsage(state.usage, state.providerMetadataKey)
@@ -699,7 +696,7 @@ const step = (state: ParserState, event: GeminiEvent | NextRequest) => {
     else if (signature !== undefined && "text" in part) textSignature = signature
     // Image-capable Gemini models return generated images as inline data parts; surface them as first-class output.
     if ("inlineData" in part) {
-      lifecycle = Lifecycle.stepStart(lifecycle, events)
+      lifecycle = Lifecycle.start(lifecycle)
       events.push(
         LLMEvent.media({
           media: Media.base64(part.inlineData.data, part.inlineData.mimeType),
@@ -740,7 +737,7 @@ const step = (state: ParserState, event: GeminiEvent | NextRequest) => {
       const id = supplied !== undefined && !duplicate ? supplied : `tool_${crypto.randomUUID().replaceAll("-", "")}`
       endReasoning()
       endText()
-      lifecycle = Lifecycle.stepStart(lifecycle, events)
+      lifecycle = Lifecycle.start(lifecycle)
       events.push(
         LLMEvent.toolCall({
           id,

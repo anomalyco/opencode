@@ -15,7 +15,7 @@ import {
 import { ProviderID } from "./ids.js"
 import { Media } from "../media.js"
 import { Json } from "../utils/json.js"
-import type { ToolChangesInput } from "../tool.js"
+import { toEntry, type ToolChangesInput } from "../tool.js"
 
 export const MessageRole = Schema.Literals(["system", "user", "assistant", "tool"])
 export type MessageRole = Schema.Schema.Type<typeof MessageRole>
@@ -388,7 +388,7 @@ export const Message = withStatics(messageSchema, {
 })
 
 const toolChanges = (input: ToolChangesInput): ToolChanges => ({
-  add: (input.add ?? []).map((item) => ("_definition" in item ? item._definition : ToolEntry.make(item))),
+  add: (input.add ?? []).map(toEntry),
   remove: (input.remove ?? []).map((item) => (typeof item === "string" ? item : item.name)),
 })
 
@@ -516,14 +516,13 @@ export namespace ToolChoice {
 export interface LLMRequest<Model extends LanguageModel = LanguageModel>
   extends BaseRequest<Model, LanguageModelProviderOptions<Model>>,
     GenerationOptionsFields {
-  readonly id?: string
   readonly system: ReadonlyArray<SystemPart>
   readonly messages: ReadonlyArray<Message>
   readonly tools: ReadonlyArray<ToolEntry>
   readonly toolChoice?: ToolChoice
   readonly cache?: CachePolicy
   /** Stable cache affinity for protocols that support provider-managed prompt caching. */
-  readonly promptCacheKey?: string
+  readonly affinity?: string
   /** Emit a `raw` event with each provider frame before the events parsed from it. */
   readonly includeRaw?: boolean
 }

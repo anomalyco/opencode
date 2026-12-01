@@ -61,7 +61,7 @@ describe("apiKey: false", () => {
     const model = OpenAICompatible.configure({
       apiKey: false,
       baseURL: baseURL(),
-      headers: { "x-gateway-token": "t" },
+      http: { headers: { "x-gateway-token": "t" } },
     }).model("local")
     await ai.generate({ model, prompt: "hi" })
     expect(lastHeaders().get("authorization")).toBeNull()

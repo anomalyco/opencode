@@ -68,8 +68,7 @@ describe("MiniMax Video / H3 start", () => {
           resolution: "768p",
           sound: true,
           providerOptions: { extra: { prompt_expansion_mode: "disabled" }, future_option: true },
-          headers: { "x-request": "yes" },
-          http: { query: { trace: "1" } },
+          http: { headers: { "x-request": "yes" }, query: { trace: "1" } },
         })
         .pipe(
           Effect.provide(

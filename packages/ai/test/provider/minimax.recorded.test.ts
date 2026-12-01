@@ -125,7 +125,7 @@ describe("MiniMax recorded", () => {
             maxTokens: 512,
           }),
         )
-        expect(response.finishReason.normalized).toBe("tool-calls")
+        expect(response.finish.reason).toBe("tool-calls")
         expect(response.toolCalls).toMatchObject([{ name: "get_weather", input: { city: "Paris" } }])
         expect(response.reasoning).toBe("")
         expect(response.events.some(LLMEvent.is.toolInputDelta)).toBe(true)
@@ -177,7 +177,7 @@ describe("MiniMax recorded", () => {
             maxTokens: 1536,
           })
           const first = yield* LLMClient.generate(request)
-          expect(first.finishReason.normalized).toBe("tool-calls")
+          expect(first.finish.reason).toBe("tool-calls")
           expect(first.toolCalls).toHaveLength(1)
           expect(first.toolCalls).toMatchObject([{ name: "get_weather", input: { city: "Paris" } }])
           expect(first.reasoning.length).toBeGreaterThan(0)
@@ -239,7 +239,7 @@ describe("MiniMax recorded", () => {
           }
 
           const second = yield* LLMClient.generate(followUp)
-          expect(second.finishReason.normalized).toBe("stop")
+          expect(second.finish.reason).toBe("stop")
           expect(second.toolCalls).toHaveLength(0)
           expect(second.text).toContain("Paris")
           expect(second.text.toLowerCase()).toContain("sunny")

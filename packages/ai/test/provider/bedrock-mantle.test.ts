@@ -292,7 +292,7 @@ describe("Amazon Bedrock Mantle Messages recorded", () => {
           maxTokens: 2048,
         })
         const first = yield* LLMClient.generate(initial)
-        expect(first.finishReason.normalized).toBe("tool-calls")
+        expect(first.finish.reason).toBe("tool-calls")
         expect(first.toolCalls).toMatchObject([{ name: "get_weather", input: { city: "Paris" } }])
         expect(first.reasoning.length).toBeGreaterThan(0)
         expect(first.events.some(LLMEvent.is.toolInputDelta)).toBe(true)
@@ -326,7 +326,7 @@ describe("Amazon Bedrock Mantle Messages recorded", () => {
         })
 
         const second = yield* LLMClient.generate(followUp)
-        expect(second.finishReason.normalized).toBe("stop")
+        expect(second.finish.reason).toBe("stop")
         expect(second.text).toContain("1591")
         expect(second.text).toContain("18")
       }),
@@ -351,7 +351,7 @@ describe("Amazon Bedrock Mantle Messages recorded", () => {
         expect(compiled.body.messages.some((message) => message.role === "system")).toBe(false)
 
         const response = yield* LLMClient.generate(request)
-        expect(response.finishReason.normalized).toBe("stop")
+        expect(response.finish.reason).toBe("stop")
         expect(response.reasoning.length).toBeGreaterThan(0)
         expect(response.text.trim()).toContain("437")
       }),
@@ -381,7 +381,7 @@ describe("Amazon Bedrock Mantle Messages recorded", () => {
         })
 
         const first = yield* LLMClient.generate(firstRequest)
-        expect(first.finishReason.normalized).toBe("stop")
+        expect(first.finish.reason).toBe("stop")
         expect(first.reasoning.length).toBeGreaterThan(0)
         expect(first.text.replaceAll(",", "")).toContain("1591")
 
@@ -406,7 +406,7 @@ describe("Amazon Bedrock Mantle Messages recorded", () => {
         ])
 
         const second = yield* LLMClient.generate(secondRequest)
-        expect(second.finishReason.normalized).toBe("stop")
+        expect(second.finish.reason).toBe("stop")
         expect(second.text.replaceAll(",", "")).toContain("1600")
       }),
     120_000,
@@ -436,7 +436,7 @@ describe("Amazon Bedrock Mantle Messages recorded", () => {
         expect(compiled.body.messages.some((message) => message.role === "system")).toBe(false)
 
         const response = yield* LLMClient.generate(request)
-        expect(response.finishReason.normalized).toBe("stop")
+        expect(response.finish.reason).toBe("stop")
         expect(response.text.trim()).toContain("50")
       }),
     120_000,

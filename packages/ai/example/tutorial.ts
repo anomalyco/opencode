@@ -42,7 +42,7 @@ const model = openai.responses("gpt-4o-mini")
 //
 //   - `maxTokens`, `temperature`, `topP`, `topK`, penalties, `seed` and `stop`:
 //     common controls set at the top level.
-//   - `promptCacheKey`: stable cache affinity for protocols that support it.
+//   - `affinity`: stable cache affinity for protocols that support it.
 //   - `providerOptions`: model-typed provider-native behavior. For example,
 //     OpenAI store behavior, Anthropic thinking, Gemini thinking config, or
 //     OpenRouter routing/reasoning.
@@ -56,7 +56,7 @@ const request = ai.request({
   prompt: "Tell me a joke",
   maxTokens: 80,
   temperature: 0.7,
-  promptCacheKey: "tutorial-joke",
+  affinity: "tutorial-joke",
 })
 
 // 3. `generate` sends the request and collects the event stream into one
@@ -76,9 +76,7 @@ const streamText = ai.stream(request).pipe(
     Effect.sync(() => {
       if (event.type === "text-delta") process.stdout.write(`\ntext: ${event.text}`)
       if (event.type === "finish")
-        process.stdout.write(
-          `\nfinish: ${event.reason.normalized}${event.reason.raw ? ` (${event.reason.raw})` : ""}\n`,
-        )
+        process.stdout.write(`\nfinish: ${event.reason}${event.raw ? ` (${event.raw})` : ""}\n`)
     }),
   ),
   Stream.runDrain,
@@ -92,7 +90,7 @@ const tools = [
     name: "get_weather",
     description: "Get current weather for a city.",
     input: Schema.Struct({ city: Schema.String }),
-    success: Schema.Struct({ forecast: Schema.String }),
+    output: Schema.Struct({ forecast: Schema.String }),
     execute: (input) => Effect.succeed({ forecast: `${input.city}: sunny, 72F` }),
   }),
 ]
@@ -197,7 +195,7 @@ const FakeProtocol = Protocol.make<FakeBody, string, string, void>({
     event: Schema.String,
     initial: () => undefined,
     step: (_, frame) => Effect.succeed([undefined, [{ type: "text-delta", id: "text-0", text: frame }]] as const),
-    onHalt: () => Effect.succeed([{ type: "finish", reason: { normalized: "stop" } }]),
+    onHalt: () => Effect.succeed([{ type: "finish", reason: "stop" }]),
   },
 })
 

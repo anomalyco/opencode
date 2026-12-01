@@ -9,11 +9,21 @@ const detail = timelinePresets.find((item) => item.id === "detailed")!.value
 // Solid's server build does not track, so this runs with `bun test --conditions=browser`.
 describe.skipIf(isServer)("New timeline placement reactivity", () => {
   test("does not rebuild its rows while calls stream or report progress", () => {
-    const runs = projectionRuns(
-      (messages, status) =>
-        createNextTimelineProjection({ sessionMessages: messages, status, timelineDetail: () => detail }).rows,
-    )
+    const runs = (scriptDiffs: boolean) =>
+      projectionRuns(
+        (messages, status) =>
+          createNextTimelineProjection({
+            sessionMessages: messages,
+            status,
+            timelineDetail: () => detail,
+            scriptDiffs: () => scriptDiffs,
+          }).rows,
+      )
 
-    expect(runs).toEqual({ streamed: 0, moved: 1, changed: [1, 1], scripted: 1 })
+    // Without `full_codemode`, the running script transitions once from 0 calls (Script) to its first flattened call,
+    // later identical calls collapse via ×N without rebuilding rows, and its changes place nothing.
+    expect(runs(false)).toEqual({ streamed: 1, moved: 1, changed: [0, 0], scripted: 1 })
+    // With it, the script stays one Execute block while it streams, and places each change once as it arrives.
+    expect(runs(true)).toEqual({ streamed: 0, moved: 1, changed: [1, 1], scripted: 1 })
   })
 })

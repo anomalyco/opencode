@@ -122,8 +122,6 @@ OpenCode Go рассчитан на [OpenCode](https://opencode.ai) и друг�
 
 **Gemini 4 Argon:** скидка 50% действует до 30 ноября 2026 года.
 
-**HungerG Free:** бесплатно ограниченное время.
-
 ### Примерное число запросов
 
 Для каждой модели страница Go в Console [оценивает число запросов за 5 часов](https://opencode.ai/console/go#limits) на основе типичных сценариев использования. Фактическое число запросов может отличаться.
@@ -296,10 +294,10 @@ curl https://opencode.ai/inference/go/v1/usage \
 | Hy4                        | 0 дней          |
 | Hy4 preview                | 0 дней          |
 | Hy3                        | 0 дней          |
-| Step 5 Preview             | 0 дней          |
+| Step 5                     | 0 дней          |
 | Beam Free                  | 30 дней         |
 | Iceman Contributor Free    | ZDR не действует |
-| Hy4 flash Free             | 0 дней          |
+| Hy4 flash                  | 0 дней          |
 
 - **Grok 4.7:** ZDR отключает важные функции API, которым нужны сохранённые данные, в том числе Responses API с сохранением состояния, Files and Collections и Batch API. [Подробнее](https://docs.x.ai/developers/faq/security#what-is-zero-data-retention-zdr).
 - **GPT 6 Luna / GPT 5.6 Luna:** использование всех функций API регистрируется в журналах для выявления злоупотреблений. Журналы хранятся до 30 дней. [Подробнее](https://developers.openai.com/api/docs/guides/your-data#data-retention-controls-for-abuse-monitoring).
@@ -308,7 +306,6 @@ curl https://opencode.ai/inference/go/v1/usage \
 - **Muse Spark 1.3 Contributor:** сильно сниженная цена за токены в обмен на разрешение использовать ваши промпты и ответы для обучения будущих моделей Meta. Доступность ограничена регионами, разрешёнными [Geographic Use Policy](https://ai.developer.meta.com/legal/geographic-use-policy) Meta. [Подробнее](https://dev.meta.ai/docs/pricing-rate-limits#contributor-tier).
 - **Muse Spark 1.2 Contributor:** сильно сниженная цена за токены в обмен на разрешение использовать ваши промпты и ответы для обучения будущих моделей Meta. Доступность ограничена регионами, разрешёнными [Geographic Use Policy](https://ai.developer.meta.com/legal/geographic-use-policy) Meta. [Подробнее](https://dev.meta.ai/docs/pricing-rate-limits#contributor-tier).
 - **Iceman Contributor Free:** бесплатно ограниченное время в обмен на разрешение использовать ваши промпты и ответы для улучшения модели.
-- **HungerG Free:** бесплатно ограниченное время. Без обучения на данных: ваши промпты и ответы не используются для обучения моделей.
 - **LongCat 2.5:** размещена в Китае. В настройках конфиденциальности рабочего пространства для регионов нужно выбрать **Global**.
 - **DeepSeek:** соглашение ZDR продлевается ежемесячно. Текущее соглашение действует по 31 декабря 2026 года включительно.
 

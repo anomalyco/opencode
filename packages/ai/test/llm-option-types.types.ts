@@ -6,6 +6,7 @@ import {
   type LanguageModelProviderOptions,
   type LLMClientService,
   type ProviderOptions,
+  type RequestOptions,
 } from "../src/effect.js"
 import { AI } from "../src/index.js"
 import { OpenAIChat } from "../src/protocols.js"
@@ -137,14 +138,16 @@ AI.ai.stream({ model, prompt: "Hello", messages: [] })
 // @ts-expect-error Promise loop takes `prompt` or `messages`, not both.
 AI.ai.loop({ model, prompt: "Hello", messages: [], tools: [] })
 AI.ai.loop({ model, messages: [], tools: [] })
-// Transport fields sit at the top level; `http` keeps only the rare wire overrides.
-ai.request({ model, prompt: "Hello", headers: { "x-trace": "1" }, timeout: 30_000, fetch: globalThis.fetch })
-ai.request({ model, prompt: "Hello", timeout: { total: false, headers: 1_000, chunk: 2_000 } })
+// Per-request HTTP settings sit under `http`.
+ai.request({ model, prompt: "Hello", http: { headers: { "x-trace": "1" }, timeout: 30_000, fetch: globalThis.fetch } })
+ai.request({ model, prompt: "Hello", http: { timeout: { total: false, headers: 1_000, chunk: 2_000 } } })
 ai.request({ model, prompt: "Hello", http: { query: { trace: "1" }, body: { extra: true }, encoding: "gzip" } })
-// @ts-expect-error Headers moved out of `http`.
-ai.request({ model, prompt: "Hello", http: { headers: { "x-trace": "1" } } })
-// @ts-expect-error Timeouts moved out of `http`.
-ai.request({ model, prompt: "Hello", http: { headerTimeout: 1_000 } })
+// @ts-expect-error Headers moved into `http`.
+ai.request({ model, prompt: "Hello", headers: { "x-trace": "1" } })
+// @ts-expect-error Timeouts moved into `http`.
+ai.request({ model, prompt: "Hello", timeout: 1_000 })
+// @ts-expect-error `fetch` is per request, not a model option.
+const modelOptions: RequestOptions = { http: { fetch: globalThis.fetch } }
 
 // Portable knobs sit at the top level; editing one is a flat spread.
 const knobs = ai.request({ model, prompt: "Hello", maxTokens: 256, temperature: 0, stop: ["END"] })

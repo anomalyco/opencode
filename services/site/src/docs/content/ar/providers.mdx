@@ -57,6 +57,26 @@ description: "اربط OpenCode بمزوّدي النماذج مثل OpenCode Go
 }
 ```
 
+## Claude Agent
+
+استخدم خطة Claude لديك أو تسجيل دخول آخر إلى Claude Code. يشغّل Claude Agent تطبيق Claude Code على جهازك، فثبّت Claude Code
+2.1.248 أو أحدث وسجّل الدخول أولًا.
+
+```bash
+claude auth login
+```
+
+ثم اربط **Claude Agent** واختر نموذجًا. تأتي قائمة النماذج من Claude Code. وتتوفر مستويات جهد التفكير في صورة متغيّرات، مثل
+`claude-agent/opus#high`.
+
+```text
+/connect
+# Select Claude Agent.
+/models
+```
+
+راجع [Claude Agent](/claude-agent) للتفاصيل.
+
 ## مخصّص
 
 أضف مزوّدًا عندما لا تكون واجهته في الكتالوج أصلًا. وهذا المثال المتوافق مع OpenAI يعرّف بيانات الاعتماد
@@ -647,6 +667,9 @@ OpenAI، فاتّبع خطوات [المزوّد المخصّص](#custom) وحد
 | لا يظهر Bedrock | وفّر ملف تعريف أو مصدرًا آخر تدعمه سلسلة بيانات اعتماد AWS. لا يحدّد `AWS_REGION` إلا المنطقة. |
 | لا تظهر نماذج لـ Ollama | تأكّد من أن الخادم يتيح `/api/tags` و`/api/show` على المسار المستنتج من `baseURL`، وأن `/api/show` يُبلّغ عن دعم `completion`. |
 | لا تظهر نماذج لـ Copilot | تأكّد من أن حساب OAuth النشط يملك حق الوصول إلى Copilot Chat. عند فشل مزامنة النماذج، تظهر الرسالة `failed to sync GitHub Copilot models` في السجل. |
+| `Claude Code is not installed` | ثبّت Claude Code، أو اضبط `OPENCODE_CLAUDE_PATH` على مساره. |
+| `Claude Code is not logged in` | شغّل `claude auth login`، ثم اربط Claude Agent مجددًا. ومع `configDir`، شغّل الأمر الذي يعرضه الخطأ لذلك المجلد. |
+| `Claude Code ... is too old` | شغّل `claude update`. |
 
 لا يقبل V2 معرّفات المزوّدين التي أُوقِف دعمها، ويعرض البديل المناسب. استخدم `azure/<model>` بدل
 `azure-cognitive-services/<model>`، و`google-vertex/<model>` بدل `google-vertex-anthropic/<model>`.

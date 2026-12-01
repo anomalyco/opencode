@@ -118,8 +118,6 @@ Go 的付费模型共用同一份额度。在 Go Teams 中，每位成员有一�
 
 **Gemini 4 Argon：** 50% 折扣有效期至 2026 年 11 月 30 日。
 
-**HungerG Free：** 限时免费。
-
 ### 估算请求数
 
 控制台的 Go 页面根据常见用量[估算了各模型每 5 小时可处理的请求数](https://opencode.ai/console/go#limits)。实际请求数可能不同。
@@ -292,10 +290,10 @@ curl https://opencode.ai/inference/go/v1/usage \
 | Hy4                        | 0 天         |
 | Hy4 preview                | 0 天         |
 | Hy3                        | 0 天         |
-| Step 5 Preview             | 0 天         |
+| Step 5                     | 0 天         |
 | Beam Free                  | 30 天        |
 | Iceman Contributor Free    | 非 ZDR        |
-| Hy4 flash Free             | 0 天         |
+| Hy4 flash                  | 0 天         |
 
 - **Grok 4.7：** ZDR 会禁用依赖存储数据的重要 API 功能，包括有状态的 Responses API、Files and Collections 以及 Batch API。[了解更多](https://docs.x.ai/developers/faq/security#what-is-zero-data-retention-zdr)。
 - **GPT 6 Luna / GPT 5.6 Luna：** 所有 API 功能用量都会生成滥用监控日志，并最多保留 30 天。[了解更多](https://developers.openai.com/api/docs/guides/your-data#data-retention-controls-for-abuse-monitoring)。
@@ -304,7 +302,6 @@ curl https://opencode.ai/inference/go/v1/usage \
 - **Muse Spark 1.3 Contributor：** 大幅折扣的 token 价格，以换取使用你的提示词和补全内容来训练未来的 Meta 模型。仅在 Meta [地理使用政策](https://ai.developer.meta.com/legal/geographic-use-policy)允许的地区提供。[了解更多](https://dev.meta.ai/docs/pricing-rate-limits#contributor-tier)。
 - **Muse Spark 1.2 Contributor：** 大幅折扣的 token 价格，以换取使用你的提示词和补全内容来训练未来的 Meta 模型。仅在 Meta [地理使用政策](https://ai.developer.meta.com/legal/geographic-use-policy)允许的地区提供。[了解更多](https://dev.meta.ai/docs/pricing-rate-limits#contributor-tier)。
 - **Iceman Contributor Free：** 限时免费，以换取使用你的提示词和补全内容来改进模型。
-- **HungerG Free：** 限时免费。不用于训练：你的提示词和补全内容不会用于训练模型。
 - **LongCat 2.5：** 托管在中国。需要在工作区隐私设置中启用 **Global** 地区。
 - **DeepSeek：** ZDR 协议每月续签。当前协议有效期至 2026 年 12 月 31 日。
 

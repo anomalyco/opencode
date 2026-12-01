@@ -108,8 +108,8 @@ describe("Google Interactions", () => {
       )
 
       expect(withToolCall.toolCalls).toMatchObject([{ id: "call_1", name: "lookup", input: { query: "weather" } }])
-      expect(withToolCall.finishReason).toEqual({ normalized: "tool-calls", raw: "completed" })
-      expect(textOnly.finishReason).toEqual({ normalized: "stop", raw: "completed" })
+      expect(withToolCall.finish).toEqual({ reason: "tool-calls", raw: "completed" })
+      expect(textOnly.finish).toEqual({ reason: "stop", raw: "completed" })
     }),
   )
 
@@ -271,7 +271,7 @@ describe("Google Interactions", () => {
       )
 
       expect(response.text).toBe("Hello world.")
-      expect(response.finishReason).toEqual({ normalized: "stop", raw: "completed" })
+      expect(response.finish).toEqual({ reason: "stop", raw: "completed" })
 
       const unknown = yield* generate(
         { event_type: "step.start", index: 0, step: { type: "model_output", content: [] } },
@@ -408,8 +408,7 @@ describe("Google Interactions response continuation", () => {
         },
       ])
       expect(result.events.filter((event) => event.type === "finish")).toHaveLength(1)
-      expect(result.events.filter((event) => event.type === "step-start")).toHaveLength(1)
-      expect(result.finishReason).toEqual({ normalized: "tool-calls", raw: "completed" })
+      expect(result.finish).toEqual({ reason: "tool-calls", raw: "completed" })
       expect(result.events.find((event) => event.type === "finish")).toMatchObject({
         providerMetadata: { google: { interactionId: "final-hop" } },
       })
@@ -608,7 +607,7 @@ describe("Google Interactions response continuation", () => {
         "new",
         "new",
       ])
-      expect(result.finishReason.normalized).toBe("stop")
+      expect(result.finish.reason).toBe("stop")
     }),
   )
 

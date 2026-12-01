@@ -55,7 +55,8 @@ Anthropic Messages, Gemini, Bedrock Converse, and any OpenAI-compatible deployme
 
 `stream` runs one model call; `loop` runs the model's tool calls and calls the model again until it stops calling
 tools. Events from every step arrive on one stream, with a `tool-result` after each tool runs (an error result when
-it fails). Each step ends with its own `step-finish`; one `finish` ends the loop, carrying the final step's reason
+it fails). Only `loop` emits step events: each step starts with `step-start` and ends with `step-finish`, which
+carries that step's reason and usage; one `finish` ends the loop, carrying the final step's reason
 and the usage summed across steps. `until` is checked
 after each step that has tool calls, with every step's `LLMResponse`; returning `true` ends the loop without running
 them. Tools are an array, sent in the order given so the provider can reuse its cached prompt prefix. Each tool has a
@@ -65,8 +66,9 @@ calls, which may be cut off. A forced `toolChoice` applies to the first step onl
 a plain `async` execute; a throw or rejection goes back to the model as an error result, and `signal` aborts when the
 loop is interrupted.
 `input` is an Effect Schema that decodes and types the arguments, or a raw JSON Schema object, such as an MCP tool's,
-whose arguments arrive as `unknown` (pair it with an optional JSON Schema `outputSchema`). `tool` from
-`@opencode/ai/effect` takes the same options (including an optional `success` schema) with an Effect execute:
+whose arguments arrive as `unknown`. An optional `output` describes the result with the same kind of schema as `input`;
+an Effect Schema `output` also validates it. `tool` from `@opencode/ai/effect` takes the same options with an Effect
+execute:
 
 ```ts
 import { readFile } from "node:fs/promises"
@@ -91,10 +93,12 @@ for await (const event of events) {
 }
 ```
 
-The terminal `finish` carries the final assistant `message` and `usage`. To skip the events, `ai.collect` folds a
+The terminal `finish` carries the final assistant `message`, `usage`, and why the model stopped: `reason` (`stop`,
+`length`, `tool-calls`, `content-filter`, `error` or `unknown`), an optional human-readable `detail` such as why a
+content filter blocked the response, and the provider's `raw` finish reason. To skip the events, `ai.collect` folds a
 stream from `stream` or `loop` into one result: `text` of the final step, `steps` (one `LLMResponse` per call),
 `messages` (each step's assistant message and its tool results, ready to append to the next request), the total
-`usage`, `finishReason`, and `object` with `schema`.
+`usage`, `finish` (`{ reason, detail?, raw? }`), and `object` with `schema`.
 
 ```ts
 const result = await ai.collect(ai.loop({ model, prompt: "Summarize package.json.", tools: { read_file } }))
@@ -253,18 +257,31 @@ To hook only some calls, such as adding a per-user header, scope middleware to t
 they make, whatever the modality: submits, polls, results and cancels. Executor-wide middleware wraps it.
 
 ```ts
+// Effect: an Effect or a Stream
 const signed: HttpMiddleware = (request, next) => next(HttpClientRequest.setHeader(request, "x-user", "user-1"))
 
-// Effect: an Effect or a Stream
 const video =
   yield *
   Effect.gen(function* () {
     const job = yield* ai.video.start({ model, prompt: "A red balloon floats up" })
     return yield* ai.video.result(model, job.id)
   }).pipe(RequestExecutor.withMiddleware(signed))
+```
 
-// Promise: `http` on any call's options; a handle it returns keeps it
-await AI.ai.video.start({ model, prompt: "A red balloon floats up" }, { http: signed })
+The Promise API takes the same hook with standard fetch types as `middleware` on any call's options; a handle the call
+returns keeps it. Response bodies stream through unread, and `request.signal` aborts when the call does.
+
+```ts
+import { ai, type FetchMiddleware } from "@opencode/ai"
+
+const signed: FetchMiddleware = async (request, next) => {
+  request.headers.set("x-user", "user-1")
+  const response = await next(request)
+  console.log(response.status, response.headers.get("x-request-id"))
+  return response
+}
+
+await ai.video.start({ model, prompt: "A red balloon floats up" }, { middleware: signed })
 ```
 
 Downloading a `url` asset never uses the caller's scoped middleware, so hooks that add credentials can't reach another
@@ -301,7 +318,7 @@ Venice's added system prompt is disabled by default, matching the previous OpenC
 
 Replay complete `response.message` values to retain signed/encrypted reasoning and Gemini thought
 signatures, including per-tool signatures. Venice's encrypted scalar trailers are excluded from visible
-reasoning but retained in provider metadata for replay. Cache affinity uses `promptCacheKey`, and cache-write
+reasoning but retained in provider metadata for replay. Cache affinity uses `affinity`, and cache-write
 usage reads Venice's `cache_creation_input_tokens` field.
 
 The native package entrypoints are `@opencode/ai/providers/venice` and `@opencode/ai/providers/venice/responses`.
@@ -1484,7 +1501,7 @@ const compacted = Effect.gen(function* () {
 })
 ```
 
-From the Promise API, `await ai.compact(request)` takes the same request and options (plus `signal`) and returns the same result.
+From the Promise API, `await ai.compact(request)` takes the same request and options (with `signal`, and `middleware` in place of `http`) and returns the same result.
 
 `replacement` replaces the complete input window. Do not append it to the original transcript or extract only the encrypted item: the provider may retain additional messages in its output. Retained user and assistant messages remain ordinary messages with typed text, media, or reasoning parts, in their original order. Provider-specific message IDs, status, and phase use `providerMetadata`, not a raw output array hidden in an assistant message. Unsupported returned item types fail explicitly.
 
@@ -1584,7 +1601,7 @@ providerOptions: {
 - The trigger is optional (provider default: 150,000 tokens), with a minimum of 50,000.
 - Custom instructions replace Anthropic's default summarization instructions.
 - The route adds `compact-2026-01-12` to existing beta headers, including when replaying a checkpoint without enabling new compactions.
-- A pause is exposed as `response.finishReason.raw === "compaction"`. It occurs only if the threshold triggers compaction: `pauseAfterCompaction` does not mean "compact now". The caller explicitly issues the next request; the package never automatically resumes.
+- A pause is exposed as `response.finish.raw === "compaction"`. It occurs only if the threshold triggers compaction: `pauseAfterCompaction` does not mean "compact now". The caller explicitly issues the next request; the package never automatically resumes.
 - Anthropic can return a compaction block with `content: null` when summarization fails. This becomes a compaction part with `text: null`, which is **not** a successful replacement for prior history. The package never prunes history automatically.
 - `Usage` totals include all reported Anthropic `usage.iterations`, including compaction. `contextTokens` separately reports the final message iteration's inclusive input size, when available. A compaction-only pause does not report a post-compaction context size. Raw iteration usage remains in `providerMetadata`.
 
@@ -1778,9 +1795,9 @@ Additional provider entrypoints include:
 Request options in order of stability:
 
 1. **Portable knobs** — `maxTokens`, `temperature`, `topP`, `topK`, `frequencyPenalty`, `presencePenalty`, `seed` and `stop`, at the top level of a text request. `GENERATION_KEYS` lists them.
-2. **`promptCacheKey`** — stable cache affinity lowered by every protocol that supports it.
+2. **`affinity`** — stable cache affinity, lowered by each protocol to its provider's field (OpenAI `prompt_cache_key`, xAI `x-grok-conv-id`, …).
 3. **`providerOptions: { ... }`** — flat options inferred from the selected model (OpenAI `store`, Anthropic `thinking`, Gemini `thinkingConfig`, OpenRouter routing).
-4. **`http: { body, headers, query }`** — last-resort serializable overlays merged into the final HTTP request. Reach for this only when a stable typed path doesn't yet exist.
+4. **`http: { headers, timeout, fetch, query, body, encoding, tls }`** — per-request HTTP settings. `headers` merge over the provider's, `timeout` is milliseconds, `false` or `{ total, headers, chunk }`, and `fetch` (requests only) sends the call through your own `fetch`. `query` and `body` are last-resort serializable overlays merged into the final HTTP request; reach for `body` only when a stable typed path doesn't yet exist. Models and routes take the same `http` under their options, without `fetch`.
 
 Route/provider defaults are overridden by request-level values for each axis.
 

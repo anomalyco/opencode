@@ -279,7 +279,7 @@ describe("Shell unified lifecycle and remote output capture", () => {
           expect(res.info.status).toBe("exited")
           expect(res.info.exit).toBe(0)
           expect(res.capture?.truncated).toBe(true)
-          expect(res.capture?.output).toContain(`of 640; full output saved to ${info.file}]`)
+          expect(res.capture?.output).toContain(`\n\n[lines 26-615 of 640 cut (590 KB); full output saved to ${info.file}]\n\n`)
 
           // Streaming used chunked write + append (bounded chunks, never buffering the whole 640 KiB before writing).
           const writeOps = writes.filter((w) => w.op === "write")
@@ -898,8 +898,8 @@ describe("Shell unified lifecycle and remote output capture", () => {
         const hostEnv = yield* Environment.Service
         const info = yield* Effect.provideService(
           shell.create({
-            shell: "/bin/sh",
-            command: "printf local-ok",
+            ...(process.platform === "win32" ? {} : { shell: "/bin/sh" }),
+            command: process.platform === "win32" ? "echo local-ok" : "printf local-ok",
             environment: hostEnv,
           }),
           Environment.CurrentWorkingDirectory,
@@ -909,7 +909,7 @@ describe("Shell unified lifecycle and remote output capture", () => {
         const parsed = EnvironmentPath.parse(info.file)
         expect(parsed?.environment).toBe(Environment.localID)
         const res = yield* shell.result(info)
-        expect(res.capture?.output).toBe("local-ok")
+        expect(res.capture?.output.trim()).toBe("local-ok")
         // Underlying local file exists at the raw (unprefixed) path with owner-only permissions on POSIX.
         expect(yield* Environment.exists(hostEnv.files, parsed!.path)).toBe(true)
         if (process.platform !== "win32") {

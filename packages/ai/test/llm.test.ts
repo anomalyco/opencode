@@ -70,7 +70,6 @@ describe("llm constructors", () => {
 
   test("normalizes ergonomic input into a plain request", () => {
     const request = ai.request({
-      id: "req_1",
       model: LanguageModel.make({ id: "fake-model", provider: "fake", route: chatRoute }),
       system: "You are concise.",
       prompt: "Say hello.",
@@ -87,7 +86,6 @@ describe("llm constructors", () => {
 
   test("edits requests with a spread or by passing them back to ai.request", () => {
     const base = ai.request({
-      id: "req_1",
       model: LanguageModel.make({ id: "fake-model", provider: "fake", route: chatRoute }),
       prompt: "Say hello.",
     })
@@ -97,7 +95,6 @@ describe("llm constructors", () => {
       messages: [...base.messages, Message.assistant("Hi.")],
     }
 
-    expect(updated.id).toBe("req_1")
     expect(updated.model).toBe(base.model)
     expect(updated.maxTokens).toBe(20)
     expect(updated.messages.map((message) => message.role)).toEqual(["user", "assistant"])
@@ -141,15 +138,17 @@ describe("llm constructors", () => {
       prompt: "Say hello.",
       temperature: 0,
       providerOptions: { store: true, metadata: { request: true } },
-      headers: { "x-shared": "request" },
-      http: { body: { metadata: { request: true } }, query: { request: "1" } },
+      http: { headers: { "x-shared": "request" }, body: { metadata: { request: true } }, query: { request: "1" } },
     })
 
     expect(request.temperature).toBe(0)
     expect(request.maxTokens).toBeUndefined()
     expect(request.providerOptions).toEqual({ store: true, metadata: { request: true } })
-    expect(request.headers).toEqual({ "x-shared": "request" })
-    expect(request.http).toEqual({ body: { metadata: { request: true } }, query: { request: "1" } })
+    expect(request.http).toEqual({
+      headers: { "x-shared": "request" },
+      body: { metadata: { request: true } },
+      query: { request: "1" },
+    })
   })
 
   test("updates canonical models from the model datatype", () => {
@@ -278,7 +277,7 @@ describe("llm constructors", () => {
       LLMResponse.text({
         events: [
           { type: "text-delta", id: "text-0", text: "hi" },
-          { type: "finish", reason: { normalized: "stop" } },
+          { type: "finish", reason: "stop" },
         ],
       }),
     ).toBe("hi")

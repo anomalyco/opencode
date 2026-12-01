@@ -472,7 +472,7 @@ describe("Open Responses-compatible route", () => {
         ),
       )
 
-      expect(response.finishReason).toMatchObject({ normalized: "content-filter", category: "TextCopyright" })
+      expect(response.finish).toMatchObject({ reason: "content-filter", detail: "TextCopyright" })
     }),
   )
 
@@ -729,12 +729,10 @@ describe("Open Responses-compatible route", () => {
           { type: "text", text: "Before after", providerMetadata: { "openai-compatible": { itemId: "msg_1" } } },
         ])
         expect(response.events.map((event) => event.type)).toEqual([
-          "step-start",
           "text-start",
           "text-delta",
           "text-delta",
           "text-end",
-          "step-finish",
           "finish",
         ])
       }),

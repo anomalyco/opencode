@@ -21,7 +21,7 @@ const textThenFail = TestLLM.failAfter(
   LLMEvent.textDelta({ id: "text-0", text: "Partial answer" }),
   LLMEvent.stepFinish({
     index: 0,
-    reason: { normalized: "stop" },
+    reason: "stop",
     usage: { inputTokens: 5, nonCachedInputTokens: 5, outputTokens: 2 },
   }),
 )
@@ -38,7 +38,7 @@ describe("AIError.partial", () => {
       expect(error.partial?.text).toBe("Partial answer")
       expect(error.partial?.message.content).toEqual([{ type: "text", text: "Partial answer" }])
       expect(error.partial?.usage?.outputTokens).toBe(2)
-      expect(error.partial?.finishReason).toEqual({ normalized: "error" })
+      expect(error.partial?.finish).toEqual({ reason: "error" })
     }),
   )
 
@@ -56,7 +56,7 @@ describe("AIError.partial", () => {
       const client = yield* TestLLM.Test
       yield* client.push(
         TestLLM.complete(
-          { reason: { normalized: "length" } },
+          { reason: "length" },
           LLMEvent.textStart({ id: "text-0" }),
           LLMEvent.textDelta({ id: "text-0", text: "Thinking about the answer" }),
         ),
@@ -72,7 +72,7 @@ describe("AIError.partial", () => {
 
       expect(error.message).toContain("token limit")
       expect(error.partial?.text).toBe("Thinking about the answer")
-      expect(error.partial?.finishReason.normalized).toBe("length")
+      expect(error.partial?.finish.reason).toBe("length")
     }),
   )
 
@@ -98,7 +98,7 @@ describe("AIError.partial", () => {
         name: "echo",
         description: "Echo a value.",
         input: Schema.Struct({ value: Schema.String }),
-        success: Schema.String,
+        output: Schema.String,
         execute: ({ value }) => Effect.succeed(value),
       })
       const error = yield* ai.loop({ model, prompt: "Echo hi.", tools: [echo] }).pipe(Stream.runDrain, Effect.flip)

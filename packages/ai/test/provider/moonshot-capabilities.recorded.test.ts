@@ -57,12 +57,12 @@ for (const api of ["chat", "messages", "responses"] as const) {
           const response = yield* generate
           if (toolChoice === "required") {
             expect(response.toolCalls).toMatchObject([{ name: "get_weather", input: { city: "Paris" } }])
-            expect(response.finishReason.normalized).toBe("tool-calls")
+            expect(response.finish.reason).toBe("tool-calls")
           }
           if (toolChoice === "none") {
             expect(response.toolCalls).toHaveLength(0)
             expect(response.text.length).toBeGreaterThan(0)
-            expect(response.finishReason.normalized).toBe("stop")
+            expect(response.finish.reason).toBe("stop")
           }
           expect(response.usage?.inputTokens).toBeGreaterThan(0)
           expect(response.usage?.outputTokens).toBeGreaterThan(0)
@@ -92,7 +92,7 @@ for (const api of ["chat", "messages", "responses"] as const) {
           }),
         )
         expect(response.text.toLowerCase()).toContain("jiggling restroom prison")
-        expect(response.finishReason.normalized).toBe("stop")
+        expect(response.finish.reason).toBe("stop")
         expect(response.events.filter(LLMEvent.is.finish)).toHaveLength(1)
       }),
     120_000,
@@ -122,7 +122,7 @@ for (const api of ["chat", "messages", "responses"] as const) {
           }),
         )
         expect(JSON.parse(response.text)).toEqual({ city: "Paris" })
-        expect(response.finishReason.normalized).toBe("stop")
+        expect(response.finish.reason).toBe("stop")
         expect(response.usage?.inputTokens).toBeGreaterThan(0)
         expect(response.usage?.outputTokens).toBeGreaterThan(0)
       }),

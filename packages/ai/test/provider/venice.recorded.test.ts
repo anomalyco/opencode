@@ -50,7 +50,7 @@ for (const item of [
         })
         const first = yield* LLMClient.generate(request)
         expect(first.toolCalls).toMatchObject([{ name: "lookup_rate", input: { code: "ZEBRA" } }])
-        expect(first.finishReason.normalized).toBe("tool-calls")
+        expect(first.finish.reason).toBe("tool-calls")
         expect(first.events.filter(LLMEvent.is.finish)).toHaveLength(1)
         const continuation = {
           ...request,
@@ -98,7 +98,7 @@ for (const item of [
         expect(second.text).toContain("400")
         expect(second.reasoning).not.toContain("__ENCRYPTED_REASONING__")
         expect(second.toolCalls).toHaveLength(0)
-        expect(second.finishReason.normalized).toBe("stop")
+        expect(second.finish.reason).toBe("stop")
         expect(second.usage?.inputTokens).toBeGreaterThan(0)
         expect(second.usage?.outputTokens).toBeGreaterThan(0)
         const followUp = {
@@ -111,7 +111,7 @@ for (const item of [
         }
         const third = yield* LLMClient.generate(followUp)
         expect(third.text).toContain("407")
-        expect(third.finishReason.normalized).toBe("stop")
+        expect(third.finish.reason).toBe("stop")
         if (item.reasoning === "encrypted") {
           expect(
             [first, second, third].flatMap((response) =>

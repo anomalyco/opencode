@@ -973,6 +973,110 @@ it.effect("does not give a forward grant to a replacement worker", () =>
   }),
 )
 
+it.effect("links two machines once, the sender dialling the receiver's key, keeping the link across reconnects", () =>
+  Effect.gen(function* () {
+    const tmp = yield* tmpdirScoped()
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const machines = yield* Machines.Service
+        const peers = makePeers()
+        const gpu = yield* pairedPeer(machines, "gpu", peers)
+        const pro = yield* pairedPeer(machines, "pro", peers)
+        yield* gpu.files.write("/a", bytes("one"))
+        yield* machines.copy({ machine: gpu.id, path: "/a" }, { machine: pro.id, path: "/b" })
+        yield* machines.copy({ machine: gpu.id, path: "/a" }, { machine: pro.id, path: "/c" })
+        expect(text((yield* pro.files.read("/c")).bytes)).toBe("one")
+        const connects = gpu.worker.received.filter((message) => message.type === "peer-connect")
+        const accepts = pro.worker.received.filter((message) => message.type === "peer-accept")
+        expect(connects).toEqual([expect.objectContaining({ key: pro.key })])
+        expect(accepts).toEqual([expect.objectContaining({ key: gpu.key, link: connects[0]?.link })])
+
+        // The link outlives the worker's connection to the home: the next hello lists it, so it is used again.
+        yield* pro.worker.restore
+        yield* machines.copy({ machine: gpu.id, path: "/a" }, { machine: pro.id, path: "/d" })
+        expect(gpu.worker.received.filter((message) => message.type === "peer-connect")).toHaveLength(1)
+        // A new worker process has none, so the two are linked again.
+        yield* pro.worker.restart
+        yield* machines.copy({ machine: gpu.id, path: "/a" }, { machine: pro.id, path: "/e" })
+        expect(gpu.worker.received.filter((message) => message.type === "peer-connect")).toHaveLength(2)
+
+        // Removing a machine closes the link on the one that stays, so the removed worker keeps no way into it.
+        yield* machines.remove(gpu.id)
+        const link = gpu.worker.received.filter((message) => message.type === "peer-connect").at(-1)?.link
+        expect(pro.worker.received.filter((message) => message.type === "peer-close").at(-1)).toMatchObject({ link })
+      }),
+    ).pipe(Effect.provide(tempLayers(tmp.path), { local: true }))
+  }),
+)
+
+it.effect("revokes the receive when the send fails", () =>
+  Effect.gen(function* () {
+    const tmp = yield* tmpdirScoped()
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const machines = yield* Machines.Service
+        const peers = makePeers()
+        const gpu = yield* pairedPeer(machines, "gpu", peers)
+        const pro = yield* pairedPeer(machines, "pro", peers)
+        const error = yield* machines
+          .copy({ machine: gpu.id, path: "/missing" }, { machine: pro.id, path: "/b" })
+          .pipe(Effect.flip)
+        expect(error).toBeInstanceOf(Machine.PeerFailed)
+        expect(peers.receives.size).toBe(0)
+        expect(pro.worker.received.map((message) => message.type)).toContain("peer-revoke")
+      }),
+    ).pipe(Effect.provide(tempLayers(tmp.path), { local: true }))
+  }),
+)
+
+it.effect("refuses a peer link to the same machine or to one that never paired", () =>
+  Effect.gen(function* () {
+    const tmp = yield* tmpdirScoped()
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const machines = yield* Machines.Service
+        const gpu = yield* pairedPeer(machines, "gpu", makePeers())
+        const pro = yield* machines.add("pro")
+        const same = yield* machines
+          .copy({ machine: gpu.id, path: "/a" }, { machine: gpu.id, path: "/b" })
+          .pipe(Effect.flip)
+        expect(same).toMatchObject({ _tag: "Machine.PeerFailed", reason: "both ends are on the same machine" })
+        const unpaired = yield* machines
+          .forward({ machine: gpu.id, port: 3000 }, { machine: pro, port: 8000 })
+          .pipe(Effect.flip)
+        expect(unpaired).toMatchObject({ _tag: "Machine.PeerFailed", machine: pro, reason: "not paired" })
+      }),
+    ).pipe(Effect.provide(tempLayers(tmp.path), { local: true }))
+  }),
+)
+
+it.effect("lets a transfer finish when the sender's answer is lost, without revoking it", () =>
+  Effect.gen(function* () {
+    const tmp = yield* tmpdirScoped()
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const machines = yield* Machines.Service
+        const peers = makePeers()
+        const gpu = yield* pairedPeer(machines, "gpu", peers)
+        const pro = yield* pairedPeer(machines, "pro", peers)
+        yield* gpu.files.write("/a", bytes("one"))
+        // Link first, so the next answer gpu gives is the one to its send.
+        yield* machines.copy({ machine: gpu.id, path: "/a" }, { machine: pro.id, path: "/b" })
+        gpu.worker.drop("home", "peer")
+        const copying = yield* Effect.forkChild(
+          machines.copy({ machine: gpu.id, path: "/a" }, { machine: pro.id, path: "/c" }),
+          { startImmediately: true },
+        )
+        while (Option.isNone(yield* pro.files.stat("/c").pipe(Effect.option))) yield* Effect.yieldNow
+        yield* gpu.worker.cut
+        expect(yield* Fiber.join(copying).pipe(Effect.flip)).toBeInstanceOf(Machine.Unknown)
+        expect(text((yield* pro.files.read("/c")).bytes)).toBe("one")
+        expect(pro.worker.received.map((message) => message.type)).not.toContain("peer-revoke")
+      }),
+    ).pipe(Effect.provide(tempLayers(tmp.path), { local: true }))
+  }),
+)
+
 it.effect("leaves no grant or listener when a worker refuses a forward", () =>
   Effect.gen(function* () {
     for (const [type, message] of [

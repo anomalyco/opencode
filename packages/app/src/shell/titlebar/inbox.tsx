@@ -158,9 +158,13 @@ export function SidebarInbox() {
       .filter((entry) => inboxArchived(entry) && !inboxWaiting(entry))
       .toSorted((a, b) => (b.session.time.archived ?? 0) - (a.session.time.archived ?? 0))
 
-    const shown = [...needs, ...recent, ...working, ...(state.archivedExpanded ? archived : [])]
-
     const current = list.find((entry) => inbox.selected(entry))
+
+    const visibleArchived = state.archivedExpanded
+      ? archived
+      : archived.filter((entry) => entry.key === current?.key)
+
+    const shown = [...needs, ...recent, ...working, ...visibleArchived]
 
     return {
       needs,
@@ -181,6 +185,16 @@ export function SidebarInbox() {
   const workingRows = () =>
     state.workingExpanded ? sections().working : sections().working.filter((entry) => entry.key === selectedWorking())
 
+  const selectedArchived = createMemo(() => sections().archived.find((entry) => inbox.selected(entry))?.key)
+
+  // Collapsed, Archived still shows the selected session, so an open archived session stays under Archived.
+  const archivedPeek = () => !state.archivedExpanded && selectedArchived() !== undefined
+
+  const archivedRows = () =>
+    state.archivedExpanded
+      ? sections().archived
+      : sections().archived.filter((entry) => entry.key === selectedArchived())
+
   // The vertical tab strip's shortcuts, over the session rows in the order they show: ⌘1-9, ⌥↑/⌥↓ and ⇧⌥↑/⇧⌥↓.
   const rowRefs = new Map<string, HTMLElement>()
 
@@ -194,7 +208,7 @@ export function SidebarInbox() {
       ...visible.needs,
       ...visible.recent,
       ...(shelf() ? [] : working),
-      ...(state.archivedExpanded ? visible.archived : []),
+      ...archivedRows(),
       ...(shelf() ? working : []),
     ].map((entry) => entry.key)
   }
@@ -461,9 +475,12 @@ export function SidebarInbox() {
       get count() {
         return sections().archived.length
       },
-      rows: () => rows(() => sections().archived),
+      rows: () => rows(archivedRows),
       get expanded() {
         return state.archivedExpanded
+      },
+      get peek() {
+        return archivedPeek()
       },
       onToggle: () => setState("archivedExpanded", !state.archivedExpanded),
     },

@@ -131,13 +131,13 @@ describe("TestLLM first-class client", () => {
       yield* llm.push(TestLLM.text("first", "first"), TestLLM.text("second", "second"))
       yield* llm.serve((request) => {
         served.push(request)
-        return TestLLM.text(request.promptCacheKey ?? "default", "served")
+        return TestLLM.text(request.affinity ?? "default", "served")
       })
 
       expect((yield* LLMClient.generate(request)).text).toBe("first")
       expect((yield* LLMClient.generate(request)).text).toBe("second")
       expect(served).toEqual([])
-      const selected = { ...request, promptCacheKey: "selected" }
+      const selected = { ...request, affinity: "selected" }
       expect((yield* LLMClient.generate(selected)).text).toBe("selected")
       expect((yield* LLMClient.generate(request)).text).toBe("default")
       expect(served).toEqual([selected, request])
@@ -153,7 +153,7 @@ describe("TestLLM first-class client", () => {
 
   testEffect(
     TestLLM.testLayer({
-      transformRequest: (request) => ({ ...request, promptCacheKey: "observation" }),
+      transformRequest: (request) => ({ ...request, affinity: "observation" }),
     }),
   ).effect("transforms observations without changing the request passed to the responder", () =>
     Effect.gen(function* () {
@@ -165,7 +165,7 @@ describe("TestLLM first-class client", () => {
       const generate = llm.generate(request)
       expect(yield* llm.requests()).toEqual([])
       expect((yield* generate).text).toBe("original")
-      expect(yield* llm.requests()).toEqual([{ ...request, promptCacheKey: "observation" }])
+      expect(yield* llm.requests()).toEqual([{ ...request, affinity: "observation" }])
     }),
   )
 

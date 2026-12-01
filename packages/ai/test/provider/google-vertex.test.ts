@@ -422,7 +422,7 @@ describe("Google Vertex providers", () => {
       )
 
       expect(response.text).toBe("Hello.")
-      expect(response.finishReason).toEqual({ normalized: "stop", raw: "stop" })
+      expect(response.finish).toEqual({ reason: "stop", raw: "stop" })
     }),
   )
 

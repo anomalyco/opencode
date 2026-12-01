@@ -64,7 +64,7 @@ const model = OpenAIChat.route
     maxTokens: 20,
     temperature: 0,
   })
-  .model({ id: "gpt-4o-mini", capabilities: { promptCacheKey: true } })
+  .model({ id: "gpt-4o-mini", capabilities: { cache: { affinity: true } } })
 const models = Layer.mock(SessionRunnerModel.Service)({
   select: (session) => Effect.fail(new SessionRunnerModel.ModelNotSelectedError({ sessionID: session.id })),
   resolve: () =>

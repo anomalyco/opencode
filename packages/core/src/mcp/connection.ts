@@ -20,6 +20,12 @@ export type Kind = (typeof KINDS)[number]
  * What a connection reports to its owner. Each runs inline, in order, so the owner can keep its own
  * state and publish in step with the connection.
  */
+export interface Snapshot {
+  readonly tools: ReadonlyArray<McpClient.Tool> | undefined
+  readonly instructions: string | undefined
+  readonly skills: ReadonlyArray<McpClient.Skill> | undefined
+}
+
 export interface Events {
   /** An attempt is about to connect. */
   readonly connecting: Effect.Effect<void>
@@ -33,7 +39,9 @@ export interface Events {
    * The live connection ended on its own: it closed, or the server refused its credential. Runs under the lock; the
    * owner decides how to stop.
    */
-  readonly closed: (failure: Failure) => Effect.Effect<void>
+  readonly closed: (failure: Failure, snapshot?: Snapshot) => Effect.Effect<void>
+  /** A request found the session expired, before the connection stops and reconnects. */
+  readonly expired?: Effect.Effect<void>
   /** A catalog changed: the server said so, or the connection was torn down and every catalog emptied. */
   readonly changed: (kind: Kind) => Effect.Effect<void>
   /**
@@ -202,6 +210,7 @@ export function make(input: Input): Connection {
     Effect.gen(function* () {
       if (current()?.client !== client) return
       yield* Effect.logInfo("mcp session expired, reconnecting", { server: input.spec.name })
+      if (input.events.expired) yield* input.events.expired
       yield* stop
       yield* start
     }).pipe(input.lock)

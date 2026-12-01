@@ -14,8 +14,7 @@ describe("xAI Images", () => {
         model: XAI.configure({
           apiKey: "test",
           baseURL: "https://api.xai.test/v1",
-          headers: { "x-default": "yes" },
-          http: { body: { configured: true } },
+          http: { headers: { "x-default": "yes" }, body: { configured: true } },
         }).image("grok-imagine-image"),
         prompt: "A robot tending a rooftop garden",
         n: 2,
@@ -27,8 +26,7 @@ describe("xAI Images", () => {
           response_format: "b64_json",
           future_option: true,
         },
-        headers: { "x-request": "yes" },
-        http: { body: { future_option: "http" }, query: { trace: "1" } },
+        http: { headers: { "x-request": "yes" }, body: { future_option: "http" }, query: { trace: "1" } },
       })
 
       expect(response.images).toHaveLength(2)
