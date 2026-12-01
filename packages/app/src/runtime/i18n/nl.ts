@@ -1506,7 +1506,7 @@ export const dict = {
   "settings.plugins.check": "Controleer op updates",
   "settings.plugins.checking": "Controleren op updates",
   "settings.plugins.update": "Bijwerken",
-  "settings.plugins.updating": "Updaten",
+  "settings.plugins.updating": "Wordt bijgewerkt…",
   "settings.plugins.update.label": "{{name}} bijwerken",
   "settings.about.notices.openMono": "Het lettertype voor code en de terminal, gebaseerd op Iosevka.",
   "settings.about.notices.nerdFonts": "De terminalpictogrammen in OpenMono.",
