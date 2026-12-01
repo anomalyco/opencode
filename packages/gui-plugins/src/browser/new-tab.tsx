@@ -1,7 +1,7 @@
 import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
-import { createEffect, createMemo, createUniqueId, For, onCleanup, onMount, Show } from "solid-js"
-import { usePlugin, type SessionRef } from "@opencode/plugin/gui"
+import { createMemo, createUniqueId, For, onCleanup, onMount, Show } from "solid-js"
+import { createKeyed, usePlugin, type SessionRef } from "@opencode/plugin/gui"
 import { ADDRESS_SUGGESTIONS, type AddressPage } from "./address-machine"
 import { AddressField, BrowserNavigation, PageRow, type AddressControls } from "./address-field"
 import { githubPRCache } from "./github-pr"
@@ -74,9 +74,21 @@ export function NewTabRecent(props: { model: Model; session: SessionRef; open: (
 
   const messages = () => (props.session.id ? props.session.server.data.session.message.list(props.session.id) : [])
 
-  createEffect(() => {
-    props.model.syncSessionLinks(props.session, messages())
-  })
+  createKeyed(
+    () => {
+      const list = messages()
+      const last = list[list.length - 1]
+      const tail =
+        last?.type === "assistant"
+          ? last.content.reduce((sum, part) => sum + (part.type === "text" ? part.text.length : 0), 0)
+          : last?.type === "user"
+            ? last.text.length
+            : 0
+
+      return `${props.session.key}\n${list.length}\n${last?.id ?? ""}\n${tail}`
+    },
+    () => props.model.syncSessionLinks(props.session, messages()),
+  )
 
   const fromSession = createMemo(() => {
     const options = {
@@ -93,11 +105,17 @@ export function NewTabRecent(props: { model: Model; session: SessionRef; open: (
     return resolveSessionLinks(cached, props.model.visits(), props.model.openPages(props.session), options)
   })
 
-  createEffect(() => {
-    for (const item of fromSession()) {
-      if (item.kind === "github") githubPRCache.load(item.url)
-    }
-  })
+  createKeyed(
+    () =>
+      fromSession()
+        .flatMap((item) => (item.kind === "github" ? [item.url] : []))
+        .join("\n"),
+    (urls) => {
+      for (const url of urls.split("\n")) {
+        if (url) githubPRCache.load(url)
+      }
+    },
+  )
 
   const recent = createMemo(() => {
     const seen = new Set(fromSession().map((item) => item.key))
