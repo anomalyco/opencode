@@ -1717,6 +1717,51 @@ test.each([
   }
 })
 
+test("a committed revert removes the messages from its boundary, not from an automation message before it", async () => {
+  const automation: SessionMessageInfo = {
+    id: "msg_aut_1_1",
+    type: "user",
+    text: "Automation prompt",
+    time: { created: 2 },
+  }
+  const setup = transcript([notes(1, 1)[0], automation, ...notes(3, 5)])
+  try {
+    await setup.data.session.message.sync("ses_refresh")
+    expect(setup.ids()).toEqual(["msg_001", "msg_aut_1_1", "msg_003", "msg_004", "msg_005"])
+    setup.emit({
+      id: "evt_revert",
+      created: 6,
+      type: "session.revert.committed",
+      durable: { aggregateID: "ses_refresh", seq: 6, version: 1 },
+      data: { sessionID: "ses_refresh", to: "msg_004" },
+    })
+    expect(setup.ids()).toEqual(["msg_001", "msg_aut_1_1", "msg_003"])
+  } finally {
+    setup.dispose()
+  }
+})
+
+test("a committed revert older than the loaded history reads the transcript again", async () => {
+  const setup = transcript(notes(1, 30))
+  try {
+    await setup.data.session.message.sync("ses_refresh")
+    expect(setup.ids()).toEqual(notes(11, 30).map((message) => message.id))
+    setup.server.messages = notes(1, 4)
+    setup.server.requests.length = 0
+    setup.emit({
+      id: "evt_revert",
+      created: 31,
+      type: "session.revert.committed",
+      durable: { aggregateID: "ses_refresh", seq: 31, version: 1 },
+      data: { sessionID: "ses_refresh", to: "msg_005" },
+    })
+    await wait(() => setup.ids().join() === notes(1, 4).map((message) => message.id).join())
+    expect(setup.server.requests).toEqual(["message?limit=20&order=desc"])
+  } finally {
+    setup.dispose()
+  }
+})
+
 test("a newest page too far ahead of the loaded history replaces it, and the older page that continued it", async () => {
   const older = Promise.withResolvers<void>()
   const setup = transcript(notes(1, 40))

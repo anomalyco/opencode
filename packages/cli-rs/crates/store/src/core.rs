@@ -205,6 +205,8 @@ pub(crate) enum Effect {
     Session(SessionID),
     /// The newest message page (already invalidated).
     Messages(SessionID),
+    /// The inbox (already invalidated).
+    Pending(SessionID),
     /// One projected message.
     Message(SessionID, SessionMessageID),
     /// A live title to apply after the session reads.
@@ -505,7 +507,7 @@ impl State {
             V2Event::SessionViewed(event) => self.revalidate(&event.data.session_id, effects),
             V2Event::SessionRevertStaged(event) => self.on_revert_staged(&event.data),
             V2Event::SessionRevertCleared(event) => self.on_revert_cleared(&event.data.session_id),
-            V2Event::SessionRevertCommitted(event) => self.on_revert_committed(&event.data),
+            V2Event::SessionRevertCommitted(event) => self.on_revert_committed(&event.data, effects),
             V2Event::SessionCompactionEnded(event) => self.on_compaction_ended(event),
             V2Event::SessionCompactionFailed(event) => self.on_compaction_failed_inbox(event),
             V2Event::PermissionAsked(event) => self.on_permission_asked(&event.data),
