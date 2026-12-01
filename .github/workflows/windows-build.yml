@@ -1,0 +1,127 @@
+name: Windows build
+
+# This workflow must exist on the default branch before GitHub shows Run workflow.
+# Select the branch to build in the workflow-dispatch branch picker.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  OPENCODE_DISABLE_AUTOUPDATE: "true"
+
+jobs:
+  windows:
+    name: Build and check Windows CLI
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        id: checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Setup Bun
+        id: bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+
+      - name: Install dependencies
+        id: install
+        run: bun install --frozen-lockfile
+        env:
+          CI: true
+
+      # Run the repo's existing build on the native Windows x64 runner. Do not set
+      # BUN_COMPILE_RELEASE: that path downloads a separate cross-compile runtime.
+      # The build embeds the checked-in model catalog, not a fetched snapshot.
+      - name: Build Windows CLI
+        id: build
+        working-directory: packages/cli
+        env:
+          OPENCODE_TARGET: windows-x64
+          OPENCODE_CHANNEL: dev
+        run: bun run build
+
+      # Point proxy-aware network requests at a closed local port during the
+      # smoke checks. Loopback remains available to the CLI if needed.
+      - name: Check executable version
+        id: version
+        env:
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          NO_PROXY: localhost,127.0.0.1,::1
+        run: |
+          $exe = Join-Path $env:GITHUB_WORKSPACE 'packages/cli/dist/cli-windows-x64/bin/orbit.exe'
+          if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Missing executable: $exe" }
+          & $exe --version
+          if ($LASTEXITCODE -ne 0) { throw "orbit.exe --version failed with exit code $LASTEXITCODE" }
+
+      - name: Check executable help
+        id: help
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          NO_PROXY: localhost,127.0.0.1,::1
+        run: |
+          $exe = Join-Path $env:GITHUB_WORKSPACE 'packages/cli/dist/cli-windows-x64/bin/orbit.exe'
+          & $exe --help
+          if ($LASTEXITCODE -ne 0) { throw "orbit.exe --help failed with exit code $LASTEXITCODE" }
+
+      - name: Run Windows boot check
+        id: boot
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          NO_PROXY: localhost,127.0.0.1,::1
+        run: |
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./script/boot-check.ps1
+          if ($LASTEXITCODE -ne 0) { throw "boot-check.ps1 failed with exit code $LASTEXITCODE" }
+
+      # upload-artifact produces a zip containing orbit.exe. Only upload a build
+      # that passed all three checks; there is no release or publish step.
+      - name: Upload checked executable
+        id: upload
+        if: ${{ success() && steps.version.outcome == 'success' && steps.help.outcome == 'success' && steps.boot.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: orbit-windows-x64
+          path: packages/cli/dist/cli-windows-x64/bin/orbit.exe
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Write job summary
+        if: ${{ always() }}
+        env:
+          CHECKOUT_RESULT: ${{ steps.checkout.outcome }}
+          BUN_RESULT: ${{ steps.bun.outcome }}
+          INSTALL_RESULT: ${{ steps.install.outcome }}
+          BUILD_RESULT: ${{ steps.build.outcome }}
+          VERSION_RESULT: ${{ steps.version.outcome }}
+          HELP_RESULT: ${{ steps.help.outcome }}
+          BOOT_RESULT: ${{ steps.boot.outcome }}
+          UPLOAD_RESULT: ${{ steps.upload.outcome }}
+        run: |
+          $exe = Join-Path $env:GITHUB_WORKSPACE 'packages/cli/dist/cli-windows-x64/bin/orbit.exe'
+          $size = if (Test-Path -LiteralPath $exe -PathType Leaf) { "$((Get-Item -LiteralPath $exe).Length) bytes" } else { 'not built' }
+          @"
+          ## Windows CLI build and checks
+
+          - Commit: $env:GITHUB_SHA
+          - Executable size: $size
+          - Checkout: $env:CHECKOUT_RESULT
+          - Bun setup: $env:BUN_RESULT
+          - Dependency install: $env:INSTALL_RESULT
+          - Build: $env:BUILD_RESULT
+          - ``orbit.exe --version``: $env:VERSION_RESULT
+          - ``orbit.exe --help``: $env:HELP_RESULT
+          - ``script/boot-check.ps1`` (runs the source CLI): $env:BOOT_RESULT
+          - ``script/boot-check.ps1 -Tui``: skipped; requires an interactive terminal and Ctrl+C.
+          - Artifact upload: $env:UPLOAD_RESULT
+
+          Results are success, failure, cancelled, or skipped. This is not a live provider or interactive TUI test.
+          "@ | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
