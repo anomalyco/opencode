@@ -8,7 +8,6 @@ import { Database } from "@opencode/core/database/database"
 import { sqliteLayer } from "@opencode/core/database/sqlite.workerd"
 import type { DurableObjectStorage } from "@opencode/core/database/sqlite.workerd"
 import { EnvironmentHost } from "@opencode/core/environment/host"
-import { EnvironmentUnavailable } from "@opencode/core/environment/unavailable"
 import { WorkspaceConnector } from "@opencode/core/environment/workspace-connector"
 import { Image } from "@opencode/core/image"
 import { Identity } from "@opencode/core/machine/identity"
@@ -189,7 +188,7 @@ export function replacements(options: Options): LayerNode.Replacements {
     // Kept here so ServerWorkerd.replacements stays self-contained when composed outside routes.ts.
     WorkspaceConnector.node.replace(Workspace.connectorNode),
     EnvironmentHost.node.replace(EnvironmentHost.unavailableLayer),
-    CrossSpawnSpawner.node.replace(EnvironmentUnavailable.layer),
+    CrossSpawnSpawner.node.replace(EnvironmentHost.unavailableSpawnerLayer),
     Npm.node.replace(Npm.unsupportedLayer),
     // Blobs need a local `blobs/` folder, which a Durable Object doesn't have.
     BlobStore.node.replace(BlobStore.unsupportedLayer),

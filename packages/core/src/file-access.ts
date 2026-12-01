@@ -19,11 +19,6 @@ import type { Tool } from "./tool.js"
 export const Kind = Schema.Literals(["file", "directory"])
 export type Kind = typeof Kind.Type
 
-/** @deprecated Use Environment.Place. Removed in the next minor. */
-export const Place = Environment.Place
-/** @deprecated Use Environment.Place. Removed in the next minor. */
-export type Place = Environment.Place
-
 export const ResolveInput = Schema.Struct({
   path: Schema.String,
   /** Selects the external approval boundary; it does not validate the target type. */
@@ -121,6 +116,12 @@ export const resolvePath = (directory: string, input: string, home = Global.Path
   )
 }
 
+interface Placed {
+  readonly place: Environment.Place
+  readonly target?: Environment.Interface
+  readonly ready?: boolean
+}
+
 const slash = (value: string) => value.replaceAll("\\", "/")
 
 const layer = Layer.effect(
@@ -180,9 +181,12 @@ const layer = Layer.effect(
       const origin = sameEnvironment && parsed ? location.directory : from.absolute
       if (sameEnvironment && environment.local) {
         return {
-          absolute: AbsolutePath.make(resolvePath(origin, written)),
-          environment: { id },
-        } satisfies Environment.Place
+          place: {
+            absolute: AbsolutePath.make(resolvePath(origin, written)),
+            environment: { id },
+          },
+          target: environment,
+        } satisfies Placed
       }
       // Non-local Locations (e.g. a workspace sandbox or bare workerd) and other environments follow their own path
       // rules (falling back to POSIX when unknown), never host Global.Path.home or host node:path. Only `~` and `~/`,
@@ -201,7 +205,7 @@ const layer = Layer.effect(
                 ),
               )
           : undefined
-      if (!sameEnvironment && target) yield* reachable(id, text)
+      const ready = !sameEnvironment && target ? yield* reachable(id, text) : undefined
       const rules = target ? target.path : path.posix
       const windows = rules === path.win32
       const home =
@@ -223,14 +227,18 @@ const layer = Layer.effect(
       // A relative text is relative to the directory it was written in, which is the base when there is one and
       // otherwise the working directory itself: a session cwd in another environment is still a directory there.
       return {
-        absolute: AbsolutePath.make(rules.resolve(origin, rooted)),
-        environment: { id },
-      } satisfies Environment.Place
+        place: {
+          absolute: AbsolutePath.make(rules.resolve(origin, rooted)),
+          environment: { id },
+        },
+        target,
+        ready,
+      } satisfies Placed
     })
 
     const locate = Effect.fn("FileAccess.locate")(function* (text: string, base?: Environment.Place) {
       const enabled = yield* flags.enabled("machines")
-      return yield* place(text, base, enabled, yield* currentWorkingDirectory)
+      return (yield* place(text, base, enabled, yield* currentWorkingDirectory)).place
     })
 
     const resolve = Effect.fn("FileAccess.resolve")(function* (input: ResolveInput) {
@@ -238,32 +246,27 @@ const layer = Layer.effect(
       const workingDirectory = yield* currentWorkingDirectory
       const located = yield* place(input.path, input.base, enabled, workingDirectory)
       // A machine path is another machine's absolute path: it is never internal to this Location and never this server's.
-      if (located.environment.id !== environment.id) {
-        const rules = workingDirectory.environment.path
-        const relative =
-          located.environment.id === workingDirectory.environment.id
-            ? rules.relative(workingDirectory.absolute, located.absolute)
-            : undefined
+      if (located.place.environment.id !== environment.id) {
         const inside =
-          relative !== undefined &&
-          relative !== ".." &&
-          !relative.startsWith(`..${rules.sep}`) &&
-          !rules.isAbsolute(relative)
+          located.place.environment.id === workingDirectory.environment.id &&
+          FSUtil.contains(workingDirectory.absolute, located.place.absolute, workingDirectory.environment.path)
         return yield* machineTarget(located, input.kind, inside)
       }
       const rules = environment.path
       const format = (value: string) => (rules === path.win32 ? slash(value) : value)
-      const absolute = located.absolute
+      const absolute = located.place.absolute
       const worktree = rules.resolve(location.project.directory)
       // A path that is textually under a cwd on another machine is still this server's own.
       const internal =
-        (located.environment.id === workingDirectory.environment.id &&
+        (located.place.environment.id === workingDirectory.environment.id &&
           FSUtil.contains(workingDirectory.absolute, absolute, rules)) ||
         (worktree !== rules.parse(worktree).root && FSUtil.contains(worktree, absolute, rules))
       if (internal) {
         // The resource stays relative to the directory the path was written in; a cwd on another machine cannot name one.
         const base =
-          located.environment.id === workingDirectory.environment.id ? workingDirectory.absolute : location.directory
+          located.place.environment.id === workingDirectory.environment.id
+            ? workingDirectory.absolute
+            : location.directory
         const relative = format(rules.relative(base, absolute) || ".")
         return {
           absolute,
@@ -296,27 +299,32 @@ const layer = Layer.effect(
     // external unless it is inside the Session's own cwd there. Type detection runs over the machine's own files; a
     // saved rule is the directory's own glob, which is what was shown, rather than a search upward from this platform.
     const machineTarget = Effect.fnUntraced(function* (
-      place: Environment.Place,
+      placed: Placed,
       kind: Kind | undefined,
       insideWorkingDirectory: boolean,
     ) {
-      const targetEnvironment = yield* environments
-        .lookup(place.environment.id)
-        .pipe(Effect.mapError((cause) => new Environment.Failed({ path: place.absolute, cause })))
+      const targetPlace = placed.place
+      const targetEnvironment =
+        placed.target ??
+        (yield* environments
+          .lookup(targetPlace.environment.id)
+          .pipe(Effect.mapError((cause) => new Environment.Failed({ path: targetPlace.absolute, cause }))))
       const rules = targetEnvironment.path
+      const resource = (value: string) => EnvironmentPath.resource(targetPlace.environment.id, value, rules)
+      if (insideWorkingDirectory) {
+        return {
+          absolute: targetPlace.absolute,
+          resource: resource(targetPlace.absolute),
+          environment: targetEnvironment,
+          machine: targetPlace.environment.id,
+        } satisfies Target
+      }
       // Never wake a cold/lazy sandbox just to stat the approval boundary before permission is granted.
-      const ready = yield* reachable(place.environment.id, place.absolute)
-      // A Windows machine's drive resources use forward slashes, as this server's own do on Windows;
-      // UNC shares keep backslashes so they stay round-trippable through EnvironmentPath.parse (which rejects `://`).
-      const resource = (value: string) =>
-        EnvironmentPath.format(
-          place.environment.id,
-          rules === path.win32 && /^[A-Za-z]:[\\/]/.test(value) ? slash(value) : value,
-        )
+      const ready = placed.ready ?? (yield* reachable(targetPlace.environment.id, targetPlace.absolute))
       const type =
         kind ??
         (ready
-          ? yield* Environment.typeFollowing(targetEnvironment.files, place.absolute).pipe(
+          ? yield* Environment.typeFollowing(targetEnvironment.files, targetPlace.absolute).pipe(
               Effect.catchTag("Environment.NotFound", () => Effect.undefined),
             )
           : undefined)
@@ -324,17 +332,15 @@ const layer = Layer.effect(
       // to its parent directory (which would save a wider rule such as `wrk_...:*` on "always").
       const narrowCold = !ready && type === undefined
       const directory = AbsolutePath.make(
-        type === "directory" || narrowCold ? place.absolute : rules.dirname(place.absolute),
+        type === "directory" || narrowCold ? targetPlace.absolute : rules.dirname(targetPlace.absolute),
       )
-      const contents = resource(narrowCold ? place.absolute : rules.join(directory, "*"))
+      const contents = resource(narrowCold ? targetPlace.absolute : rules.join(directory, "*"))
       return {
-        absolute: place.absolute,
-        resource: resource(place.absolute),
-        ...(insideWorkingDirectory
-          ? {}
-          : { externalDirectory: { action: "external_directory", directory, resource: contents, save: contents } }),
+        absolute: targetPlace.absolute,
+        resource: resource(targetPlace.absolute),
+        externalDirectory: { action: "external_directory", directory, resource: contents, save: contents },
         environment: targetEnvironment,
-        machine: place.environment.id,
+        machine: targetPlace.environment.id,
       } satisfies Target
     })
 

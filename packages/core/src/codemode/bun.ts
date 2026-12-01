@@ -429,7 +429,7 @@ const glob = (host: Host, given: string, cwd: string, dot: boolean) =>
     // prefix, carries its environment name, as a tool path does.
     const prefixID = prefixed ? target.environment.id : target.machine
     const formatAbsolute = (value: string) =>
-      prefixID === undefined ? value : formatMachinePath(prefixID, rules, value)
+      prefixID === undefined ? value : EnvironmentPath.resource(prefixID, value, rules)
     if (wild < 0) {
       const type = yield* typeOf(target.environment.files, root)
       if (type === undefined) return []
@@ -507,17 +507,6 @@ const walk = (
     ),
     Effect.map((items) => items.flat()),
   )
-
-/**
- * A path on a machine as a tool path writes it: its absolute path there, with the machine in front. A drive path uses
- * forward slashes, as resources do; a UNC share keeps its backslashes, which is the only form `EnvironmentPath.parse`
- * reads back.
- */
-const formatMachinePath = (machine: Environment.ID, rules: path.PlatformPath, absolute: string) => {
-  if (rules.sep !== "\\") return EnvironmentPath.format(machine, absolute)
-  const native = rules.normalize(absolute)
-  return EnvironmentPath.format(machine, /^[A-Za-z]:[\\/]/.test(native) ? native.replaceAll("\\", "/") : native)
-}
 
 // Only part of Bun's options are implemented. Naming another fails, since ignoring it would give a wrong result.
 const supports = (api: string, options: object | undefined, supported: ReadonlyArray<string>) => {
