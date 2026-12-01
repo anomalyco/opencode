@@ -64,7 +64,6 @@ test("with session history on, a session recalls only its own prompts while home
 test("a session recalls every session's prompts until session history is turned on", async () => {
   await using state = await tmpdir()
   await using setup = await sessionComposer(state.path, { debug: { devtools: true } })
-  const composer = setup.renderer.currentFocusedEditor
 
   setup.mockInput.pressArrow("up")
   expect(editorText(setup)).toBe("hello")
@@ -75,20 +74,59 @@ test("a session recalls every session's prompts until session history is turned 
   setup.mockInput.pressArrow("down")
   expect(editorText(setup)).toBe("")
 
-  const lines = setup.captureCharFrame().split("\n")
-  const y = lines.findIndex((line) => line.includes("Experiments"))
-  await setup.mockMouse.click(lines[y]!.indexOf("Experiments") + 1, y)
-  await setup.waitForFrame((frame) => frame.includes("Session history"))
-  await setup.mockInput.typeText("Session history")
-  setup.mockInput.pressEnter()
-  await setup.waitFor(() => setup.config().experimental?.["session-history"] === true)
-  setup.mockInput.pressEscape()
-  await setup.waitFor(() => setup.renderer.currentFocusedEditor === composer)
+  await enableSessionHistory(setup)
 
   setup.mockInput.pressArrow("up")
   expect(editorText(setup)).toBe("hello")
   setup.mockInput.pressArrow("up")
   expect(editorText(setup)).toBe("hello")
+  newer(setup)
+  expect(editorText(setup)).toBe("")
+})
+
+test("turning session history on mid-recall restarts at the session's newest prompt and keeps the draft", async () => {
+  await using state = await tmpdir()
+  await using setup = await sessionComposer(state.path, { debug: { devtools: true } })
+
+  await setup.mockInput.typeText("unsent")
+  // The first Up moves the cursor to the start of the draft.
+  setup.mockInput.pressArrow("up")
+  setup.mockInput.pressArrow("up")
+  expect(editorText(setup)).toBe("hello")
+  setup.mockInput.pressArrow("up")
+  expect(editorText(setup)).toBe("elsewhere")
+
+  await enableSessionHistory(setup)
+
+  // An edited recalled entry still blocks recall.
+  await setup.mockInput.typeText("x")
+  setup.mockInput.pressArrow("up")
+  setup.mockInput.pressArrow("up")
+  expect(editorText(setup)).toBe("xelsewhere")
+  setup.mockInput.pressKey("DELETE")
+  setup.mockInput.pressArrow("up")
+  expect(editorText(setup)).toBe("hello")
+  newer(setup)
+  expect(editorText(setup)).toBe("unsent")
+  setup.mockInput.pressKey("c", { ctrl: true })
+  expect(editorText(setup)).toBe("")
+})
+
+test("clearing a long prompt records it under its session", async () => {
+  await using state = await tmpdir()
+  await using setup = await sessionComposer(state.path, { experimental: { "session-history": true } })
+  const text = "long enough to be kept in history"
+  const last = async () =>
+    JSON.parse((await Bun.file(path.join(state.path, "prompt-history.jsonl")).text()).trimEnd().split("\n").at(-1)!)
+
+  await setup.mockInput.typeText(text)
+  setup.mockInput.pressKey("c", { ctrl: true })
+  expect(editorText(setup)).toBe("")
+  await setup.waitFor(async () => (await last()).text === text)
+  expect(await last()).toMatchObject({ text, sessionID: "ses_chosen" })
+
+  setup.mockInput.pressArrow("up")
+  expect(editorText(setup)).toBe(text)
   newer(setup)
   expect(editorText(setup)).toBe("")
 })
@@ -166,6 +204,19 @@ async function sessionComposer(state: string, config: Pick<Config.Info, "experim
       time: { created: 0, updated: 0 },
     }
   }
+}
+
+async function enableSessionHistory(setup: AppFixture) {
+  const composer = setup.renderer.currentFocusedEditor
+  const lines = setup.captureCharFrame().split("\n")
+  const y = lines.findIndex((line) => line.includes("Experiments"))
+  await setup.mockMouse.click(lines[y]!.indexOf("Experiments") + 1, y)
+  await setup.waitForFrame((frame) => frame.includes("Session history"))
+  await setup.mockInput.typeText("Session history")
+  setup.mockInput.pressEnter()
+  await setup.waitFor(() => setup.config().experimental?.["session-history"] === true)
+  setup.mockInput.pressEscape()
+  await setup.waitFor(() => setup.renderer.currentFocusedEditor === composer)
 }
 
 // An entry recalled by Up puts the cursor at the start; the first Down moves it to the end.

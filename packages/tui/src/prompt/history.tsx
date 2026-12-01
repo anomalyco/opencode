@@ -169,17 +169,22 @@ export function usePromptHistory(scope: () => string | undefined, currentDraft =
   const history = useHistoryEntries()
   let index = 0
   let draft: PromptInfo | undefined
+  let walked: string | undefined
   function reset() {
     index = 0
     draft = undefined
   }
   return {
     move(direction: 1 | -1, input: string) {
-      const entries = history.entries(scope())
-      const next = index + direction
+      if (index < 0 && input && history.entries(walked).at(index)?.text !== input) return
+      const current = scope()
+      // `index` counts back through the scope it walked; another scope restarts recall at its newest entry.
+      const from = current === walked ? index : 0
+      const entries = history.entries(current)
+      const next = from + direction
       if (next < -entries.length || next > 0) return
-      if (index < 0 && input && entries.at(index)?.text !== input) return
       if (index === 0) draft = structuredClone({ ...currentDraft(), text: input })
+      walked = current
       index = next
       if (next !== 0) {
         const entry = entries.at(next)
