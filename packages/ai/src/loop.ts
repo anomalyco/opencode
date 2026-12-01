@@ -167,7 +167,11 @@ export function collect<E, R>(
           finish = event
           return
         }
-        if (event.type === "tool-result" && !betweenSteps && event.providerExecuted !== true) {
+        if (
+          event.type === "tool-result" &&
+          !betweenSteps &&
+          Message.toolCalls(step.message).some((call) => call.id === event.id && call.providerExecuted !== true)
+        ) {
           results = [...results, toolMessage(event)]
           return
         }

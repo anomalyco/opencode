@@ -451,6 +451,7 @@ describe("schema on ai.stream and ai.loop", () => {
         expect.objectContaining({ type: "tool-result", id: "call-1" }),
         { type: "text", text: '{"city":"Paris"}' },
       ])
+      expect(result.messages).toEqual([result.message])
     }),
   )
 })
