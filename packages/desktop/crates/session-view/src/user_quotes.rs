@@ -178,15 +178,14 @@ fn file(p: &Pal, f: &FileComment) -> El {
         .child(text(label).font(BUBBLE).color(p.muted).dir(rune::Direction::Ltr).truncate())
 }
 
-/// `user-message-quote-reference` for a note: its icon, its title (else its label), and its
-/// subtitle, faint.
+/// `user-message-quote-reference` for a note (`user-message-quotes.tsx:96-101`, `opencode#67505`):
+/// its icon and its title (selector) or fallback label, without repeating its subtitle.
 fn note(p: &Pal, n: &NoteComment) -> El {
     let glyph = match n.icon.as_deref() {
         Some("select-element") => &rune_theme_opencode::icons::SELECT_ELEMENT,
         _ => &rune_theme_opencode::icons::GLOBE,
     };
     let title = n.title.as_deref().map(str::trim).filter(|t| !t.is_empty()).unwrap_or(&n.label);
-    let detail = n.subtitle.as_deref().map(str::trim).filter(|t| !t.is_empty());
     row()
         .key("reference")
         .gap(6.0)
@@ -194,7 +193,6 @@ fn note(p: &Pal, n: &NoteComment) -> El {
         .min_w(0.0)
         .child(icon(glyph, 14.0).color(p.muted))
         .child(text(title.to_owned()).font(BUBBLE).color(p.muted).dir(rune::Direction::Ltr).truncate())
-        .children(detail.map(|d| text(d.to_owned()).key("detail").font(BUBBLE).color(p.faint).single_line()))
 }
 
 /// `user-message-quote-comment`: the comment in the bubble's ink, its `@path` mentions (which
