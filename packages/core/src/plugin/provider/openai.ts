@@ -2,7 +2,6 @@ import type { IntegrationOAuthMethodRegistration } from "@opencode/plugin/effect
 import { define } from "@opencode/plugin/effect/plugin"
 import type { SessionRequest } from "@opencode/plugin/effect/session"
 import { Deferred, Effect, Exit, Option, Schema, Semaphore } from "effect"
-import { HttpClientRequest } from "effect/http"
 import type { Server } from "node:http"
 import { App } from "../../app.js"
 import { Credential } from "../../credential.js"
@@ -25,7 +24,6 @@ const callbackBindAttempts = 10
 const callbackBindRetryDelay = 200
 const pollingSafetyMargin = 3000
 const codexBaseURL = "https://chatgpt.com/backend-api/codex"
-const codexClientVersion = "99.0.0"
 const browserMethodID = Integration.MethodID.make("chatgpt-browser")
 const headlessMethodID = Integration.MethodID.make("chatgpt-headless")
 // Used when the catalog has no Codex list: Codex rejects gpt-5.5 and older models, including gpt-5.3-codex-spark,
@@ -269,20 +267,6 @@ export const OpenAIPlugin = define({
     yield* load()
     // Temporary: the Codex list from models.dev, see openai-subscription-models.ts.
     const plan = yield* OpenAISubscriptionModels.track("openai-codex", ctx.provider.reload())
-    const account = yield* OpenAISubscriptionModels.live(ctx, {
-      methods: new Set([browserMethodID, headlessMethodID]),
-      request: (credential) =>
-        // Codex leaves out models that need a newer client than client_version, so ask as a new client.
-        HttpClientRequest.get(`${codexBaseURL}/models`).pipe(
-          HttpClientRequest.setUrlParam("client_version", codexClientVersion),
-          HttpClientRequest.bearerToken(credential.access),
-          HttpClientRequest.setHeaders(
-            typeof credential.metadata?.accountID === "string"
-              ? { "chatgpt-account-id": credential.metadata.accountID }
-              : {},
-          ),
-        ),
-    })
     // Config applies after provider plugins, so read it here: a custom baseURL may not decode zstd.
     const configured = yield* configuredSettings(Provider.ID.openai)
     yield* ctx.provider.transform((providers) => {
@@ -310,12 +294,6 @@ export const OpenAIPlugin = define({
         // subscription covers usage, so hide the rest and zero the cost.
         models.update(model.providerID, model.id, (draft) => {
           if (!chatgpt) return
-          // The account's own list decides chat models and their speeds; it doesn't list image models.
-          if (account.current && draft.type !== "image") {
-            if (OpenAISubscriptionModels.allowed(account.current, draft)) draft.cost = []
-            else draft.enabled = false
-            return
-          }
           if (plan.current) {
             if (plan.current.has(draft.id)) draft.cost = []
             else draft.enabled = false

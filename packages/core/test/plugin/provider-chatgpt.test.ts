@@ -65,7 +65,7 @@ const subscriptionCatalog = (lists: { current: Record<string, readonly string[]>
 const addLegacyPlugin = Effect.fn(function* () {
   const plugin = yield* Plugin.Service
   const host = yield* PluginHost.make(plugin, OpenAIPlugin.id)
-  yield* OpenAIPlugin.effect(host).pipe(Effect.provideService(HttpClient.HttpClient, unavailableModels))
+  yield* OpenAIPlugin.effect(host)
 })
 
 function required<T>(value: T | undefined): T {
