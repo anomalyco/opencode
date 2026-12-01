@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Schema, Stream } from "effect"
-import { ai, CacheHint, GENERATION_KEYS, LLMEvent, ToolEntry, ToolNamespace } from "../src/effect.js"
+import { ai, CacheHint, LLMEvent, ToolEntry, ToolNamespace } from "../src/effect.js"
+import { GENERATION_KEYS } from "../src/route.js"
 import { OpenAI } from "../src/providers.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
 import * as OpenAIResponses from "../src/protocols/openai-responses.js"

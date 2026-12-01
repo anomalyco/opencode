@@ -1,7 +1,5 @@
-export { isContextOverflow, isContextOverflowFailure, isRetryable } from "./provider-error.js"
+export { isContextOverflowFailure, isRetryable } from "./provider-error.js"
 export {
-  ProtocolID,
-  RouteID,
   ModelID,
   ProviderID,
   ResponseID,
@@ -12,7 +10,6 @@ export {
   ProviderMetadata,
   HttpTimeout,
   RequestEncoding,
-  GENERATION_KEYS,
   ReasoningEfforts,
   ReasoningEffort,
   LanguageModelCompatibility,
@@ -90,6 +87,7 @@ export {
 } from "./schema/index.js"
 export type {
   BaseRequest,
+  Capabilities,
   ContentPartInput,
   GenerationOptionsFields,
   HttpOptions,
@@ -145,17 +143,17 @@ export {
   DecisionQuestion,
   DecisionResponse,
   DecisionTextPart,
+  DecisionErrorAnswer,
+  DecisionErrorReason,
   DecisionUsage,
-  ErrorAnswer,
-  ErrorReason,
   PredicateAnswer,
   PredicateQuestion,
   ScoreAnswer,
   ScoreQuestion,
 } from "./decision.js"
 export type {
-  AnswerFor,
-  AnswersFor,
+  DecisionAnswerFor,
+  DecisionAnswersFor,
   DecisionInput,
   DecisionMediaPartInput,
   DecisionModelOptions,
@@ -204,5 +202,6 @@ export type {
   ToolToModelOutput,
 } from "./tool.js"
 export type { LLM } from "./llm.js"
-export type { LLMLoopInput, LLMRequestInput } from "./llm.js"
+export type { LLMLoopInput, LLMRequestInput, ObjectResponse } from "./llm.js"
+export type { Collected, CollectResult } from "./loop.js"
 export type { HttpHandler, HttpMiddleware } from "./route/executor-service.js"

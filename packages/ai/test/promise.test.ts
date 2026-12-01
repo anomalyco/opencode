@@ -197,8 +197,8 @@ describe("AI promise client", () => {
     expect(await ai.video.status(model, id)).toEqual({ status: "running", progress: 0.5 })
     expect(await ai.video.status(model, id)).toEqual({ status: "completed" })
     const response = await ai.video.result(model, id)
-    expect(response.video).toBeInstanceOf(Media.Asset)
-    expect(response.video.source).toMatchObject({ type: "url", url: "https://vidgen.x.ai/out.mp4" })
+    expect(response.videos[0]).toBeInstanceOf(Media.Asset)
+    expect(response.videos[0].source).toMatchObject({ type: "url", url: "https://vidgen.x.ai/out.mp4" })
     expect(await ai.video.cancel(model, id).catch((error: unknown) => error)).toMatchObject({
       reason: { _tag: "UnsupportedOperation" },
     })

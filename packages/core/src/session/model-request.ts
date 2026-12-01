@@ -4,7 +4,6 @@ import {
   ai,
   AssistantMessage,
   type ContentPart,
-  GENERATION_KEYS,
   type GenerationOptionsFields,
   LanguageModel,
   type LLM,
@@ -18,7 +17,7 @@ import {
   UserMessage,
   TextPart,
 } from "@opencode/ai/effect"
-import type { StreamOptions } from "@opencode/ai/route"
+import { GENERATION_KEYS, type StreamOptions } from "@opencode/ai/route"
 import type {
   SessionCompaction,
   SessionContext,
