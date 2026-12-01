@@ -342,9 +342,9 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interfa
         send: Effect.fn(function* (input) {
           const session = yield* sessions.get(input.sessionID)
           if (!(yield* pushList.hasDevices())) return
-          const event = yield* hooks.trigger("push", "send", {
+          const notification = {
             id: input.id,
-            type: "plugin",
+            type: "plugin" as const,
             sessionID: session.id,
             directory: session.location.directory,
             time: yield* Clock.currentTimeMillis,
@@ -352,9 +352,17 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interfa
             body: input.body,
             data: {},
             attention: input.attention ?? false,
-            skip: false,
+          }
+          const event = yield* hooks.trigger("push", "send", { ...notification, skip: false })
+          if (event.skip) return
+          // Only these fields are the hook's to change, as for OpenCode's own notifications.
+          yield* pushSender.send({
+            ...notification,
+            title: event.title,
+            body: event.body,
+            attention: event.attention,
+            data: event.data,
           })
-          if (!event.skip) yield* pushSender.send(event)
         }),
         clear: (ids) => Clock.currentTimeMillis.pipe(Effect.flatMap((time) => pushSender.clear(ids, time))),
       },

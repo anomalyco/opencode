@@ -1835,8 +1835,9 @@ Sending follows these rules:
 - OpenCode fills in the rest: `type` is `"plugin"`, `title` defaults to the session's title, and `data` is empty.
 - An unknown session fails `send`. With no phone registered, nothing happens. Otherwise the notification goes
   through pause, notification levels and session bells like OpenCode's own.
-- `send` runs the `send` hooks of your plugin's own location, including yours, and waits for them. A hook that throws
-  fails `send`.
+- `send` runs the `send` hooks of your plugin's own location, including yours, and waits for them. They can change
+  the same fields as on OpenCode's notifications, and a clear while they run does not stop the notification. A hook
+  that throws fails `send`.
 - A `send` hook that calls `send` for every notification loops forever.
 - OpenCode clears a plugin's notification only when its session is archived or deleted, or when it clears that id
   for its own reasons, as it does with a session's id on a new prompt. Call `clear` when it no longer applies.

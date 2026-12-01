@@ -163,7 +163,7 @@ A finished turn sends nothing while one of the session's own subagents is still 
 
 ## Plugin
 
-Sent by a server plugin. The plugin picks `id`, `body`, `attention` and optionally `title`. `sessionID` is the session it named, which can be a subagent's, and bells are looked up on that exact session. `data` is `{}`, or only `truncated` when the message is cut (see [Size](#size)). A phone shows it as its plain `title` and `body`, and the plugin clears it.
+Sent by a server plugin. The plugin picks `id`, `body`, `attention` and optionally `title`. `sessionID` is the session it named, which can be a subagent's, and bells are looked up on that exact session. `data` is `{}` unless a server plugin's hook replaced it, and is cut like any other `data` (see [Size](#size)). A phone shows it as its plain `title` and `body`, and the plugin clears it.
 
 ## Clear
 

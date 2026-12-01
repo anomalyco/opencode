@@ -96,13 +96,23 @@ it.live("a plugin's notification runs through send hooks", () =>
       Effect.sync(() => {
         if (event.id === "skip") event.skip = true
         event.title = `${event.type}: ${event.title}`
+        event.attention = true
+        event.data = { text: "3 tests failed" }
+        // Read-only, so ignored.
+        Object.assign(event, { id: "forged" })
       }),
     )
 
     yield* context.experimental.push.send({ id: "skip", sessionID: session.id, body: "Dropped" })
     yield* context.experimental.push.send({ id: "ci-1", sessionID: session.id, title: "CI", body: "Failed" })
     yield* waitUntil(Effect.sync(() => boxes.length === 1))
-    expect(open(key, boxes[0]!)).toMatchObject({ id: "ci-1", title: "plugin: CI", body: "Failed" })
+    expect(open(key, boxes[0]!)).toMatchObject({
+      id: "ci-1",
+      title: "plugin: CI",
+      body: "Failed",
+      attention: true,
+      data: { text: "3 tests failed" },
+    })
   }),
 )
 
