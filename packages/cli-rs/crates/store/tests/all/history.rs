@@ -382,6 +382,34 @@ async fn a_committed_revert_keeps_an_automation_message_before_its_boundary() {
 }
 
 #[tokio::test(flavor = "local")]
+async fn a_committed_revert_at_an_automation_message_reads_the_inbox_again_for_prompts_queued_after_it() {
+    let automation = json!({ "id": "msg_aut_1_1", "type": "user", "text": "Automation", "time": { "created": 2 } });
+    let setup = Setup::new(vec![note(1), automation]);
+    let session = session_id();
+    setup.data.message_sync(&session).await.unwrap();
+    let pending =
+        || setup.data.read(|state| state.pending(&session).iter().map(|item| item.id().to_owned()).collect::<Vec<_>>());
+    // An `ascending()` ID minted after the automation prompt sorts below it.
+    emit(
+        &setup.data,
+        json!({
+            "id": "evt_input", "created": 3, "type": "session.inbox.enqueued",
+            "durable": { "aggregateID": SESSION, "seq": 3, "version": 1 },
+            "data": {
+                "sessionID": SESSION, "inboxID": "msg_002",
+                "item": { "type": "user", "delivery": "queue", "payload": { "text": "Queued" } },
+            },
+        }),
+    );
+    assert_eq!(pending(), ["msg_002"]);
+
+    emit(&setup.data, revert("msg_aut_1_1"));
+    // The projector deleted the queued prompt, which the inbox no longer lists.
+    wait(|| pending().is_empty()).await;
+    assert_eq!(setup.ids(), ["msg_001"]);
+}
+
+#[tokio::test(flavor = "local")]
 async fn a_committed_revert_older_than_the_loaded_history_reads_it_again() {
     let setup = Setup::new(notes(1, 30));
     let session = session_id();

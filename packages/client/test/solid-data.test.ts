@@ -1741,6 +1741,44 @@ test("a committed revert removes the messages from its boundary, not from an aut
   }
 })
 
+test("a committed revert at an automation message reads the inbox again for prompts queued after it", async () => {
+  const automation: SessionMessageInfo = {
+    id: "msg_aut_1_1",
+    type: "user",
+    text: "Automation prompt",
+    time: { created: 2 },
+  }
+  const setup = transcript([notes(1, 1)[0], automation])
+  try {
+    await setup.data.session.message.sync("ses_refresh")
+    // An `ascending()` ID minted after the automation prompt sorts below it.
+    setup.emit({
+      id: "evt_input",
+      created: 3,
+      type: "session.inbox.enqueued",
+      durable: { aggregateID: "ses_refresh", seq: 3, version: 1 },
+      data: {
+        sessionID: "ses_refresh",
+        inboxID: "msg_002",
+        item: { type: "user", delivery: "queue", payload: { text: "Queued" } },
+      },
+    })
+    expect(setup.data.session.input.list("ses_refresh")).toEqual(["msg_002"])
+    setup.emit({
+      id: "evt_revert",
+      created: 4,
+      type: "session.revert.committed",
+      durable: { aggregateID: "ses_refresh", seq: 4, version: 1 },
+      data: { sessionID: "ses_refresh", to: automation.id },
+    })
+    // The projector deleted the queued prompt, which the inbox no longer lists.
+    await wait(() => !setup.data.session.input.has("ses_refresh", "msg_002"))
+    expect(setup.ids()).toEqual(["msg_001"])
+  } finally {
+    setup.dispose()
+  }
+})
+
 test("a committed revert older than the loaded history reads the transcript again", async () => {
   const setup = transcript(notes(1, 30))
   try {

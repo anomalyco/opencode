@@ -1398,11 +1398,10 @@ export function createData(config: CreateDataInput) {
         }
         // The projector also deletes inbox items enqueued at or after the boundary without a cancel event. Prompt IDs
         // minted by `ascending()` sort in admission order, so this hides those at once; other IDs (automation prompts
-        // are `msg_aut_*`) do not, so read the inbox again to restore any item hidden wrongly.
+        // are `msg_aut_*`) do not, in either direction, so read the inbox again to settle what is left.
         const pending = store.session.pending[event.data.sessionID] ?? []
-        const kept = pending.filter((item) => item.id < event.data.to)
-        if (kept.length !== pending.length) {
-          setStore("session", "pending", event.data.sessionID, kept)
+        if (pending.length) {
+          setStore("session", "pending", event.data.sessionID, pending.filter((item) => item.id < event.data.to))
           sync.invalidate(`session.pending:${event.data.sessionID}`)
           refresh(() => result.session.pending.sync(event.data.sessionID))
         }
