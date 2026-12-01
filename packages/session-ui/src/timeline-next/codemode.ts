@@ -15,6 +15,7 @@ type ExecuteCallsMetadata = { readonly toolCalls?: unknown }
 type SyntheticMetadata = {
   fromExecute: true
   sourceCallID: string
+  shellID?: string
   repeatCount?: number
   status?: "completed"
 }
@@ -30,6 +31,7 @@ export type CollapsedExecuteCall = {
   tool: string
   status: "running" | "completed" | "error"
   input: Record<string, JsonValue>
+  shellID?: string
   count: number
 }
 
@@ -83,6 +85,8 @@ export function collapseExecuteCallsFromMetadata(metadata: ExecuteCallsMetadata)
     if (previous && key === previousKey) {
       previous.count += 1
       previous.status = previous.status === "running" || normalized.status === "running" ? "running" : normalized.status
+
+      if (normalized.shellID) previous.shellID = normalized.shellID
       continue
     }
 
@@ -250,6 +254,8 @@ function syntheticTool(parent: Tool, partID: string, call: CollapsedExecuteCall,
     sourceCallID: parent.id,
   }
 
+  if (call.shellID) metadata.shellID = call.shellID
+
   if (call.count > 1) metadata.repeatCount = call.count
 
   if (call.tool === "subagent" && call.status === "completed") metadata.status = "completed"
@@ -326,7 +332,9 @@ function normalizeExecuteCall(raw: JsonValue): Omit<CollapsedExecuteCall, "count
 
   if (raw.tool === "llm") return { tool: CODEMODE_LLM_TOOL, status, input }
 
-  return { tool: toolName(raw.tool), status, input }
+  const shellID = Predicate.isString(raw.shellID) && raw.shellID ? raw.shellID : undefined
+
+  return shellID ? { tool: toolName(raw.tool), status, input, shellID } : { tool: toolName(raw.tool), status, input }
 }
 
 function isEditTool(name: string): boolean {

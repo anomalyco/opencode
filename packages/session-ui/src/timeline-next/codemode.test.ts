@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { useI18n } from "@opencode/ui/context/i18n"
 import { Predicate } from "effect"
 import type { SessionMessageInfo } from "@opencode/client/promise"
-import { currentToolImages } from "../message/current-tool-state"
+import { currentToolImages, currentToolMetadata } from "../message/current-tool-state"
 import { storyTool } from "../storybook/current-session-scenarios"
 import { timelinePresets } from "../timeline/detail"
 import {
@@ -458,6 +458,31 @@ describe("Code Mode flattening in New timeline", () => {
     const messages = sessionWith(exec)
 
     expect(resolveContent(messages[1], "exec_nodiff:call:0")?.type).toBe("tool")
+  })
+
+  test("preserves shellID on flattened shell calls and keeps the latest shellID on repeated shells", () => {
+    const exec = storyTool(
+      "exec_shell_ids",
+      "execute",
+      "completed",
+      { code: 'await tools.shell({ command: "bun test" })' },
+      {
+        metadata: {
+          toolCalls: [
+            { tool: "shell", status: "completed", input: { command: "bun test" }, shellID: "sh_1" },
+            { tool: "shell", status: "completed", input: { command: "bun test" }, shellID: "sh_2" },
+            { tool: "shell", status: "completed", input: { command: "git status" }, shellID: "sh_3" },
+          ],
+        },
+      },
+    )
+
+    const flat = flattenExecuteParts(exec)
+
+    expect(flat.flattened).toBe(true)
+    expect(flat.parts).toHaveLength(2)
+    expect(currentToolMetadata(flat.parts[0]!.content)).toMatchObject({ shellID: "sh_2", repeatCount: 2 })
+    expect(currentToolMetadata(flat.parts[1]!.content)).toMatchObject({ shellID: "sh_3" })
   })
 
   test("splitToolNamespace splits raw namespace and method cleanly", () => {
