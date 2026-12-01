@@ -654,3 +654,36 @@ fn a_finished_subagent_leaves_the_active_count_each_time_it_goes_idle() {
     harness.app.press("down");
     assert!(harness.wait(|harness| harness.rows() == ["Lint"]), "{}", harness.app.text());
 }
+
+#[test]
+fn long_composer_rows_truncate_with_a_gap_before_status() {
+    let long = |tag: &str| format!("{tag} {}", "x".repeat(120));
+    let sessions = [
+        session("ses_a", None, "Fix the parser", 3),
+        session("ses_c", Some("ses_a"), &long("alpha"), 2),
+        session("ses_d", Some("ses_a"), &long("beta"), 2),
+    ];
+    let mut long_shell = shell();
+    long_shell["command"] = json!(long("cmd"));
+    let mut routes = vec![MemoryRoute::json("GET", "/api/session", 200, &json!({ "data": sessions, "cursor": {} }))];
+    routes.extend(self::routes());
+    let harness = mount_routes(None, routes);
+    harness.memory.emit(&json!({
+        "id": "evt_sh", "created": 1, "type": "shell.created",
+        "location": { "directory": "/project", "project": { "id": "proj_test", "directory": "/project" } },
+        "data": { "info": long_shell },
+    }));
+    assert!(harness.wait(|harness| harness.app.text().contains("1 shell")));
+    harness.app.press("down");
+    assert!(harness.wait(|harness| harness.app.text().contains("alpha")));
+    let edge = harness.app.text().lines().find(|line| line.contains("esc")).unwrap().chars().count() - 1;
+    for (key, needle, tail) in [("", "alpha", "x Running"), ("ctrl+a", "beta", "x"), ("right", "cmd", "x")] {
+        if !key.is_empty() {
+            harness.app.press(key);
+            assert!(harness.wait(|harness| harness.app.text().contains(needle)));
+        }
+        let row = harness.app.text().lines().find(|line| line.contains(needle)).unwrap().to_owned();
+        assert_eq!(row.chars().count(), edge, "{row:?}");
+        assert!(row.contains("...") && row.ends_with(tail), "{row:?}");
+    }
+}

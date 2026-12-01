@@ -441,9 +441,6 @@ enum RowState {
 struct Label {
     text: String,
     status: Option<String>,
-    truncate: bool,
-    /// Columns between the text and the status.
-    gap: u32,
 }
 
 fn row(
@@ -460,13 +457,13 @@ fn row(
         RowState::Selected => (theme.background.action.primary.selected, theme.text.action.primary.selected),
         RowState::Base => (theme.background.action.primary.base, theme.text.action.primary.base),
     };
-    let text = Text::new(app, label.text).fg(foreground).wrap(WrapMode::None).truncate(label.truncate);
+    let text = Text::new(app, label.text).fg(foreground).wrap(WrapMode::None).truncate(true).min_width(0);
     if state == RowState::Focused {
         text.bold();
     }
     let view = View::new(app)
         .row()
-        .gap(label.gap)
+        .gap(u32::from(label.status.is_some()))
         .padding_edge(Edge::Left, 1)
         .padding_edge(Edge::Right, 1)
         .bg(background)
@@ -475,7 +472,8 @@ fn row(
         view.add(
             &Text::new(app, status)
                 .fg(if state == RowState::Focused { theme.text.action.primary.focused } else { theme.text.muted })
-                .wrap(WrapMode::None),
+                .wrap(WrapMode::None)
+                .shrink(0.0),
         );
     }
     view.mouse_pointer(MousePointer::POINTER).on_mouse(move |_, event| match event.kind {

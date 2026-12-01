@@ -152,7 +152,7 @@ pub(super) fn draw(inner: &Rc<Inner>, tui: &Tui, theme: &Theme) -> Vec<(String, 
             tui,
             theme,
             if index == selected { RowState::Focused } else { RowState::Base },
-            Label { text: entry.label.clone(), status: Some(elapsed(now - entry.started)), truncate: true, gap: 1 },
+            Label { text: entry.label.clone(), status: Some(elapsed(now - entry.started)) },
             hover,
             || {},
         ));

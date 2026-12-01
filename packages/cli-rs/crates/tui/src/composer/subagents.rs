@@ -217,8 +217,6 @@ pub(super) fn draw(inner: &Rc<Inner>, tui: &Tui, theme: &Theme) -> Vec<(String, 
             Label {
                 text: format!("{}{}: {}", entry.prefix, entry.agent, entry.title),
                 status: entry.running.then(|| "Running".to_owned()),
-                truncate: false,
-                gap: 0,
             },
             hover,
             click,
