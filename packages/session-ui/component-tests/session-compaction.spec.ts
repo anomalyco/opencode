@@ -197,12 +197,12 @@ story("keeps the full record for a manual compaction", async ({ mount }) => {
   await expect(message).toContainText("Session compacted · 11.9K in · 508 out")
 })
 
-story("keeps the full record for a failed automatic compaction", async ({ mount }) => {
+story("shows only the failed divider and error for a failed automatic compaction", async ({ mount }) => {
   const timeline = await mount(`${rows}--compaction-failed`)
   const message = timeline.locator('[data-component="session-compaction-message"]')
 
   await expect(message).not.toHaveAttribute("data-quiet")
-  await expect(message).toContainText("Session compaction started")
+  await expect(message).not.toContainText("Session compaction started")
   await expect(message).toContainText("Session compaction failed")
   await expect(message.locator('[data-component="card"]')).toContainText(
     "The provider rejected the compaction request.",
