@@ -52,6 +52,8 @@ export function persistStore<T extends object>(input: {
   const initial = createPersistStoreState(init instanceof Promise ? { async: true } : { raw: init })
   const [persistState, setPersistState] = createSignal(initial.state)
   let timer: ReturnType<typeof setTimeout> | undefined
+  let saves = 0
+  let writes: Promise<unknown> = Promise.resolve()
 
   const stopSave = () => {
     clearTimeout(timer)
@@ -82,6 +84,7 @@ export function persistStore<T extends object>(input: {
       return
     }
 
+    saves++
     input.sync?.[1](input.name, effect.serialized)
     const failed = () => dispatch({ type: "write.failed", attempted: effect.serialized, fallback: effect.fallback })
 
@@ -93,10 +96,12 @@ export function persistStore<T extends object>(input: {
     if (result === false) return failed()
 
     if (result instanceof Promise) {
-      result.catch((error) => {
+      const settled = result.catch((error) => {
         console.error(`[persistence] write failed for ${input.name}`, error)
         failed()
       })
+
+      writes = writes.then(() => settled)
     }
   }
 
@@ -105,6 +110,21 @@ export function persistStore<T extends object>(input: {
 
     if (!needsPersistFlush(untrack(persistState))) return
     dispatch({ type: "flushed", serialized: untrack(() => input.serialize(input.store)) })
+  }
+
+  // Reads storage again, as if another window had written it. A read can return the value from before this store's
+  // own save, so it waits for pending writes and is dropped if a save starts meanwhile.
+  const reload = () => {
+    const started = saves
+
+    return writes
+      .then(() => input.storage.getItem(input.name))
+      .then(
+        (raw) => {
+          if (raw && saves === started) dispatch({ type: "remote.received", raw })
+        },
+        () => undefined,
+      )
   }
 
   // SAFETY: Solid's setter overloads are too deep to spread generically; the wrapper only forwards its arguments.
@@ -155,5 +175,5 @@ export function persistStore<T extends object>(input: {
   // A memo, so readers rerun only when readiness changes, not on every edit and save.
   const ready = createMemo(() => isPersistReady(persistState()))
 
-  return { setStore, init, flush, state: persistState, ready }
+  return { setStore, init, flush, reload, state: persistState, ready }
 }

@@ -38,7 +38,7 @@ test("keeps project stores alive when a memo over more directories than the stor
     created.push(key)
 
     if (key !== "workspace:project" || created.length > limit) {
-      return [...store, null, Object.assign(() => true, { promise: undefined })]
+      return [...store, null, Object.assign(() => true, { promise: undefined }), () => Promise.resolve()]
     }
 
     const init = Promise.resolve().then(() => {
@@ -49,7 +49,7 @@ test("keeps project stores alive when a memo over more directories than the stor
 
     hydrations.push(init)
 
-    return [...store, init, Object.assign(() => true, { promise: init })]
+    return [...store, init, Object.assign(() => true, { promise: init }), () => Promise.resolve()]
   }
 
   const root = createRoot((dispose) => {

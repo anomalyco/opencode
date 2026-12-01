@@ -50,14 +50,20 @@ function createComposerHistoryStore(
 }
 
 // One history for the app, never disposed: a new session's composer records its first prompt after it unmounts, once
-// the session exists, and the session's own composer must recall it.
+// the session exists, and the session's own composer must recall it. Other windows write the same documents, so every
+// later composer mount reads them again.
 const histories = new WeakMap<Platform, ReturnType<typeof createComposerHistory>>()
 
 export function useComposerHistory() {
   const platform = usePlatform()
   const existing = histories.get(platform)
 
-  if (existing) return existing
+  if (existing) {
+    existing.reload()
+
+    return existing
+  }
+
   const history = createRoot(() => createComposerHistory(platform))
   histories.set(platform, history)
 
@@ -65,14 +71,14 @@ export function useComposerHistory() {
 }
 
 function createComposerHistory(platform: Platform) {
-  const [normal, setNormal, normalInit] = persisted(
+  const [normal, setNormal, normalInit, , reloadNormal] = persisted(
     Persist.prompt(Persist.global("prompt-history")),
     PromptHistoryState,
     { entries: [] },
     platform,
   )
 
-  const [shell, setShell, shellInit] = persisted(
+  const [shell, setShell, shellInit, , reloadShell] = persisted(
     Persist.prompt(Persist.global("prompt-history-shell")),
     PromptHistoryState,
     { entries: [] },
@@ -83,6 +89,10 @@ function createComposerHistory(platform: Platform) {
 
   return {
     ...history,
+    reload() {
+      void reloadNormal()
+      void reloadShell()
+    },
     add(prompt: Prompt, mode: "normal" | "shell", comments: PromptHistoryComment[], sessionID: string) {
       const ready = mode === "shell" ? shellInit : normalInit
 

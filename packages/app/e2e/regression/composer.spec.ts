@@ -11,7 +11,7 @@ import {
   sessionHref,
 } from "../utils/app"
 import { readPromptHistory } from "../utils/drafts"
-import { mockWorkspace, openDraft, openSession } from "../utils/workspace"
+import { mockWorkspace, openDraft, openSession, type WorkspaceInput } from "../utils/workspace"
 import { mockPluginsActivating, type MockServerConfig } from "../utils/mock-server"
 
 test.use({ permissions: ["clipboard-read", "clipboard-write"] })
@@ -1695,6 +1695,45 @@ test("with Session history on, Up recalls only this session's prompts, and a new
     "ses_history_b: Sent in B",
     `${created[0]}: Sent in a new session`,
   ])
+})
+
+test("a composer recalls and keeps prompts another window sent after this window loaded its history", async ({
+  page,
+}) => {
+  const created: string[] = []
+  const directory = "C:/OpenCode/WindowHistory"
+
+  const workspace = {
+    name: "WindowHistory",
+    sessions: [
+      { id: "ses_window_a", title: "Window A" },
+      { id: "ses_window_b", title: "Window B" },
+    ],
+    seed: { tabs: ["ses_window_a", "ses_window_b", { draft: "draft_window", directory }] },
+    onSessionCreate: (body) => void created.push(String(body.id)),
+  } satisfies WorkspaceInput
+
+  const first = await openSession(page, workspace)
+  const other = await page.context().newPage()
+  const second = await openSession(other, { ...workspace, sessionID: "ses_window_b" })
+
+  await first.editor.fill("Sent in A")
+  await first.editor.press("Enter")
+  await expect.poll(() => readPromptHistory(page)).toEqual(["Sent in A"])
+
+  await other.locator(`a[data-titlebar-tab-link][href="${draftHref("draft_window")}"]`).click()
+  await expectPath(other, draftHref("draft_window"))
+  await expect(second.editor).toBeEditable()
+  await second.editor.press("ArrowUp")
+  await expect(second.editor).toHaveText("Sent in A")
+  await second.editor.press("ArrowDown")
+  await expect(second.editor).toBeEmpty()
+
+  await second.editor.fill("Sent in C")
+  await second.editor.press("Enter")
+  await expect.poll(() => created).toHaveLength(1)
+  await expectPath(other, sessionHref(created[0]!))
+  await expect.poll(() => readPromptHistory(other)).toEqual(["Sent in C", "Sent in A"])
 })
 
 test("marks a Console provider with its workspace only when it is also connected directly", async ({ page }) => {
