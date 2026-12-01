@@ -54,7 +54,7 @@ test("compaction survives event assembly and message serialization without becom
     LLMEvent.textStart({ id: "after" }),
     LLMEvent.textDelta({ id: "after", text: "After" }),
     LLMEvent.textEnd({ id: "after" }),
-    LLMEvent.finish({ reason: { normalized: "stop" } }),
+    LLMEvent.finish({ reason: "stop" }),
   ])!
   expect(response.message.content.map((part) => part.type)).toEqual(["text", "compaction", "text"])
   expect(response.text).toBe("BeforeAfter")

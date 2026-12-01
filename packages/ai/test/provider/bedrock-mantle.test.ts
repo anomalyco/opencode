@@ -10,6 +10,7 @@ import { withProcessEnv } from "../lib/env.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { recordedTests } from "../recorded-test.js"
+import { generateResponse } from "../lib/response.js"
 
 const credentials = {
   region: "us-east-2",
@@ -186,7 +187,7 @@ describe("Amazon Bedrock Mantle provider", () => {
     Effect.gen(function* () {
       const model = AmazonBedrockMantle.configure({ apiKey: "test-key" }).responses("openai.gpt-oss-120b")
       const item = { type: "reasoning", id: "msg_95d4d0af4350432a", encrypted_content: "mantle-state" }
-      const response = yield* LLMClient.generate(ai.request({ model, prompt: "Think." })).pipe(
+      const response = yield* generateResponse(ai.request({ model, prompt: "Think." })).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -230,7 +231,7 @@ const recorded = recordedTests({
 describe("Amazon Bedrock Mantle recorded", () => {
   recorded.effect("streams text", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({
           model: AmazonBedrockMantle.configure({
             apiKey: process.env.AWS_BEARER_TOKEN_BEDROCK ?? "fixture",
@@ -291,8 +292,8 @@ describe("Amazon Bedrock Mantle Messages recorded", () => {
           },
           maxTokens: 2048,
         })
-        const first = yield* LLMClient.generate(initial)
-        expect(first.finishReason.normalized).toBe("tool-calls")
+        const first = yield* generateResponse(initial)
+        expect(first.finish.reason).toBe("tool-calls")
         expect(first.toolCalls).toMatchObject([{ name: "get_weather", input: { city: "Paris" } }])
         expect(first.reasoning.length).toBeGreaterThan(0)
         expect(first.events.some(LLMEvent.is.toolInputDelta)).toBe(true)
@@ -325,8 +326,8 @@ describe("Amazon Bedrock Mantle Messages recorded", () => {
           ],
         })
 
-        const second = yield* LLMClient.generate(followUp)
-        expect(second.finishReason.normalized).toBe("stop")
+        const second = yield* generateResponse(followUp)
+        expect(second.finish.reason).toBe("stop")
         expect(second.text).toContain("1591")
         expect(second.text).toContain("18")
       }),
@@ -350,8 +351,8 @@ describe("Amazon Bedrock Mantle Messages recorded", () => {
         expect(compiled.body.thinking).toEqual({ type: "enabled", budget_tokens: 1024 })
         expect(compiled.body.messages.some((message) => message.role === "system")).toBe(false)
 
-        const response = yield* LLMClient.generate(request)
-        expect(response.finishReason.normalized).toBe("stop")
+        const response = yield* generateResponse(request)
+        expect(response.finish.reason).toBe("stop")
         expect(response.reasoning.length).toBeGreaterThan(0)
         expect(response.text.trim()).toContain("437")
       }),
@@ -380,8 +381,8 @@ describe("Amazon Bedrock Mantle Messages recorded", () => {
           block_binding: { prefix_mismatch_behavior: "drop_block" },
         })
 
-        const first = yield* LLMClient.generate(firstRequest)
-        expect(first.finishReason.normalized).toBe("stop")
+        const first = yield* generateResponse(firstRequest)
+        expect(first.finish.reason).toBe("stop")
         expect(first.reasoning.length).toBeGreaterThan(0)
         expect(first.text.replaceAll(",", "")).toContain("1591")
 
@@ -405,8 +406,8 @@ describe("Amazon Bedrock Mantle Messages recorded", () => {
           { role: "system", content: [], output_config: { effort: "low" } },
         ])
 
-        const second = yield* LLMClient.generate(secondRequest)
-        expect(second.finishReason.normalized).toBe("stop")
+        const second = yield* generateResponse(secondRequest)
+        expect(second.finish.reason).toBe("stop")
         expect(second.text.replaceAll(",", "")).toContain("1600")
       }),
     120_000,
@@ -435,8 +436,8 @@ describe("Amazon Bedrock Mantle Messages recorded", () => {
         expect(compiled.body.output_config).toEqual({ effort: "low" })
         expect(compiled.body.messages.some((message) => message.role === "system")).toBe(false)
 
-        const response = yield* LLMClient.generate(request)
-        expect(response.finishReason.normalized).toBe("stop")
+        const response = yield* generateResponse(request)
+        expect(response.finish.reason).toBe("stop")
         expect(response.text.trim()).toContain("50")
       }),
     120_000,

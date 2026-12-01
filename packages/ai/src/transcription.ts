@@ -4,7 +4,7 @@ import { Media } from "./media.js"
 import { MediaModel, composeRoute, tryRequest } from "./media-model.js"
 import { MediaRoute } from "./route/media.js"
 import { AIError, MediaUsage, ProviderMetadata, ProviderOptions, type BaseRequest } from "./schema/index.js"
-import { TranscriptionClient, Service } from "./transcription-client.js"
+import { AI } from "./ai.js"
 
 // ---------------------------------------------------------------------------
 // Model
@@ -199,31 +199,38 @@ const requestEffect = (input: TranscriptionRequestInput) =>
 export function generate<const Model extends TranscriptionModel>(
   input: TranscriptionRequestInput<Model>,
   options?: AwaitOptions,
-): Effect.Effect<TranscriptionResponse, AIError, Service>
+): Effect.Effect<TranscriptionResponse, AIError, AI.Service>
 export function generate(input: TranscriptionRequestInput, options?: AwaitOptions) {
-  return requestEffect(input).pipe(Effect.flatMap((request) => TranscriptionClient.generate(request, options)))
+  return requestEffect(input).pipe(
+    Effect.flatMap((request) => AI.Service.use((ai) => ai.transcription.generate(request, options))),
+  )
 }
 
 export function stream<const Model extends TranscriptionModel>(
   input: TranscriptionRequestInput<Model>,
   options?: AwaitOptions,
-): Stream.Stream<TranscriptionEvent, AIError, Service>
+): Stream.Stream<TranscriptionEvent, AIError, AI.Service>
 export function stream(input: TranscriptionRequestInput, options?: AwaitOptions) {
-  return Stream.unwrap(requestEffect(input).pipe(Effect.map((request) => TranscriptionClient.stream(request, options))))
+  return Stream.unwrap(
+    requestEffect(input).pipe(
+      Effect.flatMap((request) => AI.Service.useSync((ai) => ai.transcription.stream(request, options))),
+    ),
+  )
 }
 
 /** Inline and streaming routes fail with `UnsupportedOperation`. */
 export function start<const Model extends TranscriptionModel>(
   input: TranscriptionRequestInput<Model>,
-): Effect.Effect<Generation<TranscriptionResponse>, AIError, Service>
+): Effect.Effect<Generation<TranscriptionResponse>, AIError, AI.Service>
 export function start(input: TranscriptionRequestInput) {
-  return requestEffect(input).pipe(Effect.flatMap((request) => TranscriptionClient.start(request)))
+  return requestEffect(input).pipe(Effect.flatMap((request) => AI.Service.use((ai) => ai.transcription.start(request))))
 }
 
 export const resume = (
   model: TranscriptionModel,
   token: unknown,
-): Effect.Effect<Generation<TranscriptionResponse>, AIError, Service> => TranscriptionClient.resume(model, token)
+): Effect.Effect<Generation<TranscriptionResponse>, AIError, AI.Service> =>
+  AI.Service.use((ai) => ai.transcription.resume(model, token))
 
 export const Transcription = {
   request,

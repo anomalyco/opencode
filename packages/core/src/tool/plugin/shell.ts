@@ -8,8 +8,7 @@ import type { Tool } from "@opencode/schema/tool"
 import { Clock, Deferred, Effect, Fiber, Option, Schema, Stream, Struct } from "effect"
 import { Agent } from "../../agent.js"
 import { Bus } from "../../bus.js"
-import { Config } from "../../config.js"
-import { ConfigEntryObserver } from "../../config/plugin/entry-observer.js"
+import { CodeModeTool } from "../../codemode/tool.js"
 import { Environment } from "../../environment/index.js"
 import { Flag } from "../../flag.js"
 import { Job } from "../../job.js"
@@ -92,7 +91,7 @@ const StructuredOutput = Schema.Struct({
     description:
       "Why the command ended without an exit code, when the reason is known: the machine's worker restarted or lost the process, or the local process daemon stopped",
   }),
-  outputPath: Schema.optionalKey(Schema.String).annotate({
+  fullOutputPath: Schema.optionalKey(Schema.String).annotate({
     description: "File with the full output, when output was truncated or the command is running in the background",
   }),
   pid: Schema.optionalKey(NonNegativeInt).annotate({
@@ -101,14 +100,14 @@ const StructuredOutput = Schema.Struct({
   wallTimeSeconds: Schema.Number.annotate({ description: "Seconds since the command started" }),
   output: Schema.String.annotate({
     description:
-      "Combined stdout and stderr as one string; there are no separate stdout or stderr fields. While shellID is present it is a notice instead, and the output streams to outputPath.",
+      "Combined stdout and stderr as one string; there are no separate stdout or stderr fields. While shellID is present it is a notice instead, and the full output streams to fullOutputPath.",
   }),
 })
 
 type Output = ReturnType<typeof ShellResult.output> & {
   status: "completed" | "running"
   wallTimeSeconds: number
-  outputPath?: string
+  fullOutputPath?: string
   shellID?: string
   pid?: number
 }
@@ -156,7 +155,7 @@ const backgroundResult = (info: ShellSchema.Info, now: number, timeout?: number)
   output: backgroundText(info, timeout),
   wallTimeSeconds: wallTimeSeconds(info.time, now),
   shellID: info.id,
-  outputPath: info.file,
+  fullOutputPath: info.file,
   ...(info.pid === undefined ? {} : { pid: info.pid }),
   truncated: false,
   status: "running" as const,
@@ -206,7 +205,7 @@ const finished = Effect.fnUntraced(function* (shell: Shell.Interface, info: Shel
     ...ShellResult.output(result),
     status: "completed" as const,
     wallTimeSeconds: wallTimeSeconds(result.info.time, completed),
-    ...(result.capture.truncated ? { outputPath: result.info.file } : {}),
+    ...(result.capture.truncated ? { fullOutputPath: result.info.file } : {}),
   }
 })
 
@@ -315,9 +314,6 @@ export const Plugin = {
     const shellSelect = yield* ShellSelect.Service
     const compatibleShell = shellSelect.resolve({ priority: "compat" })
     const permission = yield* Permission.Service
-    const config = yield* Config.Service
-    // Internal plugins are not re-run on config changes, so reload the tool transform instead.
-    const loaded = yield* ConfigEntryObserver.observe(config, ctx.event, ctx.tool.reload())
     const flags = yield* Flag.Service
 
     const prepare = Effect.fn("ShellTool.prepare")(function* (
@@ -345,10 +341,10 @@ export const Plugin = {
         command: invocation.command,
         program: invocation.shell,
         target,
-        rules: Effect.gen(function* () {
+        policy: Effect.gen(function* () {
           const session = yield* sessions.get(context.sessionID)
           const agent = yield* agents.resolve(context.agent)
-          return Permission.merge(agent?.permissions ?? [], session.permissions ?? [])
+          return Permission.Policy.fromRules(agent?.permissions ?? [], session.permissions ?? [])
         }),
       })
       yield* Effect.forEach(
@@ -418,7 +414,7 @@ export const Plugin = {
         editor.add({
           name,
           // With full_codemode, shell is allowed in Code Mode and pinned so the catalog always lists it.
-          options: flags.resolve(loaded.entries).full_codemode.enabled
+          options: flags.current().full_codemode.enabled
             ? {
                 codemode: {
                   pinned: true,
@@ -483,7 +479,12 @@ export const Plugin = {
                       environment: target.environment,
                       timeout,
                       shell: yield* compatibleShell,
-                      metadata: { sessionID: context.sessionID },
+                      // The call in the transcript that started the command, so clients can tell whose it is.
+                      metadata: {
+                        sessionID: context.sessionID,
+                        callID: (yield* CodeModeTool.Parent) ?? context.id,
+                        ...(background ? { background: true } : {}),
+                      },
                       waited: timeoutBackgrounds,
                       toolCall: {
                         sessionID: context.sessionID,

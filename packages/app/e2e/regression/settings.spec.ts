@@ -6,6 +6,7 @@ import { mockRemoteServer, mockWorkspace, openSession, openSettings, type Worksp
 import { CONSOLE_URL, consoleGateway, consoleSignIn } from "../utils/console"
 import { recordNotifications } from "../utils/notifications"
 import { installSseTransport } from "../utils/sse-transport"
+import { APP_READY_TIMEOUT } from "../utils/waits"
 import { dict as ar } from "../../src/runtime/i18n/ar"
 import { dict as en } from "../../src/runtime/i18n/en"
 
@@ -1850,14 +1851,12 @@ test("providers: OpenCode Console signs in from its method list", async ({ page,
     .getByRole("button", { name: "Connect", exact: true })
     .click()
   const methods = page.getByRole("dialog", { name: "Connect OpenCode", exact: true })
-  // The methods come from the integration in the TUI's order: sign-ins first, API keys last.
-  await expect(methods.locator('[data-action="provider-connect-method"]')).toHaveText([
-    "OpenCode account",
-    "API key (service account)",
-  ])
+  // The account sign-in leads, with the API key as the way out.
+  await expect(methods.locator('[data-action="console-sign-in"]')).toHaveText("Sign in with OpenCode")
+  await expect(methods.locator('[data-action="console-api-key"]')).toHaveText("Use an API key instead")
 
   const popup = page.waitForEvent("popup")
-  await methods.getByRole("button", { name: "OpenCode account", exact: true }).click()
+  await methods.getByRole("button", { name: "Sign in with OpenCode", exact: true }).click()
   await expect(await popup).toHaveURL(url)
 
   const signIn = page.getByRole("dialog", { name: "Connect OpenCode", exact: true })
@@ -1997,13 +1996,11 @@ test("providers: the free tier upsell opens OpenCode on its own, sized to its co
     .getByRole("button", { name: "Subscribe", exact: true })
     .click()
 
-  // Go connects through the OpenCode connection, so the upsell opens its sign-in methods.
+  // Go connects through the OpenCode connection, so the upsell opens its sign-in.
   const dialog = page.getByRole("dialog", { name: "Connect OpenCode", exact: true })
   const container = page.locator('[data-slot="dialog-container"]')
-  await expect(dialog.locator('[data-action="provider-connect-method"]')).toHaveText([
-    "OpenCode account",
-    "API key (service account)",
-  ])
+  await expect(dialog.locator('[data-action="console-sign-in"]')).toHaveText("Sign in with OpenCode")
+  await expect(dialog.locator('[data-action="console-api-key"]')).toHaveText("Use an API key instead")
   // Nothing to go back to: the upsell opened the dialog straight on OpenCode.
   await expect(dialog.getByRole("navigation").getByRole("button")).toHaveCount(0)
   await expect.poll(async () => (await container.boundingBox())?.height).toBeLessThan(368)
@@ -2257,15 +2254,12 @@ test("providers: Back from a Console connection without models returns to its si
     .click()
   const dialog = connectDialog(page)
   const popup = page.waitForEvent("popup")
-  await dialog.getByRole("button", { name: "OpenCode account", exact: true }).click()
+  await dialog.getByRole("button", { name: "Sign in with OpenCode", exact: true }).click()
   await popup
   await expect(page.getByRole("dialog").getByText("OpenCode connected", { exact: true })).toBeVisible()
 
   await dialog.getByRole("navigation").getByRole("button", { name: "OpenCode", exact: true }).click()
-  await expect(dialog.locator('[data-action="provider-connect-method"]')).toHaveText([
-    "OpenCode account",
-    "API key (service account)",
-  ])
+  await expect(dialog.locator('[data-action="console-sign-in"]')).toHaveText("Sign in with OpenCode")
 })
 
 test("providers: the account options rename and remove the active account", async ({ page }) => {
@@ -2768,6 +2762,36 @@ test("the Side tabs interface mode switches to vertical tabs and survives reload
   await expect(layout.getByRole("radio", { name: "Side tabs", exact: true })).toBeChecked()
   await expect(page.locator('[data-slot="vertical-tabs-sidebar"]')).toBeVisible()
   await expect(page.locator('[data-slot="titlebar-tabs"]')).toHaveCount(0)
+})
+
+test("settings lines its sidebar and content up with Home's columns", async ({ page }) => {
+  await mockWorkspace(page, { name: "SettingsAlign", sessions: [] })
+  await page.goto("/")
+
+  const entry = page
+    .getByRole("complementary", { name: "Projects" })
+    .getByRole("button", { name: "Settings", exact: true })
+
+  await expect(entry).toBeVisible()
+  const field = await page.locator('[data-slot="home-session-search-field"]').boundingBox()
+  const item = await entry.boundingBox()
+  await entry.click()
+  const settings = page.getByTestId("settings-screen")
+  await expect(settings).toBeFocused({ timeout: APP_READY_TIMEOUT })
+
+  const tab = await settings.getByRole("tab", { name: "Preferences", exact: true }).boundingBox()
+
+  // The panel keeps 4px on each side for card shadows; its content box is what lines up with the search field.
+  const content = await settings.locator(".settings-content > .settings-panel:visible").evaluate((panel) => {
+    const box = panel.getBoundingClientRect()
+    const style = getComputedStyle(panel)
+    const start = parseFloat(style.paddingLeft)
+
+    return { x: box.x + start, width: box.width - start - parseFloat(style.paddingRight) }
+  })
+
+  expect({ x: tab?.x, width: tab?.width }).toEqual({ x: item?.x, width: item?.width })
+  expect(content).toEqual({ x: field?.x, width: field?.width })
 })
 
 for (const viewport of [

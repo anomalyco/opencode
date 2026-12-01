@@ -17,7 +17,8 @@ import {
   SynchronizedRef,
 } from "effect"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
-import { Job as JobSchema } from "@opencode/schema/job"
+import { Event } from "@opencode/schema/job"
+import type { Info as JobInfo } from "@opencode/schema/job"
 import { Bus } from "./bus.js"
 import { Database } from "./database/database.js"
 import { JobList } from "./job/list.js"
@@ -107,7 +108,7 @@ type FinishResult = {
   cancel?: Effect.Effect<void>
   scope?: Scope.Closeable
   generation?: Scope.Closeable
-  listed?: JobSchema.Info
+  listed?: JobInfo
 }
 
 type BackgroundResult = {
@@ -255,8 +256,8 @@ export const make = Effect.gen(function* () {
   const bus = Option.getOrUndefined(yield* Effect.serviceOption(Bus.Service))
 
   // Clients follow listed jobs through this instead of polling the list.
-  const updated = (listed: JobSchema.Info | undefined) =>
-    bus && listed ? bus.publish(JobSchema.Event.Updated, { info: listed }).pipe(Effect.asVoid) : Effect.void
+  const updated = (listed: JobInfo | undefined) =>
+    bus && listed ? bus.publish(Event.Updated, { info: listed }).pipe(Effect.asVoid) : Effect.void
   const listed = (info: Info, recovery: Recovery | undefined) => (recovery ? JobList.item(info, recovery) : undefined)
 
   const consume = (id: string, generation: Scope.Closeable) =>
@@ -272,10 +273,29 @@ export const make = Effect.gen(function* () {
       return next
     })
 
+  // Pure SQL: `recordSubagentReport` runs it inside Bus.publish's commit callback. Every column is required so the
+  // conflict update never silently skips one.
+  const upsertBackground = (values: typeof JobTable.$inferSelect) =>
+    db
+      .insert(JobTable)
+      .values(values)
+      .onConflictDoUpdate({
+        target: JobTable.notification_id,
+        set: {
+          status: values.status,
+          output: values.output,
+          error: values.error,
+          recovery: values.recovery,
+          time_updated: values.time_updated,
+        },
+      })
+      .run()
+      .pipe(Effect.orDie)
+
   const persistBackground = Effect.fnUntraced(function* (job: Active) {
     if (!job.recovery || !job.info.notificationID) return
     const now = yield* Clock.currentTimeMillis
-    const values = {
+    yield* upsertBackground({
       notification_id: job.info.notificationID,
       id: job.info.id,
       session_id: ownerSessionID(job.recovery),
@@ -288,22 +308,7 @@ export const make = Effect.gen(function* () {
       recovery: job.recovery,
       time_created: job.info.started_at,
       time_updated: now,
-    }
-    yield* db
-      .insert(JobTable)
-      .values(values)
-      .onConflictDoUpdate({
-        target: JobTable.notification_id,
-        set: {
-          status: values.status,
-          output: values.output,
-          error: values.error,
-          recovery: values.recovery,
-          time_updated: now,
-        },
-      })
-      .run()
-      .pipe(Effect.orDie)
+    })
   })
 
   const settle = Effect.fnUntraced(function* (id: string, active: Active, exit: Exit.Exit<string, unknown>) {
@@ -505,7 +510,7 @@ export const make = Effect.gen(function* () {
   })
 
   const background: Interface["background"] = Effect.fn("Job.background")(function* (id) {
-    let moved: JobSchema.Info | undefined
+    let moved: JobInfo | undefined
     const result = yield* SynchronizedRef.modifyEffect(
       state.jobs,
       Effect.fnUntraced(function* (jobs): Effect.fn.Return<readonly [BackgroundResult, Map<string, Active>]> {
@@ -524,7 +529,7 @@ export const make = Effect.gen(function* () {
   })
 
   const backgroundAll: Interface["backgroundAll"] = Effect.fn("Job.backgroundAll")(function* (input) {
-    const moved: (JobSchema.Info | undefined)[] = []
+    const moved: (JobInfo | undefined)[] = []
     const result = yield* SynchronizedRef.modifyEffect(
       state.jobs,
       Effect.fnUntraced(function* (jobs): Effect.fn.Return<
@@ -705,34 +710,20 @@ export const make = Effect.gen(function* () {
   const recordSubagentReport: Interface["recordSubagentReport"] = Effect.fn("Job.recordSubagentReport")(
     function* (report) {
       const now = yield* Clock.currentTimeMillis
-      yield* db
-        .insert(JobTable)
-        .values({
-          notification_id: report.notificationID,
-          id: report.recovery.childSessionID,
-          session_id: report.recovery.parentSessionID,
-          child_session_id: report.recovery.childSessionID,
-          kind: "subagent",
-          title: report.recovery.description,
-          status: report.status,
-          output: report.output ?? null,
-          error: report.error ?? null,
-          recovery: report.recovery,
-          time_created: report.startedAt ?? now,
-          time_updated: now,
-        })
-        .onConflictDoUpdate({
-          target: JobTable.notification_id,
-          set: {
-            status: report.status,
-            output: report.output ?? null,
-            error: report.error ?? null,
-            recovery: report.recovery,
-            time_updated: now,
-          },
-        })
-        .run()
-        .pipe(Effect.orDie)
+      yield* upsertBackground({
+        notification_id: report.notificationID,
+        id: report.recovery.childSessionID,
+        session_id: report.recovery.parentSessionID,
+        child_session_id: report.recovery.childSessionID,
+        kind: "subagent",
+        title: report.recovery.description,
+        status: report.status,
+        output: report.output ?? null,
+        error: report.error ?? null,
+        recovery: report.recovery,
+        time_created: report.startedAt ?? now,
+        time_updated: now,
+      })
     },
   )
 

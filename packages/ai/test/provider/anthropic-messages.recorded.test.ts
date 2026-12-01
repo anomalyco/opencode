@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
+import { LLMClient } from "../../src/route.js"
 import { Effect } from "effect"
 import { ai, AIError, Message, ToolCallPart } from "../../src/effect.js"
-import { LLMClient } from "../../src/route.js"
 import * as Anthropic from "../../src/providers/anthropic.js"
 import { weatherToolName } from "../recorded-scenarios.js"
 import { recordedTests } from "../recorded-test.js"
@@ -11,7 +11,6 @@ const model = Anthropic.configure({
 }).model("claude-haiku-4-5-20251001")
 
 const malformedToolOrderRequest = ai.request({
-  id: "recorded_anthropic_malformed_tool_order",
   model,
   messages: [
     Message.assistant([

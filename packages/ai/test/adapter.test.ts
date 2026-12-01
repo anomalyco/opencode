@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Schema, Stream } from "effect"
-import { ai, LLMResponse } from "../src/effect.js"
+import { ai } from "../src/effect.js"
 import { Route, Endpoint, LLMClient, Protocol, type Framing } from "../src/route.js"
 import { compileRequest } from "../src/route/client.js"
-import { LanguageModel } from "../src/schema/index.js"
+import { LanguageModel, LLMResponse } from "../src/schema/index.js"
 import { testEffect } from "./lib/effect.js"
 import { dynamicResponse } from "./lib/http.js"
 
@@ -41,7 +41,7 @@ const fakeFraming: Framing.Definition<FakeEvent> = {
 
 const raiseEvent = (event: FakeEvent): import("../src/schema").LLMEvent =>
   event.type === "finish"
-    ? { type: "finish", reason: { normalized: event.reason } }
+    ? { type: "finish", reason: event.reason }
     : { type: "text-delta", id: "text-0", text: event.text }
 
 const fakeProtocol = Protocol.make<FakeBody, FakeEvent, FakeEvent, void>({
@@ -85,7 +85,6 @@ const gemini = Route.make({
 const configuredGemini = gemini.with({ endpoint: { baseURL: "https://fake.local" } })
 
 const request = ai.request({
-  id: "req_1",
   model: LanguageModel.make({
     id: "fake-model",
     provider: "fake-provider",
@@ -121,10 +120,9 @@ describe("llm route", () => {
       expect(events.map((event) => event.type)).toEqual(["text-delta", "finish"])
       expect(reduced).toBeDefined()
       if (!reduced) throw new Error("stream reducer did not produce a completed response")
-      expect(response.events).toEqual(events)
-      expect(response.message).toEqual(reduced.message)
+      expect(response.message.content).toEqual(reduced.message.content)
       expect(response.usage).toEqual(reduced.usage)
-      expect(response.finishReason).toEqual(reduced.finishReason)
+      expect(response.finish).toEqual(reduced.finish)
       expect(response.message.content).toEqual([{ type: "text", text: 'echo:{"body":"hello"}' }])
     }),
   )

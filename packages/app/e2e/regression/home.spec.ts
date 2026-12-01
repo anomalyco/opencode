@@ -40,6 +40,8 @@ test("Home projects, utility rows, search and recent sessions show keyboard focu
 
   const projectButton = projects.getByRole("button", { name: /HomeFocus/ })
 
+  const automations = projects.getByRole("button", { name: "Automations", exact: true })
+
   const settings = projects.getByRole("button", { name: "Settings", exact: true })
 
   const help = projects.getByRole("button", { name: "Help", exact: true })
@@ -58,9 +60,12 @@ test("Home projects, utility rows, search and recent sessions show keyboard focu
     )
     .toBe("solid")
 
-  // The two project row actions come before the utility buttons.
+  // The two project row actions come before the utility buttons, which start with Automations.
   await page.keyboard.press("Tab")
   await page.keyboard.press("Tab")
+  await page.keyboard.press("Tab")
+  await expect(automations).toBeFocused()
+  await expect(automations).toHaveCSS("outline-style", "solid")
   await page.keyboard.press("Tab")
   await expect(settings).toBeFocused()
   await expect(settings).toHaveCSS("outline-style", "solid")
@@ -202,7 +207,14 @@ test("the session context menu renames, exports, and deletes a Home session", as
   const box = await target.boundingBox()
   await target.click({ button: "right", position: { x: 48, y: 12 } })
   await expect(page).toHaveURL("/")
-  await expect(page.getByRole("menuitem")).toHaveText(["Open", "Open in background", "Rename", "Export…", "Delete…"])
+  await expect(page.getByRole("menuitem")).toHaveText([
+    "Open",
+    "Open in background",
+    "Rename",
+    "Copy",
+    "Export…",
+    "Delete…",
+  ])
   const menu = await page.locator('[data-component="menu-v2-content"]').boundingBox()
   expect(Math.abs((menu?.x ?? 0) - (box?.x ?? 0) - 48)).toBeLessThan(4)
 
@@ -338,6 +350,31 @@ test("tabbing out of session search closes its results, and tabbing back reopens
   await page.keyboard.press(`${modifier}+f`)
   await expect(search).toBeFocused()
   await expect(panel.getByRole("option")).toContainText(earlier.title)
+})
+
+test("picking a project from the picker in session search clears the search", async ({ page }) => {
+  const earlier = { id: "ses_home_search_scope", title: "Finished earlier" }
+  const workspace = await mockWorkspace(page, { name: "HomeScope", sessions: [earlier] })
+  await seed(page, { usedProjects: { local: [workspace.projectID] } })
+  // Between md and lg the project picker sits inside the search field instead of a projects column.
+  await page.setViewportSize({ width: 900, height: 720 })
+  await page.goto("/")
+  const search = page.getByRole("textbox", { name: /Search sessions/ })
+  const panel = page.locator('[data-component="home-session-search-panel"]')
+  await expect(row(page, earlier.title)).toBeVisible()
+
+  await search.fill("Finished")
+  await expect(panel.getByRole("option")).toContainText(earlier.title)
+  await page.getByRole("button", { name: "Projects", exact: true }).click()
+  await page
+    .getByRole("dialog", { name: "Projects", exact: true })
+    .getByRole("button", { name: /HomeScope/ })
+    .click()
+
+  // The results panel closes with the picker, so a query left in the field would no longer filter anything.
+  await expect(search).toHaveValue("")
+  await expect(search).toHaveAttribute("placeholder", "Search sessions in HomeScope")
+  await expect(row(page, earlier.title)).toBeVisible()
 })
 
 test("Escape cancels an inline rename whose save does not answer", async ({ page }) => {

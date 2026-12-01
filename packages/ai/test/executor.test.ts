@@ -16,6 +16,7 @@ import { dynamicResponse, fixedResponse, handlerLayer, systemError, truncatedStr
 import { deltaChunk } from "./lib/openai-chunks.js"
 import { sseEvents, sseRaw } from "./lib/sse.js"
 import { it } from "./lib/effect.js"
+import { generateResponse } from "./lib/response.js"
 
 const request = HttpClientRequest.post("https://provider.test/v1/chat?api_key=secret&key=secret&debug=1").pipe(
   HttpClientRequest.setHeaders(Headers.fromInput({ authorization: "Bearer secret", "x-safe": "visible" })),
@@ -474,12 +475,33 @@ describe("RequestExecutor", () => {
     }).pipe(Effect.provide(fixedResponse("x".repeat(5000), { status: 400 }))),
   )
 
+  it.effect("shows the request method and URL without its query for empty error bodies", () =>
+    Effect.gen(function* () {
+      const executor = yield* RequestExecutor.Service
+      const error = yield* executor
+        .execute(HttpClientRequest.post("https://host.test/path?key=secret#fragment"))
+        .pipe(Effect.flip)
+
+      expect(error.message).toBe("Provider request failed with HTTP 404 (POST https://host.test/path)")
+      expect(error.message).not.toContain("secret")
+    }).pipe(Effect.provide(fixedResponse("", { status: 404 }))),
+  )
+
+  it.effect("keeps provider error bodies without the request URL", () =>
+    Effect.gen(function* () {
+      const executor = yield* RequestExecutor.Service
+      const error = yield* executor.execute(request).pipe(Effect.flip)
+
+      expect(error.message).toBe('Provider request failed with HTTP 404: {"code":"not_found"}')
+    }).pipe(Effect.provide(fixedResponse('{"code":"not_found"}', { status: 404 }))),
+  )
+
   it.effect("does not show HTML error pages", () =>
     Effect.gen(function* () {
       const executor = yield* RequestExecutor.Service
       const error = yield* executor.execute(request).pipe(Effect.flip)
 
-      expect(error.message).toBe("Provider request failed with HTTP 502")
+      expect(error.message).toBe("Provider request failed with HTTP 502 (POST https://provider.test/v1/chat)")
       expect(error.reason.body).toContain("Bad Gateway")
     }).pipe(Effect.provide(fixedResponse("<!DOCTYPE html><html><body>Bad Gateway</body></html>", { status: 502 }))),
   )
@@ -890,7 +912,6 @@ describe("WebSocket channel execution", () => {
           }),
       })
       const execution = yield* executor.execute({
-        id: "exchange_error",
         connect: { url: "wss://provider.test/responses", headers: Headers.empty },
         fallback: () => Stream.empty,
         driver: {
@@ -942,7 +963,6 @@ describe("WebSocket channel execution", () => {
           }),
       })
       const execution = yield* executor.execute({
-        id: "exchange_closed",
         connect: { url: "wss://provider.test/responses", headers: Headers.empty },
         fallback: () => Stream.empty,
         driver: {
@@ -976,7 +996,6 @@ describe("WebSocket channel execution", () => {
       const received = yield* Effect.scoped(
         Effect.gen(function* () {
           const execution = yield* webSocket.execute({
-            id: "exchange_1",
             connect: { url: "wss://api.openai.test/v1/responses", headers: Headers.empty },
             fallback: () => Stream.empty,
             driver: {
@@ -1027,7 +1046,7 @@ describe("WebSocket channel execution", () => {
 
   it.effect("uses HTTP when no per-call WebSocket executor is provided", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(Effect.provide(fixedResponse(sseEvents(...frames))))
+      const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(sseEvents(...frames))))
 
       expect(response.text).toBe("Hi")
     }),
@@ -1044,7 +1063,7 @@ describe("WebSocket channel execution", () => {
           }),
       })
 
-      const response = yield* LLMClient.generate(request, {
+      const response = yield* generateResponse(request, {
         webSocket: executor(Stream.fromArray(frames)),
       }).pipe(Effect.provide(fixedResponse("")))
       expect(response.text).toBe("Hi")

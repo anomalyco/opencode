@@ -2,12 +2,14 @@ import { describe, expect, test } from "bun:test"
 import { Effect, Schema, Stream } from "effect"
 import {
   ai,
+  LanguageModel,
   LLMEvent,
   Message,
   tool,
   ToolCallPart,
   ToolDefinition,
   ToolNamespace,
+  toDefinitions,
   type LLMRequest,
 } from "../src/effect.js"
 import { AI } from "../src/index.js"
@@ -35,7 +37,7 @@ const lookup = tool({
   name: "lookup",
   description: "Look something up.",
   input: Schema.Struct({ query: Schema.String }),
-  success: Schema.String,
+  output: Schema.String,
   execute: ({ query }) => Effect.succeed(`found ${query}`),
 })
 
@@ -94,7 +96,7 @@ describe("Message.tools", () => {
   test("stores definitions for tool objects and names for removals", () => {
     const message = Message.make(Message.tools({ add: [lookup], remove: [lookup, read, "edit"] }))
 
-    expect(message.tools).toEqual({ add: [lookup._definition], remove: ["lookup", "read", "edit"] })
+    expect(message.tools).toEqual({ add: toDefinitions([lookup]), remove: ["lookup", "read", "edit"] })
     expect(Message.make(Message.system("Note.")).tools).toBeUndefined()
   })
 })
@@ -786,9 +788,10 @@ describe("OpenAI Responses tool updates", () => {
         inputSchema: { type: "object", properties: { code: { type: "string" } }, required: ["code"] },
         freeform: { type: "text" },
       })
+      const model = LanguageModel.update(astra, { capabilities: { tools: { updates: ALL, freeform: ["text"] } } })
       const prepared = yield* compileRequest(
         ai.request({
-          model: astra,
+          model,
           tools: [read],
           messages: [
             Message.user("Run it."),
@@ -798,7 +801,13 @@ describe("OpenAI Responses tool updates", () => {
           ],
         }),
       )
-      const plain = yield* compileRequest(ai.request({ model: openai("gpt-6-astra"), tools: [read, run], prompt: "x" }))
+      const plain = yield* compileRequest(
+        ai.request({
+          model: LanguageModel.update(openai("gpt-6-astra"), { capabilities: { tools: { freeform: ["text"] } } }),
+          tools: [read, run],
+          prompt: "x",
+        }),
+      )
 
       expect(prepared.body.input[3]).toEqual({
         type: "additional_tools",
@@ -807,6 +816,22 @@ describe("OpenAI Responses tool updates", () => {
       })
       expect(plain.body.tools?.[1]?.type).toBe("custom")
       expect(prepared.body.input[4]).toEqual({ type: "custom_tool_call", call_id: "call_1", name: "run", input: "ls" })
+    }),
+  )
+
+  it.effect("folds tool changes alongside automatic context_management compaction", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({
+          model: astra,
+          tools: [read, edit],
+          messages: conversation,
+          providerOptions: { contextManagement: [{ type: "compaction", compactThreshold: 9000 }] },
+        }),
+      )
+
+      expect(additional(prepared.body)).toEqual([])
+      expect(topLevel(prepared.body)).toEqual(["read", "write"])
     }),
   )
 

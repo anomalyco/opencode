@@ -2,6 +2,7 @@ import type { FileSystem } from "@opencode/core/filesystem"
 import { Bus } from "@opencode/core/bus"
 import { Image } from "@opencode/core/image"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
+import { makeLocationServiceMap } from "./location-service-map"
 import type { LocationServices } from "@opencode/core/location-services"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
@@ -9,7 +10,7 @@ import { Skill } from "@opencode/core/skill"
 import type { Location } from "@opencode/schema/location"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
-import { Effect, Layer, LayerMap } from "effect"
+import { Effect, Layer } from "effect"
 
 // Plain-prompt unit fixtures use virtual directories.
 export const promptLocationNode = makeGlobalNode({
@@ -18,7 +19,7 @@ export const promptLocationNode = makeGlobalNode({
     LocationServiceMap.Service,
     Effect.gen(function* () {
       const bus = yield* Bus.Service
-      return yield* LayerMap.make(
+      return yield* makeLocationServiceMap(
         (_ref: Location.Ref) =>
           LayerNode.compile(LayerNode.group([PluginHooks.node, Image.node, Skill.node, Plugin.node]), {
             replacements: [

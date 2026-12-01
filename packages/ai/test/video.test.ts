@@ -1,13 +1,13 @@
 import { describe, expect } from "bun:test"
 import { Effect, Fiber, Layer, Stream } from "effect"
 import * as TestClock from "effect/testing/TestClock"
-import { AIError, Media, VideoClient, ai } from "../src/effect.js"
+import { AI, AIError, Media, ai } from "../src/effect.js"
 import { XAI } from "../src/providers.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse, json, observe, settle, type Call, type HandlerInput } from "./lib/http.js"
 
 const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
-  VideoClient.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
+  AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
 
 const xai = XAI.configure({ apiKey: "test", baseURL: "https://xai.test/v1" })
 const model = xai.video("grok-imagine-video-1.5")
@@ -36,8 +36,7 @@ describe("ai.video.start / xAI", () => {
           resolution: "720p",
           sound: false,
           providerOptions: { future_option: true },
-          headers: { "x-request": "yes" },
-          http: { query: { trace: "1" } },
+          http: { headers: { "x-request": "yes" }, query: { trace: "1" } },
         })
         .pipe(
           Effect.provide(

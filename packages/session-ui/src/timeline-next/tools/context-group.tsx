@@ -3,11 +3,13 @@ import { AnimatedNumber } from "@opencode/ui/animated-number"
 import { Badge } from "@opencode/ui/badge"
 import { type UiI18n, useI18n } from "@opencode/ui/context/i18n"
 import { TextShimmer } from "@opencode/ui/text-shimmer"
-import { createMemo, For, Index, Match, Show, Switch } from "solid-js"
+import { createMemo, For, Index, type JSX, Match, Show, Switch } from "solid-js"
 import { BasicTool } from "../../components/basic-tool"
+import { useData } from "../../context"
 import {
   currentToolError,
   currentToolGroupedRead,
+  currentToolImages,
   currentToolInput,
   currentToolMetadata,
   currentToolOutput,
@@ -27,7 +29,10 @@ import { toolEvent, workKey, type TimelineEvent } from "../events"
 import { toolRule } from "../rules"
 import { sameFileFact, toolStopped } from "../../timeline/facts"
 import { activityLabel, activityText, usedLabel } from "./activity-label"
+import { NamespaceChip } from "./codemode-tools"
 import { FileGroup } from "./file-group"
+import { ToolResultImages } from "../../tools/tool-result-images"
+import { canViewExecuteCode, ExecuteCodeAction } from "./script"
 import { ThoughtRow } from "./thought"
 import { ToolDisplay } from "./tool-display"
 
@@ -36,6 +41,11 @@ export type ActivityGroupPart = ContextGroupPart | { type: "event"; id: string; 
 
 // Subagents and background work listed one after another in an opened group, as one nested events row.
 type WorkRun = { type: "work"; id: string; events: TimelineEvent[] }
+
+type ThoughtPart = Extract<ActivityGroupPart, { type: "reasoning" }>
+
+// Thoughts one after another in an opened group, as one thought.
+type ThoughtRun = { type: "thoughts"; id: string; parts: ThoughtPart[] }
 
 /**
  * A stretch of the agent's work folded into one row, named by what it did: "Explored 3 files · 2 commands". It only
@@ -57,15 +67,18 @@ export function ContextGroup(props: {
   onFileOpenChange?: (path: string, open: boolean) => void
   patchGroupKey?: (tools: SessionMessageAssistantTool[]) => string
   onRevealShell?: (shellID: string) => void
+  flattenCodeMode?: boolean
+  sourceExecute?: (tool: SessionMessageAssistantTool) => SessionMessageAssistantTool | undefined
 }) {
   const i18n = useI18n()
+  const data = useData()
   const reasoning = createMemo(() => props.parts.flatMap((part) => (part.type === "reasoning" ? [part] : [])))
   const thoughtsOnly = createMemo(() => reasoning().length > 0 && reasoning().length === props.parts.length)
   const events = createMemo(() => [...workEvents(props.parts).values()])
 
   const workOnly = createMemo(() => events().length > 0 && props.parts.every((part) => part.type === "event"))
 
-  const activity = createMemo(() => activityLabel(props.parts, i18n))
+  const activity = createMemo(() => activityLabel(props.parts, i18n, data.flag("full_codemode")))
 
   const label = createMemo(() => activityText(activity()) ?? usedLabel(props.parts, i18n))
 
@@ -73,8 +86,9 @@ export function ContextGroup(props: {
     (props.open ? props.parts : []).reduce<
       (
         | SessionMessageAssistantTool[]
-        | Exclude<ActivityGroupPart, SessionMessageAssistantTool | { type: "event" }>
+        | Exclude<ActivityGroupPart, SessionMessageAssistantTool | { type: "event" } | { type: "reasoning" }>
         | WorkRun
+        | ThoughtRun
       )[]
     >((groups, tool) => {
       const previous = groups.at(-1)
@@ -90,6 +104,19 @@ export function ContextGroup(props: {
         }
 
         groups.push({ type: "work", id: tool.id, events: [event] })
+
+        return groups
+      }
+
+      // Thoughts one after another open as one.
+      if (tool.type === "reasoning") {
+        if (previous && !Array.isArray(previous) && previous.type === "thoughts") {
+          previous.parts.push(tool)
+
+          return groups
+        }
+
+        groups.push({ type: "thoughts", id: tool.id, parts: [tool] })
 
         return groups
       }
@@ -129,7 +156,14 @@ export function ContextGroup(props: {
     // Collapsing from the stuck header would leave the viewport far below the group, so keep the header in place.
     // Scroll before collapsing because the shorter content would clamp the scroll position first.
     const trigger = root?.querySelector(':scope > [data-component="collapsible"] > [data-slot="collapsible-trigger"]')
-    const stuck = !open && root && trigger ? trigger.getBoundingClientRect().top - root.getBoundingClientRect().top : 0
+
+    // The header rests its top margin away from the group's top, above it here. Anything past that is how far it is stuck.
+    const stuck =
+      !open && root && trigger
+        ? trigger.getBoundingClientRect().top -
+          root.getBoundingClientRect().top -
+          parseFloat(getComputedStyle(trigger).marginTop)
+        : 0
 
     if (stuck > 0 && root) scrollParent(root)?.scrollBy({ top: -stuck, behavior: "instant" })
     props.onOpenChange(open)
@@ -140,21 +174,14 @@ export function ContextGroup(props: {
     <Show
       when={!thoughtsOnly()}
       fallback={
-        <div data-component="thought-rows" data-timeline-part-ids={props.parts.map((part) => part.id).join(",")}>
-          <For each={reasoning()}>
-            {(part) => (
-              <ThoughtRow
-                id={part.id}
-                content={part}
-                streaming={part.streaming ?? false}
-                defaultOpen={props.reasoningDefaultOpen}
-                open={props.reasoningOpen?.(part.id)}
-                onOpenChange={(open) => props.onReasoningOpenChange?.(part.id, open)}
-                onContentRendered={props.onSizeChange}
-              />
-            )}
-          </For>
-        </div>
+        <ThoughtRow
+          parts={reasoning()}
+          streaming={reasoning().some((part) => part.streaming)}
+          defaultOpen={props.reasoningDefaultOpen}
+          open={props.reasoningOpen?.(reasoning()[0]!.id)}
+          onOpenChange={(open) => props.onReasoningOpenChange?.(reasoning()[0]!.id, open)}
+          onContentRendered={props.onSizeChange}
+        />
       }
     >
       <Show
@@ -189,14 +216,24 @@ export function ContextGroup(props: {
                   {(value) => (
                     <span data-slot="context-tool-group-title" data-activity="">
                       <span data-slot="context-tool-group-verb">{value().verb}</span>
+                      <For each={value().chips ?? []}>{(ns) => <NamespaceChip name={ns} />}</For>
                       <Show when={value().main}>
                         <span data-slot="context-tool-group-detail">{value().main}</span>
                       </Show>
-                      <Show when={value().others.length > 0}>
+                      <Show when={value().others.length > 0 || (value().otherChips?.length ?? 0) > 0}>
                         <span data-slot="context-tool-group-separator" aria-hidden="true">
                           ·
                         </span>
-                        <span data-slot="context-tool-group-detail">{value().others.join(", ")}</span>
+                        <Show when={value().others.length > 0}>
+                          <span data-slot="context-tool-group-detail">
+                            {value().others.join(", ")}
+                            {(value().otherChips?.length ?? 0) > 0 ? "," : ""}
+                          </span>
+                        </Show>
+                        <Show when={(value().otherChips?.length ?? 0) > 0}>
+                          <span data-slot="context-tool-group-detail">{i18n.t("ui.timeline.activity.usedOther")}</span>
+                          <For each={value().otherChips ?? []}>{(ns) => <NamespaceChip name={ns} />}</For>
+                        </Show>
                       </Show>
                     </span>
                   )}
@@ -216,7 +253,7 @@ export function ContextGroup(props: {
                   const reasoning = createMemo(() => {
                     const value = item()
 
-                    return !Array.isArray(value) && value.type === "reasoning" ? value : undefined
+                    return !Array.isArray(value) && value.type === "thoughts" ? value : undefined
                   })
 
                   // A change keeps its card while progress reports rebuild the list around it.
@@ -267,7 +304,14 @@ export function ContextGroup(props: {
                                     </Show>
                                   }
                                 >
-                                  {(part) => <div data-slot="context-tool-group-item">{part.render()}</div>}
+                                  {(part) => (
+                                    <div
+                                      data-slot="context-tool-group-item"
+                                      data-script-change={part.file.via === "script" ? "" : undefined}
+                                    >
+                                      {part.render()}
+                                    </div>
+                                  )}
                                 </Show>
                               }
                             >
@@ -291,8 +335,11 @@ export function ContextGroup(props: {
                             <div data-slot="context-tool-group-item">
                               <AssistantReasoningContent
                                 id={part().id}
-                                content={part()}
-                                streaming={part().streaming ?? false}
+                                content={part().parts[0]!}
+                                more={part()
+                                  .parts.slice(1)
+                                  .map((item) => ({ id: item.id, content: item }))}
+                                streaming={part().parts.some((item) => item.streaming)}
                                 defaultOpen={props.reasoningDefaultOpen}
                                 open={props.reasoningOpen?.(part().id)}
                                 onOpenChange={(open) => props.onReasoningOpenChange?.(part().id, open)}
@@ -314,6 +361,8 @@ export function ContextGroup(props: {
                             onToolOpenChange={props.onToolOpenChange}
                             fileOpen={props.fileOpen}
                             onFileOpenChange={props.onFileOpenChange}
+                            flattenCodeMode={props.flattenCodeMode}
+                            sourceExecute={props.sourceExecute}
                           />
                         </div>
                       )}
@@ -323,6 +372,10 @@ export function ContextGroup(props: {
               </Index>
             </div>
           </BasicTool>
+          <ToolResultImages
+            images={props.parts.flatMap((part) => (part.type === "tool" ? currentToolImages(part) : []))}
+            onContentRendered={props.onSizeChange}
+          />
         </div>
       </Show>
     </Show>
@@ -339,10 +392,13 @@ function GroupItem(props: {
   onToolOpenChange?: (id: string, open: boolean) => void
   fileOpen?: (path: string) => boolean | undefined
   onFileOpenChange?: (path: string, open: boolean) => void
+  flattenCodeMode?: boolean
+  sourceExecute?: (tool: SessionMessageAssistantTool) => SessionMessageAssistantTool | undefined
 }) {
   const tool = createMemo(() => props.tools[0]!)
   const name = createMemo(() => toolRule(tool()).name)
   const defaultOpen = createMemo(() => props.toolDefaultOpen?.(tool()))
+  const sourceExecute = createMemo(() => props.sourceExecute?.(tool()))
 
   return (
     <Switch
@@ -362,6 +418,8 @@ function GroupItem(props: {
           deferContent
           virtualizeDiff={false}
           onContentRendered={props.onSizeChange}
+          flattenCodeMode={props.flattenCodeMode}
+          sourceExecute={sourceExecute()}
         />
       }
     >
@@ -375,7 +433,14 @@ function GroupItem(props: {
         />
       </Match>
       <Match when={tool().state.status !== "error" && ["glob", "grep", "list"].includes(name())}>
-        <SearchItem tool={tool()} />
+        <SearchItem
+          tool={tool()}
+          action={
+            props.flattenCodeMode && canViewExecuteCode(sourceExecute()) ? (
+              <ExecuteCodeAction tool={sourceExecute()!} />
+            ) : undefined
+          }
+        />
       </Match>
       <Match when={props.tools.length > 1 && props.tools.every(loadsSkill)}>
         <SkillsItem tools={props.tools} />
@@ -395,7 +460,7 @@ function GroupItem(props: {
 }
 
 // A search in an opened group: what was searched, and how many matches it found.
-function SearchItem(props: { tool: SessionMessageAssistantTool }) {
+function SearchItem(props: { tool: SessionMessageAssistantTool; action?: JSX.Element }) {
   const i18n = useI18n()
   const trigger = createMemo(() => searchTrigger(props.tool, i18n))
 
@@ -426,6 +491,7 @@ function SearchItem(props: { tool: SessionMessageAssistantTool }) {
           </div>
         </div>
       </div>
+      <Show when={props.action}>{(action) => <span data-slot="basic-tool-action">{action()}</span>}</Show>
     </div>
   )
 }

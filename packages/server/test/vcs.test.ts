@@ -37,7 +37,8 @@ it.live(
       expect(location.status).toBe(200)
       const refreshed = yield* Effect.promise(() => location.json())
       expect(refreshed).toMatchObject({ project: { directory: tmp.path } })
-      expect(refreshed.project.id).not.toBe(original.project.id)
+      expect(refreshed.project.id).toBe(original.project.id)
+      expect(refreshed.project.id).not.toBe("global")
       const projects = yield* Effect.promise(() => server.fetch(new URL("/api/project", "http://opencode.local")))
       expect(yield* Effect.promise(() => projects.json())).toContainEqual(
         expect.objectContaining({ id: refreshed.project.id, vcs: "git" }),

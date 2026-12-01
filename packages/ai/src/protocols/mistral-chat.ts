@@ -12,7 +12,7 @@ import {
   ProviderInternalError,
   UnknownProviderError,
   Usage,
-  type FinishReasonDetails,
+  type FinishDetails,
   type LLMRequest,
   type MediaPart,
   type ToolCallPart,
@@ -400,7 +400,7 @@ export const fromRequest = Effect.fn("MistralChat.fromRequest")(function* (reque
     presence_penalty: request.presencePenalty,
     stop: request.stop,
     prompt_cache_key: ProviderShared.sendsPromptCacheKey(request)
-      ? (options.promptCacheKey ?? request.promptCacheKey)
+      ? (options.promptCacheKey ?? request.affinity)
       : undefined,
     safe_prompt: options.safePrompt,
     document_image_limit: options.documentImageLimit,
@@ -438,7 +438,7 @@ export interface ParserState {
   readonly active?: ActiveContent
   readonly nextContent: number
   readonly usage?: Usage
-  readonly finishReason?: FinishReasonDetails
+  readonly finish?: FinishDetails
 }
 
 const mapUsage = (usage: MistralEvent["usage"]): Usage | undefined => {
@@ -622,7 +622,7 @@ const appendTools = Effect.fnUntraced(function* (
       "Mistral Chat tool call delta is missing a name",
     )
     if (ToolStream.isError(result)) return yield* result
-    if (result.events.length > 0) state = { ...state, lifecycle: Lifecycle.stepStart(state.lifecycle, events) }
+    if (result.events.length > 0) state = { ...state, lifecycle: Lifecycle.start(state.lifecycle) }
     events.push(...result.events)
     const pendingTools = { ...state.pendingTools }
     delete pendingTools[key]
@@ -659,7 +659,7 @@ const step = Effect.fnUntraced(function* (state: ParserState, event: MistralEven
   }
   const events: LLMEvent[] = []
   const usage = mapUsage(event.usage) ?? state.usage
-  if (state.finishReason) {
+  if (state.finish) {
     if (hasLateContent(event))
       return yield* ProviderShared.eventError(
         ADAPTER,
@@ -673,21 +673,20 @@ const step = Effect.fnUntraced(function* (state: ParserState, event: MistralEven
   const withTools = yield* appendTools(withContent, events, choice?.delta?.tool_calls ?? [])
   if (!choice?.finish_reason) return [{ ...withTools, usage }, events] as const
 
-  const finishReason = {
-    normalized: mapFinishReason(choice.finish_reason),
+  const finish = {
+    reason: mapFinishReason(choice.finish_reason),
     raw: choice.finish_reason,
   }
-  if (finishReason.normalized === "error") {
+  if (finish.reason === "error") {
     const details = {
-      message: `Mistral Chat stopped with ${finishReason.raw}`,
+      message: `Mistral Chat stopped with ${finish.raw}`,
       body: ProviderShared.encodeJson(event),
     }
     return yield* new AIError({
-      reason:
-        finishReason.raw === "network_error" ? new ProviderInternalError(details) : new UnknownProviderError(details),
+      reason: finish.raw === "network_error" ? new ProviderInternalError(details) : new UnknownProviderError(details),
     })
   }
-  const incomplete = finishReason.normalized === "length" || finishReason.normalized === "content-filter"
+  const incomplete = finish.reason === "length" || finish.reason === "content-filter"
   if (!incomplete && Object.keys(withTools.pendingTools).length > 0)
     return yield* ProviderShared.eventError(
       ADAPTER,
@@ -704,14 +703,14 @@ const step = Effect.fnUntraced(function* (state: ParserState, event: MistralEven
       tools: finished?.tools ?? withTools.tools,
       completedTools: finished?.events ?? withTools.completedTools,
       usage,
-      finishReason,
+      finish,
     },
     events,
   ] as const
 })
 
 const finishEvents = Effect.fnUntraced(function* (state: ParserState) {
-  if (!state.finishReason)
+  if (!state.finish)
     return yield* new AIError({
       reason: new InvalidProviderOutputError({
         message: "Mistral Chat stream ended without finish_reason",
@@ -721,13 +720,13 @@ const finishEvents = Effect.fnUntraced(function* (state: ParserState) {
     })
   const events: LLMEvent[] = []
   const closed = closeActive(state, events)
-  const lifecycle = closed.completedTools.length > 0 ? Lifecycle.stepStart(closed.lifecycle, events) : closed.lifecycle
+  const lifecycle = closed.completedTools.length > 0 ? Lifecycle.start(closed.lifecycle) : closed.lifecycle
   events.push(...closed.completedTools)
   const reason =
-    state.finishReason.normalized === "stop" && closed.completedTools.some(LLMEvent.is.toolCall)
-      ? { ...state.finishReason, normalized: "tool-calls" as const }
-      : state.finishReason
-  Lifecycle.finish(lifecycle, events, { reason, usage: closed.usage })
+    state.finish.reason === "stop" && closed.completedTools.some(LLMEvent.is.toolCall)
+      ? "tool-calls"
+      : state.finish.reason
+  Lifecycle.finish(lifecycle, events, { ...state.finish, reason, usage: closed.usage })
   return events
 })
 
