@@ -99,6 +99,18 @@ const cases: Case[] = [
     ],
   },
   {
+    name: "Model → variant",
+    seen: "with the model before",
+    before: "Two separators: Switched to Claude Opus 5.5, then Switched variant to High",
+    notices: [model("model", opus, STORY_MODEL, 10), model("variant", { ...opus, variant: "high" }, opus, 11)],
+  },
+  {
+    name: "Model → back",
+    seen: "switched away and back",
+    before: "Two separators, though the model ends where it started",
+    notices: [model("model", opus, STORY_MODEL, 10), model("back", STORY_MODEL, opus, 11)],
+  },
+  {
     name: "Compaction failed",
     seen: "on its own",
     before: "Two separators and the error: Session compaction started, then Session compaction failed",
@@ -174,14 +186,24 @@ export const CompactionCompaction = {
   render: (args: Args) => <Review args={args} cases={[cases[5]!]} />,
 }
 
-export const CompactionFailed = {
+export const ModelVariant = {
   name: cases[6]!.name,
   render: (args: Args) => <Review args={args} cases={[cases[6]!]} />,
 }
 
-export const CompactionCancelled = {
+export const ModelBack = {
   name: cases[7]!.name,
   render: (args: Args) => <Review args={args} cases={[cases[7]!]} />,
+}
+
+export const CompactionFailed = {
+  name: cases[8]!.name,
+  render: (args: Args) => <Review args={args} cases={[cases[8]!]} />,
+}
+
+export const CompactionCancelled = {
+  name: cases[9]!.name,
+  render: (args: Args) => <Review args={args} cases={[cases[9]!]} />,
 }
 
 function Review(props: { args: Args; cases: Case[] }) {

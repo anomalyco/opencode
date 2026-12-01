@@ -462,7 +462,7 @@ describe("New timeline projection", () => {
 
       const result = projection
         .rows()
-        .flatMap((row) => (Predicate.isTagged(row, "Notice") ? [[row.messageID, row.alongside]] : []))
+        .flatMap((row) => (Predicate.isTagged(row, "Notice") ? [[row.messageID, row.alongside, row.from]] : []))
 
       dispose()
 
@@ -470,9 +470,55 @@ describe("New timeline projection", () => {
     })
 
     expect(notices).toEqual([
-      ["moved", undefined],
-      ["last", "again"],
+      ["moved", undefined, undefined],
+      ["last", "again", "model"],
     ])
+  })
+
+  test("a switch back to where the switches before one prompt started draws nothing", () => {
+    const first = { id: "first", providerID: "provider" }
+
+    const second = { id: "second", providerID: "provider" }
+
+    const notices = switchNotices([
+      { id: "model", type: "model-switched", model: second, previous: first, time: { created: 3 } },
+      { id: "back", type: "model-switched", model: first, previous: second, time: { created: 4 } },
+      {
+        id: "into",
+        type: "location-switched",
+        location: { directory: "/repo-worktree" },
+        previous: { location: { directory: "/repo" } },
+        time: { created: 5 },
+      },
+      {
+        id: "out",
+        type: "location-switched",
+        location: { directory: "/repo" },
+        previous: { location: { directory: "/repo-worktree" } },
+        time: { created: 6 },
+      },
+    ])
+
+    expect(notices).toEqual([])
+  })
+
+  test("a model switch replaced by a variant switch names the change since the first one", () => {
+    const first = { id: "first", providerID: "provider" }
+
+    const second = { id: "second", providerID: "provider" }
+
+    const notices = switchNotices([
+      { id: "model", type: "model-switched", model: second, previous: first, time: { created: 3 } },
+      {
+        id: "variant",
+        type: "model-switched",
+        model: { ...second, variant: "high" },
+        previous: second,
+        time: { created: 4 },
+      },
+    ])
+
+    expect(notices).toEqual([["variant", undefined, "model"]])
   })
 
   // The turn gap holds the gap above the prompt. Without it the notice would hold that gap, and give it up, on
@@ -509,6 +555,32 @@ describe("New timeline projection", () => {
     )
   })
 })
+
+// The notices a projection draws for switches made after a step, before the next prompt.
+function switchNotices(switches: SessionMessageInfo[]) {
+  const messages: SessionMessageInfo[] = [
+    { id: "user", type: "user", text: "Go", time: { created: 0 } },
+    step("step", 1, { time: { created: 1, completed: 2 } }),
+    ...switches,
+    { id: "next", type: "user", text: "Continue", time: { created: 10 } },
+  ]
+
+  return createRoot((dispose) => {
+    const projection = createNextTimelineProjection({
+      sessionMessages: () => messages,
+      status: () => ({ type: "idle" }),
+      timelineDetail: () => detailed,
+    })
+
+    const result = projection
+      .rows()
+      .flatMap((row) => (Predicate.isTagged(row, "Notice") ? [[row.messageID, row.alongside, row.from]] : []))
+
+    dispose()
+
+    return result
+  })
+}
 
 describe("workedDuration", () => {
   test("a turn the user did not start runs from the agent's first step to the end of the stopped one", () => {

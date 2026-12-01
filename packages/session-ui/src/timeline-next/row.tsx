@@ -867,7 +867,7 @@ export function createNextTimelineRowRenderer(input: {
     </div>
   )
 
-  function Notice(props: { messageID: string; alongside?: string; grouped?: boolean }) {
+  function Notice(props: { messageID: string; alongside?: string; from?: string; grouped?: boolean }) {
     const inset = () => (props.grouped ? "" : padding())
     const message = createMemo(() => input.projection.messageByID().get(props.messageID))
 
@@ -892,7 +892,8 @@ export function createNextTimelineRowRenderer(input: {
     })
 
     // Switching the agent or the model changes who answers next, so both draw as the same separator. Switching both
-    // before one prompt draws one, naming the agent and then the model the next turn runs with.
+    // before one prompt draws one, naming the agent and then the model the next turn runs with. After several model
+    // switches, the change is the one since the first of them.
     const switched = createMemo(() => {
       const messages = [message(), props.alongside ? input.projection.messageByID().get(props.alongside) : undefined]
       const agent = messages.find((value) => value?.type === "agent-switched")
@@ -915,18 +916,20 @@ export function createNextTimelineRowRenderer(input: {
           providerID: model.model.providerID,
           variant: model.model.variant,
         }
-      const variantOnly = model.previous?.providerID === model.model.providerID && model.previous.id === model.model.id
+      const start = props.from ? input.projection.messageByID().get(props.from) : model
+      const previous = start?.type === "model-switched" ? start.previous : undefined
+      const variantOnly = previous?.providerID === model.model.providerID && previous.id === model.model.id
       const variant = model.model.variant ?? "default"
 
       // A model's faster and slower speeds are models of their own ("gpt-5.5-fast"), so moving between them is a
       // change of speed.
-      const before = model.previous?.providerID === model.model.providerID && match?.models?.[model.previous.id]
+      const before = previous?.providerID === model.model.providerID && match?.models?.[previous.id]
 
       if (
         info &&
         before &&
         !variantOnly &&
-        (before.speed?.base ?? model.previous?.id) === (info.speed?.base ?? model.model.id)
+        (before.speed?.base ?? previous?.id) === (info.speed?.base ?? model.model.id)
       )
         return {
           lead: undefined,
@@ -1365,7 +1368,7 @@ export function createNextTimelineRowRenderer(input: {
 
       return (
         <Frame row={current()}>
-          <Notice messageID={current().messageID} alongside={current().alongside} />
+          <Notice messageID={current().messageID} alongside={current().alongside} from={current().from} />
         </Frame>
       )
     }
