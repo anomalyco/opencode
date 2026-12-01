@@ -2,7 +2,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test"
 import { seed, sessionHref, type SeedInput } from "../utils/app"
 import { browseFiles, openFileLauncher } from "../utils/side-panel"
 import { fixture, mockStressTimeline } from "../utils/session-fixture"
-import { fileNode } from "../utils/workspace"
+import { fileNode, mockWorkspace } from "../utils/workspace"
 
 // The source and target sessions; the child session is not a home row.
 const rows = 2
@@ -16,9 +16,7 @@ async function openStress(page: Page, extra: SeedInput = {}) {
 }
 
 for (const position of ["top", "bottom"] as const) {
-  test(`mobile session tabs switch views and work with ${position} navigation`, async ({
-    page,
-  }) => {
+  test(`mobile session tabs switch views and work with ${position} navigation`, async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await mockStressTimeline(page, { fileList: () => [] })
     await openStress(page, {
@@ -390,34 +388,87 @@ test.describe("touch", () => {
       const target = tabs.filter({ hasText: fixture.expected.targetTitle })
       const source = tabs.filter({ hasText: fixture.expected.sourceTitle })
       const targetBox = await target.boundingBox()
-      const sourceBox = await source.boundingBox()
+      const handle = page
+        .locator("[data-titlebar-tab-slot]")
+        .filter({ hasText: fixture.expected.sourceTitle })
+        .locator('[data-slot="tab-drag-handle"]')
+      const handleBox = await handle.boundingBox()
       expect(targetBox).not.toBeNull()
-      expect(sourceBox).not.toBeNull()
+      expect(handleBox).not.toBeNull()
 
-      await touchDrag(page, source, {
-        from: { x: sourceBox!.x + sourceBox!.width / 2, y: sourceBox!.y + sourceBox!.height / 2 },
+      await touchGesture(page, {
+        from: { x: handleBox!.x + handleBox!.width / 2, y: handleBox!.y + handleBox!.height / 2 },
         to: { x: targetBox!.x + targetBox!.width / 2, y: targetBox!.y + targetBox!.height / 2 },
       })
 
       await expect(tabs).toContainText([fixture.expected.targetTitle, fixture.expected.sourceTitle])
     })
 
-    test("dismisses a touch context menu by tapping outside", async ({ page }) => {
-      const drawer = page.locator('[data-slot="mobile-tabs-drawer"]')
-      const tab = drawer.locator('[data-slot="tab-link"]').filter({ hasText: fixture.expected.sourceTitle })
-      const homeBox = await drawer.getByRole("button", { name: "Home", exact: true }).boundingBox()
-      const box = await tab.boundingBox()
-      expect(homeBox).not.toBeNull()
-      expect(box).not.toBeNull()
-      const point = { x: box!.x + box!.width / 2, y: box!.y + box!.height / 2 }
-      const touch = { pointerType: "touch", pointerId: 1, isPrimary: true, clientX: point.x, clientY: point.y }
+    test("reorders session tabs from the drag handle with keyboard", async ({ page }) => {
+      const tabs = page.locator('[data-slot="vertical-tabs"] a')
+      const handle = page
+        .locator("[data-titlebar-tab-slot]")
+        .filter({ hasText: fixture.expected.sourceTitle })
+        .locator('[data-slot="tab-drag-handle"]')
 
-      await tab.dispatchEvent("pointerdown", touch)
+      await handle.focus()
+      await expect(handle).toBeFocused()
+      await page.keyboard.press("Space")
+      const drag = page.locator("[data-dnd-dragging]")
+      await expect(drag).toHaveCount(1)
+      const startY = (await drag.boundingBox())!.y
+      await page.keyboard.press("ArrowDown")
+      await expect.poll(async () => (await drag.boundingBox())?.y ?? 0).toBeGreaterThan(startY)
+      const nextY = (await drag.boundingBox())!.y
+      await page.keyboard.press("ArrowDown")
+      await expect.poll(async () => (await drag.boundingBox())?.y ?? 0).toBeGreaterThan(nextY)
+      await page.keyboard.press("Space")
+
+      await expect(tabs).toContainText([fixture.expected.targetTitle, fixture.expected.sourceTitle])
+    })
+
+    test("does not drag or open a menu from a touch hold on titles", async ({ page }) => {
+      const tabs = page.locator('[data-slot="vertical-tabs"] a')
+      const target = tabs.filter({ hasText: fixture.expected.targetTitle })
+      const source = tabs.filter({ hasText: fixture.expected.sourceTitle })
+      const targetBox = await target.boundingBox()
+      const sourceBox = await source.boundingBox()
+      expect(targetBox).not.toBeNull()
+      expect(sourceBox).not.toBeNull()
+
+      await touchGesture(
+        page,
+        {
+          from: { x: sourceBox!.x + sourceBox!.width / 2, y: sourceBox!.y + sourceBox!.height / 2 },
+          to: { x: targetBox!.x + targetBox!.width / 2, y: targetBox!.y + targetBox!.height / 2 },
+        },
+        { holdMs: 800 },
+      )
+
+      await expect(tabs).toContainText([fixture.expected.sourceTitle, fixture.expected.targetTitle])
+      await expect(page.getByRole("menu")).toHaveCount(0)
+    })
+
+    test("opens the tab menu from its settings button and dismisses it outside", async ({ page }) => {
+      const drawer = page.locator('[data-slot="mobile-tabs-drawer"]')
+      const row = page.locator("[data-titlebar-tab-slot]").filter({ hasText: fixture.expected.sourceTitle })
+      const settings = row.getByRole("button", { name: "Tab settings", exact: true })
+      const handle = row.locator('[data-slot="tab-drag-handle"]')
+      const close = row.getByRole("button", { name: "Close tab", exact: true })
+      const homeBox = await drawer.getByRole("button", { name: "Home", exact: true }).boundingBox()
+      const settingsBox = await settings.boundingBox()
+      const handleBox = await handle.boundingBox()
+      const closeBox = await close.boundingBox()
+      expect(homeBox).not.toBeNull()
+      expect(settingsBox).not.toBeNull()
+      expect(handleBox).not.toBeNull()
+      expect(closeBox).not.toBeNull()
+      expect(settingsBox!.x).toBeLessThan(handleBox!.x)
+      expect(handleBox!.x).toBeLessThan(closeBox!.x)
+
+      await settings.click()
       const rename = page.getByRole("menuitem", { name: "Rename", exact: true })
       await expect(rename).toBeVisible()
-      await expect(drawer).toBeVisible()
-      await tab.filter({ visible: true }).dispatchEvent("pointerup", touch)
-
       await page.touchscreen.tap(homeBox!.x + homeBox!.width / 2, homeBox!.y + homeBox!.height / 2)
       await expect(rename).toBeHidden()
       await expect(drawer).toBeVisible()
@@ -425,18 +476,151 @@ test.describe("touch", () => {
   })
 })
 
-async function touchDrag(
+test.describe("touch tab gestures", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+
+  for (const tabGroups of [false, true]) {
+    test(`swipes the session drawer without dragging tabs with tab groups ${tabGroups ? "enabled" : "disabled"}`, async ({
+      page,
+    }) => {
+      await seedTabGestures(page, tabGroups)
+      await page.getByRole("button", { name: "Tabs", exact: true }).click()
+      const drawer = page.locator('[data-slot="mobile-tabs-drawer"]')
+      const content = page.locator('[data-slot="mobile-drawer-content"]')
+      await expect
+        .poll(() => content.evaluate((element) => new DOMMatrixReadOnly(getComputedStyle(element).transform).m42))
+        .toBe(0)
+      await expect(content).not.toHaveAttribute("data-transitioning")
+
+      const scroller = page.locator('[data-slot="vertical-tabs-scroll"]')
+      await expect.poll(() => scroller.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true)
+      const links = drawer.locator('[data-slot="tab-link"]')
+      const order = await links.evaluateAll((items) => items.map((item) => item.getAttribute("href")))
+      const source = links.filter({ hasText: fixture.expected.sourceTitle })
+      const box = await source.boundingBox()
+      expect(box).not.toBeNull()
+      const from = { x: box!.x + box!.width / 2, y: box!.y + box!.height / 2 }
+
+      await touchSwipe(page, from, { x: from.x, y: from.y - 160 })
+
+      await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
+      await expect
+        .poll(() => links.evaluateAll((items) => items.map((item) => item.getAttribute("href"))))
+        .toEqual(order)
+      await expect(page).toHaveURL("/")
+    })
+  }
+
+  test("closes the tab settings menu when the session drawer scrolls", async ({ page }) => {
+    await seedTabGestures(page, false)
+    await page.getByRole("button", { name: "Tabs", exact: true }).click()
+    const drawer = page.locator('[data-slot="mobile-tabs-drawer"]')
+    const row = page.locator("[data-titlebar-tab-slot]").filter({ hasText: fixture.expected.sourceTitle })
+    await row.getByRole("button", { name: "Tab settings", exact: true }).click()
+    const menu = page.getByRole("menu")
+    await expect(menu.getByRole("menuitem", { name: "Rename", exact: true })).toBeVisible()
+
+    const scroller = page.locator('[data-slot="vertical-tabs-scroll"]')
+    await expect.poll(() => scroller.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true)
+    await scroller.evaluate((element) => {
+      element.scrollTop = 160
+    })
+
+    await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
+    await expect(menu).toBeHidden()
+    await expect(drawer).toBeVisible()
+  })
+
+  test("keeps the horizontal session strip scrollable without dragging tabs", async ({ page }) => {
+    await seedTabGestures(page, false)
+    await expect(page.getByRole("button", { name: "Tabs", exact: true })).toBeVisible()
+    await page.setViewportSize({ width: 820, height: 720 })
+    const scroller = page.locator('[data-slot="titlebar-tabs-scroll"]')
+    await expect.poll(() => scroller.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true)
+    const links = scroller.locator("[data-titlebar-tab-link]")
+    const order = await links.evaluateAll((items) => items.map((item) => item.getAttribute("href")))
+    const target = links.filter({ hasText: fixture.expected.targetTitle })
+    const box = await target.boundingBox()
+    expect(box).not.toBeNull()
+    const from = { x: box!.x + box!.width / 2, y: box!.y + box!.height / 2 }
+
+    await page.clock.install({ time: new Date("2026-12-01T00:00:00Z") })
+    const pointer = {
+      pointerType: "touch",
+      pointerId: 1,
+      isPrimary: true,
+      button: 0,
+      buttons: 1,
+      clientX: from.x,
+      clientY: from.y,
+    }
+    await target.dispatchEvent("pointerdown", pointer)
+    await page.clock.fastForward(300)
+    await target.dispatchEvent("pointermove", { ...pointer, clientX: from.x - 140 })
+    await target.dispatchEvent("pointerup", { ...pointer, buttons: 0 })
+    await page.clock.resume()
+
+    await expect(page).toHaveURL("/")
+    await expect.poll(() => links.evaluateAll((items) => items.map((item) => item.getAttribute("href")))).toEqual(order)
+    await page.mouse.move(from.x, from.y)
+    await page.mouse.wheel(160, 0)
+    await expect.poll(() => scroller.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0)
+  })
+})
+
+async function seedTabGestures(page: Page, tabGroups: boolean) {
+  await mockWorkspace(page, {
+    name: fixture.project.name,
+    directory: fixture.directory,
+    project: { id: fixture.project.id },
+    sessions: fixture.sessions.map((item) => ({ id: item.id, title: item.title })),
+    seed: {
+      tabs: [
+        fixture.sourceID,
+        fixture.targetID,
+        ...Array.from({ length: 24 }, (_, index) => ({
+          draft: `swipe-draft-${index}`,
+          directory: fixture.directory,
+        })),
+      ],
+      settings: { general: { tabGroups } },
+    },
+  })
+  await page.goto("/")
+}
+
+async function pausePageClock(page: Page) {
+  await page.clock.install({ time: new Date("2026-12-01T00:00:00Z") })
+  await page.clock.pauseAt(new Date("2026-12-01T00:00:01Z"))
+}
+
+async function touchSwipe(page: Page, from: { x: number; y: number }, to: { x: number; y: number }) {
+  await touchGesture(page, { from, to }, { cancel: true })
+}
+
+async function touchGesture(
   page: Page,
-  source: Locator,
   input: { from: { x: number; y: number }; to: { x: number; y: number } },
+  options: { holdMs?: number; cancel?: boolean } = {},
 ) {
+  // Freeze activation timers so the emulated gesture has deterministic timing.
+  await pausePageClock(page)
   const client = await page.context().newCDPSession(page)
   await client.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ ...input.from, id: 1 }] })
-  await client.send("Input.dispatchTouchEvent", {
-    type: "touchMove",
-    touchPoints: [{ x: (input.from.x + input.to.x) / 2, y: (input.from.y + input.to.y) / 2, id: 1 }],
-  })
-  await expect(source).toHaveCount(2)
-  await client.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ ...input.to, id: 1 }] })
-  await client.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] })
+  if (options.holdMs) await page.clock.fastForward(options.holdMs)
+  await page.clock.resume()
+  for (const step of [1, 2, 3, 4, 5, 6]) {
+    await client.send("Input.dispatchTouchEvent", {
+      type: "touchMove",
+      touchPoints: [
+        {
+          x: input.from.x + ((input.to.x - input.from.x) * step) / 6,
+          y: input.from.y + ((input.to.y - input.from.y) * step) / 6,
+          id: 1,
+        },
+      ],
+    })
+  }
+  await client.send("Input.dispatchTouchEvent", { type: options.cancel ? "touchCancel" : "touchEnd", touchPoints: [] })
+  await client.detach()
 }

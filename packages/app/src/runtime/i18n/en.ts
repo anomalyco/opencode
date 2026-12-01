@@ -870,6 +870,8 @@ export const dict = {
   "common.copied": "Copied",
 
   "titlebar.tabs": "Tabs",
+  "titlebar.tabSettings": "Tab settings",
+  "titlebar.dragTab": "Drag to reorder tab",
 
   "common.closeTab": "Close tab",
   "common.closeOtherTabs": "Close other tabs",
