@@ -2,12 +2,12 @@
   "generated_at": "2026-12-02",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "acfaff8f1565a600334bd61df1c6ed402e7bf4c1",
+  "upstream_head": "544ff79bf1f8ce5ab4d35986f2eade0c6cc59796",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "ed525fa4be",
-  "post_1114_commit_count": 1037,
-  "post_1114_in_ledger": 374,
+  "rune_desktop_head": "9f5130c484",
+  "post_1114_commit_count": 1038,
+  "post_1114_in_ledger": 375,
   "post_1114_skipped": 663,
   "post_1114_skipped_breakdown": {
     "test-only": 46,
@@ -18,9 +18,9 @@
     "server-core-ai-codemode-internal": 401
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 395,
+  "total_ledger_rows": 396,
   "status_counts": {
-    "have it": 290,
+    "have it": 291,
     "not applicable": 103,
     "differs on purpose": 1,
     "partly": 1,
@@ -10080,6 +10080,32 @@
       "size": "XS",
       "status": "not applicable",
       "status_evidence": "Not applicable to Rune desktop: standalone web Lab mockup page (execute-details-variants.lab.tsx + execute-details-variants.css only; 0 production session-ui/app files touched).",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-375",
+      "window": "post-1120",
+      "pr": 67565,
+      "sha": "544ff79bf1",
+      "title": "fix(app): stop remembering every @-mention session search result",
+      "merged": "2026-12-01",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/composer/model.ts"
+      ],
+      "summary": "Keeps @-mention session search results in a local searchedSessions map instead of calling data.session.remember for every result, remembering a searched session only when actually selected.",
+      "size": "XS",
+      "status": "have it",
+      "rune_files": [
+        "features/mentions/src/lib.rs",
+        "features/mentions/src/badge.rs",
+        "features/mentions/src/refs.rs"
+      ],
+      "status_evidence": "Already satisfied by construction in Rune: @-mention session search (features/mentions/src/lib.rs:503-509, 568-577) stores results strictly in local Mentions.found (upsert_sessions(&mut m.found, list)) and never pushes search results into App.sessions; mention_title (badge.rs:28), session_ref_of (refs.rs:56), and open_session_chip_menu (refs.rs:82) read local Mentions.found, and push_session_info runs only in open_mentioned (badge.rs:47-59) when a user opens an unloaded mentioned session. Awaiting independent hunk verification.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
