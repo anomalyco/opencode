@@ -723,6 +723,9 @@ pub(super) fn connect(s: &mut App, tx: &mut Tx) {
     // those back from 111 to 214 ms after the process started (a real server, each read 1-2 ms),
     // so a session waiting on a permission showed its dock that late.
     s.list_unlisted_worktrees();
+    if let Route::Session { id, server } = (*s.route).clone() && server == *crate::servers::runtime::active(s) {
+        s.ensure_session_worktrees(&id, false);
+    }
     // What the server lists now is kept for the next launch's first frame, after this frame
     // and the next ones have drawn it (`launch::saved_write`).
     s.launch.saved_write = super::SavedWrite::Owed { at: *s.clock + super::SAVED_WRITE_AFTER.as_secs_f64() };

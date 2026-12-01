@@ -202,11 +202,15 @@ pub fn parse_project(p: &Value) -> Option<Project> {
         let mut sandboxes: Vec<String> = items
             .iter()
             .filter_map(Value::as_str)
-            .filter(|s| !s.is_empty() && *s != dir)
+            .filter(|s| !s.is_empty() && !crate::path::same(crate::path::trim(s), crate::path::trim(&dir)))
             .map(str::to_owned)
             .collect();
         sandboxes.dedup();
-        set_project_sandboxes(&id, sandboxes);
+        // Official `sync.tsx:130-134`: wire project payloads carry empty `sandboxes: []` and
+        // supply worktrees via `/api/worktree`, so an empty array must not erase a loaded list.
+        if !sandboxes.is_empty() {
+            set_project_sandboxes(&id, sandboxes);
+        }
     }
     if !id.is_empty() {
         git_store().lock().unwrap_or_else(PoisonError::into_inner).insert(id.clone(), p["vcs"].as_str() == Some("git"));

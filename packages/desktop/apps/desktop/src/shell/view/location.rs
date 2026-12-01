@@ -68,23 +68,17 @@ pub fn trigger(s: &App, p: &Pal, project: Option<&opencode_kit::model::Project>,
     }
 }
 
-/// The worktree a session in `dir` runs in, by its folder's name: one of the project's sandboxes
-/// (its root left out) holding `dir` (`worktree()` in `SessionLocation`).
-pub fn worktree_name(project: Option<&opencode_kit::model::Project>, dir: &str) -> Option<String> {
+/// The worktree a session in `dir` runs in, by its folder's name: one of the project's worktrees
+/// (its root left out) holding `dir` (`worktree()` in `SessionLocation`,
+/// `packages/app/src/session/session-identity-header.tsx:140-147`).
+pub fn worktree_name(s: &App, project: Option<&opencode_kit::model::Project>, dir: &str) -> Option<String> {
     let project = project?;
-    // Windows' paths compare without case, as Desktop's `pathKey` does there.
-    let norm = |d: &str| {
-        let d = d.trim_end_matches(['/', '\\']).replace('\\', "/");
-        if cfg!(windows) { d.to_lowercase() } else { d }
-    };
-    let root = norm(&project.directory);
-    let dir = norm(dir);
-    opencode_kit::model::project_sandboxes(&project.id)
+    if project.id == "global" || opencode_kit::path::same(opencode_kit::path::trim(&project.directory), opencode_kit::path::trim(dir)) {
+        return None;
+    }
+    s.project_worktrees(&project.id, &project.directory)
         .into_iter()
-        .filter(|w| norm(w) != root)
-        .find(|w| {
-            let w = norm(w);
-            dir == w || dir.starts_with(&format!("{w}/"))
-        })
-        .map(|w| opencode_kit::path::basename(w.trim_end_matches(['/', '\\'])).to_owned())
+        .filter(|w| opencode_kit::path::contains(w, dir))
+        .max_by_key(|w| opencode_kit::path::trim(w).len())
+        .map(|w| opencode_kit::path::basename(&w).to_owned())
 }

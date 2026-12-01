@@ -6,10 +6,10 @@
 
 mod typeahead;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use opencode_kit::client::{Prompt, Request, Write};
-use opencode_kit::model::{Project, project_git, project_sandboxes};
+use opencode_kit::model::{Project, project_git, project_sandboxes, set_project_sandboxes};
 use opencode_kit::path;
 use opencode_search::query::{Highlight, HighlightEvent};
 use opencode_ui::focus::FocusExt as _;
@@ -78,7 +78,23 @@ pub struct NewWorktree {
     /// The existing worktree a draft of each project last ran in, where Cycle session location
     /// goes after New worktree (`state.existing` in `workspace/controller.ts`).
     existing: HashMap<String, String>,
+    /// `(server, project)` keys for which `POST /api/worktree/refresh` has already been requested.
+    refreshed: HashSet<String>,
     pub picker: BranchPicker,
+}
+
+impl NewWorktree {
+    pub fn is_listed(&self, project: &str) -> bool {
+        self.listed.contains_key(project)
+    }
+
+    pub fn mark_refreshed(&mut self, key: String) -> bool {
+        self.refreshed.insert(key)
+    }
+
+    pub fn forget_refreshed(&mut self, server_prefix: &str) {
+        self.refreshed.retain(|k| !k.starts_with(server_prefix));
+    }
 }
 
 /// Where the open draft's session starts, as `cycleNewSessionWorktree` steps through it.
@@ -327,6 +343,10 @@ pub fn list_unlisted_worktrees(host: &dyn NewWorktreeHost) {
 }
 
 pub fn worktrees_listed(host: &mut dyn NewWorktreeHost, project: String, directories: Vec<String>, managed: Vec<String>) {
+    // Match official `withWorktreeInventory` (`packages/app/src/workspaces/inventory.ts:17-27`):
+    // project metadata arrives without worktrees, so the loaded `/api/worktree` inventory supplies
+    // `project_sandboxes` for the session header, location card, and saved boot list.
+    set_project_sandboxes(&project, directories.clone());
     host.new_worktree_mut().managed.insert(project.clone(), managed);
     host.new_worktree_mut().listed.insert(project, directories);
     host.invalidate_session_search();

@@ -138,6 +138,7 @@ impl App {
                     crate::subagents::shells::list(self, &dir);
                     self.prefetch_review_vcs(&dir);
                 }
+                self.ensure_session_worktrees(id, false);
                 crate::subagents::jobs::list(self, id);
             }
             Source::Live { .. } => {}
@@ -150,6 +151,7 @@ impl App {
     /// once for all its windows (`App::apply_shared`).
     pub(crate) fn resync_shared(&mut self) {
         self.refresh_recent();
+        self.forget_refreshed_worktrees();
         crate::reconnect::request_active(self, true);
         let Source::Live { requests: Some(r), .. } = &*self.source else { return };
         r.send(Request::Sessions).ok();

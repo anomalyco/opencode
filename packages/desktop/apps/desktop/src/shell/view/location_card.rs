@@ -122,7 +122,7 @@ fn show(s: &mut App, info: &opencode_kit::model::SessionInfo, tx: &mut Tx) {
     let name = project.as_ref().map_or_else(|| crate::view::project_or_dir(None, &dir), |p| p.name.clone());
     let sid = info.id.clone();
     let git = project.as_ref().is_some_and(|p| opencode_kit::model::project_git(&p.id)) || s.location.branches.get(&dir_key).is_some_and(Option::is_some);
-    let worktree = super::location::worktree_name(project.as_ref(), &dir);
+    let worktree = super::location::worktree_name(s, project.as_ref(), &dir);
     let child = info.parent.is_some();
 
     let mut menu = Menu::new(name.clone()).width(320.0).card();

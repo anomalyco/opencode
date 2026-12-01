@@ -584,7 +584,7 @@ impl App {
         }
         changed |= done.info;
         // What the tab saved of its session (its folder) follows the move.
-        if ty == "session.moved" && done.info { self.note_tab_titles(); }
+        if ty == "session.moved" && done.info { self.note_tab_titles(); self.ensure_session_worktrees(&sid, true); }
         if matches!(ty, "session.archived" | "session.unarchived" | "session.deleted") { self.session_search.invalidate(); }
         if matches!(ty, "session.deleted" | "session.archived" | "session.unarchived" | "session.created" | "session.renamed" | "session.moved") {
             changed |= self.sync_home_project_sessions_event(&crate::servers::runtime::active(self).clone(), ty, data, &done.deleted);
@@ -680,6 +680,7 @@ impl App {
             crate::settings::pages::project_extensions::on_updated(self, loc);
         }
         changed |= crate::session::meta::flags::on_sse_event(self, ty, data);
+        if done.project { self.list_unlisted_worktrees(); }
         if done.project || done.renamed {
             self.session_search.invalidate();
             changed = true;
