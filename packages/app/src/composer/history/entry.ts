@@ -13,10 +13,7 @@ const MAX_HISTORY = 200
 
 export type PromptHistoryStoredEntry = PromptHistoryEntry
 
-/**
- * The entries a composer recalls: one session's, or every session's without `sessionID`. A prompt repeated in a row,
- * whichever sessions it was sent to, is recalled once.
- */
+/** A prompt repeated in a row is recalled once, whichever sessions it was sent to. */
 export function sessionHistoryEntries(entries: PromptHistoryStoredEntry[], sessionID: string | undefined) {
   const recalled = sessionID === undefined ? entries : entries.filter((entry) => entry.sessionID === sessionID)
 

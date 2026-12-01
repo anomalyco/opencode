@@ -107,8 +107,8 @@ function createComposerHistory(platform: Platform) {
   }
 }
 
-// Each change applies to a fresh read of storage. Reads and changes share one queue: a read started before an earlier
-// change applies would make that change's read stale, and the change would overwrite another window's entries.
+// Each change applies to a fresh read of storage, so it keeps entries other windows saved. Every read goes through the
+// queue: one started while a change waits would supersede that change's read.
 function changeQueue(init: Promise<string | null> | string | null, reload: () => Promise<void>) {
   let last: Promise<unknown> = Promise.resolve(init).catch(() => undefined)
 
