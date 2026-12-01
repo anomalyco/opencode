@@ -3,9 +3,9 @@
 export const legalHistory = {
   "/legal/privacy-policy": [
     {
-      sha: "d591799c62954cc7d95a211d5e36d016e7e17112",
+      sha: "0cbec1b75043bfeeb914c3de494bb734d4c6dc00",
       date: "2026-11-30",
-      subject: "docs(legal): cover signing in to AI providers from the app",
+      subject: "docs(legal): cover signing in to AI providers from the app (#67403)",
       effective: "Dec 1, 2026",
       first: false,
       added: [
@@ -29,8 +29,8 @@ export const legalHistory = {
       addedCount: 35,
       removedCount: 2,
       source:
-        "https://github.com/anomalyco/opencode/blob/d591799c62954cc7d95a211d5e36d016e7e17112/services/site/src/lib/legal/privacy-policy.ts",
-      diff: "https://github.com/anomalyco/opencode/commit/d591799c62954cc7d95a211d5e36d016e7e17112#diff-13f1bdb3583f198406200946a0d6bde1bc1f9271e4e629272db2023a211e2819",
+        "https://github.com/anomalyco/opencode/blob/0cbec1b75043bfeeb914c3de494bb734d4c6dc00/services/site/src/lib/legal/privacy-policy.ts",
+      diff: "https://github.com/anomalyco/opencode/commit/0cbec1b75043bfeeb914c3de494bb734d4c6dc00#diff-13f1bdb3583f198406200946a0d6bde1bc1f9271e4e629272db2023a211e2819",
     },
     {
       sha: "9e9b551e3a72b12b839ba3fe266a0db89c909602",
