@@ -77,7 +77,7 @@ export const onDone: (
   if (!tool) return [state, []] satisfies OpenResponses.StepResult
   const providerMetadata = OpenResponses.providerMetadata(state, { itemId: item.id })
   const events: LLMEvent[] = []
-  const lifecycle = Lifecycle.stepStart(state.lifecycle, events)
+  const lifecycle = Lifecycle.start(state.lifecycle)
   events.push(
     LLMEvent.toolCall({
       id: item.id,

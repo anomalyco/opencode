@@ -31,32 +31,32 @@ fn ticking(setup: &mut abi::Setup) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(luau)]
-const TICKING: &str = r#"local plugin = require("@opencode/plugin")
-return plugin.define(function(setup)
-    plugin.every(1000, function() end)
-    setup:surface({ name = "tick", place = { type = "route", name = "tick" } }, function(view)
-        if view.input.full then
-            return { type = "text", id = "root", spans = { { text = "ticking" } } }
-        end
-        return { type = "keep", key = "root" }
-    end)
-end)
+#[cfg(script)]
+const SCRIPT_TICKING: &str = r#"import { define, every } from "opencode:plugin"
+export default define((setup) => {
+  every(1000, () => {})
+  setup.surface({ name: "tick", place: { type: "route", name: "tick" } }, (view) => {
+    if (view.input.full) {
+      return { type: "text", id: "root", spans: [{ text: "ticking" }] }
+    }
+    return { type: "keep", key: "root" }
+  })
+})
 "#;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Carrier {
     InProcess,
-    #[cfg(luau)]
-    Luau,
+    #[cfg(script)]
+    Script,
 }
 
 #[test]
 fn a_ticking_plugin_that_changes_nothing_makes_no_frame() {
-    #[cfg_attr(not(luau), allow(unused_mut))]
+    #[cfg_attr(not(script), allow(unused_mut))]
     let mut carriers = vec![Carrier::InProcess];
-    #[cfg(luau)]
-    carriers.push(Carrier::Luau);
+    #[cfg(script)]
+    carriers.push(Carrier::Script);
     for carrier in carriers {
         ticks_without_frames(carrier);
     }
@@ -67,13 +67,13 @@ fn ticks_without_frames(carrier: Carrier) {
     let h = support::mount(80, 24, Deps { route: Route::Home, ..support::deps(Arc::new(support::empty())) });
     let host = opencode_tui::plugins::host::host(&h.tui);
     let definition = match carrier {
-        #[cfg(luau)]
-        Carrier::Luau => {
-            let sources = opencode_plugin::luau::Sources::from_files([
+        #[cfg(script)]
+        Carrier::Script => {
+            let sources = opencode_plugin::script::Sources::from_files([
                 ("plugin.toml", "id = \"test.tick\""),
-                ("init.luau", TICKING),
+                ("init.ts", SCRIPT_TICKING),
             ]);
-            opencode_plugin::luau::define(&sources, None).unwrap().0
+            opencode_plugin::script::define(&sources, None).unwrap().0
         }
         Carrier::InProcess => abi::Plugin { id: "test.tick", setup: ticking }.into(),
     };
@@ -164,49 +164,49 @@ fn every_of_a_mount(setup: &mut abi::Setup) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(luau)]
-const EVERY_OF_A_MOUNT: &str = r#"local plugin = require("@opencode/plugin")
-return plugin.define(function(setup)
-    setup:storageKey("ticks")
-    local layer = { scope = "global", keys = { { key = "x", name = "tick" } } }
-    setup:surface({ name = "tick", place = { type = "route", name = "tick" }, layers = { layer } },
-        function() return { type = "text", spans = { { text = "ticking" } } } end,
-        function(host, event)
-            if event.type == "key" and event.bind == "tick" then
-                plugin.every(50, function(host)
-                    local ticks = host:storageGet("ticks") or { n = 0 }
-                    host:storageSet("ticks", { n = ticks.n + 1 })
-                    host:fetch({ method = "GET", path = "/api/tick" })
-                    return true
-                end)
-                return "consume"
-            end
-            return "pass"
-        end)
-end)
+#[cfg(script)]
+const SCRIPT_EVERY_OF_A_MOUNT: &str = r#"import { define, every } from "opencode:plugin"
+export default define((setup) => {
+  setup.storageKey("ticks")
+  const layer = { scope: "global", keys: [{ key: "x", name: "tick" }] }
+  setup.surface({ name: "tick", place: { type: "route", name: "tick" }, layers: [layer] },
+    () => ({ type: "text", spans: [{ text: "ticking" }] }),
+    (host, event) => {
+      if (event.type === "key" && event.bind === "tick") {
+        every(50, async (host) => {
+          const ticks = host.storageGet("ticks") || { n: 0 }
+          host.storageSet("ticks", { n: ticks.n + 1 })
+          try { await host.fetch({ method: "GET", path: "/api/tick" }) } catch {}
+          return true
+        })
+        return "consume"
+      }
+      return "pass"
+    })
+})
 "#;
 
 #[test]
 fn an_every_a_mount_started_ends_with_that_mount() {
-    #[cfg_attr(not(luau), allow(unused_mut))]
+    #[cfg_attr(not(script), allow(unused_mut))]
     let mut carriers = vec![Carrier::InProcess];
-    #[cfg(luau)]
-    carriers.push(Carrier::Luau);
+    #[cfg(script)]
+    carriers.push(Carrier::Script);
     for carrier in carriers {
         MOUNT_TICKS.set(0);
         let h = support::mount(80, 24, Deps { route: Route::Home, ..support::deps(Arc::new(support::empty())) });
         let definition = match carrier {
-            #[cfg(luau)]
-            Carrier::Luau => {
-                let files = [("plugin.toml", "id = \"test.tick\""), ("init.luau", EVERY_OF_A_MOUNT)];
-                opencode_plugin::luau::define(&opencode_plugin::luau::Sources::from_files(files), None).unwrap().0
+            #[cfg(script)]
+            Carrier::Script => {
+                let files = [("plugin.toml", "id = \"test.tick\""), ("init.ts", SCRIPT_EVERY_OF_A_MOUNT)];
+                opencode_plugin::script::define(&opencode_plugin::script::Sources::from_files(files), None).unwrap().0
             }
             Carrier::InProcess => abi::Plugin { id: "test.tick", setup: every_of_a_mount }.into(),
         };
         opencode_tui::plugins::host::add(&h.tui, definition);
         let ticks = || match carrier {
-            #[cfg(luau)]
-            Carrier::Luau => opencode_plugin::Host::storage_read(&*h.tui, "plugin.test.tick.ticks")
+            #[cfg(script)]
+            Carrier::Script => opencode_plugin::Host::storage_read(&*h.tui, "plugin.test.tick.ticks")
                 .and_then(|json| serde_json::from_str::<serde_json::Value>(&json).ok())
                 .and_then(|ticks| ticks["n"].as_u64())
                 .map_or(0, |ticks| ticks as u32),

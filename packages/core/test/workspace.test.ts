@@ -569,10 +569,17 @@ const makeAlarmHarness = (
     readonly pollInterval?: Workspace.Options["pollInterval"]
     readonly create?: WorkspaceDriver.Interface["create"]
     readonly connect?: WorkspaceDriver.Interface["connect"]
+    readonly close?: Effect.Effect<void>
+    readonly suspendForIdle?: WorkspaceDriver.Interface["suspendForIdle"]
+    readonly destroy?: WorkspaceDriver.Interface["destroy"]
+    readonly onIdleScheduled?: Workspace.Options["onIdleScheduled"]
+    readonly onIdleCleared?: Workspace.Options["onIdleCleared"]
   } = {},
 ) => {
   const sharedDb = Database.configuredClient(sqliteLayer({ storage: makeDurableObjectStorage() }))
   const alarms: number[] = []
+  const cleared = { count: 0 }
+  const activeAlarm: { value: number | null } = { value: null }
   const suspended: Workspace.ID[] = []
   const bindings: WorkspaceDriver.Binding[] = []
   const state = { openCount: 0, closeCount: 0, failSuspend: false }
@@ -588,13 +595,15 @@ const makeAlarmHarness = (
           state.openCount += 1
           bindings.push(input.binding)
         }).pipe(Effect.andThen(options.connect ? options.connect(input) : Effect.succeed(memory))),
-        () => Effect.sync(() => void (state.closeCount += 1)),
+        () => Effect.sync(() => void (state.closeCount += 1)).pipe(Effect.andThen(options.close ?? Effect.void)),
       ),
     suspendForIdle: (input) =>
       state.failSuspend
         ? Effect.fail(new WorkspaceDriver.Error({ message: "provider timeout" }))
-        : Effect.sync(() => void suspended.push(input.workspaceID)),
-    destroy: () => Effect.void,
+        : Effect.sync(() => void suspended.push(input.workspaceID)).pipe(
+            Effect.andThen(options.suspendForIdle ? options.suspendForIdle(input) : Effect.void),
+          ),
+    destroy: (input) => (options.destroy ? options.destroy(input) : Effect.void),
   })
 
   const build = () =>
@@ -603,7 +612,24 @@ const makeAlarmHarness = (
         idleThreshold: "5 minutes",
         keepWarm: options.keepWarm ?? 0,
         pollInterval: options.pollInterval === undefined ? null : options.pollInterval,
-        onIdleScheduled: (atMs) => Effect.sync(() => void alarms.push(atMs)),
+        onIdleScheduled: (atMs) =>
+          (options.onIdleScheduled ? options.onIdleScheduled(atMs) : Effect.void).pipe(
+            Effect.andThen(
+              Effect.sync(() => {
+                alarms.push(atMs)
+                activeAlarm.value = atMs
+              }),
+            ),
+          ),
+        onIdleCleared: () =>
+          (options.onIdleCleared ? options.onIdleCleared() : Effect.void).pipe(
+            Effect.andThen(
+              Effect.sync(() => {
+                cleared.count += 1
+                activeAlarm.value = null
+              }),
+            ),
+          ),
       }),
       [
         Database.node.replace(sharedDb),
@@ -614,6 +640,8 @@ const makeAlarmHarness = (
 
   return {
     alarms,
+    cleared,
+    activeAlarm,
     suspended,
     bindings,
     state,
@@ -622,6 +650,100 @@ const makeAlarmHarness = (
       Workspace.Service.use(fn).pipe(Effect.provide(build())),
   }
 }
+
+bareIt.effect("re-provisions when a warm connection is destroyed and recreated before acquisition", () =>
+  Effect.gen(function* () {
+    const gate = yield* makeGate()
+    const harness = makeAlarmHarness({ keepWarm: "5 minutes", suspendForIdle: () => gate.wait })
+
+    yield* harness.run((workspace) =>
+      Effect.gen(function* () {
+        const id = yield* workspace.attach({ provider: "fake", binding: { name: "old" } })
+        const files = makeFiles(yield* workspace.connect(id))
+        yield* files.mkdir("/before-race")
+        yield* TestClock.adjust("6 minutes")
+
+        const idle = yield* workspace.suspendIdle().pipe(Effect.forkScoped({ startImmediately: true }))
+        yield* Deferred.await(gate.started)
+        const recreate = yield* workspace
+          .destroy(id)
+          .pipe(
+            Effect.andThen(workspace.create({ id, provider: "fake" })),
+            Effect.forkScoped({ startImmediately: true }),
+          )
+        // The idle driver still holds the lock and the warm connection is still cached.
+        expect(yield* workspace.connected(id)).toBe(true)
+
+        yield* Deferred.succeed(gate.release, undefined)
+        yield* Fiber.join(idle)
+        expect(yield* Fiber.join(recreate)).toBe(id)
+        yield* files.mkdir("/after-race")
+        expect(harness.bindings).toEqual([{ name: "old" }, { workspaceID: id, generation: 0 }])
+        expect(harness.counts()).toEqual({ openCount: 2, closeCount: 1 })
+      }),
+    )
+    expect(harness.counts()).toEqual({ openCount: 2, closeCount: 2 })
+  }),
+)
+
+bareIt.effect("returns NotFound when a warm connection is destroyed before acquisition", () =>
+  Effect.gen(function* () {
+    const gate = yield* makeGate()
+    const harness = makeAlarmHarness({ keepWarm: "5 minutes", suspendForIdle: () => gate.wait })
+
+    yield* harness.run((workspace) =>
+      Effect.gen(function* () {
+        const id = yield* workspace.attach({ provider: "fake", binding: { name: "deleted" } })
+        const files = makeFiles(yield* workspace.connect(id))
+        yield* files.mkdir("/before-delete")
+        yield* TestClock.adjust("6 minutes")
+
+        const idle = yield* workspace.suspendIdle().pipe(Effect.forkScoped({ startImmediately: true }))
+        yield* Deferred.await(gate.started)
+        const destroy = yield* workspace.destroy(id).pipe(Effect.forkScoped({ startImmediately: true }))
+        expect(yield* workspace.connected(id)).toBe(true)
+        const op = yield* files.mkdir("/after-delete").pipe(Effect.flip, Effect.forkScoped({ startImmediately: true }))
+
+        yield* Deferred.succeed(gate.release, undefined)
+        yield* Fiber.join(idle)
+        expect(yield* Fiber.join(destroy)).toEqual({ destroyed: true })
+        expect(yield* Fiber.join(op)).toEqual(
+          new Failed({ path: "/after-delete", cause: new Workspace.NotFound({ workspaceID: id }) }),
+        )
+        expect(yield* workspace.exists(id)).toBe(false)
+        expect(harness.counts()).toEqual({ openCount: 1, closeCount: 1 })
+      }),
+    )
+    expect(harness.counts()).toEqual({ openCount: 1, closeCount: 1 })
+  }),
+)
+
+bareIt.effect("keepWarm 0 serializes a new acquisition behind the last release without leaking scopes", () =>
+  Effect.gen(function* () {
+    const gate = yield* makeGate()
+    const harness = makeAlarmHarness({ close: gate.wait })
+
+    yield* harness.run((workspace) =>
+      Effect.gen(function* () {
+        const id = yield* workspace.attach({ provider: "fake", binding: { name: "closing" } })
+        const files = makeFiles(yield* workspace.connect(id))
+        const first = yield* files.mkdir("/first-close").pipe(Effect.forkScoped({ startImmediately: true }))
+        yield* Deferred.await(gate.started)
+
+        const second = yield* files.mkdir("/second-close").pipe(Effect.forkScoped({ startImmediately: true }))
+        expect(yield* workspace.connected(id)).toBe(false)
+        expect(harness.counts()).toEqual({ openCount: 1, closeCount: 1 })
+
+        yield* Deferred.succeed(gate.release, undefined)
+        yield* Fiber.join(first)
+        yield* Fiber.join(second)
+        expect(yield* workspace.connected(id)).toBe(false)
+        expect(harness.counts()).toEqual({ openCount: 2, closeCount: 2 })
+      }),
+    )
+    expect(harness.counts()).toEqual({ openCount: 2, closeCount: 2 })
+  }),
+)
 
 bareIt.effect("keepWarm 0 shares a connection across overlapping ops and closes immediately on last release", () =>
   Effect.gen(function* () {
@@ -825,4 +947,145 @@ bareIt.effect(
       expect(seedErrors).toHaveLength(3)
       expect(seedErrors.every((err) => err instanceof Identity.InvalidKey)).toBe(true)
     }),
+)
+
+bareIt.effect("serializes Workspace.create behind an in-flight destroy for the same ID", () =>
+  Effect.gen(function* () {
+    const gate = yield* makeGate()
+    const harness = makeAlarmHarness({ destroy: () => gate.wait })
+
+    yield* harness.run((workspace) =>
+      Effect.gen(function* () {
+        const id = yield* workspace.attach({ provider: "fake", binding: { name: "dying" } })
+        const destroying = yield* workspace.destroy(id).pipe(Effect.forkScoped({ startImmediately: true }))
+        yield* Deferred.await(gate.started)
+
+        const creating = yield* workspace
+          .create({ id, provider: "fake" })
+          .pipe(Effect.forkScoped({ startImmediately: true }))
+        // Create must wait on the per-ID lock instead of reading the dying row before destroy deletes it.
+        expect(creating.pollUnsafe()).toBeUndefined()
+
+        yield* Deferred.succeed(gate.release, undefined)
+        expect(yield* Fiber.join(destroying)).toEqual({ destroyed: true })
+        expect(yield* Fiber.join(creating)).toBe(id)
+        expect(yield* workspace.exists(id)).toBe(true)
+      }),
+    )
+  }),
+)
+
+bareIt.effect("clears the external idle alarm when no pending deadlines remain and skips cold-boot clears", () =>
+  Effect.gen(function* () {
+    const harness = makeAlarmHarness()
+
+    yield* harness.run((workspace) =>
+      Effect.gen(function* () {
+        // Cold boot with zero pending deadlines does not call onIdleCleared needlessly.
+        expect(harness.cleared.count).toBe(0)
+
+        const id = yield* workspace.attach({ provider: "fake", binding: { name: "only" } })
+        yield* makeFiles(yield* workspace.connect(id)).mkdir("/armed")
+        expect(harness.alarms).toHaveLength(1)
+        expect(harness.cleared.count).toBe(0)
+
+        // Destroying the last workspace clears the stale alarm.
+        yield* workspace.destroy(id)
+        expect(harness.cleared.count).toBe(1)
+
+        // Re-arming and then suspending idle also clears the alarm once pending deadlines empty.
+        const second = yield* workspace.attach({ provider: "fake", binding: { name: "second" } })
+        yield* makeFiles(yield* workspace.connect(second)).mkdir("/armed-2")
+        yield* TestClock.adjust("6 minutes")
+        expect(yield* workspace.suspendIdle()).toEqual([second])
+        expect(harness.cleared.count).toBe(2)
+      }),
+    )
+  }),
+)
+
+bareIt.effect("evicts the cached warm connection when suspendForIdle fails", () =>
+  Effect.gen(function* () {
+    const harness = makeAlarmHarness({ keepWarm: "5 minutes" })
+
+    yield* harness.run((workspace) =>
+      Effect.gen(function* () {
+        const id = yield* workspace.attach({ provider: "fake", binding: { name: "flaky" } })
+        yield* makeFiles(yield* workspace.connect(id)).mkdir("/warm")
+        expect(yield* workspace.connected(id)).toBe(true)
+        expect(harness.counts()).toEqual({ openCount: 1, closeCount: 0 })
+
+        yield* TestClock.adjust("6 minutes")
+        harness.state.failSuspend = true
+        expect(yield* workspace.suspendIdle()).toEqual([])
+        // The broken/half-suspended connection must be evicted and its scope closed.
+        expect(yield* workspace.connected(id)).toBe(false)
+        expect(harness.counts()).toEqual({ openCount: 1, closeCount: 1 })
+      }),
+    )
+  }),
+)
+
+bareIt.effect("serializes idle alarm updates so a concurrent destroy cannot wipe another workspace's alarm", () =>
+  Effect.gen(function* () {
+    const gate = yield* makeGate()
+    const harness = makeAlarmHarness({ onIdleCleared: () => gate.wait })
+
+    yield* harness.run((workspace) =>
+      Effect.gen(function* () {
+        const first = yield* workspace.attach({ provider: "fake", binding: { name: "first" } })
+        const second = yield* workspace.attach({ provider: "fake", binding: { name: "second" } })
+
+        yield* makeFiles(yield* workspace.connect(first)).mkdir("/first")
+        expect(harness.activeAlarm.value).toBe(5 * 60 * 1000)
+
+        yield* TestClock.adjust("1 minute")
+        const destroying = yield* workspace.destroy(first).pipe(Effect.forkScoped({ startImmediately: true }))
+        yield* Deferred.await(gate.started)
+
+        // While destroy(first) is inside onIdleCleared, connecting second must wait for the clear to finish
+        // and then arm second's deadline so destroy cannot wipe it out of order.
+        const connecting = yield* makeFiles(yield* workspace.connect(second))
+          .mkdir("/second")
+          .pipe(Effect.forkScoped({ startImmediately: true }))
+        expect(connecting.pollUnsafe()).toBeUndefined()
+
+        yield* Deferred.succeed(gate.release, undefined)
+        expect(yield* Fiber.join(destroying)).toEqual({ destroyed: true })
+        yield* Fiber.join(connecting)
+        expect(harness.cleared.count).toBe(1)
+        expect(harness.activeAlarm.value).toBe(6 * 60 * 1000)
+        expect(harness.alarms.at(-1)).toBe(6 * 60 * 1000)
+      }),
+    )
+  }),
+)
+
+bareIt.effect("schedules suspend-failure backoff from the failure timestamp rather than the pass start time", () =>
+  Effect.gen(function* () {
+    const gate = yield* makeGate()
+    const harness = makeAlarmHarness({
+      suspendForIdle: () =>
+        gate.wait.pipe(Effect.andThen(Effect.fail(new WorkspaceDriver.Error({ message: "slow timeout" })))),
+    })
+
+    yield* harness.run((workspace) =>
+      Effect.gen(function* () {
+        const id = yield* workspace.attach({ provider: "fake", binding: { name: "slow-fail" } })
+        yield* makeFiles(yield* workspace.connect(id)).mkdir("/slow")
+        expect(harness.activeAlarm.value).toBe(5 * 60 * 1000)
+
+        yield* TestClock.adjust("6 minutes")
+        const pass = yield* workspace.suspendIdle().pipe(Effect.forkScoped({ startImmediately: true }))
+        yield* Deferred.await(gate.started)
+
+        // Advance beyond idleThreshold (5m) while suspendForIdle is hanging so start + 5m (11m) is already in the past.
+        yield* TestClock.adjust("10 minutes")
+        yield* Deferred.succeed(gate.release, undefined)
+        expect(yield* Fiber.join(pass)).toEqual([])
+        // Backoff must be based on failure time (16m + 5m = 21m), not pass start time (6m + 5m = 11m).
+        expect(harness.activeAlarm.value).toBe(21 * 60 * 1000)
+      }),
+    )
+  }),
 )

@@ -14,7 +14,7 @@ import {
   ProviderInternalError,
   UnknownProviderError,
   Usage,
-  type FinishReasonDetails,
+  type FinishDetails,
   type AssistantMessage,
   type CacheHint,
   type LLMRequest,
@@ -366,7 +366,7 @@ export interface ParserState {
   readonly pendingTools: Partial<Record<number, PendingToolDelta>>
   readonly toolCallEvents: ReadonlyArray<LLMEvent>
   readonly usage?: Usage
-  readonly finishReason?: FinishReasonDetails
+  readonly finish?: FinishDetails
   readonly lifecycle: Lifecycle.State
   readonly reasoningField?: string
   /** A scalar reasoning field (`reasoning_content`, ...) has carried text in this stream. */
@@ -433,7 +433,7 @@ const lowerToolChoice = (
   toolChoice: NonNullable<LLMRequest["toolChoice"]>,
   custom: ReadonlyMap<string, OpenAIFreeform.Custom>,
 ) =>
-  ProviderShared.matchToolChoice("OpenAI Chat", toolChoice, {
+  ProviderShared.matchToolChoice(toolChoice, {
     auto: () => "auto" as const,
     none: () => "none" as const,
     required: () => "required" as const,
@@ -854,7 +854,7 @@ const lowerOptions = (request: LLMRequest, supportsStore: boolean, hasActiveTool
   // the key where compatibility explicitly allows it. Header-based affinity
   // (x-session-affinity, x-grok-conv-id, ...) is unaffected.
   const cacheKey =
-    (request.model.capabilities?.promptCacheKey ?? false) ? ProviderShared.promptCacheKey(request) : undefined
+    (ProviderShared.acceptsAffinity(request.model) ?? false) ? ProviderShared.promptCacheKey(request) : undefined
   return {
     ...(supportsStore ? { store: options.store ?? false } : {}),
     ...(cacheKey ? { prompt_cache_key: cacheKey } : {}),
@@ -903,7 +903,7 @@ export const fromRequest = Effect.fn("OpenAIChat.fromRequest")(function* (
           ? []
           : undefined
         : definitions.map((tool) => lowerTool(tool, lowering, supportsStrictMode, custom.get(tool.name))),
-    tool_choice: hasActiveTools && request.toolChoice ? yield* lowerToolChoice(request.toolChoice, custom) : undefined,
+    tool_choice: hasActiveTools && request.toolChoice ? lowerToolChoice(request.toolChoice, custom) : undefined,
     stream: true as const,
     ...((request.model.capabilities?.streamUsage ?? true) ? { stream_options: { include_usage: true } } : {}),
     ...(zaiToolStream && hasActiveTools ? { tool_stream: true } : {}),
@@ -950,8 +950,12 @@ const mapFinishReason = Effect.fnUntraced(function* (event: OpenAIChatEvent, rea
     case "end":
       return "stop" as const
     case "length":
+    // Z.AI stops with this when the prompt plus the generated output fill the context window.
+    case "model_context_window_exceeded":
       return "length" as const
     case "content_filter":
+    // Z.AI ends a response its safety review blocked with "sensitive".
+    case "sensitive":
       return "content-filter" as const
     case "function_call":
     case "tool_calls":
@@ -1141,20 +1145,20 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
       mapUsage(choice?.usage, state.providerMetadataKey, event) ??
       state.usage
     const rawFinishReason = choice?.finish_reason
-    const finishReason = rawFinishReason
+    const finish = rawFinishReason
       ? {
-          normalized: yield* mapFinishReason(event, rawFinishReason),
+          reason: yield* mapFinishReason(event, rawFinishReason),
           raw: choice?.native_finish_reason ?? rawFinishReason,
           ...(rawFinishReason === "content_filter"
             ? {
-                category: ProviderShared.contentFilterCategory(
+                detail: ProviderShared.contentFilterCategory(
                   choice?.delta?.copilot_annotations,
                   choice?.content_filter_results,
                 ),
               }
             : {}),
         }
-      : state.finishReason
+      : state.finish
     const delta = choice?.delta
     const toolDeltas = delta?.tool_calls ?? []
     let tools = state.tools
@@ -1167,7 +1171,7 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
 
     const reasoning = reasoningDelta(delta, state.reasoningField)
     if (
-      state.finishReason !== undefined &&
+      state.finish !== undefined &&
       toolDeltas.some(
         (tool) =>
           Boolean(tool.id) ||
@@ -1268,17 +1272,12 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
           }),
         })
       tools = result.tools
-      if (result.events.length) lifecycle = Lifecycle.stepStart(lifecycle, events)
+      if (result.events.length) lifecycle = Lifecycle.start(lifecycle)
       events.push(...result.events)
     }
 
-    const incompleteTools = finishReason?.normalized === "content-filter" || finishReason?.normalized === "length"
-    if (
-      finishReason !== undefined &&
-      !incompleteTools &&
-      state.finishReason === undefined &&
-      Object.keys(pendingTools).length
-    )
+    const incompleteTools = finish?.reason === "content-filter" || finish?.reason === "length"
+    if (finish !== undefined && !incompleteTools && state.finish === undefined && Object.keys(pendingTools).length)
       return yield* ProviderShared.eventError(
         ADAPTER,
         "OpenAI Chat tool call delta is missing id or name",
@@ -1287,10 +1286,7 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
 
     // Filtering or truncation terminates the response without confirming pending tool calls.
     const finished =
-      finishReason !== undefined &&
-      !incompleteTools &&
-      state.finishReason === undefined &&
-      Object.keys(tools).length > 0
+      finish !== undefined && !incompleteTools && state.finish === undefined && Object.keys(tools).length > 0
         ? yield* finishTools(state, tools, customCalls)
         : undefined
 
@@ -1303,7 +1299,7 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
         pendingTools,
         toolCallEvents: finished?.events ?? state.toolCallEvents,
         usage,
-        finishReason: state.finishReason ?? finishReason,
+        finish: state.finish ?? finish,
         lifecycle,
         reasoningField,
         reasoningTextObserved,
@@ -1331,7 +1327,7 @@ const finishTools = Effect.fnUntraced(function* (
 })
 
 export const finishEvents = Effect.fnUntraced(function* (state: ParserState) {
-  if (state.finishReason === undefined && state.requireFinishReason)
+  if (state.finish === undefined && state.requireFinishReason)
     return yield* new AIError({
       reason: new InvalidProviderOutputError({
         message: "OpenAI Chat stream ended without finish_reason",
@@ -1341,17 +1337,13 @@ export const finishEvents = Effect.fnUntraced(function* (state: ParserState) {
     })
   const events: LLMEvent[] = []
   const toolCallEvents =
-    state.finishReason === undefined && Object.keys(state.tools).length > 0
+    state.finish === undefined && Object.keys(state.tools).length > 0
       ? (yield* finishTools(state, state.tools, state.customCalls)).events
       : state.toolCallEvents
   const hasToolCalls = toolCallEvents.length > 0
-  const reason = state.finishReason
-    ? {
-        ...state.finishReason,
-        normalized:
-          state.finishReason.normalized === "stop" && hasToolCalls ? "tool-calls" : state.finishReason.normalized,
-      }
-    : { normalized: hasToolCalls ? ("tool-calls" as const) : ("stop" as const) }
+  const finish = state.finish
+    ? { ...state.finish, reason: state.finish.reason === "stop" && hasToolCalls ? "tool-calls" : state.finish.reason }
+    : { reason: hasToolCalls ? ("tool-calls" as const) : ("stop" as const) }
   // Snapshot details at publish time so the emitted event never observes later
   // mutation of the accumulated `reasoningDetails` array.
   const metadata = reasoningMetadata(
@@ -1370,9 +1362,9 @@ export const finishEvents = Effect.fnUntraced(function* (state: ParserState) {
         )
       : state.lifecycle
   const ended = Lifecycle.reasoningEnd(started, events, "reasoning-0", metadata)
-  const lifecycle = toolCallEvents.length ? Lifecycle.stepStart(ended, events) : ended
+  const lifecycle = toolCallEvents.length ? Lifecycle.start(ended) : ended
   events.push(...toolCallEvents)
-  Lifecycle.finish(lifecycle, events, { reason, usage: state.usage })
+  Lifecycle.finish(lifecycle, events, { ...finish, usage: state.usage })
   return events
 })
 

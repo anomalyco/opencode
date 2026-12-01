@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
-import { isContextOverflow, isContextOverflowFailure, isRetryable } from "../src/effect.js"
+import { isContextOverflow, isRetryable } from "../src/effect.js"
 import { AIError, HttpContext, RateLimitError, TransportError } from "../src/schema/index.js"
-import { classifyProviderFailure, providerErrorMessage } from "../src/provider-error.js"
+import { classifyProviderFailure, isContextOverflowMessage, providerErrorMessage } from "../src/provider-error.js"
 
 describe("provider error classification", () => {
   test("classifies provider token limit messages as context overflow", () => {
@@ -21,11 +21,26 @@ describe("provider error classification", () => {
       "Prompt exceeds max length",
       "The input is too long for the selected model.",
       "This text request is too large for the model's configured input limit.",
+      "[400003] Input tokens exceed the model context limit.",
+      "The number of input tokens exceeds the model's context limit.",
       // LiteLLM's own check, before it calls the model.
       "litellm.ContextWindowExceededError: litellm.BadRequestError: litellm._pre_call_checks: Context Window exceeded for given call. No models have context window large enough for this call.",
     ]
 
-    expect(messages.every(isContextOverflow)).toBe(true)
+    expect(messages.every(isContextOverflowMessage)).toBe(true)
+  })
+
+  test("classifies Tencent's 400003 passed through OpenCode Go as context overflow", () => {
+    const go = {
+      error: {
+        type: "server_error",
+        message: "Upstream request failed: [400003] Input tokens exceed the model context limit.",
+      },
+    }
+
+    expect(
+      classifyProviderFailure({ message: go.error.message, status: 400, rawBody: JSON.stringify(go) }),
+    ).toMatchObject({ _tag: "InvalidRequest", classification: "context-overflow" })
   })
 
   test("classifies Anthropic request_too_large as recoverable overflow", () => {
@@ -35,7 +50,7 @@ describe("provider error classification", () => {
         status: 400,
       }),
     ).toMatchObject({ _tag: "InvalidRequest", classification: "context-overflow" })
-    expect(isContextOverflow("413 status code (no body)")).toBe(true)
+    expect(isContextOverflowMessage("413 status code (no body)")).toBe(true)
   })
 
   test("classifies generic request size failures separately from context overflow", () => {
@@ -56,7 +71,7 @@ describe("provider error classification", () => {
       "Too many requests. Please slow down.",
     ]
 
-    expect(messages.some(isContextOverflow)).toBe(false)
+    expect(messages.some(isContextOverflowMessage)).toBe(false)
   })
 
   test("classifies V1 plain-text rate limit fallbacks", () => {
@@ -465,13 +480,13 @@ describe("provider error classification", () => {
         }),
       })
       expect(error.reason._tag).toBe("RateLimit")
-      expect(isContextOverflowFailure(error)).toBe(false)
+      expect(isContextOverflow(error)).toBe(false)
       expect(isRetryable(error)).toBe(true)
     }
-    expect(isContextOverflow("Too many tokens, please wait before trying again.")).toBe(false)
-    expect(isContextOverflow("Too many tokens per day, please wait before trying again.")).toBe(false)
+    expect(isContextOverflowMessage("Too many tokens, please wait before trying again.")).toBe(false)
+    expect(isContextOverflowMessage("Too many tokens per day, please wait before trying again.")).toBe(false)
     // Plain overflow phrasing without the throttle cue still compacts.
-    expect(isContextOverflow("Too many tokens")).toBe(true)
+    expect(isContextOverflowMessage("Too many tokens")).toBe(true)
   })
 
   test("classifies 429 throttles as retryable rate limits, not context overflow", () => {
@@ -513,7 +528,7 @@ describe("provider error classification", () => {
       for (const message of ["Token limit exceeded", "Too many tokens, please try again later"]) {
         const error = new AIError({ reason: classifyProviderFailure({ ...input, message }) })
         expect(error.reason._tag).toBe("RateLimit")
-        expect(isContextOverflowFailure(error)).toBe(false)
+        expect(isContextOverflow(error)).toBe(false)
         expect(isRetryable(error)).toBe(true)
       }
     }
@@ -788,6 +803,24 @@ describe("AIError getters", () => {
     expect(invalidRequest.reason._tag).toBe("InvalidRequest")
     expect([rateLimit.isRetryable, invalidRequest.isRetryable, transport.isRetryable]).toEqual([true, false, true])
     expect([rateLimit, invalidRequest, transport].map(isRetryable)).toEqual([true, false, true])
+  })
+
+  test("retryHint applies to failed responses, not streams that drop after a successful one", () => {
+    const failure = (status: number, hint: string) =>
+      new AIError({
+        reason: new TransportError({
+          message: "Connection lost while reading the response: ECONNRESET",
+          transport: "http",
+          operation: "read",
+          code: "ECONNRESET",
+          http: new HttpContext({ url: "https://api.test/v1", status, headers: { "x-should-retry": hint } }),
+        }),
+      })
+
+    expect([failure(500, "false").retryHint, failure(500, "true").retryHint]).toEqual([false, true])
+    expect([failure(200, "false").retryHint, failure(200, "true").retryHint]).toEqual([undefined, undefined])
+    expect(failure(500, "false").isRetryable).toBe(false)
+    expect(failure(200, "false").isRetryable).toBe(true)
   })
 
   test("retryAfterMs", () => {

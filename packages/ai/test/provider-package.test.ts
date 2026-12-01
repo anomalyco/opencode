@@ -29,7 +29,7 @@ describe("provider package entrypoints", () => {
       expect(model.route.endpoint.baseURL).toBe(
         `https://llm-fixture.eu-central-1.maas.aliyuncs.com/${index === 2 ? "apps/anthropic/v1" : "compatible-mode/v1"}`,
       )
-      expect(model.options?.headers).toEqual(settings.headers)
+      expect(model.options?.http?.headers).toEqual(settings.headers)
       expect(model.options?.http?.body).toEqual(settings.body)
     })
   })
@@ -53,7 +53,7 @@ describe("provider package entrypoints", () => {
       expect(selected.provider).toBe("moonshotai")
       expect(selected.route.id).toBe(routes[index])
       expect(selected.route.endpoint.baseURL).toBe(settings.baseURL)
-      expect(selected.options?.headers).toEqual(settings.headers)
+      expect(selected.options?.http?.headers).toEqual(settings.headers)
       expect(selected.options?.http?.body).toEqual(settings.body)
     })
   })
@@ -91,7 +91,7 @@ describe("provider package entrypoints", () => {
       expect(selected.route.id).toBe(`${provider}-responses`)
       expect(selected.route.protocol).toBe(protocol)
       expect(selected.route.endpoint).toMatchObject({ baseURL, path: "/responses" })
-      expect(selected.options?.headers).toEqual(settings.headers)
+      expect(selected.options?.http?.headers).toEqual(settings.headers)
       expect(selected.options?.http?.body).toEqual(settings.body)
       expect(selected.options?.providerOptions).toEqual({
         reasoningEffort: "low",
@@ -118,7 +118,7 @@ describe("provider package entrypoints", () => {
       const selected = module.model("command-a-03-2025", settings)
       expect(selected.provider).toBe("cohere")
       expect([selected.route.id, selected.route.endpoint.baseURL]).toEqual(routes[index])
-      expect(selected.options?.headers).toEqual(settings.headers)
+      expect(selected.options?.http?.headers).toEqual(settings.headers)
       expect(selected.options?.http?.body).toEqual(settings.body)
     })
   })
@@ -142,7 +142,7 @@ describe("provider package entrypoints", () => {
       expect(selected.provider).toBe("minimax")
       expect(selected.route.id).toBe(routes[index])
       expect(selected.route.endpoint.baseURL).toBe(settings.baseURL)
-      expect(selected.options?.headers).toEqual(settings.headers)
+      expect(selected.options?.http?.headers).toEqual(settings.headers)
       expect(selected.options?.http?.body).toEqual(settings.body)
     })
   })
@@ -175,7 +175,7 @@ describe("provider package entrypoints", () => {
       expect(selected.provider).toBe(index < 2 ? "zai" : "zai-coding-plan")
       expect(selected.route.id).toBe(routes[index])
       expect(selected.route.endpoint.baseURL).toBe(settings.baseURL)
-      expect(selected.options?.headers).toEqual(settings.headers)
+      expect(selected.options?.http?.headers).toEqual(settings.headers)
       expect(selected.options?.http?.body).toEqual(settings.body)
     })
   })
@@ -194,7 +194,7 @@ describe("provider package entrypoints", () => {
     expect(deepinfra.route.id).toBe("deepinfra-chat")
     expect(deepinfra.route.endpoint.baseURL).toBe("https://provider.example.test/v1/openai")
     expect(deepinfra.options?.providerOptions).toEqual({ reasoningEffort: "high" })
-    expect(deepinfra.options?.headers).toEqual(settings.headers)
+    expect(deepinfra.options?.http?.headers).toEqual(settings.headers)
     expect(deepinfra.options?.http?.body).toEqual(settings.body)
   })
 
@@ -213,7 +213,7 @@ describe("provider package entrypoints", () => {
       })
       expect(selected.provider).toBe(provider.id)
       expect(selected.route.endpoint.baseURL).toBe(provider.baseURL({ accountId: "account" }))
-      expect(selected.options?.headers).toMatchObject({ "x-application": "opencode" })
+      expect(selected.options?.http?.headers).toMatchObject({ "x-application": "opencode" })
       expect(selected.options?.http?.body).toEqual({ custom: true })
       expect(selected.options?.providerOptions).toEqual({ reasoningEffort: "high" })
     }
@@ -239,7 +239,7 @@ describe("provider package entrypoints", () => {
 
     for (const selected of [openrouter, xai]) {
       expect(selected.route.endpoint.baseURL).toBe(settings.baseURL)
-      expect(selected.options?.headers).toEqual(settings.headers)
+      expect(selected.options?.http?.headers).toEqual(settings.headers)
       expect(selected.options?.http?.body).toEqual(settings.body)
     }
     expect(openrouter.options?.providerOptions).toEqual({ usage: true })
@@ -256,7 +256,7 @@ describe("provider package entrypoints", () => {
     })
 
     expect(selected.route.id).toBe("openai-responses")
-    expect(selected.options?.headers).toEqual({ "x-application": "opencode" })
+    expect(selected.options?.http?.headers).toEqual({ "x-application": "opencode" })
     expect(selected.options?.http?.body).toEqual({ service_tier: "priority" })
   })
 
@@ -278,7 +278,7 @@ describe("provider package entrypoints", () => {
       baseURL: "https://responses.example.test/v1",
       path: "/responses",
     })
-    expect(selected.options?.headers).toEqual({ "x-application": "opencode" })
+    expect(selected.options?.http?.headers).toEqual({ "x-application": "opencode" })
     expect(selected.options?.http?.body).toEqual({ service_tier: "priority" })
     expect(selected.options?.providerOptions).toEqual({
       reasoningEffort: "low",
@@ -311,7 +311,7 @@ describe("provider package entrypoints", () => {
         body: {},
       }).toString(),
     ).toBe("https://messages.example.test/v1/messages")
-    expect(selected.options?.headers).toEqual({ "x-application": "opencode" })
+    expect(selected.options?.http?.headers).toEqual({ "x-application": "opencode" })
     expect(selected.options?.http?.body).toEqual({ metadata: { user_id: "user_1" } })
     expect(selected.options?.providerOptions).toEqual({ effort: "low" })
   })
@@ -362,7 +362,7 @@ describe("provider package entrypoints", () => {
       project: "proj_123",
     })
 
-    expect(selected.options?.headers).toMatchObject({
+    expect(selected.options?.http?.headers).toMatchObject({
       "OpenAI-Organization": "org_123",
       "OpenAI-Project": "proj_123",
     })
@@ -385,7 +385,7 @@ describe("provider package entrypoints", () => {
     expect(Azure.model("deployment", settings).route.id).toBe("azure-openai-responses")
     expect(responses.route.id).toBe("azure-openai-responses")
     expect(responses.route.endpoint.baseURL).toBe("https://opencode-test.openai.azure.com/openai/v1")
-    expect(responses.options?.headers).toEqual({ "x-application": "opencode" })
+    expect(responses.options?.http?.headers).toEqual({ "x-application": "opencode" })
     expect(responses.options?.http?.body).toEqual({ service_tier: "priority" })
     expect(chat.route.id).toBe("azure-openai-chat")
   })
@@ -424,7 +424,7 @@ describe("provider package entrypoints", () => {
 
     expect(selected.route.id).toBe("gemini")
     expect(selected.route.endpoint.baseURL).toBe("https://generativelanguage.test/v1beta")
-    expect(selected.options?.headers).toEqual({ "x-application": "opencode" })
+    expect(selected.options?.http?.headers).toEqual({ "x-application": "opencode" })
     expect(selected.options?.http?.body).toEqual({ safetySettings: [] })
     expect(selected.options?.providerOptions).toEqual({ thinkingConfig: { thinkingBudget: 1_024 } })
     const interactions = GoogleInteractions.model("gemini-3.8-flash", {
@@ -468,7 +468,7 @@ describe("provider package entrypoints", () => {
     expect(gemini.route.id).toBe("google-vertex-gemini")
     expect(gemini.route.protocol).toBe("gemini")
     expect(gemini.route.endpoint.baseURL).toBe("https://aiplatform.googleapis.com/v1/publishers/google")
-    expect(gemini.options?.headers).toEqual({ "x-application": "opencode" })
+    expect(gemini.options?.http?.headers).toEqual({ "x-application": "opencode" })
     expect(gemini.options?.http?.body).toEqual({ safetySettings: [] })
     expect(
       GoogleVertex.model("gemini-3.5-flash", {
@@ -518,7 +518,7 @@ describe("provider package entrypoints", () => {
       path: "/interactions",
       query: { alt: "sse" },
     })
-    expect(selected.options?.headers).toEqual({ "x-application": "opencode" })
+    expect(selected.options?.http?.headers).toEqual({ "x-application": "opencode" })
     expect(selected.options?.http?.body).toEqual({ generation_config: { temperature: 0.5 } })
     expect(selected.options?.providerOptions).toEqual({ thinkingLevel: "low", store: false })
   })

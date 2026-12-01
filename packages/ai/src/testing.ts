@@ -13,7 +13,7 @@ import {
   LLMEvent,
   CompactionResponse,
   CompactionCheckpointResponse,
-  type FinishReasonDetails,
+  type FinishDetails,
   type AIError,
   type LLMRequest,
   type ProviderMetadata,
@@ -57,28 +57,16 @@ export interface LayerOptions {
 }
 
 export const complete = (
-  options: {
-    readonly reason: FinishReasonDetails
+  options: FinishDetails & {
     readonly usage?: UsageInput
     readonly providerMetadata?: ProviderMetadata
   },
   ...events: readonly LLMEvent[]
-) => [
-  LLMEvent.stepStart({ index: 0 }),
-  ...events,
-  LLMEvent.stepFinish({
-    index: 0,
-    reason: options.reason,
-    usage: options.usage,
-    providerMetadata: options.providerMetadata,
-  }),
-  LLMEvent.finish({ reason: options.reason, providerMetadata: options.providerMetadata }),
-]
+) => [...events, LLMEvent.finish(options)]
 
-export const stop = (...events: readonly LLMEvent[]) => complete({ reason: { normalized: "stop" } }, ...events)
+export const stop = (...events: readonly LLMEvent[]) => complete({ reason: "stop" }, ...events)
 
-export const toolCalls = (...events: readonly LLMEvent[]) =>
-  complete({ reason: { normalized: "tool-calls" } }, ...events)
+export const toolCalls = (...events: readonly LLMEvent[]) => complete({ reason: "tool-calls" }, ...events)
 
 const textEvents = (value: string, id: string) => [
   LLMEvent.textStart({ id }),
@@ -89,10 +77,7 @@ const textEvents = (value: string, id: string) => [
 export const text = (value: string, id: string) => stop(...textEvents(value, id))
 
 export const textWithUsage = (value: string, id: string, inputTokens: number) =>
-  complete(
-    { reason: { normalized: "stop" }, usage: { inputTokens, nonCachedInputTokens: inputTokens } },
-    ...textEvents(value, id),
-  )
+  complete({ reason: "stop", usage: { inputTokens, nonCachedInputTokens: inputTokens } }, ...textEvents(value, id))
 
 export const toolCall = (id: string, name: string, input: unknown) => toolCalls(LLMEvent.toolCall({ id, name, input }))
 
