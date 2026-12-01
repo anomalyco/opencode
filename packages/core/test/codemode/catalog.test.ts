@@ -370,6 +370,36 @@ describe("CodeModeInstructions.update", () => {
     expect(update([echo], [{ ...echo, pinned: true }])).toBeUndefined()
   })
 
+  test("uses the summary selection for new namespaces without adding signatures or a search hint", () => {
+    const stable = entry("stable.keep", "Keep")
+    const added = Array.from({ length: 5 }, (_, index) => entry(`browser.tool${index}`, `Tool ${index}`))
+    const current = [stable, ...added]
+    const summary = CodeModeCatalog.summarize({ tools: current }, { budget: 0 })
+    expect(summary.namespaces.every((namespace) => namespace.entries.length === 0)).toBe(true)
+
+    const text = update([stable], current, 0)
+    expect(text).toBe(
+      ["The Code Mode tool catalog has changed.", "New tools are available:\n- browser (5 tools, none shown)"].join(
+        "\n\n",
+      ),
+    )
+  })
+
+  test("includes pinned entries for new namespaces beyond the update budget", () => {
+    const stable = entry("stable.keep", "Keep")
+    const pinned = entry(
+      "notes.pinned",
+      "Pinned",
+      `tools.notes.pinned({\n  ${"long".repeat(2_000)}: string,\n}): Promise<string>`,
+      true,
+    )
+
+    const text = update([stable], [stable, pinned], 0)
+    expect(text).toContain("- notes (1 tool)")
+    expect(text).toContain(`  - ${pinned.signature} // Pinned`)
+    expect(text).not.toContain("none shown")
+  })
+
   test("shows a new tool's signature even when the catalog would not", () => {
     const alpha = Array.from({ length: 10 }, (_, index) => entry(`alpha.tool${index}`, `Tool ${index}`))
     expect(update(alpha, [...alpha, entry("alpha.tool10", "Tool 10")], 0)).toContain(
