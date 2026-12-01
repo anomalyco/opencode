@@ -1,3 +1,4 @@
+import { Session } from "@opencode/schema/session"
 import { Tool } from "@opencode/schema/tool"
 import type { Rpc } from "@opencode/schema/rpc"
 import type { OpenCodeEvent } from "@opencode/client"
@@ -423,6 +424,13 @@ export function fromPromise(plugin: Plugin) {
                 register(
                   host.experimental.push.hook(name, (event) => Effect.promise(() => Promise.resolve(callback(event)))),
                 ),
+              send: (notification) =>
+                run(
+                  Schema.decodeUnknownEffect(Session.ID)(notification.sessionID).pipe(
+                    Effect.flatMap((sessionID) => host.experimental.push.send({ ...notification, sessionID })),
+                  ),
+                ),
+              clear: (ids) => run(host.experimental.push.clear(ids)),
             },
           },
           generate: {

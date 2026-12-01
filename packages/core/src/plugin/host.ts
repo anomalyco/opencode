@@ -6,7 +6,7 @@ import { EventManifest } from "@opencode/schema/event-manifest"
 import type { Event } from "@opencode/schema/event"
 import { ServerConfig } from "@opencode/schema/mcp"
 import { App } from "../app.js"
-import { Effect, Schema, Stream } from "effect"
+import { Clock, Effect, Schema, Stream } from "effect"
 import { Agent } from "../agent.js"
 import { Artifact } from "../artifact.js"
 import { AISDK } from "../aisdk.js"
@@ -26,6 +26,8 @@ import { Session } from "../session.js"
 import { InstructionEntry } from "../session/instruction-entry.js"
 import { PersistentPty } from "../persistent-pty.js"
 import { Provider } from "../provider.js"
+import { PushList } from "../push/list.js"
+import { PushSender } from "../push/sender.js"
 import { Reference } from "../reference.js"
 import { Rpc } from "../rpc.js"
 import { AbsolutePath, type DeepMutable } from "../schema.js"
@@ -77,6 +79,8 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interfa
   const generateText = (input: Generate.TextInput) => generate.text(input).pipe(Effect.map((text) => ({ text })))
   const permission = yield* Permission.Service
   const hooks = yield* PluginHooks.Service
+  const pushList = yield* PushList.Service
+  const pushSender = yield* PushSender.Service
   const sessions = yield* Session.Service
   const instructionEntries = yield* InstructionEntry.Service
   const persistentPty = yield* PersistentPty.Service
@@ -335,6 +339,24 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interfa
       },
       push: {
         hook: (name, callback) => hooks.register("push", name, callback),
+        send: Effect.fn(function* (input) {
+          const session = yield* sessions.get(input.sessionID)
+          if (!(yield* pushList.hasDevices())) return
+          const event = yield* hooks.trigger("push", "send", {
+            id: input.id,
+            type: "plugin",
+            sessionID: session.id,
+            directory: session.location.directory,
+            time: yield* Clock.currentTimeMillis,
+            title: input.title ?? (session.title || "OpenCode"),
+            body: input.body,
+            data: {},
+            attention: input.attention ?? false,
+            skip: false,
+          })
+          if (!event.skip) yield* pushSender.send(event)
+        }),
+        clear: (ids) => Clock.currentTimeMillis.pipe(Effect.flatMap((time) => pushSender.clear(ids, time))),
       },
     },
     generate: {
@@ -681,6 +703,8 @@ export const requirements = LayerNode.group([
   InstructionEntry.node,
   PersistentPty.node,
   LocationServiceMap.node,
+  PushList.node,
+  PushSender.node,
 ])
 
 export function storage(kv: KV.Interface, pluginID: string): Plugin.Context["storage"] {
