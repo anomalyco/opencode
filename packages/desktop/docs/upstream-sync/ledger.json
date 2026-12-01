@@ -2,29 +2,29 @@
   "generated_at": "2026-12-01",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "c88c81ce9c5e29fa47288dcdc61f66b96b863ee2",
+  "upstream_head": "e2ffc9ea76f246f289aa5ace73da99d6e28d86bf",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "f8c0b72ebf",
-  "post_1114_commit_count": 1010,
-  "post_1114_in_ledger": 363,
-  "post_1114_skipped": 647,
+  "rune_desktop_head": "bf4d34091f",
+  "post_1114_commit_count": 1012,
+  "post_1114_in_ledger": 364,
+  "post_1114_skipped": 648,
   "post_1114_skipped_breakdown": {
     "test-only": 45,
     "ci-bench-deps": 36,
     "docs-site-data": 114,
     "tui-only": 36,
-    "cli-acp-only": 24,
+    "cli-acp-only": 25,
     "server-core-ai-codemode-internal": 392
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 384,
+  "total_ledger_rows": 385,
   "status_counts": {
     "have it": 282,
     "not applicable": 100,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 0
+    "missing": 1
   },
   "rows": [
     {
@@ -9770,6 +9770,47 @@
       "risks": "none",
       "workstream": "UPSTREAM",
       "rune_pr": "#1956"
+    },
+    {
+      "id": "UP-364",
+      "window": "post-1120",
+      "pr": 67447,
+      "sha": "3df2df7160",
+      "title": "feat(core): Sign in with Google to use your Google AI Ultra plan",
+      "merged": "2026-12-01",
+      "packages": [
+        "core",
+        "app",
+        "ui",
+        "tui",
+        "cli-rs",
+        "client",
+        "protocol",
+        "schema"
+      ],
+      "main_files": [
+        "packages/app/src/providers/catalog/order.ts",
+        "packages/app/src/providers/connect/controller.ts",
+        "packages/app/src/providers/connect/dialog-machine.ts",
+        "packages/ui/src/assets/icons/provider/google-ai-plan.svg",
+        "packages/ui/src/components/provider-icons/sprite.svg"
+      ],
+      "summary": "Adds google-ai-plan to popularProviders after opencode, adds the google-ai-plan Gemini star provider icon, and auto-selects gemini-2.5-pro (high variant) and closes the Connect dialog right after Google AI Ultra plan sign-in.",
+      "size": "S",
+      "status": "missing",
+      "rune_files": [
+        "crates/opencode-ui/src/provider_mark.rs",
+        "crates/opencode-ui/src/widgets.rs",
+        "crates/session-view/src/pickers/host.rs",
+        "features/connect/src/{dialog,lib,run,ui,view}.rs",
+        "features/settings/src/pages/{models,providers}.rs",
+        "apps/desktop/src/dialogs/connect.rs"
+      ],
+      "status_evidence": "Open PR #1967 ports the app/ui portion of opencode#67447 (google-ai-plan icon, POPULAR order across pickers/connect/settings, and signInDefaults auto-select of gemini-2.5-pro + high variant); awaiting CI and merge.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM",
+      "open_pr_note": "open PR #1967"
     }
   ],
   "browser_security_review": {
