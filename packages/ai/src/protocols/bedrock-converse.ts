@@ -281,7 +281,7 @@ const textWithCache = (
 }
 
 const lowerToolChoice = (toolChoice: NonNullable<LLMRequest["toolChoice"]>) =>
-  ProviderShared.matchToolChoice("Bedrock Converse", toolChoice, {
+  ProviderShared.matchToolChoice(toolChoice, {
     auto: () => ({ auto: {} }) as const,
     none: () => undefined,
     required: () => ({ any: {} }) as const,
@@ -559,7 +559,7 @@ const applyThinkingBindingDefault = (request: LLMRequest, thinking: Readonly<Rec
 }
 
 const fromRequest = Effect.fn("BedrockConverse.fromRequest")(function* (request: LLMRequest) {
-  const toolChoice = request.toolChoice ? yield* lowerToolChoice(request.toolChoice) : undefined
+  const toolChoice = request.toolChoice ? lowerToolChoice(request.toolChoice) : undefined
   const definitions = ProviderShared.flattenTools(request.tools)
   const options = yield* decodeOptions(request.providerOptions ?? {})
   const maxTokens =

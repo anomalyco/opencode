@@ -535,29 +535,25 @@ export const ToolEntry: Schema.Codec<ToolEntry> & {
   },
 )
 
-export class ToolChoice extends Schema.Class<ToolChoice>("LLM.ToolChoice")({
-  type: Schema.Literals(["auto", "none", "required", "tool"]),
-  name: Schema.optional(Schema.String),
-  disableParallelToolUse: Schema.optional(Schema.Boolean),
-}) {}
+const disableParallelToolUse = Schema.optional(Schema.Boolean)
+
+const toolChoiceSchema = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("auto"), disableParallelToolUse }),
+  Schema.Struct({ type: Schema.Literal("none"), disableParallelToolUse }),
+  Schema.Struct({ type: Schema.Literal("required"), disableParallelToolUse }),
+  Schema.Struct({ type: Schema.Literal("tool"), name: Schema.String, disableParallelToolUse }),
+]).pipe(Schema.toTaggedUnion("type"), Schema.annotate({ identifier: "LLM.ToolChoice" }))
+
+/** How the model may use tools: a mode (`auto`, `none`, `required`) or one tool forced by name. */
+export type ToolChoice = typeof toolChoiceSchema.Type
 
 export namespace ToolChoice {
   export type Mode = Exclude<ToolChoice["type"], "tool">
-  export type Input = ToolChoice | ConstructorParameters<typeof ToolChoice>[0] | ToolDefinition | string
-
-  const isMode = (value: string): value is Mode => value === "auto" || value === "none" || value === "required"
-
-  /** Select a specific named tool. */
-  export const named = (value: string) => new ToolChoice({ type: "tool", name: value })
-
-  /** Normalize ergonomic tool-choice inputs into the canonical `ToolChoice` class. */
-  export const make = (input: Input) => {
-    if (input instanceof ToolChoice) return input
-    if (input instanceof ToolDefinition) return named(input.name)
-    if (typeof input === "string") return isMode(input) ? new ToolChoice({ type: input }) : named(input)
-    return new ToolChoice(input)
-  }
+  /** What a request's `toolChoice` takes: a mode, or `{ type: "tool", name }` to force one of the request's tools. */
+  export type Input = Mode | ToolChoice
 }
+
+export const ToolChoice: Schema.Codec<ToolChoice> = toolChoiceSchema
 
 /**
  * A normalized text request, the plain object `ai.request(...)` returns. Edit it with a spread, such as

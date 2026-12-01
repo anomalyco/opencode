@@ -267,7 +267,7 @@ const lowerTool = (tool: ToolDefinition) => ({
 })
 
 const lowerToolConfig = (toolChoice: NonNullable<LLMRequest["toolChoice"]>) =>
-  ProviderShared.matchToolChoice("Gemini", toolChoice, {
+  ProviderShared.matchToolChoice(toolChoice, {
     auto: () => ({ functionCallingConfig: { mode: "AUTO" as const } }),
     none: () => ({ functionCallingConfig: { mode: "NONE" as const } }),
     required: () => ({ functionCallingConfig: { mode: "ANY" as const } }),
@@ -467,7 +467,7 @@ const fromRequest = Effect.fn("Gemini.fromRequest")(function* (request: LLMReque
           },
         ]
       : undefined,
-    toolConfig: hasTools && request.toolChoice ? yield* lowerToolConfig(request.toolChoice) : undefined,
+    toolConfig: hasTools && request.toolChoice ? lowerToolConfig(request.toolChoice) : undefined,
     generationConfig: Object.values(generationConfig).some((value) => value !== undefined)
       ? generationConfig
       : undefined,

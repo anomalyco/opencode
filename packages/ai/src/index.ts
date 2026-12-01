@@ -23,6 +23,7 @@ import {
   type CompactionCheckpointResponse,
   type CompactionResponse,
   type LLMEvent,
+  type ToolChoice,
 } from "./schema/index.js"
 import type {
   LoopObjectEvent,
@@ -32,6 +33,7 @@ import type {
   OutputType,
   LLMLoopInput,
   LLMRequestInput,
+  RequestTools,
 } from "./llm.js"
 import { Speech, type SpeechModel, type SpeechRequest, type SpeechRequestInput } from "./speech.js"
 import {
@@ -42,6 +44,7 @@ import {
 } from "./transcription.js"
 import { ToolFailure, build } from "./tool.js"
 import type {
+  ExecutableTool,
   NoExecute,
   ToolExecuteContext,
   ToolInput,
@@ -140,14 +143,20 @@ export const make = (options: Options = {}) => {
       ),
     )
 
-  function generate<const Model extends LanguageModel, S extends OutputSchema>(
-    input: LLMRequestInput<Model> & { readonly schema: S },
+  function generate<
+    const Model extends LanguageModel,
+    S extends OutputSchema,
+    Tools extends RequestTools = RequestTools,
+    const Choice extends ToolChoice.Input = ToolChoice.Input,
+  >(
+    input: LLMRequestInput<Model, Tools, Choice> & { readonly schema: S },
     options?: PromiseOptions<StreamOptions>,
   ): Promise<ObjectResponse<OutputType<S>>>
-  function generate<const Model extends LanguageModel>(
-    input: LLMRequestInput<Model>,
-    options?: PromiseOptions<StreamOptions>,
-  ): Promise<TextResponse>
+  function generate<
+    const Model extends LanguageModel,
+    Tools extends RequestTools = RequestTools,
+    const Choice extends ToolChoice.Input = ToolChoice.Input,
+  >(input: LLMRequestInput<Model, Tools, Choice>, options?: PromiseOptions<StreamOptions>): Promise<TextResponse>
   // `run` and `iterate` apply `middleware` around the whole call, so the LLM call gets none of its own.
   function generate(
     input: LLMRequestInput & { readonly schema?: OutputSchema },
@@ -156,14 +165,20 @@ export const make = (options: Options = {}) => {
     return run(LLM.generate(input, { ...options, http: undefined }), options)
   }
 
-  function stream<const Model extends LanguageModel, S extends OutputSchema>(
-    input: LLMRequestInput<Model> & { readonly schema: S },
+  function stream<
+    const Model extends LanguageModel,
+    S extends OutputSchema,
+    Tools extends RequestTools = RequestTools,
+    const Choice extends ToolChoice.Input = ToolChoice.Input,
+  >(
+    input: LLMRequestInput<Model, Tools, Choice> & { readonly schema: S },
     options?: PromiseOptions<StreamOptions>,
   ): AsyncIterable<ObjectEvent<OutputType<S>>>
-  function stream<const Model extends LanguageModel>(
-    input: LLMRequestInput<Model>,
-    options?: PromiseOptions<StreamOptions>,
-  ): AsyncIterable<LLMEvent>
+  function stream<
+    const Model extends LanguageModel,
+    Tools extends RequestTools = RequestTools,
+    const Choice extends ToolChoice.Input = ToolChoice.Input,
+  >(input: LLMRequestInput<Model, Tools, Choice>, options?: PromiseOptions<StreamOptions>): AsyncIterable<LLMEvent>
   function stream(
     input: LLMRequestInput & { readonly schema?: OutputSchema },
     options?: PromiseOptions<StreamOptions>,
@@ -171,14 +186,20 @@ export const make = (options: Options = {}) => {
     return iterate(LLM.stream(input, { ...options, http: undefined }), options)
   }
 
-  function loop<const Model extends LanguageModel, S extends OutputSchema>(
-    input: LLMLoopInput<Model> & { readonly schema: S },
+  function loop<
+    const Model extends LanguageModel,
+    S extends OutputSchema,
+    Tools extends ReadonlyArray<ExecutableTool> = ReadonlyArray<ExecutableTool>,
+    const Choice extends ToolChoice.Input = ToolChoice.Input,
+  >(
+    input: LLMLoopInput<Model, Tools, Choice> & { readonly schema: S },
     options?: PromiseOptions<StreamOptions>,
   ): AsyncIterable<LoopObjectEvent<OutputType<S>>>
-  function loop<const Model extends LanguageModel>(
-    input: LLMLoopInput<Model>,
-    options?: PromiseOptions<StreamOptions>,
-  ): AsyncIterable<LLMEvent>
+  function loop<
+    const Model extends LanguageModel,
+    Tools extends ReadonlyArray<ExecutableTool> = ReadonlyArray<ExecutableTool>,
+    const Choice extends ToolChoice.Input = ToolChoice.Input,
+  >(input: LLMLoopInput<Model, Tools, Choice>, options?: PromiseOptions<StreamOptions>): AsyncIterable<LLMEvent>
   function loop(input: LLMLoopInput & { readonly schema?: OutputSchema }, options?: PromiseOptions<StreamOptions>) {
     return iterate(LLM.loop(input, { ...options, http: undefined }), options)
   }
@@ -264,11 +285,22 @@ export const make = (options: Options = {}) => {
     request: LLM.request,
     generate,
     /** Run one model call and return the text of its answer. */
-    text: <const Model extends LanguageModel>(input: LLMRequestInput<Model>, options?: PromiseOptions<StreamOptions>) =>
-      run(LLM.text(input, { ...options, http: undefined }), options),
+    text: <
+      const Model extends LanguageModel,
+      Tools extends RequestTools = RequestTools,
+      const Choice extends ToolChoice.Input = ToolChoice.Input,
+    >(
+      input: LLMRequestInput<Model, Tools, Choice>,
+      options?: PromiseOptions<StreamOptions>,
+    ) => run(LLM.text(input, { ...options, http: undefined }), options),
     /** Run one model call that must answer with `schema`, and return the decoded value. */
-    object: <const Model extends LanguageModel, S extends OutputSchema>(
-      input: LLMRequestInput<Model> & { readonly schema: S },
+    object: <
+      const Model extends LanguageModel,
+      S extends OutputSchema,
+      Tools extends RequestTools = RequestTools,
+      const Choice extends ToolChoice.Input = ToolChoice.Input,
+    >(
+      input: LLMRequestInput<Model, Tools, Choice> & { readonly schema: S },
       options?: PromiseOptions<StreamOptions>,
     ): Promise<OutputType<S>> => run(LLM.object(input, { ...options, http: undefined }), options),
     stream,
@@ -422,11 +454,13 @@ export const tool = <
   Input extends ToolInput = typeof Schema.Unknown,
   Success extends ToolOutputSchema = typeof Schema.Unknown,
   Result extends ToolOutputValue<Success> | PromiseLike<ToolOutputValue<Success>> | NoExecute = NoExecute,
+  const Name extends string = string,
 >(
   config: ToolOptions<
     Input,
     Success,
-    (input: ToolInputType<Input>, context: Partial<ToolExecuteContext> & { signal: AbortSignal }) => Result
+    (input: ToolInputType<Input>, context: Partial<ToolExecuteContext> & { signal: AbortSignal }) => Result,
+    Name
   >,
 ) => {
   const execute = config.execute

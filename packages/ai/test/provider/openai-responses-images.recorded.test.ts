@@ -35,7 +35,7 @@ describe("OpenAI Responses image generation recorded", () => {
           model: openai.responses("gpt-5-mini"),
           messages: [initial],
           tools,
-          toolChoice: "image_generation",
+          toolChoice: { type: "tool", name: "image_generation" },
         }),
       )
 
@@ -55,7 +55,7 @@ describe("OpenAI Responses image generation recorded", () => {
           model: openai.responses("gpt-5-mini"),
           messages: [initial, response.message, Message.user("Now make the triangle blue.")],
           tools,
-          toolChoice: "image_generation",
+          toolChoice: { type: "tool", name: "image_generation" },
         }),
       )
       const editedResult = edited.events.find(LLMEvent.is.toolResult)

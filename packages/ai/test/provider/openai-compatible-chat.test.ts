@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect, Schema } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { ai, LLMEvent, Media, Message, ToolCallPart, ToolChoice, ToolDefinition, MediaPart } from "../../src/effect.js"
+import { ai, LLMEvent, Media, Message, ToolCallPart, ToolDefinition, MediaPart } from "../../src/effect.js"
 import { Auth, LLMClient } from "../../src/route.js"
 import { compileRequest } from "../../src/route/client.js"
 import * as OpenAICompatibleChat from "../../src/protocols/openai-compatible-chat.js"
@@ -92,7 +92,7 @@ describe("OpenAI-compatible Chat route", () => {
       const prepared = yield* compileRequest({
         ...request,
         tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
-        toolChoice: ToolChoice.make({ type: "required" }),
+        toolChoice: { type: "required" },
       })
 
       expect(prepared.route).toBe("openai-compatible-chat")
@@ -234,7 +234,7 @@ describe("OpenAI-compatible Chat route", () => {
               inputSchema: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
             },
           ],
-          toolChoice: "lookup",
+          toolChoice: { type: "tool", name: "lookup" },
           messages: [
             Message.user("What is the weather?"),
             Message.assistant([ToolCallPart.make({ id: "call_1", name: "lookup", input: { query: "weather" } })]),

@@ -28,7 +28,6 @@ import {
   InvalidProviderOutputError,
   ProviderConfigurationError,
   ProviderID,
-  ToolChoice,
   ToolEntry,
   type LLMRequest,
   mergeGeneration,
@@ -568,7 +567,6 @@ const restoreClasses = (request: LLMRequest): LLMRequest => ({
   ...request,
   messages: request.messages.map(Message.make),
   tools: request.tools.map(ToolEntry.make),
-  toolChoice: request.toolChoice === undefined ? undefined : ToolChoice.make(request.toolChoice),
 })
 
 const compile = Effect.fn("LLM.compile")(function* (request: LLMRequest, options?: StreamOptions) {
@@ -586,6 +584,11 @@ const compile = Effect.fn("LLM.compile")(function* (request: LLMRequest, options
     return yield* ProviderShared.invalidRequest(
       "Local file references must be read with Media.file(path) before sending",
     )
+  const forced = request.toolChoice?.type === "tool" ? request.toolChoice.name : undefined
+  if (forced !== undefined && !forceableNames(request).has(forced))
+    return yield* ProviderShared.invalidRequest(
+      `Tool choice names "${forced}", which is not one of the request's tools`,
+    )
   const resolved = prepareRequest(request)
   const route = resolved.model.route
 
@@ -599,6 +602,21 @@ const compile = Effect.fn("LLM.compile")(function* (request: LLMRequest, options
     prepared,
   }
 })
+
+// A forced choice may name a top-level tool, a tool a system message adds, or a namespaced tool by its path
+// (`crm.lookup`) or flattened name (`crm_lookup`).
+const forceableNames = (request: LLMRequest) => {
+  const names = (tools: ReadonlyArray<ToolEntry>, path: ReadonlyArray<string>): ReadonlyArray<string> =>
+    tools.flatMap((tool) =>
+      tool.type === "namespace"
+        ? names(tool.tools, [...path, tool.name])
+        : [[...path, tool.name].join("."), [...path, tool.name].join("_")],
+    )
+  const added = request.messages.flatMap((message) =>
+    message.role === "system" && message.tools !== undefined ? message.tools.add : [],
+  )
+  return new Set(names([...request.tools, ...added], []))
+}
 
 /** Test-only projection of the execution compiler; exported from `@opencode/ai/testing`. */
 export const compileRequest = Effect.fn("LLM.compileRequest")(function* (request: LLMRequest) {

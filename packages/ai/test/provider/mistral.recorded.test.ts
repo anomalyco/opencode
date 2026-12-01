@@ -1,7 +1,7 @@
 import { configure } from "@opencode/ai/providers/mistral"
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, LLMEvent, Message, SystemPart, ToolChoice, ToolDefinition } from "../../src/effect.js"
+import { ai, LLMEvent, Message, SystemPart, ToolDefinition } from "../../src/effect.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
 import { generateResponse } from "../lib/response.js"
@@ -121,7 +121,7 @@ describe("Mistral recorded", () => {
         if (!call) throw new Error("Mistral did not return a tool call")
         const followUp = {
           ...firstRequest,
-          toolChoice: ToolChoice.make("none"),
+          toolChoice: { type: "none" },
           messages: [
             ...firstRequest.messages,
             first.message,

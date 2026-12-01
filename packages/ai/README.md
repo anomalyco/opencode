@@ -64,7 +64,10 @@ after each step that has tool calls, with every step's response (`{ message, usa
 them. Tools are an array, sent in the order given so the provider can reuse its cached prompt prefix. Each tool has a
 `name`, and two tools with the same name fail the request. Tool arguments that are not valid JSON go back to the model
 as an error result so it can retry. A step that hits the output token limit ends the loop without running its tool
-calls, which may be cut off. A forced `toolChoice` applies to the first step only; later steps use `auto`. `tool` takes
+calls, which may be cut off. `toolChoice` takes a mode (`"auto"`, `"none"` or `"required"`) or
+`{ type: "tool", name: "weather" }` to force one of the request's tools; a string is always a mode. With `tool(...)`
+values the name is checked at compile time, and a name that none of the request's tools has fails before sending. A
+forced `toolChoice` applies to the first step only; later steps use `auto`. `tool` takes
 a plain `async` execute; a throw or rejection goes back to the model as an error result, and `signal` aborts when the
 loop is interrupted.
 `input` is an Effect Schema or a [Standard Schema](https://standardschema.dev) (Zod, Valibot, ArkType, ...) that

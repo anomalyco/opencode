@@ -10,7 +10,6 @@ import {
   Usage,
   LLMEvent,
   ToolCallPart,
-  ToolChoice,
   type Finish,
   type FinishDetails,
   type LLMRequest,
@@ -78,7 +77,7 @@ export const nextRequest = (
   ...request,
   toolChoice:
     !keepForcedChoice && (request.toolChoice?.type === "required" || request.toolChoice?.type === "tool")
-      ? new ToolChoice({ type: "auto", disableParallelToolUse: request.toolChoice.disableParallelToolUse })
+      ? { type: "auto" as const, disableParallelToolUse: request.toolChoice.disableParallelToolUse }
       : request.toolChoice,
   messages: [...request.messages, ...stepMessages(response, calls, results)],
 })

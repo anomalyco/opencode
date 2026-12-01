@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Content } from "@opencode/schema/tool"
 import { Effect, Schema, Stream } from "effect"
-import { ai, LLMEvent, toDefinitions, ToolCallPart, ToolChoice, ToolOutput } from "../src/effect.js"
+import { ai, LLMEvent, toDefinitions, ToolCallPart, ToolOutput } from "../src/effect.js"
 import { LLMResponse } from "../src/schema/index.js"
 import { Auth, LLMClient } from "../src/route.js"
 import * as AnthropicMessages from "../src/protocols/anthropic-messages.js"
@@ -110,7 +110,7 @@ describe("LLMClient tools", () => {
         request: {
           ...baseRequest,
           maxTokens: 50,
-          toolChoice: ToolChoice.make("auto"),
+          toolChoice: { type: "auto" },
         },
         tools: [get_weather],
       }).pipe(Stream.runCollect, Effect.provide(layer))

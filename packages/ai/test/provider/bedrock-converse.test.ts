@@ -13,7 +13,6 @@ import {
   Message,
   tool,
   ToolCallPart,
-  ToolChoice,
   ToolDefinition,
   ToolRuntime,
 } from "../../src/effect.js"
@@ -301,7 +300,7 @@ describe("Bedrock Converse route", () => {
             inputSchema: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
           }),
         ],
-        toolChoice: ToolChoice.make({ type: "required" }),
+        toolChoice: { type: "required" },
       })
 
       expect(prepared.body).toMatchObject({
@@ -378,7 +377,7 @@ describe("Bedrock Converse route", () => {
             inputSchema: { type: "object", properties: { query: { type: "string" } } },
           }),
         ],
-        toolChoice: ToolChoice.make({ type: "none" }),
+        toolChoice: { type: "none" },
       })
 
       expect(prepared.body.toolConfig).toMatchObject({
@@ -2472,7 +2471,7 @@ describe("Bedrock Converse recorded", () => {
           system: "Call tools exactly as requested.",
           prompt: "Call get_weather with city exactly Paris.",
           tools: [weatherTool],
-          toolChoice: ToolChoice.make(weatherTool),
+          toolChoice: { type: "tool", name: weatherTool.name },
           cache: "none",
           maxTokens: 80,
           temperature: 0,

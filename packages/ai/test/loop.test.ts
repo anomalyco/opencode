@@ -255,7 +255,7 @@ describe("ai.loop", () => {
           model,
           prompt: "Read the file.",
           tools: [read_file],
-          toolChoice: "read_file",
+          toolChoice: { type: "tool", name: "read_file" },
           schema: Schema.Struct({ text: Schema.String }),
         })
         .pipe(Stream.runDrain)

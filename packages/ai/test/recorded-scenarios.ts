@@ -10,7 +10,6 @@ import {
   type LLMRequest,
   Media,
   Message,
-  ToolChoice,
   ToolDefinition,
 } from "../src/effect.js"
 import { LLMResponse } from "../src/schema/index.js"
@@ -270,7 +269,7 @@ const runToolCallScenario = (context: GoldenScenarioContext) =>
       {
         system: "Call tools exactly as requested.",
         tools: [weatherTool],
-        toolChoice: ToolChoice.make(weatherTool),
+        toolChoice: { type: "tool", name: weatherTool.name },
         maxTokens: context.maxTokens ?? 80,
       },
     ),

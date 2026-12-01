@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, type LanguageModel, LLMEvent, Message, ToolChoice, ToolDefinition } from "../../src/effect.js"
+import { ai, type LanguageModel, LLMEvent, Message, ToolDefinition } from "../../src/effect.js"
 import { LLMResponse } from "../../src/schema/index.js"
 import { MiniMax } from "../../src/providers.js"
 import { compileRequest } from "../../src/route/client.js"
@@ -122,7 +122,7 @@ describe("MiniMax recorded", () => {
             model: minimax.model("MiniMax-M3"),
             prompt: "Use get_weather to look up the current weather in Paris.",
             tools: [weather],
-            toolChoice: ToolChoice.named("get_weather"),
+            toolChoice: { type: "tool", name: "get_weather" },
             maxTokens: 512,
           }),
         )
@@ -187,7 +187,7 @@ describe("MiniMax recorded", () => {
 
           const followUp = {
             ...request,
-            toolChoice: ToolChoice.make("none"),
+            toolChoice: { type: "none" },
             messages: [
               ...request.messages,
               first.message,
