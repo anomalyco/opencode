@@ -5,7 +5,7 @@
   "upstream_head": "dd6800dfd565ca371bdf5e206cedc868a462da66",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "57570e136e",
+  "rune_desktop_head": "4dbb8b0bde",
   "post_1114_commit_count": 1024,
   "post_1114_in_ledger": 371,
   "post_1114_skipped": 653,
@@ -20,11 +20,11 @@
   "pre_1114_carryover_rows": 15,
   "total_ledger_rows": 392,
   "status_counts": {
-    "have it": 287,
+    "have it": 288,
     "not applicable": 101,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 2
+    "missing": 1
   },
   "rows": [
     {
@@ -9963,7 +9963,7 @@
       ],
       "summary": "Adds the Experimental 'New Code Mode timeline' toggle (newCodeModeTimeline, default false) that flattens Code Mode execute scripts into native timeline rows even under full_codemode (keeping script file diff cards and edit deduplication), adds hover-only </> ExecuteDetails actions on flattened rows, and tightens open context-group spacing to 12 px.",
       "size": "L",
-      "status": "missing",
+      "status": "have it",
       "rune_files": [
         "crates/opencode-i18n/locales/official/en.json",
         "features/settings/src/{lib,prefs,pages/experimental,search/mod}.rs",
@@ -9974,11 +9974,10 @@
         "apps/desktop/src/shell/view/session/host.rs",
         "apps/desktop/src/stories/timeline/tool_group.rs"
       ],
-      "status_evidence": "Open PR #2012 ports newCodeModeTimeline setting/UI/search/i18n, TimelineHost::flatten_code_mode, projection/folding/memo gating, 12 pt uniform group spacing, hover </> ExecuteDetails actions across flattened tool rows, and --scene codemode-flattened-experiment; awaiting CI and merge.",
+      "status_evidence": "PR #2012 (dev 4dbb8b0bde) ports Settings > Experimental New Code Mode timeline (newCodeModeTimeline, default false), TimelineHost::flatten_code_mode, projection/folding/memo gating, 12 pt uniform group spacing, hover </> ExecuteDetails actions on flattened rows, and --scene codemode-flattened-experiment, verified 5/5 PASS in headless UI proof.",
       "depends_on": "none",
       "risks": "none",
-      "workstream": "UPSTREAM",
-      "open_pr_note": "open PR #2012"
+      "workstream": "UPSTREAM"
     },
     {
       "id": "UP-371",
