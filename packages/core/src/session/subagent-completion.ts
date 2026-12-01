@@ -1,5 +1,6 @@
 export * as SubagentCompletion from "./subagent-completion.js"
 
+import type { MessageOrigin } from "@opencode/schema/message-origin"
 import { Effect } from "effect"
 import { BackgroundResult } from "./background-result.js"
 import type { Job } from "../job.js"
@@ -89,7 +90,13 @@ export const deliver = Effect.fnUntraced(function* <E>(
       `kind="subagent" sessionID="${recovery.childSessionID}" state="${state}" description="${recovery.description}"`,
       formatted,
     ),
-    metadata: { source: "subagent", childID: recovery.childSessionID, agent: recovery.agent, state: input.status },
+    metadata: {
+      source: "subagent",
+      childID: recovery.childSessionID,
+      agent: recovery.agent,
+      state: input.status,
+      origin: { type: "session", sessionID: recovery.childSessionID } satisfies MessageOrigin.Session,
+    },
   })
   if (input.notificationID) yield* jobs.completeBackground(input.notificationID)
 })

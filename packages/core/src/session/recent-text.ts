@@ -1,6 +1,8 @@
 export * as SessionRecentText from "./recent-text.js"
 
+import { MessageOrigin } from "@opencode/schema/message-origin"
 import type { SessionMessage } from "./message.js"
+import { OriginFormat } from "./origin-format.js"
 import type { SessionStored } from "./stored.js"
 
 const TOOL_OUTPUT_MAX_CHARS = 1_250
@@ -11,6 +13,25 @@ const TOOL_OUTPUT_MAX_CHARS = 1_250
  */
 export const kept = (message: SessionMessage.CompactionCompleted) =>
   typeof message.metadata?.recent === "string" ? message.metadata.recent : ""
+
+/**
+ * What a prompt came from, so compacted history never reads a cron run, a forwarded turn or a subagent's words as the
+ * owner's own. Reads the legacy `metadata.automation` marker too, like the clients do.
+ */
+const userLabel = (message: { metadata?: Record<string, unknown> }) => {
+  const origin = MessageOrigin.read(message.metadata)
+  if (origin === undefined) return "[User]"
+  switch (origin.type) {
+    case "session":
+      return `[From session ${OriginFormat.sanitizeInline(origin.sessionID)}]`
+    case "automation":
+      return `[Automation ${OriginFormat.sanitizeInline(origin.automationID)}${origin.run === undefined ? "" : ` #${origin.run}`}]`
+    case "voice":
+      return "[Voice]"
+    case "external":
+      return `[External (${OriginFormat.sanitizeInline(origin.label)})]`
+  }
+}
 
 /** One message as the recent, verbatim part of a summary shows it. Empty for messages that part leaves out. */
 export const messageToText = (message: SessionMessage.Info | SessionStored.User): string => {
@@ -30,7 +51,7 @@ export const messageToText = (message: SessionMessage.Info | SessionStored.User)
           const name = file.name ?? (file.source.type === "uri" ? file.source.uri : "inline attachment")
           return `[Attached ${file.mime}: ${name}]`
         }) ?? []
-      return [...skills, `[User]: ${message.text}`, ...files].join("\n")
+      return [...skills, `${userLabel(message)}: ${message.text}`, ...files].join("\n")
     }
 
     case "location-switched":

@@ -45,6 +45,7 @@ import { SessionError } from "../components/session-error"
 import type { TimelineDetail } from "../timeline/detail"
 import { changesAfter, scriptOutputLayout } from "../timeline/script-output"
 import { TimelineRow, type PartRef } from "../timeline/timeline-row"
+import { MessageOrigin } from "@opencode/schema/message-origin"
 import { userMessageRuns, userRunSpring } from "../timeline/user-runs"
 import { IDLE_TURN_PHASE, sameRef, viewTurnPhase } from "../timeline/turn-phase-machine"
 import {
@@ -162,6 +163,8 @@ export function createNextTimelineRowRenderer(input: {
       const user = context.get(id)
 
       if (message?.type !== "user" || !user) return undefined
+
+      if (MessageOrigin.read(message.metadata) !== undefined) return undefined
       const status = input.actions?.pending?.status(id)
       const presentation = input.presentation(message)
 

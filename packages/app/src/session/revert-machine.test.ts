@@ -289,6 +289,107 @@ describe("transitionSessionRevert", () => {
     expect(transitionSessionRevert(known, rewindTo("msg_3", undefined, queued)).state).toEqual(start.state)
   })
 
+  test("rewinding or withdrawing an incoming prompt does not overwrite the composer, while voice and regular prompts restore", () => {
+    const incoming: SessionMessageUser = {
+      ...user("msg_3"),
+      metadata: { origin: { type: "automation", automationID: "aut_1" } },
+    }
+
+    const voice: SessionMessageUser = {
+      ...user("msg_3"),
+      metadata: { origin: { type: "voice", label: "iPhone" } },
+    }
+
+    const withThird = (third: SessionMessageUser) => [user("msg_1"), m2, third]
+    const prompt = draft("pinned").prompt
+
+    // Rewind incoming prompt: boundary updates and toast appears, but draft.restoreMessage is omitted.
+    const incomingList = withThird(incoming)
+
+    const incomingRewind = replay([
+      { type: "undo.requested", revertMessageID: undefined, messages: incomingList, inboxIDs: new Set() },
+      { type: "rewind.succeeded", attempt: 1, draft: draft("user draft"), messages: incomingList, inboxIDs: new Set() },
+    ])
+
+    expect(incomingRewind[1].state).toMatchObject({ status: "restored", boundary: "msg_3" })
+    expect(incomingRewind[1].effects).toEqual([
+      { type: "cursor.select", messageID: "msg_2" },
+      { type: "toast.showRewound", attempt: 1 },
+    ])
+
+    // Withdraw incoming queued prompt: inbox withdraws, but draft.restoreMessage is omitted.
+    const queued = new Set(["msg_3"])
+
+    const incomingWithdraw = replay([
+      { type: "undo.requested", revertMessageID: undefined, messages: incomingList, inboxIDs: queued },
+      { type: "withdraw.succeeded", attempt: 1, prompt: [], messages: incomingList, inboxIDs: queued },
+    ])
+
+    expect(incomingWithdraw[1].state).toMatchObject({ status: "idle", attempt: 1 })
+    expect(incomingWithdraw[1].effects).toEqual([{ type: "cursor.select", messageID: "msg_2" }])
+
+    // Voice prompt still restores on both rewind and withdraw.
+    const voiceList = withThird(voice)
+
+    const voiceRewind = replay([
+      { type: "undo.requested", revertMessageID: undefined, messages: voiceList, inboxIDs: new Set() },
+      { type: "rewind.succeeded", attempt: 1, draft: draft("user draft"), messages: voiceList, inboxIDs: new Set() },
+    ])
+
+    expect(voiceRewind[1].effects).toEqual([
+      { type: "draft.restoreMessage", message: voice },
+      { type: "cursor.select", messageID: "msg_2" },
+      { type: "toast.showRewound", attempt: 1 },
+    ])
+
+    const voiceWithdraw = replay([
+      { type: "undo.requested", revertMessageID: undefined, messages: voiceList, inboxIDs: queued },
+      { type: "withdraw.succeeded", attempt: 1, prompt, messages: voiceList, inboxIDs: queued },
+    ])
+
+    expect(voiceWithdraw[1].effects).toEqual([
+      { type: "draft.restoreMessage", message: voice, prompt },
+      { type: "cursor.select", messageID: "msg_2" },
+    ])
+  })
+
+  test("undoing the rewind of an incoming prompt leaves the composer as the user left it", () => {
+    const incoming: SessionMessageUser = {
+      ...user("msg_3"),
+      metadata: { origin: { type: "session", sessionID: "ses_parent" } },
+    }
+
+    const list = [user("msg_1"), m2, incoming]
+    const inboxIDs = new Set<string>()
+
+    const steps = replay([
+      { type: "undo.requested", revertMessageID: undefined, messages: list, inboxIDs },
+      // The rewind never touched the composer, so it keeps no draft for its toast to put back.
+      { type: "rewind.succeeded", attempt: 1, draft: draft("user draft"), messages: list, inboxIDs },
+    ])
+
+    expect(steps[1].state).toMatchObject({ status: "restored", boundary: "msg_3", draft: undefined })
+
+    const undo = transitionSessionRevert(steps[1].state, { type: "toast.undo", attempt: 1 })
+
+    // The Undo restages the earlier boundary, but carries no draft of its own to put back.
+    expect(undo.effects.at(-1)).toEqual({
+      type: "operation.run",
+      attempt: 2,
+      operation: { type: "undo-rewind", prior: undefined },
+    })
+
+    // Whatever the user typed since the rewind survives its undo.
+    const done = transitionSessionRevert(undo.state, {
+      type: "undo-rewind.succeeded",
+      attempt: 2,
+      messages: list,
+      inboxIDs,
+    })
+
+    expect(done.effects).toEqual([{ type: "cursor.select", messageID: "msg_3" }])
+  })
+
   test("a failure returns to idle and keeps the known boundary", () => {
     const running = last([undo(), rewound(1, ""), undo()]).state
     const failed = transitionSessionRevert(running, { type: "operation.failed", attempt: 2, error: "busy" })

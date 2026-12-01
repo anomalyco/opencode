@@ -34,6 +34,7 @@ import { ImagePreview } from "@opencode/ui/image-preview"
 import { getFilename } from "@opencode/util/path"
 import { AttachmentCard } from "./attachment-card"
 import { UserMessageQuotes } from "./user-message-quotes"
+import { MessageOriginHeader, MessageVoiceOrigin, readOrigin } from "./message-origin"
 import { TimelineSeparator } from "../components/timeline-separator"
 import { Tooltip } from "@opencode/ui/tooltip"
 import { IconButton } from "@opencode/ui/icon-button"
@@ -269,6 +270,24 @@ export function CurrentUserMessageDisplay(props: {
   // Quotes give a message without text a bubble of its own.
   const bubble = createMemo(() => !!props.text || comments().length > 0)
   const copyText = () => (props.voice ? props.text : props.message.text)
+
+  // A prompt another Session, an automation or an outside source sent is not the user's own speech: it reads as
+  // incoming. The user's voice, and a row with no origin at all, stay their ordinary bubble.
+  const origin = createMemo(() => readOrigin(props.message))
+
+  const incoming = createMemo(() => {
+    const value = origin()
+
+    return value !== undefined && value.type !== "voice" ? value : undefined
+  })
+
+  const voiceOrigin = createMemo(() => {
+    const value = origin()
+
+    return value?.type === "voice" ? value : undefined
+  })
+
+  const hasBody = createMemo(() => bubble() || !!incoming())
 
   // Mobile shows the current agent and model in the composer and switch notices, so repeating them per message is noise.
   const mobile = createMediaQuery("(max-width: 767px)")
@@ -593,10 +612,11 @@ export function CurrentUserMessageDisplay(props: {
         "--user-run-top": `${restingPose.top}`,
         "--user-run-bottom": `${restingPose.bottom}`,
       }}
+      data-incoming={incoming() ? "" : undefined}
       data-timeline-part-id={props.text ? `${props.message.id}:text:0` : undefined}
     >
       {renderAttachments()}
-      <Show when={bubble()}>
+      <Show when={hasBody()}>
         <div data-slot="user-message-body" data-voice={props.voice ? "true" : undefined}>
           <Show when={props.voice}>
             <div data-slot="user-message-voice" role="img" aria-label={i18n.t("ui.message.voice")}>
@@ -605,27 +625,31 @@ export function CurrentUserMessageDisplay(props: {
               </Tooltip>
             </div>
           </Show>
-          <div
-            data-slot="user-message-text"
-            dir="auto"
-            onCopy={copySessionReferences}
-          >
-            <Show when={props.fold} fallback={renderBody()}>
-              <UserMessageFold
-                id={`${props.message.id}-text`}
-                text={props.text}
-                expanded={expanded()}
-                onExpandedChange={setExpanded}
-              >
-                {renderBody()}
-              </UserMessageFold>
+          <div data-slot="user-message-text" dir={incoming() ? undefined : "auto"} onCopy={copySessionReferences}>
+            <Show when={incoming()}>
+              {(value) => <MessageOriginHeader origin={value()} message={props.message} />}
+            </Show>
+            <Show when={bubble()}>
+              <Show when={props.fold} fallback={renderBody()}>
+                <UserMessageFold
+                  id={`${props.message.id}-text`}
+                  text={props.text}
+                  expanded={expanded()}
+                  onExpandedChange={setExpanded}
+                >
+                  {renderBody()}
+                </UserMessageFold>
+              </Show>
             </Show>
             {renderMenu()}
           </div>
         </div>
       </Show>
+      <Show when={voiceOrigin()}>
+        {(value) => <MessageVoiceOrigin label={value().label} transcript={value().transcript} />}
+      </Show>
       {/* Like the TUI, a pending steer of only attachments still offers its actions. */}
-      <Show when={bubble() || pending()}>
+      <Show when={hasBody() || pending()}>
         <div data-slot="user-message-copy-wrapper">
           <span data-slot="user-message-meta-wrap">
             <span data-slot="user-message-meta">
@@ -645,7 +669,7 @@ export function CurrentUserMessageDisplay(props: {
               </UserMessageTransition>
             </span>
           </span>
-          <Show when={!bubble()}>{renderMenu()}</Show>
+          <Show when={!hasBody()}>{renderMenu()}</Show>
         </div>
       </Show>
     </div>

@@ -23,7 +23,7 @@ import {
   type SessionRevertOperation,
   type SessionRevertState,
 } from "./revert-machine"
-import { selectSessionUserMessages, selectUnansweredPrompt } from "./session-domain"
+import { isRestorablePrompt, selectSessionUserMessages, selectUnansweredPrompt } from "./session-domain"
 
 const IDLE = createSessionRevertState()
 
@@ -235,7 +235,10 @@ export function createSessionRevert(input: {
     if (operation.type === "withdraw") {
       // The cancel releases the prompt's blob refs and sweeps blobs nothing else references, so the draft takes
       // local copies of its media first; if they cannot load, the prompt stays queued.
-      const restored = await pinPromptMedia(messageDraft(operation.message, target.directory))
+      const restored = isRestorablePrompt(operation.message)
+        ? await pinPromptMedia(messageDraft(operation.message, target.directory))
+        : []
+
       signal.throwIfAborted()
       await server.api.session.inbox.cancel({ sessionID, inboxID: operation.message.id }, { signal })
 

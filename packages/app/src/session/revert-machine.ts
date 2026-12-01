@@ -1,5 +1,6 @@
 import type { SessionMessageUser } from "@opencode/client/promise"
 import type { ContextItem, Prompt } from "@/composer/state"
+import { isRestorablePrompt } from "./session-domain"
 
 // A hung wait, media pin or revert request fails, so undo and redo cannot stay disabled forever.
 export const REVERT_TIMEOUT_MS = 30_000
@@ -25,8 +26,11 @@ export type SessionRevertOperation =
   | { readonly type: "withdraw"; readonly message: SessionMessageUser }
   | { readonly type: "rewind"; readonly message: SessionMessageUser; readonly prior: string | undefined }
   | { readonly type: "redo" }
-  /** The Rewound toast's Undo: restage the earlier boundary and put the draft from before the rewind back. */
-  | { readonly type: "undo-rewind"; readonly prior: string | undefined; readonly draft: RevertDraftSnapshot }
+  /**
+   * The Rewound toast's Undo: restage the earlier boundary and put the draft from before the rewind back. A rewind of
+   * an incoming prompt left the composer alone, so its undo has no draft to put back.
+   */
+  | { readonly type: "undo-rewind"; readonly prior: string | undefined; readonly draft?: RevertDraftSnapshot }
 
 // One Session's rewind, undo and redo. `attempt` advances whenever an operation starts, so a late request result or a
 // click on an older Rewound toast is ignored.
@@ -51,7 +55,8 @@ export type SessionRevertState =
       readonly echoes: readonly RevertEcho[]
       readonly boundary: string
       readonly prior: string | undefined
-      readonly draft: RevertDraftSnapshot
+      /** Absent when the rewind took back an incoming prompt and left the composer as it was. */
+      readonly draft?: RevertDraftSnapshot
     }
 
 /** The Session's user messages when a request or result is dispatched. */
@@ -146,7 +151,7 @@ export function transitionSessionRevert(state: SessionRevertState, event: Sessio
     const message = state.operation.message
 
     return changed(idle(state.attempt, state.echoes, state.known), [
-      { type: "draft.restoreMessage", message, prompt: event.prompt },
+      ...(isRestorablePrompt(message) ? [{ type: "draft.restoreMessage" as const, message, prompt: event.prompt }] : []),
       { type: "cursor.select", messageID: selectCursorAfterRevert(event, message.id) },
     ])
   }
@@ -163,10 +168,10 @@ export function transitionSessionRevert(state: SessionRevertState, event: Sessio
         echoes: state.echoes,
         boundary: message.id,
         prior: state.operation.prior,
-        draft: event.draft,
+        draft: isRestorablePrompt(message) ? event.draft : undefined,
       },
       [
-        { type: "draft.restoreMessage", message },
+        ...(isRestorablePrompt(message) ? [{ type: "draft.restoreMessage" as const, message }] : []),
         { type: "cursor.select", messageID: selectCursorAfterRevert(event, message.id) },
         { type: "toast.showRewound", attempt: state.attempt },
       ],
@@ -188,7 +193,7 @@ export function transitionSessionRevert(state: SessionRevertState, event: Sessio
     const operation = state.operation
 
     return changed(idle(state.attempt, state.echoes, { boundary: operation.prior }), [
-      { type: "draft.restoreSnapshot", draft: operation.draft },
+      ...(operation.draft ? [{ type: "draft.restoreSnapshot" as const, draft: operation.draft }] : []),
       { type: "cursor.select", messageID: selectCursorAfterRevert(event, operation.prior) },
     ])
   }

@@ -159,13 +159,147 @@
     color: var(--v2-icon-icon-muted);
   }
 
+  /* A prompt another Session, an automation or an outside source sent is incoming: start-aligned, quiet, and never
+     the user's own end-aligned bubble. It reuses the user-message body, fold, menu and hover meta. */
+  &[data-incoming] {
+    align-items: flex-start;
+
+    [data-slot="user-message-attachments"] {
+      justify-content: flex-start;
+      margin-inline-start: 0;
+    }
+
+    [data-slot="user-message-body"] {
+      margin-inline-start: 0;
+      align-items: flex-start;
+    }
+
+    [data-slot="user-message-text"] {
+      --user-message-bubble: var(--v2-background-bg-layer-01);
+      border: 0.5px solid var(--v2-border-border-base);
+    }
+
+    [data-slot="user-message-copy-wrapper"],
+    [data-slot="user-message-meta-wrap"] {
+      justify-content: flex-start;
+    }
+
+    [data-slot="user-message-meta"] {
+      justify-content: flex-start;
+      text-align: start;
+    }
+  }
+
+  [data-slot="user-message-origin-header"] {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    padding-inline-end: 24px;
+    font-size: 12px;
+    font-weight: 440;
+    line-height: 18px;
+    letter-spacing: 0.05px;
+    white-space: normal;
+    color: var(--v2-text-text-faint);
+
+    &:has(~ :not([data-slot="user-message-menu"])) {
+      margin-bottom: 2px;
+    }
+  }
+
+  [data-slot="user-message-origin-label"],
+  [data-slot="user-message-origin-link"] {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  [data-slot="user-message-origin-link"] {
+    color: inherit;
+    text-decoration: none;
+    cursor: pointer;
+
+    &:hover {
+      color: var(--v2-text-text-muted);
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--v2-border-border-focus);
+      outline-offset: 2px;
+      border-radius: 4px;
+    }
+  }
+
+  /* A spoken prompt keeps its bubble; this only names how it arrived, under the bubble, with its transcript. */
+  [data-slot="user-message-voice-origin"] {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px;
+    max-width: min(82%, 64ch);
+    margin-top: 4px;
+    margin-inline-start: auto;
+    font-size: 12px;
+    font-weight: 440;
+    line-height: 18px;
+    letter-spacing: 0.05px;
+    color: var(--v2-text-text-faint);
+  }
+
+  [data-slot="user-message-transcript-toggle"] {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 0;
+    border: none;
+    background: none;
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+
+    [data-slot="icon-svg"] {
+      width: 12px;
+      height: 12px;
+      transition: transform 150ms ease-out;
+
+      :root[data-motion="reduce"] & {
+        transition: none;
+      }
+    }
+
+    &[aria-expanded="true"] [data-slot="icon-svg"] {
+      transform: rotate(180deg);
+    }
+
+    &:hover {
+      color: var(--v2-text-text-muted);
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--v2-border-border-focus);
+      outline-offset: 2px;
+      border-radius: 4px;
+    }
+  }
+
+  [data-slot="user-message-transcript"] {
+    flex-basis: 100%;
+    margin: 0;
+    white-space: pre-wrap;
+    word-break: break-word;
+    text-align: end;
+    color: var(--v2-text-text-muted);
+  }
+
   [data-slot="user-message-text"] {
     display: inline-block;
     white-space: pre-wrap;
     word-break: break-word;
     overflow: hidden;
     unicode-bidi: plaintext;
-    background: var(--v2-background-bg-layer-02);
+    background: var(--user-message-bubble, var(--v2-background-bg-layer-02));
     border: none;
     padding: 8px 12px;
     border-radius: 10px;
@@ -530,7 +664,7 @@
      float also widens a short bubble, so a one-word prompt stays readable. 20px spans the 20px button, less the 12px
      text padding it overlaps, plus a 4px gap at the 8px inset. */
   @media not (hover: hover) {
-    [data-slot="user-message-text"]:has(> [data-slot="user-message-menu"])::before {
+    &:not([data-incoming]) [data-slot="user-message-text"]:has(> [data-slot="user-message-menu"])::before {
       content: "";
       float: inline-end;
       width: 20px;
@@ -2044,7 +2178,7 @@
   font-weight: 440;
 
   [data-slot="user-message-text"] {
-    background: var(--v2-background-bg-layer-02);
+    background: var(--user-message-bubble, var(--v2-background-bg-layer-02));
     color: var(--v2-text-text-base);
   }
 

@@ -34,6 +34,7 @@ import type { SessionScreenLayout } from "../screen-layout"
 import { syncPromptModel } from "../session-model-helpers"
 import type { SessionTimelineInteraction } from "../timeline/interaction"
 import { createSessionRevert } from "../revert"
+import { isRestorablePrompt } from "../session-domain"
 import { useSessionFork } from "../fork"
 import { SessionComposerRegion } from "./session-composer-region"
 import { createSessionComposerController, type SessionComposerController } from "./controller"
@@ -279,7 +280,7 @@ export function createActiveSessionRegion(input: {
         if (!item || item.type === "shell" || item.type === "idle") return
 
         if (item.type === "user" && !data.session.input.has(sessionID, item.id)) {
-          revert.recall(item)
+          if (isRestorablePrompt(item)) revert.recall(item)
 
           return
         }

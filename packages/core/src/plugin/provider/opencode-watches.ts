@@ -2,6 +2,7 @@ export * as OpencodeWatches from "./opencode-watches.js"
 
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
+import { MessageOrigin } from "@opencode/schema/message-origin"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Hash } from "@opencode/util/hash"
@@ -130,6 +131,8 @@ export const make = Effect.fnUntraced(function* (ctx: Context, http: HttpClient.
 
   const wake = Effect.fnUntraced(function* (member: Member, sessionID: Session.ID, events: ReadonlyArray<WatchEvent>) {
     const ids = events.map((event) => event.id)
+    // The first event names the wake; only its link can be opened from it.
+    const url = MessageOrigin.safeUrl(events[0].url)
     const session = yield* ctx.session.get({ sessionID }).pipe(
       Effect.map(Option.some),
       Effect.catchIf(Predicate.isTagged("Session.NotFoundError"), () => Effect.succeed(Option.none())),
@@ -171,10 +174,16 @@ export const make = Effect.fnUntraced(function* (ctx: Context, http: HttpClient.
         id: SessionMessage.ID.make(`msg_watch_${Hash.sha256(ids.join(",")).slice(0, 26)}`),
         // The agent reads only the text, so it says so there too, and can tell the user what it was waiting on.
         text: paused ? `${wakeText(events)}\n\n${PAUSED}` : wakeText(events),
-        description:
-          (events.length === 1 ? title(events[0]) : `${title(events[0])} and ${events.length - 1} more`) +
-          (paused ? " (further updates wait for your next prompt)" : ""),
-        metadata: { source: "console.watch", events: ids },
+        description: `${eventLabel(events)}${paused ? " (further updates wait for your next prompt)" : ""}`,
+        metadata: {
+          source: "console.watch",
+          events: ids,
+          origin: {
+            type: "external",
+            label: eventLabel(events),
+            ...(url === undefined ? {} : { url }),
+          } satisfies MessageOrigin.External,
+        },
         delivery: "steer",
         resume,
       })
@@ -789,6 +798,11 @@ function label(watch: Watch) {
   if (!watch.routingKey.startsWith("mcp:") || watch.serverSlug === undefined || watch.eventType === undefined)
     return watch.routingKey
   return `${watch.serverSlug} ${watch.eventType} ${JSON.stringify(watch.arguments ?? {})}`
+}
+
+/** What a batch of updates is about, from its first event: one update's title, or that and how many more. */
+function eventLabel(events: ReadonlyArray<WatchEvent>) {
+  return events.length === 1 ? title(events[0]) : `${title(events[0])} and ${events.length - 1} more`
 }
 
 // An MCP server's own event is titled by Console with the server's name and the event type's.

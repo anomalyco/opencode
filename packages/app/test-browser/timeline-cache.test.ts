@@ -119,6 +119,7 @@ function setup() {
           flag: (key) => state.flags[state.directory]?.[key] === true,
           navigateToSession: undefined,
           sessionHref: undefined,
+          sessionTitle: undefined,
           shellRunning: undefined,
           shellOutput,
           get turnDiff() {

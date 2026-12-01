@@ -275,6 +275,7 @@ describe("SubagentTool", () => {
                 childID: outputSessionID(result.metadata),
                 agent: "reviewer",
                 state: "completed",
+                origin: { type: "session", sessionID: outputSessionID(result.metadata) },
               },
             }),
           ])
@@ -460,9 +461,11 @@ describe("SubagentTool", () => {
             agent: "reviewer",
             model: childModel,
           })
-          expect((yield* sessions.inbox(child.id)).find((message) => message.type === "user")?.payload.text).toBe(
-            "You are a subagent spawned by another session.\nreview this",
-          )
+          const spawnedPrompt = (yield* sessions.inbox(child.id)).find((message) => message.type === "user")?.payload
+          expect(spawnedPrompt?.text).toBe("You are a subagent spawned by another session.\nreview this")
+          expect(spawnedPrompt?.metadata).toEqual({
+            origin: { type: "session", sessionID: parent.id },
+          })
 
           const fallback = yield* executeTool(registry, {
             sessionID: parent.id,

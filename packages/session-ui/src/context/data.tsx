@@ -56,6 +56,8 @@ export type NavigateToSessionFn = (sessionID: string) => void
 
 export type SessionHrefFn = (sessionID: string) => string
 
+export type SessionTitleFn = (sessionID: string) => string | undefined
+
 export type ReadMediaUrlFn = (uri: string, mime: string, signal?: AbortSignal) => Promise<string | undefined>
 
 export type PeekMediaUrlFn = (uri: string, mime: string) => string | undefined
@@ -68,6 +70,9 @@ export type ToolFileSource = {
   read: (input: ToolFileInput, signal?: AbortSignal) => Promise<string | undefined>
   peek: (input: ToolFileInput) => string | undefined
 }
+
+/** The host's automations page: the address a link carries, the in-app navigation, and optional name lookup. */
+export type AutomationsRoute = { href: string; open: () => void; name?: (id: string) => string | undefined }
 
 export const {
   use: useData,
@@ -89,6 +94,9 @@ export const {
     toolFile?: ToolFileSource
     onNavigateToSession?: NavigateToSessionFn
     onSessionHref?: SessionHrefFn
+    onSessionTitle?: SessionTitleFn
+    /** Set when the host has an automations page, so a triggered message can link to it. */
+    automations?: AutomationsRoute
     /** Resolved feature flags of the session's location, from the server's experimental flag endpoint. */
     flags?: Readonly<Record<string, boolean>>
   }) => {
@@ -114,6 +122,8 @@ export const {
       },
       navigateToSession: props.onNavigateToSession,
       sessionHref: props.onSessionHref,
+      sessionTitle: props.onSessionTitle,
+      automations: props.automations,
       shellRunning: props.shellRunning,
       shellOutput: props.shellOutput,
       get turnDiff() {
