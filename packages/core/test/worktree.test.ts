@@ -927,8 +927,18 @@ describe("Worktree", () => {
       expect(third.directory).toBe(abs(path.join(input.root.path, "worktree", input.projectID.slice(0, 6), "three")))
     }),
   )
-  ;["relative", "absolute", "home"].forEach((mode) => {
-    it.live(`resolves ${mode} global directory config from a linked checkout's subdirectory`, () =>
+  const modes = [
+    { input: ".lane/trees", base: "project", suffix: ".lane/trees" },
+    { input: undefined, base: "home", suffix: "absolute" },
+    { input: "~", base: "home", suffix: "" },
+    ...[...new Set(["/", path.sep])].map((separator) => ({
+      input: `~${separator}copies`,
+      base: "home",
+      suffix: "copies",
+    })),
+  ]
+  modes.forEach((mode) => {
+    it.live(`resolves ${mode.input ?? "absolute"} global directory config from a linked checkout's subdirectory`, () =>
       Effect.gen(function* () {
         const input = yield* setup()
         const config = yield* Config.Test
@@ -943,8 +953,7 @@ describe("Worktree", () => {
           await fs.mkdir(nested)
         })
         const project = yield* projects.resolve(nested)
-        const directory =
-          mode === "relative" ? ".lane/trees" : mode === "home" ? "~/copies" : path.join(home, "absolute")
+        const directory = mode.input ?? path.join(home, mode.suffix)
         yield* config.setEntries([
           new Document({
             type: "document",
@@ -962,11 +971,7 @@ describe("Worktree", () => {
         expect(project.directory).toBe(linked)
         expect(project.canonical).toBe(input.sourceDirectory)
         expect(created.directory).toBe(
-          abs(
-            mode === "relative"
-              ? path.join(input.sourceDirectory, ".lane/trees/task")
-              : path.join(home, mode === "home" ? "copies/task" : "absolute/task"),
-          ),
+          abs(path.join(mode.base === "project" ? input.sourceDirectory : home, mode.suffix, "task")),
         )
       }),
     )
