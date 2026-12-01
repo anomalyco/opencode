@@ -81,7 +81,7 @@ export function ToolDisplay(
   const render = createMemo(
     () =>
       (props.tool === "read" && repeat() ? RepeatedReadTool : undefined) ??
-      tools.get(props.tool) ??
+      (props.tool === "execute" && data.flag("full_codemode") ? undefined : tools.get(props.tool)) ??
       (splitToolNamespace(props.tool) ? McpTool : undefined) ??
       ToolRegistry.render(props.tool) ??
       GenericTool,

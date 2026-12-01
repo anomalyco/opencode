@@ -100,8 +100,12 @@ export function shouldFlattenExecute(tool: Tool, collapsed: readonly CollapsedEx
   return collapsed.length > 0 && collapsed.length <= FLATTEN_THRESHOLD
 }
 
-/** Flattens an execute part into synthetic timeline tool parts when 1..K collapsed calls are present. */
-export function flattenExecuteParts(tool: Tool, scriptDiffs = true): FlattenedExecuteResult {
+/**
+ * Flattens an execute part into synthetic timeline tool parts when 1..K collapsed calls are present. With
+ * `executeBlock` (`full_codemode`), every script stays one Execute block, so nothing flattens.
+ */
+export function flattenExecuteParts(tool: Tool, scriptDiffs = true, executeBlock = false): FlattenedExecuteResult {
+  if (executeBlock) return { flattened: false, parts: [] }
   const collapsed = collapseExecuteCalls(tool)
 
   if (!shouldFlattenExecute(tool, collapsed)) return { flattened: false, parts: [] }
@@ -203,8 +207,8 @@ export function resolveExecutePart(content: readonly Content[], partID: string):
  * Changes only when the projected row structure changes (e.g. a new distinct call arrives or status flips),
  * never when a polling loop increments ×N or a > K fan-out loop adds more calls.
  */
-export function executeFlattenedSignature(tool: Tool, scriptDiffs = true): string {
-  const result = flattenExecuteParts(tool, scriptDiffs)
+export function executeFlattenedSignature(tool: Tool, scriptDiffs = true, executeBlock = false): string {
+  const result = flattenExecuteParts(tool, scriptDiffs, executeBlock)
 
   if (!result.flattened) return "script"
 

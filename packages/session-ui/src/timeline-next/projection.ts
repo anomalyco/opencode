@@ -169,10 +169,11 @@ export function createNextTimelineProjection(input: {
         ),
     (tool) => {
       const diffs = () => input.scriptDiffs?.() ?? true
-      const [signature, setSignature] = createSignal(untrack(() => executeFlattenedSignature(tool, diffs())))
-      createComputed(() => setSignature(executeFlattenedSignature(tool, diffs())))
+      const block = () => input.scriptDiffs?.() ?? false
+      const [signature, setSignature] = createSignal(untrack(() => executeFlattenedSignature(tool, diffs(), block())))
+      createComputed(() => setSignature(executeFlattenedSignature(tool, diffs(), block())))
 
-      return [tool, () => (signature(), untrack(() => flattenExecuteParts(tool, diffs())))] as const
+      return [tool, () => (signature(), untrack(() => flattenExecuteParts(tool, diffs(), block())))] as const
     },
   )
 
@@ -184,9 +185,10 @@ export function createNextTimelineProjection(input: {
     const detail = input.timelineDetail()
     const place = placer(detail, "next", factOf)
     const diffs = input.scriptDiffs?.() ?? true
+    const block = input.scriptDiffs?.() ?? false
 
     const flatten = (tool: Extract<Content, { type: "tool" }>) =>
-      executeByTool().get(tool)?.() ?? flattenExecuteParts(tool, diffs)
+      executeByTool().get(tool)?.() ?? flattenExecuteParts(tool, diffs, block)
 
     return constructRows({
       messages: input.sessionMessages(),
