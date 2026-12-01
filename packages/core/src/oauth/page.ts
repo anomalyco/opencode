@@ -56,7 +56,7 @@ export function cancelled(options?: CallbackPageOptions) {
       status: "cancelled",
       headline: "Sign-in cancelled",
       message: provider ? `You didn't connect OpenCode to ${escapeHtml(provider)}.` : "OpenCode wasn't connected.",
-      footnote: "You can close this window and try again from OpenCode.",
+      footnote: "You can close this window.",
     }),
   })
 }
