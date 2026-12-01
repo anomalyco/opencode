@@ -402,7 +402,28 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       }
     }
 
-    const fallback = createMemo(() => firstModel(configuredModel, recentModel, defaultModel))
+    // The server's default, such as a provider plugin's recommended model, ranks after the user's own choices.
+    const [serverDefault, setServerDefault] = createSignal<ModelKey>()
+    const connectedKey = createMemo(() => [...connected()].sort().join(","))
+
+    createEffect(() => {
+      if (serverSDK.connection.status() !== "connected") return
+      const directory = sdk().directory
+
+      if (!directory) return
+      connectedKey()
+      const controller = new AbortController()
+      onCleanup(() => controller.abort())
+      void serverSDK.api.model
+        .default({ location: { directory } }, { signal: controller.signal })
+        .then((result) => {
+          if (controller.signal.aborted) return
+          setServerDefault(result.data ? { providerID: result.data.providerID, modelID: result.data.id } : undefined)
+        })
+        .catch(() => undefined)
+    })
+
+    const fallback = createMemo(() => firstModel(configuredModel, recentModel, serverDefault, defaultModel))
 
     const durable = () => {
       const session = id()

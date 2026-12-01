@@ -457,3 +457,42 @@ it.effect("lists the plan models with Hydrogen first, whatever the catalog's ord
     )
   }),
 )
+
+const planModels = Effect.gen(function* () {
+  const providers = yield* Provider.Service
+  yield* providers.transform((editor) => {
+    for (const id of ["gemini-4-neon", "gemini-4-hydrogen"])
+      editor.models.update(Provider.ID.make("google"), Model.ID.make(id), (model) => {
+        // Neon is newer, so release order alone would make it the default.
+        model.time.released = id === "gemini-4-neon" ? 2 : 1
+      })
+  })
+  const test = yield* fixture
+  yield* test.credentials.create({
+    integrationID,
+    value: Credential.OAuth.make({ type: "oauth", methodID, access: "access", refresh: "refresh", expires: 1 }),
+  })
+  return yield* Model.Service
+})
+
+it.effect("defaults new sessions to Hydrogen with thinking summaries", () =>
+  Effect.gen(function* () {
+    const models = yield* planModels
+    const model = yield* models.default()
+    expect(model).toMatchObject({ providerID: "google-ai-plan", id: "gemini-4-hydrogen" })
+    expect(model?.settings?.thinkingSummaries).toBe("auto")
+    const neon = yield* models.get(Provider.ID.make("google-ai-plan"), Model.ID.make("gemini-4-neon"))
+    expect(neon?.settings?.thinkingSummaries).toBe("auto")
+  }),
+)
+
+it.effect("keeps a configured default model", () =>
+  Effect.gen(function* () {
+    const models = yield* planModels
+    // Registered after provider plugins, like the config plugin's default.
+    yield* models.transform((editor) =>
+      editor.default.set(Provider.ID.make("google-ai-plan"), Model.ID.make("gemini-4-neon")),
+    )
+    expect(yield* models.default()).toMatchObject({ providerID: "google-ai-plan", id: "gemini-4-neon" })
+  }),
+)

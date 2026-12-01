@@ -128,10 +128,17 @@ export const GoogleAIPlanPlugin = define({
             variants: Variant.resolve({ ...model, package: modelPackage }, [
               { type: "effort", values: model.variants.map((variant) => variant.id) },
             ]),
+            // Show thinking with Google's default thinking level too, not only with a named effort.
+            settings: { ...model.settings, thinkingSummaries: "auto" },
             // Usage counts against the plan.
             cost: [],
           })),
       })
+    })
+    // Google's recommended default for new sessions, unless the user configured one.
+    yield* ctx.model.transform((editor) => {
+      if (editor.default.get() || !editor.get(providerID, "gemini-4-hydrogen")) return
+      editor.default.set(providerID, "gemini-4-hydrogen")
     })
     // The provider appears once a sign-in connects it, so reload when the active account changes.
     yield* ProviderRefresh.onSwitch(integrationID, ctx.provider.reload())

@@ -99,12 +99,43 @@ export function createProviderDialogController(options: {
     return (data.location.provider.list(location) ?? []).filter((item) => item.id === id || item.integrationID === id)
   })
 
-  const connectionModels = createMemo(() => {
+  const connectionCandidates = createMemo(() => {
     const ids = new Set(connectionProviders().map((item) => item.id))
 
     return (data.location.model.list(location) ?? []).filter(
       (model) => ids.has(model.providerID) && model.enabled && model.status !== "deprecated",
     )
+  })
+
+  // The server's default model, such as a provider's recommended one, is listed first after sign-in. A sign-in changes
+  // the models, and with them the default, so refetch when they change.
+  const [serverDefault, setServerDefault] = createSignal<{ providerID: string; id: string }>()
+  const candidateKey = createMemo(() =>
+    connectionCandidates()
+      .map((model) => `${model.providerID}/${model.id}`)
+      .join(","),
+  )
+
+  createEffect(
+    on(candidateKey, (key) => {
+      if (!key) return
+      const controller = new AbortController()
+      onCleanup(() => controller.abort())
+      void serverSDK.api.model
+        .default({ location }, { signal: controller.signal })
+        .then((result) => {
+          if (!controller.signal.aborted) setServerDefault(result.data ?? undefined)
+        })
+        .catch(() => undefined)
+    }),
+  )
+
+  const connectionModels = createMemo(() => {
+    const preferred = serverDefault()
+    const rank = (model: { providerID: string; id: string }) =>
+      Number(model.providerID === preferred?.providerID && model.id === preferred.id)
+
+    return connectionCandidates().toSorted((left, right) => rank(right) - rank(left))
   })
 
   const connectionGroups = createMemo(() => {
