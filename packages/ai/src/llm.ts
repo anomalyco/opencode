@@ -345,7 +345,7 @@ export const request = <const Model extends LanguageModel>(input: LLMRequestInpu
     })
   return {
     model: input.model,
-    system: SystemPart.content(input.system),
+    system: systemParts(input.system),
     messages: input.prompt === undefined ? (input.messages ?? []).map(Message.make) : [Message.user(input.prompt)],
     tools: input.tools?.map(toEntry) ?? [],
     toolChoice: input.toolChoice ? ToolChoice.make(input.toolChoice) : undefined,
@@ -356,6 +356,12 @@ export const request = <const Model extends LanguageModel>(input: LLMRequestInpu
     affinity: input.affinity,
     includeRaw: input.includeRaw,
   }
+}
+
+const systemParts = (input: TextRequestFields<LanguageModel>["system"]): ReadonlyArray<SystemPart> => {
+  if (input === undefined) return []
+  if (typeof input === "string") return [SystemPart.make(input)]
+  return "type" in input ? [input] : [...input]
 }
 
 /** Compact a text request: a replacement window, or a checkpoint with `mechanism: "trigger"`. */

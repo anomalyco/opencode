@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect, Schema } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { ai, LLMEvent, Media, Message, ToolCallPart, ToolChoice, ToolDefinition } from "../../src/effect.js"
+import { ai, LLMEvent, Media, Message, ToolCallPart, ToolChoice, ToolDefinition, MediaPart } from "../../src/effect.js"
 import { Auth, LLMClient } from "../../src/route.js"
 import { compileRequest } from "../../src/route/client.js"
 import * as OpenAICompatibleChat from "../../src/protocols/openai-compatible-chat.js"
@@ -58,8 +58,8 @@ describe("OpenAI-compatible Chat route", () => {
             .model({ id: "video-model" }),
           messages: [
             Message.user([
-              Message.media(Media.fromDataUrl(inline)),
-              Message.media(Media.url(url, { mediaType: "video/mp4" })),
+              MediaPart.make(Media.fromDataUrl(inline)),
+              MediaPart.make(Media.url(url, { mediaType: "video/mp4" })),
             ]),
             Message.assistant(ToolCallPart.make({ id: "call_video", name: "read", input: {} })),
             Message.tool({

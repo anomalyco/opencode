@@ -29,32 +29,30 @@ const systemPartSchema = Schema.Struct({
 }).annotate({ identifier: "LLM.SystemPart" })
 export type SystemPart = Schema.Schema.Type<typeof systemPartSchema>
 
-const makeSystemPart = (text: string): SystemPart => ({ type: "text", text })
-
 export const SystemPart = withStatics(systemPartSchema, {
-  make: makeSystemPart,
-  content: (input?: string | SystemPart | ReadonlyArray<SystemPart>) => {
-    if (input === undefined) return []
-    return typeof input === "string" ? [makeSystemPart(input)] : Array.isArray(input) ? [...input] : [input]
-  },
+  make: (text: string): SystemPart => ({ type: "text", text }),
 })
 
-export const TextPart = Schema.Struct({
+const textPartSchema = Schema.Struct({
   type: Schema.Literal("text"),
   text: Schema.String,
   cache: Schema.optional(CacheHint),
   providerMetadata: Schema.optional(ProviderMetadata),
 }).annotate({ identifier: "LLM.Content.Text" })
-export type TextPart = Schema.Schema.Type<typeof TextPart>
+export type TextPart = Schema.Schema.Type<typeof textPartSchema>
 
-export const MediaPart = Schema.Struct({
+export const TextPart = withStatics(textPartSchema, {
+  make: (text: string): TextPart => ({ type: "text", text }),
+})
+
+const mediaPartSchema = Schema.Struct({
   type: Schema.Literal("media"),
   media: Media.AssetSchema,
   filename: Schema.optional(Schema.String),
   cache: Schema.optional(CacheHint),
   providerMetadata: Schema.optional(ProviderMetadata),
 }).annotate({ identifier: "LLM.Content.Media" })
-export type MediaPart = Schema.Schema.Type<typeof MediaPart>
+export type MediaPart = Schema.Schema.Type<typeof mediaPartSchema>
 
 /** A media part as input: `media` may be plain data, with `mediaType` naming its type when the content can't. */
 export type MediaPartInput = Omit<MediaPart, "media"> & {
@@ -66,6 +64,12 @@ const mediaPart = (input: MediaPartInput): MediaPart => {
   const { mediaType, ...part } = input
   return { ...part, media: Media.make(input.media, mediaType) }
 }
+
+export const MediaPart = withStatics(mediaPartSchema, {
+  // Typed through `MediaPartInput` so packages that infer types from `MediaPart` can still emit declarations.
+  make: (media: MediaPartInput["media"], options?: Omit<MediaPartInput, "type" | "media">): MediaPart =>
+    mediaPart({ type: "media", media, ...options }),
+})
 
 const toolResultValueSchema = Schema.Union([
   Schema.Struct({
@@ -406,26 +410,17 @@ const messageSchema = Schema.Union([SystemMessage, UserMessage, AssistantMessage
   Schema.annotate({ identifier: "LLM.Message" }),
 )
 
-/** A text part. */
-function text(value: string): TextPart
-/** Concatenated text of an assistant message's text parts. */
-function text(message: AssistantMessage): string
-function text(value: string | AssistantMessage): TextPart | string {
-  if (typeof value === "string") return { type: "text", text: value }
-  return value.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("")
-}
-
 const isParts = <Part extends { readonly type: string }>(
   input: Part | ReadonlyArray<Part>,
 ): input is ReadonlyArray<Part> => Array.isArray(input)
 
 const content = <Part extends { readonly type: string }>(
   input: string | Part | ReadonlyArray<Part>,
-): Array<TextPart | Part> => (typeof input === "string" ? [text(input)] : isParts(input) ? [...input] : [input])
+): Array<TextPart | Part> =>
+  typeof input === "string" ? [TextPart.make(input)] : isParts(input) ? [...input] : [input]
 
 function contentWithMedia(input: Message.UserContentInput): UserMessage["content"]
 function contentWithMedia(input: Message.AssistantContentInput): AssistantMessage["content"]
-function contentWithMedia(input: Message.ContentInput): ReadonlyArray<ContentPart>
 function contentWithMedia(input: Message.ContentInput): ReadonlyArray<ContentPart> {
   return content(input).map((part) => (part.type === "media" ? mediaPart(part) : part))
 }
@@ -464,11 +459,9 @@ function make(input: Message | Message.Input): Message {
 }
 
 export const Message = withStatics(messageSchema, {
-  text,
-  // Typed through `MediaPartInput` so packages that infer types from `Message` can still emit declarations.
-  media: (media: MediaPartInput["media"], options?: Omit<MediaPartInput, "type" | "media">): MediaPart =>
-    mediaPart({ type: "media", media, ...options }),
-  content: contentWithMedia,
+  /** Concatenated text of an assistant message's text parts. */
+  text: (message: AssistantMessage) =>
+    message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join(""),
   /** Concatenated text of an assistant message's reasoning parts. */
   reasoning: (message: AssistantMessage) =>
     message.content.flatMap((part) => (part.type === "reasoning" ? [part.text] : [])).join(""),

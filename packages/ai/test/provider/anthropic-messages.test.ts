@@ -11,6 +11,7 @@ import {
   ToolCallPart,
   ToolDefinition,
   Usage,
+  MediaPart,
 } from "../../src/effect.js"
 import { Auth, Endpoint, LLMClient, Route } from "../../src/route.js"
 import { compileRequest } from "../../src/route/client.js"
@@ -844,16 +845,16 @@ describe("Anthropic Messages route", () => {
         ai.request({
           model,
           prompt: [
-            Message.media(Media.base64("AQID", "image/png"), {
+            MediaPart.make(Media.base64("AQID", "image/png"), {
               providerMetadata: {
                 anthropic: { file_id: "file_img", transformations: { oversized_image: "downsize" } },
               },
             }),
-            Message.media(Media.url("https://example.com/report.pdf", { mediaType: "application/pdf" }), {
+            MediaPart.make(Media.url("https://example.com/report.pdf", { mediaType: "application/pdf" }), {
               filename: "report.pdf",
               providerMetadata: { anthropic: { context: "Q3", citations: { enabled: true } } },
             }),
-            Message.media(Media.base64("aGk=", "text/plain"), {
+            MediaPart.make(Media.base64("aGk=", "text/plain"), {
               filename: "notes.txt",
               providerMetadata: { anthropic: { title: "Notes" } },
             }),
@@ -886,7 +887,7 @@ describe("Anthropic Messages route", () => {
         ai.request({
           model,
           prompt: [
-            Message.media(Media.base64("AQID", "image/png"), {
+            MediaPart.make(Media.base64("AQID", "image/png"), {
               providerMetadata: { anthropic: { transformations: { oversized_image: "shrink" } } },
             }),
           ],
@@ -906,8 +907,8 @@ describe("Anthropic Messages route", () => {
       const user = ai.request({
         model: customModel,
         prompt: [
-          Message.media(Media.base64("AAECAw==", "video/mp4"), { cache: new CacheHint({ type: "ephemeral" }) }),
-          Message.media(Media.ref("custom", "file_clip", "video/mp4")),
+          MediaPart.make(Media.base64("AAECAw==", "video/mp4"), { cache: new CacheHint({ type: "ephemeral" }) }),
+          MediaPart.make(Media.ref("custom", "file_clip", "video/mp4")),
         ],
         cache: "none",
       })
@@ -945,7 +946,7 @@ describe("Anthropic Messages route", () => {
       const native = yield* compileRequest(
         ai.request({
           model: AnthropicMessages.route.model({ id: "video-model" }),
-          prompt: Message.media(Media.base64("AAECAw==", "video/mp4")),
+          prompt: MediaPart.make(Media.base64("AAECAw==", "video/mp4")),
           cache: "none",
         }),
       )

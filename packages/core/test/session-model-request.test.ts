@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Message, ToolMessage, ToolResultPart, Media, UserMessage } from "@opencode/ai/effect"
+import { Message, ToolMessage, ToolResultPart, Media, UserMessage, TextPart } from "@opencode/ai/effect"
 import { boundImages, unsupportedParts } from "@opencode/core/session/model-request"
 
 const capabilities = (input: string[]) => ({ tools: true, input, output: ["text"] })
@@ -9,7 +9,7 @@ describe("SessionModelRequest.unsupportedParts", () => {
     const messages = unsupportedParts(
       [
         Message.user([
-          Message.text("Describe these files"),
+          TextPart.make("Describe these files"),
           { type: "media", media: Media.base64("aGVsbG8=", "image/png"), filename: "logo.png" },
           { type: "media", media: Media.base64("JVBERg==", "application/pdf"), filename: "document.pdf" },
         ]),
@@ -18,9 +18,9 @@ describe("SessionModelRequest.unsupportedParts", () => {
     )
 
     expect(messages[0]?.content).toEqual([
-      Message.text("Describe these files"),
-      Message.text('ERROR: Cannot read "logo.png" (this model does not support image input). Inform the user.'),
-      Message.text('ERROR: Cannot read "document.pdf" (this model does not support pdf input). Inform the user.'),
+      TextPart.make("Describe these files"),
+      TextPart.make('ERROR: Cannot read "logo.png" (this model does not support image input). Inform the user.'),
+      TextPart.make('ERROR: Cannot read "document.pdf" (this model does not support pdf input). Inform the user.'),
     ])
   })
 
@@ -86,7 +86,7 @@ describe("SessionModelRequest.unsupportedParts", () => {
 
     expect(result[0]?.content).toEqual([
       ...user,
-      Message.text('ERROR: Cannot read "d.gif" (this model does not support image/gif input). Inform the user.'),
+      TextPart.make('ERROR: Cannot read "d.gif" (this model does not support image/gif input). Inform the user.'),
     ])
     expect(result[1]?.content[0]).toMatchObject({
       type: "tool-result",
@@ -106,7 +106,7 @@ describe("SessionModelRequest.unsupportedParts", () => {
 
   test("returns the same messages when nothing is unsupported", () => {
     const messages = [
-      Message.user([Message.text("hi"), { type: "media", media: Media.base64("aGVsbG8=", "image/png") }]),
+      Message.user([TextPart.make("hi"), { type: "media", media: Media.base64("aGVsbG8=", "image/png") }]),
       Message.assistant("hello"),
       Message.tool(
         ToolResultPart.make({

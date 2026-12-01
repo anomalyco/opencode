@@ -11,6 +11,7 @@ import {
   ToolCallPart,
   ToolDefinition,
   Usage,
+  MediaPart,
 } from "../../src/effect.js"
 import { LLMResponse } from "../../src/schema/index.js"
 import * as Azure from "../../src/providers/azure.js"
@@ -925,7 +926,7 @@ describe("OpenAI Chat route", () => {
       const prepared = yield* compileRequest(
         ai.request({
           model,
-          prompt: urls.map((url) => Message.media(Media.url(url, { mediaType: "image/png" }))),
+          prompt: urls.map((url) => MediaPart.make(Media.url(url, { mediaType: "image/png" }))),
         }),
       )
       expect(prepared.body.messages).toEqual([

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Ref, Schema } from "effect"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
-import { ai, Message, ToolCallPart, ToolDefinition, ToolNamespace } from "../src/effect.js"
+import { ai, Message, ToolCallPart, ToolDefinition, ToolNamespace, TextPart } from "../src/effect.js"
 import {
   AnthropicMessages,
   BedrockConverse,
@@ -528,7 +528,7 @@ describe("request option precedence", () => {
         messages: [
           Message.user("user \uDC00"),
           Message.assistant([
-            Message.text("assistant \uD800"),
+            TextPart.make("assistant \uD800"),
             ToolCallPart.make({ id: "call_1", name: "lookup", input: { query: "input \uDC00" } }),
           ]),
           Message.tool({ id: "call_1", name: "lookup", result: { output: "result \uD800" } }),

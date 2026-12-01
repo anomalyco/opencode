@@ -11,6 +11,7 @@ import {
   ToolCallPart,
   ToolDefinition,
   Usage,
+  MediaPart,
 } from "../../src/effect.js"
 import { Auth, LLMClient } from "../../src/route.js"
 import { compileRequest } from "../../src/route/client.js"
@@ -601,7 +602,7 @@ describe("Gemini route", () => {
     Effect.gen(function* () {
       const uri = "https://example.test/clip.mp4"
       const messages = [
-        Message.user(Message.media(Media.url(uri, { mediaType: "video/mp4" }))),
+        Message.user(MediaPart.make(Media.url(uri, { mediaType: "video/mp4" }))),
         Message.assistant([ToolCallPart.make({ id: "call_video", name: "read", input: {} })]),
         Message.tool({
           id: "call_video",
@@ -668,7 +669,7 @@ describe("Gemini route", () => {
       const error = yield* compileRequest(
         ai.request({
           model: gemini3,
-          prompt: Message.media(Media.url("https://example.test/image.png", { mediaType: "image/png" })),
+          prompt: MediaPart.make(Media.url("https://example.test/image.png", { mediaType: "image/png" })),
         }),
       ).pipe(Effect.flip)
       expect(error.reason._tag).toBe("InvalidRequest")
