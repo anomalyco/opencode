@@ -13,7 +13,7 @@ export function moveInboxSession(input: {
   sessionID: string
   archivedAt: number | undefined
   known?: SessionInfo
-}): { active: Cache; archived: Cache; found: boolean } {
+}) {
   const session =
     input.active?.find((item) => item.id === input.sessionID) ??
     input.archived?.find((item) => item.id === input.sessionID) ??

@@ -121,6 +121,7 @@ export function createSessionInbox(options: { archived?: boolean } = {}) {
     const result = moveInboxSession({ active, archived, sessionID, archivedAt, known })
 
     if (result.active !== active) queryClient.setQueryData<SessionInfo[]>(["inbox-sessions", conn], result.active)
+
     if (result.archived !== archived)
       queryClient.setQueryData<SessionInfo[]>(["inbox-archived-sessions", conn], result.archived)
 

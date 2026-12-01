@@ -4,6 +4,7 @@ import { createSessionRecency } from "@/runtime/server/data"
 import { moveInboxSession } from "./inbox-archive"
 
 const session = (id: string, opts: { archived?: number; parentID?: string; updated?: number } = {}) =>
+  // SAFETY: moveInboxSession only reads id, parentID, and time; other SessionInfo fields are spread through untouched.
   ({
     id,
     parentID: opts.parentID,
@@ -66,6 +67,7 @@ test("moves a session found only in known into the loaded target index", () => {
 test("ignores subagent sessions", () => {
   const active = [session("a")]
   const archived: SessionInfo[] = []
+
   const result = moveInboxSession({
     active,
     archived,
@@ -81,6 +83,7 @@ test("ignores subagent sessions", () => {
 
 test("reports a session neither index nor known holds", () => {
   const active = [session("a")]
+
   const result = moveInboxSession({
     active,
     archived: undefined,
