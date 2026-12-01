@@ -333,6 +333,9 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interfa
         list: (input) => automations.list(input),
         delete: (input) => automations.remove(input.automationID),
       },
+      push: {
+        hook: (name, callback) => hooks.register("push", name, callback),
+      },
     },
     generate: {
       text: generateText,

@@ -418,6 +418,12 @@ export function fromPromise(plugin: Plugin) {
               list: adaptApiMethod(ExperimentalEndpoints["automation.list"], host.experimental.automation.list),
               delete: adaptApiMethod(ExperimentalEndpoints["automation.delete"], host.experimental.automation.delete),
             },
+            push: {
+              hook: (name, callback) =>
+                register(
+                  host.experimental.push.hook(name, (event) => Effect.promise(() => Promise.resolve(callback(event)))),
+                ),
+            },
           },
           generate: {
             text: adaptApiMethod(GenerateEndpoints["generate.text"], host.generate.text),
