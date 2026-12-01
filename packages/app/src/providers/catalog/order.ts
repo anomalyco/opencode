@@ -3,11 +3,11 @@
 export const popularProviders = [
   "opencode-go",
   "opencode",
+  "google-ai-plan",
   "openai",
   "anthropic",
   "claude-agent",
   "github-copilot",
-  "google-ai-plan",
   "google",
   "openrouter",
   "vercel",

@@ -49,12 +49,11 @@ import {
 const INTEGRATION_PRIORITY: Record<string, number> = {
   opencode: 0,
   "opencode-go": 1,
-  openai: 2,
-  anthropic: 3,
-  "claude-agent": 4,
-  "github-copilot": 5,
-  // Google's guidance lists plan sign-in above the Gemini API key.
-  "google-ai-plan": 6,
+  "google-ai-plan": 2,
+  openai: 3,
+  anthropic: 4,
+  "claude-agent": 5,
+  "github-copilot": 6,
   google: 7,
 }
 
