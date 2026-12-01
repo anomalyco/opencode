@@ -25,6 +25,7 @@ import { errorMessage } from "@/shell/layout/helpers"
 import { showToast } from "@/shell/notifications/toast"
 import { createSessionRenamer } from "@/session/commands/rename-session"
 import { workingSince } from "./inbox-working"
+import { moveCachedSession } from "./inbox-archive"
 import {
   INITIAL_INBOX_BRANCH_STATE,
   selectBranchLoading,
@@ -102,9 +103,33 @@ export function createSessionInbox(options: { archived?: boolean } = {}) {
     )
   }
 
+  const relocate = (conn: ServerConnection.Any, sessionID: string, archivedAt: number | undefined) => {
+    const result = moveCachedSession({
+      active: queryClient.getQueryData<SessionInfo[]>(["inbox-sessions", conn]),
+      archived: queryClient.getQueryData<SessionInfo[]>(["inbox-archived-sessions", conn]),
+      sessionID,
+      archivedAt,
+    })
+
+    if (!result.found) {
+      // An unarchived session the inbox never listed belongs in the active index.
+      if (archivedAt === undefined)
+        void queryClient.invalidateQueries({ queryKey: ["inbox-sessions", conn], exact: true })
+      return
+    }
+
+    queryClient.setQueryData<SessionInfo[]>(["inbox-sessions", conn], result.active)
+    queryClient.setQueryData<SessionInfo[]>(["inbox-archived-sessions", conn], result.archived)
+  }
+
   createEffect(() => {
     connections().forEach((item) => {
       onCleanup(item.ctx.data.on("session.deleted", (event) => forget(item.conn, event.data.sessionID)))
+      // Only loaded sessions take archive events from the data layer, so the cached rows must move here.
+      onCleanup(
+        item.ctx.data.on("session.archived", (event) => relocate(item.conn, event.data.sessionID, event.created)),
+      )
+      onCleanup(item.ctx.data.on("session.unarchived", (event) => relocate(item.conn, event.data.sessionID, undefined)))
       const server = ServerConnection.key(item.conn)
 
       // Request snapshots have no timestamp; live events let newly waiting rows show their actual waiting age.
