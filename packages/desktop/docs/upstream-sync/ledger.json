@@ -5,7 +5,7 @@
   "upstream_head": "43a85e81ee284745b61c3866439eff722b2dd673",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "61c74ca472",
+  "rune_desktop_head": "7014d216e5",
   "post_1114_commit_count": 1017,
   "post_1114_in_ledger": 368,
   "post_1114_skipped": 649,
@@ -20,11 +20,11 @@
   "pre_1114_carryover_rows": 15,
   "total_ledger_rows": 389,
   "status_counts": {
-    "have it": 284,
+    "have it": 285,
     "not applicable": 101,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 2
+    "missing": 1
   },
   "rows": [
     {
@@ -9874,15 +9874,14 @@
       ],
       "summary": "Adds a separator and Close tab menu item calling pins.close(props.pin) to the pinned session right-click context menu in packages/app/src/shell/titlebar/pinned-area.tsx.",
       "size": "XS",
-      "status": "missing",
+      "status": "have it",
       "rune_files": [
         "apps/desktop/src/shell/view/sidebar/pinned_area.rs"
       ],
-      "status_evidence": "Open PR #1991 adds separator + common.closeTab calling pins::close(s, &pin, tx) in apps/desktop/src/shell/view/sidebar/pinned_area.rs::open_pin_menu; awaiting CI and merge.",
+      "status_evidence": "PR #1991 (dev 7014d216e5) adds a menu separator and common.closeTab item calling pins::close(s, &pin, tx) in apps/desktop/src/shell/view/sidebar/pinned_area.rs::open_pin_menu for both vertical and horizontal pinned sessions, verified with headless UI proof across sidebar and top-tab pinned menus.",
       "depends_on": "none",
       "risks": "none",
-      "workstream": "UPSTREAM",
-      "open_pr_note": "open PR #1991"
+      "workstream": "UPSTREAM"
     },
     {
       "id": "UP-368",
