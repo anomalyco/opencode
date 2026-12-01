@@ -4,6 +4,7 @@ import { FileDiff } from "@opencode/schema/file-diff"
 import type { Permission } from "@opencode/schema/permission"
 import type { Session } from "@opencode/schema/session"
 import { Patch } from "@opencode/util/patch"
+import { isRecord } from "@opencode/util/record"
 import { applyPatch, parsePatch, reversePatch, structuredPatch, type StructuredPatch } from "diff"
 import { Effect, Option, Schema } from "effect"
 import { ACPChild } from "./child"
@@ -45,14 +46,24 @@ const options: PermissionOption[] = [
 const decodeFiles = Schema.decodeUnknownOption(Schema.Array(FileDiff.Info))
 
 export const ask = Effect.fnUntraced(function* (input: Input) {
-  const toolName = input.tool?.name ?? input.event.data.action
-  const toolInput = input.tool?.input ?? input.event.data.metadata ?? {}
+  const codemode = input.tool && canonicalName(input.tool.name) === "execute" ? input.tool : undefined
+  const metadata = input.event.data.metadata ?? {}
+  const toolName = codemode ? input.event.data.action : (input.tool?.name ?? input.event.data.action)
+  const toolInput =
+    codemode || !input.tool
+      ? isRecord(metadata.mcp) && isRecord(metadata.input)
+        ? metadata.input
+        : metadata
+      : (input.tool?.input ?? metadata)
   const previews = yield* permissionPreviews(toolName, toolInput, input.event.data.metadata, input.cwd).pipe(
     Effect.orElseSucceed((): Preview[] => []),
   )
   const title = permissionTitle(toolName, toolInput, previews)
   const toolCall = pendingToolCall({
-    toolCallId: ACPChild.toolCallID(input.child, input.tool?.id ?? input.event.data.id),
+    toolCallId: ACPChild.toolCallID(
+      input.child,
+      codemode ? input.event.data.id : (input.tool?.id ?? input.event.data.id),
+    ),
     toolName,
     state: { input: toolInput, title: title ? ACPChild.prefixTitle(input.child, title) : input.child?.title },
     cwd: input.cwd,
@@ -61,11 +72,32 @@ export const ask = Effect.fnUntraced(function* (input: Input) {
     sessionId: input.clientSessionID,
     toolCall: {
       ...toolCall,
-      name: input.tool?.name,
-      rawInput: input.tool ? toolCall.rawInput : undefined,
       locations: permissionLocations(toolName, toolInput, input.event.data, input.cwd),
       ...(previews.length > 0 ? { content: previews } : {}),
-      ...(input.child ? { _meta: ACPChild.meta(input.child) } : {}),
+      ...(codemode || input.child || !input.tool
+        ? {
+            _meta: {
+              ...(input.child ? ACPChild.meta(input.child) : {}),
+              ...(codemode
+                ? {
+                    "opencode/codemode-permission": {
+                      parentToolCallId: ACPChild.toolCallID(input.child, codemode.id),
+                      action: input.event.data.action,
+                      ...(metadata.mcp === undefined ? {} : { mcp: metadata.mcp }),
+                    },
+                  }
+                : {}),
+              ...(!input.tool
+                ? {
+                    "opencode/unrecorded-permission": {
+                      action: input.event.data.action,
+                      ...(metadata.mcp === undefined ? {} : { mcp: metadata.mcp }),
+                    },
+                  }
+                : {}),
+            },
+          }
+        : {}),
     },
     options,
   })

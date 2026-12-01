@@ -136,7 +136,7 @@ describe("MCP tools", () => {
       expect(asked[0]).toMatchObject({
         action: "fixture_echo",
         resources: ["*"],
-        metadata: { input: { text: "open issues" } },
+        metadata: { input: { text: "open issues" }, mcp: { server: "fixture", tool: "echo" } },
         sessionID: SESSION,
       })
       expect(server.seen.calls).toEqual([])

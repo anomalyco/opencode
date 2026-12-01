@@ -64,7 +64,7 @@ export const layer = Layer.effect(
                       action: name(tool.server, tool.name),
                       resources: ["*"],
                       save: ["*"],
-                      metadata: { input: input ?? {} },
+                      metadata: { input: input ?? {}, mcp: { server: tool.server, tool: tool.name } },
                       ...Permission.invocation(context),
                     })
                     const result = yield* mcp
