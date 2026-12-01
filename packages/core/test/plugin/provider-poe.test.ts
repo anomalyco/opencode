@@ -234,7 +234,7 @@ for (const invalid of [
   {
     params: { error: "access_denied", error_description: "User declined access" },
     message: "User declined access",
-    page: "Sign-in cancelled",
+    page: "Authorization cancelled",
   },
 ]) {
   it.live(`rejects invalid or denied callbacks (${JSON.stringify(invalid.params)})`, () =>

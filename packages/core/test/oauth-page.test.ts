@@ -5,7 +5,7 @@ describe("OauthCallbackPage", () => {
   test("renders a neutral page when sign-in is cancelled", () => {
     const html = OauthCallbackPage.cancelled({ provider: "Poe" })
 
-    expect(html).toContain("Sign-in cancelled")
+    expect(html).toContain("Authorization cancelled")
     expect(html).toContain("You didn't connect OpenCode to Poe.")
     expect(html).toContain('data-status="cancelled"')
     expect(html).not.toContain("Authorization failed")

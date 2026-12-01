@@ -286,10 +286,10 @@ const signIns: ReadonlyArray<{
             expect((yield* Effect.flip(authorization.callback)).message).toBe("access_denied")
             return yield* Effect.promise(() => response.text())
           })
-        expect(yield* deny()).toContain("Sign-in cancelled")
+        expect(yield* deny()).toContain("Authorization cancelled")
         const stale = yield* deny("another-sign-in")
         expect(stale).toContain("Authorization failed")
-        expect(stale).not.toContain("Sign-in cancelled")
+        expect(stale).not.toContain("Authorization cancelled")
       }),
   },
   {

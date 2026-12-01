@@ -51,10 +51,10 @@ export function error(detail: string, options?: CallbackPageOptions) {
 export function cancelled(options?: CallbackPageOptions) {
   const provider = options?.provider
   return renderDocument({
-    title: "Sign-in cancelled",
+    title: "Authorization cancelled",
     body: renderCard({
       status: "cancelled",
-      headline: "Sign-in cancelled",
+      headline: "Authorization cancelled",
       message: provider ? `You didn't connect OpenCode to ${escapeHtml(provider)}.` : "OpenCode wasn't connected.",
       footnote: "You can close this window.",
     }),

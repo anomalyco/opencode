@@ -363,9 +363,9 @@ describe("GitLabPlugin OAuth", () => {
     {
       params: { error: "access_denied", error_description: "User declined access" },
       message: "User declined access",
-      page: "Sign-in cancelled",
+      page: "Authorization cancelled",
     },
-    { params: { error: "access_denied" }, message: "access_denied", page: "Sign-in cancelled" },
+    { params: { error: "access_denied" }, message: "access_denied", page: "Authorization cancelled" },
   ]) {
     it.live(`rejects invalid or denied callbacks (${JSON.stringify(invalid.params)})`, () =>
       Effect.gen(function* () {
