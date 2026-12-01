@@ -9,9 +9,19 @@ export type { PromptHistoryComment, PromptHistoryEntry } from "../schema"
 // recent entries may carry them; older entries are kept only when they are attachment-free.
 const MAX_RECENT_HISTORY = 100
 
+// Per session, so one busy session cannot push out every other session's entries.
+const MAX_SESSION_HISTORY = 50
+
 const MAX_HISTORY = 200
 
 export type PromptHistoryStoredEntry = PromptHistoryEntry
+
+/** The entries a composer recalls: its session's, or every session's while its session does not exist yet. */
+export function sessionHistoryEntries(entries: PromptHistoryStoredEntry[], sessionID: string | undefined) {
+  if (sessionID === undefined) return entries
+
+  return entries.filter((entry) => entry.sessionID === sessionID)
+}
 
 function cloneSelection(selection: SelectedLineRange): SelectedLineRange {
   const result: SelectedLineRange = {
@@ -36,7 +46,8 @@ export function clonePromptHistoryComments(comments: PromptHistoryComment[]) {
 export function prependHistoryEntry(
   entries: PromptHistoryStoredEntry[],
   prompt: Prompt,
-  comments: PromptHistoryComment[] = [],
+  comments: PromptHistoryComment[],
+  sessionID: string,
 ) {
   const text = prompt
     .map((part) => ("content" in part ? part.content : ""))
@@ -51,13 +62,23 @@ export function prependHistoryEntry(
   const entry = {
     prompt: clonePrompt(prompt),
     comments: clonePromptHistoryComments(comments),
+    sessionID,
   } satisfies PromptHistoryEntry
 
-  const last = entries[0]
+  const last = entries.find((item) => item.sessionID === sessionID)
 
   if (last && isPromptEqual(last, entry)) return entries
+  const counts = new Map<string, number>()
 
   return [entry, ...entries]
+    .filter((item) => {
+      // An entry without a session shares no limit; the total limit ages it out.
+      if (item.sessionID === undefined) return true
+      const count = (counts.get(item.sessionID) ?? 0) + 1
+      counts.set(item.sessionID, count)
+
+      return count <= MAX_SESSION_HISTORY
+    })
     .filter((item, index) => index < MAX_RECENT_HISTORY || !item.prompt.some(isAttachment))
     .slice(0, MAX_HISTORY)
 }
@@ -67,10 +88,11 @@ export function prependHistoryEntry(
 export function removeHistoryEntry(
   entries: PromptHistoryStoredEntry[],
   prompt: Prompt,
-  comments: PromptHistoryComment[] = [],
+  comments: PromptHistoryComment[],
+  sessionID: string,
 ) {
   const entry = { prompt, comments } satisfies PromptHistoryEntry
-  const next = entries.filter((item) => !isPromptEqual(item, entry))
+  const next = entries.filter((item) => item.sessionID !== sessionID || !isPromptEqual(item, entry))
 
   return next.length === entries.length ? entries : next
 }

@@ -751,9 +751,6 @@ export function createComposerEditor(input: {
     stop() {
       input.view.submit.onStop()
     },
-    addHistory(prompt: ComposerPersistedState["prompt"], mode: "normal" | "shell") {
-      input.history?.add(prompt, mode)
-    },
     resetHistory() {
       dispatch(HISTORY_RESET)
     },

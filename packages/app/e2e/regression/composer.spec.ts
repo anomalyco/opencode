@@ -1,5 +1,16 @@
 import { expect, test, type Locator, type Page } from "@playwright/test"
-import { NO_PROVIDER, SERVER, T0, expectPath, holdRoute, pageMessagesFrom, provider, sessionHref } from "../utils/app"
+import {
+  NO_PROVIDER,
+  SERVER,
+  T0,
+  draftHref,
+  expectPath,
+  holdRoute,
+  pageMessagesFrom,
+  provider,
+  sessionHref,
+} from "../utils/app"
+import { readPromptHistory } from "../utils/drafts"
 import { mockWorkspace, openDraft, openSession } from "../utils/workspace"
 import { mockPluginsActivating, type MockServerConfig } from "../utils/mock-server"
 
@@ -1586,6 +1597,77 @@ test("a sent shell command returns the composer to prompt mode, and ! enters she
   // The editor reads the draft's mode, so it agrees with the draft the send reset.
   await editor.pressSequentially("!")
   await expect(scroll).toHaveText("Enter shell command… git status")
+})
+
+test("Up recalls only this session's prompts, and a new session's composer recalls every session's", async ({
+  page,
+}) => {
+  const prompts: string[] = []
+  const created: string[] = []
+  const directory = "C:/OpenCode/PromptHistory"
+
+  const { editor } = await openSession(page, {
+    name: "PromptHistory",
+    sessions: [
+      { id: "ses_history_a", title: "History A" },
+      { id: "ses_history_b", title: "History B" },
+    ],
+    seed: { tabs: ["ses_history_a", "ses_history_b", { draft: "draft_history", directory }] },
+    onPrompt: (input) => void prompts.push(`${input.sessionID}: ${input.body.text}`),
+    onSessionCreate: (body) => void created.push(String(body.id)),
+  })
+
+  const tab = (href: string) => page.locator(`a[data-titlebar-tab-link][href="${href}"]`)
+
+  const send = async (text: string) => {
+    await editor.fill(text)
+    await editor.press("Enter")
+    await expect(editor).toBeEmpty()
+  }
+
+  await send("Sent in A")
+  await tab(sessionHref("ses_history_b")).click()
+  await expectPath(page, sessionHref("ses_history_b"))
+  await expect(editor).toBeEditable()
+  await send("Sent in B")
+  await editor.press("ArrowUp")
+  await expect(editor).toHaveText("Sent in B")
+  await editor.press("ArrowUp")
+  await expect(editor).toHaveText("Sent in B")
+
+  // A session that does not exist yet recalls every session's prompts.
+  await tab(draftHref("draft_history")).click()
+  await expectPath(page, draftHref("draft_history"))
+  await expect(editor).toBeEditable()
+  await editor.press("ArrowUp")
+  await expect(editor).toHaveText("Sent in B")
+  await editor.press("ArrowUp")
+  await expect(editor).toHaveText("Sent in A")
+
+  await editor.fill("Sent in a new session")
+  await editor.press("Enter")
+  await expect.poll(() => created).toHaveLength(1)
+  await expectPath(page, sessionHref(created[0]!))
+  await expect(editor).toBeEmpty()
+  await editor.press("ArrowUp")
+  await expect(editor).toHaveText("Sent in a new session")
+  await editor.press("ArrowUp")
+  await expect(editor).toHaveText("Sent in a new session")
+
+  await tab(sessionHref("ses_history_a")).click()
+  await expectPath(page, sessionHref("ses_history_a"))
+  await expect(editor).toBeEditable()
+  await editor.press("ArrowUp")
+  await expect(editor).toHaveText("Sent in A")
+  await editor.press("ArrowUp")
+  await expect(editor).toHaveText("Sent in A")
+  // The first prompt of a new session is stored too, not only recalled.
+  await expect.poll(() => readPromptHistory(page)).toEqual(["Sent in a new session", "Sent in B", "Sent in A"])
+  expect(prompts).toEqual([
+    "ses_history_a: Sent in A",
+    "ses_history_b: Sent in B",
+    `${created[0]}: Sent in a new session`,
+  ])
 })
 
 test("marks a Console provider with its workspace only when it is also connected directly", async ({ page }) => {

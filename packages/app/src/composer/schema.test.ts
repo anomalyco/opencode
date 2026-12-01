@@ -282,6 +282,27 @@ describe("composer persistence schemas", () => {
     ).toEqual({ entries: [] })
   })
 
+  test("keeps the session a history entry was sent to, and reads an entry without a valid one as from none", () => {
+    const decodeHistory = Schema.decodeUnknownSync(Persistence.withInitial(PromptHistoryState, { entries: [] }))
+
+    const value = decodeHistory({
+      entries: [
+        { prompt: [text], comments: [], sessionID: "ses_a" },
+        { prompt: [text], comments: [] },
+        [text],
+        { prompt: [text], comments: [], sessionID: 42 },
+      ],
+    })
+
+    expect(value.entries).toStrictEqual([
+      { prompt: [text], comments: [], sessionID: "ses_a" },
+      { prompt: [text], comments: [] },
+      { prompt: [text], comments: [] },
+      { prompt: [text], comments: [] },
+    ])
+    expect(decodeHistory(Schema.encodeSync(PromptHistoryState)(value))).toStrictEqual(value)
+  })
+
   test("recovers comments per file and entry without discarding healthy siblings", () => {
     const line: LineComment = {
       id: "comment",

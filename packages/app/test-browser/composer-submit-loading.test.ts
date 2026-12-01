@@ -48,7 +48,7 @@ test.each<{
     sent: ["ship it"],
     left: "next",
     timeline: ["hold:ship it", "set:ship it"],
-    history: ["add:ship it"],
+    history: ["add:ship it@session-1"],
   },
   {
     name: "a held prompt whose Location loads without an agent returns to the composer and asks for one",
@@ -57,7 +57,7 @@ test.each<{
     sent: [],
     left: "ship it",
     timeline: ["hold:ship it", "clear"],
-    history: ["add:ship it", "remove:ship it"],
+    history: ["add:ship it@session-1", "remove:ship it@session-1"],
   },
   {
     name: "stopping a held prompt cancels it and returns it to the composer",
@@ -66,7 +66,7 @@ test.each<{
     sent: [],
     left: "ship it",
     timeline: ["hold:ship it", "clear"],
-    history: ["add:ship it", "remove:ship it"],
+    history: ["add:ship it@session-1", "remove:ship it@session-1"],
   },
   // A draft typed while the prompt waited is the user's too, so the prompt goes back in front of it.
   {
@@ -77,7 +77,7 @@ test.each<{
     sent: [],
     left: "ship it\n\nnext",
     timeline: ["hold:ship it", "clear"],
-    history: ["add:ship it", "remove:ship it"],
+    history: ["add:ship it@session-1", "remove:ship it@session-1"],
   },
   {
     name: "a held prompt whose Location loads without an agent goes back in front of a draft typed since",
@@ -87,7 +87,7 @@ test.each<{
     sent: [],
     left: "ship it\n\nnext",
     timeline: ["hold:ship it", "clear"],
-    history: ["add:ship it", "remove:ship it"],
+    history: ["add:ship it@session-1", "remove:ship it@session-1"],
   },
   {
     name: "editing a held shell command cancels it and keeps the edit",
@@ -182,8 +182,9 @@ test.each<{
       commands: () => [],
       editor: () => undefined,
       queueScroll() {},
-      addToHistory: (prompt) => void history.push(`add:${promptText(prompt)}`),
-      removeFromHistory: (prompt) => void history.push(`remove:${promptText(prompt)}`),
+      addToHistory: (prompt, _mode, sessionID) => void history.push(`add:${promptText(prompt)}@${sessionID}`),
+      removeFromHistory: (prompt, _mode, _comments, sessionID) =>
+        void history.push(`remove:${promptText(prompt)}@${sessionID}`),
       resetHistory() {},
       closePopover() {},
       notify: { missingSelection: () => void toasts.push("missing"), unqueueable() {}, failed() {} },
