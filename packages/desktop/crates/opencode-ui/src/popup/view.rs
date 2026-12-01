@@ -166,9 +166,16 @@ fn build<S: PopupHost + 'static>(
         list.other(search_field(s, p, placeholder), SEARCH_H);
     }
     let role = if menu.selected.is_some() { "menuitemradio" } else { "menuitem" };
+    let item_look = if menu.card {
+        CARD
+    } else if menu.select {
+        SELECT
+    } else {
+        popover::Look { pad_l: menu.item_inset.unwrap_or(MENU.pad_l), pad_r: menu.item_end.unwrap_or(MENU.pad_r), ..MENU }
+    };
     for (n, entry) in menu.entries.iter().enumerate() {
         match entry {
-            Entry::Item(i) if i.detail => list.other(detail_row(p, &row_key(&i.id), i), MENU.row_h),
+            Entry::Item(i) if i.detail => list.other(detail_row(p, item_look, &row_key(&i.id), i), item_look.row_h),
             Entry::Item(i) => {
                 let o = Opt::new(row_key(&i.id), i.title.clone())
                     .role(if i.radio { "menuitemradio" } else { role })
@@ -218,7 +225,6 @@ fn build<S: PopupHost + 'static>(
                 };
                 // A server row keeps its check's column when unchecked, as a radio item's indicator does.
                 let o = if matches!(i.glyph, Some(Glyph::Status(_))) && !i.checked { o.trailing(el().size(16.0, 16.0)) } else { o };
-                let look = if menu.card { CARD } else if menu.select { SELECT } else { popover::Look { pad_l: menu.item_inset.unwrap_or(MENU.pad_l), pad_r: menu.item_end.unwrap_or(MENU.pad_r), ..MENU } };
                 let o = match i.diff {
                     Some((a, d)) => o.after(diff_note(p, a, d)),
                     None => o,
@@ -231,9 +237,9 @@ fn build<S: PopupHost + 'static>(
                     _ => o,
                 };
                 let row = if nested {
-                    popover::option_tx::<S>(p, look, o, move |s, tx| hover_focus(s, level, n, tx), move |s, tx| choose_at(s, level, n, tx))
+                    popover::option_tx::<S>(p, item_look, o, move |s, tx| hover_focus(s, level, n, tx), move |s, tx| choose_at(s, level, n, tx))
                 } else {
-                    popover::option_tx::<S>(p, look, o, move |s, tx| hover_focus(s, 0, n, tx), move |s, tx| choose(s, n, tx))
+                    popover::option_tx::<S>(p, item_look, o, move |s, tx| hover_focus(s, 0, n, tx), move |s, tx| choose(s, n, tx))
                 };
                 list.row(if i.enabled { takes_focus(row) } else { row });
             }
