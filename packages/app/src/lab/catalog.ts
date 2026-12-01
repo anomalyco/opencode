@@ -3,7 +3,7 @@ import { Schema } from "effect"
 import { choice, knob, text, toggle, type Field } from "knobs"
 import type { Component, JSX } from "solid-js"
 
-// Storybook's CSF as the pages in this repository write it: a default meta and named pages with args.
+// Storybook's CSF as the pages in this repository write it: a default meta and named states with args.
 type LabArg = string | number | boolean | null | undefined | object
 
 export type LabArgs = { [key: string]: LabArg }
@@ -15,7 +15,7 @@ type ArgType = {
   options?: readonly string[]
 }
 
-// The default export (a meta) and each named page share this shape; a page may also be a bare render function.
+// The default export (a meta) and each named state share this shape; a state may also be a bare render function.
 type PageExport = {
   title?: string
   name?: string
@@ -29,7 +29,7 @@ type PageExport = {
 
 export type PageModule = { [name: string]: PageExport | StateRender | string[] | undefined }
 
-/** One named page: a state of its component that the lab can switch to. */
+/** One named export: a state of its component that the lab can switch to. */
 export type LabState = { name: string; args: LabArgs; render?: StateRender }
 
 export type LabEntry = {

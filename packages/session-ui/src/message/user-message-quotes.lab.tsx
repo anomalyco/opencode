@@ -173,7 +173,7 @@ const cases = {
     comments: [
       quote(
         "error: Cannot find module '@opencode/ui/tooltip' imported from packages/session-ui/src/message/comment-card.tsx",
-        "why does this only fail in the pages build?",
+        "why does this only fail in the lab build?",
         terminal,
       ),
       quote("$ make\nmake: *** No rule to make target 'lab'.  Stop.", undefined, terminal),
@@ -405,7 +405,7 @@ const cases = {
     name: "File without an extension, and a folder",
     description: "Each gets its own icon.",
     comments: [
-      { path: "Makefile", comment: "add a pages target" },
+      { path: "Makefile", comment: "add a lab target" },
       { path: "packages/app/src/sidebar/", comment: "everything in here" },
     ],
   },

@@ -10,7 +10,7 @@ import { replayScript, replaySession, scenarios, sessionSteps, ticks } from "./s
 /**
  * Compares the same session drawn two ways, side by side. On its own it shows this build's current timeline beside its
  * New timeline, which is the page to share with the team: `?id=timeline-compare--compare`. With `?base=` set to another
- * checkout's pages server it compares that build with this one instead, such as dev with the New timeline off.
+ * checkout's Lab server it compares that build with this one instead, such as dev with the New timeline off.
  *
  * Every control drives both sides, so the only difference between them is the timeline. The controls live in the
  * address, so a link opens on the same session, setting and step.
@@ -93,7 +93,7 @@ export const Compare = {
     const query = new URLSearchParams(location.search)
     // Without another build to compare, the page compares this build's two timelines.
     const other = query.get("base")
-    // This build's own page, wherever it is hosted, and the other build's pages server.
+    // This build's own page, wherever it is hosted, and the other build's Lab server.
     const self = location.href.split("?")[0]!
     const base = other ? `${other.replace(/\/$/, "")}/` : self
     const baseLabel = query.get("baseLabel") ?? (other ? "base" : "Current timeline")
