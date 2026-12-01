@@ -94,7 +94,7 @@ export const layer = Layer.effect(
             if (phase === "final_answer" || phase === null) commentary.delete(event.id)
           }
           if (LLMEvent.is.textDelta(event)) chunks.push({ id: event.id, text: event.text })
-          if (LLMEvent.is.stepFinish(event)) {
+          if (LLMEvent.is.finish(event)) {
             const step = SessionUsage.record(event.usage, input.model.cost)
             usage = usage ? SessionUsage.add(usage, step) : step
           }

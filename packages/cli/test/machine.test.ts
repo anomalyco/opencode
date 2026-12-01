@@ -11,9 +11,22 @@ import {
   machineReach,
 } from "../src/commands/handlers/machine/common"
 import { Runtime } from "../src/framework/runtime"
-import { parseServerURL, serverURLs } from "../src/services/service-urls"
+import { isLoopback, parseServerURL, serverURLs } from "../src/services/service-urls"
 
 describe("machine reach", () => {
+  test.each([
+    { hostname: "localhost", loopback: true },
+    { hostname: "localhost.", loopback: true },
+    { hostname: "api.localhost.", loopback: true },
+    { hostname: "127.0.0.1", loopback: true },
+    { hostname: "127.example.com", loopback: false },
+    { hostname: "::1", loopback: true },
+    { hostname: "[::1]", loopback: true },
+    { hostname: "example.com", loopback: false },
+  ])("classifies $hostname as loopback: $loopback", ({ hostname, loopback }) => {
+    expect(isLoopback(hostname)).toBe(loopback)
+  })
+
   test("puts reachable addresses first and loopback addresses last, converting http(s) to ws(s)", () => {
     expect(
       machineReach([

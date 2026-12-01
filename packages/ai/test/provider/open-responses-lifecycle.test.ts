@@ -63,11 +63,8 @@ function expectLifecycle(events: ReadonlyArray<LLMEvent>, completed: boolean) {
       expect([...tools.values()].every((status) => status === "called")).toBe(true)
     }
   })
-  expect(events.filter(LLMEvent.is.stepStart)).toHaveLength(1)
-  expect(events[0]?.type).toBe("step-start")
-  expect(events.filter(LLMEvent.is.stepFinish)).toHaveLength(1)
   expect(events.filter(LLMEvent.is.finish)).toHaveLength(1)
-  expect(events.slice(-2).map((event) => event.type)).toEqual(["step-finish", "finish"])
+  expect(events.at(-1)?.type).toBe("finish")
 }
 
 describe("Open Responses basic-item lifecycles", () => {
@@ -370,7 +367,8 @@ describe("Open Responses basic-item lifecycles", () => {
       expect(events.filter(LLMEvent.is.finish)).toEqual([
         {
           type: "finish",
-          reason: { normalized: "tool-calls", raw: undefined },
+          reason: "tool-calls",
+          raw: undefined,
           providerMetadata: { "openai-compatible": { responseId: "resp_1", serviceTier: undefined } },
         },
       ])
@@ -400,7 +398,7 @@ describe("Open Responses basic-item lifecycles", () => {
           },
         },
       )
-      expect(events.slice(5, -2)).toEqual([
+      expect(events.slice(4, -1)).toEqual([
         {
           type: "tool-input-end",
           id: "call_1",
@@ -458,7 +456,7 @@ describe("Open Responses basic-item lifecycles", () => {
         },
       )
       expect(events.filter(LLMEvent.is.toolCall)).toEqual([])
-      expect(events.filter(LLMEvent.is.finish).map((event) => event.reason.normalized)).toEqual(["stop"])
+      expect(events.filter(LLMEvent.is.finish).map((event) => event.reason)).toEqual(["stop"])
     }),
   )
 
@@ -475,7 +473,7 @@ describe("Open Responses basic-item lifecycles", () => {
       )
       // Generic terminal closure does not repeat the message's phase metadata.
       const providerMetadata = { "openai-compatible": { itemId: "fc_1" } }
-      expect(events.slice(4, -2)).toEqual([
+      expect(events.slice(3, -1)).toEqual([
         { type: "tool-input-end", id: "call_1", name: "lookup", providerMetadata },
         { type: "tool-call", id: "call_1", name: "lookup", input: {}, providerMetadata },
         { type: "text-end", id: "msg_1" },
@@ -517,7 +515,8 @@ describe("Open Responses basic-item lifecycles", () => {
       expect(events.filter(LLMEvent.is.finish)).toEqual([
         {
           type: "finish",
-          reason: { normalized: "length", raw: "max_output_tokens" },
+          reason: "length",
+          raw: "max_output_tokens",
           providerMetadata: { "openai-compatible": { responseId: "resp_1", serviceTier: undefined } },
         },
       ])

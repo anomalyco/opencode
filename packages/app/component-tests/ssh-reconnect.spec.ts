@@ -1,12 +1,13 @@
-import { expect, story } from "../../stories/playwright/story"
+import { expect, test } from "../../lab/playwright/test"
 
-story("settings menu reconnect retains its prompt handler across server updates", async ({ mount, page }) => {
+test("settings menu reconnect retains its prompt handler across server updates", async ({ mount, page }) => {
   const component = await mount("app-dialog-ssh--settings-reconnect")
   await component.getByRole("button", { name: "More options" }).click()
   await page.getByRole("menuitem", { name: "Connect", exact: true }).click()
   const dialog = page.getByRole("dialog")
-  await expect(dialog.getByRole("textbox")).toBeVisible()
-  await dialog.getByRole("textbox").fill("fixture-password")
+  const password = dialog.getByRole("textbox", { name: /password/i })
+  await expect(password).toBeVisible()
+  await password.fill("fixture-password")
   await dialog.getByRole("button", { name: "Continue" }).click()
   await expect(dialog.getByRole("textbox", { name: "Verification code:" })).toBeVisible()
   await dialog.getByRole("textbox").fill("123456")
@@ -15,7 +16,7 @@ story("settings menu reconnect retains its prompt handler across server updates"
   await expect(component.getByRole("button", { name: "Authenticate", exact: true })).toHaveCount(0)
 })
 
-story("cancelling a sign-in from Home offers it again at once", async ({ mount, page }) => {
+test("cancelling a sign-in from Home offers it again at once", async ({ mount, page }) => {
   const component = await mount("app-dialog-ssh--authentication-required")
   const projects = component.getByRole("button", { name: "Projects" })
   const authenticate = page.getByRole("button", { name: "Authenticate", exact: true })
@@ -32,7 +33,7 @@ story("cancelling a sign-in from Home offers it again at once", async ({ mount, 
   await expect(dialog.getByRole("textbox")).toBeVisible()
 })
 
-story("cancelling a version mismatch permits reconnecting again", async ({ mount, page }) => {
+test("cancelling a version mismatch permits reconnecting again", async ({ mount, page }) => {
   const component = await mount("app-dialog-ssh--incompatible-session")
   await component.getByRole("button", { name: "Reconnect", exact: true }).click()
   const dialog = page.getByRole("dialog")
@@ -47,7 +48,7 @@ story("cancelling a version mismatch permits reconnecting again", async ({ mount
   await expect(dialog).toHaveCount(0)
 })
 
-story("adding a server keeps all SSH challenges in the original connection dialog", async ({ mount, page }) => {
+test("adding a server keeps all SSH challenges in the original connection dialog", async ({ mount, page }) => {
   await mount("app-dialog-ssh--host")
   const dialog = page.getByRole("dialog")
   await dialog.getByRole("textbox", { name: "Host or SSH command" }).fill("ssh devbox")
@@ -62,7 +63,7 @@ story("adding a server keeps all SSH challenges in the original connection dialo
   await expect(dialog).toHaveCount(0)
 })
 
-story("adding an incompatible server advances to a dedicated update step", async ({ mount, page }) => {
+test("adding an incompatible server advances to a dedicated update step", async ({ mount, page }) => {
   await mount("app-dialog-ssh--incompatible-host")
   const dialog = page.getByRole("dialog")
   await dialog.getByRole("textbox", { name: "Host or SSH command" }).fill("ssh devbox")
@@ -73,7 +74,7 @@ story("adding an incompatible server advances to a dedicated update step", async
   await expect(dialog.getByRole("button", { name: "Update and reconnect", exact: true })).toBeVisible()
 })
 
-story("updating an incompatible connection continues authentication in the same dialog", async ({ mount, page }) => {
+test("updating an incompatible connection continues authentication in the same dialog", async ({ mount, page }) => {
   const component = await mount("app-dialog-ssh--incompatible-session")
   await component.getByRole("button", { name: "Reconnect", exact: true }).click()
   const dialog = page.getByRole("dialog")
@@ -87,14 +88,14 @@ story("updating an incompatible connection continues authentication in the same 
   await expect(component.getByText("Session connected")).toBeVisible()
 })
 
-story("a failed connection shows the remote command's own output", async ({ mount, page }) => {
+test("a failed connection shows the remote command's own output", async ({ mount, page }) => {
   await mount("app-dialog-ssh--failure")
   const dialog = page.getByRole("dialog")
   await expect(dialog.getByRole("alert")).toContainText("Could not establish the SSH connection")
   await expect(dialog.getByText("Connection refused")).toBeVisible()
 })
 
-story("a failed remote start shows the cause without the CLI stack", async ({ mount, page }) => {
+test("a failed remote start shows the cause without the CLI stack", async ({ mount, page }) => {
   await mount("app-dialog-ssh--failure-service")
   const dialog = page.getByRole("dialog")
   await expect(dialog.getByRole("alert")).toContainText("SSH connected, but the OpenCode server did not become ready")
@@ -103,7 +104,7 @@ story("a failed remote start shows the cause without the CLI stack", async ({ mo
   await expect(dialog.getByText(/\[cause\]/)).toHaveCount(0)
 })
 
-story("key-based reconnect completes without opening an authentication dialog", async ({ mount, page }) => {
+test("key-based reconnect completes without opening an authentication dialog", async ({ mount, page }) => {
   const component = await mount("app-dialog-ssh--key-reconnect")
   await component.getByRole("button", { name: "Reconnect", exact: true }).click()
   await expect(component.getByRole("button", { name: "Connecting to SSH server" })).toBeDisabled()

@@ -991,6 +991,7 @@ export const layer = (options?: Options) =>
             const response = yield* fetchApi()
             if (!response) return {}
             const decoded = yield* decodeCatalog(response.text)
+            if (Object.keys(decoded).length === 0) return {}
             yield* writeCache(response.text, response.etag)
             return decoded
           }),
@@ -1014,7 +1015,8 @@ export const layer = (options?: Options) =>
                 )
               if (!force && stored && (yield* Clock.currentTimeMillis) - stored.updatedAt < Duration.toMillis(ttl))
                 return
-              const response = yield* fetchApi(force ? undefined : stored?.etag)
+              // Only revalidate with ETag when a digest backs the cached body, so a 304 can't preserve an empty cache.
+              const response = yield* fetchApi(!force && stored?.digest ? stored.etag : undefined)
               const digest = response && bodyDigest(response.text)
               // Skip invalidation and Refreshed for a byte-identical or 304 response.
               if (!force && stored && (!response || stored.digest === digest)) {
@@ -1029,6 +1031,10 @@ export const layer = (options?: Options) =>
               }
               if (!response) return
               const catalog = yield* decodeCatalog(response.text)
+              if (Object.keys(catalog).length === 0) {
+                yield* Effect.logWarning("Ignored empty models.dev catalog")
+                return
+              }
               yield* writeCache(response.text, response.etag, digest)
               memory.pending = { catalog, remaining: new Set(populated) }
               populated.clear()

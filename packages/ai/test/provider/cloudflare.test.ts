@@ -1,13 +1,14 @@
 import { describe, expect } from "bun:test"
 import { ConfigProvider, Effect, Schema } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { ai, LLMEvent } from "../../src/effect.js"
+import { ai, LLMEvent, Message } from "../../src/effect.js"
 import { CloudflareAIGateway } from "../../src/providers/cloudflare-ai-gateway.js"
 import { CloudflareWorkersAI } from "../../src/providers/cloudflare-workers-ai.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { generateResponse } from "../lib/response.js"
 
 const Json = Schema.fromJsonString(Schema.Unknown)
 const decodeJson = Schema.decodeUnknownSync(Json)
@@ -107,7 +108,7 @@ describe("Cloudflare", () => {
           ),
         )
 
-      expect(response.text).toBe("Hello")
+      expect(Message.text(response.message)).toBe("Hello")
     }),
   )
 
@@ -153,7 +154,7 @@ describe("Cloudflare", () => {
         }),
       )
 
-      expect(prepared.model.options?.headers).toMatchObject({ "cf-aig-gateway-id": "default" })
+      expect(prepared.model.options?.http?.headers).toMatchObject({ "cf-aig-gateway-id": "default" })
     }),
   )
 
@@ -178,26 +179,24 @@ describe("Cloudflare", () => {
           index: 0,
         },
       ]
-      const response = yield* ai
-        .generate(ai.request({ model, prompt: "Say hello." }))
-        .pipe(
-          Effect.provide(
-            dynamicResponse((input) =>
-              Effect.succeed(
-                input.respond(
-                  sseEvents(
-                    deltaChunk({ reasoning: "Think", reasoning_details: [details[0]] }),
-                    deltaChunk({ reasoning: "ing", reasoning_details: [details[1]] }),
-                    deltaChunk({ reasoning_details: [details[2]] }),
-                    deltaChunk({ content: "Hello" }),
-                    deltaChunk({}, "stop"),
-                  ),
-                  { headers: { "content-type": "text/event-stream" } },
+      const response = yield* generateResponse(ai.request({ model, prompt: "Say hello." })).pipe(
+        Effect.provide(
+          dynamicResponse((input) =>
+            Effect.succeed(
+              input.respond(
+                sseEvents(
+                  deltaChunk({ reasoning: "Think", reasoning_details: [details[0]] }),
+                  deltaChunk({ reasoning: "ing", reasoning_details: [details[1]] }),
+                  deltaChunk({ reasoning_details: [details[2]] }),
+                  deltaChunk({ content: "Hello" }),
+                  deltaChunk({}, "stop"),
                 ),
+                { headers: { "content-type": "text/event-stream" } },
               ),
             ),
           ),
-        )
+        ),
+      )
 
       expect(response.reasoning).toBe("Thinking")
       expect(response.events.filter(LLMEvent.is.reasoningDelta)).toHaveLength(2)
@@ -289,7 +288,7 @@ describe("Cloudflare", () => {
           ),
         )
 
-      expect(response.text).toBe("Hello")
+      expect(Message.text(response.message)).toBe("Hello")
     }),
   )
 

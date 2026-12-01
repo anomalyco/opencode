@@ -1790,6 +1790,55 @@ interface PermissionEvaluation {
 }
 ```
 
+### Push (experimental)
+
+Edit or drop a phone notification before OpenCode sends it. The hook runs once per
+notification, for the plugins of the top-level session's location, and only while
+that location is running.
+
+```ts
+await ctx.experimental.push.hook("send", (event) => {
+  if (event.type === "turn" && event.data.outcome === "succeeded") event.skip = true
+  if (event.type === "turn" && event.data.outcome === "failed") event.attention = true
+  event.title = `[work] ${event.title}`
+})
+```
+
+Push hooks follow these rules:
+
+- Only `title`, `body`, `attention`, `data`, and `skip` can be changed; changes to the other fields are ignored. Set
+  `skip` to `true` to not send the notification, or `attention` to `true` to also reach phones that only want
+  notifications that need the person.
+- For a `type` it knows, a phone builds what it shows from `data` and falls back to `title` and `body`, so changing what
+  a known type shows means editing `data`. Replace the object: `event.data = { ...event.data, text: summary }`.
+- The hook runs before pause and notification level checks, so it can run for a notification no phone ends up receiving.
+- A hook that throws drops that notification.
+- A notification cleared while its hook is still running is not sent: its request was answered, its finished turn was
+  viewed or followed by a new prompt, or its session was archived or deleted.
+
+#### Reference
+
+```ts
+interface ExperimentalPushHookContext {
+  hook(name: "send", callback: (event: PushSend) => Promise<void> | void): Promise<Registration>
+}
+
+interface PushSend {
+  readonly id: string
+  readonly type: "turn" | "form" | "permission"
+  readonly sessionID: string
+  readonly directory: string
+  readonly time: number
+  attention: boolean
+  // What the phone app needs to show and answer the notification. The fields depend on `type`; see `Push.Data` in
+  // `@opencode/schema/push`.
+  data: Push.Data
+  title: string
+  body: string
+  skip: boolean
+}
+```
+
 ### Shell
 
 Modify shell commands, working directories, timeouts, executables, or environment variables before execution.

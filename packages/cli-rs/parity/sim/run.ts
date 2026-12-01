@@ -9,7 +9,8 @@ import { cp, mkdir, rm, stat, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import path from "node:path"
 import { Schema } from "effect"
-import { Frontend, Handshake } from "@opencode/protocol/simulation"
+import { Handshake } from "@opencode/protocol/simulation"
+import { Terminal } from "@opencode/protocol/simulation/terminal"
 import { applyMasks } from "../lib/app"
 import { writeFixture, type Fixture } from "../lib/cells"
 import { buildRust, command, parseSides, parityRoot, sandbox, type Sandbox, type Side } from "../cli/client"
@@ -324,7 +325,7 @@ async function runSide(box: Sandbox, side: Side, label: string, scenario: SimSce
         WAIT,
       )
     }
-    const capture = async () => toFixture(Schema.decodeUnknownSync(Frontend.CapturedFrame)(await result("ui.capture")))
+    const capture = async () => toFixture(Schema.decodeUnknownSync(Terminal.CapturedFrame)(await result("ui.capture")))
     const captures: Record<string, Fixture> = {}
     debug.screen = capture
     debug.model = model

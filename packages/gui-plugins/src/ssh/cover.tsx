@@ -81,7 +81,7 @@ export function SshCover(props: { id: string; ssh: SshController }) {
               aria-busy={connecting()}
               onClick={() => {
                 setPortStatus(undefined)
-                props.ssh.connect(item().config, { replace: item().stage === "incompatible" })
+                props.ssh.connect(item().config)
               }}
             >
               <Show when={connecting()}>
