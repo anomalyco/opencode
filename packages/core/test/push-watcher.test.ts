@@ -525,6 +525,7 @@ describe("PushWatcher", () => {
   it.live("lets a running Location's push hooks edit or drop a notification, each on its own fiber", () =>
     Effect.gen(function* () {
       const bus = yield* Bus.Service
+      const list = yield* PushList.Service
       const locations = yield* LocationServiceMap.Service
       const key = yield* phone()
       const ask = (id: string) =>
@@ -550,24 +551,107 @@ describe("PushWatcher", () => {
           if (event.id === "per_throw") throw new Error("boom")
           event.title = `${event.type}: ${event.title}`
           event.body = "Edited"
+          if (event.type === "turn") event.attention = true
+          if (event.id === "per_1") {
+            event.data = { ...event.data, action: "deploy" }
+            // Read-only, so ignored.
+            Object.assign(event, { id: "per_forged", time: 0 })
+          }
         }),
       )
       yield* ask("per_slow")
       yield* ask("per_skip")
       yield* ask("per_throw")
-      yield* ask("per_1")
+      const asked = yield* ask("per_1")
       yield* waitUntil(Effect.sync(() => boxes.length === 2))
+      // A promoted turn reaches a phone that only wants what needs the person.
+      yield* list.setSessionBell(parentID, { level: "attention" })
+      yield* step(parentID)
+      yield* bus.publish(SessionEvent.Execution.Succeeded, { sessionID: parentID })
+      yield* waitUntil(Effect.sync(() => boxes.length === 3))
       // The slow hook keeps its Location until it returns.
       yield* locations.invalidate(running)
       expect(closed).toEqual([])
       yield* Deferred.succeed(release, undefined)
-      yield* waitUntil(Effect.sync(() => boxes.length === 3 && closed.length === 1))
+      yield* waitUntil(Effect.sync(() => boxes.length === 4 && closed.length === 1))
 
-      expect(seen.toSorted()).toEqual(["per_1", "per_skip", "per_slow", "per_throw"])
+      expect(seen.toSorted()).toEqual(["per_1", "per_skip", "per_slow", "per_throw", parentID])
       expect(boxes.map((box) => open(key, box))).toMatchObject([
         { id: "per_0", title: "Fix the login bug", body: "Needs permission: bash" },
-        { id: "per_1", title: "permission: Fix the login bug", body: "Edited", data: { requestID: "per_1" } },
+        {
+          id: "per_1",
+          time: asked.created,
+          title: "permission: Fix the login bug",
+          body: "Edited",
+          data: { requestID: "per_1", action: "deploy" },
+        },
+        { type: "turn", id: parentID, attention: true },
         { id: "per_slow", title: "permission: Fix the login bug", body: "Edited" },
+      ])
+    }),
+  )
+
+  it.live("does not send a notification that is cleared while its hook runs", () =>
+    Effect.gen(function* () {
+      const bus = yield* Bus.Service
+      const locations = yield* LocationServiceMap.Service
+      const key = yield* phone()
+      const ask = (id: string) =>
+        bus.publish(Permission.Event.Asked, {
+          id: Permission.ID.make(id),
+          sessionID: childID,
+          action: "bash",
+          resources: ["git push"],
+        })
+      const hooks = Context.get(yield* Effect.scoped(locations.contextEffect(running)), PluginHooks.Service)
+      const gates = new Map<string, Deferred.Deferred<void>>([
+        ["per_slow", yield* Deferred.make<void>()],
+        [parentID, yield* Deferred.make<void>()],
+      ])
+      const started: string[] = []
+      const returned: string[] = []
+      yield* hooks.register("push", "send", (event) =>
+        Effect.gen(function* () {
+          started.push(event.id)
+          const gate = gates.get(event.id)
+          if (gate) yield* Deferred.await(gate)
+          returned.push(event.id)
+        }),
+      )
+
+      const reply = (id: string) =>
+        bus.publish(Permission.Event.Replied, { sessionID: childID, requestID: Permission.ID.make(id), reply: "once" })
+
+      // A request answered while its hook runs, cleared by id. The clear of per_1, answered next, shows the answer landed.
+      yield* ask("per_1")
+      yield* waitUntil(Effect.sync(() => boxes.length === 1))
+      yield* ask("per_slow")
+      yield* waitUntil(Effect.sync(() => started.includes("per_slow")))
+      yield* reply("per_slow")
+      yield* reply("per_1")
+      yield* waitUntil(Effect.sync(() => boxes.length === 2))
+      yield* Deferred.succeed(gates.get("per_slow")!, undefined)
+      yield* waitUntil(Effect.sync(() => returned.includes("per_slow")))
+      yield* ask("per_2")
+      yield* waitUntil(Effect.sync(() => boxes.length === 3))
+
+      // A finished turn whose session is archived while its hook runs, cleared by session. The archive also clears per_2.
+      yield* step(parentID)
+      yield* bus.publish(SessionEvent.Execution.Succeeded, { sessionID: parentID })
+      yield* waitUntil(Effect.sync(() => started.includes(parentID)))
+      yield* bus.publish(SessionEvent.Archived, { sessionID: parentID })
+      yield* waitUntil(Effect.sync(() => boxes.length === 4))
+      yield* Deferred.succeed(gates.get(parentID)!, undefined)
+      yield* waitUntil(Effect.sync(() => returned.includes(parentID)))
+      yield* ask("per_3")
+      yield* waitUntil(Effect.sync(() => boxes.length === 5))
+
+      expect(boxes.map((box) => open(key, box)).map((item) => [item.type, item.id ?? item.ids[0]])).toEqual([
+        ["permission", "per_1"],
+        ["clear", "per_1"],
+        ["permission", "per_2"],
+        ["clear", "per_2"],
+        ["permission", "per_3"],
       ])
     }),
   )
