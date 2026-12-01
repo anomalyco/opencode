@@ -327,6 +327,12 @@ pub fn menu(lines: &[Line]) -> Menu {
     })
 }
 
+/// Ensures manual unread marks and per-session preferences are hydrated from the boot packet or
+/// full storage and synced into this window's `Menus` generations before reading menu rows.
+pub fn hydrate(host: &mut dyn SessionMenuHost) -> bool {
+    unread::poll(host) | preferences::poll(host)
+}
+
 /// Opens `t`'s menu at `at`, marking its row until it closes. A Home row being renamed keeps
 /// the plain field, as Desktop keeps the native menu there.
 pub fn open(host: &mut dyn SessionMenuHost, t: Target, at: impl Into<PopupAnchor>, tx: &mut Tx) {
@@ -358,6 +364,7 @@ fn open_with(host: &mut dyn SessionMenuHost, t: Target, at: PopupAnchor, dialog:
     if host.menus().renaming().is_some_and(|r| r.spot == Spot::Row) {
         return;
     }
+    hydrate(host);
     let mut items = lines(host, &t);
     if !items.is_empty() {
         items.splice(0..0, lead);

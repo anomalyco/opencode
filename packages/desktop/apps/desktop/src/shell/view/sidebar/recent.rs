@@ -464,6 +464,7 @@ fn open_menu(
 ) {
     // `recent-sessions.tsx:1339-1372` (opencode#66576): Rename, Pin/Unpin, Mark read/unread, Mute,
     // Hide, (Move up/down when pinned), ---, Copy >, Export…, ---, Archive, Delete….
+    crate::session_menu::hydrate(s);
     let target = Target::on(server, id, Spot::Row);
     let read = crate::session_menu::lines(s, &target).into_iter().find_map(|line| match line {
         crate::session_menu::Line::Item(i) if matches!(i.id, "read" | "unread") => Some(Item::new(i.id, i.title)),

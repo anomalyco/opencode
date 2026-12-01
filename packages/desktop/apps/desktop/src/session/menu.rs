@@ -109,8 +109,8 @@ impl SessionMenuHost for App {
         crate::servers::runtime::active(self).clone()
     }
 
-    fn boot_ready(&self) -> bool {
-        self.checkout.boot == crate::servers::runtime::Boot::Ready
+    fn storage_boot_readable(&self) -> bool {
+        crate::storage::is_ready() || crate::storage::boot_packet().is_some()
     }
 
     fn live_server(&self) -> Option<&Server> {
@@ -551,6 +551,12 @@ impl Feature<App> for SessionMenuFeature {
                 .above(DELETE_OVERLAY_ID)
                 .with_dismiss(|s, tx| close_rename_dialog(s, tx)),
         );
+        // Hydrate manual unread and per-session preferences from the in-memory boot packet (or
+        // already-ready storage in a new window) before Frame 1 so the first context menu includes
+        // Mark as unread/read and accurate Mute/Hide state immediately.
+        builder.add_setup("session_menu.hydrate", |s, _| {
+            hydrate(s);
+        });
         builder.schedule(
             crate::tick::stage::INGEST_HYDRATE,
             "session_menu.unread",

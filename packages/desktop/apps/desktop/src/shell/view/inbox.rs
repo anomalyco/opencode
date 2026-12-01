@@ -620,6 +620,7 @@ fn card(s: &App, p: &Pal, e: &Entry<'_>, in_shelf: bool, group: Group, card_epoc
 /// A card's right-click menu: Pin (or Unpin), Rename, Export…, the read mark, Archive (or
 /// Unarchive), then Delete…, each on the card's server.
 fn open_menu(s: &mut App, key: &str, archived: bool, at: rune::PointerPress, tx: &mut Tx) {
+    crate::session_menu::hydrate(s);
     let (server, id) = s.inbox_target(key);
     let pin = PinRef::new(server.clone(), id.clone());
     let pinned = pins::state(s).doc.is_pinned(&pin);

@@ -27,7 +27,7 @@ pub enum Kind {
     Muted,
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq, Eq)]
 struct Prefs {
     hidden: Vec<String>,
     muted: Vec<String>,
@@ -43,58 +43,102 @@ impl Prefs {
         json!({ "hidden": self.hidden, "muted": self.muted })
     }
 
-    fn list(&mut self, kind: Kind) -> &mut Vec<String> {
-        match kind {
+    fn apply(&mut self, kind: Kind, k: &str, on: bool) -> bool {
+        let list = match kind {
             Kind::Hidden => &mut self.hidden,
             Kind::Muted => &mut self.muted,
+        };
+        if list.iter().any(|x| x == k) == on {
+            return false;
         }
+        if on {
+            list.push(k.to_owned());
+        } else {
+            list.retain(|x| x != k);
+        }
+        true
     }
 }
 
-/// Desktop's `persisted(...)` with its `ready` promise: nothing reads as set, and nothing
-/// changes, until the stored value is in.
+/// Desktop's `persisted(...)` with its `ready` promise, hydrated immediately from the in-memory
+/// boot packet (`opencode.global.dat`) and reconciled once full SQLite storage is ready.
 #[derive(Default)]
 enum State {
     #[default]
     Waiting,
+    Booted { prefs: Prefs, generation: u64 },
+    BootedDirty { prefs: Prefs, generation: u64 },
     Ready { prefs: Prefs, generation: u64 },
 }
 
 enum Event<'a> {
-    Hydrate(Prefs),
+    HydrateBoot(Prefs),
+    HydrateReady(Prefs),
     Set(Kind, &'a str, bool),
 }
 
 impl State {
     /// The value to store when it changed.
     fn step(&mut self, event: Event<'_>) -> Option<Value> {
-        match (self, event) {
-            (state @ Self::Waiting, Event::Hydrate(prefs)) => *state = Self::Ready { prefs, generation: 1 },
-            (Self::Ready { prefs, generation }, Event::Set(kind, k, on)) => {
-                let list = prefs.list(kind);
-                if list.iter().any(|x| x == k) == on {
-                    return None;
-                }
-                if on {
-                    list.push(k.to_owned());
-                } else {
-                    list.retain(|x| x != k);
-                }
-                *generation += 1;
-                return Some(prefs.to_json());
+        match (std::mem::take(self), event) {
+            (Self::Waiting, Event::HydrateBoot(prefs)) => {
+                *self = Self::Booted { prefs, generation: 1 };
             }
-            _ => {}
+            (Self::Waiting, Event::HydrateReady(prefs)) => {
+                *self = Self::Ready { prefs, generation: 1 };
+            }
+            (Self::Booted { prefs, generation }, Event::HydrateReady(stored)) => {
+                let generation = if stored == prefs { generation } else { generation + 1 };
+                *self = Self::Ready { prefs: stored, generation };
+            }
+            (Self::BootedDirty { prefs, generation }, Event::HydrateReady(_)) => {
+                *self = Self::Ready { prefs, generation };
+            }
+            (Self::Booted { mut prefs, generation }, Event::Set(kind, k, on)) => {
+                if prefs.apply(kind, k, on) {
+                    let value = prefs.to_json();
+                    *self = Self::BootedDirty { prefs, generation: generation + 1 };
+                    return Some(value);
+                }
+                *self = Self::Booted { prefs, generation };
+            }
+            (Self::BootedDirty { mut prefs, mut generation }, Event::Set(kind, k, on)) => {
+                let out = prefs.apply(kind, k, on).then(|| {
+                    generation += 1;
+                    prefs.to_json()
+                });
+                *self = Self::BootedDirty { prefs, generation };
+                return out;
+            }
+            (Self::Ready { mut prefs, mut generation }, Event::Set(kind, k, on)) => {
+                let out = prefs.apply(kind, k, on).then(|| {
+                    generation += 1;
+                    prefs.to_json()
+                });
+                *self = Self::Ready { prefs, generation };
+                return out;
+            }
+            (state, _) => {
+                *self = state;
+            }
         }
         None
     }
 
+    fn generation(&self) -> Option<u64> {
+        match self {
+            Self::Waiting => None,
+            Self::Booted { generation, .. } | Self::BootedDirty { generation, .. } | Self::Ready { generation, .. } => Some(*generation),
+        }
+    }
+
     fn has(&self, kind: Kind, k: &str) -> bool {
         match self {
-            Self::Ready { prefs, .. } => match kind {
+            Self::Waiting => false,
+            Self::Booted { prefs, .. } | Self::BootedDirty { prefs, .. } | Self::Ready { prefs, .. } => match kind {
                 Kind::Hidden => prefs.hidden.iter().any(|x| x == k),
                 Kind::Muted => prefs.muted.iter().any(|x| x == k),
             },
-            Self::Waiting => false,
         }
     }
 }
@@ -103,20 +147,27 @@ thread_local! {
     static PREFS: RefCell<State> = const { RefCell::new(State::Waiting) };
 }
 
-/// Reads the stored set once storage is up; `true` when this window has a change to draw.
+fn read_prefs(host: &dyn SessionMenuHost) -> Prefs {
+    host.storage_read_json(NAMESPACE, KEY).map(|v| Prefs::from_json(&v)).unwrap_or_default()
+}
+
+/// Hydrates per-session preferences from the boot packet immediately and reconciles once full
+/// storage is ready; `true` when this window has a change to draw.
 pub fn poll(host: &mut dyn SessionMenuHost) -> bool {
-    if !host.boot_ready() && !host.is_headless() {
-        return false;
-    }
+    let storage_ready = host.storage_ready();
+    let boot_readable = storage_ready || host.storage_boot_readable();
     let next = PREFS.with_borrow_mut(|state| {
-        if matches!(state, State::Waiting) && host.storage_ready() {
-            let prefs = host.storage_read_json(NAMESPACE, KEY).map(|v| Prefs::from_json(&v)).unwrap_or_default();
-            state.step(Event::Hydrate(prefs));
+        if storage_ready && !matches!(state, State::Ready { .. }) {
+            let prefs = if matches!(state, State::BootedDirty { .. }) {
+                Prefs::default()
+            } else {
+                read_prefs(host)
+            };
+            state.step(Event::HydrateReady(prefs));
+        } else if boot_readable && matches!(state, State::Waiting) {
+            state.step(Event::HydrateBoot(read_prefs(host)));
         }
-        match state {
-            State::Ready { generation, .. } => Some(*generation),
-            State::Waiting => None,
-        }
+        state.generation()
     });
     let Some(generation) = next else {
         return false;
@@ -140,7 +191,7 @@ pub fn muted(server: &ServerKey, id: &str) -> bool {
 /// preference through the normal transitions, without writing to the user's store.
 pub fn scene_muted(server: &ServerKey, id: &str) {
     PREFS.with_borrow_mut(|state| {
-        state.step(Event::Hydrate(Prefs::default()));
+        state.step(Event::HydrateReady(Prefs::default()));
         state.step(Event::Set(Kind::Muted, &session_key(server.as_str(), id), true));
     });
 }
@@ -152,6 +203,7 @@ pub fn silenced(host: &dyn SessionMenuHost, server: &ServerKey, id: &str) -> boo
 }
 
 pub fn update(host: &mut dyn SessionMenuHost, kind: Kind, server: &ServerKey, id: &str, on: bool) {
+    poll(host);
     let k = session_key(server.as_str(), id);
     if let Some(value) = PREFS.with_borrow_mut(|state| state.step(Event::Set(kind, &k, on))) {
         host.storage_write_json(NAMESPACE, KEY, &value);

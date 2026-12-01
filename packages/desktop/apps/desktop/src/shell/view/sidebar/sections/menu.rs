@@ -64,6 +64,7 @@ fn batch(s: &mut App, uids: Vec<String>, at: PopupAnchor, tx: &mut Tx) {
 }
 
 fn single(s: &mut App, uid: &str, at: PopupAnchor, tx: &mut Tx) {
+    session_menu::hydrate(s);
     let Some(t) = s.tab(uid).cloned() else { return };
     let target = crate::view::tab_strip::target(s, &t);
     let own = sec::state(s).doc.section_of(uid).map(|x| x.id.clone());

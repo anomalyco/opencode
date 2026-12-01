@@ -45,6 +45,7 @@ fn target(s: &App) -> Target {
 fn open(s: &mut App, _: &mut Play<App>) {
     s.finish_stream();
     *s.kernel.slots.get_mut(&session_menu::MENUS) = Default::default();
+    session_menu::hydrate(s);
     match *s.fixture_run.variant {
         0..=2 => {
             let t = target(s);

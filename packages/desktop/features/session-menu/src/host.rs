@@ -124,9 +124,10 @@ pub trait SessionMenuHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlay
     fn active_server(&self) -> ServerKey {
         ServerKey::sidecar()
     }
-    /// Whether the server runtime boot phase has settled (`Boot::Ready`).
-    fn boot_ready(&self) -> bool {
-        true
+    /// Whether `opencode.global.dat` is already readable in memory from the boot packet before
+    /// full [`Self::storage_ready`] completes (zero disk I/O). Defaults to [`Self::storage_ready`].
+    fn storage_boot_readable(&self) -> bool {
+        self.storage_ready()
     }
     /// Live server client on the currently checked-out server, or `None` for fixtures.
     fn live_server(&self) -> Option<&Server> {
