@@ -23,8 +23,12 @@ export const track = Effect.fnUntraced(function* (
   const modelsDev = yield* ModelsDev.Service
   const bus = yield* Bus.Service
   const flags = yield* Flag.Service
-  // Same catalog view as the models.dev plugin, so both read one cached copy.
-  const read = Effect.suspend(() => modelsDev.get(flags.current().model_speeds.enabled)).pipe(
+  // Read headers only when available so subscription lists don't force full catalog hydration.
+  const read = Effect.suspend(() =>
+    Object.hasOwn(modelsDev, "headers") && modelsDev.headers
+      ? modelsDev.headers()
+      : modelsDev.get(flags.current().model_speeds.enabled),
+  ).pipe(
     Effect.map((data) => {
       const ids = data.find((provider) => provider.info.id === Provider.ID.openai)?.subscriptions?.[list]
       // An empty list is treated as missing, so a bad catalog edit can't hide every model.

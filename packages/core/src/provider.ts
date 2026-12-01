@@ -320,6 +320,8 @@ export type Definition = {
   readonly sourceConnection?: IntegrationConnection.Info
 }
 
+export type Hydrator = (ids: ReadonlySet<ID>) => Effect.Effect<boolean>
+
 export interface Editor {
   readonly list: () => readonly Definition[]
   readonly get: (providerID: ID) => Definition | undefined
@@ -327,6 +329,8 @@ export interface Editor {
     readonly info: Info
     readonly models: readonly Model.Info[]
     readonly sourceConnection?: IntegrationConnection.Info
+    /** Populates models on demand when this provider becomes available or a transform reads its models. */
+    readonly hydrate?: Hydrator
   }) => void
   readonly update: (providerID: ID, update: (provider: MutableInfo) => void) => void
   readonly remove: (providerID: ID) => void
@@ -369,31 +373,83 @@ function index(providerID: ID, models: readonly Model.Info[]) {
   return result
 }
 
+// Empty Map sentinel for unhydrated providers: checking `.size` stays passive, while any
+// lookup or iteration records the provider ID so snapshot() hydrates it before publishing.
+class UnhydratedModelsMap extends Map<Model.ID, Model.Info> {
+  readonly #onRead: () => void
+  constructor(onRead: () => void) {
+    super()
+    this.#onRead = onRead
+  }
+  override get(key: Model.ID) {
+    this.#onRead()
+    return super.get(key)
+  }
+  override has(key: Model.ID) {
+    this.#onRead()
+    return super.has(key)
+  }
+  override entries() {
+    this.#onRead()
+    return super.entries()
+  }
+  override keys() {
+    this.#onRead()
+    return super.keys()
+  }
+  override values() {
+    this.#onRead()
+    return super.values()
+  }
+  override forEach(
+    callbackfn: (value: Model.Info, key: Model.ID, map: Map<Model.ID, Model.Info>) => void,
+    thisArg?: unknown,
+  ) {
+    this.#onRead()
+    super.forEach(callbackfn, thisArg)
+  }
+  override [Symbol.iterator]() {
+    this.#onRead()
+    return super[Symbol.iterator]()
+  }
+}
+
+type ProviderRecord = {
+  provider: MutableInfo
+  models: ReadonlyMap<Model.ID, Model.Info>
+  sourceConnection?: IntegrationConnection.Info
+}
+
+type ProviderState = {
+  readonly records: Map<ID, ProviderRecord>
+  readonly hydrators: Map<ID, Hydrator>
+  readonly touched: Set<ID>
+  frozen: boolean
+}
+
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const bus = yield* Bus.Service
     const integrations = yield* Integration.Service
     const location = yield* Location.Service
-    const state = State.create<
-      Map<
-        ID,
-        {
-          provider: MutableInfo
-          models: ReadonlyMap<Model.ID, Model.Info>
-          sourceConnection?: IntegrationConnection.Info
-        }
-      >,
-      Editor
-    >({
+    const state = State.create<ProviderState, Editor>({
       name: "provider",
-      initial: () => new Map(),
-      editor: (records) => {
+      initial: () => ({
+        records: new Map(),
+        hydrators: new Map(),
+        touched: new Set(),
+        frozen: false,
+      }),
+      editor: (current) => {
+        const records = current.records
+        const hydrators = current.hydrators
+        const touched = current.touched
         const maps = new WeakSet<ReadonlyMap<Model.ID, Model.Info>>()
         const models = new WeakSet<Model.Info>()
         const entry = (id: ID) => {
-          const current = records.get(id)
-          if (current) return current
+          const existing = records.get(id)
+          if (existing) return existing
           const added = { provider: Info.empty(id) as MutableInfo, models: new Map<Model.ID, Model.Info>() }
           records.set(id, added)
           maps.add(added.models)
@@ -411,9 +467,24 @@ const layer = Layer.effect(
           list: () => Array.from(records.values()),
           get: (id) => records.get(id),
           add: (definition) => {
-            records.set(definition.info.id, {
+            const id = definition.info.id
+            if (definition.hydrate) {
+              hydrators.set(id, definition.hydrate)
+              touched.delete(id)
+              records.set(id, {
+                provider: structuredClone(definition.info) as MutableInfo,
+                models: new UnhydratedModelsMap(() => {
+                  if (!current.frozen) touched.add(id)
+                }),
+                sourceConnection: definition.sourceConnection,
+              })
+              return
+            }
+            hydrators.delete(id)
+            touched.delete(id)
+            records.set(id, {
               provider: structuredClone(definition.info) as MutableInfo,
-              models: index(definition.info.id, definition.models),
+              models: index(id, definition.models),
               sourceConnection: definition.sourceConnection,
             })
           },
@@ -430,9 +501,13 @@ const layer = Layer.effect(
           },
           remove: (id) => {
             records.delete(id)
+            hydrators.delete(id)
+            touched.delete(id)
           },
           models: {
             set: (id, values) => {
+              hydrators.delete(id)
+              touched.delete(id)
               entry(id).models = index(id, values)
             },
             update: (providerID, modelID, update) => {
@@ -474,13 +549,15 @@ const layer = Layer.effect(
     yield* Effect.addFinalizer(() => State.shutdown(state.reload()))
     let cached: { records: Snapshot["records"]; value: Snapshot } | undefined
     const snapshot = Effect.fn("Provider.snapshot")(function* () {
+      const attempted = new Set<ID>()
       while (true) {
         const revision = integrations.revision()
-        const records = state.get()
+        const current = state.get()
+        const records = current.records
         // Connection presence decides availability; resolving OAuth tokens belongs to execution.
         const connections = yield* integrations.list()
         // Either fold can disable a plugin that also contributed to the other domain.
-        if (revision !== integrations.revision() || records !== state.get()) continue
+        if (revision !== integrations.revision() || current !== state.get()) continue
         const byID = new Map(connections.map((integration) => [integration.id, integration]))
         const available = Array.from(records.values()).filter((record) => {
           if (record.provider.activation === "disabled") return false
@@ -496,6 +573,26 @@ const layer = Layer.effect(
           if (integration?.connections.length) return true
           return record.provider.integrationID === undefined && !integration
         })
+        // Hydrate any available or transform-touched lazy providers in one batch before publishing.
+        const pending = new Map<Hydrator, Set<ID>>()
+        const enqueue = (id: ID) => {
+          if (attempted.has(id)) return
+          const hydrator = current.hydrators.get(id)
+          if (!hydrator) return
+          attempted.add(id)
+          const ids = pending.get(hydrator) ?? new Set<ID>()
+          ids.add(id)
+          pending.set(hydrator, ids)
+        }
+        for (const record of available) enqueue(record.provider.id)
+        for (const id of current.touched) enqueue(id)
+        if (pending.size > 0) {
+          const results = yield* Effect.forEach(pending, ([hydrator, ids]) => hydrator(ids))
+          if (results.some(Boolean)) {
+            state.invalidate()
+            continue
+          }
+        }
         // A credential change that leaves the same definitions available is not a catalog change.
         if (
           cached?.records === records &&
@@ -503,6 +600,9 @@ const layer = Layer.effect(
           cached.value.available.every((record, index) => record === available[index])
         )
           return cached.value
+        // Mark frozen before immer's freeze() walks every Map via forEach(), so freezing
+        // disconnected records doesn't look like a transform reading their models.
+        current.frozen = true
         const value = freeze({ records, available, providers: available.map((record) => record.provider) }, true)
         cached = { records, value }
         return value
@@ -528,9 +628,9 @@ const layer = Layer.effect(
     return Service.of({
       transform: state.transform,
       reload: state.reload,
-      get: Effect.fn("Provider.get")((id) => Effect.sync(() => freeze(state.get().get(id)?.provider, true))),
+      get: Effect.fn("Provider.get")((id) => Effect.sync(() => freeze(state.get().records.get(id)?.provider, true))),
       all: Effect.fn("Provider.all")(() =>
-        Effect.sync(() => Array.from(state.get().values(), (record) => freeze(record.provider, true))),
+        Effect.sync(() => Array.from(state.get().records.values(), (record) => freeze(record.provider, true))),
       ),
       available: Effect.fn("Provider.available")(() => snapshot().pipe(Effect.map((value) => value.providers))),
       snapshot,

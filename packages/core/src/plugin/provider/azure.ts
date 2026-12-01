@@ -364,7 +364,7 @@ export function make(
           })
         }
         const item = evt.get(Provider.ID.azure)
-        if (!item) return
+        if (!item || !loaded.connection) return
         // Bind resource settings and discovery to their account, so a switch hides them until the rebind.
         // Keep the full templates here for explicit configuration; the model transform narrows the visible list.
         evt.add({

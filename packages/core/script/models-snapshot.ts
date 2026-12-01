@@ -70,11 +70,29 @@ async function compile(text: string) {
     Effect.runPromise(ModelsDev.decodeSnapshotForCompile(text, false)),
     Effect.runPromise(ModelsDev.decodeSnapshotForCompile(text, true)),
   ])
-  const baseByID = new Map(base.snapshots.map((snapshot) => [snapshot.info.id, JSON.stringify(snapshot)]))
-  const speedDiff = withSpeeds.snapshots.filter((snapshot) => baseByID.get(snapshot.info.id) !== JSON.stringify(snapshot))
+  const headers: ModelsDev.Header[] = base.snapshots.map((snapshot) => ({
+    info: snapshot.info,
+    environment: snapshot.environment,
+    ...(snapshot.voices ? { voices: snapshot.voices } : {}),
+    ...(snapshot.subscriptions ? { subscriptions: snapshot.subscriptions } : {}),
+  }))
+  const baseJsonByID = new Map<string, string>()
+  const compiledBase: Record<string, string> = {}
+  for (const snapshot of base.snapshots) {
+    const serialized = JSON.stringify(snapshot.models)
+    baseJsonByID.set(snapshot.info.id, serialized)
+    compiledBase[snapshot.info.id] = gzipSync(serialized, { level: 9 }).toString("base64")
+  }
+  const compiledSpeeds: Record<string, string> = {}
+  for (const snapshot of withSpeeds.snapshots) {
+    const serialized = JSON.stringify(snapshot.models)
+    if (baseJsonByID.get(snapshot.info.id) === serialized) continue
+    compiledSpeeds[snapshot.info.id] = gzipSync(serialized, { level: 9 }).toString("base64")
+  }
   const compiled: ModelsDev.CompiledSnapshot = {
-    base: gzipSync(JSON.stringify(base.snapshots), { level: 9 }).toString("base64"),
-    speeds: speedDiff.length > 0 ? gzipSync(JSON.stringify(speedDiff), { level: 9 }).toString("base64") : "",
+    index: gzipSync(JSON.stringify(headers), { level: 9 }).toString("base64"),
+    base: compiledBase,
+    speeds: compiledSpeeds,
     dateCosts: {
       base: base.dateCosts,
       speeds: withSpeeds.dateCosts,

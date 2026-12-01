@@ -35,6 +35,8 @@ export const registry = {
     "Build an SQLite full-text index of session titles and message text in the background, and enable the opencode.session.search and opencode.session.read tools. The index covers every session in the database and starts while any loaded location enables it; SQLite keeps it current from then on, also after this is turned off.",
   browser_stream_tunnel:
     "Stream remote desktop browser TCP traffic over one prewarmed, ticket-authenticated binary WebSocket per live browser attachment instead of per-chunk RPC.",
+  models_dev_sparse:
+    "Load only models.dev provider headers at startup and hydrate model inventories lazily for connected, configured, and referenced providers.",
 } as const satisfies Record<string, string>
 export type Key = keyof typeof registry
 

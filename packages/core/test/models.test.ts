@@ -1535,6 +1535,17 @@ describe("ModelsDev Service", () => {
       ])
       expect(actualBase).toEqual(expectedBase)
       expect(actualSpeeds).toEqual(expectedSpeeds)
+
+      // Per-provider compiled snapshot stores only headers in index and sparse speed overrides.
+      const headers = yield* ModelsDev.decodeCompiledHeaders(compiled)
+      expect(headers.map((header) => header.info.id)).toEqual(expectedBase.map((snapshot) => snapshot.info.id))
+      expect(Object.keys(compiled.base).length).toBe(expectedBase.length)
+      expect(Object.keys(compiled.speeds).length).toBeLessThan(expectedBase.length)
+
+      const opencodeID = Provider.ID.make("opencode")
+      const opencodeModels = yield* ModelsDev.decodeCompiledProviderModels(compiled, opencodeID, true)
+      expect(opencodeModels).toEqual(expectedSpeeds.find((snapshot) => snapshot.info.id === opencodeID)?.models)
+      expect(yield* ModelsDev.decodeCompiledProviderModels(compiled, "nonexistent-provider", false)).toBeUndefined()
     }),
   )
 

@@ -1,11 +1,11 @@
 import { define } from "@opencode/plugin/effect/plugin"
 import { Integration } from "@opencode/schema/integration"
-import { Provider } from "@opencode/schema/provider"
-import { Effect, Stream } from "effect"
+import { Effect, Semaphore, Stream } from "effect"
 import { Bus } from "../bus.js"
 import { Flag } from "../flag.js"
 import { Model } from "../model.js"
 import { ModelsDev } from "../models-dev.js"
+import { Provider } from "../provider.js"
 
 // These catalog entries require inference profiles on Bedrock Runtime.
 // Opus/Sonnet 4.6 and Opus 5.5 support in-region calls in eu-west-2 and must remain available.
@@ -35,14 +35,84 @@ export const ModelsDevPlugin = define({
   id: "opencode.models.dev",
   effect: Effect.fn(function* (ctx) {
     const modelsDev = yield* ModelsDev.Service
+    const providers = yield* Provider.Service
     const bus = yield* Bus.Service
     const flags = yield* Flag.Service
-    const get = Effect.suspend(() => modelsDev.get(flags.current().model_speeds.enabled))
+
+    const isSparse = () =>
+      flags.current().models_dev_sparse.enabled &&
+      Object.hasOwn(modelsDev, "headers") &&
+      Object.hasOwn(modelsDev, "models") &&
+      modelsDev.headers !== undefined &&
+      modelsDev.models !== undefined
+    const speeds = () => flags.current().model_speeds.enabled
+
     // Filtering and definition indexes are shared across Locations. Only Model materialization
     // makes mutable copies, after provider configuration and access have been resolved.
-    const loaded = { data: snapshots(yield* get) }
+    const state: {
+      sparse: boolean
+      headers: readonly ModelsDev.Header[]
+      eager: readonly ModelsDev.Snapshot[]
+      hydrated: Map<Provider.ID, readonly Model.Info[]>
+    } = {
+      sparse: false,
+      headers: [],
+      eager: [],
+      hydrated: new Map(),
+    }
+
+    const hydrateLock = Semaphore.makeUnsafe(1)
+
+    const hydrate: Provider.Hydrator = (ids) =>
+      hydrateLock.withPermit(
+        Effect.gen(function* () {
+          if (!state.sparse || !Object.hasOwn(modelsDev, "models") || !modelsDev.models) return false
+          const missing = new Set<Provider.ID>()
+          for (const id of ids) {
+            if (!state.hydrated.has(id)) missing.add(id)
+          }
+          if (missing.size === 0) return false
+          const fetched = yield* modelsDev.models(missing, speeds())
+          for (const id of missing) {
+            state.hydrated.set(id, filterModels(id, fetched.get(id) ?? []))
+          }
+          return true
+        }),
+      )
+
+    const load = Effect.fnUntraced(function* () {
+      if (isSparse() && modelsDev.headers && modelsDev.models) {
+        const nextHeaders = filterHeaders(yield* modelsDev.headers())
+        const existingIDs = new Set(state.hydrated.keys())
+        const fetched = existingIDs.size > 0 ? yield* modelsDev.models(existingIDs, speeds()) : new Map()
+        const nextHydrated = new Map<Provider.ID, readonly Model.Info[]>()
+        for (const id of existingIDs) {
+          nextHydrated.set(id, filterModels(id, fetched.get(id) ?? []))
+        }
+        const changed =
+          !state.sparse ||
+          nextHeaders !== state.headers ||
+          !sameHydrated(state.hydrated, nextHydrated)
+        if (!changed) return false
+        state.sparse = true
+        state.headers = nextHeaders
+        state.eager = []
+        state.hydrated = nextHydrated
+        return true
+      }
+      const next = snapshots(yield* modelsDev.get(speeds()))
+      if (!state.sparse && next === state.eager) return false
+      state.sparse = false
+      state.headers = next
+      state.eager = next
+      state.hydrated = new Map()
+      return true
+    })
+
+    yield* load()
+
     yield* ctx.integration.transform((integrations) => {
-      for (const provider of loaded.data) {
+      for (const provider of state.headers) {
         if (provider.environment.length === 0) continue
         const integrationID = provider.info.id
         integrations.update(integrationID, (integration) => (integration.name = provider.info.name))
@@ -60,59 +130,102 @@ export const ModelsDevPlugin = define({
         })
       }
     })
-    yield* ctx.provider.transform((providers) => {
-      for (const provider of loaded.data) {
-        providers.add({
+
+    yield* providers.transform((editor) => {
+      if (state.sparse) {
+        for (const provider of state.headers) {
+          const models = state.hydrated.get(provider.info.id)
+          editor.add({
+            info: { ...provider.info, integrationID: Integration.ID.make(provider.info.id) },
+            models: models ?? [],
+            ...(models === undefined ? { hydrate } : {}),
+          })
+        }
+        return
+      }
+      for (const provider of state.eager) {
+        editor.add({
           info: { ...provider.info, integrationID: Integration.ID.make(provider.info.id) },
           models: provider.models,
         })
       }
     })
-    const apply = (data: readonly ModelsDev.Snapshot[]) => {
-      const latest = snapshots(data)
-      if (latest === loaded.data) return Effect.void
-      loaded.data = latest
-      return ctx.integration.reload().pipe(Effect.andThen(ctx.provider.reload()))
-    }
+
+    const refresh = load().pipe(
+      Effect.flatMap((changed) =>
+        changed ? ctx.integration.reload().pipe(Effect.andThen(ctx.provider.reload())) : Effect.void,
+      ),
+    )
+
     yield* bus.subscribe(ModelsDev.Event.Refreshed).pipe(
-      Stream.runForEach(() => get.pipe(Effect.flatMap(apply))),
+      Stream.runForEach(() => refresh),
       Effect.forkScoped({ startImmediately: true }),
     )
     yield* flags.changes().pipe(
-      Stream.filter((keys) => keys.has("model_speeds")),
-      Stream.runForEach(() => get.pipe(Effect.flatMap(apply))),
+      Stream.filter((keys) => keys.has("model_speeds") || keys.has("models_dev_sparse")),
+      Stream.runForEach(() => refresh),
       Effect.forkScoped({ startImmediately: true }),
     )
     // A refresh that landed between the initial read and the subscription above published
     // Refreshed to nobody here. On a cold cache that read served the bundled snapshot, so
     // re-read now instead of waiting for the next TTL refresh.
-    yield* get.pipe(Effect.flatMap(apply))
+    yield* refresh
   }),
 })
 
+const preparedHeaders = new WeakMap<readonly ModelsDev.Header[], readonly ModelsDev.Header[]>()
+const preparedModels = new WeakMap<readonly Model.Info[], Map<Provider.ID, readonly Model.Info[]>>()
 const prepared = new WeakMap<readonly ModelsDev.Snapshot[], readonly ModelsDev.Snapshot[]>()
+
+function isLegacyAlias(id: Provider.ID) {
+  // These deprecated aliases are replaced by the canonical Azure and Google Vertex providers.
+  return id === "azure-cognitive-services" || id === "google-vertex-anthropic"
+}
+
+function filterHeaders(data: readonly ModelsDev.Header[]) {
+  const cached = preparedHeaders.get(data)
+  if (cached) return cached
+  const result = data.filter((provider) => !isLegacyAlias(provider.info.id))
+  preparedHeaders.set(data, result)
+  return result
+}
+
+function filterModels(providerID: Provider.ID, models: readonly Model.Info[]) {
+  const byProvider = preparedModels.get(models) ?? new Map<Provider.ID, readonly Model.Info[]>()
+  const cached = byProvider.get(providerID)
+  if (cached) return cached
+  const result = models.filter(
+    (model) =>
+      model.status !== "deprecated" &&
+      // Non-chat models are kept for lookups; the Model service never offers them for sessions.
+      ((model.type ?? "chat") !== "chat" || Model.supportsText(model)) &&
+      !(providerID === Provider.ID.amazonBedrock && BEDROCK_PROFILE_ONLY_IDS.includes(model.modelID ?? model.id)),
+  )
+  byProvider.set(providerID, result)
+  preparedModels.set(models, byProvider)
+  return result
+}
 
 function snapshots(data: readonly ModelsDev.Snapshot[]) {
   const cached = prepared.get(data)
   if (cached) return cached
   const result = data
-    .filter(
-      // These deprecated aliases are replaced by the canonical Azure and Google Vertex providers.
-      (provider) => provider.info.id !== "azure-cognitive-services" && provider.info.id !== "google-vertex-anthropic",
-    )
+    .filter((provider) => !isLegacyAlias(provider.info.id))
     .map((provider) => ({
       ...provider,
-      models: provider.models.filter(
-        (model) =>
-          model.status !== "deprecated" &&
-          // Non-chat models are kept for lookups; the Model service never offers them for sessions.
-          ((model.type ?? "chat") !== "chat" || Model.supportsText(model)) &&
-          !(
-            provider.info.id === Provider.ID.amazonBedrock &&
-            BEDROCK_PROFILE_ONLY_IDS.includes(model.modelID ?? model.id)
-          ),
-      ),
+      models: filterModels(provider.info.id, provider.models),
     }))
   prepared.set(data, result)
   return result
+}
+
+function sameHydrated(
+  left: ReadonlyMap<Provider.ID, readonly Model.Info[]>,
+  right: ReadonlyMap<Provider.ID, readonly Model.Info[]>,
+) {
+  if (left.size !== right.size) return false
+  for (const [id, models] of left) {
+    if (right.get(id) !== models) return false
+  }
+  return true
 }

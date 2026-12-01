@@ -15,6 +15,15 @@ import { ModelsDevPlugin } from "@opencode/core/plugin/models-dev"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { ProviderPlugins } from "@opencode/core/plugin/provider"
+import { AmazonBedrockPlugin } from "@opencode/core/plugin/provider/amazon-bedrock"
+import { AzurePlugin } from "@opencode/core/plugin/provider/azure"
+import { ChatGPTPlugin } from "@opencode/core/plugin/provider/chatgpt"
+import { GithubCopilotPlugin } from "@opencode/core/plugin/provider/github-copilot"
+import { GoogleVertexPlugin } from "@opencode/core/plugin/provider/google-vertex"
+import { OpenAIPlugin } from "@opencode/core/plugin/provider/openai"
+import { OpencodePlugin } from "@opencode/core/plugin/provider/opencode"
+import { OpenRouterPlugin } from "@opencode/core/plugin/provider/openrouter"
+import { PromptCacheKeyPlugin } from "@opencode/core/plugin/provider/prompt-cache-key"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { withEnv } from "../fixture/env"
@@ -1382,5 +1391,240 @@ describe("ModelsDevPlugin", () => {
         },
       ])
     }).pipe(Effect.provide(models(path.join(import.meta.dir, "fixtures", "models-dev-reasoning.json")))),
+  )
+
+  isolated.effect("hydrates only available or transform-read providers when models_dev_sparse is enabled", () =>
+    Effect.gen(function* () {
+      const alphaID = Provider.ID.make("alpha")
+      const betaID = Provider.ID.make("beta")
+      const gammaID = Provider.ID.make("gamma")
+      const makeEntry = (id: Provider.ID, modelID: string, env: string): ModelsDev.Snapshot => ({
+        info: {
+          id,
+          name: id,
+          activation: "auto",
+          package: "@opencode/ai/providers/openai-compatible",
+          settings: { baseURL: `https://${id}.example/v1` },
+        },
+        environment: [env],
+        models: [
+          {
+            id: Model.ID.make(modelID),
+            modelID: Model.ID.make(modelID),
+            providerID: id,
+            name: modelID,
+            capabilities: { tools: true, input: ["text"], output: ["text"] },
+            variants: [],
+            time: { released: Date.parse("2026-01-01") },
+            cost: [],
+            status: "active",
+            enabled: true,
+            limit: { context: 128_000, output: 16_000 },
+          },
+        ],
+      })
+
+      let revision = 1
+      const buildAll = () => [
+        makeEntry(alphaID, `alpha-v${revision}`, "ALPHA_API_KEY"),
+        makeEntry(betaID, `beta-v${revision}`, "BETA_API_KEY"),
+        makeEntry(gammaID, `gamma-v${revision}`, "GAMMA_API_KEY"),
+      ]
+      let current = buildAll()
+      let currentHeaders = current.map(({ models: _, ...header }) => header)
+      const hydratedCalls: string[][] = []
+      let getCalls = 0
+      const source = ModelsDev.Service.of({
+        get: () =>
+          Effect.sync(() => {
+            getCalls++
+            return current
+          }),
+        headers: () => Effect.sync(() => currentHeaders),
+        models: (ids) =>
+          Effect.sync(() => {
+            const requested = [...ids].sort()
+            hydratedCalls.push(requested)
+            return new Map(
+              current
+                .filter((entry) => ids.has(entry.info.id))
+                .map((entry) => [entry.info.id, entry.models] as const),
+            )
+          }),
+        refresh: () => Effect.void,
+      })
+
+      const loc = yield* owner
+      const sparseFlags = yield* Layer.build(Flag.testLayer([], { overrides: "models_dev_sparse" }))
+      yield* ModelsDevPlugin.effect(loc.host).pipe(
+        Effect.provideService(ModelsDev.Service, source),
+        Effect.provideService(Flag.Service, Context.get(sparseFlags, Flag.Service)),
+        Effect.provideContext(loc.context),
+      )
+
+      // Reading all provider headers never triggers model hydration or eager get().
+      const listed = yield* loc.providers.all()
+      expect(listed.map((provider) => provider.id)).toEqual([alphaID, betaID, gammaID])
+      expect(hydratedCalls).toEqual([])
+      expect(getCalls).toBe(0)
+
+      // Activating only alpha hydrates only alpha, never beta or gamma.
+      yield* loc.providers.transform((editor) => {
+        editor.update(alphaID, (provider) => {
+          provider.activation = "enabled"
+        })
+      })
+      const alphaModels = yield* loc.models.available()
+      expect(alphaModels.map((model) => model.id)).toEqual([Model.ID.make("alpha-v1")])
+      expect(hydratedCalls).toEqual([[alphaID]])
+
+      // A plugin transform reading beta.models (e.g., canonical inheritance or priceSource)
+      // triggers lazy hydration for beta while gamma stays unhydrated.
+      let seenBetaModel: string | undefined
+      yield* loc.providers.transform((editor) => {
+        seenBetaModel = editor.get(betaID)?.models.get(Model.ID.make("beta-v1"))?.id
+      })
+      yield* loc.providers.snapshot()
+      expect(seenBetaModel).toBe("beta-v1")
+      expect(hydratedCalls).toEqual([[alphaID], [betaID]])
+
+      // A catalog refresh re-hydrates only already-hydrated providers (alpha, beta), never gamma.
+      revision = 2
+      current = buildAll()
+      currentHeaders = current.map(({ models: _, ...header }) => header)
+      yield* loc.bus.publish(ModelsDev.Event.Refreshed, {})
+      yield* TestClock.adjust("500 millis")
+      expect((yield* loc.models.available()).map((model) => model.id)).toEqual([Model.ID.make("alpha-v2")])
+      expect(hydratedCalls).toEqual([[alphaID], [betaID], [alphaID, betaID]])
+      expect(getCalls).toBe(0)
+    }),
+  )
+
+  isolated.effect("matches eager catalog output when models_dev_sparse is enabled with full provider plugins", () =>
+    Effect.gen(function* () {
+      const catalogFile = path.join(import.meta.dir, "fixtures", "models-dev.json")
+      const runMode = (sparse: boolean) =>
+        Effect.gen(function* () {
+          const flags = yield* Layer.build(
+            Flag.testLayer([], { overrides: sparse ? "models_dev_sparse" : "-models_dev_sparse" }),
+          )
+          const context = yield* Layer.build(Layer.merge(PluginTestLayer, models(catalogFile)))
+          const pluginHost = yield* PluginHost.make(Context.get(context, Plugin.Service), "test").pipe(
+            Effect.provideContext(context),
+          )
+          const hydrated: string[] = []
+          const realModelsDev = Context.get(context, ModelsDev.Service)
+          const spyModelsDev = ModelsDev.Service.of({
+            get: realModelsDev.get,
+            headers: realModelsDev.headers,
+            models: realModelsDev.models
+              ? (ids, speeds) => {
+                  hydrated.push(...ids)
+                  return realModelsDev.models!(ids, speeds)
+                }
+              : undefined,
+            refresh: realModelsDev.refresh,
+          })
+          yield* ModelsDevPlugin.effect(pluginHost).pipe(
+            Effect.provideService(ModelsDev.Service, spyModelsDev),
+            Effect.provideService(Flag.Service, Context.get(flags, Flag.Service)),
+            Effect.provideContext(context),
+          )
+          const providerSvc = Context.get(context, Provider.Service)
+          const modelSvc = Context.get(context, Model.Service)
+          const integrationSvc = Context.get(context, Integration.Service)
+          yield* providerSvc.transform((editor) => {
+            editor.update(Provider.ID.make("acme"), (provider) => {
+              provider.activation = "enabled"
+            })
+          })
+          return {
+            hydrated,
+            allProviders: yield* providerSvc.all(),
+            availableProviders: yield* providerSvc.available(),
+            availableModels: yield* modelSvc.available(),
+            integrations: yield* integrationSvc.list(),
+          }
+        })
+
+      const eager = yield* runMode(false)
+      const sparse = yield* runMode(true)
+      expect(sparse.allProviders).toEqual(eager.allProviders)
+      expect(sparse.availableProviders).toEqual(eager.availableProviders)
+      expect(sparse.availableModels).toEqual(eager.availableModels)
+      expect(sparse.integrations).toEqual(eager.integrations)
+      expect(sparse.hydrated).toEqual(["acme"])
+    }),
+  )
+
+  isolated.effect("matches eager output across all bundled providers while hydrating only connected ones", () =>
+    Effect.gen(function* () {
+      const runMode = (sparse: boolean) =>
+        withEnv({ ANTHROPIC_API_KEY: "sk-ant-test" }, () =>
+          Effect.scoped(
+            Effect.gen(function* () {
+            const flags = yield* Layer.build(
+              Flag.testLayer([], { overrides: sparse ? "models_dev_sparse" : "-models_dev_sparse" }),
+            )
+            const context = yield* Layer.build(PluginTestLayer)
+            const pluginHost = yield* PluginHost.make(Context.get(context, Plugin.Service), "test").pipe(
+              Effect.provideContext(context),
+            )
+            const hydrated = new Set<string>()
+            const realModelsDev = Context.get(context, ModelsDev.Service)
+            const spyModelsDev = ModelsDev.Service.of({
+              get: realModelsDev.get,
+              headers: realModelsDev.headers,
+              models: realModelsDev.models
+                ? (ids, speeds) => {
+                    for (const id of ids) hydrated.add(id)
+                    return realModelsDev.models!(ids, speeds)
+                  }
+                : undefined,
+              refresh: realModelsDev.refresh,
+            })
+            const flagSvc = Context.get(flags, Flag.Service)
+            yield* ModelsDevPlugin.effect(pluginHost).pipe(
+              Effect.provideService(ModelsDev.Service, spyModelsDev),
+              Effect.provideService(Flag.Service, flagSvc),
+              Effect.provideContext(context),
+            )
+            yield* Effect.all([
+              AmazonBedrockPlugin.effect(pluginHost),
+              AzurePlugin.effect(pluginHost),
+              ChatGPTPlugin.effect(pluginHost),
+              GithubCopilotPlugin.effect(pluginHost),
+              GoogleVertexPlugin.effect(pluginHost),
+              OpenAIPlugin.effect(pluginHost),
+              OpenRouterPlugin.effect(pluginHost),
+              OpencodePlugin.effect(pluginHost),
+              PromptCacheKeyPlugin.effect(pluginHost),
+            ]).pipe(
+              Effect.provideService(ModelsDev.Service, spyModelsDev),
+              Effect.provideService(Flag.Service, flagSvc),
+              Effect.provideContext(context),
+            )
+            const providerSvc = Context.get(context, Provider.Service)
+            const modelSvc = Context.get(context, Model.Service)
+            return {
+              hydrated: [...hydrated].sort(),
+              allCount: (yield* providerSvc.all()).length,
+              availableProviders: (yield* providerSvc.available()).map((provider) => provider.id).sort(),
+              availableModels: (yield* modelSvc.available()).map((model) => `${model.providerID}/${model.id}`).sort(),
+            }
+            }),
+          ),
+        )
+
+      const eager = yield* runMode(false)
+      const sparse = yield* runMode(true)
+      expect(sparse.allCount).toBe(eager.allCount)
+      expect(sparse.allCount).toBeGreaterThan(250)
+      expect(sparse.availableProviders).toEqual(eager.availableProviders)
+      expect(sparse.availableModels).toEqual(eager.availableModels)
+      // Only actually available providers (anthropic + opencode, etc.) should be hydrated, never all 329!
+      expect(sparse.hydrated.length).toBeLessThanOrEqual(5)
+      expect(sparse.hydrated).toContain("anthropic")
+    }),
   )
 })

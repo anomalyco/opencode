@@ -161,13 +161,16 @@ export type VoiceModel = {
   readonly releaseDate: string
 }
 
-export type Snapshot = {
+export type Header = {
   readonly info: Provider.Info
-  readonly models: readonly Model.Info[]
   readonly voices?: readonly VoiceModel[]
   readonly environment: readonly string[]
   /** On `openai` only: the model IDs (modes included) each ChatGPT subscription sign-in can use; see `OPENAI_SUBSCRIPTIONS`. */
   readonly subscriptions?: Readonly<Record<string, readonly string[]>>
+}
+
+export type Snapshot = Header & {
+  readonly models: readonly Model.Info[]
 }
 
 // Temporary stopgap until the official v2 models.dev API, which returns these by default: the ChatGPT subscription
@@ -638,10 +641,12 @@ export type DateCost = {
 }
 
 export type CompiledSnapshot = {
-  /** Base64-encoded gzipped JSON of normalized snapshots with `speeds = false`. */
-  readonly base: string
-  /** Base64-encoded gzipped JSON of providers that differ when `speeds = true`, or `""` if none differ. */
-  readonly speeds: string
+  /** Base64-encoded gzipped JSON of normalized `Header[]` (provider metadata, env, voices, subscriptions — no models). */
+  readonly index: string
+  /** Per-provider base64-encoded gzipped JSON of `Model.Info[]` with `speeds = false`. */
+  readonly base: Readonly<Record<string, string>>
+  /** Per-provider base64-encoded gzipped JSON of `Model.Info[]` for providers that differ when `speeds = true`. */
+  readonly speeds: Readonly<Record<string, string>>
   readonly dateCosts: {
     readonly base: readonly DateCost[]
     readonly speeds: readonly DateCost[]
@@ -737,6 +742,13 @@ export { Event } from "@opencode/schema/models-dev"
 export interface Interface {
   /** `speeds` also lists each of a model's service tiers as a model of its own, marked as a speed of it. */
   readonly get: (speeds?: boolean) => Effect.Effect<readonly Snapshot[]>
+  /** Provider headers without materializing every provider's models. */
+  readonly headers?: () => Effect.Effect<readonly Header[]>
+  /** Materialize models for the requested providers without decoding the full catalog. */
+  readonly models?: (
+    providerIDs: ReadonlySet<Provider.ID>,
+    speeds?: boolean,
+  ) => Effect.Effect<ReadonlyMap<Provider.ID, readonly Model.Info[]>>
   readonly refresh: (force?: boolean) => Effect.Effect<void>
 }
 
@@ -787,55 +799,104 @@ async function gunzipJson(input: string): Promise<unknown> {
   return new Response(stream).json()
 }
 
-function applyDateCosts(snapshots: readonly Snapshot[], overrides: readonly DateCost[], today: string) {
-  if (overrides.length === 0) return snapshots
-  const byProvider = new Map<string, Map<string, Model.Info["cost"]>>()
+function applyProviderDateCosts(
+  providerID: string,
+  models: readonly Model.Info[],
+  overrides: readonly DateCost[],
+  today: string,
+) {
+  if (overrides.length === 0) return models
+  const updates = new Map<string, Model.Info["cost"]>()
   for (const override of overrides) {
+    if (override.providerID !== providerID) continue
     const matched = override.cases.find((item) => !item.date || matchesDate(item.date, today))
-    if (!matched) continue
-    const models = byProvider.get(override.providerID) ?? new Map<string, Model.Info["cost"]>()
-    models.set(override.modelID, matched.cost)
-    byProvider.set(override.providerID, models)
+    if (matched) updates.set(override.modelID, matched.cost)
   }
-  return snapshots.map((snapshot) => {
-    const models = byProvider.get(snapshot.info.id)
-    if (!models) return snapshot
-    return {
-      ...snapshot,
-      models: snapshot.models.map((model) => {
-        const updated = models.get(model.id)
-        return updated ? { ...model, cost: updated } : model
-      }),
-    }
+  if (updates.size === 0) return models
+  return models.map((model) => {
+    const updated = updates.get(model.id)
+    return updated ? { ...model, cost: updated } : model
   })
 }
 
-export const decodeCompiledSnapshot = (compiled: CompiledSnapshot, speeds = false, today = utcDay()) =>
+function compiledPayload(compiled: CompiledSnapshot, providerID: string, speeds: boolean) {
+  if (speeds && Object.hasOwn(compiled.speeds, providerID)) return compiled.speeds[providerID]
+  if (Object.hasOwn(compiled.base, providerID)) return compiled.base[providerID]
+  return undefined
+}
+
+export const decodeCompiledHeaders = (compiled: CompiledSnapshot) =>
+  Effect.promise(async () => (await gunzipJson(compiled.index)) as readonly Header[])
+
+export const decodeCompiledProviderModels = (
+  compiled: CompiledSnapshot,
+  providerID: string,
+  speeds = false,
+  today = utcDay(),
+) =>
   Effect.promise(async () => {
-    const [base, diff] =
-      speeds && compiled.speeds
-        ? await Promise.all([gunzipJson(compiled.base), gunzipJson(compiled.speeds)])
-        : [await gunzipJson(compiled.base), undefined]
-    const baseSnapshots = base as readonly Snapshot[]
-    if (!speeds || !diff) return applyDateCosts(baseSnapshots, compiled.dateCosts[speeds ? "speeds" : "base"], today)
-    const diffSnapshots = diff as readonly Snapshot[]
-    const overrides = new Map(diffSnapshots.map((snapshot) => [snapshot.info.id, snapshot]))
-    const seen = new Set(baseSnapshots.map((snapshot) => snapshot.info.id))
-    const merged = [
-      ...baseSnapshots.map((snapshot) => overrides.get(snapshot.info.id) ?? snapshot),
-      ...diffSnapshots.filter((snapshot) => !seen.has(snapshot.info.id)),
-    ]
-    return applyDateCosts(merged, compiled.dateCosts.speeds, today)
+    const payload = compiledPayload(compiled, providerID, speeds)
+    if (payload === undefined) return undefined
+    const models = (await gunzipJson(payload)) as readonly Model.Info[]
+    return applyProviderDateCosts(providerID, models, compiled.dateCosts[speeds ? "speeds" : "base"], today)
+  })
+
+export const decodeCompiledSnapshot = (compiled: CompiledSnapshot, speeds = false, today = utcDay()) =>
+  Effect.promise(async (): Promise<readonly Snapshot[]> => {
+    const headers = (await gunzipJson(compiled.index)) as readonly Header[]
+    const overrides = compiled.dateCosts[speeds ? "speeds" : "base"]
+    return Promise.all(
+      headers.map(async (header) => {
+        const payload = compiledPayload(compiled, header.info.id, speeds)
+        const raw = payload === undefined ? [] : ((await gunzipJson(payload)) as readonly Model.Info[])
+        return {
+          ...header,
+          models: applyProviderDateCosts(header.info.id, raw, overrides, today),
+        } satisfies Snapshot
+      }),
+    )
   })
 
 // Bundled snapshot of the catalog at `catalogPath`, committed at
 // packages/core/src/models-dev/snapshot.txt and refreshed via
 // `bun run script/update-models-snapshot.ts`. Production builds pre-normalize
-// and gzip it into `models-dev/bundled.ts`, while dev and tests decode the raw
-// snapshot directly. Cached once per flag value per isolate (invalidated on UTC
-// day rollover for date-scoped promo prices) because one isolate can host many
-// runtimes (Cloudflare colocates Durable Object instances).
+// and gzip each provider separately into `models-dev/bundled.ts`, while dev
+// and tests decode the raw snapshot directly. Cached per isolate (invalidated
+// on UTC day rollover for date-scoped promo prices) because one isolate can
+// host many runtimes (Cloudflare colocates Durable Object instances).
 const bundledCache: { day?: string; readonly values: Map<boolean, readonly Snapshot[]> } = { values: new Map() }
+const bundledCompiledCache: {
+  day?: string
+  headers?: readonly Header[]
+  readonly models: Map<string, readonly Model.Info[]>
+} = { models: new Map() }
+
+const resetCompiledDay = (day: string) => {
+  if (bundledCompiledCache.day === day) return
+  bundledCompiledCache.day = day
+  bundledCompiledCache.models.clear()
+}
+
+const bundledCompiledHeaders = (compiled: CompiledSnapshot) =>
+  Effect.suspend(() => {
+    if (bundledCompiledCache.headers) return Effect.succeed(bundledCompiledCache.headers)
+    return decodeCompiledHeaders(compiled).pipe(
+      Effect.tap((headers) => Effect.sync(() => (bundledCompiledCache.headers = headers))),
+    )
+  })
+
+const bundledCompiledProviderModels = (compiled: CompiledSnapshot, providerID: string, speeds: boolean) =>
+  Effect.suspend(() => {
+    const day = utcDay()
+    resetCompiledDay(day)
+    const slot = `${speeds ? "1" : "0"}:${providerID}`
+    const cached = bundledCompiledCache.models.get(slot)
+    if (cached) return Effect.succeed(cached)
+    return decodeCompiledProviderModels(compiled, providerID, speeds, day).pipe(
+      Effect.tap((models) => Effect.sync(() => models && bundledCompiledCache.models.set(slot, models))),
+    )
+  })
+
 const bundledSnapshot = (speeds: boolean) =>
   Effect.suspend(() => {
     const day = utcDay()
@@ -904,12 +965,38 @@ export const layer = (options?: Options) =>
         meta?: typeof CacheMeta.Type
       } = {}
 
+      // Tracks whether KV currently holds a cached catalog so sparse bundled reads can
+      // stay on the per-provider compiled floor without reading/parsing a multi-MB KV row.
+      let kvCached: boolean | undefined
+
+      const hasKVCache = Effect.fnUntraced(function* () {
+        if (!useKV) return false
+        if (kvCached !== undefined) return kvCached
+        const present = (yield* kv.get(metaKey)) !== undefined || (yield* kv.get(key)) !== undefined
+        kvCached = present
+        return present
+      })
+
+      const compiledFloor = Effect.fnUntraced(function* () {
+        if (typeof bundled === "string" || options?.file || options?.snapshot === false || memory.pending)
+          return undefined
+        if (yield* hasKVCache()) return undefined
+        return bundled
+      })
+
       const loadFromCache = Effect.fnUntraced(function* () {
         if (!useKV) return
         const value = yield* kv.get(key)
         const cached = Schema.decodeUnknownOption(Cache)(value)
-        if (Option.isSome(cached)) return cached.value.body
-        if (value === undefined) return
+        if (Option.isSome(cached)) {
+          kvCached = true
+          return cached.value.body
+        }
+        if (value === undefined) {
+          kvCached = false
+          return
+        }
+        kvCached = false
         yield* kv.remove(key)
         yield* kv.remove(metaKey)
       })
@@ -961,6 +1048,7 @@ export const layer = (options?: Options) =>
           "Failed to cache models.dev catalog",
           kv.set(key, { updatedAt: entry.updatedAt, digest, body: text }).pipe(Effect.andThen(kv.set(metaKey, entry))),
         )
+        if (ok) kvCached = true
         memory.meta = ok ? undefined : entry
       })
 
@@ -1003,6 +1091,35 @@ export const layer = (options?: Options) =>
         Effect.cachedInvalidateWithTTL(populate(speeds), Duration.infinity),
       )
       const get = (speeds = false) => caches[Number(speeds)][0]
+      const headers = Effect.fn("ModelsDev.headers")(function* () {
+        const floor = yield* compiledFloor()
+        if (floor) return yield* bundledCompiledHeaders(floor)
+        return toHeaders(yield* get(false))
+      })
+      const models = Effect.fn("ModelsDev.models")(function* (
+        providerIDs: ReadonlySet<Provider.ID>,
+        speeds = false,
+      ) {
+        if (providerIDs.size === 0) return new Map<Provider.ID, readonly Model.Info[]>()
+        const floor = yield* compiledFloor()
+        if (floor) {
+          const entries = yield* Effect.forEach(
+            providerIDs,
+            (id) =>
+              bundledCompiledProviderModels(floor, id, speeds).pipe(
+                Effect.map((list) => (list ? ([id, list] as const) : undefined)),
+              ),
+            { concurrency: "unbounded" },
+          )
+          return new Map(entries.filter((entry): entry is readonly [Provider.ID, readonly Model.Info[]] => entry !== undefined))
+        }
+        const catalog = yield* get(speeds)
+        return new Map(
+          catalog
+            .filter((snapshot) => providerIDs.has(snapshot.info.id))
+            .map((snapshot) => [snapshot.info.id, snapshot.models] as const),
+        )
+      })
 
       const refresh = Effect.fn("ModelsDev.refresh")(function* (force = false) {
         yield* lock
@@ -1051,7 +1168,7 @@ export const layer = (options?: Options) =>
       if (fetch && !process.argv.includes("--get-yargs-completions"))
         yield* Effect.forkScoped(refresh().pipe(Effect.repeat(Schedule.spaced(ttl)), Effect.ignore))
 
-      return Service.of({ get, refresh })
+      return Service.of({ get, headers, models, refresh })
     }),
   )
 
@@ -1064,5 +1181,20 @@ export function configured(options?: Options) {
 }
 
 export const node = configured()
+
+const headersCache = new WeakMap<readonly Snapshot[], readonly Header[]>()
+
+function toHeaders(snapshots: readonly Snapshot[]) {
+  const cached = headersCache.get(snapshots)
+  if (cached) return cached
+  const result = snapshots.map((snapshot): Header => ({
+    info: snapshot.info,
+    environment: snapshot.environment,
+    ...(snapshot.voices ? { voices: snapshot.voices } : {}),
+    ...(snapshot.subscriptions ? { subscriptions: snapshot.subscriptions } : {}),
+  }))
+  headersCache.set(snapshots, result)
+  return result
+}
 
 export * as ModelsDev from "./models-dev.js"

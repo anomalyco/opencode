@@ -281,6 +281,7 @@ export const GithubCopilotPlugin = define({
       // Without the live model list, the models.dev package says which Copilot API serves
       // each model: Anthropic means Messages, OpenAI means Responses, and anything else
       // falls back to the model ID.
+      if (item.models.size === 0) return
       for (const id of item.models.keys()) {
         evt.models.update(item.provider.id, id, (model) => {
           const route = CopilotModels.routeFor(
