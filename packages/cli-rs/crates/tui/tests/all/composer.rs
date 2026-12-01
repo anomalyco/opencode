@@ -14,6 +14,7 @@ use opencode_api::memory::{Logged, Memory, Route as MemoryRoute};
 use opencode_api::pty::{self, Incoming};
 use opencode_api::transport::{BoxFuture, Request, Response, Transport};
 use opencode_tui::{Deps, Tui};
+use opentui::prelude::MousePointer;
 use opentui::testing::TestApp;
 use serde_json::{Value, json};
 
@@ -686,4 +687,32 @@ fn long_composer_rows_truncate_with_a_gap_before_status() {
         assert_eq!(row.chars().count(), edge, "{row:?}");
         assert!(row.contains("...") && row.ends_with(tail), "{row:?}");
     }
+}
+
+#[test]
+fn hovering_composer_rows_keeps_the_hand_pointer() {
+    let harness = mount_family();
+    harness.app.press("down");
+    assert!(harness.wait(|harness| harness.rows().len() == 3));
+    let (x, y) = harness.at(&format!("Explore: {} ()", harness.rows()[0])).unwrap();
+    for (mx, my) in [(x, y), (x + 2, y), (x, y + 1), (x + 2, y + 1)] {
+        harness.app.hover(mx, my);
+        assert_eq!(harness.app.mouse_pointer(), MousePointer::POINTER);
+    }
+    harness.app.render();
+    let title = "Renamed (@explore subagent)";
+    harness.memory.emit(&json!({
+        "id": "evt_title", "created": 50, "type": "session.renamed",
+        "durable": { "aggregateID": "ses_c", "seq": 50, "version": 1 },
+        "location": { "directory": "/project" }, "data": { "sessionID": "ses_c", "title": title },
+    }));
+    let id = opencode_api::generated::SessionID::from("ses_c");
+    assert!(harness.app.wait_until(WAIT, || {
+        harness.tui.data.read(|s| s.session(&id).and_then(|i| i.title.as_deref()) == Some(title))
+    }));
+    assert_eq!(harness.app.mouse_pointer(), MousePointer::POINTER);
+    assert!(harness.wait(|harness| harness.app.text().contains("Renamed")));
+    assert_eq!(harness.app.mouse_pointer(), MousePointer::POINTER);
+    harness.app.hover(x, y + 3);
+    assert_eq!(harness.app.mouse_pointer(), MousePointer::DEFAULT);
 }
