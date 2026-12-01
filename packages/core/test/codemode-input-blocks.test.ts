@@ -20,11 +20,8 @@ describe("CodeModeInputBlocks.explain", () => {
   })
 
   test("appends the hint to a message with no stack line", () => {
-    expect(
-      CodeModeInputBlocks.explain(parsed, {
-        kind: "ParseError",
-        message: "SyntaxError: Unexpected token (line 4, col 6)",
-      }).message,
-    ).toBe(`SyntaxError: Unexpected token (line 4, col 6). ${hint}`)
+    expect(CodeModeInputBlocks.explain(parsed, { kind: "ParseError", message: "SyntaxError: Unexpected token" }).message).toBe(
+      `SyntaxError: Unexpected token. ${hint}`,
+    )
   })
 })
