@@ -554,8 +554,10 @@ describe("PushWatcher", () => {
           if (event.type === "turn") event.attention = true
           if (event.id === "per_1") {
             event.data = { ...event.data, action: "deploy" }
+            // An in-place edit, as a JavaScript plugin could make, changes only the notification.
+            ;(event.data.resources as string[])[0] = "redacted"
             // Read-only, so ignored.
-            Object.assign(event, { id: "per_forged", time: 0 })
+            Object.assign(event, { id: "per_forged", sessionID: "ses_forged", time: 0 })
           }
         }),
       )
@@ -576,14 +578,16 @@ describe("PushWatcher", () => {
       yield* waitUntil(Effect.sync(() => boxes.length === 4 && closed.length === 1))
 
       expect(seen.toSorted()).toEqual(["per_1", "per_skip", "per_slow", "per_throw", parentID])
+      expect(asked.data.resources).toEqual(["git push"])
       expect(boxes.map((box) => open(key, box))).toMatchObject([
         { id: "per_0", title: "Fix the login bug", body: "Needs permission: bash" },
         {
           id: "per_1",
+          sessionID: parentID,
           time: asked.created,
           title: "permission: Fix the login bug",
           body: "Edited",
-          data: { requestID: "per_1", action: "deploy" },
+          data: { requestID: "per_1", action: "deploy", resources: ["redacted"] },
         },
         { type: "turn", id: parentID, attention: true },
         { id: "per_slow", title: "permission: Fix the login bug", body: "Edited" },

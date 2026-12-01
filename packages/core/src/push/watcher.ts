@@ -234,11 +234,12 @@ const layer = Layer.effectDiscard(
           requestID: request.id,
           replySessionID: request.sessionID,
           action: request.action,
-          resources: request.resources,
-          ...(request.save?.length && { save: request.save }),
+          // Copied, so a hook that edits them in place can't change the pending request.
+          resources: [...request.resources],
+          ...(request.save?.length && { save: [...request.save] }),
           decisions: request.save?.length ? ["once", "always", "reject"] : ["once", "reject"],
           message: request.message,
-          source: request.source,
+          ...(request.source && { source: { ...request.source } }),
         },
         attention: true,
       })
