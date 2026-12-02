@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test"
 import { createRoot } from "solid-js"
 import { createClientConnection } from "../src/solid"
 import { OpenCode, type OpenCodeEvent } from "../src/promise"
@@ -178,4 +178,116 @@ test("a reconnect does not ask the volatile event stream to replay", async () =>
   } finally {
     ctx.dispose()
   }
+})
+
+describe("reconnect backoff", () => {
+  beforeEach(() => jest.useFakeTimers())
+
+  afterEach(() => {
+    jest.clearAllTimers()
+    jest.useRealTimers()
+  })
+
+  // Fake timers leave setImmediate real: one turn drains every pending microtask.
+  const flush = () => new Promise<void>((resolve) => setImmediate(resolve))
+
+  async function advance(ms: number) {
+    jest.advanceTimersByTime(ms)
+    await flush()
+  }
+
+  test("each failed attempt doubles the wait before the next, up to 30 seconds", async () => {
+    const fake = server()
+    const ctx = setup(fake, 60_000)
+    try {
+      await flush()
+      expect(fake.streams).toHaveLength(1)
+      for (const delay of [1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000]) {
+        fake.streams.at(-1)?.close()
+        await flush()
+        const count = fake.streams.length
+        await advance(delay - 1)
+        expect(fake.streams).toHaveLength(count)
+        await advance(1)
+        expect(fake.streams).toHaveLength(count + 1)
+      }
+    } finally {
+      ctx.dispose()
+    }
+  })
+
+  test("the backoff starts over after a connection that held", async () => {
+    const fake = server()
+    const ctx = setup(fake, 60_000)
+    try {
+      await flush()
+      fake.streams[0].close()
+      await flush()
+      await advance(1_000)
+      fake.streams[1].close()
+      await flush()
+      await advance(2_000)
+      expect(fake.streams).toHaveLength(3)
+
+      fake.streams[2].write(`data: ${JSON.stringify(connected)}\n\n`)
+      await flush()
+      expect(ctx.connection.status()).toBe("connected")
+      await advance(5_000)
+      fake.streams[2].close()
+      await flush()
+      await advance(999)
+      expect(fake.streams).toHaveLength(3)
+      await advance(1)
+      expect(fake.streams).toHaveLength(4)
+    } finally {
+      ctx.dispose()
+    }
+  })
+
+  test("the connect deadline grows with each attempt that times out", async () => {
+    const fake = server()
+    const ctx = setup(fake, 60_000)
+    try {
+      await flush()
+      for (const [index, deadline, delay] of [
+        [0, 2_000, 1_000],
+        [1, 4_000, 2_000],
+        [2, 8_000, 4_000],
+      ]) {
+        await advance(deadline - 1)
+        expect(fake.streams[index].aborted).toBe(false)
+        await advance(1)
+        expect(fake.streams[index].aborted).toBe(true)
+        await advance(delay)
+        expect(fake.streams).toHaveLength(index + 2)
+      }
+      expect(ctx.connection.internal.history().map((item) => item.data)).toContainEqual({
+        status: "disconnected",
+        attempt: 3,
+        error: "Timed out connecting to server",
+      })
+    } finally {
+      ctx.dispose()
+    }
+  })
+
+  test("bytes that arrive before server.connected hold the attempt past the connect deadline", async () => {
+    const fake = server()
+    const ctx = setup(fake, 60_000)
+    try {
+      await flush()
+      await advance(1_500)
+      fake.streams[0].write(": padding\n\n")
+      await flush()
+      await advance(10_000)
+      expect(fake.streams).toHaveLength(1)
+      expect(fake.streams[0].aborted).toBe(false)
+
+      fake.streams[0].write(`data: ${JSON.stringify(connected)}\n\n`)
+      await flush()
+      expect(ctx.connection.status()).toBe("connected")
+    } finally {
+      ctx.dispose()
+    }
+  })
 })
