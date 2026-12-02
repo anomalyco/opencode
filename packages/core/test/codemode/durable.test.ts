@@ -5,28 +5,30 @@ import { CodeModeTool } from "@opencode/core/codemode/tool"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
-import { CallID, type Info } from "@opencode/schema/tool"
+import { CallID, durable as durableExecute, idempotent, type Info } from "@opencode/schema/tool"
 import { Effect, Exit, Fiber, Schema } from "effect"
 import { permissionService } from "../lib/permission"
 import { noToolCalls } from "../lib/tool"
 
 const Value = Schema.Struct({ value: Schema.Number })
 
-const registration = (name: string, options: Info["options"]): Info => ({
+// The runtime runs every call through its Run service, so a registration's own executor is never reached.
+const unreached: Info["execute"] = () => Effect.die("The runtime runs tool calls through Run.")
+
+const registration = (name: string, options: Info["options"], execute: Info["execute"] = unreached): Info => ({
   name,
   description: `The ${name} tool`,
   input: Value,
   output: Value,
   options,
-  // The runtime runs every call through its Run service, so the registration's own executor is never reached.
-  execute: () => Effect.die("The runtime runs tool calls through Run."),
+  execute,
 })
 
-const durable = {
+const durable = durableExecute({
   start: ({ value }: { value: number }) => Effect.succeed({ value }),
-  wait: (data: Schema.Json) => Effect.succeed({ output: { value: (data as { value: number }).value } }),
+  wait: (data) => Effect.succeed({ output: { value: data.value } }),
   cancel: () => Effect.void,
-}
+})
 
 const allowAll = permissionService({ assert: () => Effect.void })
 
@@ -64,7 +66,7 @@ describe("durable calls", () => {
         return { value: 1 }
       },
     }
-    const tool = codeMode(registration("probe", { codemode: { durable } }), {
+    const tool = codeMode(registration("probe", { codemode: true }, durable), {
       start: () =>
         Effect.withFiber((fiber) => {
           start = fiber
@@ -82,9 +84,37 @@ describe("durable calls", () => {
   })
 })
 
+describe("direct calls", () => {
+  test("run start then wait in the same process", async () => {
+    const steps: Array<string> = []
+    const execute = durableExecute({
+      start: ({ value }: { value: number }) => Effect.sync(() => (steps.push("start"), { value })),
+      wait: (data) => Effect.sync(() => (steps.push("wait"), { output: { value: data.value + 1 } })),
+      cancel: () => Effect.sync(() => void steps.push("cancel")),
+    })
+    expect(await Effect.runPromise(execute({ value: 1 }, context))).toEqual({ output: { value: 2 } })
+    expect(steps).toEqual(["start", "wait"])
+  })
+
+  test("cancel work an interrupt cuts off after start returned", async () => {
+    const cancelled: Array<Schema.Json> = []
+    const waiting = Promise.withResolvers<void>()
+    const execute = durableExecute({
+      start: ({ value }: { value: number }) => Effect.succeed({ value }),
+      wait: () => Effect.sync(() => waiting.resolve()).pipe(Effect.andThen(Effect.never)),
+      cancel: (data) => Effect.sync(() => void cancelled.push(data)),
+    })
+    const fiber = Effect.runFork(execute({ value: 3 }, context))
+    await waiting.promise
+    const exit = await Effect.runPromise(Fiber.interrupt(fiber).pipe(Effect.andThen(Fiber.await(fiber))))
+    expect(Exit.hasInterrupts(exit)).toBe(true)
+    expect(cancelled).toEqual([{ value: 3 }])
+  })
+})
+
 describe("check", () => {
   test("shows a durable start failure unwrapped", async () => {
-    const info = registration("failing", { codemode: { durable } })
+    const info = registration("failing", { codemode: true }, durable)
     const result = await Effect.runPromise(
       CodeModeTool.check(
         { tools: new Map([[info.name, info]]) },
@@ -112,14 +142,15 @@ describe("check", () => {
 })
 
 describe("inventoryTools", () => {
-  test("wraps only tools registered as durable", () => {
+  test("wraps only durable executes as durable, and idempotent ones as idempotent", () => {
     const tools = CodeModeTool.inventoryTools({
       tools: new Map([
-        ["shell", registration("shell", { codemode: { durable } })],
+        ["shell", registration("shell", { codemode: true }, durable)],
         ["read", registration("read", { codemode: { idempotent: true } })],
+        ["glob", registration("glob", { codemode: true }, idempotent(unreached))],
         ["write", registration("write", { codemode: true })],
-        // Durable work reconnects through its own data, so it takes precedence over idempotency.
-        ["edit", registration("edit", { codemode: { idempotent: true, durable } })],
+        // Durable work reconnects through its own data, so it takes precedence over the idempotent option.
+        ["edit", registration("edit", { codemode: { idempotent: true } }, durable)],
       ]),
     })
 
@@ -130,9 +161,11 @@ describe("inventoryTools", () => {
       expect("start" in tool.execute && typeof tool.execute.start).toBe("function")
     }
 
-    const read = tools.read
-    if (!Tool.isTool(read)) throw new Error("read is not a tool")
-    expect("_tag" in read.execute && read.execute._tag).toBe("CodeModeIdempotent")
+    for (const name of ["read", "glob"] as const) {
+      const tool = tools[name]
+      if (!Tool.isTool(tool)) throw new Error(`${name} is not a tool`)
+      expect("_tag" in tool.execute && tool.execute._tag).toBe("CodeModeIdempotent")
+    }
     const write = tools.write
     if (!Tool.isTool(write)) throw new Error("write is not a tool")
     expect("_tag" in write.execute).toBe(false)

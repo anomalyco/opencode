@@ -61,7 +61,7 @@ import { ShellResult } from "@opencode/core/shell/result"
 import { ID } from "@opencode/schema/shell"
 import { ShellTool } from "@opencode/core/tool/plugin/shell"
 import { ToolOutput } from "@opencode/core/tool-output"
-import { CallID, Service, node } from "@opencode/core/tool"
+import { CallID, Service, durable as durableExecute, durablePhases, node } from "@opencode/core/tool"
 import type { Context, Info, Interface, Metadata } from "@opencode/core/tool"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { SessionStep } from "@opencode/core/session/runner/step"
@@ -337,10 +337,8 @@ const durableShell = (
   context: Context,
   counters: { starts: number; cancels: number; started: Deferred.Deferred<string> },
 ) => {
-  const codemode = info.options?.codemode
-  if (typeof codemode !== "object" || codemode === null || codemode.durable === undefined)
-    throw new Error("shell is not registered as a durable Code Mode tool")
-  const durable = codemode.durable
+  const durable = durablePhases(info.execute)
+  if (durable === undefined) throw new Error("shell is not registered as a durable tool")
   return Tool.make({
     description: info.description,
     input: ShellTool.Input,
@@ -1119,7 +1117,7 @@ describe("ShellTool", () => {
           // A start failure after execute.before still settles through execute.after with the tool's error.
           expect(failures).toEqual([
             {
-              message: `Unable to start shell command: ${helloCommand}`,
+              message: `Unable to execute command: ${helloCommand}`,
               cause: `Working directory does not exist: ${workdir}`,
             },
           ])
@@ -1327,9 +1325,8 @@ describe("ShellTool", () => {
       return withSession(tmp.path, (registry) =>
         Effect.gen(function* () {
           const info = (yield* registry.list()).find((tool) => tool.id === "shell")!
-          const codemode = info.options?.codemode
-          if (typeof codemode !== "object" || codemode === null || codemode.durable === undefined)
-            throw new Error("shell is not registered as a durable Code Mode tool")
+          const durable = durablePhases(info.execute)
+          if (durable === undefined) throw new Error("shell is not registered as a durable tool")
           const spawned = yield* Deferred.make<string>()
           const release = yield* Deferred.make<void>()
           const context: Context = {
@@ -1341,7 +1338,7 @@ describe("ShellTool", () => {
               Deferred.succeed(spawned, String(update.shellID)).pipe(Effect.andThen(Deferred.await(release))),
             tool: noToolCalls,
           }
-          const start = yield* codemode.durable
+          const start = yield* durable
             .start({ command: idleCommand }, context)
             .pipe(Effect.forkScoped({ startImmediately: true }))
           const shellID = ID.make(yield* Deferred.await(spawned))
@@ -2830,26 +2827,22 @@ describe("durable calls through execute", () => {
     description: `The ${name} tool`,
     input,
     output,
-    options: {
-      codemode: {
-        durable: {
-          start: (value) =>
-            Effect.sync(() => {
-              counters.starts.push(value)
-              return data(value)
-            }),
-          wait: (value) =>
-            Effect.gen(function* () {
-              if (wait === undefined) return { output: value }
-              yield* Deferred.succeed(wait.reached, undefined)
-              yield* Deferred.await(wait.hold)
-              return { output: value }
-            }),
-          cancel: (value) => Effect.sync(() => void counters.cancels.push(value)),
-        },
-      },
-    },
-    execute: () => Effect.die("The runtime runs durable calls through the registry."),
+    options: { codemode: true },
+    execute: durableExecute({
+      start: (value: unknown) =>
+        Effect.sync(() => {
+          counters.starts.push(value)
+          return data(value)
+        }),
+      wait: (value) =>
+        Effect.gen(function* () {
+          if (wait === undefined) return { output: value }
+          yield* Deferred.succeed(wait.reached, undefined)
+          yield* Deferred.await(wait.hold)
+          return { output: value }
+        }),
+      cancel: (value) => Effect.sync(() => void counters.cancels.push(value)),
+    }),
   })
 
   // The production path: an execute call whose program awaits a durable tool.
@@ -3030,27 +3023,23 @@ describe("durable calls through execute", () => {
             description: "The file tool",
             input: Schema.Struct({}),
             output: Schema.Struct({ ok: Schema.Boolean }),
-            options: {
-              codemode: {
-                durable: {
-                  start: () => Effect.succeed({}),
-                  wait: () =>
-                    Effect.succeed({
-                      output: { ok: true },
-                      content: [
-                        {
-                          type: "file" as const,
-                          mime: "text/plain",
-                          uri: "data:text/plain;base64,aGVsbG8=",
-                          name: "hello.txt",
-                        },
-                      ],
-                    }),
-                  cancel: () => Effect.void,
-                },
-              },
-            },
-            execute: () => Effect.die("The runtime runs durable calls through the registry."),
+            options: { codemode: true },
+            execute: durableExecute({
+              start: () => Effect.succeed({}),
+              wait: () =>
+                Effect.succeed({
+                  output: { ok: true },
+                  content: [
+                    {
+                      type: "file" as const,
+                      mime: "text/plain",
+                      uri: "data:text/plain;base64,aGVsbG8=",
+                      name: "hello.txt",
+                    },
+                  ],
+                }),
+              cancel: () => Effect.void,
+            }),
           }
           yield* registry.transform((editor) => editor.add(info))
           const result = yield* durableCall(registry, "call-durable-file", "return await tools.file()")
