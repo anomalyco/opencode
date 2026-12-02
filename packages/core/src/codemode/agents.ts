@@ -252,7 +252,6 @@ export const extension = Extension.make({
       start: (args) =>
         Effect.gen(function* () {
           const input = yield* parseAgent(args)
-          parsedAgents.set(args, input)
           const run = yield* runState
           if (run.stopped !== undefined)
             return yield* Effect.fail(
@@ -264,7 +263,7 @@ export const extension = Extension.make({
         }),
       wait: (data, call) =>
         Effect.gen(function* () {
-          const input = parsedAgents.get(call.args) ?? (yield* parseAgent(call.args))
+          const input = yield* parseAgent(call.args)
           const run = yield* runState
           const implementation = yield* requireImplementation
           const execution = yield* CodeModeExecution.Service
@@ -593,10 +592,7 @@ const parseOutputResult = (name: string, schema: unknown): Result.Result<Output 
   return Result.fail(new TypeError(`${name}(): ${result.failure}`))
 }
 
-// The arguments cross to start and wait alike, so a resumed wait rebuilds the same input from call.args. Within a run
-// wait gets the same args array start did, so it reuses start's input instead of compiling the schema again.
-const parsedAgents = new WeakMap<ReadonlyArray<unknown>, AgentInput>()
-
+// The arguments cross to start and wait alike, so a resumed wait rebuilds the same input from call.args.
 const parseAgent = (args: ReadonlyArray<unknown>) =>
   Effect.gen(function* () {
     const input = yield* Effect.fromResult(parseInputResult(AgentOptions, "agent", args[0], args[1]))
