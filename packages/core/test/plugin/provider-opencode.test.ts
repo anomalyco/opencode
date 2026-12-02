@@ -855,6 +855,66 @@ describe("OpencodePlugin", () => {
     ),
   )
 
+  it.effect("revalidates Console config by ETag at the interval Console sets", () =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const state = { resource: "shell:sudo *", sent: [] as (string | null)[] }
+        const server = Bun.serve({
+          port: 0,
+          fetch: (request) => {
+            state.sent.push(request.headers.get("if-none-match"))
+            const headers = { etag: `W/"${state.resource}"`, "x-opencode-config-poll-seconds": "60" }
+            if (request.headers.get("if-none-match") === headers.etag)
+              return new Response(null, { status: 304, headers })
+            return Response.json(
+              { providers: {}, policies: [{ action: "tool.use", resource: state.resource, effect: "deny" }] },
+              { headers },
+            )
+          },
+        })
+        return { server, state }
+      }),
+      ({ server, state }) =>
+        Effect.gen(function* () {
+          const credentials = yield* Credential.Service
+          const config = yield* Config.Service
+          const providers = yield* Provider.Service
+          const rebuilds = { provider: 0 }
+          yield* credentials.create({
+            integrationID: Integration.ID.make("opencode"),
+            value: Credential.Key.make({ type: "key", key: "secret", metadata: { server: server.url.origin } }),
+          })
+          yield* providers.transform(() => {
+            rebuilds.provider++
+          })
+          yield* addPlugin().pipe(inProcess(server))
+          yield* drain
+          const initial = rebuilds.provider
+          const sudo: ConfigPolicy.Info = { action: "tool.use", resource: "shell:sudo *", effect: "deny" }
+          expect(state.sent).toEqual([null])
+          expect(yield* consolePolicies(config)).toEqual([sudo])
+
+          yield* TestClock.adjust("2 minutes")
+          yield* drain
+          expect(state.sent).toEqual([null, 'W/"shell:sudo *"'])
+          expect(rebuilds.provider).toBe(initial)
+          expect(yield* consolePolicies(config)).toEqual([sudo])
+
+          state.resource = "edit:*.env"
+          yield* TestClock.adjust("2 minutes")
+          yield* drain
+          expect(state.sent).toEqual([null, 'W/"shell:sudo *"', 'W/"shell:sudo *"'])
+          expect(yield* consolePolicies(config)).toEqual([{ ...sudo, resource: "edit:*.env" }])
+
+          yield* TestClock.adjust("2 minutes")
+          yield* drain
+          expect(state.sent.at(-1)).toBe('W/"edit:*.env"')
+          expect(yield* consolePolicies(config)).toEqual([{ ...sudo, resource: "edit:*.env" }])
+        }),
+      ({ server }) => Effect.promise(() => server.stop(true)),
+    ),
+  )
+
   it.effect("refreshes past future-only policies while retaining config on malformed statements", () =>
     Effect.acquireUseRelease(
       Effect.sync(() => {
