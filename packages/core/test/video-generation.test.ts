@@ -1,5 +1,5 @@
 import path from "node:path"
-import { expect } from "bun:test"
+import { expect, test } from "bun:test"
 import { Effect, Fiber, Layer, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import type { VideoStatus } from "@opencode/ai/effect"
@@ -151,3 +151,17 @@ it.effect("waits for a job to finish and cancels a running one", () =>
     }).pipe(Effect.provide(app(dir, state)))
   }),
 )
+
+test("videoPath suffixes Windows drive, UNC, and POSIX paths without stripping dotted parent directories", () => {
+  expect(VideoGeneration.videoPath("C:\\Users\\worker\\Project.v2\\out", 0)).toBe("C:\\Users\\worker\\Project.v2\\out")
+  expect(VideoGeneration.videoPath("C:\\Users\\worker\\Project.v2\\out", 1)).toBe(
+    "C:\\Users\\worker\\Project.v2\\out-1",
+  )
+  expect(VideoGeneration.videoPath("C:\\Users\\worker\\Project.v2\\out.mp4", 2)).toBe(
+    "C:\\Users\\worker\\Project.v2\\out-2.mp4",
+  )
+  expect(VideoGeneration.videoPath("\\\\server\\share\\Project.v2\\out", 1)).toBe(
+    "\\\\server\\share\\Project.v2\\out-1",
+  )
+  expect(VideoGeneration.videoPath("/work/Project.v2/out", 1)).toBe("/work/Project.v2/out-1")
+})

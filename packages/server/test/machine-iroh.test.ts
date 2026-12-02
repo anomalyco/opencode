@@ -1,7 +1,10 @@
 import { expect } from "bun:test"
 import { NodeHttpServer } from "@effect/platform-node"
-import { OpenCode } from "@opencode/client"
+import { isInvalidRequestError, OpenCode } from "@opencode/client"
+import { Database } from "@opencode/core/database/database"
 import { Environment } from "@opencode/core/environment/index"
+import { KV } from "@opencode/core/kv"
+import { MachineTable } from "@opencode/core/machine/sql"
 import { Identity } from "@opencode/core/machine/identity"
 import { Iroh } from "@opencode/core/machine/iroh"
 import loadBinding from "@opencode/core/machine/iroh-binding"
@@ -299,5 +302,29 @@ it.live("never imports Iroh while machines are off, or on with no machines", () 
     const on = yield* home(true)
     yield* Effect.promise(() => on.api.experimental.machine.list())
     expect([off.state.loads, on.state.loads]).toEqual([0, 0])
+  }),
+)
+
+it.live("rejects oversized reach URLs with 400 before mutating MachineTable or KV", () =>
+  Effect.gen(function* () {
+    const server = yield* home(true)
+    const db = Context.get(server.context, Database.Service).db
+    const kv = Context.get(server.context, KV.Service)
+
+    // Both a huge URL and a borderline URL pushed past Join.MAX_LENGTH by the prepended { type: 'iroh' } entry fail cleanly.
+    for (const [repeat, expectedLoads] of [
+      [4_000, 0],
+      [2_875, 1],
+    ] as const) {
+      const reach = [{ type: "url" as const, url: "wss://example.com/" + "a".repeat(repeat) }]
+      const error = yield* Effect.promise(() =>
+        server.api.experimental.machine.add({ name: "gpu", reach }).catch((err) => err),
+      )
+      expect(isInvalidRequestError(error)).toBe(true)
+      expect(error).toMatchObject({ kind: "join_too_long", field: "reach" })
+      expect(server.state.loads).toBe(expectedLoads)
+      expect(yield* db.select().from(MachineTable).all().pipe(Effect.orDie)).toEqual([])
+      expect((yield* kv.scan({ prefix: "machine.invite:" })).entries).toEqual([])
+    }
   }),
 )

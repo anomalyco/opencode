@@ -110,6 +110,16 @@ it.live("adds, invites, lists, protects paired machines, and removes machines", 
     expect(isInvalidRequestError(invalid)).toBe(true)
     expect(invalid).toMatchObject({ _tag: "InvalidRequestError", kind: "invalid_name", field: "name" })
 
+    // Oversized reach URLs exceeding Join.MAX_LENGTH (4096) return 400 InvalidRequestError without creating a machine.
+    const tooLong = yield* Effect.promise(() =>
+      server.api.experimental.machine
+        .add({ name: "gpu", reach: [{ type: "url", url: "wss://example.com/" + "a".repeat(4_000) }] })
+        .catch((error) => error),
+    )
+    expect(isInvalidRequestError(tooLong)).toBe(true)
+    expect(tooLong).toMatchObject({ kind: "join_too_long", field: "reach" })
+    expect(yield* Effect.promise(() => server.api.experimental.machine.list())).toEqual([])
+
     // Adding creates the machine and returns a join string whose expiry and reach match Join.decode.
     const first = yield* Effect.promise(() => server.api.experimental.machine.add({ name: "gpu", reach }))
     const decoded = Option.getOrThrow(Join.decode(first.join))
