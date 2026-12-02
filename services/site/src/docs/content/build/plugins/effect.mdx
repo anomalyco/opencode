@@ -1385,7 +1385,7 @@ effect: (ctx) =>
   Effect.gen(function* () {
     yield* ctx.session.hook("retry", (event) =>
       Effect.sync(() => {
-        if (event.error.status === 429) {
+        if (event.error.status === 429 && event.attempt <= 20) {
           event.decision = { retry: true, delay: 10_000 }
           return
         }
@@ -1400,8 +1400,9 @@ effect: (ctx) =>
 ```
 
 The initial `decision` is OpenCode's policy, so hooks may make a normally terminal provider failure retryable or veto a
-proposed retry. Multiple hooks run in registration order and later hooks see the current decision. The built-in maximum
-attempt count remains a hard limit. `attempt` is the physical attempt being proposed; the initial request is attempt `1`,
+proposed retry. Multiple hooks run in registration order and later hooks see the current decision. When the built-in
+retries run out, hooks still run with `{ retry: false }`; a hook that sets `{ retry: true, delay }` extends them and must
+bound its own attempts. `attempt` is the physical attempt being proposed; the initial request is attempt `1`,
 so the first retry is attempt `2`. Invalid delays (`NaN`, infinity, or negative values) fall back to the computed delay.
 Context-overflow recovery remains separate because it compacts the conversation instead of retrying the same request.
 

@@ -35,7 +35,6 @@ export const policy = (sessionID: SessionSchema.ID) =>
     return (input: Input) =>
       Effect.gen(function* () {
         const next = yield* decide(input)
-        if (!next) return { retry: false as const }
         const event: PluginHooks.Domains["session"]["retry"] = {
           sessionID,
           agent: input.agent,

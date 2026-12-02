@@ -3351,8 +3351,7 @@ describe("SessionRunnerLLM", () => {
     yield* hooks.register("session", "retry", (event) =>
       Effect.sync(() => {
         attempts.push(event.attempt)
-        expect(event.decision).toMatchObject({ retry: true })
-        event.decision = { retry: true, delay: 0 }
+        if (event.decision.retry) event.decision = { retry: true, delay: 0 }
       }),
     )
     yield* s.llm.push(Stream.fail(providerUnavailable()), TestLLM.text("Not a summary", "invalid"))
@@ -3360,7 +3359,8 @@ describe("SessionRunnerLLM", () => {
     const compaction = yield* s.session.compact({ sessionID })
     yield* s.resume
 
-    expect(attempts).toEqual(RETRY_ATTEMPTS)
+    // The hook also sees the exhausted schedule's `{ retry: false }` and leaves it.
+    expect(attempts).toEqual([...RETRY_ATTEMPTS, RETRY_ATTEMPTS.length + 2])
     expect(s.requests).toHaveLength(RETRY_ATTEMPTS.length + 2)
     expect((yield* s.messages).find((message) => message.id === compaction.id)).toMatchObject({
       status: "failed",
@@ -7253,6 +7253,35 @@ describe("SessionRunnerLLM", () => {
       { role: "user", content: [{ type: "text", text: "Exhaust partial continuations" }] },
       { role: "user", content: [{ type: "text", text: "Continue please" }] },
     ])
+  })
+
+  scenario("lets a retry hook extend retries past the spent allowance", function* (s) {
+    yield* s.admit("Extend retries")
+    const failure = providerUnavailable()
+    yield* s.llm.always(Stream.fail(failure))
+    const hooks = yield* PluginHooks.Service
+    const exhausted: PluginHooks.Domains["session"]["retry"][] = []
+    yield* hooks.register("session", "retry", (event) =>
+      Effect.sync(() => {
+        if (event.decision.retry) return
+        exhausted.push({ ...event })
+        if (exhausted.length <= 2) event.decision = { retry: true, delay: 0 }
+      }),
+    )
+
+    const scheduled = yield* subscribeRetries(s)
+    const run = yield* s.resume.pipe(Effect.forkChild)
+    for (const delay of RETRY_GAPS_MAX) {
+      yield* Queue.take(scheduled)
+      yield* TestClock.adjust(delay)
+    }
+    expect(yield* Fiber.join(run).pipe(Effect.flip)).toBe(failure)
+    expect(exhausted.map((event) => [event.attempt, event.decision])).toEqual([
+      [RETRY_GAPS.length + 2, { retry: false }],
+      [RETRY_GAPS.length + 3, { retry: false }],
+      [RETRY_GAPS.length + 4, { retry: false }],
+    ])
+    expect(s.requests).toHaveLength(RETRY_GAPS.length + 3)
   })
 
   scenario("stops once the retry allowance is spent", function* (s) {

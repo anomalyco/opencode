@@ -76,9 +76,10 @@ export const policy = Effect.gen(function* () {
       const next = yield* (input.retry && isUnreachable(input.cause) ? unreachable : step)(now, input).pipe(
         Pull.catchDone(() => Effect.succeed(undefined)),
       )
-      if (!next) return undefined
-      const [, duration] = next
       attempt++
+      // Exhausted: report the attempt a caller would run next, so session.retry hooks can still choose to extend.
+      if (!next) return { attempt, delay: 0, retry: false }
+      const [, duration] = next
       if (input.cause.reason._tag === "Transport" && input.cause.reason.code === "Timeout") timeouts++
       return {
         attempt,
