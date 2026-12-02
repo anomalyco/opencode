@@ -1,6 +1,13 @@
 import { describe, expect } from "bun:test"
 import { Effect, Schema } from "effect"
-import { ai, type Freeform, LanguageModel, LLMEvent, Message, toDefinitions, ToolCallPart } from "../../src/effect.js"
+import {
+  ai,
+  type Freeform,
+  LanguageModel,
+  StreamEvent,
+  Message,
+  ToolCallPart,
+} from "../../src/effect.js"
 import * as AmazonBedrockMantle from "../../src/providers/amazon-bedrock-mantle.js"
 import * as Anthropic from "../../src/providers/anthropic.js"
 import * as Azure from "../../src/providers/azure.js"
@@ -11,12 +18,12 @@ import * as OpenAICompatibleResponses from "../../src/providers/openai-compatibl
 import * as OpenRouter from "../../src/providers/openrouter.js"
 import * as Venice from "../../src/providers/venice.js"
 import * as VercelAIGateway from "../../src/providers/vercel-ai-gateway.js"
-import { LLMClient } from "../../src/route.js"
 import { compileRequest } from "../../src/route/client.js"
-import { tool } from "../../src/tool.js"
+import { toDefinitions, tool } from "../../src/tool.js"
 import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { generateResponse } from "../lib/response.js"
 
 const GRAMMAR = 'start: "ZZ" /[0-9]{3}/'
 
@@ -26,7 +33,7 @@ const tools = (freeform?: Freeform) =>
       name: "run",
       description: "Run code",
       input: Schema.Struct({ code: Schema.String }),
-      success: Schema.String,
+      output: Schema.String,
       freeform,
     }),
   ])
@@ -36,12 +43,21 @@ const lark = tools({ type: "lark", grammar: GRAMMAR })
 const plain = tools()
 
 const body = (model: LanguageModel, freeform = lark) =>
-  compileRequest(ai.request({ model, prompt: "Run it.", tools: freeform, toolChoice: "run" })).pipe(
-    Effect.map((prepared) => prepared.body),
-  )
+  compileRequest(
+    ai.request({ model, prompt: "Run it.", tools: freeform, toolChoice: { type: "tool", name: "run" } }),
+  ).pipe(Effect.map((prepared) => prepared.body))
 
-const responses = OpenAI.model("gpt-5.4", { apiKey: "test" })
-const chat = OpenAI.chatModel("gpt-5.4", { apiKey: "test" })
+// A model only takes freeform tools in the formats its capabilities list.
+const withFreeform = <Model extends LanguageModel>(model: Model) =>
+  LanguageModel.update(model, {
+    capabilities: {
+      ...model.capabilities,
+      tools: { ...model.capabilities?.tools, freeform: ["text", "lark", "regex"] },
+    },
+  })
+
+const responses = withFreeform(OpenAI.model("gpt-5.4", { apiKey: "test" }))
+const chat = withFreeform(OpenAI.chatModel("gpt-5.4", { apiKey: "test" }))
 
 const RESPONSES_LARK = {
   type: "custom",
@@ -110,14 +126,14 @@ describe("freeform tools", () => {
         OpenRouter.responsesModel("openai/gpt-5.4", settings),
         DigitalOcean.responsesModel("openai-gpt-5.4", settings),
         Venice.responsesModel("openai-gpt-54", settings),
-      ]
+      ].map(withFreeform)
       const chatModels = [
         Azure.chatModel("gpt-5.4", { ...settings, resourceName: "fixture" }),
         AmazonBedrockMantle.chatModel("openai.gpt-5.4", { ...settings, region: "us-east-1" }),
         VercelAIGateway.chatModel("openai/gpt-5.4", settings),
         OpenRouter.model("openai/gpt-5.4", settings),
         OpenAICompatible.model("gpt-5.4", { ...settings, baseURL: "https://chat.test/v1" }),
-      ]
+      ].map(withFreeform)
       for (const model of responsesModels) {
         const prepared = yield* body(model)
         expect(prepared.tools).toEqual([RESPONSES_LARK])
@@ -144,7 +160,7 @@ describe("freeform tools", () => {
   it.effect("streams Responses custom calls as JSON argument deltas", () =>
     Effect.gen(function* () {
       const item = { type: "custom_tool_call", id: "ctc_1", call_id: "call_1", name: "run", input: "" }
-      const response = yield* LLMClient.generate(ai.request({ model: responses, prompt: "Run it.", tools: lark })).pipe(
+      const response = yield* generateResponse(ai.request({ model: responses, prompt: "Run it.", tools: lark })).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -162,7 +178,7 @@ describe("freeform tools", () => {
       const deltas = response.events.filter((event) => event.type === "tool-input-delta").map((event) => event.text)
       expect(deltas).toEqual(['{"code":"', "ZZ", '\\"1\\n', '"}'])
       expect(JSON.parse(deltas.join(""))).toEqual({ code: 'ZZ"1\n' })
-      expect(response.events.filter(LLMEvent.is.toolCall)).toEqual([
+      expect(response.events.filter((event) => event.type === "tool-call")).toEqual([
         expect.objectContaining({
           id: "call_1",
           name: "run",
@@ -170,7 +186,7 @@ describe("freeform tools", () => {
           providerMetadata: { openai: { itemId: "ctc_1", custom: true } },
         }),
       ])
-      expect(response.finishReason.normalized).toBe("tool-calls")
+      expect(response.finish.reason).toBe("tool-calls")
 
       const replay = yield* compileRequest(ai.request({ model: responses, messages: [response.message], tools: lark }))
       expect(replay.body.input[0]).toEqual({
@@ -186,7 +202,7 @@ describe("freeform tools", () => {
   it.effect("parses a Responses custom call that arrives only when done", () =>
     Effect.gen(function* () {
       const item = { type: "custom_tool_call", id: "ctc_1", call_id: "call_1", name: "run", input: "ZZ123" }
-      const response = yield* LLMClient.generate(ai.request({ model: responses, prompt: "Run it.", tools: lark })).pipe(
+      const response = yield* generateResponse(ai.request({ model: responses, prompt: "Run it.", tools: lark })).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -196,7 +212,7 @@ describe("freeform tools", () => {
           ),
         ),
       )
-      expect(response.events.filter(LLMEvent.is.toolCall)).toEqual([
+      expect(response.events.filter((event) => event.type === "tool-call")).toEqual([
         expect.objectContaining({ id: "call_1", name: "run", input: { code: "ZZ123" } }),
       ])
     }),
@@ -208,7 +224,7 @@ describe("freeform tools", () => {
         id: "chatcmpl_1",
         choices: [{ index: 0, delta: { tool_calls: [{ index: 0, ...call }] }, finish_reason: finish }],
       })
-      const response = yield* LLMClient.generate(ai.request({ model: chat, prompt: "Run it.", tools: lark })).pipe(
+      const response = yield* generateResponse(ai.request({ model: chat, prompt: "Run it.", tools: lark })).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -223,10 +239,10 @@ describe("freeform tools", () => {
 
       const deltas = response.events.filter((event) => event.type === "tool-input-delta").map((event) => event.text)
       expect(deltas).toEqual(['{"code":"', "ZZ", '\\"1\\n', '"}'])
-      expect(response.events.filter(LLMEvent.is.toolCall)).toEqual([
+      expect(response.events.filter((event) => event.type === "tool-call")).toEqual([
         expect.objectContaining({ id: "call_1", name: "run", input: { code: 'ZZ"1\n' } }),
       ])
-      expect(response.finishReason.normalized).toBe("tool-calls")
+      expect(response.finish.reason).toBe("tool-calls")
     }),
   )
 
@@ -301,7 +317,7 @@ describe("freeform tools", () => {
       expect(() => make(Schema.Struct({ code: Schema.Number }))).toThrow("exactly one parameter, a required string")
       expect(() => make(Schema.Struct({ code: Schema.optional(Schema.String) }))).toThrow()
       expect(() => make(Schema.Struct({ code: Schema.String, lang: Schema.String }))).toThrow()
-      expect(make(Schema.Struct({ code: Schema.String }))._definition.freeform).toEqual({ type: "text" })
+      expect(toDefinitions([make(Schema.Struct({ code: Schema.String }))])[0]?.freeform).toEqual({ type: "text" })
     }),
   )
 
@@ -315,7 +331,7 @@ describe("freeform tools", () => {
         timeout: Schema.optionalKey(Schema.Number.check(Schema.isInt())),
         background: Schema.optionalKey(Schema.Boolean),
       }),
-      success: Schema.String,
+      output: Schema.String,
       freeform: { type: "text", field: "code" },
     }),
   ])
@@ -324,7 +340,7 @@ describe("freeform tools", () => {
   const INPUT = { code: "await build()", background: true, timeout: 5 }
   const item = { type: "custom_tool_call", id: "ctc_1", call_id: "call_1", name: "run", input: "" }
   const generate = (events: ReadonlyArray<unknown>, model: LanguageModel = responses) =>
-    LLMClient.generate(ai.request({ model, prompt: "Run it.", tools: optionsTool })).pipe(
+    generateResponse(ai.request({ model, prompt: "Run it.", tools: optionsTool })).pipe(
       Effect.provide(fixedResponse(sseEvents(...events))),
     )
 
@@ -359,7 +375,7 @@ describe("freeform tools", () => {
         { type: "response.output_item.done", output_index: 0, item: { ...item, input: RAW } },
         { type: "response.completed", response: { id: "resp_1" } },
       ])
-      expect(response.events.filter(LLMEvent.is.toolCall)).toEqual([
+      expect(response.events.filter((event) => event.type === "tool-call")).toEqual([
         expect.objectContaining({
           id: "call_1",
           input: INPUT,
@@ -394,7 +410,7 @@ describe("freeform tools", () => {
         ],
         chat,
       )
-      expect(response.events.filter(LLMEvent.is.toolCall)).toEqual([
+      expect(response.events.filter((event) => event.type === "tool-call")).toEqual([
         expect.objectContaining({ id: "call_1", input: INPUT }),
       ])
       const replay = yield* compileRequest(
@@ -411,7 +427,7 @@ describe("freeform tools", () => {
         { type: "response.custom_tool_call_input.delta", output_index: 0, item_id: "ctc_1", delta: RAW },
         { type: "response.completed", response: { id: "resp_1" } },
       ])
-      expect(response.events.filter(LLMEvent.is.toolCall)).toEqual([
+      expect(response.events.filter((event) => event.type === "tool-call")).toEqual([
         expect.objectContaining({ id: "call_1", input: INPUT }),
       ])
     }),
@@ -424,8 +440,8 @@ describe("freeform tools", () => {
         { type: "response.output_item.done", output_index: 0, item: { ...item, input: raw } },
         { type: "response.completed", response: { id: "resp_1" } },
       ])
-      expect(response.events.filter(LLMEvent.is.toolCall)).toEqual([])
-      expect(response.events.filter(LLMEvent.is.toolInputError)).toEqual([
+      expect(response.events.filter((event) => event.type === "tool-call")).toEqual([])
+      expect(response.events.filter((event) => event.type === "tool-input-error")).toEqual([
         expect.objectContaining({ id: "call_1", raw }),
       ])
     }),

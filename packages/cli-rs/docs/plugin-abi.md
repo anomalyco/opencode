@@ -7,8 +7,9 @@ first. The contract is the crate `crates/plugin-abi`, whose rustdoc documents ev
 
 ## Messages and versions
 
-A built-in is linked into the client and calls the contract's Rust types directly. A Luau plugin's calls are
-converted to the same types in process, and a TypeScript plugin's cross to the JS host as JSON: the `Manifest` of what
+A built-in is linked into the client and calls the contract's Rust types directly. A script plugin's calls are
+converted to the same types in process ([The script carrier](#the-script-carrier)), and a TypeScript plugin's
+cross to the JS host as JSON: the `Manifest` of what
 it registered, a `Request` from the host, and a `HostRequest` from the plugin, each with one definition in
 `crates/plugin-abi/schema/v2.json`. The rustdoc of `Request` and `HostRequest` lists every request and its answer. An
 answer the host cannot decode (cut short, not JSON, an unknown node kind) fails the plugin and leaves no effect, as a
@@ -25,7 +26,7 @@ Third-party native code is not loaded in process; if it returns, it will run as 
 
 A linked plugin is an `abi::Plugin { id, setup }`, and `setup` is `fn(&mut Setup) -> Result<(), String>`.
 
-Setup registers everything as data, as the same registrations cross to the JS host and come from a Luau VM:
+Setup registers everything as data, as the same registrations cross to the JS host and come from a script VM:
 
 | TypeScript plugin API | `opencode_plugin_abi::Setup` |
 | --- | --- |
@@ -119,8 +120,8 @@ batch applied on another thread meanwhile waits for the call. Over the ABI each 
 | Read | What |
 | --- | --- |
 | `session`, `family`, `messages`, `message(session, id)` | a session, its family, its messages, one message. Over the ABI `message` copies one message where `messages` copies the list |
-| `models`, `mcp_servers`, `integrations`, `vcs` | a location's catalogs |
-| `model`, `variants`, `limits`, `providers` | the next prompt's model, its variants, usage limits, providers |
+| `models`, `providers`, `mcp_servers`, `integrations`, `vcs` | a location's catalogs |
+| `model`, `variants`, `limits` | the next prompt's model, its variants, usage limits |
 | `info` | the version, the terminal size, the working directory, the failed plugin count, the user's locale |
 | `utc_offset(at)`, `measure(text)` | the host's zone at an instant; a text's cells and graphemes as the host draws them |
 | `route`, `interactive` | the route, and whether the session pane owns the input |
@@ -198,7 +199,9 @@ the terminal, runs the program, waits, and sets the terminal up again.
   `key` it is a [rich select](#rich-selects).
 - **`Panel { key, size, title, subtitle, body, actions, binds, bleed, centered, bare }`**: changes in place while its
   key is open and keeps its scroll. `size` is `medium`, `large` or `xlarge`; `bare` is only the frame around the
-  body; `close` labels the header's close; a `height` with no actions has no footer row. `Close { key }` closes it.
+  body; `close` labels the header's close; a `height` with no actions has no footer row; `fit_screen` keeps the
+  body above the screen's bottom (at least 3 rows) instead of the default 60% of the screen (at least 8).
+  `Close { key }` closes it.
 - **`Confirm { title, message, label, action }`**: Confirm runs the action with `true`, Cancel and escape with
   `false`; a dialog that replaces it runs nothing.
 - **`Alert { title, message, action }`**: the action runs once after it closes, by enter, escape or another dialog.
@@ -482,7 +485,8 @@ A fetch or `foreground` belongs to a mount or to the activation, the same on eve
 (`Setup::on_cancelled`, which the SDK's tasks register) gets `{"type": "cancelled", "id": N}` once for each request a
 mount's close cancelled. Over the pipe the host tells the JS host as the mount closes, and the TypeScript `fetch`
 rejects with an `AbortError` ("the fetch was cancelled: the mount that asked for it closed"). A TypeScript handler's
-call ends at its first `await`: what it asks for after that is the activation's, even if the mount has closed.
+call ends at its first `await`: what it asks for after that is the activation's, even if the mount has closed. A
+script plugin's wait rejects with an `AbortError` too ("cancelled"), and its task keeps its owner across the wait.
 
 ## Events
 
@@ -650,6 +654,34 @@ No frame waits for the JS host.
   a child subreaper, so a process a plugin started stays its descendant. On macOS only its process group is killed.
   On Windows a job holds it and everything it starts, and closes with the client.
 
+## The script carrier
+
+The script carrier (`crates/plugin/src/script`) runs each activation in its own psychoscript VM on the UI thread
+([Script plugins](plugins.md#script-plugins)). Cargo feature `script` (on by default) gates it and
+`OPENCODE_PLUGIN_SCRIPT=0` disables it at run time; `source.rs`, `bindings.rs` and `client.rs` hold manifests,
+read/effect tables and the typed client.
+
+- **One run per activation (`vm.rs`).** Because psychoscript has no host-to-JS call, the entry module runs `setup`
+  and then awaits an inbox host function in a loop; `Activation::call` pushes one call and polls until the VM parks
+  on the inbox again.
+- **Handlers cross as integer IDs (`prelude.ts`).** `opencode:plugin` stores plugin closures in a table, registers
+  their IDs with the host, and returns results via a sync host function. Sync-only callbacks (renders, views, fences,
+  `onDispose`) fail if they return a pending promise.
+- **Waits are module promises.** `host.fetch` / `foreground` / timers return a promise keyed by request ID and settled
+  by `on_reply` / `on_cancelled`; dialogs use 64 hidden `<id>.task.answer.<n>` commands and `<id>.task.closed`.
+- **Thread-local call slot (`current.rs`).** Host functions are `Send + Sync`, so they reach the active `Read`,
+  `Host`, `Setup` or `View` through a scoped thread-local slot that rejects out-of-scope reads and effects in renders.
+- **Direct serde crossing (`value.rs`).** Contract types convert directly to/from VM values under
+  [Limits](plugins.md#limits) (`None` → `undefined`, JSON `null` → `null`, unpaired UTF-16 surrogates → U+FFFD).
+  `Changed` crosses as flags and fetches its ID lists lazily on property read.
+- **`view.memo` replay.** Because host functions cannot call back into JS, `prelude.ts` checks `View::memo_same`,
+  builds on a miss, and emits a placeholder that the carrier replays through `View::memo`.
+- **Compile-time linking and limits.** A `script-compile` thread links all `.ts`/`.js` sources; the entry and
+  `opencode:plugin` are marked host frames (hidden from tracebacks) and are the only importers of `opencode:host`.
+  CPU slice (`Limits::overrun`), heap cap and crossing bounds are enforced per run
+  ([What stops a script plugin](plugins.md#what-stops-a-script-plugin), [`script-gates.md`](script-gates.md)); an ended
+  run fails the plugin and drops its VM immediately.
+
 ## The host side
 
 `crates/plugin` holds the `Registry`, slot resolution, the loader, and the renderer that turns nodes into widgets.
@@ -666,10 +698,14 @@ Its `Host` trait is what every carrier's adapter calls. The TUI implements it on
 
 ## Tests
 
-The loader's unit tests are in `crates/plugin/src/loader/tests.rs` and `crates/plugin/src/luau/tests.rs`, and the
-TUI's in `crates/tui/tests/all/plugins.rs` and the `plugin_*.rs` files beside it:
+The loader's unit tests are in `crates/plugin/src/loader/tests.rs`, the script carrier's in
+`crates/plugin/src/script/tests.rs`, and the TUI's in `crates/tui/tests/all/plugins.rs` and the `plugin_*.rs` files
+beside it:
 
-- `plugin_ownership.rs` runs one table of request ownership on all three carriers.
+- `plugin_ownership.rs` runs one table of request ownership on all three carriers (linked, script, pipe).
+- `plugin_script.rs` runs script plugin limits and TUI interactions in the real TUI.
+- `crates/plugin/src/twin.rs` and `plugin_twins.rs` run each script plugin against its frozen trace fixture and
+  compare what the host saw and what the TUI drew ([`testing.md`](testing.md#plugin-twins)).
 - `crates/plugin-abi/tests/sdk.rs` checks that [`plugins.md`](plugins.md) shows the examples as they are.
 - `parity/machines/plugins.json` is a state machine of a plugin's life that both clients read
   ([`testing.md`](testing.md#the-plugin-state-machine)).

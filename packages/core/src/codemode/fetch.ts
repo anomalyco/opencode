@@ -1,6 +1,6 @@
 export * as CodeModeFetch from "./fetch.js"
 
-import { Extension } from "@opencode/codemode"
+import { Extension, Host } from "@opencode/codemode"
 import { isRecord } from "@opencode/util/record"
 import { Effect, Option } from "effect"
 import { Location } from "../location.js"
@@ -162,7 +162,15 @@ const redirected = (request: Init, status: number, from: string, to: URL): Init 
   }
 }
 
-export const extension = Extension.make({ name: "fetch", globals: { fetch: Extension.async(fetch) } })
+export const extension = Extension.make({
+  name: "fetch",
+  globals: {
+    fetch: Host.fn((args) => fetch(args[0] as string | URL, (args[1] ?? {}) as Init), {
+      type: "async",
+      takesFunctions: true,
+    }),
+  },
+})
 
 /** What to show for a fetch call: its method and URL. */
 export const display = (args: ReadonlyArray<unknown>) => {

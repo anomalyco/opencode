@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { CompactionPart, LanguageModel, Message, ToolCallPart, Media } from "@opencode/ai/effect"
+import { CompactionPart, LanguageModel, Message, ToolCallPart, Media, TextPart } from "@opencode/ai/effect"
 import { OpenAIResponses } from "@opencode/ai/protocols"
 import { Bus } from "@opencode/core/bus"
 import { Event } from "@opencode/schema/event"
@@ -190,8 +190,8 @@ it.effect("loads and replays a pre-v2.1 providerContext checkpoint with pre-2.0.
     const local = yield* SessionHistory.load(s.db, sessionID, "local")
     expect(local.some(SessionHistory.isNativeCompaction)).toBe(false)
     expect(toLLMMessages(local, model.ref).map((message) => message.content)).toEqual([
-      [Message.text("original request")],
-      [Message.text("continue")],
+      [TextPart.make("original request")],
+      [TextPart.make("continue")],
     ])
   }),
 )
@@ -254,7 +254,7 @@ it.effect(
         ).toEqual([
           ...replacement,
           Message.system("newest instructions"),
-          expect.objectContaining({ role: "user", content: [Message.text("continue")] }),
+          expect.objectContaining({ role: "user", content: [TextPart.make("continue")] }),
         ])
         for (const incompatible of [
           "local" as const,
@@ -269,9 +269,9 @@ it.effect(
               model.ref,
             ).map((message) => message.content),
           ).toEqual([
-            [Message.text("original request")],
-            [Message.text("newest instructions")],
-            [Message.text("continue")],
+            [TextPart.make("original request")],
+            [TextPart.make("newest instructions")],
+            [TextPart.make("continue")],
           ])
         }
         const preview = yield* SessionHistory.preview(s.db, sessionID, s.instructions, target)
@@ -350,8 +350,8 @@ it.effect("skips a malformed native window and replays the history before it", (
     yield* s.prompt("after")
     const history = yield* SessionHistory.load(s.db, sessionID, target)
     expect(toLLMMessages(history, model.ref).map((message) => message.content)).toEqual([
-      [Message.text("before")],
-      [Message.text("after")],
+      [TextPart.make("before")],
+      [TextPart.make("after")],
     ])
     const store = yield* SessionStore.Service
     expect((yield* store.context(sessionID)).map((message) => message.type)).toEqual(["compaction", "user"])

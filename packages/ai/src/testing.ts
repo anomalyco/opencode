@@ -1,19 +1,22 @@
 export * as TestLLM from "./testing.js"
+export { TestAI } from "./test-ai.js"
 export { compileRequest } from "./route/client.js"
 
+import { AI } from "./ai.js"
+import { TestAI } from "./test-ai.js"
 import {
-  LLMClient,
   generateWith,
+  type TextOperations,
   type CompactionRequest,
   type CheckpointRequest,
   type EndpointCompactOptions,
   type TriggerCompactOptions,
 } from "./route/client.js"
 import {
-  LLMEvent,
+  StreamEvent,
   CompactionResponse,
   CompactionCheckpointResponse,
-  type FinishReasonDetails,
+  type FinishDetails,
   type AIError,
   type LLMRequest,
   type ProviderMetadata,
@@ -22,14 +25,14 @@ import {
 import { Context, Deferred, Effect, Latch, Layer, Queue, Scope, Stream } from "effect"
 
 export type Response =
-  | readonly LLMEvent[]
-  | Stream.Stream<LLMEvent, AIError>
+  | readonly StreamEvent[]
+  | Stream.Stream<StreamEvent, AIError>
   | CompactionResponse
   | CompactionCheckpointResponse
 
 export type Gate = Readonly<{ started: Effect.Effect<void>; release: Effect.Effect<void> }>
 
-type ClientInterface = Context.Service.Shape<typeof LLMClient.Service>
+type ClientInterface = TextOperations
 
 export type Responder = (request: LLMRequest) => Response
 
@@ -57,49 +60,35 @@ export interface LayerOptions {
 }
 
 export const complete = (
-  options: {
-    readonly reason: FinishReasonDetails
+  options: FinishDetails & {
     readonly usage?: UsageInput
     readonly providerMetadata?: ProviderMetadata
   },
-  ...events: readonly LLMEvent[]
-) => [
-  LLMEvent.stepStart({ index: 0 }),
-  ...events,
-  LLMEvent.stepFinish({
-    index: 0,
-    reason: options.reason,
-    usage: options.usage,
-    providerMetadata: options.providerMetadata,
-  }),
-  LLMEvent.finish({ reason: options.reason, providerMetadata: options.providerMetadata }),
-]
+  ...events: readonly StreamEvent[]
+) => [...events, StreamEvent.finish(options)]
 
-export const stop = (...events: readonly LLMEvent[]) => complete({ reason: { normalized: "stop" } }, ...events)
+export const stop = (...events: readonly StreamEvent[]) => complete({ reason: "stop" }, ...events)
 
-export const toolCalls = (...events: readonly LLMEvent[]) =>
-  complete({ reason: { normalized: "tool-calls" } }, ...events)
+export const toolCalls = (...events: readonly StreamEvent[]) => complete({ reason: "tool-calls" }, ...events)
 
 const textEvents = (value: string, id: string) => [
-  LLMEvent.textStart({ id }),
-  LLMEvent.textDelta({ id, text: value }),
-  LLMEvent.textEnd({ id }),
+  StreamEvent.textStart({ id }),
+  StreamEvent.textDelta({ id, text: value }),
+  StreamEvent.textEnd({ id }),
 ]
 
 export const text = (value: string, id: string) => stop(...textEvents(value, id))
 
 export const textWithUsage = (value: string, id: string, inputTokens: number) =>
-  complete(
-    { reason: { normalized: "stop" }, usage: { inputTokens, nonCachedInputTokens: inputTokens } },
-    ...textEvents(value, id),
-  )
+  complete({ reason: "stop", usage: { inputTokens, nonCachedInputTokens: inputTokens } }, ...textEvents(value, id))
 
-export const toolCall = (id: string, name: string, input: unknown) => toolCalls(LLMEvent.toolCall({ id, name, input }))
+export const toolCall = (id: string, name: string, input: unknown) =>
+  toolCalls(StreamEvent.toolCall({ id, name, input }))
 
-export const failAfter = (error: AIError, ...events: readonly LLMEvent[]) =>
+export const failAfter = (error: AIError, ...events: readonly StreamEvent[]) =>
   Stream.fromIterable(events).pipe(Stream.concat(Stream.fail(error)))
 
-export const hangAfter = (...events: readonly LLMEvent[]) => Stream.concat(Stream.fromIterable(events), Stream.never)
+export const hangAfter = (...events: readonly StreamEvent[]) => Stream.concat(Stream.fromIterable(events), Stream.never)
 
 const make = (options: LayerOptions) =>
   Effect.sync(() => {
@@ -146,10 +135,10 @@ const make = (options: LayerOptions) =>
     })
   })
 
-/** Provides one shared implementation under the normal client and test-control tags. */
+/** Provides one shared implementation under `AI` (text only; media groups are not implemented) and the test-control tag. */
 export const testLayer = (options: LayerOptions = {}) =>
   Layer.effectContext(
-    Effect.map(make(options), (test) => Context.make(LLMClient.Service, test).pipe(Context.add(Test, test))),
+    Effect.map(make(options), (test) => Context.make(AI.Service, TestAI.make(test)).pipe(Context.add(Test, test))),
   )
 
 /** The response queue, fallback, request log, and gates behind the test controls. */

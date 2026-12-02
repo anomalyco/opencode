@@ -98,6 +98,7 @@ describe("SkillTool", () => {
                           rules: [],
                           permission: input.action,
                           resources: input.resources,
+                          reason: "Blocked by Acme's policy",
                         }),
                       )
                     : Effect.void,
@@ -106,7 +107,10 @@ describe("SkillTool", () => {
           })
           const skills = Layer.mock(Skill.Service, {
             get: (id) => Effect.succeed(current.find((skill) => skill.id === id)),
+            resolve: (id) => Effect.succeed(current.find((skill) => skill.id === id)),
+            instructions: (id) => Effect.succeed(current.find((skill) => skill.id === id)?.content ?? ""),
             files: () => Effect.undefined,
+            approval: (id) => Effect.succeed({ resources: [id], save: [id] }),
             list: () => Effect.succeed(current),
           })
           const skillToolLayer = AppNodeBuilder.build(LayerNode.group([Tool.node, skillToolNode]), [
@@ -158,16 +162,20 @@ describe("SkillTool", () => {
               error: { type: "tool.execution", message: "Unable to load skill missing" },
             })
             deny = true
-            expect(
-              yield* executeTool(registry, {
-                sessionID,
-                ...toolIdentity,
-                call: { type: "tool-call", id: "call-denied-skill", name: "skill", input: { id: "effect" } },
-              }),
-            ).toEqual({
+            const deniedCall = {
+              sessionID,
+              ...toolIdentity,
+              call: { type: "tool-call" as const, id: "call-denied-skill", name: "skill", input: { id: "effect" } },
+            }
+            expect(yield* executeTool(registry, deniedCall)).toEqual({
               status: "error",
-              error: { type: "permission.rejected", message: "Permission denied: skill" },
+              error: { type: "permission.rejected", message: "Blocked by Acme's policy" },
             })
+            const denied = yield* registry.snapshot().pipe(
+              Effect.flatMap((tools) => tools.execute(deniedCall)),
+              Effect.flip,
+            )
+            expect(denied.message).toBe("Blocked by Acme's policy")
             deny = false
             const flat = Skill.Info.make({
               id: Skill.ID.make("public"),

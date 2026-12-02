@@ -5,7 +5,6 @@ import { Media, ToolFailure, VideoAspectRatio } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { Document, Entry } from "@opencode/schema/config"
 import type { VideoID } from "@opencode/schema/generate"
-import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 import { Effect, Schema, Scope, Stream } from "effect"
 import { toolFailure } from "../runtime.js"
@@ -25,7 +24,6 @@ import { VideoGeneration } from "../../video-generation.js"
 
 export const name = "generate_video"
 export const MAX_INPUT_BYTES = 100 * 1024 * 1024
-const CHUNK = 4 * 1024 * 1024
 const URL_TYPES: Record<string, string> = {
   mp4: "video/mp4",
   mov: "video/quicktime",
@@ -83,22 +81,11 @@ export const Input = Schema.Struct({
   }),
 })
 
-export const Output = Schema.Struct({
-  id: Schema.String.annotate({ description: "The video job's ID, repeated in its completion notice" }),
-  path: Schema.String.annotate({ description: "Where the first video will be saved" }),
-  model: Schema.String.annotate({ description: "providerID/modelID" }),
-})
+export const Output = Schema.String
 
 /** The completion notice for a background video job, tagged with its job ID like `<background-result kind="image" id=…>` notices. */
 export function notice(input: { id: string; state: string; body: string }) {
   return BackgroundResult.render(`kind="video" id="${input.id}" state="${input.state}"`, input.body)
-}
-
-/** Where the job's `index`th video is saved: the path itself for the first, then `cat-1.mp4`, `cat-2.mp4`, … */
-export function videoPath(file: string, index: number) {
-  if (index === 0) return file
-  const extension = path.extname(file)
-  return `${file.slice(0, file.length - extension.length)}-${index}${extension}`
 }
 
 /**
@@ -110,7 +97,6 @@ export const track = Effect.fnUntraced(function* (input: {
   readonly sessions: Pick<Session.Interface, "synthetic">
   readonly videos: VideoGeneration.Interface
   readonly blobs: BlobStore.Interface
-  readonly fs: FSUtil.Interface
   readonly files: Environment.Files
   readonly scope: Scope.Scope
   readonly notificationID: SessionMessage.ID
@@ -122,15 +108,13 @@ export const track = Effect.fnUntraced(function* (input: {
   const run = Effect.gen(function* () {
     const job = yield* input.videos.wait(input.videoID)
     if (job.status === "error") return yield* Effect.fail(new Error(job.error))
-    // The blob is on the server's disk; the copy is a workspace write, streamed so a video is never held in memory.
+    // The copy is a workspace write, streamed so a video is never held in memory.
     const files = yield* Effect.forEach(job.blobs, (blob, index) =>
       Effect.gen(function* () {
-        const file = videoPath(input.path, index)
-        const content = yield* input.blobs.read(blob.id)
+        const file = VideoGeneration.videoPath(input.path, index)
+        const content = yield* input.blobs.content(blob.id)
         yield* input.files.write(file, new Uint8Array())
-        yield* input.fs
-          .stream(content.path, { chunkSize: CHUNK })
-          .pipe(Stream.runForEach((chunk) => input.files.append(file, chunk)))
+        yield* content.pipe(Stream.runForEach((chunk) => input.files.append(file, chunk)))
         return file
       }),
     )
@@ -182,7 +166,6 @@ export const Plugin = {
     const environment = yield* Environment.Service
     const videos = yield* VideoGeneration.Service
     const blobs = yield* BlobStore.Service
-    const fs = yield* FSUtil.Service
     const global = yield* Global.Service
     const jobs = yield* Job.Service
     const scope = yield* Scope.Scope
@@ -274,7 +257,7 @@ export const Plugin = {
 
     // On by default, like image generation: `experimental.video_generate: false` is honored, but permissions are the
     // supported way to turn it off. Internal plugins are not re-run on config changes, so reload the tool transform instead.
-    const loaded = yield* ConfigEntryObserver.observe(config, ctx.event, ctx.tool.reload())
+    const loaded = yield* ConfigEntryObserver.observe(config, ctx.event, ctx.tool.reload(), videoGenerate)
 
     // Registered only while a video model is available, re-evaluated whenever the catalog changes.
     const wanted = models.available(["video"]).pipe(Effect.map((available) => available.length > 0))
@@ -297,7 +280,7 @@ export const Plugin = {
         if (!enabled || videoGenerate(loaded.entries) === false) return
         editor.add({
           name,
-          options: { codemode: false },
+          options: { codemode: true },
           description,
           input: Input,
           output: Output,
@@ -349,7 +332,11 @@ export const Plugin = {
                   resolution: input.resolution,
                   sound: input.sound,
                 },
-                { location: (yield* sessions.get(context.sessionID)).location },
+                {
+                  location: (yield* sessions.get(context.sessionID)).location,
+                  sessionID: context.sessionID,
+                  ...(target ? { name: path.basename(target.absolute) } : {}),
+                },
               )
               const id = started.id
               const file = target?.absolute ?? path.join(global.tmp, "videos", context.sessionID, `${id}.mp4`)
@@ -358,7 +345,6 @@ export const Plugin = {
                 sessions,
                 videos,
                 blobs,
-                fs,
                 files: target?.environment.files ?? environment.files,
                 scope,
                 notificationID: SessionMessage.ID.create(),
@@ -368,8 +354,7 @@ export const Plugin = {
                 title: input.prompt,
               })
               return {
-                output: { id, path: file, model: ref },
-                content: [
+                output: [
                   // The model is named only when the tool picked it.
                   `Video job ${id} started in the background${input.model ? "" : ` with ${ref}`}. It will be saved to ${file}; if the model returns more than one video, the others are saved next to it with -1, -2, … added to the name.`,
                   "You will be notified automatically when it finishes or fails. Videos usually take a few minutes.",
