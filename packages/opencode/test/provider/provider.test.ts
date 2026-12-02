@@ -8,6 +8,7 @@ import { ModelsDev } from "@opencode-ai/core/models-dev"
 import { FSUtil } from "@opencode-ai/core/fs-util"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 import { Global } from "@opencode-ai/core/global"
+import { Npm } from "@opencode-ai/core/npm"
 import { disposeAllInstances, provideInstanceEffect, tmpdirScoped, TestInstance } from "../fixture/fixture"
 import { markPluginDependenciesReady } from "../fixture/plugin"
 import { Auth } from "@/auth"
@@ -312,6 +313,49 @@ it.instance("getModel returns model for valid provider/model", () =>
     const language = yield* provider.getLanguage(model)
     expect(language).toBeDefined()
   }),
+)
+
+it.instance(
+  "keeps the existing SAP V3 root instead of switching to the V2 facade",
+  Effect.gen(function* () {
+    const name = "@jerome-benoit/sap-ai-provider"
+    // The test preload isolates the npm cache and removes it after the run.
+    for (const [specifier, hasV2] of [
+      [name, false],
+      [`${name}@^5.0.0`, true],
+    ] as const) {
+      const directory = path.join(Global.Path.cache, "packages", Npm.sanitize(specifier), "node_modules", name)
+      yield* Effect.promise(async () => {
+        await Bun.write(
+          path.join(directory, "package.json"),
+          JSON.stringify({ name, exports: hasV2 ? { ".": "./index.cjs", "./v2": "./v2.cjs" } : "./index.cjs" }),
+        )
+        for (const [file, version] of hasV2 ? [["index.cjs", "v3"], ["v2.cjs", "v2"]] : [["index.cjs", "v3"]]) {
+          await Bun.write(
+            path.join(directory, file),
+            `const model = () => ({ specificationVersion: "${version}" })
+exports.createSAPAIProvider = () => Object.assign(model, { languageModel: model })`,
+          )
+        }
+      })
+    }
+
+    const provider = yield* Provider.Service
+    const model = yield* provider.getModel(ProviderV2.ID.make("sap-ai-core"), ModelV2.ID.make("gpt-5"))
+    const language = yield* provider.getLanguage(model)
+    expect(language).toMatchObject({ specificationVersion: "v3" })
+  }),
+  {
+    config: {
+      provider: {
+        "sap-ai-core": {
+          npm: "@jerome-benoit/sap-ai-provider",
+          models: { "gpt-5": { name: "GPT-5" } },
+          options: { apiKey: "test-key" },
+        },
+      },
+    },
+  },
 )
 
 it.instance("getModel throws ModelNotFoundError for invalid model", () =>
