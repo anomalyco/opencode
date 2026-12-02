@@ -77,12 +77,14 @@ const layer = Layer.effect(
       input: Parameters<Interface["move"]>[0],
     ) {
       // Resolved like a tool's path: `~`, `~/` and, on Windows, `~\` expand to the home directory.
-      const directory = AbsolutePath.make(
+      const requested = AbsolutePath.make(
         FileAccess.resolvePath(session.location.directory, input.directory.trim(), global.home),
       )
-      const info = yield* fs.stat(directory).pipe(Effect.orElseSucceed(() => undefined))
-      if (!info) return yield* new DestinationNotFoundError({ directory })
-      if (info.type !== "Directory") return yield* new DestinationNotDirectoryError({ directory })
+      const info = yield* fs.stat(requested).pipe(Effect.orElseSucceed(() => undefined))
+      if (!info) return yield* new DestinationNotFoundError({ directory: requested })
+      if (info.type !== "Directory") return yield* new DestinationNotDirectoryError({ directory: requested })
+      // Symlinks are resolved like the project directory's, so the subpath stays inside the project.
+      const directory = AbsolutePath.make(yield* fs.resolve(requested))
       const project = yield* projects.resolve(directory)
       const destination: SessionInbox.MovePayload = {
         location: Location.Ref.make({ directory, workspaceID: input.workspaceID }),
