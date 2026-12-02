@@ -476,7 +476,8 @@ fn hear(app: &App, ty: &str, data: &Value, sid: &str) -> Option<Heard> {
     }
     let open = open_root(app).is_some_and(|r| r == sid);
     let session = sid.to_owned();
-    let has_tab = || app.tabs.iter().any(|t| t.id == sid || t.id == app.root_of(sid));
+    let eligible = || app.session_alert_title(sid).is_some();
+    let family_eligible = || app.session_alert_title(sid).is_some() || app.session_alert_title(app.root_of(sid)).is_some();
     Some(match ty {
         "session.execution.started" if open => Heard::Started { session },
         "session.tool.input.started" => {
@@ -491,17 +492,17 @@ fn hear(app: &App, ty: &str, data: &Value, sid: &str) -> Option<Heard> {
         "session.execution.succeeded" if open => Heard::Succeeded { session, reply: first_sentence(app, sid) },
         "session.execution.failed" if open => Heard::Failed { session, error: data["error"]["message"].as_str().or(data["error"].as_str()).map(str::to_owned) },
         "session.execution.interrupted" if open => Heard::Interrupted { session },
-        "session.execution.succeeded" | "session.execution.failed" if has_tab() => {
-            let title = app.session(sid).map(|s| s.title.clone())?;
+        "session.execution.succeeded" | "session.execution.failed" if eligible() => {
+            let title = app.session(sid).filter(|s| s.parent.is_none()).map(|s| s.title.clone())?;
             Heard::Elsewhere { title, failed: ty == "session.execution.failed" }
         }
         // The open page's own requests are said as its dock shows them (`poll`).
-        "permission.asked" if !open && has_tab() => {
+        "permission.asked" if !open && family_eligible() => {
             let target = data["resources"].as_array().and_then(|r| r.first()).and_then(Value::as_str);
             let title = app.session(sid).map(|s| s.title.clone()).unwrap_or_default();
             Heard::AskedElsewhere { words: format!("{title}: {}", permission_words(data["action"].as_str().unwrap_or(""), target)) }
         }
-        "form.created" if !open && has_tab() => {
+        "form.created" if !open && family_eligible() => {
             let title = app.session(sid).map(|s| s.title.clone()).unwrap_or_default();
             Heard::AskedElsewhere { words: opencode_i18n::t!("sidebar.inbox.announce.input", title = title) }
         }

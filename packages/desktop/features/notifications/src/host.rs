@@ -82,18 +82,21 @@ pub trait NotificationsHost: opencode_kernel::AppEnv {
         false
     }
 
-    /// Whether `session_id` has an open tab on the active server.
+    /// Whether `session_id` is tracked on the active server (an open tab in Top/Side layouts, or
+    /// an eligible Inbox session in Inbox layout).
     fn is_tab_open(&self, session_id: &str) -> bool {
         let _ = session_id;
         false
     }
-    /// Display title for `session_id` when it has an open tab on the active server (`None` if no tab).
+    /// Display title for `session_id` when it is tracked on the active server (an open tab in
+    /// Top/Side layouts, or an eligible Inbox session in Inbox layout; `None` otherwise).
     fn tab_title(&self, session_id: &str) -> Option<String> {
         self.is_tab_open(session_id)
             .then(|| self.session_title(session_id).unwrap_or_default())
     }
-    /// Whether any open tab in this window matches `root_session_id` (used when waiting on
-    /// pending requests for an actionable toast button click).
+    /// Whether this window tracks `root_session_id` (an open tab in Top/Side layouts, or an Inbox
+    /// root session in Inbox layout; used when waiting on pending requests for an actionable toast
+    /// button click).
     fn has_tab_for_root(&self, root_session_id: &str) -> bool {
         self.is_tab_open(root_session_id)
     }

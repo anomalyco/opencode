@@ -1,7 +1,7 @@
 //! System notifications, as OpenCode Desktop posts them (`shell/notifications/notification.tsx` and
 //! the desktop platform's `notify`): when an agent finishes (off by default), when a permission is
 //! asked (on), when the agent asks a question or an MCP server asks for input (on) and when a run
-//! fails (off), for a session with an open tab, and only while the window isn't focused. A click
+//! fails (off), for a session with an open tab (or an Inbox session in Inbox layout), and only while the window isn't focused. A click
 //! brings the app forward and opens that session. At most 40 stay in the system's list; posting
 //! another takes the oldest out.
 //!

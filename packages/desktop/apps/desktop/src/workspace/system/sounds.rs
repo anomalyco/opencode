@@ -1,6 +1,7 @@
 //! Desktop's sound effects (`shell/notifications/sound.ts`, `@opencode/ui/assets/audio`): the
 //! sound Settings › Notifications › Sound effects picks for each event, played when the agent
-//! finishes or fails in a session with an open tab, or asks a permission or a question, and as
+//! finishes or fails in a session with an open tab (or an Inbox session in Inbox layout), or asks
+//! a permission or a question, and as
 //! a preview when picked. The clips ship as 22 kHz mono WAV (`assets/sounds`, converted from
 //! Desktop's MP3s). Only a window with a person at it plays (`App::persists`). In a browser the
 //! clips aren't in the module: the page plays them from `sounds/` beside it (`scripts/web.ps1`).
@@ -87,12 +88,13 @@ pub fn event(app: &App, e: &crate::events::StreamEvent, sid: &str) {
 
 fn decide<'a>(app: &'a App, ty: &str, data: &serde_json::Value, sid: &str, running_child: bool) -> Option<(&'a str, Option<String>)> {
     let sounds = &app.settings.sounds;
-    // A tab on the event's server: the window is checked out on it while it reacts.
+    // A tab (or Inbox session in Inbox layout) on the event's server: the window is checked out
+    // on it while it reacts.
     let server = crate::servers::runtime::active(app);
     if crate::servers::registry::is_hidden(app, server) {
         return None;
     }
-    let has_tab = |id: &str| app.tabs.iter().any(|t| !t.is_draft() && t.id == id && t.server == *server);
+    let eligible = |id: &str| app.session_alert_title(id).is_some();
     let silenced = |id: &str| crate::session_menu::preferences::silenced(app, server, id);
     let exec_key = || {
         data["executionEventID"]
@@ -104,27 +106,31 @@ fn decide<'a>(app: &'a App, ty: &str, data: &serde_json::Value, sid: &str, runni
     match ty {
         // `handleSessionIdle` (`packages/app/src/shell/notifications/notification.tsx:275-289`):
         // skip while any direct child subagent was running at event time, for unknown or child
-        // sessions (`if (!session || session.parentID) return`), when muted, or without a tab.
+        // sessions (`if (!session || session.parentID) return`), when muted, or when untracked
+        // (no open tab in Top/Side layouts, or not in Inbox in Inbox layout).
         "session.execution.succeeded" => {
-            let known_root = app.session(sid).is_some_and(|s| s.parent.is_none());
-            if running_child || silenced(sid) || !known_root || !has_tab(sid) {
+            let known_root = app
+                .session(sid)
+                .or_else(|| app.inbox_archived().iter().find(|a| a.id == sid))
+                .is_some_and(|s| s.parent.is_none());
+            if running_child || silenced(sid) || !known_root || !eligible(sid) {
                 return None;
             }
             Some((sounds.agent.as_deref()?, exec_key()))
         }
         // `handleSessionError` (`packages/app/src/shell/notifications/notification.tsx:304-315`):
-        // skip for subagents (`if (session?.parentID) return`), when muted, or without a tab.
+        // skip for subagents (`if (session?.parentID) return`), when muted, or when untracked.
         "session.execution.failed" => {
             let not_child = app.session(sid).is_none_or(|s| s.parent.is_none());
-            if silenced(sid) || !not_child || !has_tab(sid) {
+            if silenced(sid) || !not_child || !eligible(sid) {
                 return None;
             }
             Some((sounds.errors.as_deref()?, exec_key()))
         }
         // `handleRequest` (`packages/app/src/shell/notifications/notification.tsx:330-358, 382-396`):
         // permissions and forms (`question`, `mcp-elicitation`, `websearch.provider` only),
-        // skipping muted, auto-approved permissions, resolved requests, and sessions without an
-        // open tab on themselves or their root.
+        // skipping muted, auto-approved permissions, resolved requests, and sessions untracked on
+        // themselves and their root.
         "permission.asked" | "form.created" => {
             let (kind, asker, request_id, sound) = if ty == "permission.asked" {
                 let asker = data["sessionID"].as_str().unwrap_or(sid);
@@ -145,7 +151,7 @@ fn decide<'a>(app: &'a App, ty: &str, data: &serde_json::Value, sid: &str, runni
             };
             if request_id.is_empty()
                 || silenced(asker)
-                || !(has_tab(asker) || has_tab(app.root_of(asker)))
+                || !(eligible(asker) || eligible(app.root_of(asker)))
                 || !app.pending.iter().any(|p| p.id() == request_id)
             {
                 return None;

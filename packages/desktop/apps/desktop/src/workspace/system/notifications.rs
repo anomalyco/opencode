@@ -92,7 +92,9 @@ impl NotificationsHost for App {
     }
 
     fn session_title(&self, session_id: &str) -> Option<String> {
-        self.session(session_id).map(|s| s.title.clone())
+        self.session(session_id)
+            .or_else(|| self.inbox_archived().iter().find(|a| a.id == session_id))
+            .map(|s| s.title.clone())
     }
 
     fn root_session_id<'a>(&'a self, session_id: &'a str) -> &'a str {
@@ -114,18 +116,17 @@ impl NotificationsHost for App {
     }
 
     fn is_tab_open(&self, session_id: &str) -> bool {
-        let server = crate::servers::runtime::active(self);
-        self.tabs.iter().any(|t| !t.is_draft() && t.id == session_id && t.server == *server)
+        self.session_alert_title(session_id).is_some()
     }
 
     fn tab_title(&self, session_id: &str) -> Option<String> {
-        let server = crate::servers::runtime::active(self);
-        let tab = self.tabs.iter().find(|t| !t.is_draft() && t.id == session_id && t.server == *server)?;
-        let title = self.session(session_id).map_or(tab.title.as_str(), |s| s.title.as_str());
-        Some(title.to_owned())
+        self.session_alert_title(session_id)
     }
 
     fn has_tab_for_root(&self, root_session_id: &str) -> bool {
+        if self.tab_layout() == crate::layout_state::TabLayout::Inbox {
+            return self.inbox_has_root(root_session_id);
+        }
         self.tabs.iter().any(|t| !t.is_draft() && t.id == root_session_id)
     }
 
@@ -163,6 +164,10 @@ impl NotificationsHost for App {
         self.close_settings();
         crate::servers::runtime::switch(self, server);
         self.open(session_id, tx);
+        if self.tab_layout() == crate::layout_state::TabLayout::Inbox {
+            let key = crate::tabs::session_uid(server, self.root_of(session_id));
+            crate::view::inbox::reveal(self, &key, tx);
+        }
     }
 
     fn reply_permission_or_question(&mut self, request_id: &str, reply: NotificationReply<'_>) {
@@ -226,6 +231,73 @@ pub fn take_activation(args: &[String]) {
 }
 
 impl App {
+    /// Display title for `session_id` on the active server when this window should play sounds,
+    /// post system notifications, or announce background updates for it (`None` when untracked).
+    ///
+    /// - Top / Side tab layouts: requires an open non-draft tab on the active server (matching
+    ///   `sessionIDHasOpenTab` in official `packages/app/src/shell/notifications/notification.tsx`).
+    /// - Inbox layout: routing to a session opens no tab (`open.rs`); the Inbox list takes the
+    ///   place of tabs. Eligible sessions are the currently routed session on the active server,
+    ///   plus root sessions listed in the Inbox (non-archived non-automation, pinned, or archived
+    ///   sessions waiting on a pending request in Needs attention — matching `inbox_sections_with`).
+    ///   Note: official's `notification.tsx` still checks `sessionIDHasOpenTab`, which silently
+    ///   drops all sounds and notifications in Inbox layout (a bug in official; fixed here).
+    pub(crate) fn session_alert_title(&self, session_id: &str) -> Option<String> {
+        let server = crate::servers::runtime::active(self);
+        if self.tab_layout() != crate::layout_state::TabLayout::Inbox {
+            let tab = self.tabs.iter().find(|t| !t.is_draft() && t.id == session_id && t.server == *server)?;
+            let title = self.session(session_id).map_or(tab.title.as_str(), |s| s.title.as_str());
+            return Some(title.to_owned());
+        }
+        let info = self
+            .session(session_id)
+            .or_else(|| self.inbox_archived().iter().find(|a| a.id == session_id));
+        let is_routed = matches!(
+            &*self.route,
+            crate::Route::Session { id, server: on } if on == server && (id == session_id || self.root_of(id) == session_id)
+        );
+        if is_routed {
+            return Some(info.map_or_else(String::new, |s| s.title.clone()));
+        }
+        let info = info?;
+        if info.parent.is_some() {
+            return None;
+        }
+        let is_pinned = crate::tabs::pins::state(self)
+            .doc
+            .is_pinned(&crate::tabs::pins::PinRef::new(server.clone(), info.id.clone()));
+        if is_pinned {
+            return Some(info.title.clone());
+        }
+        if crate::view::is_automation(&info.title) {
+            return None;
+        }
+        if info.archived.is_some() {
+            let (permission, form) = self.family_requests(&info.id);
+            if permission.is_none() && form.is_none() {
+                return None;
+            }
+        }
+        Some(info.title.clone())
+    }
+
+    /// Whether this window tracks `root_session_id` in Inbox layout across listed servers (used
+    /// when waiting on pending requests for an actionable toast button click).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn inbox_has_root(&self, root_session_id: &str) -> bool {
+        if self.sidebar_inbox.loading() {
+            return true;
+        }
+        if matches!(&*self.route, crate::Route::Session { id, .. } if self.root_of(id) == root_session_id) {
+            return true;
+        }
+        self.inbox_entries().iter().any(|e| e.session.id == root_session_id)
+            || self.sidebar_inbox.archives.iter().any(|(server, archive)| {
+                !crate::servers::registry::is_hidden(self, server)
+                    && archive.list.iter().any(|a| a.id == root_session_id)
+            })
+    }
+
     pub(crate) fn server_base(&self) -> &str {
         match &*self.source {
             crate::Source::Live { server, .. } => &server.base,
