@@ -160,6 +160,31 @@
   --tab-overlay: var(--v2-overlay-simple-overlay-pressed);
 }
 
+[data-titlebar-tab][data-selected="true"],
+[data-titlebar-tab-action][data-selected="true"],
+[data-slot="sidebar-inbox-item"][data-selected="true"],
+[data-slot="navigation-row-link"][data-selected="true"] {
+  --tab-overlay: color-mix(in srgb, var(--v2-background-bg-accent) 14%, transparent);
+  background: linear-gradient(var(--tab-overlay), var(--tab-overlay)), var(--v2-background-bg-deep);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--v2-border-border-focus) 45%, transparent);
+}
+
+[data-titlebar-tab][data-selected="true"]:hover,
+[data-titlebar-tab-action][data-selected="true"]:hover,
+[data-slot="sidebar-inbox-item"][data-selected="true"]:hover,
+[data-slot="navigation-row-link"][data-selected="true"]:hover {
+  --tab-overlay: color-mix(in srgb, var(--v2-background-bg-accent) 20%, transparent);
+}
+
+[data-titlebar-tab][data-selected="true"] [data-slot="tab-link"],
+[data-titlebar-tab-action][data-selected="true"] {
+  color: var(--v2-text-text-base);
+}
+
+[data-titlebar-tab][data-selected="true"] [data-slot="tab-close"] {
+  background: linear-gradient(var(--tab-overlay), var(--tab-overlay)), var(--v2-background-bg-deep);
+}
+
 [data-titlebar-tab]:is(:hover, :has(:focus-visible), [data-state="pressed"], [data-status]) [data-slot="tab-close"] {
   background: linear-gradient(var(--tab-overlay), var(--tab-overlay)), var(--tab-base);
 }

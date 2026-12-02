@@ -24,6 +24,7 @@ import { macTrafficLightsTopClearance, macVerticalTrafficLights, SidebarToggle }
 import { SidebarInbox } from "@/shell/titlebar/inbox"
 import { SidebarCustomized, type SidebarStripGrouping } from "@/shell/titlebar/sidebar-customized"
 import { RecentSessions } from "@/shell/titlebar/recent-sessions"
+import { SidebarSelectionBar, SidebarSelectionProvider } from "./sidebar-selection"
 import { createNavigationSwitch } from "@/shell/tabs/navigation-switch"
 import { createNavigationGroups } from "@/shell/navigation/groups"
 import {
@@ -363,6 +364,8 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                 tabLabel={grouped?.tabLabel}
                 tabMenu={grouped?.tabMenu}
                 tabMuted={grouped?.tabMuted}
+                tabPin={grouped?.tabPin}
+                tabCanMute={grouped?.tabCanMute}
                 leading={grouped?.leading}
                 tabs={tabs.visible}
                 currentTab={currentTab()}
@@ -1074,7 +1077,9 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                                         <VerticalTabGroupsControls />
                                       </Show>
                                     </Show>
-                                    <div class="flex min-h-0 flex-1 flex-col gap-1">
+                                    <SidebarSelectionProvider
+                                      mode={`${settings.appearance.tabLayout()}:${settings.general.sidebarOrganize()}:${settings.general.newNavigation()}:${settings.appearance.navigation()}`}
+                                    >
                                       <Switch fallback={defaultVerticalTabStrip()}>
                                         <Match when={navigationSessions() && navigationWindow()}>
                                           {(navigation) => (
@@ -1122,7 +1127,8 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                                           <RecentSessions />
                                         </Match>
                                       </Switch>
-                                    </div>
+                                      <SidebarSelectionBar />
+                                    </SidebarSelectionProvider>
                                     <Show when={titlebarItems.ids().length > 0}>
                                       <div data-slot="vertical-tabs-footer" class="mt-2 flex w-full shrink-0 flex-col">
                                         <TitlebarItems items={titlebarItems} vertical />

@@ -34,6 +34,7 @@ import {
 } from "./recent-sessions-model"
 import { DeleteSessionDialog } from "./recent-sessions"
 import { notifySessionTabsRemoved } from "./session-events"
+import { isSidebarSelectionModifier } from "./sidebar-selection"
 import { TabNavItem } from "./tab-nav"
 import { syncInactiveSession, type TabStripLeading } from "./tab-strip"
 import { sessionTabTitle } from "./tab-title"
@@ -237,10 +238,11 @@ export function createPinnedSessions(input: {
           sensors={[
             PointerSensor.configure({
               activationConstraints: [new PointerActivationConstraints.Distance({ value: 4 })],
-              // Rows are links, which the default would refuse to drag from; only an inline rename should.
+              // Rows are links, which the default would refuse to drag from; only an inline rename or multi-select should.
               preventActivation: (event) =>
-                event.target instanceof Element &&
-                !!event.target.closest('[contenteditable="true"], [contenteditable="plaintext-only"]'),
+                isSidebarSelectionModifier(event) ||
+                (event.target instanceof Element &&
+                  !!event.target.closest('[contenteditable="true"], [contenteditable="plaintext-only"]')),
             }),
           ]}
           modifiers={[RestrictToVerticalAxis]}
@@ -271,6 +273,7 @@ export function createPinnedSessions(input: {
                     index={index()}
                     pins={input.pins}
                     open={!!openTab(item())}
+                    openTab={openTab(item())}
                     active={active(item())}
                     shortcut={index() < 9 ? index() + 1 : undefined}
                     ref={(element) => rowRefs.set(key, element)}
@@ -324,6 +327,7 @@ export function PinnedSessionRow(props: {
   index: number
   pins: SessionPins
   open: boolean
+  openTab?: Tab
   active: boolean
   shortcut: number | undefined
   ref: (element: HTMLDivElement) => void
@@ -377,33 +381,34 @@ export function PinnedSessionRow(props: {
     onCleanup(() => window.clearTimeout(timer))
   })
 
-  const remove = () => {
+  const removeDirect = () => {
     const ctx = global.serverCtx(props.item.server)
 
-    if (!ctx) return
+    if (!ctx) return Promise.resolve()
 
     const session = props.item.session
 
     const ids = sessionTreeIDs(ctx.data.session.list(), session.id)
 
-    void ctx.data.session
-      .remove(session.id)
-      .then(() =>
-        batch(() => {
-          props.pins.unpin(props.item.server, session.id)
-          notifySessionTabsRemoved({
-            server: props.item.server,
-            directory: session.location.directory,
-            sessionIDs: ids,
-          })
-        }),
-      )
-      .catch((cause) =>
-        showToast({
-          title: language.t("session.delete.failed.title"),
-          description: errorMessage(cause, language.t("session.delete.failed.title")),
-        }),
-      )
+    return ctx.data.session.remove(session.id).then(() =>
+      batch(() => {
+        props.pins.unpin(props.item.server, session.id)
+        notifySessionTabsRemoved({
+          server: props.item.server,
+          directory: session.location.directory,
+          sessionIDs: ids,
+        })
+      }),
+    )
+  }
+
+  const remove = () => {
+    void removeDirect().catch((cause) =>
+      showToast({
+        title: language.t("session.delete.failed.title"),
+        description: errorMessage(cause, language.t("session.delete.failed.title")),
+      }),
+    )
   }
 
   const exportTarget = () => ({ server: props.item.server, sessionID: props.item.session.id })
@@ -477,6 +482,17 @@ export function PinnedSessionRow(props: {
         dragging={sortable.isDragSource()}
         orientation="vertical"
         menu={menu}
+        selection={{
+          key: `pin:${props.item.key}`,
+          tab: () => props.openTab,
+          pin: {
+            pinned: () => true,
+            pin: () => {},
+            unpin: () => props.pins.unpin(props.item.server, props.item.session.id),
+          },
+          canMute: true,
+          onDelete: removeDirect,
+        }}
       />
     </div>
   )
