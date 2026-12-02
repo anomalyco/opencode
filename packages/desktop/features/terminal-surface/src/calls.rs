@@ -97,10 +97,38 @@ pub fn launch(srv: &Server, l: &Launch, create: TerminalCreate, command: Option<
     }
 }
 
-/// The shell `srv` starts a terminal in, as its `ShellSelect.environment` picks it on Windows:
-/// `SHELL` when it names one (known only for a server on this computer, which shares this
-/// process's environment), else the first of its shells (`GET /api/config/shell`: PowerShell 7,
-/// Windows PowerShell, Git Bash, cmd).
+/// Drops cached server shell detection for `base` (or all servers when `None`) so the next
+/// terminal launch re-reads `GET /api/config` and `GET /api/config/shell`.
+pub fn invalidate_server_shell(host: &dyn TerminalSurfaceHost, base: Option<&str>) {
+    let mut shells = host.terminal().server_shells.borrow_mut();
+    match base {
+        Some(base) => {
+            shells.remove(base);
+        }
+        None => shells.clear(),
+    }
+}
+
+/// Reads the server's configured global `shell` from `GET /api/config` (the last global document
+/// before the first directory entry, matching `packages/core/src/shell/select.ts:190-200`).
+fn configured_shell(srv: &Server) -> Option<String> {
+    let v = srv.get("/api/config").ok()?;
+    let entries = v["data"].as_array().or_else(|| v.as_array())?;
+    let end = entries.iter().position(|e| e["type"] == "directory").unwrap_or(entries.len());
+    entries[..end]
+        .iter()
+        .filter(|e| e["type"] == "document")
+        .filter_map(|e| e["info"]["shell"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .next_back()
+        .map(str::to_owned)
+}
+
+/// The shell `srv` starts a terminal in, matching `ShellSelect` (`packages/core/src/shell/select.ts:190-200`):
+/// the server's configured global `shell` (`GET /api/config`) first, else `SHELL` when it names one
+/// (known only for a local Windows server sharing this process's environment), else the first of
+/// its shells (`GET /api/config/shell`: PowerShell 7, Windows PowerShell, Git Bash, cmd).
 fn server_shell(srv: &Server, env_shell: Option<&str>) -> Option<String> {
     let listed = srv.get("/api/config/shell").ok().map(|v| {
         let items = v["data"].as_array().or_else(|| v.as_array()).cloned().unwrap_or_default();
@@ -114,6 +142,23 @@ fn server_shell(srv: &Server, env_shell: Option<&str>) -> Option<String> {
         .into_iter()
         .filter(|(_, path)| path.as_bytes().get(1) == Some(&b':'))
         .collect();
+    if let Some(configured) = configured_shell(srv) {
+        if configured.contains(['\\', '/']) || configured.as_bytes().get(1) == Some(&b':') {
+            if let Some((_, path)) = listed.iter().find(|(_, p)| p.eq_ignore_ascii_case(&configured)) {
+                return Some(path.clone());
+            }
+            return (configured.as_bytes().get(1) == Some(&b':')).then_some(configured);
+        }
+        let bare = configured
+            .len()
+            .checked_sub(4)
+            .filter(|&i| configured.is_char_boundary(i) && configured[i..].eq_ignore_ascii_case(".exe"))
+            .map_or(configured.as_str(), |i| &configured[..i]);
+        return listed
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(&configured) || n.eq_ignore_ascii_case(bare))
+            .map(|(_, p)| p.clone());
+    }
     let from_env = env_shell
         .filter(|s| srv.is_local() && cfg!(windows) && !s.is_empty())
         .and_then(|s| {

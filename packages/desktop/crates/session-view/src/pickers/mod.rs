@@ -234,6 +234,22 @@ fn wall_ms() -> i64 {
 }
 
 impl Pickers {
+    /// Swaps every server-scoped catalog field (models, providers, integrations, limits, pricing,
+    /// config, and agents) between two server halves without copying.
+    pub fn swap_server_catalog(&mut self, other: &mut Self) {
+        use std::mem::swap;
+        swap(&mut self.models, &mut other.models);
+        swap(&mut self.providers, &mut other.providers);
+        swap(&mut self.provider_order, &mut other.provider_order);
+        swap(&mut self.provider_integrations, &mut other.provider_integrations);
+        swap(&mut self.configured, &mut other.configured);
+        swap(&mut self.limits, &mut other.limits);
+        swap(&mut self.input_costs, &mut other.input_costs);
+        swap(&mut self.paid, &mut other.paid);
+        swap(&mut self.agents, &mut other.agents);
+        swap(&mut self.agent_models, &mut other.agent_models);
+    }
+
     /// Records that this client sent `switchModel` for `session` to `model`
     /// (`packages/app/src/composer/submit.ts` `switched`).
     pub fn note_switched(&mut self, session: &str, model: ModelRef) {

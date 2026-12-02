@@ -58,7 +58,8 @@ impl ForkHost for App {
     }
 
     fn resolve_skill_id(&self, name_or_id: &str) -> Option<&str> {
-        self.kernel.slots.get(&crate::mentions::MENTIONS).skills.iter().find(|sk| sk.id == name_or_id || sk.name == name_or_id).map(|sk| sk.id.as_str())
+        let server = crate::servers::runtime::active(self);
+        self.kernel.slots.get(&crate::mentions::MENTIONS).skills(server).iter().find(|sk| sk.id == name_or_id || sk.name == name_or_id).map(|sk| sk.id.as_str())
     }
 
     fn is_simulated(&self) -> bool {

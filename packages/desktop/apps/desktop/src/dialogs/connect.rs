@@ -32,6 +32,10 @@ impl ConnectHost for App {
         self.kernel.slots.get_mut(&CATALOGS)
     }
 
+    fn server_key(&self) -> opencode_kit::servers::ServerKey {
+        crate::servers::runtime::active(self).clone()
+    }
+
     fn active_directory(&self) -> String {
         match &*self.route {
             crate::Route::Session { id, .. } => self.session(id).map(|s| s.directory.clone()).unwrap_or_default(),
@@ -270,6 +274,18 @@ impl App {
     /// Reads `dir`'s integrations, providers, and model list again.
     pub(crate) fn sync_catalogs(&mut self, dir: Option<String>) {
         sync_catalogs(self, dir);
+    }
+
+    /// Drops server-scoped caches (catalogs, slash commands, mentions, terminal shell, flags)
+    /// when `key`'s connection is removed or replaced in `servers::runtime::refit`.
+    pub(crate) fn forget_server_caches(&mut self, key: &opencode_kit::servers::ServerKey, old_base: &str) {
+        self.kernel.slots.get_mut(&CATALOGS).invalidate(key, None);
+        self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.forget_server(key);
+        self.kernel.slots.get_mut(&crate::mentions::MENTIONS).forget_server(key);
+        if !old_base.is_empty() {
+            crate::terminal::invalidate_terminal_shell(self, Some(old_base));
+        }
+        crate::session::meta::flags::connection_replaced(self, key);
     }
 }
 

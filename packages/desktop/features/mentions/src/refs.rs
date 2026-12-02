@@ -53,7 +53,8 @@ pub fn session_ref_of(host: &dyn MentionsHost, id: &str) -> Option<SessionRef> {
     if host.active_session_id() == Some(id) {
         return None;
     }
-    let Some(info) = host.session_info(id).or_else(|| host.mentions().found_session(id)) else {
+    let server = host.server_key();
+    let Some(info) = host.session_info(id).or_else(|| host.mentions().found_session(&server, id)) else {
         look_up_session(host, id);
         return None;
     };
@@ -77,9 +78,10 @@ fn look_up_session(host: &dyn MentionsHost, id: &str) {
 /// and unarchived).
 pub fn open_session_chip_menu(host: &mut dyn MentionsHost, id: &str, press: PointerPress, tx: &mut Tx) {
     let is_current = host.active_session_id() == Some(id);
+    let server = host.server_key();
     let title = host
         .session_info(id)
-        .or_else(|| host.mentions().found_session(id))
+        .or_else(|| host.mentions().found_session(&server, id))
         .filter(|s| s.archived.is_none())
         .map(|s| s.title.trim())
         .filter(|t| !t.is_empty())

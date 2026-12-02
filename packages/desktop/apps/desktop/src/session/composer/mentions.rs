@@ -41,6 +41,10 @@ impl MentionsHost for App {
         &mut self.composer
     }
 
+    fn server_key(&self) -> opencode_kit::servers::ServerKey {
+        crate::servers::runtime::active(self).clone()
+    }
+
     fn active_directory(&self) -> String {
         self.composer_directory()
     }

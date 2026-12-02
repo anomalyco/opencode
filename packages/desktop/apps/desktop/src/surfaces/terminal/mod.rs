@@ -59,6 +59,11 @@ fn write_terminal_storage_batch(
 
 pub(crate) static TERMINAL: Slot<TerminalPane> = Slot::new();
 
+/// Drops cached terminal shell detection for `base` (or all servers when `None`).
+pub(crate) fn invalidate_terminal_shell(s: &App, base: Option<&str>) {
+    calls::invalidate_server_shell(s, base);
+}
+
 impl TerminalSurfaceHost for App {
     fn terminal(&self) -> &TerminalPane {
         self.kernel.slots.get(&TERMINAL)

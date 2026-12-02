@@ -4,8 +4,12 @@
 //! Picking an app command runs it at once; a server command fills in `/name `.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 
 use opencode_kit::client::Server;
+use opencode_kit::integration::location_query;
+use opencode_kit::servers::ServerKey;
+use rune::machine::{Attempt, Seq};
 use rune::{Chord, Cx, El, Latest, TextEdit, Tx, Waker};
 use serde_json::Value;
 use session_view::palette::Pal;
@@ -56,12 +60,122 @@ pub struct Item {
     pub args: bool,
 }
 
+/// Per-`(ServerKey, directory)` fetch state for `GET /api/command?location[directory]=…`
+/// (`packages/client/src/solid/data.ts:1522-1540, 2541-2544`).
+#[derive(Clone, Debug, Default, PartialEq)]
+enum SlotState {
+    /// Not yet loaded for this `(server, directory)`.
+    #[default]
+    Idle,
+    /// Invalidated by `command.updated` or `Incoming::Reconnected` while keeping previously loaded
+    /// commands until the refetch lands.
+    Stale { commands: Vec<Command> },
+    /// A `GET /api/command` is in flight; keeps previously loaded commands while reloading.
+    Loading { attempt: Attempt, commands: Vec<Command> },
+    /// Freshly loaded for this `(server, directory)`.
+    Loaded { commands: Vec<Command> },
+    /// The last fetch failed; keeps previously loaded commands without caching an empty list and
+    /// retries when `/` reopens or the slot is invalidated.
+    Failed { commands: Vec<Command> },
+}
+
+impl SlotState {
+    fn commands(&self) -> &[Command] {
+        match self {
+            Self::Idle => &[],
+            Self::Stale { commands }
+            | Self::Loading { commands, .. }
+            | Self::Loaded { commands }
+            | Self::Failed { commands } => commands,
+        }
+    }
+
+    fn take_commands(self) -> Vec<Command> {
+        match self {
+            Self::Idle => Vec::new(),
+            Self::Stale { commands }
+            | Self::Loading { commands, .. }
+            | Self::Loaded { commands }
+            | Self::Failed { commands } => commands,
+        }
+    }
+}
+
+enum SlotEvent {
+    Ensure { retry_failed: bool },
+    Answered { attempt: Attempt, result: Option<Vec<Command>> },
+    Invalidated,
+    Superseded,
+}
+
+fn step_slot(seq: &mut Seq, state: &mut SlotState, event: SlotEvent) -> Option<Attempt> {
+    match event {
+        SlotEvent::Ensure { retry_failed } => {
+            let ask = match state {
+                SlotState::Idle | SlotState::Stale { .. } => true,
+                SlotState::Failed { .. } => retry_failed,
+                SlotState::Loading { .. } | SlotState::Loaded { .. } => false,
+            };
+            if !ask {
+                return None;
+            }
+            let commands = std::mem::take(state).take_commands();
+            let attempt = seq.next();
+            *state = SlotState::Loading { attempt, commands };
+            Some(attempt)
+        }
+        SlotEvent::Answered { attempt, result } => {
+            if !matches!(state, SlotState::Loading { attempt: a, .. } if *a == attempt) {
+                return None;
+            }
+            let prev = std::mem::take(state).take_commands();
+            *state = match result {
+                Some(commands) => SlotState::Loaded { commands },
+                None => SlotState::Failed { commands: prev },
+            };
+            None
+        }
+        SlotEvent::Invalidated => {
+            let prev = std::mem::take(state).take_commands();
+            let _ = seq.next();
+            *state = if prev.is_empty() { SlotState::Idle } else { SlotState::Stale { commands: prev } };
+            None
+        }
+        SlotEvent::Superseded => {
+            if matches!(state, SlotState::Loading { .. }) {
+                let prev = std::mem::take(state).take_commands();
+                *state = if prev.is_empty() { SlotState::Idle } else { SlotState::Stale { commands: prev } };
+            }
+            None
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum PopoverState {
+    #[default]
+    Closed,
+    Open,
+}
+
+impl PopoverState {
+    fn observe(&mut self, open: bool) -> bool {
+        let just_opened = *self == Self::Closed && open;
+        *self = if open { Self::Open } else { Self::Closed };
+        just_opened
+    }
+}
+
 #[derive(Default)]
 pub struct Slash {
-    /// `/api/command` for `dir`.
-    pub commands: Vec<Command>,
-    dir: Option<String>,
-    fetch: Latest<(String, Vec<Command>)>,
+    /// Offline/fixture commands used when no live server is connected.
+    fixture: Vec<Command>,
+    /// Server- and directory-scoped `/api/command` cache so commands never bleed across servers
+    /// or composer directories.
+    slots: HashMap<(ServerKey, String), SlotState>,
+    seq: Seq,
+    popover: PopoverState,
+    fetch: Latest<(ServerKey, String, Attempt, Option<Vec<Command>>)>,
     projection: RefCell<Option<(Vec<Item>, opencode_search::SearchArena)>>,
 }
 
@@ -70,13 +184,42 @@ impl Slash {
         self.fetch = Latest::new(waker);
     }
 
-    /// Drops the cached directory mark when `command.updated` arrives for this directory or with
-    /// no location (`packages/client/src/solid/data.ts:1522-1540`, `opencode#66813`), so
-    /// `poll_commands` re-fetches `/api/command` immediately if open or on the next `/` open.
-    pub fn invalidate(&mut self, dir: Option<&str>) {
-        if dir.is_none() || self.dir.as_deref() == dir {
-            self.dir = None;
+    /// Loads offline/fixture commands (used when no live server is connected).
+    pub fn load_fixture(&mut self, commands: Vec<Command>) {
+        self.fixture = commands;
+        *self.projection.get_mut() = None;
+    }
+
+    /// Marks `server`'s cached `/api/command` slot(s) stale when `command.updated` or
+    /// `Incoming::Reconnected` arrives (`packages/client/src/solid/data.ts:1522-1540, 2541-2544`).
+    pub fn invalidate(&mut self, server: &ServerKey, dir: Option<&str>) {
+        match dir.filter(|d| !d.is_empty()) {
+            Some(d) => {
+                if let Some(slot) = self.slots.get_mut(&(server.clone(), d.to_owned())) {
+                    step_slot(&mut self.seq, slot, SlotEvent::Invalidated);
+                }
+            }
+            None => {
+                for ((k, _), slot) in &mut self.slots {
+                    if k == server {
+                        step_slot(&mut self.seq, slot, SlotEvent::Invalidated);
+                    }
+                }
+            }
         }
+    }
+
+    /// Drops all cached `/api/command` slots for `server` when its connection is removed or replaced.
+    pub fn forget_server(&mut self, server: &ServerKey) {
+        self.slots.retain(|(k, _), _| k != server);
+        *self.projection.get_mut() = None;
+    }
+
+    fn active_commands(&self, live: bool, server: &ServerKey, dir: &str) -> &[Command] {
+        if !live {
+            return &self.fixture;
+        }
+        self.slots.get(&(server.clone(), dir.to_owned())).map_or(&[], SlotState::commands)
     }
 }
 
@@ -95,8 +238,20 @@ pub trait SlashHost {
     /// Active composer editor (write), cleared or filled with `/name ` when a command is picked.
     fn slash_composer_mut(&mut self) -> &mut TextEdit;
 
+    /// Active server key that cached slash commands belong to.
+    fn slash_server_key(&self) -> ServerKey {
+        ServerKey::sidecar()
+    }
     /// Directory of the active session or draft for `/api/command` queries.
     fn slash_directory(&self) -> String;
+    /// Whether the host is backed by a live server (rather than an offline fixture).
+    fn slash_is_live(&self) -> bool {
+        self.slash_live_server().is_some()
+    }
+    /// Whether the active view has a live composer ready to prefetch `/api/command` for its folder.
+    fn slash_prefetch_ready(&self) -> bool {
+        false
+    }
     /// Live OpenCode server connection, when connected.
     fn slash_live_server(&self) -> Option<Server> {
         None
@@ -149,7 +304,9 @@ pub fn slash_query(host: &dyn SlashHost) -> Option<String> {
 /// the app's in Desktop's order ([`ORDER`]), each with its description only (none for
 /// `/new` and `/terminal`) and its keys.
 pub fn slash_list(host: &dyn SlashHost) -> Vec<Item> {
-    let server = host.slash().commands.iter().map(|c| Item {
+    let server_key = host.slash_server_key();
+    let dir = host.slash_directory();
+    let server = host.slash().active_commands(host.slash_is_live(), &server_key, &dir).iter().map(|c| Item {
         id: c.name.clone(),
         name: c.name.clone(),
         title: c.name.clone(),
@@ -242,7 +399,9 @@ pub fn pick_command(host: &mut dyn SlashHost, id: &str, menu: bool, tx: &mut Tx)
 /// command that takes words runs with the rest (`parseClientSlashCommand`).
 pub fn run_slash(host: &mut dyn SlashHost, text: &str, tx: &mut Tx) -> bool {
     let Some((name, words)) = parse_slash(text.trim()) else { return false };
-    if host.slash().commands.iter().any(|c| c.name == name) {
+    let server_key = host.slash_server_key();
+    let dir = host.slash_directory();
+    if host.slash().active_commands(host.slash_is_live(), &server_key, &dir).iter().any(|c| c.name == name) {
         return false;
     }
     let Some(item) = slash_list(host).into_iter().find(|c| c.builtin.is_some() && c.name == name) else {
@@ -264,33 +423,69 @@ pub fn run_slash(host: &mut dyn SlashHost, text: &str, tx: &mut Tx) -> bool {
     true
 }
 
-/// Takes in fetched commands, and asks for the composer directory's when a `/` needs them.
+/// Takes in fetched commands and prefetches `/api/command?location[directory]=…` whenever the
+/// composer enters a directory or `/` opens, so both the popover and pasted/submitted `/commands`
+/// dispatch accurately (`packages/client/src/solid/data.ts:1522-1540, 2541-2544`).
 pub fn poll_commands(host: &mut dyn SlashHost, tx: &mut Tx) -> bool {
     let mut changed = false;
-    if let Some((directory, list)) = host.slash().fetch.take()
-        && host.slash().dir.as_deref() == Some(directory.as_str())
-    {
-        host.slash_mut().commands = list;
-        changed = true;
-        if host.slash_suggest().state.commands().is_some() {
-            tx.instant();
-            host.refresh_slash_suggestions(tx);
+    let active_server = host.slash_server_key();
+    let active_dir = host.slash_directory();
+    let open = slash_query(host).is_some();
+    if let Some((srv, directory, attempt, result)) = host.slash().fetch.take() {
+        let updated = result.is_some();
+        let matched = {
+            let slash = host.slash_mut();
+            if let Some(slot) = slash.slots.get_mut(&(srv.clone(), directory.clone())) {
+                let matched = matches!(slot, SlotState::Loading { attempt: a, .. } if *a == attempt);
+                step_slot(&mut slash.seq, slot, SlotEvent::Answered { attempt, result });
+                if matched && updated {
+                    *slash.projection.get_mut() = None;
+                }
+                matched
+            } else {
+                false
+            }
+        };
+        if matched && updated && srv == active_server && directory == active_dir {
+            changed = true;
+            if open {
+                tx.instant();
+                host.refresh_slash_suggestions(tx);
+            }
         }
     }
-    if slash_query(host).is_none() {
+    let just_opened = if open != (host.slash().popover == PopoverState::Open) {
+        host.slash_mut().popover.observe(open)
+    } else {
+        false
+    };
+    if !open && !host.slash_prefetch_ready() {
         return changed;
     }
     let Some(server) = host.slash_live_server() else { return changed };
-    let directory = host.slash_directory();
-    if host.slash().dir.as_deref() == Some(directory.as_str()) {
+    let key = (active_server.clone(), active_dir.clone());
+    let needs_fetch = match host.slash().slots.get(&key) {
+        None | Some(SlotState::Idle | SlotState::Stale { .. }) => true,
+        Some(SlotState::Failed { .. }) => just_opened,
+        Some(SlotState::Loading { .. } | SlotState::Loaded { .. }) => false,
+    };
+    if !needs_fetch {
         return changed;
     }
     let slash = host.slash_mut();
-    slash.dir = Some(directory.clone());
-    slash.fetch.request(directory, move |directory| {
-        let path = format!("/api/command?location%5Bdirectory%5D={}", opencode_search::query::percent_encode(&directory));
-        let list = server.get(&path).map(|v| commands(&v)).unwrap_or_default();
-        (directory, list)
+    for (k, slot) in &mut slash.slots {
+        if *k != key {
+            step_slot(&mut slash.seq, slot, SlotEvent::Superseded);
+        }
+    }
+    let slot = slash.slots.entry(key).or_default();
+    let Some(attempt) = step_slot(&mut slash.seq, slot, SlotEvent::Ensure { retry_failed: just_opened }) else {
+        return changed;
+    };
+    slash.fetch.request(active_dir, move |directory| {
+        let path = format!("/api/command{}", location_query((!directory.is_empty()).then_some(directory.as_str())));
+        let result = server.get(&path).ok().map(|v| commands(&v));
+        (active_server, directory, attempt, result)
     });
     changed
 }
@@ -298,7 +493,13 @@ pub fn poll_commands(host: &mut dyn SlashHost, tx: &mut Tx) -> bool {
 /// A `/name args` draft naming a known command: the name and the arguments.
 pub fn slash_command(host: &dyn SlashHost, text: &str) -> Option<(String, String)> {
     let (name, args) = parse_slash(text)?;
-    host.slash().commands.iter().any(|c| c.name == name).then(|| (name.to_owned(), args.to_owned()))
+    let server_key = host.slash_server_key();
+    let dir = host.slash_directory();
+    host.slash()
+        .active_commands(host.slash_is_live(), &server_key, &dir)
+        .iter()
+        .any(|c| c.name == name)
+        .then(|| (name.to_owned(), args.to_owned()))
 }
 
 fn prepare_commands_view(host: &dyn SlashHost, width: f32, boundary: Option<f32>) -> Option<(PopoverSpec, Vec<PopoverRow>, Option<String>, bool)> {

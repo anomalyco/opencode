@@ -25,7 +25,8 @@ pub fn echo<S: AsRef<str>>(text: &str, pills: &[(Range<usize>, S)]) -> Vec<UserM
 
 /// A session's title for a mention of it: a loaded session's, or one the `@` search found.
 pub fn mention_title(host: &dyn MentionsHost, id: &str) -> Option<String> {
-    host.session_info(id).or_else(|| host.mentions().found_session(id)).map(title_of)
+    let server = host.server_key();
+    host.session_info(id).or_else(|| host.mentions().found_session(&server, id)).map(title_of)
 }
 
 /// Records the composer's mentions for the prompt about to leave as message `id`, over the
@@ -46,7 +47,8 @@ pub fn echo_wire_mentions(id: &str, marks: Vec<UserMention>) {
 /// placeholder in the open session's project, then its real info.
 pub fn open_mentioned(host: &mut dyn MentionsHost, id: &str, tx: &mut Tx) {
     if host.session_info(id).is_none() {
-        let found = host.mentions().found_session(id).cloned();
+        let server = host.server_key();
+        let found = host.mentions().found_session(&server, id).cloned();
         let from = host.active_session_id().and_then(|open| host.session_info(open)).cloned().unwrap_or_default();
         host.push_session_info(found.unwrap_or(SessionInfo {
             id: id.to_owned(),

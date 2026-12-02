@@ -549,6 +549,11 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
         false
     }
     fn page_sign_out(&mut self) {}
+    /// Invoked after `SetServerShell` saves a server's terminal shell preference so cached shell
+    /// detection in other surfaces can invalidate.
+    fn on_server_shell_changed(&mut self, key: &ServerKey) {
+        let _ = key;
+    }
 
     // ── Shell navigation, focus, toasts, jobs & overlays ──────────────────────────────────────
 

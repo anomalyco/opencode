@@ -97,6 +97,33 @@ return plugin.defineWindow(function(ctx)
         mcp.signInStep(mcpEnv, { type = "paste.submitted" })
     end)
 
+    local function eventDirectory(event: ServerEvent): string?
+        if type(event.directory) == "string" and event.directory ~= "" then
+            return event.directory
+        end
+        local data = event.data
+        if type(data) == "table" then
+            local loc = data.eventLocation
+            if type(loc) == "table" and type(loc.directory) == "string" and loc.directory ~= "" then
+                return loc.directory
+            end
+        end
+        return nil
+    end
+
+    -- Keep open Extensions lists in sync with live server events
+    -- (`packages/gui-plugins/src/details/server-panel.tsx:787-795`,
+    -- `packages/client/src/solid/data.ts:1539, 1602-1606`).
+    Server:OnEvent("plugin.updated"):Connect(function(event)
+        lists.invalidate(env, "plugins", eventDirectory(event))
+    end)
+    Server:OnEvent("skill.updated"):Connect(function(event)
+        lists.invalidate(env, "skills", eventDirectory(event))
+    end)
+    Server:OnEvent("mcp.status.changed"):Connect(function(event)
+        lists.invalidate(env, "mcp", eventDirectory(event))
+    end)
+
     -- Desktop's `DetailsHeader`: only a session of a project has the details.
     local function ofProject(session: Session?): boolean
         return session ~= nil and session.projectId ~= nil

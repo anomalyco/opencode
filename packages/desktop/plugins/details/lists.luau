@@ -135,6 +135,27 @@ end
 
 local synced: (env: Env, directory: string, items: { Item }) -> ()
 
+-- Drops cached reads for `service` at `directory` (or every directory when `directory` is nil/empty)
+-- so open popovers, drawers, and dialogs refresh on live SSE updates
+-- (`packages/gui-plugins/src/details/server-panel.tsx:787-795`, `packages/client/src/solid/data.ts:1539, 1602-1606`).
+function lists.invalidate(env: Env, service: Service, directory: string?)
+    local prefix = PATHS[service]
+    if prefix == nil then
+        return
+    end
+    local target = if directory ~= nil and directory ~= "" then prefix .. lists.location(env, directory) else prefix
+    env.Server:Invalidate(target)
+    if target == prefix then
+        for key in env.state.parsed do
+            if string.sub(key, 1, #prefix) == prefix then
+                env.state.parsed[key] = nil
+            end
+        end
+    else
+        env.state.parsed[target] = nil
+    end
+end
+
 -- `service`'s list for directory `directory`, as read for this open.
 function lists.read(env: Env, service: Service, directory: string): (Load, number)
     local paths = READ_PATHS[service]

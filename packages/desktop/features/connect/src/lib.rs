@@ -24,9 +24,11 @@ use rune::machine::Effects;
 use rune::{Key, KeyEvent, TextEdit, Tx};
 use serde_json::Value;
 use opencode_kit::model::Model;
+use opencode_kit::servers::ServerKey;
 
 pub use catalog::{
-    CatalogRead, Catalogs, ProviderInfo, SyncAfter, integration_of, integrations, provider_infos, seed_catalogs, sync_catalogs,
+    CatalogRead, Catalogs, ProviderInfo, SyncAfter, integration_of, integrations, invalidate_catalogs,
+    on_credential_or_integration_updated, provider_infos, seed_catalogs, sync_catalogs,
 };
 pub use picker_reads::{PickerList, PickerRead, PickerReads};
 pub use run::{ConnectJob, ConnectReply, ConnectRequest, apply_reply, execute_request};
@@ -54,6 +56,8 @@ pub enum AuthHost {
 
 /// The open dialog and what its inputs hold.
 pub struct Open {
+    /// Server this dialog was opened against; parked-server updates ignore it.
+    pub server: ServerKey,
     pub dialog: Dialog,
     /// Where the credential is stored, not whether this endpoint shares a filesystem.
     pub auth_host: AuthHost,
@@ -295,6 +299,11 @@ pub trait ConnectHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + 
     fn catalogs(&self) -> &Catalogs;
     fn catalogs_mut(&mut self) -> &mut Catalogs;
 
+    /// Active server key that catalog caches belong to.
+    fn server_key(&self) -> ServerKey {
+        ServerKey::sidecar()
+    }
+
     /// Folder for a composer-launched sign-in (the active session's or draft's directory).
     fn active_directory(&self) -> String;
     /// Active composer directory for per-location `/api/agent` reads (`None` off a composer page,
@@ -421,12 +430,14 @@ pub fn open_accounts(host: &mut dyn ConnectHost, provider: &str, from_settings: 
 fn open_with(host: &mut dyn ConnectHost, provider: Option<&str>, from_settings: bool, accounts_step: bool, tx: &mut Tx) {
     tx.instant();
     host.before_dialog_open();
+    let server = host.server_key();
     let dir = (!from_settings).then(|| host.active_directory()).filter(|d| !d.is_empty());
     let scope = (!from_settings).then(|| host.picker_scope());
     let auth_host = host.auth_host();
     apply_modal(
         host,
         ModalEvent::OpenDialog(Box::new(Open {
+            server,
             dialog: Dialog::default(),
             auth_host,
             dir: dir.clone(),
@@ -482,9 +493,10 @@ pub fn preview_step(host: &mut dyn ConnectHost, provider: &str, step: Step) {
     }
 }
 
-/// The folder the currently open Connect dialog targets, if any.
+/// The folder the currently open Connect dialog targets on the active server, if any.
 pub fn connect_dir(host: &dyn ConnectHost) -> Option<&str> {
-    host.connect().dialog().and_then(|o| o.dir.as_deref())
+    let server = host.server_key();
+    host.connect().dialog().filter(|o| o.server == server).and_then(|o| o.dir.as_deref())
 }
 
 /// The integration's accounts as the server lists them, the active one first.
@@ -541,9 +553,11 @@ fn fresh_inputs(host: &mut dyn ConnectHost) {
 
 /// The catalogs changed: the dialog follows the accounts and Claude Agent's login.
 pub fn catalogs_changed(host: &mut dyn ConnectHost, tx: &mut Tx) {
+    let server = host.server_key();
     let Some((id, claude)) = host
         .connect()
         .dialog()
+        .filter(|o| o.server == server)
         .and_then(|o| o.dialog.provider.as_ref())
         .map(|p| (p.id.clone(), matches!(p.step, Step::Claude { .. })))
     else {

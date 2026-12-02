@@ -27,8 +27,22 @@ impl SlashHost for App {
         &mut self.composer
     }
 
+    fn slash_server_key(&self) -> opencode_kit::servers::ServerKey {
+        crate::servers::runtime::active(self).clone()
+    }
+
     fn slash_directory(&self) -> String {
         self.composer_directory()
+    }
+
+    fn slash_is_live(&self) -> bool {
+        matches!(*self.source, Source::Live { .. })
+    }
+
+    fn slash_prefetch_ready(&self) -> bool {
+        self.has_composer()
+            && matches!(*self.source, Source::Live { requests: Some(_), .. })
+            && !self.composer_directory().is_empty()
     }
 
     fn slash_live_server(&self) -> Option<Server> {

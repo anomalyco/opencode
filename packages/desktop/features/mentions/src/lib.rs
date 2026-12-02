@@ -9,9 +9,11 @@
 #![forbid(unsafe_code)]
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 
 use opencode_kit::client::{Request, Server};
 use opencode_kit::model::{self, SessionInfo};
+use opencode_kit::servers::ServerKey;
 use opencode_search::path_index::LivePaths;
 use opencode_search::query::percent_encode;
 use rune::machine::{Attempt, Seq};
@@ -84,14 +86,19 @@ pub struct Skill {
 /// Callback invoked when a context menu item is chosen (or `None` when dismissed).
 pub type ContextMenuPick = Box<dyn FnOnce(&mut dyn MentionsHost, Option<&str>, &mut Tx) + 'static>;
 
-/// A directory's subagents, skills and references, each `None` when its read failed.
-type Catalog = (Attempt, Option<Vec<(String, String)>>, Option<Vec<Skill>>, Option<Vec<Reference>>);
+/// A server+directory's subagents, skills and references, each `None` when its read failed.
+type Catalog = (ServerKey, Attempt, Option<Vec<(String, String)>>, Option<Vec<Skill>>, Option<Vec<Reference>>);
 
 /// Object-safe host boundary for the `@` mentions popover, search polling, mention badges, and
 /// session chips.
 pub trait MentionsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn mentions(&self) -> &Mentions;
     fn mentions_mut(&mut self) -> &mut Mentions;
+
+    /// Active server key that mention catalogs and search results belong to.
+    fn server_key(&self) -> ServerKey {
+        ServerKey::sidecar()
+    }
 
     fn session_refs(&self) -> &refs::Lookups;
     fn session_refs_mut(&mut self) -> &mut refs::Lookups;
@@ -215,21 +222,29 @@ pub trait MentionsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
 }
 
 #[derive(Default)]
-pub struct Mentions {
+struct ServerMentions {
     /// Subagents (`mode != primary`, not hidden) by name, with their descriptions.
-    pub agents: Vec<(String, String)>,
-    pub skills: Vec<Skill>,
-    pub references: Vec<Reference>,
-    /// Whose `agents` and `skills` these are.
+    agents: Vec<(String, String)>,
+    skills: Vec<Skill>,
+    references: Vec<Reference>,
+    /// Whose `agents`, `skills`, and `references` these are.
     catalog: search::Catalog,
-    catalog_fetch: Latest<Catalog>,
-    /// The open list's file and session searches.
-    pub search: search::Search,
-    pub seq: Seq,
     /// Sessions the server found for a query's first word.
-    pub(crate) found: Vec<SessionInfo>,
-    files_fetch: Latest<(Attempt, Option<Vec<String>>)>,
-    sessions_fetch: Latest<(Attempt, Option<Vec<SessionInfo>>)>,
+    found: Vec<SessionInfo>,
+}
+
+#[derive(Default)]
+pub struct Mentions {
+    /// Server-scoped catalogs and session search matches so identical directory paths never bleed
+    /// across servers.
+    by_server: HashMap<ServerKey, ServerMentions>,
+    catalog_fetch: Latest<Catalog>,
+    /// The open list's file and session searches, scoped to `search_server`.
+    pub search: search::Search,
+    search_server: Option<ServerKey>,
+    pub seq: Seq,
+    files_fetch: Latest<(ServerKey, Attempt, Option<Vec<String>>)>,
+    sessions_fetch: Latest<(ServerKey, Attempt, Option<Vec<SessionInfo>>)>,
     /// The fixture's files, searched locally.
     pub file_index: Vec<String>,
     fixture_paths: RefCell<LivePaths>,
@@ -247,21 +262,41 @@ impl Mentions {
         self.fixture_paths.get_mut().set_waker(waker);
     }
 
-    /// A session the `@` search found.
-    pub fn found_session(&self, id: &str) -> Option<&SessionInfo> {
-        self.found.iter().find(|s| s.id == id)
+    /// Cached subagents for `server`.
+    pub fn agents(&self, server: &ServerKey) -> &[(String, String)] {
+        self.by_server.get(server).map_or(&[], |s| &s.agents)
     }
 
-    /// All sessions found by `@` session searches.
-    pub fn found_sessions(&self) -> &[SessionInfo] {
-        &self.found
+    /// Cached skills for `server`.
+    pub fn skills(&self, server: &ServerKey) -> &[Skill] {
+        self.by_server.get(server).map_or(&[], |s| &s.skills)
+    }
+
+    /// Cached references for `server`.
+    pub fn references(&self, server: &ServerKey) -> &[Reference] {
+        self.by_server.get(server).map_or(&[], |s| &s.references)
+    }
+
+    /// A session the `@` search found on `server`.
+    pub fn found_session(&self, server: &ServerKey, id: &str) -> Option<&SessionInfo> {
+        self.by_server.get(server)?.found.iter().find(|s| s.id == id)
+    }
+
+    /// All sessions found by `@` session searches on `server`.
+    pub fn found_sessions(&self, server: &ServerKey) -> &[SessionInfo] {
+        self.by_server.get(server).map_or(&[], |s| &s.found)
+    }
+
+    fn catalog_unread(&self, server: &ServerKey) -> bool {
+        self.by_server.get(server).is_none_or(|s| matches!(s.catalog, search::Catalog::Unread))
     }
 
     /// Fixture data in the server's shapes: `agent_list` as `/api/agent`, `skills` as `/api/skill`.
     pub fn load(&mut self, fixture: &Value) {
-        self.agents = subagents(&fixture["agent_list"]);
-        self.skills = skills(&fixture["skills"]);
-        self.references = references(&fixture["references"]);
+        let entry = self.by_server.entry(ServerKey::sidecar()).or_default();
+        entry.agents = subagents(&fixture["agent_list"]);
+        entry.skills = skills(&fixture["skills"]);
+        entry.references = references(&fixture["references"]);
         self.file_index = found_paths(&fixture["files"]);
         self.fixture_paths.get_mut().changed(self.file_index.iter().map(|p| shown_path(p)).collect());
         *self.cache.get_mut() = Default::default();
@@ -287,10 +322,24 @@ impl Mentions {
         *self.cache.get_mut() = Default::default();
     }
 
-    /// Marks the cached `/api/agent` + `/api/skill` catalog stale when `agent.updated` or
-    /// `skill.updated` arrives (`packages/client/src/solid/data.ts:1522-1540`, `opencode#66813`).
-    pub fn invalidate_catalog(&mut self, dir: Option<&str>) {
-        search::step_catalog(&mut self.seq, &mut self.catalog, search::CatalogEvent::Invalidated { directory: dir });
+    /// Marks `server`'s cached `/api/agent` + `/api/skill` + `/api/reference` catalog stale when
+    /// `agent.updated`, `skill.updated`, `reference.updated`, or `Incoming::Reconnected` arrives
+    /// (`packages/client/src/solid/data.ts:1522-1540, 1569-1571, 2541-2544`).
+    pub fn invalidate_catalog(&mut self, server: &ServerKey, dir: Option<&str>) {
+        if let Some(entry) = self.by_server.get_mut(server) {
+            search::step_catalog(&mut self.seq, &mut entry.catalog, search::CatalogEvent::Invalidated { directory: dir });
+        }
+    }
+
+    /// Drops all cached mention catalogs and session search matches for `server` when its
+    /// connection is removed or replaced, closing active searches scoped to `server`.
+    pub fn forget_server(&mut self, server: &ServerKey) {
+        self.by_server.remove(server);
+        if self.search_server.as_ref() == Some(server) {
+            self.close_search();
+            self.search_server = None;
+        }
+        self.invalidate_cache();
     }
 }
 
@@ -444,12 +493,17 @@ pub fn pick(host: &mut dyn MentionsHost, key: &str) {
 pub fn sync_search(host: &mut dyn MentionsHost, tx: &mut Tx) {
     let now = tx.clock();
     let server = host.is_live();
+    let server_key = host.server_key();
     let query = host.mention_query().map(str::to_owned);
     if query.is_none() && matches!(host.mentions().search, search::Search::Closed) {
         return;
     }
     let effects = {
         let m = host.mentions_mut();
+        if m.search_server.as_ref() != Some(&server_key) {
+            search::step(&mut m.seq, &mut m.search, search::Event::Closed);
+            m.search_server = Some(server_key.clone());
+        }
         match query.as_deref() {
             Some(q) => search::step(&mut m.seq, &mut m.search, search::Event::Changed { query: q, server, now }),
             None => search::step(&mut m.seq, &mut m.search, search::Event::Closed),
@@ -461,13 +515,19 @@ pub fn sync_search(host: &mut dyn MentionsHost, tx: &mut Tx) {
         return;
     }
     let directory = host.active_directory();
-    let opened = match &host.mentions().catalog {
-        search::Catalog::Unread | search::Catalog::Failed { .. } => true,
-        search::Catalog::Reading { directory: d, .. } | search::Catalog::Read { directory: d } if d == &directory => return,
-        search::Catalog::Reading { .. } | search::Catalog::Read { .. } => false,
+    let opened = match host.mentions().by_server.get(&server_key).map(|s| &s.catalog) {
+        None | Some(search::Catalog::Unread | search::Catalog::Failed { .. }) => true,
+        Some(search::Catalog::Reading { directory: d, .. } | search::Catalog::Read { directory: d }) if d == &directory => return,
+        Some(search::Catalog::Reading { .. } | search::Catalog::Read { .. }) => false,
     };
     let m = host.mentions_mut();
-    let Some((attempt, directory)) = search::step_catalog(&mut m.seq, &mut m.catalog, search::CatalogEvent::Wanted { directory: &directory, opened }) else {
+    for (k, entry) in &mut m.by_server {
+        if *k != server_key && matches!(entry.catalog, search::Catalog::Reading { .. }) {
+            entry.catalog = search::Catalog::Unread;
+        }
+    }
+    let entry = m.by_server.entry(server_key.clone()).or_default();
+    let Some((attempt, directory)) = search::step_catalog(&mut m.seq, &mut entry.catalog, search::CatalogEvent::Wanted { directory: &directory, opened }) else {
         return;
     };
     // `/api/skill` answers 503 until the server's plugins load, which `get_ready` waits out.
@@ -476,7 +536,7 @@ pub fn sync_search(host: &mut dyn MentionsHost, tx: &mut Tx) {
         let agents = server.get(&format!("/api/agent?{at}")).ok().map(|v| subagents(&v));
         let skills = server.get_ready(&format!("/api/skill?{at}")).ok().map(|v| skills(&v));
         let references = server.get(&format!("/api/reference?{at}")).ok().map(|v| references(&v));
-        (attempt, agents, skills, references)
+        (server_key, attempt, agents, skills, references)
     });
 }
 
@@ -509,19 +569,20 @@ fn run_search(host: &mut dyn MentionsHost, effects: impl IntoIterator<Item = sea
         }
         return;
     };
+    let server_key = host.server_key();
     let directory = host.active_directory();
     for effect in effects {
         match effect {
             search::Effect::WakeAt(due) => tx.wake_at(due),
             search::Effect::SearchFiles { attempt, query } => {
-                let (server, directory) = (server.clone(), directory.clone());
+                let (server, server_key, directory) = (server.clone(), server_key.clone(), directory.clone());
                 host.mentions_mut().files_fetch.request(query, move |query| {
                     let path = format!("/api/fs/find?location%5Bdirectory%5D={}&query={}", percent_encode(&directory), percent_encode(&query));
-                    (attempt, server.get(&path).ok().map(|v| found_paths(&v)))
+                    (server_key, attempt, server.get(&path).ok().map(|v| found_paths(&v)))
                 });
             }
             search::Effect::SearchSessions { attempt, word } => {
-                let server = server.clone();
+                let (server, server_key) = (server.clone(), server_key.clone());
                 // Preserve original case from the active query because generated session IDs use
                 // base62 suffixes (`packages/schema/src/identifier.ts`), while `search::word`
                 // lowercases the search term (`mentionSearchWord`).
@@ -543,7 +604,7 @@ fn run_search(host: &mut dyn MentionsHost, effects: impl IntoIterator<Item = sea
                     if let Some(session) = exact {
                         listed.get_or_insert_with(Vec::new).push(session);
                     }
-                    (attempt, listed)
+                    (server_key, attempt, listed)
                 });
             }
         }
@@ -554,6 +615,7 @@ fn run_search(host: &mut dyn MentionsHost, effects: impl IntoIterator<Item = sea
 /// land with this frame, without fading in or sliding.
 pub fn poll(host: &mut dyn MentionsHost, tx: &mut Tx) -> bool {
     let now = tx.clock();
+    let active_server = host.server_key();
     // Every poll comes here: what arrived is taken without writing, and the mentions are
     // written only when something did or the search came due.
     let (catalog, files, sessions, due, indexed) = {
@@ -570,7 +632,7 @@ pub fn poll(host: &mut dyn MentionsHost, tx: &mut Tx) -> bool {
         if indexed {
             host.mentions_mut().invalidate_cache();
         }
-        if host.is_live() && host.mention_query().is_some() && matches!(host.mentions().catalog, search::Catalog::Unread) {
+        if host.is_live() && host.mention_query().is_some() && host.mentions().catalog_unread(&active_server) {
             sync_search(host, tx);
             return true;
         }
@@ -579,36 +641,42 @@ pub fn poll(host: &mut dyn MentionsHost, tx: &mut Tx) -> bool {
     let (changed, effects) = {
         let m = host.mentions_mut();
         let mut changed = indexed;
-        if let Some((attempt, agents, skills, references)) = catalog {
+        if let Some((srv, attempt, agents, skills, references)) = catalog {
             // A failed read keeps what was there, as Desktop's location data does, rather than
             // settling on an empty list.
             let failed = agents.is_none() || skills.is_none() || references.is_none();
-            if matches!(&m.catalog, search::Catalog::Reading { attempt: a, .. } if *a == attempt) {
-                if let Some(agents) = agents {
-                    m.agents = agents;
+            if let Some(entry) = m.by_server.get_mut(&srv) {
+                if matches!(&entry.catalog, search::Catalog::Reading { attempt: a, .. } if *a == attempt) {
+                    if let Some(agents) = agents {
+                        entry.agents = agents;
+                    }
+                    if let Some(skills) = skills {
+                        entry.skills = skills;
+                    }
+                    if let Some(references) = references {
+                        entry.references = references;
+                    }
+                    *m.cache.get_mut() = Default::default();
+                    changed |= srv == active_server;
                 }
-                if let Some(skills) = skills {
-                    m.skills = skills;
-                }
-                if let Some(references) = references {
-                    m.references = references;
-                }
-                *m.cache.get_mut() = Default::default();
-                changed = true;
+                search::step_catalog(&mut m.seq, &mut entry.catalog, search::CatalogEvent::Answered { attempt, failed });
             }
-            search::step_catalog(&mut m.seq, &mut m.catalog, search::CatalogEvent::Answered { attempt, failed });
         }
         let mut effects = Vec::new();
-        if let Some((attempt, paths)) = files {
+        if let Some((srv, attempt, paths)) = files
+            && m.search_server.as_ref() == Some(&srv)
+        {
             let before = m.search.clone();
             effects.extend(search::step(&mut m.seq, &mut m.search, search::Event::Files { attempt, paths }));
             changed |= m.search != before;
         }
-        if let Some((attempt, list)) = sessions {
+        if let Some((srv, attempt, list)) = sessions
+            && m.search_server.as_ref() == Some(&srv)
+        {
             if let Some(list) = list
                 && matches!(&m.search, search::Search::Active { sessions: search::Sessions::Loading { attempt: current, .. }, .. } if *current == attempt)
             {
-                upsert_sessions(&mut m.found, list);
+                upsert_sessions(&mut m.by_server.entry(srv).or_default().found, list);
                 *m.cache.get_mut() = Default::default();
                 changed = true;
             }
@@ -634,7 +702,8 @@ pub fn mention_wire(host: &dyn MentionsHost) -> Wire {
     let composer = host.composer();
     let pills: Vec<_> = composer.pills().collect();
     let directory = host.active_directory();
-    let skills = &host.mentions().skills;
+    let server = host.server_key();
+    let skills = host.mentions().skills(&server);
     wire(&composer.text, &pills, &directory, |id| skills.iter().find(|s| s.id == id).map_or_else(|| id.to_owned(), |s| s.name.clone()))
 }
 
