@@ -8,6 +8,7 @@ import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Instance } from "@opencode/core/instance/service"
 import { Permission } from "@opencode/core/permission"
 import { PersistentPty } from "@opencode/core/persistent-pty"
+import { Plugin } from "@opencode/core/plugin/service"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Session } from "@opencode/core/session"
 import { SessionEvent } from "@opencode/core/session/event"
@@ -24,6 +25,7 @@ import { rm } from "node:fs/promises"
 import path from "node:path"
 import { offlineModels } from "./fixture/models"
 import { disabledPersistentPtyLayer } from "./fixture/persistent-pty"
+import { setOrganizationPolicy } from "./fixture/policy"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 
@@ -330,5 +332,144 @@ it.live("scheduled code uses session capabilities after one-time approval", () =
       state: { files: ["fixture.txt"], output: "automation-output", exitCode: 0, text: "ready" },
     })
     expect(yield* Effect.promise(() => Bun.file(path.join(directory, "result.txt")).text())).toBe("fixture contents")
+  }),
+)
+
+it.live("fails a scheduled shell run when a tool.use deny policy is added after creation", () =>
+  Effect.gen(function* () {
+    const directory = AbsolutePath.make((yield* tmpdirScoped()).path)
+    yield* Effect.promise(() => Bun.write(path.join(directory, "opencode.json"), JSON.stringify({ automations: true })))
+    const sessions = yield* Session.Service
+    const session = yield* sessions.create({
+      location: { directory },
+      permissions: [{ action: "shell", resource: "*", effect: "allow" }],
+    })
+    const automations = yield* Automation.Service
+    const created = yield* automations.create({
+      name: "policy deny after create",
+      sessionID: session.id,
+      trigger,
+      action: { type: "shell", command: "echo automation-output" },
+    })
+    const instances = yield* Instance.Service
+    yield* Plugin.awaitActivation.pipe(
+      Effect.andThen(setOrganizationPolicy([{ action: "tool.use", resource: "shell:echo *", effect: "deny" }])),
+      instances.provide(session),
+    )
+
+    const database = yield* Database.Service
+    yield* database.db
+      .update(AutomationTable)
+      .set({ next_due_at: yield* Clock.currentTimeMillis })
+      .where(eq(AutomationTable.id, created.id))
+      .run()
+    yield* automations.tick
+    const ran = yield* automations
+      .get(created.id)
+      .pipe(
+        Effect.repeat({ until: (row) => row.lastOutput !== undefined, schedule: Schedule.spaced("10 millis") }),
+        Effect.timeout("10 seconds"),
+      )
+    expect(ran).toMatchObject({
+      status: "active",
+      runCount: 1,
+      lastOutcome: "failed",
+      lastOutput: "Blocked by your organization's policy",
+    })
+  }),
+)
+
+it.live("fails a scheduled shell run when experimental.tool.auto denies the command", () =>
+  Effect.gen(function* () {
+    const directory = AbsolutePath.make((yield* tmpdirScoped()).path)
+    yield* Effect.promise(() => Bun.write(path.join(directory, "opencode.json"), JSON.stringify({ automations: true })))
+    const sessions = yield* Session.Service
+    const session = yield* sessions.create({
+      location: { directory },
+      permissions: [{ action: "shell", resource: "*", effect: "allow" }],
+    })
+    const automations = yield* Automation.Service
+    const created = yield* automations.create({
+      name: "policy auto deny",
+      sessionID: session.id,
+      trigger,
+      action: { type: "shell", command: "echo automation-output" },
+    })
+    const instances = yield* Instance.Service
+    yield* Plugin.awaitActivation.pipe(
+      Effect.andThen(
+        setOrganizationPolicy([{ action: "experimental.tool.auto", resource: "shell:echo *", effect: "deny" }]),
+      ),
+      instances.provide(session),
+    )
+
+    const database = yield* Database.Service
+    yield* database.db
+      .update(AutomationTable)
+      .set({ next_due_at: yield* Clock.currentTimeMillis })
+      .where(eq(AutomationTable.id, created.id))
+      .run()
+    yield* automations.tick
+    const ran = yield* automations
+      .get(created.id)
+      .pipe(
+        Effect.repeat({ until: (row) => row.lastOutput !== undefined, schedule: Schedule.spaced("10 millis") }),
+        Effect.timeout("10 seconds"),
+      )
+    expect(ran).toMatchObject({
+      status: "active",
+      runCount: 1,
+      lastOutcome: "failed",
+      lastOutput: "Permission shell needs approval, and nobody is present to give it",
+    })
+  }),
+)
+
+it.live("runs a scheduled shell automation normally when managed policies do not match", () =>
+  Effect.gen(function* () {
+    const directory = AbsolutePath.make((yield* tmpdirScoped()).path)
+    yield* Effect.promise(() => Bun.write(path.join(directory, "opencode.json"), JSON.stringify({ automations: true })))
+    const sessions = yield* Session.Service
+    const session = yield* sessions.create({
+      location: { directory },
+      permissions: [{ action: "shell", resource: "*", effect: "allow" }],
+    })
+    const instances = yield* Instance.Service
+    yield* Plugin.awaitActivation.pipe(
+      Effect.andThen(
+        setOrganizationPolicy([
+          { action: "tool.use", resource: "shell:rm *", effect: "deny" },
+          { action: "experimental.tool.auto", resource: "shell:git push *", effect: "deny" },
+        ]),
+      ),
+      instances.provide(session),
+    )
+    const automations = yield* Automation.Service
+    const created = yield* automations.create({
+      name: "policy non-matching",
+      sessionID: session.id,
+      trigger,
+      action: { type: "shell", command: "echo automation-output" },
+    })
+
+    const database = yield* Database.Service
+    yield* database.db
+      .update(AutomationTable)
+      .set({ next_due_at: yield* Clock.currentTimeMillis })
+      .where(eq(AutomationTable.id, created.id))
+      .run()
+    yield* automations.tick
+    const ran = yield* automations
+      .get(created.id)
+      .pipe(
+        Effect.repeat({ until: (row) => row.lastOutput !== undefined, schedule: Schedule.spaced("10 millis") }),
+        Effect.timeout("10 seconds"),
+      )
+    expect(ran).toMatchObject({
+      status: "active",
+      runCount: 1,
+      lastOutcome: "fired",
+      lastOutput: expect.stringMatching(/^Exit code: 0\s+automation-output/),
+    })
   }),
 )

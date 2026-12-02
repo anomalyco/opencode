@@ -3,10 +3,13 @@ export * as AutomationShell from "./shell.js"
 import type { Automation } from "@opencode/schema/automation"
 import { Effect } from "effect"
 import { Agent } from "../agent.js"
+import { Config } from "../config.js"
 import { Environment } from "../environment/index.js"
 import { FileAccess } from "../file-access.js"
+import { ManagedPolicy } from "../managed-policy.js"
 import { Permission } from "../permission.js"
 import { Plugin } from "../plugin/service.js"
+import { AbsolutePath } from "../schema.js"
 import type { SessionSchema } from "../session/schema.js"
 import { Shell } from "../shell.js"
 import { ShellPermissions } from "../shell/permissions.js"
@@ -57,7 +60,7 @@ export const authorize = Effect.fnUntraced(function* (
   )
 })
 
-// Approved once at creation (see authorize); runs intentionally don't recheck permissions. Pause or delete to stop future runs.
+// Approved once at creation (see authorize); runs recheck managed policies only, not session or agent permissions.
 export const start = Effect.fnUntraced(function* (
   owner: SessionSchema.Info,
   action: Automation.ShellAction,
@@ -66,7 +69,37 @@ export const start = Effect.fnUntraced(function* (
   yield* Plugin.awaitActivation
   const shell = yield* Shell.Service
   const select = yield* ShellSelect.Service
+  const config = yield* Config.Service
+  const environment = yield* Environment.Service
+  const access = yield* FileAccess.Service
   const program = yield* select.resolve({ priority: "compat" })
+  const statements = ManagedPolicy.statements(yield* config.entries())
+  if (statements.length > 0) {
+    const options = yield* Permission.evaluateOptions
+    const target = yield* access.resolve({
+      path: ".",
+      base: { absolute: AbsolutePath.make(directory), environment },
+      kind: "directory",
+    })
+    const requests = yield* ShellPermissions.requests(access, {
+      command: action.command,
+      program,
+      target,
+      once: true,
+      policy: Effect.succeed(Permission.Policy.fromRules()),
+    })
+    yield* Effect.forEach(
+      requests,
+      (request) => {
+        const policy = ManagedPolicy.toolPolicy(statements, request, options)
+        if (policy?.effect === "deny") return Effect.fail(new Error(policy.message))
+        if (policy?.effect === "ask")
+          return Effect.fail(new Error(`Permission ${request.action} needs approval, and nobody is present to give it`))
+        return Effect.void
+      },
+      { discard: true },
+    )
+  }
   const info = yield* shell.create(
     { command: action.command, cwd: directory, shell: program, metadata: { sessionID: owner.id } },
     (input) =>
