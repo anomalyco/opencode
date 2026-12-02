@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto"
 import { createReadStream } from "node:fs"
-import { copyFile, link } from "node:fs/promises"
+import { copyFile, link, rename } from "node:fs/promises"
 import path from "node:path"
 import { sql } from "drizzle-orm"
 import { Effect } from "effect"
@@ -71,13 +71,12 @@ async function hashFile(file: string) {
   return hash.digest("hex")
 }
 
-/** A file system without hard links gets a copy instead. */
+/** A file system without hard links gets a copy instead, renamed into place so the hash file only appears whole. */
 async function linkOnce(from: string, to: string) {
-  await link(from, to).catch((error: NodeJS.ErrnoException) =>
-    error.code === "EEXIST"
-      ? undefined
-      : copyFile(from, to).catch((copy: NodeJS.ErrnoException) => {
-          if (copy.code !== "EEXIST") throw copy
-        }),
-  )
+  await link(from, to).catch(async (error: NodeJS.ErrnoException) => {
+    if (error.code === "EEXIST") return
+    const part = `${to}.${path.basename(from)}.part`
+    await copyFile(from, part)
+    await rename(part, to)
+  })
 }
