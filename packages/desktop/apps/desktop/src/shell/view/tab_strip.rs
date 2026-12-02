@@ -35,7 +35,7 @@ pub(crate) struct Sections {
 /// The strip keyed `key`, running `orientation`. A horizontal one shares `viewport` points
 /// (its width at the last layout) and keeps `trailing` (the `+` button) after its last tab.
 pub(crate) fn tab_strip(s: &App, p: &Pal, key: &str, orientation: TabOrientation, viewport: Option<f32>, trailing: Option<El>) -> El {
-    let all: Vec<usize> = (0..s.tabs.len()).collect();
+    let all: Vec<usize> = (0..s.tabs.len()).filter(|&i| s.tab_visible(&s.tabs[i])).collect();
     tab_strip_filtered(s, p, key, orientation, viewport, trailing, &all, Sections::default())
 }
 
@@ -138,9 +138,7 @@ fn strip(s: &App, p: &Pal, key: &str, orientation: TabOrientation, viewport: Opt
             s.preview_hover(id, inside, tx);
         })
         .on_reorder(move |s: &mut App, r, _| {
-            if let (Some(&from), Some(&to)) = (order.get(r.from), order.get(r.to)) {
-                s.move_tab(from, to);
-            }
+            s.reorder_visible_tabs(&order, r.from, r.to);
         });
     // A tab pulled off the strip opens in a window of its own (`windows::tear`): 36 across a
     // horizontal strip, 48 out of a vertical one. The only tab goes too while another window can

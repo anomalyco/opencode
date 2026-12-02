@@ -467,7 +467,7 @@ pub(super) fn resize_handle(w: f32) -> El {
 /// the sidebar; resting on it never peeks.
 pub(super) fn toggle_button(s: &App, p: &Pal, open: bool) -> El {
     let current = s.current_tab();
-    let unread = !open && s.tabs.iter().any(|t| Some(t.uid()) != current && matches!(s.tab_status_of(t), Some(TabStatus::Unread | TabStatus::Failed)));
+    let unread = !open && s.tabs.iter().any(|t| s.tab_visible(t) && Some(t.uid()) != current && matches!(s.tab_status_of(t), Some(TabStatus::Unread | TabStatus::Failed)));
     let mut b = el()
         .key("sidebar-toggle")
         .role("button")

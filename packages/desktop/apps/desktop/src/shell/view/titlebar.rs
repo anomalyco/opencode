@@ -80,8 +80,8 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
             shown.extend(&g.tabs);
             shown
         }),
-        None if proto => s.tabs.iter().enumerate().filter(|(_, t)| !crate::tabs::pins::holds(s, t)).map(|(i, _)| i).collect(),
-        None => (0..s.tabs.len()).collect(),
+        None if proto => s.tabs.iter().enumerate().filter(|(_, t)| s.tab_visible(t) && !crate::tabs::pins::holds(s, t)).map(|(i, _)| i).collect(),
+        None => (0..s.tabs.len()).filter(|&i| s.tab_visible(&s.tabs[i])).collect(),
     };
     // The strip's width matters only while the tabs can't all have their full 224 pt: below
     // that the tabs share it. Read through `layout_with`, a resize where every tab keeps its

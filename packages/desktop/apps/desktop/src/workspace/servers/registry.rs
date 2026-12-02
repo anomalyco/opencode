@@ -67,8 +67,8 @@ pub fn list(s: &App) -> Vec<Entry> {
     out
 }
 
-/// The servers Home lists: those not hidden from it, and when every one is, the app's own anyway
-/// (`resolveVisibleServers`).
+/// The servers Home, tabs, inbox, and sidebars show: those not hidden, falling back to the
+/// app's own when every server is hidden (`resolveVisibleServers`).
 pub fn visible(s: &App) -> Vec<Entry> {
     let all = list(s);
     let hidden = crate::projects::home::hidden();
@@ -77,6 +77,22 @@ pub fn visible(s: &App) -> Vec<Entry> {
         return shown;
     }
     all.into_iter().take(1).collect()
+}
+
+/// Whether server `key` is currently hidden (`servers.isHidden`, `opencode#67520`).
+pub fn is_hidden(s: &App, key: &ServerKey) -> bool {
+    let hidden = crate::projects::home::hidden();
+    hidden.contains(key) && !visible(s).iter().any(|e| e.key() == *key)
+}
+
+/// Whether server `key` can be hidden: any non-hidden server when at least one other visible
+/// server remains (`canHideServer`, `packages/app/src/servers/registry/controller.ts:26-34`,
+/// `opencode#67520`).
+pub fn can_hide(s: &App, key: &ServerKey) -> bool {
+    if is_hidden(s, key) {
+        return false;
+    }
+    visible(s).iter().any(|e| e.key() != *key)
 }
 
 /// What lists call `conn` (`servers.label`): its own name; the app's own server by the hostname it
@@ -96,14 +112,13 @@ pub fn label_of(s: &App, key: &ServerKey) -> String {
     list(s).into_iter().find(|e| e.key() == *key).map_or_else(|| crate::servers::runtime::label(key), |e| label(&e.conn))
 }
 
-/// `servers.tag(conn)` (`registry.tsx:346-348`, `tab-nav.tsx:202-207`): the server's label when
-/// two or more servers are in the registry (ready or not) and `key` isn't the built-in server.
+/// `servers.tag(conn)` (`registry.tsx:346-348`, `tab-nav.tsx:202-207`, `opencode#67520`): the
+/// server's label when two or more visible servers are listed and `key` isn't the built-in server.
 pub fn tag_of(s: &App, key: &ServerKey) -> Option<String> {
-    let all = list(s);
-    if all.len() < 2 {
+    if visible(s).len() < 2 {
         return None;
     }
-    all.into_iter().find(|e| e.key() == *key).filter(|e| !e.conn.builtin()).map(|e| label(&e.conn))
+    list(s).into_iter().find(|e| e.key() == *key).filter(|e| !e.conn.builtin()).map(|e| label(&e.conn))
 }
 
 /// The connection to `conn`'s server the probes and the folder picker use: the app's own as

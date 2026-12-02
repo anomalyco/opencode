@@ -146,7 +146,7 @@ impl ProjectSwitcherHost for App {
     }
 
     fn read_listed_servers(&mut self, drilled_project: Option<&str>) -> Vec<ListedServer> {
-        let all = crate::servers::registry::list(self);
+        let all = crate::servers::registry::visible(self);
         if all.len() <= 1 || !self.live() {
             return Vec::new();
         }

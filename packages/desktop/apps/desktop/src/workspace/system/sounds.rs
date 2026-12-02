@@ -89,6 +89,9 @@ fn decide<'a>(app: &'a App, ty: &str, data: &serde_json::Value, sid: &str, runni
     let sounds = &app.settings.sounds;
     // A tab on the event's server: the window is checked out on it while it reacts.
     let server = crate::servers::runtime::active(app);
+    if crate::servers::registry::is_hidden(app, server) {
+        return None;
+    }
     let has_tab = |id: &str| app.tabs.iter().any(|t| !t.is_draft() && t.id == id && t.server == *server);
     let silenced = |id: &str| crate::session_menu::preferences::silenced(app, server, id);
     let exec_key = || {

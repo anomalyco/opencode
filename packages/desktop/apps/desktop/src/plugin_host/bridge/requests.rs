@@ -345,11 +345,40 @@ fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, tx: &mut Tx
             });
         }
         Request::Notify(req) => crate::plugin_host::services::notifications::deliver(app, plugin, req),
-        Request::Menu { anchor, menu, done } => {
+        Request::Menu { anchor, mut menu, done } => {
+            // `ServerRowItems` (`packages/app/src/servers/registry/row-items.tsx:24-33`, `opencode#67520`):
+            // plugin server rows (WSL, SSH) also offer Show/Hide in their Settings › Servers row menu.
+            let server_row_key = match &anchor {
+                crate::popup::PopupAnchor::Key(k) => k
+                    .strip_prefix("wsl-row-menu-")
+                    .map(|id| opencode_kit::servers::ServerKey::new(format!("wsl:{id}")))
+                    .or_else(|| k.strip_prefix("ssh-row-menu-").map(|id| opencode_kit::servers::ServerKey::new(format!("ssh:{id}")))),
+                _ => None,
+            };
+            if let Some(ref key) = server_row_key {
+                if crate::servers::registry::is_hidden(app, key) {
+                    menu = menu.item(crate::popup::Item::new("__host:server.show", opencode_i18n::t!("server.menu.show")));
+                } else if crate::servers::registry::can_hide(app, key) {
+                    menu = menu.item(crate::popup::Item::new("__host:server.hide", opencode_i18n::t!("server.menu.hide")));
+                }
+            }
             let done = RefCell::new(Some(done));
-            crate::popup::open(app, menu, anchor, tx, move |_: &mut App, picked: Option<&str>, _: &mut Tx| {
+            crate::popup::open(app, menu, anchor, tx, move |app: &mut App, picked: Option<&str>, tx: &mut Tx| {
+                let forwarded = match (picked, &server_row_key) {
+                    (Some("__host:server.show"), Some(key)) => {
+                        tx.instant();
+                        app.set_server_hidden_tx(key, false, tx);
+                        None
+                    }
+                    (Some("__host:server.hide"), Some(key)) => {
+                        tx.instant();
+                        app.set_server_hidden_tx(key, true, tx);
+                        None
+                    }
+                    (other, _) => other,
+                };
                 if let Some(done) = done.borrow_mut().take() {
-                    done.complete(picked.map_or(Data::Nil, |p| Data::String(p.to_owned())));
+                    done.complete(forwarded.map_or(Data::Nil, |p| Data::String(p.to_owned())));
                 }
             });
         }

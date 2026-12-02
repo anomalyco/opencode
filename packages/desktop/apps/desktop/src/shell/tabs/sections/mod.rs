@@ -137,7 +137,7 @@ pub fn on(s: &App) -> bool {
 
 /// The tabs the list shows (a pinned one is in the pinned area): index and uid.
 pub fn shown(s: &App) -> Vec<(usize, String)> {
-    s.tabs.iter().enumerate().filter(|(_, t)| !crate::tabs::pins::holds(s, t)).map(|(i, t)| (i, t.uid())).collect()
+    s.tabs.iter().enumerate().filter(|(_, t)| s.tab_visible(t) && !crate::tabs::pins::holds(s, t)).map(|(i, t)| (i, t.uid())).collect()
 }
 
 pub fn laid(s: &App) -> Laid {

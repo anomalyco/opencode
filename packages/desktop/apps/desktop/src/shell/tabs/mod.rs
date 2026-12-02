@@ -234,21 +234,35 @@ impl Closed {
     /// Takes the newest closed tab that isn't open again (or `target`'s), dropping stale ones
     /// passed on the way (`takeClosedTab`).
     pub fn take(&mut self, open: &[Tab], target: Option<&str>) -> Option<ClosedTab> {
-        let taken = self.take_entry(open, target)?;
+        self.take_skip(open, target, |_| false)
+    }
+
+    /// `take`, skipping entries matched by `skip` (e.g. tabs on hidden servers) while leaving
+    /// skipped entries in place so unhiding restores them (`packages/app/src/shell/tabs/closed.ts`,
+    /// `opencode#67520`).
+    pub fn take_skip(&mut self, open: &[Tab], target: Option<&str>, skip: impl Fn(&ClosedTab) -> bool) -> Option<ClosedTab> {
+        let taken = self.take_entry(open, target, skip)?;
         self.1.retain(|(id, _)| *id != taken.tab.id);
         Some(taken)
     }
 
-    fn take_entry(&mut self, open: &[Tab], target: Option<&str>) -> Option<ClosedTab> {
+    fn take_entry(&mut self, open: &[Tab], target: Option<&str>, skip: impl Fn(&ClosedTab) -> bool) -> Option<ClosedTab> {
         let is_open = |e: &ClosedTab| open.iter().any(|t| t.kind == e.tab.kind && t.is(&e.tab.server, &e.tab.id));
         if let Some(id) = target {
             let at = self.0.iter().rposition(|e| e.tab.id == id)?;
             return (!is_open(&self.0[at])).then(|| self.0.remove(at));
         }
-        while let Some(e) = self.0.pop() {
-            if !is_open(&e) {
-                return Some(e);
+        let mut i = self.0.len();
+        while i > 0 {
+            i -= 1;
+            if is_open(&self.0[i]) {
+                self.0.remove(i);
+                continue;
             }
+            if skip(&self.0[i]) {
+                continue;
+            }
+            return Some(self.0.remove(i));
         }
         None
     }

@@ -44,6 +44,53 @@ impl App {
         }
     }
 
+    /// Whether `tab` belongs to a visible (non-hidden) server (`tabs.visible`, `opencode#67520`).
+    pub(crate) fn tab_visible(&self, tab: &Tab) -> bool {
+        !crate::servers::registry::is_hidden(self, &tab.server)
+    }
+
+    /// Updates server visibility and immediately leaves any session/draft/preview on a hidden
+    /// server (`packages/app/src/shell/tabs/tabs.tsx:373-398`, `opencode#67520`).
+    pub(crate) fn set_server_hidden_tx(&mut self, key: &opencode_kit::servers::ServerKey, hidden: bool, tx: &mut Tx) {
+        if hidden && !crate::servers::registry::can_hide(self, key) {
+            return;
+        }
+        crate::projects::home::set_hidden(key, hidden);
+        if hidden {
+            self.leave_hidden_server(tx);
+        }
+    }
+
+    /// Leaves any preview, session route, or draft route belonging to a hidden server.
+    pub(crate) fn leave_hidden_server(&mut self, tx: &mut Tx) {
+        if self.previewed_tab().and_then(|uid| self.tab(uid)).is_some_and(|t| !self.tab_visible(t)) {
+            self.clear_preview(tx);
+        }
+        let hidden_route = match &*self.route {
+            Route::Session { server, .. } => crate::servers::registry::is_hidden(self, server),
+            Route::Draft(id) => self.tabs.iter().any(|t| t.is_draft() && t.id == *id && !self.tab_visible(t)),
+            Route::Home | Route::Automations => false,
+        };
+        if hidden_route {
+            let next = self
+                .gestures
+                .home_return_tab
+                .as_deref()
+                .and_then(|uid| self.tabs.iter().find(|t| t.uid() == uid && self.tab_visible(t)).map(Tab::uid))
+                .or_else(|| self.tabs.iter().rev().find(|t| self.tab_visible(t)).map(Tab::uid));
+            match next {
+                Some(uid) => self.select_tab(&uid, tx),
+                None => self.go_home(tx),
+            }
+        }
+        let active = crate::servers::runtime::active(self).clone();
+        if crate::servers::registry::is_hidden(self, &active)
+            && let Some(first) = crate::servers::registry::visible(self).first()
+        {
+            crate::servers::runtime::switch(self, &first.key());
+        }
+    }
+
     /// A dropped tab: it takes its new place, and ⌘1–9 follow the new order.
     pub fn move_tab(&mut self, from: usize, to: usize) {
         if from >= self.tabs.len() || to >= self.tabs.len() {
@@ -51,6 +98,32 @@ impl App {
         }
         let tab = self.tabs.remove(from);
         self.tabs.insert(to, tab);
+        self.save_tabs();
+    }
+
+    /// Reorders `visible_indices` from `from` to `to` while keeping unlisted (e.g. hidden-server)
+    /// tabs at their original slots (`packages/app/src/shell/tabs/tabs.tsx:583-599`, `opencode#67520`).
+    pub fn reorder_visible_tabs(&mut self, visible_indices: &[usize], from: usize, to: usize) {
+        if from >= visible_indices.len() || to >= visible_indices.len() || from == to {
+            return;
+        }
+        if visible_indices.len() == self.tabs.len() {
+            self.move_tab(visible_indices[from], visible_indices[to]);
+            return;
+        }
+        let mut slots = visible_indices.to_vec();
+        slots.sort_unstable();
+        let mut ordered: Vec<Tab> = visible_indices.iter().filter_map(|&i| self.tabs.get(i).cloned()).collect();
+        if ordered.len() != visible_indices.len() {
+            return;
+        }
+        let moved = ordered.remove(from);
+        ordered.insert(to, moved);
+        for (slot, tab) in slots.into_iter().zip(ordered) {
+            if let Some(dest) = self.tabs.get_mut(slot) {
+                *dest = tab;
+            }
+        }
         self.save_tabs();
     }
 
@@ -118,7 +191,7 @@ impl App {
         }
         if self.route == Route::Home && !self.settings_open() {
             if let Some(uid) = self.gestures.home_return_tab.take()
-                && self.tabs.iter().any(|tab| tab.uid() == uid)
+                && self.tabs.iter().any(|tab| tab.uid() == uid && self.tab_visible(tab))
             {
                 self.select_tab(&uid, tx);
             }
@@ -377,7 +450,12 @@ impl App {
             }
         }
         if shown {
-            match next_visible.or_else(|| self.tabs.get(i).or_else(|| self.tabs.get(i.wrapping_sub(1))).map(Tab::uid)) {
+            let fallback_next = self.tabs[i..]
+                .iter()
+                .find(|t| self.tab_visible(t))
+                .or_else(|| self.tabs[..i].iter().rev().find(|t| self.tab_visible(t)))
+                .map(Tab::uid);
+            match next_visible.or(fallback_next) {
                 Some(next) => self.select_tab(&next, tx),
                 None => {
                     self.close_picker(false);
@@ -416,7 +494,9 @@ impl App {
     /// Reopens closed tab `target` (or the newest), at its old index or, with `append`, at the
     /// end as "Recently closed" does (`reopenClosedTab`).
     pub(crate) fn reopen_closed(&mut self, target: Option<&str>, append: bool, tx: &mut Tx) {
-        let Some(entry) = self.gestures.closed.take(&self.tabs, target) else { return };
+        let visible: std::collections::BTreeSet<_> = crate::servers::registry::visible(self).into_iter().map(|e| e.key()).collect();
+        let hidden = crate::projects::home::hidden();
+        let Some(entry) = self.gestures.closed.take_skip(&self.tabs, target, |e| hidden.contains(&e.tab.server) && !visible.contains(&e.tab.server)) else { return };
         let at = if append { self.tabs.len() } else { entry.index.min(self.tabs.len()) };
         let (id, uid, draft) = (entry.tab.id.clone(), entry.tab.uid(), entry.tab.is_draft());
         crate::servers::runtime::switch(self, &entry.tab.server);
@@ -499,7 +579,7 @@ impl App {
                 let shown_uids: Vec<String> = match crate::tabs::auto_groups::groups(self) {
                     Some(groups) => groups.iter().flat_map(|g| g.tabs.iter().copied()).map(|i| self.tabs[i].uid()).collect(),
                     None => crate::tabs::sections::visible_uids(self).unwrap_or_else(|| {
-                        (0..self.tabs.len()).filter(|&i| !crate::tabs::pins::holds(self, &self.tabs[i])).map(|i| self.tabs[i].uid()).collect()
+                        (0..self.tabs.len()).filter(|&i| self.tab_visible(&self.tabs[i]) && !crate::tabs::pins::holds(self, &self.tabs[i])).map(|i| self.tabs[i].uid()).collect()
                     }),
                 };
                 for uid in shown_uids {
@@ -516,7 +596,7 @@ impl App {
         if let Some(order) = crate::tabs::sections::visible_uids(self) {
             return order;
         }
-        self.tabs.iter().map(Tab::uid).collect()
+        self.tabs.iter().filter(|t| self.tab_visible(t)).map(Tab::uid).collect()
     }
 
     /// The tab, or inbox row, the open page belongs to.

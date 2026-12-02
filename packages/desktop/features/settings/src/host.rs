@@ -523,8 +523,8 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
         let _ = key;
         false
     }
-    fn set_server_hidden(&mut self, key: &ServerKey, hidden: bool) {
-        let _ = (key, hidden);
+    fn set_server_hidden(&mut self, key: &ServerKey, hidden: bool, tx: &mut Tx) {
+        let _ = (key, hidden, tx);
     }
     fn server_add_menu_items(&self) -> Vec<(String, String)> {
         Vec::new()

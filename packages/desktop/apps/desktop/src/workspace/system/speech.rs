@@ -471,6 +471,9 @@ fn open_root(app: &App) -> Option<String> {
 }
 
 fn hear(app: &App, ty: &str, data: &Value, sid: &str) -> Option<Heard> {
+    if crate::servers::registry::is_hidden(app, crate::servers::runtime::active(app)) {
+        return None;
+    }
     let open = open_root(app).is_some_and(|r| r == sid);
     let session = sid.to_owned();
     let has_tab = || app.tabs.iter().any(|t| t.id == sid || t.id == app.root_of(sid));

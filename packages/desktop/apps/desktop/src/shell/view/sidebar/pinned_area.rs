@@ -80,7 +80,7 @@ pub(crate) fn side_tabs(s: &App, p: &Pal) -> El {
     }
     let rest: Vec<usize> = match groups {
         Some(_) => vec![],
-        None => s.tabs.iter().enumerate().filter(|(_, t)| !pins::holds(s, t)).map(|(i, _)| i).collect(),
+        None => s.tabs.iter().enumerate().filter(|(_, t)| s.tab_visible(t) && !pins::holds(s, t)).map(|(i, _)| i).collect(),
     };
     let mut content = col().key("consolidated-content").w_full().children(area);
     if let Some(groups) = groups {
@@ -105,8 +105,8 @@ pub(crate) fn side_tabs(s: &App, p: &Pal) -> El {
 
 /// Vertical `PinnedArea` for side tabs (`divider = true`) and Consolidated List (`divider = false`).
 pub(crate) fn vertical(s: &App, p: &Pal, divider: bool) -> Option<El> {
-    let doc = &pins::state(s).doc;
-    if doc.items.is_empty() {
+    let items = pins::visible_items(s);
+    if items.is_empty() {
         return None;
     }
     let nav_order = s.nav_order();
@@ -121,13 +121,13 @@ pub(crate) fn vertical(s: &App, p: &Pal, divider: bool) -> Option<El> {
     if !divider {
         area = area.pb(16.0);
     }
-    for item in &doc.items {
+    for item in &items {
         area = match item {
             PinItem::Session(r) => area.child(vertical_session(s, p, r, &nav_order, show_hints)),
             PinItem::Group(g) => area.child(vertical_group(s, p, g, &nav_order, show_hints)),
         };
     }
-    let has_unpinned = s.tabs.iter().any(|t| !pins::holds(s, t));
+    let has_unpinned = s.tabs.iter().any(|t| s.tab_visible(t) && !pins::holds(s, t));
     if divider && has_unpinned {
         area = area.child(el().key("pinned-divider").mx(8.0).my(12.0).h(1.0).fill(p.border_muted).a11y_hidden());
     }
@@ -140,8 +140,8 @@ pub(crate) fn horizontal(s: &App, p: &Pal) -> Option<El> {
     if !s.settings.navigation_prototype() {
         return None;
     }
-    let doc = &pins::state(s).doc;
-    if doc.items.is_empty() {
+    let items = pins::visible_items(s);
+    if items.is_empty() {
         return None;
     }
     let nav_order = s.nav_order();
@@ -154,7 +154,7 @@ pub(crate) fn horizontal(s: &App, p: &Pal) -> Option<El> {
         .gap(4.0)
         .center_y()
         .child(sep("pinned-sep-start"));
-    for item in &doc.items {
+    for item in &items {
         bar = match item {
             PinItem::Session(r) => bar.child(horizontal_session(s, p, r, &nav_order, show_hints)),
             PinItem::Group(g) => bar.child(horizontal_group(s, p, g, &nav_order, show_hints)),

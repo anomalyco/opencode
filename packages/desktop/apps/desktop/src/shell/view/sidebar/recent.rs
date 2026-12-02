@@ -30,6 +30,9 @@ pub(crate) const VISIBLE: usize = 30;
 /// whether Show more has more to show.
 fn partition(s: &App) -> (Vec<&SessionInfo>, Vec<&SessionInfo>, bool) {
     let here = crate::servers::runtime::active(s);
+    if crate::servers::registry::is_hidden(s, here) {
+        return (Vec::new(), Vec::new(), false);
+    }
     let st = &s.project_state.recent;
     let shown = |i: &&SessionInfo| !preferences::hidden(here, &i.id);
     let pinned: Vec<&SessionInfo> = st
@@ -153,7 +156,7 @@ fn consolidated_groups(s: &App) -> (Vec<ViewGroup<&SessionInfo>>, bool) {
             }
         }
     }
-    let servers: Vec<(String, String)> = crate::servers::registry::list(s)
+    let servers: Vec<(String, String)> = crate::servers::registry::visible(s)
         .into_iter()
         .map(|e| (e.key().as_str().to_owned(), crate::servers::registry::label(&e.conn)))
         .collect();

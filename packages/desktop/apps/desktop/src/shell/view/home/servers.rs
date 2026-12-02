@@ -267,7 +267,7 @@ fn open_menu(s: &mut App, key: &ServerKey, tx: &mut Tx) {
         ServerConn::Http { http, .. } => Some(http.url.clone()),
         _ => None,
     };
-    let can_hide = v.conn.builtin() && s.kernel.slots.get(&crate::projects::HOME_STATE).servers.len() > 1;
+    let can_hide = crate::servers::registry::can_hide(s, key);
     let mut menu = Menu::new(t!("settings.section.server"))
         .min_width(160.0)
         .align(Align::End)
@@ -275,7 +275,7 @@ fn open_menu(s: &mut App, key: &ServerKey, tx: &mut Tx) {
         .group(t!("settings.section.server"))
         .item(Item::new("edit", t!("dialog.server.menu.edit")).enabled(http.is_some()));
     if can_hide {
-        menu = menu.item(Item::new("hide", t!("dialog.server.menu.hide")));
+        menu = menu.item(Item::new("hide", t!("server.menu.hide")));
     }
     if http.is_some() {
         menu = menu.separator().item(Item::new("remove", t!("dialog.server.menu.remove")));
@@ -286,7 +286,7 @@ fn open_menu(s: &mut App, key: &ServerKey, tx: &mut Tx) {
         (Some("edit"), Some(url)) => crate::servers::dialog::open(s, Some(url), tx),
         (Some("hide"), _) => {
             tx.instant();
-            home_state::set_hidden(&key, true);
+            s.set_server_hidden_tx(&key, true, tx);
         }
         (Some("remove"), Some(url)) => {
             tx.instant();

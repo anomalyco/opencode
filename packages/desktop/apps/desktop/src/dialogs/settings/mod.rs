@@ -551,19 +551,15 @@ impl SettingsHost for App {
     }
 
     fn server_is_hidden(&self, key: &ServerKey) -> bool {
-        crate::projects::home::hidden().contains(key) && !crate::servers::registry::visible(self).iter().any(|e| e.key() == *key)
+        crate::servers::registry::is_hidden(self, key)
     }
 
     fn server_can_hide(&self, key: &ServerKey) -> bool {
-        let visible = crate::servers::registry::visible(self);
-        visible.len() > 1 && crate::servers::registry::list(self).iter().any(|e| e.key() == *key && e.conn.builtin())
+        crate::servers::registry::can_hide(self, key)
     }
 
-    fn set_server_hidden(&mut self, key: &ServerKey, hidden: bool) {
-        if hidden && crate::servers::registry::visible(self).iter().all(|e| e.key() == *key) {
-            return;
-        }
-        crate::projects::home::set_hidden(key, hidden);
+    fn set_server_hidden(&mut self, key: &ServerKey, hidden: bool, tx: &mut Tx) {
+        self.set_server_hidden_tx(key, hidden, tx);
     }
 
     fn server_add_menu_items(&self) -> Vec<(String, String)> {

@@ -75,7 +75,7 @@ pub fn on(s: &App) -> bool {
 }
 
 pub fn servers(s: &App) -> usize {
-    crate::servers::registry::list(s).len()
+    crate::servers::registry::visible(s).len()
 }
 
 pub fn effective_mode(s: &App) -> Mode {
@@ -141,9 +141,15 @@ fn folder_name(dir: &str) -> String {
 }
 
 pub fn groups(s: &App, items: &[Meta]) -> Option<Vec<Group>> {
-    let known: Vec<String> = crate::servers::registry::list(s).iter().map(|e| e.key().as_str().to_owned()).collect();
+    let known: Vec<String> = crate::servers::registry::visible(s).iter().map(|e| e.key().as_str().to_owned()).collect();
     let st = state(s);
-    model::build(items, &st.doc, known.len(), &known, &st.filter.text, opencode_i18n::t!("sidebar.view.other"))
+    let mut built = model::build(items, &st.doc, known.len(), &known, &st.filter.text, opencode_i18n::t!("sidebar.view.other"))?;
+    for g in &mut built {
+        g.all.retain(|&i| s.tabs.get(i).is_some_and(|t| s.tab_visible(t)));
+        g.visible.retain(|&i| s.tabs.get(i).is_some_and(|t| s.tab_visible(t)));
+    }
+    built.retain(|g| !g.all.is_empty());
+    Some(built)
 }
 
 /// Visible tab UIDs in exact visual grouped order (for `nav_order()`, ⌘1–9, and `#63089` hints).
@@ -199,8 +205,8 @@ fn has_unremembered_auto_group(s: &App) -> bool {
     };
     match mode {
         Mode::None => false,
-        Mode::Server => s.tabs.iter().any(|t| !known("server:", t.server.as_str())),
-        Mode::Project => s.tabs.iter().any(|t| !known("project:", project_seed(s, t))),
+        Mode::Server => s.tabs.iter().any(|t| s.tab_visible(t) && !known("server:", t.server.as_str())),
+        Mode::Project => s.tabs.iter().any(|t| s.tab_visible(t) && !known("project:", project_seed(s, t))),
     }
 }
 
@@ -340,7 +346,7 @@ fn unnamed(n: usize) -> String {
 }
 
 pub fn create(s: &mut App, seed: Option<&str>) {
-    let uid = seed.map(str::to_owned).or_else(|| s.current_tab()).or_else(|| s.tabs.first().map(Tab::uid));
+    let uid = seed.map(str::to_owned).or_else(|| s.current_tab()).or_else(|| s.tabs.iter().find(|t| s.tab_visible(t)).map(Tab::uid));
     let Some(key) = uid.and_then(|uid| s.tab(&uid).map(tab_key)) else { return };
     let id = crate::windows::store::new_id();
     update(s, |d| {

@@ -104,7 +104,9 @@ impl NotificationsHost for App {
     }
 
     fn is_session_silenced(&self, session_id: &str) -> bool {
-        crate::session_menu::preferences::silenced(self, crate::servers::runtime::active(self), session_id)
+        let server = crate::servers::runtime::active(self);
+        crate::servers::registry::is_hidden(self, server)
+            || crate::session_menu::preferences::silenced(self, server, session_id)
     }
 
     fn auto_accepts_permission(&self, session_id: &str) -> bool {

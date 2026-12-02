@@ -156,12 +156,12 @@ fn grouped(s: &App, collapse: bool) -> Option<Vec<Group>> {
         return None;
     }
     // Counted only where it decides something: listing the servers is not free.
-    let servers = if grouping == TabGrouping::Server { crate::servers::registry::list(s).len() } else { 0 };
+    let servers = if grouping == TabGrouping::Server { crate::servers::registry::visible(s).len() } else { 0 };
     let items: Vec<Item> = s
         .tabs
         .iter()
         .enumerate()
-        .filter(|(_, t)| !pins::holds(s, t))
+        .filter(|(_, t)| s.tab_visible(t) && !pins::holds(s, t))
         .map(|(index, t)| Item { index, server: &t.server, project: project_of(s, t).map(|p| p.id.as_str()) })
         .collect();
     if !collapse {

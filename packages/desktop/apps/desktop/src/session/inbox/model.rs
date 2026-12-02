@@ -133,18 +133,19 @@ impl App {
     /// A server that refused our credentials lists nothing until it signs in again.
     pub fn inbox_entries(&self) -> Vec<Entry<'_>> {
         let here = crate::servers::runtime::active(self);
-        let mut list: Vec<Entry<'_>> = self.sessions.iter().filter(|s| s.parent.is_none()).map(|s| self.inbox_entry(here, s)).collect();
-        // The session list leaves archived sessions out: the newest of them, read on their own.
-        list.extend(self.inbox_archived().iter().filter(|a| self.session(&a.id).is_none()).map(|a| self.inbox_entry(here, a)));
+        let mut list: Vec<Entry<'_>> = if crate::servers::registry::is_hidden(self, here) {
+            Vec::new()
+        } else {
+            let mut l: Vec<_> = self.sessions.iter().filter(|s| s.parent.is_none()).map(|s| self.inbox_entry(here, s)).collect();
+            l.extend(self.inbox_archived().iter().filter(|a| self.session(&a.id).is_none()).map(|a| self.inbox_entry(here, a)));
+            l
+        };
         let listed = crate::servers::runtime::listed();
-        let shown = |key: &ServerKey| key != here && listed.iter().any(|l| l.key == *key && !l.signed_out);
+        let shown = |key: &ServerKey| key != here && !crate::servers::registry::is_hidden(self, key) && listed.iter().any(|l| l.key == *key && !l.signed_out);
         list.extend(self.sidebar_inbox.servers.iter().filter(|(key, _)| shown(key)).flat_map(|(server, rows)| {
             rows.iter().map(move |r| Entry { server, session: &r.session, active_ms: r.session.updated, status: r.status, since: r.since, project: r.project.as_ref(), worktree: r.worktree, branch: r.branch.as_deref() })
         }));
-        // Rows whose times tie stand in the servers' listed order, whichever server the window
-        // works against (`inbox-model.ts:164-166`, `:228`: each connection's sessions in
-        // `servers.visible`'s order, then a stable sort by time): a step from one server's row to
-        // another's doesn't reorder the rows under it.
+        // Ties follow listed server order (`inbox-model.ts:164-166`, `:228`, `opencode#67520`).
         let place = |e: &Entry<'_>| listed.iter().position(|l| l.key == *e.server).unwrap_or(usize::MAX);
         list.sort_by_key(|e| (std::cmp::Reverse(e.active_ms), place(e)));
         list

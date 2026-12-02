@@ -50,7 +50,7 @@ impl NarrowHost for App {
     }
 
     fn tab_count(&self) -> usize {
-        self.tabs.len()
+        self.tabs.iter().filter(|t| self.tab_visible(t)).count()
     }
 
     fn narrow_tab(&self, uid: &str) -> Option<NarrowTab> {
@@ -58,7 +58,7 @@ impl NarrowHost for App {
     }
 
     fn narrow_tabs(&self) -> Vec<NarrowTab> {
-        self.tabs.iter().map(|t| make_narrow_tab(self, t)).collect()
+        self.tabs.iter().filter(|t| self.tab_visible(t)).map(|t| make_narrow_tab(self, t)).collect()
     }
 
     fn tab_avatar(&self, p: &Pal, uid: &str) -> El {

@@ -89,7 +89,7 @@ pub fn toggle(s: &mut App, tx: &mut Tx) {
     s.close_settings();
     if *s.route == Route::Automations {
         if let Some(uid) = s.gestures.home_return_tab.take()
-            && s.tabs.iter().any(|tab| tab.uid() == uid)
+            && s.tabs.iter().any(|tab| tab.uid() == uid && s.tab_visible(tab))
         {
             s.select_tab(&uid, tx);
             return;

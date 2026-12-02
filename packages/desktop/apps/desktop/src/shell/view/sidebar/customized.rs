@@ -38,6 +38,9 @@ fn gather(s: &App, show_subagents: bool) -> (Vec<Row>, Vec<Item<'_>>) {
     let mut rows = vec![];
     let mut items = vec![];
     for (order, t) in s.tabs.iter().enumerate() {
+        if !s.tab_visible(t) {
+            continue;
+        }
         let uid = t.uid();
         let face = crate::view::tab_strip::face(s, t);
         let session = (t.server == here && !t.is_draft()).then(|| s.session(&t.id)).flatten();
@@ -151,7 +154,7 @@ fn anchor(rows: &[Row], by_key: &HashMap<&str, usize>, mut i: usize) -> (usize, 
 /// The Customize list in the sidebar's list slot.
 pub(crate) fn customized(s: &App, p: &Pal) -> El {
     let st = &s.project_state.customize;
-    let servers = crate::servers::registry::list(s);
+    let servers = crate::servers::registry::visible(s);
     // The server groupings only separate anything with a second server; the saved choice
     // returns with it.
     let grouping = if servers.len() > 1 || !st.grouping.by_server() { st.grouping } else { Grouping::Project };

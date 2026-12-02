@@ -47,6 +47,7 @@ fn menu(s: &App, query: &str) -> Menu {
         .gestures
         .closed
         .list(&s.tabs)
+        .filter(|e| !crate::servers::registry::is_hidden(s, &e.tab.server))
         .filter(|e| e.prompted)
         .filter(|e| matches(s.session(&e.tab.id).map_or(e.tab.title.as_str(), |i| i.title.as_str())))
         .take(LIMIT)
@@ -60,11 +61,15 @@ fn menu(s: &App, query: &str) -> Menu {
             row("closed", &e.tab.id, title, dir)
         })
         .collect();
-    let mut recent: Vec<_> = s
-        .sessions
-        .iter()
-        .filter(|i| i.parent.is_none() && !s.tabs.iter().any(|t| t.id == i.id) && !entries.iter().any(|e| e.tab.id == i.id) && matches(&i.title))
-        .collect();
+    let active_hidden = crate::servers::registry::is_hidden(s, crate::servers::runtime::active(s));
+    let mut recent: Vec<_> = if active_hidden {
+        Vec::new()
+    } else {
+        s.sessions
+            .iter()
+            .filter(|i| i.parent.is_none() && !s.tabs.iter().any(|t| t.id == i.id) && !entries.iter().any(|e| e.tab.id == i.id) && matches(&i.title))
+            .collect()
+    };
     // Newest first (`compareSessionTime`), using clamped recency (`recent_page.active_ms`).
     recent.sort_by(|a, b| s.recent_page.active_ms(b).cmp(&s.recent_page.active_ms(a)).then_with(|| a.id.cmp(&b.id)));
     let recent: Vec<Item> = recent.into_iter().take(LIMIT - closed.len()).map(|i| row("recent", &i.id, &i.title, &i.directory)).collect();

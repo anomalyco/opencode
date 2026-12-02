@@ -247,20 +247,34 @@ fn card(p: &Pal, rows: Vec<El>) -> El {
     )
 }
 
+fn hidden_badge(p: &Pal) -> El {
+    // `packages/app/src/settings/servers/servers.tsx:140-143` (`opencode#67520`):
+    // `rounded-[3px] border border-v2-border-border-base px-1 py-0.5 text-[9px] leading-none text-v2-text-text-muted`.
+    row()
+        .key("settings-server-hidden-badge")
+        .px(4.0)
+        .py(2.0)
+        .radius(3.0)
+        .border(1.0, p.border)
+        .child(text(t!("settings.servers.hidden")).font(rune::TextStyle::new(9.0, 440.0).lh(9.0)).color(p.muted))
+}
+
 fn connection_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, server: &Server, shell_menu: bool) -> El {
     let shell_key = shell_menu.then(|| server.key.clone());
+    let hidden = s.server_is_hidden(&server.key);
     match &server.kind {
         Kind::Plugin(rec) => {
             let drawn = s.plugin_server_row(p, server.key.as_str()).unwrap_or_else(|| text(rec.name.clone()).font(BODY_MED.lh(16.0)).color(p.text));
+            let drawn = if hidden { drawn.opacity(0.6) } else { drawn };
             col().key(format!("settings-server-row-{}", server.key)).w_full().py(20.0).child(drawn)
         }
         Kind::Http(http) => {
             let key = ServerConn::http_server(&http.url).map_or_else(|| ServerKey::new(&http.url), |c| c.key());
             let health = s.server_health(&key);
             let open = s.popup().open_at(&format!("settings-server-menu-{}", http.url));
-            col().key(format!("settings-server-row-{}", server.key)).w_full().py(20.0).child(http_row_with::<H>(p, http, health.as_ref(), shell_key, open))
+            col().key(format!("settings-server-row-{}", server.key)).w_full().py(20.0).child(http_row_with::<H>(p, http, health.as_ref(), shell_key, open, hidden))
         }
-        Kind::Own { .. } => own_row::<H>(s, p, server, shell_key),
+        Kind::Own { .. } => own_row::<H>(s, p, server, shell_key, hidden),
     }
 }
 
@@ -291,11 +305,11 @@ fn handle_own_menu_pick(s: &mut dyn SettingsHost, server_key: &ServerKey, shell_
         Some(p) if handle_shell_pick(s, p, shell_key, opts, tx) => {}
         Some("show") => {
             tx.instant();
-            s.set_server_hidden(server_key, false);
+            s.set_server_hidden(server_key, false, tx);
         }
         Some("hide") => {
             tx.instant();
-            s.set_server_hidden(server_key, true);
+            s.set_server_hidden(server_key, true, tx);
         }
         Some("sign-out") => s.page_sign_out(),
         _ => {}
@@ -317,15 +331,15 @@ fn build_own_menu(s: &dyn SettingsHost, server_key: &ServerKey, shell_key: Optio
         Vec::new()
     };
     if s.server_is_hidden(server_key) {
-        menu = menu.item(Item::new("show", t!("dialog.server.menu.show")));
+        menu = menu.item(Item::new("show", t!("server.menu.show")));
     } else if s.server_can_hide(server_key) {
-        menu = menu.item(Item::new("hide", t!("dialog.server.menu.hide")));
+        menu = menu.item(Item::new("hide", t!("server.menu.hide")));
     }
     let menu = if s.can_page_sign_out() { menu.separator().item(Item::new("sign-out", t!("rune.web.signOut"))) } else { menu };
     (menu, opts)
 }
 
-fn own_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, server: &Server, shell_key: Option<ServerKey>) -> El {
+fn own_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, server: &Server, shell_key: Option<ServerKey>, hidden: bool) -> El {
     let url = server.address();
     let server_key = server.key.clone();
     let open = s.popup().open_at("settings-server-menu");
@@ -364,8 +378,8 @@ fn own_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, server: &Serve
         .py(20.0)
         .gap(16.0)
         .center_y()
-        .child(
-            row()
+        .child({
+            let lead = row()
                 .grow(1.0)
                 .shrink()
                 .min_w(0.0)
@@ -378,10 +392,18 @@ fn own_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, server: &Serve
                         .shrink()
                         .min_w(0.0)
                         .gap(6.0)
-                        .child(text(server.name.clone()).font(BODY_MED.lh(16.0)).color(p.text).truncate())
+                        .child(
+                            row()
+                                .gap(6.0)
+                                .center_y()
+                                .min_w(0.0)
+                                .child(text(server.name.clone()).font(BODY_MED.lh(16.0)).color(p.text).truncate().shrink().min_w(0.0))
+                                .children(hidden.then(|| hidden_badge(p))),
+                        )
                         .children((!url.is_empty()).then(|| text(url).font(META).color(p.muted).truncate())),
-                ),
-        )
+                );
+            if hidden { lead.opacity(0.6) } else { lead }
+        })
         .child(dots)
 }
 
@@ -400,9 +422,9 @@ fn build_http_menu(s: &dyn SettingsHost, server_key: &ServerKey, url: &str, shel
         Vec::new()
     };
     if s.server_is_hidden(server_key) {
-        menu = menu.item(Item::new("show", t!("dialog.server.menu.show")));
+        menu = menu.item(Item::new("show", t!("server.menu.show")));
     } else if s.server_can_hide(server_key) {
-        menu = menu.item(Item::new("hide", t!("dialog.server.menu.hide")));
+        menu = menu.item(Item::new("hide", t!("server.menu.hide")));
     }
     menu = menu.separator().item(Item::new("remove", t!("dialog.server.menu.remove")));
     let menu = if s.is_page_server(url) { menu.separator().item(Item::new("sign-out", t!("rune.web.signOut"))) } else { menu };
@@ -414,11 +436,11 @@ fn handle_http_menu_pick(s: &mut dyn SettingsHost, server_key: &ServerKey, url: 
         Some(p) if handle_shell_pick(s, p, shell_key, opts, tx) => {}
         Some("show") => {
             tx.instant();
-            s.set_server_hidden(server_key, false);
+            s.set_server_hidden(server_key, false, tx);
         }
         Some("hide") => {
             tx.instant();
-            s.set_server_hidden(server_key, true);
+            s.set_server_hidden(server_key, true, tx);
         }
         Some("sign-out") => s.page_sign_out(),
         Some("edit") => s.open_server_dialog(Some(url), tx),
@@ -437,11 +459,11 @@ fn open_edit_http(s: &mut dyn SettingsHost, url: &str, tx: &mut Tx) {
 /// A server added by address (`ServerConnectionRow`'s own row), inside its card's padding.
 #[allow(deprecated)]
 pub fn http_row<H: SettingsHost + PopupHost + 'static>(p: &Pal, server: &HttpServer, health: Option<&Health>) -> El {
-    http_row_with::<H>(p, server, health, None, false)
+    http_row_with::<H>(p, server, health, None, false, false)
 }
 
 #[allow(deprecated)]
-fn http_row_with<H: SettingsHost + PopupHost + 'static>(p: &Pal, server: &HttpServer, health: Option<&Health>, shell_key: Option<ServerKey>, open: bool) -> El {
+fn http_row_with<H: SettingsHost + PopupHost + 'static>(p: &Pal, server: &HttpServer, health: Option<&Health>, shell_key: Option<ServerKey>, open: bool, hidden: bool) -> El {
     let anchor = format!("settings-server-menu-{}", server.url);
     let url = server.url.clone();
     let server_key = ServerConn::http_server(&server.url).map_or_else(|| ServerKey::new(&server.url), |c| c.key());
@@ -487,8 +509,8 @@ fn http_row_with<H: SettingsHost + PopupHost + 'static>(p: &Pal, server: &HttpSe
         .w_full()
         .gap(16.0)
         .center_y()
-        .child(
-            row()
+        .child({
+            let lead = row()
                 .grow(1.0)
                 .shrink()
                 .min_w(0.0)
@@ -501,10 +523,18 @@ fn http_row_with<H: SettingsHost + PopupHost + 'static>(p: &Pal, server: &HttpSe
                         .shrink()
                         .min_w(0.0)
                         .gap(6.0)
-                        .child(text(server.label()).font(BODY_MED.lh(16.0)).color(p.text).truncate())
+                        .child(
+                            row()
+                                .gap(6.0)
+                                .center_y()
+                                .min_w(0.0)
+                                .child(text(server.label()).font(BODY_MED.lh(16.0)).color(p.text).truncate().shrink().min_w(0.0))
+                                .children(hidden.then(|| hidden_badge(p))),
+                        )
                         .child(text(server.url.clone()).font(META).color(p.muted).truncate()),
-                ),
-        )
+                );
+            if hidden { lead.opacity(0.6) } else { lead }
+        })
         .child(row().gap(8.0).center_y().children(authenticate).child(dots))
 }
 
