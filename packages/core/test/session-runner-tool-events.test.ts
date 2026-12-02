@@ -21,7 +21,7 @@ import { Model } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath, RelativePath } from "@opencode/core/schema"
 import { Snapshot } from "@opencode/core/snapshot"
-import { createLLMEventPublisher } from "@opencode/core/session/runner/publish-llm-event"
+import { createStreamEventPublisher } from "@opencode/core/session/runner/publish-stream-event"
 import { SessionUsage } from "@opencode/core/session/usage"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { it, testEffect } from "./lib/effect"
@@ -58,7 +58,7 @@ const capture = (
   }
   return {
     published,
-    publisher: createLLMEventPublisher(bus, {
+    publisher: createStreamEventPublisher(bus, {
       sessionID,
       agent: Agent.ID.make("build"),
       model: {
@@ -158,7 +158,7 @@ testEffect(
       .insert(SessionTable)
       .values({ id: sessionID, project_id: Project.ID.global, slug: "publish", directory: "/project", version: "test" })
       .run()
-    const publisher = createLLMEventPublisher(
+    const publisher = createStreamEventPublisher(
       {
         publish: (definition, data, options) =>
           (definition.type === SessionEvent.Tool.Success.type ? Deferred.succeed(queued, undefined) : Effect.void).pipe(

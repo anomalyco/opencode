@@ -103,7 +103,7 @@ const hostedContent = (result: ToolResultValue): NonEmptyContent => {
  * order: each publishing fiber is sequential, so per-source order holds by construction,
  * and consumers fold by id/ordinal rather than global position.
  */
-export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, input: Input) => {
+export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, input: Input) => {
   const deltaBatchInterval = 100
   type ToolState = {
     readonly name: string
