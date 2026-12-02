@@ -24,5 +24,13 @@ export default {
   "copy.error": "Could not copy pairing details. Try again.",
   error: "Could not update pairing details. Try again.",
   expires: "Expires in {{time}}",
-  refresh: "Refresh code",
+  refresh: "Refresh",
+  edit: "Edit",
+  "address.label": "Pairing address",
+  "address.placeholder": "https://computer.tailnet.ts.net",
+  "address.hint":
+    "An HTTPS address that already reaches this computer, such as Tailscale Serve or a reverse proxy. Leave it empty to use remote access.",
+  "address.invalid": "Enter an HTTPS address without a user name, password, query, or fragment.",
+  "address.save": "Save",
+  "address.use": "Use an address",
 }
