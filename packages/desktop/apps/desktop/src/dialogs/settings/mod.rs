@@ -618,6 +618,25 @@ impl SettingsHost for App {
         }
     }
 
+    fn on_settings_changed(&mut self) {
+        crate::background_notice::sync_keep_running(self.settings.keep_service_running);
+        if !self.window.id.is_empty() {
+            crate::windows::sync_settings(&self.window.id, &self.settings);
+        }
+    }
+
+    fn is_settings_window(&self) -> bool {
+        self.window.is_settings()
+    }
+
+    fn can_pop_out_settings(&self) -> bool {
+        App::can_pop_out_settings(self)
+    }
+
+    fn pop_out_settings(&mut self, tx: &mut Tx) -> bool {
+        App::pop_out_settings(self, tx)
+    }
+
     fn open_external(&mut self, url: &str, tx: &mut Tx) {
         let trimmed = url.trim();
         let is_http = trimmed.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("http://"))

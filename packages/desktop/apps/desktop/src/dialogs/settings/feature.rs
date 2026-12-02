@@ -42,7 +42,6 @@ impl App {
 
     pub(crate) fn change_settings(&mut self, f: impl FnOnce(&mut Settings)) {
         change_settings(self, f);
-        crate::background_notice::sync_keep_running(self.settings.keep_service_running);
     }
 
     pub fn set_show_agent(&mut self, on: bool) {
@@ -87,6 +86,60 @@ impl App {
         if self.persists() {
             crate::tabs::save_zoom(*self.zoom);
         }
+        if !self.window.id.is_empty() {
+            crate::windows::sync_zoom(&self.window.id, *self.zoom);
+        }
+    }
+
+    /// Whether Settings can be popped out into its own window from this window (`opencode#67759`).
+    pub fn can_pop_out_settings(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            !self.window.is_settings() && self.persists() && !self.window.id.is_empty()
+        }
+    }
+
+    /// Opens (or focuses and navigates) Settings in a dedicated window and closes inline Settings
+    /// here if it was open (`surface.popOut()`, `opencode#67759`).
+    pub fn pop_out_settings(&mut self, tx: &mut Tx) -> bool {
+        if !self.can_pop_out_settings() {
+            return false;
+        }
+        let was_open = self.settings_open();
+        let (page, server) = if was_open {
+            let pages = self.kernel.slots.get(&SETTINGS_PAGES);
+            (pages.page.clone(), pages.server.key.clone())
+        } else {
+            (pages::Page::General, crate::servers::runtime::desired(self))
+        };
+        let opened = crate::windows::open_settings_window(self, page, server);
+        if opened && was_open {
+            tx.instant();
+            self.close_settings();
+            if self.has_composer() && crate::auto_focus_composer(tx) {
+                self.composer.focused = true;
+            } else {
+                tx.blur();
+            }
+        }
+        opened
+    }
+
+    /// Initializes a freshly opened dedicated Settings window at `(page, server)`.
+    pub(crate) fn open_settings_window_target(&mut self, page: pages::Page, server: opencode_kit::servers::ServerKey) {
+        self.kernel.slots.get_mut(&SETTINGS_PAGES).server.key = server;
+        self.open_settings_at(page);
+    }
+
+    /// Navigates an already-open dedicated Settings window to `(page, server)`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn navigate_settings_window(&mut self, page: pages::Page, server: opencode_kit::servers::ServerKey, tx: &mut Tx) {
+        self.kernel.slots.get_mut(&SETTINGS_PAGES).server.key = server;
+        self.open_settings_page(page, tx);
     }
 
     pub fn show_settings_page(&mut self, page: pages::Page) {
@@ -129,6 +182,17 @@ impl Feature<App> for SettingsFeature {
                 |s, tx| s.toggle_settings(tx),
             )
             .bind_id(Bind::Settings.id()),
+        );
+        builder.add_command(
+            CommandEntry::<App>::from_key(
+                "settings.openWindow",
+                opencode_i18n::key!("command.settings.openWindow"),
+                crate::commands::order::SETTINGS_WINDOW,
+                |s, tx| {
+                    s.pop_out_settings(tx);
+                },
+            )
+            .when(|s: &App| s.can_pop_out_settings()),
         );
         // Flips Text rendering from the palette, to compare renderers on the same screen.
         builder.add_command(CommandEntry::<App>::from_key(

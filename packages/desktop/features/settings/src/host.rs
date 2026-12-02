@@ -567,6 +567,21 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     fn on_toggle_settings_opened(&mut self, tx: &mut Tx) {
         let _ = tx;
     }
+    /// Invoked after persisted settings change so sibling windows can sync live (`opencode#67759`).
+    fn on_settings_changed(&mut self) {}
+    /// Whether this window is a dedicated popped-out Settings window (`platform.settingsWindow`).
+    fn is_settings_window(&self) -> bool {
+        false
+    }
+    /// Whether Settings can be popped out into a separate window (`surface.canPopOut()`).
+    fn can_pop_out_settings(&self) -> bool {
+        false
+    }
+    /// Moves (or opens) Settings in its own dedicated window (`surface.popOut()`).
+    fn pop_out_settings(&mut self, tx: &mut Tx) -> bool {
+        let _ = tx;
+        false
+    }
     fn open_external(&mut self, url: &str, tx: &mut Tx) {
         harness_log::open_url(tx, url);
     }

@@ -531,8 +531,9 @@ fn open_settings_inner(host: &mut dyn SettingsHost, page: pages::Page, return_fo
     pages::show_page(host, page);
 }
 
-/// Closes Settings, clears active search / shortcut capture / field focus, and notifies `OverlayStack`.
+/// Closes Settings, clears search / capture / focus, and notifies `OverlayStack` (no-op in a Settings window).
 pub fn close_settings(host: &mut dyn SettingsHost) {
+    if host.is_settings_window() { return; }
     let was_open = host.settings_open();
     host.set_settings_open(false);
     search::clear(host);
@@ -540,18 +541,15 @@ pub fn close_settings(host: &mut dyn SettingsHost) {
     host.settings_pages_mut().models_reveal = pages::models::Reveal::Idle;
     host.settings_pages_mut().console_expanded = false;
     host.settings_pages_mut().blur_fields();
-    if was_open {
-        host.on_overlay_closed(OVERLAY_ID);
-    }
+    if was_open { host.on_overlay_closed(OVERLAY_ID); }
 }
 
-/// Changes the preferences and saves what the change touched over what's saved, so a launch
-/// argument that set one for this run only (`--color-theme`, `--tab-layout`, `--ui-font`)
-/// stays out of the saved preferences when another one is changed.
+/// Changes preferences, persists only touched keys, and notifies sibling windows.
 pub fn change_settings(host: &mut dyn SettingsHost, f: impl FnOnce(&mut Settings)) {
     let before = host.settings().to_json();
     f(host.settings_mut());
     persist_settings_diff(host.persists(), &before, host.settings());
+    host.on_settings_changed();
 }
 
 pub(crate) fn persist_settings_diff(persists: bool, before: &Value, settings: &Settings) {
@@ -612,11 +610,9 @@ pub fn settings_key(host: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> 
     false
 }
 
-/// Escape or Back to app leaves Settings.
+/// Escape or Back to app leaves Settings (no-op on root pages in a dedicated Settings window).
 pub fn back_to_app(host: &mut dyn SettingsHost, tx: &mut Tx) {
-    if host.try_navigate_back_from_settings(tx) {
-        return;
-    }
+    if host.is_settings_window() || host.try_navigate_back_from_settings(tx) { return; }
     close_settings(host);
     host.restore_focus_after_settings_close(tx);
 }

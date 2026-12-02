@@ -31,6 +31,7 @@ pub const FORWARD: u16 = 50;
 pub const AUTO_ACCEPT: u16 = 60;
 pub const SIDEBAR: u16 = 70;
 pub const SETTINGS: u16 = 80;
+pub const SETTINGS_WINDOW: u16 = 85;
 #[cfg(not(target_arch = "wasm32"))]
 pub const OPEN_PROJECT: u16 = 90;
 pub const SELECT_PROJECT: u16 = 100;

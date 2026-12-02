@@ -629,6 +629,9 @@ impl App {
     }
 
     pub fn hydrate_restore(&mut self) -> bool {
+        if self.window.is_settings() {
+            return false;
+        }
         hydrate_restore(self)
     }
 
@@ -637,6 +640,12 @@ impl App {
     }
 
     pub fn save_on_close(&mut self) {
+        if self.window.is_settings() {
+            self.before_close();
+            self.after_close();
+            self.storage_flush(FlushReason::Close, false);
+            return;
+        }
         crate::launch::saved_list::save(self);
         crate::launch::saved_catalog::save(self);
         crate::launch::saved_gutters::save(self);
@@ -644,6 +653,10 @@ impl App {
     }
 
     pub fn save_on_quit(&mut self) {
+        if self.window.is_settings() {
+            self.after_quit();
+            return;
+        }
         crate::launch::saved_list::save(self);
         crate::launch::saved_catalog::save(self);
         crate::launch::saved_gutters::save(self);
@@ -663,6 +676,9 @@ impl App {
     }
 
     pub fn poll_restore(&mut self) {
+        if self.window.is_settings() {
+            return;
+        }
         poll_restore(self);
     }
 

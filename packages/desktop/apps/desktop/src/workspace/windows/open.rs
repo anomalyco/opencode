@@ -45,9 +45,13 @@ impl App {
     /// The window's first state: its saved tabs and page, then what its opener gave it.
     pub(crate) fn new_in(mut w: Window) -> App {
         let seed = w.seed.take();
+        let settings_target = w.settings_target.take();
         let mut app = App::new_window(w);
         if let Some(seed) = seed {
             app.plant(seed);
+        }
+        if let Some((page, server)) = settings_target {
+            app.open_settings_window_target(page, server);
         }
         app
     }
@@ -180,6 +184,42 @@ pub fn new_window(s: &App) -> Option<WindowHandle> {
     open(s, Window::new(store::new_id(), false), None, false)
 }
 
+/// Opens (or focuses and navigates) the singleton popped-out Settings window
+/// (`packages/desktop/src/main/windows/index.ts` `openSettings`, `opencode#67759`).
+#[cfg(target_arch = "wasm32")]
+pub fn open_settings_window(_s: &App, _page: crate::settings::pages::Page, _server: opencode_kit::servers::ServerKey) -> bool {
+    false
+}
+
+/// Opens (or focuses and navigates) the singleton popped-out Settings window
+/// (`packages/desktop/src/main/windows/index.ts` `openSettings`, `opencode#67759`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn open_settings_window(s: &App, page: crate::settings::pages::Page, server: opencode_kit::servers::ServerKey) -> bool {
+    if !s.persists() || s.window.id.is_empty() {
+        return false;
+    }
+    let existing = super::OPEN.with(|o| {
+        o.borrow()
+            .iter()
+            .find(|w| w.id == super::SETTINGS_WINDOW_ID && w.life.is_settings())
+            .map(|w| (w.handle.clone(), w.app.clone()))
+    });
+    if let Some((handle, app)) = existing {
+        app.update(move |win, tx| {
+            win.navigate_settings_window(page, server, tx);
+        });
+        handle.focus();
+        return true;
+    }
+    let frame = {
+        let displays = DISPLAYS.lock().unwrap_or_else(|e| e.into_inner());
+        store::load_frame(super::SETTINGS_WINDOW_ID)
+            .and_then(|f| if displays.is_empty() { Some(f) } else { super::placement::fit(f, &displays) })
+            .or_else(|| super::placement::settings_default(&displays))
+    };
+    open(s, Window::settings(page, server), frame, false).is_some()
+}
+
 /// Opens `w` beside the open ones: at `frame` (else where the system puts a new window), and
 /// `inactive`, without taking focus from the window the user works in.
 pub(super) fn open(s: &App, w: Window, frame: Option<Frame>, inactive: bool) -> Option<WindowHandle> {
@@ -200,20 +240,24 @@ pub(super) fn open(s: &App, w: Window, frame: Option<Frame>, inactive: bool) -> 
 fn window(mut w: Window, frame: Option<Frame>, diagnostics: &crate::diagnostics::Diagnostics) -> WindowSpec<App> {
     w.placement = super::placement::Placement::opening(frame.as_ref());
     w.scale = display_scale(frame.as_ref()).unwrap_or(0.0);
-    let (id, life) = (w.id.clone(), w.life);
+    let (id, life, is_settings) = (w.id.clone(), w.life, w.is_settings());
     // What this window's view read from layout when it last rested or closed: its first view
     // is given the same rects, and runs once when the layout agrees with them.
     let layout = life.saved().then(|| (store::load_layout(&id), id.clone()));
     let diagnostics = diagnostics.clone();
     let app_diagnostics = diagnostics.clone();
-    let app = crate::rune_app(AppSpec { families: crate::appearance::launch_families(), ..crate::spec(App::new) }).init(move || {
+    let mut app_spec = AppSpec { families: crate::appearance::launch_families(), ..crate::spec(App::new) };
+    if is_settings {
+        app_spec.size = (980.0, 720.0);
+    }
+    let app = crate::rune_app(app_spec).init(move || {
         let mut app = App::new_in(w);
         *app.diag.diagnostics = app_diagnostics;
         app
     });
     // The saved layout's titlebar before the window exists: the first frame is drawn once.
     #[cfg(target_os = "macos")]
-    let app = app.titlebar(crate::view::saved_mac_titlebar());
+    let app = app.titlebar(if is_settings { crate::view::settings_mac_titlebar() } else { crate::view::saved_mac_titlebar() });
     let handle = app.handle();
     let ready = handle.clone();
     let mut motion_log = crate::motion_log::Log::default();
@@ -240,6 +284,9 @@ fn window(mut w: Window, frame: Option<Frame>, diagnostics: &crate::diagnostics:
                 s.launch.inbox_wake = Some(wake);
                 #[cfg(not(target_arch = "wasm32"))]
                 s.workspace_panes.browser.host.set_message_waker(browser);
+                if s.window.is_settings() {
+                    tx.set_title(crate::view::settings_window_title());
+                }
                 crate::launch::ready(s, tx)
             })
         })
@@ -293,7 +340,7 @@ fn window(mut w: Window, frame: Option<Frame>, diagnostics: &crate::diagnostics:
         // the user that the background service keeps running (`opencode#66499`).
         .on_close_request(|s, tx| {
             #[cfg(not(target_arch = "wasm32"))]
-            if !cfg!(target_os = "macos") && !s.other_windows() && crate::background_notice::holds_quit(s, tx) {
+            if !s.window.is_settings() && !cfg!(target_os = "macos") && !s.other_windows() && crate::background_notice::holds_quit(s, tx) {
                 return rune::CloseResponse::Defer;
             }
             rune::CloseResponse::Close
@@ -301,12 +348,14 @@ fn window(mut w: Window, frame: Option<Frame>, diagnostics: &crate::diagnostics:
         // Quitting (File > Quit, the Quit command) installs a ready update on the way out too, as
         // closing the last window does; the second call of the two does nothing.
         .on_quit(|s, _| {
-            crate::plugin_host::on_app_before_quit(Some(s));
+            if !s.window.is_settings() {
+                crate::plugin_host::on_app_before_quit(Some(s));
+                crate::background_notice::on_quit(s);
+                // Before the state is saved: the engine's download has that long to leave its write.
+                #[cfg(not(target_arch = "wasm32"))]
+                browser_pane::installer::quit();
+            }
             crate::plugin_host::dispose_window(s, opencode_plugin_spec::DisposeReason::Quit);
-            crate::background_notice::on_quit(s);
-            // Before the state is saved: the engine's download has that long to leave its write.
-            #[cfg(not(target_arch = "wasm32"))]
-            browser_pane::installer::quit();
             crate::plugin_host::aux_windows::close_all(s);
             crate::plugin_host::native::embeds::close_all(s);
             s.plugins.restarts.cancel_all();
@@ -315,7 +364,7 @@ fn window(mut w: Window, frame: Option<Frame>, diagnostics: &crate::diagnostics:
             s.save_on_quit();
         })
         .on_close(|s, _| {
-            let is_quit = rune::quitting() || (!cfg!(target_os = "macos") && !s.other_windows());
+            let is_quit = !s.window.is_settings() && (rune::quitting() || (!cfg!(target_os = "macos") && !s.other_windows()));
             if is_quit {
                 crate::plugin_host::on_app_before_quit(Some(s));
             }
@@ -340,6 +389,9 @@ fn window(mut w: Window, frame: Option<Frame>, diagnostics: &crate::diagnostics:
     // the front, so its window would open behind theirs, covered, and stop drawing. Above every
     // window instead, without taking the focus.
     spec.options.always_on_top = crate::flag("--launch-trace-on-top");
+    if is_settings {
+        spec.options.min_size = Some((420.0, 360.0));
+    }
     if let Some(f) = frame {
         spec.options.position = f.x.zip(f.y);
         spec.options.physical_size = Some((f.width, f.height));

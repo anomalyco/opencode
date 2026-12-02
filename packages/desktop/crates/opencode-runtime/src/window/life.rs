@@ -12,6 +12,9 @@ pub enum Life {
     /// A torn-out tab's window following the pointer: it goes if the tab comes back to its
     /// strip or lands on another, and stays if the tab is let go elsewhere.
     Torn,
+    /// A dedicated popped-out Settings window (`opencode#67759`): excluded from `windowIds` and
+    /// main-window counts, saves its own frame on close.
+    Settings,
     /// Its close runs; it leaves the list.
     Closing,
     /// Gone from the list.
@@ -52,6 +55,7 @@ impl Life {
             (Life::Torn, LifeEvent::Kept) => (Life::Open, LifeEffect::SaveIds),
             (Life::Torn, LifeEvent::Closing { .. }) | (Life::Open, LifeEvent::Closing { keep: false }) => (Life::Closing, LifeEffect::Forget),
             (Life::Open, LifeEvent::Closing { keep: true }) => (Life::Kept, LifeEffect::Keep),
+            (Life::Settings, LifeEvent::Closing { .. }) => (Life::Closing, LifeEffect::Keep),
             (Life::Closing, LifeEvent::Closed) => (Life::Closed, LifeEffect::None),
             (state, _) => (state, LifeEffect::None),
         }
@@ -67,5 +71,10 @@ impl Life {
     /// at its close.
     pub fn listed(self) -> bool {
         matches!(self, Life::Open | Life::Kept)
+    }
+
+    /// Whether this entry is the dedicated popped-out Settings window (`opencode#67759`).
+    pub fn is_settings(self) -> bool {
+        self == Life::Settings
     }
 }

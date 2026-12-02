@@ -27,7 +27,19 @@ pub mod taskbar;
 pub mod tear;
 pub(crate) mod tear_stories;
 
-pub use open::new_window;
+pub use open::{new_window, open_settings_window};
+
+/// Persistent frame key and window id for the singleton popped-out Settings window
+/// (`packages/desktop/src/main/windows/index.ts`, `opencode#67759`).
+pub const SETTINGS_WINDOW_ID: &str = "settings";
+
+/// What kind of top-level window this `App` runs in (`WindowKind`, `opencode#67759`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Kind {
+    #[default]
+    Main,
+    Settings,
+}
 #[cfg(not(target_arch = "wasm32"))]
 pub use open::{launch, open_rest, opened};
 pub use reopen::reopen;
@@ -38,6 +50,10 @@ pub struct Window {
     /// Its persistent id (`opencode.window.<id>.dat`); empty for headless runs and tests, which
     /// keep nothing.
     pub id: String,
+    /// Main app window or dedicated popped-out Settings window (`opencode#67759`).
+    pub kind: Kind,
+    /// Initial `(page, server)` handed to a freshly opened Settings window.
+    pub settings_target: Option<(crate::settings::pages::Page, opencode_kit::servers::ServerKey)>,
     /// The one window of a profile that never saved a window list: Desktop's tabs come into it
     /// (`crate::seed`).
     pub fresh: bool,
@@ -69,6 +85,23 @@ impl Window {
     /// A window with its own rows.
     pub fn new(id: String, fresh: bool) -> Window {
         Window { id, fresh, ..Window::default() }
+    }
+
+    /// The dedicated popped-out Settings window (`opencode#67759`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn settings(page: crate::settings::pages::Page, server: opencode_kit::servers::ServerKey) -> Window {
+        Window {
+            id: SETTINGS_WINDOW_ID.to_owned(),
+            kind: Kind::Settings,
+            settings_target: Some((page, server)),
+            life: life::Life::Settings,
+            ..Window::default()
+        }
+    }
+
+    /// Whether this window is the dedicated popped-out Settings window.
+    pub fn is_settings(&self) -> bool {
+        self.kind == Kind::Settings
     }
 
     /// A window that keeps nothing: headless runs and tests.
@@ -332,7 +365,7 @@ pub fn wake_all_windows() {
     }
 }
 
-/// Syncs `settings.scheme` and the native window color scheme across every other open host window.
+/// Syncs `settings.scheme` and the native window color scheme across every other open window.
 pub fn sync_color_scheme(exclude_id: &str, scheme: crate::settings::Scheme) {
     let color_scheme = scheme.color_scheme();
     let others: Vec<AppHandle<App>> = OPEN.with(|o| {
@@ -376,6 +409,96 @@ pub fn sync_keep_service_running(exclude_id: &str, enabled: bool) {
     }
 }
 
+/// Syncs persisted `Settings` across every other open window (`settings/model.tsx` `sync: true`,
+/// `opencode#67759`): changes made in the popped-out Settings window apply live to main windows.
+pub fn sync_settings(exclude_id: &str, next: &crate::settings::Settings) {
+    let others: Vec<AppHandle<App>> = OPEN.with(|o| {
+        o.borrow()
+            .iter()
+            .filter(|w| w.id != exclude_id && w.life != life::Life::Kept)
+            .map(|w| w.app.clone())
+            .collect()
+    });
+    for app in others {
+        let next = next.clone();
+        app.update_if(move |s, tx| {
+            if *s.settings == next {
+                return false;
+            }
+            let prev_scheme = s.settings.scheme;
+            let prev_fonts = crate::settings::families(&s.settings);
+            let prev_layout = s.settings.effective_tab_layout();
+            let prev_reduce = s.settings.reduce_motion;
+            let prev_term_font = (s.settings.terminal_font, s.settings.terminal_font_name.clone());
+            let prev_keybinds = s.settings.keybinds.clone();
+            let prev_spell = s.settings.spellcheck_languages.clone();
+            *s.settings = next;
+            if prev_scheme != s.settings.scheme {
+                tx.set_color_scheme(s.settings.scheme.color_scheme());
+            }
+            let next_fonts = crate::settings::families(&s.settings);
+            if prev_fonts != next_fonts {
+                tx.set_font_families(next_fonts.0, next_fonts.1);
+            }
+            if prev_layout != s.settings.effective_tab_layout() {
+                s.sync_tab_layout(tx);
+            }
+            if prev_reduce != s.settings.reduce_motion {
+                s.apply_reduce_motion();
+            }
+            if prev_term_font != (s.settings.terminal_font, s.settings.terminal_font_name.clone()) {
+                s.diag.knobs.set(&crate::terminal::TERM_FONT, s.settings.terminal_font as f32);
+                crate::terminal::set_custom_font(&s.settings.terminal_font_name);
+            }
+            if prev_keybinds != s.settings.keybinds {
+                crate::keymap::overrides::apply(&s.settings.keybinds);
+                crate::menubar::refresh();
+            }
+            if prev_spell != s.settings.spellcheck_languages {
+                rune::spell::set_languages(&s.settings.spellcheck_languages);
+            }
+            tx.instant();
+            true
+        });
+    }
+}
+
+/// Syncs interface zoom set from Settings > Appearance across every other open window.
+pub fn sync_zoom(exclude_id: &str, level: f32) {
+    let others: Vec<AppHandle<App>> = OPEN.with(|o| {
+        o.borrow()
+            .iter()
+            .filter(|w| w.id != exclude_id && w.life != life::Life::Kept)
+            .map(|w| w.app.clone())
+            .collect()
+    });
+    for app in others {
+        app.update_if(move |s, tx| {
+            if (*s.zoom - level).abs() < f32::EPSILON {
+                return false;
+            }
+            *s.zoom = level;
+            s.gestures.zoom_pinch.leveled();
+            tx.instant();
+            true
+        });
+    }
+}
+
+/// Closes the popped-out Settings window when the last main window closes
+/// (`packages/desktop/src/main/windows/index.ts`, `opencode#67759`).
+fn close_settings_window() {
+    let settings: Vec<AppHandle<App>> = OPEN.with(|o| {
+        o.borrow()
+            .iter()
+            .filter(|w| w.life.is_settings())
+            .map(|w| w.app.clone())
+            .collect()
+    });
+    for app in settings {
+        app.close();
+    }
+}
 /// Window `id`'s native handle, while it's open (a kept window has closed: its frame was saved
 /// as it did).
 pub fn handle(id: &str) -> Option<WindowHandle> {
@@ -468,6 +591,14 @@ impl App {
             crate::plugin_host::on_host_window_closed(host_window_count());
             return;
         }
+        if self.window.is_settings() {
+            let _ = life(&id, life::LifeEvent::Closing { keep: true });
+            life(&id, life::LifeEvent::Closed);
+            if let Some(frame) = frame.or(self.window.saved) {
+                store::save_frame(&id, frame);
+            }
+            return;
+        }
         let last = OPEN.with(|o| !o.borrow().iter().any(|w| w.id != id && w.life.saved()));
         // A window closed while others stay is kept, to open again (`reopen`).
         if !last && !rune::quitting() {
@@ -476,6 +607,9 @@ impl App {
         }
         let effect = life(&id, life::LifeEvent::Closing { keep: rune::quitting() || last });
         life(&id, life::LifeEvent::Closed);
+        if last {
+            close_settings_window();
+        }
         crate::plugin_host::on_host_window_closed(host_window_count());
         if effect != life::LifeEffect::Keep {
             return;
@@ -492,7 +626,9 @@ impl App {
         if self.window.id.is_empty() || !self.persists() {
             return;
         }
-        store::save_ids(&saved_ids());
+        if !self.window.is_settings() {
+            store::save_ids(&saved_ids());
+        }
         if let Some(frame) = self.window_frame() {
             self.window.saved = Some(frame);
             store::save_frame(&self.window.id, frame);

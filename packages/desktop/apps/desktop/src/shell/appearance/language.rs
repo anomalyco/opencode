@@ -37,6 +37,7 @@ pub fn set(s: &mut App, id: &str) {
     if opencode_i18n::set_locale(&id) {
         sync_runtime_locale();
         crate::menubar::refresh();
+        crate::windows::wake_all_windows();
     }
     s.change_settings(|x| x.language = Some(id));
 }
@@ -94,6 +95,9 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     }
     sync_runtime_locale();
     crate::menubar::refresh();
+    if s.window.is_settings() {
+        tx.set_title(crate::view::settings_window_title());
+    }
     tx.invalidate_memos_by_prefix("");
     crate::plugin_host::services::locale_changed(s);
     crate::plugin_host::dormant::locale_changed(s);
