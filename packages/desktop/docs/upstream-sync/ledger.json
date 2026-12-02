@@ -2,12 +2,12 @@
   "generated_at": "2026-12-02",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "81e5d488bcc24575cf27c8fd5754b70f598ff27b",
+  "upstream_head": "694f39ef69d5037283dba67b2fc46193043cdfac",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "79cba5ecf6",
-  "post_1114_commit_count": 1090,
-  "post_1114_in_ledger": 389,
+  "rune_desktop_head": "56216a94a7",
+  "post_1114_commit_count": 1091,
+  "post_1114_in_ledger": 390,
   "post_1114_skipped": 701,
   "post_1114_skipped_breakdown": {
     "test-only": 46,
@@ -18,10 +18,10 @@
     "server-core-ai-codemode-internal": 429
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 410,
+  "total_ledger_rows": 411,
   "status_counts": {
     "have it": 299,
-    "not applicable": 109,
+    "not applicable": 110,
     "differs on purpose": 1,
     "partly": 1,
     "missing": 0
@@ -10501,6 +10501,34 @@
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-390",
+      "window": "post-1120",
+      "pr": 67305,
+      "sha": "694f39ef69",
+      "title": "feat(core): add worker update RPC and hello-refused protocol hint",
+      "merged": "2026-12-01",
+      "packages": [
+        "core",
+        "schema",
+        "protocol",
+        "client",
+        "cli-rs"
+      ],
+      "main_files": [
+        "packages/core/src/machine/driver.ts",
+        "packages/schema/src/machine.ts",
+        "packages/client/src/promise/generated/types.ts"
+      ],
+      "summary": "Adds server-side machine worker update RPC and hello-refused protocol hint, plus optional version?: string on MachineStatus (online) in generated TS client types.",
+      "size": "XS",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "Server-side machine-worker RPC and protocol change; client delta only adds optional version?: string to generated TS MachineStatus (online) type. Zero app/desktop/ui changes and zero MachineStatus consumers in opencode-rune.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
     }
   ],
   "browser_security_review": {
