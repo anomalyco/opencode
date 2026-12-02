@@ -22,7 +22,7 @@ export const OUTPUT_TOKEN_MAX = 32_000
 // branch that requests it stays in lockstep.
 const INCLUDE_ENCRYPTED_REASONING = ["reasoning.encrypted_content"] as const
 
-export const SAP_AI_CORE_PACKAGE = "@jerome-benoit/sap-ai-provider"
+const SAP_AI_CORE_PACKAGE = "@jerome-benoit/sap-ai-provider"
 const LEGACY_SAP_AI_CORE_PACKAGE = "@jerome-benoit/sap-ai-provider-v2"
 
 export function sanitizeSurrogates(content: string) {

@@ -316,7 +316,7 @@ it.instance("getModel returns model for valid provider/model", () =>
 )
 
 it.instance(
-  "loads the SAP V2 export even when the bare package cache predates it",
+  "keeps the existing SAP V3 root instead of switching to the V2 facade",
   Effect.gen(function* () {
     const name = "@jerome-benoit/sap-ai-provider"
     // The test preload isolates the npm cache and removes it after the run.
@@ -343,7 +343,7 @@ exports.createSAPAIProvider = () => Object.assign(model, { languageModel: model 
     const provider = yield* Provider.Service
     const model = yield* provider.getModel(ProviderV2.ID.make("sap-ai-core"), ModelV2.ID.make("gpt-5"))
     const language = yield* provider.getLanguage(model)
-    expect(language).toMatchObject({ specificationVersion: "v2" })
+    expect(language).toMatchObject({ specificationVersion: "v3" })
   }),
   {
     config: {
