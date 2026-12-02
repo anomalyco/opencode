@@ -1818,6 +1818,17 @@
   gap: 8px;
 }
 
+/* A row toggles when pressed and when a drag from another row crosses it. */
+.settings-models[data-model-paint] [data-component="settings-row"]:has([data-model-paint-key]),
+.settings-models[data-model-paint] .search-list-row[data-model-paint-key] {
+  cursor: pointer;
+  user-select: none;
+}
+
+.settings-models[data-model-paint="painting"] {
+  user-select: none;
+}
+
 .settings-models-status {
   display: flex;
   flex-direction: column;

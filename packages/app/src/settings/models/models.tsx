@@ -40,6 +40,7 @@ import {
   transitionModelsReveal,
   type ModelsRevealEvent,
 } from "./machine"
+import { createModelPaint, modelPaintKey } from "@/providers/models/paint"
 import { createTitleModelController, createTitleModelSelection, parseTitleModelRef } from "./title-model"
 
 import "@/settings/settings.css"
@@ -148,7 +149,7 @@ export const SettingsModels: Component<{
 
             return (
               <SettingsRow title={item.name} description="">
-                <div>
+                <div data-model-paint-key={modelPaintKey(key)}>
                   <Switch
                     checked={models.visible(key)}
                     onChange={(checked) => models.setVisibility(key, checked)}
@@ -164,6 +165,11 @@ export const SettingsModels: Component<{
       </SettingsList>
     )
   }
+
+  const paint = createModelPaint({
+    visible: models.visible,
+    setVisibility: models.setVisibility,
+  })
 
   const [reveal, setReveal] = createSignal(createModelsRevealState())
   let revealTimer: ReturnType<typeof setTimeout> | undefined
@@ -264,7 +270,11 @@ export const SettingsModels: Component<{
         />
       </div>
 
-      <div class="settings-tab-body settings-models">
+      <div
+        ref={paint.ref}
+        class="settings-tab-body settings-models"
+        data-model-paint={paint.painting() ? "painting" : ""}
+      >
         <section class="settings-section settings-models-preferences">
           <SettingsList>
             <SettingsRow
