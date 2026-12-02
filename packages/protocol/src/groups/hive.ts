@@ -2,8 +2,7 @@ import { Hive } from "@opencode/schema/hive"
 import { Location } from "@opencode/schema/location"
 import { Session } from "@opencode/schema/session"
 import { Schema } from "effect"
-import { HttpApiEndpoint, OpenApi } from "effect/http-api"
-import { LocationNotFoundError } from "../errors.js"
+import { HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/http-api"
 import { LocationQuery, locationQueryOpenApi } from "./location.js"
 
 const EXPERIMENTAL = "Experimental: may change without compatibility guarantees."
@@ -77,12 +76,10 @@ const UsageQuery = Schema.Struct({
   sessionID: Session.ID,
 })
 
-/** Lives in the `server.experimental` group (see `groups/experimental.ts`). Location-scoped like `flag`. */
-export const HiveEndpoints = [
+const HiveEndpoints = [
   HttpApiEndpoint.get("hive.status", "/api/experimental/hive", {
     query: LocationQuery,
     success: Location.response(Hive.Status),
-    error: [LocationNotFoundError],
   })
     .annotateMerge(locationQueryOpenApi)
     .annotateMerge(
@@ -92,7 +89,7 @@ export const HiveEndpoints = [
     query: LocationQuery,
     payload: Schema.Struct({ name: Schema.optional(Hive.Name) }),
     success: Location.response(Empty),
-    error: [HiveInvalidFileError, LocationNotFoundError],
+    error: [HiveInvalidFileError],
   })
     .annotateMerge(locationQueryOpenApi)
     .annotateMerge(
@@ -102,7 +99,7 @@ export const HiveEndpoints = [
     query: LocationQuery,
     payload: Schema.Struct({ name: Schema.String }),
     success: Location.response(Empty),
-    error: [HiveInvalidFileError, LocationNotFoundError],
+    error: [HiveInvalidFileError],
   })
     .annotateMerge(locationQueryOpenApi)
     .annotateMerge(annotations("stack", "Select stack", "Select a stack by name. Clears every pin.")),
@@ -110,7 +107,6 @@ export const HiveEndpoints = [
     query: LocationQuery,
     payload: Schema.Struct({ stack: Schema.String, kind: Hive.RouteKind }),
     success: Location.response(Empty),
-    error: [LocationNotFoundError],
   })
     .annotateMerge(locationQueryOpenApi)
     .annotateMerge(
@@ -120,7 +116,7 @@ export const HiveEndpoints = [
     query: LocationQuery,
     payload: Schema.Struct({ agent: Hive.Name, route: Hive.Route }),
     success: Location.response(Empty),
-    error: [HiveInvalidFileError, LocationNotFoundError],
+    error: [HiveInvalidFileError],
   })
     .annotateMerge(locationQueryOpenApi)
     .annotateMerge(annotations("pin", "Pin an agent's route", "Pin one agent of the active swarm to a route.")),
@@ -128,7 +124,7 @@ export const HiveEndpoints = [
     query: LocationQuery,
     payload: Schema.Struct({ path: Schema.String, replace: Schema.Boolean }),
     success: Location.response(Assigned),
-    error: [HiveInvalidFileError, LocationNotFoundError],
+    error: [HiveInvalidFileError],
   })
     .annotateMerge(locationQueryOpenApi)
     .annotateMerge(annotations("swarmAdd", "Add a swarm", "Add a swarm from a JSON file.")),
@@ -136,7 +132,7 @@ export const HiveEndpoints = [
     query: LocationQuery,
     payload: Schema.Struct({ path: Schema.String, replace: Schema.Boolean }),
     success: Location.response(Assigned),
-    error: [HiveInvalidFileError, LocationNotFoundError],
+    error: [HiveInvalidFileError],
   })
     .annotateMerge(locationQueryOpenApi)
     .annotateMerge(annotations("stackAdd", "Add a stack", "Add a custom stack from a JSON file.")),
@@ -144,7 +140,7 @@ export const HiveEndpoints = [
     query: LocationQuery,
     payload: Schema.Struct({ kind: Schema.Literals(["swarm", "stack"]), name: Hive.Name }),
     success: Location.response(Empty),
-    error: [HiveInvalidFileError, LocationNotFoundError],
+    error: [HiveInvalidFileError],
   })
     .annotateMerge(locationQueryOpenApi)
     .annotateMerge(
@@ -157,7 +153,6 @@ export const HiveEndpoints = [
   HttpApiEndpoint.get("hive.files", "/api/experimental/hive/files", {
     query: FilesQuery,
     success: Location.response(Directory),
-    error: [LocationNotFoundError],
   })
     .annotateMerge(locationQueryOpenApi)
     .annotateMerge(
@@ -171,7 +166,7 @@ export const HiveEndpoints = [
       scope: Schema.Literals(["agent", "provider"]),
     }),
     success: Location.response(Empty),
-    error: [HiveRerouteNotFoundError, LocationNotFoundError],
+    error: [HiveRerouteNotFoundError],
   })
     .annotateMerge(locationQueryOpenApi)
     .annotateMerge(
@@ -180,17 +175,20 @@ export const HiveEndpoints = [
   HttpApiEndpoint.get("hive.pending", "/api/experimental/hive/pending", {
     query: LocationQuery,
     success: Location.response(Pending),
-    error: [LocationNotFoundError],
   })
     .annotateMerge(locationQueryOpenApi)
     .annotateMerge(annotations("pending", "List reroute requests", "List dispatches waiting for a route choice.")),
   HttpApiEndpoint.get("hive.usage", "/api/experimental/hive/usage", {
     query: UsageQuery,
     success: Location.response(Usage),
-    error: [LocationNotFoundError],
   })
     .annotateMerge(locationQueryOpenApi)
     .annotateMerge(
       annotations("usage", "Get Hive usage", "Sum tokens and cost of the Hive agents that ran under a session."),
     ),
 ] as const
+
+/** Location-scoped like `flag`: the API adds the location middleware. */
+export const HiveGroup = HttpApiGroup.make("server.hive")
+  .add(...HiveEndpoints)
+  .annotateMerge(OpenApi.annotations({ title: "hive", description: "Experimental Hive swarm and routing routes." }))

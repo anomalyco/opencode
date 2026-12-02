@@ -272,30 +272,6 @@ import type {
   ExperimentalArtifactsUpdateOutput,
   ExperimentalArtifactsDeleteInput,
   ExperimentalArtifactsDeleteOutput,
-  ExperimentalHiveStatusInput,
-  ExperimentalHiveStatusOutput,
-  ExperimentalHiveSwarmInput,
-  ExperimentalHiveSwarmOutput,
-  ExperimentalHiveStackInput,
-  ExperimentalHiveStackOutput,
-  ExperimentalHiveRouteKindInput,
-  ExperimentalHiveRouteKindOutput,
-  ExperimentalHivePinInput,
-  ExperimentalHivePinOutput,
-  ExperimentalHiveSwarmAddInput,
-  ExperimentalHiveSwarmAddOutput,
-  ExperimentalHiveStackAddInput,
-  ExperimentalHiveStackAddOutput,
-  ExperimentalHiveRemoveInput,
-  ExperimentalHiveRemoveOutput,
-  ExperimentalHiveFilesInput,
-  ExperimentalHiveFilesOutput,
-  ExperimentalHiveRerouteInput,
-  ExperimentalHiveRerouteOutput,
-  ExperimentalHivePendingInput,
-  ExperimentalHivePendingOutput,
-  ExperimentalHiveUsageInput,
-  ExperimentalHiveUsageOutput,
   ExperimentalJobListInput,
   ExperimentalJobListOutput,
   ExperimentalJobCancelInput,
@@ -377,6 +353,30 @@ import type {
   ExperimentalUsageLimitsOutput,
   ExperimentalFlagGetInput,
   ExperimentalFlagGetOutput,
+  ExperimentalHiveStatusInput,
+  ExperimentalHiveStatusOutput,
+  ExperimentalHiveSwarmInput,
+  ExperimentalHiveSwarmOutput,
+  ExperimentalHiveStackInput,
+  ExperimentalHiveStackOutput,
+  ExperimentalHiveRouteKindInput,
+  ExperimentalHiveRouteKindOutput,
+  ExperimentalHivePinInput,
+  ExperimentalHivePinOutput,
+  ExperimentalHiveSwarmAddInput,
+  ExperimentalHiveSwarmAddOutput,
+  ExperimentalHiveStackAddInput,
+  ExperimentalHiveStackAddOutput,
+  ExperimentalHiveRemoveInput,
+  ExperimentalHiveRemoveOutput,
+  ExperimentalHiveFilesInput,
+  ExperimentalHiveFilesOutput,
+  ExperimentalHiveRerouteInput,
+  ExperimentalHiveRerouteOutput,
+  ExperimentalHivePendingInput,
+  ExperimentalHivePendingOutput,
+  ExperimentalHiveUsageInput,
+  ExperimentalHiveUsageOutput,
   ConfigGetInput,
   ConfigGetOutput,
   ConfigShellsOutput,
@@ -1799,99 +1799,6 @@ const EndpointExperimentalArtifactsDelete =
       }).pipe(Effect.mapError(mapClientError)),
     )
 
-const EndpointExperimentalHiveStatus =
-  (raw: RawClient["server.experimental"]) => (input?: ExperimentalHiveStatusInput) =>
-    preserveEffect<ExperimentalHiveStatusOutput>()(
-      raw["hive.status"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
-    )
-
-const EndpointExperimentalHiveSwarm = (raw: RawClient["server.experimental"]) => (input?: ExperimentalHiveSwarmInput) =>
-  preserveEffect<ExperimentalHiveSwarmOutput>()(
-    raw["hive.swarm"]({ query: { location: input?.["location"] }, payload: { name: input?.["name"] } }).pipe(
-      Effect.mapError(mapClientError),
-    ),
-  )
-
-const EndpointExperimentalHiveStack = (raw: RawClient["server.experimental"]) => (input: ExperimentalHiveStackInput) =>
-  preserveEffect<ExperimentalHiveStackOutput>()(
-    raw["hive.stack"]({ query: { location: input["location"] }, payload: { name: input["name"] } }).pipe(
-      Effect.mapError(mapClientError),
-    ),
-  )
-
-const EndpointExperimentalHiveRouteKind =
-  (raw: RawClient["server.experimental"]) => (input: ExperimentalHiveRouteKindInput) =>
-    preserveEffect<ExperimentalHiveRouteKindOutput>()(
-      raw["hive.routeKind"]({
-        query: { location: input["location"] },
-        payload: { stack: input["stack"], kind: input["kind"] },
-      }).pipe(Effect.mapError(mapClientError)),
-    )
-
-const EndpointExperimentalHivePin = (raw: RawClient["server.experimental"]) => (input: ExperimentalHivePinInput) =>
-  preserveEffect<ExperimentalHivePinOutput>()(
-    raw["hive.pin"]({
-      query: { location: input["location"] },
-      payload: { agent: input["agent"], route: input["route"] },
-    }).pipe(Effect.mapError(mapClientError)),
-  )
-
-const EndpointExperimentalHiveSwarmAdd =
-  (raw: RawClient["server.experimental"]) => (input: ExperimentalHiveSwarmAddInput) =>
-    preserveEffect<ExperimentalHiveSwarmAddOutput>()(
-      raw["hive.swarmAdd"]({
-        query: { location: input["location"] },
-        payload: { path: input["path"], replace: input["replace"] },
-      }).pipe(Effect.mapError(mapClientError)),
-    )
-
-const EndpointExperimentalHiveStackAdd =
-  (raw: RawClient["server.experimental"]) => (input: ExperimentalHiveStackAddInput) =>
-    preserveEffect<ExperimentalHiveStackAddOutput>()(
-      raw["hive.stackAdd"]({
-        query: { location: input["location"] },
-        payload: { path: input["path"], replace: input["replace"] },
-      }).pipe(Effect.mapError(mapClientError)),
-    )
-
-const EndpointExperimentalHiveRemove =
-  (raw: RawClient["server.experimental"]) => (input: ExperimentalHiveRemoveInput) =>
-    preserveEffect<ExperimentalHiveRemoveOutput>()(
-      raw["hive.remove"]({
-        query: { location: input["location"] },
-        payload: { kind: input["kind"], name: input["name"] },
-      }).pipe(Effect.mapError(mapClientError)),
-    )
-
-const EndpointExperimentalHiveFiles = (raw: RawClient["server.experimental"]) => (input?: ExperimentalHiveFilesInput) =>
-  preserveEffect<ExperimentalHiveFilesOutput>()(
-    raw["hive.files"]({ query: { location: input?.["location"], directory: input?.["directory"] } }).pipe(
-      Effect.mapError(mapClientError),
-    ),
-  )
-
-const EndpointExperimentalHiveReroute =
-  (raw: RawClient["server.experimental"]) => (input: ExperimentalHiveRerouteInput) =>
-    preserveEffect<ExperimentalHiveRerouteOutput>()(
-      raw["hive.reroute"]({
-        query: { location: input["location"] },
-        payload: { id: input["id"], route: input["route"], scope: input["scope"] },
-      }).pipe(Effect.mapError(mapClientError)),
-    )
-
-const EndpointExperimentalHivePending =
-  (raw: RawClient["server.experimental"]) => (input?: ExperimentalHivePendingInput) =>
-    preserveEffect<ExperimentalHivePendingOutput>()(
-      raw["hive.pending"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
-    )
-
-const EndpointExperimentalHiveUsage = (raw: RawClient["server.experimental"]) => (input: ExperimentalHiveUsageInput) =>
-  preserveEffect<ExperimentalHiveUsageOutput>()(
-    raw["hive.usage"]({ query: { location: input["location"], sessionID: input["sessionID"] } }).pipe(
-      Effect.mapError(mapClientError),
-    ),
-  )
-
 const EndpointExperimentalJobList = (raw: RawClient["server.experimental"]) => (input?: ExperimentalJobListInput) =>
   preserveEffect<ExperimentalJobListOutput>()(
     raw["job.list"]({
@@ -2086,20 +1993,6 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
     get: EndpointExperimentalArtifactsGet(raw),
     update: EndpointExperimentalArtifactsUpdate(raw),
     delete: EndpointExperimentalArtifactsDelete(raw),
-  },
-  hive: {
-    status: EndpointExperimentalHiveStatus(raw),
-    swarm: EndpointExperimentalHiveSwarm(raw),
-    stack: EndpointExperimentalHiveStack(raw),
-    routeKind: EndpointExperimentalHiveRouteKind(raw),
-    pin: EndpointExperimentalHivePin(raw),
-    swarmAdd: EndpointExperimentalHiveSwarmAdd(raw),
-    stackAdd: EndpointExperimentalHiveStackAdd(raw),
-    remove: EndpointExperimentalHiveRemove(raw),
-    files: EndpointExperimentalHiveFiles(raw),
-    reroute: EndpointExperimentalHiveReroute(raw),
-    pending: EndpointExperimentalHivePending(raw),
-    usage: EndpointExperimentalHiveUsage(raw),
   },
   job: { list: EndpointExperimentalJobList(raw), cancel: EndpointExperimentalJobCancel(raw) },
   machine: {
@@ -2329,6 +2222,107 @@ const EndpointExperimentalFlagGet = (raw: RawClient["server.flag"]) => (input?: 
 
 const adaptGroupExperimentalFlag = (raw: RawClient["server.flag"]) => ({ get: EndpointExperimentalFlagGet(raw) })
 
+const EndpointExperimentalHiveStatus = (raw: RawClient["server.hive"]) => (input?: ExperimentalHiveStatusInput) =>
+  preserveEffect<ExperimentalHiveStatusOutput>()(
+    raw["hive.status"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
+  )
+
+const EndpointExperimentalHiveSwarm = (raw: RawClient["server.hive"]) => (input?: ExperimentalHiveSwarmInput) =>
+  preserveEffect<ExperimentalHiveSwarmOutput>()(
+    raw["hive.swarm"]({ query: { location: input?.["location"] }, payload: { name: input?.["name"] } }).pipe(
+      Effect.mapError(mapClientError),
+    ),
+  )
+
+const EndpointExperimentalHiveStack = (raw: RawClient["server.hive"]) => (input: ExperimentalHiveStackInput) =>
+  preserveEffect<ExperimentalHiveStackOutput>()(
+    raw["hive.stack"]({ query: { location: input["location"] }, payload: { name: input["name"] } }).pipe(
+      Effect.mapError(mapClientError),
+    ),
+  )
+
+const EndpointExperimentalHiveRouteKind = (raw: RawClient["server.hive"]) => (input: ExperimentalHiveRouteKindInput) =>
+  preserveEffect<ExperimentalHiveRouteKindOutput>()(
+    raw["hive.routeKind"]({
+      query: { location: input["location"] },
+      payload: { stack: input["stack"], kind: input["kind"] },
+    }).pipe(Effect.mapError(mapClientError)),
+  )
+
+const EndpointExperimentalHivePin = (raw: RawClient["server.hive"]) => (input: ExperimentalHivePinInput) =>
+  preserveEffect<ExperimentalHivePinOutput>()(
+    raw["hive.pin"]({
+      query: { location: input["location"] },
+      payload: { agent: input["agent"], route: input["route"] },
+    }).pipe(Effect.mapError(mapClientError)),
+  )
+
+const EndpointExperimentalHiveSwarmAdd = (raw: RawClient["server.hive"]) => (input: ExperimentalHiveSwarmAddInput) =>
+  preserveEffect<ExperimentalHiveSwarmAddOutput>()(
+    raw["hive.swarmAdd"]({
+      query: { location: input["location"] },
+      payload: { path: input["path"], replace: input["replace"] },
+    }).pipe(Effect.mapError(mapClientError)),
+  )
+
+const EndpointExperimentalHiveStackAdd = (raw: RawClient["server.hive"]) => (input: ExperimentalHiveStackAddInput) =>
+  preserveEffect<ExperimentalHiveStackAddOutput>()(
+    raw["hive.stackAdd"]({
+      query: { location: input["location"] },
+      payload: { path: input["path"], replace: input["replace"] },
+    }).pipe(Effect.mapError(mapClientError)),
+  )
+
+const EndpointExperimentalHiveRemove = (raw: RawClient["server.hive"]) => (input: ExperimentalHiveRemoveInput) =>
+  preserveEffect<ExperimentalHiveRemoveOutput>()(
+    raw["hive.remove"]({
+      query: { location: input["location"] },
+      payload: { kind: input["kind"], name: input["name"] },
+    }).pipe(Effect.mapError(mapClientError)),
+  )
+
+const EndpointExperimentalHiveFiles = (raw: RawClient["server.hive"]) => (input?: ExperimentalHiveFilesInput) =>
+  preserveEffect<ExperimentalHiveFilesOutput>()(
+    raw["hive.files"]({ query: { location: input?.["location"], directory: input?.["directory"] } }).pipe(
+      Effect.mapError(mapClientError),
+    ),
+  )
+
+const EndpointExperimentalHiveReroute = (raw: RawClient["server.hive"]) => (input: ExperimentalHiveRerouteInput) =>
+  preserveEffect<ExperimentalHiveRerouteOutput>()(
+    raw["hive.reroute"]({
+      query: { location: input["location"] },
+      payload: { id: input["id"], route: input["route"], scope: input["scope"] },
+    }).pipe(Effect.mapError(mapClientError)),
+  )
+
+const EndpointExperimentalHivePending = (raw: RawClient["server.hive"]) => (input?: ExperimentalHivePendingInput) =>
+  preserveEffect<ExperimentalHivePendingOutput>()(
+    raw["hive.pending"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
+  )
+
+const EndpointExperimentalHiveUsage = (raw: RawClient["server.hive"]) => (input: ExperimentalHiveUsageInput) =>
+  preserveEffect<ExperimentalHiveUsageOutput>()(
+    raw["hive.usage"]({ query: { location: input["location"], sessionID: input["sessionID"] } }).pipe(
+      Effect.mapError(mapClientError),
+    ),
+  )
+
+const adaptGroupExperimentalHive = (raw: RawClient["server.hive"]) => ({
+  status: EndpointExperimentalHiveStatus(raw),
+  swarm: EndpointExperimentalHiveSwarm(raw),
+  stack: EndpointExperimentalHiveStack(raw),
+  routeKind: EndpointExperimentalHiveRouteKind(raw),
+  pin: EndpointExperimentalHivePin(raw),
+  swarmAdd: EndpointExperimentalHiveSwarmAdd(raw),
+  stackAdd: EndpointExperimentalHiveStackAdd(raw),
+  remove: EndpointExperimentalHiveRemove(raw),
+  files: EndpointExperimentalHiveFiles(raw),
+  reroute: EndpointExperimentalHiveReroute(raw),
+  pending: EndpointExperimentalHivePending(raw),
+  usage: EndpointExperimentalHiveUsage(raw),
+})
+
 const EndpointConfigGet = (raw: RawClient["server.config"]) => (input?: ConfigGetInput) =>
   preserveEffect<ConfigGetOutput>()(
     raw["config.get"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
@@ -2369,6 +2363,7 @@ const adaptClient = (raw: RawClient) => {
       migration: adaptGroupExperimentalMigration(raw["server.migration"]),
       usage: adaptGroupExperimentalUsage(raw["server.usage"]),
       flag: adaptGroupExperimentalFlag(raw["server.flag"]),
+      hive: adaptGroupExperimentalHive(raw["server.hive"]),
       config: adaptGroupExperimentalConfig(raw["server.config"]),
     },
     message: adaptGroupMessage(raw["server.message"]),

@@ -375,12 +375,6 @@ export type ArtifactID = string
 
 export type ArtifactTime = { created: number; updated: number }
 
-export type HiveName = string
-
-export type HiveRouteKind = "api" | "acp"
-
-export type HiveTier = "$" | "$$" | "$$$" | "$$$$"
-
 export type MachineTransport =
   | { type: "websocket" }
   | { type: "iroh"; route?: { path: "direct" | "relayed"; rtt: number } }
@@ -423,6 +417,12 @@ export type WebSearchID = string
 export type WebSearchResult = { url: string; title?: string; content?: string; time: { published?: number } }
 
 export type UsageLimitsMeter = { percent: number; limited: boolean; resetsAt: number }
+
+export type HiveName = string
+
+export type HiveRouteKind = "api" | "acp"
+
+export type HiveTier = "$" | "$$" | "$$$" | "$$$$"
 
 export type McpProtocol = "legacy" | "auto" | "2026-07-28"
 
@@ -1077,6 +1077,29 @@ export type ArtifactInfo = {
   time: ArtifactTime
 }
 
+export type MachineStatus =
+  | { type: "unpaired" }
+  | { type: "offline" }
+  | { type: "online"; os: string; arch: string; connection?: MachineTransport }
+  | { type: "incompatible"; reason: MachineRefusal }
+
+export type MachineInvite = {
+  name: string
+  join: string
+  expires: number
+  reach: Array<MachineReach | { type: "iroh" }>
+}
+
+export type PushDeviceSettings = { default: PushLevel }
+
+export type PushBell = { level: PushLevel; until?: number }
+
+export type VcsInfo = { provider?: string; branch: VcsBranch }
+
+export type WebSearchProvider = { id: WebSearchID; name: string }
+
+export type UsageLimitsGo = { rolling: UsageLimitsMeter; weekly: UsageLimitsMeter; monthly: UsageLimitsMeter }
+
 export type HiveHarness = {
   id: HiveName
   providerID: string
@@ -1107,29 +1130,6 @@ export type HiveAgentView = {
   pinned: boolean
   problem?: string
 }
-
-export type MachineStatus =
-  | { type: "unpaired" }
-  | { type: "offline" }
-  | { type: "online"; os: string; arch: string; connection?: MachineTransport }
-  | { type: "incompatible"; reason: MachineRefusal }
-
-export type MachineInvite = {
-  name: string
-  join: string
-  expires: number
-  reach: Array<MachineReach | { type: "iroh" }>
-}
-
-export type PushDeviceSettings = { default: PushLevel }
-
-export type PushBell = { level: PushLevel; until?: number }
-
-export type VcsInfo = { provider?: string; branch: VcsBranch }
-
-export type WebSearchProvider = { id: WebSearchID; name: string }
-
-export type UsageLimitsGo = { rolling: UsageLimitsMeter; weekly: UsageLimitsMeter; monthly: UsageLimitsMeter }
 
 export type ConfigModelCapabilities = {
   tools?: boolean
@@ -3615,22 +3615,6 @@ export type ArtifactNotFoundError = {
 export const isArtifactNotFoundError = (value: unknown): value is ArtifactNotFoundError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "ArtifactNotFoundError"
 
-export type HiveInvalidFileError = {
-  readonly _tag: "HiveInvalidFileError"
-  readonly path: string
-  readonly message: string
-}
-export const isHiveInvalidFileError = (value: unknown): value is HiveInvalidFileError =>
-  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "HiveInvalidFileError"
-
-export type HiveRerouteNotFoundError = {
-  readonly _tag: "HiveRerouteNotFoundError"
-  readonly id: string
-  readonly message: string
-}
-export const isHiveRerouteNotFoundError = (value: unknown): value is HiveRerouteNotFoundError =>
-  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "HiveRerouteNotFoundError"
-
 export type MachineNotFoundError = {
   readonly _tag: "MachineNotFoundError"
   readonly machine: string
@@ -3666,6 +3650,22 @@ export type VcsInitNotSupportedError = {
 }
 export const isVcsInitNotSupportedError = (value: unknown): value is VcsInitNotSupportedError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "VcsInitNotSupportedError"
+
+export type HiveInvalidFileError = {
+  readonly _tag: "HiveInvalidFileError"
+  readonly path: string
+  readonly message: string
+}
+export const isHiveInvalidFileError = (value: unknown): value is HiveInvalidFileError =>
+  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "HiveInvalidFileError"
+
+export type HiveRerouteNotFoundError = {
+  readonly _tag: "HiveRerouteNotFoundError"
+  readonly id: string
+  readonly message: string
+}
+export const isHiveRerouteNotFoundError = (value: unknown): value is HiveRerouteNotFoundError =>
+  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "HiveRerouteNotFoundError"
 
 export type ServerInfoOutput = ServerInfo
 
@@ -5107,108 +5107,6 @@ export type ExperimentalArtifactsViewInput = {
 
 export type ExperimentalArtifactsViewOutput = globalThis.Uint8Array
 
-export type ExperimentalHiveStatusInput = {
-  readonly location?: { readonly directory?: string | undefined } | undefined
-}
-
-export type ExperimentalHiveStatusOutput = { location: LocationPublicRef; data: HiveStatus }
-
-export type ExperimentalHiveSwarmInput = {
-  readonly location?: { readonly directory?: string | undefined } | undefined
-  readonly name?: string | undefined
-}
-
-export type ExperimentalHiveSwarmOutput = { location: LocationPublicRef; data: {} }
-
-export type ExperimentalHiveStackInput = {
-  readonly location?: { readonly directory?: string | undefined } | undefined
-  readonly name: string
-}
-
-export type ExperimentalHiveStackOutput = { location: LocationPublicRef; data: {} }
-
-export type ExperimentalHiveRouteKindInput = {
-  readonly location?: { readonly directory?: string | undefined } | undefined
-  readonly stack: string
-  readonly kind: "api" | "acp"
-}
-
-export type ExperimentalHiveRouteKindOutput = { location: LocationPublicRef; data: {} }
-
-export type ExperimentalHivePinInput = {
-  readonly location?: { readonly directory?: string | undefined } | undefined
-  readonly agent: string
-  readonly route: string
-}
-
-export type ExperimentalHivePinOutput = { location: LocationPublicRef; data: {} }
-
-export type ExperimentalHiveSwarmAddInput = {
-  readonly location?: { readonly directory?: string | undefined } | undefined
-  readonly path: string
-  readonly replace: boolean
-}
-
-export type ExperimentalHiveSwarmAddOutput = { location: LocationPublicRef; data: { name: string; exists: boolean } }
-
-export type ExperimentalHiveStackAddInput = {
-  readonly location?: { readonly directory?: string | undefined } | undefined
-  readonly path: string
-  readonly replace: boolean
-}
-
-export type ExperimentalHiveStackAddOutput = { location: LocationPublicRef; data: { name: string; exists: boolean } }
-
-export type ExperimentalHiveRemoveInput = {
-  readonly location?: { readonly directory?: string | undefined } | undefined
-  readonly kind: "swarm" | "stack"
-  readonly name: string
-}
-
-export type ExperimentalHiveRemoveOutput = { location: LocationPublicRef; data: {} }
-
-export type ExperimentalHiveFilesInput = {
-  readonly location?: { readonly directory?: string | undefined } | undefined
-  readonly directory?: string | undefined
-}
-
-export type ExperimentalHiveFilesOutput = {
-  location: LocationPublicRef
-  data: {
-    directory: string
-    parent?: string | undefined
-    entries: Array<{ name: string; path: string; type: "directory" | "file" }>
-  }
-}
-
-export type ExperimentalHiveRerouteInput = {
-  readonly location?: { readonly directory?: string | undefined } | undefined
-  readonly id: string
-  readonly route?: string | undefined
-  readonly scope: "agent" | "provider"
-}
-
-export type ExperimentalHiveRerouteOutput = { location: LocationPublicRef; data: {} }
-
-export type ExperimentalHivePendingInput = {
-  readonly location?: { readonly directory?: string | undefined } | undefined
-}
-
-export type ExperimentalHivePendingOutput = {
-  location: LocationPublicRef
-  data: { requests: Array<{ id: string; sessionID: SessionID; agentID: string; route: HiveRoute; error: string }> }
-}
-
-export type ExperimentalHiveUsageInput = {
-  readonly location?: { readonly directory?: string | undefined } | undefined
-  readonly sessionID: string
-}
-
-export type ExperimentalHiveUsageOutput = {
-  location: LocationPublicRef
-  data: { agents: Array<{ agentID: string; sessionID: SessionID; tokens: number; cost: number }> }
-}
-
 export type ExperimentalJobListInput = {
   readonly sessionID?: string | undefined
   readonly kind?: ("shell" | "subagent" | "image" | "video" | "codemode") | undefined
@@ -5464,6 +5362,108 @@ export type ExperimentalUsageLimitsOutput = { location: LocationPublicRef; data:
 export type ExperimentalFlagGetInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 
 export type ExperimentalFlagGetOutput = { location: LocationPublicRef; data: { [x: string]: boolean } }
+
+export type ExperimentalHiveStatusInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+}
+
+export type ExperimentalHiveStatusOutput = { location: LocationPublicRef; data: HiveStatus }
+
+export type ExperimentalHiveSwarmInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly name?: string | undefined
+}
+
+export type ExperimentalHiveSwarmOutput = { location: LocationPublicRef; data: {} }
+
+export type ExperimentalHiveStackInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly name: string
+}
+
+export type ExperimentalHiveStackOutput = { location: LocationPublicRef; data: {} }
+
+export type ExperimentalHiveRouteKindInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly stack: string
+  readonly kind: "api" | "acp"
+}
+
+export type ExperimentalHiveRouteKindOutput = { location: LocationPublicRef; data: {} }
+
+export type ExperimentalHivePinInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly agent: string
+  readonly route: string
+}
+
+export type ExperimentalHivePinOutput = { location: LocationPublicRef; data: {} }
+
+export type ExperimentalHiveSwarmAddInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly path: string
+  readonly replace: boolean
+}
+
+export type ExperimentalHiveSwarmAddOutput = { location: LocationPublicRef; data: { name: string; exists: boolean } }
+
+export type ExperimentalHiveStackAddInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly path: string
+  readonly replace: boolean
+}
+
+export type ExperimentalHiveStackAddOutput = { location: LocationPublicRef; data: { name: string; exists: boolean } }
+
+export type ExperimentalHiveRemoveInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly kind: "swarm" | "stack"
+  readonly name: string
+}
+
+export type ExperimentalHiveRemoveOutput = { location: LocationPublicRef; data: {} }
+
+export type ExperimentalHiveFilesInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly directory?: string | undefined
+}
+
+export type ExperimentalHiveFilesOutput = {
+  location: LocationPublicRef
+  data: {
+    directory: string
+    parent?: string | undefined
+    entries: Array<{ name: string; path: string; type: "directory" | "file" }>
+  }
+}
+
+export type ExperimentalHiveRerouteInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly id: string
+  readonly route?: string | undefined
+  readonly scope: "agent" | "provider"
+}
+
+export type ExperimentalHiveRerouteOutput = { location: LocationPublicRef; data: {} }
+
+export type ExperimentalHivePendingInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+}
+
+export type ExperimentalHivePendingOutput = {
+  location: LocationPublicRef
+  data: { requests: Array<{ id: string; sessionID: SessionID; agentID: string; route: HiveRoute; error: string }> }
+}
+
+export type ExperimentalHiveUsageInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly sessionID: string
+}
+
+export type ExperimentalHiveUsageOutput = {
+  location: LocationPublicRef
+  data: { agents: Array<{ agentID: string; sessionID: SessionID; tokens: number; cost: number }> }
+}
 
 export type ConfigGetInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 
