@@ -257,7 +257,7 @@ export const extension = Extension.make({
         }),
       wait: (data, call) =>
         Effect.gen(function* () {
-          const input = yield* parseAgent(call.args, "ignore")
+          const input = yield* parseAgent(call.args)
           const run = yield* runState
           const implementation = yield* requireImplementation
           const execution = yield* CodeModeExecution.Service
@@ -539,10 +539,9 @@ const parseOptionsResult = <
   options: S,
   name: string,
   value: unknown,
-  excess: "error" | "ignore" = "error",
 ): Result.Result<S["Type"] | undefined, TypeError> => {
   if (value === undefined) return Result.succeed(undefined)
-  const decoded = Schema.decodeUnknownResult(options)(value, { errors: "all", onExcessProperty: excess })
+  const decoded = Schema.decodeUnknownResult(options)(value, { errors: "all", onExcessProperty: "error" })
   if (Result.isSuccess(decoded)) return Result.succeed(decoded.success as S["Type"])
   const keys = Object.keys(options.fields).join(", ")
   return Result.fail(
@@ -555,11 +554,10 @@ const parseInputResult = <S extends typeof AgentOptions | typeof LlmOptions | ty
   name: string,
   prompt: unknown,
   value: unknown,
-  excess: "error" | "ignore" = "error",
 ): Result.Result<{ readonly prompt: string; readonly options: S["Type"] | undefined }, TypeError> => {
   if (typeof prompt !== "string" || prompt.trim() === "")
     return Result.fail(new TypeError(`${name}(prompt, options?) needs a non-empty prompt string.`))
-  return Result.map(parseOptionsResult(options, name, value, excess), (parsed) => ({ prompt, options: parsed }))
+  return Result.map(parseOptionsResult(options, name, value), (parsed) => ({ prompt, options: parsed }))
 }
 
 const parseOutputResult = (name: string, schema: unknown): Result.Result<Output | undefined, TypeError> => {
@@ -570,10 +568,9 @@ const parseOutputResult = (name: string, schema: unknown): Result.Result<Output 
 }
 
 // The arguments cross to start and wait alike, so a resumed wait rebuilds the same input from call.args.
-// A resumed wait ignores options a call recorded before they were removed, so an old run still resumes.
-const parseAgent = (args: ReadonlyArray<unknown>, excess: "error" | "ignore" = "error") =>
+const parseAgent = (args: ReadonlyArray<unknown>) =>
   Effect.gen(function* () {
-    const input = yield* Effect.fromResult(parseInputResult(AgentOptions, "agent", args[0], args[1], excess))
+    const input = yield* Effect.fromResult(parseInputResult(AgentOptions, "agent", args[0], args[1]))
     const output = yield* Effect.fromResult(parseOutputResult("agent", input.options?.schema))
     return {
       prompt: input.prompt,
