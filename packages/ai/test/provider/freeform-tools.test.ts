@@ -6,7 +6,6 @@ import {
   LanguageModel,
   StreamEvent,
   Message,
-  toDefinitions,
   ToolCallPart,
 } from "../../src/effect.js"
 import * as AmazonBedrockMantle from "../../src/providers/amazon-bedrock-mantle.js"
@@ -20,7 +19,7 @@ import * as OpenRouter from "../../src/providers/openrouter.js"
 import * as Venice from "../../src/providers/venice.js"
 import * as VercelAIGateway from "../../src/providers/vercel-ai-gateway.js"
 import { compileRequest } from "../../src/route/client.js"
-import { tool } from "../../src/tool.js"
+import { toDefinitions, tool } from "../../src/tool.js"
 import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"

@@ -31,7 +31,7 @@ export const ai = {
 export { AI } from "./ai.js"
 export type { AIService } from "./ai.js"
 export { Generation } from "./generation.js"
-export { ToolFailure, toDefinitions, tool } from "./tool.js"
+export { ToolFailure, tool } from "./tool.js"
 export { ToolRuntime } from "./tool-runtime.js"
 export type { ToolSettlement } from "./tool-runtime.js"
 export * from "./public.js"
