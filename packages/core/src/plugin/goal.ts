@@ -79,24 +79,37 @@ export const Plugin = define({
       yield* replace(sessionID, goal, { ...goal, status, reason, updatedAt: yield* Clock.currentTimeMillis })
     })
 
-    // The command path and the reviewer loop serialize their read-modify-writes, so one cannot overwrite the other's
-    // queue append or keep a state that the other just replaced.
-    const mutations = Semaphore.makeUnsafe(1)
+    // Goal writes for one Session serialize so a command and the reviewer loop cannot overwrite each other. The lock
+    // is per Session, so a slow command in one Session does not block another Session's goal.
+    const locks = new Map<Session.ID, Semaphore.Semaphore>()
+    const exclusive = <A, E, R>(sessionID: Session.ID, effect: Effect.Effect<A, E, R>) => {
+      const lock = locks.get(sessionID) ?? Semaphore.makeUnsafe(1)
+      if (!locks.has(sessionID)) locks.set(sessionID, lock)
+      return lock.withPermits(1)(effect)
+    }
 
     const pauseActive = (sessionID: Session.ID, reason: string) =>
-      mutations.withPermits(1)(
+      exclusive(
+        sessionID,
         read(sessionID).pipe(
           Effect.flatMap((goal) => (goal?.status === "active" ? settle(sessionID, goal, "paused", reason) : Effect.void)),
         ),
       )
 
-    // Pauses the goal the loop decided on, re-reading under the lock so a queue append does not defeat the compare-and-set.
-    const pauseGoal = (sessionID: Session.ID, goalID: string, reason: string) =>
-      mutations.withPermits(1)(
+    // Pauses the goal the loop decided on, re-reading under the lock and re-checking the condition that made the
+    // decision. A queued objective keeps the goal, while a resume or a completed round limit can make it stale.
+    const pauseGoal = (
+      sessionID: Session.ID,
+      goalID: string,
+      reason: string,
+      still: (current: State) => boolean,
+    ) =>
+      exclusive(
+        sessionID,
         Effect.gen(function* () {
           const current = yield* read(sessionID)
-          if (current?.id === goalID && current.status === "active")
-            yield* settle(sessionID, current, "paused", reason)
+          if (current?.id !== goalID || current.status !== "active" || !still(current)) return
+          yield* settle(sessionID, current, "paused", reason)
         }),
       )
 
@@ -198,7 +211,12 @@ export const Plugin = define({
       const goal = yield* read(sessionID)
       if (goal?.status !== "active") return
       if (goal.boot !== boot())
-        return yield* pauseGoal(sessionID, goal.id, "The server restarted while the goal was active")
+        return yield* pauseGoal(
+          sessionID,
+          goal.id,
+          "The server restarted while the goal was active",
+          (current) => current.boot !== boot(),
+        )
       // The Session's own running subagent, image, video or script wakes it with its notice, and the hook runs again then. A
       // grandchild reports to its own parent, so it would never wake this Session.
       if (
@@ -210,7 +228,12 @@ export const Plugin = define({
       )
         return
       if (goal.rounds >= goal.maxRounds)
-        return yield* pauseGoal(sessionID, goal.id, `Reached the limit of ${goal.maxRounds} rounds`)
+        return yield* pauseGoal(
+          sessionID,
+          goal.id,
+          `Reached the limit of ${goal.maxRounds} rounds`,
+          (current) => current.rounds >= current.maxRounds,
+        )
 
       // Only the Session's own shells wake it when they finish. A subagent's leftover shell wakes the subagent, so
       // waiting on it would leave this Session idle until the wait limit pauses the goal.
@@ -222,7 +245,8 @@ export const Plugin = define({
       if (verdict === "overflow") {
         // Read and write under the same lock as the command path, so a queued objective that landed while the
         // reviewer ran is kept and a pause or clear still wins.
-        const action = yield* mutations.withPermits(1)(
+        const action = yield* exclusive(
+          sessionID,
           Effect.gen(function* () {
             const latest = yield* read(sessionID)
             if (latest?.id !== goal.id || latest.status !== "active") return "stop" as const
@@ -240,7 +264,8 @@ export const Plugin = define({
         if (action === "compact") yield* ctx.session.compact({ sessionID })
         return
       }
-      return yield* mutations.withPermits(1)(
+      return yield* exclusive(
+        sessionID,
         Effect.gen(function* () {
           // `/goal pause`, `clear`, a queued objective or a new goal may have landed while the reviewer ran.
           const latest = yield* read(sessionID)
@@ -320,7 +345,8 @@ export const Plugin = define({
                 sessionID,
                 Effect.sleep(WAIT_LIMIT).pipe(
                   Effect.andThen(
-                    mutations.withPermits(1)(
+                    exclusive(
+                      sessionID,
                       Effect.gen(function* () {
                         // A queued objective can update the same active goal; pause the state as it is now.
                         const current = yield* read(sessionID)
@@ -369,7 +395,10 @@ export const Plugin = define({
         Stream.runForEach((event) => {
           const sessionID = event.data.sessionID
           if (event.type === "session.deleted")
-            return FiberMap.remove(timers, sessionID).pipe(Effect.andThen(ctx.storage.remove(PREFIX + sessionID)))
+            return FiberMap.remove(timers, sessionID).pipe(
+              Effect.andThen(exclusive(sessionID, ctx.storage.remove(PREFIX + sessionID))),
+              Effect.andThen(Effect.sync(() => locks.delete(sessionID))),
+            )
           if (event.type === "session.step.started" || event.type === "session.step.ended")
             return touch(sessionID).pipe(
               Effect.catchCause((cause) => Effect.logWarning("failed to note goal activity", { sessionID, cause })),
@@ -410,8 +439,11 @@ export const Plugin = define({
             if (Option.isNone(session)) return yield* ctx.storage.remove(entry.key)
             const goal = Option.getOrUndefined(decodeState(entry.value))
             if (goal?.status !== "active" || goal.boot === boot()) return
-            yield* mutations.withPermits(1)(
-              settle(session.value.id, goal, "paused", "The server restarted while the goal was active"),
+            yield* pauseGoal(
+              session.value.id,
+              goal.id,
+              "The server restarted while the goal was active",
+              (current) => current.boot !== boot(),
             )
           }),
         { discard: true },
@@ -426,7 +458,8 @@ export const Plugin = define({
         name: "goal",
         description: "keep working until an objective is met, then start the next [pause|resume|clear]",
         execute: (input) =>
-          mutations.withPermits(1)(
+          exclusive(
+            input.sessionID,
             Effect.gen(function* () {
               const text = unquote(input.prompt.text.trim())
               const control = text.toLowerCase()
@@ -435,6 +468,8 @@ export const Plugin = define({
               const attached = [input.prompt.files, input.prompt.agents, input.prompt.skills].some(
                 (items) => items !== undefined && items.length > 0,
               )
+              if (attached && (control === "pause" || control === "resume" || control === "clear"))
+                return yield* Effect.fail(new Error("Attachments are only allowed with a new goal objective."))
 
               if (control === "pause") {
                 if (goal?.status !== "active") return yield* Effect.fail(new Error("No active goal to pause."))
@@ -489,7 +524,8 @@ export const Plugin = define({
                 })
                 return
               }
-              const created = start(text, [], yield* Clock.currentTimeMillis)
+              // A complete goal left with a queue (a crash or an older build) keeps that queue behind the new objective.
+              const created = start(text, goal?.queue ?? [], yield* Clock.currentTimeMillis)
               yield* write(input.sessionID, created)
               const session = yield* ctx.session.get({ sessionID: input.sessionID })
               // Titles come from the first user message, and a notice kickoff is not one, so name the Session here.

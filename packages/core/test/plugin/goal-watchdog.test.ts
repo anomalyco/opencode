@@ -36,8 +36,12 @@ const step = (stepSessionID: Session.ID) =>
 /** Runs the goal plugin against stubbed domains: plugin storage in memory, and RPC that records what it publishes. */
 const run = Effect.fnUntraced(function* (seed?: Goal.State) {
   const stored = new Map<string, Schema.Json>(seed ? [[`session:${sessionID}`, seed]] : [])
+  const wrote: Schema.Json[] = []
   const changed: unknown[] = []
   const handlers: { get?: (input: { sessionID: string }) => Effect.Effect<Goal.State | null> } = {}
+  const idleHooks: Array<
+    (event: { sessionID: Session.ID; background: ReadonlyArray<never> }) => Effect.Effect<void>
+  > = []
   const events = yield* Queue.unbounded<Watched>()
   const commands: CommandDefinition[] = []
   const info = (id: Session.ID) =>
@@ -49,18 +53,33 @@ const run = Effect.fnUntraced(function* (seed?: Goal.State) {
       time: { created: DateTime.makeUnsafe(0) },
     }) as unknown as Session.Info
   const session: Partial<Plugin.Context["session"]> = {
-    // SAFETY: these tests drive the plugin through events and commands, not its session hooks.
-    hook: (() => Effect.void) as never,
+    // SAFETY: these tests drive the plugin through events and commands, not through real model work.
+    hook: ((name: string, handler: unknown) => {
+      if (name === "experimental.idle")
+        idleHooks.push(
+          handler as (event: { sessionID: Session.ID; background: ReadonlyArray<never> }) => Effect.Effect<void>,
+        )
+      return Effect.void
+    }) as never,
     get: (input) => Effect.sync(() => info(input.sessionID)),
     update: () => Effect.void,
     synthetic: () => Effect.void as never,
+    // SAFETY: the reviewer accepts this done verdict; no test here exercises the model response shape.
+    generate: () => Effect.succeed({ text: '{"verdict":"done","reason":"Done."}' }) as never,
+    // SAFETY: `usedTools` is not reached for a done verdict.
+    context: () => Effect.succeed([]) as never,
+    compact: (() => Effect.void) as never,
   }
   yield* GoalPlugin.Plugin.effect(
     host({
       session,
       storage: {
         get: (key) => Effect.sync(() => stored.get(key)),
-        set: (key, value) => Effect.sync(() => void stored.set(key, value)),
+        set: (key, value) =>
+          Effect.sync(() => {
+            stored.set(key, value)
+            wrote.push(value)
+          }),
         remove: (key) => Effect.sync(() => void stored.delete(key)),
         scan: (options) =>
           Effect.sync(() => ({
@@ -99,11 +118,14 @@ const run = Effect.fnUntraced(function* (seed?: Goal.State) {
     goal: () =>
       Option.getOrUndefined(Schema.decodeUnknownOption(Goal.State)(stored.get(`session:${sessionID}`))),
     changed,
+    wrote,
     get: () => handlers.get?.({ sessionID }) ?? Effect.die("the goal RPC was not registered"),
     command: (text: string) =>
       Effect.forEach(commands, (definition) =>
         definition.execute({ sessionID, prompt: { text }, delivery: "steer" }).pipe(Effect.orDie),
       ),
+    idle: () =>
+      idleHooks[0]?.({ sessionID, background: [] }) ?? Effect.die("the idle hook was not registered"),
     emit: (type: Execution["type"]) =>
       Queue.offer(events, execution(type)).pipe(Effect.andThen(Effect.yieldNow), Effect.andThen(Effect.yieldNow)),
     step: (stepSessionID: Session.ID) =>
@@ -207,6 +229,23 @@ describe("goal plugin waiting", () => {
         queue: ["Then write the changelog"],
         reason: "Nothing ran for 30 minutes while the goal waited on background work",
       })
+    }),
+  )
+
+  it.effect("promotes a queued goal with one write, without a completed intermediate state", () =>
+    Effect.gen(function* () {
+      const plugin = yield* run()
+      yield* plugin.command("First goal")
+      yield* plugin.command("Second goal")
+      yield* plugin.idle()
+
+      expect(plugin.goal()).toMatchObject({ objective: "Second goal", status: "active", rounds: 0 })
+      const statuses = plugin.wrote.flatMap((value) => {
+        const goal = Option.getOrUndefined(Schema.decodeUnknownOption(Goal.State)(value))
+        return goal === undefined ? [] : [goal.status]
+      })
+      // The first goal is replaced directly, so no "complete" state is published between the two active goals.
+      expect(statuses).toEqual(["active", "active", "active"])
     }),
   )
 

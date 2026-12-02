@@ -645,6 +645,34 @@ describe("goal plugin", () => {
       expect(state?.queue).toBeUndefined()
     }),
   )
+
+  it.live("keeps a queue left on a complete goal when a new goal starts", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      yield* setGoal(session.id, {
+        id: "goal-stranded",
+        objective: "Old goal",
+        status: "complete",
+        rounds: 0,
+        maxRounds: 50,
+        queue: ["Older queued goal"],
+        boot: "an-earlier-process",
+        updatedAt: 0,
+      })
+      yield* serve(() => TestLLM.text("Working on it", "work"))
+
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "New goal" })
+      expect(yield* goal(session.id)).toMatchObject({
+        objective: "New goal",
+        status: "active",
+        queue: ["Older queued goal"],
+      })
+
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "clear" })
+      yield* sessions.wait(session.id)
+    }),
+  )
 })
 
 const REVIEW_MARKER = "You are now the reviewer for the session's goal"
