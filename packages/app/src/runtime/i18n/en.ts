@@ -572,6 +572,9 @@ export const dict = {
   "dialog.server.menu.remove": "Remove",
   "dialog.server.menu.hide": "Hide from project list",
   "dialog.server.menu.show": "Show in project list",
+  "server.menu.hide": "Hide",
+  "server.menu.show": "Show",
+  "settings.servers.hidden": "Hidden",
 
   "server.row.incompatible":
     "This server is running OpenCode {{version}}, which isn't compatible with this app. Upgrade it to OpenCode V2 to continue.",

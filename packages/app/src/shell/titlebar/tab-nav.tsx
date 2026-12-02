@@ -203,7 +203,7 @@ export function TabNavItem(
 
   // Only label the server when multiple servers are connected, and never the current one.
   const serverLabel = createMemo(() => {
-    if (servers.list.length <= 1) return
+    if (servers.visible.length <= 1) return
     const conn = servers.list.find((item) => ServerConnection.key(item) === props.server)
 
     return conn ? servers.tag(conn) : undefined
