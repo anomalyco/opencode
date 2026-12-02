@@ -10,7 +10,7 @@ import { Effect, Layer, Schema } from "effect"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import { serve } from "./fixture/http"
-import { DIRECTORIES, remote, stdio, until, world } from "./harness"
+import { DIRECTORIES, eraLocked, releaseEraLocked, remote, stdio, until, world } from "./harness"
 
 const it = testEffect(Layer.empty)
 
@@ -144,6 +144,22 @@ describe("MCP pool", () => {
       expect(server.seen.lists).toBe(2)
       // Only the first start tried to share; the refusal is remembered for the key.
       expect(server.seen.discovers).toBe(3)
+    }),
+  )
+
+  it.live("connects a slow stdio server on its own once the shared connection is refused", () =>
+    Effect.gen(function* () {
+      const tmp = (yield* tmpdirScoped()).path
+      const pids = path.join(tmp, "pids")
+      const release = path.join(tmp, "release")
+      // The probe gives up at the 1.5 s startup timeout; the initialize sent in place gets another 1.5 s.
+      const config = eraLocked({ pool: true, cwd: DIRECTORIES[0], pids, release, timeout: { startup: 1_500 } })
+      yield* releaseEraLocked(pids, release).pipe(Effect.forkChild({ startImmediately: true }))
+      const place = yield* (yield* world).open({ servers: { fixture: config } })
+      expect(yield* place.settled("fixture")).toEqual({ status: "connected" })
+      expect((yield* place.mcp.tools()).map((tool) => tool.name)).toEqual(["echo"])
+      // The shared attempt, then this Location's own connection, which answers the probe now that the server is up.
+      expect((yield* Effect.promise(() => fs.readFile(pids, "utf8"))).trim().split("\n")).toHaveLength(2)
     }),
   )
 
