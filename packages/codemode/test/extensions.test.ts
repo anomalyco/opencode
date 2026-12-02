@@ -352,11 +352,19 @@ describe("extension functions", () => {
     expect(events).toEqual(["before:agent", "after:agent:success", "before:agent.start", "after:agent.start:success"])
   })
   test("host function members cross the same with or without extension hooks", async () => {
+    const made = () => 1
     const make = () =>
       Extension.make({
         name: "members",
         globals: {
-          tool: Host.fn(() => 1, { properties: { later: async (value: number) => value + 1 } }),
+          tool: Host.fn(() => 1, {
+            properties: {
+              later: async (value: number) => value + 1,
+              now: (value: number) => value + 1,
+              make: () => made,
+              same: (fn: unknown) => fn === made,
+            },
+          }),
           job: Host.durableFn({
             start: () => Effect.succeed({}),
             wait: () => Effect.succeed({ value: 1 }),
@@ -372,14 +380,14 @@ describe("extension functions", () => {
           }),
         },
       })
-    const code = `const p = tool.later(1); return [p instanceof Promise, await p, job.given(() => 1), typeof ns.read()]`
+    const code = `const p = tool.later(1); const f = tool.make(); return [p instanceof Promise, await p, tool.now(1) instanceof Promise, tool.same(f), job.given(() => 1), typeof ns.read()]`
     const plain = await value(code, CodeMode.make({ extensions: [make()] }))
     const hooked = await value(
       code,
       CodeMode.make({ extensions: [make()], hooks: { "extension.before": () => Effect.void } }),
     )
     expect(plain).toEqual(hooked)
-    expect(plain).toEqual([true, 2, "undefined", "number"])
+    expect(plain).toEqual([true, 2, false, false, "undefined", "number"])
   })
 })
 
