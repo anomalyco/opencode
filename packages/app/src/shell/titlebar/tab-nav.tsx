@@ -15,6 +15,7 @@ import { SessionTabAvatarView } from "@/shell/layout/session-tab-avatar"
 import type { SessionInfo } from "@opencode/client/promise"
 import { showToast } from "@/shell/notifications/toast"
 import { createSessionExporter } from "@/session/commands/export-session"
+import { useSessionTitleRegenerator } from "@/session/commands/regenerate-title"
 import { SessionCopyMenu } from "@/session/session-copy-menu"
 import { SessionReadMenuItem } from "@/session/session-read-menu-item"
 import { sessionTabTitle } from "./tab-title"
@@ -121,6 +122,10 @@ export function TabNavItem(
   const serverCtx = useServerCtx(() => servers.list.find((item) => ServerConnection.key(item) === props.server))
 
   const exporter = createSessionExporter()
+  const titleRegenerator = useSessionTitleRegenerator()
+
+  const regeneratingTitle = () =>
+    !!props.session && titleRegenerator.regenerating({ server: props.server, sessionID: props.session.id })
 
   // Shows the optimistic title, or the one to restore when its save fails.
   const rememberTitle = (sessionID: string, title: string | undefined) => {
@@ -390,7 +395,7 @@ export function TabNavItem(
       source,
       sessionID: props.session?.id,
       title: props.session?.title ?? "",
-      enabled: !props.dragging,
+      enabled: !props.dragging && !regeneratingTitle(),
     })
 
   // Reads the title's text first, so the machine saves what the field shows.
@@ -664,8 +669,23 @@ export function TabNavItem(
                   </>
                 )}
               </Show>
-              <Menu.Item disabled={!props.session} onSelect={() => startRename("menu")}>
+              <Menu.Item disabled={!props.session || regeneratingTitle()} onSelect={() => startRename("menu")}>
                 {language.t("common.rename")}
+              </Menu.Item>
+              <Menu.Item
+                disabled={!props.session || !!props.session.parentID || editing() || regeneratingTitle()}
+                onSelect={() => {
+                  const session = props.session
+
+                  if (session)
+                    titleRegenerator.regenerate({
+                      server: props.server,
+                      sessionID: session.id,
+                      previousTitle: session.title,
+                    })
+                }}
+              >
+                {language.t("common.regenerateTitle")}
               </Menu.Item>
               <Show when={props.contextMenuExtra}>{(extra) => extra()()}</Show>
               <SessionReadMenuItem server={props.server} session={props.session} />
