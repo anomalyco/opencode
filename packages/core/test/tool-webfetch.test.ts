@@ -1,18 +1,34 @@
 import { describe, expect, test } from "bun:test"
-import { Duration, Effect, Fiber, Layer, Schema } from "effect"
+import { Deferred, Duration, Effect, Fiber, Layer, Schema } from "effect"
 import * as TestClock from "effect/testing/TestClock"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
+import { Agent } from "@opencode/core/agent"
+import { Bus } from "@opencode/core/bus"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Config } from "@opencode/core/config"
+import { Database } from "@opencode/core/database/database"
 import { Flag } from "@opencode/core/flag"
+import { Image } from "@opencode/core/image"
+import { Location } from "@opencode/core/location"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { LayerNodePlatform } from "@opencode/util/effect/app-node-platform"
 import { Permission } from "@opencode/core/permission"
+import { PermissionSaved } from "@opencode/core/permission/saved"
+import { PluginHooks } from "@opencode/core/plugin/hooks"
+import { Project } from "@opencode/core/project"
+import { ProjectTable } from "@opencode/core/project/sql"
+import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
+import { SessionTable } from "@opencode/core/session/sql"
+import { SessionStore } from "@opencode/core/session/store"
 import { Tool } from "@opencode/core/tool"
 import { WebFetchTool } from "@opencode/core/tool/plugin/webfetch"
+import { Document, Info } from "@opencode/schema/config"
+import { ConfigPolicy } from "@opencode/schema/config/policy"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
+import { location } from "./fixture/location"
 import { testEffect } from "./lib/effect"
+import { imagePassthrough } from "./lib/image"
 import { permissionLayer } from "./lib/permission"
 import { toolIdentity, executeTool, registerToolPlugin, toolDefinitions, toolNodeReplacements } from "./lib/tool"
 
@@ -27,7 +43,6 @@ const webFetchUserAgent =
   "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; OpenCode-User/1.0; +https://opencode.ai"
 const requests: Array<{ readonly url: string; readonly headers: Record<string, string> }> = []
 const assertions: Permission.AssertInput[] = []
-const checks: Permission.AssertInput[] = []
 const denied = new Set<string>()
 let respond = (_request: HttpClientRequest.HttpClientRequest) =>
   Effect.succeed(new Response("hello", { headers: { "content-type": "text/plain" } }))
@@ -42,9 +57,8 @@ const http = Layer.succeed(
   ),
 )
 const permission = permissionLayer({
-  assert: (input) => Effect.sync(() => assertions.push(input)),
-  assertNotDenied: (input) =>
-    Effect.sync(() => checks.push(input)).pipe(
+  assert: (input) =>
+    Effect.sync(() => assertions.push(input)).pipe(
       Effect.andThen(
         input.resources.some((resource) => denied.has(resource))
           ? Effect.fail(
@@ -62,10 +76,38 @@ const toolLayer = (replacements: LayerNode.Replacements = []) =>
 const it = testEffect(toolLayer([LayerNodePlatform.httpClient.replace(http)]))
 const live = testEffect(toolLayer())
 
+const policyConfig = Config.testLayer()
+const policyIt = testEffect(
+  Layer.merge(
+    AppNodeBuilder.build(
+      LayerNode.group([
+        Database.node,
+        Bus.node,
+        SessionStore.node,
+        PermissionSaved.node,
+        Agent.node,
+        PluginHooks.node,
+        Permission.node,
+        Tool.node,
+        webFetchToolNode,
+      ]),
+      [
+        Location.node.replace(
+          Layer.succeed(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make("/project") }))),
+        ),
+        Config.node.replace(policyConfig),
+        Image.node.replace(imagePassthrough),
+        LayerNodePlatform.httpClient.replace(http),
+      ],
+    ),
+    policyConfig,
+  ),
+)
+const decodeConfig = Schema.decodeUnknownSync(Info)
+
 const reset = () => {
   requests.length = 0
   assertions.length = 0
-  checks.length = 0
   denied.clear()
   respond = () => Effect.succeed(new Response("hello", { headers: { "content-type": "text/plain" } }))
 }
@@ -483,7 +525,7 @@ describe("WebFetchTool registration", () => {
     }),
   )
 
-  live.effect("follows redirects, checking each target against the rules without asking", () => {
+  live.effect("follows redirects, checking each target against the permission rules", () => {
     const received: Array<Record<string, string | null>> = []
     return Effect.acquireUseRelease(
       Effect.sync(() =>
@@ -512,6 +554,7 @@ describe("WebFetchTool registration", () => {
             status: "completed",
             content: [{ type: "text", text: "redirected" }],
           })
+          const target = new URL("/target", server.url).toString()
           expect(assertions).toMatchObject([
             {
               sessionID,
@@ -520,9 +563,14 @@ describe("WebFetchTool registration", () => {
               save: [server.url.origin, `${server.url.origin}/*`],
               metadata: { url, format: "text" },
             },
+            {
+              sessionID,
+              action: "webfetch",
+              resources: [target],
+              save: [server.url.origin, `${server.url.origin}/*`],
+              metadata: { url: target, format: "text" },
+            },
           ])
-          const target = new URL("/target", server.url).toString()
-          expect(checks).toMatchObject([{ sessionID, action: "webfetch", resources: [target] }])
           expect(received).toEqual(
             Array.from({ length: 2 }, () => ({
               accept: "text/plain;q=1.0, text/markdown;q=0.9, text/html;q=0.8, */*;q=0.1",
@@ -549,7 +597,7 @@ describe("WebFetchTool registration", () => {
         status: "error",
         error: { message: "Permission denied: webfetch" },
       })
-      expect(checks.map((check) => check.resources)).toEqual([[target]])
+      expect(assertions.map((assertion) => assertion.resources)).toEqual([[url], [target]])
       expect(requests.map((request) => request.url)).toEqual([url])
     }),
   )
@@ -580,7 +628,7 @@ describe("WebFetchTool registration", () => {
         status: "error",
         error: { message: "URL must use http:// or https://" },
       })
-      expect(checks).toEqual([])
+      expect(assertions.map((assertion) => assertion.resources)).toEqual([["https://example.com/a"]])
 
       reset()
       respond = (request) => Effect.succeed(new Response("", { status: 307, headers: { location: `${request.url}x` } }))
@@ -732,6 +780,122 @@ describe("WebFetchTool registration", () => {
         status: "error",
         error: { type: "unknown", message: "Request timed out" },
       })
+    }),
+  )
+
+  policyIt.effect("enforces experimental.tool.auto required approvals on redirect targets", () =>
+    Effect.gen(function* () {
+      reset()
+      const { db } = yield* Database.Service
+      yield* db
+        .insert(ProjectTable)
+        .values({ id: Project.ID.global, worktree: AbsolutePath.make("/project"), sandboxes: [] })
+        .onConflictDoNothing()
+        .run()
+        .pipe(Effect.orDie)
+      yield* db
+        .insert(SessionTable)
+        .values({
+          id: sessionID,
+          project_id: Project.ID.global,
+          slug: "test",
+          directory: "/project",
+          title: "test",
+          version: "test",
+          agent: toolIdentity.agent,
+        })
+        .onConflictDoNothing()
+        .run()
+        .pipe(Effect.orDie)
+      const agents = yield* Agent.Service
+      yield* agents.transform((editor) =>
+        editor.update(toolIdentity.agent, (agent) => {
+          agent.permissions = [{ action: "*", resource: "*", effect: "allow" }]
+        }),
+      )
+      const config = yield* Config.Test
+      const policies: ConfigPolicy.Info[] = [
+        { action: "experimental.tool.auto", resource: "webfetch:https://internal.example/*", effect: "deny" },
+      ]
+      yield* config.setEntries([new Document({ type: "document", info: decodeConfig({ policies }) })])
+
+      const registry = yield* Tool.Service
+      const permissions = yield* Permission.Service
+      const bus = yield* Bus.Service
+      const start = "https://example.com/start"
+      const allowed = "https://example.com/allowed"
+      const restricted = "https://internal.example/secret"
+
+      // Allowed redirect completes without asking.
+      const askedUrls: string[][] = []
+      const unsubscribe = yield* bus.listen((event) => {
+        if (event.type !== Permission.Event.Asked.type) return Effect.void
+        const request = event.data as Permission.Request
+        return Effect.sync(() => void askedUrls.push([...request.resources]))
+      })
+      respond = (request) =>
+        Effect.succeed(
+          request.url === start
+            ? new Response("", { status: 302, headers: { location: allowed } })
+            : new Response("public", { headers: { "content-type": "text/plain" } }),
+        )
+      expect(yield* executeTool(registry, call({ url: start, format: "text" }))).toMatchObject({
+        status: "completed",
+        content: [{ type: "text", text: "public" }],
+      })
+      expect(askedUrls).toEqual([])
+      yield* unsubscribe
+
+      // Unattended denies a redirect target matched by experimental.tool.auto deny without fetching it.
+      reset()
+      respond = (request) =>
+        Effect.succeed(
+          request.url === start
+            ? new Response("", { status: 302, headers: { location: restricted } })
+            : new Response("secret", { headers: { "content-type": "text/plain" } }),
+        )
+      const unattended = yield* executeTool(registry, call({ url: start, format: "text" })).pipe(
+        Effect.provideService(Permission.Unattended, [{ action: "*", resource: "*", effect: "allow" }]),
+      )
+      expect(unattended).toMatchObject({
+        status: "error",
+        error: { message: "Permission webfetch needs approval, and nobody is present to give it" },
+      })
+      expect(requests.map((request) => request.url)).toEqual([start])
+
+      // Interactive requires a fresh approval before fetching the redirected target.
+      reset()
+      respond = (request) =>
+        Effect.succeed(
+          request.url === start
+            ? new Response("", { status: 302, headers: { location: restricted } })
+            : new Response("secret", { headers: { "content-type": "text/plain" } }),
+        )
+      const asked = yield* Deferred.make<Permission.Request>()
+      const stopListening = yield* bus.listen((event) => {
+        if (event.type !== Permission.Event.Asked.type) return Effect.void
+        return Deferred.succeed(asked, event.data as Permission.Request).pipe(Effect.asVoid)
+      })
+      const fiber = yield* executeTool(registry, call({ url: start, format: "text" })).pipe(
+        Effect.forkChild({ startImmediately: true }),
+      )
+      const request = yield* Deferred.await(asked)
+      yield* stopListening
+      expect(request).toMatchObject({
+        sessionID,
+        action: "webfetch",
+        resources: [restricted],
+        metadata: { url: restricted, format: "text", required: true },
+      })
+      expect(request.save).toBeUndefined()
+      expect(requests.map((entry) => entry.url)).toEqual([start])
+
+      yield* permissions.reply({ requestID: request.id, reply: "once" })
+      expect(yield* Fiber.join(fiber)).toMatchObject({
+        status: "completed",
+        content: [{ type: "text", text: "secret" }],
+      })
+      expect(requests.map((entry) => entry.url)).toEqual([start, restricted])
     }),
   )
 })

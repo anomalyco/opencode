@@ -7,21 +7,33 @@ import { CodeModeTool } from "@opencode/core/codemode/tool"
 import { ai, LanguageModel } from "@opencode/ai/effect"
 import { OpenAI } from "@opencode/ai/providers"
 import { compileRequest } from "@opencode/ai/testing"
+import { Agent } from "@opencode/core/agent"
+import { Bus } from "@opencode/core/bus"
+import { Config } from "@opencode/core/config"
+import { Database } from "@opencode/core/database/database"
+import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Location } from "@opencode/core/location"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Permission } from "@opencode/core/permission"
+import { PermissionSaved } from "@opencode/core/permission/saved"
+import { PluginHooks } from "@opencode/core/plugin/hooks"
+import { Project } from "@opencode/core/project"
+import { ProjectTable } from "@opencode/core/project/sql"
+import { SessionTable } from "@opencode/core/session/sql"
+import { SessionStore } from "@opencode/core/session/store"
 import { Tool } from "@opencode/core/tool"
 import { definition, execute } from "@opencode/core/tool/runtime"
-import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import type { Info } from "@opencode/schema/tool"
-import { Cause, Context, Deferred, Effect, Fiber, Schema } from "effect"
+import { LayerNode } from "@opencode/util/effect/layer-node"
+import { Cause, Context, Deferred, Effect, Fiber, Layer, Schema } from "effect"
 import { TestClock } from "effect/testing"
 import { codeModeServices } from "./fixture/codemode"
 import { location } from "./fixture/location"
+import { organizationPolicy } from "./fixture/policy"
 import { tmpdir } from "./fixture/tmpdir"
-import { it } from "./lib/effect"
+import { it, testEffect } from "./lib/effect"
 import { permissionService } from "./lib/permission"
 import { noToolCalls } from "./lib/tool"
 
@@ -244,7 +256,10 @@ test("permission settlements keep their reason through tool error wrappers", asy
     new Permission.CorrectedError({ feedback: "Use the docs site instead" }),
   ]
   for (const settlement of settlements) {
-    for (const failure of [settlement, new Tool.Error({ message: "Unable to load skill private", error: settlement })]) {
+    for (const failure of [
+      settlement,
+      new Tool.Error({ message: "Unable to load skill private", error: settlement }),
+    ]) {
       const tool: Info = {
         name: "settled",
         description: "Fails with a permission settlement",
@@ -779,12 +794,43 @@ describe("fetch permissions", () => {
     ])
   })
 
+  const policyConfig = Config.testLayer()
+  const policyIt = testEffect(
+    Layer.merge(
+      AppNodeBuilder.build(
+        LayerNode.group([
+          Database.node,
+          Bus.node,
+          SessionStore.node,
+          PermissionSaved.node,
+          Agent.node,
+          PluginHooks.node,
+          Permission.node,
+        ]),
+        [
+          Location.node.replace(
+            Layer.succeed(
+              Location.Service,
+              Location.Service.of(location({ directory: AbsolutePath.make("/project") })),
+            ),
+          ),
+          Config.node.replace(policyConfig),
+        ],
+      ),
+      policyConfig,
+    ),
+  )
+
   test("a redirect to a URL denied for webfetch is never requested", async () => {
     hits.length = 0
+    const blocked = `${server.url.origin}/blocked`
     const denied = permissionService({
-      assert: () => Effect.void,
-      assertNotDenied: (input) =>
-        Effect.fail(new Permission.BlockedError({ rules: [], permission: input.action, resources: input.resources })),
+      assert: (input) =>
+        input.resources.includes(blocked)
+          ? Effect.fail(
+              new Permission.BlockedError({ rules: [], permission: input.action, resources: input.resources }),
+            )
+          : Effect.void,
     })
     const result = await Effect.runPromise(
       createCodeMode(new Map(), denied).execute(
@@ -796,6 +842,101 @@ describe("fetch permissions", () => {
     expect(result.output.output).toContain("Permission denied")
     expect(hits).toEqual(["GET /redirect"])
   })
+
+  policyIt.live(
+    "a redirect target matched by experimental.tool.auto deny requires approval and denies when unattended",
+    () =>
+      Effect.gen(function* () {
+        const { db } = yield* Database.Service
+        yield* db
+          .insert(ProjectTable)
+          .values({ id: Project.ID.global, worktree: AbsolutePath.make("/project"), sandboxes: [] })
+          .onConflictDoNothing()
+          .run()
+          .pipe(Effect.orDie)
+        yield* db
+          .insert(SessionTable)
+          .values({
+            id: context.sessionID,
+            project_id: Project.ID.global,
+            slug: "test",
+            directory: "/project",
+            title: "test",
+            version: "test",
+            agent: context.agent,
+          })
+          .onConflictDoNothing()
+          .run()
+          .pipe(Effect.orDie)
+        const agents = yield* Agent.Service
+        yield* agents.transform((editor) =>
+          editor.update(context.agent, (agent) => {
+            agent.permissions = [{ action: "*", resource: "*", effect: "allow" }]
+          }),
+        )
+        const blocked = `${server.url.origin}/blocked`
+        const redirect = `${server.url.origin}/redirect`
+        const config = yield* Config.Test
+        yield* config.setEntries([
+          organizationPolicy([{ action: "experimental.tool.auto", resource: `webfetch:${blocked}`, effect: "deny" }]),
+        ])
+
+        const permissions = yield* Permission.Service
+        const bus = yield* Bus.Service
+        const codeMode = createCodeMode(new Map(), permissions)
+
+        // Unattended denies the redirect target without fetching it.
+        hits.length = 0
+        const unattended = yield* codeMode
+          .execute({ code: `try { await fetch("${redirect}") } catch (e) { return e.message }` }, context)
+          .pipe(Effect.provideService(Permission.Unattended, [{ action: "*", resource: "*", effect: "allow" }]))
+        expect(unattended.output.output).toBe("Permission webfetch needs approval, and nobody is present to give it")
+        expect(hits).toEqual(["GET /redirect"])
+
+        // Interactive requires a fresh approval before fetching the redirect target.
+        hits.length = 0
+        const asked = yield* Deferred.make<Permission.Request>()
+        const unsubscribe = yield* bus.listen((event) => {
+          if (event.type !== Permission.Event.Asked.type) return Effect.void
+          return Deferred.succeed(asked, event.data as Permission.Request).pipe(Effect.asVoid)
+        })
+        const fiber = yield* codeMode
+          .execute({ code: `return await (await fetch("${redirect}")).text()` }, context)
+          .pipe(Effect.forkChild({ startImmediately: true }))
+        const request = yield* Deferred.await(asked)
+        yield* unsubscribe
+        expect(request).toMatchObject({
+          sessionID: context.sessionID,
+          action: "webfetch",
+          resources: [blocked],
+          metadata: { method: "GET", url: blocked, redirectedFrom: redirect, required: true },
+        })
+        expect(request.save).toBeUndefined()
+        expect(hits).toEqual(["GET /redirect"])
+
+        yield* permissions.reply({ requestID: request.id, reply: "once" })
+        expect((yield* Fiber.join(fiber)).output.output).toBe("ok")
+        expect(hits).toEqual(["GET /redirect", "GET /blocked"])
+
+        // Rejecting with feedback surfaces the feedback to the program without fetching the target.
+        hits.length = 0
+        const rejected = yield* Deferred.make<Permission.Request>()
+        const stopRejected = yield* bus.listen((event) => {
+          if (event.type !== Permission.Event.Asked.type) return Effect.void
+          return Deferred.succeed(rejected, event.data as Permission.Request).pipe(Effect.asVoid)
+        })
+        const rejectedFiber = yield* codeMode
+          .execute({ code: `try { await fetch("${redirect}") } catch (e) { return e.message }` }, context)
+          .pipe(Effect.forkChild({ startImmediately: true }))
+        const rejectedRequest = yield* Deferred.await(rejected)
+        yield* stopRejected
+        yield* permissions.reply({ requestID: rejectedRequest.id, reply: "reject", message: "stay on public routes" })
+        expect((yield* Fiber.join(rejectedFiber)).output.output).toBe(
+          `The user rejected fetching ${blocked}: stay on public routes`,
+        )
+        expect(hits).toEqual(["GET /redirect"])
+      }),
+  )
 
   test("fetch matches rules without the fragment and rejects credentials in the URL", async () => {
     hits.length = 0

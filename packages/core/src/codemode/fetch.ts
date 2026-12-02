@@ -62,16 +62,23 @@ const fetch = (input: string | URL, given: Init = {}) =>
           Effect.fail(new Error(`The user rejected fetching ${url}: ${error.feedback}`)),
         ),
       )
-    // Redirects are followed here so each new URL meets the same deny rules as the webfetch tool's hops.
+    // Redirects are followed here so each new URL meets the same permission rules as the webfetch tool's hops.
     const check = (next: string) =>
-      permission.assertNotDenied({
-        action: "webfetch",
-        resources: [next],
-        metadata: { ...display([next, init]), redirectedFrom: url },
-        sessionID: execution.sessionID,
-        agent: execution.agent,
-        source,
-      })
+      permission
+        .assert({
+          action: "webfetch",
+          resources: [next],
+          save: Permission.site(next),
+          metadata: { ...display([next, init]), redirectedFrom: url },
+          sessionID: execution.sessionID,
+          agent: execution.agent,
+          source,
+        })
+        .pipe(
+          Effect.catchTag("Permission.CorrectedError", (error) =>
+            Effect.fail(new Error(`The user rejected fetching ${next}: ${error.feedback}`)),
+          ),
+        )
     const signal = AbortSignal.any([execution.signal, AbortSignal.timeout(TIMEOUT_MS)])
     let target = url
     let request = init

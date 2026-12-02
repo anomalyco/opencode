@@ -157,9 +157,10 @@ export const Plugin = {
 
               const { body, contentType } = yield* Effect.gen(function* () {
                 const check = (next: string) =>
-                  permission.assertNotDenied({
+                  permission.assert({
                     action: name,
                     resources: [next],
+                    save: Permission.site(next),
                     metadata: { ...input, url: next },
                     ...Permission.invocation(context),
                   })
