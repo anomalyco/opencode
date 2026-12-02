@@ -61,7 +61,7 @@ import {
 import { formatKeybindParts, matchKeybind, parseKeybind } from "@/shell/commands/command"
 import { createEventListener } from "@solid-primitives/event-listener"
 import { createResizeObserver } from "@solid-primitives/resize-observer"
-import { matchesModelSearch } from "./search"
+import { compareModelNames, matchesModelSearch } from "./search"
 import { SettingsList } from "@/settings/list"
 import {
   CONSOLE_GROUP_KEY,
@@ -499,7 +499,7 @@ function createModelSelectorController(input: {
     model
       .list()
       .filter((item) => visible(item) && inProvider(item))
-      .toSorted((a, b) => a.name.localeCompare(b.name)),
+      .toSorted((a, b) => compareModelNames(a.name, b.name)),
   )
 
   return {
