@@ -1869,10 +1869,11 @@ const layer = Layer.effect(
           if (model.api.npm.startsWith("file://")) {
             return model.api.npm
           }
-          const item = await Npm.add(model.api.npm)
+          const sap = model.api.npm === ProviderTransform.SAP_AI_CORE_PACKAGE
+          // Use a separate install cache from the bare name, which may contain a release without the V2 facade.
+          const item = await Npm.add(sap ? `${model.api.npm}@^5.0.0` : model.api.npm)
           if (!item.entrypoint) throw new Error(`Package ${model.api.npm} has no import entrypoint`)
-          // Keep the callable SAP SDK on the V2 facade used by the legacy package.
-          if (model.api.npm === ProviderTransform.SAP_AI_CORE_PACKAGE)
+          if (sap)
             return createRequire(path.join(item.directory, "package.json")).resolve(`${model.api.npm}/v2`)
           return item.entrypoint
         })()
