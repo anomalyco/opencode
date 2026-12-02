@@ -47,6 +47,20 @@ const ViewState = Persistence.struct({
   collapsed: Persistence.record(Schema.Boolean),
 })
 
+const DEFAULT_VIEW: typeof ViewState.Type = {
+  grouping: "project",
+  ordering: "manual",
+  show: { recent: true, subagents: false, serverLabels: true },
+  collapsed: {},
+}
+
+/** Customize's saved Show subagents choice, for New navigation's first-enable seeding. */
+export function createCustomizedSubagents() {
+  const [view] = persisted(Persist.global("sidebar.view"), ViewState, DEFAULT_VIEW)
+
+  return () => view.show.subagents
+}
+
 const RECENT_STEP = 5
 
 // One ungrouped list holds every project's sessions, so it shows more before "Show more".
@@ -121,12 +135,7 @@ export function SidebarCustomized(props: {
 
   createSidebarActivityListener()
 
-  const [view, setView] = persisted(Persist.global("sidebar.view"), ViewState, {
-    grouping: "project",
-    ordering: "manual",
-    show: { recent: true, subagents: false, serverLabels: true },
-    collapsed: {},
-  })
+  const [view, setView] = persisted(Persist.global("sidebar.view"), ViewState, DEFAULT_VIEW)
 
   // Filters narrow the list for this window only; they reset on reload.
   const [local, setLocal] = createStore<{ filters: SidebarFilters; limits: Record<string, number> }>({

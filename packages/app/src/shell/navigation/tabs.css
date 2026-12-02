@@ -1,0 +1,57 @@
+/* New navigation top tabs: a group's chip leads its tabs, and a line in the group's color runs under them, like browser
+   tab groups. Side tabs use the production group block from tab-groups.css. */
+[data-component="navigation-tabs"] [data-tab-group][data-orientation="horizontal"] {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  padding-block: 3px;
+}
+
+[data-component="navigation-tabs"] [data-tab-group][data-orientation="horizontal"]::after {
+  content: "";
+  position: absolute;
+  inset-inline: 2px;
+  inset-block-end: 0;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--tab-group-rail);
+  pointer-events: none;
+}
+
+[data-component="navigation-tabs"] [data-tab-group][data-orientation="horizontal"] > [data-tab-group-items] {
+  display: flex;
+  min-width: 0;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+
+[data-component="navigation-tabs"] [data-tab-group-header][data-orientation="horizontal"] {
+  height: 28px;
+  flex-shrink: 0;
+}
+
+[data-component="navigation-tabs"] [data-tab-group-header] [data-tab-group-chip] {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding-inline: 7.5px;
+  border-radius: 5px;
+  background: var(--tab-group-pill-bg);
+  color: var(--tab-group-pill-fg);
+  box-shadow: inset 0 0 0 1px var(--tab-group-pill-border);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: var(--line-height-compact);
+  letter-spacing: -0.04px;
+  white-space: nowrap;
+}
+
+[data-component="navigation-tabs"] [data-slot="tab-group-chip-count"] {
+  font-variant-numeric: tabular-nums;
+  opacity: 0.7;
+}
