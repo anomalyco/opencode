@@ -64,7 +64,8 @@ fn fake(mode: Mode, now: f64, delete_status: u16) -> Fake {
             }
             ("GET", _) if path.starts_with("/api/session/") => {
                 let id = path.trim_start_matches("/api/session/");
-                match scoped().into_iter().chain(recent(now)).find(|session| session["id"] == id) {
+                let short = session("ses_12345678901234567", Some("Short direct"), noon(4), json!({}));
+                match scoped().into_iter().chain(recent(now)).chain([short]).find(|session| session["id"] == id) {
                     Some(session) => (200, json!({ "data": session })),
                     None => support::not_found(),
                 }
@@ -677,4 +678,24 @@ fn open_dialog_opens_a_session() {
     kit.app.press("down");
     kit.app.press("enter");
     assert!(kit.app.wait_until(WAIT, || { *kit.tui.route() == Route::Session { id: SessionID("ses_r2".into()) } }));
+}
+
+#[test]
+fn palette_uses_cached_archived_session_and_open_matches_short_id() {
+    let kit = Kit::new(Mode::List);
+    let mut cached: opencode_api::generated::SessionInfo = serde_json::from_value(scoped().remove(0)).unwrap();
+    cached.time.archived = Some(3.0);
+    kit.tui.data.remember(cached);
+    kit.clear_log();
+    kit.app.press("ctrl+p");
+    kit.wait_for("Search commands");
+    kit.app.paste("ses_b");
+    kit.wait_for("Archived session");
+    assert!(kit.requests().iter().all(|(_, url, _)| url != "/api/session/ses_b"));
+    kit.app.press("enter");
+    assert!(kit.app.wait_until(WAIT, || *kit.tui.route() == Route::Session { id: SessionID("ses_b".into()) }));
+    kit.app.press("ctrl+o");
+    kit.wait_for("Projects");
+    kit.app.paste("ses_12345678901234567");
+    kit.wait_for("Short direct");
 }

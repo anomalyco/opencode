@@ -7,10 +7,10 @@ use opencode_local::paths::Paths;
 use opencode_local::storage::Storage;
 use opencode_store::{Data, Options, Unwoken};
 use opencode_ui::dialog::{DialogKeymap, Dialogs, focus_path};
+use opencode_ui::help;
 use opencode_ui::keymap::{COMMAND_PALETTE_COMMAND, Keybinds, Slash};
 use opencode_ui::theme::{Effect, ModeSetting, TerminalColors, ThemeMode, ThemeState, ThemeStateOptions};
 use opencode_ui::toast::Toasts;
-use opencode_ui::{help, palette};
 use opentui::app::ProxyError;
 use opentui::widget::Textarea;
 
@@ -800,22 +800,7 @@ fn install_keys(tui: &Rc<Tui>) {
             .group("Session")
             .palette()
             .slash(slash("open", &["projects", "project"])),
-        command(COMMAND_PALETTE_COMMAND, |tui| {
-            // A slash command waits for the session's pending interrupts, as a typed one does.
-            let run: palette::Run = Rc::new(bind!(tui, |tui, id: &str| {
-                let slash =
-                    tui.keymap.commands().into_iter().any(|command| command.id == id && command.slash.is_some());
-                let session = match &*tui.route() {
-                    Route::Session { id } if slash => Some(id.clone()),
-                    _ => None,
-                };
-                let id = id.to_owned();
-                tui.prompt.after_interrupts(&tui, session.as_ref(), move |tui| {
-                    tui.keymap.dispatch(&id, None);
-                });
-            }));
-            palette::show(&tui.dialogs, crate::dialogs::settings::palette_options(tui), Some(run))
-        }),
+        command(COMMAND_PALETTE_COMMAND, crate::dialogs::palette::show),
     ]);
     let exit = KeymapLayer::default()
         .enabled({
