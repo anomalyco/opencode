@@ -151,9 +151,12 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
                 row_el
                     .on_hover_change(move |s: &mut S, inside: bool, _tx: &mut Tx| {
                         if inside && let Some(f) = asking(s) {
-                            let d = dock(s, &f);
-                            d.active_option = Some(i);
-                            d.keyboard = false;
+                            let (tab, _) = place(s, &f);
+                            if !editing(s, &f, tab) {
+                                let d = dock(s, &f);
+                                d.active_option = Some(i);
+                                d.keyboard = false;
+                            }
                         }
                     })
                     .on_press_tx(move |s: &mut S, tx: &mut Tx| {
@@ -247,11 +250,16 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
                 let Some(f) = asking(s) else { return };
                 let (tab, _) = place(s, &f);
                 let k = f.key(tab);
-                let d = s.dock_mut();
-                d.custom.insert(k.clone());
-                d.active_option = None;
-                if !f.multi(tab) {
-                    d.picks.remove(&k);
+                let empty = s.dock().typed.get(&k).is_none_or(|t| t.text.is_empty());
+                let d = dock(s, &f);
+                if empty {
+                    d.custom.remove(&k);
+                } else {
+                    d.custom.insert(k.clone());
+                    d.active_option = None;
+                    if !f.multi(tab) {
+                        d.picks.remove(&k);
+                    }
                 }
             })
             .on_input_key(|s: &mut S, ev, tx| typed_key(s, ev, tx));
@@ -412,7 +420,7 @@ fn composer_advance_button<S: DockHost>(p: &Pal, last: bool, label: &'static str
 pub fn key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(f) = asking(s) else { return false };
     let (tab, _) = place(s, &f);
-    let editing_here = editing(s, &f, tab);
+    let editing_here = editing(s, &f, tab) || tx.focused() == Some("q-input");
     if !editing_here && !focus_in_dock(tx.focused()) {
         return false;
     }
@@ -524,8 +532,13 @@ pub fn key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 fn enter_answer<S: DockHost>(s: &mut S, f: &Form, tab: usize, tx: &mut Tx) {
+    let k = f.key(tab);
+    let has_typed = s.dock().custom_on(&k) && s.dock().typed.get(&k).is_some_and(|t| !t.text.trim().is_empty());
+    let editing_here = editing(s, f, tab) || tx.focused() == Some("q-input");
+    let in_list = tx.focused().is_some_and(|key| key.starts_with("q-options-") || key.starts_with("q-opt-"))
+        || (tx.focused().is_none() && !has_typed);
     let n = rows(&f.fields[tab]).len();
-    if let Some(i) = active_option(s, f, tab, n, editing(s, f, tab)) && !f.multi(tab) {
+    if in_list && let Some(i) = active_option(s, f, tab, n, editing_here) && !f.multi(tab) {
         select(s, f, tab, i);
     }
     next(s, f, tx);
@@ -583,7 +596,7 @@ fn typed_key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let n = rows(&f.fields[tab]).len();
     if ev.key == Key::Up && !ev.mods.shift && !ev.mods.alt && n > 0 {
         let k = f.key(tab);
-        let at_top = s.dock().typed.get(&k).is_none_or(|t| t.anchor == t.focus && t.text[..t.focus].rfind('\n').is_none());
+        let at_top = s.dock().typed.get(&k).is_none_or(|t| !t.is_composing() && t.anchor == t.focus && t.text[..t.focus].rfind('\n').is_none());
         if at_top {
             stop_typing(s, &f, tab);
             let d = dock(s, &f);

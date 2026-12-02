@@ -346,7 +346,7 @@ fn custom<S: DockHost>(s: &S, p: &Pal, f: &Form, tab: usize, multi: bool, editin
     let on = s.dock().custom_on(&k);
     let edit = s.dock().typed.get(&k).cloned().unwrap_or_else(|| TextEdit::new(""));
     let (id, field_key) = (f.id.clone(), field.key.clone());
-    let input = crate::style::field(&edit, INPUT)
+    let mut input = crate::style::field(&edit, INPUT)
         .key("q-input")
         .spellcheck(s.composer_spellcheck())
         .label(custom_label())
@@ -355,19 +355,35 @@ fn custom<S: DockHost>(s: &S, p: &Pal, f: &Form, tab: usize, multi: bool, editin
         .w_full()
         .color(p.text)
         .placeholder(custom_label(), if editing { p.faint } else { p.text })
-        .caret(p.text, p.selection).selection_style(p.field_selection)
-        .on_edit(move |s: &mut S| s.dock_mut().typed_mut(&id, &field_key))
-        .on_input_change(|s: &mut S, _| {
-            let Some(f) = asking(s) else { return };
-            let (tab, _) = place(s, &f);
-            let k = f.key(tab);
-            let d = s.dock_mut();
-            d.custom.insert(k.clone());
-            if !f.multi(tab) {
-                d.picks.remove(&k);
-            }
-        })
-        .on_input_key(|s: &mut S, ev, tx| typed_key(s, ev, tx));
+        .caret(p.text, p.selection).selection_style(p.field_selection);
+    if live {
+        input = input
+            .on_edit(move |s: &mut S| s.dock_mut().typed_mut(&id, &field_key))
+            .on_focus_change(|s: &mut S, focused: bool, _tx: &mut Tx| {
+                if focused {
+                    s.composer_edit_mut().focused = false;
+                    if let Some(f) = asking(s) {
+                        let (tab, _) = place(s, &f);
+                        let d = dock(s, &f);
+                        d.focus = rows(&f.fields[tab]).len();
+                        d.keyboard = false;
+                    }
+                }
+            })
+            .on_input_change(|s: &mut S, _| {
+                let Some(f) = asking(s) else { return };
+                let (tab, _) = place(s, &f);
+                let k = f.key(tab);
+                let d = dock(s, &f);
+                d.custom.insert(k.clone());
+                if !f.multi(tab) {
+                    d.picks.remove(&k);
+                }
+            })
+            .on_input_key(|s: &mut S, ev, tx| typed_key(s, ev, tx));
+    } else {
+        input = input.disabled(true).focusable(false);
+    }
     // Six lines at most, then it scrolls inside itself, with a plain `overflow-y: auto` box's bar.
     let input = crate::scroller::scroller(format!("q-input-scroll-{tab}")).build::<S>(p, col().grow(1.0).min_w(0.0).max_h(FIELD_MAX_H), input);
     // Open, the field gets a box of its own with the focus ring. 5 over and under its 18 pt
@@ -477,7 +493,7 @@ pub fn key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     let m = ev.mods;
-    if editing(s, &f, tab) || m.alt || m.ctrl || m.cmd || matches!(ev.key, Key::Command(_)) {
+    if editing(s, &f, tab) || tx.focused() == Some("q-input") || m.alt || m.ctrl || m.cmd || matches!(ev.key, Key::Command(_)) {
         return false;
     }
     let digit = match &ev.key {
@@ -577,6 +593,9 @@ pub(super) fn enter_field<S: DockHost>(s: &mut S, f: &Form, tab: usize) {
 fn typed_key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(f) = asking(s) else { return false };
     let (tab, _) = place(s, &f);
+    if super::busy(s, &f) {
+        return ev.key == Key::Escape || back(ev) || advance(ev);
+    }
     let n = rows(&f.fields[tab]).len();
     let m = ev.mods;
     if ev.key == Key::Escape {
@@ -590,7 +609,7 @@ fn typed_key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
         stop_typing(s, &f, tab);
         return key(s, ev, tx);
     }
-    let at_start = s.dock().typed.get(&f.key(tab)).is_none_or(|t| t.focus == 0 && t.anchor == 0);
+    let at_start = s.dock().typed.get(&f.key(tab)).is_none_or(|t| !t.is_composing() && t.focus == 0 && t.anchor == 0);
     if ev.key == Key::Up && n > 0 && at_start && !m.shift && !m.alt && !m.cmd && !m.ctrl {
         tx.instant();
         stop_typing(s, &f, tab);

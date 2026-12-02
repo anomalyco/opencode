@@ -114,10 +114,10 @@ pub(super) fn focus_in_dock(focused: Option<&str>) -> bool {
 
 /// Whether keyboard focus `focused` sits on a question option, the composer-mode options listbox,
 /// or nowhere specific (as opposed to a header/footer button like Dismiss, Back, Next/Submit,
-/// Minimize, or progress segments).
+/// Minimize, progress segments, or the custom-answer text field `q-input`).
 pub(super) fn focus_in_options(focused: Option<&str>) -> bool {
     match focused {
-        None | Some("q-custom" | "q-custom-mark" | "q-input") => true,
+        None | Some("q-custom" | "q-custom-mark") => true,
         Some(k) => k.starts_with("q-opt-") || k.starts_with("q-options-"),
     }
 }
@@ -311,7 +311,7 @@ pub fn active_input_mut<S: DockHost>(s: &mut S) -> Option<&mut TextEdit> {
     }
     let is_composer = !classic(s);
     let k = f.key(tab);
-    let d = s.dock_mut();
+    let d = dock(s, &f);
     if is_composer && !d.custom_on(&k) && d.typed.get(&k).is_some_and(|t| !t.text.is_empty()) {
         let e = d.typed_mut(&f.id, &f.fields[tab].key);
         *e = TextEdit::new("");
@@ -359,7 +359,34 @@ fn answered<S: DockHost>(s: &S, f: &Form, tab: usize) -> bool {
     d.picks.get(&k).is_some_and(|p| !p.is_empty()) || (d.custom_on(&k) && d.typed.get(&k).is_some_and(|t| !t.text.trim().is_empty()))
 }
 
+/// Commits any active IME composition in `tab`'s custom-answer field, marking `custom` active
+/// (and clearing single-select presets) when the committed text is non-empty. Needed before
+/// programmatic advance/submit (`q-next` inherits `preserve_focus_on_press` from the composer
+/// footer, so clicking `->` / `↑` runs before Rune's blur-time composition commit).
+fn commit_typing<S: DockHost>(s: &mut S, f: &Form, tab: usize) {
+    let k = f.key(tab);
+    let committed = s.dock_mut().typed.get_mut(&k).is_some_and(|t| t.finish_composition() && !t.text.is_empty());
+    if committed {
+        let d = dock(s, f);
+        d.custom.insert(k.clone());
+        d.active_option = None;
+        if !f.multi(tab) {
+            d.picks.remove(&k);
+        }
+    }
+}
+
+/// Blurs `tab`'s custom-answer field without promoting an uncommitted IME composition into a
+/// custom answer (when the user explicitly chooses a single-choice preset or toggles custom off).
+fn blur_typing<S: DockHost>(s: &mut S, f: &Form, tab: usize) {
+    if let Some(t) = s.dock_mut().typed.get_mut(&f.key(tab)) {
+        t.cancel_composition();
+        t.focused = false;
+    }
+}
+
 fn stop_typing<S: DockHost>(s: &mut S, f: &Form, tab: usize) {
+    commit_typing(s, f, tab);
     if let Some(t) = s.dock_mut().typed.get_mut(&f.key(tab)) {
         t.focused = false;
     }
@@ -373,9 +400,9 @@ fn select<S: DockHost>(s: &mut S, f: &Form, tab: usize, i: usize) {
     let Some((value, ..)) = rows(&f.fields[tab]).into_iter().nth(i) else { return };
     let k = f.key(tab);
     let clear_typed = !classic(s) && !f.multi(tab);
-    let d = s.dock_mut();
-    let picks = d.picks.entry(k.clone()).or_default();
     if f.multi(tab) {
+        stop_typing(s, f, tab);
+        let picks = dock(s, f).picks.entry(k).or_default();
         match picks.iter().position(|v| *v == value) {
             Some(at) => {
                 picks.remove(at);
@@ -383,13 +410,14 @@ fn select<S: DockHost>(s: &mut S, f: &Form, tab: usize, i: usize) {
             None => picks.push(value),
         }
     } else {
-        *picks = vec![value];
+        blur_typing(s, f, tab);
+        let d = dock(s, f);
+        d.picks.insert(k.clone(), vec![value]);
         d.custom.remove(&k);
         if clear_typed {
             d.typed.remove(&k);
         }
     }
-    stop_typing(s, f, tab);
 }
 
 fn start_typing<S: DockHost>(s: &mut S, f: &Form, tab: usize) {
@@ -397,8 +425,9 @@ fn start_typing<S: DockHost>(s: &mut S, f: &Form, tab: usize) {
         return;
     }
     let k = f.key(tab);
-    dock(s, f).focus = rows(&f.fields[tab]).len();
-    let d = s.dock_mut();
+    let d = dock(s, f);
+    d.focus = rows(&f.fields[tab]).len();
+    d.active_option = None;
     d.custom.insert(k.clone());
     if !f.multi(tab) {
         d.picks.remove(&k);
@@ -415,9 +444,10 @@ fn toggle_custom<S: DockHost>(s: &mut S, f: &Form, tab: usize) {
     if !f.multi(tab) || !s.dock().custom_on(&k) {
         return start_typing(s, f, tab);
     }
-    s.dock_mut().custom.remove(&k);
-    stop_typing(s, f, tab);
-    dock(s, f).focus = rows(&f.fields[tab]).len();
+    blur_typing(s, f, tab);
+    let d = dock(s, f);
+    d.custom.remove(&k);
+    d.focus = rows(&f.fields[tab]).len();
 }
 
 fn jump<S: DockHost>(s: &mut S, f: &Form, tab: usize, tx: &mut Tx) {
@@ -440,19 +470,22 @@ fn jump<S: DockHost>(s: &mut S, f: &Form, tab: usize, tx: &mut Tx) {
 /// Next question, or the reply on the last one.
 fn next<S: DockHost>(s: &mut S, f: &Form, tx: &mut Tx) {
     let (tab, _) = place(s, f);
-    stop_typing(s, f, tab);
+    commit_typing(s, f, tab);
     if !f.last(tab) {
+        stop_typing(s, f, tab);
         return jump(s, f, tab + 1, tx);
     }
     // Unanswered questions that may be skipped are left out, as Desktop does; a required one is
     // where the reply goes next instead.
     if s.dock().answer(&f.id, &f.fields).is_none() {
         let gap = (0..f.fields.len()).find(|&t| !answered(s, f, t) && (f.fields[t].required || f.fields.len() == 1));
-        if let Some(t) = gap {
+        if let Some(t) = gap && t != tab {
+            stop_typing(s, f, tab);
             jump(s, f, t, tx);
         }
         return;
     }
+    stop_typing(s, f, tab);
     s.dock_submit_form(&f.id);
     closed_if_gone(s, f, tx);
 }
@@ -482,9 +515,10 @@ pub fn key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// Shift+Return, so plain Enter goes through here (`rune::el::input`).
 pub(super) fn insert_typed_newline<S: DockHost>(s: &mut S, f: &Form, tab: usize) {
     let k = f.key(tab);
-    let d = s.dock_mut();
-    let _ = d.typed.entry(k.clone()).or_insert_with(|| TextEdit::new("")).insert("\n");
+    let d = dock(s, f);
+    d.typed.entry(k.clone()).or_insert_with(|| TextEdit::new("")).insert("\n");
     d.custom.insert(k.clone());
+    d.active_option = None;
     if !f.multi(tab) {
         d.picks.remove(&k);
     }
