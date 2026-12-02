@@ -306,7 +306,7 @@ const runScript = (
     return yield* executeTool(
       registry,
       { sessionID, ...toolIdentity, call: { type: "tool-call", id, name: "execute", input } },
-      { services: yield* CodeModeTool.services },
+      { mode: { full: true, agents: false }, services: yield* CodeModeTool.services },
     ).pipe(Effect.provideService(CodeModeJob.Current, jobs))
   })
 
@@ -1087,7 +1087,7 @@ describe("ShellTool", () => {
               ...toolIdentity,
               call: { type: "tool-call", id: "call-block-shell", name: "execute", input: { code: script } },
             },
-            { services },
+            { mode: { full: true, agents: false }, services },
           )
           expect(result.status).toBe("completed")
           expect(result.output.output.trimEnd()).toBe(text)
@@ -1095,6 +1095,7 @@ describe("ShellTool", () => {
             code: script,
             tools: ["shell"],
             bindings: {},
+            mode: { full: true, agents: false },
             services,
             policy: Permission.Policy.fromRules([{ action: "*", resource: "*", effect: "allow" }]),
             limits: { timeoutMs: 30_000, maxOutputBytes: 32 * 1024 },

@@ -7,11 +7,10 @@ import { CodeMode } from "@opencode/codemode"
 import { Tool } from "@opencode/schema/tool"
 import { Identifier } from "@opencode/schema/identifier"
 import { isRecord } from "@opencode/util/record"
-import { Context, Effect, Layer, Ref, Result, Schema, SchemaIssue, Stream, Types } from "effect"
+import { Context, Effect, Layer, Option, Ref, Result, Schema, SchemaIssue, Stream, Types } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import type { Agent } from "./agent.js"
 import { CodeModeCatalog } from "./codemode/catalog.js"
-import { CodeModeInputBlocks } from "./codemode/input-blocks.js"
 import { CodeModeJob } from "./codemode/job.js"
 import { CodeModeTool } from "./codemode/tool.js"
 import { Flag } from "./flag.js"
@@ -68,14 +67,13 @@ export interface Policy {
 }
 
 export interface SnapshotOptions {
-  /**
-   * With `full_codemode`, Code Mode gets the experimental `path` and `Bun` globals, which act through `services`: the
-   * session's Location and file services.
-   */
+  /** How this request runs Code Mode; plain Code Mode by default. */
+  readonly mode?: CodeModeTool.Mode
+  /** The session's Location and file services, which full Code Mode's `path` and `Bun` globals act through. */
   readonly services?: Context.Context<CodeModeTool.Services>
   /** What `opencode://` fetch sends requests through; see the `opencode_api` flag. */
   readonly api?: Context.Context<CodeModeTool.Api>
-  /** With `codemode_agents`, what runs Code Mode's agent() and llm(). */
+  /** What runs Code Mode's agent() and llm() with `mode.agents`. */
   readonly agents?: Context.Context<CodeModeTool.Agents>
   readonly tools?: Policy
 }
@@ -93,6 +91,7 @@ export interface Interface extends State.Transformable<Editor> {
 
 export interface CheckInput {
   readonly code: string
+  readonly mode?: CodeModeTool.Mode
   readonly tools: ReadonlyArray<string>
   readonly bindings: Readonly<Record<string, CodeMode.DataValue>>
   readonly policy: PermissionPolicy.Policy
@@ -347,7 +346,7 @@ const layer = Layer.effect(
           const policy = input ?? PermissionPolicy.empty
           // Without Code Mode its tools would be unreachable, so expose them as direct tools instead.
           const codeModeEnabled = codeModeAvailable(policy)
-          const full = codeModeEnabled && options?.services !== undefined && (yield* flags.enabled("full_codemode"))
+          const mode = options?.mode ?? CodeModeTool.plain
           const data = state.get()
           if (catalogData !== data) {
             catalogData = data
@@ -371,7 +370,7 @@ const layer = Layer.effect(
           const codemode = !codeModeEnabled
             ? undefined
             : (() => {
-                const key = `${full ? "1" : "0"}\0${codemodeEntries.map(([name]) => name).join("\0")}`
+                const key = `${mode.full ? "1" : "0"}\0${codemodeEntries.map(([name]) => name).join("\0")}`
                 // Discovery is immutable for a registry revision and visible tool set. Keep executors
                 // fresh, but share the inventory, whose prepared runtime and much larger rendered catalog
                 // are cached by identity, and the execute tool's definition across steps.
@@ -387,9 +386,10 @@ const layer = Layer.effect(
                 }
                 const tool = CodeModeTool.create(
                   inventory,
+                  mode,
                   (name, item, input, context) => run(inventory.tools, item, name, input, context, reachable),
                   permission,
-                  full ? options.services : undefined,
+                  options?.services,
                   options?.api,
                   options?.agents,
                 )
@@ -449,14 +449,14 @@ const layer = Layer.effect(
                     ? executeTool(found.registration, found.id, event.input, { ...ctx, codemode: true }, reachable)
                     : executeTool(codemode.tool, name, event.input, ctx, reachable)
                 const background = yield* CodeModeJob.Current
-                // Parse before starting a job, so bad code fails on this call instead of in the background.
-                const validInput = full ? Schema.is(CodeModeTool.FullInput) : Schema.is(CodeMode.Input)
-                const blocks = validInput(event.input) ? CodeModeInputBlocks.parse(event.input.code) : undefined
-                const startable =
-                  found !== undefined || (blocks?.ok === true && CodeMode.parse(blocks.code) === undefined)
-                return yield* background && startable
-                  ? background(context, run, full && !found ? executeOptions(event.input) : undefined)
-                  : run(context)
+                if (!background) return yield* run(context)
+                if (found) return yield* background(context, run)
+                // Decoded as the tool will and prepared before a job starts, so bad code fails on this call.
+                const call: Option.Option<CodeMode.Input & CodeModeJob.Options> = Schema.decodeUnknownOption(
+                  codemode.tool.input,
+                )(event.input)
+                if (Option.isNone(call) || !CodeModeTool.prepare(call.value.code).ok) return yield* run(context)
+                return yield* background(context, run, mode.full ? call.value : undefined)
               }
               const tool = direct.get(name)
               if (tool) return yield* executeTool(tool, name, event.input, context, reachable)
@@ -482,17 +482,16 @@ const layer = Layer.effect(
             .map(([, tool]) => [tool.id, tool] as const),
         )
         const callSeq = yield* Ref.make(0)
-        const full = input.services !== undefined && (yield* flags.enabled("full_codemode"))
         return yield* CodeModeTool.check(
           { tools, namespaces: data.namespaces, definitions: data.definitions },
           {
             ...input,
+            mode: input.mode ?? CodeModeTool.plain,
             context: (() => {
               const call = { ...input.context, id: Tool.CallID.make(`call_${input.context.messageID}_execute`) }
               return { ...call, tool: calls(tools, call) }
             })(),
             permission,
-            services: full ? input.services : undefined,
           },
           (name, tool, toolInput) =>
             Effect.gen(function* () {
@@ -627,13 +626,3 @@ export const node = makeLocationNode({
   layer,
   deps: [PluginHooks.node, Image.node, Permission.node, Flag.node],
 })
-
-// Only read once the input has the shape the full_codemode schema accepts; the tool still validates it when it runs.
-const executeOptions = (input: unknown): CodeModeJob.Options | undefined => {
-  if (typeof input !== "object" || input === null) return undefined
-  const { timeout, background } = input as Record<string, unknown>
-  return {
-    ...(typeof timeout === "number" && Number.isInteger(timeout) && timeout > 0 ? { timeout } : {}),
-    ...(background === true ? { background } : {}),
-  }
-}
