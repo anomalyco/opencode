@@ -1,6 +1,7 @@
 import { useFilteredList } from "@opencode/ui/hooks"
 import { Switch } from "@opencode/ui/switch"
 import {
+  batch,
   type Component,
   createEffect,
   createMemo,
@@ -90,10 +91,12 @@ export const SettingsModels: Component<{
   const expanded = (key: string) => searching() || !store.collapsed[key]
 
   const setProviderVisibility = (providerID: string, visible: boolean, free: boolean) =>
-    models
-      .list()
-      .filter((item) => item.provider.id === providerID && isFreeModel(item) === free)
-      .forEach((item) => models.setVisibility({ providerID, modelID: item.id }, visible))
+    batch(() => {
+      models
+        .list()
+        .filter((item) => item.provider.id === providerID && isFreeModel(item) === free)
+        .forEach((item) => models.setVisibility({ providerID, modelID: item.id }, visible))
+    })
 
   function ModelRows(props: { items: ModelItem[] }) {
     return (
