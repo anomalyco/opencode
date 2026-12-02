@@ -11,7 +11,7 @@ import fs from "fs/promises"
 import { mkdirSync, realpathSync, rmSync } from "fs"
 import os from "os"
 import path from "path"
-import type { LLMEvent } from "@opencode/ai/effect"
+import type { StreamEvent } from "@opencode/ai/effect"
 import { Global } from "@opencode/util/global"
 import { AppProcess } from "@opencode/util/process"
 import { Effect, Layer, Logger, ManagedRuntime, Stream } from "effect"
@@ -271,7 +271,7 @@ export async function session(snapshots: "on" | "off", ttft: number) {
   const before = spawns
   const layer = snapshots === "on" ? snapshotLayer(state.data, state.dir) : Snapshot.noopLayer
   const delayed = (response: ReturnType<typeof TestLLM.stop>) =>
-    Stream.unwrap(Effect.sleep(ttft).pipe(Effect.as(Stream.fromIterable(response as Iterable<LLMEvent>))))
+    Stream.unwrap(Effect.sleep(ttft).pipe(Effect.as(Stream.fromIterable(response as Iterable<StreamEvent>))))
   await Effect.runPromise(
     Effect.gen(function* () {
       const db = (yield* Database.Service).db

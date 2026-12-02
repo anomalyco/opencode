@@ -1,8 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Deferred, Effect, Fiber, Stream } from "effect"
-import { ai, isRetryable, Media, Message, MediaPart } from "../../src/effect.js"
+import { AI, ai, isRetryable, Media, Message, MediaPart } from "../../src/effect.js"
 import { Google } from "../../src/providers.js"
-import { LLMClient } from "../../src/route.js"
 import { compileRequest } from "../../src/testing.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
@@ -14,7 +13,7 @@ const model = Google.configure({ apiKey: "test", baseURL: "https://generativelan
 )
 
 const generate = (...events: ReadonlyArray<unknown>) =>
-  LLMClient.generate(ai.request({ model, prompt: "Hi" })).pipe(Effect.provide(fixedResponse(sseEvents(...events))))
+  AI.generate(ai.request({ model, prompt: "Hi" })).pipe(Effect.provide(fixedResponse(sseEvents(...events))))
 
 describe("Google Interactions", () => {
   it.effect("sends Gemini safety settings in the Interactions request", () =>
@@ -41,7 +40,7 @@ describe("Google Interactions", () => {
           ],
         },
       }).interactions("gemini-3.8-flash")
-      yield* LLMClient.generate(ai.request({ model: configured, prompt: "Hi" })).pipe(Effect.provide(layer))
+      yield* AI.generate(ai.request({ model: configured, prompt: "Hi" })).pipe(Effect.provide(layer))
 
       expect(bodies).toHaveLength(1)
       expect(bodies[0]).toHaveProperty("safety_settings", [
@@ -466,7 +465,7 @@ describe("Google Interactions response continuation", () => {
       const server = scripted(
         sseEvents(startText(0), text(0, "One"), checkpoint("stale"), text(0, ", two"), checkpoint("stale")),
       )
-      const error = yield* LLMClient.generate(request).pipe(Effect.provide(server.layer), Effect.flip)
+      const error = yield* AI.generate(request).pipe(Effect.provide(server.layer), Effect.flip)
 
       expect(server.bodies).toHaveLength(1)
       expect(error.partial && Message.text(error.partial.message)).toBe("One, two")
@@ -488,7 +487,7 @@ describe("Google Interactions response continuation", () => {
           { event_type: "step.delta", index: 0, delta: { type: "arguments_delta", arguments: "{}" } },
         ),
       )
-      const error = yield* LLMClient.generate(request).pipe(Effect.provide(server.layer), Effect.flip)
+      const error = yield* AI.generate(request).pipe(Effect.provide(server.layer), Effect.flip)
 
       expect(server.bodies).toHaveLength(1)
       expect(error.reason).toMatchObject({ _tag: "InvalidProviderOutput", classification: "incomplete-stream" })
@@ -504,7 +503,7 @@ describe("Google Interactions response continuation", () => {
         ),
         sseEvents(completed()),
       )
-      yield* LLMClient.generate({ ...request, providerOptions: { store: true } }).pipe(Effect.provide(server.layer))
+      yield* AI.generate({ ...request, providerOptions: { store: true } }).pipe(Effect.provide(server.layer))
 
       expect(server.bodies).toHaveLength(2)
       expect(server.bodies[1]).not.toHaveProperty("input")
@@ -527,7 +526,7 @@ describe("Google Interactions response continuation", () => {
           },
         }),
       )
-      const fiber = yield* LLMClient.stream({ ...request, includeRaw: true }).pipe(
+      const fiber = yield* AI.stream({ ...request, includeRaw: true }).pipe(
         Stream.tap((event) =>
           event.type === "raw" && JSON.stringify(event.data).includes('"continuation_token":"resume"')
             ? Deferred.succeed(checkpointRead, undefined)
@@ -547,7 +546,7 @@ describe("Google Interactions response continuation", () => {
   it.effect("stops when a completed hop returns its own start token", () =>
     Effect.gen(function* () {
       const server = scripted(continueWith("repeat"), continueWith("repeat"), sseEvents(completed()))
-      const error = yield* LLMClient.generate(request).pipe(Effect.provide(server.layer), Effect.flip)
+      const error = yield* AI.generate(request).pipe(Effect.provide(server.layer), Effect.flip)
 
       expect(server.bodies.map((body) => body.continuation_token)).toEqual([undefined, "repeat"])
       expect(error.reason).toMatchObject({ _tag: "InvalidProviderOutput", classification: "incomplete-stream" })
@@ -565,7 +564,7 @@ describe("Google Interactions response continuation", () => {
         empty,
         sseEvents(completed()),
       )
-      const error = yield* LLMClient.generate(request).pipe(Effect.provide(server.layer), Effect.flip)
+      const error = yield* AI.generate(request).pipe(Effect.provide(server.layer), Effect.flip)
 
       expect(server.bodies.map((body) => body.continuation_token)).toEqual([
         undefined,
@@ -621,7 +620,7 @@ describe("Google Interactions response continuation", () => {
         Response.json({ error: { message: "Too many requests" } }, { status: 429 }),
         sseEvents(completed()),
       )
-      const error = yield* LLMClient.generate(request).pipe(Effect.provide(server.layer), Effect.flip)
+      const error = yield* AI.generate(request).pipe(Effect.provide(server.layer), Effect.flip)
 
       expect(server.bodies.map((body) => body.continuation_token)).toEqual([undefined, "next-hop"])
       expect(error.reason).toMatchObject({ _tag: "RateLimit", http: { status: 429 } })

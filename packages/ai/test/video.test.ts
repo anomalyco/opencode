@@ -234,8 +234,8 @@ describe("ai.video.status / result / cancel", () => {
   it.effect("returns the finished video as an expiring URL with xAI metadata", () =>
     Effect.gen(function* () {
       const response = yield* ai.video.result(model, "req_1")
-      expect(response.video.source).toEqual({ type: "url", url: "https://vidgen.x.ai/out.mp4", mediaType: "video/mp4" })
-      expect(response.video.info).toEqual({ durationSeconds: 10 })
+      expect(response.videos[0].source).toEqual({ type: "url", url: "https://vidgen.x.ai/out.mp4", mediaType: "video/mp4" })
+      expect(response.videos[0].info).toEqual({ durationSeconds: 10 })
       expect(response.providerMetadata).toEqual({
         xai: { requestId: "req_1", model: "grok-imagine-video-1.5", respectModeration: true },
       })
@@ -366,7 +366,7 @@ describe("ai.video / transient read failures", () => {
           ),
         ),
       )
-      expect(response.video.source).toMatchObject({ type: "url", url: "https://vidgen.x.ai/out.mp4" })
+      expect(response.videos[0].source).toMatchObject({ type: "url", url: "https://vidgen.x.ai/out.mp4" })
       expect(calls).toHaveLength(4)
     }),
   )

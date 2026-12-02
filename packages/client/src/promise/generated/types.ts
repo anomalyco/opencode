@@ -387,6 +387,10 @@ export type MachineRefusal = { type: "protocol-mismatch"; worker: number; server
 
 export type MachineReach = { type: "url"; url: string }
 
+export type MachineVersion = string
+
+export type MachineUpdateState = "downloading" | "draining" | "restarting" | "up-to-date"
+
 export type PushSettings = { paused: boolean; until?: number }
 
 export type PushDeviceID = string
@@ -1122,7 +1126,7 @@ export type ArtifactInfo = {
 export type MachineStatus =
   | { type: "unpaired" }
   | { type: "offline" }
-  | { type: "online"; os: string; arch: string; connection?: MachineTransport }
+  | { type: "online"; os: string; arch: string; version?: string; connection?: MachineTransport }
   | { type: "incompatible"; reason: MachineRefusal }
 
 export type MachineInvite = {
@@ -1130,6 +1134,14 @@ export type MachineInvite = {
   join: string
   expires: number
   reach: Array<MachineReach | { type: "iroh" }>
+}
+
+export type MachineUpdateResult = {
+  machine: string
+  version: MachineVersion
+  state: MachineUpdateState
+  runningProcesses?: number
+  activeForwards?: number
 }
 
 export type PushDeviceSettings = { default: PushLevel }
@@ -5118,6 +5130,14 @@ export type ExperimentalMachineAddOutput = { data: MachineInvite }["data"]
 export type ExperimentalMachineRemoveInput = { readonly name: string }
 
 export type ExperimentalMachineRemoveOutput = void
+
+export type ExperimentalMachineUpdateInput = {
+  readonly name: string
+  readonly version?: string | undefined
+  readonly mode?: ("drain" | "force") | undefined
+}
+
+export type ExperimentalMachineUpdateOutput = { data: MachineUpdateResult }["data"]
 
 export type ExperimentalPushGetOutput = { data: PushInfo }["data"]
 

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { expect } from "bun:test"
@@ -6,7 +7,9 @@ import { BlobStore } from "@opencode/core/blob-store"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { SessionSchema } from "@opencode/core/session/schema"
 import { Database } from "@opencode/core/database/database"
-import { adoptLegacyBlobs } from "../src/database/migration/20261130201611_blob_catalog"
+import catalog from "../src/database/migration/20261130201611_blob_catalog"
+import hashes from "../src/database/migration/20261202041631_blob_hash"
+import cleanup from "../src/database/migration/20261202051500_blob_hash_cleanup"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
 import { tmpdirScoped } from "./fixture/tmpdir"
@@ -19,15 +22,39 @@ const app = (dir: string) =>
 
 // A PNG signature and IHDR: enough for the type.
 const png = Uint8Array.of(
-  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 3, 0, 0, 0, 2,
+  0x89,
+  0x50,
+  0x4e,
+  0x47,
+  0x0d,
+  0x0a,
+  0x1a,
+  0x0a,
+  0,
+  0,
+  0,
+  13,
+  0x49,
+  0x48,
+  0x44,
+  0x52,
+  0,
+  0,
+  0,
+  3,
+  0,
+  0,
+  0,
+  2,
 )
 const text = (stream: Stream.Stream<Uint8Array>) =>
   stream.pipe(
     Stream.runCollect,
     Effect.map((chunks) => Buffer.concat([...chunks])),
   )
+const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex")
 
-it.effect("stores each blob as a file under its ID and pages through them", () =>
+it.effect("stores each blob as a file named by its hash and pages through them", () =>
   Effect.gen(function* () {
     const dir = (yield* tmpdirScoped("opencode-blob-store-")).path
     yield* Effect.gen(function* () {
@@ -46,9 +73,11 @@ it.effect("stores each blob as a file under its ID and pages through them", () =
       const big = yield* blobs.write(Stream.make(large.subarray(0, 1000), large.subarray(1000)), { mime: "text/plain" })
       expect(big).toMatchObject({ type: "file", mime: "text/plain", bytes: large.length })
       const files = yield* Effect.promise(() => fs.readdir(path.join(dir, "data", BlobStore.DIRECTORY)))
-      expect(files.toSorted()).toEqual([big.id, image.id].toSorted())
+      expect(files.toSorted()).toEqual([sha256(large), sha256(png)].toSorted())
 
-      expect(yield* text(yield* blobs.content(image.id, { offset: 8, length: 4 }))).toEqual(Buffer.from(png.subarray(8, 12)))
+      expect(yield* text(yield* blobs.content(image.id, { offset: 8, length: 4 }))).toEqual(
+        Buffer.from(png.subarray(8, 12)),
+      )
       expect((yield* text(yield* blobs.content(big.id))).equals(Buffer.from(large))).toBe(true)
 
       expect((yield* blobs.list({ sessionID })).data.map((blob) => blob.id)).toEqual([image.id])
@@ -62,13 +91,35 @@ it.effect("stores each blob as a file under its ID and pages through them", () =
       expect(updated).toMatchObject({ type: "image", name: "dot.png", metadata: { starred: true } })
 
       // A blob whose file is gone reads as missing.
-      yield* Effect.promise(() => fs.rename(path.join(dir, "data", BlobStore.DIRECTORY, big.id), path.join(dir, "moved")))
+      yield* Effect.promise(() =>
+        fs.rename(path.join(dir, "data", BlobStore.DIRECTORY, sha256(large)), path.join(dir, "moved")),
+      )
       expect(Exit.isFailure(yield* Effect.exit(blobs.content(big.id)))).toBe(true)
 
       yield* blobs.remove(big.id)
       expect(Exit.isFailure(yield* Effect.exit(blobs.get(big.id)))).toBe(true)
       yield* blobs.remove(image.id)
       expect(yield* Effect.promise(() => fs.readdir(path.join(dir, "data", BlobStore.DIRECTORY)))).toEqual([])
+    }).pipe(Effect.provide(app(dir)))
+  }),
+)
+
+it.effect("blobs with the same bytes share one file until the last is removed", () =>
+  Effect.gen(function* () {
+    const dir = (yield* tmpdirScoped("opencode-blob-store-")).path
+    const files = () => Effect.promise(() => fs.readdir(path.join(dir, "data", BlobStore.DIRECTORY)))
+    yield* Effect.gen(function* () {
+      const blobs = yield* BlobStore.Service
+      const first = yield* blobs.write(Stream.make(png), { sessionID: SessionSchema.ID.create(), name: "cat.png" })
+      const second = yield* blobs.write(Stream.make(png), { sessionID: SessionSchema.ID.create(), name: "kitten.png" })
+      expect(second.id).not.toBe(first.id)
+      expect(second).toMatchObject({ name: "kitten.png" })
+      expect(yield* files()).toEqual([sha256(png)])
+
+      yield* blobs.remove(first.id)
+      expect((yield* text(yield* blobs.content(second.id))).equals(Buffer.from(png))).toBe(true)
+      yield* blobs.remove(second.id)
+      expect(yield* files()).toEqual([])
     }).pipe(Effect.provide(app(dir)))
   }),
 )
@@ -86,25 +137,47 @@ it.effect("a failed write leaves no blob", () =>
   }),
 )
 
-it.effect("the upgrade gives files the old store wrote a row each", () =>
+it.effect("the upgrade gives files the old store wrote a row each, then names them by hash", () =>
   Effect.gen(function* () {
     const dir = (yield* tmpdirScoped("opencode-blob-store-")).path
     const blobs = path.join(dir, "data", BlobStore.DIRECTORY)
     const id = BlobStore.ID.create()
+    const copy = BlobStore.ID.create()
+    const gone = BlobStore.ID.create()
     yield* Effect.promise(async () => {
       await fs.mkdir(blobs, { recursive: true })
       await fs.writeFile(path.join(blobs, id), png)
+      await fs.writeFile(path.join(blobs, copy), png)
+      await fs.writeFile(path.join(blobs, gone), png)
       await fs.writeFile(path.join(blobs, "notes.txt"), "not a blob")
       // A directory named like a blob can't be read as one; it is skipped.
       await fs.mkdir(path.join(blobs, BlobStore.ID.create()))
     })
     yield* Effect.gen(function* () {
       const db = (yield* Database.Service).db
-      yield* db.transaction((tx) => adoptLegacyBlobs(tx, blobs))
+      // A new database starts at the latest schema; replay the upgrade from before `blob_v2`.
+      const global = Global.layerWith({ data: path.join(dir, "data"), config: path.join(dir, "config") })
+      yield* db.transaction((tx) =>
+        Effect.gen(function* () {
+          yield* tx.run("DROP TABLE blob_v2")
+          yield* catalog.up(tx)
+        }).pipe(Effect.provide(global)),
+      )
+      yield* Effect.promise(() => fs.rm(path.join(blobs, gone)))
+      // A commit that fails after the files were linked; the rerun still finds them.
+      yield* Effect.exit(
+        db.transaction((tx) => hashes.up(tx).pipe(Effect.andThen(Effect.fail("crash")))).pipe(Effect.provide(global)),
+      )
+      yield* db.transaction((tx) => hashes.up(tx)).pipe(Effect.provide(global))
+      yield* db.transaction((tx) => cleanup.up(tx)).pipe(Effect.provide(global))
       const store = yield* BlobStore.Service
       expect(yield* store.get(id)).toMatchObject({ id, type: "image", mime: "image/png", bytes: 24 })
-      expect((yield* text(yield* store.content(id))).equals(Buffer.from(png))).toBe(true)
-      expect((yield* store.list()).data.map((blob) => blob.id)).toEqual([id])
+      expect((yield* text(yield* store.content(copy))).equals(Buffer.from(png))).toBe(true)
+      expect((yield* store.list()).data.map((blob) => blob.id).toSorted()).toEqual([id, copy].toSorted())
+      const left = yield* Effect.promise(() => fs.readdir(blobs))
+      expect(left).toContain(sha256(png))
+      expect(left).not.toContain(id)
+      expect(left).not.toContain(copy)
     }).pipe(Effect.provide(app(dir)))
   }),
 )

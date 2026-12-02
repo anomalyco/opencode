@@ -259,13 +259,13 @@ describe("ai.video.status / result / cancel / Seedance", () => {
   it.effect("returns the video as a URL that expires 24 hours after the task finished, with usage and metadata", () =>
     Effect.gen(function* () {
       const response = yield* ai.video.result(model, id).pipe(Effect.provide(reply(succeeded)))
-      expect(response.video.source).toEqual({
+      expect(response.videos[0].source).toEqual({
         type: "url",
         url: "https://ark-content.test/out.mp4",
         mediaType: "video/mp4",
         expiresAt: (1779348874 + 24 * 60 * 60) * 1000,
       })
-      expect(response.video.info).toEqual({ durationSeconds: 5 })
+      expect(response.videos[0].info).toEqual({ durationSeconds: 5 })
       expect(response.usage).toEqual({ type: "tokens", output: 108900, total: 108900 })
       expect(response.providerMetadata).toEqual({
         volcengine: {
@@ -300,9 +300,9 @@ describe("ai.video.status / result / cancel / Seedance", () => {
           }),
         ),
       )
-      expect(response.video.mediaType).toBe("video/quicktime")
-      expect(response.video.info).toEqual({ durationSeconds: 57 / 24 })
-      expect(response.video.expiresAt).toBeGreaterThan(0)
+      expect(response.videos[0].mediaType).toBe("video/quicktime")
+      expect(response.videos[0].info).toEqual({ durationSeconds: 57 / 24 })
+      expect(response.videos[0].expiresAt).toBeGreaterThan(0)
       expect(response.providerMetadata?.volcengine).toMatchObject({
         frames: 57,
         outputFormat: "mov",

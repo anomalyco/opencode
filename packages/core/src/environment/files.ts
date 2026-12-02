@@ -53,12 +53,12 @@ export interface FilesImpl {
 
 export interface Files extends FilesImpl {
   /**
-   * Canonicalizes symlinks when the backend enforces host symlink containment (currently `EnvironmentLocal`).
+   * Canonicalizes symlinks when the backend enforces host symlink containment (currently `makeLocalDriver`).
    * Remote environments enforce isolation at the sandbox or worker boundary instead.
    */
   readonly realpath?: (path: string) => Effect.Effect<string, NotFound | Failed>
   /**
-   * Streams bytes over one open handle when the backend supports it (currently `EnvironmentLocal`).
+   * Streams bytes over one open handle when the backend supports it (currently `makeLocalDriver`).
    * Callers fall back to chunked `read` pagination when absent.
    */
   readonly stream?: (path: string, options?: StreamOptions) => Stream.Stream<Uint8Array, NotFound | WrongKind | Failed>

@@ -71,7 +71,10 @@ const layer = Layer.effect(
       has: Effect.fn("Environments.has")(function* (id: Environment.ID) {
         if (id === Environment.localID) return true
         if (Workspace.isID(id)) return yield* workspaces.exists(id)
-        return (yield* machines.list()).some((info) => info.id === id)
+        return yield* machines.get(id).pipe(
+          Effect.as(true),
+          Effect.catchTag("Machines.NotFound", () => Effect.succeed(false)),
+        )
       }),
       availability: Effect.fn("Environments.availability")(function* (id: Environment.ID) {
         if (id === Environment.localID) return ready

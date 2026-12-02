@@ -6,6 +6,7 @@ import type { ShellHooks } from "@opencode/plugin/effect/shell"
 import type { ToolFailures, ToolHooks } from "@opencode/plugin/effect/tool"
 import type { ModelHookOptions } from "@opencode/plugin/effect/registration"
 import type { PermissionHooks } from "@opencode/plugin/effect/permission"
+import type { PushHooks } from "@opencode/plugin/effect/push"
 import { Context, Effect, Layer, Scope } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { State } from "../state.js"
@@ -14,6 +15,7 @@ export interface Domains {
   readonly aisdk: AISDKHooks
   readonly session: SessionHooks
   readonly permission: PermissionHooks
+  readonly push: PushHooks
   readonly shell: ShellHooks
   readonly tool: ToolHooks
 }
@@ -25,6 +27,7 @@ interface Failures extends Record<keyof Domains, unknown> {
   readonly aisdk: NoFailures<AISDKHooks>
   readonly session: NoFailures<SessionHooks>
   readonly permission: NoFailures<PermissionHooks>
+  readonly push: NoFailures<PushHooks>
   readonly shell: NoFailures<ShellHooks>
   readonly tool: ToolFailures
 }

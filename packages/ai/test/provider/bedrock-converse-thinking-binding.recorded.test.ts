@@ -1,7 +1,6 @@
 import { describe, expect } from "bun:test"
-import { LLMClient } from "../../src/route.js"
 import { Effect } from "effect"
-import { ai, Message } from "../../src/effect.js"
+import { AI, ai, Message } from "../../src/effect.js"
 import { AmazonBedrock } from "../../src/providers.js"
 import { recordedTests } from "../recorded-test.js"
 import { generateResponse } from "../lib/response.js"
@@ -89,7 +88,7 @@ describe("Bedrock Converse thinking binding recorded", () => {
 
         // The same replay is rejected when the caller asks for the default `error` behavior, proving the check is
         // enforced and that the default `drop_block` is what let the request above through.
-        const rejected = yield* LLMClient.generate({
+        const rejected = yield* AI.generate({
           ...next,
           model: model({ prefix_mismatch_behavior: "error" }),
         }).pipe(Effect.flip)

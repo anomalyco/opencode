@@ -1,7 +1,8 @@
 import { expect } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { Headers } from "effect/http"
-import { ai, Auth, LLMClient, Message, ReasoningPart, ToolDefinition } from "../../src/effect.js"
+import { AI, ai, Message, ReasoningPart, ToolDefinition } from "../../src/effect.js"
+import { Auth } from "../../src/route.js"
 import { ZAI, ZAICodingPlan } from "../../src/providers.js"
 import { compileRequest } from "../../src/route/client.js"
 import { Endpoint } from "../../src/route/endpoint.js"
@@ -251,10 +252,8 @@ it.effect("ZAI preserves unsigned and signed Messages reasoning", () =>
         messages: [
           Message.user("Hello"),
           Message.assistant([
-            ReasoningPart.make({ type: "reasoning", text: "unsigned" }),
-            ReasoningPart.make({
-              type: "reasoning",
-              text: "signed",
+            ReasoningPart.make("unsigned"),
+            ReasoningPart.make("signed", {
               providerMetadata: { zai: { signature: "opaque" } },
             }),
           ]),
@@ -276,7 +275,7 @@ it.effect("ZAI preserves unsigned and signed Messages reasoning", () =>
 )
 
 it.effect("ZAI applies configured options, request options, and final body overlays in order", () =>
-  LLMClient.generate(
+  AI.generate(
     ai.request({
       model: ZAI.configure({
         apiKey: "fixture",
@@ -309,7 +308,7 @@ it.effect("ZAI applies configured options, request options, and final body overl
 )
 
 it.effect("ZAI Coding Responses uses HTTP with a supplied WebSocket executor", () =>
-  LLMClient.generate(
+  AI.generate(
     ai.request({ model: ZAICodingPlan.configure({ apiKey: "fixture" }).responses("glm-5.3"), prompt: "Hello" }),
     {
       webSocket: { execute: () => Effect.die("Unexpected WebSocket") },
@@ -329,7 +328,7 @@ it.effect("ZAI Coding Responses uses HTTP with a supplied WebSocket executor", (
 )
 
 it.effect("ZAI Coding Messages serializes enabled thinking without a token budget", () =>
-  LLMClient.generate(
+  AI.generate(
     ai.request({
       model: ZAICodingPlan.configure({
         apiKey: "fixture",

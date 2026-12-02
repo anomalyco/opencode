@@ -135,7 +135,7 @@ export function SidebarCustomized(props: {
   })
 
   const connected = createMemo(() =>
-    global.servers.list().filter((conn) => {
+    servers.visible.filter((conn) => {
       const ctx = global.serverCtx(ServerConnection.key(conn))
 
       return ctx?.sdk.connection.status() === "connected"
@@ -156,7 +156,7 @@ export function SidebarCustomized(props: {
 
   // Server groupings only separate anything once a second server is added; the saved choice returns with it.
   const grouping = () =>
-    global.servers.list().length > 1 || (view.grouping !== "server" && view.grouping !== "server-project")
+    servers.visible.length > 1 || (view.grouping !== "server" && view.grouping !== "server-project")
       ? view.grouping
       : "project"
 
@@ -189,7 +189,7 @@ export function SidebarCustomized(props: {
     const isActive = (server: string, sessionID: string) =>
       current?.type === "session" && current.server === server && current.sessionId === sessionID
 
-    const openRows = tabs.store.map((tab, order): Row => {
+    const openRows = tabs.visible.map((tab, order): Row => {
       const ctx = ctxOf(tab.server)
 
       if (tab.type === "draft") {
@@ -249,8 +249,10 @@ export function SidebarCustomized(props: {
       if (!ctx) return []
       const recent = recentQueries[index]?.data?.() ?? []
 
-      // `apply` drops sessions being deleted or already deleted, which the fetched lists still hold until they refetch.
-      const indexed = ctx.data.session.apply(mergeSidebarSessions(recent, ctx.data.session.known()))
+      // `apply` drops sessions being deleted or already deleted and projects live archive events onto cached indexes.
+      const indexed = ctx.data.session
+        .apply(mergeSidebarSessions(recent, ctx.data.session.known()))
+        .filter((session) => session.time.archived === undefined)
 
       const children = view.show.subagents
         ? ctx.data.session.list().filter((session) => !!session.parentID && session.time.archived === undefined)
@@ -296,7 +298,7 @@ export function SidebarCustomized(props: {
   const projectLabels = createMemo(() => {
     const byID = new Map<string, Project>()
 
-    global.servers.list().forEach((conn) => {
+    servers.visible.forEach((conn) => {
       ctxOf(ServerConnection.key(conn))
         ?.projects.list()
         .forEach((project) => {
@@ -308,7 +310,7 @@ export function SidebarCustomized(props: {
   })
 
   const serverOptions = () =>
-    global.servers.list().map((conn) => ({ key: ServerConnection.key(conn), label: servers.label(conn) }))
+    servers.visible.map((conn) => ({ key: ServerConnection.key(conn), label: servers.label(conn) }))
 
   const projectOptions = () =>
     [...projectLabels().values()].map((project) => ({ id: project.id, label: displayName(project) }))
@@ -540,10 +542,7 @@ export function SidebarCustomized(props: {
   }
 
   function GroupHeader(headerProps: { groupKey: string }) {
-
-    return (
-      <Show when={groupByKey().get(headerProps.groupKey)}>{(group) => <GroupHeaderView group={group()} />}</Show>
-    )
+    return <Show when={groupByKey().get(headerProps.groupKey)}>{(group) => <GroupHeaderView group={group()} />}</Show>
   }
 
   function GroupHeaderView(headerProps: { group: SidebarGroup<Row> }) {
@@ -612,10 +611,7 @@ export function SidebarCustomized(props: {
             <Show
               when={project()}
               fallback={
-                <Icon
-                  name={group().kind === "server" ? "server" : "outline-dots"}
-                  class="text-v2-icon-icon-muted"
-                />
+                <Icon name={group().kind === "server" ? "server" : "outline-dots"} class="text-v2-icon-icon-muted" />
               }
             >
               {(value) => <ProjectIcon project={value()} />}

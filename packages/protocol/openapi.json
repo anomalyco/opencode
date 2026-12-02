@@ -2409,6 +2409,16 @@
               }
             }
           },
+          "409": {
+            "description": "ConflictError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictErrorEncoded"
+                }
+              }
+            }
+          },
           "502": {
             "description": "SkillLoadError",
             "content": {
@@ -2645,6 +2655,16 @@
                       "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
                     }
                   ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ConflictError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictErrorEncoded"
                 }
               }
             }
@@ -14813,6 +14833,114 @@
         "summary": "Remove a machine"
       }
     },
+    "/api/experimental/machine/{name}/update": {
+      "post": {
+        "tags": ["experimental"],
+        "operationId": "experimental.machine.update",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Machine.UpdateResult"
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "MachineNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MachineNotFoundErrorEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ConflictError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictErrorEncoded"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ServiceUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceUnavailableErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Ask an online machine's worker to update itself to a version, fetched and verified from its own update source, and return its first answer. `drain` (the default) waits for running commands and port forwards to finish; `force` stops them. The machine lists the new version once it reconnects. An invalid version is a 400 InvalidRequestError, a worker that refuses is a 409 ConflictError, and an offline machine or one that does not answer is a 503 ServiceUnavailableError. Behind the machines flag. Experimental: may change without compatibility guarantees.",
+        "summary": "Update a machine's worker",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Machine.UpdatePayload"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/api/experimental/push": {
       "get": {
         "tags": ["experimental"],
@@ -23837,6 +23965,9 @@
               "arch": {
                 "type": "string"
               },
+              "version": {
+                "type": "string"
+              },
               "connection": {
                 "$ref": "#/components/schemas/Machine.Transport"
               }
@@ -23907,6 +24038,55 @@
             "additionalProperties": false
           }
         ]
+      },
+      "Machine.UpdateMode": {
+        "type": "string",
+        "enum": ["drain", "force"]
+      },
+      "Machine.UpdatePayload": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "string"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/Machine.UpdateMode"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Machine.UpdateResult": {
+        "type": "object",
+        "properties": {
+          "machine": {
+            "type": "string"
+          },
+          "version": {
+            "$ref": "#/components/schemas/Machine.Version"
+          },
+          "state": {
+            "$ref": "#/components/schemas/Machine.UpdateState"
+          },
+          "runningProcesses": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "activeForwards": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": ["machine", "version", "state"],
+        "additionalProperties": false
+      },
+      "Machine.UpdateState": {
+        "type": "string",
+        "enum": ["downloading", "draining", "restarting", "up-to-date"]
+      },
+      "Machine.Version": {
+        "type": "string"
       },
       "MachineNotFoundErrorEncoded": {
         "type": "object",

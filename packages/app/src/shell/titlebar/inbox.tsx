@@ -190,9 +190,7 @@ export function SidebarInbox() {
 
     const current = list.find((entry) => inbox.selected(entry))
 
-    const visibleArchived = state.archivedExpanded
-      ? archived
-      : archived.filter((entry) => entry.key === current?.key)
+    const visibleArchived = state.archivedExpanded ? archived : archived.filter((entry) => entry.key === current?.key)
 
     const shown = [...needs, ...recent, ...working, ...visibleArchived]
 
@@ -318,7 +316,7 @@ export function SidebarInbox() {
 
   // The store's own tab objects, so typing in a draft doesn't remount its row.
   const drafts = createMemo(() =>
-    tabs.store
+    tabs.visible
       .filter((tab): tab is DraftTab => {
         if (tab.type !== "draft") return false
 

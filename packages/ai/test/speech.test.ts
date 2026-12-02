@@ -287,11 +287,11 @@ describe("Speech", () => {
         "timestamps",
         "finish",
       ])
-      expect(events.filter(SpeechEvent.is.timestamps).flatMap((event) => event.items)).toEqual([
+      expect(events.filter((event) => event.type === "timestamps").flatMap((event) => event.items)).toEqual([
         { text: "H", startSeconds: 0, endSeconds: 0.1 },
         { text: "i", startSeconds: 0.1, endSeconds: 0.2 },
       ])
-      const finish = events.find(SpeechEvent.is.finish)
+      const finish = events.find((event) => event.type === "finish")
       expect(yield* finish!.audio.bytes()).toEqual(Uint8Array.from([1, 2, 3]))
     }),
   )

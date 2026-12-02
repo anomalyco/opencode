@@ -75,7 +75,11 @@
   gap: 16px;
 }
 
-.settings-nav > .settings-back {
+.settings-nav-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   margin-block-end: 28px;
 }
 
@@ -1037,7 +1041,7 @@
     height: auto;
   }
 
-  .settings-nav > .settings-back,
+  .settings-nav > .settings-nav-header,
   .settings-sidebar .settings-nav-groups[data-slot="tabs-v2-list"] {
     display: none;
   }
@@ -1880,6 +1884,10 @@
   flex: 1;
   align-items: flex-start;
   gap: 10px;
+}
+
+.settings-server-connection[data-server-hidden="true"] .settings-servers-lead {
+  opacity: 0.6;
 }
 
 .settings-servers-copy {
