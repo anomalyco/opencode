@@ -57,7 +57,7 @@ export const FirstPairing = state({ enabled: false, response: "Tunnel connects s
 export const Failed = state({ enabled: false, response: "Remote change fails" })
 
 /** Pairs through an HTTPS address the user saved with Edit, such as Tailscale Serve's; remote access stays off. */
-export const ChosenAddress = state({ enabled: false, address: "https://computer.tailnet.ts.net" })
+export const ChosenAddress = state({ enabled: false, address: "https://computer.example.com" })
 
 export const Unavailable = state({ enabled: true }, { localServer: false })
 

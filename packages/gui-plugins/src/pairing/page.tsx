@@ -422,7 +422,7 @@ function DialogPairing(props: {
         autocomplete="off"
         autofocus
         aria-label={ctx.t("address.label")}
-        aria-describedby="pairing-address-note"
+        aria-describedby={invalid() ? "pairing-address-error" : undefined}
         placeholder={ctx.t("address.placeholder")}
         value={draft()}
         invalid={invalid()}
@@ -436,13 +436,15 @@ function DialogPairing(props: {
           save()
         }}
       />
-      <p
-        id="pairing-address-note"
-        class={`text-12-regular leading-[var(--line-height-compact)] ${invalid() ? "text-text-danger-base" : "text-v2-text-text-muted"}`}
-        role={invalid() ? "alert" : undefined}
-      >
-        {ctx.t(invalid() ? "address.invalid" : "address.hint")}
-      </p>
+      <Show when={invalid()}>
+        <p
+          id="pairing-address-error"
+          class="text-12-regular leading-[var(--line-height-compact)] text-text-danger-base"
+          role="alert"
+        >
+          {ctx.t("address.invalid")}
+        </p>
+      </Show>
       <div class="ms-auto flex items-center gap-2">
         <Button variant="ghost" onClick={() => setEditing(false)}>
           {ctx.t("common.cancel")}

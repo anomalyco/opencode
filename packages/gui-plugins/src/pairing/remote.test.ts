@@ -19,8 +19,8 @@ test.each([
 })
 
 test.each([
-  ["an HTTPS origin", "https://computer.tailnet.ts.net", "https://computer.tailnet.ts.net"],
-  ["without trailing slashes", "https://computer.tailnet.ts.net//", "https://computer.tailnet.ts.net"],
+  ["an HTTPS origin", "https://computer.example.com", "https://computer.example.com"],
+  ["without trailing slashes", "https://computer.example.com//", "https://computer.example.com"],
   ["with its port and path", " https://proxy.example:8443/opencode/ ", "https://proxy.example:8443/opencode"],
   ["an empty field as remote access", "  ", undefined],
 ])("pairing address: %s", (_, value, expected) => {
@@ -34,7 +34,7 @@ test.each([
   ["a query", "https://computer.example/?token=1"],
   ["an empty query", "https://computer.example?"],
   ["a fragment", "https://computer.example/#pair"],
-  ["no scheme", "computer.tailnet.ts.net"],
+  ["no scheme", "computer.example.com"],
   ["text that isn't an address", "not an address"],
 ])("pairing address refuses %s", (_, value) => {
   expect(parseAddress(value)).toBeUndefined()

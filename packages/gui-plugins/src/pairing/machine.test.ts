@@ -612,7 +612,7 @@ describe("the display sleep setting", () => {
 })
 
 describe("an address the user chose", () => {
-  const ADDRESS = "https://computer.tailnet.ts.net"
+  const ADDRESS = "https://computer.example.com"
 
   // Started as `started` is, with the address remembered from an earlier pairing.
   const remembered = replay(
