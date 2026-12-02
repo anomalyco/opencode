@@ -2,7 +2,7 @@ import { $ } from "bun"
 import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
-import { Effect } from "effect"
+import { Effect, Queue, Stream } from "effect"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
@@ -29,7 +29,14 @@ import { testEffect } from "./lib/effect"
 
 const it = testEffect(
   AppNodeBuilder.build(
-    LayerNode.group([Database.node, Bus.node, SessionProjector.node, SessionInbox.node, Session.node, LocationServiceMap.node]),
+    LayerNode.group([
+      Database.node,
+      Bus.node,
+      SessionProjector.node,
+      SessionInbox.node,
+      Session.node,
+      LocationServiceMap.node,
+    ]),
     [
       Bus.node.replace(Bus.configured({ persist: true })),
       Global.node.replace(tempGlobalLayer),
@@ -38,6 +45,41 @@ const it = testEffect(
     ],
   ),
 )
+
+describe("Session.revert inbox", () => {
+  it.live("cancels the pending input a committed revert drops, before the commit", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const session = yield* Session.Service
+      const database = yield* Database.Service
+      const bus = yield* Bus.Service
+      const created = yield* session.create({ location: { directory: AbsolutePath.make(tmp.path) } })
+      const first = yield* session.prompt({ sessionID: created.id, text: "First", resume: false })
+      yield* SessionInbox.promote(database.db, bus, created.id, "steer")
+      const pending = yield* session.prompt({ sessionID: created.id, text: "Second", resume: false })
+      const seen = yield* Queue.unbounded<string>()
+      yield* Stream.merge(
+        bus.subscribe(SessionEvent.InboxCancelled),
+        bus.subscribe(SessionEvent.RevertEvent.Committed),
+      ).pipe(
+        Stream.filter((event) => event.data.sessionID === created.id),
+        Stream.runForEach((event) =>
+          Queue.offer(
+            seen,
+            event.type === SessionEvent.InboxCancelled.type ? `cancelled ${event.data.inboxID}` : "committed",
+          ),
+        ),
+        Effect.forkScoped({ startImmediately: true }),
+      )
+
+      yield* session.revert.stage({ sessionID: created.id, messageID: first.id, files: false })
+      yield* session.revert.commit(created.id)
+
+      expect([yield* Queue.take(seen), yield* Queue.take(seen)]).toEqual([`cancelled ${pending.id}`, "committed"])
+      expect(yield* session.inbox(created.id)).toEqual([])
+    }),
+  )
+})
 
 describe("Session.revert files", () => {
   it.live(

@@ -232,14 +232,6 @@ const setup: Plugin.Setup<typeof GoalDefinition> = (ctx) => {
               <p dir="auto" data-slot="goal-objective" data-scrollable>
                 {current().objective}
               </p>
-              <Show when={current().queue?.length}>
-                <div data-slot="goal-queue" data-scrollable>
-                  <span data-slot="goal-queue-title">{ctx.t("queued")}</span>
-                  <ol>
-                    <For each={current().queue}>{(objective) => <li dir="auto">{objective}</li>}</For>
-                  </ol>
-                </div>
-              </Show>
               {/* Until the goal has a reason, the status is the pill's alone. */}
               <Show when={current().reason}>
                 {(reason) => (
@@ -255,6 +247,15 @@ const setup: Plugin.Setup<typeof GoalDefinition> = (ctx) => {
                     </div>
                   </>
                 )}
+              </Show>
+              {/* Below the reason, so the reason reads as the current goal's and not the last queued one's. */}
+              <Show when={current().queue?.length}>
+                <div data-slot="goal-queue">
+                  <span data-slot="goal-queue-title">{ctx.t("queued")}</span>
+                  <ol data-scrollable>
+                    <For each={current().queue}>{(objective) => <li dir="auto">{objective}</li>}</For>
+                  </ol>
+                </div>
               </Show>
               <div class="flex flex-wrap gap-2 pt-1">
                 <Switch>

@@ -46,8 +46,6 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-  max-height: 160px;
-  overflow-y: auto;
 
   [data-slot="goal-queue-title"] {
     font-size: 12px;
@@ -55,7 +53,10 @@
     color: var(--v2-text-text-muted);
   }
 
+  /* The list scrolls under its title, so a long queue keeps its heading in view. */
   ol {
+    max-height: 160px;
+    overflow-y: auto;
     margin: 0;
     padding-inline-start: 18px;
     color: var(--v2-text-text-muted);

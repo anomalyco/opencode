@@ -1,9 +1,10 @@
 import { describe, expect } from "bun:test"
-import { Deferred, Effect, Layer, Option, Schedule, Schema, Stream } from "effect"
+import { DateTime, Deferred, Effect, Layer, Option, Queue, Schedule, Schema, Stream } from "effect"
 import { AIError, InvalidRequestError, LanguageModel, type LLMRequest } from "@opencode/ai/effect"
 import { OpenAIChat } from "@opencode/ai/protocols/openai-chat"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
+import { Bus } from "@opencode/core/bus"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNodePlatform } from "@opencode/core/effect/app-node-platform"
 import { Watcher } from "@opencode/core/filesystem/watcher"
@@ -16,10 +17,14 @@ import { PluginHost } from "@opencode/core/plugin/host"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
+import { SessionEvent } from "@opencode/core/session/event"
+import { Skill } from "@opencode/core/skill"
+import { SessionMessage } from "@opencode/schema/session-message"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { Goal } from "@opencode/schema/goal"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
+import { isExactRootFallback } from "@opencode/util/session-title-fallback"
 import { tempGlobalLayer } from "../fixture/global"
 import { offlineModels } from "../fixture/models"
 import { tmpdirScoped } from "../fixture/tmpdir"
@@ -29,7 +34,7 @@ const llmLayer = TestLLM.testLayer({ fallback: TestLLM.text("Working on it", "wo
 const it = testEffect(
   Layer.merge(
     llmLayer,
-    AppNodeBuilder.build(LayerNode.group([Session.node, LocationServiceMap.node, Job.node, KV.node]), [
+    AppNodeBuilder.build(LayerNode.group([Session.node, LocationServiceMap.node, Job.node, KV.node, Bus.node]), [
       Global.node.replace(tempGlobalLayer),
       offlineModels,
       Watcher.node.replace(Watcher.configured({ enabled: false })),
@@ -55,6 +60,19 @@ const it = testEffect(
 )
 
 const model = Model.Ref.make({ id: Model.ID.make("goal"), providerID: Provider.ID.make("test") })
+
+// How each goal kickoff of a Session was admitted to its inbox.
+const kickoffDeliveries = (sessionID: Session.ID) =>
+  Effect.gen(function* () {
+    const bus = yield* Bus.Service
+    const seen = yield* Queue.unbounded<string>()
+    yield* bus.subscribe(SessionEvent.InboxEnqueued).pipe(
+      Stream.filter((event) => event.data.sessionID === sessionID && event.data.item.type === "synthetic"),
+      Stream.runForEach((event) => Queue.offer(seen, event.data.item.delivery)),
+      Effect.forkScoped({ startImmediately: true }),
+    )
+    return seen
+  })
 
 describe("goal plugin", () => {
   it.live("keeps working in one execution until the reviewer finds the goal met", () =>
@@ -568,9 +586,7 @@ describe("goal plugin", () => {
       expect(second?.type === "synthetic" && second.text).toContain(
         "The previous goal was met: The first goal is done.",
       )
-      expect(third?.type === "synthetic" && third.text).toContain(
-        "The previous goal was met: The second goal is done.",
-      )
+      expect(third?.type === "synthetic" && third.text).toContain("The previous goal was met: The second goal is done.")
     }),
   )
 
@@ -646,31 +662,503 @@ describe("goal plugin", () => {
     }),
   )
 
-  it.live("keeps a queue left on a complete goal when a new goal starts", () =>
+  it.live("promotes an objective queued while the reviewer runs once the goal is met", () =>
     Effect.gen(function* () {
       const session = yield* project()
       const sessions = yield* Session.Service
-      yield* setGoal(session.id, {
-        id: "goal-stranded",
+      const judging = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const replies = [
+        '{"verdict":"done","reason":"The first goal is done."}',
+        '{"verdict":"done","reason":"The second goal is done."}',
+      ]
+      yield* serve((request) =>
+        isReview(request)
+          ? Stream.fromEffect(
+              replies.length === 2
+                ? Deferred.succeed(judging, undefined).pipe(Effect.andThen(Deferred.await(release)))
+                : Effect.void,
+            ).pipe(Stream.flatMap(() => Stream.fromIterable(TestLLM.text(replies.shift() ?? "", "review"))))
+          : TestLLM.text("Working on it", "work"),
+      )
+
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "First goal" })
+      yield* Deferred.await(judging)
+      // Lands between the reviewer's read and its verdict, so the verdict must keep it.
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "Second goal" })
+      yield* Deferred.succeed(release, undefined)
+      yield* sessions.wait(session.id)
+
+      expect(yield* goal(session.id)).toMatchObject({
+        objective: "Second goal",
+        status: "complete",
+        reason: "The second goal is done.",
+      })
+      expect(
+        (yield* sessions.messages({ sessionID: session.id, order: "asc" })).flatMap((message) =>
+          message.type === "synthetic" && message.description ? [message.description] : [],
+        ),
+      ).toEqual(["Goal: First goal", "Goal: Second goal"])
+    }),
+  )
+
+  it.live("undoes a goal whose queued kickoff the user cancels", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const llm = yield* TestLLM.Test
+      const verdicts = reviewer('{"verdict":"continue","reason":"Not started."}')
+      yield* serve(verdicts.respond)
+      const gate = yield* llm.gate()
+
+      yield* sessions.prompt({ sessionID: session.id, text: "Busy work" })
+      yield* gate.started
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "Ship it", delivery: "queue" })
+      const kickoff = (yield* sessions.inbox(session.id)).find((item) => item.type === "synthetic")
+      if (!kickoff) throw new Error("the kickoff was not queued")
+      yield* sessions.cancelInbox({ sessionID: session.id, inboxID: kickoff.id })
+      expect(yield* eventually(goal(session.id), (state) => state === undefined)).toBeUndefined()
+
+      yield* gate.release
+      yield* sessions.wait(session.id)
+      expect(verdicts.asked()).toBe(0)
+      expect(yield* goal(session.id)).toBeUndefined()
+    }),
+  )
+
+  it.live("undoes a goal whose kickoff a committed revert removes", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const verdicts = reviewer('{"verdict":"done","reason":"Done."}')
+      yield* serve(verdicts.respond)
+
+      yield* sessions.prompt({ sessionID: session.id, text: "First message" })
+      yield* sessions.wait(session.id)
+      const first = (yield* sessions.messages({ sessionID: session.id, order: "asc" })).find(
+        (message) => message.type === "user",
+      )
+      if (!first) throw new Error("the first message was not recorded")
+      yield* sessions.revert.stage({ sessionID: session.id, messageID: first.id, files: false })
+      // A staged revert holds the kickoff in the inbox; the next prompt commits the revert, which drops it.
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "Ship it" })
+      yield* sessions.prompt({ sessionID: session.id, text: "Now work" })
+      yield* sessions.wait(session.id)
+
+      expect(yield* eventually(goal(session.id), (state) => state === undefined)).toBeUndefined()
+      expect(verdicts.asked()).toBe(0)
+    }),
+  )
+
+  it.live("undoes a goal whose kickoff a revert to a message with a fixed id removes", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const verdicts = reviewer('{"verdict":"done","reason":"Done."}')
+      yield* serve(verdicts.respond)
+      // Shaped like the fork notice's id, which does not sort by time.
+      const id = SessionMessage.ID.make("msg_fork_notice_goal_test")
+
+      yield* sessions.prompt({ sessionID: session.id, id, text: "First message" })
+      yield* sessions.wait(session.id)
+      yield* sessions.revert.stage({ sessionID: session.id, messageID: id, files: false })
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "Ship it" })
+      yield* sessions.prompt({ sessionID: session.id, text: "Now work" })
+      yield* sessions.wait(session.id)
+
+      expect(yield* eventually(goal(session.id), (state) => state === undefined)).toBeUndefined()
+      expect(verdicts.asked()).toBe(0)
+    }),
+  )
+
+  it.live("undoes a goal whose kickoff a manual compaction's revert commit removes", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const verdicts = reviewer('{"verdict":"done","reason":"Done."}')
+      yield* serve(verdicts.respond)
+
+      yield* sessions.prompt({ sessionID: session.id, text: "First message" })
+      yield* sessions.wait(session.id)
+      const first = (yield* sessions.messages({ sessionID: session.id, order: "asc" })).find(
+        (message) => message.type === "user",
+      )
+      if (!first) throw new Error("the first message was not recorded")
+      yield* sessions.revert.stage({ sessionID: session.id, messageID: first.id, files: false })
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "Ship it" })
+      // A compaction never runs the model, so no idle hook follows it.
+      yield* sessions.compact({ sessionID: session.id })
+      yield* sessions.wait(session.id)
+
+      expect(yield* eventually(goal(session.id), (state) => state === undefined)).toBeUndefined()
+      expect(verdicts.asked()).toBe(0)
+    }),
+  )
+
+  it.live("undoes a goal whose kickoff the user takes back after a stop", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const llm = yield* TestLLM.Test
+      yield* serve(reviewer('{"verdict":"done","reason":"Done."}').respond)
+      const gate = yield* llm.gate()
+
+      yield* sessions.prompt({ sessionID: session.id, text: "Busy work" })
+      yield* gate.started
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "Ship it" })
+      yield* sessions.interrupt(session.id)
+      yield* sessions.wait(session.id)
+      yield* gate.release
+      const busy = (yield* sessions.messages({ sessionID: session.id, order: "asc" })).find(
+        (message) => message.type === "user",
+      )
+      if (!busy) throw new Error("the busy message was not recorded")
+      // What the app's take-back does: revert to the unanswered prompt, with nothing run after it.
+      yield* sessions.revert.stage({ sessionID: session.id, messageID: busy.id, files: false })
+      yield* sessions.revert.commit(session.id)
+
+      expect(yield* eventually(goal(session.id), (state) => state === undefined)).toBeUndefined()
+      expect(yield* sessions.inbox(session.id)).toEqual([])
+    }),
+  )
+
+  it.live("keeps a goal whose queued kickoff survives a committed revert", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const llm = yield* TestLLM.Test
+      yield* serve(reviewer('{"verdict":"blocked","reason":"Stop."}').respond)
+      const busy = yield* llm.gate()
+
+      yield* sessions.prompt({ sessionID: session.id, text: "Busy work" })
+      yield* busy.started
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "Ship it", delivery: "queue" })
+      // Steered in after the kickoff was queued, so a revert to it keeps the kickoff.
+      yield* sessions.prompt({ sessionID: session.id, text: "Steer" })
+      const steering = yield* llm.gate()
+      yield* busy.release
+      yield* steering.started
+      yield* sessions.interrupt(session.id)
+      yield* sessions.wait(session.id)
+      yield* steering.release
+      const steer = (yield* sessions.messages({ sessionID: session.id, order: "asc" })).find(
+        (message) => message.type === "user" && message.text.includes("Steer"),
+      )
+      if (!steer) throw new Error("the steered message was not recorded")
+      yield* sessions.revert.stage({ sessionID: session.id, messageID: steer.id, files: false })
+      yield* sessions.prompt({ sessionID: session.id, text: "Now work" })
+      yield* sessions.wait(session.id)
+
+      const messages = yield* sessions.messages({ sessionID: session.id, order: "asc" })
+      expect(messages.some((message) => message.type === "synthetic" && message.metadata?.source === "goal")).toBe(true)
+      expect(yield* goal(session.id)).toMatchObject({ objective: "Ship it" })
+    }),
+  )
+
+  it.live("starts the next queued objective when the kickoff before it is cancelled", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const llm = yield* TestLLM.Test
+      yield* serve(reviewer('{"verdict":"paused","reason":"Stop for now."}').respond)
+      const gate = yield* llm.gate()
+
+      yield* sessions.prompt({ sessionID: session.id, text: "Busy work" })
+      yield* gate.started
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "First goal", delivery: "queue" })
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "Second goal" })
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "Third goal" })
+      const kickoff = (yield* sessions.inbox(session.id)).find((item) => item.type === "synthetic")
+      if (!kickoff) throw new Error("the kickoff was not queued")
+      yield* sessions.cancelInbox({ sessionID: session.id, inboxID: kickoff.id })
+
+      expect(yield* eventually(goal(session.id), (state) => state?.objective === "Second goal")).toMatchObject({
+        objective: "Second goal",
+        queue: ["Third goal"],
+      })
+      yield* gate.release
+      yield* sessions.wait(session.id)
+      const notices = (yield* sessions.messages({ sessionID: session.id, order: "asc" })).flatMap((message) =>
+        message.type === "synthetic" && message.description ? [message.description] : [],
+      )
+      expect(notices).toEqual(["Goal: Second goal"])
+    }),
+  )
+
+  it.live("keeps the cancelled kickoff's place in the queue for the next objective's kickoff", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const llm = yield* TestLLM.Test
+      yield* serve(reviewer('{"verdict":"paused","reason":"Stop for now."}').respond)
+      const gate = yield* llm.gate()
+
+      yield* sessions.prompt({ sessionID: session.id, text: "Busy work" })
+      yield* gate.started
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "First goal", delivery: "queue" })
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "Second goal" })
+      yield* sessions.prompt({ sessionID: session.id, text: "Queued prompt", delivery: "queue" })
+      const kickoff = (yield* sessions.inbox(session.id)).find((item) => item.type === "synthetic")
+      if (!kickoff) throw new Error("the kickoff was not queued")
+      const deliveries = yield* kickoffDeliveries(session.id)
+      yield* sessions.cancelInbox({ sessionID: session.id, inboxID: kickoff.id })
+      yield* gate.release
+
+      expect(yield* Queue.take(deliveries)).toBe("queue")
+      yield* sessions.wait(session.id)
+      const order = (yield* sessions.messages({ sessionID: session.id, order: "asc" })).flatMap((message) =>
+        message.type === "user"
+          ? [message.text]
+          : message.type === "synthetic" && message.description
+            ? [message.description]
+            : [],
+      )
+      expect(order).toEqual(["Busy work", "Queued prompt", "Goal: Second goal"])
+    }),
+  )
+
+  it.live("starts the next objective paused when the user stopped and took back the kickoff", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const llm = yield* TestLLM.Test
+      const verdicts = reviewer('{"verdict":"done","reason":"Done."}')
+      yield* serve(verdicts.respond)
+      const gate = yield* llm.gate()
+
+      yield* sessions.prompt({ sessionID: session.id, text: "Busy work" })
+      yield* gate.started
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "Ship it" })
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "Then this" })
+      yield* sessions.interrupt(session.id)
+      yield* sessions.wait(session.id)
+      yield* gate.release
+      const busy = (yield* sessions.messages({ sessionID: session.id, order: "asc" })).find(
+        (message) => message.type === "user",
+      )
+      if (!busy) throw new Error("the busy message was not recorded")
+      yield* sessions.revert.stage({ sessionID: session.id, messageID: busy.id, files: false })
+      yield* sessions.revert.commit(session.id)
+
+      expect(yield* eventually(goal(session.id), (state) => state?.objective === "Then this")).toMatchObject({
+        status: "paused",
+        reason: "Stopped by the user",
+      })
+      yield* sessions.wait(session.id)
+      expect(yield* sessions.inbox(session.id)).toEqual([])
+      expect(verdicts.asked()).toBe(0)
+    }),
+  )
+
+  it.live("gives the next objective's kickoff the delivery the user moved the cancelled kickoff to", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const llm = yield* TestLLM.Test
+      yield* serve(reviewer('{"verdict":"paused","reason":"Stop for now."}').respond)
+      const gate = yield* llm.gate()
+
+      yield* sessions.prompt({ sessionID: session.id, text: "Busy work" })
+      yield* gate.started
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "First goal" })
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "Second goal" })
+      const kickoff = (yield* sessions.inbox(session.id)).find((item) => item.type === "synthetic")
+      if (!kickoff) throw new Error("the kickoff was not pending")
+      yield* sessions.queueInbox({ sessionID: session.id, inboxID: kickoff.id })
+      const deliveries = yield* kickoffDeliveries(session.id)
+      yield* sessions.cancelInbox({ sessionID: session.id, inboxID: kickoff.id })
+      yield* gate.release
+
+      expect(yield* Queue.take(deliveries)).toBe("queue")
+      yield* sessions.wait(session.id)
+    }),
+  )
+
+  it.live("starts the next objective active when the user worked again after a stop", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const llm = yield* TestLLM.Test
+      yield* serve(reviewer('{"verdict":"paused","reason":"Stop for now."}').respond)
+      const busy = yield* llm.gate()
+
+      yield* sessions.prompt({ sessionID: session.id, text: "Busy work" })
+      yield* busy.started
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "First goal", delivery: "queue" })
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "Second goal" })
+      yield* sessions.interrupt(session.id)
+      yield* sessions.wait(session.id)
+      yield* busy.release
+      const more = yield* llm.gate()
+      yield* sessions.prompt({ sessionID: session.id, text: "More work" })
+      yield* more.started
+      const kickoff = (yield* sessions.inbox(session.id)).find((item) => item.type === "synthetic")
+      if (!kickoff) throw new Error("the kickoff was not queued")
+      yield* sessions.cancelInbox({ sessionID: session.id, inboxID: kickoff.id })
+
+      expect(yield* eventually(goal(session.id), (state) => state?.objective === "Second goal")).toMatchObject({
+        status: "active",
+      })
+      yield* more.release
+      yield* sessions.wait(session.id)
+    }),
+  )
+
+  it.live("keeps a stop when it only resumes a queued compaction", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const llm = yield* TestLLM.Test
+      const verdicts = reviewer('{"verdict":"done","reason":"Done."}')
+      yield* serve(verdicts.respond)
+      const gate = yield* llm.gate()
+
+      yield* sessions.prompt({ sessionID: session.id, text: "Busy work" })
+      yield* gate.started
+      yield* sessions.compact({ sessionID: session.id, delivery: "queue" })
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "Ship it", delivery: "queue" })
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "Then this" })
+      // Esc in the TUI and Stop in the app resume pending control work, here the compaction, after the stop.
+      yield* sessions.interrupt(session.id, { resume: true })
+      yield* gate.release
+      yield* sessions.wait(session.id)
+      const kickoff = (yield* sessions.inbox(session.id)).find((item) => item.type === "synthetic")
+      if (!kickoff) throw new Error("the kickoff was not parked")
+      yield* sessions.cancelInbox({ sessionID: session.id, inboxID: kickoff.id })
+
+      expect(yield* eventually(goal(session.id), (state) => state?.objective === "Then this")).toMatchObject({
+        status: "paused",
+        reason: "Stopped by the user",
+      })
+      yield* sessions.wait(session.id)
+      expect(verdicts.asked()).toBe(0)
+    }),
+  )
+
+  it.live("starts the next objective paused when the user cancels its kickoff right after a stop", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const llm = yield* TestLLM.Test
+      const verdicts = reviewer('{"verdict":"done","reason":"Done."}')
+      yield* serve(verdicts.respond)
+      const gate = yield* llm.gate()
+
+      yield* sessions.prompt({ sessionID: session.id, text: "Busy work" })
+      yield* gate.started
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "First goal", delivery: "queue" })
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "Second goal" })
+      const kickoff = (yield* sessions.inbox(session.id)).find((item) => item.type === "synthetic")
+      if (!kickoff) throw new Error("the kickoff was not queued")
+      // The stop is reported only once the stopped execution settles, after the cancel.
+      yield* sessions.interrupt(session.id)
+      yield* sessions.cancelInbox({ sessionID: session.id, inboxID: kickoff.id })
+      yield* gate.release
+      yield* sessions.wait(session.id)
+
+      expect(
+        yield* eventually(goal(session.id), (state) => state?.objective === "Second goal" && state.status === "paused"),
+      ).toMatchObject({ reason: "Stopped by the user" })
+      yield* sessions.wait(session.id)
+      expect(verdicts.asked()).toBe(0)
+      expect(yield* sessions.inbox(session.id)).toEqual([])
+    }),
+  )
+
+  it.live("puts a paused goal back with what was queued when its resume continuation is cancelled", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const llm = yield* TestLLM.Test
+      yield* serve(reviewer('{"verdict":"paused","reason":"Stop for now."}').respond)
+
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "First goal" })
+      yield* sessions.wait(session.id)
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "Second goal" })
+      const paused = yield* goal(session.id)
+      expect(paused).toMatchObject({ status: "paused", queue: ["Second goal"] })
+      if (!paused) throw new Error("the goal was not paused")
+
+      const gate = yield* llm.gate()
+      yield* sessions.prompt({ sessionID: session.id, text: "Busy work" })
+      yield* gate.started
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "resume", delivery: "queue" })
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "Third goal" })
+      const continuation = (yield* sessions.inbox(session.id)).find((item) => item.type === "synthetic")
+      if (!continuation) throw new Error("the resume continuation was not queued")
+      yield* sessions.cancelInbox({ sessionID: session.id, inboxID: continuation.id })
+
+      expect(yield* eventually(goal(session.id), (state) => state?.status === "paused")).toEqual({
+        ...paused,
+        queue: ["Second goal", "Third goal"],
+      })
+      yield* gate.release
+      yield* sessions.wait(session.id)
+    }),
+  )
+
+  it.live("restores the previous goal when the new goal's kickoff fails", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const previous: Goal.State = {
+        id: "goal-met",
         objective: "Old goal",
         status: "complete",
-        rounds: 0,
+        reason: "It is done.",
+        rounds: 2,
         maxRounds: 50,
-        queue: ["Older queued goal"],
         boot: "an-earlier-process",
         updatedAt: 0,
-      })
+      }
+      yield* setGoal(session.id, previous)
       yield* serve(() => TestLLM.text("Working on it", "work"))
 
-      yield* sessions.command({ sessionID: session.id, command: "goal", text: "New goal" })
-      expect(yield* goal(session.id)).toMatchObject({
-        objective: "New goal",
-        status: "active",
-        queue: ["Older queued goal"],
-      })
+      // A skill that does not exist fails the prompt after the new goal was written.
+      const failed = yield* sessions
+        .command({
+          sessionID: session.id,
+          command: "goal",
+          text: "New goal",
+          skills: [{ id: Skill.ID.make("missing-skill") }],
+        })
+        .pipe(Effect.exit)
+      expect(failed._tag).toBe("Failure")
+      expect(yield* goal(session.id)).toEqual(previous)
+      // A titled Session keeps its title.
+      expect((yield* sessions.get(session.id)).title).toBe("Goal session")
 
-      yield* sessions.command({ sessionID: session.id, command: "goal", text: "clear" })
-      yield* sessions.wait(session.id)
+      // In an untitled Session the kickoff also names the Session, and a failure restores the untitled name so the
+      // first real message still names it.
+      const untitled = yield* sessions.create({
+        location: session.location,
+        agent: Agent.ID.make("build"),
+        model,
+      })
+      const empty = yield* sessions
+        .command({
+          sessionID: untitled.id,
+          command: "goal",
+          text: "First goal",
+          skills: [{ id: Skill.ID.make("missing-skill") }],
+        })
+        .pipe(Effect.exit)
+      expect(empty._tag).toBe("Failure")
+      expect(yield* goal(untitled.id)).toBeUndefined()
+      const restored = yield* sessions.get(untitled.id)
+      expect(
+        isExactRootFallback({
+          title: restored.title,
+          time: { created: DateTime.toEpochMillis(restored.time.created) },
+        }),
+      ).toBe(true)
+
+      // With no goal left behind, the next objective starts, and this time it names the Session.
+      yield* sessions.command({ sessionID: untitled.id, command: "goal", text: "Second goal" })
+      expect(yield* goal(untitled.id)).toMatchObject({ objective: "Second goal", status: "active" })
+      expect((yield* sessions.get(untitled.id)).title).toBe("Second goal")
+      yield* sessions.command({ sessionID: untitled.id, command: "goal", text: "clear" })
+      yield* sessions.wait(untitled.id)
     }),
   )
 })
