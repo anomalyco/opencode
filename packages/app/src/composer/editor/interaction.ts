@@ -95,6 +95,8 @@ const DRAFT_EDITED: ComposerInteractionEvent = Object.freeze({ type: "draft.edit
 
 const HISTORY_RESET: ComposerInteractionEvent = Object.freeze({ type: "history.reset" })
 
+const HISTORY_CHANGED: ComposerInteractionEvent = Object.freeze({ type: "history.changed" })
+
 const NO_IDS: readonly string[] = Object.freeze([])
 
 export function createComposerEditor(input: {
@@ -362,6 +364,21 @@ export function createComposerEditor(input: {
       description: entry.prompt.flatMap((part) => (isAttachment(part) ? [part.filename] : [])).join(", "),
       history: entry,
     })),
+  )
+  // Rows that still read the same keep recall's place, as when another session's prompt joins a session-scoped history.
+  createEffect(
+    on(history, (items, _, previous?: ComposerSuggestion[]) => {
+      if (
+        previous &&
+        (items.length !== previous.length ||
+          items.some(
+            (item, index) => item.label !== previous[index]!.label || item.description !== previous[index]!.description,
+          ))
+      )
+        dispatch(HISTORY_CHANGED)
+
+      return items
+    }),
   )
 
   // Files from the previous query stay listed while the next search runs, but the keyboard can't highlight or pick them.

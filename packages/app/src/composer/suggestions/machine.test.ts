@@ -363,6 +363,26 @@ test("plain arrows browse history within its bounds and back to the written draf
   expect(transitionComposer(typed, step("down"), persisted()).state).toBe(typed)
 })
 
+test("a changed history list restarts browsing at its newest entry and keeps the draft", () => {
+  const restarted = transitionComposer(browsing(1), { type: "history.changed" }, persisted("older"))
+  expect(restarted.state.popover).toEqual({ type: "browsing", index: -1, saved: written })
+
+  const newest = transitionComposer(restarted.state, step("up", "older", 0), persisted("older"))
+  expect(newest.state.popover).toEqual({ type: "browsing", index: 0, saved: written })
+  expect(newest.commands).toEqual([{ type: "history.apply", entry: entries[0], cursor: 0 }])
+
+  const back = transitionComposer(restarted.state, step("down", "older", 5), persisted("older"))
+  expect(back.state.popover).toEqual({ type: "closed" })
+  expect(back.commands).toEqual([{ type: "history.restore", draft: written, focus: true }])
+
+  // An open list previews the entry its highlighted row now shows.
+  expect(transitionComposer(history(), { type: "history.changed" }, persisted()).commands).toEqual([
+    { type: "history.preview", id: "history:0" },
+  ])
+  const idle = createComposerInteractionState()
+  expect(transitionComposer(idle, { type: "history.changed" }, persisted()).state).toBe(idle)
+})
+
 test("editing a recalled entry makes it the draft", () => {
   const typed = transitionComposer(
     browsing(0),

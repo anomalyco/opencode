@@ -1737,7 +1737,7 @@ test("with Session history on, Up recalls only this session's prompts, and a new
   ])
 })
 
-test("a composer recalls and keeps prompts another window sent after this window loaded its history", async ({
+test("a composer recalls and keeps prompts another window sends, and a recall restarts when its list changes", async ({
   page,
 }) => {
   const created: string[] = []
@@ -1749,7 +1749,10 @@ test("a composer recalls and keeps prompts another window sent after this window
       { id: "ses_window_a", title: "Window A" },
       { id: "ses_window_b", title: "Window B" },
     ],
-    seed: { tabs: ["ses_window_a", "ses_window_b", { draft: "draft_window", directory }] },
+    seed: {
+      tabs: ["ses_window_a", "ses_window_b", { draft: "draft_window", directory }],
+      settings: { general: { sessionHistory: true } },
+    },
     onSessionCreate: (body) => void created.push(String(body.id)),
   } satisfies WorkspaceInput
 
@@ -1757,28 +1760,48 @@ test("a composer recalls and keeps prompts another window sent after this window
   const other = await page.context().newPage()
   const second = await openSession(other, { ...workspace, sessionID: "ses_window_b" })
 
+  for (const text of ["Sent in B", "Sent in B2"]) {
+    await second.editor.fill(text)
+    await second.editor.press("Enter")
+    await expect(second.editor).toBeEmpty()
+  }
+  await expect.poll(() => readPromptHistory(other)).toEqual(["Sent in B2", "Sent in B"])
+  await second.editor.press("ArrowUp")
+  await expect(second.editor).toHaveText("Sent in B2")
+
+  // A prompt sent to another session leaves this session's list, and the recall's place in it, as they were.
   await first.editor.fill("Sent in A")
   await first.editor.press("Enter")
-  await expect.poll(() => readPromptHistory(page)).toEqual(["Sent in A"])
+  await expect.poll(() => readPromptHistory(page)).toEqual(["Sent in A", "Sent in B2", "Sent in B"])
+  await second.editor.press("ArrowUp")
+  await expect(second.editor).toHaveText("Sent in B")
+  await second.editor.press("ArrowDown")
+  await expect(second.editor).toHaveText("Sent in B2")
+  await second.editor.press("ArrowDown")
+  await expect(second.editor).toBeEmpty()
 
   await other.locator(`a[data-titlebar-tab-link][href="${draftHref("draft_window")}"]`).click()
   await expectPath(other, draftHref("draft_window"))
   await expect(second.editor).toBeEditable()
   await second.editor.press("ArrowUp")
   await expect(second.editor).toHaveText("Sent in A")
-  await second.editor.press("ArrowDown")
-  await expect(second.editor).toBeEmpty()
 
-  // The other window's draft composer stays mounted while this window sends.
+  // The other window's draft composer stays mounted and mid-recall while this window sends.
   await first.editor.fill("Sent in A2")
   await first.editor.press("Enter")
-  await expect.poll(() => readPromptHistory(page)).toEqual(["Sent in A2", "Sent in A"])
+  await expect.poll(() => readPromptHistory(page)).toEqual(["Sent in A2", "Sent in A", "Sent in B2", "Sent in B"])
+  await second.editor.press("ArrowUp")
+  await expect(second.editor).toHaveText("Sent in A2")
+  await second.editor.press("ArrowDown")
+  await expect(second.editor).toBeEmpty()
 
   await second.editor.fill("Sent in C")
   await second.editor.press("Enter")
   await expect.poll(() => created).toHaveLength(1)
   await expectPath(other, sessionHref(created[0]!))
-  await expect.poll(() => readPromptHistory(other)).toEqual(["Sent in C", "Sent in A2", "Sent in A"])
+  await expect
+    .poll(() => readPromptHistory(other))
+    .toEqual(["Sent in C", "Sent in A2", "Sent in A", "Sent in B2", "Sent in B"])
 })
 
 test("marks a Console provider with its workspace only when it is also connected directly", async ({ page }) => {
