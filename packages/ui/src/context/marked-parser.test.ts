@@ -121,9 +121,9 @@ test.each(["\\frac{1}{", "\\notacommand{x}", ""])("keeps a math fence KaTeX cann
 })
 
 test("keeps the fence language for code without a lexer", async () => {
-  const html = await parser.parse("```mermaid\ngraph TD; A-->B\n```\n")
+  const html = await parser.parse("```custom-dsl\nA --> B\n```\n")
 
-  expect(html).toContain('<code class="language-mermaid">graph TD; A--&gt;B</code>')
+  expect(html).toContain('<code class="language-custom-dsl">A --&gt; B</code>')
 })
 
 test.each(["```", "~~~"])("recognizes an empty %s fence at EOF", async (fence) => {

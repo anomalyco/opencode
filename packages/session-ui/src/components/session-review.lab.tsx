@@ -210,6 +210,26 @@ export const InlineChanges = {
   ),
 }
 
+export const EnterpriseLanguages = {
+  args: { extension: "bsl" },
+  argTypes: { extension: { control: "select", options: ["bsl", "1c", "sdbl"] } },
+  render: (args: { extension: string }) => {
+    const file = {
+      name: `Module.${args.extension}`,
+      contents:
+        args.extension === "sdbl"
+          ? "ВЫБРАТЬ ПЕРВЫЕ 1 Товары.Код\nИЗ Справочник.Товары КАК Товары\n"
+          : 'Процедура Привет() Экспорт\n    Сообщить("Привет"); // приветствие\nКонецПроцедуры\n',
+    }
+    return (
+      <div class="max-w-[800px] bg-background-base">
+        <File mode="text" file={file} />
+        <File mode="diff" before={{ ...file, contents: "" }} after={file} diffStyle="unified" />
+      </div>
+    )
+  },
+}
+
 export const LargeFile = {
   args: { split: false, source: "files" },
   argTypes: { source: { control: "select", options: ["files", "metadata"] } },
