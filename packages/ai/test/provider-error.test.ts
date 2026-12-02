@@ -246,6 +246,20 @@ describe("provider error classification", () => {
     ).toBe("ContentPolicy")
   })
 
+  test("classifies NewAPI word-filter rejections reported as HTTP 500", () => {
+    const message = "Internal server error. Please try again later. (request id: 2026120116251656541766aDkhDqmh)"
+    const newapi = {
+      error: { message, type: "api_error", param: "", code: "sensitive_words_detected" },
+      id: 33712,
+      org_id: "",
+      role: 1,
+    }
+
+    const failure = classifyProviderFailure({ message, status: 500, rawBody: JSON.stringify(newapi) })
+    expect(failure._tag).toBe("ContentPolicy")
+    expect(isRetryable(new AIError({ reason: failure }))).toBe(false)
+  })
+
   test("classifies OpenAI image moderation blocks directly and through the Vercel AI Gateway", () => {
     const message =
       "Your request was rejected by the safety system. If you believe this is an error, contact us at help.openai.com and include the request ID req_123."
