@@ -621,7 +621,7 @@ export const daemonNode = makeGlobalNode({
                     Effect.map((pipes) =>
                       pipes.find((pipe) => Option.getOrUndefined(decodeStored(pipe.metadata))?.id === input.info.id),
                     ),
-                    Effect.catch(() => Effect.succeed(undefined)),
+                    Effect.orElseSucceed(() => undefined),
                     Effect.flatMap((pipe) => (pipe ? Effect.succeed(pipe) : Effect.fail(error))),
                   ),
                 ),
