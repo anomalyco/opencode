@@ -1,4 +1,5 @@
 import { useFilteredList } from "@opencode/ui/hooks"
+import { Select } from "@opencode/ui/select"
 import { Switch } from "@opencode/ui/switch"
 import {
   type Component,
@@ -31,6 +32,7 @@ import {
   transitionModelsReveal,
   type ModelsRevealEvent,
 } from "./machine"
+import { createTitleModelController, createTitleModelOptions } from "./title-model"
 
 import "@/settings/settings.css"
 
@@ -51,6 +53,15 @@ export const SettingsModels: Component<{
   const language = useLanguage()
   const models = useModels()
   const serverSdk = useServerSDK()
+  const titleModel = createTitleModelController()
+
+  const titleModelOptions = createMemo(() =>
+    createTitleModelOptions({
+      models: models.listed(),
+      current: titleModel.current(),
+      automaticLabel: language.t("settings.models.titleModel.automatic"),
+    }),
+  )
 
   const [store, setStore] = persisted(
     Persist.serverGlobal(serverSdk.scope, "settings-v2.models.providers"),
@@ -221,6 +232,27 @@ export const SettingsModels: Component<{
       </div>
 
       <div class="settings-tab-body settings-models">
+        <section class="settings-section settings-models-preferences">
+          <SettingsList>
+            <SettingsRow
+              title={language.t("settings.models.titleModel.title")}
+              description={language.t("settings.models.titleModel.description")}
+            >
+              <Select
+                data-action="settings-title-model"
+                aria-label={language.t("settings.models.titleModel.title")}
+                options={titleModelOptions()}
+                current={titleModelOptions().find((option) => option.value === titleModel.current())}
+                value={(option) => option.value || "auto"}
+                label={(option) => option.label}
+                groupBy={(option) => option.group}
+                placement="bottom-end"
+                gutter={6}
+                onSelect={(option) => option && titleModel.select(option.value)}
+              />
+            </SettingsRow>
+          </SettingsList>
+        </section>
         <Show
           when={!list.grouped.loading}
           fallback={

@@ -15,6 +15,7 @@ import { Persist, persisted } from "@/runtime/persistence/storage"
 import { ServerConnection, useServers } from "@/runtime/server/registry"
 import { useGlobal, type ServerCtx } from "@/runtime/server/runtime"
 import { createSessionExporter } from "@/session/commands/export-session"
+import { useSessionTitleRegenerator } from "@/session/commands/regenerate-title"
 import { SessionCopyMenu } from "@/session/session-copy-menu"
 import { SessionReadMenuItem } from "@/session/session-read-menu-item"
 import { sessionStatus, useSessionTabAvatarState } from "@/shell/layout/project-avatar-state"
@@ -554,11 +555,21 @@ export function PinnedSession(props: { pin: PinRef; orientation: Orientation; gr
 
   const exporter = createSessionExporter()
 
+  const titleRegenerator = useSessionTitleRegenerator()
+
   const exportTarget = () => ({ server: server(), sessionID: props.pin.sessionId })
 
   const menu = (rename: () => void): JSX.Element => (
     <>
-      <Menu.Item onSelect={rename}>{language.t("common.rename")}</Menu.Item>
+      <Menu.Item disabled={titleRegenerator.regenerating(exportTarget())} onSelect={rename}>
+        {language.t("common.rename")}
+      </Menu.Item>
+      <Menu.Item
+        disabled={!session() || !!session()?.parentID || titleRegenerator.regenerating(exportTarget())}
+        onSelect={() => titleRegenerator.regenerate({ ...exportTarget(), previousTitle: session()?.title })}
+      >
+        {language.t("common.regenerateTitle")}
+      </Menu.Item>
       <PinMenuItems pin={props.pin} />
       <SessionReadMenuItem server={server()} session={session()} />
       <Menu.Separator />

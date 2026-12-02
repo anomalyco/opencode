@@ -304,6 +304,13 @@ export const serverSettings: Entry<SettingsServerTab | "servers">[] = [
   { tab: "workspaces", label: "settings.tab.workspaces", keywords: "workspaces disk usage cleanup delete" },
   { tab: "providers", label: "settings.providers.title", keywords: "connect api key credentials" },
   { tab: "models", label: "settings.models.title", keywords: "model picker visibility" },
+  {
+    tab: "models",
+    label: "settings.models.titleModel.title",
+    target: "settings-title-model",
+    description: "settings.models.titleModel.description",
+    keywords: "title name thread regenerate ai model automatic small",
+  },
   { tab: "extensions", label: "settings.tab.extensions" },
   {
     tab: "extensions",
