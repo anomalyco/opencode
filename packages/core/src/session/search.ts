@@ -407,12 +407,18 @@ type DecodedRow = {
 
 /** Decodes rows without hydrating media blobs. A row that no longer decodes is skipped instead of failing the page. */
 const decodeWindowRows = (db: DatabaseService, rows: ReadonlyArray<typeof SessionMessageTable.$inferSelect>) =>
-  Effect.forEach(rows, (row) =>
-    SessionHistory.decodeMessageRowsWithRefs(db, [row]).pipe(
-      Effect.map(([message]) => (message ? [{ row, message }] : [])),
-      Effect.orElseSucceed(() => []),
+  SessionHistory.decodeMessageRowsWithRefs(db, rows).pipe(
+    Effect.map((messages): DecodedRow[] => messages.map((message, index) => ({ row: rows[index], message }))),
+    // Isolate malformed legacy rows without making every healthy page fetch parts one message at a time.
+    Effect.catch(() =>
+      Effect.forEach(rows, (row) =>
+        SessionHistory.decodeMessageRowsWithRefs(db, [row]).pipe(
+          Effect.map(([message]) => (message ? [{ row, message }] : [])),
+          Effect.orElseSucceed(() => []),
+        ),
+      ).pipe(Effect.map((decoded): DecodedRow[] => decoded.flat())),
     ),
-  ).pipe(Effect.map((decoded): DecodedRow[] => decoded.flat()))
+  )
 
 function formatReadOutput(
   session: typeof SessionTable.$inferSelect,
