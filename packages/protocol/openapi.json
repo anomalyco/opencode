@@ -19693,6 +19693,8 @@
                   "enum": [
                     "provider.use",
                     "tool.use",
+                    "experimental.tool.auto",
+                    "experimental.permission.save",
                     "integration.connect",
                     "integration.use",
                     "mcp.use",
@@ -20143,6 +20145,8 @@
                       "enum": [
                         "provider.use",
                         "tool.use",
+                        "experimental.tool.auto",
+                        "experimental.permission.save",
                         "integration.connect",
                         "integration.use",
                         "mcp.use",
