@@ -169,7 +169,7 @@ export function typesCharacter(keymap: AppKeymap, key: string) {
 export function keyFromKeyboardEvent(event: KeyboardEvent) {
   const key = normalizeKey(physicalKey(event))
 
-  if (!event.altKey || /^[a-z0-9]$/.test(key)) return key
+  if (/^[a-z0-9]$/.test(key)) return key
 
   if (!event.code.startsWith("Key") || event.code.length !== 4) return key
 
