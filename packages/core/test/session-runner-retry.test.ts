@@ -90,6 +90,24 @@ describe("SessionRunnerRetry.policy", () => {
     }),
   )
 
+  it.effect("falls back to the last computed gap when a hook extends without a valid delay", () =>
+    Effect.gen(function* () {
+      const policy = yield* SessionRunnerRetry.policy(SessionSchema.ID.make("ses_retry"))
+      const hook = (event: PluginHooks.Domains["session"]["retry"]) =>
+        Effect.sync(() => {
+          if (!event.decision.retry) event.decision = { retry: true, delay: Number.NaN }
+        })
+      const results = []
+      for (let i = 0; i < 11; i++) results.push(yield* policy({ ...input(internal), hook }))
+      const last = results[9]
+      const exhausted = results[10]
+      expect(last?.retry && exhausted?.retry).toBe(true)
+      if (!last?.retry || !exhausted?.retry) return
+      expect(last.delay).toBeGreaterThanOrEqual(8_000)
+      expect(exhausted).toEqual({ retry: true, attempt: 12, delay: last.delay })
+    }),
+  )
+
   it.effect("keeps retrying an unreachable host for an hour with gaps of at most 30 seconds", () =>
     Effect.gen(function* () {
       const policy = yield* SessionRunnerRetry.policy(SessionSchema.ID.make("ses_retry"))
