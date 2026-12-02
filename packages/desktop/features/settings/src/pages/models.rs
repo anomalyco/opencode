@@ -191,7 +191,7 @@ fn server(s: &dyn SettingsHost) -> Option<String> {
 }
 
 // `packages/app/src/providers/catalog/order.ts` (`opencode#66736`).
-const POPULAR: [&str; 10] = ["opencode-go", "opencode", "google-ai-plan", "openai", "anthropic", "claude-agent", "github-copilot", "google", "openrouter", "vercel"];
+pub(super) const POPULAR: [&str; 10] = ["opencode-go", "opencode", "google-ai-plan", "openai", "anthropic", "claude-agent", "github-copilot", "google", "openrouter", "vercel"];
 
 /// The models the search finds, each provider's together by name, the providers in Desktop's
 /// order: the popular ones first, then by name.
@@ -297,7 +297,11 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     let searching = !s.settings_pages().search.text.trim().is_empty();
     let split = opencode_kit::model::split_free_models(groups(s));
     let managed = console_group(s);
-    let mut body = col().key("settings-models").w_full().gap(12.0);
+    let mut body = col()
+        .key("settings-models")
+        .w_full()
+        .gap(12.0)
+        .child(super::models_title::section(s, p));
     if split.groups.is_empty() && split.free.is_none() {
         let status = if searching {
             tab_no_results(p, "settings-models-empty", &s.settings_pages().search.text)

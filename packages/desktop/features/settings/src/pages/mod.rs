@@ -9,6 +9,7 @@ pub mod experimental;
 pub mod extensions;
 pub mod general;
 pub mod models;
+pub mod models_title;
 pub mod notifications;
 pub mod plugin_update;
 pub mod project;
@@ -169,8 +170,11 @@ pub struct State {
     pub collapsed: models::Folds,
     /// Pending provider expand/scroll/focus started from Providers' Console list.
     pub models_reveal: models::Reveal,
+    /// Per-server cached global `agents.title.model` (`opencode#67747`).
+    pub title_model: models_title::State,
     /// Active drag-to-toggle paint state on Settings > Models (`opencode#67754`).
     pub models_paint: opencode_ui::model_paint::PaintTracker,
+
     /// Whether the OpenCode Console workspace provider list is expanded on Providers.
     pub console_expanded: bool,
     pub tab: ExtensionsTab,
@@ -245,7 +249,11 @@ pub fn show_page(host: &mut dyn SettingsHost, page: Page) {
         host.switch_server(&key);
     }
     match &page {
-        Page::Providers | Page::Models => host.sync_catalogs(None),
+        Page::Providers => host.sync_catalogs(None),
+        Page::Models => {
+            host.sync_catalogs(None);
+            models_title::load(host);
+        }
         Page::Extensions => {
             extensions::load(host);
         }

@@ -219,7 +219,7 @@ pub fn index(s: &dyn SettingsHost) -> Vec<Entry> {
         .unwrap_or_else(pages::servers::inventory::fallback_own);
     let proto = s.settings().navigation_prototype();
     for (page, target, title, section, description, keywords) in ROWS {
-        if *page == Page::Servers && !selected.availability.can_index() {
+        if matches!(page, Page::Servers | Page::Models) && !selected.availability.can_index() {
             continue;
         }
         if proto && *target == "settings-tab-layout" {
@@ -409,6 +409,7 @@ const ROWS: &[Row] = &[
     (Page::Notifications, "settings-sounds-questions", key!("settings.general.sounds.questions.title"), SOUNDS, Some(key!("settings.general.sounds.questions.description")), "sound audio questions mcp elicitation input"),
     (Page::Notifications, "settings-sounds-errors", key!("settings.general.sounds.errors.title"), SOUNDS, Some(key!("settings.general.sounds.errors.description")), "sound audio errors"),
     (Page::Notifications, "settings-sounds-interface", key!("settings.general.sounds.interface.title"), SOUNDS, Some(key!("settings.general.sounds.interface.description")), "sound audio interface effects wordmark logo"),
+    (Page::Models, "settings-title-model", key!("settings.models.titleModel.title"), None, Some(key!("settings.models.titleModel.description")), "title name thread regenerate ai model automatic small"),
     (Page::Servers, "settings-shell", key!("settings.general.row.shell.title"), None, Some(key!("settings.general.row.shell.description")), "bash zsh powershell"),
 ];
 
