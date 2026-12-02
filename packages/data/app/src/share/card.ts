@@ -65,6 +65,9 @@ export type ShareCard = {
   highlight?: string
   title: string
   range: string
+  // The eyebrow names the range alone, without the title, when the range says what the card is about (a benchmark,
+  // time to first token).
+  untitled?: boolean
   headline: string
   stat: { value: string; label: string }
   updatedAt: string | null
@@ -708,9 +711,9 @@ function drawIntro(
 ) {
   const max = width - pad * 2
   ctx.textBaseline = "alphabetic"
-  const eyebrow = (options.layout === "chart" ? card.range : `${card.title} · ${card.range}`).toLocaleUpperCase(
-    tag(card.locale),
-  )
+  const eyebrow = (
+    options.layout === "chart" || card.untitled ? card.range : `${card.title} · ${card.range}`
+  ).toLocaleUpperCase(tag(card.locale))
   // A long eyebrow (a long benchmark name, a longer language) sets smaller rather than running off the card.
   ctx.font = `400 32px ${font}`
   const eyebrowSize = Math.min(

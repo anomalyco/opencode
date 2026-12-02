@@ -33,6 +33,7 @@ const en = {
   "nav.geoBreakdown": "Geo Breakdown",
   "nav.benchmarks": "Benchmarks",
   "nav.modelSpeed": "Model Speed",
+  "nav.speed": "Speed",
   "nav.overview": "Overview",
   "nav.usage": "Usage",
   "nav.users": "Users",

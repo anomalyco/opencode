@@ -70,7 +70,7 @@ export function Header(props: { githubStars: string; links?: readonly HeaderLink
         { href: "#market-share", label: i18n.t("nav.marketShare") },
         { href: "#geo-breakdown", label: i18n.t("nav.geoBreakdown") },
         { href: "#benchmarks", label: i18n.t("nav.benchmarks") },
-        { href: "#model-speed", label: i18n.t("nav.modelSpeed") },
+        { href: "#model-speed", label: i18n.t("nav.speed") },
       ],
   )
   const localHref = (href: string) => (href.startsWith("/") ? language.route(href) : href)
@@ -203,7 +203,7 @@ export function Footer(props: {
     { href: "#market-share", label: i18n.t("nav.marketShare") },
     { href: "#geo-breakdown", label: i18n.t("nav.geoBreakdown") },
     { href: "#benchmarks", label: i18n.t("nav.benchmarks") },
-    { href: "#model-speed", label: i18n.t("nav.modelSpeed") },
+    { href: "#model-speed", label: i18n.t("nav.speed") },
     { href: "#methodology", label: i18n.t("methodology.title") },
   ]
   const legal = [

@@ -16,6 +16,7 @@ export const dict = {
   "nav.geoBreakdown": "Podział geograficzny",
   "nav.benchmarks": "Benchmarki",
   "nav.modelSpeed": "Szybkość modeli",
+  "nav.speed": "Szybkość",
   "nav.overview": "Przegląd",
   "nav.usage": "Użycie",
   "nav.users": "Użytkownicy",
