@@ -260,7 +260,7 @@ describe("agent()", () => {
       expect(child).toHaveLength(1)
       // The child gets the tool directly, without a permission grant.
       const [session] = (yield* h.sessions.list({ parentID: h.parent.id })).data
-      expect(session?.permissions?.map((rule) => rule.action)).not.toContain("structured_output")
+      expect(session?.permissions ?? []).toEqual([])
     }),
   )
 
@@ -506,7 +506,7 @@ describe("llm()", () => {
 })
 
 describe("agent.start() worker handles", () => {
-  e2e.live("runs FIFO ask() turns with isolated per-turn schema, wait permission, and zero parent reports", () =>
+  e2e.live("runs FIFO ask() turns with isolated per-turn schema, no permission grants, and zero parent reports", () =>
     Effect.gen(function* () {
       const h = yield* harness()
       const result = yield* h.run(
@@ -539,7 +539,7 @@ describe("agent.start() worker handles", () => {
       expect(text(child[3]!)).toContain("You ended without calling structured_output")
 
       const workerSession = yield* h.sessions.get(Session.ID.make(parsed.id))
-      expect(workerSession.permissions).toContainEqual({ action: "structured_output", resource: "*", effect: "allow" })
+      expect(workerSession.permissions ?? []).toEqual([])
       expect((yield* h.sessions.messages({ sessionID: h.parent.id })).filter((m) => m.type === "synthetic")).toEqual([])
       const executePart = (yield* h.sessions.context(h.parent.id))
         .flatMap((message) => (message.type === "assistant" ? message.content : []))
