@@ -331,13 +331,20 @@ export const create = (
                   ? undefined
                   : {
                       start: (name, tool, input) =>
-                        durable
-                          .start(name, tool, input, durableContext)
-                          .pipe(Effect.provideService(Parent, context.id)),
+                        durable.start(name, tool, input, durableContext).pipe(
+                          Effect.provideService(Parent, context.id),
+                          Effect.mapError(
+                            (error) => new ToolFailure({ message: toSessionError(error).message, error }),
+                          ),
+                        ),
                       wait: (name, tool, data) =>
-                        durable
-                          .wait(name, tool, data, durableContext)
-                          .pipe(Effect.map(resultValue), Effect.provideService(Parent, context.id)),
+                        durable.wait(name, tool, data, durableContext).pipe(
+                          Effect.map(resultValue),
+                          Effect.provideService(Parent, context.id),
+                          Effect.mapError(
+                            (error) => new ToolFailure({ message: toSessionError(error).message, error }),
+                          ),
+                        ),
                       cancel: (name, tool, data) =>
                         durable
                           .cancel(name, tool, data, durableContext)
