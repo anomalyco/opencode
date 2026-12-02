@@ -688,6 +688,9 @@ describe("ShellTool scanner permissions", () => {
 
 describe("ShellTool conditional process substitution", () => {
   const test = isWindows || !Bun.which("bash") ? permissionIt.live.skip : permissionIt.live
+  // Bash 3.2, the macOS /bin/bash, cannot wait for a process substitution.
+  const waits =
+    !isWindows && Bun.which("bash") && Bun.spawnSync(["bash", "-c", '[[ -n <(:) ]]; wait "$!"']).exitCode === 0
   test("a nested deny prevents the substitution from running", () =>
     withScanner(
       (registry, directory) =>
@@ -718,7 +721,8 @@ describe("ShellTool conditional process substitution", () => {
     ))
 
   for (const reply of ["reject", "always"] as const) {
-    test(`conditional substitutions respect ${reply}`, () =>
+    const run = reply === "always" && !waits ? permissionIt.live.skip : test
+    run(`conditional substitutions respect ${reply}`, () =>
       withScanner(
         (registry, directory) =>
           Effect.gen(function* () {
@@ -747,7 +751,8 @@ describe("ShellTool conditional process substitution", () => {
             expect(yield* Effect.promise(() => Bun.file(marker).exists())).toBe(reply === "always")
           }),
         "bash",
-      ))
+      ),
+    )
   }
 })
 
