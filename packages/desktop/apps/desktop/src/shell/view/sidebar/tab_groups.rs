@@ -173,20 +173,9 @@ pub(super) fn list(s: &App, p: &Pal) -> El {
     let Some(groups) = tg::groups(s, &items) else {
         return crate::view::tab_strip::tab_strip(s, p, "tabs", TabOrientation::Vertical, None, None);
     };
-    // Only the first 9 visible tabs show 1..=9 shortcut badges; derive them directly from the
-    // groups already built above instead of calling `s.nav_order()`, which recomputes `metas` and
-    // `groups` a second time.
-    let mut shortcuts = Vec::with_capacity(9);
-    'collect: for g in &groups {
-        for &idx in &g.visible {
-            if let Some(t) = s.tabs.get(idx) {
-                shortcuts.push(t.uid());
-                if shortcuts.len() == 9 {
-                    break 'collect;
-                }
-            }
-        }
-    }
+    // Share the exact visible-order helper with `App::nav_order()` without recomputing `metas`
+    // and `groups` a second time.
+    let shortcuts = tg::visible_uids_from(s, &groups);
     let show_hints = crate::tab_hints::shown(s);
     let st = tg::state(s);
     let mut sections = col()

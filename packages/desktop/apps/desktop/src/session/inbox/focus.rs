@@ -180,26 +180,7 @@ pub(crate) fn card_location(order: &Order, folds: Folds, placement: WorkingPlace
 
 /// Visible inbox card keys (`ib-...`) in display order for `order`, `ui`, and `drafts`.
 pub(crate) fn visible_card_keys_from(order: &Order, ui: InboxUi, drafts: &[String]) -> Vec<String> {
-    let folds = Folds::from(ui);
-    let mut out = Vec::with_capacity(drafts.len() + order.rows.len());
-    out.extend(drafts.iter().map(|id| format!("ib-{id}")));
-    let push_group = |out: &mut Vec<String>, g: Group| {
-        out.extend(order.shows(g, folds).into_iter().map(|at| order.rows[at].key.clone()));
-    };
-    push_group(&mut out, Group::Current);
-    push_group(&mut out, Group::Needs);
-    push_group(&mut out, Group::Recent);
-    match ui.working_placement {
-        WorkingPlacement::Inline => {
-            push_group(&mut out, Group::Working);
-            push_group(&mut out, Group::Archived);
-        }
-        WorkingPlacement::Shelf => {
-            push_group(&mut out, Group::Archived);
-            push_group(&mut out, Group::Working);
-        }
-    }
-    out
+    order.visible_uids(ui, drafts).into_iter().map(|uid| format!("ib-{uid}")).collect()
 }
 
 /// Visible inbox card keys (`ib-...`) in display order from `app`.

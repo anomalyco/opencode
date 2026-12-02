@@ -183,6 +183,15 @@ pub fn groups(s: &App) -> Option<Vec<Group>> {
     grouped(s, s.tab_layout() != TabLayout::Horizontal)
 }
 
+/// Visible tab UIDs from `groups` in exact rendered order (shared by `App::nav_order`).
+pub fn visible_uids(groups: &[Group], tabs: &[Tab]) -> Vec<String> {
+    groups
+        .iter()
+        .flat_map(|g| g.tabs.iter().copied())
+        .filter_map(|i| tabs.get(i).map(Tab::uid))
+        .collect()
+}
+
 
 /// What a collapsed group's header shows of its tabs (`status`, `auto-tab-sections.tsx:121-129`):
 /// one working, else one waiting on a person, else one unread. A permission or a question that

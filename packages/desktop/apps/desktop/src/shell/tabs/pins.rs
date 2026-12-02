@@ -525,15 +525,6 @@ pub fn close(s: &mut App, r: &PinRef, tx: &mut Tx) {
     }
 }
 
-pub fn open_by_uid(s: &mut App, uid: &str, tx: &mut Tx) -> bool {
-    let found = visible_refs(s).into_iter().find(|r| r.uid() == uid);
-    if let Some(r) = found {
-        open_pin(s, &r, tx);
-        return true;
-    }
-    false
-}
-
 pub fn new_group(s: &mut App, r: PinRef) {
     let id = crate::windows::store::new_id();
     update(s, |d| {

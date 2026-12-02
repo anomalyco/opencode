@@ -240,7 +240,14 @@ pub(crate) fn reveal(s: &App, key: &str, tx: &mut Tx) {
     let items = items(&order, ui, drafts.len());
     let epoch = epoch(&items, &order);
     let card = format!("ib-{key}");
-    let row = items.iter().find(|l| matches!(l, Line::Card { at, .. } if order.rows[*at].key == card)).map(|l| l.key(&order, &drafts, &epoch));
+    let row = items
+        .iter()
+        .find(|l| match l {
+            Line::Card { at, .. } => order.rows[*at].key == card,
+            Line::Draft { at, .. } => drafts[*at] == key,
+            _ => false,
+        })
+        .map(|l| l.key(&order, &drafts, &epoch));
     tx.scroll_into_view(row.unwrap_or(card));
 }
 

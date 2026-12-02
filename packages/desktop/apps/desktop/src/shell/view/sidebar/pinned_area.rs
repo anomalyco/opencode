@@ -105,11 +105,16 @@ pub(crate) fn side_tabs(s: &App, p: &Pal) -> El {
 
 /// Vertical `PinnedArea` for side tabs (`divider = true`) and Consolidated List (`divider = false`).
 pub(crate) fn vertical(s: &App, p: &Pal, divider: bool) -> Option<El> {
+    let nav_order = s.nav_order();
+    vertical_with_nav(s, p, divider, &nav_order)
+}
+
+/// Vertical `PinnedArea` using a caller-supplied `nav_order` (shared with `recent_consolidated`).
+pub(crate) fn vertical_with_nav(s: &App, p: &Pal, divider: bool, nav_order: &[String]) -> Option<El> {
     let items = pins::visible_items(s);
     if items.is_empty() {
         return None;
     }
-    let nav_order = s.nav_order();
     let show_hints = crate::tab_hints::shown(s);
     let mut area = col()
         .key("pinned-area")
@@ -123,8 +128,8 @@ pub(crate) fn vertical(s: &App, p: &Pal, divider: bool) -> Option<El> {
     }
     for item in &items {
         area = match item {
-            PinItem::Session(r) => area.child(vertical_session(s, p, r, &nav_order, show_hints)),
-            PinItem::Group(g) => area.child(vertical_group(s, p, g, &nav_order, show_hints)),
+            PinItem::Session(r) => area.child(vertical_session(s, p, r, nav_order, show_hints)),
+            PinItem::Group(g) => area.child(vertical_group(s, p, g, nav_order, show_hints)),
         };
     }
     let has_unpinned = s.tabs.iter().any(|t| s.tab_visible(t) && !pins::holds(s, t));

@@ -60,6 +60,9 @@ fn gather(s: &App, show_subagents: bool) -> (Vec<Row>, Vec<Item<'_>>) {
         items.push(Item { tab: Some(order), server: t.server.clone(), session, project: face.project });
     }
     let open: HashSet<String> = rows.iter().map(|r| r.key.clone()).collect();
+    if crate::servers::registry::is_hidden(s, &here) {
+        return (rows, items);
+    }
     for info in s.sessions.iter().filter(|i| i.archived.is_none() && !crate::view::is_automation(&i.title)) {
         if info.parent.is_some() && !show_subagents {
             continue;
@@ -151,15 +154,93 @@ fn anchor(rows: &[Row], by_key: &HashMap<&str, usize>, mut i: usize) -> (usize, 
     (i, depth)
 }
 
+/// Shared Customize model state: gathered rows/items and computed groups for `server_count` visible servers.
+fn build_view(s: &App, server_count: usize) -> (Vec<Row>, Vec<Item<'_>>, Vec<Group>) {
+    let st = &s.project_state.customize;
+    // The server groupings only separate anything with a second server; the saved choice
+    // returns with it.
+    let grouping = if server_count > 1 || !st.grouping.by_server() { st.grouping } else { Grouping::Project };
+    let (rows, items) = gather(s, st.show.subagents);
+    let groups = m::view(&rows, &ViewState { grouping, ordering: st.ordering, show: st.show, filters: &st.filters, collapsed: &st.collapsed });
+    (rows, items, groups)
+}
+
+/// Row indices under a section's open tabs (their subagents), in rendered order.
+fn tab_child_indices(rows: &[Row], items: &[Item<'_>], by_key: &HashMap<&str, usize>, plan: &Plan) -> Vec<usize> {
+    let Some(Footer::Group(g)) = plan.footer else { return vec![] };
+    g.rows
+        .iter()
+        .copied()
+        .filter(|&i| {
+            let (top, _) = anchor(rows, by_key, i);
+            top != i && rows[top].open && items[i].session.is_some()
+        })
+        .collect()
+}
+
+/// Row indices in a group's footer (capped by `limit`, keeping each shown top-level row's
+/// subagents directly after it) plus whether a Show more button follows.
+fn footer_indices(s: &App, rows: &[Row], items: &[Item<'_>], by_key: &HashMap<&str, usize>, g: &Group) -> (Vec<usize>, usize, usize, bool) {
+    let footer: Vec<usize> = g.rows.iter().copied().filter(|&i| !rows[anchor(rows, by_key, i).0].open).collect();
+    let top: Vec<usize> = footer.iter().copied().filter(|&i| anchor(rows, by_key, i).0 == i).collect();
+    let step = if g.kind == Kind::All { STEP_UNGROUPED } else { STEP };
+    let limit = s.project_state.customize.limits.get(&g.key).copied().unwrap_or(step);
+    let shown: HashSet<usize> = top.iter().copied().take(limit).collect();
+    let indices: Vec<usize> = footer
+        .iter()
+        .copied()
+        .filter(|&i| shown.contains(&anchor(rows, by_key, i).0) && items[i].session.is_some())
+        .collect();
+    (indices, limit, step, top.len() > limit)
+}
+
+/// Visible session and draft UIDs for `Organize::Customize` in exact top-to-bottom rendered order
+/// (shared with `customized()` and `App::nav_order()`).
+pub(crate) fn visible_uids(s: &App) -> Vec<String> {
+    let servers = crate::servers::registry::visible(s);
+    let (rows, items, groups) = build_view(s, servers.len());
+    let listed: Vec<usize> = groups.iter().flat_map(|g| g.children.iter().flatten().chain(std::iter::once(g))).flat_map(|g| g.rows.iter().copied()).collect();
+    let by_key: HashMap<&str, usize> = listed.iter().map(|&i| (rows[i].key.as_str(), i)).collect();
+    let plans = plans(&rows, &items, &groups);
+    let mut out = Vec::new();
+    for plan in &plans {
+        for &tab_idx in &plan.tabs {
+            if let Some(tab) = s.tabs.get(tab_idx) {
+                out.push(tab.uid());
+            }
+        }
+        if !plan.tabs.is_empty() {
+            for i in tab_child_indices(&rows, &items, &by_key, plan) {
+                if let Some(info) = items[i].session {
+                    out.push(crate::tabs::session_uid(&items[i].server, &info.id));
+                }
+            }
+        }
+        match plan.footer {
+            Some(Footer::Group(g)) => {
+                let (indices, ..) = footer_indices(s, &rows, &items, &by_key, g);
+                for i in indices {
+                    if let Some(info) = items[i].session {
+                        out.push(crate::tabs::session_uid(&items[i].server, &info.id));
+                    }
+                }
+            }
+            Some(Footer::Row(i)) => {
+                if let Some(info) = items[i].session {
+                    out.push(crate::tabs::session_uid(&items[i].server, &info.id));
+                }
+            }
+            None => {}
+        }
+    }
+    out
+}
+
 /// The Customize list in the sidebar's list slot.
 pub(crate) fn customized(s: &App, p: &Pal) -> El {
     let st = &s.project_state.customize;
     let servers = crate::servers::registry::visible(s);
-    // The server groupings only separate anything with a second server; the saved choice
-    // returns with it.
-    let grouping = if servers.len() > 1 || !st.grouping.by_server() { st.grouping } else { Grouping::Project };
-    let (rows, items) = gather(s, st.show.subagents);
-    let groups = m::view(&rows, &ViewState { grouping, ordering: st.ordering, show: st.show, filters: &st.filters, collapsed: &st.collapsed });
+    let (rows, items, groups) = build_view(s, servers.len());
     let listed: Vec<usize> = groups.iter().flat_map(|g| g.children.iter().flatten().chain(std::iter::once(g))).flat_map(|g| g.rows.iter().copied()).collect();
     let by_key: HashMap<&str, usize> = listed.iter().map(|&i| (rows[i].key.as_str(), i)).collect();
     let group_of: HashMap<usize, &Group> = groups.iter().flat_map(|g| g.children.iter().flatten().chain(std::iter::once(g))).flat_map(|g| g.rows.iter().map(move |&i| (i, g))).collect();
@@ -310,25 +391,19 @@ impl Ctx<'_, '_> {
 
     /// The sessions under each open tab in the section: its subagents (`tabFooter`), after them.
     fn tab_children(&self, plan: &Plan) -> Vec<El> {
-        let Some(Footer::Group(g)) = plan.footer else { return vec![] };
-        g.rows.iter().copied().filter(|&i| {
-            let (top, _) = anchor(self.rows, self.by_key, i);
-            top != i && self.rows[top].open
-        }).filter_map(|i| self.session(i, false)).collect()
+        tab_child_indices(self.rows, self.items, self.by_key, plan)
+            .into_iter()
+            .filter_map(|i| self.session(i, false))
+            .collect()
     }
 
     /// `GroupFooter`: the group's sessions no open tab anchors, its first `limit` top-level ones
     /// with their subagents, and Show more while there are more.
     fn footer(&self, g: &Group) -> (Vec<El>, Option<El>) {
-        let rows = self.rows;
-        let footer: Vec<usize> = g.rows.iter().copied().filter(|&i| !rows[anchor(rows, self.by_key, i).0].open).collect();
-        let top: Vec<usize> = footer.iter().copied().filter(|&i| anchor(rows, self.by_key, i).0 == i).collect();
-        let step = if g.kind == Kind::All { STEP_UNGROUPED } else { STEP };
-        let limit = self.s.project_state.customize.limits.get(&g.key).copied().unwrap_or(step);
-        let shown: HashSet<usize> = top.iter().copied().take(limit).collect();
-        let out: Vec<El> = footer.iter().copied().filter(|&i| shown.contains(&anchor(rows, self.by_key, i).0)).filter_map(|i| self.session(i, false)).collect();
+        let (indices, limit, step, has_more) = footer_indices(self.s, self.rows, self.items, self.by_key, g);
+        let out: Vec<El> = indices.into_iter().filter_map(|i| self.session(i, false)).collect();
         let key = g.key.clone();
-        let more = (top.len() > limit).then(|| {
+        let more = has_more.then(|| {
             ghost_button(self.p, &format!("cz-more-{}", g.key), t!("sidebar.organize.showMore"), true).on_press_tx(move |s: &mut App, tx: &mut Tx| {
                 tx.instant();
                 s.project_state.customize.limits.insert(key.clone(), limit + step);

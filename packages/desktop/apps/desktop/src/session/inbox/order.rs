@@ -58,6 +58,13 @@ pub struct Shown {
     pub key: String,
 }
 
+impl Shown {
+    /// The row's navigation key (`Entry::key`), without the `ib-` card prefix.
+    pub fn uid(&self) -> &str {
+        self.key.strip_prefix("ib-").unwrap_or(&self.key)
+    }
+}
+
 /// The rows, grouped in order, and what shows around them.
 #[derive(Debug, Default, PartialEq)]
 pub struct Order {
@@ -101,6 +108,31 @@ impl Order {
             }
             _ => range.collect(),
         }
+    }
+
+    /// Visible inbox row UIDs (drafts followed by each shown group's `Entry::key`) in exact
+    /// top-to-bottom display order, matching `view::inbox::items` and the Working shelf.
+    pub fn visible_uids(&self, ui: crate::restore::InboxUi, drafts: &[String]) -> Vec<String> {
+        let folds = Folds::from(ui);
+        let mut out = Vec::with_capacity(drafts.len() + self.rows.len());
+        out.extend(drafts.iter().cloned());
+        let mut push_group = |g: Group| {
+            out.extend(self.shows(g, folds).into_iter().map(|at| self.rows[at].uid().to_owned()));
+        };
+        push_group(Group::Current);
+        push_group(Group::Needs);
+        push_group(Group::Recent);
+        match ui.working_placement {
+            crate::restore::WorkingPlacement::Inline => {
+                push_group(Group::Working);
+                push_group(Group::Archived);
+            }
+            crate::restore::WorkingPlacement::Shelf => {
+                push_group(Group::Archived);
+                push_group(Group::Working);
+            }
+        }
+        out
     }
 
     /// Nothing to list, Working included.
@@ -203,7 +235,9 @@ impl App {
             return None;
         }
         let visible: std::collections::HashSet<String> = self.nav_order().into_iter().collect();
-        inbox_successor(shown_keys, shown_key, |k| visible.contains(k) && !is_gone(k))
+        inbox_successor(shown_keys, shown_key, |k| {
+            visible.contains(k) && !is_gone(k) && !self.tab(k).is_some_and(crate::tabs::Tab::is_draft)
+        })
     }
 
     /// Handles server-pushed `session.archived` / `session.deleted` removals in Inbox layout:

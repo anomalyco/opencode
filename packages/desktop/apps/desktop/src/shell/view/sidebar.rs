@@ -7,7 +7,7 @@ use crate::layout_state::{PeekEvent, SidebarPeekState};
 use opencode_i18n::t;
 
 mod auto_sections;
-mod customized;
+pub(crate) mod customized;
 mod menu;
 pub(crate) mod grouping;
 pub(crate) mod pinned_area;
@@ -345,28 +345,23 @@ fn actions(s: &App, p: &Pal, home: bool, new: impl Fn() -> El) -> Vec<El> {
     out
 }
 
-/// The sidebar's list: the side tabs, or the inbox.
+/// The sidebar's list: shares `App::nav_surface` with `App::nav_order` so rendered order and
+/// keyboard navigation never drift apart.
 fn list(s: &App, p: &Pal) -> El {
-    match s.tab_layout() {
+    use crate::tabs::actions::NavSurface;
+    match s.nav_surface() {
         // A switch crossfades the whole list, and the active session's tab flies into its card
         // (`shell-active-{id}`), which landing the list's changes at once would keep from flying.
-        crate::layout_state::TabLayout::Inbox => super::inbox::inbox(s, p, (INSET_START, INSET_END)),
+        NavSurface::Inbox => super::inbox::inbox(s, p, (INSET_START, INSET_END)),
         // Experimental › Organize vertical sidebar: side tabs alone (`titlebar.tsx:814-826`).
-        crate::layout_state::TabLayout::Vertical => match s.settings.sidebar_organize.effective() {
-            crate::settings::Organize::Customize => customized::customized(s, p),
-            crate::settings::Organize::Recent => recent::recent(s, p),
-            crate::settings::Organize::Consolidated if s.settings.navigation() == crate::settings::Navigation::List => {
-                recent::recent_consolidated(s, p)
-            }
-            crate::settings::Organize::Consolidated if crate::tabs::sections::on(s) => sections::list(s, p, pinned_area::vertical(s, p, true)),
-            crate::settings::Organize::Consolidated => pinned_area::side_tabs(s, p),
-            crate::settings::Organize::List if crate::tabs::groups::on(s) => tab_groups::list(s, p),
-            crate::settings::Organize::List | crate::settings::Organize::Projects if crate::tabs::sections::on(s) => sections::list(s, p, None),
-            crate::settings::Organize::List | crate::settings::Organize::Projects => {
-                tab_strip(s, p, "tabs", TabOrientation::Vertical, None, None)
-            }
-        },
-        _ => tab_strip(s, p, "tabs", TabOrientation::Vertical, None, None),
+        NavSurface::Customize => customized::customized(s, p),
+        NavSurface::Recent => recent::recent(s, p),
+        NavSurface::ConsolidatedList => recent::recent_consolidated(s, p),
+        NavSurface::ConsolidatedSections => sections::list(s, p, pinned_area::vertical(s, p, true)),
+        NavSurface::ConsolidatedTabs => pinned_area::side_tabs(s, p),
+        NavSurface::TabGroups => tab_groups::list(s, p),
+        NavSurface::Sections => sections::list(s, p, None),
+        NavSurface::Narrow | NavSurface::PlainTabs => tab_strip(s, p, "tabs", TabOrientation::Vertical, None, None),
     }
 }
 

@@ -69,7 +69,8 @@ pub fn cancel_tab_tear(s: &mut App) {
 
 /// Whether grouped side tabs are active (`isGroupedSidebarList`, `titlebar.tsx:638`).
 pub fn on(s: &App) -> bool {
-    s.settings.tab_groups()
+    !s.narrow()
+        && s.settings.tab_groups()
         && s.tab_layout() == crate::layout_state::TabLayout::Vertical
         && s.settings.sidebar_organize.effective() == crate::settings::Organize::List
 }
@@ -152,13 +153,8 @@ pub fn groups(s: &App, items: &[Meta]) -> Option<Vec<Group>> {
     Some(built)
 }
 
-/// Visible tab UIDs in exact visual grouped order (for `nav_order()`, ⌘1–9, and `#63089` hints).
-pub fn visible_uids(s: &App) -> Option<Vec<String>> {
-    if !on(s) {
-        return None;
-    }
-    let items = metas(s);
-    let list = groups(s, &items)?;
+/// Visible tab UIDs from already-computed `list` in exact visual grouped order.
+pub fn visible_uids_from(s: &App, list: &[Group]) -> Vec<String> {
     let mut out = Vec::new();
     for g in list {
         for &idx in &g.visible {
@@ -167,7 +163,17 @@ pub fn visible_uids(s: &App) -> Option<Vec<String>> {
             }
         }
     }
-    Some(out)
+    out
+}
+
+/// Visible tab UIDs in exact visual grouped order (for `nav_order()`, ⌘1–9, and `#63089` hints).
+pub fn visible_uids(s: &App) -> Option<Vec<String>> {
+    if !on(s) {
+        return None;
+    }
+    let items = metas(s);
+    let list = groups(s, &items)?;
+    Some(visible_uids_from(s, &list))
 }
 
 /// Next visible tab UID when closing `uid` while grouped side tabs are active (`closeTab`,
