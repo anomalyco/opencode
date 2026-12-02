@@ -894,7 +894,8 @@ fn a_video_keeps_its_settings_through_the_pip() {
     let mut rng = Rng::new(23);
     for _ in 0..4 {
         h.dispatch("session.media.view");
-        h.wait_for("1 of 1");
+        // The viewer hands only a loaded video to the PiP; its transport row shows once the video has loaded.
+        h.wait_for("↻");
         let (muted, looping) = (rng.below(2) == 0, rng.below(2) == 0);
         if muted {
             h.app.press("m");
