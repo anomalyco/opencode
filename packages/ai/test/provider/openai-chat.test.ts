@@ -2,6 +2,7 @@ import { describe, expect } from "bun:test"
 import { Effect, Ref, Schema, Stream } from "effect"
 import { HttpClientRequest } from "effect/http"
 import {
+  AI,
   ai,
   AIError,
   LanguageModel,
@@ -20,7 +21,7 @@ import * as OpenAICompatible from "../../src/providers/openai-compatible.js"
 import * as XAI from "../../src/providers/xai.js"
 import * as OpenAIChat from "../../src/protocols/openai-chat.js"
 import { ProviderShared } from "../../src/protocols/shared.js"
-import { Auth, LLMClient } from "../../src/route.js"
+import { Auth } from "../../src/route.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse, systemError, truncatedStream } from "../lib/http.js"
@@ -467,7 +468,7 @@ describe("OpenAI Chat route", () => {
   )
 
   it.effect("maps the xAI Chat prompt cache key to conversation affinity header only", () =>
-    LLMClient.generate(
+    AI.generate(
       ai.request({
         model: XAI.configure({ apiKey: "test", baseURL: "https://api.x.ai/v1" }).chat("grok-4.5"),
         prompt: "Hello",
@@ -506,7 +507,7 @@ describe("OpenAI Chat route", () => {
   )
 
   it.effect("adds native query params to the Chat Completions URL", () =>
-    LLMClient.generate({
+    AI.generate({
       ...request,
       model: LanguageModel.update(model, {
         route: model.route.with({ endpoint: { query: { "api-version": "v1" } } }),
@@ -527,7 +528,7 @@ describe("OpenAI Chat route", () => {
   )
 
   it.effect("uses Azure api-key header for static OpenAI Chat keys", () =>
-    LLMClient.generate({
+    AI.generate({
       ...request,
       model: Azure.configure({
         baseURL: "https://opencode-test.openai.azure.com/openai/",
@@ -552,7 +553,7 @@ describe("OpenAI Chat route", () => {
   )
 
   it.effect("applies serializable HTTP overlays after payload lowering", () =>
-    LLMClient.generate({
+    AI.generate({
       ...request,
       model: model.route
         .with({ auth: Auth.bearer("fresh-key"), http: { headers: { authorization: "Bearer stale" } } })
@@ -1351,7 +1352,7 @@ describe("OpenAI Chat route", () => {
 
   it.effect("reports the cost the endpoint billed", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* AI.generate(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -1369,7 +1370,7 @@ describe("OpenAI Chat route", () => {
   it.effect("reads top-level reasoning tokens whether or not completion tokens include them", () =>
     Effect.gen(function* () {
       const generate = (usage: object) =>
-        LLMClient.generate(request).pipe(
+        AI.generate(request).pipe(
           Effect.provide(fixedResponse(sseEvents(deltaChunk({ content: "Hi" }, "stop"), usageChunk(usage)))),
           Effect.map((response) => response.usage),
         )
@@ -1387,7 +1388,7 @@ describe("OpenAI Chat route", () => {
 
   it.effect("converts the GitHub Copilot billing beside usage to USD", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* AI.generate(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(deltaChunk({ content: "Hello" }, "stop"), {
@@ -1915,7 +1916,7 @@ describe("OpenAI Chat route", () => {
       // Snapshot reasoning-end metadata as each event is published so the
       // assertion cannot pass through later mutation of a shared array.
       const publishedEndMetadata: unknown[] = []
-      const response = yield* LLMClient.stream(request).pipe(
+      const response = yield* AI.stream(request).pipe(
         Stream.tap((event) =>
           Effect.sync(() => {
             if (StreamEvent.is.reasoningEnd(event))
@@ -2324,7 +2325,7 @@ describe("OpenAI Chat route", () => {
         }),
         deltaChunk({}, "tool_calls"),
       )
-      const error = yield* LLMClient.generate({
+      const error = yield* AI.generate({
         ...request,
         tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
       }).pipe(Effect.provide(fixedResponse(body)), Effect.flip)
@@ -2381,7 +2382,7 @@ describe("OpenAI Chat route", () => {
   it.effect("fails on malformed stream events", () =>
     Effect.gen(function* () {
       const body = sseEvents(deltaChunk({ content: 123 }))
-      const error = yield* LLMClient.generate(request).pipe(Effect.provide(fixedResponse(body)), Effect.flip)
+      const error = yield* AI.generate(request).pipe(Effect.provide(fixedResponse(body)), Effect.flip)
 
       expect(error.message).toContain("Invalid openai/openai-chat stream event")
     }),
@@ -2394,7 +2395,7 @@ describe("OpenAI Chat route", () => {
         systemError("ECONNRESET", "socket closed unexpectedly"),
       )
       const events = yield* Ref.make<ReadonlyArray<StreamEvent>>([])
-      const error = yield* LLMClient.stream(request).pipe(
+      const error = yield* AI.stream(request).pipe(
         Stream.tap((event) => Ref.update(events, (current) => [...current, event])),
         Stream.runDrain,
         Effect.provide(layer),
@@ -2415,7 +2416,7 @@ describe("OpenAI Chat route", () => {
 
   it.effect("surfaces transport errors before the first stream frame", () =>
     Effect.gen(function* () {
-      const error = yield* LLMClient.generate(request).pipe(
+      const error = yield* AI.generate(request).pipe(
         Effect.provide(truncatedStream([], systemError("ECONNRESET", "socket closed before output"))),
         Effect.flip,
       )
@@ -2432,7 +2433,7 @@ describe("OpenAI Chat route", () => {
 
   it.effect("fails HTTP provider errors before stream parsing", () =>
     Effect.gen(function* () {
-      const error = yield* LLMClient.generate(request).pipe(
+      const error = yield* AI.generate(request).pipe(
         Effect.provide(
           fixedResponse('{"error":{"message":"Bad request","type":"invalid_request_error"}}', {
             status: 400,
@@ -2459,7 +2460,7 @@ describe("OpenAI Chat route", () => {
       )
 
       const events = Array.from(
-        yield* LLMClient.stream(request).pipe(Stream.take(1), Stream.runCollect, Effect.provide(fixedResponse(body))),
+        yield* AI.stream(request).pipe(Stream.take(1), Stream.runCollect, Effect.provide(fixedResponse(body))),
       )
       expect(events.map((event) => event.type)).toEqual(["text-start"])
     }),

@@ -29,8 +29,7 @@ export const ai = {
 } as const
 
 export { AI } from "./ai.js"
-export { LLMClient } from "./route/client.js"
-export type { LLMClientService } from "./route/client.js"
+export type { AIService } from "./ai.js"
 export { Generation } from "./generation.js"
 export { ToolFailure, toDefinitions, tool } from "./tool.js"
 export { ToolRuntime } from "./tool-runtime.js"

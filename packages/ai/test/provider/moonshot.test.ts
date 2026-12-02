@@ -1,7 +1,7 @@
 import { expect } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { Headers } from "effect/http"
-import { ai, LLMClient, Message, ReasoningPart, ToolDefinition } from "../../src/effect.js"
+import { AI, ai, Message, ReasoningPart, ToolDefinition } from "../../src/effect.js"
 import { Auth } from "../../src/route.js"
 import { Moonshot } from "../../src/providers.js"
 import { AnthropicMessages } from "../../src/protocols/anthropic-messages.js"
@@ -77,7 +77,7 @@ it.effect("Moonshot preserves default reasoning across model IDs on custom endpo
 )
 
 it.effect("Moonshot honors fallback credentials and final HTTP body overlays", () =>
-  LLMClient.generate(
+  AI.generate(
     ai.request({
       model: Moonshot.configure({ providerOptions: { reasoningEffort: "high" } }).responses("kimi-k3"),
       prompt: "Hello",
@@ -197,12 +197,9 @@ it.effect("Moonshot retains unsigned and signed Messages reasoning and projects 
 )
 
 it.effect("Moonshot Responses uses HTTP even with a WebSocket executor", () =>
-  LLMClient.generate(
-    ai.request({ model: Moonshot.configure({ apiKey: "fixture" }).responses("kimi-k3"), prompt: "Hello" }),
-    {
-      webSocket: { execute: () => Effect.die("Unexpected WebSocket request") },
-    },
-  ).pipe(
+  AI.generate(ai.request({ model: Moonshot.configure({ apiKey: "fixture" }).responses("kimi-k3"), prompt: "Hello" }), {
+    webSocket: { execute: () => Effect.die("Unexpected WebSocket request") },
+  }).pipe(
     Effect.provide(
       dynamicResponse((input) =>
         Effect.sync(() => {

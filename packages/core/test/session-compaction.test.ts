@@ -1,8 +1,8 @@
+import { TestAI } from "@opencode/ai/testing"
 import { expect, test } from "bun:test"
 import {
   AIError,
   InvalidRequestError,
-  LLMClient,
   StreamEvent,
   LanguageModel,
   Message,
@@ -12,7 +12,7 @@ import {
 import { OpenAIChat } from "@opencode/ai/protocols"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
-import { llmClient } from "@opencode/core/effect/app-node-platform"
+import { aiClient } from "@opencode/core/effect/app-node-platform"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Bus } from "@opencode/core/bus"
 import { EventTable } from "@opencode/core/event/sql"
@@ -73,7 +73,7 @@ const cost = [
     },
   },
 ]
-const client = Layer.mock(LLMClient.Service)({
+const client = TestAI.layer({
   stream: (request: LLMRequest) => {
     requests.push(request)
     if (reject?.(request)) {
@@ -123,7 +123,7 @@ const layer = AppNodeBuilder.build(
   ]),
   [
     Bus.node.replace(Bus.configured({ persist: true })),
-    llmClient.replace(client),
+    aiClient.replace(client),
     Location.node.replace(Location.boundNode({ directory: AbsolutePath.make("/project") })),
   ],
 )

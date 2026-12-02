@@ -1,10 +1,10 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { ai, StreamEvent, Message, ToolDefinition } from "../../src/effect.js"
+import { AI, ai, StreamEvent, Message, ToolDefinition } from "../../src/effect.js"
 import { AmazonBedrockMantle } from "../../src/providers.js"
 import { OpenResponses } from "../../src/protocols/open-responses.js"
-import { compileRequest, LLMClient } from "../../src/route/client.js"
+import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { withProcessEnv } from "../lib/env.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
@@ -85,7 +85,7 @@ describe("Amazon Bedrock Mantle provider", () => {
         configured.responses("openai.gpt-oss-120b"),
         configured.messages("anthropic.claude-opus-4-8"),
       ]) {
-        yield* LLMClient.generate(ai.request({ model: selected, prompt: "Hi" })).pipe(
+        yield* AI.generate(ai.request({ model: selected, prompt: "Hi" })).pipe(
           Effect.provide(
             dynamicResponse((input) =>
               Effect.gen(function* () {
@@ -132,7 +132,7 @@ describe("Amazon Bedrock Mantle provider", () => {
     Effect.gen(function* () {
       const seen: Array<string | undefined> = []
       const model = AmazonBedrockMantle.configure({ region: "us-west-1" }).responses("openai.gpt-oss-120b")
-      yield* LLMClient.generate(ai.request({ model, prompt: "Hi" })).pipe(
+      yield* AI.generate(ai.request({ model, prompt: "Hi" })).pipe(
         Effect.provide(
           dynamicResponse((input) =>
             Effect.gen(function* () {
@@ -165,7 +165,7 @@ describe("Amazon Bedrock Mantle provider", () => {
         apiKey: "test-key",
         baseURL: "https://mantle.test/v1",
       }).chat("openai.gpt-oss-safeguard-20b")
-      yield* LLMClient.generate(ai.request({ model, prompt: "Hi" })).pipe(
+      yield* AI.generate(ai.request({ model, prompt: "Hi" })).pipe(
         Effect.provide(
           dynamicResponse((input) =>
             Effect.gen(function* () {

@@ -1,12 +1,6 @@
 export * as SessionStep from "./step.js"
 
-import {
-  AIError,
-  InvalidProviderOutputError,
-  LLMClient,
-  isContextOverflow,
-  type ToolCall,
-} from "@opencode/ai/effect"
+import { AI, AIError, InvalidProviderOutputError, isContextOverflow, type ToolCall } from "@opencode/ai/effect"
 import type { Agent } from "@opencode/schema/agent"
 import { Cause, Clock, Data, Deferred, Effect, Exit, Fiber, Option, Stream } from "effect"
 import { SessionError } from "@opencode/schema/session-error"
@@ -72,7 +66,7 @@ const RESULT_MISSING = { type: "tool.result-missing", message: "Provider did not
 /** Captures Location-scoped dependencies without introducing another service or execution loop. */
 export const make = Effect.gen(function* () {
   const bus = yield* Bus.Service
-  const llm = yield* LLMClient.Service
+  const llm = yield* AI.Service
   const snapshots = yield* Snapshot.Service
   const toolOutput = yield* ToolOutput.Service
 

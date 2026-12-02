@@ -1,10 +1,9 @@
 import { describe, expect, test } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { ai, LanguageModel, StreamEvent, Media, Message, SystemPart, ToolDefinition } from "../../src/effect.js"
+import { AI, ai, LanguageModel, StreamEvent, Media, Message, SystemPart, ToolDefinition } from "../../src/effect.js"
 import { Mistral } from "../../src/providers/index.js"
 import { MistralChat } from "../../src/protocols/index.js"
-import { LLMClient } from "../../src/route.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
@@ -622,7 +621,7 @@ describe("Mistral Chat", () => {
         { prompt_tokens: 5, completion_tokens: 2, prompt_token_details: { cached_tokens: 2 } },
         { prompt_tokens: 5, completion_tokens: 2, prompt_tokens_details: { cached_tokens: 3 } },
       ]) {
-        const response = yield* LLMClient.generate(request).pipe(
+        const response = yield* AI.generate(request).pipe(
           Effect.provide(fixedResponse(sseEvents(chunk({}, "stop", usage)))),
         )
         expect(response.usage).toMatchObject({
@@ -651,9 +650,7 @@ describe("Mistral Chat", () => {
         ["tool_calls", "tool-calls"],
         ["future_reason", "unknown"],
       ] as const) {
-        const response = yield* LLMClient.generate(request).pipe(
-          Effect.provide(fixedResponse(sseEvents(chunk({}, raw)))),
-        )
+        const response = yield* AI.generate(request).pipe(Effect.provide(fixedResponse(sseEvents(chunk({}, raw)))))
         expect(response.finish).toEqual({ reason: normalized, raw })
       }
 
@@ -662,10 +659,7 @@ describe("Mistral Chat", () => {
         ["network_error", "ProviderInternal"],
       ] as const) {
         const event = { ...chunk({}, raw), diagnostics: { trace: "failure" } }
-        const error = yield* LLMClient.generate(request).pipe(
-          Effect.provide(fixedResponse(sseEvents(event))),
-          Effect.flip,
-        )
+        const error = yield* AI.generate(request).pipe(Effect.provide(fixedResponse(sseEvents(event))), Effect.flip)
         expect(error).toMatchObject({
           _tag: "AI.Error",
           reason: { _tag: tag, body: JSON.stringify(event), http: { status: 200 } },
@@ -729,7 +723,7 @@ describe("Mistral Chat", () => {
   )
 
   it.effect("uses environment bearer auth and custom package settings", () =>
-    LLMClient.generate(
+    AI.generate(
       ai.request({
         model: Mistral.model("fixture-model", {
           baseURL: "https://mistral.test/v1",
