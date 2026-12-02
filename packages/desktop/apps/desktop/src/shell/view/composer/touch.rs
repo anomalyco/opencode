@@ -95,7 +95,7 @@ pub(in crate::shell::view) fn bar(s: &App, p: &Pal) -> Option<El> {
                 session_view::composer::stop_from_click(s, tx);
             } else {
                 session_view::composer::record_send_click(s);
-                session_view::composer::submit_or_stop(s, tx);
+                s.send(tx);
             }
         })
     } else {

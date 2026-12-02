@@ -295,10 +295,10 @@ impl ComposerHost for App {
     }
     fn composer_on_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         crate::tab_hints::key_down(self, ev, tx);
-        // editor.tsx:343: even above suggestions, Return writes a line, never sends a prompt.
+        // editor.tsx:343, 387-395: on touch, Return writes a line and Mod+Return submits (never stops).
         if ev.key == Key::Enter && self.composer_docked_actions() && !self.composer.is_composing() {
             if ev.mods.cmd || ev.mods.ctrl {
-                if !tx.key_repeat() { session_view::composer::submit_or_stop(self, tx); }
+                if !tx.key_repeat() { self.send(tx); }
             } else {
                 self.composer.insert("\n");
                 self.composer_on_change(tx);
