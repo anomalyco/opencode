@@ -6,8 +6,8 @@ use serde_json::Value;
 
 use super::{
     Assistant, CompactionStatus, Message, Part, Retry, StepError, Tokens, ToolStatus, compaction,
-    keep_tool_error, keep_tool_output, model_of, notice, parse_attachments, replace_tool_metadata,
-    s, set_user_created, strings, tool_title,
+    keep_tool_error, keep_tool_output, keep_tool_ran, model_of, notice, parse_attachments,
+    replace_tool_metadata, s, set_user_created, strings, tool, tool_title,
 };
 
 /// In a dropped stream's gapped steps (`Transcript::apply_caught`): a step not known yet when it
@@ -169,7 +169,69 @@ impl Transcript {
                     self.messages.push(Message::User { id, text });
                 }
             }
+            "session.shell.started" => {
+                // `packages/client/src/solid/data.ts:1116-1128`: append composer shell command message.
+                let shell = &d["shell"];
+                let shell_id = s(&shell["id"]);
+                let id = d["eventID"]
+                    .as_str()
+                    .map(|e| format!("msg_{}", e.strip_prefix("evt_").unwrap_or(e)))
+                    .unwrap_or_else(|| {
+                        if shell_id.is_empty() { format!("msg_shell_{now}") } else { format!("msg_shell_{shell_id}") }
+                    });
+                if self.messages.iter().any(|m| m.id() == id) {
+                    return false;
+                }
+                let command = s(&shell["command"]);
+                let status = shell["status"].as_str().unwrap_or("running");
+                let msg = serde_json::json!({
+                    "shellID": shell["id"],
+                    "command": command,
+                    "status": status,
+                    "exit": shell["exit"],
+                    "time": { "created": now },
+                });
+                let failed = status == "timeout" || (status == "exited" && shell["exit"].as_i64().is_some_and(|e| e != 0));
+                self.messages.push(Message::Note {
+                    text: format!("$ {command}"),
+                    failed,
+                    step: Box::new(tool::shell_step(&id, &msg)),
+                    id,
+                });
+            }
+            "session.shell.ended" => {
+                // `packages/client/src/solid/data.ts:1129-1139`: update matching composer shell message.
+                let shell = &d["shell"];
+                let Some(shell_id) = shell["id"].as_str().filter(|id| !id.is_empty()) else { return false };
+                let Some((failed, step)) = self.messages.iter_mut().rev().find_map(|m| match m {
+                    Message::Note { failed, step, .. }
+                        if step.parts.iter().any(|p| matches!(p, Part::Tool { metadata, .. } if metadata["shellID"].as_str() == Some(shell_id))) =>
+                    {
+                        Some((failed, step))
+                    }
+                    _ => None,
+                }) else {
+                    return false;
+                };
+                let status = shell["status"].as_str().unwrap_or("exited");
+                *failed = status == "timeout" || (status == "exited" && shell["exit"].as_i64().is_some_and(|e| e != 0));
+                step.completed = Some(now);
+                if let Some(Part::Tool { status: tool_status, metadata, .. }) = step.parts.first_mut() {
+                    *tool_status = if status == "running" { ToolStatus::Running } else { ToolStatus::Completed };
+                    metadata["status"] = status.into();
+                    metadata["exit"] = shell["exit"].clone();
+                    metadata["truncated"] = d["output"]["truncated"].clone();
+                    if let Some(out) = d["output"]["output"].as_str() {
+                        metadata["output"] = out.into();
+                    }
+                    if status == "timeout" {
+                        metadata["timeout"] = true.into();
+                    }
+                }
+            }
             "session.step.started" => {
+                // `packages/client/src/solid/data.ts:1152-1172`: use `started` and clear `completed` on retry.
+                let started = d["started"].as_i64().unwrap_or(now);
                 let (model, agent) = (model_of(&d["model"]), d["agent"].as_str().filter(|a| !a.is_empty()).map(str::to_owned));
                 match self.assistant(&mid) {
                     // A retried step starts again under its own id.
@@ -177,12 +239,14 @@ impl Transcript {
                         a.retry = None;
                         a.error = None;
                         a.failure = None;
+                        a.created = started;
                         a.first_token = None;
                         a.streamed = None;
+                        a.completed = None;
                         a.model = model.or(a.model.take());
                         a.agent = agent.or(a.agent.take());
                     }
-                    None => self.messages.push(Message::Assistant(Assistant { id: mid, created: now, model, agent, ..Default::default() })),
+                    None => self.messages.push(Message::Assistant(Assistant { id: mid, created: started, model, agent, ..Default::default() })),
                 }
             }
             "session.step.first-token" => {
@@ -267,21 +331,27 @@ impl Transcript {
                 let id = s(&d["id"]);
                 let input = d["input"].clone();
                 let found = a.parts.iter_mut().find_map(|p| match p {
-                    Part::Tool { id: tid, name, status, title, input: inp, .. } if *tid == id => {
-                        Some((name, status, title, inp))
+                    Part::Tool { id: tid, name, status, title, input: inp, metadata, .. } if *tid == id => {
+                        Some((name, status, title, inp, metadata))
                     }
                     _ => None,
                 });
                 match found {
-                    Some((name, status, title, inp)) => {
+                    Some((name, status, title, inp, metadata)) => {
                         if ty == "session.tool.called" {
                             *status = ToolStatus::Running;
                             *title = tool_title(name, &input);
                             *inp = input;
+                            // `packages/client/src/solid/data.ts:1254-1261`: record when the tool began running.
+                            keep_tool_ran(metadata, &serde_json::json!({ "ran": now }));
                         }
                     }
                     None => {
                         let name = s(&d["name"]);
+                        let mut metadata = Value::Null;
+                        if ty == "session.tool.called" {
+                            keep_tool_ran(&mut metadata, &serde_json::json!({ "ran": now }));
+                        }
                         a.parts.push(Part::Tool {
                             id,
                             title: tool_title(&name, &input),
@@ -289,7 +359,7 @@ impl Transcript {
                             status: if ty == "session.tool.called" { ToolStatus::Running } else { ToolStatus::Pending },
                             input,
                             files: Vec::new(),
-                            metadata: Value::Null,
+                            metadata,
                         });
                     }
                 }

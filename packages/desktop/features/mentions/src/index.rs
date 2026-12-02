@@ -274,13 +274,21 @@ fn context_items(host: &dyn MentionsHost, key: &ItemsKey, sessions: Vec<Item>) -
 }
 
 /// `searchSessions`: not the open session; a bare `@` offers this project's, a query any whose
-/// title words it starts; this project's first, then the closer match, those in a tab, the
-/// newest; at most 5.
+/// title words it starts (or whose id matches an exact session-ID query); this project's first,
+/// then the closer match, those in a tab, the newest; at most 5.
 fn search_sessions(rows: &[Session], query: &str) -> Vec<Item> {
+    let exact_id = crate::parse_session_id_word(query);
     let mut found: Vec<(&Session, u8)> = rows
         .iter()
         .filter(|s| !query.is_empty() || s.local)
-        .filter_map(|s| Some((s, if query.is_empty() { 0 } else { rank_session_title(&s.title, query)? })))
+        .filter_map(|s| {
+            let rank = if query.is_empty() || exact_id == Some(s.id.as_str()) {
+                0
+            } else {
+                rank_session_title(&s.title, query)?
+            };
+            Some((s, rank))
+        })
         .collect();
     found.sort_by(|(a, x), (b, y)| b.local.cmp(&a.local).then(x.cmp(y)).then(b.open.cmp(&a.open)).then(b.updated.cmp(&a.updated)));
     found

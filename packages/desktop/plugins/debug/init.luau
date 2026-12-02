@@ -197,7 +197,11 @@ return plugin.defineWindow(function(ctx)
         end,
     })
 
-    -- The latest turn of the routed session, read again as its messages change.
+    -- The latest turn of the routed session, read again as its messages change. Paginates
+    -- newest-first via `cursor.next` (omitting `order` on cursor pages per
+    -- `packages/protocol/src/groups/message.ts:23-37`) until the turn boundary (`idle` marker or
+    -- turn-opening prompt) is reached so long turns over 100 messages are not truncated.
+    local MAX_TURN_PAGES = 10
     local function latest(sessionId: string?): turn.Turn?
         if sessionId == nil or sessionId == "" then
             return nil
@@ -206,14 +210,64 @@ return plugin.defineWindow(function(ctx)
         if session == nil then
             return nil
         end
-        local res = Server:Resource(`/api/session/{sessionId}/message?limit=100&order=desc`, session.version)
-        local json = res.json
-        if type(json) ~= "table" or type(json.data) ~= "table" then
+        local path = `/api/session/{sessionId}/message?limit=100&order=desc`
+        local pageVersion = session.version
+        local newest: { any } = {}
+        local seenIdle = false
+        local hasLatest = false
+        local seenInputAfterLatest = false
+        local hitIdleBoundary = false
+        for _ = 1, MAX_TURN_PAGES do
+            local res = Server:Resource(path, pageVersion)
+            local json = res.json
+            if type(json) ~= "table" or type(json.data) ~= "table" then
+                break
+            end
+            for _, m in json.data do
+                table.insert(newest, m)
+                if type(m) == "table" then
+                    local ty = m.type
+                    if ty == "idle" then
+                        if hasLatest then
+                            hitIdleBoundary = true
+                        else
+                            seenIdle = true
+                        end
+                    elseif hasLatest and (ty == "user" or ty == "synthetic") then
+                        seenInputAfterLatest = true
+                    elseif not hasLatest and ty == "assistant" then
+                        local finish = m.finish
+                        local ended = type(finish) == "string"
+                            and finish ~= ""
+                            and finish ~= "tool-calls"
+                            and finish ~= "unknown"
+                        local retrying = m.retry ~= nil and m.retry ~= false and m.retry ~= ""
+                        local errored = m.error ~= nil and m.error ~= false and m.error ~= ""
+                        if retrying or errored or ended then
+                            hasLatest = true
+                        end
+                    end
+                end
+            end
+            local nextCursor: string? = if type(json.cursor) == "table"
+                    and type(json.cursor.next) == "string"
+                    and json.cursor.next ~= ""
+                then json.cursor.next
+                else nil
+            local reachedBoundary = hitIdleBoundary or (seenInputAfterLatest and not seenIdle)
+            if reachedBoundary or nextCursor == nil then
+                break
+            end
+            -- Older pages rarely change; the newest page carries the session's version.
+            path = `/api/session/{sessionId}/message?limit=100&cursor={Server:EncodeUri(nextCursor :: string)}`
+            pageVersion = 0
+        end
+        if #newest == 0 then
             return nil
         end
-        local messages = {}
-        for i = #json.data, 1, -1 do
-            table.insert(messages, json.data[i])
+        local messages: { any } = table.create(#newest)
+        for i = #newest, 1, -1 do
+            table.insert(messages, newest[i])
         end
         return turn.latest(messages)
     end

@@ -14,8 +14,8 @@ export type Expand = "closed" | "open"
 
 export type State = {
     expand: { [string]: Expand },
-    -- Each session's turns as last read, split once per answer.
-    parsed: { [string]: { generation: number, messages: { any } } },
+    -- Each turn's messages as last read, keyed by `session:from`.
+    parsed: { [string]: { key: string, messages: { any } } },
 }
 
 export type Env = {
@@ -57,22 +57,63 @@ local function hash(s: string): number
     return h
 end
 
--- The session's messages as the server has them, read again whenever the session changes.
-local function sourcesOf(env: Env, session: string, from: string): (turn.TurnSources, number)
+-- Safety bound when walking backward through message history (50 * 200 = 10,000 messages).
+local MAX_PAGES = 50
+
+-- The session's messages as the server has them, paginated newest-first via `cursor.next`
+-- (omitting `order` on cursor pages per `packages/protocol/src/groups/message.ts:23-37`,
+-- matching `plugins/context/tab.luau:545-579`) until the target turn `from` is reached.
+local function sourcesOf(env: Env, session: string, from: string): (turn.TurnSources, string)
     local s = env.Sessions:Get(session)
-    local version = if s then s.version else 0
-    local path = `/api/session/{session}/message?limit=200&order=asc`
-    local res = env.Server:Resource(path, version)
-    local cached = env.state.parsed[session]
-    local messages: { any }
-    if cached and cached.generation == res.generation then
-        messages = cached.messages
-    else
+    local version = if s then s.messagesVersion else 0
+    local cacheKey = `{session}:{from}`
+    local cached = env.state.parsed[cacheKey]
+    local path = `/api/session/{session}/message?limit=200&order=desc`
+    local pageVersion = version
+    local newest: { any } = {}
+    local key = ""
+    local found = false
+    for _ = 1, MAX_PAGES do
+        local res = env.Server:Resource(path, pageVersion)
+        if res.status == "loading" then
+            if cached then
+                return turn.sources(turn.messages(cached.messages, from)), cached.key
+            end
+            return { steps = {}, sources = {} }, "loading"
+        end
+        key = if key == "" then tostring(res.generation) else `{key}:{res.generation}`
         local json = res.json
-        messages = if type(json) == "table" and type(json.data) == "table" then json.data else {}
-        env.state.parsed[session] = { generation = res.generation, messages = messages }
+        if type(json) ~= "table" or type(json.data) ~= "table" then
+            break
+        end
+        for _, m in json.data do
+            table.insert(newest, m)
+            if type(m) == "table" and m.id == from then
+                found = true
+                break
+            end
+        end
+        local nextCursor: string? = if type(json.cursor) == "table"
+                and type(json.cursor.next) == "string"
+                and json.cursor.next ~= ""
+            then json.cursor.next
+            else nil
+        if found or from == "" or nextCursor == nil then
+            break
+        end
+        -- Older pages rarely change; the newest page carries the session's version.
+        path = `/api/session/{session}/message?limit=200&cursor={env.Server:EncodeUri(nextCursor :: string)}`
+        pageVersion = 0
     end
-    return turn.sources(turn.messages(messages, from)), res.generation
+    if cached and cached.key == key then
+        return turn.sources(turn.messages(cached.messages, from)), key
+    end
+    local messages: { any } = table.create(#newest)
+    for i = #newest, 1, -1 do
+        table.insert(messages, newest[i])
+    end
+    env.state.parsed[cacheKey] = { key = key, messages = messages }
+    return turn.sources(turn.messages(messages, from)), key
 end
 
 function panel.label(env: Env, view: View, props: PanelTabLabelProps): ui.Node?

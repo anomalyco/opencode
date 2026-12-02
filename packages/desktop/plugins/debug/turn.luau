@@ -60,7 +60,9 @@ local function tokensPerSecond(messages: { any }, index: number, legacy: boolean
         local s = messages[k]
         if s.type == "assistant" then
             steps += 1
-            local a, b = time(s, "streamed"), time(s, "created")
+            -- Count from first streamed token (`packages/util/src/session-turn.ts:48`,
+            -- `crates/opencode-kit/src/model/turn.rs:23`), falling back to `created`.
+            local a, b = time(s, "streamed"), time(s, "firstToken") or time(s, "created")
             if a and b then
                 streamed += 1
                 total += math.max(a - b, 0)

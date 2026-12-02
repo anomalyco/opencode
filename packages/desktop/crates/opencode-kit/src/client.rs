@@ -783,7 +783,7 @@ fn event_line(line: &str) -> Option<Incoming> {
     let mut data = v["data"].take();
     // Compaction and notice events keep `eventID`; execution events use `executionEventID` for sound dedup.
     if let Some(id) = v["id"].as_str() {
-        if ty.starts_with("session.compaction.") || crate::model::is_notice_event(&ty) { data["eventID"] = id.into(); }
+        if ty.starts_with("session.compaction.") || ty == "session.shell.started" || crate::model::is_notice_event(&ty) { data["eventID"] = id.into(); }
         else if ty.starts_with("session.execution.") { data["executionEventID"] = id.into(); }
     }
     // When a request was asked, for the inbox's waiting age.

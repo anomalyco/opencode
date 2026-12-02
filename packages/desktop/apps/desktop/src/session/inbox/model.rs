@@ -691,7 +691,7 @@ fn load_archived(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     match archive.fetch.step(ArchivedEvent::Poll { now, now_ms }) {
         Some(ArchivedEffect::Spawn(slot)) => {
             if rune::task::spawn("inbox-archived", move || {
-                let result = server.get("/api/session?parentID=null&archived=true&limit=50").map(|v| opencode_kit::model::parse_sessions(&v)).map_err(|_| ());
+                let result = server.get("/api/session?parentID=null&archived=true&order=desc&limit=50").map(|v| opencode_kit::model::parse_sessions(&v)).map_err(|_| ());
                 *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
                 if let Some(w) = wake { w(); }
             }).is_err() { archive.fetch.step(ArchivedEvent::SpawnFailed); }

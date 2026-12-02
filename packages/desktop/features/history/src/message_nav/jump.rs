@@ -364,7 +364,8 @@ pub fn history(server: &Server, sid: &str, attachment: &str) -> Result<Vec<Promp
 }
 
 fn words(m: &Value, attachment: &str) -> String {
-    let list = |k: &str| m[k].as_array().into_iter().flatten().filter(|x| !x["mention"].as_bool().unwrap_or(false));
+    // `mention` is an object `{ start, end, text }` when present (`packages/app/src/session/commands/dialog-jump-to-message.tsx:31-33`).
+    let list = |k: &str| m[k].as_array().into_iter().flatten().filter(|x| x["mention"].is_null());
     let mut labels = vec![m["text"].as_str().unwrap_or_default().to_owned()];
     labels.extend(list("files").map(|f| f["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(attachment).to_owned()));
     labels.extend(list("agents").filter_map(|a| a["name"].as_str()).map(|n| format!("@{n}")));

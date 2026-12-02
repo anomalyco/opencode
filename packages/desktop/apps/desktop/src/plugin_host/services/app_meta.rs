@@ -405,7 +405,8 @@ fn extract_plugin_options(doc: &Value, out: &mut BTreeMap<String, Value>) {
                     {
                         merge_into(out, id, &arr[1]);
                     } else if let Some(obj) = item.as_object()
-                        && let Some(id) = obj.get("id").or_else(|| obj.get("name")).and_then(Value::as_str)
+                        // v2 plugin entries identify the plugin by `"package"` (`packages/schema/src/config/plugin.ts:6-14`).
+                        && let Some(id) = obj.get("package").or_else(|| obj.get("id")).or_else(|| obj.get("name")).and_then(Value::as_str)
                         && let Some(opts) = obj.get("options")
                     {
                         merge_into(out, id, opts);

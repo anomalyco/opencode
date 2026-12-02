@@ -115,9 +115,9 @@ impl Tokens {
             reasoning: n(&v["reasoning"]),
         }
     }
-    /// Tokens in the context window for this step.
+    /// Tokens in the context window for this step (`packages/schema/src/token-usage.ts:16-18`).
     pub fn context(&self) -> u64 {
-        self.input + self.cache_read + self.cache_write + self.output
+        self.input + self.cache_read + self.cache_write + self.output + self.reasoning
     }
 
 

@@ -250,8 +250,12 @@ pub fn event(host: &mut dyn SubagentsHost, ty: &str, data: &Value) -> bool {
         "shell.created" => {
             let info = &data["info"];
             let session = info["metadata"]["sessionID"].as_str().unwrap_or("");
-            let directory = data["location"]["directory"]
+            // `event_line()` copies top-level `location` into `data["eventLocation"]`
+            // (`crates/opencode-kit/src/client.rs`); fixtures may provide `data["location"]`.
+            let directory = data["eventLocation"]["directory"]
                 .as_str()
+                .filter(|d| !d.is_empty())
+                .or_else(|| data["location"]["directory"].as_str().filter(|d| !d.is_empty()))
                 .map(str::to_owned)
                 .or_else(|| host.session_info(session).map(|i| i.directory.clone()))
                 .unwrap_or_default();

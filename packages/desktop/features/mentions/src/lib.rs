@@ -480,6 +480,26 @@ pub fn sync_search(host: &mut dyn MentionsHost, tx: &mut Tx) {
     });
 }
 
+/// Parses a direct session-ID query word (`ses_...`, `session:ses_...`, or `@session:ses_...`),
+/// matching `packages/util/src/session-mention.ts::parseSessionID` (including `session:` after
+/// `trigger()` strips the leading `@`) and rejecting whitespace/path chars.
+pub(crate) fn parse_session_id_word(text: &str) -> Option<&str> {
+    let trimmed = text.trim();
+    if let Some(rest) = trimmed.strip_prefix("@session:").or_else(|| trimmed.strip_prefix("session:")) {
+        return rest
+            .strip_prefix("ses_")
+            .filter(|s| s.len() == 26 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+            .map(|_| rest);
+    }
+    if trimmed.len() > 20
+        && trimmed.starts_with("ses_")
+        && !trimmed.chars().any(|c| c.is_whitespace() || matches!(c, '/' | '\\' | '?' | '#'))
+    {
+        return Some(trimmed);
+    }
+    None
+}
+
 fn run_search(host: &mut dyn MentionsHost, effects: impl IntoIterator<Item = search::Effect>, tx: &mut Tx) {
     let Some(server) = host.live_server() else {
         for effect in effects {
@@ -502,9 +522,28 @@ fn run_search(host: &mut dyn MentionsHost, effects: impl IntoIterator<Item = sea
             }
             search::Effect::SearchSessions { attempt, word } => {
                 let server = server.clone();
+                // Preserve original case from the active query because generated session IDs use
+                // base62 suffixes (`packages/schema/src/identifier.ts`), while `search::word`
+                // lowercases the search term (`mentionSearchWord`).
+                let exact_id = host
+                    .mention_query()
+                    .and_then(|q| q.split(' ').next())
+                    .and_then(parse_session_id_word)
+                    .or_else(|| parse_session_id_word(&word))
+                    .map(str::to_owned);
                 host.mentions_mut().sessions_fetch.request(word, move |word| {
                     let path = format!("/api/session?parentID=null&archived=false&limit=50&search={}", percent_encode(&word));
-                    (attempt, server.get(&path).ok().map(|v| model::parse_sessions(&v)))
+                    let mut listed = server.get(&path).ok().map(|v| model::parse_sessions(&v));
+                    // Match `createServerSessionEntries` exact-ID lookup (`packages/app/src/composer/model.ts:212-233`).
+                    let exact = exact_id
+                        .as_deref()
+                        .and_then(|id| server.get(&format!("/api/session/{}", percent_encode(id))).ok())
+                        .map(|v| model::parse_session(v.get("data").unwrap_or(&v)))
+                        .filter(|s| !s.id.is_empty() && s.archived.is_none());
+                    if let Some(session) = exact {
+                        listed.get_or_insert_with(Vec::new).push(session);
+                    }
+                    (attempt, listed)
                 });
             }
         }
