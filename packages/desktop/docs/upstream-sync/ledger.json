@@ -1,11 +1,11 @@
 {
-  "generated_at": "2026-12-02",
+  "generated_at": "2026-12-03",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
   "upstream_head": "6eae2e79b3a773903a7f199d678a3c0849defe54",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "c5f8477b31",
+  "rune_desktop_head": "37d1b1374b",
   "post_1114_commit_count": 1113,
   "post_1114_in_ledger": 404,
   "post_1114_skipped": 709,
@@ -20,11 +20,11 @@
   "pre_1114_carryover_rows": 15,
   "total_ledger_rows": 425,
   "status_counts": {
-    "have it": 308,
+    "have it": 309,
     "not applicable": 111,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 4
+    "missing": 3
   },
   "rows": [
     {
@@ -10850,18 +10850,17 @@
       ],
       "summary": "Adds Regenerate title across session menus with a 90 s state machine, disables Rename while regenerating, and shows unchanged/failed regeneration toasts.",
       "size": "M",
-      "status": "missing",
+      "status": "have it",
       "rune_files": [
         "features/session-menu/src/generate_title.rs",
         "features/session-menu/src/lib.rs",
         "apps/desktop/src/session/menu.rs",
         "apps/desktop/src/shell/view/sidebar/{recent,pinned_area}.rs"
       ],
-      "status_evidence": "Open PR #2174 adds the Regenerate title state machine, menu items across tabs/header/Home/session cards/Recent/Pinned, Rename guards while regenerating, and i18n keys; awaiting CI and merge.",
+      "status_evidence": "PR #2174 (dev 37d1b1374b) adds the Regenerate title state machine, menu items across all session menus, Rename guards while regenerating, and i18n keys.",
       "depends_on": "none",
       "risks": "none",
-      "workstream": "UPSTREAM",
-      "open_pr_note": "open PR #2174"
+      "workstream": "UPSTREAM"
     },
     {
       "id": "UP-402",
@@ -10941,14 +10940,17 @@
       "size": "L",
       "status": "missing",
       "rune_files": [
-        "crates/opencode-ui/src/themes/mod.rs",
+        "crates/opencode-ui/src/theme_swatch.rs",
+        "features/settings/src/pages/theme_picker.rs",
         "features/settings/src/pages/appearance.rs",
-        "apps/desktop/src/shell/appearance/mod.rs"
+        "apps/desktop/src/dialogs/settings/feature.rs",
+        "apps/desktop/src/shell/view/mod.rs"
       ],
-      "status_evidence": "Appearance theme row currently uses a plain text menu picker without color swatches or live hover/keyboard preview; queued for port.",
+      "status_evidence": "Open PR #2180 adds 5-band theme swatches, explicit theme-picker state machine with 180 ms hover warmup / 35 ms settle and live preview, searchable popover overlay, and i18n keys; awaiting CI and merge.",
       "depends_on": "none",
       "risks": "none",
-      "workstream": "UPSTREAM"
+      "workstream": "UPSTREAM",
+      "open_pr_note": "open PR #2180"
     }
   ],
   "browser_security_review": {
