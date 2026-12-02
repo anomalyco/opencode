@@ -76,7 +76,7 @@ export const settings: Setting[] = [
     keywords: ["scroll bar"],
   },
   {
-    title: "Message timestamps",
+    title: "Timestamps",
     category: "Session",
     path: ["session", "timestamps"],
     description: "Whether message creation times are shown in the transcript",

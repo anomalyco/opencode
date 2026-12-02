@@ -16,13 +16,22 @@ export function datetime(input: number): string {
   return `${localTime} · ${localDate}`
 }
 
-export function todayTimeOrDateTime(input: number): string {
+export function iso(input: number): string {
   const date = new Date(input)
-  const now = new Date()
-  const isToday =
-    date.getFullYear() === now.getFullYear() && date.getMonth() === now.getMonth() && date.getDate() === now.getDate()
+  const year = date.getFullYear().toString().padStart(4, "0")
+  const month = (date.getMonth() + 1).toString().padStart(2, "0")
+  const day = date.getDate().toString().padStart(2, "0")
+  const hours = date.getHours().toString().padStart(2, "0")
+  const minutes = date.getMinutes().toString().padStart(2, "0")
+  const seconds = date.getSeconds().toString().padStart(2, "0")
+  const offset = -date.getTimezoneOffset()
+  if (offset === 0) return `${year}-${month}-${day}T${hours}:${minutes}:${seconds}Z`
 
-  return isToday ? time(input) : datetime(input)
+  const sign = offset < 0 ? "-" : "+"
+  const absolute = Math.abs(offset)
+  const offsetHours = Math.floor(absolute / 60).toString().padStart(2, "0")
+  const offsetMinutes = (absolute % 60).toString().padStart(2, "0")
+  return `${year}-${month}-${day}T${hours}:${minutes}:${seconds}${sign}${offsetHours}:${offsetMinutes}`
 }
 
 export function number(num: number): string {

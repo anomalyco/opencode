@@ -1331,6 +1331,7 @@ export function Session(props: {
       id: "session.toggle.timestamps",
       group: "Session",
       palette: undefined,
+      slash: { name: "timestamps", aliases: ["toggle-timestamps"] },
       run: () => {
         void configState
           .update((draft) => {
@@ -2674,7 +2675,7 @@ function UserMessage(props: { message: SessionMessageUser }) {
             </box>
           </Show>
           <Show when={ctx.config.session?.timestamps}>
-            <text fg={theme.text.muted}>{Locale.todayTimeOrDateTime(props.message.time.created)}</text>
+            <text fg={theme.text.muted}>{Locale.iso(props.message.time.created)}</text>
           </Show>
         </box>
       </box>
