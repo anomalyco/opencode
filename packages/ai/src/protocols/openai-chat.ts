@@ -663,12 +663,10 @@ const lowerMessages = Effect.fnUntraced(function* (
         : [{ role: "system", content: ProviderShared.joinText(request.system) }]
   const messages = [...system]
   const modelID = request.model.id.toLowerCase()
+  // DeepSeek models need `reasoning_content` on every assistant turn on any host that serves them.
   const requireReasoning =
     request.model.compatibility?.requireReasoning ??
-    (request.model.compatibility?.reasoningField !== undefined ||
-      request.model.provider === "deepseek" ||
-      request.model.route.endpoint.baseURL?.toLowerCase().includes("deepseek.com") ||
-      modelID.includes("deepseek"))
+    (request.model.compatibility?.reasoningField !== undefined || modelID.includes("deepseek"))
   const reasoningField = request.model.compatibility?.reasoningField
   const mistral = ["mistral", "devstral", "codestral", "pixtral", "mixtral"].some((family) => modelID.includes(family))
   const lowering = {
@@ -767,9 +765,8 @@ const hasToolHistory = (messages: ReadonlyArray<LLMRequest["messages"][number]>)
 
 // Derive `max_tokens` vs `max_completion_tokens` from provider/baseURL when
 // explicit `compatibility.maxTokensField` is not set. Aligned with
-// models.dev provider naming: DeepSeek, Moonshot AI, Together AI, ZAI
-// (Zhipu + Coding Plan variants), Nvidia, Cerebras, Chutes, etc. still
-// require `max_tokens`.
+// models.dev provider naming: Moonshot AI, Together AI, ZAI (Zhipu + Coding
+// Plan variants), Nvidia, Cerebras, Chutes, etc. still require `max_tokens`.
 const detectMaxTokensField = (
   provider: string,
   baseURL: string | undefined,
@@ -777,8 +774,6 @@ const detectMaxTokensField = (
   const p = provider.toLowerCase()
   const url = (baseURL ?? "").toLowerCase()
   if (
-    p === "deepseek" ||
-    url.includes("deepseek.com") ||
     p === "moonshotai" ||
     url.includes("api.moonshot.ai") ||
     p === "togetherai" ||

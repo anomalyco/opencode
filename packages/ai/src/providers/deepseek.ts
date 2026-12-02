@@ -33,15 +33,19 @@ export const route = Route.make({
 
 export const routes = [route]
 
+/** DeepSeek's API takes `max_tokens` and needs `reasoning_content` on every assistant turn, even when empty. */
+export const compatibility = { maxTokensField: "max_tokens", requireReasoning: true } as const
+
+/** Whether a generic Chat Completions endpoint is DeepSeek's own API, by provider id or URL. */
+export const hosts = (provider: string, baseURL: string) =>
+  provider.toLowerCase() === id || baseURL.toLowerCase().includes("deepseek.com")
+
 export const configure = (input: Config = {}) => {
   const configured = route.with(bearerRouteDefaults(input, "DEEPSEEK_API_KEY", baseURL))
   return {
     id,
     model: (modelID: string | ModelID) =>
-      configured.model<OpenAIProviderOptionsInput>({
-        id: modelID,
-        compatibility: { maxTokensField: "max_tokens" },
-      }),
+      configured.model<OpenAIProviderOptionsInput>({ id: modelID, compatibility }),
     configure,
   }
 }

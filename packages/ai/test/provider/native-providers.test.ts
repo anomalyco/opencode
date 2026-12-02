@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { ai, Message, ToolDefinition } from "../../src/effect.js"
+import { ai, Message, ToolCallPart, ToolDefinition } from "../../src/effect.js"
 import {
   AmazonBedrock,
   AmazonBedrockMantle,
@@ -122,6 +122,69 @@ describe("native OpenAI-compatible providers", () => {
           }),
         )
         expect(native.body).toEqual(generic.body)
+      }
+    }),
+  )
+
+  it.effect("sends DeepSeek's Chat body wherever DeepSeek is reached", () =>
+    Effect.gen(function* () {
+      const input = {
+        system: "Be brief.",
+        maxTokens: 20,
+        tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
+        messages: [
+          Message.user("Look it up."),
+          Message.assistant([ToolCallPart.make({ id: "call_1", name: "lookup", input: { q: 1 } })]),
+          Message.tool({ id: "call_1", name: "lookup", result: "Sunny" }),
+          Message.assistant("Done."),
+          Message.user("Again."),
+        ],
+      }
+      const body = (model: string, maxTokens: object = { max_tokens: 20 }) => ({
+        model,
+        messages: [
+          { role: "system", content: "Be brief." },
+          { role: "user", content: "Look it up." },
+          {
+            role: "assistant",
+            content: null,
+            tool_calls: [{ id: "call_1", type: "function", function: { name: "lookup", arguments: '{"q":1}' } }],
+            reasoning_content: "",
+          },
+          { role: "tool", tool_call_id: "call_1", content: '"Sunny"' },
+          { role: "assistant", content: "Done.", reasoning_content: "" },
+          { role: "user", content: "Again." },
+        ],
+        tools: [
+          {
+            type: "function",
+            function: { name: "lookup", description: "Lookup data", parameters: { type: "object" }, strict: false },
+          },
+        ],
+        stream: true,
+        stream_options: { include_usage: true },
+        ...maxTokens,
+      })
+      const cases = [
+        [DeepSeek.model("deepseek-v4-flash", { apiKey: "fixture" }), body("deepseek-v4-flash")],
+        [DeepSeek.model("v4", { apiKey: "fixture", baseURL: "https://gateway.example/v1" }), body("v4")],
+        [OpenAICompatible.model("chat", { apiKey: "fixture", baseURL: "https://api.deepseek.com/v1" }), body("chat")],
+        [
+          OpenAICompatible.model("chat", { apiKey: "fixture", baseURL: "https://gateway.example/v1", provider: "deepseek" }),
+          body("chat"),
+        ],
+        // Other hosts keep their own max tokens field but still replay empty reasoning for DeepSeek models.
+        [
+          OpenAICompatible.model("deepseek/deepseek-v4.1-flash", {
+            apiKey: "fixture",
+            baseURL: "https://gateway.example/v1",
+          }),
+          body("deepseek/deepseek-v4.1-flash", { max_completion_tokens: 20 }),
+        ],
+      ] as const
+      for (const [model, expected] of cases) {
+        const prepared = yield* compileRequest(ai.request({ ...input, model }))
+        expect(JSON.parse(JSON.stringify(prepared.body))).toEqual(expected)
       }
     }),
   )

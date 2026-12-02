@@ -19,7 +19,7 @@ const model = OpenAICompatibleChat.route
     endpoint: { baseURL: "https://api.deepseek.test/v1/", query: { "api-version": "2026-01-01" } },
     auth: Auth.bearer("test-key"),
   })
-  .model({ id: "deepseek-chat" })
+  .model({ id: "deepseek-chat", compatibility: { maxTokensField: "max_tokens" } })
 
 const request = ai.request({
   model,
@@ -357,12 +357,12 @@ describe("OpenAI-compatible Chat route", () => {
     }),
   )
 
-  it.effect("requires reasoning for DeepSeek models, providers, and endpoints unless explicitly overridden", () =>
+  it.effect("requires reasoning for DeepSeek models on any host unless explicitly overridden", () =>
     Effect.gen(function* () {
       const cases = [
         { id: "DeepSeek-V3", provider: "custom", baseURL: "https://api.custom.test/v1", required: true },
-        { id: "custom-model", provider: "deepseek", baseURL: "https://api.custom.test/v1", required: true },
-        { id: "custom-model", provider: "custom", baseURL: "https://API.DeepSeek.COM/v1", required: true },
+        { id: "custom-model", provider: "deepseek", baseURL: "https://api.custom.test/v1", required: false },
+        { id: "custom-model", provider: "custom", baseURL: "https://API.DeepSeek.COM/v1", required: false },
         { id: "ordinary-model", provider: "custom", baseURL: "https://api.custom.test/v1", required: false },
         {
           id: "ordinary-model",
