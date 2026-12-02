@@ -283,20 +283,15 @@ export const create = (
         // The files the program changes, shown under the call as it runs and when it ends in the foreground. A failed
         // or stopped one keeps them too, since they really changed.
         const diffs = CodeModeDiffs.make(record(() => {}))
-        // Each durable phase runs as its own nested call of the execute call, like a tool call in a program.
-        const phase = <A>(run: (context: ToolContext) => Effect.Effect<A, unknown>) =>
-          Effect.gen(function* () {
-            const id = CallID.make(`call_${Identifier.ascending()}`)
-            yield* permission.nested(id, context.id).pipe(Scope.provide(scope))
-            return yield* run({
-              ...context,
-              id,
-              codemode: true,
-              // Progress belongs to the execute call's rows, and a stop is its to handle.
-              progress: () => Effect.void,
-              cancel: undefined,
-            })
-          }).pipe(Effect.provideService(Parent, context.id))
+        // Durable phases run as nested calls of the execute call; the registry gives each call its own ID, so
+        // start, wait and cancel all report the same one.
+        const durableContext = {
+          ...context,
+          codemode: true,
+          // Progress belongs to the execute call's rows, and a stop is its to handle.
+          progress: () => Effect.void,
+          cancel: undefined,
+        }
         const executed = yield* runtime(inventory)
           .execute(program.script, program.inputs && { inputs: program.inputs }, {
             extensions: runExtensions(mode),
@@ -335,10 +330,18 @@ export const create = (
                 durable === undefined
                   ? undefined
                   : {
-                      start: (name, tool, input) => phase((context) => durable.start(name, tool, input, context)),
+                      start: (name, tool, input) =>
+                        durable
+                          .start(name, tool, input, durableContext)
+                          .pipe(Effect.provideService(Parent, context.id)),
                       wait: (name, tool, data) =>
-                        phase((context) => durable.wait(name, tool, data, context)).pipe(Effect.map(resultValue)),
-                      cancel: (name, tool, data) => phase((context) => durable.cancel(name, tool, data, context)),
+                        durable
+                          .wait(name, tool, data, durableContext)
+                          .pipe(Effect.map(resultValue), Effect.provideService(Parent, context.id)),
+                      cancel: (name, tool, data) =>
+                        durable
+                          .cancel(name, tool, data, durableContext)
+                          .pipe(Effect.provideService(Parent, context.id)),
                     },
               hooks: progressHooks(record),
             }),

@@ -179,6 +179,30 @@ const layer = Layer.effect(
         input,
       })
 
+    // Reports a failed call through the plugin after hook, giving it the same normalized error a direct call gets.
+    const fail = Effect.fnUntraced(function* (
+      tool: Tool.Info,
+      name: string,
+      input: unknown,
+      context: Call,
+      failure: Tool.Error,
+    ): Effect.fn.Return<never, Tool.Error> {
+      const afterEvent: PluginHooks.Domains["tool"]["execute.after"] = {
+        tool: name,
+        info: tool,
+        codemode: context.codemode === true,
+        sessionID: context.sessionID,
+        agent: context.agent,
+        messageID: context.messageID,
+        id: context.id,
+        input,
+        status: "error",
+        error: failure,
+      }
+      yield* hooks.trigger("tool", "execute.after", afterEvent)
+      return yield* normalizeToolError(afterEvent.error)
+    })
+
     // Settles a call once its result is known: the plugin after hook and image normalization. A durable call's
     // `wait` settles here too, since it may finish in another process.
     const complete = Effect.fnUntraced(function* (
@@ -198,15 +222,7 @@ const layer = Layer.effect(
         id: context.id,
         input,
       }
-      if (Result.isFailure(execution)) {
-        const afterEvent: PluginHooks.Domains["tool"]["execute.after"] = {
-          ...base,
-          status: "error",
-          error: execution.failure,
-        }
-        yield* hooks.trigger("tool", "execute.after", afterEvent)
-        return yield* normalizeToolError(afterEvent.error)
-      }
+      if (Result.isFailure(execution)) return yield* fail(tool, name, input, context, execution.failure)
       const afterEvent: PluginHooks.Domains["tool"]["execute.after"] = {
         ...base,
         status: "completed",
@@ -282,10 +298,10 @@ const layer = Layer.effect(
     })
 
     // A durable Code Mode call's phases, run through the same input handling, permission state and plugin hooks as
-    // a direct call. The JSON saved in a suspended script holds the call's input, for its after hook, and the tool's
-    // own data. A plugin may repair the input but may not rename the tool: the call reconnects to the work its own
-    // start began.
-    const saved = Schema.Struct({ input: Schema.Json, data: Schema.Json })
+    // a direct call. The JSON saved in a suspended script holds the call's nested call ID, its input for the after
+    // hook, and the tool's own data. A plugin may repair the input but may not rename the tool: the call reconnects
+    // to the work its own start began.
+    const saved = Schema.Struct({ callID: Tool.CallID, input: Schema.Json, data: Schema.Json })
     const decodeSaved = Schema.decodeUnknownOption(saved)
     const durableSpec = (tool: Tool.Info) => {
       const codemode = tool.options?.codemode
@@ -296,50 +312,80 @@ const layer = Layer.effect(
       reachable: ReadonlyMap<string, Tool.Info>,
     ): CodeModeTool.Durable => ({
       start: Effect.fnUntraced(function* (name, tool, input, context) {
-        yield* Effect.annotateCurrentSpan({
-          "gen_ai.tool.name": name,
-          "gen_ai.tool.call.id": context.id,
-          "session.id": context.sessionID,
-          "gen_ai.agent.name": context.agent,
-        })
-        const event = yield* beforeExecute(name, tool, input, context)
-        const selected = event.tool === name ? tool : tools.get(event.tool)
-        if (!selected)
-          return yield* new Tool.Error({ message: `Tool is not available for this request: ${event.tool}` })
-        const spec = durableSpec(selected)
-        if (selected !== tool || spec === undefined)
-          return yield* new Tool.Error({ message: `Tool "${event.tool}" cannot run durably.` })
-        const decoded = yield* decode(tool, event.input, true)
-        const data = yield* Effect.suspend(() =>
-          spec.start(decoded, { ...context, tool: calls(reachable, context) }),
-        ).pipe(Effect.mapError(settleError))
-        return { input: event.input as Schema.Json, data }
+        // One nested call for the whole durable call: its start, wait and cancel all report the same ID, and it is
+        // saved so a wait in another process keeps it.
+        return yield* Effect.scoped(
+          Effect.gen(function* () {
+            const id = Tool.CallID.make(`call_${Identifier.ascending()}`)
+            yield* Effect.annotateCurrentSpan({
+              "gen_ai.tool.name": name,
+              "gen_ai.tool.call.id": id,
+              "session.id": context.sessionID,
+              "gen_ai.agent.name": context.agent,
+            })
+            yield* permission.nested(id, context.id)
+            const phase = { ...context, id, codemode: true, progress: () => Effect.void, cancel: undefined }
+            const event = yield* beforeExecute(name, tool, input, phase)
+            const started = yield* Effect.gen(function* () {
+              const selected = event.tool === name ? tool : tools.get(event.tool)
+              if (!selected)
+                return yield* new Tool.Error({ message: `Tool is not available for this request: ${event.tool}` })
+              const spec = durableSpec(selected)
+              if (selected !== tool || spec === undefined)
+                return yield* new Tool.Error({ message: `Tool "${event.tool}" cannot run durably.` })
+              const decoded = yield* decode(tool, event.input, true)
+              const data = yield* Effect.suspend(() =>
+                spec.start(decoded, { ...phase, tool: calls(reachable, phase) }),
+              ).pipe(Effect.mapError(settleError))
+              return { callID: id, input: event.input as Schema.Json, data }
+            }).pipe(
+              Effect.map((value) => Result.succeed(value)),
+              Effect.catchTag("Tool.Error", (failure) => Effect.succeed(Result.fail(failure))),
+            )
+            // A start that failed after its before hook still reports through the after hook, like a direct call.
+            if (Result.isFailure(started)) return yield* fail(tool, name, event.input, phase, started.failure)
+            return started.success
+          }),
+        )
       }),
       wait: Effect.fnUntraced(function* (name, tool, data, context) {
-        yield* Effect.annotateCurrentSpan({
-          "gen_ai.tool.name": name,
-          "gen_ai.tool.call.id": context.id,
-          "session.id": context.sessionID,
-          "gen_ai.agent.name": context.agent,
-        })
         const stored = decodeSaved(data)
         const spec = durableSpec(tool)
         if (Option.isNone(stored) || spec === undefined)
           return yield* new Tool.Error({ message: `Tool "${name}" cannot resume its durable call.` })
-        const execution = yield* Effect.suspend(() =>
-          spec.wait(stored.value.data, { ...context, tool: calls(reachable, context) }),
-        ).pipe(
-          Effect.flatMap((result) => settle(tool, result, true)),
-          Effect.mapError(settleError),
-          Effect.map((result) => Result.succeed(result)),
-          Effect.catchTag("Tool.Error", (failure) => Effect.succeed(Result.fail(failure))),
+        yield* Effect.annotateCurrentSpan({
+          "gen_ai.tool.name": name,
+          "gen_ai.tool.call.id": stored.value.callID,
+          "session.id": context.sessionID,
+          "gen_ai.agent.name": context.agent,
+        })
+        return yield* Effect.scoped(
+          Effect.gen(function* () {
+            const id = stored.value.callID
+            yield* permission.nested(id, context.id)
+            const phase = { ...context, id, codemode: true, progress: () => Effect.void, cancel: undefined }
+            const execution = yield* Effect.suspend(() =>
+              spec.wait(stored.value.data, { ...phase, tool: calls(reachable, phase) }),
+            ).pipe(
+              Effect.flatMap((result) => settle(tool, result, true)),
+              Effect.mapError(settleError),
+              Effect.map((result) => Result.succeed(result)),
+              Effect.catchTag("Tool.Error", (failure) => Effect.succeed(Result.fail(failure))),
+            )
+            return yield* complete(tool, name, stored.value.input, phase, execution)
+          }),
         )
-        return yield* complete(tool, name, stored.value.input, context, execution)
       }),
-      cancel: Effect.fnUntraced(function* (name, tool, data) {
+      cancel: Effect.fnUntraced(function* (name, tool, data, context) {
         const stored = decodeSaved(data)
         const spec = durableSpec(tool)
         if (Option.isNone(stored) || spec === undefined) return
+        yield* Effect.annotateCurrentSpan({
+          "gen_ai.tool.name": name,
+          "gen_ai.tool.call.id": stored.value.callID,
+          "session.id": context.sessionID,
+          "gen_ai.agent.name": context.agent,
+        })
         yield* Effect.suspend(() => spec.cancel(stored.value.data)).pipe(Effect.mapError(settleError))
       }),
     })

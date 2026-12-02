@@ -1071,17 +1071,16 @@ describe("ShellTool", () => {
       return withSession(tmp.path, (registry) =>
         Effect.gen(function* () {
           const hooks = yield* PluginHooks.Service
-          const events: Array<string> = []
+          const events: Array<{ phase: string; id: Tool.CallID }> = []
           yield* hooks.register("tool", "execute.before", (event) =>
             Effect.sync(() => {
-              if (event.tool === "shell") events.push(`before ${event.codemode}`)
+              if (event.tool === "shell") events.push({ phase: `before ${event.codemode}`, id: event.id })
             }),
           )
           yield* hooks.register("tool", "execute.after", (event) =>
             Effect.sync(() => {
               if (event.tool !== "shell" || event.status !== "completed") return
-              const output = event.result.output as { exitCode: number; output: string }
-              events.push(`after ${event.codemode} ${output.exitCode} ${output.output}`)
+              events.push({ phase: `after ${event.codemode}`, id: event.id })
             }),
           )
           const result = yield* runScript(registry, "call-durable-hooks", {
@@ -1089,8 +1088,41 @@ describe("ShellTool", () => {
           })
           expect(result.status).toBe("completed")
           expect(JSON.parse(result.output.output)).toMatchObject({ exitCode: 0, output: "hello" })
-          // The registry ran the durable call through the same plugin hooks as a direct call.
-          expect(events).toEqual(["before true", "after true 0 hello"])
+          // The registry ran the durable call through the same plugin hooks as a direct call, for one call ID.
+          expect(events.map((event) => event.phase)).toEqual(["before true", "after true"])
+          expect(events[0]!.id).toBe(events[1]!.id)
+        }),
+      )
+    }),
+  )
+
+  codeModeIt.live("reports a durable Code Mode shell start failure through execute.after", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const hooks = yield* PluginHooks.Service
+          const failures: Array<{ message: string; cause?: string }> = []
+          const workdir = path.join(tmp.path, "missing")
+          yield* hooks.register("tool", "execute.after", (event) =>
+            Effect.sync(() => {
+              if (event.tool !== "shell" || event.status !== "error") return
+              failures.push({
+                message: event.error.message,
+                ...(event.error.error instanceof Error ? { cause: event.error.error.message } : {}),
+              })
+            }),
+          )
+          yield* runScript(registry, "call-durable-start-failure", {
+            code: `return await tools.shell(${JSON.stringify({ command: helloCommand, workdir })})`,
+          })
+          // A start failure after execute.before still settles through execute.after with the tool's error.
+          expect(failures).toEqual([
+            {
+              message: `Unable to start shell command: ${helloCommand}`,
+              cause: `Working directory does not exist: ${workdir}`,
+            },
+          ])
         }),
       )
     }),
@@ -1157,9 +1189,11 @@ describe("ShellTool", () => {
           const counters = { starts: 0, cancels: 0, started: yield* Deferred.make<string>() }
           const tool = durableShell(info, context, counters)
           const runtime = () => CodeMode.make({ tools: { shell: tool } })
+          // The command waits for a gate the test creates only after the suspend succeeds.
+          const gate = path.join(tmp.path, "gate")
           const command = isWindows
-            ? "[Console]::Out.Write('finished'); Start-Sleep -Milliseconds 300"
-            : "printf finished; sleep 0.3"
+            ? `while (!(Test-Path ${JSON.stringify(gate)})) { Start-Sleep -Milliseconds 20 }; [Console]::Out.Write('finished')`
+            : `while [ ! -f ${JSON.stringify(gate)} ]; do sleep 0.02; done; printf finished`
           const program = runtime().program(`return await tools.shell(${JSON.stringify({ command })})`, undefined, {
             runId: "durable-shell-finished",
           })
@@ -1170,6 +1204,7 @@ describe("ShellTool", () => {
           expect(yield* Fiber.join(run)).toEqual(suspended)
 
           // The command exits while the program is suspended; resume still reads its output and exit code.
+          yield* Effect.promise(() => Bun.write(gate, ""))
           const exited = yield* Shell.Service.use((shell) => shell.wait(shellID))
           expect(exited.status).toBe("exited")
           const outcome = yield* runtime().resume(CodeMode.toBytes(suspended.state)).run()
