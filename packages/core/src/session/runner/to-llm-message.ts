@@ -145,7 +145,14 @@ const toolResult = (tool: SessionMessage.AssistantTool, providerMetadata: Provid
 const ranTool = (item: SessionMessage.AssistantContent) =>
   item.type === "tool" && (item.time.ran !== undefined || item.state.status === "completed")
 
-const assistant = (message: SessionMessage.Assistant, model: Model.Ref, providerMetadataKey: string) => {
+type PositionedResults = Map<string, { index: number; result: ToolResultPart }>
+
+const assistant = (
+  message: SessionMessage.Assistant,
+  model: Model.Ref,
+  providerMetadataKey: string,
+  positioned: PositionedResults,
+) => {
   const sameProvider = message.model.providerID === model.providerID
   const sameModel = sameProvider && message.model.id === model.id
   // A failed stream is retried from what had already happened: the local calls that ran and everything
@@ -171,7 +178,8 @@ const assistant = (message: SessionMessage.Assistant, model: Model.Ref, provider
           (item.state.status === "error" && item.state.error.type.startsWith("tool.input")),
       )
     : kept
-  const content = items.flatMap((item, index): Array<AssistantMessage["content"][number]> => {
+  type Block = AssistantMessage["content"][number]
+  const content = items.flatMap((item, index): Array<Block | undefined> => {
     if (item.type === "text")
       return [
         {
@@ -201,6 +209,8 @@ const assistant = (message: SessionMessage.Assistant, model: Model.Ref, provider
           ? [{ type: "reasoning", text: item.text }]
           : []
     }
+    // Keep the wire slot until positioned results are inserted, but never replay an unpaired server_tool_use.
+    if (item.resultIndex === null) return [undefined]
     // Call-side metadata is model-scoped proof of generation (Gemini thought
     // signatures, OpenAI encrypted reasoning): only the producing model may
     // replay it.
@@ -210,9 +220,21 @@ const assistant = (message: SessionMessage.Assistant, model: Model.Ref, provider
     // native data is provider-format result data rather than model-scoped
     // proof: it stays replayable across models of the same provider.
     const result = toolResult(item, sameProvider ? providerMetadata(providerMetadataKey, item.native) : undefined)
+    if (result && item.resultIndex !== undefined) {
+      positioned.set(item.id, { index: item.resultIndex, result })
+      return [call]
+    }
     return result ? [call, result] : [call]
   })
-  const meaningful = content.filter((part) => {
+  // Positions count provider blocks, including other results, before empty text is dropped.
+  for (const id of message.hostedResultIDs ?? []) {
+    const entry = positioned.get(id)
+    if (!entry) continue
+    content.splice(entry.index, 0, entry.result)
+    positioned.delete(id)
+  }
+  const meaningful = content.filter((part): part is Block => {
+    if (!part) return false
     if (part.type === "text") return cut ? part.text.trim() !== "" : part.text !== ""
     if (part.type !== "reasoning") return true
     return part.text !== "" || (part.providerMetadata !== undefined && Object.keys(part.providerMetadata).length > 0)
@@ -244,7 +266,12 @@ const modelSwitched = (message: SessionMessage.ModelSelected, model: Model.Ref):
   return [Message.effort({ effort: to.effort, previous: from.effort })]
 }
 
-function toLLMMessage(message: SessionMessage.Info, model: Model.Ref, providerMetadataKey: string): Message[] {
+function toLLMMessage(
+  message: SessionMessage.Info,
+  model: Model.Ref,
+  providerMetadataKey: string,
+  positioned: PositionedResults,
+): Message[] {
   switch (message.type) {
     case "agent-switched":
     case "idle":
@@ -290,7 +317,7 @@ function toLLMMessage(message: SessionMessage.Info, model: Model.Ref, providerMe
         }),
       ]
     case "assistant":
-      return assistant(message, model, providerMetadataKey)
+      return assistant(message, model, providerMetadataKey, positioned)
     case "compaction": {
       if (message.status !== "completed") return []
       const lists = [
@@ -333,9 +360,15 @@ function toLLMMessage(message: SessionMessage.Info, model: Model.Ref, providerMe
   }
 }
 
+/** One projector per history window; each output retains its source message for request hooks. */
+export const messageProjector = (model: Model.Ref, providerMetadataKey: string) => {
+  const positioned: PositionedResults = new Map()
+  return (message: SessionMessage.Info) => toLLMMessage(message, model, providerMetadataKey, positioned)
+}
+
 /** Translate projected Session history into canonical @opencode/ai context. */
 export const toLLMMessages = (
   messages: readonly SessionMessage.Info[],
   model: Model.Ref,
   providerMetadataKey: string = model.providerID,
-) => messages.flatMap((message) => toLLMMessage(message, model, providerMetadataKey))
+): Message[] => messages.flatMap(messageProjector(model, providerMetadataKey))

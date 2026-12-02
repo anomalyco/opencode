@@ -1223,6 +1223,10 @@ export type ExperimentalSessionLogOutput =
             readonly metadata?: { readonly [x: string]: Schema.Json } | undefined
             readonly executed: boolean
             readonly native?: SessionMessage.Native | undefined
+            readonly resultPosition?:
+              | { readonly messageID: SessionMessage.ID; readonly index: number }
+              | null
+              | undefined
           }
         }
       | {
@@ -1270,6 +1274,10 @@ export type ExperimentalSessionLogOutput =
             readonly metadata?: { readonly [x: string]: Schema.Json } | undefined
             readonly executed: boolean
             readonly native?: SessionMessage.Native | undefined
+            readonly resultPosition?:
+              | { readonly messageID: SessionMessage.ID; readonly index: number }
+              | null
+              | undefined
           }
         }
       | {

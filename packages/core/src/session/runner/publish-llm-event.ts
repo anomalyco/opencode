@@ -18,11 +18,19 @@ import type { Tool } from "../../tool.js"
 import { LiveToolMetadata } from "./live-tool-metadata.js"
 import { stringify } from "../../tool/runtime.js"
 
+export interface DeferredHostedCall {
+  readonly id: string
+  readonly name: string
+  readonly messageID: SessionMessage.ID
+}
+
 type Input = {
   readonly sessionID: SessionSchema.ID
   readonly agent: Agent.ID
   readonly model: Model.Ref
   readonly providerMetadataKey: string
+  readonly anthropic?: boolean
+  readonly deferred?: readonly DeferredHostedCall[]
   /** The start snapshot, awaited before `Step.Started` so its capture can overlap the provider request. */
   readonly pendingSnapshot?: Effect.Effect<Snapshot.ID | undefined>
   readonly started: number
@@ -107,6 +115,8 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
   const deltaBatchInterval = 100
   type ToolState = {
     readonly name: string
+    readonly origin?: SessionMessage.ID
+    readonly block?: number
     called: boolean
     settled: boolean
     providerExecuted: boolean
@@ -115,6 +125,15 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
     malformed?: boolean
   }
   const tools = new Map<string, ToolState>()
+  for (const call of input.deferred ?? [])
+    tools.set(call.id, {
+      name: call.name,
+      called: true,
+      settled: false,
+      providerExecuted: true,
+      origin: call.messageID,
+    })
+  let blockIndex = 0
   const failureSnapshot = (tool: { readonly progress?: Tool.Metadata }, metadata?: Tool.Metadata) => {
     if (tool.progress === undefined) return metadata === undefined ? {} : { metadata }
     if (metadata === undefined) return { metadata: tool.progress }
@@ -309,6 +328,7 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
     yield* startAssistant()
     const tool: ToolState = {
       name: event.name,
+      block: blockIndex++,
       called: false,
       settled: false,
       providerExecuted: event.providerExecuted === true,
@@ -369,10 +389,11 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
     const tool = tools.get(id)
     if (!tool || tool.settled) return false
     tool.settled = true
-    LiveToolMetadata.clear(assistantMessageID, id)
+    const owner = tool.origin ?? assistantMessageID
+    LiveToolMetadata.clear(owner, id)
     yield* bus.publish(SessionEvent.Tool.Failed, {
       sessionID: input.sessionID,
-      assistantMessageID,
+      assistantMessageID: owner,
       id,
       error:
         tool.name === "subagent" && error.type === "aborted" && typeof tool.progress?.sessionID === "string"
@@ -380,6 +401,8 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
           : error,
       ...failureSnapshot(tool, metadata),
       executed: tool.providerExecuted,
+      // Local settlement has no provider block to replay, even for a non-deferred Anthropic call.
+      ...(input.anthropic && tool.providerExecuted ? { resultPosition: null } : {}),
     })
     return true
   })
@@ -435,6 +458,7 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
     if (beginsOutput(event)) yield* firstToken()
     switch (event.type) {
       case "text-start":
+        blockIndex++
         outputStarted = true
         const startedTextOrdinal = yield* text.start(event.id, native(event.providerMetadata))
         yield* publishPendingDeltas()
@@ -451,6 +475,7 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
         yield* text.end(event.id, native(event.providerMetadata), event.text)
         return
       case "reasoning-start":
+        blockIndex++
         outputStarted = true
         const startedReasoningOrdinal = yield* reasoning.start(event.id, native(event.providerMetadata))
         yield* publishPendingDeltas()
@@ -509,7 +534,8 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
       case "tool-result": {
         // Provider-hosted results only; local executions publish through `toolExecution`.
         const tool = tools.get(event.id)
-        if (!tool?.called) return yield* Effect.die(new Error(`Tool result before call: ${event.id}`))
+        if (!tool?.called || (tool.origin && !event.providerExecuted))
+          return yield* Effect.die(new Error(`Tool result before call: ${event.id}`))
         if (tool.name !== event.name)
           return yield* Effect.die(new Error(`Tool result name changed for ${event.id}: ${tool.name} -> ${event.name}`))
         if (tool.settled) {
@@ -519,12 +545,24 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
           return yield* Effect.die(new Error(`Duplicate tool result: ${event.id}`))
         }
         tool.settled = true
-        LiveToolMetadata.clear(assistantMessageID, event.id)
+        const owner = tool.origin ?? assistantMessageID
+        // Adjacent same-step pairs already replay inline; only separated blocks need a position.
+        const index = blockIndex++
+        const position =
+          input.anthropic && (tool.block === undefined || index !== tool.block + 1)
+            ? { resultPosition: { messageID: assistantMessageID, index } }
+            : {}
+        if (tool.origin) {
+          outputStarted = true
+          yield* firstToken()
+        }
+        LiveToolMetadata.clear(owner, event.id)
         const executed = event.providerExecuted === true || tool.providerExecuted
         if (event.result.type === "error") {
           yield* bus.publish(SessionEvent.Tool.Failed, {
             sessionID: input.sessionID,
-            assistantMessageID,
+            assistantMessageID: owner,
+            ...position,
             id: event.id,
             error: { type: "tool.execution", message: stringify(event.result.value) },
             ...failureSnapshot(tool),
@@ -535,7 +573,8 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
         }
         yield* bus.publish(SessionEvent.Tool.Success, {
           sessionID: input.sessionID,
-          assistantMessageID,
+          assistantMessageID: owner,
+          ...position,
           id: event.id,
           content: hostedContent(event.result),
           executed,

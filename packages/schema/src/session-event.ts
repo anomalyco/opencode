@@ -555,6 +555,7 @@ export namespace Tool {
       metadata: Schema.Record(Schema.String, Schema.Json).pipe(optional),
       executed: Schema.Boolean,
       native: SessionMessage.Native.pipe(optional),
+      resultPosition: SessionMessage.HostedResultPosition.pipe(optional),
     },
   })
   export type Success = typeof Success.Type
@@ -577,6 +578,7 @@ export namespace Tool {
       metadata: Schema.Record(Schema.String, Schema.Json).pipe(optional),
       executed: Schema.Boolean,
       native: SessionMessage.Native.pipe(optional),
+      resultPosition: SessionMessage.HostedResultPosition.pipe(optional),
     },
   })
   export type Failed = typeof Failed.Type

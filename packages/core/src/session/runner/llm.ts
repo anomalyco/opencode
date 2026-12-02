@@ -141,7 +141,7 @@ const layer = Layer.effect(
                     })
                     // Preview updates without admitting them after the already-delivered compaction marker.
                     const history = yield* SessionHistory.preview(db, sessionID, selected.instructions, model.ref)
-                    return yield* compaction.compact({
+                    const result = yield* compaction.compact({
                       reason: "manual",
                       inputID,
                       context: {
@@ -153,6 +153,9 @@ const layer = Layer.effect(
                         messages: history.messages,
                       },
                     })
+                    if (result.status === "completed")
+                      yield* steps.abandonHostedCalls(sessionID, SessionStep.deferredHostedCalls(history.messages))
+                    return result
                   }).pipe(
                     Effect.catch((error) =>
                       bus.publish(SessionEvent.Compaction.Failed, {
@@ -252,10 +255,25 @@ const layer = Layer.effect(
         // Reuse boundary preparation once; retries refresh context without delivering more input.
         const loaded = initial ?? (yield* prepareContext(sessionID).pipe(Effect.flatMap(context.load)))
         initial = undefined
+        const deferred = SessionStep.deferredHostedCalls(loaded.messages, assistantMessageID)
+        const abandoned = deferred.filter(
+          (call) =>
+            loaded.model.model.route.protocol !== "anthropic-messages" ||
+            call.model.providerID !== loaded.model.ref.providerID ||
+            call.model.id !== loaded.model.ref.id,
+        )
+        if (abandoned.length) {
+          yield* steps.abandonHostedCalls(sessionID, abandoned)
+          continue // Rebuild the request from the settled history, without the orphaned calls.
+        }
         const estimate = SessionCompaction.estimatePrompt(loaded)
         const compacted = yield* compaction.compact({ reason: "auto", context: loaded, estimate })
-        if (compacted.status === "failed") return yield* new StepFailedError({ error: compacted.error })
+        if (compacted.status === "failed") {
+          yield* steps.abandonHostedCalls(sessionID, deferred)
+          return yield* new StepFailedError({ error: compacted.error })
+        }
         if (compacted.status === "completed") {
+          yield* steps.abandonHostedCalls(sessionID, deferred)
           assistantMessageID = SessionMessage.ID.create()
           continue
         }
@@ -309,6 +327,7 @@ const layer = Layer.effect(
             assistantMessageID,
             agent: loaded.agent.id,
             model: loaded.model,
+            deferred,
             prepared: {
               ...prepared,
               // A tool call can arrive during a reload; its permission check reads the session's agent.
@@ -386,6 +405,7 @@ const layer = Layer.effect(
             assistantMessageID = SessionMessage.ID.create()
           }),
           Compacted: Effect.fnUntraced(function* () {
+            yield* steps.abandonHostedCalls(sessionID, deferred)
             recoverOverflow = false
             assistantMessageID = SessionMessage.ID.create()
           }),
