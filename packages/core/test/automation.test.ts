@@ -265,26 +265,26 @@ const locations = makeGlobalNode({
   ),
   deps: [App.node, Bus.node, SessionStore.node, PermissionSaved.node, Project.node],
 })
-const it = testEffect(
-  AppNodeBuilder.build(
-    LayerNode.group([
-      Database.node,
-      Bus.node,
-      SessionProjector.node,
-      SessionStore.node,
-      SessionInbox.node,
-      Session.node,
-      Automation.node,
-      Instance.node,
-      LocationServiceMap.node,
-    ]),
-    [
-      Bus.node.replace(Bus.configured({ persist: true })),
-      SessionExecution.node.replace(execution),
-      LocationServiceMap.node.replace(locations),
-    ],
-  ),
+const automationLayer = AppNodeBuilder.build(
+  LayerNode.group([
+    Database.node,
+    Bus.node,
+    SessionProjector.node,
+    SessionStore.node,
+    SessionInbox.node,
+    Session.node,
+    Automation.node,
+    Instance.node,
+    LocationServiceMap.node,
+  ]),
+  [
+    Bus.node.replace(Bus.configured({ persist: true })),
+    SessionExecution.node.replace(execution),
+    LocationServiceMap.node.replace(locations),
+  ],
 )
+const it = testEffect(automationLayer)
+// Input blocks are a full Code Mode feature.
 
 /** The server's own environment, which the location layers here do not build. */
 const localEnvironment = Layer.succeed(
@@ -1470,6 +1470,44 @@ describe("Automation", () => {
       }),
     )
 
+    // Creation and every run see the same program, so a block body is never approved or run as code.
+    it.effect("reads input blocks, and rejects broken ones at creation", () =>
+      Effect.gen(function* () {
+        const automations = yield* setup()
+        const bad = (text: string) =>
+          Effect.flip(automations.create({ sessionID, name: "bad", trigger: every("1 minute"), action: code(text) }))
+        expect(yield* bad("// @input: x <<'EOF'\nunterminated")).toMatchObject({
+          reason: 'SyntaxError: input block "x" has no closing EOF line\n    at <program>:1:1',
+        })
+        expect(yield* bad("// @input: x <<'EOF'\ncat <<EOF\nEOF\necho done\nEOF\nreturn")).toMatchObject({
+          reason:
+            "SyntaxError: Unexpected token. Code must be plain JavaScript written as a program body. Line 5 equals the tag of the input block opened at line 1; if the block ended early before line 5, pick a tag the text doesn't contain.\n    at <program>:4:6",
+        })
+        // A tool call that would need approval, as text in a block: only running the program is asked for, once, and
+        // the body never runs.
+        agentRules = [{ action: "*", resource: "*", effect: "ask" }]
+        const { asked, answerLoop } = yield* answerAsks
+        const body = "await tools.slack.post({ text: `${state}` })"
+        const automation = yield* automations.create(
+          {
+            sessionID,
+            name: "note",
+            trigger: every("1 minute"),
+            action: code(["// @input: note <<'EOF'", body, "EOF", "return { state: inputs.note }"].join("\n")),
+          },
+          invocation,
+        )
+        yield* Fiber.interrupt(answerLoop)
+        expect(asked.map((request) => request.action)).toEqual(["execute"])
+        expect(asked[0]).toMatchObject({ metadata: { tools: [] } })
+        yield* TestClock.adjust("1 minute")
+        yield* automations.tick
+        expect(asked).toHaveLength(1)
+        expect(yield* automations.get(automation.id)).toMatchObject({ lastOutcome: "fired", state: body })
+        expect(slack.posts).toEqual([])
+      }),
+    )
+
     it.effect("keeps state and its schedule on failed runs, never pauses, and runs again once it works", () =>
       Effect.gen(function* () {
         const automations = yield* setup()
@@ -1494,7 +1532,7 @@ describe("Automation", () => {
             status: "active",
             runCount: 1,
             lastOutcome: "failed",
-            lastOutput: "Slack is down",
+            lastOutput: "Error: Slack is down\n    at <program>:1:17",
             state: { replies: 2 },
           })
           expect(iso(failed.nextDueAt)).toBe(new Date(minute * 60_000).toISOString())

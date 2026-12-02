@@ -1,9 +1,9 @@
+import { TestAI } from "@opencode/ai/testing"
 import { beforeEach, expect } from "bun:test"
 import {
   AIError,
   InvalidRequestError,
-  LLMClient,
-  LLMEvent,
+  StreamEvent,
   LanguageModel,
   Message,
   SystemPart,
@@ -14,7 +14,7 @@ import { OpenAIChat, OpenAIResponses } from "@opencode/ai/protocols"
 import { Agent } from "@opencode/core/agent"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
-import { llmClient } from "@opencode/core/effect/app-node-platform"
+import { aiClient } from "@opencode/core/effect/app-node-platform"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Bus } from "@opencode/core/bus"
 import { SessionEvent } from "@opencode/core/session/event"
@@ -67,8 +67,8 @@ const providerRejected = (input: { readonly message: string }) =>
 
 const successfulTitle = () =>
   Stream.make(
-    LLMEvent.textDelta({ id: "title", text: "Generated Title\n" }),
-    LLMEvent.finish({
+    StreamEvent.textDelta({ id: "title", text: "Generated Title\n" }),
+    StreamEvent.finish({
       reason: "stop",
       usage: {
         inputTokens: 15,
@@ -80,8 +80,8 @@ const successfulTitle = () =>
       },
     }),
   )
-let titleStream: (request: LLMRequest) => Stream.Stream<LLMEvent, AIError> = successfulTitle
-const client = Layer.mock(LLMClient.Service)({
+let titleStream: (request: LLMRequest) => Stream.Stream<StreamEvent, AIError> = successfulTitle
+const client = TestAI.layer({
   stream: (request: LLMRequest) => {
     requests.push(request)
     return titleStream(request)
@@ -117,7 +117,7 @@ const it = testEffect(
       SessionTitle.node,
     ]),
     [
-      llmClient.replace(client),
+      aiClient.replace(client),
       Model.node.replace(smallModels),
       SessionRunnerModel.node.replace(models),
       Location.node.replace(Location.boundNode({ directory: AbsolutePath.make("/project") })),
@@ -663,8 +663,8 @@ for (const [prefix, stored] of [
       yield* enableTitleAgent
       titleStream = () =>
         Stream.make(
-          LLMEvent.textDelta({ id: "title", text: `${"a".repeat(prefix)}😀${"b".repeat(20)}` }),
-          LLMEvent.finish({ reason: "stop" }),
+          StreamEvent.textDelta({ id: "title", text: `${"a".repeat(prefix)}😀${"b".repeat(20)}` }),
+          StreamEvent.finish({ reason: "stop" }),
         )
       const sessionID = Session.ID.make(`ses_title_emoji_${prefix}`)
       yield* insertSession(sessionID)

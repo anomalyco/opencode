@@ -1,7 +1,7 @@
 import { expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { AI, ai, LLMEvent, Media, Message, ToolDefinition } from "../../src/effect.js"
+import { AI, ai, StreamEvent, Media, Message, ToolDefinition } from "../../src/effect.js"
 import { Meta } from "../../src/providers/meta.js"
 import { MetaMessages } from "../../src/protocols/meta-messages.js"
 import { AnthropicMessages } from "../../src/protocols/anthropic-messages.js"
@@ -170,9 +170,9 @@ for (const streamed of [false, true]) {
             ),
           ),
         )
-        expect(response.events.filter(LLMEvent.is.toolResult)).toHaveLength(1)
-        expect(response.events.filter(LLMEvent.is.finish)).toHaveLength(1)
-        expect(response.events.filter(LLMEvent.is.toolResult)[0]?.result).toEqual({
+        expect(response.events.filter((event) => event.type === "tool-result")).toHaveLength(1)
+        expect(response.events.filter((event) => event.type === "finish")).toHaveLength(1)
+        expect(response.events.filter((event) => event.type === "tool-result")[0]?.result).toEqual({
           type: "content",
           value: [{ type: "file", mime: "image/png", uri: "data:image/png;base64,iVBORw0KGgo=" }],
         })

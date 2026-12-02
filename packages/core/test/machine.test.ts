@@ -1,6 +1,19 @@
 import { describe, expect } from "bun:test"
 import { posix, win32 } from "node:path"
-import { Deferred, Effect, Exit, Fiber, PlatformError, Queue, Scheduler, Schema, Scope, Stream } from "effect"
+import {
+  Cause,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  Logger,
+  PlatformError,
+  Queue,
+  Scheduler,
+  Schema,
+  Scope,
+  Stream,
+} from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { TestClock } from "effect/testing"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
@@ -533,6 +546,191 @@ describe("machine driver", () => {
   )
 })
 
+describe("machine update", () => {
+  /** A machine served one connection whose messages the test writes, recording what it sends and logs. */
+  const updatingWith = (version: string | undefined) =>
+    Effect.gen(function* () {
+      const machine = Machine.make(Environment.ID.make("gpu"))
+      const sent: Machine.ToWorker[] = []
+      const busy: boolean[] = []
+      const logs: unknown[] = []
+      const replies = yield* Queue.unbounded<Exclude<Machine.FromWorker, Machine.Hello>, Cause.Done>()
+      yield* Effect.forkChild(
+        machine
+          .connect({
+            hello: { ...hello(), ...(version === undefined ? {} : { version }) },
+            send: (message) => void sent.push(message),
+            messages: Stream.fromQueue(replies),
+            busy: (value) => void busy.push(value),
+          })
+          .pipe(Effect.provide(Logger.layer([Logger.make((options) => void logs.push(options.message))]))),
+        { startImmediately: true },
+      )
+      return { machine, sent, busy, logs, replies }
+    })
+  const updating = updatingWith("0.1.0")
+
+  for (const state of ["downloading", "draining", "restarting", "up-to-date"] as const)
+    it.effect(`returns the worker's first answer when it is ${state}`, () =>
+      Effect.gen(function* () {
+        const link = yield* updating
+        const update = yield* Effect.forkChild(link.machine.update(), { startImmediately: true })
+        expect(link.sent).toEqual([{ type: "update", req: 1, version: Machine.WORKER_VERSION, mode: "drain" }])
+        Queue.offerUnsafe(link.replies, {
+          type: "update",
+          req: 1,
+          ok: true,
+          state,
+          runningProcesses: 2,
+          activeForwards: 1,
+        })
+        expect(yield* Fiber.join(update)).toEqual({
+          version: Machine.WORKER_VERSION,
+          state,
+          runningProcesses: 2,
+          activeForwards: 1,
+        })
+      }),
+    )
+
+  it.effect("sends the version and mode asked for, and counts the update as work in flight until answered", () =>
+    Effect.gen(function* () {
+      const link = yield* updating
+      const update = yield* Effect.forkChild(link.machine.update({ version: "0.3.0", mode: "force" }), {
+        startImmediately: true,
+      })
+      expect(link.sent).toEqual([{ type: "update", req: 1, version: "0.3.0", mode: "force" }])
+      expect(link.busy).toEqual([false, true])
+      Queue.offerUnsafe(link.replies, { type: "update", req: 1, ok: true, state: "restarting" })
+      expect(yield* Fiber.join(update)).toEqual({ version: "0.3.0", state: "restarting" })
+      expect(link.busy).toEqual([false, true, false])
+    }),
+  )
+
+  it.effect("fails with the reason a worker that refuses gives", () =>
+    Effect.gen(function* () {
+      const link = yield* updating
+      const update = yield* Effect.forkChild(link.machine.update(), { startImmediately: true })
+      Queue.offerUnsafe(link.replies, { type: "update", req: 1, ok: false, reason: "cooldown", message: "later" })
+      const error = yield* Fiber.join(update).pipe(Effect.flip)
+      expect(error).toBeInstanceOf(Machine.UpdateFailed)
+      expect(error).toMatchObject({ reason: "cooldown", detail: "later" })
+      expect(error.message).toBe("gpu's worker did not update: later")
+    }),
+  )
+
+  it.effect("fails with Unknown when the connection is lost before the answer", () =>
+    Effect.gen(function* () {
+      const link = yield* updating
+      const update = yield* Effect.forkChild(link.machine.update(), { startImmediately: true })
+      Queue.endUnsafe(link.replies)
+      expect(yield* Fiber.join(update).pipe(Effect.flip)).toBeInstanceOf(Machine.Unknown)
+      expect(yield* link.machine.update().pipe(Effect.flip)).toBeInstanceOf(Machine.NotSent)
+    }),
+  )
+
+  it.effect(
+    "returns up-to-date without sending an update when version is omitted and hello is at or ahead of WORKER_VERSION, while sending an explicit rollback",
+    () =>
+      Effect.gen(function* () {
+        for (const current of [Machine.WORKER_VERSION, "0.3.0", "0.10.0", "1.0.0"]) {
+          const link = yield* updatingWith(current)
+          expect(yield* link.machine.update()).toEqual({ version: current, state: "up-to-date" })
+          expect(yield* link.machine.update({ mode: "force" })).toEqual({ version: current, state: "up-to-date" })
+          expect(link.sent).toEqual([])
+          expect(link.busy).toEqual([false])
+        }
+
+        const ahead = yield* updatingWith("0.3.0")
+        const rollback = yield* Effect.forkChild(
+          ahead.machine.update({ version: Machine.WORKER_VERSION, mode: "force" }),
+          { startImmediately: true },
+        )
+        expect(ahead.sent).toEqual([{ type: "update", req: 1, version: Machine.WORKER_VERSION, mode: "force" }])
+        Queue.offerUnsafe(ahead.replies, { type: "update", req: 1, ok: true, state: "downloading" })
+        expect(yield* Fiber.join(rollback)).toEqual({ version: Machine.WORKER_VERSION, state: "downloading" })
+
+        const unversioned = yield* updatingWith(undefined)
+        const ask = yield* Effect.forkChild(unversioned.machine.update(), { startImmediately: true })
+        expect(unversioned.sent).toEqual([{ type: "update", req: 1, version: Machine.WORKER_VERSION, mode: "drain" }])
+        Queue.offerUnsafe(unversioned.replies, { type: "update", req: 1, ok: true, state: "up-to-date" })
+        expect(yield* Fiber.join(ask)).toEqual({ version: Machine.WORKER_VERSION, state: "up-to-date" })
+      }),
+  )
+
+  it.effect("fails after 30 seconds without an answer, and logs an answer that comes later", () =>
+    Effect.gen(function* () {
+      const link = yield* updating
+      const update = yield* Effect.forkChild(link.machine.update(), { startImmediately: true })
+      yield* TestClock.adjust("29 seconds")
+      expect(update.pollUnsafe()).toBeUndefined()
+      yield* TestClock.adjust("1 second")
+      const error = yield* Fiber.join(update).pipe(Effect.flip)
+      expect(error).toBeInstanceOf(Machine.UpdateTimeout)
+      expect(error.message).toBe("gpu's worker did not answer the update within 30 seconds.")
+      expect(link.busy).toEqual([false, true, false])
+      Queue.offerUnsafe(link.replies, { type: "update", req: 1, ok: true, state: "downloading" })
+      const next = yield* Effect.forkChild(link.machine.update(), { startImmediately: true })
+      Queue.offerUnsafe(link.replies, { type: "update", req: 2, ok: true, state: "up-to-date" })
+      expect(yield* Fiber.join(next)).toEqual({ version: Machine.WORKER_VERSION, state: "up-to-date" })
+      expect(JSON.stringify(link.logs)).toContain("gpu's worker update is downloading")
+    }),
+  )
+
+  it.effect("fails at once with NotSent while offline and InvalidVersion for a version that is not semver", () =>
+    Effect.gen(function* () {
+      const offline = Machine.make(Environment.ID.make("gpu"))
+      expect(yield* offline.update().pipe(Effect.flip)).toBeInstanceOf(Machine.NotSent)
+      const link = yield* updating
+      for (const version of [
+        "../evil",
+        "1.2",
+        "1.2.3.4",
+        "v1.2.3",
+        "1.2.3-beta",
+        " 1.2.3",
+        "1..3",
+        "01.2.3",
+        "1.02.3",
+        "1.2.03",
+        "１.２.３",
+      ]) {
+        const error = yield* link.machine.update({ version }).pipe(Effect.flip)
+        expect(error).toBeInstanceOf(Machine.InvalidVersion)
+        expect(error.message).toContain(JSON.stringify(version))
+      }
+      expect(yield* offline.update({ version: "../evil" }).pipe(Effect.flip)).toBeInstanceOf(Machine.InvalidVersion)
+      expect(link.sent).toEqual([])
+    }),
+  )
+
+  it.effect("logs progress after the answer and updates no request asked for, and carries on", () =>
+    Effect.gen(function* () {
+      const link = yield* updating
+      const update = yield* Effect.forkChild(link.machine.update(), { startImmediately: true })
+      Queue.offerUnsafe(link.replies, { type: "update", req: 1, ok: true, state: "downloading" })
+      // Same `req` as the answer, read straight after it: progress, not a second answer to the settled request.
+      Queue.offerUnsafe(link.replies, { type: "update", req: 1, ok: false, reason: "failed", message: "disk full" })
+      yield* Fiber.join(update)
+      Queue.offerUnsafe(link.replies, { type: "update", req: 1, ok: true, state: "draining", runningProcesses: 1 })
+      Queue.offerUnsafe(link.replies, { type: "update", req: 99, ok: true, state: "restarting" })
+      Queue.offerUnsafe(link.replies, { type: "update", ok: false, reason: "failed", message: "checksum mismatch" })
+      Queue.offerUnsafe(link.replies, { type: "update", ok: false })
+      // Answered only once everything before it was read, so the progress above was handled.
+      const next = yield* Effect.forkChild(link.machine.update(), { startImmediately: true })
+      Queue.offerUnsafe(link.replies, { type: "update", req: 2, ok: true, state: "up-to-date" })
+      expect(yield* Fiber.join(next)).toMatchObject({ state: "up-to-date" })
+      const logged = JSON.stringify(link.logs)
+      expect(logged).toContain("gpu's worker update failed: disk full")
+      expect(logged).toContain("gpu's worker update is draining")
+      expect(logged).toContain("gpu's worker update is restarting")
+      expect(logged).toContain("gpu's worker update failed: checksum mismatch")
+      expect(logged).toContain("gpu's worker update failed: no reason given")
+      expect(link.machine.status()._tag).toBe("Connected")
+    }),
+  )
+})
+
 describe("machine stdio", () => {
   const ready = Effect.gen(function* () {
     const machine = Machine.make(Environment.ID.make("worker"))
@@ -795,6 +993,66 @@ describe("machine wire", () => {
       const linux = yield* serve(hello())
       expect([environment.path === posix, environment.shell]).toEqual([true, "sh"])
       yield* Fiber.interrupt(linux)
+    }),
+  )
+
+  it.effect("reads a hello's version and writes it after the links, as the worker does", () =>
+    Effect.sync(() => {
+      const versioned = Schema.decodeUnknownSync(Machine.Hello)({
+        ...hello(),
+        links: ["l1"],
+        version: "0.2.0",
+      })
+      expect(versioned.version).toBe("0.2.0")
+      expect(Schema.encodeSync(Schema.fromJsonString(Machine.Hello))(versioned)).toEndWith(
+        '"processes":[],"links":["l1"],"version":"0.2.0"}',
+      )
+      expect(Object.hasOwn(Schema.decodeUnknownSync(Machine.Hello)(hello()), "version")).toBe(false)
+    }),
+  )
+
+  it.effect("matches the worker's update and hello-refused messages byte for byte", () =>
+    Effect.sync(() => {
+      const toWorker = Schema.fromJsonString(Machine.ToWorker)
+      const fromWorker = Schema.fromJsonString(Machine.FromWorker)
+      const same = <T>(schema: Schema.Codec<T, string>, json: string) =>
+        expect(Schema.encodeSync(schema)(Schema.decodeUnknownSync(schema)(json))).toBe(json)
+      for (const json of [
+        '{"type":"update","version":"0.3.0"}',
+        '{"type":"update","req":4,"version":"0.3.0","mode":"force"}',
+        '{"type":"hello-refused","reason":"protocol","minProtocol":3,"maxProtocol":4,"recommendedVersion":"0.3.0"}',
+        '{"type":"hello-refused","reason":"busy"}',
+      ])
+        same(toWorker, json)
+      for (const json of [
+        '{"type":"update","req":4,"ok":true,"state":"draining","runningProcesses":2,"activeForwards":0}',
+        '{"type":"update","ok":false,"reason":"cooldown","message":"later"}',
+        '{"type":"update","req":1,"ok":true,"state":"up-to-date","runningProcesses":0,"activeForwards":0}',
+      ])
+        same(fromWorker, json)
+      expect(Schema.encodeSync(toWorker)({ type: "update", req: 4, version: "0.3.0", mode: "drain" })).toBe(
+        '{"type":"update","req":4,"version":"0.3.0","mode":"drain"}',
+      )
+      for (const bad of [
+        { type: "update", version: "0.3.0", mode: "now" },
+        { type: "update", version: "../evil" },
+        { type: "update", version: "01.2.3" },
+        { type: "update", version: "1.02.3" },
+        { type: "update", version: "1.2.03" },
+        { type: "update", req: -1, version: "0.3.0" },
+        { type: "hello-refused", reason: "protocol", recommendedVersion: "latest" },
+        { type: "hello-refused", reason: "protocol", recommendedVersion: "00.1.0" },
+        { type: "hello-refused" },
+      ])
+        expect(() => Schema.decodeUnknownSync(Machine.ToWorker)(bad)).toThrow()
+      for (const bad of [
+        { type: "update", req: 1, ok: true, state: "done" },
+        { type: "update", req: 1, ok: true, runningProcesses: -1 },
+        { type: "update", req: 1 },
+      ])
+        expect(() => Schema.decodeUnknownSync(Machine.FromWorker)(bad)).toThrow()
+      for (const version of ["0.0.0", "0.2.0", "10.20.30", Machine.WORKER_VERSION])
+        expect(Schema.is(Machine.Version)(version)).toBe(true)
     }),
   )
 

@@ -3,7 +3,7 @@ import { useI18n } from "@opencode/ui/context/i18n"
 import { Predicate } from "effect"
 import type { SessionMessageInfo } from "@opencode/client/promise"
 import { currentToolImages } from "../message/current-tool-state"
-import { storyTool } from "../storybook/current-session-scenarios"
+import { labTool } from "../lab/current-session-scenarios"
 import { timelinePresets } from "../timeline/detail"
 import {
   CODEMODE_LLM_TOOL,
@@ -38,7 +38,7 @@ function project(
   })
 }
 
-function sessionWith(tool: ReturnType<typeof storyTool>): SessionMessageInfo[] {
+function sessionWith(tool: ReturnType<typeof labTool>): SessionMessageInfo[] {
   return [
     { id: "msg_u", type: "user", text: "go", time: { created: 1 } },
     {
@@ -54,7 +54,7 @@ function sessionWith(tool: ReturnType<typeof storyTool>): SessionMessageInfo[] {
 
 describe("Code Mode flattening in New timeline", () => {
   test("collapses consecutive identical calls with ×N count and flattens polling loops", () => {
-    const polling = storyTool(
+    const polling = labTool(
       "exec_poll",
       "execute",
       "completed",
@@ -92,10 +92,10 @@ describe("Code Mode flattening in New timeline", () => {
       status: "completed",
       input: { path: "/repo/data.txt" },
     }))
-    const script = storyTool("capped", "execute", "completed", { code: "read repeatedly" }, {
+    const script = labTool("capped", "execute", "completed", { code: "read repeatedly" }, {
       metadata: { toolCalls: calls, toolCallsOmitted: 132 },
     })
-    const shell = storyTool("ordinary", "shell", "completed", { command: "pwd" })
+    const shell = labTool("ordinary", "shell", "completed", { command: "pwd" })
 
     expect(flattenExecuteParts(script)).toEqual({ flattened: false, parts: [] })
     expect(executeFlattenedSignature(script)).toBe("script")
@@ -103,7 +103,7 @@ describe("Code Mode flattening in New timeline", () => {
     expect(activityText(activityLabel([script, shell], i18n, true))?.text).toBe("Ran 1 command · 260 calls")
     expect(contextGroupLabel([script, shell], i18n, true).count).toBe(261)
 
-    const ordinary = storyTool("ordinary-script", "execute", "completed", { code: "read twice" }, {
+    const ordinary = labTool("ordinary-script", "execute", "completed", { code: "read twice" }, {
       metadata: { toolCalls: calls.slice(0, 2), toolCallsOmitted: -1 },
     })
     expect(collapseExecuteCalls(ordinary)[0]?.count).toBe(2)
@@ -111,7 +111,7 @@ describe("Code Mode flattening in New timeline", () => {
   })
 
   test("keeps 0-call pure JS scripts and > 10 distinct fan-out loops as Script rows", () => {
-    const pureJs = storyTool(
+    const pureJs = labTool(
       "exec_js",
       "execute",
       "completed",
@@ -121,7 +121,7 @@ describe("Code Mode flattening in New timeline", () => {
 
     expect(flattenExecuteParts(pureJs).flattened).toBe(false)
 
-    const fanout = storyTool(
+    const fanout = labTool(
       "exec_fanout",
       "execute",
       "completed",
@@ -140,7 +140,7 @@ describe("Code Mode flattening in New timeline", () => {
     expect(flattenExecuteParts(fanout).flattened).toBe(false)
     expect(executeFlattenedSignature(fanout)).toBe("script")
 
-    const atThreshold = storyTool(
+    const atThreshold = labTool(
       "exec_ten",
       "execute",
       "completed",
@@ -161,7 +161,7 @@ describe("Code Mode flattening in New timeline", () => {
   })
 
   test("normalizes fetch, search, agent, llm, and legacy Bun calls", () => {
-    const exec = storyTool(
+    const exec = labTool(
       "exec_norm",
       "execute",
       "completed",
@@ -194,7 +194,7 @@ describe("Code Mode flattening in New timeline", () => {
   })
 
   test("surfaces script-level runtime errors outside any call alongside file diffs", () => {
-    const exec = storyTool(
+    const exec = labTool(
       "exec_err",
       "execute",
       "completed",
@@ -220,7 +220,7 @@ describe("Code Mode flattening in New timeline", () => {
   })
 
   test("respects TimelineDetail for MCP tools: grouped in Compact/Detailed, separate in Everything, hidden in Quiet", () => {
-    const mcp = storyTool(
+    const mcp = labTool(
       "exec_mcp",
       "execute",
       "completed",
@@ -265,7 +265,7 @@ describe("Code Mode flattening in New timeline", () => {
   })
 
   test("with full_codemode, keeps a failed script one Execute block before its changes", () => {
-    const exec = storyTool(
+    const exec = labTool(
       "exec_err_order",
       "execute",
       "completed",
@@ -294,7 +294,7 @@ describe("Code Mode flattening in New timeline", () => {
   })
 
   test("without full_codemode, flattens a failed script into its call, then its error", () => {
-    const exec = storyTool(
+    const exec = labTool(
       "exec_err_order",
       "execute",
       "completed",
@@ -321,7 +321,7 @@ describe("Code Mode flattening in New timeline", () => {
   })
 
   test("with full_codemode, never flattens; without it, flattening is unchanged", () => {
-    const exec = storyTool(
+    const exec = labTool(
       "exec_block",
       "execute",
       "completed",
@@ -357,7 +357,7 @@ describe("Code Mode flattening in New timeline", () => {
   })
 
   test("with full_codemode + flattenCodeMode, flattens calls, keeps script file diffs, and orders :error after them", () => {
-    const exec = storyTool(
+    const exec = labTool(
       "exec_flat_diffs",
       "execute",
       "completed",
@@ -386,7 +386,7 @@ describe("Code Mode flattening in New timeline", () => {
   })
 
   test("findSourceExecute locates the parent execute tool for flattened calls only", () => {
-    const exec = storyTool(
+    const exec = labTool(
       "exec_src",
       "execute",
       "completed",
@@ -394,7 +394,7 @@ describe("Code Mode flattening in New timeline", () => {
       { metadata: { toolCalls: [{ tool: "shell", status: "completed", input: { command: "ls" } }] } },
     )
 
-    const direct = storyTool("direct_shell", "shell", "completed", { command: "ls" })
+    const direct = labTool("direct_shell", "shell", "completed", { command: "ls" })
     const content = [exec, direct]
     const flattened = resolveExecutePart(content, "exec_src:call:0")
 
@@ -404,7 +404,7 @@ describe("Code Mode flattening in New timeline", () => {
   })
 
   test("emits 'used [ns]' in otherChips when MCP calls accompany higher-priority work", () => {
-    const exec = storyTool(
+    const exec = labTool(
       "exec_mixed",
       "execute",
       "completed",
@@ -437,7 +437,7 @@ describe("Code Mode flattening in New timeline", () => {
   })
 
   test("preserves Code Mode screenshot images with sourceCallID on flattened parts", () => {
-    const exec = storyTool(
+    const exec = labTool(
       "exec_img",
       "execute",
       "completed",
@@ -467,7 +467,7 @@ describe("Code Mode flattening in New timeline", () => {
   })
 
   test("resolveContent resolves flattened edit calls even when metadata.files is present", () => {
-    const exec = storyTool(
+    const exec = labTool(
       "exec_nodiff",
       "execute",
       "completed",

@@ -34,6 +34,7 @@ import type { LocalProject } from "@/shell/state/layout"
 import { sessionTabTitle } from "./tab-title"
 import { sessionLabel, sessionTitle } from "@/session/title"
 import { createSessionExporter } from "@/session/commands/export-session"
+import { useSessionTitleRegenerator } from "@/session/commands/regenerate-title"
 import { SessionCopyMenu } from "@/session/session-copy-menu"
 import { SessionReadMenuItem } from "@/session/session-read-menu-item"
 import { RenameDialog } from "./project-session-row"
@@ -190,9 +191,7 @@ export function SidebarInbox() {
 
     const current = list.find((entry) => inbox.selected(entry))
 
-    const visibleArchived = state.archivedExpanded
-      ? archived
-      : archived.filter((entry) => entry.key === current?.key)
+    const visibleArchived = state.archivedExpanded ? archived : archived.filter((entry) => entry.key === current?.key)
 
     const shown = [...needs, ...recent, ...working, ...visibleArchived]
 
@@ -318,7 +317,7 @@ export function SidebarInbox() {
 
   // The store's own tab objects, so typing in a draft doesn't remount its row.
   const drafts = createMemo(() =>
-    tabs.store
+    tabs.visible
       .filter((tab): tab is DraftTab => {
         if (tab.type !== "draft") return false
 
@@ -922,9 +921,21 @@ export function InboxSessionMenuItems(props: {
 
   const exporter = createSessionExporter()
 
+  const titleRegenerator = useSessionTitleRegenerator()
+
+  const target = () => ({ server: props.server, sessionID: props.session.id })
+
   return (
     <>
-      <Menu.Item onSelect={props.onRename}>{language.t("common.rename")}</Menu.Item>
+      <Menu.Item disabled={titleRegenerator.regenerating(target())} onSelect={props.onRename}>
+        {language.t("common.rename")}
+      </Menu.Item>
+      <Menu.Item
+        disabled={!!props.session.parentID || titleRegenerator.regenerating(target())}
+        onSelect={() => titleRegenerator.regenerate({ ...target(), previousTitle: props.session.title })}
+      >
+        {language.t("common.regenerateTitle")}
+      </Menu.Item>
       <Menu.Item onSelect={props.onTogglePin}>
         {language.t(props.pinned ? "sidebar.recent.unpin" : "sidebar.recent.pin")}
       </Menu.Item>

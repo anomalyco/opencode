@@ -8,7 +8,6 @@ import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { AppNodeBuilder } from "../src/effect/app-node-builder"
 import { EnvironmentHost } from "../src/environment/host"
-import { EnvironmentUnavailable } from "../src/environment/unavailable"
 import { Location } from "../src/location"
 import { AbsolutePath } from "../src/schema"
 import { location } from "./fixture/location"
@@ -50,7 +49,9 @@ describe("typeFollowing", () => {
 describe("no execution plane", () => {
   it.effect("fails spawn with a typed location error", () =>
     Effect.gen(function* () {
-      const error = yield* EnvironmentUnavailable.spawner.spawn(ChildProcess.make("echo", ["hello"])).pipe(Effect.flip)
+      const error = yield* EnvironmentHost.unavailableSpawner
+        .spawn(ChildProcess.make("echo", ["hello"]))
+        .pipe(Effect.flip)
 
       expect(error._tag).toBe("PlatformError")
       expect(error.message).toContain("location has no execution plane")
@@ -70,7 +71,7 @@ describe("no execution plane", () => {
 
   it.effect("keeps bare host capability false even when ChildProcessSpawner is wrapped", () =>
     Effect.gen(function* () {
-      const wrapped = ChildProcessSpawner.make((command) => EnvironmentUnavailable.spawner.spawn(command))
+      const wrapped = ChildProcessSpawner.make((command) => EnvironmentHost.unavailableSpawner.spawn(command))
       const layer = AppNodeBuilder.build(Environment.node, [
         EnvironmentHost.node.replace(EnvironmentHost.unavailableLayer),
         CrossSpawnSpawner.node.replace(Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, wrapped)),

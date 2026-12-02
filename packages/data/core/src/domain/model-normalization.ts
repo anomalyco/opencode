@@ -35,6 +35,7 @@ export const FREE_MODELS = new Set(["gpt-5-nano", "grok-code", "big-pickle"])
 export const MODEL_NAME_MAX_LENGTH = 256
 export const MODEL_NAME_ALIASES: Record<string, string> = {
   beam: "beam-1.0-501b-a23b",
+  "beam-contributor": "beam-1.0-501b-a23b",
   "cat-jam": "beam-1.0-501b-a23b",
   "crouton-alpha": "muse-ember-1.0",
   "deepseek-flash": "deepseek-v4.1-flash",

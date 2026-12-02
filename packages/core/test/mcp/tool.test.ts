@@ -152,7 +152,7 @@ describe("MCP tools", () => {
           reason: "Search is disabled",
         }),
       )
-      expect((yield* run("return await tools.fixture.echo({})")).content).toEqual([text("Search is disabled")])
+      expect((yield* run("return await tools.fixture.echo({})")).content).toEqual([text("Error: Search is disabled\n    at <program>:1:14")])
       expect(yield* call("direct_echo")).toEqual({
         status: "error",
         error: { type: "permission.rejected", message: "Search is disabled" },

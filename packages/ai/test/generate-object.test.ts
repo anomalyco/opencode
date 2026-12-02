@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Schema, Stream } from "effect"
-import { ai, LLMEvent, Message } from "../src/effect.js"
+import { ai, StreamEvent, Message } from "../src/effect.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
 import { Auth } from "../src/route.js"
 import { compileRequest } from "../src/route/client.js"
@@ -215,7 +215,10 @@ describe("schema on ai.stream and ai.loop", () => {
     Effect.gen(function* () {
       const client = yield* TestLLM.Test
       yield* client.push(
-        TestLLM.complete({ reason: "length" }, LLMEvent.toolCall({ id: "call-1", name: "generate_object", input: {} })),
+        TestLLM.complete(
+          { reason: "length" },
+          StreamEvent.toolCall({ id: "call-1", name: "generate_object", input: {} }),
+        ),
       )
 
       const error = yield* ai.generate({ model, prompt: "Pick a city.", schema: City, maxTokens: 1 }).pipe(Effect.flip)
@@ -310,7 +313,7 @@ describe("schema on ai.stream and ai.loop", () => {
         yield* ai.loop({ model, prompt: "Pick a city.", tools: [echo], schema: City }).pipe(Stream.runCollect),
       )
 
-      expect(events.filter(LLMEvent.is.toolResult).map((event) => event.name)).toEqual(["echo"])
+      expect(events.filter((event) => event.type === "tool-result").map((event) => event.name)).toEqual(["echo"])
       expect(events.filter((event) => event.type === "finish").map((event) => event.object)).toEqual([
         { city: "Paris" },
       ])
@@ -323,8 +326,8 @@ describe("schema on ai.stream and ai.loop", () => {
       const client = yield* TestLLM.Test
       yield* client.push(
         TestLLM.toolCalls(
-          LLMEvent.toolCall({ id: "call-1", name: "echo", input: { value: "Paris" } }),
-          LLMEvent.toolCall({ id: "call-2", name: "generate_object", input: { city: "Paris" } }),
+          StreamEvent.toolCall({ id: "call-1", name: "echo", input: { value: "Paris" } }),
+          StreamEvent.toolCall({ id: "call-2", name: "generate_object", input: { city: "Paris" } }),
         ),
       )
 
@@ -332,7 +335,7 @@ describe("schema on ai.stream and ai.loop", () => {
         yield* ai.loop({ model, prompt: "Pick a city.", tools: [echo], schema: City }).pipe(Stream.runCollect),
       )
 
-      expect(events.some(LLMEvent.is.toolResult)).toBe(false)
+      expect(events.some((event) => event.type === "tool-result")).toBe(false)
       expect(events.filter((event) => event.type === "finish").map((event) => event.object)).toEqual([
         { city: "Paris" },
       ])

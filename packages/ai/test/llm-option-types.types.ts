@@ -6,10 +6,10 @@ import {
   type Finish,
   type LanguageModel,
   type LanguageModelProviderOptions,
-  type LLMClientService,
   type ProviderOptions,
   type RequestOptions,
 } from "../src/effect.js"
+import type { Service } from "../src/ai.js"
 import { AI } from "../src/index.js"
 import { OpenAIChat } from "../src/protocols.js"
 
@@ -35,13 +35,13 @@ ai.request({ model, prompt: "Hello", providerOptions: { mode: "fast" } })
 ai.request({ model, prompt: "Hello", providerOptions: { future: { option: true } } })
 
 const generated = ai.generate(ai.request({ model, prompt: "Hello" }))
-type GenerateRequirements = Assert<Equal<Requirements<typeof generated>, LLMClientService>>
+type GenerateRequirements = Assert<Equal<Requirements<typeof generated>, Service>>
 const streamed = ai.stream(ai.request({ model, prompt: "Hello" }))
-type StreamClientRequirements = Assert<Equal<StreamRequirements<typeof streamed>, LLMClientService>>
+type StreamClientRequirements = Assert<Equal<StreamRequirements<typeof streamed>, Service>>
 const generatedFromInput = ai.generate({ model, prompt: "Hello", providerOptions: { mode: "fast" } })
-type InputGenerateRequirements = Assert<Equal<Requirements<typeof generatedFromInput>, LLMClientService>>
+type InputGenerateRequirements = Assert<Equal<Requirements<typeof generatedFromInput>, Service>>
 const streamedFromInput = ai.stream({ model, prompt: "Hello", providerOptions: { mode: "thorough" } })
-type InputStreamRequirements = Assert<Equal<StreamRequirements<typeof streamedFromInput>, LLMClientService>>
+type InputStreamRequirements = Assert<Equal<StreamRequirements<typeof streamedFromInput>, Service>>
 
 ai.request({
   model,
@@ -61,7 +61,7 @@ const generatedObject = ai.generate({
   schema: Schema.Struct({ answer: Schema.String }),
   providerOptions: { mode: "thorough" },
 })
-type StructuredOutputRequirements = Assert<Equal<Requirements<typeof generatedObject>, LLMClientService>>
+type StructuredOutputRequirements = Assert<Equal<Requirements<typeof generatedObject>, Service>>
 type StructuredOutputValue = Assert<Equal<Success<typeof generatedObject>["object"], { readonly answer: string }>>
 type StructuredOutputMessage = Assert<Equal<Success<typeof generatedObject>["message"], AssistantMessage>>
 
@@ -70,7 +70,7 @@ const generatedDynamicObject = ai.generate({
   prompt: "Hello",
   schema: { type: "object" },
 })
-type GenerateDynamicObjectRequirements = Assert<Equal<Requirements<typeof generatedDynamicObject>, LLMClientService>>
+type GenerateDynamicObjectRequirements = Assert<Equal<Requirements<typeof generatedDynamicObject>, Service>>
 type GenerateDynamicObjectValue = Assert<Equal<Success<typeof generatedDynamicObject>["object"], unknown>>
 
 // @ts-expect-error Structured output keeps the selected model's provider options.

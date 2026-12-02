@@ -1,16 +1,17 @@
-import { Context, Effect, Layer } from "effect"
+import { Context, Effect, Layer, Stream } from "effect"
 import { DecisionClient } from "./decision-client.js"
 import { EmbeddingClient } from "./embedding-client.js"
 import { ImageClient } from "./image-client.js"
 import { MediaClient } from "./media-client.js"
-import { LLMClient } from "./route/client.js"
+import { textOperations, type StreamOptions, type TextOperations } from "./route/client.js"
 import { RequestExecutor } from "./route/executor.js"
+import type { AIError, StreamEvent, LLMRequest, TextResponse } from "./schema/index.js"
 import type { SpeechEvent, SpeechRequest, SpeechResponse } from "./speech.js"
 import type { TranscriptionEvent, TranscriptionRequest, TranscriptionResponse } from "./transcription.js"
 import { VideoClient } from "./video-client.js"
 
-/** Every media operation, grouped by modality. Text generation still runs through `LLMClient`. */
-export interface Interface {
+/** Every operation: text (`stream`, `generate`, `compact`) at the top, media grouped by modality. */
+export interface Interface extends TextOperations {
   readonly image: ImageClient.Interface
   readonly video: VideoClient.Interface
   readonly speech: MediaClient.Interface<SpeechRequest, SpeechEvent, SpeechResponse>
@@ -19,13 +20,16 @@ export interface Interface {
   readonly embedding: EmbeddingClient.Interface
 }
 
-export class Service extends Context.Service<Service, Interface>()("@opencode/AI") {}
+export class AIService extends Context.Service<AIService, Interface>()("@opencode/AI") {}
+export const Service = AIService
+export type Service = AIService
 
 export const layer: Layer.Layer<Service, never, RequestExecutor.Service> = Layer.effect(
   Service,
   Effect.gen(function* () {
     const executor = yield* RequestExecutor.Service
     return Service.of({
+      ...textOperations(executor),
       image: ImageClient.make(executor.execute),
       video: VideoClient.make(executor.execute),
       speech: MediaClient.operations<SpeechRequest, SpeechEvent, SpeechResponse>(executor.execute, {
@@ -53,13 +57,21 @@ export const layer: Layer.Layer<Service, never, RequestExecutor.Service> = Layer
   }),
 )
 
-/** `AI` and `LLMClient` over `executor`, which stays in the output so `asset.bytes()` and `Media.write` resolve. */
+/** `AI` over `executor`, which stays in the output so `asset.bytes()` and `Media.write` resolve. */
 export const layerWith = <E, R>(executor: Layer.Layer<RequestExecutor.Service, E, R>) =>
-  Layer.mergeAll(layer, LLMClient.layer).pipe(Layer.provideMerge(executor))
+  layer.pipe(Layer.provideMerge(executor))
 
 /** `layerWith(RequestExecutor.fetchLayer)`: the one layer most programs need. */
 export const fetchLayer = layerWith(RequestExecutor.fetchLayer)
 
 export type Services = Layer.Success<typeof fetchLayer>
+
+/** Stream a prepared `LLMRequest` through the `AI` service. */
+export const stream = (request: LLMRequest, options?: StreamOptions): Stream.Stream<StreamEvent, AIError, Service> =>
+  Stream.unwrap(Service.useSync((ai) => ai.stream(request, options)))
+
+/** Generate a prepared `LLMRequest` through the `AI` service. */
+export const generate = (request: LLMRequest, options?: StreamOptions): Effect.Effect<TextResponse, AIError, Service> =>
+  Service.use((ai) => ai.generate(request, options))
 
 export * as AI from "./ai.js"

@@ -1471,7 +1471,11 @@ test("/fork forks once while its request is pending, can retry a failure, and re
   const newest = dialog.getByRole("option", { name: /Second prompt/ })
   await expect(search).toBeFocused()
 
-  // Enter forks from the newest prompt; a second Enter while the fork runs sends nothing.
+  // "Full session" leads the list; the newest prompt sits right below it. A second Enter while the fork runs sends
+  // nothing.
+  await expect(dialog.getByRole("option").first()).toHaveText("Full session")
+  await search.press("ArrowDown")
+  await expect(newest).toHaveAttribute("data-active", "")
   await search.press("Enter")
   await expect(newest).toHaveAttribute("aria-busy", "true")
   await expect(dialog.getByRole("option", { name: /First prompt/ })).toBeDisabled()
@@ -1491,6 +1495,42 @@ test("/fork forks once while its request is pending, can retry a failure, and re
   await expect(dialog).toBeHidden()
   await expect(editor).toHaveText("Second prompt")
   expect(forks).toEqual(["msg_fork_second", "msg_fork_second"])
+})
+
+test("/fork's Full session copies the whole history and opens with an empty composer", async ({ page }) => {
+  const source = { id: "ses_fork_full", title: "Fork full" }
+  const forks: unknown[] = []
+
+  const { editor } = await openSession(page, {
+    name: "ComposerForkFull",
+    provider: NO_PROVIDER,
+    sessions: [source],
+    pageMessages: pageMessagesFrom({
+      [source.id]: [
+        { id: "msg_fork_full_first", type: "user", text: "First prompt", time: { created: T0 } },
+        { id: "msg_fork_full_second", type: "user", text: "Second prompt", time: { created: T0 + 1 } },
+      ],
+    }),
+    onFork: ({ body }) => {
+      forks.push(body.before)
+    },
+  })
+
+  await editor.fill("/fork")
+  await expect(page.locator('[data-suggestion-id="session.fork"]')).toHaveAttribute("data-active", "")
+  await editor.press("Enter")
+
+  const dialog = page.getByRole("dialog", { name: "Fork from message", exact: true })
+  const full = dialog.getByRole("option", { name: "Full session", exact: true })
+  await expect(full).toHaveAttribute("data-active", "")
+
+  // A bare Enter takes the first row, as in the TUI.
+  await dialog.getByRole("searchbox").press("Enter")
+
+  await expectPath(page, sessionHref(`${source.id}_fork`))
+  await expect(dialog).toBeHidden()
+  await expect(editor).toBeEmpty()
+  expect(forks).toEqual([undefined])
 })
 
 const followUp = "Add follow-up, / for commands, @ for context…"

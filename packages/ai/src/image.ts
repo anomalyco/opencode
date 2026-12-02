@@ -144,26 +144,18 @@ export const ImageFinishEvent = Schema.Struct({
   providerMetadata: Schema.optional(ProviderMetadata),
 }).annotate({ identifier: "Image.Event.Finish" })
 
-const imageEventTagged = Schema.Union([ProgressEvent, ImagePartialEvent, ImageOutputEvent, ImageFinishEvent]).pipe(
+export const ImageEvent = Schema.Union([ProgressEvent, ImagePartialEvent, ImageOutputEvent, ImageFinishEvent]).pipe(
   Schema.toTaggedUnion("type"),
 )
-export const ImageEvent = Object.assign(imageEventTagged, {
-  is: {
-    generationProgress: imageEventTagged.guards["generation-progress"],
-    imagePartial: imageEventTagged.guards["image-partial"],
-    image: imageEventTagged.guards.image,
-    finish: imageEventTagged.guards.finish,
-  },
-})
-export type ImageEvent = Schema.Schema.Type<typeof imageEventTagged>
+export type ImageEvent = Schema.Schema.Type<typeof ImageEvent>
 
 const collectResponse = (events: ReadonlyArray<ImageEvent>): Effect.Effect<ImageResponse> => {
-  const finish = events.find(ImageEvent.is.finish)
+  const finish = events.find((event) => event.type === "finish")
   // Every image protocol's `finish` emits the terminal event or fails, so a completed stream always has one.
   if (finish === undefined) return Effect.die(new Error("The image stream completed without a finish event"))
   return Effect.succeed(
     new ImageResponse({
-      images: events.filter(ImageEvent.is.image).map((event) => event.image),
+      images: events.filter((event) => event.type === "image").map((event) => event.image),
       usage: finish.usage,
       providerMetadata: finish.providerMetadata,
     }),

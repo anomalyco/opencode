@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, LLMEvent, Message } from "../../src/effect.js"
+import { ai, StreamEvent, Message } from "../../src/effect.js"
 import { Meta, OpenAI } from "../../src/providers.js"
 import { configure } from "../../src/providers/openai-compatible-responses.js"
 import { compileRequest } from "../../src/route/client.js"
@@ -101,7 +101,7 @@ for (const model of [
           ),
         )
         expect(response.finish.reason).toBe("length")
-        expect(response.events.filter(LLMEvent.is.textEnd)).toHaveLength(1)
+        expect(response.events.filter((event) => event.type === "text-end")).toHaveLength(1)
         const prepared = yield* compileRequest(
           ai.request({ model, messages: [response.message, Message.user("Continue")] }),
         )

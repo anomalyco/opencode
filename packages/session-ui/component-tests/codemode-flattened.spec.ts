@@ -1,7 +1,7 @@
-import { expect, story } from "../../stories/playwright/story"
+import { expect, test } from "../../lab/playwright/test"
 
-story.describe("New timeline flattened Code Mode", () => {
-  story(
+test.describe("New timeline flattened Code Mode", () => {
+  test(
     "with flattenCodeMode and full_codemode, flattens built-in scripts with file diff cards and no Execute header or Output row",
     async ({ mount }) => {
       const root = await mount("codemode-flattened-scenarios--scenarios", {
@@ -33,7 +33,7 @@ story.describe("New timeline flattened Code Mode", () => {
     },
   )
 
-  story("shows hover-only </> button on flattened rows that opens ExecuteDetails modal", async ({ mount }) => {
+  test("shows hover-only </> button on flattened rows that opens ExecuteDetails modal", async ({ mount }) => {
     const root = await mount("codemode-flattened-scenarios--scenarios")
     const origin = new URL(root.page().url()).origin
 
@@ -79,7 +79,7 @@ story.describe("New timeline flattened Code Mode", () => {
     await expect(timeline.locator('[data-slot="basic-tool-action"]')).toHaveCount(0)
   })
 
-  story("renders MCP namespace chips grouped in Compact and separate in Everything", async ({ mount }) => {
+  test("renders MCP namespace chips grouped in Compact and separate in Everything", async ({ mount }) => {
     const root = await mount("codemode-flattened-scenarios--scenarios")
     const origin = new URL(root.page().url()).origin
 
@@ -125,7 +125,7 @@ story.describe("New timeline flattened Code Mode", () => {
     await expect(card).toContainText("timeline-before.png")
   })
 
-  story("shows the complete count when a script trace is capped", async ({ mount }) => {
+  test("shows the complete count when a script trace is capped", async ({ mount }) => {
     const root = await mount("codemode-flattened-scenarios--scenarios")
     const page = root.page()
     const origin = new URL(page.url()).origin
@@ -141,7 +141,7 @@ story.describe("New timeline flattened Code Mode", () => {
     await expect(timeline.locator('[data-slot="codemode-repeat-badge"]')).toHaveCount(0)
   })
 
-  story(
+  test(
     "collapses polling loops with ×N badges and keeps pure JS & fan-out loops as Script rows",
     async ({ mount }) => {
       const root = await mount("codemode-flattened-scenarios--scenarios")
@@ -171,7 +171,7 @@ story.describe("New timeline flattened Code Mode", () => {
     },
   )
 
-  story(
+  test(
     "with full_codemode and flattenCodeMode off, draws each script as one flat Execute block, Output after its changes",
     async ({ mount }) => {
       const root = await mount("codemode-flattened-scenarios--scenarios")

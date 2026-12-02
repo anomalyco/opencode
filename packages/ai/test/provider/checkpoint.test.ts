@@ -1,6 +1,6 @@
 import { expect } from "bun:test"
 import { Effect, Stream } from "effect"
-import { ai, LLMClient } from "../../src/effect.js"
+import { AI, ai } from "../../src/effect.js"
 import { Azure, OpenAI } from "../../src/providers.js"
 import { testEffect } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
@@ -279,7 +279,7 @@ testEffect(dynamicResponse(() => Effect.die("Must reject before sending"))).effe
   "endpoint support does not grant trigger support, including for untyped callers",
   () =>
     Effect.gen(function* () {
-      const client = yield* LLMClient.Service
+      const client = yield* AI.Service
       const unsupported = ai.request({
         model: Azure.configure({ resourceName: "fixture" }).responses("fixture"),
         prompt: "Hello",

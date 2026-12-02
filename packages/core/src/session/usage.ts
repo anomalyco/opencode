@@ -19,8 +19,8 @@ export const tokens = (usage: Usage | undefined): TokenUsage.Info => ({
 })
 
 // Catalog pricing is the fallback for endpoints that don't report what they charged (`Usage.cost`).
-export function calculateCost(costs: Model.Info["cost"], usage: TokenUsage.Info) {
-  const context = usage.input + usage.cache.read + usage.cache.write
+export function calculateCost(costs: Model.Info["cost"], usage: TokenUsage.Info, contextTokens?: number) {
+  const context = contextTokens === undefined ? usage.input + usage.cache.read + usage.cache.write : safe(contextTokens)
   const tier = costs
     .filter((cost) => cost.tier?.type === "context" && context > cost.tier.size)
     .toSorted((a, b) => (b.tier?.size ?? 0) - (a.tier?.size ?? 0))[0]
@@ -38,15 +38,18 @@ export function calculateCost(costs: Model.Info["cost"], usage: TokenUsage.Info)
 export type Recorded = {
   readonly tokens: TokenUsage.Info
   readonly cost: Money.USD
+  readonly contextTokens?: number
 }
 
 export const record = (usage: Usage | undefined, costs: Model.Info["cost"]): Recorded => {
   const normalized = tokens(usage)
+  const contextTokens = usage?.contextTokens === undefined ? undefined : safe(usage.contextTokens)
   return {
     tokens: normalized,
     // What an endpoint says it charged beats the catalog, which can't see its peak pricing, subscriptions or routing.
     // A reported zero is authoritative.
-    cost: usage?.cost === undefined ? calculateCost(costs, normalized) : Money.USD.make(usage.cost),
+    cost: usage?.cost === undefined ? calculateCost(costs, normalized, contextTokens) : Money.USD.make(usage.cost),
+    ...(contextTokens === undefined ? {} : { contextTokens }),
   }
 }
 
