@@ -6,7 +6,7 @@ import type { ShellCreateBefore } from "@opencode/plugin/effect/shell"
 import { ID } from "@opencode/schema/shell"
 import type { Shell as ShellSchema } from "@opencode/schema/shell"
 import type { Tool } from "@opencode/schema/tool"
-import { Clock, Deferred, Effect, Fiber, Option, Schema, Stream, Struct } from "effect"
+import { Clock, Deferred, Effect, Exit, Fiber, Option, Schema, Stream, Struct } from "effect"
 import { Agent } from "../../agent.js"
 import { Bus } from "../../bus.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
@@ -434,12 +434,13 @@ export const Plugin = {
     // A durable Code Mode shell survives a script suspend: start spawns it, wait reconnects by shell ID on resume,
     // and cancel stops it only when the script is aborted for real, never when it is suspended.
     const durable = {
-      start: (input: typeof CodeModeInput.Type, context: Tool.Context) =>
-        Effect.gen(function* () {
+      start: (input: typeof CodeModeInput.Type, context: Tool.Context) => {
+        // Remembered as soon as the command exists: until start returns the ID, nothing else can stop it.
+        let created: ShellSchema.ID | undefined
+        return Effect.gen(function* () {
           const workingDirectory = yield* currentWorkingDirectory
           const cwd = input.workdir ?? workingDirectory.absolute
-          // Uninterruptible from spawning to returning the ID, so a real abort always has a shell to cancel.
-          return yield* Effect.uninterruptibleMask((restore) =>
+          const started = yield* Effect.uninterruptibleMask((restore) =>
             Effect.gen(function* () {
               const target = yield* restore(
                 access.resolve({
@@ -477,47 +478,59 @@ export const Plugin = {
                     yield* restore(prepare(invocation, context, { cwd, target }))
                   }),
               )
+              created = info.id
               yield* context.progress({ shellID: info.id })
               return { shellID: info.id }
             }),
           )
+          // An interrupt requested while the mask held is delivered only at an interruptible step: take one here,
+          // while the shell ID is still known, so the command does not outlive the call that spawned it.
+          yield* Effect.yieldNow
+          return started
         }).pipe(
+          // A start that fails or is interrupted after the spawn still stops its command.
+          Effect.onExit((exit) => {
+            if (created === undefined || Exit.isSuccess(exit)) return Effect.void
+            const id = created
+            return shell.stop(id, "killed").pipe(Effect.ignore)
+          }),
+          Effect.annotateSpans({ "gen_ai.tool.call.id": context.id }),
           Effect.mapError(toolFailure(`Unable to start shell command: ${input.command}`)),
           Effect.withSpan("ShellTool.durable.start"),
-        ),
-      wait: Effect.fn("ShellTool.durable.wait")(function* (data: Schema.Json, _context: Tool.Context) {
-        const found = Schema.decodeUnknownOption(DurableData)(data)
-        if (Option.isNone(found))
-          return yield* Effect.fail(new ToolFailure({ message: "The durable shell call has no shell ID." }))
-        const id = found.value.shellID
-        if (!Schema.is(ID)(id))
-          return yield* Effect.fail(
-            new ToolFailure({ message: `The durable shell call has an invalid shell ID: ${id}` }),
+        )
+      },
+      wait: (data: Schema.Json, context: Tool.Context) =>
+        Effect.gen(function* () {
+          const found = Schema.decodeUnknownOption(DurableData)(data)
+          if (Option.isNone(found))
+            return yield* Effect.fail(new ToolFailure({ message: "The durable shell call has no shell ID." }))
+          const id = found.value.shellID
+          if (!Schema.is(ID)(id))
+            return yield* Effect.fail(
+              new ToolFailure({ message: `The durable shell call has an invalid shell ID: ${id}` }),
+            )
+          const info = yield* shell.get(id).pipe(
+            Effect.catchTag("Shell.NotFoundError", () =>
+              Effect.fail(
+                new ToolFailure({
+                  message: `Shell command ${id} is no longer available. It may have been lost with the process daemon that ran it.`,
+                }),
+              ),
+            ),
           )
-        const info = yield* shell.get(id).pipe(
-          Effect.catchTag("Shell.NotFoundError", () =>
-            Effect.fail(
-              new ToolFailure({
-                message: `Shell command ${id} is no longer available. It may have been lost with the process daemon that ran it.`,
-              }),
+          // Waits for a command still running, and reads one that already exited while the script was suspended.
+          const output = yield* finished(shell, info).pipe(
+            Effect.catchTag("Shell.NotFoundError", () =>
+              Effect.fail(
+                new ToolFailure({ message: `Shell command ${id} ended and its output is no longer available.` }),
+              ),
             ),
-          ),
-        )
-        // Waits for a command still running, and reads one that already exited while the script was suspended.
-        const output = yield* finished(shell, info).pipe(
-          Effect.catchTag("Shell.NotFoundError", () =>
-            Effect.fail(
-              new ToolFailure({ message: `Shell command ${id} ended and its output is no longer available.` }),
-            ),
-          ),
-        )
-        return toolResult(output)
-      }),
+          )
+          return toolResult(output)
+        }).pipe(Effect.annotateSpans({ "gen_ai.tool.call.id": context.id }), Effect.withSpan("ShellTool.durable.wait")),
       cancel: Effect.fn("ShellTool.durable.cancel")(function* (data: Schema.Json) {
         const found = Schema.decodeUnknownOption(DurableData)(data)
         if (Option.isNone(found) || !Schema.is(ID)(found.value.shellID)) return
-        // A command survives the handoff to the next server, which takes it over through its recorded tool call.
-        if (shell.handoffPrepared()) return
         yield* shell.stop(found.value.shellID, "killed").pipe(Effect.ignore)
       }),
     }

@@ -545,9 +545,16 @@ export const check = (
             ? undefined
             : {
                 start: (name, tool, toolInput) =>
-                  durable.start(name, tool, toolInput, { ...input.context, codemode: true }),
+                  durable.start(name, tool, toolInput, { ...input.context, codemode: true }).pipe(
+                    Effect.provideService(Parent, input.context.id),
+                    Effect.mapError((error) => new ToolFailure({ message: toSessionError(error).message, error })),
+                  ),
                 wait: (name, tool, data) =>
-                  durable.wait(name, tool, data, { ...input.context, codemode: true }).pipe(Effect.map(resultValue)),
+                  durable.wait(name, tool, data, { ...input.context, codemode: true }).pipe(
+                    Effect.provideService(Parent, input.context.id),
+                    Effect.mapError((error) => new ToolFailure({ message: toSessionError(error).message, error })),
+                    Effect.map(resultValue),
+                  ),
                 cancel: (name, tool, data) => durable.cancel(name, tool, data, { ...input.context, codemode: true }),
               },
         hooks: {},

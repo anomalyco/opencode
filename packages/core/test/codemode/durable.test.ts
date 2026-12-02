@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { ToolFailure } from "@opencode/ai/effect"
 import { Tool } from "@opencode/codemode"
 import { CodeModeTool } from "@opencode/core/codemode/tool"
 import { Agent } from "@opencode/schema/agent"
@@ -78,6 +79,35 @@ describe("durable calls", () => {
     )
     expect(Exit.hasInterrupts(exit)).toBe(true)
     expect(cancelled).toEqual([{ value: 1 }])
+  })
+})
+
+describe("check", () => {
+  test("shows a durable start failure unwrapped", async () => {
+    const info = registration("failing", { codemode: { durable } })
+    const result = await Effect.runPromise(
+      CodeModeTool.check(
+        { tools: new Map([[info.name, info]]) },
+        {
+          code: "return await tools.failing({ value: 1 })",
+          mode: CodeModeTool.plain,
+          bindings: {},
+          limits: {},
+          context,
+          permission: allowAll,
+        },
+        () => Effect.die("The runtime runs tool calls through Run."),
+        {
+          start: () =>
+            Effect.fail(new ToolFailure({ message: "Unable to start the tool", error: new Error("the real reason") })),
+          wait: () => Effect.die("a failed start never waits"),
+          cancel: () => Effect.void,
+        },
+      ),
+    )
+    // Like create, check maps the start failure to the unwrapped error a program sees for a durable call.
+    expect(result.ok).toBe(false)
+    expect(result.ok ? "" : result.error.message).toContain("the real reason")
   })
 })
 
