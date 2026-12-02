@@ -161,7 +161,7 @@ export const make = Effect.fnUntraced(function* (input: {
   const interpret = (turn: Turn, output: ACPTranslate.Output) => {
     switch (output._tag) {
       case "StepUsage":
-        return turn.attached.reportUsage(output.tokens)
+        return turn.attached.reportUsage({ phase: "step", tokens: output.tokens })
       case "SessionUpdate":
         return ACPPermission.withCompletedDiffs(output.update, output.diff, turn.ctx.cwd).pipe(
           Effect.flatMap((update) => input.connection.sessionUpdate({ sessionId: turn.ctx.sessionID, update })),
@@ -362,9 +362,9 @@ export const make = Effect.fnUntraced(function* (input: {
   ) {
     if (Exit.isFailure(exit) && !Cause.hasInterrupts(exit.cause)) return yield* Effect.failCause(exit.cause)
     const terminal = Exit.isSuccess(exit) ? exit.value : "interrupted"
+    if (current.usage) yield* attached.reportUsage({ phase: "settle", tokens: current.usage.last })
     const failure = terminal === "interrupted" ? undefined : ACPTranslate.failure(current)
     if (failure) return yield* failure
-    if (current.usage) yield* attached.reportUsage(current.usage.last, true)
     const cancelledWhileSettling = Exit.isFailure(yield* Effect.exit(Effect.interruptible(Effect.void)))
     return ACPTranslate.response(current, attached.id, cancelledWhileSettling ? "interrupted" : terminal)
   })

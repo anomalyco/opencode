@@ -11,6 +11,7 @@ import {
   secondModel,
   startSession,
   startWire,
+  tokens,
   type Wire,
 } from "./wire-fixture"
 
@@ -150,6 +151,50 @@ describe("acp session lifecycle over the wire", () => {
     expect(
       acp.updates.flatMap(({ update }) => (update.sessionUpdate === "usage_update" ? [update] : [])),
     ).toMatchObject([{ used: 0, size: 100_000, cost: { amount: 0, currency: "USD" } }, restored, restored, restored])
+  })
+
+  test.each([
+    { state: "after completed compaction", messageID: undefined, latest: undefined, used: 0 },
+    { state: "during the next compaction", messageID: undefined, latest: tokens(5), used: 10 },
+    { state: "before a reverted user prompt", messageID: "msg_user", latest: tokens(5), used: 46 },
+    { state: "before a reverted assistant step", messageID: "msg_reverted", latest: tokens(5), used: 46 },
+    { state: "with a missing revert boundary", messageID: "msg_missing", latest: tokens(5), used: 0 },
+  ])("session/load reports $used tokens $state", async ({ messageID, latest, used }) => {
+    await using acp = await startWire()
+    const sessionId = "ses_history"
+    acp.server.sessions.set(sessionId, { ...makeSession(sessionId), revert: messageID ? { messageID } : undefined })
+    acp.server.messages.set(sessionId, [
+      assistantMessage("msg_kept", { tokens: tokens(23) }),
+      { id: "msg_user", type: "user", text: "Reverted prompt", time: { created: 2 } },
+      assistantMessage("msg_reverted", { tokens: tokens(45_000) }),
+      // Keep the pre-revert usage and boundary on an older page than the latest steps.
+      ...Array.from({ length: 20 }, (_, i) => assistantMessage(`msg_step_${i}`, { tokens: tokens(45_000) })),
+      {
+        id: "msg_compacted",
+        type: "compaction",
+        status: "completed",
+        reason: "auto",
+        summary: "Summary of earlier messages",
+        tokens: tokens(500),
+        time: { created: 3 },
+      },
+      assistantMessage("msg_latest", { tokens: latest }),
+      {
+        id: "msg_compacting",
+        type: "compaction",
+        status: "running",
+        reason: "manual",
+        summary: "",
+        time: { created: 4 },
+      },
+    ])
+    await acp.initialize()
+    await acp.request("session/load", { cwd: "/workspace", sessionId, mcpServers: [] })
+
+    expect(await acp.waitForUpdate((item) => item.update.sessionUpdate === "usage_update")).toMatchObject({
+      sessionId,
+      update: { used },
+    })
   })
 
   test("converts MCP configs and deduplicates registrations per session and config", async () => {
