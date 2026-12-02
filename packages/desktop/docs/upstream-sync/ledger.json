@@ -5,7 +5,7 @@
   "upstream_head": "85d9d7620e928131a94b6f6b6a8ad55f91f0e0c6",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "ca58db95bf",
+  "rune_desktop_head": "ca36d4511c",
   "post_1114_commit_count": 1114,
   "post_1114_in_ledger": 405,
   "post_1114_skipped": 709,
@@ -20,11 +20,11 @@
   "pre_1114_carryover_rows": 15,
   "total_ledger_rows": 426,
   "status_counts": {
-    "have it": 310,
+    "have it": 311,
     "not applicable": 111,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 3
+    "missing": 2
   },
   "rows": [
     {
@@ -10817,7 +10817,7 @@
       ],
       "summary": "Adds Title generation model selector and Reset control on Settings > Models backed by global config agents.title.model, with effort variant support and Settings search indexing.",
       "size": "M",
-      "status": "missing",
+      "status": "have it",
       "rune_files": [
         "features/settings/src/pages/models_title.rs",
         "features/settings/src/pages/models.rs",
@@ -10825,11 +10825,10 @@
         "features/settings/src/search/mod.rs",
         "crates/opencode-i18n/locales/official/en.json"
       ],
-      "status_evidence": "Open PR #2175 adds the Title generation model row, Reset button, grouped model/variant menu, config read/write jobs, Settings search entry, and i18n keys; awaiting CI and merge.",
+      "status_evidence": "PR #2175 (dev ca36d4511c) adds the Title generation model row, Reset button, grouped model/variant menu, config read/write jobs, Settings search entry, and i18n keys.",
       "depends_on": "none",
       "risks": "none",
-      "workstream": "UPSTREAM",
-      "open_pr_note": "open PR #2175"
+      "workstream": "UPSTREAM"
     },
     {
       "id": "UP-401",
