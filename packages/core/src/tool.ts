@@ -449,15 +449,23 @@ const layer = Layer.effect(
                     ? executeTool(found.registration, found.id, event.input, { ...ctx, codemode: true }, reachable)
                     : executeTool(codemode.tool, name, event.input, ctx, reachable)
                 const background = yield* CodeModeJob.Current
+                if (!background) return yield* run(context)
+                if (found) return yield* background(context, run)
                 // Decoded as the tool will and prepared before a job starts, so bad code fails on this call.
-                const call: Option.Option<CodeMode.Input & CodeModeJob.Options> = found
-                  ? Option.none()
-                  : Schema.decodeUnknownOption(codemode.tool.input)(event.input)
-                const startable =
-                  found !== undefined || Option.exists(call, (input) => CodeModeTool.prepare(input.code).ok)
-                return yield* background && startable
-                  ? background(context, run, Option.getOrUndefined(call))
-                  : run(context)
+                const call: Option.Option<CodeMode.Input & CodeModeJob.Options> = Schema.decodeUnknownOption(
+                  codemode.tool.input,
+                )(event.input)
+                if (Option.isNone(call) || !CodeModeTool.prepare(call.value.code).ok) return yield* run(context)
+                return yield* background(
+                  context,
+                  run,
+                  mode.full
+                    ? {
+                        ...(call.value.timeout === undefined ? {} : { timeout: call.value.timeout }),
+                        ...(call.value.background ? { background: true } : {}),
+                      }
+                    : undefined,
+                )
               }
               const tool = direct.get(name)
               if (tool) return yield* executeTool(tool, name, event.input, context, reachable)

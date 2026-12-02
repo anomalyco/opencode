@@ -149,7 +149,7 @@ const executionServices = (
   Effect.map(Effect.abortSignal, (signal) =>
     Context.merge(
       Context.merge((mode.full && services) || Context.empty(), api ?? Context.empty()),
-      agents ?? Context.make(CodeModeAgents.Service, CodeModeAgents.unavailable),
+      (mode.agents && agents) || Context.make(CodeModeAgents.Service, CodeModeAgents.unavailable),
     ).pipe(Context.add(CodeModeExecution.Service, { ...context, signal }), Context.add(Permission.Service, permission)),
   )
 

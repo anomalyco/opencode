@@ -1,6 +1,7 @@
 import type { AnyNode, BlockStatement, ModuleDeclaration, Pattern, Program, Statement } from "acorn"
 import { Result } from "effect"
-import { type Diagnostic, diagnostic } from "./codemode.js"
+import type { Diagnostic } from "./codemode.js"
+import { diagnostic } from "./diagnostic.js"
 import { formatLocation, moduleName, parseProgram } from "psychoscript/effect"
 
 /**

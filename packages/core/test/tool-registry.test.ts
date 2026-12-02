@@ -46,7 +46,6 @@ const registryLayer = AppNodeBuilder.build(LayerNode.group([Tool.node, PluginHoo
   Image.node.replace(imageStore),
 ])
 const it = testEffect(registryLayer.pipe(Layer.provide(Layer.succeed(Flag.Overrides, undefined))))
-const codeModeIt = testEffect(registryLayer.pipe(Layer.provide(Layer.succeed(Flag.Overrides, "full_codemode"))))
 const identity = {
   agent: Agent.ID.make("build"),
   messageID: SessionMessage.ID.make("msg_registry"),
@@ -104,7 +103,7 @@ describe("Code Mode path and Bun", () => {
     }),
   )
 
-  codeModeIt.effect("are available with full_codemode", () =>
+  it.effect("are available with full_codemode", () =>
     Effect.gen(function* () {
       expect(yield* types(true)).toEqual(["object", "object"])
     }),

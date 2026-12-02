@@ -1,4 +1,5 @@
 import { Cause, Context, Effect, Exit, Schema } from "effect"
+import { diagnostic } from "./diagnostic.js"
 import type { Extension } from "./extension.js"
 import { scanProgram, scanTools } from "./scan.js"
 import { hooked, type Services, type ToolDescription, ToolRuntime } from "./tool-runtime.js"
@@ -149,12 +150,6 @@ export const Diagnostic = Schema.Struct({
 })
 /** A normalized program diagnostic safe to return across an agent tool boundary. */
 export type Diagnostic = typeof Diagnostic.Type
-
-/** A language diagnostic as Code Mode's: a kind a host function made up with `Host.fail` becomes `ExecutionFailure`. */
-export const diagnostic = (error: Omit<Diagnostic, "kind"> & { readonly kind: string }): Diagnostic => ({
-  ...error,
-  kind: Schema.is(DiagnosticKind)(error.kind) ? error.kind : "ExecutionFailure",
-})
 
 const ToolCallSchema = Schema.Struct({ name: Schema.String })
 export const Success = Schema.Struct({
