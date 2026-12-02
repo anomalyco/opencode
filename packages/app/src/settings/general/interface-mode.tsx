@@ -39,6 +39,17 @@ export function InterfaceModeSetting() {
             gutter={6}
           />
         </SettingsRow>
+        <SettingsRow title={language.t("settings.general.row.tabGrouping.title")} description="">
+          <Select
+            data-action="settings-tab-grouping"
+            options={["none", "project", "server"] as const}
+            current={settings.appearance.tabGrouping()}
+            label={(value) => language.t(`settings.general.row.tabGrouping.${value}`)}
+            onSelect={(value) => value && settings.appearance.setTabGrouping(value)}
+            placement="bottom-end"
+            gutter={6}
+          />
+        </SettingsRow>
       </Show>
     </Show>
   )
@@ -99,7 +110,7 @@ function TabLayoutSetting() {
     >
       <fieldset data-component="interface-mode" data-action="settings-tab-layout">
         <legend class="sr-only">{language.t("settings.general.row.interfaceMode.title")}</legend>
-        <For each={modes}>
+        <For each={settings.general.newNavigation() ? modes.filter((mode) => mode.layout !== "inbox") : modes}>
           {(mode) => (
             <label
               data-slot="interface-mode-option"
@@ -126,7 +137,7 @@ function TabLayoutSetting() {
 }
 
 // A window that shows only its navigation: tabs across the top or down the side, or sessions grouped under headings.
-function ModeSketch(props: {
+export function ModeSketch(props: {
   slot: "interface-mode-sketch" | "navigation-mode-sketch"
   mode: "top" | "side" | "inbox" | "list"
 }) {
@@ -165,7 +176,7 @@ function ModeSketch(props: {
   )
 }
 
-function ModeCheck() {
+export function ModeCheck() {
   return (
     <span data-slot="mode-option-check" aria-hidden="true">
       <Icon name="check" size="small" />

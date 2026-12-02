@@ -1,5 +1,6 @@
 import { Effect, Schema } from "effect"
-import { DecisionClient, Service, type Execute } from "./decision-client.js"
+import { AI } from "./ai.js"
+import type { Execute } from "./decision-client.js"
 import { Media } from "./media.js"
 import { tryRequest } from "./media-model.js"
 import {
@@ -121,19 +122,19 @@ export const ScoreAnswer = Schema.Struct({
 export type ScoreAnswer = Schema.Schema.Type<typeof ScoreAnswer>
 
 /** Why a question has no answer; hosts may report reasons beyond these. */
-export type ErrorReason = OpenString<"refusal">
-export const ErrorReason: Schema.Codec<ErrorReason> = Schema.Union([Schema.Literal("refusal"), Schema.String])
+export type DecisionErrorReason = OpenString<"refusal">
+export const DecisionErrorReason: Schema.Codec<DecisionErrorReason> = Schema.Union([Schema.Literal("refusal"), Schema.String])
 
 /** This one question has no answer; the other answers still came back. */
-export const ErrorAnswer = Schema.Struct({
+export const DecisionErrorAnswer = Schema.Struct({
   name: Schema.String,
   type: Schema.Literal("error"),
-  reason: ErrorReason,
+  reason: DecisionErrorReason,
   message: Schema.optional(Schema.String),
 })
-export type ErrorAnswer = Schema.Schema.Type<typeof ErrorAnswer>
+export type DecisionErrorAnswer = Schema.Schema.Type<typeof DecisionErrorAnswer>
 
-export const DecisionAnswer = Schema.Union([PredicateAnswer, ChoiceAnswer, ScoreAnswer, ErrorAnswer]).pipe(
+export const DecisionAnswer = Schema.Union([PredicateAnswer, ChoiceAnswer, ScoreAnswer, DecisionErrorAnswer]).pipe(
   Schema.toTaggedUnion("type"),
 )
 export type DecisionAnswer = Schema.Schema.Type<typeof DecisionAnswer>
@@ -142,7 +143,7 @@ type ChoiceValueOf<Question> = Question extends { readonly choices: ReadonlyArra
   ? Value
   : never
 
-export type AnswerFor<Question extends DecisionQuestion> =
+export type DecisionAnswerFor<Question extends DecisionQuestion> =
   | (Question extends { readonly type: "predicate" }
       ? PredicateAnswer & { readonly name: Question["name"] }
       : Question extends { readonly type: "choice" }
@@ -157,11 +158,11 @@ export type AnswerFor<Question extends DecisionQuestion> =
             readonly confidence: number
           }
         : ScoreAnswer & { readonly name: Question["name"] })
-  | (ErrorAnswer & { readonly name: Question["name"] })
+  | (DecisionErrorAnswer & { readonly name: Question["name"] })
 
 /** One answer per question, in question order. */
-export type AnswersFor<Questions extends DecisionQuestions> = {
-  readonly [Index in keyof Questions]: AnswerFor<Questions[Index]>
+export type DecisionAnswersFor<Questions extends DecisionQuestions> = {
+  readonly [Index in keyof Questions]: DecisionAnswerFor<Questions[Index]>
 }
 
 // ---------------------------------------------------------------------------
@@ -200,7 +201,7 @@ export class DecisionModel<Options extends DecisionOptions = DecisionOptions> {
   readonly id: ModelID
   readonly provider: ProviderID
   readonly route: DecisionModelRoute<Options>
-  /** Deployment headers, timeouts and `http` overlays, below each request's own. */
+  /** Deployment `http` settings, below each request's own. */
   readonly transport?: TransportOptions
   readonly compatibility?: DecisionModelCompatibility
   /** Defaults under each request's `providerOptions`, such as options a provider package reads from its settings. */
@@ -292,7 +293,7 @@ export class DecisionResponse extends Schema.Class<DecisionResponse>("Decision.R
 }) {}
 
 export type DecisionResponseFor<Questions extends DecisionQuestions> = Omit<DecisionResponse, "answers"> & {
-  readonly answers: AnswersFor<Questions>
+  readonly answers: DecisionAnswersFor<Questions>
 }
 
 // ---------------------------------------------------------------------------
@@ -320,13 +321,13 @@ const decisionPart = (part: DecisionPartInput): DecisionPart => {
 
 export function generate<const Model extends DecisionModel, const Questions extends DecisionQuestions>(
   input: DecisionRequestInput<Model, Questions>,
-): Effect.Effect<DecisionResponseFor<Questions>, AIError, Service>
+): Effect.Effect<DecisionResponseFor<Questions>, AIError, AI.Service>
 export function generate(input: DecisionRequestInput) {
   return tryRequest(() => {
     const normalized = request(input)
     validate(normalized)
     return normalized
-  }).pipe(Effect.flatMap(DecisionClient.generate))
+  }).pipe(Effect.flatMap((request) => AI.Service.use((ai) => ai.decision.generate(request))))
 }
 
 export const Decision = {

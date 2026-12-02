@@ -1,9 +1,11 @@
-import { emptyInputJsonSchema, ToolFailure, type ToolDefinition } from "@opencode/ai/effect"
+import { ToolFailure, type ToolDefinition } from "@opencode/ai/effect"
+import { emptyInputJsonSchema } from "@opencode/ai/route"
 import { isRecord } from "@opencode/util/record"
 import { Tool } from "@opencode/schema/tool"
 import type { StandardJSONSchemaV1, StandardSchemaV1 } from "@standard-schema/spec"
 import { Effect, JsonPointer, JsonSchema, Result, Schema, SchemaIssue, SchemaRepresentation } from "effect"
 import { $ZodType, toJSONSchema } from "zod/v4/core"
+import { Permission } from "../permission.js"
 
 const formatEffectIssues = SchemaIssue.makeFormatterStandardSchemaV1()
 
@@ -46,18 +48,10 @@ export const execute = (tool: Tool.Info<any, any>, input: unknown, context: Tool
     // downstream and leave its call permanently unsettled, so the declared contract is
     // enforced here at the untrusted boundary. Declines tunnel through as defects and
     // interrupts are not errors; neither is touched.
-    const result = yield* tool.execute(decoded, context).pipe(
-      Effect.mapError((error: unknown) =>
-        error instanceof Tool.Error
-          ? error
-          : new Tool.Error({
-              message: error instanceof globalThis.Error ? error.message : String(error),
-            }),
-      ),
-    )
+    const result = yield* tool.execute(decoded, context).pipe(Effect.mapError(settleError))
     const outputSchema = overrides?.output ?? tool.output
     if (outputSchema === undefined) {
-      if ("output" in result) return yield* Effect.die("Tool result declared output without an output schema")
+      if ("output" in result) return yield* Effect.die(new Error("Tool result declared output without an output schema"))
       return {
         output: undefined,
         content: normalizeContent(result.content),
@@ -72,6 +66,37 @@ export const execute = (tool: Tool.Info<any, any>, input: unknown, context: Tool
       ...(result.metadata === undefined ? {} : { metadata: result.metadata }),
     }
   })
+
+const settleError = (error: unknown): Tool.Error => {
+  const settlement = findSettlement(error)
+  if (settlement) {
+    const message = settlementMessage(settlement)
+    if (error instanceof Tool.Error && error.message === message) return error
+    return new Tool.Error({
+      message,
+      error: settlement,
+      ...(error instanceof Tool.Error && error.metadata !== undefined ? { metadata: error.metadata } : {}),
+    })
+  }
+  if (error instanceof Tool.Error) return error
+  return new Tool.Error({ message: error instanceof globalThis.Error ? error.message : String(error) })
+}
+
+// Built-ins attach their permission failure to a curated Tool.Error. Find the typed settlement through those wrappers
+// so the leaf's generic message cannot replace the policy reason or the user's correction.
+const findSettlement = (error: unknown): Permission.Error | undefined => {
+  if (error instanceof Permission.BlockedError || error instanceof Permission.CorrectedError) return error
+  if (error instanceof Tool.Error) return findSettlement(error.error)
+}
+
+const settlementMessage = (error: Permission.Error) => {
+  switch (error._tag) {
+    case "Permission.BlockedError":
+      return error.message
+    case "Permission.CorrectedError":
+      return error.feedback
+  }
+}
 
 const decodeInput = (tool: Pick<Tool.Info, "name" | "options">, schema: Tool.ValueSchema<any>, value: unknown) =>
   Effect.gen(function* () {
@@ -166,16 +191,28 @@ const validateStandard = (
     }),
   )
 
+// Tool lists are rebuilt on every config change in every Location, so convert each schema once.
+const inputJsonSchemas = new WeakMap<object, JsonSchema.JsonSchema>()
+const outputJsonSchemas = new WeakMap<object, JsonSchema.JsonSchema>()
+
+const cached = (cache: WeakMap<object, JsonSchema.JsonSchema>, schema: object, make: () => JsonSchema.JsonSchema) => {
+  const hit = cache.get(schema)
+  if (hit) return hit
+  const value = make()
+  cache.set(schema, value)
+  return value
+}
+
 const inputJsonSchema = (schema: Tool.ValueSchema<any>): JsonSchema.JsonSchema => {
   if (schema === undefined || schema === null) return {}
-  if (isStandardSchema(schema)) return standardJsonSchema(schema, "input")
+  if (isStandardSchema(schema)) return cached(inputJsonSchemas, schema, () => standardJsonSchema(schema, "input"))
   if (!Schema.isSchema(schema)) return schema
-  return emptyInputJsonSchema(schema) ?? toJsonSchema(schema)
+  return cached(inputJsonSchemas, schema, () => emptyInputJsonSchema(schema) ?? toJsonSchema(schema))
 }
 
 const outputJsonSchema = (schema: Tool.ValueSchema<any>): JsonSchema.JsonSchema => {
-  if (isStandardSchema(schema)) return standardJsonSchema(schema, "output")
-  return Schema.isSchema(schema) ? toJsonSchema(schema) : schema
+  if (isStandardSchema(schema)) return cached(outputJsonSchemas, schema, () => standardJsonSchema(schema, "output"))
+  return Schema.isSchema(schema) ? cached(outputJsonSchemas, schema, () => toJsonSchema(schema)) : schema
 }
 
 const standardJsonSchema = (schema: StandardSchemaV1<any, any>, io: "input" | "output"): JsonSchema.JsonSchema => {

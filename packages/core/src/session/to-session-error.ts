@@ -1,12 +1,12 @@
-import { AIError, ToolFailure, type FinishReasonDetails } from "@opencode/ai/effect"
+import { AIError, ToolFailure } from "@opencode/ai/effect"
 import { Tool } from "@opencode/schema/tool"
 import { SessionError } from "@opencode/schema/session-error"
 import { PlatformError } from "effect"
 import { AppProcess } from "@opencode/util/process"
 import { Environment } from "../environment/index.js"
+import { EnvironmentPath } from "../environment/path.js"
 import { Machine } from "../machine/index.js"
 import { Machines } from "../machine/machines.js"
-import { MachinePath } from "../machine/path.js"
 import { Permission } from "../permission.js"
 import { Integration } from "../integration.js"
 import { AgentNotFoundError, StepFailedError } from "./error.js"
@@ -18,8 +18,7 @@ import { SessionRunnerModel } from "./runner/model.js"
 const tokenSharingMessages = {
   subscription_sharing_user_not_eligible:
     "ChatGPT token sharing isn't available for this account. Connect with an API key or choose another provider.",
-  subscription_sharing_usage_limit_exceeded:
-    "ChatGPT usage limit reached. Check ChatGPT Settings → Usage for details.",
+  subscription_sharing_usage_limit_exceeded: "ChatGPT usage limit reached. Check ChatGPT Settings → Usage for details.",
   subscription_sharing_workplace_individual_usage_limit_exceeded:
     "You've reached the usage limit your ChatGPT workspace admin set for you. Ask them to raise it in the OpenAI Admin Console.",
   subscription_sharing_usage_unavailable: "ChatGPT usage can't be checked right now. Try again later.",
@@ -111,13 +110,8 @@ export function toSessionError(cause: unknown): SessionError.Error {
   return { type: "unknown", message: cause instanceof Error ? cause.message : String(cause) }
 }
 
-export function contentFilterError(summary: string, reason: FinishReasonDetails): SessionError.Error {
-  return {
-    type: "provider.content-filter",
-    message: [reason.category === undefined ? summary : `${summary} (${reason.category})`, reason.explanation]
-      .filter(Boolean)
-      .join(": "),
-  }
+export function contentFilterError(summary: string, detail: string | undefined): SessionError.Error {
+  return { type: "provider.content-filter", message: detail ? `${summary}: ${detail}` : summary }
 }
 
 // OpenCode Console names what a refusing budget covers, in its envelope's metadata or, for Google clients, ErrorInfo.
@@ -167,7 +161,7 @@ const machineMessage = (error: unknown): string | undefined => {
   if (
     error instanceof Machines.NotFound ||
     error instanceof Workspace.NotFound ||
-    error instanceof MachinePath.NotAbsolute
+    error instanceof EnvironmentPath.NotAbsolute
   )
     return error.message
   if (

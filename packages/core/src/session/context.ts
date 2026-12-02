@@ -5,6 +5,7 @@ import { Permission } from "../permission.js"
 import { Context, Effect, Layer } from "effect"
 import { Agent } from "../agent.js"
 import type { SessionRequestKind } from "@opencode/plugin/effect/session"
+import { CodeModeAgents } from "../codemode/agents.js"
 import { CodeModeApi } from "../codemode/api.js"
 import { CodeModeInstructions } from "../codemode/instructions.js"
 import { CodeModeTool } from "../codemode/tool.js"
@@ -111,6 +112,7 @@ const layer = Layer.effect(
     const registry = yield* Tool.Service
     const services = yield* CodeModeTool.services
     const api = yield* CodeModeApi.Service
+    const agentRunner = yield* CodeModeAgents.Service
     const websearch = yield* WebSearch.Service
 
     const resolveModel = (
@@ -166,28 +168,30 @@ const layer = Layer.effect(
       if (!agent.info) return yield* new AgentNotFoundError({ sessionID: session.id, agent: session.agent ?? agent.id })
       // Session permissions narrow discovery the same way they narrow the tool snapshot.
       const policy = Permission.Policy.fromRules(agent.info.permissions, session.permissions ?? [])
-      const [selected, hasWebSearch, fullCodeMode, opencodeApi] = yield* Effect.all(
+      const [selected, hasWebSearch, fullCodeMode, opencodeApi, codeModeAgents] = yield* Effect.all(
         [
           models.select(session, model.available).pipe(Effect.orElseSucceed(() => undefined)),
           websearch.available(),
           flags.enabled("full_codemode"),
           flags.enabled("opencode_api"),
+          flags.enabled("codemode_agents"),
         ],
         { concurrency: "unbounded" },
       )
       const fallbackRef = session.model ?? agent.info.model
       const policyModel = selected?.info ?? (fallbackRef && Model.Info.default(fallbackRef.providerID, fallbackRef.id))
+      const mode = { full: fullCodeMode && Tool.codeModeAvailable(policy), agents: codeModeAgents }
       const tools = yield* registry.snapshot(policy, {
+        mode,
         services,
-        api: Context.make(CodeModeApi.Service, opencodeApi ? api : CodeModeApi.disabled).pipe(
-          Context.add(Location.Service, location),
-        ),
+        // `opencode://` reaches this server's own API, which a confined workspace environment must not.
+        api: Context.make(
+          CodeModeApi.Service,
+          environment.id === Environment.localID ? (opencodeApi ? api : CodeModeApi.disabled) : CodeModeApi.unavailable,
+        ).pipe(Context.add(Location.Service, location)),
+        agents: Context.make(CodeModeAgents.Service, agentRunner),
         // An agent that can't run `execute` (such as explore) keeps every tool direct, so give it the flag-off policy.
-        tools: modelTools({
-          model: policyModel,
-          websearch: hasWebSearch,
-          fullCodeMode: fullCodeMode && Tool.codeModeAvailable(policy),
-        }),
+        tools: modelTools({ model: policyModel, websearch: hasWebSearch, fullCodeMode: mode.full }),
       })
       const cwd = yield* sessionCwd.current(session.id)
       const loaded = yield* Effect.all(
@@ -211,6 +215,10 @@ const layer = Layer.effect(
         // the date and environment, which vary by day and directory.
         instructions: Instructions.combine([
           CodeModeInstructions.make(tools.codeModeCatalog),
+          CodeModeAgents.instructions(
+            codeModeAgents && tools.codeModeCatalog !== undefined,
+            !Permission.Policy.isActionDenied(policy, "subagent"),
+          ),
           loaded.mcp,
           loaded.references,
           loaded.skills,
@@ -268,6 +276,7 @@ export const node = makeLocationNode({
   layer,
   deps: [
     Agent.node,
+    CodeModeAgents.node,
     CodeModeApi.node,
     Model.node,
     Database.node,

@@ -438,3 +438,56 @@ test("coalesces overlapping refreshes for one session and keeps a queued one", a
   await Promise.resolve()
   expect(calls).toEqual(["ses_a", "ses_a"])
 })
+
+test("projects external session.archived and session.unarchived onto unloaded cached sessions", () => {
+  const setup = setupDesktop(async () => Response.json({ data: session }))
+  const cachedA = { ...session, id: "ses_a", time: { created: 1, updated: 10 } }
+  const cachedB = { ...session, id: "ses_b", time: { created: 2, updated: 20 } }
+  const cachedC = { ...session, id: "ses_c", time: { created: 3, updated: 30 } }
+
+  try {
+    // Rapid parallel archive events for sessions that were never loaded into store.session.info.
+    setup.emit("session.archived", 100, { sessionID: cachedA.id })
+    setup.emit("session.archived", 101, { sessionID: cachedB.id })
+
+    const afterArchive = setup.data.session.apply([cachedA, cachedB, cachedC])
+
+    expect(afterArchive.map((item) => [item.id, item.time.archived])).toEqual([
+      ["ses_a", 100],
+      ["ses_b", 101],
+      ["ses_c", undefined],
+    ])
+
+    expect(
+      mergeRecentSessions("server", [cachedA, cachedB, cachedC], setup.data.session.known(), (rows) =>
+        setup.data.session.apply(rows, { reloads: true }),
+      ).map((entry) => entry.session.id),
+    ).toEqual(["ses_c"])
+
+    // Unarchiving clears the archived marker on a stale archived snapshot without loading the session first.
+    setup.emit("session.unarchived", 150, { sessionID: cachedA.id })
+
+    const afterUnarchive = setup.data.session.apply([
+      { ...cachedA, time: { created: 1, updated: 100, archived: 100 } },
+      { ...cachedB, time: { created: 2, updated: 101, archived: 101 } },
+    ])
+
+    expect(afterUnarchive.map((item) => [item.id, item.time.archived])).toEqual([
+      ["ses_a", undefined],
+      ["ses_b", 101],
+    ])
+
+    // A strictly newer server snapshot (e.g. after reconnect) wins over an older live override.
+    const refetched = setup.data.session.apply([
+      { ...cachedA, time: { created: 1, updated: 200, archived: 200 } },
+      { ...cachedB, time: { created: 2, updated: 200, archived: undefined } },
+    ])
+
+    expect(refetched.map((item) => [item.id, item.time.archived])).toEqual([
+      ["ses_a", 200],
+      ["ses_b", undefined],
+    ])
+  } finally {
+    setup.dispose()
+  }
+})

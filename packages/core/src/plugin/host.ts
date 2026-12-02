@@ -6,12 +6,11 @@ import { EventManifest } from "@opencode/schema/event-manifest"
 import type { Event } from "@opencode/schema/event"
 import { ServerConfig } from "@opencode/schema/mcp"
 import { App } from "../app.js"
-import { Effect, Schema, Stream } from "effect"
+import { Clock, Effect, Schema, Stream } from "effect"
 import { Agent } from "../agent.js"
 import { Artifact } from "../artifact.js"
 import { AISDK } from "../aisdk.js"
 import { Automation } from "../automation.js"
-import { AutomationCode } from "../automation/code.js"
 import { Command } from "../command.js"
 import { Credential } from "../credential.js"
 import { Environment } from "../environment/index.js"
@@ -27,6 +26,8 @@ import { Session } from "../session.js"
 import { InstructionEntry } from "../session/instruction-entry.js"
 import { PersistentPty } from "../persistent-pty.js"
 import { Provider } from "../provider.js"
+import { PushList } from "../push/list.js"
+import { PushSender } from "../push/sender.js"
 import { Reference } from "../reference.js"
 import { Rpc } from "../rpc.js"
 import { AbsolutePath, type DeepMutable } from "../schema.js"
@@ -38,10 +39,9 @@ import { WebSearch } from "../websearch.js"
 import { Worktree } from "../worktree.js"
 import { WorktreeStrategies } from "../worktree/strategies.js"
 import { Generate } from "../generate.js"
-import { Instance } from "../instance/service.js"
 import { Permission } from "../permission.js"
 import { PluginHooks } from "./hooks.js"
-import type { Interface } from "./service.js"
+import type { Interface } from "../plugin.js"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 
 const mutable = <T>(value: T) => value as DeepMutable<T>
@@ -54,12 +54,11 @@ const isRpcType = (type: string): type is RpcEvent["type"] => type.startsWith("r
 const isRpcEvent = (event: Event.Payload): event is RpcEvent => isRpcType(event.type)
 const isPublicEvent = (event: Event.Payload): event is EventManifest.ServerEvent | RpcEvent =>
   EventManifest.isServer(event) || isRpcEvent(event)
-export const make = Effect.fn("PluginHost.make")(function* (plugin: Interface, pluginID: string) {
+export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interface, "list">, pluginID: string) {
   const app = yield* App.Service
   const agents = yield* Agent.Service
   const artifacts = yield* Artifact.Service
   const automations = yield* Automation.Service
-  const instances = yield* Instance.Service
   const aisdk = yield* AISDK.Service
   const providers = yield* Provider.Service
   const models = yield* Model.Service
@@ -80,13 +79,15 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Interface, p
   const generateText = (input: Generate.TextInput) => generate.text(input).pipe(Effect.map((text) => ({ text })))
   const permission = yield* Permission.Service
   const hooks = yield* PluginHooks.Service
+  const pushList = yield* PushList.Service
+  const pushSender = yield* PushSender.Service
   const sessions = yield* Session.Service
   const instructionEntries = yield* InstructionEntry.Service
   const persistentPty = yield* PersistentPty.Service
   const locations = yield* LocationServiceMap.Service
   const worktrees = yield* Worktree.Service
   const worktreeStrategies = yield* WorktreeStrategies.Service
-  const currentWorktreeStrategies = environment.hostsServer ? worktreeStrategies : undefined
+  const currentWorktreeStrategies = environment.local ? worktreeStrategies : undefined
   const locationInfo = (current: Location.Interface = location) =>
     new Location.Info({
       directory: current.directory,
@@ -327,19 +328,43 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Interface, p
       automation: {
         // A plugin has no UI listener to answer an interactive ask, so asks settle unattended, as they do over HTTP.
         // A JavaScript plugin can pass any shape, so validate it against the type-side schema before storing it.
-        // Its own registry may be waiting on this setup, so creates that need permissions are refused there until it
-        // finishes activating. The instance's selector can serve its own Sessions while booting. Other registries still
-        // have to finish activating.
         create: (input) =>
           Schema.decodeUnknownEffect(Schema.toType(Automation.CreateInput))(input).pipe(
             Effect.mapError((error) => new Automation.InvalidError({ reason: error.message })),
             Effect.flatMap((decoded) => automations.create(decoded)),
             Effect.provideService(Permission.Unattended, []),
-            Effect.provideService(AutomationCode.FromPlugin, plugin),
-            Effect.provideService(Instance.Service, instances),
           ),
         list: (input) => automations.list(input),
         delete: (input) => automations.remove(input.automationID),
+      },
+      push: {
+        hook: (name, callback) => hooks.register("push", name, callback),
+        send: Effect.fn(function* (input) {
+          const session = yield* sessions.get(input.sessionID)
+          if (!(yield* pushList.hasDevices())) return
+          const notification = {
+            id: input.id,
+            type: "plugin" as const,
+            sessionID: session.id,
+            directory: session.location.directory,
+            time: yield* Clock.currentTimeMillis,
+            title: input.title ?? (session.title || "OpenCode"),
+            body: input.body,
+            data: {},
+            attention: input.attention ?? false,
+          }
+          const event = yield* hooks.trigger("push", "send", { ...notification, skip: false })
+          if (event.skip) return
+          // Only these fields are the hook's to change, as for OpenCode's own notifications.
+          yield* pushSender.send({
+            ...notification,
+            title: event.title,
+            body: event.body,
+            attention: event.attention,
+            data: event.data,
+          })
+        }),
+        clear: (ids) => Clock.currentTimeMillis.pipe(Effect.flatMap((time) => pushSender.clear(ids, time))),
       },
     },
     generate: {
@@ -622,6 +647,8 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Interface, p
           yield* sessions.setMetadata({ sessionID: input.sessionID, metadata: input.metadata })
         if (input.permissions !== undefined)
           yield* sessions.setPermissions({ sessionID: input.sessionID, permissions: input.permissions })
+        if (input.archived !== undefined)
+          yield* (input.archived ? sessions.archive : sessions.unarchive)(input.sessionID)
       }),
       move: sessions.move,
       synthetic: sessions.synthetic,
@@ -660,7 +687,6 @@ export const requirements = LayerNode.group([
   Artifact.node,
   AISDK.node,
   Automation.node,
-  Instance.node,
   Provider.node,
   Model.node,
   Command.node,
@@ -685,6 +711,8 @@ export const requirements = LayerNode.group([
   InstructionEntry.node,
   PersistentPty.node,
   LocationServiceMap.node,
+  PushList.node,
+  PushSender.node,
 ])
 
 export function storage(kv: KV.Interface, pluginID: string): Plugin.Context["storage"] {

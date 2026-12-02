@@ -18,15 +18,15 @@ thread_local! {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Carrier {
     Linked,
-    #[cfg(luau)]
-    Luau,
+    #[cfg(script)]
+    Script,
 }
 
 fn carriers() -> Vec<Carrier> {
     vec![
         Carrier::Linked,
-        #[cfg(luau)]
-        Carrier::Luau,
+        #[cfg(script)]
+        Carrier::Script,
     ]
 }
 
@@ -67,13 +67,13 @@ fn open(carrier: Carrier) -> Harness {
     let h = support::mount(80, 24, Deps { route: Route::Home, ..support::deps(Arc::new(support::empty())) });
     let definition = match carrier {
         Carrier::Linked => abi::Plugin { id: ID, setup: probe }.into(),
-        #[cfg(luau)]
-        Carrier::Luau => {
-            let sources = opencode_plugin::luau::Sources::from_files([
+        #[cfg(script)]
+        Carrier::Script => {
+            let sources = opencode_plugin::script::Sources::from_files([
                 ("plugin.toml", "id = \"test.focus\""),
-                ("init.luau", LUAU),
+                ("init.ts", SCRIPT),
             ]);
-            opencode_plugin::luau::define(&sources, None).unwrap().0
+            opencode_plugin::script::define(&sources, None).unwrap().0
         }
     };
     opencode_tui::plugins::host::add(&h.tui, definition);
@@ -124,27 +124,27 @@ fn page(wide: bool, show: bool) -> v2::Node {
     v2::Node::column(nodes)
 }
 
-#[cfg(luau)]
-const LUAU: &str = r#"local plugin = require("@opencode/plugin")
-local show = false
-local function text(text) return { type = "text", spans = { { text = text } } } end
-return plugin.define(function(setup)
-    setup:command({ name = "pf.later", scope = { route = "pf" } }, function(host) host:focus("later") end)
-    setup:command({ name = "pf.show", scope = { route = "pf" } }, function(host)
-        show = true
-        host:focus("now")
-    end)
-    setup:surface({ name = "pf", place = { type = "route", name = "pf" }, mounts = true }, function(view)
-        local wide = (view.input.width or 0) >= 100
-        return view:memo("page", `{wide} {show}`, function()
-            local children = { text(if wide then "focus page, wide page" else "focus page") }
-            if wide then table.insert(children, { type = "input", id = "later" }) end
-            if show then
-                table.insert(children, text("field shown"))
-                table.insert(children, { type = "input", id = "now" })
-            end
-            return { type = "box", children = children }
-        end)
-    end)
-end)
+#[cfg(script)]
+const SCRIPT: &str = r#"import { define } from "opencode:plugin"
+let show = false
+const text = (text: string) => ({ type: "text", spans: [{ text }] })
+export default define((setup) => {
+  setup.command({ name: "pf.later", scope: { route: "pf" } }, (host) => host.focus("later"))
+  setup.command({ name: "pf.show", scope: { route: "pf" } }, (host) => {
+    show = true
+    host.focus("now")
+  })
+  setup.surface({ name: "pf", place: { type: "route", name: "pf" }, mounts: true }, (view) => {
+    const wide = (view.input.width ?? 0) >= 100
+    return view.memo("page", wide + " " + show, () => {
+      const children: unknown[] = [text(wide ? "focus page, wide page" : "focus page")]
+      if (wide) children.push({ type: "input", id: "later" })
+      if (show) {
+        children.push(text("field shown"))
+        children.push({ type: "input", id: "now" })
+      }
+      return { type: "box", children }
+    })
+  })
+})
 "#;

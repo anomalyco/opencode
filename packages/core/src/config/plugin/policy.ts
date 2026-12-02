@@ -20,6 +20,7 @@ export const Plugin = define({
     const credentials = yield* Credential.Service
     const websearch = yield* WebSearch.Service
     const bus = yield* Bus.Service
+    const options = yield* Permission.evaluateOptions
     const reload = State.batch(
       Effect.all([ctx.provider.reload(), ctx.mcp.reload(), ctx.skill.reload(), websearch.reload()], {
         discard: true,
@@ -104,7 +105,11 @@ export const Plugin = define({
             statements.findLast(
               (policy) =>
                 policy.action === "tool.use" &&
-                Wildcard.match(`${event.action}:${resource}`, policy.resource, Permission.ignoresCase(event.action)),
+                Wildcard.match(
+                  `${event.action}:${resource}`,
+                  policy.resource,
+                  Permission.ignoresCase(event.action, resource, options),
+                ),
             ),
           )
           .find((policy) => policy?.effect === "deny")

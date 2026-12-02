@@ -1,11 +1,15 @@
 export * as Permission from "./permission.js"
 
 import { makeLocationNode } from "@opencode/util/effect/app-node"
-import { Context, Deferred, Effect, Layer, Schema, Scope } from "effect"
+import { isRecord } from "@opencode/util/record"
+import path from "node:path"
+import { Context, Deferred, Effect, Layer, Option, Schema, Scope } from "effect"
 import { Permission } from "@opencode/schema/permission"
 import type { Tool } from "@opencode/schema/tool"
 import { Bus } from "./bus.js"
+import { Environment } from "./environment/index.js"
 import { Location } from "./location.js"
+import { Machines } from "./machine/machines.js"
 import { Agent } from "./agent.js"
 import { SessionErrors } from "./session/error.js"
 import { SessionSchema } from "./session/schema.js"
@@ -92,7 +96,31 @@ export class NotFoundError extends Schema.TaggedError<NotFoundError>()("Permissi
 
 export type Error = BlockedError | CorrectedError
 
-export { ignoresCase, pathActions } from "./permission/policy.js"
+export { type EvaluateOptions, ignoresCase, pathActions } from "./permission/policy.js"
+
+/** Path case-sensitivity options for the enclosing Location and any paired machines. */
+export const evaluateOptions = Effect.gen(function* () {
+  const environment = Option.getOrUndefined(yield* Effect.serviceOption(Environment.Service))
+  const location = Option.getOrUndefined(yield* Effect.serviceOption(Location.Service))
+  const machines = Option.getOrUndefined(yield* Effect.serviceOption(Machines.Service))
+  const isServerLocation =
+    (!environment || environment.id === Environment.localID) && location?.workspaceID === undefined
+  const caseInsensitive =
+    environment && !environment.local
+      ? environment.path === path.win32
+      : location?.workspaceID !== undefined
+        ? false
+        : undefined
+  const machineCaseInsensitive =
+    isServerLocation && machines
+      ? (machine: string) => machines.caseInsensitive(Environment.ID.make(machine))
+      : undefined
+  if (caseInsensitive === undefined && machineCaseInsensitive === undefined) return undefined
+  return {
+    ...(caseInsensitive !== undefined ? { caseInsensitive } : {}),
+    ...(machineCaseInsensitive ? { machineCaseInsensitive } : {}),
+  } satisfies PermissionPolicy.EvaluateOptions
+})
 
 /**
  * What "Allow always" saves for a web URL: its site, so approving one page doesn't allow every URL. Rules match the URL
@@ -114,10 +142,6 @@ export function evaluate(action: string, resource: string, ...rulesets: Permissi
 /** True when every resource for `action` is denied; trailing narrow denies preserve a blanket deny while any `allow` or `ask` keeps the action reachable. */
 export function isActionDenied(action: string, ...rulesets: Permission.Ruleset[]): boolean {
   return PermissionPolicy.isActionDenied(PermissionPolicy.fromRules(...rulesets), action)
-}
-
-export function merge(...rulesets: Permission.Ruleset[]): Permission.Ruleset {
-  return rulesets.flat()
 }
 
 export interface Interface {
@@ -156,6 +180,7 @@ const layer = Layer.effect(
     const sessions = yield* SessionStore.Service
     const saved = yield* PermissionSaved.Service
     const hooks = yield* PluginHooks.Service
+    const options = yield* evaluateOptions
     const pending = new Map<ID, Pending>()
     const parents = new Map<string, Tool.CallID>()
     let closed = false
@@ -196,7 +221,8 @@ const layer = Layer.effect(
 
     const nested: Interface["nested"] = (call, parent) =>
       Effect.acquireRelease(
-        Effect.sync(() => void parents.set(call, parent)),
+        // A call nested in a nested call shows on the row the outer one shows on.
+        Effect.sync(() => void parents.set(call, parents.get(parent) ?? parent)),
         () => Effect.sync(() => void parents.delete(call)),
       )
 
@@ -207,10 +233,10 @@ const layer = Layer.effect(
 
     const evaluateInput = Effect.fnUntraced(function* (input: AssertInput) {
       const base = yield* configured(input.sessionID, input.agent)
-      if (PermissionPolicy.evaluateAll(base, input.action, input.resources) === "deny")
+      if (PermissionPolicy.evaluateAll(base, input.action, input.resources, options) === "deny")
         return { effect: "deny" as const, policy: base }
       const effective = PermissionPolicy.fallback(base, yield* savedPolicy())
-      const effect = PermissionPolicy.evaluateAll(effective, input.action, input.resources)
+      const effect = PermissionPolicy.evaluateAll(effective, input.action, input.resources, options)
       const event = yield* hooks.trigger("permission", "evaluate", {
         sessionID: input.sessionID,
         agent: input.agent,
@@ -229,7 +255,7 @@ const layer = Layer.effect(
         effect === "ask" ? PermissionPolicy.override(effective, unattended) : PermissionPolicy.fromRules(unattended)
       if (
         (effect === "ask" || input.resources.length > 0) &&
-        PermissionPolicy.evaluateAll(settled, input.action, input.resources) === "allow"
+        PermissionPolicy.evaluateAll(settled, input.action, input.resources, options) === "allow"
       )
         return { effect: "allow" as const, policy: effective }
       return {
@@ -239,6 +265,17 @@ const layer = Layer.effect(
       }
     })
 
+    const blocked = (
+      input: AssertInput,
+      result: { readonly policy: PermissionPolicy.Policy; readonly message?: string },
+    ) =>
+      new BlockedError({
+        rules: PermissionPolicy.relevant(result.policy, input.action),
+        permission: input.action,
+        resources: input.resources,
+        reason: result.message,
+      })
+
     function request(input: AssertInput, message?: string): Request {
       return {
         id: input.id ?? ID.create(),
@@ -246,11 +283,7 @@ const layer = Layer.effect(
         action: input.action,
         resources: input.resources,
         save: input.save,
-        // Tools copy optional inputs straight into metadata; undefined values are not JSON and would
-        // fail the HttpApi response encoder when clients list pending requests.
-        metadata:
-          input.metadata &&
-          Object.fromEntries(Object.entries(input.metadata).filter(([, value]) => value !== undefined)),
+        metadata: input.metadata && withoutUndefined(input.metadata),
         source: row(input.source),
         message,
       }
@@ -289,14 +322,7 @@ const layer = Layer.effect(
         const result = yield* evaluateInput(input)
         return yield* Effect.uninterruptibleMask((restore) =>
           Effect.gen(function* () {
-            if (result.effect === "deny") {
-              return yield* new BlockedError({
-                rules: PermissionPolicy.relevant(result.policy, input.action),
-                permission: input.action,
-                resources: input.resources,
-                reason: result.message,
-              })
-            }
+            if (result.effect === "deny") return yield* blocked(input, result)
             if (result.effect === "allow") return
             const item = yield* create(request(input, result.message), input.agent)
             return yield* restore(Deferred.await(item.deferred)).pipe(
@@ -320,12 +346,7 @@ const layer = Layer.effect(
     const assertNotDenied = Effect.fn("Permission.assertNotDenied")(function* (input: AssertInput) {
       const result = yield* evaluateInput(input)
       if (result.effect !== "deny") return
-      return yield* new BlockedError({
-        rules: PermissionPolicy.relevant(result.policy, input.action),
-        permission: input.action,
-        resources: input.resources,
-        reason: result.message,
-      })
+      return yield* blocked(input, result)
     })
 
     const allows = Effect.fn("Permission.allows")(function* (input: AssertInput) {
@@ -412,8 +433,27 @@ const layer = Layer.effect(
   }),
 )
 
+// Tools copy optional inputs straight into metadata, nested objects included; undefined values are not JSON
+// and would fail the HttpApi response encoder when clients list pending requests.
+function withoutUndefined(record: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(record)
+      .filter(([, value]) => value !== undefined)
+      .map(([key, value]) => [key, isRecord(value) ? withoutUndefined(value) : value]),
+  )
+}
+
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Bus.node, Location.node, Agent.node, SessionStore.node, PermissionSaved.node, PluginHooks.node],
+  deps: [
+    Bus.node,
+    Environment.node,
+    Location.node,
+    Machines.node,
+    Agent.node,
+    SessionStore.node,
+    PermissionSaved.node,
+    PluginHooks.node,
+  ],
 })

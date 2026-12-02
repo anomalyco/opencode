@@ -1,8 +1,8 @@
 import { Effect, Fiber, Layer, Ref } from "effect"
 import * as TestClock from "effect/testing/TestClock"
 import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
-import { LLMClient, RequestExecutor } from "../../src/route.js"
-import type { Service as LLMClientService } from "../../src/route/client.js"
+import { AI } from "../../src/effect.js"
+import { RequestExecutor } from "../../src/route.js"
 import type { Service as RequestExecutorService } from "../../src/route/executor.js"
 
 export type HandlerInput = {
@@ -64,7 +64,7 @@ export const handlerLayer = (handler: Handler): Layer.Layer<HttpClient.HttpClien
     ),
   )
 
-export type RuntimeEnv = RequestExecutorService | LLMClientService
+export type RuntimeEnv = RequestExecutorService | AI.Service
 
 export interface SystemError extends Error {
   readonly code: string
@@ -74,8 +74,7 @@ export const systemError = (code: string, message: string): SystemError => Objec
 
 export const runtimeLayer = (layer: Layer.Layer<HttpClient.HttpClient>): Layer.Layer<RuntimeEnv> => {
   const requestExecutorLayer = RequestExecutor.layer.pipe(Layer.provide(layer))
-  const llmClientLayer = LLMClient.layer.pipe(Layer.provide(requestExecutorLayer))
-  return Layer.mergeAll(requestExecutorLayer, llmClientLayer)
+  return Layer.mergeAll(requestExecutorLayer, AI.layer.pipe(Layer.provide(requestExecutorLayer)))
 }
 
 const SSE_HEADERS = { "content-type": "text/event-stream" } as const

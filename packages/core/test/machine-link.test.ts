@@ -5,6 +5,7 @@ import path from "node:path"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Environment } from "@opencode/core/environment/index"
+import { Frames } from "@opencode/core/machine/frames"
 import { Identity } from "@opencode/core/machine/identity"
 import { Join } from "@opencode/core/machine/join"
 import { Link } from "@opencode/core/machine/link"
@@ -12,7 +13,9 @@ import { Machines } from "@opencode/core/machine/machines"
 import { Noise } from "@opencode/core/machine/noise"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
-import { Cause, Effect, Exit, Fiber, Option, Queue, Result, type Scope } from "effect"
+import { Machine } from "@opencode/core/machine/index"
+import { FromWorker, ToWorker } from "@opencode/core/machine/wire"
+import { Cause, Effect, Exit, Fiber, Option, Queue, Result, Schema, type Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
@@ -154,7 +157,7 @@ it.effect("enrols an invited machine and carries transport messages both ways", 
       expect(accepted.machine).toBe(id)
       expect(dialed.machine).toBe("gpu")
       expect(yield* machines.identify(worker.publicKey)).toBe(id)
-      expect((yield* machines.list()).map((machine) => machine.paired)).toEqual([true])
+      expect((yield* machines.list()).map((machine) => machine.status.type)).toEqual(["offline"])
       // The Rust worker relies on these: messages 1 and 3 by the worker, message 2 by the home.
       expect(link.sent.byWorker.map((message) => message.length)).toEqual([32, 193])
       expect(link.sent.byHome[0]).toHaveLength(192)
@@ -491,4 +494,123 @@ it.effect("stays interrupted when its caller interrupts it, on either side", () 
       }
     }),
   ),
+)
+
+it.effect("refuses an invalid welcome label in Link.dial, matching Rust opencode-worker", () =>
+  Effect.gen(function* () {
+    const homeKey = Identity.fromSeed(new Uint8Array(randomBytes(32)))
+    const workerKey = newWorker()
+    for (const invalidWelcome of ["wrk_Upper", "local", "a"]) {
+      const toHome = yield* Queue.unbounded<Uint8Array, Cause.Done>()
+      const toWorker = yield* Queue.unbounded<Uint8Array, Cause.Done>()
+      const dialing = yield* Effect.forkChild(
+        Link.dial(
+          {
+            send: (message) => Queue.offer(toHome, message).pipe(Effect.asVoid),
+            receive: Queue.take(toWorker).pipe(Effect.mapError(() => new Link.Closed())),
+          },
+          { home: homeKey.publicKey, identity: workerKey },
+        ),
+        { startImmediately: true },
+      )
+      const local = Noise.generateKeyPair()
+      const noise = ok(Noise.handshake({ initiator: false, prologue: text("opencode-link-v1"), static: local }))
+      ok(noise.read(yield* Queue.take(toHome)))
+      const sig = homeKey.sign(
+        new Uint8Array([...text("opencode-link-v1/home:"), ...local.publicKey, ...(noise.hash ?? [])]),
+      )
+      yield* Queue.offer(toWorker, ok(noise.write(new Uint8Array([...homeKey.publicKey, ...sig]))))
+      ok(noise.read(yield* Queue.take(toHome)))
+      const ciphers = Frames.rekeying(ok(noise.split()), 2 ** 20)
+      yield* Queue.offer(toWorker, ok(ciphers.send.encrypt(text(invalidWelcome))))
+      expect(yield* Fiber.join(dialing).pipe(Effect.flip)).toEqual(new Link.Refused())
+    }
+  }),
+)
+
+it.live(
+  "resume carries a link on from its saved state across rekeys, and saves nothing while a message is half across",
+  () =>
+    Effect.gen(function* () {
+      const prologue = text("resume")
+      const home = ok(Noise.handshake({ initiator: false, prologue, static: Noise.generateKeyPair() }))
+      const worker = ok(Noise.handshake({ initiator: true, prologue, static: Noise.generateKeyPair() }))
+      ok(home.read(ok(worker.write(new Uint8Array(0)))))
+      ok(worker.read(ok(home.write(new Uint8Array(0)))))
+      ok(home.read(ok(worker.write(new Uint8Array(0)))))
+      const homeTransport = ok(home.split())
+      const homeCiphers = Frames.rekeying(homeTransport, 2)
+      const peer = Frames.rekeying(ok(worker.split()), 2)
+      // Three messages before the snapshot, so the home's send nonce is 3, one past a rekey.
+      for (const index of [0, 1, 2])
+        expect(ok(peer.receive.decrypt(ok(homeCiphers.send.encrypt(text(`m${index}`)))))).toEqual(text(`m${index}`))
+
+      const inbound = yield* Queue.unbounded<Uint8Array, Cause.Done>()
+      const outbound = yield* Queue.unbounded<Uint8Array, Cause.Done>()
+      const saved = yield* Queue.unbounded<Link.Resumable | undefined>()
+      const resumed = yield* Link.resume(
+        {
+          send: (message) => Queue.offer(outbound, message).pipe(Effect.asVoid),
+          receive: Queue.take(inbound).pipe(Effect.mapError(() => new Link.Closed())),
+        },
+        {
+          machine: Environment.ID.make("gpu"),
+          hello: {
+            type: "hello",
+            protocol: 3,
+            os: "linux",
+            arch: "x64",
+            home: "/home/worker",
+            instance: Machine.Instance.make("one"),
+            processes: [],
+          },
+          transport: ok(homeTransport.snapshot()),
+        },
+        { rekeyInterval: 2 },
+        { persist: (state) => void Queue.offerUnsafe(saved, state) },
+      )
+      expect((yield* Queue.take(saved))?.transport.send.nonce).toBe(3n)
+
+      // A message of two frames from the worker: nothing is resumable between them.
+      const id = Machine.ProcessID.make("p")
+      const message = Schema.encodeSync(Schema.fromJsonString(FromWorker))({
+        type: "output",
+        id,
+        stream: "stdout",
+        offset: 0,
+        data: new Uint8Array(70_000),
+      })
+      const frames: Uint8Array[] = []
+      yield* Frames.write(
+        { send: (frame) => Effect.sync(() => void frames.push(frame)), receive: Effect.never },
+        peer.send,
+        text(message),
+      )
+      expect(frames).toHaveLength(2)
+      const first = yield* Effect.forkChild(Stream.runHead(resumed.connection.messages), { startImmediately: true })
+      yield* Queue.offer(inbound, frames[0])
+      expect(yield* Queue.take(saved)).toBeUndefined()
+      yield* Queue.offer(inbound, frames[1])
+      expect(yield* Fiber.join(first)).toEqual(Option.some(expect.objectContaining({ type: "output", id })))
+      expect((yield* Queue.take(saved))?.transport.receive.nonce).toBe(2n)
+
+      // Home to worker after the resume, a rekey after every second message: the worker decrypts every one.
+      for (const _ of [0, 1, 2]) resumed.connection.send({ type: "release", id })
+      const decode = Schema.decodeUnknownSync(Schema.fromJsonString(ToWorker))
+      const received = yield* Effect.forEach([0, 1, 2], () =>
+        Effect.map(Queue.take(outbound), (sealed) => {
+          const frame = ok(peer.receive.decrypt(sealed))
+          return decode(new TextDecoder().decode(frame.subarray(1)))
+        }),
+      )
+      expect(received).toEqual([0, 1, 2].map(() => ({ type: "release", id })))
+      const sends = yield* Effect.forEach([0, 1, 2], () => Queue.take(saved))
+      expect(sends.map((state) => state?.transport.send.nonce)).toEqual([4n, 5n, 6n])
+
+      // A frame that fails to decrypt ends the link, and leaves nothing to resume.
+      const rest = yield* Effect.forkChild(Stream.runDrain(resumed.connection.messages), { startImmediately: true })
+      yield* Queue.offer(inbound, new Uint8Array(32))
+      expect(yield* Queue.take(saved)).toBeUndefined()
+      yield* Fiber.join(rest)
+    }).pipe(Effect.scoped),
 )
