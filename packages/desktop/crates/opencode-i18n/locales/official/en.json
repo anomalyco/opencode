@@ -321,6 +321,7 @@
   "dialog.directory.search.placeholder": "Search folders or enter ~/path…",
   "dialog.fork.description": "Choose a message to fork from",
   "dialog.fork.empty": "No messages to fork from",
+  "dialog.fork.full": "Full session",
   "dialog.fork.search.empty": "No messages found",
   "dialog.jump.description": "Choose a message to jump to",
   "dialog.jump.empty": "No sent prompts yet",

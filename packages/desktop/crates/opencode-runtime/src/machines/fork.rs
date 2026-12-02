@@ -1,7 +1,8 @@
-//! One fork at a time, after Desktop's `session/fork-machine.ts`: a fork from the `/fork` picker
-//! (`Dialog`) keeps the picker open and still until the forked session opens, then closes it; one
-//! from the timeline's "Fork from here" (`Inline`) can fork again once it opens. Each fork has its
-//! attempt and a 30 s bound (`FORK_TIMEOUT_MS`); moving to another session cancels it.
+//! One fork at a time, after Desktop's `session/fork-machine.ts` (`opencode#67731`): a fork from
+//! the `/fork` picker (`Dialog`) keeps the picker open and still until the forked session opens,
+//! then closes it; one from the timeline's "Fork from here" (`Inline`) can fork again once it
+//! opens. Each fork has its attempt and a 30 s bound (`FORK_TIMEOUT_MS`); moving to another
+//! session cancels it.
 
 use rune::machine::{Attempt, Effects, Seq};
 
@@ -15,11 +16,43 @@ pub enum Surface {
     Inline,
 }
 
+/// What a fork keeps: the whole history, or the history strictly before one of its prompts
+/// (`SessionForkTarget`, `packages/app/src/session/fork-machine.ts`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    Full,
+    Before(String),
+}
+
+/// A fork's target with what its composer gets back: nothing for the whole history, the prompt
+/// for a prompt's fork (`SessionForkBoundary`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Boundary<D = SavedDraft> {
+    Full,
+    Before { message: String, draft: D },
+}
+
+impl<D> Boundary<D> {
+    pub fn target(&self) -> Target {
+        match self {
+            Boundary::Full => Target::Full,
+            Boundary::Before { message, .. } => Target::Before(message.clone()),
+        }
+    }
+
+    pub fn before_message(&self) -> Option<&str> {
+        match self {
+            Boundary::Full => None,
+            Boundary::Before { message, .. } => Some(message.as_str()),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum State<D = SavedDraft> {
     #[default]
     Idle,
-    Forking { attempt: Attempt, surface: Surface, session: String, message: String, draft: D, due: f64 },
+    Forking { attempt: Attempt, surface: Surface, session: String, boundary: Boundary<D>, due: f64 },
 }
 
 #[derive(Clone, Debug)]
@@ -35,7 +68,7 @@ impl<D> Default for Fork<D> {
 }
 
 pub enum Event<D = SavedDraft> {
-    Requested { surface: Surface, session: String, message: String, draft: D, now: f64 },
+    Requested { surface: Surface, session: String, boundary: Boundary<D>, now: f64 },
     Succeeded { attempt: Attempt, forked: String },
     Failed { attempt: Attempt, why: String },
     Due { now: f64 },
@@ -45,18 +78,19 @@ pub enum Event<D = SavedDraft> {
 
 #[derive(Debug, PartialEq)]
 pub enum Effect<D = SavedDraft> {
-    Start { attempt: Attempt, session: String, message: String },
-    /// Open the forked session with the prompt it was forked before in its composer.
-    Open { forked: String, draft: D },
+    /// Start `POST /api/session/:id/fork`; `before: None` copies the full history.
+    Start { attempt: Attempt, session: String, before: Option<String> },
+    /// Open the forked session, restoring `draft` when forked before a prompt (empty for full fork).
+    Open { forked: String, draft: Option<D> },
     CloseDialog,
     Fail { why: String },
 }
 
 impl<D> Fork<D> {
-    /// The prompt being forked from, which the picker shows as pending.
-    pub fn pending(&self) -> Option<&str> {
+    /// The target being forked from, which the picker shows as pending.
+    pub fn pending(&self) -> Option<Target> {
         match &self.state {
-            State::Forking { message, .. } => Some(message),
+            State::Forking { boundary, .. } => Some(boundary.target()),
             State::Idle => None,
         }
     }
@@ -65,13 +99,24 @@ impl<D> Fork<D> {
 impl<D: Clone> Fork<D> {
     pub fn step(&mut self, event: Event<D>) -> Effects<Effect<D>> {
         match (&self.state, event) {
-            (State::Idle, Event::Requested { surface, session, message, draft, now }) => {
+            (State::Idle, Event::Requested { surface, session, boundary, now }) => {
                 let attempt = self.seq.next();
-                self.state = State::Forking { attempt, surface, session: session.clone(), message: message.clone(), draft, due: now + TIMEOUT_SECS };
-                Effects::one(Effect::Start { attempt, session, message })
+                let before = boundary.before_message().map(str::to_owned);
+                self.state = State::Forking {
+                    attempt,
+                    surface,
+                    session: session.clone(),
+                    boundary,
+                    due: now + TIMEOUT_SECS,
+                };
+                Effects::one(Effect::Start { attempt, session, before })
             }
-            (State::Forking { attempt, surface, draft, .. }, Event::Succeeded { attempt: a, forked }) if *attempt == a => {
-                let (surface, draft) = (*surface, draft.clone());
+            (State::Forking { attempt, surface, boundary, .. }, Event::Succeeded { attempt: a, forked }) if *attempt == a => {
+                let surface = *surface;
+                let draft = match boundary {
+                    Boundary::Full => None,
+                    Boundary::Before { draft, .. } => Some(draft.clone()),
+                };
                 self.state = State::Idle;
                 let open = Effect::Open { forked, draft };
                 if surface == Surface::Dialog { Effects::two(open, Effect::CloseDialog) } else { Effects::one(open) }

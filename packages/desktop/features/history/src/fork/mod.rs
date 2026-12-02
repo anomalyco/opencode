@@ -24,10 +24,30 @@ use session_view::scroller::{Bar, scroller};
 use session_view::style::{INSTANT, UI, activity_ring_sized, field};
 
 use crate::rewind::{SavedDraft, draft_from_message_with};
-use machine::{Effect, Event, Surface};
+use machine::{Boundary, Effect, Event, Surface, Target};
 
 /// Overlay stack identifier for the `"Fork from message"` dialog (`opencode_kernel::OverlayStack`).
 pub const FORK_OVERLAY_ID: &str = "dialog.fork";
+
+/// Row key for the `"Full session"` option above the prompts (`FULL_SESSION_KEY`,
+/// `packages/app/src/session/commands/fork-dialog.tsx:32`, `opencode#67731`): message IDs start
+/// with `msg_`, so this key never collides with one.
+pub const FULL_SESSION_KEY: &str = "full";
+
+fn target_key(target: &Target) -> &str {
+    match target {
+        Target::Full => FULL_SESSION_KEY,
+        Target::Before(id) => id.as_str(),
+    }
+}
+
+fn target_from_key(key: &str) -> Target {
+    if key == FULL_SESSION_KEY {
+        Target::Full
+    } else {
+        Target::Before(key.to_owned())
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct ForkableMessage {
@@ -69,8 +89,8 @@ fn slow_at(due: f64) -> f64 {
 }
 
 impl ForkState {
-    /// The prompt a fork is on its way from: the picker holds still and shows it pending.
-    pub fn pending(&self) -> Option<&str> {
+    /// The target a fork is on its way from: the picker holds still and shows it pending.
+    pub fn pending(&self) -> Option<Target> {
         self.machine.pending()
     }
 
@@ -191,27 +211,39 @@ pub fn can_fork_session(host: &dyn ForkHost) -> bool {
 /// message's prompt back into its composer (`useSessionFork`). One fork at a time: another
 /// press waits for it. False when none started.
 pub fn fork_from(host: &mut dyn ForkHost, session: &str, message_id: &str, tx: &mut Tx) -> bool {
+    fork_target(host, session, Target::Before(message_id.to_owned()), tx)
+}
+
+/// Forks `session` whole (`Target::Full`) or before one of its prompts (`Target::Before`),
+/// matching `createSessionForkController` (`packages/app/src/session/fork.ts`, `opencode#67731`).
+pub fn fork_target(host: &mut dyn ForkHost, session: &str, target: Target, tx: &mut Tx) -> bool {
     if !is_root_session(host, session) {
         return false;
     }
-    let Some(body) = host.transcript(session).and_then(|t| {
-        t.messages.iter().find_map(|m| match m {
-            Message::User { id, text } if id == message_id => Some(text.clone()),
-            _ => None,
-        })
-    }) else {
-        return false;
-    };
-    let draft = {
-        let h: &dyn ForkHost = host;
-        draft_from_message_with(message_id, &body, |sid| h.mention_title(sid), |val| h.resolve_skill_id(val).map(str::to_owned))
+    let boundary = match target {
+        Target::Full => Boundary::Full,
+        Target::Before(message_id) => {
+            let Some(body) = host.transcript(session).and_then(|t| {
+                t.messages.iter().find_map(|m| match m {
+                    Message::User { id, text } if *id == message_id => Some(text.clone()),
+                    _ => None,
+                })
+            }) else {
+                return false;
+            };
+            let draft = {
+                let h: &dyn ForkHost = host;
+                draft_from_message_with(&message_id, &body, |sid| h.mention_title(sid), |val| h.resolve_skill_id(val).map(str::to_owned))
+            };
+            Boundary::Before { message: message_id, draft }
+        }
     };
     let surface = match host.fork().modal {
         ForkModal::Open { .. } => Surface::Dialog,
         ForkModal::Closed => Surface::Inline,
     };
     let now = host.clock();
-    let event = Event::Requested { surface, session: session.to_owned(), message: message_id.to_owned(), draft, now };
+    let event = Event::Requested { surface, session: session.to_owned(), boundary, now };
     step_fork(host, event, tx)
 }
 
@@ -221,18 +253,18 @@ fn step_fork(host: &mut dyn ForkHost, event: Event, tx: &mut Tx) -> bool {
     let changed = !effects.is_empty();
     for effect in effects {
         match effect {
-            Effect::Start { attempt, session, message } => {
+            Effect::Start { attempt, session, before } => {
                 if let ForkModal::Open { slow, .. } = &mut host.fork_mut().modal {
                     *slow = false;
                 }
                 // The fixture and the storybook fork at once, as a server would.
                 if host.is_simulated() {
-                    let forked = create_fixture_fork(host, &session, &message);
+                    let forked = create_fixture_fork(host, &session, before.as_deref());
                     step_fork(host, Event::Succeeded { attempt, forked }, tx);
                     continue;
                 }
                 let ticket = Ticket { kind: TicketKind::Fork, session: session.clone(), attempt: attempt.0 };
-                let write = Write::Fork { session, before: Some(message) };
+                let write = Write::Fork { session, before };
                 if !host.send_write(Write::Tracked { ticket, write: Box::new(write) }) {
                     let why = host.status_text().to_owned();
                     step_fork(host, Event::Failed { attempt, why }, tx);
@@ -240,7 +272,9 @@ fn step_fork(host: &mut dyn ForkHost, event: Event, tx: &mut Tx) -> bool {
             }
             Effect::Open { forked, draft } => {
                 host.open_session(&forked, tx);
-                host.apply_draft(&forked, draft);
+                if let Some(draft) = draft {
+                    host.apply_draft(&forked, draft);
+                }
             }
             Effect::CloseDialog => close(host, false),
             Effect::Fail { why } => {
@@ -252,7 +286,7 @@ fn step_fork(host: &mut dyn ForkHost, event: Event, tx: &mut Tx) -> bool {
     changed
 }
 
-fn create_fixture_fork(host: &mut dyn ForkHost, session: &str, before_message: &str) -> String {
+fn create_fixture_fork(host: &mut dyn ForkHost, session: &str, before_message: Option<&str>) -> String {
     let made = {
         let f = host.fork_mut();
         f.made += 1;
@@ -286,10 +320,11 @@ fn create_fixture_fork(host: &mut dyn ForkHost, session: &str, before_message: &
             ..Default::default()
         },
     };
+    let revert = host.session(session).and_then(|i| i.revert.as_deref());
     let copied: Vec<Message> = host
         .transcript(session)
         .map(|t| {
-            let end = t.visible_len(Some(before_message));
+            let end = t.visible_len(before_message.or(revert));
             t.messages[..end]
                 .iter()
                 .filter(|m| !matches!(m, Message::Assistant(a) if a.completed.is_none()))
@@ -315,7 +350,7 @@ pub fn open(host: &mut dyn ForkHost, tx: &mut Tx) -> bool {
     let shell_restore = host.before_fork_open();
     let restore_composer = if was_open { prev_restore } else { shell_restore };
     let return_focus = tx.focused().map(str::to_owned);
-    let first = messages(host).first().map(|m| m.id.clone());
+    let first = options(host).first().map(|m| m.id.clone());
     let now = host.clock();
     let slow = match &host.fork().machine.state {
         machine::State::Forking { session, due, .. } if host.is_session_open(session) => now + 1e-9 >= slow_at(*due),
@@ -375,10 +410,27 @@ pub fn messages(host: &dyn ForkHost) -> Vec<ForkableMessage> {
     out
 }
 
-/// Filtered messages matching `fork.search`.
+/// `"Full session"` above the prompts, newest first, so a bare Enter forks the whole session
+/// (`packages/app/src/session/commands/fork-dialog.tsx:99-110`, `opencode#67731`).
+pub fn options(host: &dyn ForkHost) -> Vec<ForkableMessage> {
+    let msgs = messages(host);
+    if msgs.is_empty() {
+        return msgs;
+    }
+    let mut out = Vec::with_capacity(msgs.len() + 1);
+    out.push(ForkableMessage {
+        id: FULL_SESSION_KEY.to_owned(),
+        text: opencode_i18n::t!("dialog.fork.full").to_owned(),
+        time: String::new(),
+    });
+    out.extend(msgs);
+    out
+}
+
+/// Filtered fork options matching `fork.search`.
 pub fn filtered(host: &dyn ForkHost) -> Vec<ForkableMessage> {
     let q = host.fork().search.text.trim();
-    let all = messages(host);
+    let all = options(host);
     if q.is_empty() {
         return all;
     }
@@ -434,8 +486,8 @@ pub fn key(host: &mut dyn ForkHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
             .or_else(|| list.first())
             .map(|m| m.id.clone());
-            if let Some(mid) = chosen {
-                fork_from(host, &session, &mid, tx);
+            if let Some(chosen_key) = chosen {
+                fork_target(host, &session, target_from_key(&chosen_key), tx);
             }
             true
         }
@@ -551,9 +603,9 @@ fn on_row_hover(host: &mut dyn ForkHost, id: &str, inside: bool, tx: &mut Tx) {
     set_modal_active(host, inside.then(|| id.to_owned()));
 }
 
-fn on_row_press(host: &mut dyn ForkHost, sid: &str, mid: &str, tx: &mut Tx) {
+fn on_row_press(host: &mut dyn ForkHost, sid: &str, key: &str, tx: &mut Tx) {
     tx.instant();
-    fork_from(host, sid, mid, tx);
+    fork_target(host, sid, target_from_key(key), tx);
 }
 
 /// The search block (`.command-palette-compact [data-slot="search-list-search"]`,
@@ -666,7 +718,7 @@ pub fn view<H: ForkHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El; 2] {
     let size = DialogSize::Large;
     let w = size.width(win_w);
     let max_h = size.height(win_h);
-    let all = messages(host);
+    let all = options(host);
     let list_items = filtered(host);
     let (active, slow) = match &host.fork().modal {
         ForkModal::Open { active, slow, .. } => (
@@ -706,10 +758,11 @@ pub fn view<H: ForkHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El; 2] {
         // While a fork runs the rows hold still, and its row shows a loader for its time
         // (`fork-dialog.tsx:164-189`, `Loader class="size-3"`).
         let pending = host.fork().pending();
+        let pending_key = pending.as_ref().map(target_key);
         let mut el = col().key("fork-results").w_full().px(6.0).pb(6.0).gap(ROW_GAP);
         for item in &list_items {
             let is_active = active == Some(&item.id);
-            let is_pending = pending == Some(item.id.as_str());
+            let is_pending = pending_key == Some(item.id.as_str());
             let (sid, mid, hover_id) = (session.clone(), item.id.clone(), item.id.clone());
             let r = row_shell(p, item, is_active, is_pending, slow)
                 .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| on_row_hover(s, &hover_id, inside, tx))
