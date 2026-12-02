@@ -338,6 +338,22 @@ export const dict = {
   "share.speed.ttft.headline.closed":
     "{{name}} tem o menor tempo até o primeiro token entre os modelos fechados, com {{value}}",
   "share.speed.ttft.stat": "até o primeiro token do {{name}}",
+  "share.benchmarks.place": "{{name}} ocupa a posição #{{rank}} no {{benchmark}} com {{score}}",
+  "share.benchmarks.place.open":
+    "{{name}} ocupa a posição #{{rank}} entre os modelos de pesos abertos no {{benchmark}} com {{score}}",
+  "share.benchmarks.place.closed":
+    "{{name}} ocupa a posição #{{rank}} entre os modelos fechados no {{benchmark}} com {{score}}",
+  "share.speed.tps.place": "{{name}} ocupa a posição #{{rank}} em velocidade de saída no OpenCode, com {{value}}",
+  "share.speed.tps.place.open":
+    "{{name}} ocupa a posição #{{rank}} em velocidade de saída entre os modelos de pesos abertos, com {{value}}",
+  "share.speed.tps.place.closed":
+    "{{name}} ocupa a posição #{{rank}} em velocidade de saída entre os modelos fechados, com {{value}}",
+  "share.speed.ttft.place":
+    "{{name}} ocupa a posição #{{rank}} em tempo até o primeiro token no OpenCode, com {{value}}",
+  "share.speed.ttft.place.open":
+    "{{name}} ocupa a posição #{{rank}} em tempo até o primeiro token entre os modelos de pesos abertos, com {{value}}",
+  "share.speed.ttft.place.closed":
+    "{{name}} ocupa a posição #{{rank}} em tempo até o primeiro token entre os modelos fechados, com {{value}}",
   "share.market.headline": "{{lab}} serviu {{share}} dos tokens do OpenCode {{when}}",
   "share.market.stat": "dos tokens do OpenCode foram para modelos da {{lab}}, {{when}}",
   "share.geo.headline": "{{country}} enviou mais tokens do OpenCode nos últimos 2 meses, {{share}} do total",
@@ -371,6 +387,8 @@ export const dict = {
   "share.lead": "Destacar",
   "share.lead.top": "Modelo principal",
   "share.lead.total": "Total",
+  "share.highlight": "Destaque",
+  "share.highlight.leader": "Líder",
   "share.chart": "Gráfico",
   "share.chart.bars": "Barras",
   "share.chart.race": "Corrida",

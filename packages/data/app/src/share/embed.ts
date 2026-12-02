@@ -31,6 +31,8 @@ export type ShareView = {
   benchmark?: string
   metric?: SpeedMetric
   weights?: WeightFilter
+  // A model the card highlights, by its ID.
+  model?: string
 }
 
 const shareTitles: Record<ShareSection, Key> = {
@@ -70,6 +72,7 @@ export function embedUrl(base: string, card: ShareCard & { view?: ShareView }, o
     if (card.view?.benchmark) url.searchParams.set("benchmark", card.view.benchmark)
     if (card.view?.metric) url.searchParams.set("metric", card.view.metric)
     if (card.view?.weights) url.searchParams.set("weights", card.view.weights)
+    if (card.view?.model) url.searchParams.set("model", card.view.model)
     return url
   }
   if (card.view) url.searchParams.set("period", card.view.period)
@@ -108,6 +111,7 @@ export function readEmbed(section: string, params: URLSearchParams) {
     benchmark: params.get("benchmark") ?? undefined,
     metric: metrics.find((item) => item === params.get("metric")),
     weights: weights.find((item) => item === params.get("weights")),
+    model: params.get("model") ?? undefined,
   }
   return { section: shareSections.find((item) => item === section), options, view }
 }

@@ -30,6 +30,9 @@ export type ShareChart =
   | {
       kind: "ranked"
       rows: { rank: string; label: string; value: string; fill: number }[]
+      // A row to highlight, such as a new model where it lands: it takes the leader's colour and the bold, the rest
+      // go faint, and the video doesn't step through the rows.
+      pinned?: number
     }
   | {
       // The leaderboard's top three: each with its place, model, provider, tokens and change, and its provider's logo
@@ -571,6 +574,7 @@ function highlights(card: ShareCard, options: ShareOptions) {
     return (chart.day !== undefined ? dayOrder(chart) : chart.series.map((_, index) => index)).filter(
       (series) => chart.series[series]?.key !== "other",
     )
+  if (chart.pinned !== undefined) return []
   return chart.rows.map((_, index) => index)
 }
 
@@ -1401,12 +1405,13 @@ function drawRanked(
   focus: Focus,
   time: number,
 ) {
-  const { rows, row, size } = rankedRows(chart, box)
+  const { rows, row, size, pinned: highlighted } = rankedRows(chart, box)
   rows.forEach((item, index) => {
     const y = box.y + index * row
     const delay = (index / Math.max(1, rows.length - 1)) * 0.45
     const grow = ease(Math.max(0, Math.min(1, (progress - delay) / 0.55)))
-    const dim = index === focus.index ? 0 : focus.amount
+    const pinned = highlighted === undefined ? undefined : index === highlighted
+    const dim = index === focus.index || pinned ? 0 : pinned === false ? 0.6 : focus.amount
     // The row's words rise in as its bar starts to grow.
     const amount = settle(time, 0.3 + index * 0.06, 0.6)
     if (amount <= 0) return
@@ -1420,13 +1425,13 @@ function drawRanked(
     const valueWidth = ctx.measureText(item.value).width
     ctx.fillStyle = mix(colors.muted, colors.faint, dim)
     ctx.fillText(item.value, box.x + box.width - valueWidth, y + size)
-    ctx.font = `${index === focus.index && focus.amount > 0.5 ? 700 : 400} ${size}px ${font}`
+    ctx.font = `${pinned || (index === focus.index && focus.amount > 0.5) ? 700 : 400} ${size}px ${font}`
     ctx.fillStyle = mix(colors.text, colors.faint, dim)
     ctx.fillText(truncate(ctx, item.label, box.width - 72 - valueWidth - 32), box.x + 72, y + size)
     const bar = y + size + 18
     ctx.fillStyle = colors.track
     ctx.fillRect(box.x + 72, bar, box.width - 72, 10)
-    ctx.fillStyle = mix(index === 0 ? colors.lead : colors.accent, colors.idle, dim)
+    ctx.fillStyle = mix(index === (highlighted ?? 0) ? colors.lead : colors.accent, colors.idle, dim)
     ctx.fillRect(box.x + 72, bar, (box.width - 72) * Math.max(0.01, Math.min(1, item.fill)) * grow, 10)
     ctx.restore()
   })
@@ -1925,9 +1930,12 @@ function drawVersus(
 }
 
 function rankedRows(chart: Extract<ShareChart, { kind: "ranked" }>, box: Box) {
-  const rows = chart.rows.slice(0, Math.max(1, Math.floor(box.height / 72)))
+  const fit = Math.max(1, Math.floor(box.height / 72))
+  // A highlighted row past the ones that fit takes the last of them, so it's always on the card.
+  const late = chart.pinned !== undefined && chart.pinned >= fit
+  const rows = late ? [...chart.rows.slice(0, fit - 1), chart.rows[chart.pinned!]!] : chart.rows.slice(0, fit)
   const row = Math.min(112, box.height / Math.max(1, rows.length))
-  return { rows, row, size: row >= 96 ? 30 : 26 }
+  return { rows, row, size: row >= 96 ? 30 : 26, pinned: late ? fit - 1 : chart.pinned }
 }
 
 function drawFooter(

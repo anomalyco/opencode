@@ -194,7 +194,7 @@ export function ModelSpeedSection(props: { data: HomeSpeedEntry[] }) {
   const [weight, setWeight] = createSignal<WeightFilter>("all")
   const [activeIndex, setActiveIndex] = createSignal(0)
 
-  const rows = createMemo(() => speedRanking(props.data, metric(), weight()))
+  const rows = createMemo(() => speedRanking(props.data, metric(), weight()).slice(0, rankLimit))
 
   const maxValue = createMemo(() => {
     const items = rows()

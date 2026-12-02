@@ -340,6 +340,22 @@ export const dict = {
   "share.speed.ttft.headline.closed":
     "{{name}} hat unter den geschlossenen Modellen die kürzeste Zeit bis zum ersten Token, mit {{value}}",
   "share.speed.ttft.stat": "bis zum ersten Token für {{name}}",
+  "share.benchmarks.place": "{{name}} belegt bei {{benchmark}} Platz #{{rank}} mit {{score}}",
+  "share.benchmarks.place.open":
+    "{{name}} belegt unter den Open-Weight-Modellen bei {{benchmark}} Platz #{{rank}} mit {{score}}",
+  "share.benchmarks.place.closed":
+    "{{name}} belegt unter den geschlossenen Modellen bei {{benchmark}} Platz #{{rank}} mit {{score}}",
+  "share.speed.tps.place": "{{name}} belegt bei der Ausgabegeschwindigkeit auf OpenCode Platz #{{rank}}, mit {{value}}",
+  "share.speed.tps.place.open":
+    "{{name}} belegt bei der Ausgabegeschwindigkeit unter den Open-Weight-Modellen Platz #{{rank}}, mit {{value}}",
+  "share.speed.tps.place.closed":
+    "{{name}} belegt bei der Ausgabegeschwindigkeit unter den geschlossenen Modellen Platz #{{rank}}, mit {{value}}",
+  "share.speed.ttft.place":
+    "{{name}} belegt bei der Zeit bis zum ersten Token auf OpenCode Platz #{{rank}}, mit {{value}}",
+  "share.speed.ttft.place.open":
+    "{{name}} belegt bei der Zeit bis zum ersten Token unter den Open-Weight-Modellen Platz #{{rank}}, mit {{value}}",
+  "share.speed.ttft.place.closed":
+    "{{name}} belegt bei der Zeit bis zum ersten Token unter den geschlossenen Modellen Platz #{{rank}}, mit {{value}}",
   "share.market.headline": "{{lab}} bediente {{when}} {{share}} der OpenCode-Tokens",
   "share.market.stat": "der OpenCode-Tokens gingen an Modelle von {{lab}}, {{when}}",
   "share.geo.headline":
@@ -375,6 +391,8 @@ export const dict = {
   "share.lead": "Fokus",
   "share.lead.top": "Top-Modell",
   "share.lead.total": "Gesamt",
+  "share.highlight": "Hervorheben",
+  "share.highlight.leader": "Spitzenreiter",
   "share.chart": "Diagramm",
   "share.chart.bars": "Balken",
   "share.chart.race": "Rennen",

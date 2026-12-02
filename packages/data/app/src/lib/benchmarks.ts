@@ -147,7 +147,7 @@ export function speedRanking<T extends { openWeights: boolean; tps: number; ttfb
     metric === "tps"
       ? filtered.toSorted((a, b) => b.tps - a.tps || a.ttfbMs - b.ttfbMs)
       : filtered.toSorted((a, b) => a.ttfbMs - b.ttfbMs || b.tps - a.tps)
-  return sorted.slice(0, rankLimit)
+  return sorted
 }
 
 export function formatTtfb(ms: number) {

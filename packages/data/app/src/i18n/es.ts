@@ -339,6 +339,22 @@ export const dict = {
   "share.speed.ttft.headline.closed":
     "{{name}} tiene el menor tiempo hasta el primer token de los modelos cerrados, con {{value}}",
   "share.speed.ttft.stat": "hasta el primer token de {{name}}",
+  "share.benchmarks.place": "{{name}} ocupa el puesto #{{rank}} en {{benchmark}} con {{score}}",
+  "share.benchmarks.place.open":
+    "{{name}} ocupa el puesto #{{rank}} entre los modelos de pesos abiertos en {{benchmark}} con {{score}}",
+  "share.benchmarks.place.closed":
+    "{{name}} ocupa el puesto #{{rank}} entre los modelos cerrados en {{benchmark}} con {{score}}",
+  "share.speed.tps.place": "{{name}} ocupa el puesto #{{rank}} de OpenCode en velocidad de salida, con {{value}}",
+  "share.speed.tps.place.open":
+    "{{name}} ocupa el puesto #{{rank}} en velocidad de salida entre los modelos de pesos abiertos, con {{value}}",
+  "share.speed.tps.place.closed":
+    "{{name}} ocupa el puesto #{{rank}} en velocidad de salida entre los modelos cerrados, con {{value}}",
+  "share.speed.ttft.place":
+    "{{name}} ocupa el puesto #{{rank}} de OpenCode en tiempo hasta el primer token, con {{value}}",
+  "share.speed.ttft.place.open":
+    "{{name}} ocupa el puesto #{{rank}} en tiempo hasta el primer token entre los modelos de pesos abiertos, con {{value}}",
+  "share.speed.ttft.place.closed":
+    "{{name}} ocupa el puesto #{{rank}} en tiempo hasta el primer token entre los modelos cerrados, con {{value}}",
   "share.market.headline": "{{lab}} sirvió el {{share}} de los tokens de OpenCode {{when}}",
   "share.market.stat": "de los tokens de OpenCode fueron a modelos de {{lab}}, {{when}}",
   "share.geo.headline": "{{country}} envió más tokens de OpenCode en los últimos 2 meses, el {{share}} del total",
@@ -372,6 +388,8 @@ export const dict = {
   "share.lead": "Destacar",
   "share.lead.top": "Modelo principal",
   "share.lead.total": "Total",
+  "share.highlight": "Resaltar",
+  "share.highlight.leader": "Líder",
   "share.chart": "Gráfico",
   "share.chart.bars": "Barras",
   "share.chart.race": "Carrera",

@@ -331,6 +331,21 @@ export const dict = {
   "share.speed.ttft.headline.open": "لدى {{name}} أسرع وقت حتى أول رمز بين النماذج مفتوحة الأوزان، بزمن {{value}}",
   "share.speed.ttft.headline.closed": "لدى {{name}} أسرع وقت حتى أول رمز بين النماذج المغلقة، بزمن {{value}}",
   "share.speed.ttft.stat": "حتى أول رمز لـ {{name}}",
+  "share.benchmarks.place": "يحتل {{name}} المرتبة #{{rank}} في {{benchmark}} بنتيجة {{score}}",
+  "share.benchmarks.place.open":
+    "يحتل {{name}} المرتبة #{{rank}} بين النماذج مفتوحة الأوزان في {{benchmark}} بنتيجة {{score}}",
+  "share.benchmarks.place.closed":
+    "يحتل {{name}} المرتبة #{{rank}} بين النماذج المغلقة في {{benchmark}} بنتيجة {{score}}",
+  "share.speed.tps.place": "يحتل {{name}} المرتبة #{{rank}} في سرعة الإخراج على OpenCode، بسرعة {{value}}",
+  "share.speed.tps.place.open":
+    "يحتل {{name}} المرتبة #{{rank}} في سرعة الإخراج بين النماذج مفتوحة الأوزان، بسرعة {{value}}",
+  "share.speed.tps.place.closed":
+    "يحتل {{name}} المرتبة #{{rank}} في سرعة الإخراج بين النماذج المغلقة، بسرعة {{value}}",
+  "share.speed.ttft.place": "يحتل {{name}} المرتبة #{{rank}} في الوقت حتى أول رمز على OpenCode، بزمن {{value}}",
+  "share.speed.ttft.place.open":
+    "يحتل {{name}} المرتبة #{{rank}} في الوقت حتى أول رمز بين النماذج مفتوحة الأوزان، بزمن {{value}}",
+  "share.speed.ttft.place.closed":
+    "يحتل {{name}} المرتبة #{{rank}} في الوقت حتى أول رمز بين النماذج المغلقة، بزمن {{value}}",
   "share.market.headline": "قدّمت {{lab}} نسبة {{share}} من رموز OpenCode {{when}}",
   "share.market.stat": "من رموز OpenCode ذهبت إلى نماذج {{lab}}، {{when}}",
   "share.geo.headline": "أرسلت {{country}} أكبر عدد من رموز OpenCode خلال آخر شهرين، بنسبة {{share}} من الإجمالي",
@@ -364,6 +379,8 @@ export const dict = {
   "share.lead": "الإبراز",
   "share.lead.top": "النموذج الأول",
   "share.lead.total": "الإجمالي",
+  "share.highlight": "تمييز",
+  "share.highlight.leader": "المتصدّر",
   "share.chart": "الرسم",
   "share.chart.bars": "أعمدة",
   "share.chart.race": "سباق",

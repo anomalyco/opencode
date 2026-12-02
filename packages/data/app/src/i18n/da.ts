@@ -336,6 +336,21 @@ export const dict = {
   "share.speed.ttft.headline.closed":
     "{{name}} har den korteste tid til første token blandt de lukkede modeller med {{value}}",
   "share.speed.ttft.stat": "til første token for {{name}}",
+  "share.benchmarks.place": "{{name}} placerer sig som #{{rank}} på {{benchmark}} med {{score}}",
+  "share.benchmarks.place.open":
+    "{{name}} placerer sig som #{{rank}} blandt modellerne med åbne vægte på {{benchmark}} med {{score}}",
+  "share.benchmarks.place.closed":
+    "{{name}} placerer sig som #{{rank}} blandt de lukkede modeller på {{benchmark}} med {{score}}",
+  "share.speed.tps.place": "{{name}} placerer sig som #{{rank}} for outputhastighed på OpenCode med {{value}}",
+  "share.speed.tps.place.open":
+    "{{name}} placerer sig som #{{rank}} for outputhastighed blandt modellerne med åbne vægte med {{value}}",
+  "share.speed.tps.place.closed":
+    "{{name}} placerer sig som #{{rank}} for outputhastighed blandt de lukkede modeller med {{value}}",
+  "share.speed.ttft.place": "{{name}} placerer sig som #{{rank}} for tid til første token på OpenCode med {{value}}",
+  "share.speed.ttft.place.open":
+    "{{name}} placerer sig som #{{rank}} for tid til første token blandt modellerne med åbne vægte med {{value}}",
+  "share.speed.ttft.place.closed":
+    "{{name}} placerer sig som #{{rank}} for tid til første token blandt de lukkede modeller med {{value}}",
   "share.market.headline": "{{lab}} leverede {{share}} af OpenCode-tokens {{when}}",
   "share.market.stat": "af OpenCode-tokens gik til {{lab}}-modeller, {{when}}",
   "share.geo.headline": "{{country}} sendte flest OpenCode-tokens de seneste 2 måneder, {{share}} af det samlede antal",
@@ -370,6 +385,8 @@ export const dict = {
   "share.lead": "Fremhæv",
   "share.lead.top": "Topmodel",
   "share.lead.total": "I alt",
+  "share.highlight": "Fremhævet",
+  "share.highlight.leader": "Førende",
   "share.chart": "Diagram",
   "share.chart.bars": "Søjler",
   "share.chart.race": "Kapløb",

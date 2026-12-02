@@ -344,6 +344,17 @@ export const dict = {
   "share.speed.ttft.headline.closed":
     "У {{name}} самое короткое время до первого токена среди закрытых моделей: {{value}}",
   "share.speed.ttft.stat": "до первого токена у {{name}}",
+  "share.benchmarks.place": "{{name}} — #{{rank}} в {{benchmark}}: {{score}}",
+  "share.benchmarks.place.open": "{{name}} — #{{rank}} в {{benchmark}} среди моделей с открытыми весами: {{score}}",
+  "share.benchmarks.place.closed": "{{name}} — #{{rank}} в {{benchmark}} среди закрытых моделей: {{score}}",
+  "share.speed.tps.place": "{{name}} — #{{rank}} по скорости вывода в OpenCode: {{value}}",
+  "share.speed.tps.place.open": "{{name}} — #{{rank}} по скорости вывода среди моделей с открытыми весами: {{value}}",
+  "share.speed.tps.place.closed": "{{name}} — #{{rank}} по скорости вывода среди закрытых моделей: {{value}}",
+  "share.speed.ttft.place": "{{name}} — #{{rank}} по времени до первого токена в OpenCode: {{value}}",
+  "share.speed.ttft.place.open":
+    "{{name}} — #{{rank}} по времени до первого токена среди моделей с открытыми весами: {{value}}",
+  "share.speed.ttft.place.closed":
+    "{{name}} — #{{rank}} по времени до первого токена среди закрытых моделей: {{value}}",
   "share.market.headline": "На {{lab}} пришлось {{share}} токенов OpenCode {{when}}",
   "share.market.stat": "токенов OpenCode пришлось на модели {{lab}}, {{when}}",
   "share.geo.headline": "{{country}}: больше всего токенов OpenCode за последние 2 месяца, {{share}} от общего объёма",
@@ -378,6 +389,8 @@ export const dict = {
   "share.lead": "В центре",
   "share.lead.top": "Лучшая модель",
   "share.lead.total": "Всего",
+  "share.highlight": "Выделить",
+  "share.highlight.leader": "Лидер",
   "share.chart": "График",
   "share.chart.bars": "Столбцы",
   "share.chart.race": "Гонка",

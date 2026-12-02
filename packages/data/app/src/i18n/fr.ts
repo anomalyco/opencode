@@ -343,6 +343,22 @@ export const dict = {
   "share.speed.ttft.headline.closed":
     "{{name}} a le délai avant le premier token le plus court des modèles fermés, avec {{value}}",
   "share.speed.ttft.stat": "avant le premier token pour {{name}}",
+  "share.benchmarks.place": "{{name}} se classe #{{rank}} sur {{benchmark}} avec {{score}}",
+  "share.benchmarks.place.open":
+    "{{name}} se classe #{{rank}} parmi les modèles à poids ouverts sur {{benchmark}} avec {{score}}",
+  "share.benchmarks.place.closed":
+    "{{name}} se classe #{{rank}} parmi les modèles fermés sur {{benchmark}} avec {{score}}",
+  "share.speed.tps.place": "{{name}} se classe #{{rank}} en vitesse de sortie sur OpenCode, avec {{value}}",
+  "share.speed.tps.place.open":
+    "{{name}} se classe #{{rank}} en vitesse de sortie parmi les modèles à poids ouverts, avec {{value}}",
+  "share.speed.tps.place.closed":
+    "{{name}} se classe #{{rank}} en vitesse de sortie parmi les modèles fermés, avec {{value}}",
+  "share.speed.ttft.place":
+    "{{name}} se classe #{{rank}} pour le délai avant le premier token sur OpenCode, avec {{value}}",
+  "share.speed.ttft.place.open":
+    "{{name}} se classe #{{rank}} pour le délai avant le premier token parmi les modèles à poids ouverts, avec {{value}}",
+  "share.speed.ttft.place.closed":
+    "{{name}} se classe #{{rank}} pour le délai avant le premier token parmi les modèles fermés, avec {{value}}",
   "share.market.headline": "{{lab}} a servi {{share}} des tokens OpenCode {{when}}",
   "share.market.stat": "des tokens OpenCode sont allés aux modèles {{lab}}, {{when}}",
   "share.geo.headline":
@@ -378,6 +394,8 @@ export const dict = {
   "share.lead": "Mettre en avant",
   "share.lead.top": "Meilleur modèle",
   "share.lead.total": "Total",
+  "share.highlight": "Mettre en évidence",
+  "share.highlight.leader": "Leader",
   "share.chart": "Graphique",
   "share.chart.bars": "Barres",
   "share.chart.race": "Course",

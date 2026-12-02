@@ -332,6 +332,18 @@ export const dict = {
   "share.speed.ttft.headline.open": "{{name}} มีเวลาจนถึง token แรกเร็วที่สุดในบรรดาโมเดล open-weight ที่ {{value}}",
   "share.speed.ttft.headline.closed": "{{name}} มีเวลาจนถึง token แรกเร็วที่สุดในบรรดาโมเดลปิด ที่ {{value}}",
   "share.speed.ttft.stat": "จนถึง token แรกของ {{name}}",
+  "share.benchmarks.place": "{{name}} อยู่อันดับ #{{rank}} บน {{benchmark}} ด้วยคะแนน {{score}}",
+  "share.benchmarks.place.open":
+    "{{name}} อยู่อันดับ #{{rank}} ในบรรดาโมเดล open-weight บน {{benchmark}} ด้วยคะแนน {{score}}",
+  "share.benchmarks.place.closed": "{{name}} อยู่อันดับ #{{rank}} ในบรรดาโมเดลปิดบน {{benchmark}} ด้วยคะแนน {{score}}",
+  "share.speed.tps.place": "{{name}} อยู่อันดับ #{{rank}} ด้านความเร็วเอาต์พุตบน OpenCode ที่ {{value}}",
+  "share.speed.tps.place.open":
+    "{{name}} อยู่อันดับ #{{rank}} ด้านความเร็วเอาต์พุตในบรรดาโมเดล open-weight ที่ {{value}}",
+  "share.speed.tps.place.closed": "{{name}} อยู่อันดับ #{{rank}} ด้านความเร็วเอาต์พุตในบรรดาโมเดลปิด ที่ {{value}}",
+  "share.speed.ttft.place": "{{name}} อยู่อันดับ #{{rank}} ด้านเวลาจนถึง token แรกบน OpenCode ที่ {{value}}",
+  "share.speed.ttft.place.open":
+    "{{name}} อยู่อันดับ #{{rank}} ด้านเวลาจนถึง token แรกในบรรดาโมเดล open-weight ที่ {{value}}",
+  "share.speed.ttft.place.closed": "{{name}} อยู่อันดับ #{{rank}} ด้านเวลาจนถึง token แรกในบรรดาโมเดลปิด ที่ {{value}}",
   "share.market.headline": "{{lab}} ให้บริการ {{share}} ของ token OpenCode {{when}}",
   "share.market.stat": "ของ token OpenCode ไปยังโมเดลของ {{lab}} {{when}}",
   "share.geo.headline": "{{country}} ส่ง token OpenCode มากที่สุดใน 2 เดือนที่ผ่านมา คิดเป็น {{share}} ของทั้งหมด",
@@ -365,6 +377,8 @@ export const dict = {
   "share.lead": "เน้น",
   "share.lead.top": "โมเดลอันดับหนึ่ง",
   "share.lead.total": "รวม",
+  "share.highlight": "ไฮไลต์",
+  "share.highlight.leader": "ผู้นำ",
   "share.chart": "แผนภูมิ",
   "share.chart.bars": "แท่ง",
   "share.chart.race": "แข่งขัน",

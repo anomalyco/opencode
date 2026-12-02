@@ -42,8 +42,8 @@ export function homeShareCard(locale: Locale, section: ShareSection, data: HomeP
   if (section === "leaderboard")
     return leaderboardCard(locale, data.leaderboard[view.leaderboard], view.leaderboard, data.catalogLabs)
   if (section === "comparison") return comparisonCard(locale, data, data.catalogLabs)
-  if (section === "benchmarks") return benchmarksCard(locale, data.benchmarks, view.benchmark, view.weights)
-  if (section === "model-speed") return modelSpeedCard(locale, data.speed, view.metric, view.weights)
+  if (section === "benchmarks") return benchmarksCard(locale, data.benchmarks, view.benchmark, view.weights, view.model)
+  if (section === "model-speed") return modelSpeedCard(locale, data.speed, view.metric, view.weights, view.model)
   return geoCard(locale, data.country.slice(0, 15))
 }
 
@@ -416,47 +416,66 @@ export function marketShareCard(
   }
 }
 
-// The chosen benchmark's top ten, among the models with the weights shown, as the section lists them.
+// The chosen benchmark's top ten, among the models with the weights shown, as the section lists them. `model` is a
+// model to highlight (its catalog ID), such as a new one: the card is about it, and shows it where it lands.
 export function benchmarksCard(
   locale: Locale,
   series: BenchmarkSeries[],
   benchmark: string | undefined,
   weights: WeightFilter = "all",
+  model?: string,
 ): ShareDraft | undefined {
   const chosen = series.find((item) => item.id === benchmark) ?? series[0]
-  const rows = filterWeights(chosen?.entries ?? [], weights).slice(0, rankLimit)
-  const top = rows[0]
-  if (!chosen || !top) return undefined
-  const led = { name: top.name, benchmark: chosen.label, score: formatScore(top.score) }
+  const ranked = filterWeights(chosen?.entries ?? [], weights)
+  if (!chosen || ranked.length === 0) return undefined
+  const index = ranked.findIndex((item) => item.id === model)
+  const lead = ranked[Math.max(0, index)]!
+  const led = { name: lead.name, benchmark: chosen.label, score: formatScore(lead.score), rank: index + 1 }
   return {
     id: "benchmarks",
     locale,
     title: shareTitle(locale, "benchmarks"),
     untitled: true,
     range: weightedRange(locale, chosen.label, weights),
-    highlight: top.name,
-    headline: translate(locale, weightedKey(weights, "share.benchmarks.headline"), led),
-    stat: { value: led.score, label: translate(locale, "share.benchmarks.stat", led) },
-    chart: rankedShareChart(
-      rows.map((item) => ({ label: item.name, value: formatScore(item.score), fill: item.score / 100 })),
+    highlight: lead.name,
+    headline: translate(
+      locale,
+      weightedKey(weights, index > 0 ? "share.benchmarks.place" : "share.benchmarks.headline"),
+      led,
     ),
-    view: { period: "weekly", leaderboard: "weekly", benchmark: chosen.id, weights },
+    stat: { value: led.score, label: translate(locale, "share.benchmarks.stat", led) },
+    chart: placedShareChart(ranked, index, (item) => ({
+      label: item.name,
+      value: formatScore(item.score),
+      fill: item.score / 100,
+    })),
+    view: { period: "weekly", leaderboard: "weekly", benchmark: chosen.id, weights, model: ranked[index]?.id },
+    models: ranked.map((item, place) => ({
+      value: item.id,
+      label: item.name,
+      detail: `#${place + 1} · ${formatScore(item.score)}`,
+    })),
+    variant: (next) => benchmarksCard(locale, series, chosen.id, weights, next.model),
   }
 }
 
-// The fastest ten by output speed or by time to first token, as the section lists them.
+// The fastest ten by output speed or by time to first token, as the section lists them, with `model` highlighted as
+// on the Benchmarks card.
 export function modelSpeedCard(
   locale: Locale,
   entries: HomePageData["speed"],
   metric: SpeedMetric = "tps",
   weights: WeightFilter = "all",
+  model?: string,
 ): ShareDraft | undefined {
-  const rows = speedRanking(entries, metric, weights)
-  const top = rows[0]
-  if (!top) return undefined
-  const value = (item: (typeof rows)[number]) => (metric === "tps" ? formatSpeed(item.tps) : formatTtfb(item.ttfbMs))
-  const max = Math.max(1, ...rows.map((item) => (metric === "tps" ? item.tps : item.ttfbMs)))
-  const fast = { name: top.name, value: value(top) }
+  const ranked = speedRanking(entries, metric, weights)
+  if (ranked.length === 0) return undefined
+  const index = ranked.findIndex((item) => item.model === model)
+  const lead = ranked[Math.max(0, index)]!
+  const value = (item: (typeof ranked)[number]) => (metric === "tps" ? formatSpeed(item.tps) : formatTtfb(item.ttfbMs))
+  const measure = (item: (typeof ranked)[number]) => (metric === "tps" ? item.tps : item.ttfbMs)
+  const max = Math.max(1, ...ranked.slice(0, rankLimit).map(measure), measure(lead))
+  const fast = { name: lead.name, value: value(lead), rank: index + 1 }
   const key = metric === "tps" ? "share.speed.tps" : "share.speed.ttft"
   return {
     id: "model-speed",
@@ -464,17 +483,39 @@ export function modelSpeedCard(
     title: shareTitle(locale, "model-speed"),
     untitled: true,
     range: weightedRange(locale, translate(locale, `${key}.range` as const), weights),
-    highlight: top.name,
-    headline: translate(locale, weightedKey(weights, `${key}.headline` as const), fast),
+    highlight: lead.name,
+    headline: translate(locale, weightedKey(weights, `${key}.${index > 0 ? "place" : "headline"}` as const), fast),
     stat: { value: fast.value, label: translate(locale, `${key}.stat` as const, fast) },
-    chart: rankedShareChart(
-      rows.map((item) => ({
-        label: item.name,
-        value: value(item),
-        fill: (metric === "tps" ? item.tps : item.ttfbMs) / max,
-      })),
-    ),
-    view: { period: "weekly", leaderboard: "weekly", metric, weights },
+    chart: placedShareChart(ranked, index, (item) => ({
+      label: item.name,
+      value: value(item),
+      fill: measure(item) / max,
+    })),
+    view: { period: "weekly", leaderboard: "weekly", metric, weights, model: ranked[index]?.model },
+    models: ranked.map((item, place) => ({
+      value: item.model,
+      label: item.name,
+      detail: `#${place + 1} · ${value(item)}`,
+    })),
+    variant: (next) => modelSpeedCard(locale, entries, metric, weights, next.model),
+  }
+}
+
+// The top ten, with the highlighted model (`index`, or -1 for none) among them: in its place, or in place of the
+// tenth, with its own rank, when it ranks lower.
+function placedShareChart<T>(
+  ranked: T[],
+  index: number,
+  row: (item: T) => { label: string; value: string; fill: number },
+): ShareChart {
+  const places =
+    index < rankLimit
+      ? ranked.slice(0, rankLimit).map((_, place) => place)
+      : [...ranked.slice(0, rankLimit - 1).map((_, place) => place), index]
+  return {
+    kind: "ranked",
+    rows: places.map((place) => ({ ...row(ranked[place]!), rank: String(place + 1).padStart(2, "0") })),
+    pinned: index < 0 ? undefined : places.indexOf(index),
   }
 }
 
@@ -484,10 +525,15 @@ function weightedRange(locale: Locale, label: string, weights: WeightFilter) {
   return `${label} · ${translate(locale, weights === "open" ? "share.weights.open" : "share.weights.closed")}`
 }
 
-function weightedKey<K extends "share.benchmarks.headline" | "share.speed.tps.headline" | "share.speed.ttft.headline">(
-  weights: WeightFilter,
-  key: K,
-) {
+function weightedKey<
+  K extends
+    | "share.benchmarks.headline"
+    | "share.benchmarks.place"
+    | "share.speed.tps.headline"
+    | "share.speed.tps.place"
+    | "share.speed.ttft.headline"
+    | "share.speed.ttft.place",
+>(weights: WeightFilter, key: K) {
   if (weights === "open") return `${key}.open` as const
   if (weights === "proprietary") return `${key}.closed` as const
   return key

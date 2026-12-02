@@ -342,6 +342,22 @@ export const dict = {
   "share.speed.ttft.headline.closed":
     "{{name}} ma najkrótszy czas do pierwszego tokena wśród modeli zamkniętych: {{value}}",
   "share.speed.ttft.stat": "do pierwszego tokena dla {{name}}",
+  "share.benchmarks.place": "{{name}} zajmuje miejsce #{{rank}} w {{benchmark}} z wynikiem {{score}}",
+  "share.benchmarks.place.open":
+    "{{name}} zajmuje miejsce #{{rank}} wśród modeli z otwartymi wagami w {{benchmark}} z wynikiem {{score}}",
+  "share.benchmarks.place.closed":
+    "{{name}} zajmuje miejsce #{{rank}} wśród modeli zamkniętych w {{benchmark}} z wynikiem {{score}}",
+  "share.speed.tps.place": "{{name}} zajmuje miejsce #{{rank}} pod względem szybkości wyjścia w OpenCode: {{value}}",
+  "share.speed.tps.place.open":
+    "{{name}} zajmuje miejsce #{{rank}} pod względem szybkości wyjścia wśród modeli z otwartymi wagami: {{value}}",
+  "share.speed.tps.place.closed":
+    "{{name}} zajmuje miejsce #{{rank}} pod względem szybkości wyjścia wśród modeli zamkniętych: {{value}}",
+  "share.speed.ttft.place":
+    "{{name}} zajmuje miejsce #{{rank}} pod względem czasu do pierwszego tokena w OpenCode: {{value}}",
+  "share.speed.ttft.place.open":
+    "{{name}} zajmuje miejsce #{{rank}} pod względem czasu do pierwszego tokena wśród modeli z otwartymi wagami: {{value}}",
+  "share.speed.ttft.place.closed":
+    "{{name}} zajmuje miejsce #{{rank}} pod względem czasu do pierwszego tokena wśród modeli zamkniętych: {{value}}",
   "share.market.headline": "Na {{lab}} przypadło {{share}} tokenów OpenCode {{when}}",
   "share.market.stat": "tokenów OpenCode trafiło do modeli {{lab}}, {{when}}",
   "share.geo.headline": "{{country}}: najwięcej tokenów OpenCode w ciągu ostatnich 2 miesięcy, {{share}} całości",
@@ -376,6 +392,8 @@ export const dict = {
   "share.lead": "Wyróżnij",
   "share.lead.top": "Najlepszy model",
   "share.lead.total": "Suma",
+  "share.highlight": "Wyróżnienie",
+  "share.highlight.leader": "Lider",
   "share.chart": "Wykres",
   "share.chart.bars": "Słupki",
   "share.chart.race": "Wyścig",

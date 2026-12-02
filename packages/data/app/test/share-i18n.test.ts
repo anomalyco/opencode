@@ -39,4 +39,22 @@ describe("benchmark cards", () => {
     expect(card?.chart.kind === "ranked" && card.chart.rows.map((row) => row.label)).toEqual(["GLM-5.3", "Kimi K3"])
     expect(card?.view).toEqual({ period: "weekly", leaderboard: "weekly", benchmark: "swe-bench-pro", weights: "open" })
   })
+
+  test("a highlighted model below the top ten takes the tenth row, with its own rank", () => {
+    const entries = Array.from({ length: 14 }, (_, index) => ({
+      id: `lab/model-${index + 1}`,
+      name: `Model ${index + 1}`,
+      score: 90 - index,
+      openWeights: true,
+    }))
+    const series = [{ id: "swe-bench-pro", label: "SWE-Bench Pro", entries }] as unknown as Parameters<
+      typeof benchmarksCard
+    >[1]
+    const card = benchmarksCard("en", series, "swe-bench-pro", "all", "lab/model-14")
+    expect(card?.headline).toBe("Model 14 ranks #14 on SWE-Bench Pro at 77.0%")
+    expect(card?.view?.model).toBe("lab/model-14")
+    if (card?.chart.kind !== "ranked") throw new Error("not a ranked card")
+    expect(card.chart.rows.map((row) => row.rank)).toEqual(["01", "02", "03", "04", "05", "06", "07", "08", "09", "14"])
+    expect(card.chart.pinned).toBe(9)
+  })
 })

@@ -343,6 +343,20 @@ export const dict = {
     "У {{name}} найменший час до першого токена серед моделей з відкритими вагами: {{value}}",
   "share.speed.ttft.headline.closed": "У {{name}} найменший час до першого токена серед закритих моделей: {{value}}",
   "share.speed.ttft.stat": "до першого токена в {{name}}",
+  "share.benchmarks.place": "{{name}} посідає #{{rank}} місце в {{benchmark}}: {{score}}",
+  "share.benchmarks.place.open":
+    "{{name}} посідає #{{rank}} місце серед моделей з відкритими вагами в {{benchmark}}: {{score}}",
+  "share.benchmarks.place.closed": "{{name}} посідає #{{rank}} місце серед закритих моделей в {{benchmark}}: {{score}}",
+  "share.speed.tps.place": "{{name}} посідає #{{rank}} місце за швидкістю виводу в OpenCode: {{value}}",
+  "share.speed.tps.place.open":
+    "{{name}} посідає #{{rank}} місце за швидкістю виводу серед моделей з відкритими вагами: {{value}}",
+  "share.speed.tps.place.closed":
+    "{{name}} посідає #{{rank}} місце за швидкістю виводу серед закритих моделей: {{value}}",
+  "share.speed.ttft.place": "{{name}} посідає #{{rank}} місце за часом до першого токена в OpenCode: {{value}}",
+  "share.speed.ttft.place.open":
+    "{{name}} посідає #{{rank}} місце за часом до першого токена серед моделей з відкритими вагами: {{value}}",
+  "share.speed.ttft.place.closed":
+    "{{name}} посідає #{{rank}} місце за часом до першого токена серед закритих моделей: {{value}}",
   "share.market.headline": "На {{lab}} припало {{share}} токенів OpenCode {{when}}",
   "share.market.stat": "токенів OpenCode припало на моделі {{lab}}, {{when}}",
   "share.geo.headline": "{{country}}: найбільше токенів OpenCode за останні 2 місяці, {{share}} від загального обсягу",
@@ -376,6 +390,8 @@ export const dict = {
   "share.lead": "У центрі",
   "share.lead.top": "Найкраща модель",
   "share.lead.total": "Усього",
+  "share.highlight": "Виділити",
+  "share.highlight.leader": "Лідер",
   "share.chart": "Графік",
   "share.chart.bars": "Стовпці",
   "share.chart.race": "Перегони",

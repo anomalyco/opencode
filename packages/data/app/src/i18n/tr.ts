@@ -340,6 +340,20 @@ export const dict = {
   "share.speed.ttft.headline.closed":
     "{{name}}, {{value}} ile kapalı modeller arasında en kısa ilk token süresine sahip",
   "share.speed.ttft.stat": "{{name}} için ilk token'a kadar geçen süre",
+  "share.benchmarks.place": "{{name}}, {{benchmark}} testinde {{score}} ile #{{rank}} sırada",
+  "share.benchmarks.place.open":
+    "{{name}}, {{benchmark}} testinde {{score}} ile açık ağırlıklı modeller arasında #{{rank}} sırada",
+  "share.benchmarks.place.closed":
+    "{{name}}, {{benchmark}} testinde {{score}} ile kapalı modeller arasında #{{rank}} sırada",
+  "share.speed.tps.place": "{{name}}, {{value}} ile OpenCode'da çıktı hızında #{{rank}} sırada",
+  "share.speed.tps.place.open":
+    "{{name}}, {{value}} ile açık ağırlıklı modeller arasında çıktı hızında #{{rank}} sırada",
+  "share.speed.tps.place.closed": "{{name}}, {{value}} ile kapalı modeller arasında çıktı hızında #{{rank}} sırada",
+  "share.speed.ttft.place": "{{name}}, {{value}} ile OpenCode'da ilk token'a kadar geçen sürede #{{rank}} sırada",
+  "share.speed.ttft.place.open":
+    "{{name}}, {{value}} ile açık ağırlıklı modeller arasında ilk token'a kadar geçen sürede #{{rank}} sırada",
+  "share.speed.ttft.place.closed":
+    "{{name}}, {{value}} ile kapalı modeller arasında ilk token'a kadar geçen sürede #{{rank}} sırada",
   "share.market.headline": "{{lab}}, {{when}} OpenCode token'larının {{share}} kadarını sundu",
   "share.market.stat": "OpenCode token'larının {{lab}} modellerine giden kısmı, {{when}}",
   "share.geo.headline": "Son 2 ayda en çok OpenCode token'ını {{country}} gönderdi, toplamın {{share}} kadarı",
@@ -374,6 +388,8 @@ export const dict = {
   "share.lead": "Öne çıkar",
   "share.lead.top": "Lider model",
   "share.lead.total": "Toplam",
+  "share.highlight": "Vurgula",
+  "share.highlight.leader": "Lider",
   "share.chart": "Grafik",
   "share.chart.bars": "Çubuklar",
   "share.chart.race": "Yarış",
