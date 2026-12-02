@@ -2,20 +2,20 @@
   "generated_at": "2026-12-03",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "85d9d7620e928131a94b6f6b6a8ad55f91f0e0c6",
+  "upstream_head": "b9cc1597b96cafbbeffcaad3bbf9ddc5086b26b9",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "ca36d4511c",
-  "post_1114_commit_count": 1114,
+  "rune_desktop_head": "4fe2324fc3",
+  "post_1114_commit_count": 1115,
   "post_1114_in_ledger": 405,
-  "post_1114_skipped": 709,
+  "post_1114_skipped": 710,
   "post_1114_skipped_breakdown": {
     "test-only": 48,
     "ci-bench-deps": 40,
     "docs-site-data": 120,
     "tui-only": 40,
     "cli-acp-only": 30,
-    "server-core-ai-codemode-internal": 431
+    "server-core-ai-codemode-internal": 432
   },
   "pre_1114_carryover_rows": 15,
   "total_ledger_rows": 426,
@@ -10979,10 +10979,11 @@
         "apps/desktop/src/shell/view/{sidebar,titlebar}.rs",
         "crates/opencode-i18n/locales/official/en.json"
       ],
-      "status_evidence": "Claimed for staged port (PR 1: contract, settings.v3 navigation schema, seed, Experimental toggle, Sidebar settings page, i18n; PR 2: pure navigationView projection, Sessions list/rows, Customize menu, and Tabs/groups wiring).",
+      "status_evidence": "Open PR #2187 (Part 1) adds the New navigation contract, settings.v3 navigation schema, first-enable seeding, Experimental toggle, Sidebar settings UI, Settings search entries, and 95 navigation.* i18n keys; Part 2 (Sessions list/rows, Customize menu, Tabs/groups) follows.",
       "depends_on": "none",
       "risks": "XL experiment (+5667/-127 across 30 files); staged into clean reviewable PRs.",
-      "workstream": "UPSTREAM"
+      "workstream": "UPSTREAM",
+      "open_pr_note": "open PR #2187 (Part 1)"
     }
   ],
   "browser_security_review": {
