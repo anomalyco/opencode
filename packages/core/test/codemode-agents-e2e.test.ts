@@ -298,6 +298,28 @@ describe("agent()", () => {
     }),
   )
 
+  e2e.live("shares one retry budget between schema misses and errors", () =>
+    Effect.gen(function* () {
+      const h = yield* harness()
+      const result = yield* h.run(
+        `return await agent("Find bugs", { agent: "reviewer", retries: 1, schema: { type: "object", properties: { bugs: { type: "array", items: { type: "string" } } }, required: ["bugs"], additionalProperties: false } })`,
+        {
+          reviewer: [
+            TestLLM.text("I forgot", "miss-1"),
+            TestLLM.text("Still forgot", "miss-2"),
+            TestLLM.failAfter(new AIError({ reason: new InvalidRequestError({ message: "provider exploded" }) })),
+            TestLLM.text("should not run", "extra"),
+          ],
+        },
+      )
+      // The schema miss spent the only retry, so the error on the second attempt is final.
+      expect(result).toContain("provider exploded")
+      const calls = (yield* h.llm.requests()).filter((request) => request.model.id === "reviewer")
+      // First attempt, its schema reminder, and the one retry: no third attempt.
+      expect(calls).toHaveLength(3)
+    }),
+  )
+
   e2e.live("retries a failed child in the same session when retries remain", () =>
     Effect.gen(function* () {
       const h = yield* harness()

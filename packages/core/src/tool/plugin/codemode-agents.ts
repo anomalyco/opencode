@@ -175,15 +175,8 @@ export const Plugin = {
       const task = frame(input.prompt, output !== undefined)
 
       // Counts what the child's durable history already recorded, so a retry after a resume does not start over.
-      const failures = () =>
-        sessions
-          .messages({ sessionID: childID, type: "assistant" })
-          .pipe(
-            Effect.map(
-              (messages) =>
-                messages.filter((message) => message.type === "assistant" && message.error !== undefined).length,
-            ),
-          )
+      // Every attempt sends exactly one task prompt, so this is also the total attempt budget for errors and
+      // schema misses alike.
       const taskPrompts = () =>
         sessions
           .messages({ sessionID: childID, type: "user" })
@@ -203,7 +196,7 @@ export const Plugin = {
       // in its history so a resume never starts the count over.
       const failed = (error: CodeModeAgents.CallError): Effect.Effect<unknown, unknown> =>
         Effect.gen(function* () {
-          if (error.limit || (yield* failures()) > retries) return yield* error
+          if (error.limit || (yield* taskPrompts()) > retries) return yield* error
           yield* sessions.prompt({ sessionID: childID, text: task })
           return yield* attempt()
         })
