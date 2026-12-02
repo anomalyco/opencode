@@ -1,8 +1,9 @@
 import { spawn } from "node:child_process"
-import { readFile } from "node:fs/promises"
+import { open, readFile, rm } from "node:fs/promises"
 import net from "node:net"
+import os from "node:os"
 import path from "node:path"
-import { Cause, Data, Duration, Effect, Schema, Semaphore } from "effect"
+import { Cause, Clock, Data, Duration, Effect, Schema, Semaphore } from "effect"
 import type { Handoff } from "@opencode/schema/persistent-pty"
 
 const ProtocolVersion = 9
@@ -209,6 +210,9 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
   let closed = false
   // Set once a daemon we spawned turned out to speak another protocol.
   let incompatible: DaemonError | undefined
+  // A failed start is remembered so requests fail fast instead of waiting on another start. The delay doubles
+  // while starts keep failing, and any successful connection clears it.
+  let failedStart: { error: DaemonError; until: number; delay: number } | undefined
   yield* Effect.addFinalizer(() =>
     Effect.sync(() => {
       closed = true
@@ -240,11 +244,16 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
       }),
     )
 
+  // A missing registration means no daemon is running, which is not a failure.
   const discover = Effect.fn("PersistentPty.daemon.discover")(function* (directory = path.join(root, id)) {
     const value = yield* Effect.tryPromise({
-      try: () => readFile(path.join(directory, "service.json"), "utf8"),
+      try: () =>
+        readFile(path.join(directory, "service.json"), "utf8").catch((error) =>
+          error?.code === "ENOENT" ? undefined : Promise.reject(error),
+        ),
       catch: (cause) => failure("connect", cause),
     })
+    if (value === undefined) return undefined
     const decoded = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Registration))(value).pipe(
       Effect.mapError((cause) => failure("protocol", cause)),
     )
@@ -269,13 +278,26 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
 
   const spawnDaemon = Effect.fn("PersistentPty.daemon.spawn")(function* () {
     const executable = yield* Effect.tryPromise({ try: binary, catch: (cause) => failure("spawn", cause) })
+    // The daemon outlives this process, so its stderr goes to a file rather than a pipe. It is read back only
+    // when the daemon exits before registering, to report why (a missing loader or glibc, a held lock).
+    const stderr = path.join(os.tmpdir(), `opencode-pty-${crypto.randomUUID()}.log`)
+    const log = yield* Effect.acquireRelease(
+      Effect.tryPromise({ try: () => open(stderr, "wx", 0o600), catch: (cause) => failure("spawn", cause) }),
+      (log) =>
+        Effect.promise(() =>
+          log
+            .close()
+            .then(() => rm(stderr, { force: true }))
+            .catch(() => {}),
+        ),
+    )
     const child = yield* Effect.tryPromise({
       try: () =>
         new Promise<ReturnType<typeof spawn>>((resolve, reject) => {
           const child = spawn(executable, ["daemon", "--runtime-dir", root, "--name", id], {
             detached: true,
             windowsHide: true,
-            stdio: "ignore",
+            stdio: ["ignore", "ignore", log.fd],
           })
           child.once("spawn", () => {
             child.unref()
@@ -290,7 +312,6 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
       let last: DaemonError | undefined
       while (Date.now() < deadline && child.exitCode === null && child.signalCode === null) {
         const found = yield* discover().pipe(
-          Effect.map((value) => ({ value })),
           Effect.catch((error) => {
             // The binary we just started speaks another protocol: waiting longer cannot help.
             if (error.kind === "protocol" && error.pid !== undefined && error.pid === child.pid) {
@@ -302,10 +323,20 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
           }),
         )
         if (found) {
-          yield* claim(found.value)
-          return found.value
+          yield* claim(found)
+          return found
         }
         yield* Effect.sleep(50)
+      }
+      if (child.exitCode !== null || child.signalCode !== null) {
+        const output = (yield* Effect.promise(() => readFile(stderr, "utf8").catch(() => ""))).trim()
+        const status = child.signalCode === null ? `code ${child.exitCode}` : `signal ${child.signalCode}`
+        return yield* Effect.fail(
+          new DaemonError({
+            kind: "connect",
+            message: `opencode-pty exited with ${status} before it became ready${output ? `: ${output}` : ""}`,
+          }),
+        )
       }
       return yield* Effect.fail(
         last ?? new DaemonError({ kind: "connect", message: "opencode-pty did not become ready" }),
@@ -317,12 +348,16 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
         }),
       ),
     )
-  })
+  }, Effect.scoped)
 
   // An unreachable daemon, or one left by another release, can still hold this directory's lock, so retry once in a
   // fresh directory. A binary that cannot be spawned, or that speaks another protocol, fails the same way again.
-  const start = () =>
-    spawnDaemon().pipe(
+  const start = Effect.gen(function* () {
+    // Starting the same incompatible binary again would only fail again.
+    if (incompatible) return yield* Effect.fail(incompatible)
+    if (failedStart && (yield* Clock.currentTimeMillis) < failedStart.until)
+      return yield* Effect.fail(failedStart.error)
+    return yield* spawnDaemon().pipe(
       Effect.catch((error) =>
         Effect.gen(function* () {
           if (error.kind === "spawn" || error === incompatible) return yield* Effect.fail(error)
@@ -331,7 +366,18 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
           return yield* spawnDaemon()
         }),
       ),
+      Effect.tapError((error) =>
+        Effect.gen(function* () {
+          const delay = Math.min((failedStart?.delay ?? 15_000) * 2, 300_000)
+          failedStart = { error, until: (yield* Clock.currentTimeMillis) + delay, delay }
+          yield* Effect.logWarning("opencode-pty failed to start; not retrying for a while", {
+            cause: error.message,
+            retryInMs: delay,
+          })
+        }),
+      ),
     )
+  })
 
   const abandon = () => {
     owner?.socket.destroy()
@@ -340,21 +386,23 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
     id = crypto.randomUUID()
   }
 
+  // Resolves to undefined when no daemon is running and `shouldStart` is false.
   const connect = Effect.fn("PersistentPty.daemon.connect")(function* (shouldStart: boolean) {
     if (closed) return yield* Effect.fail(new DaemonError({ kind: "connect", message: "PTY owner scope is closed" }))
     if (registration) return registration
     return yield* startup.withPermit(
       Effect.gen(function* () {
         if (registration) return registration
-        const found = yield* discover().pipe(
-          Effect.catch((error) => {
-            // Starting the same incompatible binary again would only fail again.
-            if (shouldStart && error.kind === "connect") return incompatible ? Effect.fail(incompatible) : start()
-            return Effect.fail(error)
-          }),
+        const discovered = yield* discover().pipe(
+          Effect.catch((error) =>
+            shouldStart && error.kind === "connect" ? Effect.succeed(undefined) : Effect.fail(error),
+          ),
         )
+        if (!discovered && !shouldStart) return undefined
+        const found = discovered ?? (yield* start)
         if (!owner) yield* claim(found)
         registration = found
+        failedStart = undefined
         return found
       }),
     )
@@ -364,6 +412,8 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
   const withRegistration = <A>(shouldStart: boolean, run: (current: Registration) => Effect.Effect<A, DaemonError>) =>
     Effect.gen(function* () {
       const current = yield* connect(shouldStart)
+      if (!current)
+        return yield* Effect.fail(new DaemonError({ kind: "connect", message: "opencode-pty is not running" }))
       return yield* run(current).pipe(
         Effect.catch((error) => {
           if (error.kind === "registration" && registration === current) registration = undefined
@@ -409,7 +459,7 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
     const deadline = Date.now() + 5_000
     while (Date.now() < deadline) {
       const running = yield* discover().pipe(
-        Effect.as(true),
+        Effect.map((found) => found !== undefined),
         Effect.orElseSucceed(() => false),
       )
       if (!running) return response
@@ -463,6 +513,8 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
         return yield* Effect.fail(new DaemonError({ kind: "registration", message: "PTY restart handoff expired" }))
       id = path.basename(inherited.directory)
       found = yield* discover(inherited.directory)
+      if (!found)
+        return yield* Effect.fail(new DaemonError({ kind: "registration", message: "PTY restart daemon is gone" }))
       if (found.instance_id !== inherited.instanceID)
         return yield* Effect.fail(new DaemonError({ kind: "registration", message: "PTY restart daemon changed" }))
       yield* claim(found, inherited.ticket)
