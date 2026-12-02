@@ -40,14 +40,25 @@ export default Runtime.handler(
         body,
       }),
     )
-    const output = yield* Effect.promise(() => response.text())
-    if (output) process.stdout.write(output + (output.endsWith(EOL) ? "" : EOL))
+    yield* Effect.promise(() => writeBody(response.body, (chunk) => process.stdout.write(chunk)))
     if (!response.ok) {
       process.stderr.write(`HTTP ${response.status} ${response.statusText}${EOL}`)
       process.exitCode = 1
     }
   }),
 )
+
+// Write each chunk as it arrives so streaming responses such as `/api/event` show up before they end.
+export async function writeBody(body: ReadableStream<Uint8Array> | null, write: (chunk: Uint8Array | string) => void) {
+  if (!body) return
+  let last: number | undefined
+  for await (const chunk of body) {
+    if (chunk.length === 0) continue
+    write(chunk)
+    last = chunk[chunk.length - 1]
+  }
+  if (last !== undefined && last !== 0x0a) write(EOL)
+}
 
 export function resolveOperation(spec: OpenApi, operationID: string, params: Record<string, string>) {
   for (const [path, operations] of Object.entries(spec.paths ?? {})) {
