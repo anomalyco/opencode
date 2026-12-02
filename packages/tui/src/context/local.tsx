@@ -26,6 +26,7 @@ import { useRoute } from "./route"
 import { useData } from "./data"
 import { usePermission } from "./permission"
 import { useLocation } from "./location"
+import { useHiveOptional } from "./hive"
 import { parse } from "../util/model"
 
 export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
@@ -41,6 +42,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
     const event = useEvent()
     const permission = usePermission()
     const location = useLocation()
+    const hive = useHiveOptional()
 
     const models = () => data.location.model.list(location.ref)
     const providers = () => data.location.provider.list(location.ref)
@@ -141,10 +143,14 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           batch(() => {
             const current = this.current()
             if (!current) return
-            let next = agents().findIndex((agent) => agent.id === current.id) + direction
-            if (next < 0) next = agents().length - 1
-            if (next >= agents().length) next = 0
-            const value = agents()[next]
+            // While a swarm is active, cycling visits only that swarm's orchestrators.
+            const swarm = hive?.swarm()
+            const cycle = swarm ? agents().filter((agent) => agent.id.startsWith(`hive/${swarm}/`)) : []
+            const list = cycle.length > 0 ? cycle : agents()
+            let next = list.findIndex((agent) => agent.id === current.id) + direction
+            if (next < 0) next = list.length - 1
+            if (next >= list.length) next = 0
+            const value = list[next]
             this.set(value.id)
           })
         },

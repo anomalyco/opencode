@@ -37,6 +37,8 @@ export interface DialogSelectProps<T> {
   emptyView?: JSX.Element
   noMatchView?: JSX.Element
   options: DialogSelectOption<T>[]
+  /** Wraps each option's `details` lines instead of truncating them to one row. */
+  wrapDetails?: boolean
   flat?: boolean
   filterThreshold?: number
   ref?: (ref: DialogSelectRef<T>) => void
@@ -267,14 +269,6 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
     )
   })
 
-  const rows = createMemo(() => {
-    const headers = grouped().reduce((acc, [category], i) => {
-      if (!category) return acc
-      return acc + (i > 0 ? 2 : 1)
-    }, 0)
-    return flat().reduce((acc, option) => acc + 1 + (option.details?.length ?? 0), headers)
-  })
-
   const dimensions = useTerminalDimensions()
   const limit = createMemo(() => Math.floor(dimensions().height / 2) - 6)
   // Computed once here so per-row details do not each call useTerminalDimensions(),
@@ -282,6 +276,21 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
   const detailsWidth = createMemo(() =>
     dialogSelectContentWidth(Math.min(dialogWidth(dialog.size), dimensions().width)),
   )
+
+  const rows = createMemo(() => {
+    const headers = grouped().reduce((acc, [category], i) => {
+      if (!category) return acc
+      return acc + (i > 0 ? 2 : 1)
+    }, 0)
+    return flat().reduce((acc, option) => {
+      const lines = (option.details ?? []).reduce(
+        (sum, detail) => sum + (props.wrapDetails ? Math.max(1, Math.ceil(detail.length / detailsWidth())) : 1),
+        0,
+      )
+      return acc + 1 + lines
+    }, headers)
+  })
+
   const height = createMemo(() => Math.min(rows(), limit()))
 
   const selected = createMemo(() => flat()[store.selected])
@@ -839,7 +848,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
                       gutter={option.gutter}
                       margin={option.margin}
                     />
-                    <DialogSelectDetails details={option.details} width={detailsWidth()} />
+                    <DialogSelectDetails details={option.details} width={detailsWidth()} wrap={props.wrapDetails} />
                   </box>
                 )
               }}
@@ -989,7 +998,7 @@ function DialogSelectRow(props: {
   )
 }
 
-function DialogSelectDetails(props: { details?: string[]; width: number }) {
+function DialogSelectDetails(props: { details?: string[]; width: number; wrap?: boolean }) {
   const theme = useTheme().surface("dialog")
   const newDesigns = useNewDesigns()
   return (
@@ -999,8 +1008,8 @@ function DialogSelectDetails(props: { details?: string[]; width: number }) {
           paddingLeft={DIALOG_LIST_INSET - (newDesigns() ? 0 : 1)}
           paddingRight={DIALOG_LIST_INSET - (newDesigns() ? 0 : 1)}
         >
-          <text fg={theme.text.muted} wrapMode="none">
-            {Locale.truncateMiddle(detail, Math.max(1, props.width))}
+          <text fg={theme.text.muted} wrapMode={props.wrap ? "word" : "none"}>
+            {props.wrap ? detail : Locale.truncateMiddle(detail, Math.max(1, props.width))}
           </text>
         </box>
       )}

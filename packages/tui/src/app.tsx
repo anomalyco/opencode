@@ -66,6 +66,9 @@ import { PermissionProvider } from "./context/permission"
 import { DialogModel } from "./component/dialog-model"
 import { useConnected } from "./component/use-connected"
 import { DialogMcp } from "./component/dialog-mcp"
+import { DialogHive } from "./component/dialog-hive"
+import { HiveRerouteWatcher } from "./component/dialog-hive-reroute"
+import { HiveProvider, useHive } from "./context/hive"
 import { DialogUsage } from "./component/usage"
 import { DialogStatus } from "./component/dialog-status"
 import { DialogConfig } from "./component/dialog-config"
@@ -159,6 +162,7 @@ const appBindingCommands = [
   "agent.list",
   "mcp.list",
   "usage.show",
+  "hive.open",
   "agent.cycle",
   "agent.cycle.reverse",
   "variant.cycle",
@@ -423,6 +427,7 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
                                                         >
                                                           <ThemeErrorToast />
                                                           <ClientMcp />
+                                                          <HiveProvider>
                                                           <LocalProvider>
                                                             <PromptStashProvider>
                                                               <DialogProvider>
@@ -451,6 +456,7 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
                                                               </DialogProvider>
                                                             </PromptStashProvider>
                                                           </LocalProvider>
+                                                          </HiveProvider>
                                                         </ThemeProvider>
                                                       </SessionTerminalsProvider>
                                                     </SessionTabsProvider>
@@ -503,6 +509,7 @@ function App() {
   const renderer = useRenderer()
   const dialog = useDialog()
   const local = useLocal()
+  const hive = useHive()
   const sessionTabs = useSessionTabs()
   const panels = usePanel()
   const keymap = Keymap.use()
@@ -985,6 +992,16 @@ function App() {
         },
       },
       {
+        name: "hive.open",
+        title: "Hive swarms",
+        category: "Agent",
+        slash: { name: "hive" },
+        enabled: () => hive.enabled(),
+        run: () => {
+          dialog.replace(() => <DialogHive />, undefined, { size: "large" })
+        },
+      },
+      {
         name: "mcp.list",
         title: "MCP servers",
         category: "Agent",
@@ -1464,6 +1481,7 @@ function App() {
         if (copyOnSelectEnabled()) Selection.copyOnSelectRelease(event, renderer, toast, clipboard)
       }}
     >
+      <HiveRerouteWatcher />
       <box
         flexGrow={1}
         minHeight={0}
