@@ -5,7 +5,7 @@
   "upstream_head": "a29a8102675217a409d779891014c3cf83bb6016",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "e3674a6e1e",
+  "rune_desktop_head": "9a58bd2394",
   "post_1114_commit_count": 1116,
   "post_1114_in_ledger": 406,
   "post_1114_skipped": 710,
@@ -20,11 +20,11 @@
   "pre_1114_carryover_rows": 15,
   "total_ledger_rows": 427,
   "status_counts": {
-    "have it": 311,
+    "have it": 312,
     "not applicable": 111,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 3
+    "missing": 2
   },
   "rows": [
     {
@@ -10936,7 +10936,7 @@
       ],
       "summary": "Replaces the Appearance theme dropdown with a rich swatch grid picker supporting live hover/keyboard preview and revert on cancel.",
       "size": "L",
-      "status": "missing",
+      "status": "have it",
       "rune_files": [
         "crates/opencode-ui/src/theme_swatch.rs",
         "features/settings/src/pages/theme_picker.rs",
@@ -10944,11 +10944,10 @@
         "apps/desktop/src/dialogs/settings/feature.rs",
         "apps/desktop/src/shell/view/mod.rs"
       ],
-      "status_evidence": "Open PR #2180 adds 5-band theme swatches, explicit theme-picker state machine with 180 ms hover warmup / 35 ms settle and live preview, searchable popover overlay, and i18n keys; awaiting CI and merge.",
+      "status_evidence": "PR #2180 (dev 9a58bd2394) adds 5-band theme swatches, explicit theme-picker state machine with 180 ms hover warmup / 35 ms settle and live preview, searchable popover overlay, and i18n keys.",
       "depends_on": "none",
       "risks": "none",
-      "workstream": "UPSTREAM",
-      "open_pr_note": "open PR #2180"
+      "workstream": "UPSTREAM"
     },
     {
       "id": "UP-405",
