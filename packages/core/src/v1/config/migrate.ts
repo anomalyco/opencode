@@ -141,7 +141,9 @@ function migrateStandardProvider(info: ConfigProviderV1.Info) {
     body: info.options && options.body,
     models:
       info.models &&
-      Object.fromEntries(Object.entries(info.models).map(([name, model]) => [name, migrateModel(model, info.npm)])),
+      Object.fromEntries(
+        Object.entries(info.models).map(([name, model]) => [name, migrateModel(name, model, info.npm)]),
+      ),
   }
 }
 
@@ -193,7 +195,7 @@ export function providerID(input: string) {
   return input
 }
 
-function migrateModel(info: typeof ConfigProviderV1.Model.Type, npm: string | undefined) {
+function migrateModel(name: string, info: typeof ConfigProviderV1.Model.Type, npm: string | undefined) {
   const disableThinkingBlockBinding =
     info.options?.thinking?.blockBinding === false || info.options?.reasoningConfig?.blockBinding === false
   const options = info.options && { ...info.options }
@@ -219,7 +221,12 @@ function migrateModel(info: typeof ConfigProviderV1.Model.Type, npm: string | un
       : { settings: ConfigProviderOptionsV1.model(input), body: undefined }
   const migrated = options && split(options)
   const settings = migrated?.settings
-  const compatibility = Model.compatibility(info.interleaved)
+  // V1 sent Anthropic cache markers to any model whose ID named Claude or Anthropic; the V2 OpenAI-compatible
+  // route only sends them when the model declares the format.
+  const compatibility =
+    compatible && [name, info.id].some((id) => id?.includes("claude") || id?.includes("anthropic"))
+      ? { cacheFormat: "anthropic" as const, ...Model.compatibility(info.interleaved) }
+      : Model.compatibility(info.interleaved)
   const costs = info.cost && [
     {
       input: info.cost.input,
