@@ -59,7 +59,7 @@ export function useComposerHistory() {
 
   if (existing) return existing
 
-  const history = createRoot((dispose) => createComposerHistory(platform, dispose))
+  const history = createRoot((dispose) => createComposerHistory(platform, dispose), null)
   histories.set(platform, history)
 
   return history

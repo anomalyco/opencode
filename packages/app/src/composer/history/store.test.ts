@@ -1,4 +1,5 @@
 import { expect, mock, test } from "bun:test"
+import { createRoot, getOwner } from "solid-js"
 import type { Prompt } from "@/composer/state"
 import type { Platform } from "@/runtime/platform/platform"
 
@@ -145,4 +146,18 @@ test("a history that failed to load leaves storage alone and is released, and th
 
   expect(stored(documents)).toEqual({ entries: [entry("sent", "ses_a"), entry("sent earlier", "ses_a")] })
   expect(unloaded.entries("normal", undefined)).toEqual([])
+})
+
+test("the shared history keeps no reference to the composer that created it", async () => {
+  const composer = createRoot((dispose) => {
+    historyIn(windowPlatform(new Map()))
+    const owner = new WeakRef(getOwner()!)
+    dispose()
+
+    return owner
+  })
+  await settle()
+  Bun.gc(true)
+
+  expect(composer.deref()).toBeUndefined()
 })
