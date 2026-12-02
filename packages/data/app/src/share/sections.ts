@@ -11,18 +11,11 @@ import type {
 } from "@opencode/data-core/domain/home"
 import type { Period } from "../component/period-toggle"
 import { translate } from "../i18n"
-import {
-  filterWeights,
-  formatTtfb,
-  rankLimit,
-  speedRanking,
-  type BenchmarkSeries,
-  type SpeedMetric,
-  type WeightFilter,
-} from "../lib/benchmarks"
+import type { BenchmarkSeries } from "../lib/benchmarks"
 import { tag, type Locale } from "../lib/language"
 import type { HomePageData } from "../lib/page-data"
 import { providerIconId } from "../lib/provider-icon"
+import { filterWeights, formatTtfb, rankLimit, speedRanking, type SpeedMetric, type WeightFilter } from "../lib/ranking"
 import { formatCatalogLabName, isKnownCatalogLab } from "../routes/model-catalog"
 import type { ShareChart, ShareSeries } from "./card"
 import { shareTitle, type ShareSection, type ShareView } from "./embed"

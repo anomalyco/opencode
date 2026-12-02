@@ -2,18 +2,10 @@ import { ProviderIcon } from "@opencode/ui/provider-icon"
 import { createMemo, createSignal, For, Show, type JSX } from "solid-js"
 import { useI18n } from "../context/i18n"
 import { useLanguage } from "../context/language"
-import {
-  filterWeights,
-  formatTtfb,
-  rankLimit,
-  speedRanking,
-  type BenchmarkId,
-  type BenchmarkSeries,
-  type SpeedMetric,
-  type WeightFilter,
-} from "../lib/benchmarks"
+import type { BenchmarkId, BenchmarkSeries } from "../lib/benchmarks"
 import type { HomePageData } from "../lib/page-data"
 import { providerIconId } from "../lib/provider-icon"
+import { filterWeights, formatTtfb, rankLimit, speedRanking, type SpeedMetric, type WeightFilter } from "../lib/ranking"
 import { benchmarksCard, modelSpeedCard } from "../share/sections"
 import { ShareButton } from "../share/share"
 import { SectionHeading } from "./section-heading"
