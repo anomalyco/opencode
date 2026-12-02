@@ -5,7 +5,7 @@ import { createSignal, onMount } from "solid-js"
 import { ConfigProvider } from "../../src/config"
 import { Keymap } from "../../src/context/keymap"
 import { ThemeProvider } from "../../src/context/theme"
-import { GoalDialog } from "../../src/feature-plugins/prompt/goal"
+import { GoalDialog, goalLabel } from "../../src/feature-plugins/prompt/goal"
 import { DialogProvider, useDialog } from "../../src/ui/dialog"
 import { ToastProvider } from "../../src/ui/toast"
 import { emptyThemeSource, tmpdir } from "../fixture/fixture"
@@ -16,6 +16,22 @@ const objective = [
   ...Array.from({ length: 40 }, (_, i) => `Step ${i + 1}: refactor module ${i + 1} and keep tests green.`),
   "ENDMARKER",
 ].join(" ")
+
+test("counts the queued goals in the status label", () => {
+  const goal = {
+    id: "goal_1",
+    objective: "Ship the release",
+    status: "active" as const,
+    rounds: 0,
+    maxRounds: 10,
+    boot: "boot",
+    updatedAt: 0,
+  }
+  expect(goalLabel(goal)).toBe("goal")
+  expect(goalLabel({ ...goal, queue: [] })).toBe("goal")
+  expect(goalLabel({ ...goal, queue: ["Write the changelog", "Tag the release"] })).toBe("goal +2")
+  expect(goalLabel({ ...goal, status: "paused", queue: ["Write the changelog"] })).toBe("goal paused +1")
+})
 
 test.each([
   { width: 100, height: 30 },
@@ -34,6 +50,7 @@ test.each([
       maxRounds: 10,
       boot: "boot",
       updatedAt: 0,
+      queue: ["Follow up after the long objective."],
     })
 
     function Open() {
@@ -102,6 +119,8 @@ test.each([
       expect(bottom).toContain("ENDMARKER")
       expect(bottom).toContain("◎ Active")
       expect(bottom).toContain("Waiting on test run")
+      expect(bottom).toContain("1 queued")
+      expect(bottom).toContain("Follow up after the long")
       expect(bottom).toContain("pause p")
       expect(bottom).toContain("clear x")
       expect(bottom).not.toContain("Step 1:")

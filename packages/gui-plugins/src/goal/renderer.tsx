@@ -1,4 +1,4 @@
-import { createSignal, Match, onCleanup, Show, Switch, untrack } from "solid-js"
+import { createSignal, For, Match, onCleanup, Show, Switch, untrack } from "solid-js"
 import { ComposerPill, createKeyed, Style, type ComposerPillProps, type Plugin } from "@opencode/plugin/gui"
 import { Goal } from "@opencode/schema/goal"
 import { Button } from "@opencode/ui/button"
@@ -209,8 +209,13 @@ const setup: Plugin.Setup<typeof GoalDefinition> = (ctx) => {
       if (!current) return
 
       const view = status[current.status]
+      const queued = current.queue?.length ?? 0
 
-      return { label: ctx.t(view.label), icon: view.icon, tone: view.tone }
+      return {
+        label: queued > 0 ? `${ctx.t(view.label)} +${queued}` : ctx.t(view.label),
+        icon: view.icon,
+        tone: view.tone,
+      }
     },
     menu: (input) => {
       const busy = () => selectGoalBusy(goalState(), input.session.key)
@@ -242,6 +247,21 @@ const setup: Plugin.Setup<typeof GoalDefinition> = (ctx) => {
                     </div>
                   </>
                 )}
+              </Show>
+              {/* Below the reason, so the reason reads as the current goal's and not the last queued one's. */}
+              <Show when={current().queue?.length}>
+                <div data-slot="goal-queue">
+                  <span data-slot="goal-queue-title">{ctx.t("queued")}</span>
+                  <ol data-scrollable>
+                    <For each={current().queue}>
+                      {(objective) => (
+                        <li>
+                          <span dir="auto">{objective}</span>
+                        </li>
+                      )}
+                    </For>
+                  </ol>
+                </div>
               </Show>
               <div class="flex flex-wrap gap-2 pt-1">
                 <Switch>
