@@ -152,8 +152,8 @@ function blobUrl(id: string, blob: Blob, graceMs?: number) {
 }
 
 /**
- * `serialized` with each image's object URL blanked: only the page that created it can load it, and `resolveBlobUrl`
- * loads a blank one by id.
+ * `serialized` with each image's object URL blanked: the URL dies when the page that created it closes, reloads or
+ * revokes it, and `resolveBlobUrl` loads a blank one by id.
  */
 export function withoutObjectUrls(serialized: string) {
   return JSON.stringify(JSON.parse(serialized), (key, value) =>
