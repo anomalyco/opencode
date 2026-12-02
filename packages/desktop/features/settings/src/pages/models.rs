@@ -307,6 +307,8 @@ fn section_header_trigger<H: SettingsHost + 'static>(
         .role("button")
         .label(title)
         .expanded(open)
+        .shrink()
+        .min_w(0.0)
         .h(28.0)
         .pt(4.0)
         .pr(8.0)
@@ -423,34 +425,7 @@ fn console_provider_card<H: SettingsHost + PopupHost + 'static>(
     } else {
         trigger.on_press_tx(move |s: &mut H, tx: &mut Tx| toggle_provider_fold(s, &fold, tx))
     };
-    let provider_for_menu = provider.to_owned();
-    let anchor_click = anchor.clone();
-    let dots = el()
-        .key(anchor.clone())
-        .role("button")
-        .label_static(t!("common.moreOptions"))
-        .expanded(menu_open)
-        .size(24.0, 24.0)
-        .radius(4.0)
-        .center()
-        .focus_default(p)
-        .fill(if menu_open { p.pressed } else { Color::TRANSPARENT })
-        .hover(if menu_open { p.pressed } else { p.hover })
-        .press(p.pressed)
-        .menu_button(anchor, move |s: &mut H, tx: &mut Tx| {
-            let menu = Menu::new(t!("common.moreOptions"))
-                .align(Align::End)
-                .gap(4.0)
-                .item(Item::new("enable", t!("settings.models.enableAll")))
-                .item(Item::new("disable", t!("settings.models.disableAll")));
-            let pid = provider_for_menu.clone();
-            popup::open(s, menu, anchor_click.clone(), tx, move |s: &mut H, picked, tx| match picked {
-                Some("enable") => set_provider_visibility(s, &pid, true, false, tx),
-                Some("disable") => set_provider_visibility(s, &pid, false, false, tx),
-                _ => {}
-            });
-        })
-        .child(icon(&ic::OUTLINE_DOTS, 16.0).color(p.icon_muted));
+    let dots = provider_visibility_menu(s, p, anchor, provider, false);
     let header = row()
         .key("header")
         .w_full()
@@ -482,8 +457,48 @@ fn console_provider_card<H: SettingsHost + PopupHost + 'static>(
     card
 }
 
-/// A direct provider's section: its header folds it; its models in a catalog list with their switches.
-fn group<H: SettingsHost + 'static>(s: &H, p: &Pal, category: &str, models: &[&Model], free: bool, open: bool, searching: bool) -> El {
+/// Provider header `⋯` menu offering bulk Enable all / Disable all models
+/// (`ProviderVisibilityMenu`, `provider-group.tsx:250-271`, `opencode#67756`).
+fn provider_visibility_menu<H: SettingsHost + PopupHost + 'static>(
+    s: &H,
+    p: &Pal,
+    anchor: String,
+    provider: &str,
+    free: bool,
+) -> El {
+    let menu_open = s.popup().open_at(&anchor);
+    let provider_for_menu = provider.to_owned();
+    let anchor_click = anchor.clone();
+    el().key(anchor.clone())
+        .role("button")
+        .label_static(t!("common.moreOptions"))
+        .expanded(menu_open)
+        .size(24.0, 24.0)
+        .radius(4.0)
+        .center()
+        .focus_default(p)
+        .fill(if menu_open { p.pressed } else { Color::TRANSPARENT })
+        .hover(if menu_open { p.pressed } else { p.hover })
+        .press(p.pressed)
+        .menu_button(anchor, move |s: &mut H, tx: &mut Tx| {
+            let menu = Menu::new(t!("common.moreOptions"))
+                .align(Align::End)
+                .gap(4.0)
+                .item(Item::new("enable", t!("settings.models.enableAll")))
+                .item(Item::new("disable", t!("settings.models.disableAll")));
+            let pid = provider_for_menu.clone();
+            popup::open(s, menu, anchor_click.clone(), tx, move |s: &mut H, picked, tx| match picked {
+                Some("enable") => set_provider_visibility(s, &pid, true, free, tx),
+                Some("disable") => set_provider_visibility(s, &pid, false, free, tx),
+                _ => {}
+            });
+        })
+        .child(icon(&ic::OUTLINE_DOTS, 16.0).color(p.icon_muted))
+}
+
+/// A direct provider's section: its header folds it and offers the bulk visibility menu; its models
+/// sit in a catalog list with their switches (`provider-group.tsx`, `opencode#67756`).
+fn group<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, category: &str, models: &[&Model], free: bool, open: bool, searching: bool) -> El {
     let provider_id = models.first().map_or(category, |m| m.provider.as_str());
     // Free models sit in their own section labeled "OpenCode Free"; paid providers keep their own name (`provider-group.tsx:106-107`).
     let name = if free {
@@ -492,12 +507,23 @@ fn group<H: SettingsHost + 'static>(s: &H, p: &Pal, category: &str, models: &[&M
         models.first().map_or_else(|| category.to_owned(), |m| m.group.clone())
     };
     let trigger = section_header_trigger::<H>(p, &format!("settings-models-trigger-{category}"), category.to_owned(), widgets::provider_mark(provider_id, p.icon), name, None, open, searching);
+    let dots = provider_visibility_menu(s, p, format!("settings-models-group-menu-{category}"), provider_id, free);
     let mut section = col()
         .key(format!("settings-models-provider-{category}"))
         .w_full()
         .gap(12.0)
         .pb(if open { 12.0 } else { 0.0 })
-        .child(row().key("settings-models-group-header").w_full().h(28.0).center_y().child(trigger));
+        .child(
+            row()
+                .key("settings-models-group-header")
+                .w_full()
+                .h(28.0)
+                .gap(8.0)
+                .center_y()
+                .justify_between()
+                .child(trigger)
+                .child(dots),
+        );
     if open {
         let rows = models.iter().map(|m| model_row(s, p, m)).collect();
         section = section.child(catalog(p, "settings-models-list", rows));

@@ -564,7 +564,8 @@ fn model_items(pk: &Pickers) -> Vec<Item> {
         (Vec::new(), Vec::new(), group_by_provider(hits.into_iter().map(|(_, m)| m).collect()))
     } else {
         let prefs = &pk.prefs;
-        let find = |k: &String| pk.models.iter().find(|m| &m.key == k);
+        // Hidden models stay out of Favorites and Recent (`picker-sections.ts`, `select-dialog.tsx`, `opencode#67756`).
+        let find = |k: &String| pk.models.iter().find(|m| &m.key == k && m.speed.is_none() && pk.visible(m));
         // Saved entries may name a model at any of its speeds; the lists show each model once
         // (`models.tsx` `recent`, `favorite`).
         let once = |keys: &[String]| keys.iter().map(|k| pk.standard_key(k)).fold(Vec::new(), |mut out: Vec<String>, k| { if !out.contains(&k) { out.push(k); } out });
