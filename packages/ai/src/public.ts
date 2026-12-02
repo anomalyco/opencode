@@ -1,7 +1,5 @@
-export { isContextOverflow, isContextOverflowFailure, isRetryable } from "./provider-error.js"
+export { isContextOverflow, isRetryable } from "./provider-error.js"
 export {
-  ProtocolID,
-  RouteID,
   ModelID,
   ProviderID,
   ResponseID,
@@ -10,10 +8,9 @@ export {
   JsonSchema,
   ProviderOptions,
   ProviderMetadata,
+  GenerationOptions,
   HttpTimeout,
   RequestEncoding,
-  GenerationOptions,
-  LanguageModelDefaults,
   ReasoningEfforts,
   ReasoningEffort,
   LanguageModelCompatibility,
@@ -35,6 +32,7 @@ export {
   CompactionPart,
   EffortPart,
   ContentPart,
+  ToolChanges,
   Message,
   SystemMessage,
   UserMessage,
@@ -63,13 +61,12 @@ export {
   ToolInputError,
   ToolCall,
   ToolResult,
-  FinishReasonDetails,
+  FinishDetails,
   StepFinish,
   Finish,
   MediaEvent,
   RawEvent,
-  LLMEvent,
-  LLMResponse,
+  StreamEvent,
   HttpContext,
   HttpRateLimitDetails,
   InvalidRequestError,
@@ -91,10 +88,12 @@ export {
 } from "./schema/index.js"
 export type {
   BaseRequest,
+  Capabilities,
   ContentPartInput,
   GenerationOptionsFields,
-  GenerationOptionsInput,
   HttpOptions,
+  RequestHttpOptions,
+  RequestOptions,
   LanguageModelInput,
   LanguageModelProviderOptions,
   LLMRequest,
@@ -104,19 +103,33 @@ export type {
   ToolDefinitionInput,
   ToolNamespaceInput,
   ToolNamespaceEntryInput,
+  TextResponse,
   ToolEntryInput,
   TransportOptions,
   UsageInput,
 } from "./schema/index.js"
 export { ImageAspectRatio, ImageEvent, ImageModel, ImageModelSchema, ImageResponse } from "./image.js"
 export type {
+  ImageJob,
   ImageModelOptions,
   ImageOptions,
   ImageRequest,
   ImageRequestInput,
   ImageResolution,
   ImageRoute,
+  ImageStatus,
 } from "./image.js"
+export { VideoAspectRatio, VideoDuration, VideoModel, VideoModelSchema, VideoResponse } from "./video.js"
+export type {
+  VideoJob,
+  VideoModelOptions,
+  VideoOptions,
+  VideoRequest,
+  VideoRequestInput,
+  VideoResolution,
+  VideoRoute,
+  VideoStatus,
+} from "./video.js"
 export {
   ChoiceAnswer,
   ChoiceQuestion,
@@ -131,17 +144,17 @@ export {
   DecisionQuestion,
   DecisionResponse,
   DecisionTextPart,
+  DecisionErrorAnswer,
+  DecisionErrorReason,
   DecisionUsage,
-  ErrorAnswer,
-  ErrorReason,
   PredicateAnswer,
   PredicateQuestion,
   ScoreAnswer,
   ScoreQuestion,
 } from "./decision.js"
 export type {
-  AnswerFor,
-  AnswersFor,
+  DecisionAnswerFor,
+  DecisionAnswersFor,
   DecisionInput,
   DecisionMediaPartInput,
   DecisionModelOptions,
@@ -153,11 +166,22 @@ export type {
   DecisionResponseFor,
   DecisionModelRoute,
 } from "./decision.js"
+export { EmbeddingModel, EmbeddingModelSchema, EmbeddingResponse, EmbeddingUsage, EmbeddingValue } from "./embedding.js"
+export type {
+  EmbeddingInputType,
+  EmbeddingModelOptions,
+  EmbeddingModelRoute,
+  EmbeddingOptions,
+  EmbeddingRequest,
+  EmbeddingRequestInput,
+  EmbeddingValueInput,
+} from "./embedding.js"
 export { Media } from "./media.js"
 export type {
   AwaitOptions as GenerationAwaitOptions,
   Event as GenerationEvent,
   Poll,
+  Reason as GenerationReason,
   Route as GenerationRoute,
   Snapshot as GenerationSnapshot,
   Status as GenerationStatus,
@@ -165,14 +189,20 @@ export type {
 export type {
   ExecutableTool,
   Tool,
+  ToolChangesInput,
   ToolExecute,
   ToolExecuteContext,
   ToolInput,
   ToolInputType,
   ToolModelOutputInput,
   ToolOptions,
+  ToolOutputEncoded,
+  ToolOutputSchema,
+  ToolOutputValue,
   ToolSchema,
   ToolToModelOutput,
 } from "./tool.js"
 export type { LLM } from "./llm.js"
-export type { LLMLoopInput, LLMRequestInput } from "./llm.js"
+export type { LLMLoopInput, LLMRequestInput, ObjectResponse } from "./llm.js"
+export type { Collected, CollectResult } from "./loop.js"
+export type { HttpHandler, HttpMiddleware } from "./route/executor-service.js"

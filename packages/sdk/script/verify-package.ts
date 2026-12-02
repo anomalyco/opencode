@@ -33,7 +33,7 @@ try {
     const pkg = JSON.parse(original) as {
       name: string
       dependencies?: Record<string, string>
-      exports?: Record<string, string | { import: string; types: string }>
+      exports?: Record<string, string | { types: string; import: string }>
       imports?: Record<string, Record<string, string>>
     }
     const archive = join(temporary, `${name}.tgz`)
@@ -55,7 +55,7 @@ try {
       pkg.exports = Object.fromEntries(
         Object.entries(pkg.exports).map(([key, value]) => {
           if (typeof value !== "string") return [key, value]
-          return [key, { import: output(name, value), types: output(name, value, true) }]
+          return [key, { types: output(name, value, true), import: output(name, value) }]
         }),
       )
     }
@@ -110,6 +110,7 @@ export class OpenCodeDO {
     this.opencode = state.blockConcurrencyWhile(() => OpenCodeWorkerd.create({
       storage: state.storage,
       app: { version: "packed-workerd" },
+      password: "packed-secret",
       models: { fetch: false },
       instances: {
         key: session => String(session.metadata.thread),
@@ -150,7 +151,16 @@ export class OpenCodeDO {
     if (this.configurations !== 1 || admitted.some(item => item.payload.text !== "Packed prompt:packed-thread")) {
       throw new Error("Packed instance configuration did not share or prepare prompts correctly")
     }
+    await opencode.alarm()
+    // Outside requests need the password; the in-process client below carries it itself.
+    const served = await opencode.fetch(new Request("http://opencode.local/api/info"))
+    if (served.status !== 401) throw new Error("Packed workerd fetch without a password returned " + served.status)
     return Response.json(await opencode.server.info())
+  }
+
+  async alarm() {
+    const opencode = await this.opencode
+    await opencode.alarm()
   }
 }
 
@@ -219,7 +229,13 @@ for (const module of modules) {
 
   const transpiler = new Bun.Transpiler({ loader: "js" })
   const bundled = await Bun.file(join(consumer, "dist/worker.js")).text()
-  const bunGlobals = Array.from(new Set(bundled.match(/\bBun\.[A-Za-z_$][\w$]*/g) ?? []))
+  // Quoted strings are skipped: an error message naming `Bun.write` isn't a reference to the global. One line at a
+  // time, because over the whole ~28 MB bundle the regex stops matching partway and leaves later strings in place.
+  const code = bundled
+    .split("\n")
+    .map((line) => line.replace(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/g, '""'))
+    .join("\n")
+  const bunGlobals = Array.from(new Set(code.match(/\bBun\.[A-Za-z_$][\w$]*/g) ?? []))
   if (bunGlobals.length > 0) throw new Error(`Packed workerd bundle references Bun globals: ${bunGlobals.join(", ")}`)
   const leaked = [
     ...transpiler

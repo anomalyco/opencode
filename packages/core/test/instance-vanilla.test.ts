@@ -1,7 +1,7 @@
 import fs from "fs/promises"
 import path from "path"
 import { describe, expect } from "bun:test"
-import { Duration, Effect, Layer, LayerMap } from "effect"
+import { Duration, Effect, Layer } from "effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
@@ -18,6 +18,7 @@ import { offlineModels } from "./fixture/models"
 import { testEffect } from "./lib/effect"
 import { Database } from "../src/database/database"
 import { Bus } from "../src/bus"
+import { makeLocationServiceMap } from "./fixture/location-service-map"
 
 // Config the host hands the vanilla instance explicitly must survive discovery: false.
 const hostConfig: LayerNode.Replacements = [
@@ -34,7 +35,7 @@ const hostConfig: LayerNode.Replacements = [
 const instances = Layer.effect(
   LocationServiceMap.Service,
   Effect.gen(function* () {
-    const map = yield* LayerMap.make(
+    const map = yield* makeLocationServiceMap(
       (ref: Location.Ref) => {
         const name = path.basename(ref.directory)
         return Instance.layer(ref, {

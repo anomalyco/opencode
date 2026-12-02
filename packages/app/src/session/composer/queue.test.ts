@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test"
 import type { SessionInboxInfo } from "@opencode/client/promise"
 import { extractPromptFromMessage } from "@/composer/prompt"
 import { blobDataUrl, setMediaBlobLoader } from "@/runtime/persistence/drafts"
-import { queuedPromptAttachments, queuedPromptRows, undoQueuedPrompt, type SentEdit } from "./queue"
+import { undoQueuedPrompt } from "./queue"
+import { queuedPromptAttachments, queuedPromptRows, type SentEdit } from "./queue-machine"
 
 const queued = [
   {
@@ -42,11 +43,12 @@ const sent = (change: Partial<SentEdit> = {}): SentEdit => ({
 const row = (item: (typeof queued)[number], pending?: boolean) => ({
   id: item.id,
   text: item.payload.text,
+  quotes: 0,
   attachments: 0,
   pending,
 })
 
-const edited = (id: string) => ({ id, text: "edited", attachments: 1, pending: true })
+const edited = (id: string) => ({ id, text: "edited", quotes: 0, attachments: 1, pending: true })
 
 // One edit's life in the strip: sent from the composer, re-admitted by the server, its originals
 // cancelled last first, then settled once the server's queue reflects it, or rolled back on failure.
@@ -79,28 +81,28 @@ describe("queuedPromptRows", () => {
       displayText: "Summarize this",
       comments: [quote],
       files: [],
-      visible: { text: "Summarize this", attachments: 1 },
+      visible: { text: "Summarize this", quotes: 1, attachments: 0 },
     },
     {
       name: "text with an annotation without a comment",
       displayText: "Inspect this",
       comments: [annotation],
       files: [],
-      visible: { text: "Inspect this", attachments: 1 },
+      visible: { text: "Inspect this", quotes: 1, attachments: 0 },
     },
     {
       name: "quote-only context without model framing",
       displayText: "",
       comments: [quote],
       files: [],
-      visible: { text: "", attachments: 1 },
+      visible: { text: "", preview: { type: "quote", text: "Earlier answer" }, quotes: 0, attachments: 0 },
     },
     {
       name: "trimmed text with mixed comments without double counting the context file",
       displayText: "  Check these\n",
       comments: [quote, annotation, file],
       files,
-      visible: { text: "Check these", attachments: 3 },
+      visible: { text: "Check these", quotes: 2, attachments: 1 },
     },
     {
       name: "pending edited text with the original preserved comments",
@@ -108,7 +110,7 @@ describe("queuedPromptRows", () => {
       comments: [quote, annotation, file],
       files,
       pending: true,
-      visible: { text: "edited", attachments: 3 },
+      visible: { text: "edited", quotes: 2, attachments: 1 },
     },
     {
       name: "pending context-only edit retains its raw edited text",
@@ -116,7 +118,38 @@ describe("queuedPromptRows", () => {
       comments: [quote],
       files: [],
       pending: true,
-      visible: { text: "edited", attachments: 1 },
+      visible: { text: "edited", quotes: 0, attachments: 1 },
+    },
+    {
+      name: "a quote's comment with the quote",
+      displayText: "",
+      comments: [{ ...quote, comment: " Is this still true? " }],
+      files: [],
+      visible: {
+        text: "",
+        preview: { type: "quote", text: "Earlier answer", comment: "Is this still true?" },
+        quotes: 0,
+        attachments: 0,
+      },
+    },
+    {
+      name: "a note in place of text",
+      displayText: "",
+      comments: [annotation],
+      files: [],
+      visible: {
+        text: "",
+        preview: { type: "note", label: "Save button", icon: "select-element" },
+        quotes: 0,
+        attachments: 0,
+      },
+    },
+    {
+      name: "the first quote in place of text, with the other quotes and notes counted",
+      displayText: "",
+      comments: [annotation, quote, { ...quote, text: "Later answer" }],
+      files,
+      visible: { text: "", preview: { type: "quote", text: "Earlier answer" }, quotes: 2, attachments: 1 },
     },
   ])("shows $name", ({ displayText, comments, files, pending, visible }) => {
     const item = {
@@ -175,7 +208,7 @@ describe("queuedPromptRows", () => {
 
     expect(queuedPromptRows([queued[0], other, later], [sent(), second])).toEqual([
       edited("msg_original"),
-      { id: "msg_other", text: "other edited", attachments: 1, pending: true },
+      { id: "msg_other", text: "other edited", quotes: 0, attachments: 1, pending: true },
       row(later, true),
     ])
   })
@@ -285,6 +318,27 @@ describe("queuedPromptAttachments", () => {
         }),
       ).rejects.toBeInstanceOf(Error)
       expect(events.slice(cancels)).toEqual([`load:${mediaUri}`])
+
+      // An undo stopped while its media loads (past its bound, or on unmount) leaves the item queued.
+      const stopped = new AbortController()
+      blobs.set(hash, pngBytes)
+      setMediaBlobLoader("queue-test", async (uri) => {
+        stopped.abort()
+
+        return `data:image/png;base64,${Buffer.from(blobs.get(uri.slice("media:".length))!).toString("base64")}`
+      })
+      const before = events.length
+
+      await expect(
+        undoQueuedPrompt({
+          prompt: extracted,
+          signal: stopped.signal,
+          cancelInboxItem: async () => {
+            events.push("cancelInboxItem")
+          },
+        }),
+      ).rejects.toMatchObject({ name: "AbortError" })
+      expect(events.slice(before)).toEqual([])
     } finally {
       setMediaBlobLoader("queue-test", undefined)
     }

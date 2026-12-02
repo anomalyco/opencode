@@ -3,7 +3,7 @@ import { useGlobal } from "@/runtime/server/runtime"
 import { useLanguage } from "@/runtime/i18n/language"
 import { ServerConnection, useServers } from "@/runtime/server/registry"
 import { useTabs } from "@/shell/tabs/tabs"
-import { type ServerHealth } from "@/runtime/server/health"
+import { selectServerHealthRank, type ServerHealth } from "@/runtime/server/health-machine"
 import { showToast } from "@/shell/notifications/toast"
 import { usePluginServers } from "@/runtime/plugin/servers"
 
@@ -12,22 +12,25 @@ export function sortServerConnections(input: {
   health: Record<string, ServerHealth | undefined>
 }) {
   const order = new Map(input.servers.map((item, index) => [item, index] as const))
-
-  const rank = (value?: ServerHealth) => {
-    if (value?.healthy === true) return 0
-
-    if (value?.healthy === false) return 2
-
-    return 1
-  }
+  const rank = (conn: ServerConnection.Any) => selectServerHealthRank(input.health[ServerConnection.key(conn)])
 
   return input.servers.slice().sort((a, b) => {
-    const health = rank(input.health[ServerConnection.key(a)]) - rank(input.health[ServerConnection.key(b)])
+    const health = rank(a) - rank(b)
 
     if (health !== 0) return health
 
     return (order.get(a) ?? 0) - (order.get(b) ?? 0)
   })
+}
+
+export function canHideServer(input: {
+  key: ServerConnection.Key
+  visible: readonly ServerConnection.Any[]
+  hidden: boolean
+}) {
+  if (input.hidden) return false
+
+  return input.visible.some((conn) => ServerConnection.key(conn) !== input.key)
 }
 
 export function useServerActionsController() {
@@ -54,11 +57,12 @@ export function useServerActionsController() {
     connection: {
       canRemove: server.canRemove,
       remove,
-      canHide: (key: ServerConnection.Key) => {
-        const conn = server.list.find((item) => ServerConnection.key(item) === key)
-
-        return server.visible.length > 1 && !!conn && ServerConnection.builtin(conn)
-      },
+      canHide: (key: ServerConnection.Key) =>
+        canHideServer({
+          key,
+          visible: server.visible,
+          hidden: server.isHidden(key),
+        }),
       isHidden: (key: ServerConnection.Key) => server.isHidden(key),
       setHidden: (key: ServerConnection.Key, hidden: boolean) => server.setHidden(key, hidden),
     },

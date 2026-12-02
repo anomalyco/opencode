@@ -18,6 +18,8 @@ const patterns = [
   /input is too long for (?:the )?(?:requested|selected) model/i,
   // OpenCode Go
   /too large for the model'?s configured input limit/i,
+  // Tencent TokenHub code 400003, which OpenCode Go passes through for Hy models.
+  /input tokens exceeds? the model'?s? context limit/i,
   // Cloudflare Workers AI reports this as HTTP 413.
   /exceeded this model context window limit/i,
   /exceeds the context window/i,
@@ -69,22 +71,24 @@ const exclusions = [
   /too many tokens(?: per day)?, please wait/i,
 ]
 
-export const isContextOverflow = (message: string) =>
+export const isContextOverflowMessage = (message: string) =>
   !exclusions.some((pattern) => pattern.test(message)) &&
   (patterns.some((pattern) => pattern.test(message)) || /^4(?:00|13)\s*(status code)?\s*\(no body\)/i.test(message))
 
 const isPayloadTooLarge = (message: string) => payloadPatterns.some((pattern) => pattern.test(message))
 
-export const isContextOverflowFailure = (failure: unknown) =>
-  failure instanceof AIError &&
-  failure.reason._tag === "InvalidRequest" &&
-  failure.reason.classification === "context-overflow"
+/** Whether a failure is an `AIError` the provider rejected because the request exceeds the model's context window. */
+export const isContextOverflow = (error: unknown) =>
+  error instanceof AIError &&
+  error.reason._tag === "InvalidRequest" &&
+  error.reason.classification === "context-overflow"
 
 /**
- * Whether a failed call may succeed when sent again: rate limits, provider-side failures, transport failures that did
- * not deliver an accepted write, and unrecognized failures. Callers decide which calls are safe to repeat.
+ * Whether a failure is an `AIError` that may succeed when sent again: rate limits, provider-side failures, transport
+ * failures that did not deliver an accepted write, and unrecognized failures. Callers decide which calls are safe to
+ * repeat.
  */
-export const isRetryable = (error: AIError) => error.isRetryable
+export const isRetryable = (error: unknown) => error instanceof AIError && error.isRetryable
 
 // OpenCode Zen reports account caps as typed 429/402 errors that are not throttles.
 const QUOTA_CODES = new Set([
@@ -128,9 +132,19 @@ const CONTENT_POLICY_CODES = new Set([
   "responsibleaipolicyviolation",
   "content_policy_violation",
   "image_content_policy_violation",
+  // OpenAI's cybersecurity safeguard, as an HTTP 400 or a mid-stream error frame.
+  "cyber_policy",
   "refusal",
   "datainspectionfailed",
   "moderation_blocked",
+  // Gemini Decisions rejects blocked input with these `error.code` strings on a 400.
+  "safety",
+  "prohibited_content",
+  "blocklist",
+  "image_safety",
+  "content_blocked",
+  // NewAPI-based proxies report their word filter as HTTP 500 with this `error.code`.
+  "sensitive_words_detected",
 ])
 // OpenCode Zen replaces upstream codes outside its allow-list but keeps the original
 // as a `[code]` label at the start of the rewritten message.
@@ -142,13 +156,13 @@ const RATE_LIMIT_TEXT = /rate increased too quickly|rate[-_\s]?limit|too[_\s]?ma
 // Z.ai reports balance, plan expiry, plan limits, and plan model access on 429.
 // Cerebras reports its per-minute token throttle as `token_quota_exceeded`; that is a rate limit.
 const QUOTA_TEXT =
-  /insufficient[-_\s]?(?:quota|balance)|(?<!token_)quota[-_\s]?exceeded|budget exceeded|usage limit|limit exhausted|package has expired|plan does not yet include/i
+  /insufficient[-_\s]?(?:quota|balance)|(?<!token_)quota[-_\s]?exceeded|budget exceeded|usage limit|(?<!rate[-_\s]?)limit exhausted|package has expired|plan does not yet include/i
 // Policy rejections without a dedicated code, matched against the provider's own
 // explanation only. OpenAI reuses `invalid_prompt` for usage-policy rejections while
 // Bedrock Mantle reuses it for schema validation; Anthropic reports blocked output
 // under `invalid_request_error`. The Vercel AI Gateway drops OpenAI's `moderation_blocked` code.
 const CONTENT_POLICY_TEXT =
-  /violating our usage policy|blocked by content filtering policy|content[-_\s]?policy|rejected (?:as a result of our|by the) safety system|detected potentially unsafe or sensitive content/i
+  /violating our usage policy|blocked by content filtering policy|content[-_\s]?policy|rejected (?:as a result of our|by the) safety system|detected potentially unsafe or sensitive content|rejected in accordance with our terms of use/i
 const SERVER_ERROR_TEXT =
   /\b(?:try again|(?:please |you can )?retry (?:the |this |your )?request|try (?:the |this |your )?request again|(?:currently |temporarily )?at capacity|overloaded|temporarily unavailable|service[-_\s]?unavailable|(?:server|internal)[-_\s]?error|server (?:is )?busy|provider returned (?:an )?error|resource[-_\s]?exhausted|upstream (?:connect|connection|request)|request buffer limit while retrying upstream)\b/i
 
@@ -229,7 +243,7 @@ export function classifyProviderFailure(input: ProviderFailure): AIError["reason
       codes.includes("request_too_large") ||
       // 429 bodies are throttles even when their wording matches an overflow phrase, e.g. Cerebras's
       // "too many tokens processed". Text matching stays on for 4xx and mid-stream errors without a status.
-      (input.status !== 429 && !codes.includes("throttlingexception") && isContextOverflow(text)))
+      (input.status !== 429 && !codes.includes("throttlingexception") && isContextOverflowMessage(text)))
   )
     return new InvalidRequestError({ ...details, classification: "context-overflow" })
   if (input.status === 413 || isPayloadTooLarge(text))

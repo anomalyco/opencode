@@ -39,6 +39,7 @@ const Query = Schema.Struct({
   query: Schema.optional(Schema.String),
   type: Schema.optional(Schema.String),
   mode: Schema.optional(Schema.String),
+  context: Schema.optional(Schema.String),
 })
 
 const SessionParams = { sessionID: Schema.String }
@@ -131,6 +132,7 @@ const Group = HttpApiGroup.make("mock")
       params: { integrationID: Schema.String },
       payload: JsonPayload,
       success: NoContent,
+      error: MockBadRequest.pipe(HttpApiSchema.status(400)),
     }),
   )
   .add(
@@ -146,6 +148,31 @@ const Group = HttpApiGroup.make("mock")
       params: { integrationID: Schema.String, attemptID: Schema.String },
       success: Json,
       error: MockNotFound.pipe(HttpApiSchema.status(404)),
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post(
+      "integrationOAuthComplete",
+      "/api/integration/:integrationID/connect/oauth/:attemptID/complete",
+      {
+        params: { integrationID: Schema.String, attemptID: Schema.String },
+        payload: JsonPayload,
+        success: NoContent,
+        error: Unsupported,
+      },
+    ),
+  )
+  .add(
+    HttpApiEndpoint.delete("integrationOAuthCancel", "/api/integration/:integrationID/connect/oauth/:attemptID", {
+      params: { integrationID: Schema.String, attemptID: Schema.String },
+      success: NoContent,
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("integrationConnectExternal", "/api/integration/:integrationID/connect/external", {
+      params: { integrationID: Schema.String },
+      payload: JsonPayload,
+      success: NoContent,
     }),
   )
   .add(
@@ -169,6 +196,11 @@ const Group = HttpApiGroup.make("mock")
   )
   .add(HttpApiEndpoint.get("command", "/api/command", { success: Json }))
   .add(HttpApiEndpoint.get("skill", "/api/skill", { success: Json }))
+  .add(
+    HttpApiEndpoint.get("skillFile", "/api/experimental/skill/:skillID/file/*", {
+      success: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
+    }),
+  )
   .add(HttpApiEndpoint.get("plugin", "/api/plugin", { success: Json }))
   .add(HttpApiEndpoint.get("mcp", "/api/mcp", { success: Json }))
   .add(
@@ -185,7 +217,12 @@ const Group = HttpApiGroup.make("mock")
       error: MockNotFound.pipe(HttpApiSchema.status(404)),
     }),
   )
-  .add(HttpApiEndpoint.get("mcpResource", "/api/mcp/resource", { success: Json }))
+  .add(
+    HttpApiEndpoint.get("mcpResource", "/api/mcp/resource", {
+      success: Json,
+      error: MockInternal.pipe(HttpApiSchema.status(500)),
+    }),
+  )
   .add(HttpApiEndpoint.get("projectList", "/api/project", { success: Json }))
   .add(
     HttpApiEndpoint.patch("projectUpdate", "/api/project/:projectID", {
@@ -197,12 +234,48 @@ const Group = HttpApiGroup.make("mock")
   .add(HttpApiEndpoint.get("configShells", "/api/config/shell", { success: Json }))
   .add(
     HttpApiEndpoint.patch("configUpdate", "/api/experimental/config", {
-      payload: Schema.Struct({ shell: Schema.NullOr(Schema.String) }),
+      payload: Schema.Struct({
+        shell: Schema.optional(Schema.NullOr(Schema.String)),
+        agents: Schema.optional(
+          Schema.Struct({
+            title: Schema.optional(Schema.Struct({ model: Schema.optional(Schema.NullOr(Schema.String)) })),
+          }),
+        ),
+      }),
       success: HttpApiSchema.NoContent,
     }),
   )
   .add(HttpApiEndpoint.get("websearchProviders", "/api/websearch/provider", { success: Json }))
   .add(HttpApiEndpoint.get("usageLimits", "/api/experimental/usage/limits", { success: Json }))
+  .add(HttpApiEndpoint.get("flagList", "/api/experimental/flag", { success: Json }))
+  .add(HttpApiEndpoint.get("jobList", "/api/experimental/job", { success: Json }))
+  .add(
+    HttpApiEndpoint.get("automationList", "/api/experimental/automation", {
+      query: Schema.Struct({ sessionID: Schema.optional(Schema.String) }),
+      success: Json,
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("automationPause", "/api/experimental/automation/:automationID/pause", {
+      params: Schema.Struct({ automationID: Schema.String }),
+      success: Json,
+      error: [MockNotFound],
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("automationResume", "/api/experimental/automation/:automationID/resume", {
+      params: Schema.Struct({ automationID: Schema.String }),
+      success: Json,
+      error: [MockNotFound],
+    }),
+  )
+  .add(
+    HttpApiEndpoint.delete("automationDelete", "/api/experimental/automation/:automationID", {
+      params: Schema.Struct({ automationID: Schema.String }),
+      success: NoContent,
+      error: [MockNotFound],
+    }),
+  )
   .add(
     HttpApiEndpoint.get("worktreeList", "/api/worktree", {
       query: Schema.Struct({ projectID: Schema.String }),
@@ -276,7 +349,7 @@ const Group = HttpApiGroup.make("mock")
     HttpApiEndpoint.get("persistentPtyList", "/api/experimental/session/:sessionID/terminal", {
       params: SessionParams,
       success: Json,
-      error: PersistentPtyUnavailable,
+      error: [PersistentPtyUnavailable, MockInternal.pipe(HttpApiSchema.status(500))],
     }),
   )
   .add(
@@ -356,12 +429,7 @@ const Group = HttpApiGroup.make("mock")
   .add(
     HttpApiEndpoint.post("sessionView", "/api/session/:sessionID/view", {
       params: SessionParams,
-      success: NoContent,
-    }),
-  )
-  .add(
-    HttpApiEndpoint.post("sessionView", "/api/session/:sessionID/view", {
-      params: SessionParams,
+      payload: Schema.Struct({ idle: Schema.Number }),
       success: NoContent,
     }),
   )
@@ -411,6 +479,13 @@ const Group = HttpApiGroup.make("mock")
   )
   .add(
     HttpApiEndpoint.post("sessionCompact", "/api/session/:sessionID/compact", {
+      params: SessionParams,
+      payload: JsonPayload,
+      success: Json,
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("sessionFork", "/api/session/:sessionID/fork", {
       params: SessionParams,
       payload: JsonPayload,
       success: Json,

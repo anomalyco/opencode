@@ -1,7 +1,8 @@
 import { expect } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { Headers } from "effect/http"
-import { ai, Auth, LLMClient, Message, ReasoningPart, ToolDefinition } from "../../src/effect.js"
+import { AI, ai, Message, ReasoningPart, ToolDefinition } from "../../src/effect.js"
+import { Auth } from "../../src/route.js"
 import { Moonshot } from "../../src/providers.js"
 import { AnthropicMessages } from "../../src/protocols/anthropic-messages.js"
 import { OpenResponses } from "../../src/protocols/open-responses.js"
@@ -54,7 +55,7 @@ it.effect("Moonshot preserves default reasoning across model IDs on custom endpo
     })
     for (const id of ["kimi-k2.6", "kimi-k2.7-code", "kimi-k2.7-code-highspeed", "kimi-k3", "future-model"]) {
       const model = moonshot.chat(id)
-      const request = ai.request({ model, prompt: "Hello", generation: { maxTokens: 100 } })
+      const request = ai.request({ model, prompt: "Hello", maxTokens: 100 })
       const compiled = yield* compileRequest(request)
       expect(compiled.body).toMatchObject({ model: id, max_tokens: 100, stream: true })
       expect(compiled.body.max_completion_tokens).toBeUndefined()
@@ -76,7 +77,7 @@ it.effect("Moonshot preserves default reasoning across model IDs on custom endpo
 )
 
 it.effect("Moonshot honors fallback credentials and final HTTP body overlays", () =>
-  LLMClient.generate(
+  AI.generate(
     ai.request({
       model: Moonshot.configure({ providerOptions: { reasoningEffort: "high" } }).responses("kimi-k3"),
       prompt: "Hello",
@@ -153,10 +154,8 @@ it.effect("Moonshot retains unsigned and signed Messages reasoning and projects 
         messages: [
           Message.user("Hello"),
           Message.assistant([
-            ReasoningPart.make({ type: "reasoning", text: "Unsigned" }),
-            ReasoningPart.make({
-              type: "reasoning",
-              text: "Signed",
+            ReasoningPart.make("Unsigned"),
+            ReasoningPart.make("Signed", {
               providerMetadata: { moonshot: { signature: "opaque-signature" } },
             }),
           ]),
@@ -198,12 +197,9 @@ it.effect("Moonshot retains unsigned and signed Messages reasoning and projects 
 )
 
 it.effect("Moonshot Responses uses HTTP even with a WebSocket executor", () =>
-  LLMClient.generate(
-    ai.request({ model: Moonshot.configure({ apiKey: "fixture" }).responses("kimi-k3"), prompt: "Hello" }),
-    {
-      webSocket: { execute: () => Effect.die("Unexpected WebSocket request") },
-    },
-  ).pipe(
+  AI.generate(ai.request({ model: Moonshot.configure({ apiKey: "fixture" }).responses("kimi-k3"), prompt: "Hello" }), {
+    webSocket: { execute: () => Effect.die("Unexpected WebSocket request") },
+  }).pipe(
     Effect.provide(
       dynamicResponse((input) =>
         Effect.sync(() => {

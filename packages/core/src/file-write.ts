@@ -55,7 +55,6 @@ const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const access = yield* FileAccess.Service
-    const environment = yield* Environment.Service
     const fileMutation = yield* FileMutation.Service
     const formatter = yield* Formatter.Service
     const permission = yield* Permission.Service
@@ -74,7 +73,7 @@ const layer = Layer.effect(
       yield* permission.assert({
         action: "edit",
         resources: [target.resource],
-        save: ["*"],
+        save: [FileAccess.always(target)],
         metadata: preview ? { files: [preview] } : undefined,
         ...Permission.invocation(context),
       })
@@ -82,22 +81,24 @@ const layer = Layer.effect(
 
     const commit = Effect.fn("FileWrite.commit")(function* (target: FileAccess.Target, content: string) {
       const written = yield* fileMutation.writeTextPreservingBom({ target, content })
-      if (!(yield* formatter.file(target.absolute))) return written
+      if (!(yield* formatter.file(target))) return written
       return {
         ...written,
-        formatted: yield* FileMutation.syncTextBom(environment.files, target.absolute, written.bom),
+        formatted: yield* FileMutation.syncTextBom(target.environment.files, target.absolute, written.bom),
       } satisfies Written
     })
 
     const write = Effect.fn("FileWrite.write")(function* (input: WriteInput, context: FileAccess.Invocation) {
       const resolved = yield* target(input.path, context)
-      const current = yield* FileMutation.readOptionalText(environment.files, resolved.absolute)
-      yield* authorize(
-        resolved,
-        context,
-        fileDiff(resolved.resource, current?.text ?? "", Bom.split(input.content).text, current ? "modified" : "added"),
-      )
-      return yield* commit(resolved, input.content)
+      return yield* Effect.gen(function* () {
+        const current = yield* FileMutation.readOptionalText(resolved.environment.files, resolved.absolute)
+        yield* authorize(
+          resolved,
+          context,
+          fileDiff(resolved.resource, current?.text ?? "", Bom.split(input.content).text, current ? "modified" : "added"),
+        )
+        return yield* commit(resolved, input.content)
+      }).pipe(fileMutation.withLock([resolved]))
     })
 
     return Service.of({ target, authorize, commit, write })
@@ -107,5 +108,5 @@ const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Environment.node, FileAccess.node, FileMutation.node, Formatter.node, Permission.node],
+  deps: [FileAccess.node, FileMutation.node, Formatter.node, Permission.node],
 })

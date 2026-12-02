@@ -4,6 +4,8 @@ import { make } from "effect/process/ChildProcessSpawner"
 import type { Driver } from "./driver.js"
 import { Failed, NotFound, WrongKind, type FileInfo, type FilesImpl, type FileType } from "./files.js"
 
+const utf8 = new TextEncoder()
+
 type Node =
   | { readonly type: "file"; readonly bytes: Uint8Array; readonly mtimeMs: number }
   | { readonly type: "directory"; readonly mtimeMs: number }
@@ -18,12 +20,7 @@ export const makeMemoryDriver = (): MemoryDriver => {
   const key = (value: string) => path.posix.resolve("/", value)
   const info = (node: Node): FileInfo => ({
     type: node.type,
-    size:
-      node.type === "file"
-        ? node.bytes.length
-        : node.type === "symlink"
-          ? new TextEncoder().encode(node.target).length
-          : 0,
+    size: node.type === "file" ? node.bytes.length : node.type === "symlink" ? utf8.encode(node.target).length : 0,
     mtimeMs: node.mtimeMs,
   })
   const resolveKey = (value: string, followFinal: boolean, seen = new Set<string>()): string | undefined => {
@@ -68,9 +65,6 @@ export const makeMemoryDriver = (): MemoryDriver => {
       }),
     read: (value, range) =>
       Effect.gen(function* () {
-        const original = lookup(value)
-        if (!original) return yield* new NotFound({ path: value })
-        if (original.type === "directory") return yield* new WrongKind({ path: value, actual: "directory" })
         const resolved = resolveKey(value, true)
         const node = resolved === undefined ? undefined : nodes.get(resolved)
         if (!node) return yield* new NotFound({ path: value })
@@ -82,10 +76,9 @@ export const makeMemoryDriver = (): MemoryDriver => {
       Effect.try({
         try: () => {
           mkdirSync(path.posix.dirname(key(value)))
-          const existing = lookup(value)
-          if (existing?.type === "directory") throw new Error(`Path is a directory: ${value}`)
-          const target = existing?.type === "symlink" ? resolveKey(value, true) : resolveKey(value, false)
+          const target = resolveKey(value, true)
           if (!target) throw new Error(`Cannot resolve symlink: ${value}`)
+          if (nodes.get(target)?.type === "directory") throw new Error(`Path is a directory: ${value}`)
           requireParent(target)
           nodes.set(target, { type: "file", bytes: bytes.slice(), mtimeMs: Date.now() })
         },
@@ -137,6 +130,21 @@ export const makeMemoryDriver = (): MemoryDriver => {
         })
       }),
     mkdir: (value) => Effect.try({ try: () => mkdirSync(value), catch: (cause) => failed(value, cause) }),
+    append: (value, bytes) =>
+      Effect.try({
+        try: () => {
+          const target = resolveKey(value, true) ?? key(value)
+          const current = nodes.get(target)
+          if (current && current.type !== "file") throw new Error(`Path is not a file: ${value}`)
+          if (!current) requireParent(target)
+          const before = current?.bytes ?? new Uint8Array()
+          const next = new Uint8Array(before.length + bytes.length)
+          next.set(before)
+          next.set(bytes, before.length)
+          nodes.set(target, { type: "file", bytes: next, mtimeMs: Date.now() })
+        },
+        catch: (cause) => failed(value, cause),
+      }),
   }
 
   const spawner = make((command) =>
@@ -167,5 +175,3 @@ export const makeMemoryDriver = (): MemoryDriver => {
       }),
   }
 }
-
-export * as EnvironmentMemory from "./memory.js"

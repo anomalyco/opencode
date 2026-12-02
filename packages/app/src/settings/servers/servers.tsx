@@ -13,13 +13,12 @@ import { SettingsList } from "@/settings/list"
 import { ShellSetting } from "@/settings/general/general"
 import { createServerShellController } from "@/settings/general/controllers"
 import type { SettingsServer } from "./inventory"
+import { serverPagesConnection, unauthorizedHttpServer } from "./machine"
 import "@/settings/settings.css"
 
 /** The only server's connection and preferences. */
 export const SettingsServerGeneral: Component<{ entry: SettingsServer; onAddServer: () => void }> = (props) => {
   const language = useLanguage()
-  const controller = useServerCollectionController()
-  const health = createMemo(() => controller.collection.health()[props.entry.key])
 
   return (
     <>
@@ -33,7 +32,7 @@ export const SettingsServerGeneral: Component<{ entry: SettingsServer; onAddServ
           </SettingsList>
         </section>
 
-        <Show when={props.entry.connection && health()?.healthy !== false ? props.entry.connection : undefined} keyed>
+        <Show when={serverPagesConnection(props.entry.availability)} keyed>
           {(server) => (
             <section class="settings-section">
               <h3 class="settings-section-title">{language.t("settings.tab.preferences")}</h3>
@@ -69,25 +68,16 @@ export const SettingsServerList: Component<{
             <section
               class="settings-section settings-server-connection"
               data-component="settings-server-connection"
+              data-server-hidden={controller.connection.isHidden(entry.key) ? "true" : undefined}
               aria-label={entry.name}
             >
               <SettingsList>
-                <ServerConnectionRow entry={entry} onServerChange={props.onServerChange} />
-                <Show
-                  when={
-                    entry.connection && controller.collection.health()[entry.key]?.healthy !== false
-                      ? entry.connection
-                      : undefined
-                  }
-                  keyed
-                >
-                  {(server) => (
-                    <ServerShell
-                      server={server}
-                      action={entry.key === props.selected ? undefined : `settings-shell:${entry.key}`}
-                    />
-                  )}
-                </Show>
+                <ServerConnectionRow
+                  entry={entry}
+                  onServerChange={props.onServerChange}
+                  shellMenu
+                  action={entry.key === props.selected ? undefined : `settings-shell:${entry.key}`}
+                />
               </SettingsList>
             </section>
           )}
@@ -115,18 +105,21 @@ function SettingsServersHeader(props: { title: string; onAddServer: () => void }
   )
 }
 
-function ServerConnectionRow(props: { entry: SettingsServer; onServerChange?: (server: ServerConnection.Any) => void }) {
+function ServerConnectionRow(props: {
+  entry: SettingsServer
+  onServerChange?: (server: ServerConnection.Any) => void
+  shellMenu?: boolean
+  /** Search reveals the row with the default action; the Servers page names the other servers' rows apart. */
+  action?: string
+}) {
   const dialog = useDialog()
   const language = useLanguage()
   const controller = useServerCollectionController()
   const health = createMemo(() => controller.collection.health()[props.entry.key])
+  const hidden = () => controller.connection.isHidden(props.entry.key)
 
   const edit = (server: ServerConnection.Http) =>
     void dialog.push(() => <DialogServer mode="edit" server={server} onSave={props.onServerChange} />)
-
-  // An HTTP server that rejects its saved credentials signs in again through the edit dialog.
-  const signedOut = (server: ServerConnection.Any) =>
-    server.type === "http" && health()?.unauthorized ? server : undefined
 
   return (
     <Show
@@ -137,25 +130,46 @@ function ServerConnectionRow(props: { entry: SettingsServer; onServerChange?: (s
           {(server) => (
             <div class="settings-servers-row">
               <div class="settings-servers-lead">
-                <ServerHealthIndicator health={health()} authenticationRequired={!!health()?.unauthorized} />
+                <ServerHealthIndicator health={health()} />
                 <div class="settings-servers-copy">
-                  <bdi class="settings-servers-name" dir="auto">
-                    {props.entry.name}
-                  </bdi>
+                  <span class="flex min-w-0 items-center gap-1.5">
+                    <bdi class="settings-servers-name truncate" dir="auto">
+                      {props.entry.name}
+                    </bdi>
+                    <Show when={hidden()}>
+                      <span class="shrink-0 rounded-[3px] border border-v2-border-border-base px-1 py-0.5 text-[9px] leading-none text-v2-text-text-muted">
+                        {language.t("settings.servers.hidden")}
+                      </span>
+                    </Show>
+                  </span>
                   <bdi class="settings-servers-meta" dir="ltr">
-                    {server().http.url}
+                    {ServerConnection.http(server())?.url}
                   </bdi>
                 </div>
               </div>
               <div class="settings-servers-actions">
-                <Show when={signedOut(server())}>
+                <Show when={unauthorizedHttpServer(props.entry.availability)}>
                   {(http) => (
                     <Button size="small" variant="neutral" onClick={() => edit(http())}>
                       {language.t("server.action.authenticate")}
                     </Button>
                   )}
                 </Show>
-                <ServerRowMenu server={server()} domain={controller} onEdit={edit} />
+                <Show
+                  when={props.shellMenu && serverPagesConnection(props.entry.availability)}
+                  keyed
+                  fallback={<ServerRowMenu server={server()} domain={controller} onEdit={edit} />}
+                >
+                  {(ready) => (
+                    <ServerRowMenu
+                      server={server()}
+                      domain={controller}
+                      onEdit={edit}
+                      shell={createServerShellController(() => ready)}
+                      action={props.action ?? "settings-shell"}
+                    />
+                  )}
+                </Show>
               </div>
             </div>
           )}
@@ -167,8 +181,8 @@ function ServerConnectionRow(props: { entry: SettingsServer; onServerChange?: (s
   )
 }
 
-function ServerShell(props: { server: ServerConnection.Any; action?: string }) {
+function ServerShell(props: { server: ServerConnection.Any }) {
   const controller = createServerShellController(() => props.server)
 
-  return <ShellSetting controller={controller} action={props.action} />
+  return <ShellSetting controller={controller} />
 }

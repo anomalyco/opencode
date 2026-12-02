@@ -1,9 +1,9 @@
 import { expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, Message } from "../../src/effect.js"
-import { LLMClient } from "../../src/route/client.js"
 import { OpenAI, XAI, Anthropic } from "../../src/providers.js"
 import { recordedTests } from "../recorded-test.js"
+import { generateResponse } from "../lib/response.js"
 
 const history = [
   Message.user("Remember the project codename COPPER-ORBIT-42."),
@@ -28,9 +28,9 @@ for (const provider of [
     "compacts and continues with the provider checkpoint",
     () =>
       Effect.gen(function* () {
-        const request = ai.request({ model: provider.model, messages: history, generation: { maxTokens: 1024 } })
+        const request = ai.request({ model: provider.model, messages: history, maxTokens: 1024 })
         const compacted = yield* ai.compact(request)
-        const result = yield* LLMClient.generate({
+        const result = yield* generateResponse({
           ...request,
           messages: [
             ...compacted.replacement,
@@ -63,7 +63,7 @@ recordedTests({
               "The implementation and tests were reviewed. ".repeat(10000),
           ),
         ],
-        generation: { maxTokens: 4096 },
+        maxTokens: 4096,
         providerOptions: {
           contextManagement: {
             edits: [
@@ -72,10 +72,10 @@ recordedTests({
           },
         },
       })
-      const first = yield* LLMClient.generate(request)
-      expect(first.finishReason.raw).toBe("compaction")
+      const first = yield* generateResponse(request)
+      expect(first.finish.raw).toBe("compaction")
       expect(first.message.content.some((part) => part.type === "compaction")).toBe(true)
-      const result = yield* LLMClient.generate({
+      const result = yield* generateResponse({
         ...request,
         messages: [
           ...request.messages,

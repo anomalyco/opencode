@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test"
-import { expect, story } from "../../stories/playwright/story"
+import { expect, test } from "../../lab/playwright/test"
 
 // A cell of the "c" in the wordmark (column 40, row 2 of the 78×14 pin grid).
 const PIN = { x: 40.5 / 78, y: 2.5 / 14 }
@@ -7,7 +7,7 @@ const PIN = { x: 40.5 / 78, y: 2.5 / 14 }
 // An empty cell above the "o", clear of every pin, side and shadow at rest.
 const EMPTY = { x: 5.5 / 78, y: 0.5 / 14 }
 
-story("draws the wordmark as pins and stops animating once settled", async ({ mount, page }) => {
+test("draws the wordmark as pins and stops animating once settled", async ({ mount, page }) => {
   await page.emulateMedia({ reducedMotion: "no-preference" })
   await mount("app-new-session-wordmark--pin-board")
 
@@ -16,7 +16,7 @@ story("draws the wordmark as pins and stops animating once settled", async ({ mo
   await expect.poll(() => requestedFrames(page)).toBe(0)
 })
 
-story("knocks pins out from the panel but never from the composer", async ({ mount, page }) => {
+test("knocks pins out from the panel but never from the composer", async ({ mount, page }) => {
   await page.emulateMedia({ reducedMotion: "no-preference" })
   await mount("app-new-session-wordmark--pin-board")
   await expect.poll(() => requestedFrames(page)).toBe(0)
@@ -31,7 +31,7 @@ story("knocks pins out from the panel but never from the composer", async ({ mou
   await expect.poll(() => pinPixel(page)).not.toEqual(before)
 })
 
-story("shows a static pin board with reduced motion", async ({ mount, page }) => {
+test("shows a static pin board with reduced motion", async ({ mount, page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" })
   await mount("app-new-session-wordmark--pin-board")
   const empty = await pinPixel(page, EMPTY)
@@ -44,6 +44,38 @@ story("shows a static pin board with reduced motion", async ({ mount, page }) =>
   await nextFrames(page, 2)
   expect(await pinPixel(page)).toEqual(before)
   expect(await requestedFrames(page)).toBe(0)
+})
+
+test("the lodger pops the pin board out and packs it back into the e", async ({ mount, page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" })
+  await mount("app-new-session-wordmark--flat")
+  const grip = page.locator('[data-slot="wordmark-lodger-grip"]')
+  const flat = page.locator('[data-slot="wordmark-flat"]')
+  const board = page.locator("canvas")
+  await expect(board).toHaveCount(0)
+
+  // Pulling the lodger well past its slip distance pops every pin out into the board.
+  const hole = (await grip.boundingBox())!
+  await page.mouse.move(hole.x + hole.width / 2, hole.y + hole.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(hole.x + hole.width / 2 + 160, hole.y + hole.height / 2 + 80, { steps: 12 })
+  await page.mouse.up()
+  await expect(flat).toBeHidden()
+  await expect(board).not.toHaveCount(0)
+  await expect.poll(() => requestedFrames(page)).toBe(0)
+
+  // Carrying it from its perch back into the "e" reels the pins in and tucks the lodger away.
+  const lodger = (await page.locator('[data-slot="wordmark-lodger"]').boundingBox())!
+  const unit = lodger.width / 234
+  const perch = (await grip.boundingBox())!
+  await page.mouse.move(perch.x + perch.width / 2, perch.y + perch.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(perch.x + perch.width / 2 - 24 * unit, perch.y + perch.height / 2 - 16 * unit, { steps: 12 })
+  await page.mouse.up()
+  await expect(board).toHaveCount(0)
+  await expect(flat).toBeVisible()
+  await expect.poll(() => requestedFrames(page)).toBe(0)
+  await expect(grip).toBeVisible()
 })
 
 // Reads the on-screen pixel at a grid cell. The board may be drawn with WebGL, whose canvas cannot be read

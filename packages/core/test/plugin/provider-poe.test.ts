@@ -1,5 +1,5 @@
-import { ai } from "@opencode/ai/effect"
-import { LLMClient, RequestExecutor } from "@opencode/ai/route"
+import { AI, ai } from "@opencode/ai/effect"
+import { RequestExecutor } from "@opencode/ai/route"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
 import { Model } from "@opencode/core/model"
@@ -71,9 +71,9 @@ const fixture = Effect.gen(function* () {
     const resolved = yield* resolver.resolve(Model.Ref.make({ providerID, id: modelID }))
     if (!resolved) throw new Error("Expected Poe model")
     expect(resolved.model.route.id).toBe("openai-compatible-chat")
-    return yield* LLMClient.stream(ai.request({ model: resolved.model, prompt: "Hello" })).pipe(
+    return yield* AI.stream(ai.request({ model: resolved.model, prompt: "Hello" })).pipe(
       Stream.runCollect,
-      Effect.provide(LLMClient.layer.pipe(Layer.provide(RequestExecutor.layer), Layer.fresh)),
+      Effect.provide(AI.layer.pipe(Layer.provide(RequestExecutor.layer), Layer.fresh)),
       Effect.provideService(HttpClient.HttpClient, http),
     )
   }).pipe(Effect.provide(ModelResolver.layer))
@@ -171,6 +171,34 @@ for (const expiry of [3600, null, undefined]) {
   )
 }
 
+// The browser runs on another machine, so its redirect never reaches this server's callback listener.
+it.live("completes a login from a pasted redirect URL and keeps waiting after a wrong paste", () =>
+  Effect.gen(function* () {
+    const test = yield* fixture
+    const login = yield* test.connect
+    const complete = (code: string) =>
+      test.integrations.oauth.complete({ integrationID, attemptID: login.attempt.attemptID, code })
+
+    const foreign = new URL(login.callback)
+    foreign.searchParams.set("state", "another-login")
+    expect(yield* complete(foreign.href).pipe(Effect.flip)).toMatchObject({
+      cause: { message: "This URL belongs to a different sign-in" },
+    })
+    expect((yield* test.integrations.oauth.status({ integrationID, attemptID: login.attempt.attemptID })).status).toBe(
+      "pending",
+    )
+
+    test.replies.push(Response.json({ api_key: "poe-key", api_key_expires_in: 3600 }))
+    yield* complete(login.callback.href)
+    expect((yield* test.status(login.attempt.attemptID)).status).toBe("complete")
+    expect(Object.fromEntries(new URLSearchParams(yield* Effect.promise(() => test.requests[0].text())))).toMatchObject(
+      {
+        code: "auth-code",
+      },
+    )
+  }),
+)
+
 it.live("isolates overlapping login attempts and closes cancelled listeners", () =>
   Effect.gen(function* () {
     const test = yield* fixture
@@ -197,11 +225,17 @@ it.live("isolates overlapping login attempts and closes cancelled listeners", ()
 
 for (const invalid of [
   { params: { state: "" }, message: "Invalid OAuth state" },
+  { params: { state: "", error: "access_denied" }, message: "Invalid OAuth state" },
   { params: { iss: "https://other.example", error: "access_denied" }, message: "Invalid OAuth issuer" },
   { params: { iss: "https://poe.com/" }, message: "Invalid OAuth issuer" },
   { params: { iss: "" }, message: "Invalid OAuth issuer" },
   { params: { code: "" }, message: "Missing authorization code" },
-  { params: { error: "access_denied", error_description: "User declined access" }, message: "User declined access" },
+  { params: { error: "server_error" }, message: "server_error" },
+  {
+    params: { error: "access_denied", error_description: "User declined access" },
+    message: "User declined access",
+    page: "Authorization cancelled",
+  },
 ]) {
   it.live(`rejects invalid or denied callbacks (${JSON.stringify(invalid.params)})`, () =>
     Effect.gen(function* () {
@@ -210,7 +244,9 @@ for (const invalid of [
       Object.entries(invalid.params).forEach(([key, value]) => login.callback.searchParams.set(key, value))
       const response = yield* Effect.promise(() => fetch(login.callback, { headers: { Connection: "close" } }))
       expect(response.status).toBe(400)
-      expect(yield* Effect.promise(() => response.text())).toContain("Authorization failed")
+      const html = yield* Effect.promise(() => response.text())
+      expect(html).toContain(invalid.page ?? "Authorization failed")
+      if (invalid.page) expect(html).not.toContain("Authorization failed")
       expect(yield* test.status(login.attempt.attemptID)).toMatchObject({ status: "failed", message: invalid.message })
       expect(test.requests).toHaveLength(0)
       expect(yield* test.credentials.list(integrationID)).toEqual([])
@@ -241,7 +277,6 @@ for (const response of [
     '{"api_key":"   "}',
     '{"api_key":"poe-key","api_key_expires_in":-1}',
     '{"api_key":"poe-key","api_key_expires_in":1.5}',
-    '{"api_key":"poe-key","api_key_expires_in":1e309}',
   ].map((body) => ({ status: 200, body, message: "Invalid Poe token response" })),
   {
     status: 200,

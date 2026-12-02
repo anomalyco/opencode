@@ -1,17 +1,20 @@
 import fs from "fs/promises"
 import path from "path"
 import { expect } from "bun:test"
-import { LanguageModel, LLMClient } from "@opencode/ai/effect"
+import { LanguageModel } from "@opencode/ai/effect"
 import { OpenAIChat } from "@opencode/ai/protocols"
-import { TestLLM } from "@opencode/ai/testing"
-import { llmClient } from "@opencode/core/effect/app-node-platform"
+import { TestAI, TestLLM } from "@opencode/ai/testing"
+import { aiClient } from "@opencode/core/effect/app-node-platform"
 import { makeMemoryDriver } from "@opencode/core/environment/index"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { WorkspaceDriver } from "@opencode/core/workspace/driver"
 import { Plugin } from "@opencode/plugin/effect"
+import { bytesToBase64 } from "@opencode/util/base64"
 import { makeDurableObjectStorage } from "../../core/test/fixture/durable-object-storage"
+import { AbsolutePath, Identity, Location } from "../src/effect"
+import { EffectSdk } from "../src/internal/effect"
 import { OpenCodeWorkerd } from "../src/effect/workerd"
-import { Deferred, Effect, Fiber, Latch, Layer, Option, Stream } from "effect"
+import { Deferred, Effect, Fiber, Latch, Layer, Option, Schedule, Stream } from "effect"
 import { testEffect } from "../../core/test/lib/effect"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import type { OpenCodeEvent } from "../src/effect"
@@ -37,6 +40,15 @@ const sessionID = (fixture: Fixture) => fixture.sdk.Session.ID.create()
 const location = (fixture: Fixture) =>
   fixture.sdk.Location.Ref.make({ directory: fixture.sdk.AbsolutePath.make(fixture.directory) })
 
+// The server doesn't wait for plugins, so an SDK caller waits until the plugin-provided entry it needs is loaded.
+// Activation takes milliseconds here; the cap stays well inside the 5s test timeout so a miss fails with its name.
+const loaded = <A, E, R>(name: string, read: Effect.Effect<A, E, R>, ready: (value: A) => boolean) =>
+  read.pipe(
+    Effect.repeat({ until: ready, schedule: Schedule.spaced("10 millis") }),
+    Effect.timeoutOrElse({ duration: "3 seconds", orElse: () => Effect.die(new Error(`${name} never loaded`)) }),
+    Effect.andThen(read),
+  )
+
 for (const selection of ["explicit", "default"] as const) {
   it.live(`generate.text uses configured providers with ${selection} model selection`, () =>
     withEmbedded("opencode-embedded-generate-", (fixture) =>
@@ -44,7 +56,7 @@ for (const selection of ["explicit", "default"] as const) {
         const llm = yield* TestLLM.Test.pipe(
           Effect.provide(TestLLM.testLayer({ fallback: TestLLM.text("ready", "answer") })),
         )
-        const opencode = yield* fixture.sdk.OpenCode.create(
+        const opencode = yield* EffectSdk.create(
           {
             config: {
               directory: fixture.directory,
@@ -64,8 +76,11 @@ for (const selection of ["explicit", "default"] as const) {
             fs: { filewatcher: false },
           },
           {
-            overrides: [llmClient.replace(Layer.succeed(LLMClient.Service, llm))],
+            overrides: [aiClient.replace(TestAI.layer(llm))],
           },
+        )
+        yield* loaded("custom/fictional-chat", opencode.model.list({ location: location(fixture) }), (models) =>
+          models.data.some((model) => model.providerID === "custom" && model.id === "fictional-chat"),
         )
 
         const result = yield* opencode.experimental.generate.text({
@@ -89,7 +104,7 @@ for (const selection of ["explicit", "default"] as const) {
   )
 }
 
-it.live("seeds host plugins from CreateOptions and waits for delayed model plugins without self-deadlock", () =>
+it.live("seeds host plugins from CreateOptions and loads delayed model plugins without self-deadlock", () =>
   withEmbedded("opencode-embedded-seeded-plugin-", (fixture) =>
     Effect.gen(function* () {
       const llm = yield* TestLLM.Test.pipe(
@@ -120,7 +135,7 @@ it.live("seeds host plugins from CreateOptions and waits for delayed model plugi
             })
           }).pipe(Effect.orDie),
       })
-      const opencode = yield* fixture.sdk.OpenCode.create(
+      const opencode = yield* EffectSdk.create(
         {
           config: {
             directory: fixture.directory,
@@ -132,14 +147,16 @@ it.live("seeds host plugins from CreateOptions and waits for delayed model plugi
           plugins: [plugin],
         },
         {
-          overrides: [llmClient.replace(Layer.succeed(LLMClient.Service, llm))],
+          overrides: [aiClient.replace(TestAI.layer(llm))],
         },
       )
 
-      const [defaultModel, generated] = yield* Effect.all(
-        [opencode.model.default({ location: location(fixture) }), opencode.experimental.generate.text({ prompt: "Say ready" })],
-        { concurrency: "unbounded" },
+      const defaultModel = yield* loaded(
+        "seeded model",
+        opencode.model.default({ location: location(fixture) }),
+        (model) => model.data?.providerID === "seeded",
       )
+      const generated = yield* opencode.experimental.generate.text({ prompt: "Say ready" })
 
       expect(listedDuringSetup.length).toBeGreaterThan(0)
       expect(defaultModel.data).toMatchObject({
@@ -184,9 +201,13 @@ it.live("OpenCodeWorkerd seeds plugins before cold model resolution", () =>
         ],
       })
 
-      const selected = yield* opencode.model.default({
-        location: fixture.sdk.Location.Ref.make({ directory: fixture.sdk.AbsolutePath.make("/workspace") }),
-      })
+      const selected = yield* loaded(
+        "workerd-seeded model",
+        opencode.model.default({
+          location: fixture.sdk.Location.Ref.make({ directory: fixture.sdk.AbsolutePath.make("/workspace") }),
+        }),
+        (model) => model.data?.providerID === "workerd-seeded",
+      )
       expect(selected.data).toMatchObject({
         providerID: "workerd-seeded",
         id: "fictional-chat",
@@ -223,8 +244,16 @@ it.live(
         })
         const context = yield* opencode.sessions.context({ sessionID: id })
         const pendingAfterAdmit = yield* opencode.sessions.inbox.list({ sessionID: id })
-        yield* opencode.experimental.session.instructions.entry.put({ sessionID: id, key: "deploy-target", value: "production" })
-        yield* opencode.experimental.session.instructions.entry.put({ sessionID: id, key: "flags", value: { beta: true } })
+        yield* opencode.experimental.session.instructions.entry.put({
+          sessionID: id,
+          key: "deploy-target",
+          value: "production",
+        })
+        yield* opencode.experimental.session.instructions.entry.put({
+          sessionID: id,
+          key: "flags",
+          value: { beta: true },
+        })
         const contextEntries = yield* opencode.experimental.session.instructions.entry.list({ sessionID: id })
         yield* opencode.experimental.session.instructions.entry.remove({ sessionID: id, key: "flags" })
         const remainingContextEntries = yield* opencode.experimental.session.instructions.entry.list({ sessionID: id })
@@ -257,7 +286,9 @@ it.live(
           [
             opencode.experimental.session.log({ sessionID: missingSessionID }).pipe(Stream.runHead, Effect.flip),
             opencode.sessions.interrupt({ sessionID: missingSessionID }).pipe(Effect.flip),
-            opencode.sessions.message.get({ sessionID: missingSessionID, messageID: modelMessage.id }).pipe(Effect.flip),
+            opencode.sessions.message
+              .get({ sessionID: missingSessionID, messageID: modelMessage.id })
+              .pipe(Effect.flip),
             opencode.experimental.session.instructions.entry.list({ sessionID: missingSessionID }).pipe(Effect.flip),
             opencode.sessions.inbox.list({ sessionID: missingSessionID }).pipe(Effect.flip),
           ],
@@ -320,6 +351,11 @@ it.live("embedded client exposes plugin-backed web search", () =>
             })
           }),
       })
+      yield* loaded(
+        "embedded-websearch provider",
+        opencode.websearch.providers({ location: location(fixture) }),
+        (providers) => providers.data.some((provider) => provider.id === providerID),
+      )
 
       const result = yield* opencode.websearch.query({
         query: "opencode",
@@ -478,6 +514,7 @@ const workspaceModelScenario = (fixture: Fixture, policy: "eager" | "lazy") =>
       },
     })
     const models = Layer.mock(SessionRunnerModel.Service, {
+      select: (session) => Effect.fail(new SessionRunnerModel.ModelNotSelectedError({ sessionID: session.id })),
       resolve: () =>
         Effect.succeed(
           SessionRunnerModel.resolved(model, {
@@ -504,13 +541,13 @@ const workspaceModelScenario = (fixture: Fixture, policy: "eager" | "lazy") =>
     })
     const configDirectory = path.join(fixture.directory, "config")
     yield* Effect.promise(() => fs.mkdir(configDirectory))
-    const opencode = yield* fixture.sdk.OpenCode.create(
+    const opencode = yield* EffectSdk.create(
       {
         config: { directory: configDirectory, project: false, content: "{}" },
         workspaceProviders: { fake: driver },
       },
       {
-        overrides: [llmClient.replace(client), SessionRunnerModel.node.replace(models)],
+        overrides: [aiClient.replace(client), SessionRunnerModel.node.replace(models)],
       },
     )
     const workspaceID = yield* opencode.workspace.create({ provider: "fake" })
@@ -579,6 +616,7 @@ it.live(
           return TestLLM.toolCall("call-shell", "shell", { command: "echo hi" })
         })
         const models = Layer.mock(SessionRunnerModel.Service, {
+          select: (session) => Effect.fail(new SessionRunnerModel.ModelNotSelectedError({ sessionID: session.id })),
           resolve: () =>
             Effect.succeed(
               SessionRunnerModel.resolved(model, {
@@ -605,16 +643,13 @@ it.live(
         })
         const configDirectory = path.join(fixture.directory, "config")
         yield* Effect.promise(() => fs.mkdir(configDirectory))
-        const opencode = yield* fixture.sdk.OpenCode.create(
+        const opencode = yield* EffectSdk.create(
           {
             config: { directory: configDirectory, project: false, content: "{}" },
             workspaceProviders: { fake: driver },
           },
           {
-            overrides: [
-              llmClient.replace(Layer.succeed(LLMClient.Service, llm)),
-              SessionRunnerModel.node.replace(models),
-            ],
+            overrides: [aiClient.replace(TestAI.layer(llm)), SessionRunnerModel.node.replace(models)],
           },
         )
         const workspaceID = yield* opencode.workspace.create({ provider: "fake" })
@@ -654,4 +689,158 @@ it.live("preserves unknown workspace provider errors", () =>
       expect(error).toEqual(new WorkspaceDriver.ProviderNotFound({ provider: "missing" }))
     }),
   ),
+)
+
+it.live("OpenCodeWorkerd exposes alarm(), workspace.attach, and KV-backed Identity for WorkspaceDriver", () =>
+  Effect.gen(function* () {
+    const storage = makeDurableObjectStorage()
+    const memory = makeMemoryDriver()
+    const seenKeys: Uint8Array[] = []
+    const suspended: string[] = []
+    const recordKey = Effect.gen(function* () {
+      const identity = yield* Identity.Service
+      seenKeys.push(yield* identity.publicKey().pipe(Effect.orDie))
+    })
+    const driver = WorkspaceDriver.make({
+      create: (input) => Effect.as(recordKey, { binding: { workspaceID: input.workspaceID } }),
+      connect: () => Effect.as(recordKey, memory),
+      suspendForIdle: (input) => Effect.sync(() => void suspended.push(input.workspaceID)),
+      destroy: () => Effect.void,
+    })
+
+    const opencode = yield* OpenCodeWorkerd.create({
+      storage,
+      models: { fetch: false },
+      workspaceProviders: { sandbox: driver },
+    })
+
+    // Provisioning calls driver.create() with the DO's persistent 32-byte KV Identity key.
+    const createdID = yield* opencode.workspace.create({ provider: "sandbox" })
+    yield* opencode.workspace.provision({ workspaceID: createdID })
+    expect(seenKeys).toHaveLength(1)
+    expect(seenKeys[0]?.length).toBe(32)
+
+    // Attach registers an already-provisioned binding without calling driver.create().
+    const attachedID = yield* opencode.workspace.attach({
+      provider: "sandbox",
+      binding: { url: "wss://sandbox.example/ws" },
+    })
+    expect(seenKeys).toHaveLength(1)
+
+    const session = yield* opencode.sessions.create({
+      location: Location.Ref.make({ directory: AbsolutePath.make("/workspace"), workspaceID: attachedID }),
+    })
+    expect(session.location.workspaceID).toBe(attachedID)
+
+    // alarm() and workspace.suspendIdle() run cleanly when no workspaces are past idleThreshold.
+    yield* opencode.alarm
+    expect(yield* opencode.workspace.suspendIdle()).toEqual([])
+    expect(suspended).toEqual([])
+
+    // Promise OpenCodeWorkerd also exposes alarm(): Promise<void> and Symbol.asyncDispose.
+    yield* Effect.promise(async () => {
+      const { OpenCodeWorkerd } = await import("../src/workerd")
+      await using sdk = await OpenCodeWorkerd.create({ storage: makeDurableObjectStorage(), models: { fetch: false } })
+      await sdk.alarm()
+    })
+  }),
+)
+
+it.live(
+  "OpenCodeWorkerd wires options.image for prompt attachment normalization in Effect and Promise entrypoints",
+  () =>
+    Effect.gen(function* () {
+      const inputBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])
+      const resizedBytes = new Uint8Array([255, 216, 255, 224])
+      const dataUri = `data:image/png;base64,${bytesToBase64(inputBytes)}`
+
+      const effectSeen: OpenCodeWorkerd.ImageResizerInput[] = []
+      const effectSdk = yield* OpenCodeWorkerd.create({
+        storage: makeDurableObjectStorage(),
+        models: { fetch: false },
+        config: { media: { image: { max_width: 1_024 } } },
+        image: async (input) => {
+          effectSeen.push(input)
+          return { bytes: resizedBytes, mime: "image/jpeg" }
+        },
+      })
+      const effectSession = yield* effectSdk.sessions.create({
+        location: Location.Ref.make({ directory: AbsolutePath.make("/workspace") }),
+      })
+      const effectAdmitted = yield* effectSdk.sessions.prompt({
+        sessionID: effectSession.id,
+        text: "Check this image",
+        files: [{ uri: dataUri, name: "photo.png" }],
+        resume: false,
+      })
+
+      expect(effectSeen).toHaveLength(1)
+      expect(effectSeen[0]?.bytes).toEqual(inputBytes)
+      expect(effectSeen[0]?.mime).toBe("image/png")
+      expect(effectSeen[0]?.limits.maxWidth).toBe(1_024)
+      expect(effectAdmitted.type).toBe("user")
+      expect(effectAdmitted.payload.files?.[0]).toMatchObject({
+        mime: "image/jpeg",
+        data: bytesToBase64(resizedBytes),
+      })
+
+      yield* Effect.promise(async () => {
+        const { OpenCodeWorkerd } = await import("../src/workerd")
+        const promiseSeen: OpenCodeWorkerd.ImageResizerInput[] = []
+        await using sdk = await OpenCodeWorkerd.create({
+          storage: makeDurableObjectStorage(),
+          models: { fetch: false },
+          config: { media: { image: { max_height: 768 } } },
+          image: (input) => {
+            promiseSeen.push(input)
+            return { bytes: resizedBytes, mime: "image/webp" }
+          },
+        })
+        const session = await sdk.sessions.create({ location: { directory: "/workspace" } })
+        const admitted = await sdk.sessions.prompt({
+          sessionID: session.id,
+          text: "Check this image too",
+          files: [{ uri: dataUri, name: "photo.png" }],
+          resume: false,
+        })
+
+        expect(promiseSeen).toHaveLength(1)
+        expect(promiseSeen[0]?.bytes).toEqual(inputBytes)
+        expect(promiseSeen[0]?.mime).toBe("image/png")
+        expect(promiseSeen[0]?.limits.maxHeight).toBe(768)
+        expect(admitted.type).toBe("user")
+        expect(admitted.payload.files?.[0]).toMatchObject({
+          mime: "image/webp",
+          data: bytesToBase64(resizedBytes),
+        })
+      })
+    }),
+)
+
+// One-shot `at` triggers take a minimum 1s relative delay on the host's live clock.
+it.live(
+  "embedded host runs scheduled automations",
+  () =>
+    withEmbedded("opencode-embedded-automation-", (fixture) =>
+      Effect.gen(function* () {
+        const opencode = yield* fixture.sdk.OpenCode.create()
+        const session = yield* opencode.sessions.create({ location: location(fixture) })
+        const created = yield* opencode.experimental.automation.create({
+          sessionID: session.id,
+          name: "embedded-once",
+          trigger: { type: "at", at: "in 1 second" },
+          action: { type: "code", code: "return { state: { ran: true } }" },
+        })
+        const completed = yield* loaded(
+          "embedded automation run",
+          opencode.experimental.automation.get({ automationID: created.id }),
+          (info) => info.runCount > 0 && info.status === "done",
+        )
+
+        expect(completed.runCount).toBe(1)
+        expect(completed.lastOutcome).toBe("fired")
+        expect(completed.state).toEqual({ ran: true })
+      }),
+    ),
+  10_000,
 )
