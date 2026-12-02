@@ -466,11 +466,13 @@ export function createAllServerSessionEntries(props?: { includeArchived?: boolea
     const tag = registry.tag(conn)
 
     const format = (entries: CommandPaletteEntry[]) =>
-      servers.length < 2 || !tag
+      !tag
         ? entries
         : entries.map((entry) => ({
             ...entry,
-            description: language.t("palette.session.location", { project: entry.description ?? "", server: tag }),
+            description: entry.description
+              ? language.t("palette.session.location", { project: entry.description, server: tag })
+              : tag,
           }))
 
     return [
