@@ -241,11 +241,10 @@ export const Plugin = {
         agent: info.id,
         model,
         metadata: { ...(parent.metadata ?? {}), [CodeModeAgents.METADATA_KEY]: marker },
-        // Deny-by-default subagents such as `explore` strip tools outside their allowlist; let them wait on their
-        // own background jobs and return their structured answer.
+        // Deny-by-default subagents such as `explore` strip tools outside their allowlist; let them return their
+        // structured answer.
         permissions: [
           ...(parent.permissions ?? []),
-          { action: "wait", resource: "*", effect: "allow" },
           ...(output === undefined ? [] : [{ action: OUTPUT_TOOL, resource: "*", effect: "allow" as const }]),
         ],
       })
@@ -381,11 +380,10 @@ export const Plugin = {
             model,
             // Stored permanently on the child so schema validation, read-only guards, and restart cleanup never lose it.
             metadata: { ...(parent.metadata ?? {}), [CodeModeAgents.METADATA_KEY]: markerFor(undefined) },
-            // Deny-by-default subagents such as `explore` strip tools outside their allowlist; let workers wait on
-            // their own background jobs and return structured answers on any ask() turn.
+            // Deny-by-default subagents such as `explore` strip tools outside their allowlist; let workers return
+            // structured answers on any ask() turn.
             permissions: [
               ...(parent.permissions ?? []),
-              { action: "wait", resource: "*", effect: "allow" },
               { action: OUTPUT_TOOL, resource: "*", effect: "allow" },
             ],
           })
@@ -664,7 +662,7 @@ const frame = (prompt: string, structured: boolean) =>
   [
     "You are a subagent started by a Code Mode script. The script reads your response as data as soon as you stop; no person reads it.",
     "- Do the task below, and only that task.",
-    "- If a background script or shell command is running and your answer depends on it, wait for it (`tools.wait(...)` when available) before finishing instead of ending your turn early. Anything still running when the worker closes is stopped.",
+    "- If a background script or shell command is running and your answer depends on it, wait for it before finishing instead of ending your turn early. Anything still running when the worker closes is stopped.",
     structured
       ? `- When you are done, call the \`${OUTPUT_TOOL}\` tool once with your result. Its input schema is the shape the script needs; your turn ends as soon as it is accepted. Do not put the result in a text reply.`
       : "- End with the result itself as your final message: no greetings, confirmations or summary of what you did. If asked for JSON, reply with only the JSON, with no code fence.",
