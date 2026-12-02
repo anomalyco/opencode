@@ -73,7 +73,7 @@ type Tools = {
 }
 
 // Per-execution parts of a runtime shared by every execution against the same inventory.
-export class Run extends Context.Service<
+class Run extends Context.Service<
   Run,
   {
     readonly executeTool: (name: string, tool: Info, input: unknown) => Effect.Effect<unknown, unknown>
