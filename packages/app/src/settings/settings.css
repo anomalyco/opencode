@@ -1515,11 +1515,13 @@
 .settings-models-group-header {
   display: flex;
   align-items: center;
+  gap: 8px;
   height: 28px;
 }
 
 .settings-models-group-trigger {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: 4px;
   height: 28px;
