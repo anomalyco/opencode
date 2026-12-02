@@ -7649,6 +7649,38 @@ body {
   --rank-proprietary: #6b8fff;
 }
 
+/* Benchmarks and Model Speed have more controls than the other sections. Where they don't fit beside the title, they
+   wrap under it, still at the right, rather than squeeze the title into a narrow column. */
+@media (min-width: 48rem) {
+  [data-page="stats"]
+    :is([data-section="benchmarks"], [data-section="model-speed"])
+    > [data-slot="section-heading-row"] {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+
+  [data-page="stats"]
+    :is([data-section="benchmarks"], [data-section="model-speed"])
+    > [data-slot="section-heading-row"]
+    > h2 {
+    flex: 1 1 32rem;
+  }
+
+  [data-page="stats"]
+    :is([data-section="benchmarks"], [data-section="model-speed"])
+    > [data-slot="section-heading-row"]
+    > [data-slot="section-actions"] {
+    margin-inline-start: auto;
+  }
+}
+
+/* On phones, where the controls take two rows, Share sits level with the first. */
+@media (max-width: 47.999rem) {
+  [data-page="stats"] :is([data-section="benchmarks"], [data-section="model-speed"]) [data-slot="section-actions"] {
+    align-items: flex-start;
+  }
+}
+
 [data-page="stats"] [data-slot="rank-controls"] {
   display: flex;
   flex-wrap: wrap;
