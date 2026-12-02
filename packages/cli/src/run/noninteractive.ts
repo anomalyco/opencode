@@ -95,7 +95,8 @@ export async function runNonInteractivePrompt(input: Input) {
   }
 
   const replyPermission = async (request: PermissionRequest) => {
-    if (!input.auto)
+    const approve = input.auto && request.metadata?.required !== true
+    if (!approve)
       UI.println(
         UI.Style.TEXT_WARNING_BOLD + "!",
         UI.Style.TEXT_NORMAL +
@@ -105,8 +106,8 @@ export async function runNonInteractivePrompt(input: Input) {
       .reply({
         sessionID: request.sessionID,
         requestID: request.id,
-        decision: input.auto ? "once" : "reject",
-        ...(input.auto ? {} : { message: PERMISSION_REJECTED_FEEDBACK }),
+        decision: approve ? "once" : "reject",
+        ...(approve ? {} : { message: PERMISSION_REJECTED_FEEDBACK }),
       })
       .catch(() => {})
   }

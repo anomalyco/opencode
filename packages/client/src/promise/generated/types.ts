@@ -2671,6 +2671,8 @@ export type ConfigEntry =
           action:
             | "provider.use"
             | "tool.use"
+            | "experimental.tool.auto"
+            | "experimental.permission.save"
             | "integration.connect"
             | "integration.use"
             | "mcp.use"
@@ -2870,6 +2872,8 @@ export type ConfigEntry =
             action:
               | "provider.use"
               | "tool.use"
+              | "experimental.tool.auto"
+              | "experimental.permission.save"
               | "integration.connect"
               | "integration.use"
               | "mcp.use"
