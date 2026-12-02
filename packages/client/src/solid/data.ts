@@ -1396,7 +1396,8 @@ export function createData(config: CreateDataInput) {
         if (store.session.info[event.data.sessionID]) {
           setStore("session", "info", event.data.sessionID, "revert", undefined)
         }
-        // The projector also deletes inbox items enqueued at or after the boundary without a cancel event.
+        // The projector deletes inbox items enqueued at or after the boundary. The server cancels them first, but
+        // an older server, or input admitted while the revert commits, drops them without a cancel event.
         setStore(
           "session",
           "pending",
