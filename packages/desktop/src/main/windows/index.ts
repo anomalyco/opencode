@@ -257,7 +257,11 @@ export const mainWindows = Effect.fn("Window.make")(function* (input: {
     // Windows emits session-end, but not before-quit, during shutdown and logoff.
     win.on("session-end", input.sessionEnding)
     win.on("closed", () => {
-      if (!registry.closed(id, isQuitting(input.appState()))) return
+      const removed = registry.closed(id, isQuitting(input.appState()))
+
+      if (getMainWindows().length === 0 && settingsWin && !settingsWin.isDestroyed()) settingsWin.close()
+
+      if (!removed) return
       runFork(
         Effect.gen(function* () {
           yield* Effect.try(() => storage.state.clear(windowDataFile(id)))
