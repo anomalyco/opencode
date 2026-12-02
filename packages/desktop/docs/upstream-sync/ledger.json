@@ -2,12 +2,12 @@
   "generated_at": "2026-12-02",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "8b3bb7dda472f62f0d5f5feca9db6d4799eca669",
+  "upstream_head": "3f8d69a055fe695d002f66c402af55784a95c0ec",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "966423861d",
-  "post_1114_commit_count": 1094,
-  "post_1114_in_ledger": 392,
+  "rune_desktop_head": "6453b41129",
+  "post_1114_commit_count": 1095,
+  "post_1114_in_ledger": 393,
   "post_1114_skipped": 702,
   "post_1114_skipped_breakdown": {
     "test-only": 46,
@@ -18,13 +18,13 @@
     "server-core-ai-codemode-internal": 429
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 413,
+  "total_ledger_rows": 414,
   "status_counts": {
     "have it": 300,
     "not applicable": 111,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 0
+    "missing": 1
   },
   "rows": [
     {
@@ -10588,6 +10588,37 @@
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-393",
+      "window": "post-1120",
+      "pr": 67546,
+      "sha": "3f8d69a055",
+      "title": "fix(app): sync external session archive events across session lists",
+      "merged": "2026-12-02",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/runtime/server/data.ts",
+        "packages/app/src/home/projects/browse-view.tsx",
+        "packages/app/src/home/sessions/controller.tsx",
+        "packages/app/src/shell/titlebar/recent-sessions-model.ts",
+        "packages/app/src/shell/titlebar/sidebar-customized.tsx"
+      ],
+      "summary": "Syncs external session.archived and session.unarchived SSE events across active/archived session caches, fetches uncached older unarchived sessions, skips subagents, and filters archived sessions out of Home, Project Browser, Recent, and Customized lists.",
+      "size": "M",
+      "status": "missing",
+      "rune_files": [
+        "crates/opencode-kit/src/client.rs",
+        "apps/desktop/src/session/events/mod.rs",
+        "apps/desktop/src/shell/view/home/browse.rs"
+      ],
+      "status_evidence": "Open PR #2144 fixes apply_archive to clear archived-list entries on session.unarchived and fetch uncached older sessions via fetch_info, guards archive filing to root sessions, preserves existing archive timestamps, prepends restored sessions, and filters live-archived sessions in Project Browser; awaiting CI and merge.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM",
+      "open_pr_note": "open PR #2144"
     }
   ],
   "browser_security_review": {
