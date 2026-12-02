@@ -133,12 +133,11 @@ function Provider(props: ParentProps<{ config?: KeymapConfig }>) {
 function TextareaBindings() {
   const renderer = useRenderer()
   const config = useValue().config
-  const enabled = () => {
-    const editor = renderer.currentFocusedEditor
-    return editor instanceof TextareaRenderable && !(editor instanceof InputRenderable)
-  }
   useBindings(() => ({
-    enabled,
+    enabled: () => {
+      const editor = renderer.currentFocusedEditor
+      return editor instanceof TextareaRenderable && !(editor instanceof InputRenderable)
+    },
     bindings: createTextareaBindings(
       [
         "input.move.left",
