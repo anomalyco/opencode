@@ -269,6 +269,46 @@ const timedOut = {
 } satisfies Record<string, (place: Place) => Effect.Effect<string, unknown>>
 
 describe("MCP protocol quirks", () => {
+  for (const status of [200, 404])
+    it.live(`a missing template method is probed once across catalog reads (HTTP ${status})`, () =>
+      Effect.gen(function* () {
+        const server = yield* serve({ era: "legacy" })
+        let probes = 0
+        server.intercept((_, body) => {
+          if (body?.method === "resources/templates/list") {
+            probes++
+            return rpcError(body.id, -32601, "Method not found", status)
+          }
+        })
+        const place = yield* (yield* world).open({ servers: { fixture: remote(server.url) } })
+        yield* place.settled("fixture")
+        expect((yield* place.mcp.resources({ server: "fixture" })).templates).toEqual([])
+        expect((yield* place.mcp.resources({ server: "fixture" })).templates).toEqual([])
+        expect(probes).toBe(1)
+      }),
+    )
+
+  it.live("template listing is retried after an internal server error", () =>
+    Effect.gen(function* () {
+      const server = yield* serve({ era: "legacy" })
+      let probes = 0
+      server.intercept((_, body) => {
+        if (body?.method !== "resources/templates/list") return
+        probes++
+        return probes === 1
+          ? rpcError(body.id, -32603, "Internal error")
+          : rpc(body.id, { resourceTemplates: [{ name: "item", uriTemplate: "test://item/{id}" }] })
+      })
+      const place = yield* (yield* world).open({ servers: { fixture: remote(server.url) } })
+      yield* place.settled("fixture")
+      expect((yield* place.mcp.resources({ server: "fixture" })).templates).toEqual([])
+      expect((yield* place.mcp.resources({ server: "fixture" })).templates.map((entry) => entry.uriTemplate)).toEqual([
+        "test://item/{id}",
+      ])
+      expect(probes).toBe(2)
+    }),
+  )
+
   for (const row of quirks)
     it.live(row.name, () =>
       Effect.gen(function* () {

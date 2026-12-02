@@ -521,7 +521,7 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
     const body = typeof error.data.text === "string" ? error.data.text : ""
     // Some servers answer a method they don't implement with a 404 that carries a JSON-RPC method-not-found error.
     const expired =
-      (error.status === 404 && Option.isNone(decodeMethodNotFound(body))) ||
+      (error.status === 404 && !missingMethod(error)) ||
       (error.status === 400 && body.includes("Bad Request: Server not initialized"))
     if (!expired) return new Error(explain(error))
     if (!session.reported) {
@@ -644,6 +644,7 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
     // first and leave the request unmade; the result is the same empty list without the noise.
     const advertised = (capability: "tools" | "prompts" | "resources") =>
       Boolean(client.getServerCapabilities()?.[capability])
+    let templatesAvailable = true
     // Each listed event type with its `x-mcp-header` annotations, mirrored as `Mcp-Param-*` headers on its stream,
     // and checks for its arguments and data. One refresh runs at a time and swaps in a complete map, so a stream never
     // reads a half-built one.
@@ -912,10 +913,16 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
             )
           : Effect.succeed([]),
       resourceTemplates: () =>
-        advertised("resources")
-          ? list("list MCP resource templates", (signal) =>
-              client.listResourceTemplates(undefined, { ...catalog, signal }),
-            ).pipe(Effect.map((r) => r.resourceTemplates))
+        advertised("resources") && templatesAvailable
+          ? list("list MCP resource templates", async (signal) => {
+              try {
+                return (await client.listResourceTemplates(undefined, { ...catalog, signal })).resourceTemplates
+              } catch (error) {
+                if (!missingMethod(error)) throw error
+                templatesAvailable = false
+                return []
+              }
+            })
           : Effect.succeed([]),
       readResource: (input) => {
         if (!advertised("resources")) return Effect.succeed(undefined)
@@ -1044,6 +1051,16 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
 const decodeMethodNotFound = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ error: Schema.Struct({ code: Schema.Literal(-32601) }) })),
 )
+
+function missingMethod(error: unknown): boolean {
+  if (error instanceof ProtocolError) return error.code === -32601
+  return (
+    error instanceof SdkHttpError &&
+    error.status === 404 &&
+    typeof error.data.text === "string" &&
+    Option.isSome(decodeMethodNotFound(error.data.text))
+  )
+}
 
 // Connecting again would fail the same way: the server could not be spawned or reached, did not answer in
 // time, is overloaded or down for now, or refused this client's access. A failed auto probe wraps the error it hit.
