@@ -12,7 +12,7 @@ export const FLYOUT_WARM_MS = 300
 /** How long the arrow keys rest on a row before the flyout moves to it, so holding one down does not flicker. */
 export const FLYOUT_KEYBOARD_DELAY_MS = 100
 
-export const FLYOUT_WIDTH_PX = 160
+export const FLYOUT_MIN_WIDTH_PX = 160
 
 export const FLYOUT_GAP_PX = 6
 
@@ -559,11 +559,12 @@ export function placeFlyout(
   layer: FlyoutRect | undefined,
   rtl: boolean,
   height: number,
+  width: number,
 ): FlyoutPosition {
-  const fits = (x: number) => !layer || (x >= layer.left && x + FLYOUT_WIDTH_PX <= layer.right)
-  const end = rtl ? row.left - FLYOUT_GAP_PX - FLYOUT_WIDTH_PX : row.right + FLYOUT_GAP_PX
-  const start = rtl ? row.right + FLYOUT_GAP_PX : row.left - FLYOUT_GAP_PX - FLYOUT_WIDTH_PX
-  const over = layer ? Math.max(layer.left, Math.min(end, layer.right - FLYOUT_WIDTH_PX)) : end
+  const fits = (x: number) => !layer || (x >= layer.left && x + width <= layer.right)
+  const end = rtl ? row.left - FLYOUT_GAP_PX - width : row.right + FLYOUT_GAP_PX
+  const start = rtl ? row.right + FLYOUT_GAP_PX : row.left - FLYOUT_GAP_PX - width
+  const over = layer ? Math.max(layer.left, Math.min(end, layer.right - width)) : end
   const left = fits(end) ? end : fits(start) ? start : over
   const top = row.top - 2
 

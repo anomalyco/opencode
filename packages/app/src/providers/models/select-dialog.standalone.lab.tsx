@@ -100,6 +100,16 @@ const models: LabModel[] = [
     outputCost: 15,
     variants: { thinking: {} },
   }),
+  makeModel({
+    id: "variant-labels",
+    name: "Variant Labels",
+    providerID: "opencode",
+    providerName: "OpenCode Zen",
+    family: "variant-labels",
+    inputCost: 1,
+    outputCost: 2,
+    variants: { "no thinking medium": {} },
+  }),
 ]
 
 // Enough rows under one provider that the list scrolls, below the favorite's own group.
@@ -327,6 +337,14 @@ export const WorkspaceGoLimited = {
   render: () => (
     <DialogLabRuntime integrations={consoleAccounts("Personal")} usageLimits={goUsage([100, 78, 52], true)}>
       <SelectorLab workspace />
+    </DialogLabRuntime>
+  ),
+}
+
+export const VariantLabels = {
+  render: () => (
+    <DialogLabRuntime>
+      <SelectorLab />
     </DialogLabRuntime>
   ),
 }

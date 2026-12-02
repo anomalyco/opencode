@@ -267,11 +267,18 @@
 
 [data-component="menu-v2-content"][data-slot="model-dialog-flyout"] {
   position: fixed;
-  /* One width for every model, matching the 160px its placement assumes. */
-  width: 160px;
+  /* The longest label decides the width; placement measures the rendered flyout. */
+  width: max-content;
+  max-width: 240px;
   max-height: 400px;
   padding: 0;
   animation: none;
+
+  [data-slot="menu-v2-item-content"] {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 
   > [data-component="menu-scroll"] > [data-scrollable] {
     padding: 2px;

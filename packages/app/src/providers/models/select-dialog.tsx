@@ -42,6 +42,7 @@ import { DialogUsage } from "@/usage/dialog"
 import {
   createDialogFlyoutState,
   createModelDrawerState,
+  FLYOUT_MIN_WIDTH_PX,
   placeFlyout,
   selectDrawerLoaded,
   selectDrawerOpen,
@@ -782,6 +783,7 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
       row.closest("[data-dialog-layer]")?.getBoundingClientRect(),
       language.direction() === "rtl",
       rendered?.offsetHeight ?? 0,
+      rendered?.offsetWidth ?? FLYOUT_MIN_WIDTH_PX,
     )
 
     if (!rendered) return position

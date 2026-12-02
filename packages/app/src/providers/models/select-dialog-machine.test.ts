@@ -333,28 +333,35 @@ describe("model dialog flyout", () => {
     expect(transitionDialogFlyout(disposed.state, { type: "open.due", attempt: 1 }).state).toBe(disposed.state)
   })
 
+  test("uses the measured flyout width when placing it beside the row", () => {
+    const row = { left: 100, right: 400, top: 50, bottom: 80 }
+    const layer = { left: 0, right: 500, top: 0, bottom: 600 }
+
+    expect(placeFlyout(row, layer, false, 0, 240).left).toBe(260)
+  })
+
   test("places the flyout beside the row's end edge, else its start edge, else over the layer", () => {
     const row = { left: 100, right: 400, top: 50, bottom: 80 }
 
-    expect(placeFlyout(row, { left: 0, right: 800, top: 0, bottom: 600 }, false, 0)).toEqual({ left: 406, top: 48 })
-    expect(placeFlyout({ ...row, left: 200 }, { left: 0, right: 500, top: 0, bottom: 600 }, false, 0)).toEqual({
+    expect(placeFlyout(row, { left: 0, right: 800, top: 0, bottom: 600 }, false, 0, 160)).toEqual({ left: 406, top: 48 })
+    expect(placeFlyout({ ...row, left: 200 }, { left: 0, right: 500, top: 0, bottom: 600 }, false, 0, 160)).toEqual({
       left: 34,
       top: 48,
     })
-    expect(placeFlyout(row, { left: 50, right: 500, top: 0, bottom: 600 }, false, 0)).toEqual({ left: 340, top: 48 })
-    expect(placeFlyout(row, { left: 0, right: 800, top: 0, bottom: 600 }, true, 0)).toEqual({ left: 406, top: 48 })
+    expect(placeFlyout(row, { left: 50, right: 500, top: 0, bottom: 600 }, false, 0, 160)).toEqual({ left: 340, top: 48 })
+    expect(placeFlyout(row, { left: 0, right: 800, top: 0, bottom: 600 }, true, 0, 160)).toEqual({ left: 406, top: 48 })
   })
 
   test("keeps the flyout inside the layer's top and bottom edges", () => {
     const layer = { left: 0, right: 800, top: 0, bottom: 600 }
 
     // A 200px flyout beside a row near the bottom rises to end 6px above the edge.
-    expect(placeFlyout({ left: 100, right: 400, top: 560, bottom: 592 }, layer, false, 200)).toEqual({
+    expect(placeFlyout({ left: 100, right: 400, top: 560, bottom: 592 }, layer, false, 200, 160)).toEqual({
       left: 406,
       top: 394,
     })
     // A row scrolled above the top keeps it 6px below the edge.
-    expect(placeFlyout({ left: 100, right: 400, top: -20, bottom: 12 }, layer, false, 200).top).toBe(6)
+    expect(placeFlyout({ left: 100, right: 400, top: -20, bottom: 12 }, layer, false, 200, 160).top).toBe(6)
   })
 
   test("the safe triangle spans from the apex to the flyout's near corners", () => {
