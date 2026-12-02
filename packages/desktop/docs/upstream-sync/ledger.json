@@ -5,7 +5,7 @@
   "upstream_head": "cbd2fca4eadaa8d5bae5e0165567866a7584ece8",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "d883ffc6a2",
+  "rune_desktop_head": "c7cf839df1",
   "post_1114_commit_count": 1074,
   "post_1114_in_ledger": 386,
   "post_1114_skipped": 688,
@@ -20,11 +20,11 @@
   "pre_1114_carryover_rows": 15,
   "total_ledger_rows": 407,
   "status_counts": {
-    "have it": 296,
+    "have it": 297,
     "not applicable": 108,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 1
+    "missing": 0
   },
   "rows": [
     {
@@ -10393,7 +10393,7 @@
       ],
       "summary": "Extends non-Latin physical-key shortcut fallback to all KeyA..KeyZ letters, Digit0..Digit9 digits, and 11 US punctuation keys while keeping logical ASCII keys on Latin alternate layouts.",
       "size": "S",
-      "status": "missing",
+      "status": "have it",
       "rune_files": [
         "crates/opencode-ui/src/keymap/mod.rs",
         "crates/opencode-ui/src/popover/nav.rs",
@@ -10405,11 +10405,10 @@
         "features/dictation/src/lib.rs",
         "apps/desktop/src/shell/nav/history.rs"
       ],
-      "status_evidence": "Rune's Chord::matches_tx already handles non-Latin physical-key fallback for all letters, digits, and 11 punctuation keys; open PR #2106 wires remaining layout-blind .matches(ev) handlers (PluginBind, popover nav, Favorite, Stop, Dictate, Rewind, history::bracket) to matches_tx(ev, tx); awaiting CI and merge.",
+      "status_evidence": "Rune's Chord::matches_tx handles non-Latin physical-key fallback for all letters, digits, and 11 punctuation keys; PR #2106 (dev c7cf839df1) wired remaining layout-blind .matches(ev) handlers (PluginBind, popover nav, Favorite, Stop, Dictate, Rewind, history::bracket) to matches_tx(ev, tx).",
       "depends_on": "none",
       "risks": "none",
-      "workstream": "UPSTREAM",
-      "open_pr_note": "open PR #2106"
+      "workstream": "UPSTREAM"
     }
   ],
   "browser_security_review": {

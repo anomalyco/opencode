@@ -2,8 +2,8 @@
 
 - **Updated:** 2026-12-01
 - **Upstream `origin/dev` audited:** `f6e0c2d083` -> `cbd2fca4ea` (**1074** post-14 Nov commits: **386** in ledger + **688** skipped) plus **15** pre-14 Nov carry-over rows (`3751be8138..f6e0c2d083`) and 6 owner-split sub-rows of `UP-095`.
-- **`opencode-rune` `origin/dev` checked:** `d883ffc6a2`.
-- **Total ledger rows:** **407** - **296** have it, **108** not applicable, **1** differs on purpose, **1** partly, **1** missing.
+- **`opencode-rune` `origin/dev` checked:** `c7cf839df1`.
+- **Total ledger rows:** **407** - **297** have it, **108** not applicable, **1** differs on purpose, **1** partly, **0** missing.
 - **Machine-readable twin:** `docs/upstream-sync/ledger.json` (generated together; identical rows).
 - **Status vs. Reviewed:** a row is **have it** only when its code is merged on `dev`; security-review tracking for browser rows lives in the separate **Reviewed** column.
 - **Open PR note column:** informational only (lists unmerged open PRs on `anomalyco/opencode-rune` that touch the same upstream PR; does not change row status).
@@ -27,8 +27,8 @@
 | **SCREENS-A** | 0 | 0 | 0 | _done_ |
 | **SCREENS-B** | 0 | 0 | 0 | _done_ |
 | **UPDATER** | 0 | 0 | 0 | _done_ |
-| **UPSTREAM** | 1 | 0 | 1 | `UP-386` |
-| **Total** | **1** | **1** | **2** | |
+| **UPSTREAM** | 0 | 0 | 0 | _done_ |
+| **Total** | **0** | **1** | **1** | |
 
 ## Browser Security Review Status (Tracked Separately in `Reviewed` Column)
 
@@ -452,4 +452,4 @@
 | UP-383 | #67623 (`a389dc2635`)<br>fix(plugin): align AI SDK provider dependency | 2026-12-01 | **plugin**<br>`packages/plugin/package.json`, `bun.lock` | Bumps `@ai-sdk/provider` `3.0.8` -> `3.0.19` in JS/TS `@opencode/plugin` manifest and `bun.lock`. | XS | **not applicable** | - | [verified-hunks] JS/TS `@opencode/plugin` manifest + `bun.lock` bump only (+2/-4); zero runtime/UI code changed, and Rune has no `@ai-sdk/provider` dependency. | none | none | N/A | |
 | UP-384 | #67411 (`1a509ade5b`)<br>feat(codemode): add scoped worker handles and read-only closed workers | 2026-12-02 | **codemode, core, protocol, client, server**<br>`packages/protocol/src/groups/session.ts`, `packages/client/src/promise/generated/client.ts` | Adds server-side scoped Code Mode worker handles and read-only closed workers, declaring 409 ConflictError for `/shell` and `/skill` in OpenAPI and generated TS client. | XS | **not applicable** | - | Server-side Code Mode worker lifecycle change; zero app/desktop/ui changes, and `opencode-kit`'s HTTP client already handles 409 generically. | none | none | N/A | |
 | UP-385 | #67646 (`5a93249d28`)<br>refactor: remove hot-loop and zero-span Effect.fn wrappers | 2026-12-01 | **ai, client, core, server**<br>`packages/client/src/rpc-runtime.ts`, `packages/server/src/handlers/*.ts` | Switches hot-loop TypeScript `Effect.fn` wrappers to `Effect.fnUntraced` across server/core/ai and `packages/client/src/rpc-runtime.ts`. | XS | **not applicable** | - | TypeScript Effect-TS internal tracing refactor only (1 line in `rpc-runtime.ts`); zero wire/UI change and Rune uses native Rust `opencode-kit`. | none | none | N/A | |
-| UP-386 | #66179 (`f07d4687f4`)<br>fix(app): fall back to physical key on non-Latin layouts | 2026-12-01 | **app**<br>`packages/app/src/shell/commands/keymap.ts` | Falls back to physical US key for letters, digits, and 11 punctuation keys on non-Latin layouts while preserving logical ASCII keys. | S | **missing** | `crates/opencode-ui/src/{keymap/mod.rs,popover/nav.rs}`, `crates/session-view/src/{composer/mod.rs,pickers/host.rs}`, `features/*/src/*.rs`, `apps/desktop/src/shell/nav/history.rs` | Rune `Chord::matches_tx` handles all keys; open PR #2106 wires remaining `.matches(ev)` handlers to `matches_tx(ev, tx)`; awaiting CI and merge. | none | none | UPSTREAM | open PR #2106 |
+| UP-386 | #66179 (`f07d4687f4`)<br>fix(app): fall back to physical key on non-Latin layouts | 2026-12-01 | **app**<br>`packages/app/src/shell/commands/keymap.ts` | Falls back to physical US key for letters, digits, and 11 punctuation keys on non-Latin layouts while preserving logical ASCII keys. | S | **have it** | `crates/opencode-ui/src/{keymap/mod.rs,popover/nav.rs}`, `crates/session-view/src/{composer/mod.rs,pickers/host.rs}`, `features/*/src/*.rs`, `apps/desktop/src/shell/nav/history.rs` | Rune `Chord::matches_tx` handles all keys; PR #2106 (`c7cf839df1`) wired remaining `.matches(ev)` handlers to `matches_tx(ev, tx)`. | none | none | UPSTREAM | |
