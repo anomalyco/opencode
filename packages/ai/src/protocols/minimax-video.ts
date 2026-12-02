@@ -1,5 +1,6 @@
 import { Duration, Effect, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
+import { Api } from "../api.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { MediaRoute } from "../route/media.js"
@@ -397,10 +398,28 @@ const isHailuo = (modelID: string) => /^(minimax-hailuo-|[tis]2v-01|video-01)/i.
 /** Picks the API by model family: Hailuo and `*-01` models use v1, everything else v2. */
 export const model = (input: MediaRoute.ModelInput) => (isHailuo(input.id) ? hailuoModel(input) : h3Model(input))
 
+/** H3 and later models on the v2 API. */
+export const api = Api.http({
+  name: "minimax-video",
+  kind: "video",
+  protocol,
+  path: PATH,
+})
+
+/** Hailuo and the `*-01` models on the v1 API. */
+export const hailuoApi = Api.http({
+  name: "minimax-hailuo-video",
+  kind: "video",
+  protocol: hailuoProtocol,
+  path: HAILUO_PATH,
+})
+
 export const MiniMaxVideo = {
   protocol,
   hailuoProtocol,
   model,
   h3Model,
   hailuoModel,
+  api,
+  hailuoApi,
 } as const

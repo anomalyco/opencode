@@ -1,5 +1,6 @@
 import { Duration, Effect, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
+import { Api } from "../api.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { MediaRoute } from "../route/media.js"
@@ -292,7 +293,9 @@ const make = (provider: Provider) => {
       input,
     )
 
-  return { protocol, model }
+  const api = Api.http({ name: "seedance-video", kind: "video", protocol, path: PATH })
+
+  return { protocol, model, api }
 }
 
 export const SeedanceVideo = {

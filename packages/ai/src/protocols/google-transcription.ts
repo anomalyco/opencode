@@ -1,4 +1,5 @@
 import { Effect, Schema, SchemaGetter } from "effect"
+import { Api } from "../api.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { MediaRoute } from "../route/media.js"
 import { mergeJsonRecords, type OpenString } from "../schema/index.js"
@@ -200,7 +201,16 @@ export const model = (input: MediaRoute.ModelInput) =>
     input,
   )
 
+/** The API any host of this format binds with its own base URL and auth. */
+export const api = Api.http({
+  name: "google-transcription",
+  kind: "transcription",
+  protocol,
+  path: ({ request }) => GeminiGenerateContent.path(request.model.id, request.mode),
+})
+
 export const GoogleTranscription = {
   protocol,
   model,
+  api,
 } as const

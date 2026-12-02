@@ -1,4 +1,5 @@
 import { Effect, Schema } from "effect"
+import { Api } from "../api.js"
 import { EmbeddingResponse, EmbeddingUsage, type EmbeddingRequest } from "../embedding.js"
 import { EmbeddingRoute } from "../route/embedding.js"
 import { Endpoint } from "../route/endpoint.js"
@@ -158,8 +159,28 @@ export const route = EmbeddingRoute.make({
   maxValues: MAX_BATCH,
 })
 
+/** Gemini API `batchEmbedContents`. */
+export const api = Api.http({
+  name: "google-embed-content",
+  kind: "embedding",
+  protocol,
+  path: ({ request }) => `/models/${request.model.id}:batchEmbedContents`,
+  maxValues: MAX_BATCH,
+})
+
+/** Vertex `embedContent`, one content per request. */
+export const vertexApi = Api.http({
+  name: "google-vertex-embed-content",
+  kind: "embedding",
+  protocol: vertexProtocol,
+  path: ({ request }) => `/models/${request.model.id}:embedContent`,
+  maxValues: 1,
+})
+
 export const GoogleEmbedContent = {
   protocol,
   vertexProtocol,
   route,
+  api,
+  vertexApi,
 } as const
