@@ -251,3 +251,36 @@ test("the first enable moves an old manual tab group into a Manual group", async
   await expectSessionTitle(page, a.title)
   await expect(tabs.locator('[data-slot="tab-group-name"]')).toHaveText(["Old group"])
 })
+
+test("Show limits each project group, and All lifts the limit", async ({ page }) => {
+  const sessions = Array.from({ length: 7 }, (_, index) => ({
+    id: `ses_nav_show_${index}`,
+    title: `Nav show ${index}`,
+    created: Date.UTC(2026, 0, 10 - index),
+  }))
+
+  await mockWorkspace(page, {
+    name: "NavShow",
+    sessions,
+    seed: {
+      settings: {
+        appearance: { tabLayout: "vertical" },
+        navigation: { enabled: true, seeded: true, mode: "sessions", groupBy: "project", show: "5", rowsPerGroup: "3" },
+      },
+    },
+  })
+  await page.goto(sessionHref(sessions[0].id))
+  await expectSessionTitle(page, sessions[0].title)
+  const rows = page.locator('[data-component="navigation-list"] [data-slot="navigation-row"]')
+  await expect(rows).toHaveCount(5)
+
+  const settings = await openSettings(page, "Preferences")
+  await settings.locator('[data-action="settings-navigation-advanced"]').click()
+  await expect(settings.locator('[data-action="settings-navigation-show"]')).toHaveText(/5/)
+  await expect(settings.getByText("Per group when grouped. Sessions that need you always show.")).toBeVisible()
+  await expect(settings.getByText("Rows per group", { exact: true })).toHaveCount(0)
+  await settings.locator('[data-action="settings-navigation-show"]').click()
+  await page.getByRole("option", { name: "All", exact: true }).click()
+  await settings.getByRole("button", { name: "Back to app", exact: true }).click()
+  await expect(rows).toHaveCount(7)
+})

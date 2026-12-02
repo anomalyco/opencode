@@ -19,15 +19,10 @@ export const ROW_DETAILS = ["compact", "detailed", "custom"] as const
 
 export type RowDetails = (typeof ROW_DETAILS)[number]
 
-/** How much of the ungrouped list shows before Show more. Sessions that need you always show. */
-export const SHOW_COUNTS = ["10", "30", "week", "all"] as const
+/** How much of the list, or of each headed group, shows before Show more. Sessions that need you always show. */
+export const SHOW_COUNTS = ["5", "10", "30", "week", "all"] as const
 
 export type ShowCount = (typeof SHOW_COUNTS)[number]
-
-/** How many rows each headed group shows before Show more. Sessions that need you always show. */
-export const ROWS_PER_GROUP = ["3", "5", "10", "all"] as const
-
-export type RowsPerGroup = (typeof ROWS_PER_GROUP)[number]
 
 /** Inline row buttons, always rendered in this order. */
 export const ROW_ACTIONS = ["archive", "pin", "markRead", "hideUntilReply"] as const
@@ -96,7 +91,6 @@ export type NavigationSettings = {
   /** The Custom layout; absent until the layout editor saves one. */
   rowLayout?: RowLayout
   show: ShowCount
-  rowsPerGroup: RowsPerGroup
   /** At most `MAX_ROW_ACTIONS`, in `ROW_ACTIONS` order. The settings accessor normalizes stored values. */
   rowActions: RowAction[]
   /** On: children nest under their parent. Off: children are hidden and the root carries their requests. */
@@ -117,7 +111,6 @@ export const DEFAULT_NAVIGATION: NavigationSettings = {
   groupBy: "none",
   rowDetails: "compact",
   show: "10",
-  rowsPerGroup: "5",
   rowActions: ["archive"],
   subagents: false,
   archived: false,

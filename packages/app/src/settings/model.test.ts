@@ -271,6 +271,7 @@ describe("New navigation settings", () => {
         mode: "tabs",
         groupBy: "date",
         show: "week",
+        rowsPerGroup: "3",
         rowActions: ["pin", "bogus", "archive"],
         rowLayout: { line1: ["title", "bogus"], line2: [], hidden: [], forms: { branch: "icon", server: "name" } },
       },
@@ -289,6 +290,7 @@ describe("New navigation settings", () => {
         forms: { branch: "icon", server: "name" },
       },
     })
+    expect(settings.navigation).not.toHaveProperty("rowsPerGroup")
     expect(decode(encode(settings))).toEqual(settings)
   })
 

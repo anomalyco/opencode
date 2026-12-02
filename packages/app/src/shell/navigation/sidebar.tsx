@@ -238,7 +238,7 @@ export function NavigationSessions(props: {
         const section = view().sections.find((item) => item.id === id)
 
         if (!section) return
-        setState("expanded", id, (state.expanded[id] ?? 0) + moreStep(section.kind, settings.navigation.get()))
+        setState("expanded", id, (state.expanded[id] ?? 0) + moreStep(settings.navigation.get().show))
       }}
       onNewSession={props.onNewSession}
       onSearch={props.onSearch}

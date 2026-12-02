@@ -16,7 +16,6 @@ const current: NavigationSettings = {
     forms: { branch: "icon", server: "icon" },
   },
   show: "all",
-  rowsPerGroup: "10",
   rowActions: ["pin", "markRead"],
   subagents: false,
   archived: false,

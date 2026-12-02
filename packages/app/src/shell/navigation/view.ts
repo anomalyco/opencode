@@ -15,7 +15,6 @@ import {
   type SectionKind,
   type SessionRow,
   type ShowCount,
-  type RowsPerGroup,
   type Status,
   type ViewInput,
 } from "./model"
@@ -23,8 +22,8 @@ import {
 /**
  * Where every session appears: drafts first, then Pinned, the grouped list, the Running shelf and Archived. Always last
  * activity first, except inside Group by Manual, which keeps your order. With Subagents off, children never show and
- * their root carries their requests; with it on, they nest under it. Show limits the ungrouped list, Rows per group
- * each headed group; rows that need you, the selected row and the parents they nest under always show.
+ * their root carries their requests; with it on, they nest under it. Show limits the ungrouped list, or each headed
+ * group when grouped; rows that need you, the selected row and the parents they nest under always show.
  */
 export function navigationView(input: ViewInput, settings: NavigationSettings): ListView {
   const sessions = new Map(input.sessions.map((session) => [session.key, session]))
@@ -209,11 +208,11 @@ export function runningDescendants(sessions: NavSession[]) {
   return counts
 }
 
-/** How many rows Show more adds to a section: Rows per group for a headed group, Show's step for the rest. */
-export function moreStep(kind: SectionKind, settings: Pick<NavigationSettings, "show" | "rowsPerGroup">) {
-  if (kind === "group") return rowsPerGroupLimit(settings.rowsPerGroup)
+/** How many rows Show more adds to the list or to a headed group. */
+export function moreStep(show: ShowCount) {
+  if (show === "5" || show === "30") return Number(show)
 
-  return settings.show === "30" ? 30 : 10
+  return 10
 }
 
 /**
@@ -277,9 +276,7 @@ const draftRow = (draft: NavDraft, open: boolean, selected: boolean): DraftRow =
   selected,
 })
 
-const rowsPerGroupLimit = (value: RowsPerGroup) => (value === "all" ? Infinity : Number(value))
-
-const showLimit = (show: ShowCount) => (show === "10" || show === "30" ? Number(show) : Infinity)
+const showLimit = (show: ShowCount) => (show === "week" || show === "all" ? Infinity : Number(show))
 
 const showSince = (show: ShowCount, now: number) => (show === "week" ? now - WEEK : -Infinity)
 
@@ -498,15 +495,12 @@ function limited(item: Spec, input: ViewInput, settings: NavigationSettings) {
 function sectionLimit(item: Spec, input: ViewInput, settings: NavigationSettings) {
   const extra = input.view.expanded[item.id] ?? 0
 
-  if (item.kind === "group") return { count: rowsPerGroupLimit(settings.rowsPerGroup) + extra, since: -Infinity }
+  if (item.kind !== "group" && item.kind !== "main") return undefined
 
-  if (item.kind === "main")
-    return {
-      count: showLimit(settings.show) + extra,
-      since: extra > 0 ? -Infinity : showSince(settings.show, input.now),
-    }
-
-  return undefined
+  return {
+    count: showLimit(settings.show) + extra,
+    since: extra > 0 ? -Infinity : showSince(settings.show, input.now),
+  }
 }
 
 function forced(row: Row) {

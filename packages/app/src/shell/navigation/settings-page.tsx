@@ -21,7 +21,6 @@ import {
   NAVIGATION_MODES,
   ROW_ACTIONS,
   ROW_DETAILS,
-  ROWS_PER_GROUP,
   SHOW_COUNTS,
   TAB_POSITIONS,
 } from "./model"
@@ -219,22 +218,6 @@ function AdvancedSection() {
                   gutter={6}
                 />
               </SettingsRow>
-              <Show when={navigation().groupBy !== "none"}>
-                <SettingsRow
-                  title={language.t("navigation.setting.rowsPerGroup.title")}
-                  description={language.t("navigation.setting.rowsPerGroup.description")}
-                >
-                  <Select
-                    data-action="settings-navigation-rows-per-group"
-                    options={[...ROWS_PER_GROUP]}
-                    current={navigation().rowsPerGroup}
-                    label={(value) => language.t(`navigation.setting.rowsPerGroup.${value}`)}
-                    onSelect={(value) => value && settings.navigation.set({ rowsPerGroup: value })}
-                    placement="bottom-end"
-                    gutter={6}
-                  />
-                </SettingsRow>
-              </Show>
               <SettingsRow
                 title={language.t("navigation.setting.rowActions.title")}
                 description={language.t("navigation.setting.rowActions.description")}
