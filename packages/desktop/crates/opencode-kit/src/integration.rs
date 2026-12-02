@@ -384,11 +384,17 @@ impl Server {
             extra.push((name, v.as_str()));
         }
         let body_bytes = body.filter(|_| method != "GET" && method != "HEAD").map(|b| b.to_string().into_bytes());
-        let effective_timeout = timeout.unwrap_or_else(|| {
-            if method == "GET" { Duration::from_secs(30) } else { Duration::from_secs(600) }
-        });
+        let base_path = path.split('?').next().unwrap_or(&path);
+        // `/btw` (`POST /api/session/:id/generate`, `opencode#67674`) relies on the server/provider
+        // timeouts rather than a fixed client deadline unless the caller passed one explicitly.
+        let effective_timeout = match timeout {
+            Some(d) => Some(d),
+            None if method == "POST" && base_path.starts_with("/api/session/") && base_path.ends_with("/generate") => None,
+            None if method == "GET" => Some(Duration::from_secs(30)),
+            None => Some(Duration::from_secs(600)),
+        };
         let answer = self
-            .exchange(method, &path, body_bytes.as_deref(), Some(effective_timeout), &extra)
+            .exchange(method, &path, body_bytes.as_deref(), effective_timeout, &extra)
             .map_err(|e| e.to_string())?;
         let status = answer.status;
         let text = String::from_utf8_lossy(&answer.body).into_owned();

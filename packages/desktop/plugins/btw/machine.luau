@@ -5,9 +5,6 @@
 
 local machine = {}
 
--- Longest one answer may take before it fails with Retry; a stalled connection never settles.
-machine.GENERATE_TIMEOUT = 300
-
 export type ChatModel = { providerID: string, id: string, variant: string? }
 
 -- What a chat was asked with: its question, when, and the agent and model then.
@@ -29,7 +26,6 @@ export type Saved = {
 export type Failure =
     { reason: "interrupted" }
     | { reason: "empty" }
-    | { reason: "timeout" }
     | { reason: "error", message: string? }
 
 export type Status =

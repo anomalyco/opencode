@@ -327,8 +327,6 @@ local function failed(env: Env, view: View, session: string, id: string, failure
     local detail: string? = nil
     if failure.reason == "empty" then
         detail = I18n:T("error.empty")
-    elseif failure.reason == "timeout" then
-        detail = I18n:T("error.timeout")
     elseif failure.reason == "error" then
         detail = failure.message
     end

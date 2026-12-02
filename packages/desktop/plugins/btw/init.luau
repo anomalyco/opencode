@@ -46,7 +46,7 @@ return plugin.defineWindow(function(ctx)
     -- `unread`), by `{session}\n{tab id}`.
     local unread: { [string]: boolean } = {}
 
-    -- A request's answer, failure or timeout. A closed tab or a superseded retry no longer runs
+    -- A request's answer or failure. A closed tab or a superseded retry no longer runs
     -- this attempt, so only a current attempt marks its tab.
     local function settle(session: string, id: string, attempt: number, event: machine.Event)
         local chat = state.sessions[session] and state.sessions[session][id]
@@ -59,28 +59,14 @@ return plugin.defineWindow(function(ctx)
     end
 
     local function generate(session: string, id: string, attempt: number, question: string)
-        local settled = false
-        task.delay(machine.GENERATE_TIMEOUT, function()
-            if not settled then
-                settled = true
-                settle(
-                    session,
-                    id,
-                    attempt,
-                    { type = "failed", session = session, id = id, attempt = attempt, failure = { reason = "timeout" } }
-                )
-            end
-        end)
+        -- No client deadline: the server ends a stalled request with the provider's timeouts and
+        -- answers it as a failure (`packages/gui-plugins/src/btw/model.ts`, `opencode#67674`).
         task.spawn(function()
             local res = Server:RequestAsync(
                 "POST",
                 `/api/session/{session}/generate`,
                 { prompt = `{INSTRUCTIONS}\n\n{question}` }
             )
-            if settled then
-                return
-            end
-            settled = true
             if not res.ok then
                 local message = if res.error then res.error:match("^%s*(.-)%s*$") else nil
                 settle(
