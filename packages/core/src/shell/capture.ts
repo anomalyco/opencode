@@ -2,21 +2,35 @@ export * as ShellCapture from "./capture.js"
 
 import path from "path"
 import { createWriteStream, type WriteStream } from "node:fs"
-import { open, stat, unlink } from "node:fs/promises"
-import { Duration, Effect, Fiber, Semaphore } from "effect"
+import { type FileHandle, open, stat, unlink } from "node:fs/promises"
+import { Duration, Effect, Fiber, Latch, Result, Semaphore } from "effect"
 import type { Shell } from "@opencode/schema/shell"
 import type { Environment } from "../environment/index.js"
+import { Machine } from "../machine/index.js"
+import { Link } from "../machine/link.js"
 
 export const OUTPUT_FILE_PATTERN = /^sh_[0-9a-f]{12}.*\.out$/
 // Bounded per-command in-memory tail and remote flush chunk size (keeps remote builds O(1) RAM on workerd).
 const REMOTE_CHUNK_BYTES = 128 * 1024
 const REMOTE_FLUSH_DELAY = Duration.seconds(1)
-const REMOTE_SWEEP_LIMIT = 100
+const REMOTE_SWEEP_LIMIT = 250
 const REMOTE_SWEEP_TIMEOUT = Duration.seconds(10)
+const REMOTE_READ_RETRY_DELAYS = [
+  Duration.millis(100),
+  Duration.millis(200),
+  Duration.millis(400),
+  Duration.millis(800),
+]
+// Keep single-call result and range reads within opencode-worker's link message cap (~96 MiB raw before base64)
+// and workerd's 128 MiB isolate heap.
+export const MAX_RESULT_BYTES = 64 * 1024 * 1024
+const MAX_REMOTE_READ_BYTES = MAX_RESULT_BYTES + 3
 
 export type OutputStore = {
+  readonly knownSize?: () => number | undefined
   readonly size: () => Effect.Effect<number>
   readonly read: (start: number, length: number) => Effect.Effect<Buffer>
+  readonly slice: (start: number, length: number) => Effect.Effect<{ readonly bytes: Buffer; readonly size: number }>
   readonly newlines: () => number | undefined
   readonly error: () => string | undefined
   readonly ensureFile: () => Effect.Effect<void>
@@ -35,7 +49,7 @@ export const remoteStoragePath = Effect.fnUntraced(function* (
     const root = path.win32.parse(cwd).root
     return path.win32.join(root.length > 2 ? root : "C:\\", `opencode-shell-${projectID}`, `${id}.out`)
   }
-  return home
+  return home && home !== "/"
     ? path.posix.join(home, ".cache", "opencode", "shell", `${id}.out`)
     : `/tmp/opencode-shell-${projectID}/${id}.out`
 })
@@ -77,24 +91,166 @@ export const localFileSize = (file: string) =>
 
 export const removeLocalFile = (file: string) => Effect.promise(() => unlink(file).catch(() => {}))
 
+const readHandle = async (handle: FileHandle, start: number, count: number) => {
+  const buffer = Buffer.alloc(count)
+  let offset = 0
+  while (offset < count) {
+    const chunk = await handle.read(buffer, offset, count - offset, start + offset)
+    if (chunk.bytesRead === 0) break
+    offset += chunk.bytesRead
+  }
+  return buffer.subarray(0, offset)
+}
+
+const withLocalFile = <A>(file: string, fallback: () => A, use: (handle: FileHandle) => Promise<A>) =>
+  Effect.acquireUseRelease(
+    Effect.tryPromise(() => open(file, "r")),
+    (handle) => Effect.tryPromise(() => use(handle)),
+    (handle) => Effect.promise(() => handle.close().catch(() => {})),
+  ).pipe(Effect.orElseSucceed(fallback))
+
 export const readLocalRange = (file: string, start: number, length: number) =>
   length <= 0
     ? Effect.succeed(Buffer.alloc(0))
-    : Effect.acquireUseRelease(
-        Effect.tryPromise(() => open(file, "r")),
-        (handle) =>
-          Effect.tryPromise(async () => {
-            const buffer = Buffer.alloc(length)
-            let offset = 0
-            while (offset < length) {
-              const chunk = await handle.read(buffer, offset, length - offset, start + offset)
-              if (chunk.bytesRead === 0) break
-              offset += chunk.bytesRead
-            }
-            return buffer.subarray(0, offset)
-          }),
-        (handle) => Effect.promise(() => handle.close().catch(() => {})),
-      ).pipe(Effect.orElseSucceed(() => Buffer.alloc(0)))
+    : withLocalFile(
+        file,
+        () => Buffer.alloc(0),
+        (handle) => readHandle(handle, start, length),
+      )
+
+export const sliceLocalRange = (file: string, start: number, length: number) =>
+  withLocalFile(
+    file,
+    () => ({ bytes: Buffer.alloc(0), size: 0 }),
+    async (handle) => {
+      const info = await handle.stat()
+      const count = Math.max(0, Math.min(length, info.size - start))
+      if (count === 0) return { bytes: Buffer.alloc(0), size: info.size }
+      const bytes = await readHandle(handle, start, count)
+      return { bytes, size: Math.max(info.size, start + bytes.length) }
+    },
+  )
+
+const isTransientFileFailure = (error: Environment.NotFound | Environment.WrongKind | Environment.Failed) => {
+  if (error._tag !== "Environment.Failed") return false
+  const cause = error.cause
+  if (cause instanceof Machine.Unknown || cause instanceof Link.Closed) return true
+  if (cause instanceof Machine.NotSent) return cause.offline._tag === "Disconnected"
+  return false
+}
+
+const describeFileError = (error: Environment.NotFound | Environment.WrongKind | Environment.Failed) => {
+  if (error._tag === "Environment.NotFound") return "output file not found"
+  if (error._tag === "Environment.WrongKind") return "output path is not a file"
+  const cause = error.cause
+  const detail = cause instanceof Error ? cause.message : String(cause ?? error.message)
+  return detail || "failed to read output file"
+}
+
+export const createRemoteFileStore = (options: {
+  readonly target: Environment.Interface
+  readonly storagePath: string
+  readonly hasExited: () => boolean
+  readonly finalBytes: () => number | undefined
+  readonly newlines: () => number | undefined
+  readonly writeError: () => string | undefined
+}): OutputStore => {
+  let removed = false
+  let lastSize = 0
+  let readError: string | undefined
+  const removedLatch = Latch.makeUnsafe()
+
+  const shouldRetry = () => {
+    const final = options.finalBytes()
+    return !removed && ((final !== undefined && final > 0) || (final === undefined && options.hasExited()))
+  }
+
+  const recordFailure = (failure: Environment.NotFound | Environment.WrongKind | Environment.Failed) => {
+    const final = options.finalBytes()
+    if (final === 0 || (final === undefined && options.hasExited() && failure._tag === "Environment.NotFound")) {
+      readError = undefined
+      return
+    }
+    readError = describeFileError(failure)
+  }
+
+  const runRead = <A>(
+    op: Effect.Effect<A, Environment.NotFound | Environment.WrongKind | Environment.Failed>,
+  ): Effect.Effect<Result.Result<A, Environment.NotFound | Environment.WrongKind | Environment.Failed>> =>
+    Effect.gen(function* () {
+      let attempt = 0
+      while (true) {
+        const result = yield* Effect.result(op)
+        if (Result.isSuccess(result)) return result
+        if (!shouldRetry() || !isTransientFileFailure(result.failure) || attempt >= REMOTE_READ_RETRY_DELAYS.length) {
+          return result
+        }
+        const delay = REMOTE_READ_RETRY_DELAYS[attempt++]!
+        yield* Effect.sleep(delay).pipe(Effect.raceFirst(removedLatch.await))
+        if (removed) return result
+      }
+    })
+
+  const slice = (start: number, length: number) =>
+    Effect.gen(function* () {
+      const final = options.finalBytes()
+      if (removed) return { bytes: Buffer.alloc(0), size: 0 }
+      if (final !== undefined && (final === 0 || start >= final || length <= 0)) {
+        return { bytes: Buffer.alloc(0), size: final }
+      }
+      const bounded = Math.max(
+        0,
+        Math.min(MAX_REMOTE_READ_BYTES, final === undefined ? length : Math.min(length, final - start)),
+      )
+      const result = yield* runRead(options.target.files.read(options.storagePath, { offset: start, length: bounded }))
+      if (Result.isSuccess(result)) {
+        readError = undefined
+        const bytes = Buffer.from(result.success.bytes)
+        const actual =
+          bytes.length === 0 ? result.success.info.size : Math.max(result.success.info.size, start + bytes.length)
+        const size = final === undefined ? actual : Math.min(final, actual)
+        lastSize = size
+        return { bytes, size }
+      }
+      recordFailure(result.failure)
+      if (!isTransientFileFailure(result.failure)) {
+        lastSize = 0
+        return { bytes: Buffer.alloc(0), size: 0 }
+      }
+      return { bytes: Buffer.alloc(0), size: final !== undefined || options.hasExited() ? 0 : lastSize }
+    })
+
+  return {
+    knownSize: () => options.finalBytes(),
+    size: () =>
+      Effect.gen(function* () {
+        const final = options.finalBytes()
+        if (final !== undefined) return final
+        if (removed) return 0
+        const result = yield* runRead(options.target.files.stat(options.storagePath))
+        if (Result.isSuccess(result)) {
+          readError = undefined
+          lastSize = result.success.size
+          return result.success.size
+        }
+        recordFailure(result.failure)
+        if (!isTransientFileFailure(result.failure)) lastSize = 0
+        return lastSize
+      }),
+    read: (start: number, length: number) =>
+      length <= 0 ? Effect.succeed(Buffer.alloc(0)) : slice(start, length).pipe(Effect.map((res) => res.bytes)),
+    slice,
+    newlines: () => options.newlines(),
+    error: () => options.writeError() ?? (options.finalBytes() === 0 ? undefined : readError),
+    ensureFile: () => Effect.void,
+    removeFile: () =>
+      Effect.gen(function* () {
+        removed = true
+        yield* removedLatch.open
+        yield* options.target.files.remove(options.storagePath).pipe(Effect.ignore)
+      }),
+  }
+}
 
 const closeStream = (stream: WriteStream) =>
   Effect.promise(
@@ -159,10 +315,17 @@ export const createCapture = Effect.fnUntraced(function* (
       })
     })
     return {
+      knownSize: () => (outputError === undefined ? size : undefined),
       size: () => (outputError === undefined ? Effect.succeed(size) : localFileSize(storagePath)),
       newlines: () => (outputError === undefined ? newlines : undefined),
       error: () => outputError,
       read: (start: number, length: number) => readLocalRange(storagePath, start, length),
+      slice: (start: number, length: number) =>
+        outputError === undefined
+          ? readLocalRange(storagePath, start, Math.max(0, Math.min(length, size - start))).pipe(
+              Effect.map((bytes) => ({ bytes, size })),
+            )
+          : sliceLocalRange(storagePath, start, length),
       ensureFile: () => Effect.void,
       removeFile: () => removeLocalFile(storagePath),
       write: (chunk: Uint8Array) =>
@@ -266,31 +429,36 @@ export const createCapture = Effect.fnUntraced(function* (
   const readTail = (start: number, length: number) =>
     Buffer.concat(tail, tailBytes).subarray(start - tailOffset, start - tailOffset + length)
 
+  const read = (start: number, length: number) =>
+    Effect.gen(function* () {
+      if (length <= 0 || start >= size) return Buffer.alloc(0)
+      if (start >= tailOffset) return readTail(start, length)
+      const end = Math.min(size, start + length)
+      yield* flush()
+      if (flushedBytes >= end) {
+        const res = yield* target.files.read(storagePath, { offset: start, length: end - start })
+        return Buffer.from(res.bytes)
+      }
+      // Flush stopped early, so storagePath holds [0, flushedBytes) and tail holds [tailOffset, size) with
+      // tailOffset <= flushedBytes. Snapshot the tail suffix before awaiting the remote read.
+      const split = tailOffset
+      const diskLength = split - start
+      if (diskLength <= 0) return readTail(start, end - start)
+      const suffix = readTail(split, end - split)
+      const res = yield* target.files.read(storagePath, { offset: start, length: diskLength })
+      const prefix = Buffer.from(res.bytes)
+      if (prefix.length < diskLength) return prefix
+      return Buffer.concat([prefix, suffix])
+    }).pipe(Effect.orElseSucceed(() => Buffer.alloc(0)))
+
   return {
+    knownSize: () => size,
     size: () => Effect.succeed(size),
     newlines: () => newlines,
     error: () => outputError,
-    read: (start: number, length: number) =>
-      Effect.gen(function* () {
-        if (length <= 0 || start >= size) return Buffer.alloc(0)
-        if (start >= tailOffset) return readTail(start, length)
-        const end = Math.min(size, start + length)
-        yield* flush()
-        if (flushedBytes >= end) {
-          const res = yield* target.files.read(storagePath, { offset: start, length: end - start })
-          return Buffer.from(res.bytes)
-        }
-        // Flush stopped early, so storagePath holds [0, flushedBytes) and tail holds [tailOffset, size) with
-        // tailOffset <= flushedBytes. Snapshot the tail suffix before awaiting the remote read.
-        const split = tailOffset
-        const diskLength = split - start
-        if (diskLength <= 0) return readTail(start, end - start)
-        const suffix = readTail(split, end - split)
-        const res = yield* target.files.read(storagePath, { offset: start, length: diskLength })
-        const prefix = Buffer.from(res.bytes)
-        if (prefix.length < diskLength) return prefix
-        return Buffer.concat([prefix, suffix])
-      }).pipe(Effect.orElseSucceed(() => Buffer.alloc(0))),
+    read,
+    slice: (start: number, length: number) =>
+      read(start, Math.max(0, Math.min(length, size - start))).pipe(Effect.map((bytes) => ({ bytes, size }))),
     ensureFile: () => flush(true),
     removeFile: () =>
       Effect.gen(function* () {
