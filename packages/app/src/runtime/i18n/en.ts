@@ -1471,6 +1471,9 @@ export const dict = {
   "settings.models.description": "Choose which models appear in model picker",
   "settings.models.enableAll": "Enable all models",
   "settings.models.disableAll": "Disable all models",
+  "settings.models.titleModel.title": "Title generation model",
+  "settings.models.titleModel.description": "Model used to generate and regenerate session titles",
+  "settings.models.titleModel.automatic": "Automatic",
 
   "settings.permissions.tool.read.title": "Read",
   "settings.permissions.tool.read.description": "Reading a file (matches the file path)",
