@@ -40,7 +40,7 @@ export const ProviderOptions = Schema.Record(Schema.String, Schema.Unknown)
 export type ProviderOptions = Schema.Schema.Type<typeof ProviderOptions>
 
 export const ProviderMetadata = Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.Unknown)).annotate({
-  identifier: "LLM.ProviderMetadata",
+  identifier: "AI.ProviderMetadata",
 })
 export type ProviderMetadata = Schema.Schema.Type<typeof ProviderMetadata>
 
@@ -147,33 +147,25 @@ export const mergeTransport = (...items: ReadonlyArray<TransportOptions | undefi
 }
 
 /** Portable sampling knobs, set at the top level of text requests, model defaults and route defaults. */
-export interface GenerationOptionsFields {
-  readonly maxTokens?: number
-  readonly temperature?: number
-  readonly topP?: number
-  readonly topK?: number
-  readonly frequencyPenalty?: number
-  readonly presencePenalty?: number
-  readonly seed?: number
-  readonly stop?: ReadonlyArray<string>
-}
-
-/** The keys of `GenerationOptionsFields`, for splitting a flat record into portable knobs and provider options. */
-export const GENERATION_KEYS: ReadonlySet<string> = new Set([
-  "maxTokens",
-  "temperature",
-  "topP",
-  "topK",
-  "frequencyPenalty",
-  "presencePenalty",
-  "seed",
-  "stop",
-] satisfies ReadonlyArray<keyof GenerationOptionsFields>)
+export const GenerationOptions = Schema.Struct({
+  maxTokens: Schema.optionalKey(Schema.Number),
+  temperature: Schema.optionalKey(Schema.Number),
+  topP: Schema.optionalKey(Schema.Number),
+  topK: Schema.optionalKey(Schema.Number),
+  frequencyPenalty: Schema.optionalKey(Schema.Number),
+  presencePenalty: Schema.optionalKey(Schema.Number),
+  seed: Schema.optionalKey(Schema.Number),
+  stop: Schema.optionalKey(Schema.Array(Schema.String)),
+})
+export interface GenerationOptionsFields extends Schema.Schema.Type<typeof GenerationOptions> {}
 
 /** Pick the generation knobs out of each item; later items win per knob. */
 export const mergeGeneration = (...items: ReadonlyArray<GenerationOptionsFields | undefined>) =>
   Object.fromEntries(
-    [...GENERATION_KEYS].map((key) => [key, last(items.map((item) => item?.[key as keyof GenerationOptionsFields]))]),
+    Object.keys(GenerationOptions.fields).map((key) => [
+      key,
+      last(items.map((item) => item?.[key as keyof GenerationOptionsFields])),
+    ]),
   ) as GenerationOptionsFields
 
 /** Request options a model applies under each request: the same keys as a request, and the request wins. */
@@ -216,7 +208,7 @@ export const LanguageModelCacheFormatCompatibility = Schema.Literals(["anthropic
 export type LanguageModelCacheFormatCompatibility = Schema.Schema.Type<typeof LanguageModelCacheFormatCompatibility>
 
 export class LanguageModelCompatibility extends Schema.Class<LanguageModelCompatibility>(
-  "LLM.LanguageModelCompatibility",
+  "AI.LanguageModelCompatibility",
 )({
   sanitizer: Schema.optional(LanguageModelSanitizerCompatibility),
   reasoningField: Schema.optional(Schema.String),
@@ -406,7 +398,7 @@ export type LanguageModelProviderOptions<SelectedModel> =
   SelectedModel extends LanguageModel<infer Options> ? Options : never
 
 export const LanguageModelSchema = Schema.declare((value): value is LanguageModel => value instanceof LanguageModel, {
-  expected: "LLM.LanguageModel",
+  expected: "AI.LanguageModel",
 })
 
 // Provider cache lifetime such as "5m", "30m", "1h" or "24h", in models.dev's duration format. It is sent as given;
@@ -416,7 +408,7 @@ export const CacheTTL = Schema.TemplateLiteral([Schema.Number, Schema.Literals([
 )
 export type CacheTTL = typeof CacheTTL.Type
 
-export class CacheHint extends Schema.Class<CacheHint>("LLM.CacheHint")({
+export class CacheHint extends Schema.Class<CacheHint>("AI.CacheHint")({
   type: Schema.Literals(["ephemeral", "persistent"]),
   ttl: Schema.optional(CacheTTL),
 }) {}

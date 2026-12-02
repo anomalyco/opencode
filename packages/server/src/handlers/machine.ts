@@ -6,6 +6,7 @@ import { Environment } from "@opencode/core/environment/index"
 import { Flag } from "@opencode/core/flag"
 import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-services"
+import { describeRefusal } from "@opencode/core/machine/driver"
 import { Frames } from "@opencode/core/machine/frames"
 import { Identity } from "@opencode/core/machine/identity"
 import { Iroh } from "@opencode/core/machine/iroh"
@@ -13,7 +14,13 @@ import { Join } from "@opencode/core/machine/join"
 import { Link } from "@opencode/core/machine/link"
 import { Machines } from "@opencode/core/machine/machines"
 import { AbsolutePath } from "@opencode/core/schema"
-import { ConflictError, ForbiddenError, InvalidRequestError, MachineNotFoundError } from "@opencode/protocol/errors"
+import {
+  ConflictError,
+  ForbiddenError,
+  InvalidRequestError,
+  MachineNotFoundError,
+  ServiceUnavailableError,
+} from "@opencode/protocol/errors"
 import { isWebSocketUpgrade } from "@opencode/protocol/groups/machine"
 import type { Machine } from "@opencode/schema/machine"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
@@ -383,6 +390,38 @@ export const makeMachine = Effect.gen(function* () {
       if (!(yield* machines.remove(Environment.ID.make(name))))
         return yield* new MachineNotFoundError({ machine: name, message: `No machine named ${JSON.stringify(name)}.` })
       return HttpApiSchema.NoContent.make()
+    }),
+    update: Effect.fn("MachineHandler.update")(function* (name: string, payload: Machine.UpdatePayload) {
+      yield* requireEnabled
+      const result = yield* machines.update(Environment.ID.make(name), payload).pipe(
+        Effect.catchTags({
+          "Machines.NotFound": (error) =>
+            Effect.fail(new MachineNotFoundError({ machine: error.machine, message: error.message })),
+          "Machine.InvalidVersion": (error) =>
+            Effect.fail(new InvalidRequestError({ message: error.message, kind: "invalid_version", field: "version" })),
+          "Machine.NotSent": (error) =>
+            Effect.fail(
+              new ServiceUnavailableError({
+                message:
+                  error.offline._tag === "Refused"
+                    ? `${name} is offline: ${describeRefusal(error.offline.reason)}`
+                    : `${name} is offline; its worker updates once it reconnects and is asked again.`,
+                service: name,
+              }),
+            ),
+          "Machine.Unknown": () =>
+            Effect.fail(
+              new ServiceUnavailableError({
+                message: `Lost connection to ${name}; the update may or may not have started.`,
+                service: name,
+              }),
+            ),
+          "Machine.UpdateTimeout": (error) =>
+            Effect.fail(new ServiceUnavailableError({ message: error.message, service: name })),
+          "Machine.UpdateFailed": (error) => Effect.fail(new ConflictError({ message: error.message, resource: name })),
+        }),
+      )
+      return { data: { machine: name, ...result } }
     }),
   }
 })

@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
-import { ai } from "@opencode/ai/effect"
-import { LLMClient, RequestExecutor } from "@opencode/ai/route"
+import { AI, ai } from "@opencode/ai/effect"
+import { RequestExecutor } from "@opencode/ai/route"
 import { Document, Event, Info } from "@opencode/schema/config"
 import { ConfigPolicy } from "@opencode/schema/config/policy"
 import { Money } from "@opencode/schema/money"
@@ -2137,9 +2137,9 @@ describe("OpencodePlugin", () => {
               })
               expect(projected.settings).toBeUndefined()
               const resolved = yield* ModelResolver.resolveModel(model, Model.VariantID.make(variant.id), credential)
-              yield* LLMClient.stream(ai.request({ model: resolved, prompt: "Hello" })).pipe(
+              yield* AI.stream(ai.request({ model: resolved, prompt: "Hello" })).pipe(
                 Stream.runDrain,
-                Effect.provide(LLMClient.layer.pipe(Layer.provide(RequestExecutor.layer))),
+                Effect.provide(AI.layer.pipe(Layer.provide(RequestExecutor.layer))),
               )
               expect(requests).toHaveLength(index + 1)
               const request = required(requests.at(-1))

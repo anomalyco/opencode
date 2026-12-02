@@ -1,3 +1,4 @@
+import { UpdateMode, UpdateState, Version } from "@opencode/schema/machine"
 import { Schema } from "effect"
 import { FileType } from "../environment/files.js"
 
@@ -19,6 +20,11 @@ export const Signal = Schema.Literals(["SIGTERM", "SIGKILL", "SIGINT"])
 export type Signal = typeof Signal.Type
 
 const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+
+/** The worker version this home recommends to a worker it refuses, and updates a machine to when none is named. */
+export const WORKER_VERSION = "0.2.0"
+
+export { UpdateMode, UpdateState, Version }
 
 const FileInfo = Schema.Struct({ type: FileType, size: NonNegativeInt, mtimeMs: Schema.Finite })
 
@@ -62,6 +68,8 @@ export const Hello = Schema.Struct({
   ),
   /** The peer links that are up: they outlive the worker's connection to the home. */
   links: Schema.optionalKey(Schema.Array(PeerLink)),
+  /** The worker's own version, so the home can tell it which one to run. */
+  version: Schema.optionalKey(Schema.String),
 })
 export type Hello = typeof Hello.Type
 
@@ -121,6 +129,20 @@ export const FromWorker = Schema.Union([
   Schema.Struct({ type: Schema.Literal("peer"), ...peer, ok: Schema.Literal(false), message: Schema.String }),
   /** A link that was up ended, on either side. */
   Schema.Struct({ type: Schema.Literal("peer-closed"), link: PeerLink }),
+  /**
+   * The answer to `update`, with its `req`, then the later progress of the same update with that `req` again:
+   * `ok: false` with a `reason` when it will not happen.
+   */
+  Schema.Struct({
+    type: Schema.Literal("update"),
+    req: Schema.optionalKey(NonNegativeInt),
+    ok: Schema.Boolean,
+    state: Schema.optionalKey(UpdateState),
+    runningProcesses: Schema.optionalKey(NonNegativeInt),
+    activeForwards: Schema.optionalKey(NonNegativeInt),
+    reason: Schema.optionalKey(Schema.String),
+    message: Schema.optionalKey(Schema.String),
+  }),
 ])
 export type FromWorker = typeof FromWorker.Type
 
@@ -181,6 +203,24 @@ export const ToWorker = Schema.Union([
   Schema.Struct({ type: Schema.Literal("release"), id: ProcessID }),
   FileCall,
   PeerCall,
+  /** Updates to `version` from the machine's own update source, never one the home names. */
+  Schema.Struct({
+    type: Schema.Literal("update"),
+    req: Schema.optionalKey(NonNegativeInt),
+    version: Version,
+    mode: Schema.optionalKey(UpdateMode),
+  }),
+  /**
+   * The home will not serve this hello, sent just before it closes the connection: it speaks protocols `minProtocol`
+   * to `maxProtocol`, and `recommendedVersion` is a worker version it would serve.
+   */
+  Schema.Struct({
+    type: Schema.Literal("hello-refused"),
+    reason: Schema.String,
+    minProtocol: Schema.optionalKey(NonNegativeInt),
+    maxProtocol: Schema.optionalKey(NonNegativeInt),
+    recommendedVersion: Schema.optionalKey(Version),
+  }),
 ])
 export type ToWorker = typeof ToWorker.Type
 

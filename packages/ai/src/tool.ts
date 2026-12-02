@@ -244,7 +244,7 @@ export const isTool = (item: Tool | ToolEntryInput): item is Tool => "input" in 
 export const toEntry = (item: Tool | ToolEntryInput) =>
   isTool(item) ? compiled(item).definition : ToolEntry.make(item)
 
-/** The `ToolDefinition[]` that `LLMRequest.tools` expects, in array order. */
+/** @internal The `ToolDefinition[]` for `tools`, in array order. Public callers pass `Tool` values to `LLM.request`. */
 export const toDefinitions = (tools: ReadonlyArray<Tool>): ReadonlyArray<ToolDefinitionClass> =>
   tools.map((item) => compiled(item).definition)
 

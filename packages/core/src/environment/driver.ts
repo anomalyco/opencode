@@ -2,7 +2,7 @@ export * as EnvironmentDriver from "./driver.js"
 
 import { Effect, PlatformError, Scope } from "effect"
 import { ChildProcessSpawner } from "effect/process"
-import type { Options } from "./environment.js"
+import type { Options } from "./index.js"
 import { makeFiles } from "./exec-defaults.js"
 import { Failed, type Files, type FilesImpl } from "./files.js"
 

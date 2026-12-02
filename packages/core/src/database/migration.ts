@@ -3,7 +3,6 @@ export * as DatabaseMigration from "./migration.js"
 import { sql } from "drizzle-orm"
 import { Effect } from "effect"
 import type { SqlClient } from "effect/sql"
-import { supportsForeignKeyToggle } from "#sqlite"
 import { EffectDrizzleSqlite } from "./drizzle.js"
 import { migrations } from "./migration.gen.js"
 import legacyCredentials from "./migration/20260805200742_import_legacy_credentials.js"
@@ -143,15 +142,14 @@ export function applyOnly(db: Database, input: Migration[]) {
           : Effect.gen(function* () {
               // Durable Object SQLite rejects the foreign_keys toggle; the closest
               // allowlisted relaxation is deferring enforcement to transaction commit.
-              const toggleForeignKeys =
-                supportsForeignKeyToggle &&
-                !(db.$client !== undefined && EffectDrizzleSqlite.managesTransactionsNatively(db.$client))
-              const relaxForeignKeys = toggleForeignKeys
-                ? db.run(sql`PRAGMA foreign_keys = OFF`)
-                : db.run(sql`PRAGMA defer_foreign_keys = ON`)
-              const restoreForeignKeys = toggleForeignKeys
-                ? Effect.asVoid(db.run(sql`PRAGMA foreign_keys = ON`))
-                : Effect.void
+              const nativeTransactions =
+                db.$client !== undefined && EffectDrizzleSqlite.managesTransactionsNatively(db.$client)
+              const relaxForeignKeys = nativeTransactions
+                ? db.run(sql`PRAGMA defer_foreign_keys = ON`)
+                : db.run(sql`PRAGMA foreign_keys = OFF`)
+              const restoreForeignKeys = nativeTransactions
+                ? Effect.void
+                : Effect.asVoid(db.run(sql`PRAGMA foreign_keys = ON`))
               yield* relaxForeignKeys
               yield* apply.pipe(Effect.ensuring(restoreForeignKeys.pipe(Effect.orDie)))
             })

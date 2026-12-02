@@ -1,6 +1,7 @@
 export * as EnvironmentPath from "./path.js"
 
 import { Effect, Schema } from "effect"
+import type { PlatformPath } from "node:path"
 import { Machines } from "../machine/machines.js"
 import { Workspace } from "../workspace.js"
 import { Environment } from "./index.js"
@@ -32,13 +33,11 @@ const isEnvironmentPrefix = (name: string) => isReservedPrefix(name) || Schema.i
 const MACHINE_LIKE_PREFIX = /^[A-Za-z][A-Za-z0-9._-]{1,62}$/
 const ROOTED_REST = /^(?:\/(?!\/)|~|[A-Za-z]:[\\/]|\\)/
 
-/** Splits `env:rest` at a name an environment could have (local, workspace ID, or machine name). */
-const split = (text: string): Parsed | undefined => {
+/** Splits `prefix:rest` when the prefix has at least two characters (never a bare Windows drive such as `C:`). */
+const splitColon = (text: string) => {
   const colon = text.indexOf(":")
-  if (colon <= 0) return
-  const environment = text.slice(0, colon)
-  if (!isEnvironmentPrefix(environment)) return
-  return { environment: Environment.ID.make(environment), path: text.slice(colon + 1) }
+  if (colon <= 1) return
+  return { prefix: text.slice(0, colon), path: text.slice(colon + 1) }
 }
 
 // A machine may be Windows, so a drive or backslash path there (`win:C:\…`, `win:\\server\…`) is read as its own
@@ -57,9 +56,20 @@ const rooted = (named: Parsed) =>
  * A bare Windows drive (`C:\a`) or any URL (`skill://`, `https://`) is not an environment path.
  */
 export const parse = (text: string): Parsed | undefined => {
-  const named = split(text)
-  if (!named || !rooted(named) || named.path.startsWith("//")) return
-  return named
+  const parts = splitColon(text)
+  if (!parts || parts.path.startsWith("//") || !isEnvironmentPrefix(parts.prefix)) return
+  const named = { environment: Environment.ID.make(parts.prefix), path: parts.path }
+  return rooted(named) ? named : undefined
+}
+
+/**
+ * Formats an addressable path or permission resource in `environment`. Windows drive paths use forward slashes to
+ * match local Windows resources; UNC shares keep backslashes so `parse` reads them back (it rejects `://`).
+ */
+export const resource = (environment: Environment.ID, value: string, rules: PlatformPath) => {
+  if (rules.sep !== "\\") return format(environment, value)
+  const native = rules.normalize(value)
+  return format(environment, /^[A-Za-z]:[\\/]/.test(native) ? native.replaceAll("\\", "/") : native)
 }
 
 /**
@@ -69,20 +79,16 @@ export const parse = (text: string): Parsed | undefined => {
  * so typos never silently resolve locally under cwd.
  */
 export const typed = Effect.fnUntraced(function* (text: string, has: (id: Environment.ID) => Effect.Effect<boolean>) {
-  const parsed = parse(text)
-  if (parsed) return parsed
-  const named = split(text)
-  if (named) {
-    if (rooted(named)) return
+  const parts = splitColon(text)
+  if (!parts || parts.path.startsWith("//")) return
+  if (isEnvironmentPrefix(parts.prefix)) {
+    const named = { environment: Environment.ID.make(parts.prefix), path: parts.path }
+    if (rooted(named)) return named
     if (yield* has(named.environment)) return yield* new NotAbsolute({ machine: named.environment })
     return
   }
-  const colon = text.indexOf(":")
-  if (colon <= 1) return
-  const prefix = text.slice(0, colon)
-  const rest = text.slice(colon + 1)
-  if (MACHINE_LIKE_PREFIX.test(prefix) && ROOTED_REST.test(rest))
-    return yield* new Machines.NotFound({ machine: Environment.ID.make(prefix) })
+  if (MACHINE_LIKE_PREFIX.test(parts.prefix) && ROOTED_REST.test(parts.path))
+    return yield* new Machines.NotFound({ machine: Environment.ID.make(parts.prefix) })
 })
 
 /** An environment path's text: what `parse` reads back. */

@@ -173,6 +173,12 @@ type PlatformBase = {
   /** Record a fatal renderer error in platform logs (desktop only) */
   recordFatalRendererError?(error: FatalRendererErrorLog): Promise<void>
 
+  /** Whether this window is a dedicated popped-out Settings window. */
+  settingsWindow?: boolean
+
+  /** Open (or focus and navigate) Settings in a separate window. Returns true if opened. */
+  openSettingsWindow?(url: string): Promise<boolean> | boolean
+
   /** GUI plugin bridge to the main-process plugin host (desktop only). */
   plugins?: Bridge
 }

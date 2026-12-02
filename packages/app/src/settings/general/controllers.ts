@@ -99,6 +99,24 @@ export function createOptimisticSetting<T, M, S>(options: {
   }
 }
 
+export function globalConfigDocuments(entries: readonly ConfigEntry[]) {
+  const boundary = entries.findIndex((entry) => entry.type === "directory")
+  const global = boundary === -1 ? entries : entries.slice(0, boundary)
+
+  return global.filter((entry): entry is Extract<ConfigEntry, { type: "document" }> => entry.type === "document")
+}
+
+export function notifyServerSettingError(language: ReturnType<typeof useLanguage>, failure: SettingWriteFailure) {
+  showToast({
+    variant: "error",
+    title: language.t("common.requestFailed"),
+    description:
+      failure.kind === "timeout"
+        ? language.t("home.sessions.load.timeout")
+        : failure.message || language.t("common.requestFailed"),
+  })
+}
+
 export function createServerShellController(server: Accessor<ServerConnection.Any>) {
   const language = useLanguage()
 
@@ -115,13 +133,16 @@ export function createServerShellController(server: Accessor<ServerConnection.An
 
       return {
         meta: shells,
-        value: globalConfig(entries).findLast((info) => info.shell !== undefined)?.shell ?? "",
+        value:
+          globalConfigDocuments(entries)
+            .flatMap((entry) => (entry.info.shell !== undefined ? [entry.info.shell] : []))
+            .at(-1) ?? "",
       }
     },
     write: async (value, context) => {
       await context.sdk.api.experimental.config.update({ shell: value || null })
     },
-    onError: (failure) => notifyServerSettingFailure(language, failure),
+    onError: (failure) => notifyServerSettingError(language, failure),
   })
 
   return {
@@ -141,13 +162,14 @@ export function createServerCompactionController(server: Accessor<ServerConnecti
     load: async (context) => ({
       meta: undefined,
       value:
-        globalConfig(await context.sdk.api.config.get()).findLast((info) => info.compaction?.buffer !== undefined)
-          ?.compaction?.buffer ?? null,
+        globalConfigDocuments(await context.sdk.api.config.get()).findLast(
+          (entry) => entry.info.compaction?.buffer !== undefined,
+        )?.info.compaction?.buffer ?? null,
     }),
     write: async (value, context) => {
       await context.sdk.api.experimental.config.update({ compaction: { buffer: value } })
     },
-    onError: (failure) => notifyServerSettingFailure(language, failure),
+    onError: (failure) => notifyServerSettingError(language, failure),
   })
 
   const options = createMemo(() => createCompactionOptions(setting.value()))
@@ -172,26 +194,6 @@ export function createServerCompactionController(server: Accessor<ServerConnecti
   }
 }
 
-// Documents before the first directory entry are the server's global config, lowest to highest priority.
-function globalConfig(entries: readonly ConfigEntry[]) {
-  const boundary = entries.findIndex((entry) => entry.type === "directory")
-
-  return (boundary === -1 ? entries : entries.slice(0, boundary)).flatMap((entry) =>
-    entry.type === "document" ? [entry.info] : [],
-  )
-}
-
-function notifyServerSettingFailure(language: ReturnType<typeof useLanguage>, failure: SettingWriteFailure) {
-  showToast({
-    variant: "error",
-    title: language.t("common.requestFailed"),
-    description:
-      failure.kind === "timeout"
-        ? language.t("home.sessions.load.timeout")
-        : failure.message || language.t("common.requestFailed"),
-  })
-}
-
 export function createAppearanceSettingsController() {
   const settings = useSettings()
   const platform = usePlatform()
@@ -208,8 +210,16 @@ export function createAppearanceSettingsController() {
     },
     theme: {
       options: themes,
-      current: createMemo(() => themes().find((option) => option.id === theme.themeId())),
+      ids: theme.ids,
+      name: theme.name,
+      current: createMemo(() => themes().find((option) => option.id === theme.committedThemeId())),
+      committedId: theme.committedThemeId,
+      mode: theme.mode,
+      swatch: theme.swatch,
       select: (option: { id: string } | null) => option && theme.setTheme(option.id),
+      selectId: (id: string) => theme.setTheme(id),
+      preview: (id: string) => theme.previewTheme(id),
+      cancelPreview: () => theme.cancelPreview(),
     },
     zoom: {
       available: () => platform.zoomLevel !== undefined,

@@ -120,5 +120,3 @@ const isMissing = (cause: unknown) =>
   typeof cause === "object" &&
   "code" in cause &&
   (cause.code === "ENOENT" || cause.code === "ENOTDIR")
-
-export * as EnvironmentLocal from "./local.js"

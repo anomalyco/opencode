@@ -138,6 +138,8 @@ fn machine_commands_take_server_anywhere() {
     assert_eq!(server(&["machine", "--server", url, "add", "gpu"]).server.as_deref(), Some(url));
     assert_eq!(server(&["--server", url, "machine", "remove", "gpu"]).server.as_deref(), Some(url));
     assert_eq!(server(&["machine", "list"]).server, None);
+    assert_eq!(server(&["machine", "update", "--all", "--server", url]).server.as_deref(), Some(url));
+    assert_eq!(server(&["machine", "update", "gpu", "--to", "0.3.0", "--force", "--wait"]).server, None);
 }
 
 /// login-alias.test.ts: the hidden `login` parses into the same input as `auth login`.

@@ -1,7 +1,7 @@
 export * as SessionGenerate from "./generate.js"
 
 import type { FileSystem } from "../filesystem.js"
-import { AIError, LLMClient, Message, SystemPart } from "@opencode/ai/effect"
+import { AI, AIError, Message, SystemPart } from "@opencode/ai/effect"
 import { Effect, type JsonSchema } from "effect"
 import { Agent } from "../agent.js"
 import { Bus } from "../bus.js"
@@ -29,7 +29,7 @@ export type Error =
   | AIError
   | FileSystem.DirectoryNotFoundError
 
-export type Result = SessionUsage.Recorded & {
+export type Result = Pick<SessionUsage.Recorded, "tokens" | "cost"> & {
   readonly text: string
   /** With `output`, the arguments the model passed to the forced output tool, not yet checked against the schema. */
   readonly output?: unknown
@@ -57,7 +57,7 @@ export interface Input {
 export const generate = Effect.fn("SessionGenerate.generate")(function* (input: Input) {
   const instances = yield* Instance.Service
   const database = yield* Database.Service
-  const llm = yield* LLMClient.Service
+  const llm = yield* AI.Service
   const bus = yield* Bus.Service
 
   return yield* Effect.gen(function* () {
@@ -145,12 +145,22 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
           ),
         )
     const usage = SessionUsage.record(response.usage, prepared.model.cost)
-    yield* bus.publish(SessionEvent.UsageRecorded, { sessionID: prepared.session.id, source: "generate", ...usage })
+    yield* bus.publish(SessionEvent.UsageRecorded, {
+      sessionID: prepared.session.id,
+      source: "generate",
+      cost: usage.cost,
+      tokens: usage.tokens,
+    })
     const call =
       input.output === undefined
         ? undefined
         : Message.toolCalls(response.message).find((item) => item.name === OUTPUT_TOOL)
-    return { text: Message.text(response.message), ...(call === undefined ? {} : { output: call.input }), ...usage }
+    return {
+      text: Message.text(response.message),
+      ...(call === undefined ? {} : { output: call.input }),
+      cost: usage.cost,
+      tokens: usage.tokens,
+    }
   }).pipe(instances.provide(input.session))
 })
 

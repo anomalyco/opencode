@@ -1,6 +1,6 @@
 import { expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, LLMClient, LLMEvent } from "../../src/effect.js"
+import { AI, ai, StreamEvent } from "../../src/effect.js"
 import { isRetryable } from "../../src/provider-error.js"
 import { VercelAIGateway } from "../../src/providers/vercel-ai-gateway.js"
 import { recordedTests } from "../recorded-test.js"
@@ -70,10 +70,12 @@ for (const item of [
           providerOptions: item.options,
         })
         expectWeatherToolLoop(events)
-        expect(events.filter(LLMEvent.is.finish).every((event) => event.providerMetadata?.gateway !== undefined)).toBe(
-          true,
-        )
-        if (item.reasoning) expect(events.some(LLMEvent.is.reasoningEnd)).toBe(true)
+        expect(
+          events
+            .filter((event) => event.type === "finish")
+            .every((event) => event.providerMetadata?.gateway !== undefined),
+        ).toBe(true)
+        if (item.reasoning) expect(events.some((event) => event.type === "reasoning-end")).toBe(true)
       }),
     120_000,
   )
@@ -83,7 +85,7 @@ recorded.effect(
   "rejects invalid credentials without retryable classification",
   () =>
     Effect.gen(function* () {
-      const error = yield* LLMClient.generate(
+      const error = yield* AI.generate(
         ai.request({
           model: VercelAIGateway.configure({ apiKey: "invalid-gateway-key" }).messages("anthropic/claude-sonnet-5.5"),
           prompt: "Hello",
@@ -116,8 +118,8 @@ recorded.effect(
         maxTokens: 32,
         providerOptions: { gateway: { only: ["anthropic"] } },
       })
-      yield* LLMClient.generate(request)
-      const second = yield* LLMClient.generate(request)
+      yield* AI.generate(request)
+      const second = yield* AI.generate(request)
       expect(second.usage?.cacheReadInputTokens).toBeGreaterThan(0)
     }),
   60_000,

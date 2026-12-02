@@ -69,7 +69,7 @@ const generateOnce = Effect.gen(function* () {
   console.log("usage", Formatter.formatJson(response.usage, { space: 2 }))
 })
 
-// 4. `stream` exposes provider output as common `LLMEvent`s for UIs that want
+// 4. `stream` exposes provider output as common `StreamEvent`s for UIs that want
 // incremental text, reasoning, tool input, usage, or finish events.
 const streamText = ai.stream(request).pipe(
   Stream.tap((event) =>

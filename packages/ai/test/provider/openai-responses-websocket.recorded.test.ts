@@ -1,9 +1,8 @@
 import { describe, expect } from "bun:test"
 import { Effect, Stream } from "effect"
 import { Socket } from "effect/socket"
-import { ai, Message, ToolRuntime } from "../../src/effect.js"
+import { AI, ai, Message, ToolRuntime } from "../../src/effect.js"
 import {
-  LLMClient,
   WebSocketTransport,
   type ChannelCheckpoint,
   type ChannelObservation,
@@ -198,7 +197,7 @@ describe("OpenAI Responses WebSocket recorded", () => {
         messages: [...request.messages, first.message, Message.user("Reply exactly: Recovered.")],
       }
       yield* channel.reconnect(true)
-      const rejected = yield* LLMClient.generate(continuation, { webSocket: channel.executor }).pipe(Effect.flip)
+      const rejected = yield* AI.generate(continuation, { webSocket: channel.executor }).pipe(Effect.flip)
       const recovered = yield* generateResponse(continuation, { webSocket: channel.executor })
 
       expect(rejected).toMatchObject({

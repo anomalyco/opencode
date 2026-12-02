@@ -11,7 +11,7 @@ import {
   HttpContext,
   InvalidProviderOutputError,
   InvalidRequestError,
-  LLMEvent,
+  StreamEvent,
   LanguageModel,
   ModelID,
   ProviderID,
@@ -39,27 +39,21 @@ const model = new LanguageModel({
   route: OpenAIChat.route,
 })
 
-const decodeLLMEvent = Schema.decodeUnknownSync(LLMEvent as unknown as Schema.Decoder<LLMEvent>)
+const decodeStreamEvent = Schema.decodeUnknownSync(StreamEvent as unknown as Schema.Decoder<StreamEvent>)
 
 describe("llm schema", () => {
   test("rejects invalid event type", () => {
-    expect(() => decodeLLMEvent({ type: "bogus" })).toThrow()
+    expect(() => decodeStreamEvent({ type: "bogus" })).toThrow()
   })
 
   test("finish constructors accept usage input", () => {
-    expect(LLMEvent.stepFinish({ index: 0, reason: "stop", usage: { inputTokens: 1 } }).usage).toBeInstanceOf(Usage)
-    expect(LLMEvent.finish({ reason: "stop", usage: { outputTokens: 2 } }).usage).toBeInstanceOf(Usage)
+    expect(StreamEvent.stepFinish({ index: 0, reason: "stop", usage: { inputTokens: 1 } }).usage).toBeInstanceOf(Usage)
+    expect(StreamEvent.finish({ reason: "stop", usage: { outputTokens: 2 } }).usage).toBeInstanceOf(Usage)
   })
 
   test("content part tagged union exposes guards", () => {
     expect(ContentPart.guards.text({ type: "text", text: "hi" })).toBe(true)
     expect(ContentPart.guards.media({ type: "text", text: "hi" })).toBe(false)
-  })
-
-  test("content part guards are exposed per variant under is", () => {
-    expect(ContentPart.is.text({ type: "text", text: "hi" })).toBe(true)
-    expect(ContentPart.is.toolCall({ type: "text", text: "hi" })).toBe(false)
-    expect(ContentPart.is.effort({ type: "effort", effort: "high" })).toBe(true)
   })
 
   test("usage make reuses usage instances", () => {
@@ -109,13 +103,6 @@ describe("ToolResultValue", () => {
     for (const item of cases) {
       expect(Schema.is(ToolResultValue)(item.value)).toBe(item.expected)
     }
-  })
-
-  test("exposes per-variant guards under is", () => {
-    expect(ToolResultValue.is.json({ type: "json", value: { ok: true } })).toBe(true)
-    expect(ToolResultValue.is.text({ type: "json", value: { ok: true } })).toBe(false)
-    expect(ToolResultValue.is.content({ type: "content", value: [{ type: "text", text: "done" }] })).toBe(true)
-    expect(ToolResultValue.is.error({ type: "error", value: "failed" })).toBe(true)
   })
 
   test("accepts canonical results with extra fields", () => {

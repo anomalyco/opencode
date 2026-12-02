@@ -1,8 +1,7 @@
 import { expect } from "bun:test"
 import { Effect, Schema } from "effect"
-import { ai, LLMEvent, Message, ToolDefinition } from "../../src/effect.js"
+import { AI, ai, StreamEvent, Message, ToolDefinition } from "../../src/effect.js"
 import { Venice } from "../../src/providers.js"
-import { LLMClient } from "../../src/route.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
 import { generateResponse } from "../lib/response.js"
@@ -52,7 +51,7 @@ for (const item of [
         const first = yield* generateResponse(request)
         expect(first.toolCalls).toMatchObject([{ name: "lookup_rate", input: { code: "ZEBRA" } }])
         expect(first.finish.reason).toBe("tool-calls")
-        expect(first.events.filter(LLMEvent.is.finish)).toHaveLength(1)
+        expect(first.events.filter((event) => event.type === "finish")).toHaveLength(1)
         const continuation = {
           ...request,
           toolChoice: { type: "none" },
@@ -199,7 +198,7 @@ recorded.effect.with(
       expect((yield* compileRequest(followUp)).body.messages).toEqual(
         expect.arrayContaining([expect.objectContaining({ role: "assistant", thought_signature: signature })]),
       )
-      expect(Message.text((yield* LLMClient.generate(followUp)).message)).toContain("385")
+      expect(Message.text((yield* AI.generate(followUp)).message)).toContain("385")
     }),
   180_000,
 )
@@ -225,7 +224,7 @@ recorded.effect.with(
 
 recorded.effect.with("surfaces Venice model errors", { tags: ["error"] }, () =>
   Effect.gen(function* () {
-    const result = yield* LLMClient.generate(
+    const result = yield* AI.generate(
       ai.request({ model: Venice.configure({ apiKey }).chat("no-such-model-xyz"), prompt: "Hello" }),
     ).pipe(Effect.result)
     expect(result._tag).toBe("Failure")

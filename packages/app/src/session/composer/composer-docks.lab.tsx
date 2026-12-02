@@ -166,7 +166,8 @@ function ComposerDocksPreview(props: DockArgs) {
   } satisfies SessionComposerRegionViewController
 
   const queue: SessionQueueView = {
-    rows: () => state.rows.map((index) => ({ id: `queued_${index}`, text: prompts[index]!, attachments: 0 })),
+    rows: () =>
+      state.rows.map((index) => ({ id: `queued_${index}`, text: prompts[index]!, quotes: 0, attachments: 0 })),
     editing: () => undefined,
     working: () => true,
     busy: () => false,

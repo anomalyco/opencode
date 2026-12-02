@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect, Schema } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { ai, LLMEvent, Message } from "../../src/effect.js"
+import { ai, StreamEvent, Message } from "../../src/effect.js"
 import { Google } from "../../src/providers.js"
 import { RequestExecutor } from "../../src/route.js"
 import { recordedTests } from "../recorded-test.js"
@@ -30,9 +30,9 @@ describe("Google Interactions recorded", () => {
       )
 
       expect(response.text.trim().toLowerCase()).toBe("hello")
-      expect(response.events.some(LLMEvent.is.textDelta)).toBe(true)
+      expect(response.events.some((event) => event.type === "text-delta")).toBe(true)
       expect(response.finish.reason).toBe("stop")
-      expect(response.events.filter(LLMEvent.is.finish)).toHaveLength(1)
+      expect(response.events.filter((event) => event.type === "finish")).toHaveLength(1)
       expect(response.usage?.inputTokens).toBeGreaterThan(0)
       expect(response.usage?.contextTokens).toBeGreaterThan(0)
       expect(response.usage?.providerMetadata?.google).toMatchObject({ total_input_tokens: expect.any(Number) })
@@ -54,8 +54,8 @@ describe("Google Interactions recorded", () => {
         )
 
         expect(response.reasoning.length).toBeGreaterThan(0)
-        expect(response.events.some(LLMEvent.is.reasoningDelta)).toBe(true)
-        expect(response.events.filter(LLMEvent.is.reasoningEnd)).toEqual(
+        expect(response.events.some((event) => event.type === "reasoning-delta")).toBe(true)
+        expect(response.events.filter((event) => event.type === "reasoning-end")).toEqual(
           expect.arrayContaining([
             expect.objectContaining({
               providerMetadata: { google: { interactionSignature: expect.any(String) } },
@@ -84,7 +84,7 @@ describe("Google Interactions recorded", () => {
         const first = yield* generateResponse(request)
 
         expect(first.toolCalls).toHaveLength(1)
-        expect(first.events.some(LLMEvent.is.toolInputDelta)).toBe(true)
+        expect(first.events.some((event) => event.type === "tool-input-delta")).toBe(true)
         expect(first.finish.reason).toBe("tool-calls")
         const call = first.toolCalls[0]
         if (!call) throw new Error("Missing recorded weather tool call")
@@ -130,7 +130,7 @@ describe("Google Interactions recorded", () => {
         })
         const first = yield* generateResponse(request)
         const metadata = yield* Schema.decodeUnknownEffect(InteractionMetadata)(
-          first.events.find(LLMEvent.is.finish)?.providerMetadata?.google,
+          first.events.find((event) => event.type === "finish")?.providerMetadata?.google,
         )
         const executor = yield* RequestExecutor.Service
         const cleanup = executor

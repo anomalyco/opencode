@@ -774,6 +774,7 @@ export function browserPaneFixture(input: PaneHost | LabHost) {
         preferences: { value: { links: true, welcomed: true }, set() {} },
         // The pane fixture has no strip to draw saved tabs in.
         tabs: { value: { sessions: [] }, set() {} },
+        links: { value: { sessions: [] }, set() {} },
       },
       system: {
         copy: async () => undefined,

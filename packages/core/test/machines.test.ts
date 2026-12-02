@@ -162,6 +162,37 @@ service.effect("makes a known machine online with its hello and serves its files
   }),
 )
 
+service.effect("reports the worker's version and asks it to update", () =>
+  Effect.gen(function* () {
+    const machines = yield* Machines.Service
+    const id = yield* machines.add("gpu")
+    const worker = yield* makeWorker({ connect: (connection) => machines.connect(id, connection) }, makePeers(), {
+      os: "linux",
+      home: "/home/worker",
+      version: "0.1.0",
+    })
+    yield* worker.restore
+    expect(yield* machines.list()).toEqual([
+      Machines.Info.make({ id, status: { type: "online", os: "linux", arch: "x64", version: "0.1.0" } }),
+    ])
+    expect(yield* machines.update(id)).toEqual({
+      version: Machine.WORKER_VERSION,
+      state: "downloading",
+      runningProcesses: 0,
+      activeForwards: 0,
+    })
+    expect(yield* machines.update(id, { version: "0.1.0", mode: "force" })).toMatchObject({ state: "up-to-date" })
+    expect(worker.received.filter((message) => message.type === "update")).toEqual([
+      { type: "update", req: 1, version: Machine.WORKER_VERSION, mode: "drain" },
+      { type: "update", req: 2, version: "0.1.0", mode: "force" },
+    ])
+    expect(yield* machines.update(id, { version: "../evil" }).pipe(Effect.flip)).toBeInstanceOf(Machine.InvalidVersion)
+    expect(yield* machines.update(machineID("ghost")).pipe(Effect.flip)).toBeInstanceOf(Machines.NotFound)
+    yield* worker.cut
+    expect(yield* machines.update(id).pipe(Effect.flip)).toBeInstanceOf(Machine.NotSent)
+  }),
+)
+
 service.effect("takes a machine offline when its connection is lost", () =>
   Effect.gen(function* () {
     const machines = yield* Machines.Service

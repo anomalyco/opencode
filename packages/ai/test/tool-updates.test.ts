@@ -3,15 +3,15 @@ import { Effect, Schema, Stream } from "effect"
 import {
   ai,
   LanguageModel,
-  LLMEvent,
+  StreamEvent,
   Message,
   tool,
   ToolCallPart,
   ToolDefinition,
   ToolNamespace,
-  toDefinitions,
   type LLMRequest,
 } from "../src/effect.js"
+import { toDefinitions } from "../src/tool.js"
 import { AI } from "../src/index.js"
 import { Gemini } from "../src/protocols/gemini.js"
 import { TestLLM } from "../src/testing.js"
@@ -276,8 +276,8 @@ describe("ai.loop", () => {
       const client = yield* TestLLM.Test
       yield* client.push(
         TestLLM.toolCalls(
-          LLMEvent.toolCall({ id: "call-1", name: "lookup", input: { query: "weather" } }),
-          LLMEvent.toolCall({ id: "call-2", name: "remove_me", input: {} }),
+          StreamEvent.toolCall({ id: "call-1", name: "lookup", input: { query: "weather" } }),
+          StreamEvent.toolCall({ id: "call-2", name: "remove_me", input: {} }),
         ),
         TestLLM.text("Done.", "text-1"),
       )
@@ -299,7 +299,7 @@ describe("ai.loop", () => {
 
       expect(requests[0].tools.map((entry) => entry.name)).toEqual(["remove_me"])
       expect(requests[0].messages[1]).toEqual(Message.make(Message.tools({ add: [lookup], remove: ["remove_me"] })))
-      expect(Array.from(events).filter(LLMEvent.is.toolResult)).toEqual([
+      expect(Array.from(events).filter((event) => event.type === "tool-result")).toEqual([
         expect.objectContaining({ id: "call-1", result: { type: "text", value: "found weather" } }),
         expect.objectContaining({ id: "call-2", result: expect.objectContaining({ type: "error" }) }),
       ])

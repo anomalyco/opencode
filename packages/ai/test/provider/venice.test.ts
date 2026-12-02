@@ -1,7 +1,7 @@
 import { expect } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { Headers } from "effect/http"
-import { ai, LLMClient, Message } from "../../src/effect.js"
+import { AI, ai, Message } from "../../src/effect.js"
 import { Auth } from "../../src/route.js"
 import { OpenAI, Venice } from "../../src/providers.js"
 import { compileRequest } from "../../src/route/client.js"
@@ -184,9 +184,7 @@ it.effect("Venice preserves opaque-only reasoning and does not eat an incomplete
 )
 
 it.effect("Venice encrypted trailers do not change the base OpenAI Chat protocol", () =>
-  LLMClient.generate(
-    ai.request({ model: OpenAI.configure({ apiKey: "fixture" }).chat("gpt-4o"), prompt: "Hello" }),
-  ).pipe(
+  AI.generate(ai.request({ model: OpenAI.configure({ apiKey: "fixture" }).chat("gpt-4o"), prompt: "Hello" })).pipe(
     Effect.provide(
       fixedResponse(
         sseEvents(
@@ -314,7 +312,7 @@ it.effect("Venice merges signed Claude reasoning without losing its final signat
 )
 
 it.effect("Venice maps cache-write usage and retains the raw wire spelling", () =>
-  LLMClient.generate(ai.request({ model, prompt: "Hello" })).pipe(
+  AI.generate(ai.request({ model, prompt: "Hello" })).pipe(
     Effect.provide(
       fixedResponse(
         sseEvents(frame({ content: "42" }, "stop"), {
@@ -349,7 +347,7 @@ it.effect("Venice maps cache-write usage and retains the raw wire spelling", () 
 
 it.effect("Venice surfaces HTTP string errors and streaming validation details without losing the payload", () =>
   Effect.gen(function* () {
-    const http = yield* LLMClient.generate(ai.request({ model, prompt: "Hello" })).pipe(
+    const http = yield* AI.generate(ai.request({ model, prompt: "Hello" })).pipe(
       Effect.provide(
         fixedResponse('{"error":"Specified model not found"}', {
           status: 404,
@@ -364,7 +362,7 @@ it.effect("Venice surfaces HTTP string errors and streaming validation details w
       error: "Invalid request parameters",
       issues: [{ message: "Unsupported value", path: ["reasoning", "effort"] }],
     }
-    const streamed = yield* LLMClient.generate(ai.request({ model, prompt: "Hello" })).pipe(
+    const streamed = yield* AI.generate(ai.request({ model, prompt: "Hello" })).pipe(
       Effect.provide(fixedResponse(sseEvents(payload))),
       Effect.result,
     )

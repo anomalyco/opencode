@@ -1313,7 +1313,7 @@ declare module "opencode:plugin" {
   export type CommandUpdated = _Event1<"command.updated", unknown>
 
   export type ConfigAgentEncoded = {
-    model?: string | {
+    model?: ConfigModelShort | {
       providerID: string
       model: string
       variant?: string
@@ -1336,7 +1336,7 @@ declare module "opencode:plugin" {
     template: string
     description?: string
     agent?: string
-    model?: string | {
+    model?: ConfigModelShort | {
       providerID: string
       model: string
       variant?: string
@@ -1372,7 +1372,7 @@ declare module "opencode:plugin" {
   export type ConfigInfoEncoded = {
     $schema?: string
     shell?: string
-    model?: string | {
+    model?: ConfigModelShort | {
       providerID: string
       model: string
       variant?: string
@@ -1460,7 +1460,7 @@ declare module "opencode:plugin" {
       google_ai_plan?: boolean
       browser_stream_tunnel?: boolean
       video_generate?: boolean | {
-        model?: string | {
+        model?: ConfigModelShort | {
           providerID: string
           model: string
           variant?: string
@@ -1468,7 +1468,7 @@ declare module "opencode:plugin" {
       }
       part_rows?: boolean
       image_generate?: boolean | {
-        model?: string | {
+        model?: ConfigModelShort | {
           providerID: string
           model: string
           variant?: string
@@ -1554,6 +1554,8 @@ declare module "opencode:plugin" {
   }
 
   export type ConfigModelSettings = Record<string, unknown>
+
+  export type ConfigModelShort = string
 
   export type ConfigModelVariantSettings = Record<string, unknown>
 
@@ -2412,6 +2414,7 @@ declare module "opencode:plugin" {
     type: "online"
     os: string
     arch: string
+    version?: string
     connection?: MachineTransport
   } | {
     type: "incompatible"
@@ -2427,6 +2430,20 @@ declare module "opencode:plugin" {
       rtt: number | "Infinity" | "-Infinity" | "NaN"
     }
   }
+
+  export type MachineUpdateMode = "drain" | "force"
+
+  export type MachineUpdateResult = {
+    machine: string
+    version: MachineVersion
+    state: MachineUpdateState
+    runningProcesses?: number
+    activeForwards?: number
+  }
+
+  export type MachineUpdateState = "downloading" | "draining" | "restarting" | "up-to-date"
+
+  export type MachineVersion = string
 
   export type McpLocalConfigEncoded = {
     type: "local"
@@ -3366,6 +3383,7 @@ declare module "opencode:plugin" {
     native?: SessionMessageNative
     cost?: MoneyUSD
     tokens?: TokenUsageInfo
+    contextTokens?: number
     error?: SessionStructuredError
     retry?: SessionMessageAssistantRetry
   }
@@ -3770,6 +3788,7 @@ declare module "opencode:plugin" {
     native?: SessionMessageNative
     cost: MoneyUSD
     tokens: TokenUsageInfo
+    contextTokens?: number
     snapshot?: SnapshotID
     files?: RelativePath[]
   }>
@@ -3783,6 +3802,7 @@ declare module "opencode:plugin" {
     native?: SessionMessageNative
     cost?: MoneyUSD
     tokens?: TokenUsageInfo
+    contextTokens?: number
     snapshot?: SnapshotID
     files?: RelativePath[]
   }>
@@ -4696,6 +4716,11 @@ declare module "opencode:plugin" {
           compaction?: {
             buffer?: ConfigCompactionBuffer | null
           }
+          agents?: {
+            title?: {
+              model?: ConfigModelShort | null
+            }
+          }
         }) => Promise<void>
       }
       file: {
@@ -4790,6 +4815,11 @@ declare module "opencode:plugin" {
         remove: (input: {
           name: string
         }) => Promise<void>
+        update: (input: {
+          name: string
+          version?: string
+          mode?: MachineUpdateMode
+        }) => Promise<MachineUpdateResult>
       }
       mcp: {
         add: (input: {

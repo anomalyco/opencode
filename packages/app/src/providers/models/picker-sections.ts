@@ -68,9 +68,15 @@ export function pickerSections<M extends Model>(input: {
   recent: readonly M[]
   searching: boolean
 }): PickerSection<M>[] {
-  const favorites = input.searching ? [] : input.favorites
+  const available = input.searching ? undefined : new Set(input.groups.flatMap((group) => group.items.map(modelKey)))
+
+  const favorites = available ? input.favorites.filter((item) => available.has(modelKey(item))) : []
   const favored = new Set(favorites.map(modelKey))
-  const recent = input.searching ? [] : input.recent.filter((item) => !favored.has(modelKey(item)))
+
+  const recent = available
+    ? input.recent.filter((item) => available.has(modelKey(item)) && !favored.has(modelKey(item)))
+    : []
+
   const listed = new Set([...favored, ...recent.map(modelKey)])
 
   const split = splitFreeModels(
