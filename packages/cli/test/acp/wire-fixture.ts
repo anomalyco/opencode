@@ -853,6 +853,9 @@ function startServer(options: WireOptions, changed: () => void) {
       "/api/session/:sessionID/message": {
         GET: route((req, query) => Response.json(page(fake.messages.get(req.params.sessionID) ?? [], query, 200))),
       },
+      "/api/session/:sessionID/inbox": {
+        GET: route(() => Response.json({ data: [] })),
+      },
       "/api/session/:sessionID/prompt": {
         POST: body(PromptBody, async (req, input) => {
           const sessionID = req.params.sessionID

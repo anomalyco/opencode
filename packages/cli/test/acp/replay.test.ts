@@ -43,6 +43,45 @@ describe("acp session replay over the wire", () => {
     ])
   })
 
+  test("session/load replays missed shell notices exactly once when one delivers and another stays queued", async () => {
+    const sessionId = "ses_busy"
+    const notice = (id: string, shellID: string) => ({
+      id,
+      type: "synthetic" as const,
+      sessionID: sessionId,
+      time: { created: 1 },
+      delivery: "queue",
+      payload: { text: "Shell finished", metadata: { source: "shell", shellID, jobID: `job_${shellID}`, exit: 23 } },
+    })
+    const first = notice("msg_first", "sh_first")
+    const second = notice("msg_second", "sh_second")
+    await using acp = await startWire({
+      fetch(request) {
+        if (request.path !== `/api/session/${sessionId}/inbox`) return
+        const snapshot = Response.json({ data: [first, second, { ...second, id: "msg_user", type: "user" }] })
+        // The first notice moves into history after the inbox snapshot, before history is read.
+        acp.server.messages.set(sessionId, [
+          { id: first.id, type: first.type, time: first.time, ...first.payload },
+          assistantMessage("msg_reaction", { content: [{ type: "text", text: "Saw the first result" }] }),
+        ])
+        return snapshot
+      },
+    })
+    acp.server.sessions.set(sessionId, makeSession(sessionId))
+    acp.server.active.add(sessionId)
+    await acp.initialize()
+    await acp.request("session/load", { cwd: "/workspace", sessionId, mcpServers: [] })
+
+    const updates = acp.updates
+      .map(({ update }) => update)
+      .filter((update) => update.sessionUpdate !== "available_commands_update")
+    expect(updates).toMatchObject([
+      { sessionUpdate: "session_info_update", _meta: { "opencode/shell": { notificationID: first.id, exit: 23 } } },
+      { sessionUpdate: "agent_message_chunk", messageId: "msg_reaction" },
+      { sessionUpdate: "session_info_update", _meta: { "opencode/shell": { notificationID: second.id, exit: 23 } } },
+    ])
+  })
+
   test("replays user, text, reasoning, and tool messages in order on session/load", async () => {
     await using dir = await tmpdir()
     const edited = path.resolve(dir.path, "edited.ts")
