@@ -180,7 +180,9 @@ const layer = Layer.effect(
       )
       const fallbackRef = session.model ?? agent.info.model
       const policyModel = selected?.info ?? (fallbackRef && Model.Info.default(fallbackRef.providerID, fallbackRef.id))
+      const mode = { full: fullCodeMode && Tool.codeModeAvailable(policy), agents: codeModeAgents }
       const tools = yield* registry.snapshot(policy, {
+        mode,
         services,
         // `opencode://` reaches this server's own API, which a confined workspace environment must not.
         api: Context.make(
@@ -189,11 +191,7 @@ const layer = Layer.effect(
         ).pipe(Context.add(Location.Service, location)),
         ...(codeModeAgents ? { agents: Context.make(CodeModeAgents.Service, agentRunner) } : {}),
         // An agent that can't run `execute` (such as explore) keeps every tool direct, so give it the flag-off policy.
-        tools: modelTools({
-          model: policyModel,
-          websearch: hasWebSearch,
-          fullCodeMode: fullCodeMode && Tool.codeModeAvailable(policy),
-        }),
+        tools: modelTools({ model: policyModel, websearch: hasWebSearch, fullCodeMode: mode.full }),
       })
       const cwd = yield* sessionCwd.current(session.id)
       const loaded = yield* Effect.all(

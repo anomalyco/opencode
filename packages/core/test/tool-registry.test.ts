@@ -80,9 +80,12 @@ const transform = (service: Tool.Interface, tools: Readonly<Record<string, Info>
   )
 
 describe("Code Mode path and Bun", () => {
-  const types = Effect.gen(function* () {
+  const types = Effect.fnUntraced(function* (full: boolean) {
     const tools = yield* Tool.Service
-    const snapshot = yield* tools.snapshot(undefined, { services: codeModeServices("/session/dir") })
+    const snapshot = yield* tools.snapshot(undefined, {
+      mode: { full, agents: false },
+      services: codeModeServices("/session/dir"),
+    })
     const result = yield* snapshot.execute({
       ...call("execute"),
       call: {
@@ -97,13 +100,13 @@ describe("Code Mode path and Bun", () => {
 
   it.effect("are not available without full_codemode", () =>
     Effect.gen(function* () {
-      expect(yield* types).toEqual(["undefined", "undefined"])
+      expect(yield* types(false)).toEqual(["undefined", "undefined"])
     }),
   )
 
   codeModeIt.effect("are available with full_codemode", () =>
     Effect.gen(function* () {
-      expect(yield* types).toEqual(["object", "object"])
+      expect(yield* types(true)).toEqual(["object", "object"])
     }),
   )
 })

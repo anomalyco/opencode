@@ -306,7 +306,7 @@ const runScript = (
     return yield* executeTool(
       registry,
       { sessionID, ...toolIdentity, call: { type: "tool-call", id, name: "execute", input } },
-      { services: yield* CodeModeTool.services },
+      { mode: { full: true, agents: false }, services: yield* CodeModeTool.services },
     ).pipe(Effect.provideService(CodeModeJob.Current, jobs))
   })
 
