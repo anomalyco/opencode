@@ -887,28 +887,32 @@ describe("OpencodePlugin", () => {
           yield* providers.transform(() => {
             rebuilds.provider++
           })
-          yield* addPlugin().pipe(inProcess(server))
+          // 30 s of jitter on Console's 60 s interval: a poll every 90 s.
+          yield* addPlugin().pipe(
+            inProcess(server),
+            Effect.provideService(Random.Random, { nextIntUnsafe: () => 0, nextDoubleUnsafe: () => 0.5 }),
+          )
           yield* drain
           const initial = rebuilds.provider
           const sudo: ConfigPolicy.Info = { action: "tool.use", resource: "shell:sudo *", effect: "deny" }
           expect(state.sent).toEqual([null])
           expect(yield* consolePolicies(config)).toEqual([sudo])
 
-          yield* TestClock.adjust("2 minutes")
+          yield* TestClock.adjust("90 seconds")
           yield* drain
           expect(state.sent).toEqual([null, 'W/"shell:sudo *"'])
           expect(rebuilds.provider).toBe(initial)
           expect(yield* consolePolicies(config)).toEqual([sudo])
 
           state.resource = "edit:*.env"
-          yield* TestClock.adjust("2 minutes")
+          yield* TestClock.adjust("90 seconds")
           yield* drain
           expect(state.sent).toEqual([null, 'W/"shell:sudo *"', 'W/"shell:sudo *"'])
           expect(yield* consolePolicies(config)).toEqual([{ ...sudo, resource: "edit:*.env" }])
 
-          yield* TestClock.adjust("2 minutes")
+          yield* TestClock.adjust("90 seconds")
           yield* drain
-          expect(state.sent.at(-1)).toBe('W/"edit:*.env"')
+          expect(state.sent).toEqual([null, 'W/"shell:sudo *"', 'W/"shell:sudo *"', 'W/"edit:*.env"'])
           expect(yield* consolePolicies(config)).toEqual([{ ...sudo, resource: "edit:*.env" }])
         }),
       ({ server }) => Effect.promise(() => server.stop(true)),
