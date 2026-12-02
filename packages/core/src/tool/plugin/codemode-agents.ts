@@ -133,7 +133,7 @@ export const Plugin = {
       )
 
     // The child's recorded result. One that ended without it gets one reminder first, unless the latest tagged prompt
-    // already was one: a resumed wait finds it there, already answered.
+    // already was one: a resumed wait finds it there, already answered. Still none is a schema miss.
     const resultOrRemind = <E>(
       childID: SessionSchema.ID,
       output: CodeModeAgents.Output,
@@ -142,11 +142,16 @@ export const Plugin = {
     ) =>
       Effect.gen(function* () {
         const recorded = yield* recordedOutput(childID, output, afterID)
-        if (recorded !== undefined) return recorded
+        if (recorded !== undefined) return recorded.value
         const prompts = yield* sessions.messages({ sessionID: childID, order: "desc", type: "user" })
-        if (tagOf(prompts.find((message) => tagOf(message) !== undefined)) === "reminder") return undefined
-        yield* send(REMINDER, REMINDER_TAG)
-        return yield* recordedOutput(childID, output, afterID)
+        if (tagOf(prompts.find((message) => tagOf(message) !== undefined)) !== "reminder") {
+          yield* send(REMINDER, REMINDER_TAG)
+          const reminded = yield* recordedOutput(childID, output, afterID)
+          if (reminded !== undefined) return reminded.value
+        }
+        return yield* fail(
+          `The agent finished without returning a result that matches the schema (session ${childID}).`,
+        )
       })
 
     type Execution = Parameters<CodeModeAgents.Implementation["llm"]>[1]
@@ -247,12 +252,8 @@ export const Plugin = {
       const run = Effect.gen(function* () {
         const last = yield* settle
         if (output === undefined) return SubagentCompletion.text(last)
-        const result = yield* resultOrRemind(childID, output, undefined, (text, metadata) =>
+        return yield* resultOrRemind(childID, output, undefined, (text, metadata) =>
           sessions.prompt({ sessionID: childID, text, metadata }).pipe(Effect.andThen(settle)),
-        )
-        if (result !== undefined) return result.value
-        return yield* fail(
-          `The agent finished without returning a result that matches the schema (session ${childID}).`,
         )
       })
 
@@ -388,12 +389,7 @@ export const Plugin = {
                 if (isClosing()) return yield* fail(`Worker ${child.id} is closed.`)
                 yield* setMarker(output)
                 yield* drainTurn(promptText, TASK_TAG)
-                const result = yield* resultOrRemind(child.id, output, askAfterID, drainTurn)
-                if (result === undefined)
-                  return yield* fail(
-                    `The agent finished without returning a result that matches the schema (session ${child.id}).`,
-                  )
-                return result.value
+                return yield* resultOrRemind(child.id, output, askAfterID, drainTurn)
               }).pipe(
                 Effect.ensuring(
                   output === undefined

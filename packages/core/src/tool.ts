@@ -371,7 +371,7 @@ const layer = Layer.effect(
           const extra = new Map(options?.extra?.map((tool) => [tool.name, ToolDefinition.make(definition(tool))]))
           for (const tool of options?.extra ?? []) direct.set(tool.name, tool)
           // Every tool this request offers, directly or inside Code Mode, which a call's `tool.call` may reach.
-          const reachable = new Map([...direct, ...codemodeEntries])
+          const reachable = new Map([...codemodeEntries, ...direct])
           const codemode = !codeModeEnabled
             ? undefined
             : (() => {
