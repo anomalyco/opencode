@@ -2,12 +2,12 @@
   "generated_at": "2026-12-02",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "694f39ef69d5037283dba67b2fc46193043cdfac",
+  "upstream_head": "ecb1894e28d4907fb1a8c88a313399463265277b",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "56216a94a7",
-  "post_1114_commit_count": 1091,
-  "post_1114_in_ledger": 390,
+  "rune_desktop_head": "64e2b3f475",
+  "post_1114_commit_count": 1092,
+  "post_1114_in_ledger": 391,
   "post_1114_skipped": 701,
   "post_1114_skipped_breakdown": {
     "test-only": 46,
@@ -18,10 +18,10 @@
     "server-core-ai-codemode-internal": 429
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 411,
+  "total_ledger_rows": 412,
   "status_counts": {
     "have it": 299,
-    "not applicable": 110,
+    "not applicable": 111,
     "differs on purpose": 1,
     "partly": 1,
     "missing": 0
@@ -10526,6 +10526,35 @@
       "status": "not applicable",
       "rune_files": [],
       "status_evidence": "Server-side machine-worker RPC and protocol change; client delta only adds optional version?: string to generated TS MachineStatus (online) type. Zero app/desktop/ui changes and zero MachineStatus consumers in opencode-rune.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
+    },
+    {
+      "id": "UP-391",
+      "window": "post-1120",
+      "pr": 67315,
+      "sha": "ecb1894e28",
+      "title": "feat(server,cli): add machine update endpoint and opencode machine update command",
+      "merged": "2026-12-02",
+      "packages": [
+        "server",
+        "cli",
+        "cli-rs",
+        "protocol",
+        "schema",
+        "client"
+      ],
+      "main_files": [
+        "packages/server/src/handlers/machine.ts",
+        "packages/cli/src/commands/handlers/machine/update.ts",
+        "packages/client/src/promise/generated/client.ts"
+      ],
+      "summary": "Adds the server machine-update HTTP endpoint, opencode machine update CLI command, and generated TS client/protocol bindings.",
+      "size": "XS",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "Server and CLI machine-worker update command plus generated TS client/OpenAPI bindings; zero app/desktop/ui changes and no machine-update UI in opencode-rune.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "N/A"
