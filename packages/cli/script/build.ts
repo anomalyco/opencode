@@ -251,6 +251,7 @@ export default { path: file, version: ${JSON.stringify(opencodePty.version)}, sh
         repository: { type: "git", url: "git+https://github.com/anomalyco/opencode.git" },
         os: [item.os],
         cpu: [item.arch],
+        ...(item.os === "linux" ? { libc: [item.abi ?? "glibc"] } : {}),
       },
       null,
       2,
