@@ -1,5 +1,5 @@
 import { Effect } from "effect"
-import { LLMEvent, type AIError, type LLMRequest, type ToolResultPart } from "../../schema/index.js"
+import { StreamEvent, type AIError, type LLMRequest, type ToolResultPart } from "../../schema/index.js"
 import { OpenResponses } from "../open-responses.js"
 import { Lifecycle } from "./lifecycle.js"
 
@@ -76,17 +76,17 @@ export const onDone: (
   const tool = tools[item.type]
   if (!tool) return [state, []] satisfies OpenResponses.StepResult
   const providerMetadata = OpenResponses.providerMetadata(state, { itemId: item.id })
-  const events: LLMEvent[] = []
+  const events: StreamEvent[] = []
   const lifecycle = Lifecycle.start(state.lifecycle)
   events.push(
-    LLMEvent.toolCall({
+    StreamEvent.toolCall({
       id: item.id,
       name: tool.name,
       input: tool.input(item),
       providerExecuted: true,
       providerMetadata,
     }),
-    LLMEvent.toolResult({
+    StreamEvent.toolResult({
       id: item.id,
       name: tool.name,
       result: tool.result

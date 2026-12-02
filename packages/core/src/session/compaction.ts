@@ -7,7 +7,7 @@ import {
   InvalidProviderOutputError,
   isContextOverflow,
   LLMClient,
-  LLMEvent,
+  StreamEvent,
   type LLMRequest,
   Message,
   type ToolEntry,
@@ -831,13 +831,13 @@ export const layer = Layer.effect(
         Stream.runFoldEffect(
           (): Streamed => ({ text: "" }),
           (streamed, event): Effect.Effect<Streamed, AIError | Failure> => {
-            if (LLMEvent.is.textDelta(event)) {
+            if (StreamEvent.is.textDelta(event)) {
               const next = { ...streamed, text: streamed.text + event.text }
               if (background) return Effect.succeed(next)
               return bus.publish(SessionEvent.Compaction.Delta, { sessionID, text: event.text }).pipe(Effect.as(next))
             }
 
-            if (!LLMEvent.is.finish(event)) return Effect.succeed(streamed)
+            if (!StreamEvent.is.finish(event)) return Effect.succeed(streamed)
             return spend(sessionID, SessionUsage.record(event.usage, context.model.cost), background?.usage).pipe(
               Effect.andThen((): Effect.Effect<Streamed, AIError | Failure> => {
                 switch (event.reason) {

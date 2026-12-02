@@ -1,6 +1,6 @@
 import { Effect, Schema } from "effect"
 import {
-  LLMEvent,
+  StreamEvent,
   type ToolCallPart,
   ToolFailure,
   ToolOutput,
@@ -18,7 +18,7 @@ export interface ToolSettlement {
 }
 
 export interface DispatchResult extends ToolSettlement {
-  readonly events: ReadonlyArray<LLMEvent>
+  readonly events: ReadonlyArray<StreamEvent>
 }
 
 /** Execute one canonical tool call without owning provider IO or continuation. */
@@ -96,7 +96,7 @@ const result = (call: ToolCallPart, value: ToolResultValueType | ToolSettlement)
     result: settlement.result,
     output: settlement.output,
     events: [
-      LLMEvent.toolResult({
+      StreamEvent.toolResult({
         id: call.id,
         name: call.name,
         namespace: call.namespace,

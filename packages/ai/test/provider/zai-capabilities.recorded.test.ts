@@ -1,7 +1,7 @@
 import { expect } from "bun:test"
 import { LLMClient } from "../../src/route.js"
 import { Effect } from "effect"
-import { ai, LLMEvent, Media, Message, ToolDefinition } from "../../src/effect.js"
+import { ai, StreamEvent, Media, Message, ToolDefinition } from "../../src/effect.js"
 import { ZAI } from "../../src/providers.js"
 import { recordedTests } from "../recorded-test.js"
 import { generateResponse } from "../lib/response.js"
@@ -101,7 +101,7 @@ recorded.effect.with(
       )
       expect(response.text.toLowerCase()).toContain("jiggling restroom prison")
       expect(response.finish.reason).toBe("stop")
-      expect(response.events.filter(LLMEvent.is.finish)).toHaveLength(1)
+      expect(response.events.filter(StreamEvent.is.finish)).toHaveLength(1)
     }),
   120_000,
 )

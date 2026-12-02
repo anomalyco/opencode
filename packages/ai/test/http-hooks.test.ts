@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Layer } from "effect"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
-import { AI, AIError, LLMEvent, Media, Message, type FetchMiddleware } from "../src/index.js"
+import { AI, AIError, StreamEvent, Media, Message, type FetchMiddleware } from "../src/index.js"
 import { RequestExecutor } from "../src/route.js"
 import { AssemblyAI, OpenAI, XAI } from "../src/providers.js"
 import { handlerLayer } from "./lib/http.js"
@@ -181,7 +181,7 @@ describe("fetch middleware", () => {
     })
     const deltas: Array<string> = []
     for await (const event of ai.stream(chat, { middleware: (request, next) => next(request) })) {
-      if (!LLMEvent.is.textDelta(event)) continue
+      if (!StreamEvent.is.textDelta(event)) continue
       deltas.push(event.text)
       break
     }

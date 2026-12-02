@@ -10,7 +10,7 @@ import {
   type TriggerCompactOptions,
 } from "./route/client.js"
 import {
-  LLMEvent,
+  StreamEvent,
   CompactionResponse,
   CompactionCheckpointResponse,
   type FinishDetails,
@@ -22,8 +22,8 @@ import {
 import { Context, Deferred, Effect, Latch, Layer, Queue, Scope, Stream } from "effect"
 
 export type Response =
-  | readonly LLMEvent[]
-  | Stream.Stream<LLMEvent, AIError>
+  | readonly StreamEvent[]
+  | Stream.Stream<StreamEvent, AIError>
   | CompactionResponse
   | CompactionCheckpointResponse
 
@@ -61,17 +61,17 @@ export const complete = (
     readonly usage?: UsageInput
     readonly providerMetadata?: ProviderMetadata
   },
-  ...events: readonly LLMEvent[]
-) => [...events, LLMEvent.finish(options)]
+  ...events: readonly StreamEvent[]
+) => [...events, StreamEvent.finish(options)]
 
-export const stop = (...events: readonly LLMEvent[]) => complete({ reason: "stop" }, ...events)
+export const stop = (...events: readonly StreamEvent[]) => complete({ reason: "stop" }, ...events)
 
-export const toolCalls = (...events: readonly LLMEvent[]) => complete({ reason: "tool-calls" }, ...events)
+export const toolCalls = (...events: readonly StreamEvent[]) => complete({ reason: "tool-calls" }, ...events)
 
 const textEvents = (value: string, id: string) => [
-  LLMEvent.textStart({ id }),
-  LLMEvent.textDelta({ id, text: value }),
-  LLMEvent.textEnd({ id }),
+  StreamEvent.textStart({ id }),
+  StreamEvent.textDelta({ id, text: value }),
+  StreamEvent.textEnd({ id }),
 ]
 
 export const text = (value: string, id: string) => stop(...textEvents(value, id))
@@ -79,12 +79,13 @@ export const text = (value: string, id: string) => stop(...textEvents(value, id)
 export const textWithUsage = (value: string, id: string, inputTokens: number) =>
   complete({ reason: "stop", usage: { inputTokens, nonCachedInputTokens: inputTokens } }, ...textEvents(value, id))
 
-export const toolCall = (id: string, name: string, input: unknown) => toolCalls(LLMEvent.toolCall({ id, name, input }))
+export const toolCall = (id: string, name: string, input: unknown) =>
+  toolCalls(StreamEvent.toolCall({ id, name, input }))
 
-export const failAfter = (error: AIError, ...events: readonly LLMEvent[]) =>
+export const failAfter = (error: AIError, ...events: readonly StreamEvent[]) =>
   Stream.fromIterable(events).pipe(Stream.concat(Stream.fail(error)))
 
-export const hangAfter = (...events: readonly LLMEvent[]) => Stream.concat(Stream.fromIterable(events), Stream.never)
+export const hangAfter = (...events: readonly StreamEvent[]) => Stream.concat(Stream.fromIterable(events), Stream.never)
 
 const make = (options: LayerOptions) =>
   Effect.sync(() => {

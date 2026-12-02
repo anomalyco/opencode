@@ -3,7 +3,7 @@ import {
   AIError,
   InvalidRequestError,
   LLMClient,
-  LLMEvent,
+  StreamEvent,
   LanguageModel,
   Message,
   ToolDefinition,
@@ -87,8 +87,8 @@ const client = Layer.mock(LLMClient.Service)({
       Stream.drain,
       Stream.concat(
         Stream.make(
-          LLMEvent.textDelta({ id: "summary", text: "## Objective\n- manual summary" }),
-          LLMEvent.finish({
+          StreamEvent.textDelta({ id: "summary", text: "## Objective\n- manual summary" }),
+          StreamEvent.finish({
             reason: "stop",
             usage: {
               inputTokens: 15,

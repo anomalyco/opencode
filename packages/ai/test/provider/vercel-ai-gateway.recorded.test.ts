@@ -1,6 +1,6 @@
 import { expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, LLMClient, LLMEvent } from "../../src/effect.js"
+import { ai, LLMClient, StreamEvent } from "../../src/effect.js"
 import { isRetryable } from "../../src/provider-error.js"
 import { VercelAIGateway } from "../../src/providers/vercel-ai-gateway.js"
 import { recordedTests } from "../recorded-test.js"
@@ -70,10 +70,10 @@ for (const item of [
           providerOptions: item.options,
         })
         expectWeatherToolLoop(events)
-        expect(events.filter(LLMEvent.is.finish).every((event) => event.providerMetadata?.gateway !== undefined)).toBe(
-          true,
-        )
-        if (item.reasoning) expect(events.some(LLMEvent.is.reasoningEnd)).toBe(true)
+        expect(
+          events.filter(StreamEvent.is.finish).every((event) => event.providerMetadata?.gateway !== undefined),
+        ).toBe(true)
+        if (item.reasoning) expect(events.some(StreamEvent.is.reasoningEnd)).toBe(true)
       }),
     120_000,
   )

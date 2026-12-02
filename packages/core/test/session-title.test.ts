@@ -3,7 +3,7 @@ import {
   AIError,
   InvalidRequestError,
   LLMClient,
-  LLMEvent,
+  StreamEvent,
   LanguageModel,
   Message,
   SystemPart,
@@ -67,8 +67,8 @@ const providerRejected = (input: { readonly message: string }) =>
 
 const successfulTitle = () =>
   Stream.make(
-    LLMEvent.textDelta({ id: "title", text: "Generated Title\n" }),
-    LLMEvent.finish({
+    StreamEvent.textDelta({ id: "title", text: "Generated Title\n" }),
+    StreamEvent.finish({
       reason: "stop",
       usage: {
         inputTokens: 15,
@@ -80,7 +80,7 @@ const successfulTitle = () =>
       },
     }),
   )
-let titleStream: (request: LLMRequest) => Stream.Stream<LLMEvent, AIError> = successfulTitle
+let titleStream: (request: LLMRequest) => Stream.Stream<StreamEvent, AIError> = successfulTitle
 const client = Layer.mock(LLMClient.Service)({
   stream: (request: LLMRequest) => {
     requests.push(request)
@@ -663,8 +663,8 @@ for (const [prefix, stored] of [
       yield* enableTitleAgent
       titleStream = () =>
         Stream.make(
-          LLMEvent.textDelta({ id: "title", text: `${"a".repeat(prefix)}😀${"b".repeat(20)}` }),
-          LLMEvent.finish({ reason: "stop" }),
+          StreamEvent.textDelta({ id: "title", text: `${"a".repeat(prefix)}😀${"b".repeat(20)}` }),
+          StreamEvent.finish({ reason: "stop" }),
         )
       const sessionID = Session.ID.make(`ses_title_emoji_${prefix}`)
       yield* insertSession(sessionID)

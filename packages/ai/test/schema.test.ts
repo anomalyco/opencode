@@ -11,7 +11,7 @@ import {
   HttpContext,
   InvalidProviderOutputError,
   InvalidRequestError,
-  LLMEvent,
+  StreamEvent,
   LanguageModel,
   ModelID,
   ProviderID,
@@ -39,16 +39,16 @@ const model = new LanguageModel({
   route: OpenAIChat.route,
 })
 
-const decodeLLMEvent = Schema.decodeUnknownSync(LLMEvent as unknown as Schema.Decoder<LLMEvent>)
+const decodeStreamEvent = Schema.decodeUnknownSync(StreamEvent as unknown as Schema.Decoder<StreamEvent>)
 
 describe("llm schema", () => {
   test("rejects invalid event type", () => {
-    expect(() => decodeLLMEvent({ type: "bogus" })).toThrow()
+    expect(() => decodeStreamEvent({ type: "bogus" })).toThrow()
   })
 
   test("finish constructors accept usage input", () => {
-    expect(LLMEvent.stepFinish({ index: 0, reason: "stop", usage: { inputTokens: 1 } }).usage).toBeInstanceOf(Usage)
-    expect(LLMEvent.finish({ reason: "stop", usage: { outputTokens: 2 } }).usage).toBeInstanceOf(Usage)
+    expect(StreamEvent.stepFinish({ index: 0, reason: "stop", usage: { inputTokens: 1 } }).usage).toBeInstanceOf(Usage)
+    expect(StreamEvent.finish({ reason: "stop", usage: { outputTokens: 2 } }).usage).toBeInstanceOf(Usage)
   })
 
   test("content part tagged union exposes guards", () => {

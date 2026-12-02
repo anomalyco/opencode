@@ -4,7 +4,7 @@ import {
   CompactionPart,
   LanguageModel,
   LLMClient,
-  LLMEvent,
+  StreamEvent,
   type LLMRequest,
   Message,
   ProviderID,
@@ -89,7 +89,7 @@ CompactionPart.make({ provider })
 // @ts-expect-error Encrypted and summary representations are mutually exclusive.
 CompactionPart.make({ provider, encrypted: "opaque", text: "summary" })
 // @ts-expect-error A failed summary cannot also carry encrypted content.
-LLMEvent.compaction({ provider, encrypted: "opaque", text: null })
+StreamEvent.compaction({ provider, encrypted: "opaque", text: null })
 // @ts-expect-error The canonical message type also enforces the invariant.
 Message.assistant({ type: "compaction", provider })
 if (checkpoint.encrypted !== undefined) {

@@ -22,7 +22,7 @@ import {
   type TextResponse,
   type CompactionCheckpointResponse,
   type CompactionResponse,
-  type LLMEvent,
+  type StreamEvent,
   type ToolChoice,
 } from "./schema/index.js"
 import type {
@@ -178,7 +178,7 @@ export const make = (options: Options = {}) => {
     const Model extends LanguageModel,
     Tools extends RequestTools = RequestTools,
     const Choice extends ToolChoice.Input = ToolChoice.Input,
-  >(input: LLMRequestInput<Model, Tools, Choice>, options?: PromiseOptions<StreamOptions>): AsyncIterable<LLMEvent>
+  >(input: LLMRequestInput<Model, Tools, Choice>, options?: PromiseOptions<StreamOptions>): AsyncIterable<StreamEvent>
   function stream(
     input: LLMRequestInput & { readonly schema?: OutputSchema },
     options?: PromiseOptions<StreamOptions>,
@@ -199,13 +199,13 @@ export const make = (options: Options = {}) => {
     const Model extends LanguageModel,
     Tools extends ReadonlyArray<ExecutableTool> = ReadonlyArray<ExecutableTool>,
     const Choice extends ToolChoice.Input = ToolChoice.Input,
-  >(input: LLMLoopInput<Model, Tools, Choice>, options?: PromiseOptions<StreamOptions>): AsyncIterable<LLMEvent>
+  >(input: LLMLoopInput<Model, Tools, Choice>, options?: PromiseOptions<StreamOptions>): AsyncIterable<StreamEvent>
   function loop(input: LLMLoopInput & { readonly schema?: OutputSchema }, options?: PromiseOptions<StreamOptions>) {
     return iterate(LLM.loop(input, { ...options, http: undefined }), options)
   }
 
   /** Read `events` from `stream` or `loop` to the end and fold them into the final result. */
-  const collect = <Event extends LLMEvent>(events: AsyncIterable<Event>, options?: RunOptions) =>
+  const collect = <Event extends StreamEvent>(events: AsyncIterable<Event>, options?: RunOptions) =>
     run(LLM.collect(Stream.fromAsyncIterable(events, (error) => error)), options)
 
   function compact(

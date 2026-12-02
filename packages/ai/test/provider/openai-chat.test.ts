@@ -5,7 +5,7 @@ import {
   ai,
   AIError,
   LanguageModel,
-  LLMEvent,
+  StreamEvent,
   Media,
   Message,
   ToolCallPart,
@@ -1237,8 +1237,8 @@ describe("OpenAI Chat route", () => {
       )
 
       expect(response.text).toBe("No. Alternative. Still no.")
-      expect(response.events.filter(LLMEvent.is.textStart).map((event) => event.id)).toEqual(["text-0"])
-      expect(response.events.filter(LLMEvent.is.textEnd).map((event) => event.id)).toEqual(["text-0"])
+      expect(response.events.filter(StreamEvent.is.textStart).map((event) => event.id)).toEqual(["text-0"])
+      expect(response.events.filter(StreamEvent.is.textEnd).map((event) => event.id)).toEqual(["text-0"])
     }),
   )
 
@@ -1838,8 +1838,8 @@ describe("OpenAI Chat route", () => {
       )
 
       expect(response.reasoning).toBe("detailscalar")
-      expect(response.events.filter(LLMEvent.is.reasoningStart)).toHaveLength(1)
-      expect(response.events.filter(LLMEvent.is.reasoningEnd)).toHaveLength(1)
+      expect(response.events.filter(StreamEvent.is.reasoningStart)).toHaveLength(1)
+      expect(response.events.filter(StreamEvent.is.reasoningEnd)).toHaveLength(1)
       expect(response.message.content.filter((part) => part.type === "reasoning")).toHaveLength(1)
       expect(response.message.content.find((part) => part.type === "reasoning")?.providerMetadata).toEqual({
         openai: { reasoningField: "reasoning", reasoningDetails: details },
@@ -1864,8 +1864,8 @@ describe("OpenAI Chat route", () => {
 
       expect(response.reasoning).toBe("thinking")
       expect(response.text).toBe(Array.from({ length: 25 }, (_, index) => `chunk-${index} `).join(""))
-      expect(response.events.filter(LLMEvent.is.reasoningStart)).toHaveLength(1)
-      expect(response.events.filter(LLMEvent.is.reasoningEnd)).toHaveLength(1)
+      expect(response.events.filter(StreamEvent.is.reasoningStart)).toHaveLength(1)
+      expect(response.events.filter(StreamEvent.is.reasoningEnd)).toHaveLength(1)
       expect(response.message.content.filter((part) => part.type === "reasoning")).toHaveLength(1)
       expect(response.message.content.find((part) => part.type === "reasoning")?.providerMetadata).toEqual({
         openai: { reasoningField: "reasoning", reasoningDetails: details },
@@ -1918,7 +1918,7 @@ describe("OpenAI Chat route", () => {
       const response = yield* LLMClient.stream(request).pipe(
         Stream.tap((event) =>
           Effect.sync(() => {
-            if (LLMEvent.is.reasoningEnd(event))
+            if (StreamEvent.is.reasoningEnd(event))
               publishedEndMetadata.push(decodeJson(encodeJson(event.providerMetadata)))
           }),
         ),
@@ -1941,16 +1941,16 @@ describe("OpenAI Chat route", () => {
       expect(response.message.content.find((part) => part.type === "reasoning")?.providerMetadata).toEqual({
         openai: { reasoningField: "reasoning", reasoningDetails: merged },
       })
-      expect(response.events.filter(LLMEvent.is.reasoningStart)).toHaveLength(1)
-      expect(response.events.filter(LLMEvent.is.reasoningDelta)).toHaveLength(1)
-      expect(response.events.filter(LLMEvent.is.reasoningEnd)).toHaveLength(1)
+      expect(response.events.filter(StreamEvent.is.reasoningStart)).toHaveLength(1)
+      expect(response.events.filter(StreamEvent.is.reasoningDelta)).toHaveLength(1)
+      expect(response.events.filter(StreamEvent.is.reasoningEnd)).toHaveLength(1)
       expect(publishedEndMetadata).toEqual([{ openai: { reasoningField: "reasoning", reasoningDetails: merged } }])
-      expect(response.events.findIndex(LLMEvent.is.reasoningStart)).toBeLessThan(
-        response.events.findIndex(LLMEvent.is.textStart),
+      expect(response.events.findIndex(StreamEvent.is.reasoningStart)).toBeLessThan(
+        response.events.findIndex(StreamEvent.is.textStart),
       )
       // Reasoning stays open alongside text and closes once during finalization.
-      expect(response.events.findIndex(LLMEvent.is.reasoningEnd)).toBeGreaterThan(
-        response.events.findIndex(LLMEvent.is.textStart),
+      expect(response.events.findIndex(StreamEvent.is.reasoningEnd)).toBeGreaterThan(
+        response.events.findIndex(StreamEvent.is.textStart),
       )
 
       const replay = yield* compileRequest(ai.request({ model, messages: [response.message] }))
@@ -1977,8 +1977,8 @@ describe("OpenAI Chat route", () => {
       expect(response.message.content).toEqual([
         { type: "reasoning", text: "", providerMetadata: { openai: { reasoningDetails: details } } },
       ])
-      expect(response.events.filter(LLMEvent.is.reasoningStart)).toHaveLength(1)
-      expect(response.events.filter(LLMEvent.is.reasoningEnd)).toHaveLength(1)
+      expect(response.events.filter(StreamEvent.is.reasoningStart)).toHaveLength(1)
+      expect(response.events.filter(StreamEvent.is.reasoningEnd)).toHaveLength(1)
 
       const replay = yield* compileRequest(ai.request({ model, messages: [response.message] }))
       expect(replay.body.messages).toEqual([{ role: "assistant", content: "", reasoning_details: details }])
@@ -2127,7 +2127,7 @@ describe("OpenAI Chat route", () => {
         tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
       }).pipe(Effect.provide(fixedResponse(body)))
 
-      expect(response.events.filter(LLMEvent.is.toolCall)).toEqual([
+      expect(response.events.filter(StreamEvent.is.toolCall)).toEqual([
         {
           type: "tool-call",
           id: "call_1",
@@ -2164,7 +2164,7 @@ describe("OpenAI Chat route", () => {
         tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
       }).pipe(Effect.provide(fixedResponse(body)))
 
-      expect(response.events.filter(LLMEvent.is.toolCall).map((event) => event.providerMetadata)).toEqual([
+      expect(response.events.filter(StreamEvent.is.toolCall).map((event) => event.providerMetadata)).toEqual([
         { openai: { extraContent: { google: { thought_signature: "sig_1" } } } },
       ])
     }),
@@ -2393,7 +2393,7 @@ describe("OpenAI Chat route", () => {
         [`data: ${JSON.stringify(deltaChunk({ role: "assistant", content: "Hello" }))}\n\n`],
         systemError("ECONNRESET", "socket closed unexpectedly"),
       )
-      const events = yield* Ref.make<ReadonlyArray<LLMEvent>>([])
+      const events = yield* Ref.make<ReadonlyArray<StreamEvent>>([])
       const error = yield* LLMClient.stream(request).pipe(
         Stream.tap((event) => Ref.update(events, (current) => [...current, event])),
         Stream.runDrain,

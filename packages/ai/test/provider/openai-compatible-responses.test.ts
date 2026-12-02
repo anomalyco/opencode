@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, LLMEvent, Media, Message, ToolDefinition } from "../../src/effect.js"
+import { ai, StreamEvent, Media, Message, ToolDefinition } from "../../src/effect.js"
 import { configure } from "../../src/providers/openai-compatible-responses.js"
 import { OpenAI } from "../../src/providers.js"
 import { OpenResponses } from "../../src/protocols/open-responses.js"
@@ -434,7 +434,7 @@ describe("Open Responses-compatible route", () => {
         ),
       )
 
-      expect(response.events.filter(LLMEvent.is.reasoningStart)).toHaveLength(1)
+      expect(response.events.filter(StreamEvent.is.reasoningStart)).toHaveLength(1)
       expect(response.message.content).toMatchObject([
         {
           type: "reasoning",
@@ -606,13 +606,13 @@ describe("Open Responses-compatible route", () => {
                     },
                   },
                 ])
-                expect(response.events.filter(LLMEvent.is.reasoningEnd)).toHaveLength(1)
+                expect(response.events.filter(StreamEvent.is.reasoningEnd)).toHaveLength(1)
                 return
               }
               expect(response.message.content).toEqual([
                 { type: "text", text: "Preserved", providerMetadata: metadata },
               ])
-              expect(response.events.filter(LLMEvent.is.textEnd)).toEqual([
+              expect(response.events.filter(StreamEvent.is.textEnd)).toEqual([
                 expect.objectContaining({ id: routing.id, providerMetadata: metadata }),
               ])
             }),
@@ -664,7 +664,7 @@ describe("Open Responses-compatible route", () => {
               },
             },
           ])
-          expect(response.events.filter(LLMEvent.is.reasoningEnd)).toEqual([
+          expect(response.events.filter(StreamEvent.is.reasoningEnd)).toEqual([
             {
               type: "reasoning-end",
               id: `${routing.id}:0`,
@@ -897,7 +897,7 @@ describe("Open Responses-compatible route", () => {
         ),
       )
 
-      expect(response.events.find(LLMEvent.is.toolCall)).toMatchObject({
+      expect(response.events.find(StreamEvent.is.toolCall)).toMatchObject({
         input: { query: "complete" },
         providerMetadata: { example: { itemId: "item_1" } },
       })
@@ -1130,7 +1130,7 @@ describe("Open Responses-compatible route", () => {
       )
 
       expect(response.toolCalls).toEqual([])
-      expect(response.events.find(LLMEvent.is.finish)).toMatchObject({
+      expect(response.events.find(StreamEvent.is.finish)).toMatchObject({
         providerMetadata: { example: { responseId: "resp_1" } },
       })
     }),

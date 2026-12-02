@@ -39,7 +39,7 @@ const fakeFraming: Framing.Definition<FakeEvent> = {
     ).pipe(Stream.flatMap(Stream.fromIterable)),
 }
 
-const raiseEvent = (event: FakeEvent): import("../src/schema").LLMEvent =>
+const raiseEvent = (event: FakeEvent): import("../src/schema").StreamEvent =>
   event.type === "finish"
     ? { type: "finish", reason: event.reason }
     : { type: "text-delta", id: "text-0", text: event.text }

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Schema, Stream } from "effect"
-import { ai, CacheHint, type LLM, LLMEvent, ToolEntry, ToolNamespace } from "../src/effect.js"
+import { ai, CacheHint, type LLM, StreamEvent, ToolEntry, ToolNamespace } from "../src/effect.js"
 import { GENERATION_KEYS } from "../src/route.js"
 import { OpenAI } from "../src/providers.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
@@ -256,7 +256,7 @@ describe("llm constructors", () => {
     const streamedFromRequest = await Effect.runPromise(
       ai.stream(request).pipe(Stream.runCollect, Effect.provide(layer)),
     )
-    expect(Array.from(streamed).some(LLMEvent.is.textDelta)).toBe(true)
+    expect(Array.from(streamed).some(StreamEvent.is.textDelta)).toBe(true)
     expect(streamedFromRequest).toEqual(streamed)
   })
 

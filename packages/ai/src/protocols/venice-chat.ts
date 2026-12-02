@@ -2,7 +2,7 @@ import { Effect, Schema } from "effect"
 import { Protocol } from "../route/protocol.js"
 import {
   AIError,
-  LLMEvent,
+  StreamEvent,
   type LanguageModelCompatibility,
   type LLMRequest,
   type Capabilities,
@@ -305,7 +305,7 @@ const step = Effect.fnUntraced(function* (state: State, event: typeof Event.Type
 
 const onHalt = Effect.fnUntraced(function* (state: State) {
   const events = yield* OpenAIChat.finishEvents(state.shared)
-  return events.flatMap((event): LLMEvent[] => {
+  return events.flatMap((event): StreamEvent[] => {
     if (
       event.type !== "reasoning-end" &&
       event.type !== "text-end" &&
@@ -324,7 +324,7 @@ const onHalt = Effect.fnUntraced(function* (state: State) {
       },
     }
     if (event.type === "reasoning-end" && state.pending)
-      return [LLMEvent.reasoningDelta({ id: event.id, text: state.pending }), { ...event, providerMetadata }]
+      return [StreamEvent.reasoningDelta({ id: event.id, text: state.pending }), { ...event, providerMetadata }]
     return [{ ...event, providerMetadata }]
   })
 })

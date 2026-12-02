@@ -6,7 +6,7 @@ import {
   AIError,
   HttpContext,
   LanguageModel,
-  LLMEvent,
+  StreamEvent,
   Media,
   Message,
   ToolCallPart,
@@ -2615,7 +2615,7 @@ describe("OpenAI Responses route", () => {
         { id: "call_2", text: "2}" },
         { id: "call_1", text: "1}" },
       ])
-      expect(response.events.filter(LLMEvent.is.toolCall)).toEqual([
+      expect(response.events.filter(StreamEvent.is.toolCall)).toEqual([
         expect.objectContaining({ id: "call_1", name: "first", input: { a: 1 } }),
         expect.objectContaining({ id: "call_2", name: "second", input: { b: 2 } }),
       ])
@@ -2887,7 +2887,7 @@ describe("OpenAI Responses route", () => {
 
       expect(response.text).toBe("")
       expect(response.message.content).toEqual([])
-      expect(response.events.some(LLMEvent.is.toolCall)).toBeFalse()
+      expect(response.events.some(StreamEvent.is.toolCall)).toBeFalse()
     }),
   )
 
@@ -3181,10 +3181,10 @@ describe("OpenAI Responses route", () => {
         type: "reasoning-end",
         id: "rs_1:0",
       })
-      expect(response.events.filter(LLMEvent.is.toolCall)).toEqual([
+      expect(response.events.filter(StreamEvent.is.toolCall)).toEqual([
         expect.objectContaining({ id: "call_1", input: { query: "weather" } }),
       ])
-      expect(response.events.findIndex(LLMEvent.is.toolCall)).toBeLessThan(
+      expect(response.events.findIndex(StreamEvent.is.toolCall)).toBeLessThan(
         response.events.findIndex((event) => event.type === "reasoning-end"),
       )
       expect(response.finish.reason).toBe("tool-calls")
@@ -3435,7 +3435,7 @@ describe("OpenAI Responses route", () => {
       expect(response.events.filter((event) => event.type === "reasoning-start")).toHaveLength(1)
       expect(response.events.filter((event) => event.type === "reasoning-end")).toHaveLength(1)
       expect(response.events.filter((event) => event.type === "tool-input-start")).toHaveLength(1)
-      expect(response.events.filter(LLMEvent.is.toolCall)).toEqual([
+      expect(response.events.filter(StreamEvent.is.toolCall)).toEqual([
         expect.objectContaining({ id: "call_1", input: { query: "weather" } }),
       ])
     }),
@@ -4343,8 +4343,8 @@ describe("OpenAI Responses route", () => {
         { type: "tool-input-delta", id: "call_1", name: "lookup", text: '{"query"', input: {} },
         { type: "tool-input-delta", id: "call_1", name: "lookup", text: ':"weather"}', input: { query: "weather" } },
       ])
-      expect(response.events.filter(LLMEvent.is.toolInputEnd)).toHaveLength(1)
-      expect(response.events.filter(LLMEvent.is.toolCall)).toEqual([
+      expect(response.events.filter(StreamEvent.is.toolInputEnd)).toHaveLength(1)
+      expect(response.events.filter(StreamEvent.is.toolCall)).toEqual([
         {
           type: "tool-call",
           id: "call_1",
@@ -4382,7 +4382,7 @@ describe("OpenAI Responses route", () => {
           input: { query: "weather" },
         },
       ])
-      expect(response.events.find(LLMEvent.is.toolCall)).toMatchObject({ input: { query: "weather" } })
+      expect(response.events.find(StreamEvent.is.toolCall)).toMatchObject({ input: { query: "weather" } })
       expect(response.finish.reason).toBe("tool-calls")
     }),
   )
@@ -4409,7 +4409,7 @@ describe("OpenAI Responses route", () => {
       const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(body)))
 
       expect(response.events.filter((event) => event.type === "tool-input-delta")).toHaveLength(1)
-      expect(response.events.find(LLMEvent.is.toolCall)).toMatchObject({ input: { query: "weather" } })
+      expect(response.events.find(StreamEvent.is.toolCall)).toMatchObject({ input: { query: "weather" } })
     }),
   )
 
@@ -4443,7 +4443,7 @@ describe("OpenAI Responses route", () => {
           input: { query: "streamed" },
         },
       ])
-      expect(response.events.find(LLMEvent.is.toolCall)).toMatchObject({ input: { query: "final" } })
+      expect(response.events.find(StreamEvent.is.toolCall)).toMatchObject({ input: { query: "final" } })
     }),
   )
 
@@ -4473,8 +4473,8 @@ describe("OpenAI Responses route", () => {
       )
       const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(body)))
 
-      expect(response.events.find(LLMEvent.is.toolCall)).toMatchObject({ input: { query: "output-item-done" } })
-      expect(response.events.filter(LLMEvent.is.toolCall)).toHaveLength(1)
+      expect(response.events.find(StreamEvent.is.toolCall)).toMatchObject({ input: { query: "output-item-done" } })
+      expect(response.events.filter(StreamEvent.is.toolCall)).toHaveLength(1)
     }),
   )
 
@@ -4494,8 +4494,8 @@ describe("OpenAI Responses route", () => {
       )
       const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(body)))
 
-      expect(response.events.find(LLMEvent.is.toolCall)).toMatchObject({ input: {} })
-      expect(response.events.filter(LLMEvent.is.toolCall)).toHaveLength(1)
+      expect(response.events.find(StreamEvent.is.toolCall)).toMatchObject({ input: {} })
+      expect(response.events.filter(StreamEvent.is.toolCall)).toHaveLength(1)
     }),
   )
 
@@ -4525,13 +4525,13 @@ describe("OpenAI Responses route", () => {
       )
       const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(body)))
 
-      expect(response.events.find(LLMEvent.is.toolCall)).toMatchObject({
+      expect(response.events.find(StreamEvent.is.toolCall)).toMatchObject({
         id: "call_1",
         input: { query: "weather" },
         providerMetadata: { openai: { itemId: "fc_item_1" } },
       })
-      expect(response.events.filter(LLMEvent.is.toolInputEnd)).toHaveLength(1)
-      expect(response.events.filter(LLMEvent.is.toolCall)).toHaveLength(1)
+      expect(response.events.filter(StreamEvent.is.toolInputEnd)).toHaveLength(1)
+      expect(response.events.filter(StreamEvent.is.toolCall)).toHaveLength(1)
       expect(response.finish.reason).toBe("tool-calls")
     }),
   )
@@ -4565,7 +4565,7 @@ describe("OpenAI Responses route", () => {
       )
       const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(body)))
 
-      expect(response.events.find(LLMEvent.is.toolCall)).toMatchObject({ input: { query: "completed" } })
+      expect(response.events.find(StreamEvent.is.toolCall)).toMatchObject({ input: { query: "completed" } })
     }),
   )
 
@@ -4586,7 +4586,7 @@ describe("OpenAI Responses route", () => {
       )
       const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(body)))
 
-      expect(response.events.find(LLMEvent.is.toolCall)).toMatchObject({ input: {} })
+      expect(response.events.find(StreamEvent.is.toolCall)).toMatchObject({ input: {} })
     }),
   )
 
@@ -4606,8 +4606,8 @@ describe("OpenAI Responses route", () => {
       )
       const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(body)))
 
-      expect(response.events.filter(LLMEvent.is.toolInputEnd)).toHaveLength(1)
-      expect(response.events.filter(LLMEvent.is.toolCall)).toHaveLength(1)
+      expect(response.events.filter(StreamEvent.is.toolInputEnd)).toHaveLength(1)
+      expect(response.events.filter(StreamEvent.is.toolCall)).toHaveLength(1)
     }),
   )
 
@@ -4630,7 +4630,7 @@ describe("OpenAI Responses route", () => {
       )
       const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(body)))
 
-      expect(response.events.some(LLMEvent.is.toolCall)).toBeFalse()
+      expect(response.events.some(StreamEvent.is.toolCall)).toBeFalse()
       expect(response.finish.reason).toBe("length")
     }),
   )
@@ -4646,24 +4646,24 @@ describe("OpenAI Responses route", () => {
       )
       const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(body)))
 
-      expect(response.events.filter((event) => LLMEvent.is.toolInputEnd(event) || LLMEvent.is.toolCall(event))).toEqual(
-        [
-          {
-            type: "tool-input-end",
-            id: "call_1",
-            name: "lookup",
-            providerMetadata: { openai: { itemId: "fc_item_1" } },
-          },
-          {
-            type: "tool-call",
-            id: "call_1",
-            name: "lookup",
-            input: {},
-            providerExecuted: undefined,
-            providerMetadata: { openai: { itemId: "fc_item_1" } },
-          },
-        ],
-      )
+      expect(
+        response.events.filter((event) => StreamEvent.is.toolInputEnd(event) || StreamEvent.is.toolCall(event)),
+      ).toEqual([
+        {
+          type: "tool-input-end",
+          id: "call_1",
+          name: "lookup",
+          providerMetadata: { openai: { itemId: "fc_item_1" } },
+        },
+        {
+          type: "tool-call",
+          id: "call_1",
+          name: "lookup",
+          input: {},
+          providerExecuted: undefined,
+          providerMetadata: { openai: { itemId: "fc_item_1" } },
+        },
+      ])
       expect(response.finish.reason).toBe("tool-calls")
     }),
   )
@@ -4694,7 +4694,7 @@ describe("OpenAI Responses route", () => {
       }).pipe(Effect.provide(fixedResponse(body)))
 
       expect(response.toolCalls).toEqual([])
-      expect(response.events.find(LLMEvent.is.toolInputError)).toMatchObject({
+      expect(response.events.find(StreamEvent.is.toolInputError)).toMatchObject({
         id: "call_1",
         name: "lookup",
         raw: '{"query":"partial',
@@ -4721,7 +4721,7 @@ describe("OpenAI Responses route", () => {
       const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(body)))
 
       expect(response.toolCalls).toEqual([])
-      expect(response.events.find(LLMEvent.is.toolInputError)).toMatchObject({
+      expect(response.events.find(StreamEvent.is.toolInputError)).toMatchObject({
         id: "call_1",
         name: "lookup",
         raw: '{"query":"partial',
@@ -4752,7 +4752,7 @@ describe("OpenAI Responses route", () => {
         ),
       )
 
-      expect(response.events.find(LLMEvent.is.toolCall)).toMatchObject({
+      expect(response.events.find(StreamEvent.is.toolCall)).toMatchObject({
         id: "call_1",
         providerMetadata: { openai: { itemId: "fc_item_1" } },
       })
@@ -4884,10 +4884,10 @@ describe("OpenAI Responses route", () => {
         ),
       )
 
-      expect(response.events.find(LLMEvent.is.toolCall)).toMatchObject({
+      expect(response.events.find(StreamEvent.is.toolCall)).toMatchObject({
         providerMetadata: { openai: { itemId: "ig_1" } },
       })
-      expect(response.events.find(LLMEvent.is.toolResult)).toMatchObject({
+      expect(response.events.find(StreamEvent.is.toolResult)).toMatchObject({
         id: "ig_1",
         name: "image_generation",
         providerExecuted: true,
@@ -4939,7 +4939,7 @@ describe("OpenAI Responses route", () => {
         ),
       )
 
-      expect(response.events.find(LLMEvent.is.toolResult)).toMatchObject({
+      expect(response.events.find(StreamEvent.is.toolResult)).toMatchObject({
         result: { type: "error", value: item.error },
         providerMetadata: { openai: { itemId: "ws_failed" } },
       })

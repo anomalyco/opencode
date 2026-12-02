@@ -5,7 +5,7 @@ import {
   ai,
   AIError,
   isRetryable,
-  LLMEvent,
+  StreamEvent,
   Media,
   Message,
   ToolCallPart,
@@ -2135,7 +2135,7 @@ describe("Gemini response continuation", () => {
 
       expect(response.text).toBe("THIRTEEN THOUSAND")
       expect(response.finish).toEqual({ reason: "stop", raw: "STOP" })
-      expect(response.events.filter(LLMEvent.is.finish).map((event) => event.providerMetadata)).toEqual([undefined])
+      expect(response.events.filter(StreamEvent.is.finish).map((event) => event.providerMetadata)).toEqual([undefined])
     }),
   )
 

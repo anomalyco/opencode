@@ -10,7 +10,7 @@ import {
   AIError,
   AIErrorReason,
   InvalidProviderOutputError,
-  LLMEvent,
+  StreamEvent,
   ProviderInternalError,
   UnknownProviderError,
   Usage,
@@ -364,7 +364,7 @@ export interface ParserState {
   /** Stream indexes of custom tool calls, whose JSON fragment closes when the call finishes. */
   readonly customCalls: ReadonlySet<number>
   readonly pendingTools: Partial<Record<number, PendingToolDelta>>
-  readonly toolCallEvents: ReadonlyArray<LLMEvent>
+  readonly toolCallEvents: ReadonlyArray<StreamEvent>
   readonly usage?: Usage
   readonly finish?: FinishDetails
   readonly lifecycle: Lifecycle.State
@@ -928,7 +928,7 @@ const declaredCacheControl = (request: LLMRequest) =>
 // Stream Parsing
 // =============================================================================
 // Streaming parsers are small state machines: every event returns a new state
-// plus the common `LLMEvent`s produced by that event. Tool calls are accumulated
+// plus the common `StreamEvent`s produced by that event. Tool calls are accumulated
 // because OpenAI streams JSON arguments across multiple deltas.
 const mapFinishReason = Effect.fnUntraced(function* (event: OpenAIChatEvent, reason: string) {
   switch (reason) {
@@ -1136,7 +1136,7 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
         }),
       })
     }
-    const events: LLMEvent[] = []
+    const events: StreamEvent[] = []
     const choice = event.choices?.[0]
     // Moonshot (and a few other OpenAI-compatible providers) attach usage to
     // `choice.usage` instead of the top-level `usage` field.
@@ -1335,7 +1335,7 @@ export const finishEvents = Effect.fnUntraced(function* (state: ParserState) {
         route: ADAPTER,
       }),
     })
-  const events: LLMEvent[] = []
+  const events: StreamEvent[] = []
   const toolCallEvents =
     state.finish === undefined && Object.keys(state.tools).length > 0
       ? (yield* finishTools(state, state.tools, state.customCalls)).events
