@@ -3,8 +3,23 @@ import { realpathSync, watch } from "node:fs"
 import os from "os"
 import path from "path"
 import { describe, expect } from "bun:test"
-import { Cause, Deferred, Duration, Effect, Exit, Fiber, Layer, Queue, Schedule, Scope, Stream, Tracer } from "effect"
+import {
+  Cause,
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  Queue,
+  Schedule,
+  Schema,
+  Scope,
+  Stream,
+  Tracer,
+} from "effect"
 import { TestClock } from "effect/testing"
+import { CodeMode, Tool as CodeModeTools } from "@opencode/codemode"
 import { Money } from "@opencode/schema/money"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -57,7 +72,7 @@ import { offlineModels } from "./fixture/models"
 import { testEffect } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
 import { Expected } from "./lib/session-message"
-import { toolIdentity, executeTool, registerToolPlugin, toolDefinitions } from "./lib/tool"
+import { toolIdentity, executeTool, noToolCalls, registerToolPlugin, toolDefinitions } from "./lib/tool"
 
 const sessionID = Session.ID.make("ses_shell_tool_test")
 const sessionModel = Model.Ref.make({ id: Model.ID.make("test"), providerID: Provider.ID.make("test") })
@@ -318,6 +333,34 @@ const runningShell = (command: string) =>
     Effect.repeat({ until: (info) => info !== undefined, schedule: Schedule.spaced("20 millis") }),
     Effect.map((info) => info!),
   )
+
+// The shell's own durable Code Mode spec over a fresh runtime, so a test holds the program and suspends it itself.
+const durableShell = (
+  info: Tool.Info,
+  context: Tool.Context,
+  counters: { starts: number; cancels: number; started: Deferred.Deferred<string> },
+) => {
+  const codemode = info.options?.codemode
+  if (typeof codemode !== "object" || codemode === null || codemode.durable === undefined)
+    throw new Error("shell is not registered as a durable Code Mode tool")
+  const durable = codemode.durable
+  return CodeModeTools.make({
+    description: info.description,
+    input: ShellTool.Input,
+    output: Schema.Json,
+    execute: CodeModeTools.durable({
+      start: (input) =>
+        Effect.gen(function* () {
+          counters.starts += 1
+          const data = yield* durable.start(input, context)
+          yield* Deferred.succeed(counters.started, (data as { shellID: string }).shellID)
+          return data
+        }),
+      wait: (data) => durable.wait(data, context).pipe(Effect.map((result) => result.output)),
+      cancel: (data) => Effect.sync(() => void (counters.cancels += 1)).pipe(Effect.andThen(durable.cancel(data))),
+    }),
+  })
+}
 
 const withScanner = <A, E, R>(
   body: (registry: Tool.Interface, fixture: { active: string; outside: string }) => Effect.Effect<A, E, R>,
@@ -1017,6 +1060,156 @@ describe("ShellTool", () => {
           })
           expect(result.status).toBe("completed")
           expect(JSON.parse(result.output.output)).toMatchObject({ exitCode: 0, output: "hello" })
+        }),
+      )
+    }),
+  )
+
+  codeModeIt.live("runs a durable Code Mode shell through its plugin hooks", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const hooks = yield* PluginHooks.Service
+          const events: Array<string> = []
+          yield* hooks.register("tool", "execute.before", (event) =>
+            Effect.sync(() => {
+              if (event.tool === "shell") events.push(`before ${event.codemode}`)
+            }),
+          )
+          yield* hooks.register("tool", "execute.after", (event) =>
+            Effect.sync(() => {
+              if (event.tool !== "shell" || event.status !== "completed") return
+              const output = event.result.output as { exitCode: number; output: string }
+              events.push(`after ${event.codemode} ${output.exitCode} ${output.output}`)
+            }),
+          )
+          const result = yield* runScript(registry, "call-durable-hooks", {
+            code: `return await tools.shell(${JSON.stringify({ command: helloCommand })})`,
+          })
+          expect(result.status).toBe("completed")
+          expect(JSON.parse(result.output.output)).toMatchObject({ exitCode: 0, output: "hello" })
+          // The registry ran the durable call through the same plugin hooks as a direct call.
+          expect(events).toEqual(["before true", "after true 0 hello"])
+        }),
+      )
+    }),
+  )
+
+  codeModeIt.live("keeps a durable Code Mode shell running across a suspend and resumes its output", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const info = (yield* registry.list()).find((tool) => tool.id === "shell")!
+          const context: Tool.Context = {
+            sessionID,
+            ...toolIdentity,
+            id: Tool.CallID.make("call-durable-shell"),
+            progress: () => Effect.void,
+            tool: noToolCalls,
+          }
+          const counters = { starts: 0, cancels: 0, started: yield* Deferred.make<string>() }
+          const tool = durableShell(info, context, counters)
+          const runtime = () => CodeMode.make({ tools: { shell: tool } })
+          // Prints, keeps running, then prints again: the suspend lands while it is running.
+          const command = isWindows
+            ? "[Console]::Out.Write('started'); Start-Sleep -Seconds 1; [Console]::Out.Write('done')"
+            : "printf started; sleep 1; printf done"
+          const program = runtime().program(`return await tools.shell(${JSON.stringify({ command })})`, undefined, {
+            runId: "durable-shell",
+          })
+          const run = yield* Effect.forkScoped(program.run())
+          const shellID = ID.make(yield* Deferred.await(counters.started))
+
+          const suspended = yield* program.suspend()
+          if (suspended.ok !== "suspended") throw new Error("the run was not suspended")
+          expect(yield* Fiber.join(run)).toEqual(suspended)
+          // Suspending detached the call: the command keeps running and cancel was never called.
+          expect(counters).toMatchObject({ starts: 1, cancels: 0 })
+          const running = yield* Shell.Service.use((shell) => shell.get(shellID))
+          expect(running.status).toBe("running")
+
+          // A fresh runtime resumes from the saved bytes and reconnects by shell ID, without starting again.
+          const outcome = yield* runtime().resume(CodeMode.toBytes(suspended.state)).run()
+          expect(outcome).toMatchObject({ ok: true, value: { exitCode: 0, output: "starteddone" } })
+          expect(counters).toMatchObject({ starts: 1, cancels: 0 })
+          const finished = yield* Shell.Service.use((shell) => shell.get(shellID))
+          expect(finished.status).toBe("exited")
+        }),
+      )
+    }),
+  )
+
+  codeModeIt.live("reads a durable Code Mode shell's output when it finishes while suspended", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const info = (yield* registry.list()).find((tool) => tool.id === "shell")!
+          const context: Tool.Context = {
+            sessionID,
+            ...toolIdentity,
+            id: Tool.CallID.make("call-durable-shell-finished"),
+            progress: () => Effect.void,
+            tool: noToolCalls,
+          }
+          const counters = { starts: 0, cancels: 0, started: yield* Deferred.make<string>() }
+          const tool = durableShell(info, context, counters)
+          const runtime = () => CodeMode.make({ tools: { shell: tool } })
+          const command = isWindows
+            ? "[Console]::Out.Write('finished'); Start-Sleep -Milliseconds 300"
+            : "printf finished; sleep 0.3"
+          const program = runtime().program(`return await tools.shell(${JSON.stringify({ command })})`, undefined, {
+            runId: "durable-shell-finished",
+          })
+          const run = yield* Effect.forkScoped(program.run())
+          const shellID = ID.make(yield* Deferred.await(counters.started))
+          const suspended = yield* program.suspend()
+          if (suspended.ok !== "suspended") throw new Error("the run was not suspended")
+          expect(yield* Fiber.join(run)).toEqual(suspended)
+
+          // The command exits while the program is suspended; resume still reads its output and exit code.
+          const exited = yield* Shell.Service.use((shell) => shell.wait(shellID))
+          expect(exited.status).toBe("exited")
+          const outcome = yield* runtime().resume(CodeMode.toBytes(suspended.state)).run()
+          expect(outcome).toMatchObject({ ok: true, value: { exitCode: 0, output: "finished" } })
+          expect(counters).toMatchObject({ starts: 1, cancels: 0 })
+        }),
+      )
+    }),
+  )
+
+  codeModeIt.live("cancels and kills a durable Code Mode shell on a real interrupt", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const info = (yield* registry.list()).find((tool) => tool.id === "shell")!
+          const context: Tool.Context = {
+            sessionID,
+            ...toolIdentity,
+            id: Tool.CallID.make("call-durable-shell-interrupt"),
+            progress: () => Effect.void,
+            tool: noToolCalls,
+          }
+          const counters = { starts: 0, cancels: 0, started: yield* Deferred.make<string>() }
+          const tool = durableShell(info, context, counters)
+          const runtime = CodeMode.make({ tools: { shell: tool } })
+          const program = runtime.program(
+            `return await tools.shell(${JSON.stringify({ command: idleCommand })})`,
+            undefined,
+            {
+              runId: "durable-shell-interrupt",
+            },
+          )
+          const run = yield* Effect.forkScoped(program.run())
+          const shellID = ID.make(yield* Deferred.await(counters.started))
+          yield* Fiber.interrupt(run)
+          // A real abort cancels the call once, and the cancel kills the command.
+          expect(counters.cancels).toBe(1)
+          const exited = yield* Shell.Service.use((shell) => shell.wait(shellID)).pipe(Effect.timeout("5 seconds"))
+          expect(exited.status).toBe("killed")
         }),
       )
     }),

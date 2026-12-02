@@ -84,9 +84,23 @@ export interface Options<
          * whose execution has no side effects, or whose repeated execution is harmless.
          */
         readonly idempotent?: boolean
+        /**
+         * Runs the tool durably: `start` begins the work and returns JSON saved in a suspended script, `wait`
+         * reconnects to that work on resume (and runs right after `start`), and `cancel` stops it only when the
+         * script is aborted for real, never when it is suspended. The data must hold everything `wait` and
+         * `cancel` need in a fresh process.
+         */
+        readonly durable?: Durable<InputValue<CMInput>, CMOutput>
       }
   /** @deprecated Use `codemode.pinned` instead. Removed in the next minor. */
   readonly pinned?: boolean
+}
+
+/** A Code Mode tool whose work outlives a suspended script and reconnects through its JSON data. */
+export interface Durable<Input = unknown, Output extends ValueSchema<any> | undefined = ValueSchema<any> | undefined> {
+  readonly start: (input: Input, context: Context) => Effect.Effect<Schema.Json, Error>
+  readonly wait: (data: Schema.Json, context: Context) => Effect.Effect<Result<Output>, Error>
+  readonly cancel: (data: Schema.Json) => Effect.Effect<void, Error>
 }
 
 export type ValueSchema<A = unknown> = Schema.Codec<A, any> | StandardSchemaV1<any, A> | JsonSchema.JsonSchema

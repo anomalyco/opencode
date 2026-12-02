@@ -3,6 +3,7 @@ export * as ShellTool from "./shell.js"
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { ShellCreateBefore } from "@opencode/plugin/effect/shell"
+import { ID } from "@opencode/schema/shell"
 import type { Shell as ShellSchema } from "@opencode/schema/shell"
 import type { Tool } from "@opencode/schema/tool"
 import { Clock, Deferred, Effect, Fiber, Option, Schema, Stream, Struct } from "effect"
@@ -426,6 +427,99 @@ export const Plugin = {
       })
     })
 
+    // A durable Code Mode call's JSON data: the shell it reconnects to. Everything else it reports comes from the
+    // shell service, which is how it settles even after the command finished while the script was suspended.
+    const DurableData = Schema.Struct({ shellID: Schema.String })
+
+    // A durable Code Mode shell survives a script suspend: start spawns it, wait reconnects by shell ID on resume,
+    // and cancel stops it only when the script is aborted for real, never when it is suspended.
+    const durable = {
+      start: (input: typeof CodeModeInput.Type, context: Tool.Context) =>
+        Effect.gen(function* () {
+          const workingDirectory = yield* currentWorkingDirectory
+          const cwd = input.workdir ?? workingDirectory.absolute
+          // Uninterruptible from spawning to returning the ID, so a real abort always has a shell to cancel.
+          return yield* Effect.uninterruptibleMask((restore) =>
+            Effect.gen(function* () {
+              const target = yield* restore(
+                access.resolve({
+                  path: cwd,
+                  base: input.workdir === undefined ? workingDirectory : undefined,
+                  kind: "directory",
+                }),
+              )
+              const info = yield* shell.create(
+                {
+                  command: input.command,
+                  cwd,
+                  environment: target.environment,
+                  // Code Mode commands have no timeout: the script's own limit moves the script, with the command.
+                  timeout: 0,
+                  shell: yield* compatibleShell,
+                  metadata: {
+                    sessionID: context.sessionID,
+                    callID: (yield* CodeModeTool.Parent) ?? context.id,
+                  },
+                  waited: false,
+                  toolCall: {
+                    sessionID: context.sessionID,
+                    assistantMessageID: context.messageID,
+                    callID: context.id,
+                  },
+                },
+                (invocation) =>
+                  Effect.gen(function* () {
+                    invocation.env.AGENT = "1"
+                    invocation.env.OPENCODE = "1"
+                    invocation.env.AI_AGENT ||= "opencode"
+                    invocation.env.OPENCODE_SESSION_ID = context.sessionID
+                    // Asks for permission before the command starts; an abort while asking leaves no command behind.
+                    yield* restore(prepare(invocation, context, { cwd, target }))
+                  }),
+              )
+              yield* context.progress({ shellID: info.id })
+              return { shellID: info.id }
+            }),
+          )
+        }).pipe(
+          Effect.mapError(toolFailure(`Unable to start shell command: ${input.command}`)),
+          Effect.withSpan("ShellTool.durable.start"),
+        ),
+      wait: Effect.fn("ShellTool.durable.wait")(function* (data: Schema.Json, _context: Tool.Context) {
+        const found = Schema.decodeUnknownOption(DurableData)(data)
+        if (Option.isNone(found))
+          return yield* Effect.fail(new ToolFailure({ message: "The durable shell call has no shell ID." }))
+        const id = found.value.shellID
+        if (!Schema.is(ID)(id))
+          return yield* Effect.fail(
+            new ToolFailure({ message: `The durable shell call has an invalid shell ID: ${id}` }),
+          )
+        const info = yield* shell.get(id).pipe(
+          Effect.catchTag("Shell.NotFoundError", () =>
+            Effect.fail(
+              new ToolFailure({
+                message: `Shell command ${id} is no longer available. It may have been lost with the process daemon that ran it.`,
+              }),
+            ),
+          ),
+        )
+        // Waits for a command still running, and reads one that already exited while the script was suspended.
+        const output = yield* finished(shell, info).pipe(
+          Effect.catchTag("Shell.NotFoundError", () =>
+            Effect.fail(
+              new ToolFailure({ message: `Shell command ${id} ended and its output is no longer available.` }),
+            ),
+          ),
+        )
+        return toolResult(output)
+      }),
+      cancel: Effect.fn("ShellTool.durable.cancel")(function* (data: Schema.Json) {
+        const found = Schema.decodeUnknownOption(DurableData)(data)
+        if (Option.isNone(found) || !Schema.is(ID)(found.value.shellID)) return
+        yield* shell.stop(found.value.shellID, "killed").pipe(Effect.ignore)
+      }),
+    }
+
     // The descriptions name the selected shell, so they're rebuilt whenever it changes.
     const bus = yield* Bus.Service
     yield* bus.subscribe(ShellSelect.Event.Updated).pipe(
@@ -446,6 +540,7 @@ export const Plugin = {
                   pinned: true,
                   description: description(shellName, true),
                   input: CodeModeInput,
+                  durable,
                 },
               }
             : { codemode: false },

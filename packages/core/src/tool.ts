@@ -22,12 +22,15 @@ import { SessionMessage } from "./session/message.js"
 import { SessionSchema } from "./session/schema.js"
 import { State } from "./state.js"
 import {
+  decode,
   defaultCodeMode,
   definition,
   effectiveName,
   execute,
   normalizedName,
   normalizeContent,
+  settle,
+  settleError,
 } from "./tool/runtime.js"
 
 export class RegistrationError extends Schema.TaggedError<RegistrationError>()("Tool.RegistrationError", {
@@ -176,6 +179,52 @@ const layer = Layer.effect(
         input,
       })
 
+    // Settles a call once its result is known: the plugin after hook and image normalization. A durable call's
+    // `wait` settles here too, since it may finish in another process.
+    const complete = Effect.fnUntraced(function* (
+      tool: Tool.Info,
+      name: string,
+      input: unknown,
+      context: Call,
+      execution: Result.Result<NormalizedResult, Tool.Error>,
+    ) {
+      const base = {
+        tool: name,
+        info: tool,
+        codemode: context.codemode === true,
+        sessionID: context.sessionID,
+        agent: context.agent,
+        messageID: context.messageID,
+        id: context.id,
+        input,
+      }
+      if (Result.isFailure(execution)) {
+        const afterEvent: PluginHooks.Domains["tool"]["execute.after"] = {
+          ...base,
+          status: "error",
+          error: execution.failure,
+        }
+        yield* hooks.trigger("tool", "execute.after", afterEvent)
+        return yield* normalizeToolError(afterEvent.error)
+      }
+      const afterEvent: PluginHooks.Domains["tool"]["execute.after"] = {
+        ...base,
+        status: "completed",
+        result: {
+          ...(execution.success.output === undefined ? {} : { output: execution.success.output }),
+          content: execution.success.content,
+          ...(execution.success.metadata === undefined ? {} : { metadata: execution.success.metadata }),
+        },
+      }
+      yield* hooks.trigger("tool", "execute.after", afterEvent)
+      const afterContent = yield* normalizeImages(normalizeContent(afterEvent.result.content, afterEvent.result.output))
+      return {
+        ...(afterEvent.result.output === undefined ? {} : { output: afterEvent.result.output }),
+        content: afterContent,
+        ...(afterEvent.result.metadata === undefined ? {} : { metadata: afterEvent.result.metadata }),
+      }
+    })
+
     const executeTool = Effect.fn("Tool.execute")(function* (
       tool: Tool.Info,
       name: string,
@@ -190,44 +239,10 @@ const layer = Layer.effect(
         "gen_ai.agent.name": context.agent,
       })
       const execution = yield* execute(tool, input, { ...context, tool: calls(reachable, context) }).pipe(
-        Effect.map((value) => ({ value })),
-        Effect.catchTag("Tool.Error", (failure) => Effect.succeed({ failure })),
+        Effect.map((value) => Result.succeed(value)),
+        Effect.catchTag("Tool.Error", (failure) => Effect.succeed(Result.fail(failure))),
       )
-      const base = {
-        tool: name,
-        info: tool,
-        codemode: context.codemode === true,
-        sessionID: context.sessionID,
-        agent: context.agent,
-        messageID: context.messageID,
-        id: context.id,
-        input,
-      }
-      if ("failure" in execution) {
-        const afterEvent: PluginHooks.Domains["tool"]["execute.after"] = {
-          ...base,
-          status: "error",
-          error: execution.failure,
-        }
-        yield* hooks.trigger("tool", "execute.after", afterEvent)
-        return yield* normalizeToolError(afterEvent.error)
-      }
-      const afterEvent: PluginHooks.Domains["tool"]["execute.after"] = {
-        ...base,
-        status: "completed",
-        result: {
-          ...(execution.value.output === undefined ? {} : { output: execution.value.output }),
-          content: execution.value.content,
-          ...(execution.value.metadata === undefined ? {} : { metadata: execution.value.metadata }),
-        },
-      }
-      yield* hooks.trigger("tool", "execute.after", afterEvent)
-      const afterContent = yield* normalizeImages(normalizeContent(afterEvent.result.content, afterEvent.result.output))
-      return {
-        ...(afterEvent.result.output === undefined ? {} : { output: afterEvent.result.output }),
-        content: afterContent,
-        ...(afterEvent.result.metadata === undefined ? {} : { metadata: afterEvent.result.metadata }),
-      }
+      return yield* complete(tool, name, input, context, execution)
     })
 
     // A plugin may rename a call in a Code Mode program, as it may a direct call, to another of the program's tools.
@@ -264,6 +279,69 @@ const layer = Layer.effect(
             cancel: undefined,
           }).pipe(Effect.provideService(CodeModeTool.Parent, outer))
         }).pipe(Effect.scoped),
+    })
+
+    // A durable Code Mode call's phases, run through the same input handling, permission state and plugin hooks as
+    // a direct call. The JSON saved in a suspended script holds the call's input, for its after hook, and the tool's
+    // own data. A plugin may repair the input but may not rename the tool: the call reconnects to the work its own
+    // start began.
+    const saved = Schema.Struct({ input: Schema.Json, data: Schema.Json })
+    const decodeSaved = Schema.decodeUnknownOption(saved)
+    const durableSpec = (tool: Tool.Info) => {
+      const codemode = tool.options?.codemode
+      return typeof codemode === "object" && codemode !== null ? codemode.durable : undefined
+    }
+    const durableRunner = (
+      tools: ReadonlyMap<string, Tool.Info>,
+      reachable: ReadonlyMap<string, Tool.Info>,
+    ): CodeModeTool.Durable => ({
+      start: Effect.fnUntraced(function* (name, tool, input, context) {
+        yield* Effect.annotateCurrentSpan({
+          "gen_ai.tool.name": name,
+          "gen_ai.tool.call.id": context.id,
+          "session.id": context.sessionID,
+          "gen_ai.agent.name": context.agent,
+        })
+        const event = yield* beforeExecute(name, tool, input, context)
+        const selected = event.tool === name ? tool : tools.get(event.tool)
+        if (!selected)
+          return yield* new Tool.Error({ message: `Tool is not available for this request: ${event.tool}` })
+        const spec = durableSpec(selected)
+        if (selected !== tool || spec === undefined)
+          return yield* new Tool.Error({ message: `Tool "${event.tool}" cannot run durably.` })
+        const decoded = yield* decode(tool, event.input, true)
+        const data = yield* Effect.suspend(() =>
+          spec.start(decoded, { ...context, tool: calls(reachable, context) }),
+        ).pipe(Effect.mapError(settleError))
+        return { input: event.input as Schema.Json, data }
+      }),
+      wait: Effect.fnUntraced(function* (name, tool, data, context) {
+        yield* Effect.annotateCurrentSpan({
+          "gen_ai.tool.name": name,
+          "gen_ai.tool.call.id": context.id,
+          "session.id": context.sessionID,
+          "gen_ai.agent.name": context.agent,
+        })
+        const stored = decodeSaved(data)
+        const spec = durableSpec(tool)
+        if (Option.isNone(stored) || spec === undefined)
+          return yield* new Tool.Error({ message: `Tool "${name}" cannot resume its durable call.` })
+        const execution = yield* Effect.suspend(() =>
+          spec.wait(stored.value.data, { ...context, tool: calls(reachable, context) }),
+        ).pipe(
+          Effect.flatMap((result) => settle(tool, result, true)),
+          Effect.mapError(settleError),
+          Effect.map((result) => Result.succeed(result)),
+          Effect.catchTag("Tool.Error", (failure) => Effect.succeed(Result.fail(failure))),
+        )
+        return yield* complete(tool, name, stored.value.input, context, execution)
+      }),
+      cancel: Effect.fnUntraced(function* (name, tool, data) {
+        const stored = decodeSaved(data)
+        const spec = durableSpec(tool)
+        if (Option.isNone(stored) || spec === undefined) return
+        yield* Effect.suspend(() => spec.cancel(stored.value.data)).pipe(Effect.mapError(settleError))
+      }),
     })
 
     type CachedCatalog = {
@@ -392,6 +470,7 @@ const layer = Layer.effect(
                   options?.services,
                   options?.api,
                   options?.agents,
+                  durableRunner(inventory.tools, reachable),
                 )
                 const entry = cached ?? {
                   inventory,
@@ -503,6 +582,7 @@ const layer = Layer.effect(
               }
               return yield* run(tools, tool, name, toolInput, context)
             }),
+          durableRunner(tools, tools),
         )
       }),
     })
