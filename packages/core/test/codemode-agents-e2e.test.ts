@@ -535,7 +535,7 @@ describe("agent.start() worker handles", () => {
       expect(text(child[3]!)).toContain("You ended without calling structured_output")
 
       const workerSession = yield* h.sessions.get(Session.ID.make(parsed.id))
-      expect(workerSession.permissions).toContainEqual({ action: "wait", resource: "*", effect: "allow" })
+      expect(workerSession.permissions).toContainEqual({ action: "structured_output", resource: "*", effect: "allow" })
       expect((yield* h.sessions.messages({ sessionID: h.parent.id })).filter((m) => m.type === "synthetic")).toEqual([])
       const executePart = (yield* h.sessions.context(h.parent.id))
         .flatMap((message) => (message.type === "assistant" ? message.content : []))
