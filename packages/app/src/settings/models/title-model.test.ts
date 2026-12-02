@@ -1,40 +1,65 @@
 import { describe, expect, test } from "bun:test"
-import { createTitleModelOptions } from "./title-model"
+import { createRoot, createSignal } from "solid-js"
+import { createTitleModelSelection, parseTitleModelRef } from "./title-model"
 
-describe("createTitleModelOptions", () => {
-  test("prepends Automatic, sorts by provider popularity then name, and preserves unknown configured models", () => {
-    const catalog = [
-      { id: "zeta", name: "Zeta", provider: { id: "zzz", name: "ZZZ" } },
-      { id: "claude-sonnet-4", name: "Claude Sonnet 4", provider: { id: "anthropic", name: "Anthropic" } },
-      { id: "claude-haiku-5-5", name: "Claude Haiku 5.5", provider: { id: "anthropic", name: "Anthropic" } },
-    ]
+describe("title model selection", () => {
+  test("parses provider/model and optional effort variant", () => {
+    expect(parseTitleModelRef("")).toBeUndefined()
+    expect(parseTitleModelRef("anthropic/claude-haiku-5-5")).toEqual({
+      providerID: "anthropic",
+      modelID: "claude-haiku-5-5",
+    })
+    expect(parseTitleModelRef("openrouter/openai/gpt-5-mini#low")).toEqual({
+      providerID: "openrouter",
+      modelID: "openai/gpt-5-mini",
+      variant: "low",
+    })
+    expect(parseTitleModelRef("anthropic/claude-haiku-5-5#")).toEqual({
+      providerID: "anthropic",
+      modelID: "claude-haiku-5-5",
+    })
+    expect(parseTitleModelRef("not-a-model")).toBeUndefined()
+  })
 
-    expect(
-      createTitleModelOptions({
-        automaticLabel: "Automatic",
-        current: "custom/my-title-model#low",
-        models: catalog,
-      }),
-    ).toEqual([
-      { value: "", label: "Automatic", group: "" },
-      { value: "custom/my-title-model#low", label: "custom/my-title-model#low", group: "" },
-      { value: "anthropic/claude-haiku-5-5", label: "Claude Haiku 5.5", group: "Anthropic" },
-      { value: "anthropic/claude-sonnet-4", label: "Claude Sonnet 4", group: "Anthropic" },
-      { value: "zzz/zeta", label: "Zeta", group: "ZZZ" },
-    ])
+  test("coalesces model and variant selection from DialogSelectModel into a single config write", async () => {
+    const writes: string[] = []
 
-    // A configured model present in the catalog must not be duplicated at the top of the list.
-    expect(
-      createTitleModelOptions({
-        automaticLabel: "Automatic",
-        current: "anthropic/claude-haiku-5-5",
-        models: catalog,
-      }),
-    ).toEqual([
-      { value: "", label: "Automatic", group: "" },
-      { value: "anthropic/claude-haiku-5-5", label: "Claude Haiku 5.5", group: "Anthropic" },
-      { value: "anthropic/claude-sonnet-4", label: "Claude Sonnet 4", group: "Anthropic" },
-      { value: "zzz/zeta", label: "Zeta", group: "ZZZ" },
-    ])
+    await createRoot(async (dispose) => {
+      try {
+        const [current, setCurrent] = createSignal("")
+
+        const selection = createTitleModelSelection(
+          {
+            ready: Object.assign(() => true, { promise: undefined }),
+            listed: () => [],
+            find: () => undefined,
+            favorite: { list: () => [], toggle() {} },
+            setVisibility() {},
+          },
+          {
+            current,
+            select: (value) => {
+              writes.push(value)
+              setCurrent(value)
+            },
+          },
+        )
+
+        selection.set({ providerID: "anthropic", modelID: "claude-haiku-5-5" })
+        selection.variant.set("low")
+        await Promise.resolve()
+
+        expect(writes).toEqual(["anthropic/claude-haiku-5-5#low"])
+        expect(selection.variant.current({ providerID: "anthropic", modelID: "claude-haiku-5-5" })).toBe("low")
+        expect(selection.variant.current({ providerID: "openai", modelID: "gpt-5-mini" })).toBeUndefined()
+
+        selection.set({ providerID: "openai", modelID: "gpt-5-mini" })
+        await Promise.resolve()
+
+        expect(writes).toEqual(["anthropic/claude-haiku-5-5#low", "openai/gpt-5-mini"])
+      } finally {
+        dispose()
+      }
+    })
   })
 })

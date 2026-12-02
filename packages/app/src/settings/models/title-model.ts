@@ -1,6 +1,8 @@
 import type { ConfigEntry } from "@opencode/client/promise"
 import { Predicate } from "effect"
-import { popularProviders } from "@/providers/catalog/providers"
+import { createMemo } from "solid-js"
+import type { useModels } from "@/providers/models/models"
+import type { ModelSelection } from "@/providers/models/selection"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useServerSDK } from "@/runtime/server/client"
 import {
@@ -13,19 +15,10 @@ type ConfigDocument = Extract<ConfigEntry, { type: "document" }>
 
 type ConfigModelValue = NonNullable<NonNullable<ConfigDocument["info"]["agents"]>[string]["model"]>
 
-type TitleModelSourceItem = {
-  readonly id: string
-  readonly name: string
-  readonly provider: {
-    readonly id: string
-    readonly name: string
-  }
-}
-
-type TitleModelOption = {
-  readonly value: string
-  readonly label: string
-  readonly group: string
+type TitleModelRef = {
+  readonly providerID: string
+  readonly modelID: string
+  readonly variant?: string
 }
 
 function formatConfigModelSelection(value: ConfigModelValue | undefined) {
@@ -44,45 +37,28 @@ function extractGlobalTitleModel(entries: readonly ConfigEntry[]) {
   return formatConfigModelSelection(latest)
 }
 
-export function createTitleModelOptions(input: {
-  readonly models: readonly TitleModelSourceItem[]
-  readonly current: string
-  readonly automaticLabel: string
-}) {
-  const sorted = [...input.models].sort((a, b) => {
-    const aIndex = popularProviders.indexOf(a.provider.id)
-    const bIndex = popularProviders.indexOf(b.provider.id)
-    const aPopular = aIndex >= 0
-    const bPopular = bIndex >= 0
+export function parseTitleModelRef(raw: string): TitleModelRef | undefined {
+  const trimmed = raw.trim()
 
-    if (aPopular && !bPopular) return -1
+  if (!trimmed) return undefined
+  const slash = trimmed.indexOf("/")
 
-    if (!aPopular && bPopular) return 1
+  if (slash <= 0) return undefined
+  const providerID = trimmed.slice(0, slash)
+  const rest = trimmed.slice(slash + 1)
+  const hash = rest.indexOf("#")
 
-    if (aPopular && bPopular && aIndex !== bIndex) return aIndex - bIndex
+  if (hash === -1) return rest ? { providerID, modelID: rest } : undefined
+  const modelID = rest.slice(0, hash)
+  const variant = rest.slice(hash + 1)
 
-    const byProvider = a.provider.name.localeCompare(b.provider.name)
+  if (!modelID) return undefined
 
-    if (byProvider !== 0) return byProvider
+  return variant ? { providerID, modelID, variant } : { providerID, modelID }
+}
 
-    return a.name.localeCompare(b.name)
-  })
-
-  const modelOptions = sorted.map(
-    (item): TitleModelOption => ({
-      value: `${item.provider.id}/${item.id}`,
-      label: item.name,
-      group: item.provider.name,
-    }),
-  )
-
-  const hasCurrent = !input.current || modelOptions.some((option) => option.value === input.current)
-
-  return [
-    { value: "", label: input.automaticLabel, group: "" },
-    ...(hasCurrent ? [] : [{ value: input.current, label: input.current, group: "" }]),
-    ...modelOptions,
-  ]
+function formatTitleModelRef(ref: TitleModelRef) {
+  return `${ref.providerID}/${ref.modelID}${ref.variant ? `#${ref.variant}` : ""}`
 }
 
 export function createTitleModelController() {
@@ -116,5 +92,86 @@ export function createTitleModelController() {
   return {
     current: setting.value,
     select: setting.select,
+  }
+}
+
+/**
+ * Adapts the server-backed title model setting to the shared `ModelSelection` contract used by `DialogSelectModel`.
+ * `DialogSelectModel` calls `set` and `variant.set` back-to-back inside one `batch`; coalescing into a microtask
+ * emits a single `PATCH /api/experimental/config` carrying both model and effort level.
+ */
+export function createTitleModelSelection(
+  models: Pick<ReturnType<typeof useModels>, "ready" | "listed" | "find" | "favorite" | "setVisibility">,
+  controller: Pick<ReturnType<typeof createTitleModelController>, "current" | "select">,
+): ModelSelection {
+  const parsed = () => parseTitleModelRef(controller.current())
+
+  const current = createMemo(() => {
+    const ref = parsed()
+
+    return ref ? models.find({ providerID: ref.providerID, modelID: ref.modelID }) : undefined
+  })
+
+  let pending: { providerID: string; modelID: string; variant?: string } | undefined
+  let scheduled = false
+
+  const flush = () => {
+    scheduled = false
+    const next = pending
+    pending = undefined
+
+    if (next) controller.select(formatTitleModelRef(next))
+  }
+
+  const enqueue = (next: { providerID: string; modelID: string; variant?: string }) => {
+    pending = next
+
+    if (scheduled) return
+    scheduled = true
+    queueMicrotask(flush)
+  }
+
+  return {
+    ready: models.ready,
+    key: () => {
+      const ref = parsed()
+
+      return ref ? { providerID: ref.providerID, modelID: ref.modelID } : undefined
+    },
+    current,
+    recent: () => [],
+    favorite: {
+      list: () => models.favorite.list().flatMap((key) => models.find(key) ?? []),
+      toggle: models.favorite.toggle,
+    },
+    list: models.listed,
+    cycle() {},
+    set: (key) => {
+      if (!key) return
+      enqueue({ providerID: key.providerID, modelID: key.modelID })
+    },
+    // Allow picking any connected model for title generation, even ones hidden from the primary coding picker.
+    visible: () => true,
+    setVisibility: models.setVisibility,
+    variant: {
+      configured: () => undefined,
+      current: (key) => {
+        const ref = parsed()
+
+        if (!ref) return undefined
+
+        if (key && (key.providerID !== ref.providerID || key.modelID !== ref.modelID)) return undefined
+
+        return ref.variant
+      },
+      list: () => Object.keys(current()?.variants ?? {}),
+      set: (variant) => {
+        const base = pending ?? parsed()
+
+        if (!base) return
+        enqueue({ providerID: base.providerID, modelID: base.modelID, variant })
+      },
+      cycle() {},
+    },
   }
 }
