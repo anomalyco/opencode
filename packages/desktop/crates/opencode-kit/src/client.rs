@@ -787,7 +787,7 @@ fn event_line(line: &str) -> Option<Incoming> {
         else if ty.starts_with("session.execution.") { data["executionEventID"] = id.into(); }
     }
     // When a request was asked, for the inbox's waiting age.
-    if ty.starts_with("session.execution.") || matches!(ty.as_str(), "session.created" | "permission.asked" | "form.created" | "session.archived") {
+    if ty.starts_with("session.execution.") || matches!(ty.as_str(), "session.created" | "permission.asked" | "form.created" | "session.archived" | "session.unarchived") {
         data["eventCreated"] = v["created"].clone();
     }
     // The location an event is about (a branch change's folder, the location `location.shutdown`

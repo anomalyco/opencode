@@ -170,7 +170,13 @@ fn collect_items(s: &App) -> (Vec<BrowseItem>, usize) {
                     directory: project.directory.clone(),
                 }),
             ];
-            for (id, title) in sessions.iter().filter(|(_, title)| title.to_lowercase().contains(&query)) {
+            let on_active = server == runtime::active(s);
+            let is_archived = |id: &str| {
+                on_active
+                    && (s.session(id).is_some_and(|i| i.archived.is_some())
+                        || s.inbox_archived().iter().any(|a| a.id == id))
+            };
+            for (id, title) in sessions.iter().filter(|(id, title)| !is_archived(id) && title.to_lowercase().contains(&query)) {
                 items.push(BrowseItem::Row(BrowseRow::Session {
                     key: format!("browse-{id}"),
                     label: title.clone(),

@@ -313,7 +313,7 @@ impl App {
         let gone_key = crate::tabs::session_uid(&here, id);
         let archive_current = self.nav_current().as_deref() == Some(gone_key.as_str());
         let Some(info) = self.sessions.iter_mut().find(|s| s.id == id) else { return };
-        info.archived = Some(now);
+        info.archived = Some(info.archived.unwrap_or(now));
         let info = info.clone();
         self.inbox_file(info);
         let tab = self.tabs.iter().find(|t| t.is(&here, id) && !t.is_draft()).map(crate::tabs::Tab::uid);
@@ -357,9 +357,9 @@ impl App {
         }
     }
 
-    /// An archived session goes on the archived list, first: the session list drops it at its
-    /// next read, and the inbox keeps listing it (`inbox-model.ts` `move`).
+    /// Moves an archived root session to the front of the archived list (`inbox-archive.ts`, `opencode#67546`).
     pub(crate) fn inbox_file(&mut self, info: SessionInfo) {
+        if info.parent.is_some() { return; }
         let here = crate::servers::runtime::active(self).clone();
         self.hide_home_project_sessions(&here, std::slice::from_ref(&info.id));
         let filed = &mut self.sidebar_inbox.archives.entry(here).or_default().list;
@@ -385,7 +385,7 @@ impl App {
         let filed = self.sidebar_inbox.archives.get_mut(&here).and_then(|a| a.list.iter().position(|a| a.id == id).map(|at| a.list.remove(at)));
         match self.sessions.iter_mut().find(|s| s.id == id) {
             Some(info) => info.archived = None,
-            None => self.sessions.extend(filed.map(|info| SessionInfo { archived: None, ..info })),
+            None => if let Some(info) = filed { self.sessions.insert(0, SessionInfo { archived: None, ..info }); },
         }
         self.invalidate_home_project_sessions(&here);
     }

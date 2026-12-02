@@ -772,15 +772,15 @@ impl App {
         true
     }
 
-    /// Archives and metadata changed from other clients.
+    /// Archives and metadata changed from other clients (`inbox-archive.ts`, `opencode#67546`).
     fn apply_archive(&mut self, ty: &str, data: &Value, sid: &str) -> bool {
         if !matches!(ty, "session.archived" | "session.unarchived" | "session.metadata.updated") {
             return false;
         }
-        if ty == "session.unarchived" && self.session(sid).is_none() {
-            // Archived before this window read its sessions: it comes back from the inbox's archived list.
+        if ty == "session.unarchived" {
             self.unarchive_session_locally(sid);
-            return self.session(sid).is_some();
+            if self.session(sid).is_none() { self.fetch_info(sid); return false; }
+            return true;
         }
         let Some(i) = self.sessions.iter_mut().find(|i| i.id == sid) else { return false };
         match ty {
@@ -789,7 +789,6 @@ impl App {
                 let info = i.clone();
                 self.inbox_file(info);
             }
-            "session.unarchived" => i.archived = None,
             "session.metadata.updated" => i.metadata = data["metadata"].clone(),
             _ => return false,
         }
