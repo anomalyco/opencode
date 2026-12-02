@@ -350,44 +350,68 @@ export const make = Effect.gen(function* () {
 })
 
 const FAKE_NOTICE = /^ {0,3}<background-result/
-const FENCE = /^ {0,3}(```|~~~)/
+// CommonMark fences: a backtick opener's info string has no backticks, and only a bare run of the same character, at
+// least as long, closes it.
+const FENCE_OPEN = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/
+const FENCE_CLOSE = /^ {0,3}(`{3,}|~{3,})[ \t\r]*$/
 const FAKE_NOTICE_STOP = StreamEvent.finish({ reason: "stop" })
 
 /**
  * Models sometimes imitate the harness's `<background-result>` notices and carry on as if a job had finished. Cut the
  * text where such a line starts outside a code fence and end the step, so the model waits for the real notice.
+ * The provider stream stops there rather than running to its end, so this step records no provider usage.
  */
 const stopAtFakeNotice = <E, R>(stream: Stream.Stream<StreamEvent, E, R>) =>
   stream.pipe(
     Stream.mapAccum(
-      (): Scan => ({ text: "", line: 0, fenced: false }),
-      (state, event: StreamEvent): readonly [Scan, ReadonlyArray<StreamEvent>] => {
-        if (event.type === "text-start") return [{ text: "", line: 0, fenced: false }, [event]]
-        if (event.type !== "text-delta" && (event.type !== "text-end" || event.text === undefined))
-          return [state, [event]]
-        const scan =
+      (): Scan => ({ done: [], line: "" }),
+      (scan, event: StreamEvent): readonly [Scan, ReadonlyArray<StreamEvent>] => {
+        if (event.type === "text-start") return [{ done: [], line: "" }, [event]]
+        const kept =
           event.type === "text-delta"
-            ? findFakeNotice(state.text + event.text, state.line, state.fenced)
-            : findFakeNotice(event.text ?? "", 0, false)
-        if (scan.cut === undefined) return [scan, [event]]
+            ? feed(scan, event.text)
+            : event.type === "text-end" && event.text !== undefined
+              ? feed({ done: [], line: "" }, event.text)
+              : undefined
+        if (kept === undefined || (event.type !== "text-delta" && event.type !== "text-end")) return [scan, [event]]
         return [
           scan,
-          [StreamEvent.textEnd({ id: event.id, text: scan.text.slice(0, scan.cut).trimEnd() }), FAKE_NOTICE_STOP],
+          [
+            StreamEvent.textEnd({
+              id: event.id,
+              text: kept.trimEnd(),
+              providerMetadata: event.type === "text-end" ? event.providerMetadata : undefined,
+            }),
+            FAKE_NOTICE_STOP,
+          ],
         ]
       },
     ),
     Stream.takeUntil((event) => event === FAKE_NOTICE_STOP),
   )
 
-type Scan = { readonly text: string; readonly line: number; readonly fenced: boolean; readonly cut?: number }
+/** The complete lines of a text part so far, the line still streaming, and the fence they are inside. */
+type Scan = { readonly done: string[]; line: string; fence?: string }
 
-/** Scans the lines of `text` from `line`, the start of the first one not yet known to be complete. */
-const findFakeNotice = (text: string, line: number, fenced: boolean): Scan => {
-  const end = text.indexOf("\n", line)
-  const current = text.slice(line, end === -1 ? undefined : end)
-  if (!fenced && FAKE_NOTICE.test(current)) return { text, line, fenced, cut: line }
-  if (end === -1) return { text, line, fenced }
-  return findFakeNotice(text, end + 1, FENCE.test(current) ? !fenced : fenced)
+/** Adds `chunk` to `scan`, returning the text before a fake notice once one starts. */
+const feed = (scan: Scan, chunk: string) => {
+  const lines = (scan.line + chunk).split("\n")
+  for (const [index, line] of lines.entries()) {
+    if (scan.fence === undefined && FAKE_NOTICE.test(line)) return [...scan.done, ...lines.slice(0, index)].join("\n")
+    if (index === lines.length - 1) {
+      scan.line = line
+      return undefined
+    }
+    scan.fence = nextFence(scan.fence, line)
+    scan.done.push(line)
+  }
+  return undefined
+}
+
+const nextFence = (fence: string | undefined, line: string) => {
+  if (fence === undefined) return FENCE_OPEN.exec(line)?.[1]
+  const close = FENCE_CLOSE.exec(line)?.[1]
+  return close?.[0] === fence[0] && close.length >= fence.length ? undefined : fence
 }
 
 const isInterruptedStream = (failure: AIError) => {

@@ -261,7 +261,7 @@ it.effect("ends the step where the model writes its own background result", () =
         cost: [],
       },
     )
-    const kept = "Waiting on CI. A quoted notice:\n```\n<background-result>done</background-result>\n```"
+    const kept = "Waiting on CI. A quoted notice:\n````md\n```\n<background-result>done</background-result>\n```\n````"
     // The stream never ends on its own, so the step only finishes if the guard stops it.
     yield* llm.push(
       TestLLM.hangAfter(
