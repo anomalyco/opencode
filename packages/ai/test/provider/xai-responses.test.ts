@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer, Stream } from "effect"
-import { ai, LLMEvent, Message } from "../../src/effect.js"
+import { ai, StreamEvent, Message } from "../../src/effect.js"
 import { XAI } from "../../src/providers.js"
 import { OpenResponses } from "../../src/protocols/open-responses.js"
 import { OpenAIResponses } from "../../src/protocols/openai-responses.js"
@@ -313,14 +313,14 @@ describe("xAI Responses route", () => {
         ),
       )
 
-      expect(response.events.find(LLMEvent.is.toolCall)).toMatchObject({
+      expect(response.events.find(StreamEvent.is.toolCall)).toMatchObject({
         id: "x_search_1",
         name: "x_search",
         input: { query: "news" },
         providerExecuted: true,
         providerMetadata: { xai: { itemId: "x_search_1" } },
       })
-      expect(response.events.find(LLMEvent.is.toolResult)).toMatchObject({
+      expect(response.events.find(StreamEvent.is.toolResult)).toMatchObject({
         result: { type: "json", value: item },
         providerMetadata: { xai: { itemId: "x_search_1" } },
       })

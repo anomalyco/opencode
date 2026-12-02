@@ -1,6 +1,6 @@
 import { expect } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
-import { ai, CacheHint, LLMClient, LLMEvent, Message } from "../../src/effect.js"
+import { ai, CacheHint, LLMClient, StreamEvent, Message } from "../../src/effect.js"
 import { VercelAIGateway } from "../../src/providers/vercel-ai-gateway.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
@@ -169,7 +169,7 @@ it.effect("Gateway Messages preserves signatures and billing metadata through to
         ),
       ),
     )
-    expect(response.events.find(LLMEvent.is.finish)?.providerMetadata?.gateway).toMatchObject({
+    expect(response.events.find(StreamEvent.is.finish)?.providerMetadata?.gateway).toMatchObject({
       cost: "0.001",
       routing: { finalProvider: "bedrock" },
     })

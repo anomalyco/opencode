@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { LanguageModel, LLMClient, LLMEvent } from "@opencode/ai/effect"
+import { LanguageModel, LLMClient, StreamEvent } from "@opencode/ai/effect"
 import { OpenAIChat } from "@opencode/ai/protocols"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
@@ -45,7 +45,7 @@ const it = testEffect(
       [
         llmClient.replace(
           Layer.mock(LLMClient.Service)({
-            stream: () => Stream.make(LLMEvent.textDelta({ id: "summary", text: "## Objective\n- summary" })),
+            stream: () => Stream.make(StreamEvent.textDelta({ id: "summary", text: "## Objective\n- summary" })),
           }),
         ),
         Config.node.replace(config),

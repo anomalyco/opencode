@@ -1,6 +1,6 @@
 import { expect } from "bun:test"
 import { Effect, Schema } from "effect"
-import { ai, LLMEvent, Message, ToolDefinition } from "../../src/effect.js"
+import { ai, StreamEvent, Message, ToolDefinition } from "../../src/effect.js"
 import { Venice } from "../../src/providers.js"
 import { LLMClient } from "../../src/route.js"
 import { compileRequest } from "../../src/route/client.js"
@@ -52,7 +52,7 @@ for (const item of [
         const first = yield* generateResponse(request)
         expect(first.toolCalls).toMatchObject([{ name: "lookup_rate", input: { code: "ZEBRA" } }])
         expect(first.finish.reason).toBe("tool-calls")
-        expect(first.events.filter(LLMEvent.is.finish)).toHaveLength(1)
+        expect(first.events.filter(StreamEvent.is.finish)).toHaveLength(1)
         const continuation = {
           ...request,
           toolChoice: { type: "none" },

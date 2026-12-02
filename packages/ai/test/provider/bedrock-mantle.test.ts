@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { ai, LLMEvent, Message, ToolDefinition } from "../../src/effect.js"
+import { ai, StreamEvent, Message, ToolDefinition } from "../../src/effect.js"
 import { AmazonBedrockMantle } from "../../src/providers.js"
 import { OpenResponses } from "../../src/protocols/open-responses.js"
 import { compileRequest, LLMClient } from "../../src/route/client.js"
@@ -296,7 +296,7 @@ describe("Amazon Bedrock Mantle Messages recorded", () => {
         expect(first.finish.reason).toBe("tool-calls")
         expect(first.toolCalls).toMatchObject([{ name: "get_weather", input: { city: "Paris" } }])
         expect(first.reasoning.length).toBeGreaterThan(0)
-        expect(first.events.some(LLMEvent.is.toolInputDelta)).toBe(true)
+        expect(first.events.some(StreamEvent.is.toolInputDelta)).toBe(true)
         const reasoningPart = first.message.content.find((part) => part.type === "reasoning")
         const signature = (reasoningPart?.providerMetadata?.mantle as { readonly signature?: unknown } | undefined)
           ?.signature

@@ -1,7 +1,7 @@
 export * as SessionTitle from "./title.js"
 
 import { isDeepStrictEqual } from "node:util"
-import { LLMClient, LLMEvent, Message, SystemPart } from "@opencode/ai/effect"
+import { LLMClient, StreamEvent, Message, SystemPart } from "@opencode/ai/effect"
 import type { Agent } from "@opencode/schema/agent"
 import { Context, Data, DateTime, Effect, Layer, Stream } from "effect"
 import { Database } from "../database/database.js"
@@ -88,13 +88,13 @@ export const layer = Layer.effect(
       yield* llm.stream(prepared.request, prepared.options).pipe(
         Stream.runForEach((event) => {
           // Responses can classify a text block only when it ends; filter after the stream completes.
-          if (LLMEvent.is.textStart(event) || LLMEvent.is.textDelta(event) || LLMEvent.is.textEnd(event)) {
+          if (StreamEvent.is.textStart(event) || StreamEvent.is.textDelta(event) || StreamEvent.is.textEnd(event)) {
             const phase = event.providerMetadata?.[metadataKey]?.phase
             if (phase === "commentary") commentary.add(event.id)
             if (phase === "final_answer" || phase === null) commentary.delete(event.id)
           }
-          if (LLMEvent.is.textDelta(event)) chunks.push({ id: event.id, text: event.text })
-          if (LLMEvent.is.finish(event)) {
+          if (StreamEvent.is.textDelta(event)) chunks.push({ id: event.id, text: event.text })
+          if (StreamEvent.is.finish(event)) {
             const step = SessionUsage.record(event.usage, input.model.cost)
             usage = usage ? SessionUsage.add(usage, step) : step
           }

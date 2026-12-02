@@ -3,7 +3,7 @@ import {
   AIError,
   AssistantMessage,
   LLMClient,
-  LLMEvent,
+  StreamEvent,
   LanguageModel,
   Message,
   SystemPart,
@@ -447,8 +447,8 @@ it.effect("regenerates a failed partial answer without mutating Session history"
         new AIError({
           reason: new TransportError({ message: "Disconnected", transport: "http", operation: "read" }),
         }),
-        LLMEvent.textStart({ id: "failed" }),
-        LLMEvent.textDelta({ id: "failed", text: "Discard this" }),
+        StreamEvent.textStart({ id: "failed" }),
+        StreamEvent.textDelta({ id: "failed", text: "Discard this" }),
       ),
       TestLLM.text("Fresh answer", "success"),
     )

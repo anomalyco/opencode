@@ -1,6 +1,6 @@
 import { expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, LLMEvent, Media, Message, ToolDefinition } from "../../src/effect.js"
+import { ai, StreamEvent, Media, Message, ToolDefinition } from "../../src/effect.js"
 import { Moonshot } from "../../src/providers.js"
 import { LLMClient } from "../../src/route.js"
 import { recordedTests } from "../recorded-test.js"
@@ -96,7 +96,7 @@ for (const api of ["chat", "messages", "responses"] as const) {
         )
         expect(response.text.toLowerCase()).toContain("jiggling restroom prison")
         expect(response.finish?.reason).toBe("stop")
-        expect(response.events.filter(LLMEvent.is.finish)).toHaveLength(1)
+        expect(response.events.filter(StreamEvent.is.finish)).toHaveLength(1)
       }),
     120_000,
   )

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Layer, Schema, Stream } from "effect"
-import { ai, LanguageModel, LLMEvent, ProviderInternalError, tool, Message } from "../src/effect.js"
+import { ai, LanguageModel, StreamEvent, ProviderInternalError, tool, Message } from "../src/effect.js"
 import { AI, AIError } from "../src/index.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
 import { OpenAI } from "../src/providers.js"
@@ -16,10 +16,10 @@ const overloaded = new AIError({ reason: new ProviderInternalError({ message: "O
 
 const textThenFail = TestLLM.failAfter(
   overloaded,
-  LLMEvent.stepStart({ index: 0 }),
-  LLMEvent.textStart({ id: "text-0" }),
-  LLMEvent.textDelta({ id: "text-0", text: "Partial answer" }),
-  LLMEvent.stepFinish({
+  StreamEvent.stepStart({ index: 0 }),
+  StreamEvent.textStart({ id: "text-0" }),
+  StreamEvent.textDelta({ id: "text-0", text: "Partial answer" }),
+  StreamEvent.stepFinish({
     index: 0,
     reason: "stop",
     usage: { inputTokens: 5, nonCachedInputTokens: 5, outputTokens: 2 },
@@ -45,7 +45,7 @@ describe("AIError.partial", () => {
   it.effect("generate keeps the same error when the failure comes before any output", () =>
     Effect.gen(function* () {
       const client = yield* TestLLM.Test
-      yield* client.push(TestLLM.failAfter(overloaded, LLMEvent.stepStart({ index: 0 })))
+      yield* client.push(TestLLM.failAfter(overloaded, StreamEvent.stepStart({ index: 0 })))
 
       expect(yield* ai.generate({ model, prompt: "Hello" }).pipe(Effect.flip)).toBe(overloaded)
     }),
@@ -57,8 +57,8 @@ describe("AIError.partial", () => {
       yield* client.push(
         TestLLM.complete(
           { reason: "length" },
-          LLMEvent.textStart({ id: "text-0" }),
-          LLMEvent.textDelta({ id: "text-0", text: "Thinking about the answer" }),
+          StreamEvent.textStart({ id: "text-0" }),
+          StreamEvent.textDelta({ id: "text-0", text: "Thinking about the answer" }),
         ),
       )
 

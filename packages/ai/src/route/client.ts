@@ -24,7 +24,7 @@ import {
   ResponseFold,
   LanguageModel,
   Message,
-  LLMEvent,
+  StreamEvent,
   InvalidProviderOutputError,
   ProviderConfigurationError,
   ProviderID,
@@ -89,7 +89,7 @@ export interface Route<
     request: LLMRequest,
     runtime: TransportRuntime,
     options?: StreamOptions,
-  ) => Stream.Stream<LLMEvent, AIError>
+  ) => Stream.Stream<StreamEvent, AIError>
 }
 
 // Route registries intentionally erase body generics after construction.
@@ -148,7 +148,7 @@ export interface StreamOptions {
 }
 
 export interface StreamMethod {
-  (request: LLMRequest, options?: StreamOptions): Stream.Stream<LLMEvent, AIError>
+  (request: LLMRequest, options?: StreamOptions): Stream.Stream<StreamEvent, AIError>
 }
 
 export interface GenerateMethod {
@@ -316,17 +316,17 @@ const incompleteStreamError = (route: string) =>
     }),
   })
 
-const requireTerminalEvent = (route: string) => (events: Stream.Stream<LLMEvent, AIError>) =>
+const requireTerminalEvent = (route: string) => (events: Stream.Stream<StreamEvent, AIError>) =>
   Stream.suspend(() => {
     let terminal = false
     return events.pipe(
       Stream.mapEffect((event) => {
         // Raw events carry provider frames that may trail the terminal event.
-        if (terminal && !LLMEvent.is.raw(event))
+        if (terminal && !StreamEvent.is.raw(event))
           return Effect.fail(
             ProviderShared.eventError(route, `Provider emitted ${event.type} after the terminal event`),
           )
-        if (LLMEvent.is.finish(event)) terminal = true
+        if (StreamEvent.is.finish(event)) terminal = true
         return Effect.succeed(event)
       }),
       Stream.onEnd(Effect.suspend(() => (terminal ? Effect.void : Effect.fail(incompleteStreamError(route))))),
@@ -454,7 +454,7 @@ function makeFromTransport<Body, Prepared, Frame, Event, State>(
                       Effect.map(([next, output]) => {
                         state = next
                         return request.includeRaw && isProviderFrame(frame)
-                          ? [LLMEvent.raw({ data: execution.raw?.(frame) ?? rawFrame(frame) }), ...output]
+                          ? [StreamEvent.raw({ data: execution.raw?.(frame) ?? rawFrame(frame) }), ...output]
                           : output
                       }),
                       Effect.mapError(frameError(frame, event)),
@@ -652,7 +652,7 @@ export const generateWith = (stream: Interface["stream"]) =>
     )
   })
 
-export function stream(request: LLMRequest, options?: StreamOptions): Stream.Stream<LLMEvent, AIError, Service> {
+export function stream(request: LLMRequest, options?: StreamOptions): Stream.Stream<StreamEvent, AIError, Service> {
   return Stream.unwrap(
     Effect.gen(function* () {
       return (yield* Service).stream(request, options)

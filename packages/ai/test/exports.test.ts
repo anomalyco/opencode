@@ -1,6 +1,16 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Layer } from "effect"
-import { ai, AI, AIError, Generation, LanguageModel, LLMClient, LLMEvent, Media, RawEvent } from "@opencode/ai/effect"
+import {
+  ai,
+  AI,
+  AIError,
+  Generation,
+  LanguageModel,
+  LLMClient,
+  StreamEvent,
+  Media,
+  RawEvent,
+} from "@opencode/ai/effect"
 import { Speech, SpeechEvent } from "@opencode/ai/experimental"
 import { Route, Protocol, RequestExecutor, WebSocketTransport } from "@opencode/ai/route"
 import {
@@ -82,10 +92,10 @@ describe("public exports", () => {
 
   test("both entry points export the raw event type", async () => {
     const promise = await import("@opencode/ai")
-    const event: RawEvent = LLMEvent.raw({ data: { type: "ping" } })
+    const event: RawEvent = StreamEvent.raw({ data: { type: "ping" } })
     const promiseEvent: InstanceType<typeof promise.RawEvent> = event
     expect(RawEvent).toBe(promise.RawEvent)
-    expect(LLMEvent.is.raw(promiseEvent)).toBe(true)
+    expect(StreamEvent.is.raw(promiseEvent)).toBe(true)
   })
 
   test("AI.layerWith shares one executor across every client", async () => {

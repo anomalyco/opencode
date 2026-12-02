@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect, Schema } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { ai, LLMEvent, Media, Message, ToolCallPart, ToolDefinition, MediaPart } from "../../src/effect.js"
+import { ai, StreamEvent, Media, Message, ToolCallPart, ToolDefinition, MediaPart } from "../../src/effect.js"
 import { Auth, LLMClient } from "../../src/route.js"
 import { compileRequest } from "../../src/route/client.js"
 import * as OpenAICompatibleChat from "../../src/protocols/openai-compatible-chat.js"
@@ -730,9 +730,9 @@ describe("OpenAI-compatible Chat route", () => {
       expect(response.usage).toMatchObject({ inputTokens: 11, outputTokens: 7 })
       expect(response.toolCalls).toMatchObject([{ id: "call_1", name: "lookup", input: {} }])
       expect(response.toolCalls).toHaveLength(1)
-      expect(response.events.filter(LLMEvent.is.reasoningEnd)).toHaveLength(1)
-      expect(response.events.findIndex(LLMEvent.is.reasoningEnd)).toBeLessThan(
-        response.events.findIndex(LLMEvent.is.toolCall),
+      expect(response.events.filter(StreamEvent.is.reasoningEnd)).toHaveLength(1)
+      expect(response.events.findIndex(StreamEvent.is.reasoningEnd)).toBeLessThan(
+        response.events.findIndex(StreamEvent.is.toolCall),
       )
       const replay = yield* compileRequest(ai.request({ model, messages: [response.message] }))
       expect(replay.body.messages[0]).toMatchObject({
@@ -767,7 +767,7 @@ describe("OpenAI-compatible Chat route", () => {
       )
 
       expect(response.reasoning).toBe("Read the readme first. Then the manifest.")
-      expect(response.events.filter(LLMEvent.is.reasoningEnd)).toMatchObject([
+      expect(response.events.filter(StreamEvent.is.reasoningEnd)).toMatchObject([
         {
           providerMetadata: {
             "github-copilot": { reasoningField: "reasoning_text", reasoningOpaque: "opaque-second" },
@@ -800,7 +800,7 @@ describe("OpenAI-compatible Chat route", () => {
       )
 
       expect(response.reasoning).toBe("")
-      expect(response.events.filter(LLMEvent.is.reasoningEnd)).toMatchObject([
+      expect(response.events.filter(StreamEvent.is.reasoningEnd)).toMatchObject([
         { providerMetadata: { "github-copilot": { reasoningOpaque: "opaque-only" } } },
       ])
       const replay = yield* compileRequest(ai.request({ model: copilot, messages: [response.message] }))

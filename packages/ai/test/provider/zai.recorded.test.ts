@@ -1,6 +1,6 @@
 import { expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, LLMEvent, Message, ToolDefinition } from "../../src/effect.js"
+import { ai, StreamEvent, Message, ToolDefinition } from "../../src/effect.js"
 import { type LLMResponse } from "../../src/schema/index.js"
 import { ZAI } from "../../src/providers.js"
 import { compileRequest } from "../../src/route/client.js"
@@ -63,7 +63,7 @@ recorded.effect.with(
       expect(first.toolCalls).toMatchObject([{ name: "get_weather", input: { city: "Paris" } }])
       expect(first.finish.reason).toBe("tool-calls")
       expect(first.reasoning.length).toBeGreaterThan(0)
-      expect(first.events.some(LLMEvent.is.toolInputDelta)).toBe(true)
+      expect(first.events.some(StreamEvent.is.toolInputDelta)).toBe(true)
       expectUsage(first)
       const continuation = {
         ...request,
@@ -112,5 +112,5 @@ recorded.effect.with(
 function expectUsage(response: LLMResponse) {
   expect(response.usage?.inputTokens).toBeGreaterThan(0)
   expect(response.usage?.outputTokens).toBeGreaterThan(0)
-  expect(response.events.filter(LLMEvent.is.finish)).toHaveLength(1)
+  expect(response.events.filter(StreamEvent.is.finish)).toHaveLength(1)
 }

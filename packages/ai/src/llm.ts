@@ -16,7 +16,7 @@ import {
   InvalidRequestError,
   mergeGeneration,
   AIError,
-  LLMEvent,
+  StreamEvent,
   AssistantMessage,
   type LLMResponse,
   type TextResponse,
@@ -105,10 +105,10 @@ export type OutputType<S extends OutputSchema> = S extends Schema.Top ? Schema.S
 export type ObjectResponse<T> = TextResponse & { readonly object: T }
 
 /** Stream events for a request with `schema`: the `finish` event carries the decoded `object`. */
-export type ObjectEvent<T> = Exclude<LLMEvent, Finish> | (Finish & { readonly object: T })
+export type ObjectEvent<T> = Exclude<StreamEvent, Finish> | (Finish & { readonly object: T })
 
 /** Loop events for a request with `schema`: the loop's `finish` event carries the decoded `object`. */
-export type LoopObjectEvent<T> = Exclude<LLMEvent, Finish> | (Finish & { readonly object?: T })
+export type LoopObjectEvent<T> = Exclude<StreamEvent, Finish> | (Finish & { readonly object?: T })
 
 /**
  * Run one model call and return its assistant `message`, `usage` and `finish`. With `schema`, the model must answer
@@ -183,7 +183,7 @@ export function stream<
   const Model extends LanguageModel,
   Tools extends RequestTools = RequestTools,
   const Choice extends ToolChoice.Input = ToolChoice.Input,
->(input: LLMRequestInput<Model, Tools, Choice>, options?: StreamOptions): Stream.Stream<LLMEvent, AIError, Service>
+>(input: LLMRequestInput<Model, Tools, Choice>, options?: StreamOptions): Stream.Stream<StreamEvent, AIError, Service>
 export function stream(input: Input, options?: StreamOptions) {
   return Stream.unwrap(
     prepare(input).pipe(
@@ -230,7 +230,7 @@ export function loop<
   const Model extends LanguageModel,
   Tools extends ReadonlyArray<ExecutableTool> = ReadonlyArray<ExecutableTool>,
   const Choice extends ToolChoice.Input = ToolChoice.Input,
->(input: LLMLoopInput<Model, Tools, Choice>, options?: StreamOptions): Stream.Stream<LLMEvent, AIError, Service>
+>(input: LLMLoopInput<Model, Tools, Choice>, options?: StreamOptions): Stream.Stream<StreamEvent, AIError, Service>
 export function loop(input: LLMLoopInput & { readonly schema?: OutputSchema }, options?: StreamOptions) {
   const { tools, until, ...rest } = input
   return Stream.unwrap(
@@ -280,8 +280,8 @@ const stepStream = (
   request: LLMRequest,
   index: number | undefined,
   options: StreamOptions | undefined,
-  after: (step: Step) => Stream.Stream<LLMEvent, AIError, Service>,
-): Stream.Stream<LLMEvent, AIError, Service> =>
+  after: (step: Step) => Stream.Stream<StreamEvent, AIError, Service>,
+): Stream.Stream<StreamEvent, AIError, Service> =>
   Stream.suspend(() => {
     let state = ResponseFold.empty()
     let finish: Finish | undefined
@@ -297,7 +297,7 @@ const stepStream = (
       Stream.mapArray((events) => {
         if (index === undefined || started) return events
         started = true
-        return [LLMEvent.stepStart({ index }), ...events]
+        return [StreamEvent.stepStart({ index }), ...events]
       }),
       Stream.mapError((error) => withPartial(error, ResponseFold.partial(state))),
       Stream.concat(
@@ -306,14 +306,14 @@ const stepStream = (
           if (!response || !finish) return Stream.empty
           const next = after({ response, finish })
           if (index === undefined) return next
-          const stepFinish = LLMEvent.stepFinish({
+          const stepFinish = StreamEvent.stepFinish({
             ...ResponseFold.finish(finish),
             index,
             usage: finish.usage,
             providerMetadata: finish.providerMetadata,
           })
           return Stream.concat(
-            Stream.fromIterable(started ? [stepFinish] : [LLMEvent.stepStart({ index }), stepFinish]),
+            Stream.fromIterable(started ? [stepFinish] : [StreamEvent.stepStart({ index }), stepFinish]),
             next,
           )
         }),
@@ -326,7 +326,7 @@ const finishStep = (
   step: Step,
   usage: Usage | undefined,
   output: Tool | undefined,
-): Effect.Effect<LLMEvent, AIError> => {
+): Effect.Effect<StreamEvent, AIError> => {
   const event: Finish = { ...step.finish, usage, message: step.response.message }
   if (output === undefined) return Effect.succeed(event)
   return decodeObject(output, stepResult(step.response)).pipe(
@@ -346,7 +346,7 @@ const driveLoop = (
   request: LLMRequest,
   steps: ReadonlyArray<TextResponse>,
   usage: Usage | undefined,
-): Stream.Stream<LLMEvent, AIError, Service> =>
+): Stream.Stream<StreamEvent, AIError, Service> =>
   stepStream(request, steps.length, context.options, (step) => {
     const total = addUsage(usage, step.response.usage)
     const calls = pendingCalls(step.response, context.output && OBJECT_TOOL)

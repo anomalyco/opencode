@@ -6,7 +6,7 @@ import {
   type FinishReason,
   type LanguageModel,
   type LLM,
-  LLMEvent,
+  StreamEvent,
   type LLMRequest,
   Media,
   Message,
@@ -86,22 +86,22 @@ const restroomImage = () =>
 export const runWeatherToolLoop = (request: LLMRequest) =>
   ai.loop({ ...request, tools: [weatherRuntimeTool] }).pipe(Stream.runCollect)
 
-export const expectFinish = (events: ReadonlyArray<LLMEvent>, reason: FinishReason) =>
+export const expectFinish = (events: ReadonlyArray<StreamEvent>, reason: FinishReason) =>
   expect(events.at(-1)).toMatchObject({ type: "finish", reason: reason })
 
-export const expectWeatherToolLoop = (events: ReadonlyArray<LLMEvent>) => {
-  const finishes = events.filter(LLMEvent.is.finish)
+export const expectWeatherToolLoop = (events: ReadonlyArray<StreamEvent>) => {
+  const finishes = events.filter(StreamEvent.is.finish)
   expect(finishes).toHaveLength(1)
   expect(finishes[0]?.reason).toBe("stop")
 
-  const stepFinishes = events.filter(LLMEvent.is.stepFinish)
+  const stepFinishes = events.filter(StreamEvent.is.stepFinish)
   expect(stepFinishes.map((event) => event.reason)).toEqual(["tool-calls", "stop"])
 
-  const toolCalls = events.filter(LLMEvent.is.toolCall)
+  const toolCalls = events.filter(StreamEvent.is.toolCall)
   expect(toolCalls).toHaveLength(1)
   expect(toolCalls[0]).toMatchObject({ type: "tool-call", name: weatherToolName, input: { city: "Paris" } })
 
-  const toolResults = events.filter(LLMEvent.is.toolResult)
+  const toolResults = events.filter(StreamEvent.is.toolResult)
   expect(toolResults).toHaveLength(1)
   expect(toolResults[0]).toMatchObject({
     type: "tool-result",
@@ -114,7 +114,7 @@ export const expectWeatherToolLoop = (events: ReadonlyArray<LLMEvent>) => {
   expect(output.trim().length).toBeGreaterThan(0)
 }
 
-export const expectGoldenWeatherToolLoop = (events: ReadonlyArray<LLMEvent>) => {
+export const expectGoldenWeatherToolLoop = (events: ReadonlyArray<StreamEvent>) => {
   expectWeatherToolLoop(events)
   expect(LLMResponse.text({ events }).trim()).toMatch(/^Paris is sunny\.?$/)
 }
@@ -208,8 +208,8 @@ const assistantMessageFromResponse = (response: LLMResponse, step: AssistantStep
   const content: Array<AssistantMessage["content"][number]> = []
   if (step.reasoning === "openai-encrypted") {
     const reasoning = response.events.find(
-      (event): event is Extract<LLMEvent, { readonly type: "reasoning-end" }> =>
-        LLMEvent.is.reasoningEnd(event) && typeof event.providerMetadata?.openai?.itemId === "string",
+      (event): event is Extract<StreamEvent, { readonly type: "reasoning-end" }> =>
+        StreamEvent.is.reasoningEnd(event) && typeof event.providerMetadata?.openai?.itemId === "string",
     )
     if (!reasoning) throw new Error("OpenAI Responses did not return reasoning metadata")
     expect(reasoning.providerMetadata?.openai?.reasoningEncryptedContent).toEqual(expect.any(String))
@@ -415,7 +415,7 @@ const pushText = (summary: Array<Record<string, unknown>>, type: "text" | "reaso
   summary.push({ type, value })
 }
 
-export const eventSummary = (events: ReadonlyArray<LLMEvent>) => {
+export const eventSummary = (events: ReadonlyArray<StreamEvent>) => {
   const summary: Array<Record<string, unknown>> = []
   for (const event of events) {
     if (event.type === "text-delta") {

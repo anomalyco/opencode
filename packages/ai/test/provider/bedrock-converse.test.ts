@@ -8,7 +8,7 @@ import {
   ai,
   CacheHint,
   type LanguageModel,
-  LLMEvent,
+  StreamEvent,
   Media,
   Message,
   tool,
@@ -917,7 +917,7 @@ describe("Bedrock Converse route", () => {
   it.effect("fails malformed output stop reasons", () =>
     Effect.gen(function* () {
       for (const reason of ["malformed_model_output", "malformed_tool_use"] as const) {
-        const events = yield* Ref.make<ReadonlyArray<LLMEvent>>([])
+        const events = yield* Ref.make<ReadonlyArray<StreamEvent>>([])
         const error = yield* LLMClient.stream(baseRequest).pipe(
           Stream.tap((event) => Ref.update(events, (current) => [...current, event])),
           Stream.runDrain,

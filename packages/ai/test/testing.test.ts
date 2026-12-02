@@ -7,7 +7,7 @@ import {
   CompactionResponse,
   LanguageModel,
   LLMClient,
-  LLMEvent,
+  StreamEvent,
   type LLMRequest,
   Message,
   ProviderID,
@@ -328,13 +328,13 @@ describe("TestLLM first-class client", () => {
   it.effect("preserves irregular events, ordinary EOF, typed failures, and responder defects", () =>
     Effect.gen(function* () {
       const llm = yield* TestLLM.Test
-      const events = [LLMEvent.textDelta({ id: "without-start", text: "partial" })]
+      const events = [StreamEvent.textDelta({ id: "without-start", text: "partial" })]
       yield* llm.push(events, [])
       expect(yield* Stream.runCollect(llm.stream(request))).toEqual(events)
       expect(yield* Stream.runCollect(llm.stream(request))).toEqual([])
 
       const failure = new AIError({ reason: new RateLimitError({ message: "Try later" }) })
-      const observed: LLMEvent[] = []
+      const observed: StreamEvent[] = []
       yield* llm.serve(() => TestLLM.failAfter(failure, ...events))
       expect(
         yield* llm.stream(request).pipe(
