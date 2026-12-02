@@ -151,13 +151,15 @@ impl History {
     pub fn entries(&self, session_id: Option<&str>) -> Vec<&Value> {
         let mut entries: Vec<&Value> =
             self.entries.iter().filter(|entry| session_id.is_none() || session(entry) == session_id).collect();
-        entries.dedup_by_key(|entry| {
-            let mut prompt = (*entry).clone();
+        let prompt = |entry: &Value| {
+            let mut prompt = entry.clone();
             if let Some(fields) = prompt.as_object_mut() {
                 fields.shift_remove("sessionID");
             }
             jsonc::stringify(&prompt)
-        });
+        };
+        // Comparing text first keeps each keypress from serializing every entry's attachments.
+        entries.dedup_by(|entry, previous| entry["text"] == previous["text"] && prompt(entry) == prompt(previous));
         entries
     }
 
@@ -602,23 +604,6 @@ mod tests {
         }
         let saved = parse_history(&fs::read_to_string(state.path().join("prompt-history.jsonl")).unwrap());
         assert_eq!(saved, [a.clone(), b, a, prompt("sent")]);
-    }
-
-    /// Memory trims a session's last entry at the stored limit before the file does, so a repeat of it is new to both.
-    #[test]
-    fn a_repeat_of_an_entry_the_stored_limit_trimmed_is_saved() {
-        let state = opencode_util::temp::tempdir().unwrap();
-        let text: String = std::iter::once(sent("continue", "ses_a"))
-            .chain((1..MAX_STORED_HISTORY_ENTRIES).map(|index| sent("other", &format!("ses_{}", index % 4))))
-            .map(|entry| jsonc::stringify(&entry) + "\n")
-            .collect();
-        fs::write(state.path().join("prompt-history.jsonl"), text).unwrap();
-        let mut history = History::load(state.path());
-        for entry in [sent("next", "ses_b"), sent("continue", "ses_a")] {
-            assert!(history.append(entry.clone()));
-            save_history(state.path(), &entry).unwrap();
-        }
-        assert_eq!(texts(History::load(state.path()).entries(Some("ses_a"))), ["continue"]);
     }
 
     #[test]

@@ -133,12 +133,14 @@ const { use: useHistoryEntries, provider: PromptHistoryProvider } = createSimple
     const [store, setStore] = createStore({ history: [] as PromptHistoryEntry[] })
 
     return {
-      // Recall skips an entry repeating the one before it, whatever session each was sent to.
+      // Recall skips an entry repeating the one before it, whatever session each was sent to. Comparing text first
+      // keeps each keypress from serializing every entry's attachments.
       entries(sessionID: string | undefined) {
         const scoped = sessionID ? store.history.filter((entry) => entry.sessionID === sessionID) : store.history
         return scoped.filter(
           (entry, index) =>
             index === 0 ||
+            scoped[index - 1]!.text !== entry.text ||
             !isDuplicateEntry({ ...scoped[index - 1]!, sessionID: undefined }, { ...entry, sessionID: undefined }),
         )
       },
