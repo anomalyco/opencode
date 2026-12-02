@@ -190,7 +190,9 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
             return yield* Effect.fail(
               new Error(
                 `Managed service port ${port} on ${hostname} is already in use by ${owner ?? "another process"}. ` +
-                  "Configure another port with `opencode service set port <port>` and start the service again.",
+                  `No matching service registration was found at ${registrationFile}. ` +
+                  "If another OpenCode service is using this port, run this command with the same XDG_STATE_HOME as that service. " +
+                  "Otherwise, configure another port with `opencode service set port <port>` and start the service again.",
                 { cause: error },
               ),
             )
