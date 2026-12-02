@@ -5,7 +5,7 @@
   "upstream_head": "6eae2e79b3a773903a7f199d678a3c0849defe54",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "37d1b1374b",
+  "rune_desktop_head": "d4b6928615",
   "post_1114_commit_count": 1113,
   "post_1114_in_ledger": 404,
   "post_1114_skipped": 709,
@@ -20,11 +20,11 @@
   "pre_1114_carryover_rows": 15,
   "total_ledger_rows": 425,
   "status_counts": {
-    "have it": 309,
+    "have it": 310,
     "not applicable": 111,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 3
+    "missing": 2
   },
   "rows": [
     {
@@ -10881,17 +10881,16 @@
       ],
       "summary": "Adds press-and-drag visibility painting across model rows in Manage Models and Settings > Models using an explicit state machine.",
       "size": "M",
-      "status": "missing",
+      "status": "have it",
       "rune_files": [
         "crates/opencode-ui/src/model_paint.rs",
         "crates/session-view/src/pickers/manage.rs",
         "features/settings/src/pages/models.rs"
       ],
-      "status_evidence": "Open PR #2178 adds opencode_ui::model_paint and wires press-and-drag visibility painting onto Manage Models and Settings > Models rows; awaiting CI and merge.",
+      "status_evidence": "PR #2178 (dev d4b6928615) adds opencode_ui::model_paint and wires press-and-drag visibility painting onto Manage Models and Settings > Models rows.",
       "depends_on": "none",
       "risks": "none",
-      "workstream": "UPSTREAM",
-      "open_pr_note": "open PR #2178"
+      "workstream": "UPSTREAM"
     },
     {
       "id": "UP-403",
