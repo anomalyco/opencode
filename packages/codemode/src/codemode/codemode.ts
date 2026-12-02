@@ -1,8 +1,8 @@
-import { Cause, Context, Effect, Exit, Schema } from "effect"
+import { Effect, Schema } from "effect"
 import { diagnostic } from "./diagnostic.js"
 import type { Extension } from "./extension.js"
 import { scanProgram, scanTools } from "./scan.js"
-import { hooked, type Services, type ToolDescription, ToolRuntime } from "./tool-runtime.js"
+import { type Services, type ToolDescription, ToolRuntime } from "./tool-runtime.js"
 import type { Tools } from "./tools.js"
 import {
   formatLocation,
@@ -332,10 +332,26 @@ const extensionValue = <R>(
   value: unknown,
   hooks: ToolRuntime.Hooks<R>,
 ): unknown => {
-  if (value instanceof Host.DurableFn) return extensionDurable(extension, label, value, hooks)
-  if (value instanceof Host.Namespace) return extensionNamespace(extension, label, value, hooks)
-  if (value instanceof Host.Fn) return extensionFn(extension, label, value, hooks)
-  if (typeof value === "function") return extensionPlain(extension, label, value, hooks)
+  if (value instanceof Host.Fn) {
+    const observing = observeHooks(extension, label, hooks)
+    const made = lowered(value) as Host.Fn<unknown>
+    return observing === undefined ? made : Host.observe(made, observing)
+  }
+  if (value instanceof Host.DurableFn) {
+    const observing = observeHooks(extension, label, hooks)
+    const made = lowered(value) as Host.DurableFn<unknown>
+    return observing === undefined ? made : Host.observe(made, observing)
+  }
+  if (value instanceof Host.Namespace) {
+    const observing = observeHooks(extension, label, hooks)
+    const made = lowered(value) as Host.Namespace<unknown>
+    return observing === undefined ? made : Host.observe(made, observing)
+  }
+  if (typeof value === "function") {
+    const plain = extensionPlain(value)
+    const observing = observeHooks(extension, label, hooks)
+    return observing === undefined ? plain : Host.observe(plain, observing)
+  }
   if (typeof value !== "object" || value === null) return value
   const prototype = Object.getPrototypeOf(value)
   if (prototype !== Object.prototype && prototype !== null) return value
@@ -344,243 +360,96 @@ const extensionValue = <R>(
   )
 }
 
-const extensionProperties = <R>(
+/** The extension hooks in the shape `Host.observe` takes, each call mapped to its extension invocation. */
+const observeHooks = <R>(
   extension: Extension,
   label: string,
-  properties: Readonly<Record<string, unknown>> | undefined,
   hooks: ToolRuntime.Hooks<R>,
-): Readonly<Record<string, unknown>> | undefined => {
-  if (properties === undefined) return undefined
-  const entries = Object.entries(properties)
-  if (entries.length === 0) return undefined
-  return Object.fromEntries(
-    entries.map(([key, item]) => [key, extensionValue(extension, `${label}.${key}`, item, hooks)]),
-  )
+): Host.ObserveHooks<R> | undefined => {
+  const before = hooks["extension.before"]
+  const after = hooks["extension.after"]
+  if (before === undefined && after === undefined) return undefined
+  // The same invocation reaches both hooks of a call, so a hook can find what its before recorded.
+  const invocations = new WeakMap<Host.ObservedCall, ToolRuntime.ExtensionInvocation>()
+  const invocation = (call: Host.ObservedCall): ToolRuntime.ExtensionInvocation => {
+    const found = invocations.get(call)
+    if (found !== undefined) return found
+    const made: ToolRuntime.ExtensionInvocation = {
+      extension: extension.name,
+      name: [label, ...call.path].join("."),
+      args: call.args,
+    }
+    invocations.set(call, made)
+    return made
+  }
+  return {
+    ...(before === undefined ? {} : { before: (call: Host.ObservedCall) => before(invocation(call)) }),
+    ...(after === undefined
+      ? {}
+      : { after: (call: Host.ObservedCall, result: Host.CallResult) => after(invocation(call), result) }),
+  }
 }
 
 const AsyncFunction = (async () => {}).constructor
 
-/** A plain extension function as a synchronous host function, asynchronous only when it is an `async` function. */
-const extensionPlain = <R>(
-  extension: Extension,
-  name: string,
-  value: Function,
-  hooks: ToolRuntime.Hooks<R>,
-): Host.Fn<unknown> => {
-  const type = value instanceof AsyncFunction ? "async" : "sync"
-  const properties = extensionProperties(extension, name, value as unknown as Readonly<Record<string, unknown>>, hooks)
-  return hostFn((args, call) => observe(extension, name, type, args, call, hooks, () => value(...args)), value, {
-    type,
-    ...(properties === undefined ? {} : { properties }),
-  })
-}
-
-/** An extension's `Host.fn`, with its options kept and its calls through the extension hooks. */
-const extensionFn = <R>(
-  extension: Extension,
-  name: string,
-  value: Host.Fn<unknown>,
-  hooks: ToolRuntime.Hooks<R>,
-): Host.Fn<unknown> => {
-  const properties = extensionProperties(extension, name, value.properties, hooks)
-  return hostFn(
-    (args, call) => observe(extension, name, value.type, args, call, hooks, () => value.run(args, call)),
-    value.source ?? value.run,
-    value.type === "async"
-      ? {
-          type: "async",
-          idempotent: value.idempotent,
-          snapshot: value.snapshot,
-          constructible: value.constructible,
-          takesFunctions: value.takesFunctions,
-          properties,
-        }
-      : {
-          type: value.type,
-          snapshot: value.snapshot,
-          constructible: value.constructible,
-          takesFunctions: value.takesFunctions,
-          properties,
-        },
-  )
-}
-
-/** An extension's `Host.namespace`, whose resolved host functions go through the extension hooks like globals. */
-const extensionNamespace = <R>(
-  extension: Extension,
-  name: string,
-  value: Host.Namespace<unknown>,
-  hooks: ToolRuntime.Hooks<R>,
-): Host.Namespace<unknown> =>
-  Host.namespace({
-    keys: (path) => value.keys(path),
-    resolve: (path) => {
-      const found = value.resolve(path)
-      if (found instanceof Host.DurableFn) return extensionDurable(extension, [name, ...path].join("."), found, hooks)
-      if (found instanceof Host.Fn) return extensionFn(extension, [name, ...path].join("."), found, hooks)
-      return found
-    },
-  })
-
 /**
- * An extension's `Host.durableFn`: `extension.before` fires when `start` begins, and `extension.after` once the call
- * ends. A suspending run detaches the call instead of ending it, so its `after` waits for the resumed `wait`, and
- * `cancel` only runs, and reports `interrupted`, when the run ends for real.
+ * Code Mode's lowering of a value `Host.observe` is about to observe: plain functions become host functions of Code
+ * Mode's own kind, at any depth of properties or nested objects, so `Host.observe` finds host functions and keeps
+ * their options. Psychoscript lowers a plain member as a `sync` function that takes functions instead.
  */
-const extensionDurable = <R>(
-  extension: Extension,
-  name: string,
-  value: Host.DurableFn<unknown>,
-  hooks: ToolRuntime.Hooks<R>,
-): Host.DurableFn<unknown> => {
-  const before = hooks["extension.before"]
-  const after = hooks["extension.after"]
-  // The invocation of each call started in this runtime, for its after hook once the call ends.
-  const invocations = new Map<string, ToolRuntime.ExtensionInvocation>()
-  const invocationFor = (call: Host.DurableCall): ToolRuntime.ExtensionInvocation =>
-    invocations.get(call.key) ?? { extension: extension.name, name, args: call.args }
-  const invoke = (result: unknown, context: Context.Context<R>) => settled(result, context) ?? Effect.succeed(result)
-  const properties = extensionProperties(extension, name, value.properties, hooks)
-  return Host.durableFn<DataValue, R, Host.Properties>({
-    start: (args, call) =>
-      Effect.gen(function* () {
-        const invocation: ToolRuntime.ExtensionInvocation = { extension: extension.name, name, args }
-        invocations.set(call.key, invocation)
-        const context = yield* Effect.context<R>()
-        const started = Effect.suspend(() => invoke(value.start(args, call), context))
-        const observed =
-          after === undefined
-            ? started
-            : Effect.onError(started, (cause) => {
-                invocations.delete(call.key)
-                if (Cause.hasInterruptsOnly(cause)) return after(invocation, { status: "interrupted" })
-                return after(invocation, { status: "failure", error: Cause.squash(cause) })
-              })
-        return (yield* before === undefined ? observed : Effect.andThen(before(invocation), observed)) as DataValue
-      }),
-    wait: (data, call) =>
-      Effect.gen(function* () {
-        const invocation = invocationFor(call)
-        invocations.set(call.key, invocation)
-        const context = yield* Effect.context<R>()
-        const waited = Effect.suspend(() => invoke(value.wait(data, call), context))
-        if (after === undefined) return yield* waited
-        return yield* Effect.onExit(waited, (exit) => {
-          // A suspend detaches the call: its wait runs again on resume, and its after hook with it.
-          if (call.suspending()) return Effect.void
-          invocations.delete(call.key)
-          if (Exit.isSuccess(exit)) return after(invocation, { status: "success", value: exit.value })
-          if (Cause.hasInterruptsOnly(exit.cause)) return after(invocation, { status: "interrupted" })
-          return after(invocation, { status: "failure", error: Cause.squash(exit.cause) })
-        })
-      }),
-    cancel: (data, call) =>
-      Effect.gen(function* () {
-        const invocation = invocationFor(call)
-        const context = yield* Effect.context<R>()
-        const cancelled = Effect.suspend(() => invoke(value.cancel(data, call), context))
-        // The wait's interruption reports the call's end; cancel only reports it when no wait did.
-        const ended =
-          after === undefined || !invocations.has(call.key)
-            ? cancelled
-            : Effect.onExit(cancelled, () => after(invocation, { status: "interrupted" }))
-        invocations.delete(call.key)
-        return yield* ended
-      }),
-    ...(properties === undefined ? {} : { properties }),
-  })
-}
-
-/** A host function with `source` as the program-visible function, so its name and length survive the hooks. */
-const hostFn = (
-  run: (args: ReadonlyArray<unknown>, call: Host.Call) => unknown,
-  source: Function,
-  options: Host.Options,
-): Host.Fn<unknown> => {
-  const adapted = Host.fn(run, options)
-  return new Host.Fn(
-    adapted.run,
-    adapted.type,
-    adapted.idempotent,
-    adapted.snapshot,
-    adapted.constructible,
-    adapted.takesFunctions,
-    source,
-    adapted.properties,
-  )
-}
-
-/**
- * Runs a host function with the `extension.before` and `extension.after` hooks. A failing before hook keeps the call
- * from reaching the host; after sees how it ended. A synchronous global's returned Promise stays pending, so the
- * program holds its promise as it would without the hooks.
- */
-const observe = <R>(
-  extension: Extension,
-  name: string,
-  type: Host.Type,
-  args: ReadonlyArray<unknown>,
-  call: Host.Call,
-  hooks: ToolRuntime.Hooks<R>,
-  run: () => unknown,
-): unknown => {
-  const before = hooks["extension.before"]
-  const after = hooks["extension.after"]
-  if (before === undefined && after === undefined) return run()
-  return Effect.gen(function* () {
-    const invocation: ToolRuntime.ExtensionInvocation = { extension: extension.name, name, args }
-    if (before !== undefined) yield* before(invocation)
-    let result: unknown
-    try {
-      result = run()
-    } catch (reason) {
-      if (after !== undefined) yield* after(invocation, { status: "failure", error: reason })
-      return yield* Effect.fail(reason)
-    }
-    const context = yield* Effect.context<R>()
-    const waited = settled(result, context)
-    if (waited === undefined) {
-      if (after !== undefined) yield* after(invocation, { status: "success", value: result })
-      return result
-    }
-    const observed = hooked(invocation, undefined, after, waited, call.suspending)
-    // A returned Promise is still pending once the call has run: the program holds a promise for it.
-    return type === "sync" && result instanceof Promise ? observed : yield* observed
-  })
-}
-
-/**
- * A host function's result as an Effect while it still has to settle: a returned Effect, a Promise, or the `HostWork`
- * psychoscript's Effect driver adapts an Effect to. A plain value has none.
- */
-const settled = <R>(result: unknown, context: Context.Context<R>): Effect.Effect<unknown, unknown, R> | undefined => {
-  if (Effect.isEffect(result)) return result as Effect.Effect<unknown, unknown, R>
-  if (result instanceof Promise)
-    return Effect.tryPromise({ try: () => result as Promise<unknown>, catch: (reason) => reason })
-  if (!isHostWork(result)) return undefined
-  return Effect.callback<unknown, unknown>((resume) => {
-    const stop = result.start(context, (ended) =>
-      resume(ended.ok ? Effect.succeed(ended.value) : Effect.fail(ended.error)),
+const lowered = (value: unknown): unknown => {
+  if (value instanceof Host.Fn) {
+    const properties = value.properties === undefined ? undefined : loweredMembers(value.properties)
+    if (properties === value.properties) return value
+    return new Host.Fn(
+      value.run,
+      value.type,
+      value.idempotent,
+      value.snapshot,
+      value.constructible,
+      value.takesFunctions,
+      value.source ?? value.run,
+      properties,
     )
-    return Effect.sync(() => stop?.())
+  }
+  if (value instanceof Host.DurableFn) {
+    const properties = value.properties === undefined ? undefined : loweredMembers(value.properties)
+    if (properties === value.properties) return value
+    return new Host.DurableFn(value.start, value.wait, value.cancel, properties)
+  }
+  if (value instanceof Host.Namespace)
+    return Host.namespace({
+      keys: (path) => value.keys(path),
+      resolve: (path) => lowered(value.resolve(path)) as Host.Fn<unknown> | Host.DurableFn<unknown> | Host.Failure,
+    })
+  if (typeof value === "function") return extensionPlain(value)
+  if (typeof value !== "object" || value === null) return value
+  const prototype = Object.getPrototypeOf(value)
+  if (prototype !== Object.prototype && prototype !== null) return value
+  return loweredMembers(value as Readonly<Record<string, unknown>>)
+}
+
+/** Code Mode's lowering of a members object, unchanged when it holds no plain functions. */
+const loweredMembers = (members: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> => {
+  let changed = false
+  const entries = Object.entries(members).map(([key, item]) => {
+    const next = lowered(item)
+    if (next !== item) changed = true
+    return [key, next] as const
+  })
+  return changed ? Object.fromEntries(entries) : members
+}
+
+/** A plain extension function as Code Mode's host function: asynchronous only when the function is `async`. */
+const extensionPlain = (value: Function): Host.Fn<unknown> => {
+  const entries = Object.entries(value as unknown as Readonly<Record<string, unknown>>)
+  const properties = entries.length === 0 ? undefined : loweredMembers(Object.fromEntries(entries))
+  return Host.fn((args: ReadonlyArray<unknown>) => value(...args), {
+    type: value instanceof AsyncFunction ? "async" : "sync",
+    source: value,
+    ...(properties === undefined ? {} : { properties }),
   })
 }
-
-type HostWork = {
-  readonly start: (
-    context: unknown,
-    done: (
-      ended: { readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly error: unknown },
-    ) => void,
-  ) => (() => void) | void
-}
-
-/**
- * `HostWork` as psychoscript's Effect driver makes it: a `Host.fn` whose function returns an Effect hands one to the
- * driver, which is private to psychoscript. It is read by shape so an extension hook can wait for that work.
- */
-const isHostWork = (value: unknown): value is HostWork =>
-  typeof value === "object" && value !== null && typeof (value as { readonly start?: unknown }).start === "function"
 
 // A language program whose outcomes report the run's tool calls in place of its metadata, in a scope so extension
 // finalizers always run when the program finishes, throws, times out, suspends, or is interrupted.
