@@ -24,7 +24,7 @@ export { HttpTransport, WebSocketTransport } from "./transport/index.js"
 export * as Transport from "./transport/index.js"
 export { ProviderShared } from "../protocols/shared.js"
 export { classifyProviderFailure } from "../provider-error.js"
-export { GENERATION_KEYS, mergeTransport, ProtocolID, RouteID } from "../schema/index.js"
+export { mergeTransport, ProtocolID, RouteID } from "../schema/index.js"
 export { emptyInputJsonSchema } from "../tool.js"
 export { ProviderPackage } from "../provider-package.js"
 export type {
