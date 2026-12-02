@@ -90,6 +90,16 @@ export const Plugin = define({
         ),
       )
 
+    // Pauses the goal the loop decided on, re-reading under the lock so a queue append does not defeat the compare-and-set.
+    const pauseGoal = (sessionID: Session.ID, goalID: string, reason: string) =>
+      mutations.withPermits(1)(
+        Effect.gen(function* () {
+          const current = yield* read(sessionID)
+          if (current?.id === goalID && current.status === "active")
+            yield* settle(sessionID, current, "paused", reason)
+        }),
+      )
+
     // A new goal starts at round 0 with its own budget; `queue` holds the objectives still waiting behind it.
     const start = (objective: string, queue: ReadonlyArray<string>, updatedAt: number): State => ({
       id: crypto.randomUUID(),
@@ -188,7 +198,7 @@ export const Plugin = define({
       const goal = yield* read(sessionID)
       if (goal?.status !== "active") return
       if (goal.boot !== boot())
-        return yield* settle(sessionID, goal, "paused", "The server restarted while the goal was active")
+        return yield* pauseGoal(sessionID, goal.id, "The server restarted while the goal was active")
       // The Session's own running subagent, image, video or script wakes it with its notice, and the hook runs again then. A
       // grandchild reports to its own parent, so it would never wake this Session.
       if (
@@ -200,7 +210,7 @@ export const Plugin = define({
       )
         return
       if (goal.rounds >= goal.maxRounds)
-        return yield* settle(sessionID, goal, "paused", `Reached the limit of ${goal.maxRounds} rounds`)
+        return yield* pauseGoal(sessionID, goal.id, `Reached the limit of ${goal.maxRounds} rounds`)
 
       // Only the Session's own shells wake it when they finish. A subagent's leftover shell wakes the subagent, so
       // waiting on it would leave this Session idle until the wait limit pauses the goal.
