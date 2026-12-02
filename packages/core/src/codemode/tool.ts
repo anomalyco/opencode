@@ -95,11 +95,8 @@ type DurablePhases = {
   readonly cancel: (name: string, tool: Info, data: Schema.Json) => Effect.Effect<void, unknown>
 }
 
-/**
- * The per-execution parts of a runtime shared by every execution against the same inventory. `inventoryTools`'s tools
- * run through it, so a caller that owns a program's run and suspend provides it.
- */
-export class Run extends Context.Service<
+// Per-execution parts of a runtime shared by every execution against the same inventory.
+class Run extends Context.Service<
   Run,
   {
     readonly executeTool: (name: string, tool: Info, input: unknown) => Effect.Effect<unknown, unknown>

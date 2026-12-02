@@ -114,11 +114,6 @@ export interface NormalizedResult extends Tool.Result {
 export interface Snapshot {
   readonly definitions: ReadonlyArray<ToolDefinition>
   readonly codeModeCatalog?: CodeModeCatalog.Inventory
-  /** Runs a durable Code Mode call's phases through this request's input handling, permissions and plugin hooks. */
-  readonly durable?: (
-    tools: ReadonlyMap<string, Tool.Info>,
-    reachable: ReadonlyMap<string, Tool.Info>,
-  ) => CodeModeTool.Durable
   readonly execute: (input: {
     readonly sessionID: SessionSchema.ID
     readonly agent: Agent.ID
@@ -541,7 +536,6 @@ const layer = Layer.effect(
               })()
           return {
             ...(codemode === undefined ? {} : { codeModeCatalog: codemode.catalog }),
-            durable: durableRunner,
             definitions: [
               ...Array.from(direct)
                 .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
