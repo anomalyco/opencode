@@ -238,7 +238,6 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
           \`type\` text NOT NULL,
           \`payload\` text NOT NULL,
           \`delivery\` text NOT NULL,
-          \`wake_on_restart\` integer DEFAULT false NOT NULL,
           \`enqueued_seq\` integer NOT NULL,
           \`time_created\` integer NOT NULL,
           CONSTRAINT \`fk_session_inbox_session_id_session_v2_id_fk\` FOREIGN KEY (\`session_id\`) REFERENCES \`session_v2\`(\`id\`) ON DELETE CASCADE
@@ -310,6 +309,7 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
           \`time_archived\` integer,
           \`time_suspended\` integer,
           \`resume_attempts\` integer DEFAULT 0 NOT NULL,
+          \`doorbell\` text,
           CONSTRAINT \`fk_session_v2_project_id_project_id_fk\` FOREIGN KEY (\`project_id\`) REFERENCES \`project\`(\`id\`) ON DELETE CASCADE
         );
       `)
@@ -385,6 +385,9 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
       yield* tx.run(`CREATE INDEX \`session_v2_parent_idx\` ON \`session_v2\` (\`parent_id\`);`)
       yield* tx.run(
         `CREATE INDEX \`session_v2_time_suspended_idx\` ON \`session_v2\` (\`time_suspended\`) WHERE "session_v2"."time_suspended" is not null;`,
+      )
+      yield* tx.run(
+        `CREATE INDEX \`session_v2_doorbell_idx\` ON \`session_v2\` (\`id\`) WHERE "session_v2"."doorbell" IS NOT NULL;`,
       )
       yield* tx.run(`CREATE INDEX \`space_revision_idx\` ON \`space\` (\`space\`,\`revision\`);`)
       yield* tx.run(

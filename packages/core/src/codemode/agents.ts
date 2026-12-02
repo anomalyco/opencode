@@ -67,6 +67,11 @@ export function isOpenWorker(sessionID: string) {
   return openWorkers.has(sessionID)
 }
 
+/** Snapshots the worker sessions this process holds open handles for. */
+export function openWorkerIDs(): ReadonlySet<string> {
+  return new Set(openWorkers)
+}
+
 /** True when this worker session has been durably marked closed. */
 export function isClosedWorker(sessionID: string, metadata: Readonly<Record<string, unknown>> | undefined): boolean {
   return sessionMarker(sessionID, metadata)?.closed === true

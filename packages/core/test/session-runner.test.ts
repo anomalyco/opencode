@@ -508,6 +508,8 @@ const layer = Layer.unwrap(
           isActive: coordinator.isActive,
           resume: coordinator.run,
           wake: coordinator.wake,
+          // The in-memory doorbell never hears SQLite rings, so a poke rings it.
+          poke: (sessionID) => coordinator.wake(sessionID),
           interrupt: (sessionID) => coordinator.interrupt(sessionID),
           awaitIdle: coordinator.awaitIdle,
         })

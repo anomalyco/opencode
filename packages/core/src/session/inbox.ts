@@ -1,6 +1,6 @@
 export * as SessionInbox from "./inbox.js"
 
-import { and, asc, eq, lte, or } from "drizzle-orm"
+import { and, asc, eq, or } from "drizzle-orm"
 import { absurd, Array, Context, DateTime, Effect, Layer, Schema } from "effect"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import {
@@ -22,6 +22,7 @@ import {
 import { Database } from "../database/database.js"
 import { Bus } from "../bus.js"
 import { KeyedMutex } from "../effect/keyed-mutex.js"
+import { SessionDoorbell } from "./doorbell.js"
 import { SessionEvent } from "./event.js"
 import { SessionBlob } from "./blob.js"
 import { SessionMessage } from "./message.js"
@@ -31,20 +32,6 @@ import { SessionInboxTable, SessionMessageTable } from "./sql.js"
 import { SessionHistory } from "./history.js"
 
 type DatabaseService = Database.Interface["db"]
-
-export const retireWakes = (db: DatabaseService, sessionID: SessionSchema.ID, throughSeq?: number) =>
-  db
-    .update(SessionInboxTable)
-    .set({ wake_on_restart: false })
-    .where(
-      and(
-        eq(SessionInboxTable.session_id, sessionID),
-        eq(SessionInboxTable.wake_on_restart, true),
-        throughSeq === undefined ? undefined : lte(SessionInboxTable.enqueued_seq, throughSeq),
-      ),
-    )
-    .run()
-    .pipe(Effect.orDie, Effect.asVoid)
 
 export {
   Compaction,
@@ -190,19 +177,29 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
     return existing
   })
 
+  /**
+   * Admits pending work. `wake` rings the doorbell atomically with the admission; a reconciled
+   * duplicate never rings again, so replaying an outbox cannot revive a stopped Session.
+   */
   const admit = Effect.fn("SessionInbox.admit")(function* <Type extends Item["type"]>(request: {
     readonly id: SessionMessage.ID
     readonly sessionID: SessionSchema.ID
     readonly item: Item & { readonly type: Type }
+    readonly wake?: Promotable
   }) {
     const existing = yield* reconcile({ ...request, type: request.item.type, delivery: request.item.delivery })
     if (existing !== undefined) return existing
+    const wake = request.wake
     const admitted = yield* bus
-      .publish(SessionEvent.InboxEnqueued, {
-        inboxID: request.id,
-        sessionID: request.sessionID,
-        item: request.item,
-      })
+      .publish(
+        SessionEvent.InboxEnqueued,
+        {
+          inboxID: request.id,
+          sessionID: request.sessionID,
+          item: request.item,
+        },
+        wake === undefined ? undefined : { commit: () => SessionDoorbell.ring(db, request.sessionID, wake) },
+      )
       .pipe(
         Effect.map((event) =>
           Info.make({
@@ -225,17 +222,20 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
     return admitted
   })
 
+  /** Admits a compaction request, coalescing with a pending one. Every accepted request rings the doorbell. */
   const admitCompaction = Effect.fn("SessionInbox.admitCompaction")(function* (input: {
     readonly id: SessionMessage.ID
     readonly sessionID: SessionSchema.ID
     readonly delivery: Delivery
   }) {
+    const wake: Promotable = input.delivery === "queue" ? "input" : "steer"
+    const coalesced = <A>(item: A) => SessionDoorbell.ring(db, input.sessionID, wake).pipe(Effect.as(item))
     return yield* serialized(
       input.sessionID,
       Effect.gen(function* () {
         const exact = yield* find(db, input.id)
         if (exact) {
-          if (exact.type === "compaction" && exact.sessionID === input.sessionID) return exact
+          if (exact.type === "compaction" && exact.sessionID === input.sessionID) return yield* coalesced(exact)
           return yield* new LifecycleConflict({ id: input.id })
         }
         if (yield* promotedFromMessage(db, input.sessionID, input.id, input.delivery))
@@ -250,13 +250,14 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
           .pipe(Effect.orDie)
         if (pending) {
           const item = fromRow(pending)
-          if (item.type === "compaction") return item
+          if (item.type === "compaction") return yield* coalesced(item)
           return yield* Effect.die(new Error(`Expected pending compaction ${pending.id}`))
         }
         return yield* admit({
           id: input.id,
           sessionID: input.sessionID,
           item: { type: "compaction", payload: {}, delivery: input.delivery },
+          wake,
         })
       }),
     )
@@ -275,11 +276,15 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
   const steer = Effect.fn("SessionInbox.steer")((input: PendingRef) =>
     publishMutation(
       input,
-      bus.publish(SessionEvent.InboxDeliveryChanged, {
-        sessionID: input.sessionID,
-        inboxID: input.id,
-        delivery: "steer",
-      }),
+      bus.publish(
+        SessionEvent.InboxDeliveryChanged,
+        {
+          sessionID: input.sessionID,
+          inboxID: input.id,
+          delivery: "steer",
+        },
+        { commit: () => SessionDoorbell.ring(db, input.sessionID, "steer") },
+      ),
     ),
   )
 

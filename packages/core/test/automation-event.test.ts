@@ -89,6 +89,10 @@ const it = testEffect(
             Effect.sync(() => {
               wakes.push(id)
             }).pipe(Effect.andThen(Wake), Effect.flatten),
+          poke: (id) =>
+            Effect.sync(() => {
+              wakes.push(id)
+            }).pipe(Effect.andThen(Wake), Effect.flatten),
         }),
       ),
     ],

@@ -1,6 +1,6 @@
 export * as SessionStore from "./store.js"
 
-import { and, asc, desc, eq, gt, isNotNull, isNull, lt, notInArray, or, sql, type SQL } from "drizzle-orm"
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, or, sql, type SQL } from "drizzle-orm"
 import { Context, Effect, Layer, Schema } from "effect"
 import { Project } from "@opencode/schema/project"
 import { Workspace } from "@opencode/schema/workspace"
@@ -12,7 +12,8 @@ import { MessageDecodeError } from "./error.js"
 import { SessionMessage } from "./message.js"
 import { Session } from "@opencode/schema/session"
 import { SessionMessageTable, SessionTable } from "./sql.js"
-import { SessionInbox } from "./inbox.js"
+import { JobTable } from "../job/sql.js"
+import { SessionDoorbell } from "./doorbell.js"
 import { fromRow } from "./info.js"
 import { LiveToolMetadata } from "./runner/live-tool-metadata.js"
 
@@ -87,12 +88,24 @@ export interface Interface {
    * down mid-turn.
    */
   readonly claim: (sessionID: Session.ID) => Effect.Effect<void>
-  /** Releases the claim and resets resume accounting. Terminal events call this on commit. */
-  readonly release: (sessionID: Session.ID, wakeThroughSeq?: number) => Effect.Effect<void>
   /**
-   * Release abandoned claims when the child's parent was deleted.
+   * Releases the claim and resets resume accounting. Terminal events call this on commit. The
+   * doorbell is left alone: work recorded during settlement still needs a successor.
    */
-  readonly releaseOrphanedChildClaims: () => Effect.Effect<void>
+  readonly release: (sessionID: Session.ID) => Effect.Effect<void>
+  /**
+   * Abandons every Session nobody will drain again, with its whole subtree: children whose parent
+   * was deleted, and Code Mode `agent()` children that were in flight (claimed or ringing) when
+   * their script died with the previous process (marked by `agentMarker`, the metadata key whose
+   * `childID` names the Session itself). Clears their claims and doorbells and deletes the
+   * still-running Job rows they own or are, so no Job resume revives them; settled reports stay
+   * for the caller to deliver without waking anyone. Sessions in `keep` are left alone. Returns
+   * the abandoned Session IDs.
+   */
+  readonly abandonSubtrees: (input: {
+    readonly agentMarker: string
+    readonly keep?: ReadonlySet<Session.ID>
+  }) => Effect.Effect<ReadonlyArray<Session.ID>>
   /**
    * Durably counts one more resume of an orphaned claim, returning the new
    * total — or undefined when the Session no longer exists.
@@ -266,10 +279,7 @@ const layer = Layer.effect(
           .run()
           .pipe(Effect.orDie)
       }),
-      release: Effect.fn("SessionStore.release")(function* (sessionID, wakeThroughSeq) {
-        // A terminal retires wakes this execution started with. A later admission may
-        // have rung the doorbell during settlement and still need a successor.
-        if (wakeThroughSeq !== undefined) yield* SessionInbox.retireWakes(db, sessionID, wakeThroughSeq)
+      release: Effect.fn("SessionStore.release")(function* (sessionID) {
         yield* db
           .update(SessionTable)
           .set({ time_suspended: null, resume_attempts: 0, time_updated: sql`${SessionTable.time_updated}` })
@@ -277,18 +287,39 @@ const layer = Layer.effect(
           .run()
           .pipe(Effect.orDie)
       }),
-      releaseOrphanedChildClaims: Effect.fn("SessionStore.releaseOrphanedChildClaims")(() =>
+      abandonSubtrees: Effect.fn("SessionStore.abandonSubtrees")((input) =>
         db
-          .update(SessionTable)
-          .set({ time_suspended: null, resume_attempts: 0, time_updated: sql`${SessionTable.time_updated}` })
-          .where(
-            and(
-              isNotNull(SessionTable.time_suspended),
-              notInArray(SessionTable.parent_id, db.select({ id: SessionTable.id }).from(SessionTable)),
-            ),
+          .transaction(() =>
+            Effect.gen(function* () {
+              const marker = `$.${input.agentMarker}.childID`
+              const rows = yield* db.all<{ id: Session.ID }>(sql`
+                WITH RECURSIVE abandoned(id) AS (
+                  SELECT id FROM ${SessionTable}
+                  WHERE (${SessionTable.parent_id} IS NOT NULL
+                      AND ${SessionTable.parent_id} NOT IN (SELECT id FROM ${SessionTable}))
+                    OR (json_extract(${SessionTable.metadata}, ${marker}) = ${SessionTable.id}
+                      AND (${SessionTable.time_suspended} IS NOT NULL OR ${SessionTable.doorbell} IS NOT NULL))
+                  UNION
+                  SELECT child.id FROM ${SessionTable} AS child JOIN abandoned ON child.parent_id = abandoned.id
+                )
+                SELECT id FROM abandoned
+              `)
+              const ids = rows.map((row) => row.id).filter((id) => !input.keep?.has(id))
+              if (ids.length === 0) return ids
+              yield* SessionDoorbell.abandon(db, ids)
+              yield* db
+                .delete(JobTable)
+                .where(
+                  and(
+                    eq(JobTable.status, "running"),
+                    or(inArray(JobTable.session_id, ids), inArray(JobTable.child_session_id, ids)),
+                  ),
+                )
+                .run()
+              return ids
+            }),
           )
-          .run()
-          .pipe(Effect.orDie, Effect.asVoid),
+          .pipe(Effect.orDie),
       ),
       countResume: Effect.fn("SessionStore.countResume")(function* (sessionID) {
         const row = yield* db

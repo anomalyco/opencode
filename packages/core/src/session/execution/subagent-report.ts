@@ -25,7 +25,8 @@ export type Deps = {
   readonly store: Pick<SessionStore.Interface, "get" | "lastAssistantAfter" | "release">
   readonly jobs: Job.Interface
   readonly inbox: Inbox
-  readonly wake: (sessionID: SessionSchema.ID) => Effect.Effect<void>
+  /** Starts the parent's drain if its doorbell rings; the report's admission already rang it. */
+  readonly poke: (sessionID: SessionSchema.ID) => Effect.Effect<void>
   readonly draining: Effect.Effect<ReadonlySet<SessionSchema.ID>>
 }
 
@@ -35,6 +36,7 @@ export type Inbox = {
     readonly id: SessionMessage.ID
     readonly sessionID: SessionSchema.ID
     readonly item: SessionInbox.Item
+    readonly wake?: SessionInbox.Promotable
   }) => Effect.Effect<unknown, SessionInbox.LifecycleConflict>
 }
 
@@ -112,6 +114,7 @@ export const make = (deps: Deps) => {
               }),
               delivery: "steer",
             },
+            wake: "steer",
           }),
       },
       deps.jobs,
@@ -143,8 +146,10 @@ export const make = (deps: Deps) => {
       ),
     )
     if (!delivered) return
+    // Stateless: a stop that raced the admission silenced the doorbell, so this cannot revive the
+    // parent, busy or idle. A reverted parent's doorbell stays muted until the revert clears.
     const parent = yield* deps.store.get(parentID)
-    if (parent && !parent.revert && !(yield* hasInactiveWorkerAncestor(parentID))) yield* deps.wake(parentID)
+    if (parent && !parent.revert && !(yield* hasInactiveWorkerAncestor(parentID))) yield* deps.poke(parentID)
   })
 
   const prepare = Effect.fnUntraced(function* (
@@ -163,7 +168,7 @@ export const make = (deps: Deps) => {
       jobState.mode === "none"
     ) {
       return {
-        commit: () => deps.store.release(sessionID, period?.startedSeq),
+        commit: () => deps.store.release(sessionID),
         deliver: Effect.void,
       }
     }
@@ -178,7 +183,7 @@ export const make = (deps: Deps) => {
     const commit = () =>
       Effect.gen(function* () {
         box.postCommit = { type: "none" }
-        yield* deps.store.release(sessionID, period?.startedSeq)
+        yield* deps.store.release(sessionID)
         const child = yield* deps.store.get(sessionID)
         const parent = child?.parentID ? yield* deps.store.get(child.parentID) : undefined
         if (

@@ -1,7 +1,7 @@
 export * as SessionRunCoordinator from "./run-coordinator.js"
 
 import { withoutParentSpan } from "@opencode/util/observability/tracing"
-import { Deferred, Effect, Exit, Fiber, FiberSet, Scope } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, FiberSet, Scope } from "effect"
 import type { Promotable } from "./inbox.js"
 
 /** Serializes execution for each key while allowing different keys to run concurrently. */
@@ -17,13 +17,18 @@ export interface Coordinator<Key, E, Reason = never> {
    * `continued` starts it inside an interrupted turn instead of at fresh work.
    */
   readonly run: (key: Key, options?: { readonly continued?: boolean }) => Effect.Effect<void, E>
-  /** Rings the doorbell: an idle key starts an execution; an active one drains again before settling. */
+  /** Rings the doorbell with the scope the recorded work needs, then pokes the key. */
   readonly wake: (key: Key, scope?: Promotable) => Effect.Effect<void>
   /**
-   * Stops the active execution and clears its doorbell. No-op when idle. Resolves once the
-   * interruption is accepted, not when cleanup settles: the execution fiber finishes its
-   * finalizers and settled hook on its own time. Returns whether an active execution was
-   * interrupted.
+   * Checks the doorbell without ringing it: an idle key whose doorbell rings starts an execution;
+   * an active one checks again before it settles.
+   */
+  readonly poke: (key: Key) => Effect.Effect<void>
+  /**
+   * Stops the active execution. No-op when idle. Resolves once the interruption is accepted, not
+   * when cleanup settles: the execution fiber finishes its finalizers and settled hook on its own
+   * time. Returns whether an active execution was interrupted. Callers silence a durable doorbell
+   * themselves, atomically with this call; the default in-memory doorbell is silenced here.
    */
   readonly interrupt: (key: Key, reason?: Reason) => Effect.Effect<boolean>
   /** Why the key's execution is being stopped, once `interrupt` stopped it; undefined for teardown or when running. */
@@ -32,47 +37,88 @@ export interface Coordinator<Key, E, Reason = never> {
   readonly awaitIdle: (key: Key) => Effect.Effect<void>
 }
 
+/** Where a key's owed drains are recorded, with the scope each needs. */
+export interface Doorbell<Key> {
+  readonly ring: (key: Key, scope: Promotable) => Effect.Effect<void>
+  readonly peek: (key: Key) => Effect.Effect<Promotable | undefined>
+  /**
+   * Clears the doorbell for the next drain of a busy period, returning its scope. `live` must be
+   * read atomically with the clear: once it is false the execution is stopping, and the doorbell
+   * belongs to whoever stopped it.
+   */
+  readonly take: (key: Key, live: () => boolean) => Effect.Effect<Promotable | undefined>
+}
+
 /**
- * One execution is a busy period for one key: one fiber that drains from the first wake
- * until the key would stay idle. `pendingWake` is the doorbell: work recorded during the
- * execution rings it with the scope that work needs, and the execution loop drains again
- * instead of ending. The doorbell closes the gap between a drain's last eligibility check
- * and the idle transition, since those cannot be one atomic step. `done` resolves joiners
- * with this execution's exit.
+ * What the started hook decided: the first drain's scope, `"silenced"` when the doorbell went
+ * quiet before the execution could take it (the busy period ends without draining or settling),
+ * or nothing to let the coordinator take the doorbell itself.
+ */
+export type Started = Promotable | "silenced" | void
+
+/**
+ * One execution is a busy period for one key: one fiber that drains from the first wake until
+ * the key would stay idle. The doorbell records work that needs a drain; the loop takes it after
+ * each drain, and settlement checks it again, so work recorded at any point either joins this
+ * busy period or starts the next one. `recheck` marks a poke that arrived while settlement was
+ * reading the doorbell, and `interruptEpoch` an interrupt that silenced it meanwhile: either
+ * makes settlement read again. `done` resolves joiners with this execution's exit.
  */
 type Execution<E, Reason> = {
   readonly done: Deferred.Deferred<void, E>
+  /** Whether the started hook let the execution drain; false when it ended silenced. */
+  readonly claimed: Deferred.Deferred<boolean>
   owner?: Fiber.Fiber<void>
   scope: Promotable
-  pendingWake?: Promotable
   stopping: boolean
   interruptionReason?: Reason
+  recheck: boolean
+  interruptEpoch: number
 }
 
 /**
  * ```text
- *              wake | run
- *      idle ──────────────▶ execution (one fiber)
- *                             drain ⟲ doorbell rung mid-drain
- *                             │ exit (settled hook runs)
- *      doorbell quiet ◀───────┴───────▶ doorbell rung
- *      idle, waiters get exit          successor execution,
- *                                      waiters get this exit
+ *              poke (rung) | run
+ *      idle ──────────────────────▶ execution (one fiber)
+ *                                     drain ⟲ doorbell taken after a drain
+ *                                     │ exit (settled hook runs)
+ *      doorbell quiet ◀───────────────┴───────▶ doorbell rings
+ *      idle, waiters get exit                  successor execution,
+ *                                              waiters get this exit
  * ```
  */
 export const make = <Key, E, Reason = never>(options: {
   readonly drain: (key: Key, force: boolean, scope: Promotable, continued: boolean) => Effect.Effect<void, E>
-  /** Runs once when a process-local busy period begins, before its first drain. */
-  readonly started?: (key: Key) => Effect.Effect<void>
   /**
-   * Runs in the execution fiber for every exit, including interruption, after the final
-   * drain and before the execution settles (waiters resolve after it completes).
+   * Runs once when a process-local busy period begins, before its first drain. An unforced start
+   * must take the doorbell: return its scope, or `"silenced"` when it no longer rings.
+   */
+  readonly started?: (key: Key, force: boolean) => Effect.Effect<Started>
+  /**
+   * Runs in the execution fiber for every exit of an execution that drained, including
+   * interruption, after the final drain and before the execution settles (waiters resolve after
+   * it completes).
    */
   readonly settled?: (key: Key, exit: Exit.Exit<void, E>, reason?: Reason) => Effect.Effect<void>
+  /** Defaults to an in-memory doorbell, for callers without durable state. */
+  readonly doorbell?: Doorbell<Key>
 }): Effect.Effect<Coordinator<Key, E, Reason>, never, Scope.Scope> =>
   Effect.gen(function* () {
     const executions = new Map<Key, Execution<E, Reason>>()
     const fork = yield* FiberSet.makeRuntime<never, void, never>().pipe(withoutParentSpan)
+    const memory = new Map<Key, Promotable>()
+    const doorbell: Doorbell<Key> = options.doorbell ?? {
+      // "input" subsumes "steer".
+      ring: (key, scope) => Effect.sync(() => void memory.set(key, memory.get(key) === "input" ? "input" : scope)),
+      peek: (key) => Effect.sync(() => memory.get(key)),
+      take: (key, live) =>
+        Effect.sync(() => {
+          if (!live()) return undefined
+          const scope = memory.get(key)
+          memory.delete(key)
+          return scope
+        }),
+    }
 
     const loop = (
       key: Key,
@@ -83,35 +129,71 @@ export const make = <Key, E, Reason = never>(options: {
       Effect.suspend(() => options.drain(key, force, execution.scope, continued)).pipe(
         Effect.andThen(
           Effect.suspend(() => {
-            if (execution.stopping || execution.pendingWake === undefined) return Effect.void
-            execution.scope = execution.pendingWake
-            execution.pendingWake = undefined
-            // Trampoline so drains that complete synchronously cannot grow the stack.
-            return Effect.yieldNow.pipe(Effect.andThen(loop(key, execution, false, false)))
+            if (execution.stopping) return Effect.void
+            return doorbell
+              .take(key, () => !execution.stopping)
+              .pipe(
+                Effect.flatMap((next) => {
+                  // A doorbell taken just before a stop belongs to the stopped intent.
+                  if (execution.stopping || next === undefined) return Effect.void
+                  execution.scope = next
+                  // Trampoline so drains that complete synchronously cannot grow the stack.
+                  return Effect.yieldNow.pipe(Effect.andThen(loop(key, execution, false, false)))
+                }),
+              )
           }),
         ),
       )
 
-    const start = (key: Key, force: boolean, scope: Promotable, continued = false) => {
+    const begin = (key: Key, execution: Execution<E, Reason>, force: boolean) =>
+      (options.started?.(key, force) ?? Effect.succeed<Started>(undefined)).pipe(
+        Effect.flatMap((started): Effect.Effect<Promotable | undefined> => {
+          if (started === "silenced") return Effect.succeed(undefined)
+          if (started !== undefined) return Effect.succeed(started)
+          if (force) return Effect.succeed("input")
+          return doorbell.take(key, () => !execution.stopping)
+        }),
+      )
+
+    const start = (key: Key, force: boolean, continued = false) => {
       const execution: Execution<E, Reason> = {
         done: Deferred.makeUnsafe<void, E>(),
-        scope,
+        claimed: Deferred.makeUnsafe<boolean>(),
+        scope: "input",
         stopping: false,
+        recheck: false,
+        interruptEpoch: 0,
       }
       executions.set(key, execution)
       // The leading yield lets `owner` be assigned before the drain can settle, and keeps
       // failing self-waking executions from growing the stack across successor starts.
       // Drains start one tick after wake; callers observe progress through events or run.
+      // An interrupt that lands before the first drain still waits for the started hook, so the
+      // settled hook always sees the busy period it terminates.
       execution.owner = fork(
-        Effect.yieldNow.pipe(
-          Effect.andThen(Effect.uninterruptible(options.started?.(key) ?? Effect.void)),
-          Effect.andThen(loop(key, execution, force, continued)),
-          Effect.onExit((exit) =>
-            Effect.sync(() => {
-              execution.owner = undefined
-            }).pipe(Effect.andThen(options.settled?.(key, exit, execution.interruptionReason) ?? Effect.void)),
+        Effect.uninterruptibleMask((restore) =>
+          Effect.yieldNow.pipe(
+            Effect.andThen(
+              begin(key, execution, force).pipe(
+                Effect.flatMap((scope) => {
+                  Deferred.doneUnsafe(execution.claimed, Exit.succeed(scope !== undefined))
+                  if (scope === undefined) return Effect.void
+                  execution.scope = scope
+                  return restore(loop(key, execution, force, continued)).pipe(
+                    Effect.onExit((exit) =>
+                      Effect.sync(() => {
+                        execution.owner = undefined
+                      }).pipe(
+                        Effect.andThen(options.settled?.(key, exit, execution.interruptionReason) ?? Effect.void),
+                      ),
+                    ),
+                  )
+                }),
+              ),
+            ),
           ),
-          Effect.onExit((exit) => Effect.sync(() => settle(key, execution, exit))),
+        ).pipe(
+          Effect.onExit((exit) => settle(key, execution, exit)),
           Effect.exit,
           Effect.asVoid,
         ),
@@ -119,12 +201,39 @@ export const make = <Key, E, Reason = never>(options: {
       return execution
     }
 
+    // Reads the doorbell until it is stable: a poke or interrupt that landed during the read
+    // may have changed what it holds.
+    const successor = (key: Key, execution: Execution<E, Reason>): Effect.Effect<Promotable | undefined> =>
+      Effect.suspend(() => {
+        const epoch = execution.interruptEpoch
+        execution.recheck = false
+        return doorbell.peek(key).pipe(
+          Effect.flatMap((next) => {
+            if (execution.interruptEpoch !== epoch) return successor(key, execution)
+            if (next !== undefined) return Effect.succeed(next)
+            if (execution.recheck) return successor(key, execution)
+            return Effect.succeed(undefined)
+          }),
+        )
+      })
+
     // A doorbell that survives the execution loop (rung after the loop decided to end, or
     // during failure or interruption cleanup) starts a fresh execution for the remaining work.
+    // Teardown leaves the doorbell to the next process.
     const settle = (key: Key, execution: Execution<E, Reason>, exit: Exit.Exit<void, E>) => {
-      if (execution.pendingWake) start(key, false, execution.pendingWake)
-      else executions.delete(key)
-      Deferred.doneUnsafe(execution.done, exit)
+      execution.owner = undefined
+      Deferred.doneUnsafe(execution.claimed, Exit.succeed(true))
+      const teardown = Exit.isFailure(exit) && Cause.hasInterrupts(exit.cause) && !execution.stopping
+      return (teardown ? Effect.succeed(undefined) : successor(key, execution)).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logError("Failed to check the doorbell after an execution", cause).pipe(Effect.as(undefined)),
+        ),
+        Effect.map((next) => {
+          if (next !== undefined) start(key, false)
+          else executions.delete(key)
+          Deferred.doneUnsafe(execution.done, exit)
+        }),
+      )
     }
 
     const isActive = (key: Key) => Effect.sync(() => executions.has(key))
@@ -136,37 +245,48 @@ export const make = <Key, E, Reason = never>(options: {
           // A stopping execution refuses joiners: wait out its cleanup, then run fresh.
           if (execution.stopping)
             return Deferred.await(execution.done).pipe(Effect.ignoreCause, Effect.andThen(run(key, runOptions)))
-          return Deferred.await(execution.done)
+          // An execution that found its doorbell silenced never drains: run after it.
+          return Deferred.await(execution.claimed).pipe(
+            Effect.flatMap((claimed) =>
+              claimed
+                ? Deferred.await(execution.done)
+                : Deferred.await(execution.done).pipe(Effect.ignoreCause, Effect.andThen(run(key, runOptions))),
+            ),
+          )
         }
-        return Deferred.await(start(key, true, "input", runOptions?.continued).done)
+        return Deferred.await(start(key, true, runOptions?.continued).done)
       })
 
-    const wake = (key: Key, scope: Promotable = "input") =>
-      Effect.sync(() => {
+    const poke = (key: Key) =>
+      Effect.suspend(() => {
         const execution = executions.get(key)
         if (execution !== undefined) {
-          // Coalesced wakes keep the widest scope: "input" subsumes "steer".
-          execution.pendingWake = execution.pendingWake === "input" ? "input" : scope
-          return
+          execution.recheck = true
+          return Effect.void
         }
-        start(key, false, scope)
+        return doorbell.peek(key).pipe(
+          Effect.map((scope) => {
+            const current = executions.get(key)
+            if (current !== undefined) current.recheck = true
+            else if (scope !== undefined) start(key, false)
+          }),
+        )
       })
+
+    const wake = (key: Key, scope: Promotable = "input") => doorbell.ring(key, scope).pipe(Effect.andThen(poke(key)))
 
     const interrupt = (key: Key, reason?: Reason): Effect.Effect<boolean> =>
       Effect.sync(() => {
         const execution = executions.get(key)
         if (execution === undefined || execution.stopping) return false
-        if (execution.owner === undefined) {
-          // Settlement window: the owner exited but the settled hook has not finished. The
-          // terminal outcome is already decided, so no reason attaches — but the interrupt
-          // still claims the recorded wakes so settle does not start a dead-intent successor.
-          execution.pendingWake = undefined
-          return false
-        }
+        // Wakes recorded so far belong to the interrupted intent. Wakes arriving during cleanup
+        // are new admissions and restart normally at settle.
+        execution.interruptEpoch++
+        if (options.doorbell === undefined) memory.delete(key)
+        // Settlement window: the owner exited but the settled hook has not finished. The
+        // terminal outcome is already decided, so no reason attaches.
+        if (execution.owner === undefined) return false
         execution.stopping = true
-        // Wakes recorded so far belong to the interrupted intent; the interrupt claims them.
-        // Wakes arriving during cleanup are new admissions and restart normally at settle.
-        execution.pendingWake = undefined
         execution.interruptionReason = reason
         // Fire and forget: nobody benefits from waiting out cleanup here, and callers like
         // the interrupt endpoint must acknowledge immediately even when finalizers are slow.
@@ -200,6 +320,7 @@ export const make = <Key, E, Reason = never>(options: {
       isActive,
       run,
       wake,
+      poke,
       interrupt,
       interruption,
       awaitIdle,

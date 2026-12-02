@@ -72,6 +72,8 @@ export const SessionTable = sqliteTable(
     /** The execution claim timestamp (historical column name; see SessionStore.claim). */
     time_suspended: integer(),
     resume_attempts: integer().notNull().default(0),
+    /** Work recorded for the Session that no drain has taken yet, with the scope it needs (see SessionDoorbell). */
+    doorbell: text().$type<SessionInbox.Promotable>(),
   },
   (table) => [
     index("session_v2_project_idx").on(table.project_id),
@@ -80,6 +82,9 @@ export const SessionTable = sqliteTable(
     index("session_v2_time_suspended_idx")
       .on(table.time_suspended)
       .where(sql`${table.time_suspended} is not null`),
+    index("session_v2_doorbell_idx")
+      .on(table.id)
+      .where(sql`${table.doorbell} IS NOT NULL`),
   ],
 )
 
@@ -140,7 +145,6 @@ export const SessionInboxTable = sqliteTable(
       .$type<SessionStored.UserPayload | SyntheticPayload | CompactionPayload | MovePayload>()
       .notNull(),
     delivery: text().$type<SessionInbox.Delivery>().notNull(),
-    wake_on_restart: integer({ mode: "boolean" }).notNull().default(false),
     enqueued_seq: integer().notNull(),
     time_created: integer()
       .notNull()
