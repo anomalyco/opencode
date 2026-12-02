@@ -65,6 +65,13 @@ export interface AgentInput {
   readonly effort?: Effort
   readonly label?: string
   readonly output?: Output
+  /** Extra attempts after a failure that is not a usage or rate limit. */
+  readonly retries?: number
+}
+
+/** What a durable agent() call keeps across a suspend: the child session its wait reconnects to. */
+export type AgentData = {
+  readonly childSessionID: string
 }
 
 export interface LlmInput {
@@ -85,7 +92,15 @@ type Execution = CodeModeExecution.Service["Service"]
 
 /** What runs agent() and llm() for a session; the codemode-agents plugin provides it. */
 export interface Implementation {
-  readonly agent: (input: AgentInput, execution: Execution) => Effect.Effect<unknown, CallError>
+  /**
+   * A durable call: `start` creates the child session, `wait` reconnects to it for the result (again after a
+   * resume), and `cancel` only runs when the run is aborted for real, never when it is suspended.
+   */
+  readonly agent: {
+    readonly start: (input: AgentInput, execution: Execution) => Effect.Effect<AgentData, CallError>
+    readonly wait: (data: AgentData, input: AgentInput, execution: Execution) => Effect.Effect<unknown, CallError>
+    readonly cancel: (data: AgentData, execution: Execution) => Effect.Effect<void>
+  }
   readonly llm: (input: LlmInput, execution: Execution) => Effect.Effect<unknown, CallError>
 }
 
@@ -147,29 +162,40 @@ export const instructions = (enabled: boolean): Instructions.List =>
 export const extension = Extension.make({
   name: "agents",
   globals: {
-    agent: Host.fn(
-      (args) =>
+    agent: Host.durableFn({
+      start: (args) =>
         Effect.gen(function* () {
-          const input = yield* parseInput(AgentOptions, "agent", args[0], args[1])
-          const output = yield* parseOutput("agent", input.options?.schema)
+          const input = yield* parseAgent(args)
+          const run = yield* runState
+          if (run.stopped !== undefined)
+            return yield* Effect.fail(
+              new Error(`agent() was not started: an earlier call hit a limit (${run.stopped}).`),
+            )
+          const implementation = yield* requireImplementation
+          const execution = yield* CodeModeExecution.Service
+          return yield* implementation.agent.start(input, execution).pipe(
+            Effect.tapError((error) => recordLimit(run, error)),
+            Effect.mapError((error) => new Error(error.message)),
+          )
+        }),
+      wait: (data, call) =>
+        Effect.gen(function* () {
+          const input = yield* parseAgent(call.args)
           const run = yield* runState
           const implementation = yield* requireImplementation
           const execution = yield* CodeModeExecution.Service
-          const call = implementation.agent(
-            {
-              prompt: input.prompt,
-              ...(input.options?.agent === undefined ? {} : { agent: input.options.agent }),
-              ...(input.options?.model === undefined ? {} : { model: input.options.model }),
-              ...(input.options?.effort === undefined ? {} : { effort: input.options.effort }),
-              ...(input.options?.label === undefined ? {} : { label: input.options.label }),
-              ...(output === undefined ? {} : { output }),
-            },
-            execution,
+          return yield* implementation.agent.wait(data, input, execution).pipe(
+            Effect.tapError((error) => recordLimit(run, error)),
+            Effect.mapError((error) => new Error(error.message)),
           )
-          return yield* runCall(run, "agent", input.options?.retries ?? 0, call)
         }),
-      { type: "async" },
-    ),
+      cancel: (data) =>
+        Effect.gen(function* () {
+          const implementation = yield* requireImplementation
+          const execution = yield* CodeModeExecution.Service
+          yield* implementation.agent.cancel(data, execution)
+        }),
+    }),
     llm: Host.fn(
       (args) =>
         Effect.gen(function* () {
@@ -190,7 +216,7 @@ export const extension = Extension.make({
           )
           return yield* runCall(run, "llm", input.options?.retries ?? 0, call)
         }),
-      { type: "async" },
+      { type: "async", idempotent: true },
     ),
   },
 })
@@ -282,6 +308,11 @@ const requireImplementation = Effect.gen(function* () {
   return yield* Effect.fail(new Error("agent() and llm() are not available in this session."))
 })
 
+const recordLimit = (run: RunState, error: CallError) =>
+  Effect.sync(() => {
+    if (error.limit) run.stopped ??= error.message
+  })
+
 // Runs the call unless the run already hit a limit, and retries failures that are not limits. A usage or rate limit
 // stops the run from starting more calls of either kind: they would fail the same way.
 const runCall = (run: RunState, kind: "agent" | "llm", retries: number, call: Effect.Effect<unknown, CallError>) =>
@@ -295,11 +326,7 @@ const runCall = (run: RunState, kind: "agent" | "llm", retries: number, call: Ef
     )
     return yield* attempt.pipe(
       Effect.retry({ times: retries, while: (error) => !error.limit }),
-      Effect.tapError((error) =>
-        Effect.sync(() => {
-          if (error.limit) run.stopped ??= error.message
-        }),
-      ),
+      Effect.tapError((error) => recordLimit(run, error)),
       Effect.mapError((error) => new Error(error.message)),
     )
   })
@@ -348,3 +375,19 @@ const parseOutput = (name: string, schema: unknown) => {
   if (Result.isSuccess(result)) return Effect.succeed(result.success)
   return Effect.fail(new TypeError(`${name}(): ${result.failure}`))
 }
+
+// The arguments cross to start and wait alike, so a resumed wait rebuilds the same input from call.args.
+const parseAgent = (args: ReadonlyArray<unknown>) =>
+  Effect.gen(function* () {
+    const input = yield* parseInput(AgentOptions, "agent", args[0], args[1])
+    const output = yield* parseOutput("agent", input.options?.schema)
+    return {
+      prompt: input.prompt,
+      ...(input.options?.agent === undefined ? {} : { agent: input.options.agent }),
+      ...(input.options?.model === undefined ? {} : { model: input.options.model }),
+      ...(input.options?.effort === undefined ? {} : { effort: input.options.effort }),
+      ...(input.options?.label === undefined ? {} : { label: input.options.label }),
+      ...(output === undefined ? {} : { output }),
+      retries: input.options?.retries ?? 0,
+    } satisfies AgentInput
+  })
