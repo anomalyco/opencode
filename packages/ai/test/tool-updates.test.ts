@@ -9,9 +9,9 @@ import {
   ToolCallPart,
   ToolDefinition,
   ToolNamespace,
-  toDefinitions,
   type LLMRequest,
 } from "../src/effect.js"
+import { toDefinitions } from "../src/tool.js"
 import { AI } from "../src/index.js"
 import { Gemini } from "../src/protocols/gemini.js"
 import { TestLLM } from "../src/testing.js"

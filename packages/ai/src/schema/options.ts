@@ -40,7 +40,7 @@ export const ProviderOptions = Schema.Record(Schema.String, Schema.Unknown)
 export type ProviderOptions = Schema.Schema.Type<typeof ProviderOptions>
 
 export const ProviderMetadata = Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.Unknown)).annotate({
-  identifier: "LLM.ProviderMetadata",
+  identifier: "AI.ProviderMetadata",
 })
 export type ProviderMetadata = Schema.Schema.Type<typeof ProviderMetadata>
 
@@ -208,7 +208,7 @@ export const LanguageModelCacheFormatCompatibility = Schema.Literals(["anthropic
 export type LanguageModelCacheFormatCompatibility = Schema.Schema.Type<typeof LanguageModelCacheFormatCompatibility>
 
 export class LanguageModelCompatibility extends Schema.Class<LanguageModelCompatibility>(
-  "LLM.LanguageModelCompatibility",
+  "AI.LanguageModelCompatibility",
 )({
   sanitizer: Schema.optional(LanguageModelSanitizerCompatibility),
   reasoningField: Schema.optional(Schema.String),
@@ -398,7 +398,7 @@ export type LanguageModelProviderOptions<SelectedModel> =
   SelectedModel extends LanguageModel<infer Options> ? Options : never
 
 export const LanguageModelSchema = Schema.declare((value): value is LanguageModel => value instanceof LanguageModel, {
-  expected: "LLM.LanguageModel",
+  expected: "AI.LanguageModel",
 })
 
 // Provider cache lifetime such as "5m", "30m", "1h" or "24h", in models.dev's duration format. It is sent as given;
@@ -408,7 +408,7 @@ export const CacheTTL = Schema.TemplateLiteral([Schema.Number, Schema.Literals([
 )
 export type CacheTTL = typeof CacheTTL.Type
 
-export class CacheHint extends Schema.Class<CacheHint>("LLM.CacheHint")({
+export class CacheHint extends Schema.Class<CacheHint>("AI.CacheHint")({
   type: Schema.Literals(["ephemeral", "persistent"]),
   ttl: Schema.optional(CacheTTL),
 }) {}
