@@ -41,7 +41,7 @@
     "dist"
   ],
   "dependencies": {
-    "@ai-sdk/provider": "3.0.8",
+    "@ai-sdk/provider": "3.0.19",
     "@opencode/ai": "workspace:*",
     "@opencode/client": "workspace:*",
     "@opencode/protocol": "workspace:*",
