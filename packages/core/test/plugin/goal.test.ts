@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { Deferred, Effect, Layer, Option, Schedule, Schema, Stream } from "effect"
+import { DateTime, Deferred, Effect, Layer, Option, Schedule, Schema, Stream } from "effect"
 import { AIError, InvalidRequestError, LanguageModel, type LLMRequest } from "@opencode/ai/effect"
 import { OpenAIChat } from "@opencode/ai/protocols/openai-chat"
 import { TestLLM } from "@opencode/ai/testing"
@@ -16,10 +16,12 @@ import { PluginHost } from "@opencode/core/plugin/host"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
+import { Skill } from "@opencode/core/skill"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { Goal } from "@opencode/schema/goal"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
+import { isExactRootFallback } from "@opencode/util/session-title-fallback"
 import { tempGlobalLayer } from "../fixture/global"
 import { offlineModels } from "../fixture/models"
 import { tmpdirScoped } from "../fixture/tmpdir"
@@ -494,6 +496,20 @@ describe("goal plugin", () => {
     }),
   )
 
+  it.live("does not name a child Session after its goal", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      yield* serve(reviewer('{"verdict":"done","reason":"Done."}').respond)
+      // An untitled child: only root Sessions are named after their first message.
+      const child = yield* sessions.create({ parentID: session.id, agent: Agent.ID.make("build") })
+      yield* sessions.command({ sessionID: child.id, command: "goal", text: "Help out" })
+      yield* sessions.wait(child.id)
+      expect(yield* goal(child.id)).toMatchObject({ objective: "Help out", status: "complete" })
+      expect((yield* sessions.get(child.id)).title).toBeUndefined()
+    }),
+  )
+
   it.live("pauses, resumes and clears a goal through its subcommands", () =>
     Effect.gen(function* () {
       const session = yield* project()
@@ -526,6 +542,226 @@ describe("goal plugin", () => {
 
       yield* sessions.command({ sessionID: session.id, command: "goal", text: "clear" })
       expect(yield* goal(session.id)).toBeUndefined()
+    }),
+  )
+
+  it.live("queues a new goal and starts it once the current one is met", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const verdicts = reviewer(
+        '{"verdict":"continue","reason":"The first goal is not done."}',
+        '{"verdict":"done","reason":"The first goal is done."}',
+        '{"verdict":"done","reason":"The second goal is done."}',
+        '{"verdict":"done","reason":"The third goal is done."}',
+      )
+      yield* serve(verdicts.respond)
+
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "First goal" })
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "Second goal" })
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "Third goal" })
+      yield* sessions.wait(session.id)
+
+      expect(verdicts.asked()).toBe(4)
+      expect(yield* goal(session.id)).toMatchObject({
+        objective: "Third goal",
+        status: "complete",
+        reason: "The third goal is done.",
+        rounds: 0,
+      })
+      const notices = (yield* sessions.messages({ sessionID: session.id, order: "asc" })).filter(
+        (message) => message.type === "synthetic",
+      )
+      // Each queued objective gets its own kickoff notice once the one before it is met.
+      expect(notices.map((message) => message.type === "synthetic" && message.description)).toEqual([
+        "Goal: First goal",
+        undefined,
+        "Goal: Second goal",
+        "Goal: Third goal",
+      ])
+      const second = notices.at(-2)
+      const third = notices.at(-1)
+      expect(second?.type === "synthetic" && second.text).toContain(
+        "The previous goal was met: The first goal is done.",
+      )
+      expect(third?.type === "synthetic" && third.text).toContain("The previous goal was met: The second goal is done.")
+    }),
+  )
+
+  it.live("keeps queued goals when a paused goal resumes", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const verdicts = reviewer(
+        '{"verdict":"paused","reason":"The user asked to stop for now."}',
+        '{"verdict":"done","reason":"The first goal is done."}',
+        '{"verdict":"done","reason":"The second goal is done."}',
+      )
+      yield* serve(verdicts.respond)
+
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "First goal" })
+      yield* sessions.wait(session.id)
+      expect(yield* goal(session.id)).toMatchObject({ status: "paused", objective: "First goal" })
+
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "Second goal" })
+      expect(yield* goal(session.id)).toMatchObject({ status: "paused", queue: ["Second goal"] })
+
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "resume" })
+      yield* sessions.wait(session.id)
+
+      expect(verdicts.asked()).toBe(3)
+      expect(yield* goal(session.id)).toMatchObject({
+        objective: "Second goal",
+        status: "complete",
+        reason: "The second goal is done.",
+      })
+    }),
+  )
+
+  it.live("clears the queued goals together with the current one", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const verdicts = reviewer('{"verdict":"paused","reason":"The user asked to stop for now."}')
+      yield* serve(verdicts.respond)
+
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "First goal" })
+      yield* sessions.wait(session.id)
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "Second goal" })
+      expect(yield* goal(session.id)).toMatchObject({ status: "paused", queue: ["Second goal"] })
+
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "clear" })
+      expect(yield* goal(session.id)).toBeUndefined()
+    }),
+  )
+
+  it.live("rejects a queued goal that carries attachments", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const verdicts = reviewer('{"verdict":"paused","reason":"The user asked to stop for now."}')
+      yield* serve(verdicts.respond)
+
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "First goal" })
+      yield* sessions.wait(session.id)
+      const rejected = yield* sessions
+        .command({
+          sessionID: session.id,
+          command: "goal",
+          text: "Second goal",
+          files: [{ uri: "file:///tmp/second.ts" }],
+        })
+        .pipe(Effect.exit)
+
+      expect(rejected._tag).toBe("Failure")
+      const state = yield* goal(session.id)
+      expect(state).toMatchObject({ objective: "First goal", status: "paused" })
+      expect(state?.queue).toBeUndefined()
+    }),
+  )
+
+  it.live("promotes an objective queued while the reviewer runs once the goal is met", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const judging = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const replies = [
+        '{"verdict":"done","reason":"The first goal is done."}',
+        '{"verdict":"done","reason":"The second goal is done."}',
+      ]
+      yield* serve((request) =>
+        isReview(request)
+          ? Stream.fromEffect(
+              replies.length === 2
+                ? Deferred.succeed(judging, undefined).pipe(Effect.andThen(Deferred.await(release)))
+                : Effect.void,
+            ).pipe(Stream.flatMap(() => Stream.fromIterable(TestLLM.text(replies.shift() ?? "", "review"))))
+          : TestLLM.text("Working on it", "work"),
+      )
+
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "First goal" })
+      yield* Deferred.await(judging)
+      // Lands between the reviewer's read and its verdict, so the verdict must keep it.
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "Second goal" })
+      yield* Deferred.succeed(release, undefined)
+      yield* sessions.wait(session.id)
+
+      expect(yield* goal(session.id)).toMatchObject({
+        objective: "Second goal",
+        status: "complete",
+        reason: "The second goal is done.",
+      })
+      expect(
+        (yield* sessions.messages({ sessionID: session.id, order: "asc" })).flatMap((message) =>
+          message.type === "synthetic" && message.description ? [message.description] : [],
+        ),
+      ).toEqual(["Goal: First goal", "Goal: Second goal"])
+    }),
+  )
+
+  it.live("restores the previous goal when the new goal's kickoff fails", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const previous: Goal.State = {
+        id: "goal-met",
+        objective: "Old goal",
+        status: "complete",
+        reason: "It is done.",
+        rounds: 2,
+        maxRounds: 50,
+        boot: "an-earlier-process",
+        updatedAt: 0,
+      }
+      yield* setGoal(session.id, previous)
+      yield* serve(() => TestLLM.text("Working on it", "work"))
+
+      // A skill that does not exist fails the prompt after the new goal was written.
+      const failed = yield* sessions
+        .command({
+          sessionID: session.id,
+          command: "goal",
+          text: "New goal",
+          skills: [{ id: Skill.ID.make("missing-skill") }],
+        })
+        .pipe(Effect.exit)
+      expect(failed._tag).toBe("Failure")
+      expect(yield* goal(session.id)).toEqual(previous)
+      // A titled Session keeps its title.
+      expect((yield* sessions.get(session.id)).title).toBe("Goal session")
+
+      // In an untitled Session the kickoff also names the Session, and a failure restores the untitled name so the
+      // first real message still names it.
+      const untitled = yield* sessions.create({
+        location: session.location,
+        agent: Agent.ID.make("build"),
+        model,
+      })
+      const empty = yield* sessions
+        .command({
+          sessionID: untitled.id,
+          command: "goal",
+          text: "First goal",
+          skills: [{ id: Skill.ID.make("missing-skill") }],
+        })
+        .pipe(Effect.exit)
+      expect(empty._tag).toBe("Failure")
+      expect(yield* goal(untitled.id)).toBeUndefined()
+      const restored = yield* sessions.get(untitled.id)
+      expect(
+        isExactRootFallback({
+          title: restored.title,
+          time: { created: DateTime.toEpochMillis(restored.time.created) },
+        }),
+      ).toBe(true)
+
+      // With no goal left behind, the next objective starts, and this time it names the Session.
+      yield* sessions.command({ sessionID: untitled.id, command: "goal", text: "Second goal" })
+      expect(yield* goal(untitled.id)).toMatchObject({ objective: "Second goal", status: "active" })
+      expect((yield* sessions.get(untitled.id)).title).toBe("Second goal")
+      yield* sessions.command({ sessionID: untitled.id, command: "goal", text: "clear" })
+      yield* sessions.wait(untitled.id)
     }),
   )
 })
