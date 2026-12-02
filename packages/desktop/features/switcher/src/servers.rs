@@ -88,7 +88,7 @@ pub fn tag(host: &dyn SwitcherHost, key: &ServerKey, servers: usize) -> Option<S
 /// that the window has a half of.
 pub(crate) fn open(host: &mut dyn SwitcherHost) -> Vec<Remote> {
     let mode = host.switcher().mode;
-    if !matches!(mode, SwitcherMode::Sessions | SwitcherMode::Archived | SwitcherMode::QuickOpen) || host.live_server().is_none() {
+    if !matches!(mode, SwitcherMode::All | SwitcherMode::Sessions | SwitcherMode::Archived | SwitcherMode::QuickOpen) || host.live_server().is_none() {
         return Vec::new();
     }
     let asked = Listed::asked(mode);
@@ -136,16 +136,25 @@ pub(crate) fn located(project: &str, tag: Option<&str>) -> String {
 /// The other servers' sessions for `q`, as the palette's own rows (`createServerSessionEntries`).
 pub(crate) fn remote_matches(host: &dyn SwitcherHost, q: &str, group: &'static str, listed: Listed) -> Vec<Entry> {
     let needle = q.trim().to_lowercase();
+    let exact_id = crate::parse_session_id(q);
     let remotes = &host.switcher().remotes;
     let mut out = Vec::new();
     for r in remotes {
-        let mut rows: Vec<&SessionInfo> = r.known.iter().filter(|i| listed.has(i.archived.is_some()) && !(needle.is_empty() && is_automation(&i.title))).collect();
+        let mut rows: Vec<&SessionInfo> = r
+            .known
+            .iter()
+            .filter(|i| {
+                let exact = exact_id == Some(i.id.as_str());
+                (listed.has(i.archived.is_some()) || exact) && !(needle.is_empty() && is_automation(&i.title))
+            })
+            .collect();
         rows.sort_by_key(|a| std::cmp::Reverse(r.active_ms(a)));
         for ses in rows {
             let (project_id, project) = project_of(r, ses);
             let title = title_of(ses);
-            // Titles only, as official's `createServerSessionEntries` narrows (`shell/commands/palette.ts:439-440`).
-            if !needle.is_empty() && !title.to_lowercase().contains(&needle) {
+            // Match title or session ID (`shell/commands/palette.ts:412-416`, `opencode#67779`).
+            let exact = exact_id == Some(ses.id.as_str());
+            if !needle.is_empty() && !exact && !title.to_lowercase().contains(&needle) && !ses.id.to_lowercase().contains(&needle) {
                 continue;
             }
             out.push(Entry {
@@ -185,9 +194,13 @@ pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -
     for (r, ok) in sw.remotes.iter_mut().zip(healthy) {
         let before = r.source.status();
         if let Some(reply) = r.fetch.take() {
+            let exact_id = crate::parse_session_id(&q);
             let event = match reply.items {
                 Ok(sessions) => {
-                    let roots: Vec<SessionInfo> = sessions.into_iter().filter(|i| i.parent.is_none()).collect();
+                    let roots: Vec<SessionInfo> = sessions
+                        .into_iter()
+                        .filter(|i| i.parent.is_none() || exact_id == Some(i.id.as_str()))
+                        .collect();
                     for s in &roots {
                         let next_idle = s.idle.unwrap_or(0);
                         r.indexed
@@ -213,7 +226,8 @@ pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -
         run(r, fx, tx);
         let ask = ask_base && ok;
         if r.source.query() != Some(q.as_str()) || (!ask && r.source.loading()) {
-            let fx = search::step(&mut seq, &mut r.source, search::Event::Query { query: q.clone(), ask, wait: !q.is_empty(), now });
+            let wait = !q.is_empty() && crate::parse_session_id(&q).is_none();
+            let fx = search::step(&mut seq, &mut r.source, search::Event::Query { query: q.clone(), ask, wait, now });
             run(r, fx, tx);
         }
         changed |= before != r.source.status();
@@ -246,9 +260,8 @@ fn run(r: &mut Remote, fx: rune::machine::Effects<search::Effect>, tx: &mut Tx) 
 pub(crate) fn found(server: &Server, q: &str, asked: Listed) -> Result<Vec<SessionInfo>, ()> {
     let page = |archived: bool| server.get(&format!("/api/session?parentID=null&archived={archived}&limit=50&search={}", encode(q))).map(|v| model::parse_sessions(&v)).map_err(|_| ());
     let exact = || {
-        (q.len() > 20 && q.starts_with("ses_"))
-            .then(|| server.get(&format!("/api/session/{q}")).ok())
-            .flatten()
+        crate::parse_session_id(q)
+            .and_then(|id| server.get(&format!("/api/session/{id}")).ok())
             .map(|v| model::parse_session(v.get("data").unwrap_or(&v)))
     };
     let (listed, exact) = match asked {

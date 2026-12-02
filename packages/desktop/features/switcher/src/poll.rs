@@ -137,7 +137,9 @@ fn query_step(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -> bool {
     // A new query starts from the top.
     tx.scroll_to_y("switcher-scroll", 0.0);
     let ask = asks_sessions(host, &q);
-    sessions_step(host, search::Event::Query { query: q.clone(), ask, wait: !q.is_empty(), now }, tx);
+    // Typed searches wait for a pause; empty queries and exact session IDs resolve right away (`palette.ts:374-378`).
+    let wait = !q.is_empty() && crate::parse_session_id(&q).is_none();
+    sessions_step(host, search::Event::Query { query: q.clone(), ask, wait, now }, tx);
     let files = files_session(host).is_some().then(|| parse_path_and_line(&q).0).filter(|c| !c.is_empty());
     let file_query = files.clone().unwrap_or_default();
     files_step(host, search::Event::Query { query: file_query, ask: files.is_some(), wait: false, now }, tx);
