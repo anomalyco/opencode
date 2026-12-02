@@ -4,7 +4,7 @@
 use serde_json::Value;
 
 use super::Prompt;
-use crate::model::{self, Delivery, Message, Pending, SessionInfo};
+use crate::model::{self, Delivery, Message, ModelRef, Pending, SessionInfo};
 use crate::wire_error::WireError;
 
 /// Outcome of `GET /api/experimental/flag` (`packages/client/src/solid/data.ts:244-252`).
@@ -196,8 +196,11 @@ pub enum Write {
     /// Moves the session's blocking shells and subagents to the background (`POST …/background`).
     /// `quiet` drops a failure rather than reporting it, as a steer's move does.
     Background { session: String, quiet: bool },
-    /// Summarizes the session to shrink its context (`POST …/compact`, Desktop's Compact session).
-    Compact(String),
+    /// Summarizes the session to shrink its context (`POST …/compact`, Desktop's Compact session;
+    /// `packages/app/src/session/commands/use-session-commands.tsx:256-261`,
+    /// `packages/client/src/solid/data.ts:1948-1972`): switches to the selected composer `model`
+    /// first when present, then submits `{ "id": id }`.
+    Compact { session: String, id: String, model: Option<ModelRef> },
     /// Rebuilds every location from its config (`POST /api/location/reload`, Desktop's `/reload`).
     Reload,
     /// Resolves `directory` (`/api/location`, registering its project on the server), reloads
@@ -247,11 +250,12 @@ impl Write {
             | Self::Deliver { session, .. } | Self::Shell { session, .. }
             | Self::Rename { session, .. } | Self::View { session, .. }
             | Self::Metadata { session, .. } | Self::Background { session, .. }
+            | Self::Compact { session, .. }
             | Self::RevertStage { session, .. } | Self::SendFromRevert { session, .. }
             | Self::TakeBack { session, .. }
             | Self::Fork { session, .. } | Self::StartInNewWorktree { session, .. }
             | Self::Interrupt(session) | Self::Delete(session) | Self::Archive(session)
-            | Self::Unarchive(session) | Self::Compact(session) | Self::RevertClear(session)
+            | Self::Unarchive(session) | Self::RevertClear(session)
             | Self::RevertCommit(session) => Some(session),
             Self::Tracked { write, .. } => write.session(),
             #[cfg(not(target_arch = "wasm32"))]

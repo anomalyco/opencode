@@ -495,12 +495,6 @@ impl Server {
         self.write("POST", &format!("/api/session/{session}/background"), None).map(|_| ())
     }
 
-    /// `session.compact`: asks the server to summarize the session now. It admits the compaction
-    /// to the session's inbox, steering a running turn as Desktop's does.
-    pub fn compact(&self, session: &str) -> Result<(), WireError> {
-        self.write("POST", &format!("/api/session/{session}/compact"), Some(serde_json::json!({}))).map(|_| ())
-    }
-
     pub fn create_session(&self, directory: &str) -> Result<SessionInfo, WireError> {
         self.create(serde_json::json!({ "location": { "directory": directory } }))
     }
@@ -630,33 +624,6 @@ impl Server {
 
     pub fn delete_session(&self, session: &str) -> Result<(), WireError> {
         self.write("DELETE", &format!("/api/session/{session}"), None).map(|_| ())
-    }
-
-    /// What Desktop's Export saves: `{ info, messages }`, the messages oldest first in pages of
-    /// 200, with the file name it gives it.
-    pub fn export_session(&self, session: &str) -> Result<(String, String), WireError> {
-        let get = |path: &str| self.get_json(path, None, Duration::from_secs(60)).map(|(v, _)| v);
-        let v = get(&format!("/api/session/{session}"))?;
-        let info = v.get("data").unwrap_or(&v).clone();
-        let mut messages = Vec::new();
-        let mut cursor: Option<String> = None;
-        loop {
-            // A cursor carries its order; the server refuses both together.
-            let path = match &cursor {
-                Some(c) => format!("/api/session/{session}/message?limit=200&cursor={}", encode_component(c)),
-                None => format!("/api/session/{session}/message?limit=200&order=asc"),
-            };
-            let mut page = get(&path)?;
-            let Some(rows) = page["data"].as_array_mut() else { return Err(WireError::new("GET", &path, WireKind::Shape("missing message list".into()))); };
-            messages.append(rows);
-            cursor = page["cursor"]["next"].as_str().map(str::to_owned);
-            if cursor.is_none() {
-                break;
-            }
-        }
-        let name = export_filename(&info, session);
-        let json = serde_json::to_string_pretty(&serde_json::json!({ "info": info, "messages": messages })).map_err(|e| WireError::new("GET", &format!("/api/session/{session}/message"), WireKind::Other(e.to_string())))?;
-        Ok((name, json))
     }
 
     pub fn cancel_inbox(&self, session: &str, item: &str) -> Result<(), WireError> {

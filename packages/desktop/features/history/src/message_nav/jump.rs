@@ -348,7 +348,7 @@ pub fn history(server: &Server, sid: &str, attachment: &str) -> Result<Vec<Promp
     let mut cursor: Option<String> = None;
     loop {
         let after = cursor.as_deref().map(|c| format!("&cursor={}", percent_encode(c))).unwrap_or_default();
-        let page = server.read(&format!("/api/session/{sid}/message?type=user&limit=200{after}")).map_err(|e| e.to_string())?;
+        let page = server.read_media_refs(&format!("/api/session/{sid}/message?type=user&limit=200{after}")).map_err(|e| e.to_string())?;
         for m in page["data"].as_array().into_iter().flatten().filter(|m| m["type"] == "user") {
             out.push(Prompt {
                 id: m["id"].as_str().unwrap_or_default().to_owned(),

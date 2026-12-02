@@ -355,9 +355,11 @@ fn rpc(lua: &Lua, a: MultiValue, done: Completer, app_half: bool) -> mlua::Resul
         return Ok(());
     }
     let (explicit_server, params) = decode_server_opts(lua, options)?;
+    // `packages/protocol/src/groups/rpc.ts:7-18`, `packages/server/src/handlers/rpc.ts:8-12`:
+    // RPC POST bodies wrap the argument under `{ "input": ... }` (or `{}` when omitted).
     let body = match input {
-        Value::Nil => None,
-        other => Some(Data::from_lua(other, lua)?.to_json()),
+        Value::Nil => Some(serde_json::json!({})),
+        other => Some(serde_json::json!({ "input": Data::from_lua(other, lua)?.to_json() })),
     };
     let path = format!(
         "/api/rpc/{}/{}",

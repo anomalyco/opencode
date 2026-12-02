@@ -261,7 +261,7 @@ pub(crate) fn found(server: &Server, q: &str, asked: Listed) -> Result<Vec<Sessi
     let page = |archived: bool| server.get(&format!("/api/session?parentID=null&archived={archived}&limit=50&search={}", encode(q))).map(|v| model::parse_sessions(&v)).map_err(|_| ());
     let exact = || {
         crate::parse_session_id(q)
-            .and_then(|id| server.get(&format!("/api/session/{id}")).ok())
+            .and_then(|id| server.get(&format!("/api/session/{}", encode(id))).ok())
             .map(|v| model::parse_session(v.get("data").unwrap_or(&v)))
     };
     let (listed, exact) = match asked {

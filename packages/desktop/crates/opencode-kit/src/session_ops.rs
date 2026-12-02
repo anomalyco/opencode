@@ -1,11 +1,13 @@
 //! Session revert and fork operations on [`Server`] (`packages/app/src/session/{revert,fork}.ts`,
 //! `packages/app/src/composer/submit.ts`).
 
+use std::time::Duration;
+
 use serde_json::Value;
 
-use crate::client::{Prompt, Server};
+use crate::client::{Prompt, Server, encode_component, export_filename};
+use crate::model::{self, Delivery, ModelRef, SessionInfo};
 use crate::wire_error::{WireError, WireKind};
-use crate::model::{self, Delivery, SessionInfo};
 
 impl Server {
     /// Marks `session` read up to `idle` (`POST /api/session/:id/view`, Desktop's `session.view`).
@@ -92,6 +94,66 @@ impl Server {
         let prompt = self.with_mentions(None, session, prompt);
         let v = self.write_bytes(&format!("/api/session/{session}/prompt"), prompt.body_bytes(), crate::client::Expect::Prompt(prompt.id.as_deref()))?;
         Ok(v["data"]["id"].as_str().map(str::to_owned))
+    }
+
+    /// `session.compact` (`packages/app/src/session/commands/use-session-commands.tsx:256-261`,
+    /// `packages/client/src/solid/data.ts:1948-1972`): switches to the selected composer `model`
+    /// first when present, then asks the server to summarize the session with client-minted `id`.
+    pub fn compact(&self, session: &str, id: &str, model: Option<&ModelRef>) -> Result<(), WireError> {
+        if let Some(m) = model {
+            self.switch_model(session, m)?;
+        }
+        let body = if id.is_empty() {
+            serde_json::json!({})
+        } else {
+            serde_json::json!({ "id": id })
+        };
+        self.write("POST", &format!("/api/session/{session}/compact"), Some(body)).map(|_| ())
+    }
+
+    /// What Desktop's Export saves: `{ info, messages }`, the messages oldest first in pages of
+    /// 200, with the file name it gives it. Shrinks page `limit` (`200 -> 50 -> 10 -> 1`, raising
+    /// the single-message inline budget to `SINGLE_MESSAGE_INLINE_LIMIT` at `limit == 1`) when a
+    /// screenshot-heavy page exceeds `MESSAGE_INLINE_LIMIT` (32 MiB), without sending
+    /// `X-OpenCode-Capabilities: experimental-media-uri` so exports stay self-contained.
+    pub fn export_session(&self, session: &str) -> Result<(String, String), WireError> {
+        let v = self.get_json(&format!("/api/session/{session}"), None, Duration::from_secs(60)).map(|(v, _)| v)?;
+        let info = v.get("data").unwrap_or(&v).clone();
+        let mut messages = Vec::new();
+        let mut cursor: Option<String> = None;
+        loop {
+            let mut page_limit: usize = 200;
+            let (path, mut page) = loop {
+                // A cursor carries its order; the server refuses both together.
+                let path = match &cursor {
+                    Some(c) => format!("/api/session/{session}/message?limit={page_limit}&cursor={}", encode_component(c)),
+                    None => format!("/api/session/{session}/message?limit={page_limit}&order=asc"),
+                };
+                match self.read_inline_page(&path, page_limit == 1) {
+                    Ok(v) => break (path, v),
+                    Err(e) if matches!(e.kind, WireKind::TooLarge { .. } | WireKind::PartialOutput { .. }) && page_limit > 1 => {
+                        page_limit = match page_limit {
+                            200 => 50,
+                            50 => 10,
+                            _ => 1,
+                        };
+                    }
+                    Err(e) => return Err(e),
+                }
+            };
+            let Some(rows) = page["data"].as_array_mut() else {
+                return Err(WireError::new("GET", &path, WireKind::Shape("missing message list".into())));
+            };
+            messages.append(rows);
+            cursor = page["cursor"]["next"].as_str().map(str::to_owned);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        let name = export_filename(&info, session);
+        let json = serde_json::to_string_pretty(&serde_json::json!({ "info": info, "messages": messages }))
+            .map_err(|e| WireError::new("GET", &format!("/api/session/{session}/message"), WireKind::Other(e.to_string())))?;
+        Ok((name, json))
     }
 
     /// Forks `session` before `before` (`POST /api/session/:id/fork`).

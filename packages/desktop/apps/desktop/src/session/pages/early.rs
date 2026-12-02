@@ -34,7 +34,7 @@ impl Early {
         std::thread::Builder::new()
             .name("opencode-first-page".into())
             .spawn(move || {
-                out.send(server.read(&asked_path).ok()).ok();
+                out.send(server.read_media_refs(&asked_path).ok()).ok();
             })
             .ok()?;
         Some(Early { path, answer, asked: Instant::now() })

@@ -607,7 +607,7 @@ fn start_checks(host: &mut dyn SendFailedHost, again: bool) {
         let server = server.clone();
         check.phase = Check::Checking { again: false };
         check.receipts = rune::Latest::new(waker.clone());
-        check.receipts.request(ask, move |ask| read_receipts(&|path| server.read(path), ask));
+        check.receipts.request(ask, move |ask| read_receipts(&|path| server.read_media_refs(path), ask));
     }
 }
 

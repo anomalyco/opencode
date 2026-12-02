@@ -140,22 +140,10 @@ fn page_key(url: &str) -> Option<String> {
     Some(format!("{scheme}://{host}{port}{path}{query}"))
 }
 
-fn artifact_link(url: &str, server_url: &str) -> Option<String> {
-    let parsed = Url::parse(url).ok()?;
-    let srv = Url::parse(server_url).ok()?;
-    if parsed.origin() != srv.origin() {
-        return None;
-    }
-    let path = parsed.path();
-    let rest = path
-        .strip_prefix("/api/artifact/")
-        .or_else(|| path.strip_prefix("/artifact/"))?;
-    (!rest.is_empty()).then(|| format!("artifact://{rest}"))
-}
-
 pub(super) fn session_link_key(url: &str, server_url: Option<&str>) -> String {
+    // `packages/gui-plugins/src/browser/artifact-link.ts:3, 22-43`, `session-links.ts:141, 155`.
     if let Some(srv) = server_url
-        && let Some(art) = artifact_link(url, srv)
+        && let Some(art) = browser_policy::preview::artifact_link(url, srv)
     {
         return art;
     }
@@ -263,12 +251,14 @@ pub(super) fn classify_session_link(raw: &str, opts: &Options<'_>) -> Option<Cla
     if cleaned.is_empty() || cleaned.len() > MAX_URL_LENGTH {
         return None;
     }
+    // `packages/gui-plugins/src/browser/artifact-link.ts:3, 22-43`, `session-links.ts:141, 155`.
     let address = opts
         .server_url
-        .and_then(|srv| artifact_link(&cleaned, srv))
+        .and_then(|srv| browser_policy::preview::artifact_link(&cleaned, srv))
         .unwrap_or(cleaned);
-    if let Some(rest) = address.strip_prefix("artifact://") {
-        let name = file_name_from_path(rest);
+    if address.starts_with("artifact://") {
+        let item = browser_policy::preview::artifact_address(&address)?;
+        let name = file_name_from_path(&item.path);
         return Some(ClassifiedLink {
             key: address.clone(),
             url: address.clone(),

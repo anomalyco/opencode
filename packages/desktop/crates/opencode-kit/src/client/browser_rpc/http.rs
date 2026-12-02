@@ -94,21 +94,15 @@ impl AbortHandle {
     }
 }
 
-/// Builds `/api/rpc/experimental.browser/:method?location%5Bdirectory%5D=...`.
+/// Builds `/api/rpc/experimental.browser/:method?location%5Bdirectory%5D=...`
+/// (`packages/protocol/src/groups/location.ts:6-15`: `location` query carries only `directory`).
 pub fn rpc_path(method: &str, location: &LocationRef) -> String {
-    let mut path = format!(
+    format!(
         "/api/rpc/{}/{}?location%5Bdirectory%5D={}",
         encode_component(RPC_ID),
         encode_component(method),
         encode_component(&location.directory),
-    );
-    if let Some(ws) = &location.workspace_id
-        && !ws.is_empty()
-    {
-        path.push_str("&location%5BworkspaceID%5D=");
-        path.push_str(&encode_component(ws));
-    }
-    path
+    )
 }
 
 /// Classifies a non-2xx HTTP RPC response (`packages/server/src/handlers/rpc.ts`,

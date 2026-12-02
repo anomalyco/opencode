@@ -221,7 +221,18 @@ pub(crate) fn resolve_media(app: &App, plugin: &str, src: &str) -> ResolvedMedia
         #[cfg(not(target_arch = "wasm32"))]
         {
             let path_only = src.split(['?', '#']).next().unwrap_or(src);
-            let ext = path_only.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+            let is_extensionless = path_only.starts_with("/api/experimental/media/")
+                || (path_only.starts_with("/api/experimental/blob/") && path_only.ends_with("/content"));
+            let ext = if is_extensionless {
+                String::new()
+            } else {
+                path_only
+                    .rsplit('/')
+                    .next()
+                    .and_then(|seg| seg.rsplit_once('.'))
+                    .map(|(_, e)| e.to_ascii_lowercase())
+                    .unwrap_or_default()
+            };
             return ResolvedMedia::AuthServer { server, path: src.to_owned(), ext };
         }
         #[cfg(target_arch = "wasm32")]

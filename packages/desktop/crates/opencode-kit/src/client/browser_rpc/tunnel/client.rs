@@ -92,17 +92,11 @@ pub fn resolve_browser_tunnel_url(
         ));
     }
     let expected_pathname = format!("{prefix}{BROWSER_TUNNEL_PATH}");
-    let mut url = format!(
+    // `packages/protocol/src/groups/location.ts:6-15`: `location` query carries only `directory`.
+    Ok(format!(
         "{ws_scheme}://{authority}{expected_pathname}?location%5Bdirectory%5D={}",
         encode_component(&location.directory),
-    );
-    if let Some(ws) = &location.workspace_id
-        && !ws.is_empty()
-    {
-        url.push_str("&location%5Bworkspace%5D=");
-        url.push_str(&encode_component(ws));
-    }
-    Ok(url)
+    ))
 }
 
 /// Opens one authenticated binary WebSocket using a single-use ticket in

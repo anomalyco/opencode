@@ -38,13 +38,13 @@ pub struct Replace {
 impl Server {
     /// The session's inbox as the server lists it now, raw.
     pub fn inbox_items(&self, session: &str) -> Result<Vec<Value>, WireError> {
-        self.read(&format!("/api/session/{session}/inbox")).map(|v| list(&v))
+        self.read_media_refs(&format!("/api/session/{session}/inbox")).map(|v| list(&v))
     }
 
     /// Whether the server holds prompt `id`: in the inbox, or delivered among the newest messages.
     fn holds_prompt(&self, session: &str, id: &str) -> bool {
         let listed = self.inbox_items(session).is_ok_and(|items| items.iter().any(|i| i["id"] == id));
-        listed || self.read(&format!("/api/session/{session}/message?limit=20&order=desc")).is_ok_and(|v| list(&v).iter().any(|m| m["id"] == id))
+        listed || self.read_media_refs(&format!("/api/session/{session}/message?limit=20&order=desc")).is_ok_and(|v| list(&v).iter().any(|m| m["id"] == id))
     }
 
     /// Admits `body` under `id` (`data.session.prompt`).
@@ -191,7 +191,7 @@ impl Server {
         for (item, (old, id)) in ordered[changed..].iter().zip(&moved) {
             let admission = match replace.filter(|r| r.original == *old) {
                 Some(r) => with_delivery(&r.admission, "queue"),
-                None => copy(session, &item["payload"]),
+                None => copy(&item["payload"]),
             };
             // A rewrite stopped by its bound withdraws what it sent, as a failed one does.
             if aborted() {
@@ -261,24 +261,30 @@ fn id_of(item: &Value) -> String {
     item["id"].as_str().unwrap_or_default().to_owned()
 }
 
+/// Applies `delivery` (`"queue"` or `"steer"`) to an admission body
+/// (`packages/app/src/session/composer/queue.ts:288-295, 308`): only `"queue"` sets `resume: false`;
+/// `"steer"` omits `resume`.
 fn with_delivery(admission: &Value, delivery: &str) -> Value {
     let mut body = admission.clone();
     body["delivery"] = delivery.into();
-    body["resume"] = false.into();
+    if delivery == "queue" {
+        body["resume"] = false.into();
+    } else if let Some(obj) = body.as_object_mut() {
+        obj.remove("resume");
+    }
     body
 }
 
 /// The admission that puts back a queued prompt the server held as `payload`, as it was, with
 /// `delivery`.
-pub fn readmission(session: &str, payload: &Value, delivery: &str) -> Value {
-    let mut body = copy(session, payload);
-    body["delivery"] = delivery.into();
-    body
+pub fn readmission(_session: &str, payload: &Value, delivery: &str) -> Value {
+    with_delivery(&copy(payload), delivery)
 }
 
-/// A queued prompt re-admitted as it is (`queue.ts:375-393`).
-fn copy(session: &str, payload: &Value) -> Value {
-    let mut body = json!({ "sessionID": session, "text": payload["text"], "delivery": "queue", "resume": false });
+/// A queued prompt re-admitted as it is (`packages/app/src/session/composer/queue.ts:375-393`).
+/// `sessionID` is passed in the URL path only (`packages/protocol/src/groups/session.ts`).
+fn copy(payload: &Value) -> Value {
+    let mut body = json!({ "text": payload["text"], "delivery": "queue", "resume": false });
     if let Some(files) = payload["files"].as_array() {
         body["files"] = files.iter().map(|f| file_input(f, f.get("mention").cloned())).collect();
     }
@@ -291,7 +297,11 @@ fn copy(session: &str, payload: &Value) -> Value {
 }
 
 fn file_input(file: &Value, mention: Option<Value>) -> Value {
-    let mut v = json!({ "uri": stored_uri(file), "name": file["name"] });
+    let mut v = json!({ "uri": stored_uri(file) });
+    // Prod uses `Schema.optionalKey` for `name`, rejecting explicit `null` with HTTP 400.
+    if !file["name"].is_null() {
+        v["name"] = file["name"].clone();
+    }
     if !file["description"].is_null() {
         v["description"] = file["description"].clone();
     }
@@ -333,21 +343,17 @@ pub fn queued_text(payload: &Value) -> String {
 /// `queue.ts:524-608`). Removed attachments drop and added ones join; stored mentions and context
 /// files the composer can't show stay while their mention text does, and the comment notes
 /// appended to the original's model-visible text survive.
-pub fn edited_admission(session: &str, payload: &Value, prompt: &Prompt) -> Value {
+pub fn edited_admission(_session: &str, payload: &Value, prompt: &Prompt) -> Value {
     let request = prompt.body();
     let text = prompt.display_text.clone().unwrap_or_else(|| prompt.text.clone());
     let display = queued_text(payload);
     let original = payload["text"].as_str().unwrap_or_default();
     let notes = if !display.is_empty() && original.starts_with(&display) { &original[display.len()..] } else { "" };
-    let mention = |m: &Value| -> Value {
-        let Some(t) = m["text"].as_str() else { return Value::Null };
-        match text.find(t) {
-            Some(at) => {
-                let start = text[..at].encode_utf16().count();
-                json!({ "text": t, "start": start, "end": start + t.encode_utf16().count() })
-            }
-            None => Value::Null,
-        }
+    let mention = |m: &Value| -> Option<Value> {
+        let t = m["text"].as_str()?;
+        let at = text.find(t)?;
+        let start = text[..at].encode_utf16().count();
+        Some(json!({ "text": t, "start": start, "end": start + t.encode_utf16().count() }))
     };
     let mentioned = |v: &Value| v["mention"]["text"].as_str().is_none_or(|t| text.contains(t));
     let empty = Vec::new();
@@ -361,15 +367,31 @@ pub fn edited_admission(session: &str, payload: &Value, prompt: &Prompt) -> Valu
             .map(out)
             .collect()
     };
-    let agents = merge("agents", &|a, b| a["name"] == b["name"], &|a| json!({ "name": a["name"], "mention": mention(&a["mention"]) }));
-    let skills = merge("skills", &|a, b| a["id"] == b["id"], &|s| json!({ "id": s["id"], "mention": mention(&s["mention"]) }));
+    // Prod uses `Schema.optionalKey` for `mention`, rejecting explicit `null` with HTTP 400.
+    let agents = merge("agents", &|a, b| a["name"] == b["name"], &|a| {
+        let mut v = json!({ "name": a["name"] });
+        if let Some(m) = mention(&a["mention"]) {
+            v["mention"] = m;
+        }
+        v
+    });
+    let skills = merge("skills", &|a, b| a["id"] == b["id"], &|s| {
+        let mut v = json!({ "id": s["id"] });
+        if let Some(m) = mention(&s["mention"]) {
+            v["mention"] = m;
+        }
+        v
+    });
     let typed = listed(&request, "files");
     let files: Vec<Value> = listed(payload, "files")
         .iter()
         .filter(|f| !is_composer_file(f) && mentioned(f) && !typed.iter().any(|t| t["uri"] == stored_uri(f).as_str()))
-        .map(|f| file_input(f, Some(mention(&f["mention"]))))
+        .map(|f| file_input(f, mention(&f["mention"])))
         .chain(typed.iter().map(|f| {
-            let mut v = json!({ "uri": f["uri"], "name": f["name"] });
+            let mut v = json!({ "uri": f["uri"] });
+            if !f["name"].is_null() {
+                v["name"] = f["name"].clone();
+            }
             if !f["mention"].is_null() {
                 v["mention"] = f["mention"].clone();
             }
@@ -382,8 +404,8 @@ pub fn edited_admission(session: &str, payload: &Value, prompt: &Prompt) -> Valu
     metadata.insert("comments".into(), if notes.is_empty() { json!([]) } else { payload["metadata"]["comments"].clone() });
     metadata.insert("displayText".into(), text.clone().into());
     metadata.insert("attachments".into(), prompt.attachments.iter().map(|a| json!({ "name": a.name, "mime": a.mime, "path": a.path })).collect());
+    // `sessionID` is passed in the URL path only (`packages/protocol/src/groups/session.ts`).
     json!({
-        "sessionID": session,
         "text": format!("{}{notes}", request["text"].as_str().unwrap_or_default()),
         "files": files,
         "agents": agents,

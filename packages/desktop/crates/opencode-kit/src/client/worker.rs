@@ -406,7 +406,7 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
                         Write::View { session, idle } => server.view(&session, idle),
                         Write::Metadata { session, metadata } => server.set_metadata(&session, metadata),
                         Write::Background { session, quiet } => server.background(&session).or_else(|e| if quiet { Ok(()) } else { Err(e) }),
-                        Write::Compact(session) => server.compact(&session),
+                        Write::Compact { session, id, model } => server.compact(&session, &id, model.as_ref()),
                         // `command.config.reload.done` and `.failed` (`composer/commands.tsx:75-82`).
                         Write::Reload => server.write("POST", "/api/location/reload", None)
                             .map(|_| { inbox_tx.send(Incoming::Status("Configuration reloaded".into())).ok(); }),
@@ -491,7 +491,7 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
         let sessions = |server: &Server| server.get(SESSION_INDEX_PATH).map(|v| model::parse_sessions(&v));
         if let Err(e) = rune::task::serve("opencode-fetch", req_rx, move |r| {
                     let ok = match r {
-                        Request::Session(id) => match server.read(&format!("/api/session/{id}/message?limit=80&order=desc")) {
+                        Request::Session(id) => match server.read_media_refs(&format!("/api/session/{id}/message?limit=80&order=desc")) {
                             Ok(v) => send(Incoming::Messages { session: id, messages: model::parse_messages(&v) }),
                             Err(e) => send(Incoming::Failed(e)),
                         },
@@ -511,12 +511,12 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
                             let outcome = server.flags(directory.as_deref());
                             send(Incoming::Flags { directory, req, outcome })
                         }
-                        Request::Info(id) => match server.get(&format!("/api/session/{id}")) {
+                        Request::Info(id) => match server.get(&format!("/api/session/{}", encode_component(&id))) {
                             Ok(v) => send(Incoming::Info(model::parse_session(v.get("data").unwrap_or(&v)))),
                             Err(e) => send(Incoming::Failed(e)),
                         },
                         // A 404 miss (deleted, another server's) says so quietly; transient failures stay silent.
-                        Request::Lookup(id) => match server.get(&format!("/api/session/{id}")) {
+                        Request::Lookup(id) => match server.get(&format!("/api/session/{}", encode_component(&id))) {
                             Ok(v) => send(Incoming::Info(model::parse_session(v.get("data").unwrap_or(&v)))),
                             Err(e) if e.status() == Some(404) => send(Incoming::LookupMissing(id)),
                             Err(_) => true,
@@ -541,7 +541,7 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
                             let result = server.branches(&directory, &search);
                             send(Incoming::Branches { directory, search, result })
                         }
-                        Request::Inbox(id) => match server.read(&format!("/api/session/{id}/inbox")) {
+                        Request::Inbox(id) => match server.read_media_refs(&format!("/api/session/{id}/inbox")) {
                             Ok(v) => send(Incoming::Inbox { session: id, items: list(&v) }),
                             Err(e) => send(Incoming::Failed(e)),
                         },

@@ -22,7 +22,11 @@ pub fn parse_session_id(text: &str) -> Option<&str> {
         }
         return None;
     }
-    if trimmed.len() > 20 && trimmed.starts_with("ses_") && !trimmed.chars().any(char::is_whitespace) {
+    // Deliberate safety guard beyond official `parseSessionID`: also reject URI path/query/fragment delimiters.
+    if trimmed.len() > 20
+        && trimmed.starts_with("ses_")
+        && !trimmed.chars().any(|c| c.is_whitespace() || matches!(c, '/' | '?' | '#'))
+    {
         return Some(trimmed);
     }
     None

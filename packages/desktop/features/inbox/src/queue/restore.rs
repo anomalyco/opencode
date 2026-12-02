@@ -61,9 +61,12 @@ pub fn execute_restore(srv: &Server, task: RestoreTask) -> QueueReply {
         None => {
             let prompt = Prompt { text: removed.text.clone(), files: opencode_kit::prompt::attachment_inputs(&removed.files), ..Default::default() };
             let mut body = prompt.body();
-            body["sessionID"] = session.as_str().into();
             body["delivery"] = removed.delivery.as_str().into();
-            body["resume"] = false.into();
+            // `packages/app/src/session/composer/queue.ts:288-295, 308`: only `"queue"` sets
+            // `resume: false`; `"steer"` omits `resume`, and `sessionID` goes in the URL path only.
+            if removed.delivery == Delivery::Queue {
+                body["resume"] = false.into();
+            }
             body
         }
     };
