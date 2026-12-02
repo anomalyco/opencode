@@ -1,5 +1,3 @@
-import { isDeepStrictEqual } from "node:util"
-import type { SessionUpdate } from "@agentclientprotocol/sdk"
 import type { OpenCodeClient } from "@opencode/client/effect"
 import type { Session } from "@opencode/schema/session"
 import { TokenUsage } from "@opencode/schema/token-usage"
@@ -18,17 +16,28 @@ export function usageReporter(
 ) {
   // A prompt can start while the post-attach history and cost reads are still in flight.
   const lock = Semaphore.makeUnsafe(1)
-  let previous: Extract<SessionUpdate, { sessionUpdate: "usage_update" }> | undefined
   return Effect.fn("cli.acp.usage")(
-    function* (source: "new" | "restore" | TokenUsage.Info, ifChanged = false) {
+    function* (source: "new" | "restore" | { phase: "step" | "settle"; tokens: TokenUsage.Info }) {
       const catalog = yield* input.catalog.get(cwd)
       const size = findModel(catalog.models, currentModel(catalog, yield* Ref.get(selection)))?.limit.context
       if (!size) return
+      const report = (used: number, amount?: number) =>
+        input.connection.sessionUpdate({
+          sessionId: session.id,
+          update: {
+            sessionUpdate: "usage_update",
+            used,
+            size,
+            ...(amount === undefined ? {} : { cost: { amount, currency: "USD" } }),
+          },
+        })
+      if (typeof source === "object" && source.phase === "step") return yield* report(TokenUsage.total(source.tokens))
+
       const [used, root, descendants] = yield* Effect.all(
         [
           source === "restore"
-            ? lastUsage(input.client, session.id)
-            : Effect.succeed(source === "new" ? 0 : TokenUsage.total(source)),
+            ? lastUsage(input.client, session)
+            : Effect.succeed(source === "new" ? 0 : TokenUsage.total(source.tokens)),
           typeof source === "string"
             ? Effect.succeed(session.cost)
             : input.client.session.get({ sessionID: session.id }).pipe(Effect.map((info) => info.cost)),
@@ -37,15 +46,7 @@ export function usageReporter(
         ],
         { concurrency: "unbounded" },
       )
-      const update = {
-        sessionUpdate: "usage_update",
-        used,
-        size,
-        cost: { amount: root + descendants, currency: "USD" },
-      } as const
-      if (ifChanged && isDeepStrictEqual(previous, update)) return
-      yield* input.connection.sessionUpdate({ sessionId: session.id, update })
-      previous = update
+      yield* report(used, root + descendants)
     },
     lock.withPermit,
     Effect.catchCause((cause) =>
@@ -54,12 +55,17 @@ export function usageReporter(
   )
 }
 
-function lastUsage(client: OpenCodeClient, sessionID: Session.ID) {
-  return Stream.paginate(undefined, (cursor: string | undefined) =>
+// Match lastAssistantWithUsage in @opencode/client/solid while paging newest first.
+function lastUsage(client: OpenCodeClient, session: Session.Info) {
+  const messages = Stream.paginate(undefined, (cursor: string | undefined) =>
     client.message
-      .list({ sessionID, type: "assistant", limit: cursor ? 20 : 1, ...(cursor ? { cursor } : { order: "desc" }) })
+      .list({ sessionID: session.id, limit: 20, ...(cursor ? { cursor } : { order: "desc" }) })
       .pipe(Effect.map((page) => [page.data, Option.fromNullishOr(page.cursor.next)] as const)),
-  ).pipe(
+  )
+  const boundary = session.revert?.messageID
+  const visible = boundary ? Stream.dropUntil(messages, (message) => message.id === boundary) : messages
+  return visible.pipe(
+    Stream.takeWhile((message) => message.type !== "compaction" || message.status !== "completed"),
     Stream.map((message) => (message.type === "assistant" ? message.tokens : undefined)),
     Stream.filter((tokens) => tokens !== undefined),
     Stream.runHead,
