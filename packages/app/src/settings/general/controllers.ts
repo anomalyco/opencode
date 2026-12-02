@@ -167,8 +167,16 @@ export function createAppearanceSettingsController() {
     },
     theme: {
       options: themes,
-      current: createMemo(() => themes().find((option) => option.id === theme.themeId())),
+      ids: theme.ids,
+      name: theme.name,
+      current: createMemo(() => themes().find((option) => option.id === theme.committedThemeId())),
+      committedId: theme.committedThemeId,
+      mode: theme.mode,
+      swatch: theme.swatch,
       select: (option: { id: string } | null) => option && theme.setTheme(option.id),
+      selectId: (id: string) => theme.setTheme(id),
+      preview: (id: string) => theme.previewTheme(id),
+      cancelPreview: () => theme.cancelPreview(),
     },
     zoom: {
       available: () => platform.zoomLevel !== undefined,
