@@ -723,7 +723,7 @@ const finishEvents = Effect.fnUntraced(function* (state: ParserState) {
   const lifecycle = closed.completedTools.length > 0 ? Lifecycle.start(closed.lifecycle) : closed.lifecycle
   events.push(...closed.completedTools)
   const reason =
-    state.finish.reason === "stop" && closed.completedTools.some(StreamEvent.is.toolCall)
+    state.finish.reason === "stop" && closed.completedTools.some((event) => event.type === "tool-call")
       ? "tool-calls"
       : state.finish.reason
   Lifecycle.finish(lifecycle, events, { ...state.finish, reason, usage: closed.usage })

@@ -99,12 +99,6 @@ export type ToolResultValue = Schema.Schema.Type<typeof toolResultValueSchema>
 const isToolResultValue = Schema.is(toolResultValueSchema)
 
 export const ToolResultValue = withStatics(toolResultValueSchema, {
-  is: {
-    json: toolResultValueSchema.guards.json,
-    text: toolResultValueSchema.guards.text,
-    error: toolResultValueSchema.guards.error,
-    content: toolResultValueSchema.guards.content,
-  },
   make: (value: unknown, type: ToolResultValue["type"] = "json"): ToolResultValue => {
     if (isToolResultValue(value)) return value
     if (type === "content") return { type, value: Array.isArray(value) ? value : [] }
@@ -259,7 +253,7 @@ export const EffortPart: Schema.Codec<EffortPart, typeof effortPartSchema.Encode
   make: (input: Omit<EffortPart, "type"> = {}): EffortPart => ({ type: "effort", ...input }),
 })
 
-const contentPartSchema = Schema.Union([
+export const ContentPart = Schema.Union([
   TextPart,
   MediaPart,
   ToolCallPart,
@@ -268,19 +262,7 @@ const contentPartSchema = Schema.Union([
   CompactionPart,
   EffortPart,
 ]).pipe(Schema.toTaggedUnion("type"))
-export type ContentPart = Schema.Schema.Type<typeof contentPartSchema>
-
-export const ContentPart = withStatics(contentPartSchema, {
-  is: {
-    text: contentPartSchema.guards.text,
-    media: contentPartSchema.guards.media,
-    toolCall: contentPartSchema.guards["tool-call"],
-    toolResult: contentPartSchema.guards["tool-result"],
-    reasoning: contentPartSchema.guards.reasoning,
-    compaction: contentPartSchema.guards.compaction,
-    effort: contentPartSchema.guards.effort,
-  },
-})
+export type ContentPart = Schema.Schema.Type<typeof ContentPart>
 
 /** Tools changed here: `add` appends or redefines tools by name, `remove` drops them by name. */
 export const ToolChanges = Schema.Struct({

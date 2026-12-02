@@ -296,7 +296,7 @@ describe("Amazon Bedrock Mantle Messages recorded", () => {
         expect(first.finish.reason).toBe("tool-calls")
         expect(first.toolCalls).toMatchObject([{ name: "get_weather", input: { city: "Paris" } }])
         expect(first.reasoning.length).toBeGreaterThan(0)
-        expect(first.events.some(StreamEvent.is.toolInputDelta)).toBe(true)
+        expect(first.events.some((event) => event.type === "tool-input-delta")).toBe(true)
         const reasoningPart = first.message.content.find((part) => part.type === "reasoning")
         const signature = (reasoningPart?.providerMetadata?.mantle as { readonly signature?: unknown } | undefined)
           ?.signature

@@ -1084,7 +1084,6 @@ and emits `image-partial` events before each final `image`; `ai.image.generate` 
 
 ```ts
 import { Stream } from "effect"
-import { ImageEvent } from "@opencode/ai/effect"
 
 const previews = ai.image
   .stream({
@@ -1092,7 +1091,7 @@ const previews = ai.image
     prompt: "A lighthouse at dusk",
     providerOptions: { partialImages: 2 },
   })
-  .pipe(Stream.runForEach((event) => (ImageEvent.is.imagePartial(event) ? showPreview(event.image) : Effect.void)))
+  .pipe(Stream.runForEach((event) => (event.type === "image-partial" ? showPreview(event.image) : Effect.void)))
 ```
 
 The provider may send fewer previews than requested when the final image is ready first.
@@ -1257,7 +1256,7 @@ Everything below is exported from `@opencode/ai/effect` unless noted.
 - **`ai.collect`** — fold a stream from `ai.stream` or `ai.loop` into its final result (`text`, `steps`, `messages`, `usage`).
 - **`Message.user(...)` / `Message.assistant(...)` / `Message.tool(...)`** — message constructors from the canonical schema model.
 - **`LanguageModel.make(...)` / `ToolCallPart.make(...)` / `ToolResultPart.make(...)` / `ToolDefinition.make(...)`** — model and tool-related constructors from the canonical schema model.
-- **`StreamEvent.is.*`** — typed guards (`is.textDelta`, `is.toolCall`, `is.finish`, …) for filtering streams.
+- **`StreamEvent`** — the discriminated union of stream events; narrow with `event.type === "text-delta"` or a `switch` on `type`.
 - **`ai.image.request` / `generate` / `stream` / `start` / `status` / `result` / `cancel`** — images over inline, streaming (partial previews), and queued routes through a provider-neutral request and response model. `start`, `status`, `result` and `cancel` address a queued job by the provider's job ID, like video; see [Image jobs](#image-jobs).
 - **`ai.video.request` / `start` / `status` / `result` / `cancel`** — video generation as a job addressed by the provider's job ID; see [Video generation](#video-generation).
 - **`Media`** — the shared asset type (`Media.Asset`, `Media.Source`) and constructors used by messages, tool results, and media requests.
@@ -1293,7 +1292,7 @@ before any network call; provider-native controls live under `providerOptions`, 
 
 ```ts
 import { Media } from "@opencode/ai/effect"
-import { Speech, SpeechEvent } from "@opencode/ai/experimental"
+import { Speech } from "@opencode/ai/experimental"
 import { ElevenLabs, OpenAI } from "@opencode/ai/providers"
 
 const openai = OpenAI.configure({ apiKey: process.env.OPENAI_API_KEY })
@@ -1321,8 +1320,8 @@ const events = Speech.stream({
   timestamps: true,
 }).pipe(
   Stream.tap((event) => {
-    if (SpeechEvent.is.audioDelta(event)) return play(event.chunk)
-    if (SpeechEvent.is.timestamps(event)) return highlight(event.items) // { text, startSeconds, endSeconds }[]
+    if (event.type === "audio-delta") return play(event.chunk)
+    if (event.type === "timestamps") return highlight(event.items) // { text, startSeconds, endSeconds }[]
     return Effect.void
   }),
 )
@@ -1381,7 +1380,7 @@ any network call; a route may return more than asked.
 ```ts
 import { Console, Effect, Stream } from "effect"
 import { Media } from "@opencode/ai/effect"
-import { Transcription, TranscriptionEvent } from "@opencode/ai/experimental"
+import { Transcription } from "@opencode/ai/experimental"
 import { AssemblyAI, Deepgram, OpenAI } from "@opencode/ai/providers"
 
 const openai = OpenAI.configure({ apiKey: process.env.OPENAI_API_KEY })
@@ -1403,7 +1402,7 @@ const program = Effect.gen(function* () {
 
   // Text deltas as the model transcribes, then one finish carrying the whole transcript.
   yield* Transcription.stream({ model: openai.transcription("gpt-4o-mini-transcribe"), audio }).pipe(
-    Stream.tap((event) => (TranscriptionEvent.is.textDelta(event) ? Console.log(event.delta) : Effect.void)),
+    Stream.tap((event) => (event.type === "text-delta" ? Console.log(event.delta) : Effect.void)),
     Stream.runDrain,
   )
 

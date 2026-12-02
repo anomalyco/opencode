@@ -33,9 +33,9 @@ function attachGatewayMetadata(
   events: ReadonlyArray<StreamEvent>,
   gateway: Record<string, unknown> | undefined,
 ): ReadonlyArray<StreamEvent> {
-  if (!gateway || !events.some(StreamEvent.is.finish)) return events
+  if (!gateway || !events.some((event) => event.type === "finish")) return events
   return events.map((event) =>
-    StreamEvent.is.finish(event) ? { ...event, providerMetadata: { ...event.providerMetadata, gateway } } : event,
+    event.type === "finish" ? { ...event, providerMetadata: { ...event.providerMetadata, gateway } } : event,
   )
 }
 

@@ -66,7 +66,7 @@ test("compaction survives event assembly and message serialization without becom
   expect(response.message.content.map((part) => part.type)).toEqual(["text", "compaction", "text"])
   expect(response.text).toBe("BeforeAfter")
   expect(response.reasoning).toBe("")
-  expect(response.events.filter(StreamEvent.is.compaction)).toEqual([part])
+  expect(response.events.filter((event) => event.type === "compaction")).toEqual([part])
   const codec = Schema.fromJsonString(Message)
   expect(Schema.decodeSync(codec)(Schema.encodeSync(codec)(response.message))).toEqual(response.message)
 })
@@ -85,7 +85,6 @@ test("tagged content and event guards accept both checkpoint representations", (
     CompactionPart.make({ provider: ProviderID.make("anthropic"), text: "summary" }),
     CompactionPart.make({ provider: ProviderID.make("anthropic"), text: null }),
   ]) {
-    expect(StreamEvent.is.compaction(part)).toBe(true)
     expect(StreamEvent.guards.compaction(part)).toBe(true)
     const codec = Schema.fromJsonString(Message)
     const message = Message.assistant(part)

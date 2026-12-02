@@ -199,7 +199,7 @@ describe("Cloudflare", () => {
       )
 
       expect(response.reasoning).toBe("Thinking")
-      expect(response.events.filter(StreamEvent.is.reasoningDelta)).toHaveLength(2)
+      expect(response.events.filter((event) => event.type === "reasoning-delta")).toHaveLength(2)
       expect(response.message.content.find((part) => part.type === "reasoning")?.providerMetadata).toEqual({
         "cloudflare-ai-gateway": { reasoningField: "reasoning", reasoningDetails: merged },
       })

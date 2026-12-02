@@ -299,7 +299,7 @@ describe("ai.loop", () => {
 
       expect(requests[0].tools.map((entry) => entry.name)).toEqual(["remove_me"])
       expect(requests[0].messages[1]).toEqual(Message.make(Message.tools({ add: [lookup], remove: ["remove_me"] })))
-      expect(Array.from(events).filter(StreamEvent.is.toolResult)).toEqual([
+      expect(Array.from(events).filter((event) => event.type === "tool-result")).toEqual([
         expect.objectContaining({ id: "call-1", result: { type: "text", value: "found weather" } }),
         expect.objectContaining({ id: "call-2", result: expect.objectContaining({ type: "error" }) }),
       ])

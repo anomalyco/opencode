@@ -157,7 +157,7 @@ describe("AI tools", () => {
         ),
       )
 
-      const result = events.find(StreamEvent.is.toolResult)
+      const result = events.find((event) => event.type === "tool-result")
       expect(result).toMatchObject({
         type: "tool-result",
         id: "call_1",
@@ -427,7 +427,7 @@ describe("AI tools", () => {
         ),
       )
 
-      expect(events.find(StreamEvent.is.toolResult)).toMatchObject({
+      expect(events.find((event) => event.type === "tool-result")).toMatchObject({
         type: "tool-result",
         id: "call_1",
         name: "screenshot",
@@ -511,8 +511,8 @@ describe("AI tools", () => {
         ),
       )
 
-      expect(events.filter(StreamEvent.is.finish)).toHaveLength(1)
-      expect(events.find(StreamEvent.is.toolResult)).toMatchObject({ type: "tool-result", id: "call_1" })
+      expect(events.filter((event) => event.type === "finish")).toHaveLength(1)
+      expect(events.find((event) => event.type === "tool-result")).toMatchObject({ type: "tool-result", id: "call_1" })
     }),
   )
 
@@ -541,7 +541,7 @@ describe("AI tools", () => {
         ),
       )
 
-      expect(events.some(StreamEvent.is.toolResult)).toBe(true)
+      expect(events.some((event) => event.type === "tool-result")).toBe(true)
       expect(context).toEqual({ id: "call_ctx", name: "contextual" })
     }),
   )
@@ -559,8 +559,8 @@ describe("AI tools", () => {
         ),
       )
 
-      expect(events.find(StreamEvent.is.toolCall)).toMatchObject({ type: "tool-call", id: "call_1" })
-      expect(events.find(StreamEvent.is.toolResult)).toBeUndefined()
+      expect(events.find((event) => event.type === "tool-call")).toMatchObject({ type: "tool-call", id: "call_1" })
+      expect(events.find((event) => event.type === "tool-result")).toBeUndefined()
     }),
   )
 
@@ -719,8 +719,8 @@ describe("AI tools", () => {
         ),
       )
 
-      expect(events.filter(StreamEvent.is.toolResult)).toHaveLength(1)
-      expect(events.find(StreamEvent.is.toolResult)).toMatchObject({
+      expect(events.filter((event) => event.type === "tool-result")).toHaveLength(1)
+      expect(events.find((event) => event.type === "tool-result")).toMatchObject({
         type: "tool-result",
         id: "call_1",
         name: "missing_tool",
@@ -746,7 +746,7 @@ describe("AI tools", () => {
         ),
       )
 
-      expect(events.filter(StreamEvent.is.toolResult)).toEqual([
+      expect(events.filter((event) => event.type === "tool-result")).toEqual([
         expect.objectContaining({
           id: "call_1",
           name: "get_weather",
@@ -770,7 +770,7 @@ describe("AI tools", () => {
         ),
       )
 
-      expect(events.filter(StreamEvent.is.toolResult)).toEqual([
+      expect(events.filter((event) => event.type === "tool-result")).toEqual([
         expect.objectContaining({
           id: "call_1",
           name: "get_weather",
@@ -823,9 +823,9 @@ describe("AI tools", () => {
         ),
       )
 
-      expect(events.filter(StreamEvent.is.finish)).toHaveLength(1)
-      expect(events.filter(StreamEvent.is.stepStart).map((event) => event.index)).toEqual([0, 1])
-      expect(events.filter(StreamEvent.is.stepFinish).map((event) => event.index)).toEqual([0, 1])
+      expect(events.filter((event) => event.type === "finish")).toHaveLength(1)
+      expect(events.filter((event) => event.type === "step-start").map((event) => event.index)).toEqual([0, 1])
+      expect(events.filter((event) => event.type === "step-finish").map((event) => event.index)).toEqual([0, 1])
     }),
   )
 
@@ -882,8 +882,10 @@ describe("AI tools", () => {
       )
 
       expect(streams).toBe(1)
-      expect(events.filter(StreamEvent.is.toolResult).filter((event) => event.result.type === "error")).toEqual([])
-      expect(events.filter(StreamEvent.is.toolCall)).toEqual([
+      expect(
+        events.filter((event) => event.type === "tool-result").filter((event) => event.result.type === "error"),
+      ).toEqual([])
+      expect(events.filter((event) => event.type === "tool-call")).toEqual([
         {
           type: "tool-call",
           id: "srvtoolu_abc",
@@ -919,7 +921,7 @@ describe("AI tools", () => {
         ),
       )
 
-      const results = events.filter(StreamEvent.is.toolResult)
+      const results = events.filter((event) => event.type === "tool-result")
       expect(results).toHaveLength(2)
       expect(results.map((event) => event.id).toSorted()).toEqual(["c1", "c2"])
     }),

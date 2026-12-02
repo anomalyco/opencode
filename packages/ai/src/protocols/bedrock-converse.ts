@@ -841,7 +841,7 @@ const step = (state: ParserState, event: BedrockEvent) =>
         {
           ...state,
           hasToolCalls:
-            resultEvents.some((event) => StreamEvent.is.toolCall(event) || StreamEvent.is.toolInputError(event)) ||
+            resultEvents.some((event) => event.type === "tool-call" || event.type === "tool-input-error") ||
             state.hasToolCalls,
           lifecycle,
           tools: result.tools,

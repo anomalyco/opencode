@@ -45,7 +45,7 @@ recorded.effect(
       expect(response.text).toContain("391")
       expect(response.usage.reasoningTokens).toBeGreaterThan(0)
       expect(response.usage.reasoningTokens).toBeLessThanOrEqual(128)
-      expect(response.events.filter(StreamEvent.is.finish)).toHaveLength(1)
+      expect(response.events.filter((event) => event.type === "finish")).toHaveLength(1)
     }),
   60_000,
 )
@@ -66,7 +66,7 @@ recorded.effect(
         ],
       })
       expectWeatherToolLoop(events)
-      expect(events.some(StreamEvent.is.toolInputDelta)).toBe(true)
+      expect(events.some((event) => event.type === "tool-input-delta")).toBe(true)
     }),
   60_000,
 )
@@ -85,7 +85,7 @@ recorded.effect(
       )
       expect(response.reasoning.length).toBeGreaterThan(0)
       expect(response.text).toContain("391")
-      expect(response.events.find(StreamEvent.is.finish)?.reason).toBe("stop")
+      expect(response.events.find((event) => event.type === "finish")?.reason).toBe("stop")
       expect(response.usage.inputTokens).toBeGreaterThan(0)
       expect(response.usage.reasoningTokens).toBeGreaterThan(0)
     }),

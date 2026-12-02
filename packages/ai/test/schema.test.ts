@@ -56,12 +56,6 @@ describe("llm schema", () => {
     expect(ContentPart.guards.media({ type: "text", text: "hi" })).toBe(false)
   })
 
-  test("content part guards are exposed per variant under is", () => {
-    expect(ContentPart.is.text({ type: "text", text: "hi" })).toBe(true)
-    expect(ContentPart.is.toolCall({ type: "text", text: "hi" })).toBe(false)
-    expect(ContentPart.is.effort({ type: "effort", effort: "high" })).toBe(true)
-  })
-
   test("usage make reuses usage instances", () => {
     const usage = Usage.make({ inputTokens: 1 })
     expect(usage).toBeInstanceOf(Usage)
@@ -109,13 +103,6 @@ describe("ToolResultValue", () => {
     for (const item of cases) {
       expect(Schema.is(ToolResultValue)(item.value)).toBe(item.expected)
     }
-  })
-
-  test("exposes per-variant guards under is", () => {
-    expect(ToolResultValue.is.json({ type: "json", value: { ok: true } })).toBe(true)
-    expect(ToolResultValue.is.text({ type: "json", value: { ok: true } })).toBe(false)
-    expect(ToolResultValue.is.content({ type: "content", value: [{ type: "text", text: "done" }] })).toBe(true)
-    expect(ToolResultValue.is.error({ type: "error", value: "failed" })).toBe(true)
   })
 
   test("accepts canonical results with extra fields", () => {

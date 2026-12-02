@@ -70,7 +70,7 @@ describe("Mistral recorded", () => {
 
         expect(first.text.trim()).toBe("391")
         expect(first.reasoning.length).toBeGreaterThan(0)
-        expect(first.events.some(StreamEvent.is.reasoningDelta)).toBe(true)
+        expect(first.events.some((event) => event.type === "reasoning-delta")).toBe(true)
 
         const followUp = {
           ...firstRequest,
@@ -115,7 +115,7 @@ describe("Mistral recorded", () => {
 
         expect(first.finish.reason).toBe("tool-calls")
         expect(first.toolCalls).toMatchObject([{ name: "lookup_weather", input: { city: "Paris" } }])
-        expect(first.events.filter(StreamEvent.is.toolCall)).toHaveLength(1)
+        expect(first.events.filter((event) => event.type === "tool-call")).toHaveLength(1)
 
         const call = first.toolCalls[0]
         if (!call) throw new Error("Mistral did not return a tool call")
@@ -160,10 +160,10 @@ describe("Mistral hosted GLM recorded", () => {
 
         expect(response.finish.reason).toBe("tool-calls")
         expect(response.toolCalls).toMatchObject([{ name: "lookup_weather", input: { city: "Paris" } }])
-        expect(response.events.filter(StreamEvent.is.toolInputStart)).toHaveLength(1)
-        expect(response.events.filter(StreamEvent.is.toolInputDelta).length).toBeGreaterThan(0)
-        expect(response.events.filter(StreamEvent.is.toolInputEnd)).toHaveLength(1)
-        expect(response.events.filter(StreamEvent.is.toolCall)).toHaveLength(1)
+        expect(response.events.filter((event) => event.type === "tool-input-start")).toHaveLength(1)
+        expect(response.events.filter((event) => event.type === "tool-input-delta").length).toBeGreaterThan(0)
+        expect(response.events.filter((event) => event.type === "tool-input-end")).toHaveLength(1)
+        expect(response.events.filter((event) => event.type === "tool-call")).toHaveLength(1)
       }),
     60_000,
   )

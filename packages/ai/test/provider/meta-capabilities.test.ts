@@ -170,9 +170,9 @@ for (const streamed of [false, true]) {
             ),
           ),
         )
-        expect(response.events.filter(StreamEvent.is.toolResult)).toHaveLength(1)
-        expect(response.events.filter(StreamEvent.is.finish)).toHaveLength(1)
-        expect(response.events.filter(StreamEvent.is.toolResult)[0]?.result).toEqual({
+        expect(response.events.filter((event) => event.type === "tool-result")).toHaveLength(1)
+        expect(response.events.filter((event) => event.type === "finish")).toHaveLength(1)
+        expect(response.events.filter((event) => event.type === "tool-result")[0]?.result).toEqual({
           type: "content",
           value: [{ type: "file", mime: "image/png", uri: "data:image/png;base64,iVBORw0KGgo=" }],
         })

@@ -3235,7 +3235,7 @@ describe("SessionRunnerLLM", () => {
                 : TestLLM.text("Let me search the codebase. I will fill in ## Objective later.", "invalid-summary")
           yield* s.llm.push(
             invalid.map((event) =>
-              StreamEvent.is.finish(event)
+              event.type === "finish"
                 ? { ...event, providerMetadata: { openai: { responseId: "rejected-summary-state" } } }
                 : event,
             ),

@@ -319,11 +319,11 @@ const requireTerminalEvent = (route: string) => (events: Stream.Stream<StreamEve
     return events.pipe(
       Stream.mapEffect((event) => {
         // Raw events carry provider frames that may trail the terminal event.
-        if (terminal && !StreamEvent.is.raw(event))
+        if (terminal && event.type !== "raw")
           return Effect.fail(
             ProviderShared.eventError(route, `Provider emitted ${event.type} after the terminal event`),
           )
-        if (StreamEvent.is.finish(event)) terminal = true
+        if (event.type === "finish") terminal = true
         return Effect.succeed(event)
       }),
       Stream.onEnd(Effect.suspend(() => (terminal ? Effect.void : Effect.fail(incompleteStreamError(route))))),

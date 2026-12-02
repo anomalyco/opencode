@@ -338,11 +338,6 @@ type WithUsage<Event extends { readonly usage?: Usage }> = Omit<Event, "type" | 
 const contentBlockID = (value: ContentBlockID | string) => ContentBlockID.make(value)
 const toolCallID = (value: ToolCallID | string) => ToolCallID.make(value)
 
-/**
- * camelCase aliases for `StreamEvent.guards` (provided by `Schema.toTaggedUnion`).
- * Lets consumers write `events.filter(StreamEvent.is.toolCall)` instead of
- * `events.filter(StreamEvent.guards["tool-call"])`.
- */
 export const StreamEvent = Object.assign(streamEventTagged, {
   compaction: CompactionPart.make,
   stepStart: StepStart.make,
@@ -381,26 +376,6 @@ export const StreamEvent = Object.assign(streamEventTagged, {
       usage: input.usage === undefined ? undefined : Usage.make(input.usage),
     }),
   raw: RawEvent.make,
-  is: {
-    compaction: streamEventTagged.guards.compaction,
-    stepStart: streamEventTagged.guards["step-start"],
-    textStart: streamEventTagged.guards["text-start"],
-    textDelta: streamEventTagged.guards["text-delta"],
-    textEnd: streamEventTagged.guards["text-end"],
-    reasoningStart: streamEventTagged.guards["reasoning-start"],
-    reasoningDelta: streamEventTagged.guards["reasoning-delta"],
-    reasoningEnd: streamEventTagged.guards["reasoning-end"],
-    toolInputStart: streamEventTagged.guards["tool-input-start"],
-    toolInputDelta: streamEventTagged.guards["tool-input-delta"],
-    toolInputEnd: streamEventTagged.guards["tool-input-end"],
-    toolInputError: streamEventTagged.guards["tool-input-error"],
-    toolCall: streamEventTagged.guards["tool-call"],
-    toolResult: streamEventTagged.guards["tool-result"],
-    media: streamEventTagged.guards.media,
-    stepFinish: streamEventTagged.guards["step-finish"],
-    finish: streamEventTagged.guards.finish,
-    raw: streamEventTagged.guards.raw,
-  },
 })
 export type StreamEvent = Schema.Schema.Type<typeof streamEventTagged>
 
@@ -426,10 +401,18 @@ const joinFragments = (
 }
 
 const responseText = (events: ReadonlyArray<StreamEvent>) =>
-  joinFragments(events, StreamEvent.is.textDelta, StreamEvent.is.textEnd)
+  joinFragments(
+    events,
+    (event) => event.type === "text-delta",
+    (event) => event.type === "text-end",
+  )
 
 const responseReasoning = (events: ReadonlyArray<StreamEvent>) =>
-  joinFragments(events, StreamEvent.is.reasoningDelta, StreamEvent.is.reasoningEnd)
+  joinFragments(
+    events,
+    (event) => event.type === "reasoning-delta",
+    (event) => event.type === "reasoning-end",
+  )
 
 const responseUsage = (events: ReadonlyArray<StreamEvent>) =>
   events.reduce<Usage | undefined>(
@@ -476,7 +459,7 @@ const finishDetails = (event: FinishDetails): FinishDetails => ({
 
 const appendEvent = (state: ResponseState, event: StreamEvent): ResponseState => {
   state.events.push(event)
-  if (StreamEvent.is.finish(event)) {
+  if (event.type === "finish") {
     return {
       ...state,
       usage: event.usage ?? state.usage,
@@ -703,7 +686,7 @@ export class LLMResponse extends Schema.Class<LLMResponse>("LLM.Response")({
 
   /** Completed tool calls emitted by the provider. */
   get toolCalls() {
-    return this.events.filter(StreamEvent.is.toolCall)
+    return this.events.filter((event) => event.type === "tool-call")
   }
 }
 
@@ -740,7 +723,7 @@ export namespace ResponseFold {
 
   /** Output that arrived before a failure, or `undefined` if only `step-start` did; an unfinished response reports `error`. */
   export const partial = (state: State) =>
-    state.events.every(StreamEvent.is.stepStart)
+    state.events.every((event) => event.type === "step-start")
       ? undefined
       : result(state.message, state.usage, state.finish ?? { reason: "error" })
 }
@@ -759,7 +742,7 @@ export namespace LLMResponse {
   export const usage = (response: Output) => response.usage ?? responseUsage(response.events)
 
   /** Return completed tool calls from a response or collected event list. */
-  export const toolCalls = (response: Output) => response.events.filter(StreamEvent.is.toolCall)
+  export const toolCalls = (response: Output) => response.events.filter((event) => event.type === "tool-call")
 
   /** Concatenate reasoning text from a response or collected event list. */
   export const reasoning = (response: Output) => responseReasoning(response.events)

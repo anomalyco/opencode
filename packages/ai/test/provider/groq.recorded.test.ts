@@ -60,7 +60,7 @@ describe("Groq recorded", () => {
         const response = yield* generateResponse(request)
         expect(response.text.toLowerCase().trim()).toBe("hello")
         expect(response.reasoning).toBe("")
-        expect(response.events.some(StreamEvent.is.textDelta)).toBe(true)
+        expect(response.events.some((event) => event.type === "text-delta")).toBe(true)
         expectUsage(response)
       }),
     60_000,
@@ -117,7 +117,7 @@ describe("Groq recorded", () => {
           expectUsage(first)
           if (item.reasoning) {
             expect(first.reasoning.length).toBeGreaterThan(0)
-            expect(first.events.some(StreamEvent.is.reasoningDelta)).toBe(true)
+            expect(first.events.some((event) => event.type === "reasoning-delta")).toBe(true)
           }
 
           const followUp = {
@@ -172,7 +172,7 @@ describe("Groq recorded", () => {
         expect(response.text.replaceAll(",", "").trim()).toBe("37887")
         expect(response.text).not.toContain("<think>")
         expect(response.reasoning.length).toBeGreaterThan(0)
-        expect(response.events.some(StreamEvent.is.reasoningDelta)).toBe(true)
+        expect(response.events.some((event) => event.type === "reasoning-delta")).toBe(true)
         expect(response.usage?.providerMetadata).toHaveProperty("groq")
         expectUsage(response)
       }),
@@ -184,5 +184,5 @@ function expectUsage(response: LLMResponse) {
   expect(response.usage).toBeDefined()
   expect(response.usage?.inputTokens).toBeGreaterThan(0)
   expect(response.usage?.outputTokens).toBeGreaterThan(0)
-  expect(response.events.filter(StreamEvent.is.finish)).toHaveLength(1)
+  expect(response.events.filter((event) => event.type === "finish")).toHaveLength(1)
 }
