@@ -143,6 +143,7 @@ it.live("browser OAuth supplies the native endpoint/token and refreshes a reject
       test.replies.push(Response.json({ access_token: "renewed", refresh_token: "", expires_in: 3600 }))
       const retry = {
         ...test.scope,
+        kind: "primary" as const,
         error: { type: "provider.authentication", message: "Unauthorized", status: 401 },
         attempt: 2,
         decision: { retry: false as const },

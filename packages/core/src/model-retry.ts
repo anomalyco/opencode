@@ -89,9 +89,14 @@ export const policy = Effect.gen(function* () {
 })
 
 /** Retry a buffered model call from scratch; failed attempts never contribute to its returned output. */
-export const retry = <A, R>(effect: Effect.Effect<A, AIError, R>) =>
+export const retry = <A, R>(
+  effect: Effect.Effect<A, AIError, R>,
+  override?: (
+    input: Input,
+  ) => Effect.Effect<{ readonly retry: boolean; readonly delay: number } | { readonly retry: false } | undefined>,
+) =>
   Effect.gen(function* () {
-    const decide = yield* policy
+    const decide = override ?? (yield* policy)
     while (true) {
       const result = yield* Effect.result(effect)
       if (result._tag === "Success") return result.success

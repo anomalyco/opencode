@@ -38,6 +38,7 @@ const input = (cause: AIError) => ({
   error: toSessionError(cause),
   agent: Agent.ID.make("build"),
   model: Model.Ref.make({ id: Model.ID.make("model"), providerID: Provider.ID.make("provider") }),
+  kind: "primary" as const,
   hook: () => Effect.void,
   retry: SessionRunnerRetry.isRetryable(cause),
 })

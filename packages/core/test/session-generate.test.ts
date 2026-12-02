@@ -470,6 +470,50 @@ it.effect("regenerates a failed partial answer without mutating Session history"
   }).pipe(Effect.provide(TestLLM.testLayer())),
 )
 
+it.effect("honors session retry hooks for generation", () =>
+  Effect.gen(function* () {
+    instruction = "Initial context"
+    const { db, bus, instructions, session, instances } = yield* setup
+    yield* InstructionState.prepare(db, bus, instructions, sessionID)
+    const hooks = yield* PluginHooks.Service
+    const attempts: number[] = []
+    yield* hooks.register("session", "retry", (event) =>
+      Effect.sync(() => {
+        attempts.push(event.attempt)
+        expect(event.sessionID).toBe(sessionID)
+        expect(event.agent).toBe(Agent.ID.make("build"))
+        expect(event.model.providerID).toBe(Provider.ID.make("test"))
+        expect(event.model.id).toBe(ID.make("generate-model"))
+        expect(event.kind).toBe("generate")
+        event.decision = { retry: false }
+      }),
+    )
+    const llm = yield* TestLLM.Test
+    yield* llm.push(
+      TestLLM.failAfter(
+        new AIError({
+          reason: new TransportError({ message: "Disconnected", transport: "http", operation: "read" }),
+        }),
+        StreamEvent.textStart({ id: "failed" }),
+      ),
+      TestLLM.text("Should not be used", "unused"),
+    )
+
+    const result = yield* SessionGenerate.generate({ session, prompt: "Summarize privately" }).pipe(
+      Effect.provideService(Instance.Service, instances),
+      Effect.provideService(AI.Service, TestAI.make(llm)),
+      Effect.result,
+      Effect.forkChild({ startImmediately: true }),
+    )
+    yield* llm.wait(1)
+    yield* TestClock.adjust("3 seconds")
+
+    expect((yield* Fiber.join(result))._tag).toBe("Failure")
+    expect(attempts).toEqual([2])
+    expect(yield* llm.requests()).toHaveLength(1)
+  }).pipe(Effect.provide(TestLLM.testLayer())),
+)
+
 it.effect(
   "blocks unavailable initial instructions before generation",
   () =>

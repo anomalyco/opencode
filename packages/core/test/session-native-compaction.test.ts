@@ -315,6 +315,7 @@ it.live(
       expect(retries).toMatchObject([
         {
           agent: "build",
+          kind: "compaction",
           attempt: 2,
           error: { type: "provider.rate-limit" },
           decision: { retry: true, delay: 0 },

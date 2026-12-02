@@ -337,6 +337,7 @@ describe("ChatGPTPlugin", () => {
           error: toSessionError(cause),
           agent: Agent.ID.make("build"),
           model: Model.Ref.make({ providerID: Provider.ID.openai, id: Model.ID.make("gpt-5.5") }),
+          kind: "primary" as const,
           hook: (event: PluginHooks.Domains["session"]["retry"]) =>
             hooks.trigger("session", "retry", event).pipe(Effect.asVoid),
           retry: SessionRunnerRetry.isRetryable(cause),
@@ -364,6 +365,7 @@ describe("ChatGPTPlugin", () => {
         sessionID: Session.ID.make("ses_api_key_retry"),
         agent: Agent.ID.make("build"),
         model: Model.Ref.make({ providerID: Provider.ID.openai, id: Model.ID.make("gpt-5.5") }),
+        kind: "primary",
         error: {
           type: "provider.rate-limit",
           message: "Rate limit exceeded",
@@ -417,6 +419,7 @@ describe("ChatGPTPlugin", () => {
           error: toSessionError(cause),
           agent: Agent.ID.make("build"),
           model: Model.Ref.make({ providerID: Provider.ID.openai, id: Model.ID.make("gpt-5.5") }),
+          kind: "primary",
           hook: (event) => hooks.trigger("session", "retry", event).pipe(Effect.asVoid),
           retry: true,
         })
