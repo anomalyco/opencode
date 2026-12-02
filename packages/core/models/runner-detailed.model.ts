@@ -132,7 +132,7 @@ function isControlItem(item: DetailedInboxItem): boolean {
 }
 
 /**
- * Mirrors `packages/core/src/session/runner/index.ts:42-45` (`reach`).
+ * Mirrors `SessionRunner.reach` in `packages/core/src/session/runner/index.ts`.
  *
  * A step boundary mid-turn (`continue`, not entering) takes steers only. Entry and idle
  * boundaries also take a queued control at the queue head, and a queued prompt there unless
@@ -144,7 +144,7 @@ export function boundaryReach(at: PositionTag, entering: boolean, promotable: Pr
 }
 
 /**
- * Mirrors `packages/core/src/session/inbox.ts:522-535` (`plan`).
+ * Mirrors `SessionInbox.plan` in `packages/core/src/session/inbox.ts`.
  *
  * Plans one boundary over the pending items in admission order:
  * 1. Leading steered prompts (`takeWhile(steers, isPrompt)`).
@@ -182,7 +182,7 @@ export function planBoundary(
   return reach === "steer" ? { _tag: "Parked" } : { _tag: "Control", item: queued }
 }
 
-/** Coalesces doorbells: `"input"` subsumes `"steer"` (`run-coordinator.ts:144`). */
+/** Coalesces doorbells: `"input"` subsumes `"steer"` (`RunCoordinator.wake` in `run-coordinator.ts`). */
 export function coalesceWake(current: Promotable | null, incoming: Promotable): Promotable {
   return current === "input" ? "input" : incoming
 }
@@ -355,16 +355,16 @@ export const runnerDetailedModel: Model<
 
     if (s.phase === "settling") {
       actions.push(choice({ kind: "settle" }))
-      // Interrupt during settling clears pendingWake without changing terminal (run-coordinator.ts:151-158)
+      // Interrupt during settling clears pendingWake without changing terminal (`RunCoordinator.interrupt`)
       actions.push(choice({ kind: "interrupt", reason: "user", resume: false }))
     }
 
-    // Doorbell coalescing during active phases (run-coordinator.ts:141-147)
+    // Doorbell coalescing during active phases (`RunCoordinator.wake`)
     if (isActivePhase(s.phase)) {
       if (s.pendingWake !== "input") {
         actions.push(choice({ kind: "wake", scope: "input" }))
       }
-      if (s.pendingWake === null) {
+      if (s.pendingWake !== "steer") {
         actions.push(choice({ kind: "wake", scope: "steer" }))
       }
       actions.push(choice({ kind: "crash" }))
@@ -658,7 +658,7 @@ export const runnerDetailedModel: Model<
 
       case "interrupt": {
         if (s.phase === "settling") {
-          // Settlement window: clear pendingWake, do not change terminal or reason (run-coordinator.ts:151-158).
+          // Settlement window: clear pendingWake, do not change terminal or reason (`RunCoordinator.interrupt`).
           next = { ...s, pendingWake: null }
           break
         }
@@ -666,14 +666,14 @@ export const runnerDetailedModel: Model<
           next = s
           break
         }
-        // User interrupt retires wakeOnRestart flags (execution.ts:178).
+        // User interrupt retires wakeOnRestart flags (`SessionExecution.interrupt`).
         const inbox =
           action.reason === "user"
             ? s.inbox.map((item) =>
                 item.wakeOnRestart ? { ...item, wakeOnRestart: false } : item,
               )
             : s.inbox
-        // Resume only rings a "steer" doorbell if planBoundary(inbox, "control") is Control or Promote (execution.ts:194-195).
+        // Resume only rings a "steer" doorbell if planBoundary(inbox, "control") is Control or Promote (`SessionExecution.interrupt`).
         let pendingWake: Promotable | null = null
         if (action.reason === "user" && action.resume) {
           const decision = planBoundary(inbox, "control")
@@ -710,7 +710,7 @@ export const runnerDetailedModel: Model<
 
       case "settle": {
         if (s.interruptionReason === "shutdown") {
-          // Shutdown preserves claim and leaves timeIdle, outcome, and resumeAttempts untouched (execution.ts:154-160).
+          // Shutdown preserves claim and leaves timeIdle, outcome, and resumeAttempts untouched (`SessionExecution` settlement).
           next = {
             ...s,
             phase: "suspended",
@@ -732,7 +732,7 @@ export const runnerDetailedModel: Model<
           s.pendingTerminal ?? "succeeded"
 
         if (s.pendingWake !== null) {
-          // Doorbell survived into settle -> start successor execution (run-coordinator.ts:127-130).
+          // Doorbell survived into settle -> start successor execution (`RunCoordinator.settle`).
           next = {
             ...s,
             phase: "draining",
@@ -786,7 +786,7 @@ export const runnerDetailedModel: Model<
       }
 
       case "revertClear": {
-        // Session.revert.clear clears staged revert and wakes (session.ts:331-336).
+        // Session.revert.clear clears staged revert and wakes (`Session.revert.clear`).
         next = applyWake({ ...s, revert: null }, "input")
         break
       }
@@ -816,7 +816,7 @@ export const runnerDetailedModel: Model<
       }
 
       case "restart": {
-        // SessionRestart.prepareResume (execution/restart.ts:110-130)
+        // SessionRestart.prepareResume (`execution/restart.ts`)
         const attempts = s.resumeAttempts + 1
         if (attempts > MAX_RESUME_ATTEMPTS) {
           // Exhausted budget -> terminalize as failed, release claim, reset counter.
@@ -851,7 +851,7 @@ export const runnerDetailedModel: Model<
       }
 
       case "restartWake": {
-        // Wakes idle sessions with wakeOnRestart rows only if not reverted (execution/restart.ts:106-108).
+        // Wakes idle sessions with wakeOnRestart rows only if not reverted (`execution/restart.ts`).
         const inbox = s.inbox.map((i) =>
           i.wakeOnRestart ? { ...i, wakeOnRestart: false } : i,
         )
