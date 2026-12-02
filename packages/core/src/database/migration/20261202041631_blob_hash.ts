@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto"
 import { createReadStream } from "node:fs"
-import { rename } from "node:fs/promises"
+import { copyFile, link } from "node:fs/promises"
 import path from "node:path"
 import { sql } from "drizzle-orm"
 import { Effect } from "effect"
@@ -52,10 +52,11 @@ const migration: DatabaseMigration.Imperative = {
       yield* tx.run(
         `CREATE INDEX \`blob_v2_session_idx\` ON \`blob_v2\` (\`session_id\`,\`time_created\`) WHERE "blob_v2"."session_id" is not null;`,
       )
-      // Files move last, so only a failed commit can leave one renamed. Rows with the same bytes end on one file.
+      // Linked, not moved, so a rerun after a failed commit still finds every old file; the next migration removes them.
+      // Rows with the same bytes end on one file.
       yield* Effect.forEach(
         hashed,
-        (row) => Effect.promise(() => rename(path.join(directory, row.id), path.join(directory, row.hash))),
+        (row) => Effect.promise(() => linkOnce(path.join(directory, row.id), path.join(directory, row.hash))),
         { discard: true },
       )
     })
@@ -68,4 +69,15 @@ async function hashFile(file: string) {
   const hash = createHash("sha256")
   for await (const chunk of createReadStream(file)) hash.update(chunk)
   return hash.digest("hex")
+}
+
+/** A file system without hard links gets a copy instead. */
+async function linkOnce(from: string, to: string) {
+  await link(from, to).catch((error: NodeJS.ErrnoException) =>
+    error.code === "EEXIST"
+      ? undefined
+      : copyFile(from, to).catch((copy: NodeJS.ErrnoException) => {
+          if (copy.code !== "EEXIST") throw copy
+        }),
+  )
 }

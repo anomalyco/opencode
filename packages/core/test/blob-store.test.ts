@@ -9,6 +9,7 @@ import { SessionSchema } from "@opencode/core/session/schema"
 import { Database } from "@opencode/core/database/database"
 import catalog from "../src/database/migration/20261130201611_blob_catalog"
 import hashes from "../src/database/migration/20261202041631_blob_hash"
+import cleanup from "../src/database/migration/20261202051500_blob_hash_cleanup"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
 import { tmpdirScoped } from "./fixture/tmpdir"
@@ -155,14 +156,20 @@ it.effect("the upgrade gives files the old store wrote a row each, then names th
     yield* Effect.gen(function* () {
       const db = (yield* Database.Service).db
       // A new database starts at the latest schema; replay the upgrade from before `blob_v2`.
+      const global = Global.layerWith({ data: path.join(dir, "data"), config: path.join(dir, "config") })
       yield* db.transaction((tx) =>
         Effect.gen(function* () {
           yield* tx.run("DROP TABLE blob_v2")
           yield* catalog.up(tx)
-          yield* Effect.promise(() => fs.rm(path.join(blobs, gone)))
-          yield* hashes.up(tx)
-        }).pipe(Effect.provide(Global.layerWith({ data: path.join(dir, "data"), config: path.join(dir, "config") }))),
+        }).pipe(Effect.provide(global)),
       )
+      yield* Effect.promise(() => fs.rm(path.join(blobs, gone)))
+      // A commit that fails after the files were linked; the rerun still finds them.
+      yield* Effect.exit(
+        db.transaction((tx) => hashes.up(tx).pipe(Effect.andThen(Effect.fail("crash")))).pipe(Effect.provide(global)),
+      )
+      yield* db.transaction((tx) => hashes.up(tx)).pipe(Effect.provide(global))
+      yield* db.transaction((tx) => cleanup.up(tx)).pipe(Effect.provide(global))
       const store = yield* BlobStore.Service
       expect(yield* store.get(id)).toMatchObject({ id, type: "image", mime: "image/png", bytes: 24 })
       expect((yield* text(yield* store.content(copy))).equals(Buffer.from(png))).toBe(true)
