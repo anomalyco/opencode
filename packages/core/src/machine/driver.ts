@@ -1,7 +1,7 @@
 import { Refusal, type Transport } from "@opencode/schema/machine"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { posix, win32 } from "node:path"
-import { Cause, Deferred, Effect, PlatformError, Queue, Redacted, Schema, Sink, Stream } from "effect"
+import { Cause, Deferred, Duration, Effect, PlatformError, Queue, Redacted, Schema, Sink, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { Environment } from "../environment/index.js"
 import { Failed, NotFound, WrongKind, type DirEntry, type FileInfo } from "../environment/files.js"
@@ -244,13 +244,15 @@ interface Link {
 
 type OutputQueue = Queue.Queue<Uint8Array, PlatformError.PlatformError | Cause.Done>
 
+interface ProcessQueues {
+  readonly stdout: OutputQueue
+  readonly stderr: OutputQueue
+  readonly all: OutputQueue
+}
+
 interface Process {
   readonly started: Deferred.Deferred<number, Error>
-  readonly output: {
-    readonly stdout: OutputQueue
-    readonly stderr: OutputQueue
-    readonly all: OutputQueue
-  }
+  readonly output?: ProcessQueues
   readonly exited: Deferred.Deferred<Extract<FromWorker, { type: "exit" }>, Error>
   /** Bytes of output passed on so far, which is where an attach resumes. */
   delivered: number
@@ -315,14 +317,20 @@ export const make = (id: Environment.ID): Interface => {
     current.links.clear()
   }
 
+  const settleGone = (process: Process, error: Error) => {
+    Deferred.doneUnsafe(process.started, Effect.fail(error))
+    Deferred.doneUnsafe(process.exited, Effect.fail(error))
+    if (process.output) {
+      Object.values(process.output).forEach((queue) =>
+        Queue.failCauseUnsafe(queue, Cause.fail(platform("output")(error))),
+      )
+    }
+  }
+
   // The process will not be heard from again: whoever waits on it gets `error`.
   const gone = (processID: ProcessID, process: Process, error: Error) => {
     processes.delete(processID)
-    Deferred.doneUnsafe(process.started, Effect.fail(error))
-    Deferred.doneUnsafe(process.exited, Effect.fail(error))
-    Object.values(process.output).forEach((queue) =>
-      Queue.failCauseUnsafe(queue, Cause.fail(platform("output")(error))),
-    )
+    settleGone(process, error)
   }
 
   // Ends the machine for good: once its instance is dropped, nothing else can settle what it still tracks.
@@ -359,6 +367,7 @@ export const make = (id: Environment.ID): Interface => {
         if (entry.state === "running") current.send({ type: "kill", id: entry.id, signal: "SIGKILL" })
         current.send({ type: "release", id: entry.id })
       }
+      const lost: Array<() => void> = []
       for (const [processID, process] of processes) {
         const entry = listed.get(processID)
         if (entry && !restarted) {
@@ -369,18 +378,17 @@ export const make = (id: Environment.ID): Interface => {
         }
         // A start the same worker does not list never reached it, so a retry is safe. A new worker lost everything, and
         // the same one may have forgotten a process it ran.
-        gone(
-          processID,
-          process,
-          Deferred.isDoneUnsafe(process.started)
-            ? new ProcessLost({ machine: id, reason: { _tag: restarted ? "Restarted" : "Missing" } })
-            : restarted
-              ? new Unknown({ machine: id })
-              : new NotSent({ machine: id, offline: disconnected }),
-        )
+        const error = Deferred.isDoneUnsafe(process.started)
+          ? new ProcessLost({ machine: id, reason: { _tag: restarted ? "Restarted" : "Missing" } })
+          : restarted
+            ? new Unknown({ machine: id })
+            : new NotSent({ machine: id, offline: disconnected })
+        processes.delete(processID)
+        lost.push(() => settleGone(process, error))
       }
       state = { _tag: "Connected", link: current }
       report()
+      for (const finish of lost) finish()
       Deferred.doneUnsafe(next, Effect.succeed(current))
       next = Deferred.makeUnsafe()
       return connection.messages.pipe(
@@ -453,6 +461,7 @@ export const make = (id: Environment.ID): Interface => {
           )
         return
       case "output": {
+        if (!process.output) return
         // A chunk past what was delivered follows a lost one; the exit's byte count attaches again from the gap.
         if (message.offset > process.delivered) return
         const fresh = message.data.subarray(process.delivered - message.offset)
@@ -464,16 +473,113 @@ export const make = (id: Environment.ID): Interface => {
         return
       }
       case "exit":
-        if (message.bytes > process.delivered) {
+        if (process.output && message.bytes > process.delivered) {
           current.send({ type: "attach", id: message.id, from: process.delivered })
           return
         }
         current.send({ type: "release", id: message.id })
         processes.delete(message.id)
         Deferred.doneUnsafe(process.exited, Effect.succeed(message))
-        Object.values(process.output).forEach(Queue.endUnsafe)
+        if (process.output) Object.values(process.output).forEach(Queue.endUnsafe)
     }
   }
+
+  const startProcess = Effect.fnUntraced(function* (input: {
+    readonly command: string
+    readonly args: ReadonlyArray<string | Redacted.Redacted<string>>
+    readonly cwd: string
+    readonly env: Readonly<Record<string, string | Redacted.Redacted<string> | undefined>>
+    readonly stdin: boolean
+    readonly killSignal: Signal
+    readonly forceKillAfter?: Duration.Input
+    readonly output?: ProcessQueues
+    readonly outputFile?: string
+  }) {
+    const processID = ProcessID.make(crypto.randomUUID())
+    const process: Process = {
+      started: Deferred.makeUnsafe(),
+      output: input.output,
+      exited: Deferred.makeUnsafe(),
+      delivered: 0,
+    }
+
+    // Until the process is gone, sends the signal on each connection as it becomes current, as a kill is safe to
+    // repeat.
+    const terminate = (signal: Signal) =>
+      Effect.flatMap(Deferred.isDone(process.exited), (exited) =>
+        exited
+          ? Effect.void
+          : Effect.raceFirst(
+              Effect.ignore(Deferred.await(process.exited)),
+              Effect.forever(
+                Effect.flatMap(online, (current) => {
+                  current.send({ type: "kill", id: processID, signal })
+                  return Deferred.await(current.lost)
+                }),
+              ),
+            ),
+      )
+    const stop = (stopOptions?: ChildProcess.KillOptions) => {
+      const signal = stopOptions?.killSignal ?? input.killSignal
+      if (!Schema.is(Signal)(signal)) return Effect.fail(unsupported(`${signal} is`))
+      if (stopOptions?.forceKillAfter === undefined) return terminate(signal)
+      return Effect.timeoutOrElse(terminate(signal), {
+        duration: stopOptions.forceKillAfter,
+        orElse: () => terminate("SIGKILL"),
+      })
+    }
+    const start: ToWorker = {
+      type: "start",
+      stdin: input.stdin,
+      id: processID,
+      argv: [input.command, ...input.args.map(reveal)],
+      cwd: input.cwd,
+      // The worker's own environment is the base: the server's never crosses, and an unset cannot be sent.
+      env: Object.fromEntries(
+        Object.entries(input.env).flatMap(([key, value]) => (value === undefined ? [] : [[key, reveal(value)]])),
+      ),
+      ...(input.outputFile === undefined ? {} : { outputFile: input.outputFile }),
+    }
+    // Registered and sent in one step, on the connection that is current in that step. Stopped like a local process
+    // when the scope that spawned it closes, a start still unanswered included, but never waiting for a machine that
+    // is away: a process still there is forgotten, and stopped when the machine's next hello lists it.
+    const live = yield* Effect.acquireRelease(
+      Effect.suspend(() => {
+        const current = link()
+        if (!current) return Effect.fail(platform("spawn")(notSent()))
+        if (input.outputFile !== undefined && !current.hello.capabilities?.includes("output-file"))
+          return Effect.succeed(undefined)
+        processes.set(processID, process)
+        current.send(start)
+        return Effect.succeed(current)
+      }),
+      (started) =>
+        !started
+          ? Effect.void
+          : stop({ forceKillAfter: input.forceKillAfter ?? CrossSpawnSpawner.RELEASE_FORCE_KILL_AFTER }).pipe(
+              Effect.raceFirst(
+                Effect.suspend(() => {
+                  const current = link()
+                  return current ? Deferred.await(current.lost) : Effect.void
+                }),
+              ),
+              Effect.ignore,
+              Effect.ensuring(Effect.sync(() => processes.delete(processID))),
+            ),
+    )
+    if (!live) return undefined
+    const pid = yield* Deferred.await(process.started).pipe(
+      Effect.raceFirst(
+        Deferred.await(live.lost).pipe(
+          Effect.andThen(Effect.sleep(START_GRACE)),
+          Effect.andThen(Effect.fail(new Unknown({ machine: id }))),
+        ),
+      ),
+      Effect.tapError((error) => Effect.sync(() => gone(processID, process, error))),
+      Effect.mapError(platform("spawn")),
+    )
+    return { processID, process, pid, stop }
+  })
 
   const spawner = ChildProcessSpawner.make((command) =>
     Effect.gen(function* () {
@@ -491,95 +597,31 @@ export const make = (id: Environment.ID): Interface => {
       if (options.cwd === undefined) return yield* unsupported("a command without a working directory is")
       if (!Schema.is(Signal)(killSignal)) return yield* unsupported(`${killSignal} is`)
 
-      const processID = ProcessID.make(crypto.randomUUID())
-      const process: Process = {
-        started: Deferred.makeUnsafe(),
-        output: yield* Effect.all({
-          stdout: Queue.unbounded<Uint8Array, PlatformError.PlatformError | Cause.Done>(),
-          stderr: Queue.unbounded<Uint8Array, PlatformError.PlatformError | Cause.Done>(),
-          all: Queue.unbounded<Uint8Array, PlatformError.PlatformError | Cause.Done>(),
-        }),
-        exited: Deferred.makeUnsafe(),
-        delivered: 0,
-      }
-
-      // Until the process is gone, sends the signal on each connection as it becomes current, as a kill is safe to
-      // repeat.
-      const terminate = (signal: Signal) =>
-        Effect.flatMap(Deferred.isDone(process.exited), (exited) =>
-          exited
-            ? Effect.void
-            : Effect.raceFirst(
-                Effect.ignore(Deferred.await(process.exited)),
-                Effect.forever(
-                  Effect.flatMap(online, (current) => {
-                    current.send({ type: "kill", id: processID, signal })
-                    return Deferred.await(current.lost)
-                  }),
-                ),
-              ),
-        )
-      const stop = (stopOptions?: ChildProcess.KillOptions) => {
-        const signal = stopOptions?.killSignal ?? killSignal
-        if (!Schema.is(Signal)(signal)) return Effect.fail(unsupported(`${signal} is`))
-        if (stopOptions?.forceKillAfter === undefined) return terminate(signal)
-        return Effect.timeoutOrElse(terminate(signal), {
-          duration: stopOptions.forceKillAfter,
-          orElse: () => terminate("SIGKILL"),
-        })
-      }
-      const start: ToWorker = {
-        type: "start",
-        stdin: piped,
-        id: processID,
-        argv: [command.command, ...command.args.map(reveal)],
+      const queues: ProcessQueues = yield* Effect.all({
+        stdout: Queue.unbounded<Uint8Array, PlatformError.PlatformError | Cause.Done>(),
+        stderr: Queue.unbounded<Uint8Array, PlatformError.PlatformError | Cause.Done>(),
+        all: Queue.unbounded<Uint8Array, PlatformError.PlatformError | Cause.Done>(),
+      })
+      const started = yield* startProcess({
+        command: command.command,
+        args: command.args,
         cwd: options.cwd,
-        // The worker's own environment is the base: the server's never crosses, and an unset cannot be sent.
-        env: Object.fromEntries(
-          Object.entries(options.env ?? {}).flatMap(([key, value]) =>
-            value === undefined ? [] : [[key, reveal(value)]],
-          ),
-        ),
-      }
-      // Registered and sent in one step, on the connection that is current in that step. Stopped like a local process
-      // when the scope that spawned it closes, a start still unanswered included, but never waiting for a machine that
-      // is away: a process still there is forgotten, and stopped when the machine's next hello lists it.
-      const live = yield* Effect.acquireRelease(
-        Effect.suspend(() => {
-          const current = link()
-          if (!current) return Effect.fail(platform("spawn")(notSent()))
-          processes.set(processID, process)
-          current.send(start)
-          return Effect.succeed(current)
-        }),
-        () =>
-          stop({ forceKillAfter: options.forceKillAfter ?? CrossSpawnSpawner.RELEASE_FORCE_KILL_AFTER }).pipe(
-            Effect.raceFirst(
-              Effect.suspend(() => {
-                const current = link()
-                return current ? Deferred.await(current.lost) : Effect.void
-              }),
-            ),
-            Effect.ignore,
-            Effect.ensuring(Effect.sync(() => processes.delete(processID))),
-          ),
-      )
-      const pid = yield* Deferred.await(process.started).pipe(
-        Effect.raceFirst(
-          Deferred.await(live.lost).pipe(
-            Effect.andThen(Effect.sleep(START_GRACE)),
-            Effect.andThen(Effect.fail(new Unknown({ machine: id }))),
-          ),
-        ),
-        Effect.tapError((error) => Effect.sync(() => gone(processID, process, error))),
-        Effect.mapError(platform("spawn")),
-      )
+        env: options.env ?? {},
+        stdin: piped,
+        killSignal,
+        forceKillAfter: options.forceKillAfter,
+        output: queues,
+      })
+      if (!started) return yield* platform("spawn")(notSent())
+      const processID = started.processID
+      const process = started.process
+      const stop = started.stop
 
       const write = (data: Uint8Array | null) =>
         Effect.suspend(() => {
           const current = link()
           if (!current) return Effect.fail(notSent())
-          if ([...current.inputs.values()].some((input) => input.id === processID))
+          if ([...current.inputs.values()].some((pending) => pending.id === processID))
             return Effect.fail(new Error("stdin write already pending"))
           const reply = Deferred.makeUnsafe<void, Error>()
           const request = ++req
@@ -622,15 +664,15 @@ export const make = (id: Environment.ID): Interface => {
         )
       // As with local pipes, consume either all or stdout/stderr. Drop the unused view,
       // so a long-lived stdio server does not retain a second, unread copy forever.
-      const output = (stream: keyof Process["output"]) =>
+      const output = (stream: keyof ProcessQueues) =>
         Stream.suspend(() => {
           if (process.selectedView === undefined) {
             process.selectedView = stream === "all" ? "merged" : "separate"
             if (process.selectedView === "merged") {
-              Queue.shutdownUnsafe(process.output.stdout)
-              Queue.shutdownUnsafe(process.output.stderr)
+              Queue.shutdownUnsafe(queues.stdout)
+              Queue.shutdownUnsafe(queues.stderr)
             }
-            if (process.selectedView === "separate") Queue.shutdownUnsafe(process.output.all)
+            if (process.selectedView === "separate") Queue.shutdownUnsafe(queues.all)
           }
           if ((process.selectedView === "merged") !== (stream === "all"))
             return Stream.fail(
@@ -640,10 +682,10 @@ export const make = (id: Environment.ID): Interface => {
                 description: "read either all, or stdout and stderr, not both",
               }),
             )
-          return Stream.fromQueue(process.output[stream])
+          return Stream.fromQueue(queues[stream])
         })
       return ChildProcessSpawner.makeHandle({
-        pid: ChildProcessSpawner.ProcessId(pid),
+        pid: ChildProcessSpawner.ProcessId(started.pid),
         exitCode: Deferred.await(process.exited).pipe(
           Effect.flatMap((exit) =>
             exit.code === null
@@ -664,6 +706,37 @@ export const make = (id: Environment.ID): Interface => {
       })
     }),
   )
+
+  const spawnToFile: NonNullable<Environment.Driver["spawnToFile"]> = (input) =>
+    Effect.gen(function* () {
+      const started = yield* startProcess({
+        command: input.command,
+        args: input.args,
+        cwd: input.cwd,
+        env: input.env,
+        stdin: false,
+        killSignal: "SIGTERM",
+        forceKillAfter: input.forceKillAfter,
+        outputFile: input.outputFile,
+      })
+      if (!started) return undefined
+      return {
+        pid: started.pid,
+        exit: Deferred.await(started.process.exited).pipe(
+          Effect.map(
+            (exit): Environment.SpawnedFileExit => ({
+              code: exit.code,
+              ...(exit.code === null ? { signal: exit.signal } : {}),
+              bytes: exit.bytes,
+              ...(exit.lines === undefined ? {} : { lines: exit.lines }),
+              ...(exit.outputError === undefined ? {} : { outputError: exit.outputError }),
+            }),
+          ),
+          Effect.mapError(platform("exitCode")),
+        ),
+        kill: started.stop,
+      }
+    })
 
   // Exact UTF-8 JSON byte length of an outbound `fs` request without base64-encoding `bytes` on the heap.
   const fsBytes = (callID: number, request: Call) => {
@@ -808,6 +881,7 @@ export const make = (id: Environment.ID): Interface => {
         id,
         {
           spawner,
+          spawnToFile,
           overrides: {
             stat: (path) => call<FileInfo, NotFound>(path, { call: "stat", path }),
             list: (path) => call<ReadonlyArray<DirEntry>, NotFound | WrongKind>(path, { call: "list", path }),
