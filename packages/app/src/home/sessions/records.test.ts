@@ -38,6 +38,19 @@ describe("buildHomeSessionRecords", () => {
     expect(records.map((record) => record.session.id)).toEqual(["a"])
   })
 
+  test("matches a Windows project whose drive letter differs in case", () => {
+    const project: LocalProject = { id: "project-w", worktree: "d:\\Codes\\processv3" }
+
+    const records = buildHomeSessionRecords({
+      sessions: () => [session("w", "D:\\Codes\\processv3", "project-w")],
+      projectDirectories: () => [project.worktree],
+      projects: () => [project],
+    })
+
+    expect(records.map((record) => record.session.id)).toEqual(["w"])
+    expect(records[0]?.project.worktree).toBe("d:\\Codes\\processv3")
+  })
+
   test("labels a worktree session with its project before that project's inventory has loaded", () => {
     const records = buildHomeSessionRecords({
       sessions: () => [session("w", "/repo/a/.worktrees/feature", "project-a")],
