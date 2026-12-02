@@ -2,28 +2,28 @@
   "generated_at": "2026-12-03",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "eee4b519f1bb6d4efcd7bf85ed9b48ff1c9db0a6",
+  "upstream_head": "a09228373ac52b44f54332e8f24555aaec31595b",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "ef8cc81fde",
-  "post_1114_commit_count": 1119,
+  "rune_desktop_head": "840c89f434",
+  "post_1114_commit_count": 1122,
   "post_1114_in_ledger": 407,
-  "post_1114_skipped": 712,
+  "post_1114_skipped": 715,
   "post_1114_skipped_breakdown": {
     "test-only": 48,
     "ci-bench-deps": 40,
     "docs-site-data": 121,
     "tui-only": 40,
-    "cli-acp-only": 30,
-    "server-core-ai-codemode-internal": 433
+    "cli-acp-only": 31,
+    "server-core-ai-codemode-internal": 435
   },
   "pre_1114_carryover_rows": 15,
   "total_ledger_rows": 428,
   "status_counts": {
-    "have it": 314,
+    "have it": 315,
     "not applicable": 111,
     "differs on purpose": 1,
-    "partly": 2,
+    "partly": 1,
     "missing": 0
   },
   "rows": [
@@ -10972,15 +10972,21 @@
       ],
       "summary": "Adds the New navigation experiment (local/dev builds): Tabs or customizable Sessions sidebar with status/project/server/manual grouping, row detail levels, row actions, running-at-bottom pin bar, customize menu, manual tab groups, and one-time seeding from legacy layout.",
       "size": "XL",
-      "status": "partly",
+      "status": "have it",
       "rune_files": [
-        "features/settings/src/{lib,prefs,pages/experimental,pages/general}.rs",
-        "apps/desktop/src/shell/view/{sidebar,titlebar}.rs",
+        "features/settings/src/new_navigation.rs",
+        "features/settings/src/pages/sidebar_nav.rs",
+        "features/settings/src/pages/experimental.rs",
+        "features/settings/src/pages/general.rs",
+        "apps/desktop/src/shell/navigation/{mod,groups,view_model,customize,list,tabs}.rs",
+        "apps/desktop/src/shell/view/{sidebar,titlebar,sidebar/pinned_area}.rs",
+        "apps/desktop/src/shell/tabs/{actions,pins}.rs",
+        "apps/desktop/src/session/menu.rs",
         "crates/opencode-i18n/locales/official/en.json"
       ],
-      "status_evidence": "PR #2187 (dev 7a6b6bed5a, Part 1) adds the New navigation contract, settings.v3 navigation schema, first-enable seeding, Experimental toggle, Sidebar settings UI, Settings search entries, and all 95 navigation.* i18n keys. Part 2 (pure navigationView projection, Sessions list/rows, Customize menu, Tabs/manual groups, and pr-* channel gate fix) is open in PR #2196.",
+      "status_evidence": "PR #2187 (dev 7a6b6bed5a, Part 1) lands the New navigation contract, settings.v3 navigation schema, first-enable seeding, Experimental toggle, Sidebar settings UI, search entries, and 95 navigation.* i18n keys. PR #2196 (dev 840c89f434, Part 2) completes the pure navigationView projection, Sessions list/rows, Customize menu, Tabs manual groups, NewNavigationFeature slot wiring, and pr-* channel gate.",
       "depends_on": "none",
-      "risks": "XL experiment (+5667/-127 across 30 files); staged into clean reviewable PRs.",
+      "risks": "none",
       "workstream": "UPSTREAM"
     },
     {
