@@ -1,7 +1,33 @@
-import { expect, test } from "bun:test"
+import { expect, onTestFinished, test } from "bun:test"
 import { TextBufferRenderable, type Renderable } from "@opentui/core"
+import { resolveThemeDocument } from "@opencode/theme/tui"
+import { takeDraft } from "../src/component/prompt/draft-stash"
+import { allThemes, parseTheme } from "../src/theme"
 import { createAppFixture } from "./fixture/app"
 import { directory, json } from "./fixture/tui-client"
+
+test("keeps the focused slash command visible on Everforest's light menu", async () => {
+  takeDraft(undefined)
+  onTestFinished(() => {
+    takeDraft(undefined)
+  })
+  await using setup = await createAppFixture({
+    config: { theme: { name: "everforest", mode: "light" }, experimental: { "new-designs": true } },
+  })
+  const theme = resolveThemeDocument(parseTheme(allThemes().everforest, "everforest", { newDesigns: true }), "light")
+  await setup.ready
+  await setup.waitForFrame((frame) => frame.includes("commands"))
+  await setup.mockInput.typeText("/se")
+  await setup.waitForFrame((frame) => frame.includes("Open settings"))
+  const command = (text: string) =>
+    setup
+      .captureSpans()
+      .lines.flatMap((line) => line.spans)
+      .find((span) => span.text.includes(text))
+  expect(command("/settings")?.bg.toInts()).toEqual(theme.text.action.primary.focused.toInts())
+  expect(command("Open settings")?.fg.toInts()).toEqual(theme.background.action.primary.focused.toInts())
+  expect(command("/sessions")?.bg.toInts()).toEqual(theme.background.raised.high.toInts())
+})
 
 test("the hidden autocomplete popup mounts no option rows", async () => {
   const session = {
