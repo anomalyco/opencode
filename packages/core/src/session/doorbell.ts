@@ -94,11 +94,11 @@ export const claimAndTake = Effect.fnUntraced(function* (db: DatabaseService, se
   return { claimed: row !== undefined && row.claimed !== null, taken }
 })
 
-/** Silences the doorbell, or leaves a "steer" ring for work that must survive the silencing stop. */
-export const silence = (db: DatabaseService, sessionID: SessionSchema.ID, next?: "steer") =>
+/** Silences the doorbell. */
+export const silence = (db: DatabaseService, sessionID: SessionSchema.ID) =>
   db
     .update(SessionTable)
-    .set({ doorbell: next ?? null, ...pinned })
+    .set({ doorbell: null, ...pinned })
     .where(eq(SessionTable.id, sessionID))
     .run()
     .pipe(Effect.orDie, Effect.asVoid)

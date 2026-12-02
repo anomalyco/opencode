@@ -39,8 +39,8 @@ export interface Interface {
   /** Starts a drain if the Session's doorbell rings and nothing is draining it. Never rings. */
   readonly poke: (sessionID: SessionSchema.ID) => Effect.Effect<void>
   /**
-   * Interrupt active work owned by this process, silencing its doorbell. Idle interruption is a
-   * no-op unless `resume` finds steering work to pick up. Resolves once the interruption is
+   * Interrupt active work owned by this process, silencing its doorbell even when idle. Nothing
+   * revives afterwards unless `resume` finds steering work to pick up. Resolves once the interruption is
    * accepted; cleanup settles asynchronously in the execution fiber. Returns whether an active
    * execution was interrupted. Compose with `awaitIdle` when settlement matters.
    */
@@ -100,12 +100,25 @@ export const layer = Layer.effect(
     // teardown (crash, SIGKILL, eviction); recovery is a property of the database, never of a
     // shutdown hook that may not run. An unforced start with nothing to take was silenced by a
     // stop: it rolls back and publishes nothing.
-    const claimOnCommit = (sessionID: SessionSchema.ID, force: boolean, box: { scope: SessionInbox.Promotable }) => ({
+    // A start that a stop overtook (`live` is false) takes nothing: the doorbell belongs to the
+    // stop, and settlement reads it for any successor.
+    const claimOnCommit = (
+      sessionID: SessionSchema.ID,
+      force: boolean,
+      live: () => boolean,
+      box: { scope: SessionInbox.Promotable },
+    ) => ({
       commit: () =>
         Effect.gen(function* () {
-          const { claimed, taken } = yield* SessionDoorbell.claimAndTake(db, sessionID)
-          if (!force && !claimed && taken === undefined) return yield* Effect.fail(new Silenced())
-          box.scope = force ? "input" : (taken ?? "input")
+          if (!live()) {
+            if (!force) return yield* Effect.fail(new Silenced())
+            yield* store.claim(sessionID)
+            box.scope = "input"
+            return
+          }
+          const { taken } = yield* SessionDoorbell.claimAndTake(db, sessionID)
+          if (!force && taken === undefined) return yield* Effect.fail(new Silenced())
+          box.scope = force || taken === undefined ? "input" : taken
         }),
     })
     // The report coordinator is built first so the run coordinator's hooks can use it, while its
@@ -181,14 +194,14 @@ export const layer = Layer.effect(
             )
             .pipe(Effect.orDie),
       },
-      started: (sessionID, force) =>
+      started: (sessionID, force, live) =>
         Effect.gen(function* () {
           // Bind before the started publication yields to SQLite so a cancel arriving during
           // that window still matches this generation.
           const before = yield* jobs.currentGeneration(sessionID)
           const box: { scope: SessionInbox.Promotable } = { scope: "input" }
           const event = yield* bus
-            .publish(SessionEvent.Execution.Started, { sessionID }, claimOnCommit(sessionID, force, box))
+            .publish(SessionEvent.Execution.Started, { sessionID }, claimOnCommit(sessionID, force, live, box))
             .pipe(Effect.catchTag("Silenced", () => Effect.succeed(undefined)))
           if (event === undefined) return "silenced" as const
           const bound = before?.running ? before : yield* jobs.currentGeneration(sessionID)
@@ -245,12 +258,11 @@ export const layer = Layer.effect(
               Effect.gen(function* () {
                 const next = options?.resume ? yield* SessionInbox.boundary(db, sessionID, "control") : undefined
                 const steer = next?._tag === "Control" || next?._tag === "Promote"
-                if ((yield* coordinator.isActive(sessionID)) && !coordinator.interruption(sessionID)) {
-                  yield* SessionDoorbell.silence(db, sessionID, steer ? "steer" : undefined)
-                  return { interrupted: yield* coordinator.interrupt(sessionID, "user"), steer }
-                }
+                // Silenced whether or not anything runs: an idle Session rung between admission and
+                // its poke, or one already stopping, must not revive from work recorded before this stop.
+                yield* SessionDoorbell.silence(db, sessionID)
                 if (steer) yield* SessionDoorbell.ring(db, sessionID, "steer")
-                return { interrupted: false, steer }
+                return { interrupted: yield* coordinator.interrupt(sessionID, "user"), steer }
               }),
             )
             .pipe(Effect.orDie)
