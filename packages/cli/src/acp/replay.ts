@@ -9,6 +9,7 @@ import type { ACPConnection } from "./connection"
 import { partsToContentChunks } from "./content"
 import { ACPPermission } from "./permission"
 import type { Attached } from "./sessions"
+import { ACPShell } from "./shell"
 import { ACPTranslate } from "./translate"
 import { completedToolUpdate, errorToolUpdate, pendingToolCall, runningToolUpdate } from "./tool"
 
@@ -56,6 +57,10 @@ export function updates(message: SessionMessage.Info, cwd: string, capabilities:
   if (message.type === "compaction") {
     const update = ACPCompaction.replay(message, capabilities.compaction)
     return update ? [update] : []
+  }
+  if (message.type === "synthetic") {
+    const notice = ACPShell.completion(message.id, message.metadata)
+    return notice ? [notice.update] : []
   }
   if (message.type !== "assistant") return []
   // Live reasoning ordinals count only reasoning parts, not the mixed content array.
