@@ -64,6 +64,9 @@ const ESTIMATE_ERROR = 0.15
 const WINDOW_HEADROOM = 0.01
 // Never ask for less; only reachable with automatic compaction off, since it keeps the window from filling this far.
 const OUTPUT_TOKEN_MIN = 1_024
+// A title is a few words. The cap leaves room for a short thinking budget (providers fit it to half) and keeps
+// a thinking model that never settles on a title from running until its context fills.
+const TITLE_OUTPUT_MAX = 2_048
 
 /** Tool errors, plus the user declining a permission or dismissing a question. */
 export type ExecuteError = Tool.Error | Permission.DeclinedError | QuestionTool.CancelledError
@@ -288,8 +291,8 @@ export const layer = Layer.effect(
           (t) => [{ description: t.description, input: JSON.parse(JSON.stringify(t.inputSchema)) }, t] as const,
         ),
       )
-      // Hooks see the default output limit and may change or remove it. Titles and generate keep the provider default,
-      // because their reasoning is hard to budget.
+      // Hooks see the default output limit and may change or remove it. Generate keeps the provider default, because
+      // its reasoning is hard to budget.
       const shaped = yield* shape(
         {
           sessionID: session.id,
@@ -301,7 +304,9 @@ export const layer = Layer.effect(
               ? { maxTokens: outputLimit(model.limit, input.inputTokens, WINDOW_HEADROOM) }
               : kind === "compaction"
                 ? { maxTokens: outputLimit(model.limit, input.inputTokens) }
-                : {},
+                : kind === "title"
+                  ? { maxTokens: Math.min(outputLimit(model.limit), TITLE_OUTPUT_MAX) }
+                  : {},
         },
         Object.fromEntries(Array.from(given, ([d, t]) => [t.name, d])),
       )

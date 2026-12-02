@@ -81,7 +81,8 @@ export interface Interface extends State.Transformable<Editor> {
   /** Enabled models of the given types, chat when none are given. Only chat models are offered for sessions. */
   readonly available: (types?: readonly Model.Type[]) => Effect.Effect<readonly Info[]>
   readonly default: () => Effect.Effect<Info | undefined>
-  readonly small: (providerID: Provider.ID) => Effect.Effect<Info | undefined>
+  /** A small text model for background requests such as titles. With `free`, only models without a price qualify. */
+  readonly small: (providerID: Provider.ID, options?: { readonly free?: boolean }) => Effect.Effect<Info | undefined>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Model") {}
@@ -313,14 +314,15 @@ const layer = Layer.effect(
         const model = requested && value.byProvider.get(requested.providerID)?.get(requested.modelID)
         return model?.enabled ? model : value.available.find(supportsText)
       }),
-      small: Effect.fn("Model.small")(function* (providerID) {
+      small: Effect.fn("Model.small")(function* (providerID, options) {
         const value = yield* read()
         const models = value.available.filter(
           (model) =>
             model.providerID === providerID &&
             model.status === "active" &&
             model.capabilities.input.some((item) => item.startsWith("text")) &&
-            model.capabilities.output.some((item) => item.startsWith("text")),
+            model.capabilities.output.some((item) => item.startsWith("text")) &&
+            (!options?.free || isFree(model)),
         )
         return ["gpt-luna", "gemini-flash-lite", "gemini-flash", "claude-haiku"].flatMap(
           (family) => models.find((model) => model.family === family) ?? [],
@@ -347,6 +349,11 @@ function preferFree(models: Info[]) {
   if (!freeOnly) return models
   const picks = PREFERRED_FREE.flatMap((id) => models.find((model) => model.id === id) ?? [])
   return [...picks, ...models.filter((model) => !picks.includes(model))]
+}
+
+/** Whether a model has no price, including models whose price is unknown. */
+export function isFree(model: Pick<Info, "cost">) {
+  return model.cost.every((cost) => cost.input === 0 && cost.output === 0)
 }
 
 export function supportsText(model: Pick<Info, "capabilities">) {

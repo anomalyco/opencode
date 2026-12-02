@@ -109,13 +109,17 @@ export const layer = Layer.effect(
       )
       yield* recordUsage
       if (failed) return
-      return chunks
+      const lines = chunks
         .filter((chunk) => !commentary.has(chunk.id))
         .map((chunk) => chunk.text)
         .join("")
         .split("\n")
         .map((line) => line.trim())
-        .find((line) => line.length > 0)
+        .filter((line) => line.length > 0)
+      // The prompt asks for one short line. Several lines or a long one is an answer to the message, an explanation or
+      // provider error text rather than a title, so the session keeps its current title.
+      if (lines.length !== 1) return
+      return lines.find((line) => line.length <= MAX_LENGTH)
     })
 
     const generate = Effect.fn("SessionTitle.generate")(function* (sessionID: SessionSchema.ID) {
