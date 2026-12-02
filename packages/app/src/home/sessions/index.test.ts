@@ -7,6 +7,7 @@ import {
   HOME_SESSION_LIMIT,
   HOME_SESSION_PAGE_LIMIT,
   loadHomeSessionIndex,
+  mergeHomeSearchMatches,
   mergeHomeSessionIndex,
   parseHomeSessionIndex,
   retainHomeSessions,
@@ -167,5 +168,37 @@ describe("Home session index parity with the complete index", () => {
     const index = await loadHomeSessionIndex(async () => ({ data: hot, cursor: {} }))
     expect(index).toHaveLength(HOME_SESSION_INDEX_LIMIT + SESSION_RECENT_LIMIT)
     expect(view(index, [])).toEqual(view(hot, []))
+  })
+})
+
+describe("Home session search", () => {
+  test("shows a server match older than the retained index", () => {
+    const all = history("/repo", 300)
+    const old = all[299]
+    const indexed = retainHomeSessions(all, HOME_SESSION_LIMIT, now)
+    expect(ids(indexed)).not.toContain(old.id)
+
+    const merged = mergeHomeSearchMatches(indexed, [old])
+    expect(ids(merged)).toContain(old.id)
+    expect(merged).toHaveLength(indexed.length + 1)
+  })
+
+  test("keeps the indexed copy of a session the server also matched", () => {
+    const indexed = [session("a", { title: "renamed locally" })]
+    const merged = mergeHomeSearchMatches(indexed, [session("a", { title: "server copy" })])
+    expect(merged).toEqual(indexed)
+  })
+
+  test("drops archived and child matches", () => {
+    const merged = mergeHomeSearchMatches(
+      [],
+      [
+        session("root"),
+        session("archived", { time: { created: 1, updated: 1, archived: 2 } }),
+        session("child", { parentID: "root" }),
+      ],
+    )
+
+    expect(ids(merged)).toEqual(["root"])
   })
 })

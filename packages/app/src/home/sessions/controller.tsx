@@ -16,7 +16,12 @@ import {
 } from "solid-js"
 import { notifySessionTabsRemoved } from "@/shell/titlebar/session-events"
 import { useCommand } from "@/shell/commands/command"
-import { HOME_SESSION_LIMIT, mergeHomeSessionIndex, retainHomeSessions } from "@/home/sessions/index"
+import {
+  HOME_SESSION_LIMIT,
+  mergeHomeSearchMatches,
+  mergeHomeSessionIndex,
+  retainHomeSessions,
+} from "@/home/sessions/index"
 import { useLanguage } from "@/runtime/i18n/language"
 import { ServerConnection } from "@/runtime/server/registry"
 import { useGlobal } from "@/runtime/server/runtime"
@@ -259,6 +264,32 @@ export function createHomeSessionsController(home: HomeController) {
     }),
   )
 
+  const [search, setSearch] = createSignal("")
+
+  // The index is bounded, so search also asks the server: a match older than the index still shows.
+  const searched = useQuery(() =>
+    projectSessionsQuery(
+      home.server.focused(),
+      home.server.focusedContext(),
+      search() ? (projectDirectories() ?? [undefined]) : undefined,
+      search(),
+    ),
+  )
+
+  const searchRecords = createMemo(() => {
+    const ctx = home.server.focusedContext()
+    const matches = !ctx || !search() || searched.isPending ? [] : (searched.data?.().sessions ?? [])
+
+    if (!ctx || matches.length === 0) return allRecords()
+
+    return buildHomeSessionRecords({
+      sessions: () => mergeHomeSearchMatches(indexedSessions(), ctx.data.session.apply(matches)),
+      projectDirectories,
+      projects: home.project.list,
+      resolveProject: (session) => ctx.projects.forSession(session),
+    })
+  })
+
   const records = createMemo(() => allRecords().slice(0, HOME_SESSION_LIMIT))
   const groups = createMemo(() => groupSessions(records(), language))
   const prefetched = new Set<string>()
@@ -494,7 +525,9 @@ export function createHomeSessionsController(home: HomeController) {
       listView: createMemo(() => selectHomeSessionsListView(load(), groups().length > 0)),
       loading: () => selectHomeSessionsSearchLoading(load()),
       retry: () => dispatchLoad({ type: "retry" }),
-      searchRecords: allRecords,
+      searchRecords,
+      search: setSearch,
+      searching: () => !!search() && searched.isFetching,
     },
     platform: {
       desktop: platform.platform === "desktop",

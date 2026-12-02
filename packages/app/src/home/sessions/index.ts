@@ -4,7 +4,7 @@ import { mergeRootSessionIndex } from "@/runtime/server/session-index"
 import { SESSION_RECENT_LIMIT, SESSION_RECENT_WINDOW } from "@/runtime/server/global-sync/types"
 
 // One bounded page of the newest root sessions. Home shows 64 and the sidebar a handful per project, so older history
-// is reached through the titlebar's server-backed search instead of downloading every session on startup.
+// is reached through Home's search, which also asks the server, instead of downloading every session on startup.
 export const HOME_SESSION_PAGE_LIMIT = 500
 
 export const HOME_SESSION_LIMIT = 64
@@ -40,6 +40,13 @@ export function parseHomeSessionIndex(sessions: SessionInfo[]) {
 
 export function mergeHomeSessionIndex(fetched: readonly SessionInfo[], known: readonly SessionInfo[]) {
   return mergeRootSessionIndex(fetched, known).filter((session) => session.time.archived === undefined)
+}
+
+/** Adds the server's search matches to the retained index, so a match older than the index still shows. */
+export function mergeHomeSearchMatches(indexed: readonly SessionInfo[], matches: readonly SessionInfo[]) {
+  const ids = new Set(indexed.map((session) => session.id))
+
+  return [...indexed, ...parseHomeSessionIndex(matches.filter((session) => !ids.has(session.id)))]
 }
 
 export function retainHomeSessions(sessions: SessionInfo[], limit: number, now: number) {
