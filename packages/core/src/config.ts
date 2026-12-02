@@ -620,7 +620,21 @@ function applyPatch(text: string, patch: Patch) {
 
 function applyTitleModelPatch(text: string, model: string | null) {
   if (model !== null) return editConfigJson(text, ["agents", "title", "model"], model)
-  return pruneEmptyObjectPath(editConfigJson(text, ["agents", "title", "model"], undefined), ["agents", "title"])
+  const parsed: unknown = parse(text, [], { allowTrailingComma: true })
+  if (!isRecord(parsed)) return text
+  const nativeTitle = isRecord(parsed.agents) && isRecord(parsed.agents.title) ? parsed.agents.title : undefined
+  const withoutModel =
+    nativeTitle && "model" in nativeTitle ? editConfigJson(text, ["agents", "title", "model"], undefined) : text
+  // Keep an explicit empty native `agents.title` when legacy V1 keys exist so ConfigNormalize clears
+  // the title model without deleting `small_model` or `agent.title.model` for V1 installs.
+  if (hasLegacyTitleModel(parsed))
+    return nativeTitle ? withoutModel : editConfigJson(withoutModel, ["agents", "title"], {})
+  return nativeTitle ? pruneEmptyObjectPath(withoutModel, ["agents", "title"]) : withoutModel
+}
+
+function hasLegacyTitleModel(parsed: Record<string, unknown>) {
+  if (typeof parsed.small_model === "string") return true
+  return isRecord(parsed.agent) && isRecord(parsed.agent.title) && parsed.agent.title.model !== undefined
 }
 
 function pruneEmptyObjectPath(text: string, [rootKey, childKey]: readonly [string, string]) {

@@ -195,6 +195,43 @@ it.live("preserves sibling title fields and other agents when clearing agents.ti
   }),
 )
 
+it.live("overrides legacy small_model with an empty native title entry when cleared to automatic", () =>
+  Effect.gen(function* () {
+    const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-config-title-legacy-")))
+    const global = path.join(tmp.path, "global")
+    const config = path.join(global, "opencode.jsonc")
+    yield* Effect.promise(() => fs.mkdir(global, { recursive: true }))
+    yield* Effect.promise(() =>
+      fs.writeFile(
+        config,
+        `{
+  "small_model": "legacy/small"
+}
+`,
+      ),
+    )
+    const server = yield* startServer(global)
+
+    const before = yield* readConfigDoc(server, config)
+    expect(before?.info.agents?.title?.model).toMatchObject({ providerID: "legacy", model: "small" })
+
+    const clear = yield* Effect.promise(() =>
+      fetch(new URL("/api/experimental/config", server.base), {
+        method: "PATCH",
+        headers: { ...server.headers, "content-type": "application/json" },
+        body: JSON.stringify({ agents: { title: { model: null } } }),
+      }),
+    )
+    expect(clear.status).toBe(204)
+
+    const text = yield* Effect.promise(() => fs.readFile(config, "utf8"))
+    expect(text).toContain('"small_model": "legacy/small"')
+
+    const after = yield* readConfigDoc(server, config)
+    expect(after?.info.agents?.title?.model).toBeUndefined()
+  }),
+)
+
 function readConfigDoc(server: { base: string; headers: Record<string, string> }, configPath: string) {
   return Effect.gen(function* () {
     const response = yield* Effect.promise(() =>
