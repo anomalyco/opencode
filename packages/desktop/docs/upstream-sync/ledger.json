@@ -2,29 +2,29 @@
   "generated_at": "2026-12-02",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "e2bdcaea9b80eb296dc709a8a02e9c96f8814a29",
+  "upstream_head": "6b506d3626e57104b260a460a33898bc72aeb676",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "c8a30306ed",
-  "post_1114_commit_count": 1103,
-  "post_1114_in_ledger": 397,
-  "post_1114_skipped": 706,
+  "rune_desktop_head": "bcc1b8eb88",
+  "post_1114_commit_count": 1106,
+  "post_1114_in_ledger": 399,
+  "post_1114_skipped": 707,
   "post_1114_skipped_breakdown": {
     "test-only": 47,
     "ci-bench-deps": 39,
     "docs-site-data": 120,
     "tui-only": 40,
     "cli-acp-only": 30,
-    "server-core-ai-codemode-internal": 430
+    "server-core-ai-codemode-internal": 431
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 418,
+  "total_ledger_rows": 420,
   "status_counts": {
-    "have it": 304,
+    "have it": 305,
     "not applicable": 111,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 1
+    "missing": 2
   },
   "rows": [
     {
@@ -10724,18 +10724,80 @@
       ],
       "summary": "Allows popping Settings into a dedicated singleton window with custom drag titlebar, Open in new window button and command, and live cross-window settings and language sync.",
       "size": "L",
-      "status": "missing",
+      "status": "have it",
       "rune_files": [
         "apps/desktop/src/workspace/windows/{mod,open,close,placement}.rs",
         "apps/desktop/src/shell/view/settings_window.rs",
         "features/settings/src/{shell,host,lib}.rs",
         "apps/desktop/src/dialogs/settings/{feature,mod}.rs"
       ],
-      "status_evidence": "Open PR #2163 adds the singleton popped-out Settings window, SettingsWindowShell titlebar, pop-out button and command, and live cross-window settings/zoom/language sync; awaiting CI and merge.",
+      "status_evidence": "PR #2163 (dev bcc1b8eb88) adds the singleton popped-out Settings window, SettingsWindowShell titlebar, Open in new window button and command, and live cross-window settings/zoom/language sync.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-398",
+      "window": "post-1120",
+      "pr": 67758,
+      "sha": "0252a56e9d",
+      "title": "fix(ai): preserve context size across Anthropic fallback",
+      "merged": "2026-12-02",
+      "packages": [
+        "client",
+        "schema"
+      ],
+      "main_files": [
+        "packages/client/src/effect/api/api.ts",
+        "packages/client/src/promise/generated/types.ts",
+        "packages/client/src/solid/data.ts",
+        "packages/schema/src/session-message.ts",
+        "packages/schema/src/session-event.ts"
+      ],
+      "summary": "Adds optional contextTokens to assistant messages and session step ended/failed events and preserves it in client transcript state.",
+      "size": "XS",
+      "status": "missing",
+      "rune_files": [
+        "crates/opencode-kit/src/model/mod.rs",
+        "crates/opencode-kit/src/model/parse.rs",
+        "crates/opencode-kit/src/model/transcript.rs",
+        "crates/opencode-kit/src/model/preview.rs"
+      ],
+      "status_evidence": "Open PR #2170 adds Assistant::context_tokens, parses contextTokens from assistant messages and step ended/failed events, and round-trips it in the preview codec; awaiting CI and merge.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM",
-      "open_pr_note": "open PR #2163"
+      "open_pr_note": "open PR #2170"
+    },
+    {
+      "id": "UP-399",
+      "window": "post-1120",
+      "pr": 67756,
+      "sha": "6b506d3626",
+      "title": "fix(app): filter hidden models in Recent/Favorites and add bulk visibility menu on direct providers",
+      "merged": "2026-12-02",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/providers/models/picker-sections.ts",
+        "packages/app/src/providers/models/select-dialog.tsx",
+        "packages/app/src/providers/models/provider-group.tsx",
+        "packages/app/src/settings/models/models.tsx",
+        "packages/app/src/settings/settings.css"
+      ],
+      "summary": "Filters hidden models out of Favorites and Recent in the model picker and adds the Enable all / Disable all bulk visibility menu to direct provider headers in Settings > Models.",
+      "size": "S",
+      "status": "missing",
+      "rune_files": [
+        "crates/session-view/src/pickers/host.rs",
+        "features/settings/src/pages/models.rs"
+      ],
+      "status_evidence": "Open PR #2171 filters hidden and speed-variant models out of Favorites/Recent in model_items and adds provider_visibility_menu to direct provider headers in Settings > Models; awaiting CI and merge.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM",
+      "open_pr_note": "open PR #2171"
     }
   ],
   "browser_security_review": {
