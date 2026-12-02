@@ -159,10 +159,7 @@ export function transitionSessionFork(state: SessionForkState, event: SessionFor
   }
 }
 
-export function selectSessionForkView(state: SessionForkState): {
-  disabled: boolean
-  pending: SessionForkTarget | undefined
-} {
+export function selectSessionForkView(state: SessionForkState) {
   return {
     disabled: state.status !== "idle",
     pending: state.status === "forking" ? forkTarget(state.boundary) : undefined,
